@@ -1,0 +1,83 @@
+package snowfight
+
+extern c fn floorOf(value f64) f64 as floor
+extern c fn rootOf(value f64) f64 as sqrt
+
+fn whole(value f64) i32 {
+    const result = i32.From(floorOf(value)) else { return 0 }
+    result
+}
+
+fn slot(value i32) usize {
+    const result = usize.From(value) else { return 0 }
+    result
+}
+
+fn root(value f64) f64 { rootOf(value) }
+
+fn least(a f64, b f64) f64 { a if a < b else b }
+
+fn most(a f64, b f64) f64 { a if a > b else b }
+
+fn low(a i32, b i32) i32 { a if a < b else b }
+
+fn high(a i32, b i32) i32 { a if a > b else b }
+
+fn clamp(value f64, bottom f64, top f64) f64 { most(bottom, least(top, value)) }
+
+fn magnitude(value f64) f64 { value if value > 0.0 else -value }
+
+fn part(value f64) f64 { value - floorOf(value) }
+
+fn mix(a f64, b f64, t f64) f64 { a + (b - a) * t }
+
+fn sine(angle f64) f64 {
+    var x = angle - 6.28318530718 * floorOf(angle / 6.28318530718 + 0.5)
+    if x > 1.57079632679 { x = 3.14159265359 - x }
+    if x < -1.57079632679 { x = -3.14159265359 - x }
+    const a = x * x
+    x * (1.0 - a / 6.0 * (1.0 - a / 20.0 * (1.0 - a / 42.0 * (1.0 - a / 72.0))))
+}
+
+fn cosine(angle f64) f64 { sine(angle + 1.57079632679) }
+
+/// The same number from 0 to 1 for the same pair, without a pattern.
+fn chance(x i32, y i32) f64 {
+    const a = u64.From(x & 65535) else { return 0.0 }
+    const b = u64.From(y & 65535) else { return 0.0 }
+    var h = (a * 374761393 + b * 668265263 + 97) & 4294967295
+    h = ((h ^ (h >> 13)) * 1274126177) & 4294967295
+    h = ((h ^ (h >> 16)) * 2246822519) & 4294967295
+    const last = u32.From((h ^ (h >> 15)) & 65535) else { return 0.0 }
+    f64.From(last) / 65536.0
+}
+
+/// Smooth noise that repeats after a number of cells.
+fn cloud(x f64, y f64, cells i32) f64 {
+    const cx = whole(x)
+    const cy = whole(y)
+    var u = x - f64.From(cx)
+    var v = y - f64.From(cy)
+    u = u * u * (3.0 - 2.0 * u)
+    v = v * v * (3.0 - 2.0 * v)
+    const x0 = (cx % cells + cells) % cells
+    const y0 = (cy % cells + cells) % cells
+    const x1 = (x0 + 1) % cells
+    const y1 = (y0 + 1) % cells
+    const top = mix(chance(x0, y0), chance(x1, y0), u)
+    mix(top, mix(chance(x0, y1), chance(x1, y1), u), v)
+}
+
+fn level(value f64) u32 {
+    const result = u32.From(floorOf(clamp(value, 0.0, 1.0) * 255.0)) else { return 0 }
+    result
+}
+
+/// Order of the 16 pixels of a tile in which one color gives way to the next.
+fn tile(x i32, y i32) f64 {
+    const a = (x ^ y) & 1
+    const b = y & 1
+    const c = ((x >> 1) ^ (y >> 1)) & 1
+    const d = (y >> 1) & 1
+    (f64.From(a * 8 + b * 4 + c * 2 + d) + 0.5) / 16.0
+}

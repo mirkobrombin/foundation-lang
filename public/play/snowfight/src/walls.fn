@@ -1,0 +1,224 @@
+package snowfight
+
+/// Six wall pictures of 64 by 96 pixels. Row 0 is the top edge of the wall.
+fn walls(store Store) void {
+    var kind i32 = 0
+    while kind < 6 {
+        var y i32 = 0
+        while y < 96 {
+            var x i32 = 0
+            while x < 64 {
+                const at = slot((kind * 96 + y) * 64 + x)
+                const color = brick(kind, x, y)
+                // SAFETY: The host owns six pictures of 64 by 96 pixels.
+                unsafe { *(store.Walls + at) = color }
+                x += 1
+            }
+            y += 1
+        }
+        kind += 1
+    }
+}
+
+fn brick(kind i32, x i32, y i32) u32 {
+    if kind < 3 return cabin(kind, x, y)
+    if kind == 3 return stall(x, y)
+    if kind == 4 return fort(x, y)
+    stone(x, y)
+}
+
+fn matte(color Tone, x i32, y i32) u32 {
+    const step = 0.05 * (tile(x, y) - 0.5)
+    code(tone(color.r + step, color.g + step, color.b + step), 255)
+}
+
+fn bright(color Tone) u32 { code(color, 254) }
+
+/// Snow that lies on the top of a wall. Returns how much of a pixel it covers.
+fn cap(x i32, deep f64) f64 { deep + 4.0 * sine(f64.From(x) * 0.0982) + 2.5 * sine(f64.From(x) * 0.294 + 1.0) }
+
+fn snow(x i32, y i32, edge f64) u32 {
+    const t = clamp((edge - f64.From(y)) / 9.0, 0.0, 1.0)
+    const fine = 0.06 * chance(x, y)
+    matte(meld(tone(0.60, 0.70, 0.95), tone(0.98, 0.99, 1.0), t + fine), x, y)
+}
+
+fn bulb(x i32) Tone {
+    const kind = x % 4
+    if kind == 0 return tone(1.0, 0.25, 0.28)
+    if kind == 1 return tone(1.0, 0.82, 0.30)
+    if kind == 2 return tone(0.30, 0.95, 0.50)
+    tone(0.35, 0.65, 1.0)
+}
+
+fn cabin(kind i32, x i32, y i32) u32 {
+    const edge = cap(x, 10.0)
+    const row = f64.From(y)
+    if row < edge return snow(x, y, edge)
+    // Icicles
+    const n = x / 5
+    const long = 2.0 + 10.0 * chance(n, 21)
+    const off = magnitude(f64.From(x % 5) - 2.0)
+    if row < edge + long - off * 3.4 && chance(n, 22) > 0.35 {
+        return matte(tone(0.92, 0.97, 1.0) if x % 5 == 1 else tone(0.62, 0.78, 0.98), x, y)
+    }
+    // Party lights on a wire
+    const wire = 25.0 + 3.0 * sine(f64.From(x % 32) * 0.0982)
+    const lampX = x % 8
+    const down = row - wire
+    if lampX >= 3 && lampX <= 5 && down >= 0.0 && down < 4.0 {
+        const color = bulb(x / 8)
+        return bright(tone(1.0, 1.0, 0.92) if lampX == 3 && down < 1.6 else color)
+    }
+    if magnitude(down) < 0.7 return matte(tone(0.07, 0.12, 0.10), x, y)
+    if kind == 1 {
+        const pane = window(x, y)
+        if pane != 0 return pane
+    }
+    if kind == 2 {
+        const leaf = door(x, y)
+        if leaf != 0 return leaf
+    }
+    logs(x, y, edge)
+}
+
+fn logs(x i32, y i32, edge f64) u32 {
+    const row = y % 8
+    const n = y / 8
+    // Log ends cross at the corners of every wall piece.
+    if x < 7 || x > 56 {
+        const cx = f64.From(x) - 3.0 if x < 7 else f64.From(x) - 60.0
+        const cy = f64.From(row) - 3.5
+        const r = root(cx * cx + cy * cy)
+        if r < 3.6 {
+            const ring = 0.12 if whole(r * 1.3) % 2 == 0 else 0.0
+            return matte(tone(0.70 - ring, 0.48 - ring, 0.27 - ring), x, y)
+        }
+        return matte(tone(0.13, 0.08, 0.07), x, y)
+    }
+    if row == 7 return matte(tone(0.10, 0.06, 0.06), x, y)
+    if row == 0 && chance(x / 3, n + 40) > 0.45 return matte(tone(0.80, 0.87, 1.0), x, y)
+    const round = 0.55 + 0.45 * sine((f64.From(row) + 0.8) * 0.42)
+    const grain = 0.80 + 0.30 * cloud(f64.From(x) / 9.0, f64.From(y) * 0.9, 64)
+    const tint = 0.88 + 0.22 * chance(n, 55)
+    var k = round * grain * tint
+    if chance(x / 6 + n * 13, 56) > 0.965 { k = k * 0.6 }
+    const shade = clamp((f64.From(y) - edge) / 14.0, 0.45, 1.0)
+    matte(dim(tone(0.60, 0.36, 0.20), k * shade), x, y)
+}
+
+/// Returns zero outside of the window.
+fn window(x i32, y i32) u32 {
+    if x < 15 || x > 48 || y < 34 || y > 70 return 0
+    if y >= 65 {
+        const soft = 67.0 + 1.5 * sine(f64.From(x) * 0.5)
+        if f64.From(y) < soft return matte(tone(0.94, 0.97, 1.0), x, y)
+        if y > 69 return 0
+        return matte(tone(0.36, 0.20, 0.12), x, y)
+    }
+    if x < 18 || x > 45 || y < 37 || y > 62 {
+        const light = x == 15 || y == 34
+        return matte(tone(0.86, 0.80, 0.72) if light else tone(0.66, 0.58, 0.52), x, y)
+    }
+    if x == 31 || x == 32 || y == 49 || y == 50 return matte(tone(0.55, 0.42, 0.34), x, y)
+    // Curtains, a candle and snow in the corners of the glass
+    const mid = magnitude(f64.From(x) - 31.5)
+    if mid > 13.5 - f64.From(y - 37) * 0.13 && y < 60 {
+        return bright(tone(0.80, 0.18, 0.20) if x % 3 != 0 else tone(0.60, 0.10, 0.14))
+    }
+    if y > 58 && mid > 13.0 - f64.From(62 - y) return matte(tone(0.92, 0.95, 1.0), x, y)
+    if x >= 23 && x <= 25 && y > 54 return bright(tone(0.98, 0.95, 0.86))
+    if x == 24 && y > 51 return bright(tone(1.0, 1.0, 0.85))
+    const glow = 1.0 - 0.030 * magnitude(f64.From(y) - 52.0) - 0.012 * mid
+    bright(tone(1.0 * glow, 0.76 * glow, 0.34 * glow))
+}
+
+/// Returns zero outside of the door.
+fn door(x i32, y i32) u32 {
+    if x < 17 || x > 46 || y < 36 return 0
+    if x < 20 || x > 43 || y < 39 return matte(tone(0.88, 0.84, 0.80) if x == 17 || y == 36 else tone(0.70, 0.64, 0.62), x, y)
+    const dx = f64.From(x) - 31.5
+    const dy = f64.From(y) - 55.0
+    const r = root(dx * dx + dy * dy)
+    if r > 4.6 && r < 9.3 {
+        if chance(x, y + 90) > 0.90 return bright(tone(1.0, 0.25, 0.25))
+        const leaf = chance(x / 2, y / 2 + 70)
+        return matte(tone(0.10 + 0.10 * leaf, 0.36 + 0.26 * leaf, 0.20), x, y)
+    }
+    if y >= 62 && y <= 68 && magnitude(dx) < 5.0 && magnitude(dx) + 1.0 > f64.From(y - 62) * 0.7 {
+        return matte(tone(0.96, 0.80, 0.30), x, y)
+    }
+    const knobX = f64.From(x) - 40.0
+    const knobY = f64.From(y) - 72.0
+    if knobX * knobX + knobY * knobY < 3.2 return bright(tone(1.0, 0.82, 0.38))
+    const plank = (x - 20) % 6
+    const k = 0.72 if plank == 0 else 0.92 + 0.14 * cloud(f64.From(x), f64.From(y) / 7.0, 64)
+    matte(dim(tone(0.70, 0.13, 0.17), k), x, y)
+}
+
+fn stall(x i32, y i32) u32 {
+    const edge = cap(x, 7.0)
+    const row = f64.From(y)
+    if row < edge return snow(x, y, edge)
+    // The awning ends in round flaps.
+    const flap = f64.From(x % 16) - 7.5
+    const end = 25.0 + 0.5 * root(most(0.0, 60.0 - flap * flap)) * 1.15
+    if row < end {
+        const red = (x / 8) % 2 == 0
+        const k = 1.0 - 0.32 * clamp((row - 22.0) / 9.0, 0.0, 1.0)
+        return matte(dim(tone(0.90, 0.16, 0.20) if red else tone(0.97, 0.94, 0.90), k), x, y)
+    }
+    if x < 5 || x > 58 return matte(tone(0.44, 0.27, 0.17) if x != 4 && x != 59 else tone(0.22, 0.13, 0.10), x, y)
+    if y < 52 {
+        // Goods in the light
+        const box = (x - 5) / 9
+        const inX = (x - 5) % 9
+        const top = 52 - 6 - whole(chance(box, 31) * 9.0)
+        if y >= top && inX > 0 {
+            const color = bulb(box + 3)
+            if inX == 4 || y == top + 3 return bright(tone(1.0, 0.93, 0.72))
+            return bright(dim(color, 0.80 if inX < 6 else 0.62))
+        }
+        const lampX = x % 13
+        if y > 33 && y < 37 && lampX > 4 && lampX < 8 return bright(tone(1.0, 0.92, 0.62))
+        const glow = 0.50 - 0.010 * f64.From(y - 30)
+        return bright(tone(0.95 * glow, 0.52 * glow, 0.30 * glow))
+    }
+    if y < 56 return matte(tone(0.76, 0.53, 0.33) if y == 52 else tone(0.52, 0.33, 0.20), x, y)
+    const plank = x % 9
+    if plank == 0 return matte(tone(0.17, 0.10, 0.08), x, y)
+    matte(dim(tone(0.50, 0.30, 0.18), 0.80 + 0.35 * cloud(f64.From(x), row / 8.0, 64)), x, y)
+}
+
+fn fort(x i32, y i32) u32 {
+    const edge = 4.0 + 1.6 * sine(f64.From(x) * 0.196)
+    if f64.From(y) < edge return matte(tone(0.99, 1.0, 1.0), x, y)
+    const row = y / 9
+    const shift = (row % 2) * 8
+    const inX = (x + shift) % 16
+    const inY = y % 9
+    const luck = chance((x + shift) / 16 % 4, row + 10)
+    if inX == 0 || inY == 0 return matte(tone(0.46, 0.57, 0.86), x, y)
+    var k = 0.84 + 0.10 * luck + 0.07 * chance(x, y)
+    if inY == 1 || inX == 1 { k += 0.10 }
+    if inY == 8 || inX == 15 { k -= 0.13 }
+    matte(tone(k * 0.88, k * 0.95, k * 1.06), x, y)
+}
+
+fn stone(x i32, y i32) u32 {
+    const edge = cap(x, 11.0)
+    if f64.From(y) < edge return snow(x, y, edge)
+    const row = y / 11
+    const shift = (row % 2) * 9 + (row % 3) * 3
+    const wide = 16
+    const inX = (x + shift) % wide
+    const inY = y % 11
+    const col = (x + shift) / wide % 4
+    const luck = chance(col, row + 80)
+    if inX == 0 || inY == 0 return matte(tone(0.10, 0.10, 0.17), x, y)
+    if inY == 1 && chance(x / 3, row + 81) > 0.5 return matte(tone(0.86, 0.91, 1.0), x, y)
+    var k = 0.36 + 0.20 * luck + 0.12 * cloud(f64.From(x) / 3.0, f64.From(y) / 3.0, 64)
+    if inX == 1 || inY <= 2 { k += 0.09 }
+    if inX == wide - 1 || inY == 10 { k -= 0.12 }
+    matte(tone(k * 0.96, k * 0.97, k * 1.16), x, y)
+}

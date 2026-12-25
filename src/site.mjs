@@ -47,6 +47,7 @@ export const pages = {
   '/tour/': { description: 'Learn Foundation with editable lessons, compiler diagnostics, and programs you can run with the SDK.', kind: 'CollectionPage' },
   '/examples/': { description: 'Run Foundation examples for state machines, ownership, workflows, and play the Orbital Links 3D game.', kind: 'CollectionPage' },
   '/benchmark/': { description: 'Foundation benchmark results with source code, timings, and comparisons against other toolchains.' },
+  '/snowfight/': { description: 'Happy holidays from Foundation. Play Snowfight, a first-person snowball game written in Foundation, then flip it over and read the code.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
   [verificationPost.path]: { description: verificationPost.description, kind: 'BlogPosting', date: verificationPost.date },
   [javascriptLaunchPost.path]: { description: javascriptLaunchPost.description, kind: 'BlogPosting', date: javascriptLaunchPost.date },

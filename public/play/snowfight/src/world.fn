@@ -1,0 +1,354 @@
+package snowfight
+
+struct Tone {
+    r f64
+    g f64
+    b f64
+}
+
+fn tone(r f64, g f64, b f64) Tone { Tone { r = r g = g b = b } }
+
+fn dim(color Tone, k f64) Tone { tone(color.r * k, color.g * k, color.b * k) }
+
+fn meld(a Tone, b Tone, t f64) Tone { tone(mix(a.r, b.r, t), mix(a.g, b.g, t), mix(a.b, b.b, t)) }
+
+/// Pictures that are made once, when the game starts. The host owns the memory.
+@layout(c)
+struct Store {
+    Pixels *u32
+    Depth *u32
+    Ground *u32
+    Walls *u32
+    Sprites *u32
+    Sky *u32
+    Light *f32
+    Way *i32
+    Timers *f64
+    Roof *f32
+    Far *i32
+    Fade *u32
+    W i32
+    H i32
+}
+
+fn side() i32 { 24 }
+
+/// S stone wall, C cabin, P stall, f snow wall, T tree, L lamp, p pine, g gift, c candy cane.
+fn plan(x i32, y i32) i32 {
+    if x < 0 || y < 0 || x >= side() || y >= side() return 83
+    var result i32 = 46
+    // SAFETY: The text has 24 rows of 24 letters, and both numbers are inside.
+    unsafe {
+        const map = cString("SSSSSSSSSSSSSSSSSSSSSSSSSp.........CCCC.......pSS..CCCC....CCCC.g..ff..SS.gCCCC...cCCCCc...f...SS..CCCC.L.......L......SS....c......g.......CCCSS......ff...........CCCSSp......f.....p....gCCCSS..f...............cCCCSS..f......L....L.......SS.................f....SSCCc..PP.........f..ff.SSCC...PP....T....f...f.SSCC.............g......SSCC..............PP....SS..g...f..L....L.PP...pSS......ff..............SS..................CCC.SS...ff.....fff....cCCC.SS.L..f.g...........CCC.SSp.......cCCCc.L.....g.SS...ff....CCC....ff...LSSp........CCC.....f...pSSSSSSSSSSSSSSSSSSSSSSSSS")
+        result = i32.From(*(map + slot(y * 24 + x)))
+    }
+    result
+}
+
+/// Height of a cell. One is as high as two people at the shoulders.
+fn tall(kind i32) f64 {
+    if kind == 67 return 1.5
+    if kind == 80 return 1.12
+    if kind == 83 return 0.9
+    if kind == 102 return 0.40
+    0.0
+}
+
+/// Things that stand in the way without filling their cell.
+fn girth(kind i32) f64 {
+    if kind == 84 return 0.62
+    if kind == 112 return 0.24
+    if kind == 76 return 0.12
+    if kind == 103 return 0.22
+    if kind == 99 return 0.08
+    0.0
+}
+
+fn bake(store Store) void {
+    walls(store)
+    sprites(store)
+    shine(store)
+    ground(store)
+    roofs(store)
+    sky(store)
+}
+
+/// How high the snow on the roofs lies, eight by eight points in a cell.
+fn roofs(store Store) void {
+    const n = side() * 8
+    var y i32 = 0
+    while y < n {
+        var x i32 = 0
+        while x < n {
+            var lift = 0.0
+            if plan(x / 8, y / 8) == 67 {
+                var gap i32 = 0
+                while gap < 16 && house(x - gap, y) && house(x + gap, y) && house(x, y - gap) && house(x, y + gap) { gap += 1 }
+                lift = 1.44 + 0.062 * f64.From(gap)
+                // A chimney stands on the inner corner.
+                if gap >= 7 && x % 8 >= 2 && x % 8 <= 4 && y % 8 >= 2 && y % 8 <= 4 && chance(x / 8, y / 8 + 900) > 0.55 { lift = 2.45 }
+            }
+            const short = f32.From(floorOf(lift * 4096.0) / 4096.0) else { return }
+            // SAFETY: The host owns 192 by 192 points.
+            unsafe { *(store.Roof + slot(y * n + x)) = short }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn house(x i32, y i32) bool { x >= 0 && y >= 0 && x < side() * 8 && y < side() * 8 && plan(x / 8, y / 8) == 67 }
+
+struct Lamp {
+    x f64
+    y f64
+    color Tone
+    seen bool
+}
+
+/// Lamps, the big tree and the warm windows of the cabins.
+fn lamp(x i32, y i32) Lamp {
+    const kind = plan(x, y)
+    const cx = f64.From(x) + 0.5
+    const cy = f64.From(y) + 0.5
+    if kind == 76 return Lamp { x = cx y = cy color = tone(1.45, 0.86, 0.36) seen = true }
+    if kind == 84 return Lamp { x = cx y = cy color = tone(1.55, 1.02, 0.62) seen = true }
+    if kind == 80 && plan(x + 1, y) == 80 && plan(x, y + 1) != 80 {
+        return Lamp { x = cx + 0.5 y = cy + 0.72 color = tone(0.95, 0.40, 0.26) seen = true }
+    }
+    if kind == 67 && plan(x, y + 1) == 46 && (x + y) % 2 == 0 {
+        return Lamp { x = cx y = cy + 0.72 color = tone(0.80, 0.52, 0.20) seen = true }
+    }
+    Lamp { x = cx y = cy color = tone(0.0, 0.0, 0.0) seen = false }
+}
+
+fn clear(x0 f64, y0 f64, x1 f64, y1 f64, above f64) bool {
+    const dx = x1 - x0
+    const dy = y1 - y0
+    const count = whole(root(dx * dx + dy * dy) * 9.0) + 1
+    var i i32 = 1
+    while i < count {
+        const t = f64.From(i) / f64.From(count)
+        if tall(plan(whole(x0 + dx * t), whole(y0 + dy * t))) >= above return false
+        i += 1
+    }
+    true
+}
+
+/// Light on the snow, eight by eight points in a cell, with the shadows of the houses.
+fn shine(store Store) void {
+    const n = side() * 8
+    var y i32 = 0
+    while y < n {
+        var x i32 = 0
+        while x < n {
+            const at = slot((y * n + x) * 3)
+            // SAFETY: The host owns 192 by 192 points of three numbers.
+            unsafe {
+                *(store.Light + at) = 0.300
+                *(store.Light + at + 1) = 0.375
+                *(store.Light + at + 2) = 0.640
+            }
+            x += 1
+        }
+        y += 1
+    }
+    var cy i32 = 0
+    while cy < side() {
+        var cx i32 = 0
+        while cx < side() {
+            const one = lamp(cx, cy)
+            if one.seen { spread(store, one) }
+            cx += 1
+        }
+        cy += 1
+    }
+}
+
+fn spread(store Store, one Lamp) void {
+    const n = side() * 8
+    const reach = 5.4
+    var y = high(0, whole((one.y - reach) * 8.0))
+    const lastY = low(n, whole((one.y + reach) * 8.0))
+    while y < lastY {
+        const py = (f64.From(y) + 0.5) / 8.0
+        var x = high(0, whole((one.x - reach) * 8.0))
+        const lastX = low(n, whole((one.x + reach) * 8.0))
+        while x < lastX {
+            const px = (f64.From(x) + 0.5) / 8.0
+            const far = root((px - one.x) * (px - one.x) + (py - one.y) * (py - one.y))
+            if far < reach && tall(plan(whole(px), whole(py))) < 0.8 {
+                if clear(one.x, one.y, px, py, 0.8) {
+                    const fade = 1.0 - far / reach
+                    const k = fade * fade / (0.55 + 0.22 * far * far)
+                    const at = slot((y * n + x) * 3)
+                    // SAFETY: x and y are inside the 192 by 192 points.
+                    unsafe {
+                        raise(store.Light + at, one.color.r * k)
+                        raise(store.Light + at + 1, one.color.g * k)
+                        raise(store.Light + at + 2, one.color.b * k)
+                    }
+                }
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn raise(at *f32, more f64) void {
+    // SAFETY: The caller names one number of the light.
+    unsafe {
+        const sum = f64.From(*at) + more
+        const short = f32.From(floorOf(sum * 4096.0) / 4096.0) else { return }
+        *at = short
+    }
+}
+
+/// Light at a place, mixed from the four points around it.
+fn lit(store Store, x f64, y f64) Tone {
+    const n = side() * 8
+    const u = clamp(x * 8.0 - 0.5, 0.0, f64.From(n) - 1.01)
+    const v = clamp(y * 8.0 - 0.5, 0.0, f64.From(n) - 1.01)
+    const cx = whole(u)
+    const cy = whole(v)
+    const a = point(store, cx, cy)
+    const b = point(store, cx + 1, cy)
+    const c = point(store, cx, cy + 1)
+    const d = point(store, cx + 1, cy + 1)
+    meld(meld(a, b, u - f64.From(cx)), meld(c, d, u - f64.From(cx)), v - f64.From(cy))
+}
+
+fn point(store Store, x i32, y i32) Tone {
+    const at = slot((y * side() * 8 + x) * 3)
+    // SAFETY: The caller keeps x and y below 192.
+    unsafe { return tone(f64.From(*(store.Light + at)), f64.From(*(store.Light + at + 1)), f64.From(*(store.Light + at + 2))) }
+    tone(0.0, 0.0, 0.0)
+}
+
+fn code(color Tone, mark u32) u32 { (mark << 24) | (level(color.b) << 16) | (level(color.g) << 8) | level(color.r) }
+
+/// The snow with its paths, tracks and light, 32 by 32 pixels in a cell.
+fn ground(store Store) void {
+    const n = side() * 32
+    var y i32 = 0
+    while y < n {
+        var x i32 = 0
+        while x < n {
+            const u = f64.From(x) / 32.0
+            const v = f64.From(y) / 32.0
+            const wide = cloud(u * 1.5, v * 1.5, 36)
+            const fine = cloud(u * 8.0, v * 8.0, 192)
+            const grain = chance(x, y)
+            var color = meld(tone(0.66, 0.76, 0.94), tone(0.97, 0.98, 1.0), 0.45 * wide + 0.35 * fine + 0.2 * grain)
+            if grain > 0.985 { color = tone(1.0, 1.0, 1.0) }
+            // A ring around the tree and two ways that cross.
+            const dx = u - 12.5
+            const dy = v - 12.5
+            const ring = magnitude(root(dx * dx + dy * dy) - 2.6)
+            const bend = 0.9 * sine(v * 0.7)
+            const cross = least(magnitude(dx + bend), magnitude(dy + 0.8 * sine(u * 0.6)))
+            const path = least(ring, cross) + (wide - 0.5) * 0.7
+            if path < 0.62 { color = stones(x, y, color, clamp((0.62 - path) * 3.0, 0.0, 1.0), fine) }
+            const near = corner(u, v)
+            color = dim(color, 0.62 + 0.38 * near)
+            const light = lit(store, u, v)
+            const step = 0.045 * (tile(x, y) - 0.5)
+            const at = slot(y * n + x)
+            // SAFETY: The host owns 768 by 768 pixels.
+            unsafe { *(store.Ground + at) = code(tone(color.r * light.r + step, color.g * light.g + step, color.b * light.b + step), 255) }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn stones(x i32, y i32, snow Tone, much f64, fine f64) Tone {
+    const row = y / 8
+    const shift = (row % 2) * 5
+    const col = (x + shift) / 10
+    const inX = (x + shift) % 10
+    const inY = y % 8
+    const luck = chance(col, row + 3000)
+    if inX == 0 || inY == 0 return meld(snow, tone(0.30, 0.30, 0.40), 0.55 * much)
+    var shade = 0.40 + 0.20 * luck
+    if inY == 1 || inX == 1 { shade += 0.12 }
+    if inY == 7 || inX == 9 { shade -= 0.10 }
+    const rock = tone(shade * 1.02, shade * 0.97, shade * 1.06)
+    const left = clamp(much * 1.5 - fine * 0.9 - luck * 0.35, 0.0, 1.0)
+    meld(snow, rock, 1.0 if left > 0.42 else left * 0.5)
+}
+
+/// Goes to zero where the snow meets a wall.
+fn corner(u f64, v f64) f64 {
+    const cx = whole(u)
+    const cy = whole(v)
+    const x = u - f64.From(cx)
+    const y = v - f64.From(cy)
+    var gap = 1.0
+    if tall(plan(cx - 1, cy)) > 0.0 { gap = least(gap, x * 3.0) }
+    if tall(plan(cx + 1, cy)) > 0.0 { gap = least(gap, (1.0 - x) * 3.0) }
+    if tall(plan(cx, cy - 1)) > 0.0 { gap = least(gap, y * 3.0) }
+    if tall(plan(cx, cy + 1)) > 0.0 { gap = least(gap, (1.0 - y) * 3.0) }
+    clamp(gap, 0.0, 1.0)
+}
+
+/// The night around the village: 2048 by 512 pixels, the horizon is row 416.
+fn sky(store Store) void {
+    var x i32 = 0
+    while x < 2048 {
+        const col = f64.From(x) * 0.5
+        const u = col / 1024.0
+        const far = 208.0 - 20.0 - 72.0 * cloud(u * 9.0, 3.0, 9) * (0.45 + 0.55 * cloud(u * 31.0, 9.0, 31)) - 10.0 * cloud(u * 90.0, 14.0, 90)
+        const near = 208.0 - 9.0 - 21.0 * cloud(u * 13.0, 40.0, 13)
+        const tree = near - 9.0 * magnitude(part(u * 128.0 + 0.5) * 2.0 - 1.0) * (0.5 + chance(x / 16, 77)) - 3.0 * chance(x, 78)
+        const wave = 112.0 + 17.0 * sine(u * 12.566) + 9.0 * sine(u * 37.7 + 1.0) + 4.0 * sine(u * 100.5)
+        const streak = 0.45 + 0.55 * cloud(u * 260.0, 71.0, 260)
+        const veil = 0.35 + 0.65 * cloud(u * 44.0, 60.0, 44)
+        var y i32 = 0
+        while y < 512 {
+            const row = f64.From(y) * 0.5
+            const lift = clamp(row / 208.0, 0.0, 1.0)
+            var color = meld(tone(0.028, 0.035, 0.120), tone(0.135, 0.170, 0.390), lift * lift)
+            const luck = chance(x, y + 5000)
+            if luck > 0.9984 && lift < 0.85 { color = tone(0.95, 0.95, 1.0) }
+            if luck < 0.0022 && lift < 0.85 { color = tone(0.42, 0.47, 0.75) }
+            // Northern lights hang down from a wavy line, in folds.
+            const under = wave - row
+            if under > -5.0 && under < 74.0 {
+                const foot = clamp((under + 5.0) / 9.0, 0.0, 1.0)
+                const fall = 1.0 - clamp(under, 0.0, 74.0) / 74.0
+                const k = foot * fall * (0.25 + 0.75 * veil * streak) * 0.92
+                color = tone(color.r + 0.06 * k + 0.42 * k * (1.0 - fall), color.g + 0.80 * k * fall, color.b + 0.40 * k + 0.16 * k * (1.0 - fall))
+            }
+            const mx = col - 250.0
+            const my = row - 88.0
+            const moon = root(mx * mx + my * my)
+            if moon < 60.0 { color = meld(color, tone(0.62, 0.68, 0.95), 0.34 * (1.0 - moon / 60.0) * (1.0 - moon / 60.0)) }
+            if moon < 15.5 {
+                const crater = cloud(col / 5.0, row / 5.0, 400)
+                const edge = 0.88 if mx + my > 13.0 else 1.0
+                color = dim(tone(1.0, 0.97, 0.86), edge * (0.86 if crater > 0.62 else 1.0))
+            }
+            if row > far {
+                // Ridges run down from the tops, light on the side of the moon.
+                const bend = 2.2 * cloud(col / 7.0, row / 7.0, 512)
+                const rib = cloud(u * 62.0 + (row - far) / 26.0 + bend * 0.25, 9.0, 62) - cloud(u * 62.0 + (row - far) / 26.0 + bend * 0.25 + 0.35, 9.0, 62)
+                const rock = cloud(col / 3.0 + row / 5.0, row / 2.5, 512)
+                const below = (row - far) / 62.0
+                const lighted = rib + (rock - 0.5) * 0.18 > 0.0
+                color = tone(0.46, 0.53, 0.80) if lighted else tone(0.27, 0.32, 0.58)
+                if rock + below * 0.75 > 0.86 { color = tone(0.20, 0.23, 0.44) if lighted else tone(0.125, 0.145, 0.315) }
+                color = meld(color, tone(0.13, 0.17, 0.38), clamp(below * 0.55, 0.0, 0.7))
+            }
+            if row > tree { color = tone(0.045, 0.080, 0.150) if chance(x, y) > 0.25 else tone(0.090, 0.150, 0.240) }
+            if row > near + 6.0 { color = tone(0.20, 0.25, 0.46) }
+            const step = 0.030 * (tile(x, y) - 0.5)
+            const at = slot(y * 2048 + x)
+            // SAFETY: The host owns 2048 by 512 pixels.
+            unsafe { *(store.Sky + at) = code(tone(color.r + step, color.g + step, color.b + step), 255) }
+            y += 1
+        }
+        x += 1
+    }
+}

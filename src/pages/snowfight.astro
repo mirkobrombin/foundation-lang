@@ -1,0 +1,129 @@
+---
+import { readFileSync } from 'node:fs';
+import CodeFileMark from '../components/CodeFileMark.astro';
+import CodeFrame from '../components/CodeFrame.astro';
+import Document from '../layouts/Document.astro';
+
+const files = ['play', 'view', 'world', 'walls', 'sprites', 'number', 'native'].map((name) => ({
+    id: 'snow-' + name,
+    name: name + '.fn',
+    code: readFileSync('public/play/snowfight/src/' + name + '.fn', 'utf8').trimEnd()
+}));
+const lines = Math.floor(files.reduce((sum, file) => sum + file.code.split('\n').length, 0) / 100) * 100;
+const share = 'https://x.com/intent/post?text=' + encodeURIComponent('I am building this with Foundation 👇\n\n#FoundationLang\n');
+---
+<Document title="Happy holidays from Foundation | Foundation Lang" path="/snowfight/" bodyClass="holiday">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="winter">
+    <canvas class="snowfall" aria-hidden="true"></canvas>
+    <section class="greeting">
+        <h1>Happy holidays</h1>
+        <p>We built a little village for you. Then the snowmen took it.</p>
+    </section>
+    <section class="stage" aria-label="Snowfight">
+        <div class="flip" data-side="game">
+            <div class="side front">
+                <picture><source media="(max-width: 48rem)" srcset="/play/snowfight/card-tall.png"><img src="/play/snowfight/card.png" width="1200" height="630" alt="A pixel art village at night: a lit Christmas tree, log cabins, and snowmen waiting around it."></picture>
+                <a class="pixel-button play" href="/play/snowfight/">Play</a>
+            </div>
+            <div class="side back" inert>
+                <CodeFrame class="game-code">
+                    <div class="file-list code-frame-bar">
+                        {files.map((file, index) => <button type="button" aria-controls={file.id} aria-pressed={String(index === 0)}><CodeFileMark name={file.name} />{file.name}</button>)}
+                    </div>
+                    {files.map((file, index) => <pre id={file.id} tabindex="0" hidden={index !== 0}><code>{file.code}</code></pre>)}
+                </CodeFrame>
+            </div>
+        </div>
+        <div class="controls">
+            <button type="button" class="pixel-button turn" aria-pressed="false">See the code</button>
+            <a class="pixel-button calm" href="/play/snowfight/">Fullscreen</a>
+        </div>
+        <p class="note">{lines.toLocaleString('en-US')} lines of Foundation draw every wall, snowman and snowflake, compiled to WebAssembly. The game has no engine and no image files.</p>
+    </section>
+    <section class="invite">
+        <h2>And you, what will you build?</h2>
+        <p>A game, a tool, the thing you have been putting off since last January. Pick it up, write it in Foundation, and show us.</p>
+        <div class="controls">
+            <a class="pixel-button" href="/getting-started/">Start building</a>
+            <a class="pixel-button calm" href="/tour/">Take the Tour</a>
+            <a class="pixel-button calm" href={share}>Show us yours</a>
+        </div>
+        <p class="note">Want to start from this one? <a href="https://github.com/mirkobrombin/foundation-lang/tree/website/public/play/snowfight">Take the source</a> and change the village.</p>
+    </section>
+</main>
+<script>
+    import '../snowfight/page.js';
+</script>
+</Document>
+<style>
+    @font-face { font-family: "Snow Pixel"; src: url(/play/snowfight/pixel.ttf); font-display: swap; }
+    main.winter {
+        position: relative;
+        isolation: isolate;
+        overflow: hidden;
+        box-sizing: border-box;
+        width: 100% !important;
+        max-width: none !important;
+        margin: 0 !important;
+        padding: clamp(2.5rem, 7vw, 5.5rem) var(--gutter) 12rem !important;
+        color: #dfe6ff;
+        background: linear-gradient(#0a0d22, #151b42 38%, #2b3873 78%, #4a5aa0);
+        text-align: center;
+        --heading: #fff;
+    }
+    .snowfall { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; image-rendering: pixelated; pointer-events: none; }
+    h1, h2, .pixel-button { font-family: "Snow Pixel", var(--mono); font-weight: 400; letter-spacing: 0; text-transform: none; }
+    h1 {
+        max-width: none;
+        margin: 0;
+        color: #fff;
+        font-size: clamp(2.6rem, 8.4vw, 8rem);
+        line-height: 1.12;
+        text-shadow: 0 .125em 0 #c8243c, .125em .125em 0 #c8243c, 0 .25em 0 #0a0d22, .125em .25em 0 #0a0d22;
+    }
+    h2 { max-width: none; margin: 0; color: #fff; font-size: clamp(1.7rem, 4.1vw, 3.3rem); line-height: 1.2; text-shadow: .08em .08em 0 #0a0d22; }
+    .greeting p, .invite > p:not(.note) { max-width: 46ch; margin: 1.6rem auto 0; color: #dfe6ff; font-size: clamp(1.1rem, 2.2vw, 1.4rem); }
+    .stage { max-width: 70rem; margin: clamp(2rem, 5vw, 3.5rem) auto 0; perspective: 2200px; }
+    .flip { position: relative; aspect-ratio: 1200 / 630; transform-style: preserve-3d; transition: transform .8s cubic-bezier(.3, .8, .3, 1); }
+    .flip[data-side="code"] { transform: rotateY(180deg); }
+    .side { position: absolute; inset: 0; backface-visibility: hidden; border: 4px solid #0a0d22; box-shadow: 0 0 0 4px #f6f9ff, 0 14px 0 4px #0a0d2280; background: #0a0d22; }
+    .front img, .front :global(iframe) { display: block; width: 100%; height: 100%; border: 0; object-fit: cover; image-rendering: pixelated; }
+    .front .play { position: absolute; left: 50%; bottom: 9%; translate: -50% 0; font-size: clamp(1.3rem, 3vw, 2rem); }
+    .back { transform: rotateY(180deg); text-align: left; }
+    .back :global(.game-code) { display: flex; flex-direction: column; height: 100%; border: 0; border-radius: 0; }
+    .back :global(.file-list) { flex: none; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    .back :global(.file-list button) { flex: none; }
+    .back :global(pre) { flex: 1; min-height: 0; font-size: .88rem; line-height: 1.65; }
+    .back :global(pre[hidden]) { display: none; }
+    .controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 1.1rem; margin-top: 2.6rem; }
+    .pixel-button {
+        padding: .85em 1.1em .72em;
+        border: 0;
+        border-radius: 0;
+        color: #fff;
+        background: #c8243c;
+        box-shadow: 0 6px 0 #7d1228, 0 0 0 3px #0a0d22, 0 9px 0 0 #0a0d22;
+        font-size: 1.25rem;
+        line-height: 1;
+        text-decoration: none;
+        cursor: pointer;
+    }
+    .pixel-button.calm { background: #33407e; box-shadow: 0 6px 0 #1e2752, 0 0 0 3px #0a0d22, 0 9px 0 0 #0a0d22; }
+    .pixel-button:hover { filter: brightness(1.15); }
+    .pixel-button:active { translate: 0 3px; }
+    .front .play:active { translate: -50% 3px; }
+    .pixel-button:focus-visible { outline: 3px solid #ffd75e; outline-offset: 5px; }
+    .note { max-width: 58ch; margin: 2rem auto 0; color: #dfe6ff; }
+    .note a { color: #fff; }
+    .invite { margin-top: clamp(4rem, 9vw, 7rem); }
+    @media (max-width: 48rem) {
+        .flip { aspect-ratio: 4 / 5; }
+        .stage { perspective: 1200px; }
+        .back :global(pre) { font-size: .76rem; padding: 1rem; }
+    }
+    @media (prefers-reduced-motion: reduce) { .flip { transition: none; } }
+</style>

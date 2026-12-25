@@ -1,0 +1,351 @@
+package snowfight
+
+/// Every picture has room for 192 by 192 pixels. Alpha 254 marks a pixel that shines by itself.
+fn sheet() i32 { 192 * 192 }
+
+fn dot(store Store, id i32, x i32, y i32, color u32) void {
+    if x < 0 || y < 0 || x >= 192 || y >= 192 return
+    const at = slot(id * sheet() + y * 192 + x)
+    // SAFETY: x and y were checked, and the caller names a picture that the host owns.
+    unsafe { *(store.Sprites + at) = color }
+}
+
+/// A solid with two round ends, lit from the upper left. Equal ends give a ball.
+fn blob(store Store, id i32, x0 f64, y0 f64, r0 f64, x1 f64, y1 f64, r1 f64, color Tone, mark u32) void {
+    const dx = x1 - x0
+    const dy = y1 - y0
+    const long = dx * dx + dy * dy
+    const big = most(r0, r1)
+    var y = whole(least(y0, y1) - big)
+    const lastY = whole(most(y0, y1) + big) + 1
+    const firstX = whole(least(x0, x1) - big)
+    const lastX = whole(most(x0, x1) + big) + 1
+    while y <= lastY {
+        var x = firstX
+        while x <= lastX {
+            const px = f64.From(x) + 0.5
+            const py = f64.From(y) + 0.5
+            var t = 0.0
+            if long > 0.0 { t = clamp(((px - x0) * dx + (py - y0) * dy) / long, 0.0, 1.0) }
+            const r = mix(r0, r1, t)
+            const u = (px - mix(x0, x1, t)) / r
+            const v = (py - mix(y0, y1, t)) / r
+            const d = u * u + v * v
+            if d <= 1.0 {
+                const front = root(1.0 - d)
+                var light = 0.36 + 0.72 * most(0.0, -0.50 * u - 0.62 * v + 0.60 * front)
+                // Cold light comes back from the snow on the shadow side.
+                const back = most(0.0, 0.55 * u + 0.45 * v - 0.30) * 0.45
+                const steps = 7.0
+                light = floorOf(light * steps + tile(x, y) * 0.85) / steps
+                var k = tone(color.r * light + 0.10 * back, color.g * light + 0.16 * back, color.b * light + 0.34 * back)
+                const edge = 1.0 - 1.25 / r
+                if r > 3.0 && edge > 0.0 && d > edge * edge { k = tone(k.r * 0.42, k.g * 0.42, k.b * 0.58) }
+                if mark == 254 { k = dim(color, 0.80 + 0.35 * front) }
+                dot(store, id, x, y, code(k, mark))
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn ball(store Store, id i32, x f64, y f64, r f64, color Tone) void { blob(store, id, x, y, r, x, y, r, color, 255) }
+
+fn star(store Store, id i32, x f64, y f64, r f64, color Tone) void { blob(store, id, x, y, r, x, y, r, color, 254) }
+
+fn rod(store Store, id i32, x0 f64, y0 f64, x1 f64, y1 f64, r f64, color Tone) void {
+    blob(store, id, x0, y0, r, x1, y1, r, color, 255)
+}
+
+/// A drum with flat ends, for hats, posts and boxes.
+fn slab(store Store, id i32, x0 i32, y0 i32, x1 i32, y1 i32, color Tone) void {
+    var y = y0
+    while y < y1 {
+        var x = x0
+        while x < x1 {
+            const u = (f64.From(x - x0) + 0.5) / f64.From(x1 - x0)
+            var k = 1.06 - 0.72 * u * u
+            if y == y0 { k += 0.22 }
+            if y == y1 - 1 || x == x1 - 1 || x == x0 { k = k * 0.55 }
+            k = floorOf(k * 7.0 + tile(x, y) * 0.8) / 7.0
+            dot(store, id, x, y, code(dim(color, k), 255))
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn sprites(store Store) void {
+    var kind i32 = 0
+    while kind < 3 {
+        var pose i32 = 0
+        while pose < 4 {
+            snowman(store, kind * 4 + pose, kind, pose)
+            pose += 1
+        }
+        kind += 1
+    }
+    greatTree(store, 12)
+    pine(store, 13)
+    post(store, 14)
+    gift(store, 15, tone(0.88, 0.16, 0.22), tone(1.0, 0.86, 0.38))
+    cane(store, 16)
+    ball(store, 17, 16.0, 16.0, 14.0, tone(1.0, 1.04, 1.12))
+    ball(store, 17, 11.0, 10.0, 3.0, tone(1.3, 1.3, 1.35))
+    cocoa(store, 18)
+    hand(store, 19, true)
+    hand(store, 20, false)
+}
+
+/// 64 by 80 pixels. Pose 0 stands, 1 aims, 2 throws and 3 is hit.
+fn snowman(store Store, id i32, kind i32, pose i32) void {
+    const white = tone(1.02, 1.06, 1.14)
+    const wood = tone(0.42, 0.25, 0.16)
+    var cloth = tone(0.86, 0.15, 0.20)
+    if kind == 1 { cloth = tone(0.16, 0.62, 0.36) }
+    if kind == 2 { cloth = tone(0.50, 0.22, 0.72) }
+    const lean = 3.0 if pose == 3 else (-2.0 if pose == 1 else (2.5 if pose == 2 else 0.0))
+    const hx = 32.0 + lean
+    // Arm behind the body
+    rod(store, id, 19.0, 45.0, 7.0, 37.0 if pose != 3 else 29.0, 1.7, wood)
+    rod(store, id, 9.0, 38.0, 5.0, 33.0, 1.1, wood)
+    rod(store, id, 9.0, 38.0, 4.0, 40.0, 1.1, wood)
+    ball(store, id, 32.0, 63.0, 16.5, white)
+    ball(store, id, 32.0 + lean * 0.5, 43.0, 13.0, white)
+    ball(store, id, hx, 24.5, 10.6, white)
+    // Buttons
+    ball(store, id, 31.0 + lean * 0.5, 43.0, 1.7, tone(0.16, 0.15, 0.22))
+    ball(store, id, 31.0 + lean * 0.4, 49.0, 1.7, tone(0.16, 0.15, 0.22))
+    ball(store, id, 31.0, 60.0, 1.9, tone(0.16, 0.15, 0.22))
+    // Scarf
+    blob(store, id, hx - 9.0, 33.5, 3.0, hx + 9.0, 33.5, 3.0, cloth, 255)
+    rod(store, id, hx + 6.0, 35.0, hx + 10.0, 47.0, 2.8, cloth)
+    rod(store, id, hx + 9.0, 44.0, hx + 10.0, 48.0, 2.4, tone(0.98, 0.93, 0.84))
+    // Angry eyes with coal brows
+    const coal = tone(0.13, 0.12, 0.19)
+    if pose == 3 {
+        rod(store, id, hx - 6.5, 20.0, hx - 2.5, 24.0, 0.9, coal)
+        rod(store, id, hx - 6.5, 24.0, hx - 2.5, 20.0, 0.9, coal)
+        rod(store, id, hx + 2.5, 20.0, hx + 6.5, 24.0, 0.9, coal)
+        rod(store, id, hx + 2.5, 24.0, hx + 6.5, 20.0, 0.9, coal)
+        ball(store, id, hx, 30.0, 2.4, coal)
+    } else {
+        ball(store, id, hx - 4.5, 22.5, 2.3, coal)
+        ball(store, id, hx + 4.5, 22.5, 2.3, coal)
+        star(store, id, hx - 4.0, 22.5, 1.0, tone(1.0, 0.62, 0.18))
+        star(store, id, hx + 4.0, 22.5, 1.0, tone(1.0, 0.62, 0.18))
+        rod(store, id, hx - 8.0, 17.6, hx - 2.4, 20.4, 0.9, coal)
+        rod(store, id, hx + 2.4, 20.4, hx + 8.0, 17.6, 0.9, coal)
+        var i i32 = 0
+        while i < 5 {
+            const u = f64.From(i) - 2.0
+            ball(store, id, hx + u * 2.3, 31.2 - u * u * 0.0 - 1.1 * (2.0 - magnitude(u)) * 0.5, 0.9, coal)
+            i += 1
+        }
+    }
+    blob(store, id, hx, 26.0, 2.5, hx + 5.5, 28.0, 0.9, tone(1.05, 0.52, 0.14), 255)
+    hat(store, id, kind, hx, cloth)
+    if pose == 1 {
+        rod(store, id, 44.0, 43.0, 55.0, 24.0, 1.8, wood)
+        ball(store, id, 56.0, 19.0, 5.4, white)
+    }
+    if pose == 2 {
+        rod(store, id, 45.0, 44.0, 58.0, 50.0, 1.8, wood)
+        rod(store, id, 56.0, 49.0, 61.0, 47.0, 1.1, wood)
+        rod(store, id, 56.0, 49.0, 60.0, 54.0, 1.1, wood)
+    }
+    if pose == 0 || pose == 3 {
+        rod(store, id, 45.0, 45.0, 57.0, 37.0 if pose == 0 else 28.0, 1.7, wood)
+        rod(store, id, 55.0, 38.0, 60.0, 34.0, 1.1, wood)
+        rod(store, id, 55.0, 38.0, 60.0, 41.0, 1.1, wood)
+    }
+}
+
+fn hat(store Store, id i32, kind i32, x f64, cloth Tone) void {
+    const c = whole(x)
+    if kind == 0 {
+        // Santa hat
+        const fur = tone(1.05, 1.04, 1.04)
+        blob(store, id, x, 13.0, 8.0, x + 8.0, 5.5, 4.0, cloth, 255)
+        blob(store, id, x + 8.0, 5.5, 4.0, x + 14.0, 11.0, 2.2, cloth, 255)
+        ball(store, id, x + 15.0, 13.0, 3.1, fur)
+        rod(store, id, x - 9.0, 16.0, x + 9.0, 16.0, 2.7, fur)
+        return
+    }
+    if kind == 1 {
+        // Knitted cap
+        ball(store, id, x, 13.5, 9.6, cloth)
+        rod(store, id, x - 8.0, 11.0, x + 8.0, 11.0, 1.2, tone(1.0, 0.92, 0.70))
+        rod(store, id, x - 9.0, 16.2, x + 9.0, 16.2, 2.4, dim(cloth, 1.25))
+        ball(store, id, x, 3.4, 3.2, tone(1.05, 1.02, 0.96))
+        return
+    }
+    // Top hat
+    slab(store, id, c - 8, 0, c + 8, 14, tone(0.22, 0.19, 0.31))
+    slab(store, id, c - 8, 10, c + 8, 14, cloth)
+    slab(store, id, c - 13, 14, c + 13, 17, tone(0.25, 0.22, 0.35))
+}
+
+/// The tree in the middle of the village, 128 by 192 pixels.
+fn greatTree(store Store, id i32) void {
+    slab(store, id, 56, 164, 72, 190, tone(0.42, 0.26, 0.17))
+    var tier i32 = 6
+    while tier >= 0 {
+        branches(store, id, 64, 14 + tier * 22, 40, 12 + tier * 8, tier)
+        tier -= 1
+    }
+    var i i32 = 0
+    while i < 74 {
+        const t = root(chance(i, 301))
+        const y = 26.0 + t * 138.0
+        const half = 5.0 + (y - 22.0) * 0.36
+        const x = 64.0 + (chance(i, 302) * 2.0 - 1.0) * half * 0.84
+        const color = bulb(i)
+        if i % 3 == 0 {
+            ball(store, id, x, y, 3.3, dim(color, 1.05))
+            star(store, id, x - 1.0, y - 1.0, 0.9, tone(1.0, 1.0, 1.0))
+        } else {
+            star(store, id, x, y, 1.6, color)
+        }
+        i += 1
+    }
+    const gold = tone(1.0, 0.86, 0.36)
+    var arm i32 = 0
+    while arm < 5 {
+        const angle = f64.From(arm) * 1.2566 - 1.5708
+        blob(store, id, 64.0, 13.0, 3.6, 64.0 + 11.0 * cosine(angle), 13.0 + 11.0 * sine(angle), 0.8, gold, 254)
+        arm += 1
+    }
+    star(store, id, 64.0, 13.0, 3.4, tone(1.0, 0.98, 0.80))
+}
+
+/// One skirt of needles with snow on its upper side.
+fn branches(store Store, id i32, x i32, y i32, length i32, half i32, seed i32) void {
+    var row i32 = 0
+    while row < length {
+        const t = f64.From(row) / f64.From(length)
+        const wide = f64.From(half) * (0.16 + 0.84 * t)
+        var col = -half - 3
+        while col <= half + 3 {
+            const u = f64.From(col)
+            const fringe = 3.6 * chance(col + 200, row / 3 + seed * 40) - 1.4
+            const lower = f64.From(length) - 6.0 * magnitude(part((u + f64.From(seed) * 3.0) / 9.0) * 2.0 - 1.0) - u * u / f64.From(half * half) * 5.0
+            if magnitude(u) < wide + fringe && f64.From(row) < lower {
+                const tuft = cloud((u + 300.0) / 3.0, f64.From(row + seed * 50) / 4.0, 900)
+                var k = 0.34 + 0.62 * tuft - 0.22 * u / most(wide, 1.0)
+                k = k * (1.06 - 0.45 * t * t)
+                if f64.From(row) > lower - 2.5 { k = k * 0.5 }
+                k = floorOf(k * 7.0 + tile(col + 200, row) * 0.9) / 7.0
+                var color = tone(0.14 * k + 0.02, 0.56 * k + 0.02, 0.33 * k + 0.06)
+                const load = cloud((u + 300.0) / 7.0, f64.From(row + seed * 31) / 5.0, 900)
+                if load - 0.35 * t > 0.42 && tuft > 0.36 {
+                    color = tone(0.93, 0.97, 1.0) if u < wide * 0.25 else tone(0.64, 0.75, 0.97)
+                }
+                dot(store, id, x + col, y + row, code(color, 255))
+            }
+            col += 1
+        }
+        row += 1
+    }
+}
+
+/// 64 by 112 pixels
+fn pine(store Store, id i32) void {
+    slab(store, id, 28, 96, 36, 111, tone(0.40, 0.25, 0.17))
+    var tier i32 = 4
+    while tier >= 0 {
+        branches(store, id, 32, 2 + tier * 17, 32, 9 + tier * 4, tier + 11)
+        tier -= 1
+    }
+}
+
+/// 32 by 112 pixels
+fn post(store Store, id i32) void {
+    const iron = tone(0.24, 0.26, 0.36)
+    slab(store, id, 14, 26, 18, 110, iron)
+    slab(store, id, 11, 100, 21, 111, iron)
+    slab(store, id, 9, 24, 23, 27, iron)
+    star(store, id, 16.0, 16.0, 6.6, tone(1.0, 0.84, 0.46))
+    star(store, id, 16.0, 16.0, 3.4, tone(1.0, 0.98, 0.84))
+    slab(store, id, 8, 8, 10, 25, iron)
+    slab(store, id, 22, 8, 24, 25, iron)
+    blob(store, id, 8.0, 8.0, 2.6, 24.0, 8.0, 2.6, tone(1.0, 1.04, 1.1), 255)
+    ball(store, id, 16.0, 5.5, 4.0, tone(1.0, 1.04, 1.1))
+    var i i32 = 0
+    while i < 9 {
+        const angle = f64.From(i) * 0.698
+        ball(store, id, 16.0 + 6.0 * cosine(angle), 42.0 + 6.0 * sine(angle), 2.5, tone(0.18, 0.60, 0.32))
+        i += 1
+    }
+    blob(store, id, 16.0, 49.0, 1.2, 11.0, 53.0, 2.4, tone(0.90, 0.16, 0.22), 255)
+    blob(store, id, 16.0, 49.0, 1.2, 21.0, 53.0, 2.4, tone(0.90, 0.16, 0.22), 255)
+}
+
+/// 48 by 48 pixels
+fn gift(store Store, id i32, paper Tone, ribbon Tone) void {
+    slab(store, id, 5, 18, 43, 47, paper)
+    slab(store, id, 3, 13, 45, 21, dim(paper, 1.18))
+    slab(store, id, 20, 13, 28, 47, ribbon)
+    blob(store, id, 24.0, 12.0, 1.6, 14.0, 6.0, 4.4, ribbon, 255)
+    blob(store, id, 24.0, 12.0, 1.6, 34.0, 6.0, 4.4, ribbon, 255)
+    ball(store, id, 24.0, 12.0, 3.0, dim(ribbon, 0.9))
+    rod(store, id, 5.0, 13.0, 17.0, 13.0, 2.0, tone(1.0, 1.04, 1.1))
+}
+
+/// 32 by 64 pixels
+fn cane(store Store, id i32) void {
+    var i i32 = 0
+    while i < 58 {
+        const t = f64.From(i)
+        var x = 9.0
+        var y = 62.0 - t
+        if i > 42 {
+            const angle = (t - 42.0) * 0.21
+            x = 16.0 - 7.0 * cosine(angle)
+            y = 20.0 - 9.0 * sine(angle)
+        }
+        const red = (i / 5) % 2 == 0
+        ball(store, id, x, y, 3.5, tone(0.94, 0.14, 0.20) if red else tone(1.05, 1.02, 1.0))
+        i += 1
+    }
+}
+
+/// 32 by 32 pixels
+fn cocoa(store Store, id i32) void {
+    blob(store, id, 24.0, 17.0, 5.0, 24.0, 22.0, 5.0, tone(0.92, 0.18, 0.24), 255)
+    ball(store, id, 24.0, 19.5, 2.4, tone(0.30, 0.10, 0.14))
+    slab(store, id, 6, 11, 24, 30, tone(0.94, 0.18, 0.24))
+    slab(store, id, 6, 19, 24, 22, tone(1.0, 0.95, 0.88))
+    blob(store, id, 9.0, 11.0, 3.0, 21.0, 11.0, 3.0, tone(0.48, 0.28, 0.18), 255)
+    ball(store, id, 12.0, 9.5, 2.6, tone(1.1, 1.06, 1.02))
+    ball(store, id, 18.0, 10.0, 2.6, tone(1.1, 1.06, 1.02))
+}
+
+/// 192 by 168 pixels: a red mitten, with a snowball or just after the throw.
+fn hand(store Store, id i32, full bool) void {
+    const wool = tone(0.92, 0.17, 0.22)
+    const coat = tone(0.17, 0.27, 0.56)
+    const fur = tone(1.05, 1.03, 1.02)
+    if full {
+        ball(store, id, 70.5, 49.5, 31.5, tone(1.0, 1.05, 1.14))
+        ball(store, id, 60.0, 37.5, 4.5, tone(1.25, 1.25, 1.3))
+    }
+    blob(store, id, 174.0, 168.0, 37.5, 132.0, 126.0, 28.5, coat, 255)
+    blob(store, id, 93.0, 75.0, 24.0, 108.0, 96.0, 27.0, wool, 255)
+    blob(store, id, 93.0, 75.0, 22.5, 1.5 * (53.0 if full else 47.0), 1.5 * (45.0 if full else 34.0), 18.0, wool, 255)
+    blob(store, id, 99.0, 70.5, 12.0, 1.5 * (64.0 if full else 68.0), 1.5 * (25.0 if full else 24.0), 10.5, dim(wool, 1.06), 255)
+    var i i32 = 0
+    while i < 6 {
+        const t = f64.From(i) / 5.0
+        ball(store, id, 1.5 * (mix(66.0, 94.0, t)), 1.5 * (mix(88.0, 62.0, t)), 12.75, fur)
+        i += 1
+    }
+    // A knitted snowflake
+    i = 0
+    while i < 3 {
+        const angle = f64.From(i) * 1.047 + 0.3
+        rod(store, id, 1.5 * (68.0 - 7.0 * cosine(angle)), 1.5 * (60.0 - 7.0 * sine(angle)), 1.5 * (68.0 + 7.0 * cosine(angle)), 1.5 * (60.0 + 7.0 * sine(angle)), 1.35, tone(1.2, 1.12, 1.05))
+        i += 1
+    }
+}

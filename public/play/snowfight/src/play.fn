@@ -1,0 +1,706 @@
+package snowfight
+
+/// A snowman. Mode 0 is away, 1 walks, 2 aims, 3 has thrown, 4 was hit.
+@layout(c)
+struct Foe {
+    X f64
+    Y f64
+    Clock f64
+    Rest f64
+    Side f64
+    Lift f64
+    Kind i32
+    Mode i32
+    Life i32
+    Order i32
+}
+
+@layout(c)
+struct Ball {
+    X f64
+    Y f64
+    Z f64
+    U f64
+    V f64
+    W f64
+    Live i32
+    Mine i32
+}
+
+@layout(c)
+struct Bit {
+    X f64
+    Y f64
+    Z f64
+    U f64
+    V f64
+    W f64
+    Left f64
+    Color i32
+    Fall i32
+}
+
+/// Phase 0 looks around behind the title, 1 is a match and 2 is over.
+/// Event bits: 1 throw, 2 hit, 4 down, 8 hurt, 16 wave, 32 over, 64 gift, 128 splash, 256 head, 512 foe throws.
+@layout(c)
+struct Game {
+    Foes [14]Foe
+    Balls [48]Ball
+    Bits [220]Bit
+    X f64
+    Y f64
+    Z f64
+    Lift f64
+    Yaw f64
+    Pitch f64
+    Clock f64
+    Walk f64
+    Pace f64
+    Cool f64
+    Swing f64
+    Hurt f64
+    Shake f64
+    Fast f64
+    Hold f64
+    Pause f64
+    Mark f64
+    Way f64
+    Phase i32
+    Event i32
+    Life i32
+    Score i32
+    Combo i32
+    Best i32
+    Downs i32
+    Heads i32
+    Thrown i32
+    Landed i32
+    Wave i32
+    Coming i32
+    Alive i32
+    Order i32
+    Next i32
+    Spark i32
+}
+
+struct Input {
+    X f64
+    Y f64
+    Turn f64
+    Look f64
+    Fire bool
+    Jump bool
+    Touch bool
+}
+
+fn begin(&game Game, store Store, phase i32) void {
+    game.Phase = phase
+    game.Event = 0
+    game.X = 12.5
+    game.Y = 17.6
+    game.Z = 0.0
+    game.Lift = 0.0
+    game.Yaw = -1.5708
+    game.Pitch = 0.04
+    game.Clock = 0.0
+    game.Walk = 0.0
+    game.Pace = 0.0
+    game.Cool = 0.0
+    game.Swing = 0.0
+    game.Hurt = 0.0
+    game.Shake = 0.0
+    game.Fast = 0.0
+    game.Hold = 0.0
+    game.Mark = 0.0
+    game.Way = 0.0
+    game.Pause = 1.2
+    game.Life = 5
+    game.Score = 0
+    game.Combo = 1
+    game.Best = 1
+    game.Downs = 0
+    game.Heads = 0
+    game.Thrown = 0
+    game.Landed = 0
+    game.Wave = 0
+    game.Coming = 0
+    game.Alive = 0
+    game.Order = 0
+    game.Next = 0
+    game.Spark = 0
+    var i usize = 0
+    while i < 14 {
+        game.Foes[i].Mode = 0
+        i += 1
+    }
+    i = 0
+    while i < 48 {
+        game.Balls[i].Live = 0
+        i += 1
+    }
+    i = 0
+    while i < 220 {
+        game.Bits[i].Left = 0.0
+        i += 1
+    }
+    i = 0
+    while i < 576 {
+        // SAFETY: The host owns 576 timers, one for each cell.
+        unsafe { *(store.Timers + i) = 0.0 }
+        i += 1
+    }
+    if phase == 0 {
+        var k i32 = 0
+        while k < 5 {
+            enlist(&game, k, 9.6 + 1.45 * f64.From(k), 9.9 + 0.5 * f64.From(k % 2))
+            k += 1
+        }
+    }
+}
+
+fn enlist(&game Game, kind i32, x f64, y f64) void {
+    var i usize = 0
+    while i < 14 {
+        if game.Foes[i].Mode == 0 {
+            const sort = kind % 3
+            const life = 1 if sort == 0 else (2 if sort == 1 else 3)
+            const order = game.Order
+            game.Foes[i] = Foe {
+                X = x Y = y Clock = 0.0 Rest = 0.8 + 1.6 * chance(order, 401) Side = 1.0 if order % 2 == 0 else -1.0
+                Lift = 0.0 Kind = sort Mode = 1 Life = life Order = order
+            }
+            game.Order = order + 1
+            game.Alive = game.Alive + 1
+            return
+        }
+        i += 1
+    }
+}
+
+/// Whether a body of this size can stand here.
+fn free(x f64, y f64, size f64, z f64) bool {
+    var cy = whole(y - size)
+    while cy <= whole(y + size) {
+        var cx = whole(x - size)
+        while cx <= whole(x + size) {
+            const kind = plan(cx, cy)
+            if tall(kind) > z + 0.02 return false
+            const thick = girth(kind)
+            if thick > 0.0 && kind != 103 {
+                const dx = x - f64.From(cx) - 0.5
+                const dy = y - f64.From(cy) - 0.5
+                const reach = thick * 0.8 + size
+                if dx * dx + dy * dy < reach * reach return false
+            }
+            cx += 1
+        }
+        cy += 1
+    }
+    true
+}
+
+/// Steps from every cell to the player, for the snowmen that look for a way.
+fn route(&game Game, store Store) void {
+    const px = whole(game.X)
+    const py = whole(game.Y)
+    var i i32 = 0
+    while i < 576 {
+        // SAFETY: The host owns 576 steps and a queue of the same length after them.
+        unsafe { *(store.Way + slot(i)) = 9999 }
+        i += 1
+    }
+    var first i32 = 0
+    var last i32 = 1
+    // SAFETY: The player stands inside the map, and each cell enters the queue only once.
+    unsafe {
+        *(store.Way + slot(py * 24 + px)) = 0
+        *(store.Way + 576) = py * 24 + px
+        while first < last {
+            const at = *(store.Way + slot(576 + first))
+            first += 1
+            const steps = *(store.Way + slot(at)) + 1
+            var turn i32 = 0
+            while turn < 4 {
+                const nx = at % 24 + (1 if turn == 0 else (-1 if turn == 1 else 0))
+                const ny = at / 24 + (1 if turn == 2 else (-1 if turn == 3 else 0))
+                const kind = plan(nx, ny)
+                const next = ny * 24 + nx
+                if tall(kind) == 0.0 && (kind == 46 || kind == 103 || kind == 99) {
+                    if *(store.Way + slot(next)) == 9999 {
+                        *(store.Way + slot(next)) = steps
+                        *(store.Way + slot(576 + last)) = next
+                        last += 1
+                    }
+                }
+                turn += 1
+            }
+        }
+    }
+}
+
+fn steps(store Store, x i32, y i32) i32 {
+    if x < 0 || y < 0 || x >= 24 || y >= 24 return 9999
+    // SAFETY: x and y were checked.
+    unsafe { return *(store.Way + slot(y * 24 + x)) }
+    9999
+}
+
+fn advance(&game Game, store Store, seconds f64, input Input) void {
+    const dt = clamp(seconds, 0.0, 0.05)
+    game.Event = 0
+    game.Clock = game.Clock + dt
+    fly(&game, dt)
+    if game.Phase == 0 {
+        const angle = 1.5708 + 0.42 * sine(game.Clock * 0.22)
+        game.X = 12.5 + 4.7 * cosine(angle)
+        game.Y = 12.5 + 4.7 * sine(angle)
+        game.Yaw = angle + 3.14159 + 0.10
+        game.Pitch = 0.13
+        game.Pace = 0.0
+        return
+    }
+    game.Cool = most(0.0, game.Cool - dt)
+    game.Swing = most(0.0, game.Swing - dt * 3.4)
+    game.Hurt = most(0.0, game.Hurt - dt * 1.5)
+    game.Shake = most(0.0, game.Shake - dt * 3.0)
+    game.Fast = most(0.0, game.Fast - dt)
+    game.Mark = most(0.0, game.Mark - dt * 4.0)
+    if game.Phase == 2 {
+        game.Pitch = mix(game.Pitch, 0.30, dt * 1.5)
+        game.Z = mix(game.Z, -0.30, dt * 2.0)
+        return
+    }
+    if game.Combo > 1 {
+        game.Hold = game.Hold - dt
+        if game.Hold <= 0.0 { game.Combo = 1 }
+    }
+    move(&game, dt, input)
+    game.Way = game.Way - dt
+    if game.Way <= 0.0 {
+        route(&game, store)
+        game.Way = 0.35
+    }
+    if input.Fire && game.Cool <= 0.0 { toss(&game, input.Touch) }
+    gifts(&game, store, dt)
+    waves(&game, store, dt)
+    var i usize = 0
+    while i < 14 {
+        if game.Foes[i].Mode != 0 { think(&game, store, i, dt) }
+        i += 1
+    }
+}
+
+fn move(&game Game, dt f64, input Input) void {
+    game.Yaw = game.Yaw + input.Turn
+    game.Pitch = clamp(game.Pitch + input.Look, -0.55, 0.62)
+    const dx = cosine(game.Yaw)
+    const dy = sine(game.Yaw)
+    var push = root(input.X * input.X + input.Y * input.Y)
+    var ix = input.X
+    var iy = input.Y
+    if push > 1.0 {
+        ix = ix / push
+        iy = iy / push
+        push = 1.0
+    }
+    const speed = 3.1 * dt
+    const mx = (dx * iy - dy * ix) * speed
+    const my = (dy * iy + dx * ix) * speed
+    if free(game.X + mx, game.Y, 0.19, game.Z) { game.X = game.X + mx }
+    if free(game.X, game.Y + my, 0.19, game.Z) { game.Y = game.Y + my }
+    var floor = 0.0
+    if !free(game.X, game.Y, 0.19, 0.0) { floor = 0.40 }
+    if input.Jump && game.Z <= floor + 0.001 { game.Lift = 2.75 }
+    game.Lift = game.Lift - 7.6 * dt
+    game.Z = game.Z + game.Lift * dt
+    if game.Z <= floor {
+        game.Z = floor
+        game.Lift = 0.0
+    }
+    const standing = game.Z <= floor + 0.01
+    game.Pace = mix(game.Pace, push if standing else 0.0, least(1.0, dt * 9.0))
+    game.Walk = game.Walk + dt * 9.5 * push
+}
+
+fn throwBall(&game Game, ball Ball) void {
+    var i usize = 0
+    while i < 48 {
+        if game.Balls[i].Live == 0 {
+            game.Balls[i] = ball
+            return
+        }
+        i += 1
+    }
+}
+
+fn eyeLevel(&game Game) f64 { game.Z + 0.50 + 0.014 * sine(game.Walk) * game.Pace }
+
+fn toss(&game Game, touch bool) void {
+    game.Cool = 0.17 if game.Fast > 0.0 else 0.34
+    game.Swing = 1.0
+    game.Thrown = game.Thrown + 1
+    game.Event = game.Event | 1
+    const speed = 11.5
+    var yaw = game.Yaw
+    var slope = game.Pitch
+    // A thumb is not a mouse: a throw that passes close to a snowman bends towards it.
+    const reach = 0.13 if touch else 0.035
+    var close = reach
+    var i usize = 0
+    while i < 14 {
+        const foe = game.Foes[i]
+        if foe.Mode != 0 {
+            const dx = foe.X - game.X
+            const dy = foe.Y - game.Y
+            const far = root(dx * dx + dy * dy)
+            const ahead = dx * cosine(game.Yaw) + dy * sine(game.Yaw)
+            const beside = dy * cosine(game.Yaw) - dx * sine(game.Yaw)
+            if ahead > 0.4 {
+                const angle = beside / ahead
+                const up = (0.50 - game.Z - 0.44) / far
+                if magnitude(angle) < close + 0.12 / far && magnitude(up - game.Pitch) < reach + 0.5 / far {
+                    close = magnitude(angle)
+                    yaw = game.Yaw + angle * 0.9
+                    if touch { slope = up }
+                    slope = slope + far * 1.9 / (speed * speed)
+                }
+            }
+        }
+        i += 1
+    }
+    const dx = cosine(yaw)
+    const dy = sine(yaw)
+    const z = game.Z + 0.44
+    const x = game.X + dx * 0.42 - dy * 0.05
+    const y = game.Y + dy * 0.42 + dx * 0.05
+    throwBall(&game, Ball {
+        X = x Y = y Z = z
+        U = dx * speed + dy * 0.12 V = dy * speed - dx * 0.12 W = slope * speed + 0.45 Live = 1 Mine = 1
+    })
+}
+
+fn spark(&game Game, x f64, y f64, z f64, push f64, color i32, seed i32) void {
+    const at = slot(game.Spark)
+    game.Spark = (game.Spark + 1) % 220
+    const angle = chance(seed, 501) * 6.283
+    const speed = push * (0.25 + 0.75 * chance(seed, 502))
+    game.Bits[at] = Bit {
+        X = x Y = y Z = z U = cosine(angle) * speed V = sine(angle) * speed W = push * (0.2 + chance(seed, 503))
+        Left = 0.45 + 0.75 * chance(seed, 504) Color = color Fall = 1
+    }
+}
+
+fn burst(&game Game, x f64, y f64, z f64, count i32, push f64, color i32) void {
+    var i i32 = 0
+    while i < count {
+        const seed = game.Spark * 7 + i + whole(game.Clock * 97.0)
+        const shade = (i % 4) if color == 9 else color
+        spark(&game, x, y, z, push, shade, seed)
+        i += 1
+    }
+}
+
+fn fly(&game Game, dt f64) void {
+    var i usize = 0
+    while i < 220 {
+        if game.Bits[i].Left > 0.0 {
+            var bit = game.Bits[i]
+            bit.Left = bit.Left - dt
+            bit.W = bit.W - 5.5 * dt
+            bit.X = bit.X + bit.U * dt
+            bit.Y = bit.Y + bit.V * dt
+            bit.Z = bit.Z + bit.W * dt
+            if bit.Z < 0.01 {
+                bit.Z = 0.01
+                bit.W = 0.0
+                bit.U = 0.0
+                bit.V = 0.0
+            }
+            game.Bits[i] = bit
+        }
+        i += 1
+    }
+    i = 0
+    while i < 48 {
+        if game.Balls[i].Live == 1 { travel(&game, i, dt) }
+        i += 1
+    }
+}
+
+fn travel(&game Game, i usize, dt f64) void {
+    var ball = game.Balls[i]
+    ball.W = ball.W - 3.8 * dt
+    var step i32 = 0
+    while step < 4 {
+        ball.X = ball.X + ball.U * dt * 0.25
+        ball.Y = ball.Y + ball.V * dt * 0.25
+        ball.Z = ball.Z + ball.W * dt * 0.25
+        if strike(&game, ball) {
+            game.Balls[i].Live = 0
+            return
+        }
+        step += 1
+    }
+    game.Balls[i] = ball
+}
+
+/// Whether the ball ends here, with all that follows from it.
+fn strike(&game Game, ball Ball) bool {
+    const kind = plan(whole(ball.X), whole(ball.Y))
+    var solid = ball.Z < 0.0 || ball.Z < tall(kind)
+    const thick = girth(kind)
+    if thick > 0.0 && kind != 103 {
+        const dx = ball.X - floorOf(ball.X) - 0.5
+        const dy = ball.Y - floorOf(ball.Y) - 0.5
+        const top = 2.5 if kind == 84 else (1.4 if kind == 112 else (1.1 if kind == 76 else 0.55))
+        const lean = 1.0 - 0.7 * ball.Z / top if kind == 84 || kind == 112 else 1.0
+        if ball.Z < top && dx * dx + dy * dy < thick * thick * lean * lean { solid = true }
+    }
+    if solid {
+        burst(&game, ball.X - ball.U * 0.008, ball.Y - ball.V * 0.008, most(0.03, ball.Z), 7, 1.0, 0)
+        game.Event = game.Event | 128
+        return true
+    }
+    if ball.Mine == 1 return target(&game, ball)
+    const dx = ball.X - game.X
+    const dy = ball.Y - game.Y
+    if game.Phase == 1 && dx * dx + dy * dy < 0.040 && ball.Z > game.Z && ball.Z < game.Z + 0.62 {
+        hurt(&game)
+        return true
+    }
+    false
+}
+
+fn hurt(&game Game) void {
+    if game.Hurt > 0.45 return
+    game.Life = game.Life - 1
+    game.Hurt = 1.0
+    game.Shake = 1.0
+    game.Combo = 1
+    game.Event = game.Event | 8
+    if game.Life <= 0 {
+        game.Phase = 2
+        game.Event = game.Event | 32
+    }
+}
+
+fn target(&game Game, ball Ball) bool {
+    var i usize = 0
+    while i < 14 {
+        const foe = game.Foes[i]
+        if foe.Mode != 0 {
+            const dx = ball.X - foe.X
+            const dy = ball.Y - foe.Y
+            if dx * dx + dy * dy < 0.062 && ball.Z < 0.84 {
+                const head = ball.Z > 0.45
+                game.Landed = game.Landed + 1
+                game.Mark = 1.0
+                game.Foes[i].Life = foe.Life - (2 if head else 1)
+                game.Foes[i].Mode = 4
+                game.Foes[i].Clock = 0.0
+                game.Event = game.Event | (258 if head else 2)
+                burst(&game, ball.X, ball.Y, ball.Z, 14, 1.5, 0)
+                const worth = (50 if head else 25) * game.Combo
+                game.Score = game.Score + worth
+                if game.Foes[i].Life <= 0 { fell(&game, i, head) }
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn fell(&game Game, i usize, head bool) void {
+    const foe = game.Foes[i]
+    game.Foes[i].Mode = 0
+    game.Alive = game.Alive - 1
+    game.Downs = game.Downs + 1
+    if head { game.Heads = game.Heads + 1 }
+    game.Score = game.Score + (100 + 50 * foe.Kind) * game.Combo
+    game.Combo = low(9, game.Combo + 1)
+    game.Best = high(game.Best, game.Combo)
+    game.Hold = 5.5
+    game.Event = game.Event | 4
+    burst(&game, foe.X, foe.Y, 0.20, 20, 1.7, 0)
+    burst(&game, foe.X, foe.Y, 0.45, 16, 2.1, 0)
+    burst(&game, foe.X, foe.Y, 0.62, 8, 2.3, 4 + foe.Kind)
+    burst(&game, foe.X, foe.Y, 0.55, 3, 1.6, 7)
+}
+
+fn gifts(&game Game, store Store, dt f64) void {
+    const at = whole(game.Y) * 24 + whole(game.X)
+    var i i32 = 0
+    while i < 576 {
+        // SAFETY: The host owns 576 timers.
+        unsafe {
+            const timer = store.Timers + slot(i)
+            if *timer > 0.0 { *timer = *timer - dt }
+            if i == at && *timer <= 0.0 && plan(i % 24, i / 24) == 103 {
+                *timer = 24.0
+                game.Event = game.Event | 64
+                game.Score = game.Score + 150
+                const x = game.X + 0.4 * cosine(game.Yaw)
+                const y = game.Y + 0.4 * sine(game.Yaw)
+                burst(&game, x, y, 0.35, 18, 1.8, 9)
+                if game.Life < 5 { game.Life = game.Life + 1 } else { game.Fast = 9.0 }
+            }
+        }
+        i += 1
+    }
+}
+
+fn waves(&game Game, store Store, dt f64) void {
+    if game.Coming == 0 && game.Alive == 0 {
+        game.Pause = game.Pause - dt
+        if game.Pause <= 0.0 {
+            if game.Wave > 0 { game.Score = game.Score + 200 * game.Wave }
+            game.Wave = game.Wave + 1
+            game.Coming = 2 + game.Wave * 2
+            game.Next = 0
+            game.Pause = 2.2
+            game.Event = game.Event | 16
+        }
+        return
+    }
+    if game.Coming == 0 return
+    game.Hold = game.Hold + dt * 0.4
+    const room = low(13, 3 + game.Wave)
+    if game.Alive >= room return
+    const beat = whole(game.Clock * 60.0)
+    if beat % 14 != 0 return
+    // They come from a free cell that is neither next to the player nor on the other side of the map.
+    var pick i32 = 0
+    while pick < 24 {
+        const x = 1 + whole(chance(beat + pick * 31, 601) * 22.0)
+        const y = 1 + whole(chance(beat + pick * 17, 602) * 22.0)
+        const far = steps(store, x, y)
+        if far > 6 && far < 19 && plan(x, y) == 46 {
+            const hard = low(10, game.Wave)
+            const luck = chance(game.Order, 603) * 10.0
+            var kind i32 = 0
+            if luck < f64.From(hard) * 1.0 && game.Wave > 1 { kind = 1 }
+            if luck < f64.From(hard - 2) * 0.5 { kind = 2 }
+            const fx = f64.From(x) + 0.5
+            const fy = f64.From(y) + 0.5
+            enlist(&game, kind, fx, fy)
+            burst(&game, fx, fy, 0.05, 12, 1.4, 0)
+            game.Coming = game.Coming - 1
+            return
+        }
+        pick += 1
+    }
+}
+
+fn think(&game Game, store Store, i usize, dt f64) void {
+    var foe = game.Foes[i]
+    foe.Clock = foe.Clock + dt
+    foe.Rest = foe.Rest - dt
+    const dx = game.X - foe.X
+    const dy = game.Y - foe.Y
+    const far = most(0.01, root(dx * dx + dy * dy))
+    const hard = clamp(f64.From(game.Wave) / 12.0, 0.0, 1.0)
+    if foe.Mode == 4 {
+        foe.X = foe.X - dx / far * dt * (0.8 if foe.Clock < 0.15 && free(foe.X - dx / far * 0.1, foe.Y - dy / far * 0.1, 0.2, 0.0) else 0.0)
+        if foe.Clock > 0.38 {
+            foe.Mode = 1
+            foe.Rest = most(foe.Rest, 0.2)
+        }
+    }
+    if foe.Mode == 3 && foe.Clock > 0.34 { foe.Mode = 1 }
+    if foe.Mode == 2 && foe.Clock > 0.62 - 0.22 * hard {
+        lob(&game, foe, far, hard)
+        foe.Mode = 3
+        foe.Clock = 0.0
+        foe.Rest = (3.3 - 1.8 * hard) * (0.6 + 0.8 * chance(foe.Order, whole(game.Clock * 10.0)))
+    }
+    if foe.Mode == 1 {
+        const sees = far < 9.0 && clear(foe.X, foe.Y, game.X, game.Y, 0.6)
+        if sees && foe.Rest <= 0.0 && far < 7.5 {
+            foe.Mode = 2
+            foe.Clock = 0.0
+        }
+        var gx = dx / far
+        var gy = dy / far
+        const keep = 2.2 + 0.9 * chance(foe.Order, 611)
+        if sees && far < keep + 1.2 {
+            // Close enough: it circles, and steps back when the player comes too near.
+            const back = -0.9 if far < keep else 0.15
+            const ox = gx
+            gx = ox * back - gy * foe.Side
+            gy = gy * back + ox * foe.Side
+        } else {
+            const cx = whole(foe.X)
+            const cy = whole(foe.Y)
+            var best = steps(store, cx, cy)
+            var tx = cx
+            var ty = cy
+            var turn i32 = 0
+            while turn < 4 {
+                const nx = cx + (1 if turn == 0 else (-1 if turn == 1 else 0))
+                const ny = cy + (1 if turn == 2 else (-1 if turn == 3 else 0))
+                const there = steps(store, nx, ny)
+                if there < best {
+                    best = there
+                    tx = nx
+                    ty = ny
+                }
+                turn += 1
+            }
+            gx = f64.From(tx) + 0.5 - foe.X
+            gy = f64.From(ty) + 0.5 - foe.Y
+        }
+        const long = most(0.01, root(gx * gx + gy * gy))
+        const speed = (0.85 + 0.35 * hard) * (1.45 if foe.Kind == 1 else (0.8 if foe.Kind == 2 else 1.0)) * dt
+        const mx = gx / long * speed
+        const my = gy / long * speed
+        var held = false
+        if free(foe.X + mx, foe.Y, 0.2, 0.0) && !crowded(&game, i, foe.X + mx, foe.Y) { foe.X = foe.X + mx } else { held = true }
+        if free(foe.X, foe.Y + my, 0.2, 0.0) && !crowded(&game, i, foe.X, foe.Y + my) { foe.Y = foe.Y + my } else { held = true }
+        if held { foe.Side = -foe.Side }
+        // They hop, because a snowman has no feet.
+        foe.Lift = 0.085 * magnitude(sine(foe.Clock * 6.5 + f64.From(foe.Order)))
+    } else {
+        foe.Lift = foe.Lift * 0.8
+    }
+    game.Foes[i] = foe
+}
+
+fn crowded(&game Game, me usize, x f64, y f64) bool {
+    const mine = game.Foes[me]
+    var i usize = 0
+    while i < 14 {
+        if i != me && game.Foes[i].Mode != 0 {
+            const dx = game.Foes[i].X - x
+            const dy = game.Foes[i].Y - y
+            const now = dx * dx + dy * dy
+            const ox = game.Foes[i].X - mine.X
+            const oy = game.Foes[i].Y - mine.Y
+            if now < 0.20 && now < ox * ox + oy * oy return true
+        }
+        i += 1
+    }
+    const px = game.X - x
+    const py = game.Y - y
+    px * px + py * py < 0.16
+}
+
+fn lob(&game Game, foe Foe, far f64, hard f64) void {
+    game.Event = game.Event | 512
+    const speed = 5.6 + 2.2 * hard
+    const time = far / speed
+    const count = 3 if foe.Kind == 2 else 1
+    var k i32 = 0
+    while k < count {
+        const luck = chance(foe.Order + k * 5, whole(game.Clock * 31.0)) - 0.5
+        const wide = luck * (0.28 - 0.17 * hard) + (0.0 if count == 1 else (f64.From(k) - 1.0) * 0.17)
+        const dx = (game.X - foe.X) / far
+        const dy = (game.Y - foe.Y) / far
+        const slope = (game.Z + 0.40 - 0.58) / time + 1.9 * time
+        throwBall(&game, Ball {
+            X = foe.X + dx * 0.2 Y = foe.Y + dy * 0.2 Z = 0.60
+            U = (dx - dy * wide) * speed V = (dy + dx * wide) * speed W = slope Live = 1 Mine = 0
+        })
+        k += 1
+    }
+}

@@ -1,0 +1,755 @@
+package snowfight
+
+struct Eye {
+    x f64
+    y f64
+    z f64
+    dx f64
+    dy f64
+    focus f64
+    horizon f64
+}
+
+fn deep(value f64) u32 {
+    const result = u32.From(floorOf(clamp(value, 0.0, 4000.0) * 1024.0)) else { return 0 }
+    result
+}
+
+/// How much of a far thing the night takes away, out of 256.
+fn haze(far f64) f64 {
+    const t = clamp((far - 1.5) / 19.0, 0.0, 1.0)
+    t * (1.55 - 0.75 * t) * 0.80
+}
+
+fn share(value f64) u32 {
+    const result = u32.From(floorOf(clamp(value, 0.0, 8.0) * 256.0)) else { return 0 }
+    result
+}
+
+fn draw(&game Game, store Store) void {
+    const w = f64.From(store.W)
+    const h = f64.From(store.H)
+    const focus = most(w * 0.60, h * 0.66)
+    const jolt = game.Shake * game.Shake * 7.0 * sine(game.Clock * 71.0)
+    const sight = Eye {
+        x = game.X y = game.Y z = most(0.12, eyeLevel(&game)) dx = cosine(game.Yaw) dy = sine(game.Yaw)
+        focus = focus horizon = floorOf(h * 0.5 + game.Pitch * focus + jolt)
+    }
+    rows(store, sight)
+    var x i32 = 0
+    while x < store.W {
+        column(store, sight, x)
+        x += 1
+    }
+    things(&game, store, sight)
+    flakes(store, sight, game.Clock)
+    if game.Phase == 1 {
+        aim(&game, store)
+        arm(&game, store)
+    }
+    if game.Hurt > 0.0 { frost(&game, store) }
+}
+
+/// How far the snow is in each row below the horizon, and how clear it still looks.
+fn rows(store Store, eye Eye) void {
+    var y i32 = 0
+    while y < store.H {
+        const t = eye.z * eye.focus / most(0.25, f64.From(y) + 0.5 - eye.horizon)
+        const far = whole(least(t, 400.0) * 1024.0)
+        // SAFETY: The host owns one place for each row.
+        unsafe {
+            *(store.Far + slot(y)) = far
+            *(store.Fade + slot(y)) = share(1.0 - haze(t))
+        }
+        y += 1
+    }
+}
+
+/// A number with 16 binary places.
+fn fixed(value f64) i64 {
+    const result = i64.From(floorOf(value * 65536.0)) else { return 0 }
+    result
+}
+
+/// The snow on the ground. Its picture lies inside the map, so no place leaves the 768 by 768 pixels.
+fn floors(store Store, eye Eye, x i32, clip i32, rx f64, ry f64, to f64) i32 {
+    const end = whole(clamp(eye.horizon + eye.z * eye.focus / most(to, 0.001) + 0.5, 0.0, f64.From(store.H)))
+    const sx = whole(eye.x * 33554432.0)
+    const sy = whole(eye.y * 33554432.0)
+    const ux = whole(rx * 32768.0)
+    const uy = whole(ry * 32768.0)
+    const all u32 = 256
+    var y = clip - 1
+    if y < end return low(clip, end)
+    const wide = slot(store.W)
+    // SAFETY: The rows stay inside the picture, and the places on the ground are checked.
+    unsafe {
+        var pixel = store.Pixels + slot(y * store.W + x)
+        var space = store.Depth + slot(y * store.W + x)
+        var row = slot(y)
+        while y >= end {
+            const t = *(store.Far + row)
+            const gx = (sx + t * ux) >> 20
+            const gy = (sy + t * uy) >> 20
+            if gx >= 0 && gy >= 0 && gx < 768 && gy < 768 {
+                const at = usize.From(gy * 768 + gx) else { return end }
+                const c = *(store.Ground + at)
+                const near = *(store.Fade + row)
+                const off = all - near
+                const r = ((c & 255) * near + 29 * off) >> 8
+                const g = (((c >> 8) & 255) * near + 38 * off) >> 8
+                const b = (((c >> 16) & 255) * near + 88 * off) >> 8
+                *pixel = 4278190080 | (b << 16) | (g << 8) | r
+            }
+            const depth = u32.From(t) else { return end }
+            *space = depth
+            y -= 1
+            if y >= end {
+                pixel = pixel - wide
+                space = space - wide
+                row -= 1
+            }
+        }
+    }
+    low(clip, end)
+}
+
+/// The snow of a roof, in steps from the edge up to the ridge.
+fn roof(store Store, eye Eye, x i32, clip i32, rx f64, ry f64, from f64, to f64) i32 {
+    // Most roofs stand behind something: nothing of them is higher than two and a half.
+    if eye.horizon - (2.5 - eye.z) * eye.focus / most(from, 0.03) > f64.From(clip) return clip
+    var top = clip
+    var t = from + 0.03
+    const light = lit(store, eye.x + rx * from, eye.y + ry * from)
+    var last = 0.0
+    while t < to {
+        const px = whole((eye.x + rx * t) * 8.0)
+        const py = whole((eye.y + ry * t) * 8.0)
+        var lift = 0.0
+        // SAFETY: The ray is between the borders of a cell of the map.
+        unsafe { lift = f64.From(*(store.Roof + slot(low(191, high(0, py)) * 192 + low(191, high(0, px))))) }
+        if lift > last {
+            const y1 = whole(clamp(eye.horizon - (lift - eye.z) * eye.focus / t + 0.5, 0.0, f64.From(store.H)))
+            if y1 < top {
+                const mist = haze(t)
+                const chimney = lift > 2.4
+                const edge = whole(clamp(eye.horizon - (lift - 0.07 - eye.z) * eye.focus / t + 0.5, 0.0, f64.From(store.H)))
+                const k = 0.80 + 0.08 * f64.From((px + py) % 2) + 0.10 * chance(px, py)
+                const cool = meld(tone(k * 0.62, k * 0.72, k * 1.02), tone(0.115, 0.15, 0.345), mist)
+                const hot = tone(cool.r + light.r * 0.10, cool.g + light.g * 0.07, cool.b)
+                const bricks = meld(tone(0.40, 0.18, 0.17), tone(0.115, 0.15, 0.345), mist)
+                upright(store, x, y1, low(top, edge), hot, deep(t))
+                upright(store, x, high(y1, edge), top, bricks if chimney else dim(hot, 0.84), deep(t))
+                top = y1
+            }
+            last = lift
+        }
+        t += 0.09
+    }
+    top
+}
+
+fn upright(store Store, x i32, from i32, to i32, color Tone, depth u32) void {
+    const paint = code(color, 255)
+    var y = from
+    while y < to {
+        const at = slot(y * store.W + x)
+        // SAFETY: The caller cuts the rows to the picture.
+        unsafe {
+            *(store.Pixels + at) = paint
+            *(store.Depth + at) = depth
+        }
+        y += 1
+    }
+}
+
+/// One upright line of the picture, from the snow at the feet up to the sky.
+fn column(store Store, eye Eye, x i32) void {
+    const w = store.W
+    const s = (f64.From(x) + 0.5 - f64.From(w) * 0.5) / eye.focus
+    const rx = eye.dx - eye.dy * s
+    const ry = eye.dy + eye.dx * s
+    var cx = whole(eye.x)
+    var cy = whole(eye.y)
+    const stepX = 1 if rx > 0.0 else -1
+    const stepY = 1 if ry > 0.0 else -1
+    const lengthX = 1.0 / most(0.000001, magnitude(rx))
+    const lengthY = 1.0 / most(0.000001, magnitude(ry))
+    var nextX = (f64.From(cx) + 1.0 - eye.x if stepX == 1 else eye.x - f64.From(cx)) * lengthX
+    var nextY = (f64.From(cy) + 1.0 - eye.y if stepY == 1 else eye.y - f64.From(cy)) * lengthY
+    var kind = plan(cx, cy)
+    var top = tall(kind)
+    var before = top
+    var from = 0.0
+    var across = false
+    var clip = store.H
+    var going = true
+    while going && clip > 0 {
+        if top > before { clip = face(store, eye, x, clip, kind, cx, cy, across, stepX, stepY, rx, ry, from, top) }
+        const to = least(nextX, nextY)
+        if kind == 67 { clip = roof(store, eye, x, clip, rx, ry, from, to) }
+        if top == 0.0 { clip = floors(store, eye, x, clip, rx, ry, to) }
+        if top > 0.0 && top < eye.z { clip = flat(store, eye, x, clip, rx, ry, to, top) }
+        before = top
+        from = to
+        if nextX < nextY {
+            cx += stepX
+            nextX = nextX + lengthX
+            across = false
+        } else {
+            cy += stepY
+            nextY = nextY + lengthY
+            across = true
+        }
+        if cx < 0 || cy < 0 || cx >= side() || cy >= side() { going = false } else {
+            kind = plan(cx, cy)
+            top = tall(kind)
+        }
+    }
+    heaven(store, eye, x, clip, rx, ry)
+}
+
+/// The upright side of a cell.
+fn face(
+    store Store, eye Eye, x i32, clip i32, kind i32, cx i32, cy i32, across bool, stepX i32, stepY i32, rx f64,
+    ry f64, far f64, top f64
+) i32 {
+    const t = most(far, 0.02)
+    const upper = whole(clamp(eye.horizon - (top - eye.z) * eye.focus / t + 0.5, 0.0, f64.From(store.H)))
+    const lower = low(clip, whole(clamp(eye.horizon + eye.z * eye.focus / t + 0.5, 0.0, f64.From(store.H))))
+    if upper >= lower return low(clip, upper)
+    const hx = eye.x + rx * t
+    const hy = eye.y + ry * t
+    var along = part(hx) if across else part(hy)
+    if (across && stepY < 0) || (!across && stepX > 0) { along = along * 1.0 } else { along = 0.9999 - along }
+    var art i32 = 5
+    if kind == 80 { art = 3 }
+    if kind == 102 { art = 4 }
+    if kind == 67 {
+        const turn = (1 if across else 0) + (2 if (stepY > 0 && across) || (stepX > 0 && !across) else 0)
+        const luck = chance(cx * 4 + turn, cy + 700)
+        art = 1 if luck < 0.50 else (2 if luck < 0.72 else 0)
+    }
+    const lx = hx if across else hx - f64.From(stepX) * 0.14
+    const ly = hy - f64.From(stepY) * 0.14 if across else hy
+    const light = lit(store, lx, ly)
+    const mist = haze(t)
+    const turned = 1.0 if across else 0.84
+    const k = (1.0 - mist) * turned
+    const lr = share(light.r * k)
+    const lg = share(light.g * k)
+    const lb = share(light.b * k)
+    const plain = share(1.0 - mist)
+    const fr = level(0.115 * mist)
+    const fg = level(0.150 * mist)
+    const fb = level(0.345 * mist)
+    const depth = deep(t)
+    const step = 64.0 * t / eye.focus
+    const start = (top - eye.z) * 64.0 - (eye.horizon - f64.From(upper) - 0.5) * step
+    var v = whole(clamp(start, 0.0, 95.9) * 65536.0)
+    const dv = whole(least(step, 96.0) * 65536.0)
+    const base = art * 96 * 64 + whole(along * 64.0)
+    var y = upper
+    // SAFETY: The rows stay between zero and the height, and the picture row is cut at 95.
+    unsafe {
+        var pixel = store.Pixels + slot(y * store.W + x)
+        var space = store.Depth + slot(y * store.W + x)
+        const next = slot(store.W)
+        while y < lower {
+            var row = v >> 16
+            if row > 95 { row = 95 }
+            const at = usize.From(base + row * 64) else { return upper }
+            const c = *(store.Walls + at)
+            var r = c & 255
+            var g = (c >> 8) & 255
+            var b = (c >> 16) & 255
+            if (c >> 24) == 254 {
+                r = ((r * plain) >> 8) + fr
+                g = ((g * plain) >> 8) + fg
+                b = ((b * plain) >> 8) + fb
+            } else {
+                r = ((r * lr) >> 8) + fr
+                g = ((g * lg) >> 8) + fg
+                b = ((b * lb) >> 8) + fb
+            }
+            if r > 255 { r = 255 }
+            if g > 255 { g = 255 }
+            if b > 255 { b = 255 }
+            *pixel = 4278190080 | (b << 16) | (g << 8) | r
+            *space = depth
+            pixel = pixel + next
+            space = space + next
+            v = v + dv
+            if v > 8388608 { v = 8388608 }
+            y += 1
+        }
+    }
+    upper
+}
+
+/// Snow that lies flat, on the ground or on a low wall.
+fn flat(store Store, eye Eye, x i32, clip i32, rx f64, ry f64, to f64, top f64) i32 {
+    const drop = (eye.z - top) * eye.focus
+    const end = whole(clamp(eye.horizon + drop / most(to, 0.001) + 0.5, 0.0, f64.From(store.H)))
+    var y = clip - 1
+    // SAFETY: The rows stay inside the picture, and the ground repeats after 768 pixels.
+    unsafe {
+        while y >= end {
+            const t = drop / most(0.25, f64.From(y) + 0.5 - eye.horizon)
+            const gx = whole((eye.x + rx * t) * 32.0)
+            const gy = whole((eye.y + ry * t) * 32.0)
+            const c = *(store.Ground + slot(((gy % 768 + 768) % 768) * 768 + (gx % 768 + 768) % 768))
+            var mist = (t - 1.5) * 0.0526
+            if mist < 0.0 { mist = 0.0 }
+            if mist > 1.0 { mist = 1.0 }
+            mist = mist * (1.55 - 0.75 * mist) * 0.80
+            const near = u32.From(floorOf((1.0 - mist) * 256.0)) else { return end }
+            const all u32 = 256
+            const off = all - near
+            const r = ((c & 255) * near + 29 * off) >> 8
+            const g = (((c >> 8) & 255) * near + 38 * off) >> 8
+            const b = (((c >> 16) & 255) * near + 88 * off) >> 8
+            const depth = u32.From(floorOf(t * 1024.0)) else { return end }
+            const at = slot(y * store.W + x)
+            *(store.Pixels + at) = 4278190080 | (b << 16) | (g << 8) | r
+            *(store.Depth + at) = depth
+            y -= 1
+        }
+    }
+    low(clip, end)
+}
+
+/// The angle of a direction as a part of a full turn.
+fn bearing(x f64, y f64) f64 {
+    const ax = magnitude(x)
+    const ay = magnitude(y)
+    const t = least(ax, ay) / most(0.000001, most(ax, ay))
+    const s = t * t
+    var a = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * t + t
+    if ay > ax { a = 1.57079632679 - a }
+    if x < 0.0 { a = 3.14159265359 - a }
+    if y < 0.0 { a = 6.28318530718 - a }
+    a / 6.28318530718
+}
+
+fn heaven(store Store, eye Eye, x i32, clip i32, rx f64, ry f64) void {
+    const start = slot(low(2047, whole(bearing(rx, ry) * 2048.0)))
+    const step = 326.0 / eye.focus / root(rx * rx + ry * ry)
+    if clip <= 0 return
+    var row = fixed(416.0 - (eye.horizon - 0.5) * step)
+    const more = fixed(step)
+    const wide = slot(store.W)
+    var y i32 = 0
+    // SAFETY: The rows stay above the wall, and the row of the sky is cut to its picture.
+    unsafe {
+        var pixel = store.Pixels + slot(x)
+        var space = store.Depth + slot(x)
+        while y < clip {
+            var line = row >> 16
+            if line < 0 { line = 0 }
+            if line > 511 { line = 511 }
+            const at = usize.From(line * 2048) else { return }
+            *pixel = *(store.Sky + at + start)
+            *space = 4000000
+            pixel = pixel + wide
+            space = space + wide
+            row = row + more
+            y += 1
+        }
+    }
+}
+
+struct Spot {
+    x f64
+    y f64
+    far f64
+    seen bool
+}
+
+/// Where a place in the world falls in the picture.
+fn project(store Store, eye Eye, x f64, y f64, z f64) Spot {
+    const px = x - eye.x
+    const py = y - eye.y
+    const far = px * eye.dx + py * eye.dy
+    if far < 0.12 return Spot { x = 0.0 y = 0.0 far = far seen = false }
+    const beside = py * eye.dx - px * eye.dy
+    Spot {
+        x = f64.From(store.W) * 0.5 + beside * eye.focus / far
+        y = eye.horizon - (z - eye.z) * eye.focus / far
+        far = far
+        seen = true
+    }
+}
+
+/// Draws one picture that stands at a place. Size is the width of its pixel in the world.
+fn stand(
+    store Store, eye Eye, id i32, w i32, h i32, x f64, y f64, z f64, size f64, light Tone, flash f64
+) void {
+    const spot = project(store, eye, x, y, z)
+    if !spot.seen return
+    const scale = size * eye.focus / spot.far
+    const left = spot.x - f64.From(w) * 0.5 * scale
+    const upper = spot.y - f64.From(h) * scale
+    const x0 = whole(clamp(left + 0.5, 0.0, f64.From(store.W)))
+    const x1 = whole(clamp(left + f64.From(w) * scale + 0.5, 0.0, f64.From(store.W)))
+    const y0 = whole(clamp(upper + 0.5, 0.0, f64.From(store.H)))
+    const y1 = whole(clamp(spot.y + 0.5, 0.0, f64.From(store.H)))
+    if x0 >= x1 || y0 >= y1 return
+    const mist = haze(spot.far)
+    const k = 1.0 - mist
+    const lr = share(light.r * k)
+    const lg = share(light.g * k)
+    const lb = share(light.b * k)
+    const plain = share(k)
+    const fr = level(0.115 * mist + flash)
+    const fg = level(0.150 * mist + flash)
+    const fb = level(0.345 * mist + flash)
+    const depth = deep(spot.far)
+    const step = 1.0 / scale
+    var row = y0
+    while row < y1 {
+        const v = low(h - 1, whole(most(0.0, (f64.From(row) + 0.5 - upper) * step)))
+        const line = id * sheet() + v * 192
+        var col = x0
+        // SAFETY: The rectangle was cut to the picture, and u and v to the sprite.
+        unsafe {
+            while col < x1 {
+                const at = slot(row * store.W + col)
+                if *(store.Depth + at) > depth {
+                    const u = low(w - 1, whole(most(0.0, (f64.From(col) + 0.5 - left) * step)))
+                    const c = *(store.Sprites + slot(line + u))
+                    if c != 0 {
+                        var r = c & 255
+                        var g = (c >> 8) & 255
+                        var b = (c >> 16) & 255
+                        if (c >> 24) == 254 {
+                            r = ((r * plain) >> 8) + fr
+                            g = ((g * plain) >> 8) + fg
+                            b = ((b * plain) >> 8) + fb
+                        } else {
+                            r = ((r * lr) >> 8) + fr
+                            g = ((g * lg) >> 8) + fg
+                            b = ((b * lb) >> 8) + fb
+                        }
+                        if r > 255 { r = 255 }
+                        if g > 255 { g = 255 }
+                        if b > 255 { b = 255 }
+                        *(store.Pixels + at) = 4278190080 | (b << 16) | (g << 8) | r
+                        *(store.Depth + at) = depth
+                    }
+                }
+                col += 1
+            }
+        }
+        row += 1
+    }
+}
+
+/// A round shade on the snow under a body.
+fn shade(store Store, eye Eye, x f64, y f64, size f64, much f64) void {
+    const spot = project(store, eye, x, y, 0.0)
+    if !spot.seen || spot.far > 14.0 return
+    const rx = size * eye.focus / spot.far
+    const ry = rx * eye.z / spot.far
+    const x0 = whole(clamp(spot.x - rx, 0.0, f64.From(store.W)))
+    const x1 = whole(clamp(spot.x + rx + 1.0, 0.0, f64.From(store.W)))
+    const y1 = whole(clamp(spot.y + ry + 1.0, 0.0, f64.From(store.H)))
+    var row = whole(clamp(spot.y - ry, 0.0, f64.From(store.H)))
+    const near = deep(spot.far - size * 1.3)
+    const end = deep(spot.far + size * 1.8)
+    while row < y1 {
+        var col = x0
+        while col < x1 {
+            const u = (f64.From(col) + 0.5 - spot.x) / rx
+            const v = (f64.From(row) + 0.5 - spot.y) / ry
+            const at = slot(row * store.W + col)
+            // SAFETY: The rectangle was cut to the picture.
+            unsafe {
+                const depth = *(store.Depth + at)
+                if depth > near && depth < end && (1.0 - u * u - v * v) * much * 2.4 > tile(col, row) {
+                    const c = *(store.Pixels + at)
+                    *(store.Pixels + at) = 4278190080 | (((c >> 16) & 255) * 170 >> 8 << 16) | (((c >> 8) & 255) * 138 >> 8 << 8) | ((c & 255) * 130 >> 8)
+                }
+            }
+            col += 1
+        }
+        row += 1
+    }
+}
+
+/// Warm light in the air around a lamp, in steps like everything else.
+fn glow(store Store, eye Eye, x f64, y f64, z f64, size f64, color Tone) void {
+    const spot = project(store, eye, x, y, z)
+    if !spot.seen return
+    const r = size * eye.focus / spot.far
+    if r < 2.0 return
+    const x0 = whole(clamp(spot.x - r, 0.0, f64.From(store.W)))
+    const x1 = whole(clamp(spot.x + r + 1.0, 0.0, f64.From(store.W)))
+    const y1 = whole(clamp(spot.y + r + 1.0, 0.0, f64.From(store.H)))
+    var row = whole(clamp(spot.y - r, 0.0, f64.From(store.H)))
+    const depth = deep(most(0.0, spot.far - 0.3))
+    const k = 1.0 - haze(spot.far)
+    const ar = level(color.r * k)
+    const ag = level(color.g * k)
+    const ab = level(color.b * k)
+    while row < y1 {
+        const v = (f64.From(row) + 0.5 - spot.y) / r
+        var col = x0
+        while col < x1 {
+            const u = (f64.From(col) + 0.5 - spot.x) / r
+            const near = 1.0 - u * u - v * v
+            const at = slot(row * store.W + col)
+            if near > 0.0 {
+                // SAFETY: The rectangle was cut to the picture.
+                unsafe {
+                    if *(store.Depth + at) > depth {
+                        const m = u32.From(floorOf(near * near * near * 6.0 + tile(col, row))) else { return }
+                        const c = *(store.Pixels + at)
+                        var red = (c & 255) + (ar * m / 6)
+                        var green = ((c >> 8) & 255) + (ag * m / 6)
+                        var blue = ((c >> 16) & 255) + (ab * m / 6)
+                        if red > 255 { red = 255 }
+                        if green > 255 { green = 255 }
+                        if blue > 255 { blue = 255 }
+                        *(store.Pixels + at) = 4278190080 | (blue << 16) | (green << 8) | red
+                    }
+                }
+            }
+            col += 1
+        }
+        row += 1
+    }
+}
+
+fn warm(store Store, x f64, y f64) Tone {
+    const light = lit(store, x, y)
+    tone(light.r * 0.92 + 0.10, light.g * 0.92 + 0.10, light.b * 0.92 + 0.12)
+}
+
+fn things(&game Game, store Store, eye Eye) void {
+    var cy i32 = 0
+    while cy < side() {
+        var cx i32 = 0
+        while cx < side() {
+            const kind = plan(cx, cy)
+            const x = f64.From(cx) + 0.5
+            const y = f64.From(cy) + 0.5
+            const ahead = (x - eye.x) * eye.dx + (y - eye.y) * eye.dy
+            if kind != 46 && tall(kind) == 0.0 && ahead > -1.0 {
+                if kind == 84 {
+                    shade(store, eye, x, y, 1.0, 0.9)
+                    stand(store, eye, 12, 128, 192, x, y, 0.0, 0.0138, tone(1.02, 0.98, 1.04), 0.0)
+                }
+                if kind == 112 {
+                    shade(store, eye, x, y, 0.45, 0.9)
+                    stand(store, eye, 13, 64, 112, x, y, -0.02, 0.0125, warm(store, x, y), 0.0)
+                }
+                if kind == 76 {
+                    shade(store, eye, x, y, 0.16, 0.8)
+                    stand(store, eye, 14, 32, 112, x, y, 0.0, 0.0100, tone(1.0, 0.92, 0.86), 0.0)
+                }
+                if kind == 99 { stand(store, eye, 16, 32, 64, x, y, -0.02, 0.0092, warm(store, x, y), 0.0) }
+                if kind == 103 { present(&game, store, eye, x, y, cy * 24 + cx) }
+            }
+            cx += 1
+        }
+        cy += 1
+    }
+    var i usize = 0
+    while i < 14 {
+        const foe = game.Foes[i]
+        if foe.Mode != 0 {
+            const pose = 1 if foe.Mode == 2 else (2 if foe.Mode == 3 else (3 if foe.Mode == 4 else 0))
+            const flash = 0.45 if foe.Mode == 4 && foe.Clock < 0.09 else 0.0
+            shade(store, eye, foe.X, foe.Y, 0.26, 1.0)
+            stand(store, eye, foe.Kind * 4 + pose, 64, 80, foe.X, foe.Y, foe.Lift, 0.0100, warm(store, foe.X, foe.Y), flash)
+        }
+        i += 1
+    }
+    i = 0
+    while i < 48 {
+        const ball = game.Balls[i]
+        if ball.Live == 1 {
+            shade(store, eye, ball.X, ball.Y, 0.07, 0.8)
+            const color = tone(1.10, 1.10, 1.15) if ball.Mine == 1 else tone(1.35, 1.12, 1.02)
+            stand(store, eye, 17, 32, 32, ball.X, ball.Y, ball.Z - 0.06, 0.0040, color, 0.0)
+        }
+        i += 1
+    }
+    i = 0
+    while i < 220 {
+        const bit = game.Bits[i]
+        if bit.Left > 0.0 { crumb(store, eye, bit) }
+        i += 1
+    }
+    lamps(store, eye, game.Clock)
+}
+
+fn present(&game Game, store Store, eye Eye, x f64, y f64, cell i32) void {
+    var there = false
+    // SAFETY: The cell is one of the 576 of the map.
+    unsafe { there = *(store.Timers + slot(cell)) <= 0.0 }
+    if !there return
+    const lift = 0.07 + 0.05 * sine(game.Clock * 2.6 + f64.From(cell))
+    shade(store, eye, x, y, 0.20, 0.8)
+    stand(store, eye, 15, 48, 48, x, y, lift, 0.0080, tone(1.05, 1.0, 1.0), 0.0)
+    glow(store, eye, x, y, lift + 0.2, 0.42, tone(0.34, 0.24, 0.08))
+}
+
+fn lamps(store Store, eye Eye, clock f64) void {
+    var cy i32 = 0
+    while cy < side() {
+        var cx i32 = 0
+        while cx < side() {
+            const kind = plan(cx, cy)
+            const x = f64.From(cx) + 0.5
+            const y = f64.From(cy) + 0.5
+            if kind == 76 { glow(store, eye, x, y, 0.95, 0.62, tone(0.62, 0.36, 0.12)) }
+            if kind == 84 { glow(store, eye, x, y, 2.47, 0.80, tone(0.62, 0.48, 0.16 + 0.05 * sine(clock * 2.0))) }
+            cx += 1
+        }
+        cy += 1
+    }
+}
+
+fn crumb(store Store, eye Eye, bit Bit) void {
+    const spot = project(store, eye, bit.X, bit.Y, bit.Z)
+    if !spot.seen return
+    var color = tone(0.86, 0.92, 1.0)
+    if bit.Color == 1 || bit.Color == 4 { color = tone(0.92, 0.18, 0.22) }
+    if bit.Color == 2 { color = tone(1.0, 0.84, 0.32) }
+    if bit.Color == 3 || bit.Color == 5 { color = tone(0.20, 0.72, 0.40) }
+    if bit.Color == 6 { color = tone(0.58, 0.28, 0.80) }
+    if bit.Color == 7 { color = tone(0.12, 0.11, 0.18) }
+    const size = whole(clamp(0.032 * eye.focus / spot.far * least(1.0, bit.Left * 3.0) + 0.6, 1.0, 14.0))
+    block(store, whole(spot.x) - size / 2, whole(spot.y) - size, size, code(color, 255), deep(spot.far))
+}
+
+/// A square of one color, hidden by what stands before it.
+fn block(store Store, x i32, y i32, size i32, color u32, depth u32) void {
+    var row = high(0, y)
+    while row < low(store.H, y + size) {
+        var col = high(0, x)
+        while col < low(store.W, x + size) {
+            const at = slot(row * store.W + col)
+            // SAFETY: The square was cut to the picture.
+            unsafe { if *(store.Depth + at) > depth { *(store.Pixels + at) = color } }
+            col += 1
+        }
+        row += 1
+    }
+}
+
+/// Snow that falls around the player and never ends.
+fn flakes(store Store, eye Eye, clock f64) void {
+    var i i32 = 0
+    while i < 640 {
+        const fall = 0.42 + 0.35 * chance(i, 703)
+        const drift = 0.35 * sine(clock * 0.8 + f64.From(i))
+        const x = eye.x - 5.0 + 10.0 * part((chance(i, 701) * 10.0 + drift + clock * 0.25 - eye.x) / 10.0)
+        const y = eye.y - 5.0 + 10.0 * part((chance(i, 702) * 10.0 + drift * 0.6 - eye.y) / 10.0)
+        const z = 2.6 * (1.0 - part(chance(i, 704) + clock * fall / 2.6))
+        const spot = project(store, eye, x, y, z)
+        if spot.seen && spot.far > 0.45 {
+            const size = whole(clamp(0.014 * eye.focus / spot.far + 0.55, 1.0, 5.0))
+            const k = clamp(1.05 - spot.far * 0.07, 0.45, 1.0)
+            block(store, whole(spot.x), whole(spot.y), size, code(tone(0.86 * k, 0.91 * k, k), 255), deep(spot.far))
+        }
+        i += 1
+    }
+}
+
+fn plot(store Store, x i32, y i32, size i32, color Tone) void { block(store, x, y, size, code(color, 255), 0) }
+
+fn aim(&game Game, store Store) void {
+    const s = high(1, (store.H + 240) / 300)
+    const cx = store.W / 2
+    const cy = store.H / 2
+    const white = tone(1.0, 1.0, 1.0)
+    const dark = tone(0.05, 0.06, 0.16)
+    var i i32 = 3
+    while i < 7 {
+        plot(store, cx + i * s + s, cy + s, s, dark)
+        plot(store, cx - i * s + s, cy + s, s, dark)
+        plot(store, cx + s, cy + i * s + s, s, dark)
+        plot(store, cx + s, cy - i * s + s, s, dark)
+        plot(store, cx + i * s, cy, s, white)
+        plot(store, cx - i * s, cy, s, white)
+        plot(store, cx, cy + i * s, s, white)
+        plot(store, cx, cy - i * s, s, white)
+        i += 1
+    }
+    if game.Mark > 0.0 {
+        const gap = 4 + whole(game.Mark * 3.0)
+        i = gap
+        while i < gap + 5 {
+            const red = tone(1.0, 0.36, 0.34)
+            plot(store, cx + i * s, cy + i * s, s, red)
+            plot(store, cx - i * s, cy + i * s, s, red)
+            plot(store, cx + i * s, cy - i * s, s, red)
+            plot(store, cx - i * s, cy - i * s, s, red)
+            i += 1
+        }
+    }
+}
+
+/// The hand in its mitten, close to the eye.
+fn arm(&game Game, store Store) void {
+    const s = clamp(least(f64.From(store.H), f64.From(store.W) * 1.5) / 390.0, 0.5, 3.0)
+    const id = 19 if game.Swing < 0.45 else 20
+    const swing = sine(game.Swing * 3.14159)
+    const back = clamp(0.45 - game.Swing, 0.0, 0.45) / 0.45 if game.Swing > 0.0 else 1.0
+    const drop = (1.0 - back) * 66.0 if game.Swing < 0.45 else 0.0
+    const bobX = 5.0 * sine(game.Walk * 0.5) * game.Pace
+    const bobY = 5.0 * magnitude(sine(game.Walk * 0.5)) * game.Pace + 1.5 * sine(game.Clock * 1.7)
+    const left = store.W + whole((bobX - swing * 62.0 - 170.0) * s)
+    const upper = store.H + whole((bobY - 142.0 + drop - swing * 36.0) * s)
+    const around = lit(store, game.X, game.Y)
+    const lr = share(clamp(around.r * 0.80 + 0.30, 0.0, 1.15))
+    const lg = share(clamp(around.g * 0.80 + 0.30, 0.0, 1.10))
+    const lb = share(clamp(around.b * 0.80 + 0.30, 0.0, 1.10))
+    var y = high(0, upper)
+    while y < store.H {
+        const v = whole((f64.From(y - upper) + 0.5) / s)
+        var x = high(0, left)
+        // SAFETY: x and y stay in the picture, and u and v in the sprite.
+        unsafe {
+            while x < store.W && v < 168 {
+                const u = whole((f64.From(x - left) + 0.5) / s)
+                if u < 192 {
+                    const c = *(store.Sprites + slot(id * sheet() + v * 192 + u))
+                    if c != 0 {
+                        var r = ((c & 255) * lr) >> 8
+                        var g = (((c >> 8) & 255) * lg) >> 8
+                        var b = (((c >> 16) & 255) * lb) >> 8
+                        if r > 255 { r = 255 }
+                        if g > 255 { g = 255 }
+                        if b > 255 { b = 255 }
+                        *(store.Pixels + slot(y * store.W + x)) = 4278190080 | (b << 16) | (g << 8) | r
+                    }
+                }
+                x += 1
+            }
+        }
+        y += 1
+    }
+}
+
+/// Ice at the borders of the sight after a hit.
+fn frost(&game Game, store Store) void {
+    var y i32 = 0
+    while y < store.H {
+        const v = magnitude(f64.From(y) / f64.From(store.H) * 2.0 - 1.0)
+        var x i32 = 0
+        while x < store.W {
+            const u = magnitude(f64.From(x) / f64.From(store.W) * 2.0 - 1.0)
+            const edge = most(u * u * u, v * v * v) + 0.35 * u * v
+            if edge * game.Hurt > 0.34 + 0.62 * tile(x, y) {
+                // SAFETY: x and y stay in the picture.
+                unsafe { *(store.Pixels + slot(y * store.W + x)) = code(tone(0.72, 0.88, 1.0), 255) }
+            }
+            x += 1
+        }
+        y += 1
+    }
+}

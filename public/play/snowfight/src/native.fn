@@ -1,0 +1,26 @@
+package snowfight
+
+/// Draws every picture once. The host owns the memory that the store names.
+extern c fn Prepare(store *Store) void as snow_prepare {
+    // SAFETY: The host keeps the store and its memory for the whole program.
+    unsafe { bake(*store) }
+}
+
+extern c fn Restart(state *Game, store *Store, phase i32) void as snow_restart {
+    // SAFETY: The host owns one game, and nothing else uses it during the call.
+    unsafe { begin(&*state, *store, phase) }
+}
+
+extern c fn Frame(
+    state *Game, store *Store, seconds f64, x f64, y f64, turn f64, look f64, buttons i32
+) void as snow_frame {
+    const input = Input {
+        X = x Y = y Turn = turn Look = look Fire = (buttons & 1) != 0 Jump = (buttons & 2) != 0
+        Touch = (buttons & 4) != 0
+    }
+    // SAFETY: The host owns the game and the pictures until the call returns.
+    unsafe {
+        advance(&*state, *store, seconds, input)
+        draw(&*state, *store)
+    }
+}
