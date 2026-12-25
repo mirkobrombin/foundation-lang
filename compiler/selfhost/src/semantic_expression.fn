@@ -1528,8 +1528,16 @@ fn analyzeSemanticBinary(
     }
     const moveCount = analyzer.state.moveStates.len()
     var movesBeforeRight = semanticMovePrefix(&analyzer.state.moveStates, moveCount)
+    var lent Option<u64> = .None
+    if left.kind == .StringValue {
+        lent = lendSemanticOperand(&analyzer, &source, binary.left)
+    }
     var right = analyzeSemanticExpression(
         &analyzer, &source, binary.right, $rightExpected, .Inspect)
+    match lent {
+        None: {}
+        Some(local): setSemanticLoan(&analyzer.state.loanStates, local, .None)
+    }
     if binary.operation == .And || binary.operation == .Or {
         var merged = newMoveTable()
         var local u64 = 0

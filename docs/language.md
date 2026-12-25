@@ -989,6 +989,10 @@ cannot wait for them, so the compiler reports FDN2073.
 An `if` or a `match` may choose between borrowed places. Its value lends all of them until the
 expression, the loop, or the arm that reads it ends.
 
+The left text of `+`, `==`, or `!=` keeps the value that it has when its operand is evaluated. A
+payload or a read-only loop element is not copied for that, so the right operand cannot edit the
+place that it reads, and the compiler reports FDN2073.
+
 `replace place with value` keeps the existing evaluation and drop contract. Compound assignment
 uses `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, and `>>=`. It takes the same edit loan as ordinary
 assignment, evaluates its place once, and applies the checked arithmetic, division, or shift rule

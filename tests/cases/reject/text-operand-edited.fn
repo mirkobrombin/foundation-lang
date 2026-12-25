@@ -1,0 +1,76 @@
+struct Job { name String }
+
+fn clear(&slot Option<String>) String {
+    slot = .None
+    "other"
+}
+
+fn finish(&slot Option<Job>) String {
+    slot = .None
+    "other"
+}
+
+fn joined(&slot Option<String>) void {
+    match slot {
+        Some(word): print(word + clear(&slot))
+        None: {}
+    }
+}
+
+fn field(&slot Option<Job>) void {
+    match slot {
+        Some(job): print(job.name + finish(&slot))
+        None: {}
+    }
+}
+
+fn compared(&slot Option<String>) bool {
+    match slot {
+        Some(word): word == ("x" + clear(&slot))
+        None: false
+    }
+}
+
+fn block(&slot Option<String>, flag Option<i32>) bool {
+    match slot {
+        Some(word): word != match flag {
+            Some(n): {
+                discard n
+                slot = .None
+                "x"
+            }
+            None: "y"
+        }
+        None: false
+    }
+}
+
+fn apply(act fn() String) String { act() }
+
+fn captured(&slot Option<String>) void {
+    match slot {
+        Some(word): print(word + apply(fn() String capture(&slot) {
+            slot = .None
+            "other"
+        }))
+        None: {}
+    }
+}
+
+fn element(&slots [Option<String>], flag bool) void {
+    for &slot in slots {
+        match slot {
+            Some(word): print(word + if flag {
+                slot = .None
+                "x"
+            } else { "y" })
+            None: {}
+        }
+    }
+}
+
+fn main() i32 {
+    var slot Option<String> = .Some("one")
+    joined(&slot)
+    0
+}

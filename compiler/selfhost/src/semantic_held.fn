@@ -490,6 +490,23 @@ fn lendSemanticHeld(&analyzer semanticAnalyzer, local u64) void {
     }
 }
 
+/// The left text of an operation is read when both operands are there, so a binding that only
+/// reads its place is lent until then. The lowering copies every other text that can change. The
+/// result is that binding, if nothing else lends it.
+fn lendSemanticOperand(
+    &analyzer semanticAnalyzer,
+    &source program,
+    operand u64
+) Option<u64> {
+    const local = semanticPlaceRootLocal(&analyzer, &source, operand) else { return .None }
+    const type = semanticLocalType(&analyzer, local)
+    if type.kind == .Edit || semanticLoanAt(&analyzer.state.loanStates, local) != .None {
+        return .None
+    }
+    lendSemanticHeld(&analyzer, local)
+    .Some(local)
+}
+
 fn endSemanticPath(
     &analyzer semanticAnalyzer,
     path String,
