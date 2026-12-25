@@ -605,7 +605,7 @@ fn cEmitCallExpression(
     }
 
     const mark = state.construction.mark()
-    const lastEdge = firLastArgumentEdge(&function, &call)
+    const lastEdge = firLastArgumentEdge(&program, &function, &call)
     var emittedArguments = newArena<cEmittedExpression>()
     var arguments = newArena<String>()
     var index u64 = 0
@@ -638,7 +638,7 @@ fn cEmitCallExpression(
             }
         }
         state.construction.argument(&emitted.cleanups, call.arguments.len() - index - 1, false)
-        if index < lastEdge && firPendingTransfer(&function, &call, index) {
+        if index < lastEdge && firPendingTransfer(&program, &function, &call, index) {
             const address = "" + emitted.value
             state.construction.initialized(argument, address, 1)
         }

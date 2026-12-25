@@ -817,7 +817,7 @@ fn llvmEmitCallExpression(
         return llvmEmitted(place.value, copySemanticType(&valueType), false, false)
     }
     const mark = state.construction.mark()
-    const lastEdge = firLastArgumentEdge(&function, &call)
+    const lastEdge = firLastArgumentEdge(&program, &function, &call)
     var emittedArguments = newArena<llvmEmittedValue>()
     var types = emptyArena<semanticType>()
     var values = newArena<String>()
@@ -847,7 +847,7 @@ fn llvmEmitCallExpression(
             }
         }
         state.construction.argument(&emitted.cleanups, call.arguments.len() - index - 1, false)
-        if index < lastEdge && firPendingTransfer(&function, &call, index) {
+        if index < lastEdge && firPendingTransfer(&program, &function, &call, index) {
             const address = llvmEnsureAddress(&program, &builder, &state, &emitted)
             state.construction.initialized(expression, address, 1)
         }

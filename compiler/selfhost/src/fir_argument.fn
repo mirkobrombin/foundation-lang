@@ -174,11 +174,15 @@ fn firArgumentEdge(&function firFunction, id u64, depth u64) bool {
 
 /// Arguments before this source index can still be abandoned. Index zero
 /// also represents a call that cannot abandon any evaluated argument.
-fn firLastArgumentEdge(&function firFunction, &call firCallExpression) u64 {
+fn firLastArgumentEdge(
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression
+) u64 {
     if call.arguments.len() < 2 return 0
     var first u64 = 0
     while first + 1 < call.arguments.len() {
-        if firPendingTransfer(&function, &call, first) break
+        if firPendingTransfer(&program, &function, &call, first) break
         first += 1
     }
     var i = call.arguments.len()
@@ -193,13 +197,15 @@ fn firLastArgumentEdge(&function firFunction, &call firCallExpression) u64 {
 /// A call receives owned arguments only once evaluation reaches it. A
 /// control transfer in a later argument leaves them with us.
 fn firPendingTransfer(
+    &program firProgram,
     &function firFunction,
     &call firCallExpression,
     index u64
 ) bool {
     if index + 1 >= call.arguments.len() return false
-    // Its scope or a cleanup of its own releases the receiver.
-    if cCallKindContract(call.kind) && index == firArgumentSource(&call, 0) return false
+    // Its scope or a cleanup of its own releases a receiver that the call only borrows.
+    if cCallKindContract(call.kind) && index == firArgumentSource(&call, 0) &&
+        !cContractCallConsumesReceiver(&program, &call) return false
     const id = cU64At(&call.arguments, index)
     const kind = firExpressionTypeKind(&function, id)
     kind == .Own || kind == .StringValue ||
