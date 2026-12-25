@@ -1258,6 +1258,10 @@ function(check_native_exports)
     check_status(0 ${link} -std=c11 -O2 -DCHECK_EXPORTS "${cases}/exportresult.c"
         result-entry.o "${RUNTIME}" -lm -pthread -o result-caller)
     check_status(0 "${WORK}/result-caller")
+    check_status(0 "${COMPILER}" emit-native "${cases}/deepframe.fn" -o deepframe.o)
+    check_status(0 ${link} -std=c11 -O2 "${cases}/deepframe.c" deepframe.o "${RUNTIME}"
+        -lm -pthread -o deepframe)
+    check_status(0 "${WORK}/deepframe")
 endfunction()
 check_native_exports()
 

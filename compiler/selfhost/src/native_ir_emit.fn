@@ -1451,6 +1451,23 @@ fn irFrameBytes(&w irWriter) u64 {
     firAlignUp(96 + w.storage + w.allocation.slotCount * 8, 16)
 }
 
+/// Make room for a frame. Touching every page of it keeps a call that goes too
+/// deep from stepping over the guard page into the stack of another thread.
+fn irOpenFrame(&machine nativeMachine, size u64) void {
+    const rest = size % 4096
+    if size >= 4096 {
+        // lea r11, [rsp - pages]
+        x64(&machine, 0x249c8d4c, 4)
+        x64(&machine, 4294967296 - (size - rest), 4)
+        // sub rsp, 4096; or qword [rsp], 0; cmp rsp, r11; jne
+        x64(&machine, 0x1000ec8148, 7)
+        x64(&machine, 0x240c8348, 5)
+        x64(&machine, 0xdc394c, 3)
+        x64(&machine, 0xef75, 2)
+    }
+    if rest != 0 { irAluLiteral(&machine, 0x29, true, 4, rest) }
+}
+
 fn irWriteBody(
     &w irWriter,
     &machine nativeMachine,
@@ -1470,7 +1487,7 @@ fn irWriteBody(
             x64(&machine, unit.header + irFrameBytes(&w), 4)
         } else {
             x64(&machine, 0xe5894855, 4)
-            irAluLiteral(&machine, 0x29, true, 4, irFrameBytes(&w))
+            irOpenFrame(&machine, irFrameBytes(&w))
         }
         irPreserveAll(&w, &machine, true)
     }

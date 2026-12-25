@@ -1493,9 +1493,25 @@ fn armWriteOpening(&w armWriter, &machine nativeMachine, &unit irUnit) void {
         armMoveStack(&machine, w.outgoing, true)
     } else {
         arm(&machine, 0x910003fd)
-        armMoveStack(&machine, w.size + w.outgoing, true)
+        armOpenFrame(&machine, w.size + w.outgoing)
     }
     armPreserveAll(&w, &machine, true)
+}
+
+/// Make room for a frame and touch every page of it, see irOpenFrame.
+fn armOpenFrame(&machine nativeMachine, size u64) void {
+    const rest = size % 4096
+    if size >= 4096 {
+        // sub x16, sp, pages
+        armLoadLiteral(&machine, 16, size - rest)
+        arm(&machine, armTriple(0xcb206000, 16, 31, 16))
+        // sub sp, sp, 4096; str xzr, [sp]; cmp sp, x16; b.ne
+        arm(&machine, 0xd14007ff)
+        arm(&machine, 0xf90003ff)
+        arm(&machine, 0xeb3063ff)
+        arm(&machine, 0x54ffffa1)
+    }
+    armMoveStack(&machine, rest, true)
 }
 
 /// Store incoming parameters first where they live in the frame.
