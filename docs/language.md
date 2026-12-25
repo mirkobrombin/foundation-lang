@@ -970,6 +970,9 @@ immediately after that expression completes.
 `new Type { ... }` creates a fresh owned value. Ownership is a property of the value and place, not
 part of its nominal type spelling. The compiler may choose stack, heap, or inline storage when that
 choice is not observable. `$` transfers the value rather than promising one allocation strategy.
+An assignment evaluates the indices of its place, then its value. A place behind an owner opens
+after the value is ready, so the value may replace that owner.
+
 `replace place with value` keeps the existing evaluation and drop contract. Compound assignment
 uses `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, and `>>=`. It takes the same edit loan as ordinary
 assignment, evaluates its place once, and applies the checked arithmetic, division, or shift rule

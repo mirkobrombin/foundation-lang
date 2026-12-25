@@ -49,15 +49,18 @@ fn lowerSemanticBlock(
         }
         const proofOnly = semanticProofOnlyStatement(&source, statement)
         if !proofOnly {
-            discard statements.add(lowerSemanticStatement(
-                    &source,
-                    &model,
-                    &function,
-                    &expressionMap,
-                    &statementMap,
-                    &blockMap,
-                    statement
-                ))
+            const first = function.statements.len()
+            const next = lowerSemanticStatement(
+                &source,
+                &model,
+                &function,
+                &expressionMap,
+                &statementMap,
+                &blockMap,
+                statement
+            )
+            lowerAssignmentOrder(&function, next, first, &statements)
+            discard statements.add(next)
         }
         pending.PushFront(statement)
     }

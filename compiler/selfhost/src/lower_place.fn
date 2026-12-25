@@ -1,0 +1,190 @@
+package foundation.compiler
+
+/// How the value of an assignment changes the moment at which its target opens.
+struct firLatePlace {
+    late bool = false
+    suspends bool = false
+}
+
+/// A place behind an owner lies in memory that the value can release, and an address does not
+/// last across a suspension. Such an assignment keeps its indices and its value first and then
+/// opens the place.
+fn lowerAssignmentOrder(
+    &function firFunction,
+    statement u64,
+    firstStatement u64,
+    &statements wordTable
+) void {
+    const firStatement { value span } = firStatementAt(&function, statement)
+    const assignment = match value {
+        Assignment(item): item
+        _: { return }
+    }
+    if !firPlainStore(assignment.operation) return
+    const order = firPlanLatePlace(&function, assignment, firstStatement)
+    if !order.late return
+    if !firPlaceReopens(&function, assignment.target) {
+        if order.suspends { panic("assignment target cannot wait for its value") }
+        return
+    }
+    const target = lowerPlaceAgain(&function, assignment.target, &statements)
+    const kept = lowerKeptValue(&function, assignment.value, assignment.target, &statements)
+    replaceFirStatement(&function, statement, $firStatementValue.Assignment(
+            firAssignmentStatement {
+        target = target
+        operation = assignment.operation
+        value = kept
+    }), span)
+}
+
+fn replaceFirStatement(
+    &function firFunction,
+    id u64,
+    $value firStatementValue,
+    span sourceSpan
+) void {
+    const previous = function.statements.take(id) else { panic("missing FIR statement") }
+    discard previous
+    function.statements.restore(id, $own firStatement { value = value span = span })
+}
+
+fn firPlanLatePlace(
+    &function firFunction,
+    assignment firAssignmentStatement,
+    firstStatement u64
+) firLatePlace {
+    if firExpressionTypeKind(&function, assignment.value) == .Never return firLatePlace {}
+    if firSuspendsSince(&function, assignment.target, firstStatement) {
+        return firLatePlace { late = true suspends = true }
+    }
+    const last = function.expressions.len() - 1
+    firLatePlace {
+        late = firPlaceBehindOwner(&function, assignment.target) && firWritesSince(
+            &function, assignment.target, last, firstStatement)
+    }
+}
+
+fn firSuspendsSince(&function firFunction, expression u64, firstStatement u64) bool {
+    if !function.taskFunction return false
+    var id = expression + 1
+    while id < function.expressions.len() {
+        if firExpressionSuspends(firExpressionAt(&function, id)) return true
+        id += 1
+    }
+    id = firstStatement
+    while id < function.statements.len() {
+        if firStatementIsSelect(firStatementAt(&function, id)) return true
+        id += 1
+    }
+    false
+}
+
+fn firPlaceBase(&function firFunction, id u64) Option<u64> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Field(item): .Some(item.base)
+        Index(item): .Some(item.base)
+        _: .None
+    }
+}
+
+fn firPlaceBehindOwner(&function firFunction, id u64) bool {
+    var next = id
+    while true {
+        next = match firPlaceBase(&function, next) {
+            Some(base): base
+            None: { return false }
+        }
+        const kind = firExpressionTypeKind(&function, next)
+        if kind == .Own || kind == .Slice return true
+    }
+    false
+}
+
+fn firPlaceReopens(&function firFunction, id u64) bool {
+    var next = id
+    while true {
+        match firPlaceBase(&function, next) {
+            Some(base): { next = base }
+            None: { break }
+        }
+    }
+    const firExpression { value type span } = firExpressionAt(&function, next)
+    discard type
+    discard span
+    match value {
+        Local(item): { discard item true }
+        Read(item): { discard item true }
+        Unary(item): item.operation == .Dereference
+        _: false
+    }
+}
+
+fn lowerPlaceAgain(&function firFunction, id u64, &statements wordTable) u64 {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    const again = match value {
+        Field(item): firExpressionValue.Field(firFieldExpression {
+            base = lowerPlaceAgain(&function, item.base, &statements)
+            field = item.field
+        })
+        Index(item): firExpressionValue.Index(lowerIndexAgain(&function, item, &statements))
+        Unary(item): firExpressionValue.Unary(firUnaryExpression {
+            operation = item.operation
+            operand = lowerKeptValue(&function, item.operand, item.operand, &statements)
+        })
+        Local(item): firExpressionValue.Local(item)
+        Read(item): firExpressionValue.Read(item)
+        _: panic("assignment target is not a place")
+    }
+    addFirExpression(&function, $again, $type, span)
+}
+
+fn lowerIndexAgain(
+    &function firFunction,
+    item firIndexExpression,
+    &statements wordTable
+) firIndexExpression {
+    const base = lowerPlaceAgain(&function, item.base, &statements)
+    const firExpression { value type span } = firExpressionAt(&function, item.index)
+    discard type
+    discard span
+    const literal = match value {
+        Integer(number): { discard number true }
+        _: false
+    }
+    firIndexExpression {
+        base = base
+        index = if literal { item.index } else {
+            lowerKeptValue(&function, item.index, item.index, &statements)
+        }
+    }
+}
+
+/// Puts a value in a local of its own and gives the expression that takes it from there.
+fn lowerKeptValue(
+    &function firFunction,
+    value u64,
+    typed u64,
+    &statements wordTable
+) u64 {
+    const span = firExpressionSpan(&function, value)
+    const firExpression { value as unused type span as place } =
+        firExpressionAt(&function, typed)
+    discard unused
+    discard place
+    var valueType = type
+    const local = function.locals.add($firLocal {
+        name = "$kept"
+        type = copySemanticType(&valueType)
+        mutableBinding = false
+        captured = false
+        captureMode = .Copy
+        borrowedClosure = false
+    })
+    discard statements.add(addFirStatement(&function, $firStatementValue.Variable(
+                firVariableStatement { local = local initializer = value }), span))
+    addFirExpression(&function, $firExpressionValue.Move(firMoveExpression { local = local }),
+        $valueType, span)
+}
