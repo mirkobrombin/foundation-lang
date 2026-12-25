@@ -2437,6 +2437,16 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-format.cmake
     )
     add_test(
+        NAME tooling.formatter.layout
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/layout.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/layout-expected.fn
+            -DINVALID=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/invalid.fn
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/formatter-layout
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-format.cmake
+    )
+    add_test(
         NAME tooling.formatter.selfhost-syntax
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>

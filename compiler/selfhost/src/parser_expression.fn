@@ -490,7 +490,12 @@ methods parser {
         while anchor != 0 && self.tokens.span(anchor - 1).line == line {
             anchor -= 1
         }
-        self.currentSpan().column > self.tokens.span(anchor).column
+        if self.currentSpan().column <= self.tokens.span(anchor).column return false
+        discard self.program.chainLines.add(chainLine {
+            offset = self.currentSpan().offset
+            start = line
+        })
+        true
     }
 
     fn parseReplaceExpression(&self, $start tokenSnapshot) u64 {

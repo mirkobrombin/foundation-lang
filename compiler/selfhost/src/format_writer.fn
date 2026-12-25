@@ -14,6 +14,11 @@ struct formatWriter {
     parenOpeningLines wordTable
     bracketBraceDepths wordTable
     compensationLines wordTable
+    // The width of each line of the source, what a chain line got on top of its
+    // depth, and the same for each open parenthesis of such a line.
+    lineWidths wordTable
+    chainExtra u64
+    parenChainExtras wordTable
     lastToken tokenKind
     lastGeneric bool
     lineStart bool
@@ -31,6 +36,9 @@ fn newFormatWriter(source String, $compensationLines wordTable) own formatWriter
         parenOpeningLines = newWordTable()
         bracketBraceDepths = newWordTable()
         compensationLines = compensationLines
+        lineWidths = newWordTable()
+        chainExtra = 0
+        parenChainExtras = newWordTable()
         lastToken = .Eof
         lastGeneric = false
         lineStart = true
@@ -79,7 +87,42 @@ fn formatCountAtLeast(&values wordTable, count u64, threshold u64) u64 {
     result
 }
 
-fn formatIndent(&writer formatWriter, next tokenKind, workflowChild bool) void {
+/// The line on which the chain begins that the dot at this offset continues.
+fn formatChainStart(&source program, offset u64) u64 {
+    var index u64 = 0
+    while index < source.chainLines.len() {
+        const found = source.chainLines.take(index) else { panic("chain line slot is empty") }
+        source.chainLines.restore(index, found)
+        if found.offset == offset return found.start
+        index += 1
+    }
+    0
+}
+
+// A line that continues a chain stands below the line on which it begins,
+// because the parser takes it for a new statement otherwise.
+fn formatIndentChain(&writer formatWriter, line u64, start u64, width u64) u64 {
+    var result = width
+    writer.chainExtra = 0
+    if start != 0 && start < writer.lineWidths.len() {
+        const needed = writer.lineWidths.at(start) + 4
+        if width < needed {
+            writer.chainExtra = needed - width
+            result = needed
+        }
+    }
+    while writer.lineWidths.len() <= line { discard writer.lineWidths.add(0) }
+    writer.lineWidths.set(line, result)
+    result
+}
+
+fn formatIndent(
+    &writer formatWriter,
+    next tokenKind,
+    workflowChild bool,
+    line u64,
+    chainStart u64
+) void {
     var braces = writer.braceDepth
     const closingBrace = sameTokenKind(next, .RightBrace)
     if closingBrace && braces != 0 {
@@ -112,6 +155,12 @@ fn formatIndent(&writer formatWriter, next tokenKind, workflowChild bool) void {
     if workflowChild {
         width += 4
     }
+    index = 0
+    while index < writer.parenChainExtras.len() {
+        width += writer.parenChainExtras.at(index)
+        index += 1
+    }
+    width = formatIndentChain(&writer, line, chainStart, width)
     writer.line += renderRepeated(" ", width)
     writer.lineStart = false
     writer.continuation = false
@@ -119,7 +168,7 @@ fn formatIndent(&writer formatWriter, next tokenKind, workflowChild bool) void {
 
 fn formatWriteComment(&writer formatWriter, comment String) void {
     if writer.lineStart {
-        formatIndent(&writer, .Eof, false)
+        formatIndent(&writer, .Eof, false, 0, 0)
     } else {
         formatTrimLine(&writer)
         writer.line += " "
@@ -131,7 +180,7 @@ fn formatWriteComment(&writer formatWriter, comment String) void {
 // Copies a block comment with every line ending normalized to a newline.
 fn formatWriteBlockComment(&writer formatWriter, comment String) void {
     if writer.lineStart {
-        formatIndent(&writer, .Eof, false)
+        formatIndent(&writer, .Eof, false, 0, 0)
     } else {
         formatTrimLine(&writer)
         writer.line += " "
@@ -243,10 +292,16 @@ fn formatUpdateDepth(
         if sameTokenKind(kind, .LeftParen) {
             discard writer.parenBraceDepths.add(writer.braceDepth)
             discard writer.parenOpeningLines.add(line)
+            discard writer.parenChainExtras.add(writer.chainExtra)
+            writer.chainExtra = 0
         }
         if sameTokenKind(kind, .RightParen) && writer.parenBraceDepths.len() != 0 {
             formatPopU64(&writer.parenBraceDepths)
             formatPopU64(&writer.parenOpeningLines)
+            const last = writer.parenChainExtras.len() - 1
+            const extra = writer.parenChainExtras.at(last)
+            writer.chainExtra += extra
+            formatPopU64(&writer.parenChainExtras)
         }
         if sameTokenKind(kind, .LeftBracket) {
             discard writer.bracketBraceDepths.add(writer.braceDepth)
@@ -288,7 +343,10 @@ fn formatProgramSource(
             const workflowChild = sameTokenKind(kind, .Identifier) &&
                 formatTokenText(&tokens, index) == "compensate" &&
                 formatOffsetKnown(&writer.compensationLines, line)
-            formatIndent(&writer, kind, workflowChild)
+            const chainStart = if sameTokenKind(kind, .Dot) {
+                formatChainStart(&syntax, offset)
+            } else { 0 }
+            formatIndent(&writer, kind, workflowChild, line, chainStart)
         } else {
             if index != 0 && !text.Contains(gap, "//") && !text.Contains(gap, "\r") &&
                 !text.Contains(gap, "\n") &&

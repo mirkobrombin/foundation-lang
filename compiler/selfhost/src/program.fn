@@ -1,5 +1,12 @@
 package foundation.compiler
 
+/// A line that goes on with a method chain: where its dot is, and the line on
+/// which the chain begins.
+struct chainLine {
+    offset u64
+    start u64
+}
+
 struct program {
     packageName String
     hasPackageDeclaration bool
@@ -15,6 +22,7 @@ struct program {
     attributeDeclarations own arena<attributeDeclaration>
     functions own arena<own functionDeclaration>
     dataSymbols own arena<dataSymbolDeclaration>
+    chainLines own arena<chainLine>
 
     fn drop(&self) void {
         self.imports.clear()
@@ -27,6 +35,7 @@ struct program {
         self.attributeDeclarations.clear()
         self.functions.clear()
         self.dataSymbols.clear()
+        self.chainLines.clear()
     }
 }
 
@@ -44,5 +53,6 @@ fn newProgram() own program {
         attributeDeclarations = newArena<attributeDeclaration>()
         functions = newArena<own functionDeclaration>()
         dataSymbols = newArena<dataSymbolDeclaration>()
+        chainLines = newArena<chainLine>()
     }
 }

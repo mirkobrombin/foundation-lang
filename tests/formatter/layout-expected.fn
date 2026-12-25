@@ -1,0 +1,21 @@
+package sample
+struct Count {
+    Total i32
+    fn Step(self, amount i32) Count { Count { Total = self.Total + amount } }
+    fn Each(self, change fn(i32) i32) Count { Count { Total = change(self.Total) } }
+}
+fn main() i32 {
+    const first = Count { Total = 1 }
+    const next = first
+        .Step(1)
+        .Each(fn(n i32) i32 {
+            n + 1
+        })
+        .Step(2)
+    return next.Total +
+        next
+            .Step(3)
+            .Step(
+                first.Total
+            ).Total
+}
