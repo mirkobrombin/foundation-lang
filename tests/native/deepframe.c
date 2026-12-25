@@ -30,6 +30,8 @@ static int stops(size_t pages) {
         pthread_attr_t attributes;
         pthread_t thread;
         (void)setrlimit(RLIMIT_CORE, &none);
+        /* A sanitizer would report the fault and exit instead. */
+        (void)signal(SIGSEGV, SIG_DFL);
         if (memory == MAP_FAILED || mprotect(memory + behind, page, PROT_NONE) != 0 ||
             pthread_attr_init(&attributes) != 0 ||
             pthread_attr_setstack(&attributes, memory + behind + page, size) != 0 ||
