@@ -970,6 +970,16 @@ immediately after that expression completes.
 `new Type { ... }` creates a fresh owned value. Ownership is a property of the value and place, not
 part of its nominal type spelling. The compiler may choose stack, heap, or inline storage when that
 choice is not observable. `$` transfers the value rather than promising one allocation strategy.
+An assignment evaluates the indices of its place, then its value. A place behind an owner opens
+after the value is ready, so the value may replace that owner.
+
+The receiver of a method follows the same rule. When an argument can replace an owner that the
+receiver is behind, the receiver opens after the arguments. A receiver whose place contains a call
+cannot wait for them, so the compiler reports FDN2073.
+
+An `if` or a `match` may choose between borrowed places. Its value lends all of them until the
+expression, the loop, or the arm that reads it ends.
+
 `replace place with value` keeps the existing evaluation and drop contract. Compound assignment
 uses `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, and `>>=`. It takes the same edit loan as ordinary
 assignment, evaluates its place once, and applies the checked arithmetic, division, or shift rule
@@ -1202,7 +1212,9 @@ or void statements to numbered stackless states. The task leaves the executor qu
 child or native operation runs, then resumes at the suspension point without replaying earlier
 effects. Locals, owned parameters, results, cancellation, branch position, and loop position
 survive in the task frame. Other expression placements report FDN2168 until the task normalization
-pass can spill their intermediate values.
+pass can spill their intermediate values. A block that is an operand, such as an `if` value inside of
+an argument list, is such a placement. A block that gives the whole value of a binding, an
+assignment, a `return`, or a `discard` may suspend.
 
 An `@blocking` call copies ABI-safe arguments into its task frame, submits one generated callback
 to the bounded native worker pool, and moves or drops its result exactly once after completion.

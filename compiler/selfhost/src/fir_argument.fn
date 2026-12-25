@@ -175,7 +175,7 @@ fn firArgumentEdge(&function firFunction, id u64, depth u64) bool {
 /// Arguments before this source index can still be abandoned. Index zero
 /// also represents a call that cannot abandon any evaluated argument.
 fn firLastArgumentEdge(&function firFunction, &call firCallExpression) u64 {
-    if function.taskFunction || call.arguments.len() < 2 return 0
+    if call.arguments.len() < 2 return 0
     if !match call.kind { Function: true _: false } return 0
     var first u64 = 0
     while first + 1 < call.arguments.len() {
@@ -198,7 +198,7 @@ fn firPendingTransfer(
     &call firCallExpression,
     index u64
 ) bool {
-    if function.taskFunction || index + 1 >= call.arguments.len() return false
+    if index + 1 >= call.arguments.len() return false
     if !match call.kind { Function: true _: false } return false
     const id = cU64At(&call.arguments, index)
     const kind = firExpressionTypeKind(&function, id)

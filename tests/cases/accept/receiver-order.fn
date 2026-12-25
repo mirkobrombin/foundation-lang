@@ -1,0 +1,72 @@
+import std.format
+
+fn long(n i32) String { "a text that is too long to be stored in place " + format.I32(n) }
+
+fn digits(n i32) String { if n == 0 { "" } else { digits(n - 1) + long(n) } }
+
+contract Sink {
+    fn put(self, first String, n i32) i32
+    fn twice(self, n i32) i32 { self.put("twice", n) + 1 }
+}
+
+struct Row {
+    name String
+
+    fn show(self, first String, n i32) void { print(self.name + " " + first + " " + format.I32(n)) }
+
+    fn grow(&self, n i32) void { self.name = self.name + "+" + format.I32(n) }
+}
+
+struct Loud implements Sink {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn put(self, first String, n i32) i32 { print(self.name + " " + first + " " + format.I32(n)) n }
+}
+
+struct Shelf {
+    row own Row
+    rows own [2]Row
+    sink own Sink
+    loud own Loud
+    count i32
+
+    fn swap(&self, n i32) i32 {
+        self.row = own Row { name = "row " + format.I32(n) }
+        self.rows = own [Row { name = "first " + format.I32(n) }, Row { name = "second " + format.I32(n) }]
+        self.sink = own Loud { name = "sink " + format.I32(n) }
+        self.loud = own Loud { name = "loud " + format.I32(n) }
+        discard digits(5)
+        n
+    }
+
+    fn word(&self) String { self.count += 1 "word " + format.I32(self.count) }
+
+    fn all(&self) void {
+        self.row.show(self.word(), self.swap(3))
+        self.rows[1].grow(self.swap(4))
+        self.rows[1].show(self.word(), self.swap(5))
+        self.row.show(n = self.swap(6), first = self.word())
+        print(format.I32(self.sink.put(self.word(), self.swap(7))))
+        print(format.I32(self.sink.twice(self.swap(8))))
+        print(format.I32(self.loud.put(self.word(), self.swap(9))))
+        print(format.I32(self.loud.twice(self.swap(10))))
+        self.row.show("last", 1)
+    }
+}
+
+fn main() i32 {
+    var shelf = Shelf {
+        row = own Row { name = "row" }
+        rows = own [Row { name = "first" }, Row { name = "second" }]
+        sink = own Loud { name = "sink" }
+        loud = own Loud { name = "loud" }
+        count = 0
+    }
+    shelf.row.show(shelf.word(), shelf.swap(1))
+    shelf.all()
+    var index usize = 0
+    shelf.rows[index].show("in main", shelf.swap(2))
+    0
+}

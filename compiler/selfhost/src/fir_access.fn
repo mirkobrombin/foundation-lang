@@ -49,6 +49,8 @@ struct firGlance {
     base Option<u64> = .None
     field bool = false
     dereference bool = false
+    // An `if` or a `match` whose value is a loan.
+    choice bool = false
     // The local that holds the function of a call.
     called Option<u64> = .None
 }
@@ -74,6 +76,8 @@ fn firGlanceValue(&value firExpressionValue) firGlance {
         Unary(item): firGlance {
             dereference = match item.operation { Dereference: true _: false }
         }
+        Conditional(item): { discard item firGlance { choice = true } }
+        MatchValue(item): { discard item firGlance { choice = true } }
         _: firGlance {}
     }
 }
@@ -90,7 +94,9 @@ fn firLayoutKind(kind firCallKind) bool {
 fn firGlanceAt(&function firFunction, id u64) firGlance {
     const taken = function.expressions.take(id) else { panic("FIR expression slot is empty") }
     var selected = taken
-    const result = firGlanceValue(&selected.value)
+    const lent = selected.type.kind == .View || selected.type.kind == .Edit
+    var result = firGlanceValue(&selected.value)
+    if !lent { result.choice = false }
     function.expressions.restore(id, $selected)
     result
 }

@@ -1,0 +1,64 @@
+import std.format
+
+extern c fn absolute(value i32) i32 as abs
+
+/// Long enough for a text of its own on the heap.
+fn long(name String) String {
+    name + format.I32(absolute(-12345678)) + " and so on, far past the texts that fit in place"
+}
+
+struct Inner { text String }
+
+struct Names {
+    first String
+    second String
+    inner own Inner
+
+    fn next(&self) String {
+        self.first = long("changed ")
+        self.inner = own Inner { text = long("changed ") }
+        "!"
+    }
+
+    fn joined(&self) String { self.first + self.next() }
+}
+
+fn change(&value String) String {
+    value = long("changed ")
+    "!"
+}
+
+fn eat($value String) String { "!" }
+
+fn main() i32 {
+    const yes = absolute(-1) == 1
+    const right = long("one ") + "!"
+    var one = long("one ")
+    if one + change(&one) != right return 1
+    if one != long("changed ") return 2
+    one = long("one ")
+    if one + (if yes {
+        one = long("changed ")
+        "!"
+    } else { "?" }) != right return 3
+    one = long("one ")
+    if one + (replace one with "two") != long("one ") + long("one ") return 4
+    one = long("changed ")
+    if one == change(&one) + "" return 5
+    one = long("one ")
+    if one + eat($one) != right return 6
+    var names = Names {
+        first = long("one ")
+        second = long("two ")
+        inner = own Inner { text = long("three ") }
+    }
+    if names.joined() != right return 7
+    if names.inner.text + names.next() != long("changed ") + "!" return 8
+    names.inner = own Inner { text = long("three ") }
+    if names.inner.text + names.next() != long("three ") + "!" return 9
+    if names.second + names.next() != long("two ") + "!" return 10
+    var list = [long("one "), long("two ")]
+    if list[0] + change(&list[0]) != right return 11
+    print("ok")
+    0
+}

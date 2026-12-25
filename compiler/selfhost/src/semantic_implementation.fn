@@ -538,6 +538,9 @@ fn analyzeSemanticDefaultMethod(
         analyzer.diagnostics.reportError(
             "FDN2101", "edit method requires an editable receiver", span)
     }
+    if method.receiver == .Edit {
+        endSemanticReceiver(&analyzer, &source, &member, &sourceType, span)
+    }
     if method.receiver != .Own {
         rejectSemanticMisalignedReceiver(&analyzer, &source, &member, span)
     }
@@ -549,6 +552,8 @@ fn analyzeSemanticDefaultMethod(
         )
     }
 
+    var roots = semanticReceiverRoots(&analyzer, &source, member.base)
+    const opened = openSemanticReceiver(&analyzer, &source, member.base)
     const previousTransient = analyzer.state.transientBorrowsAllowed
     const loanCount = analyzer.state.loanStates.len()
     var previousLoans = semanticLoanPrefix(
@@ -626,6 +631,8 @@ fn analyzeSemanticDefaultMethod(
         index += 1
     }
     analyzer.state.transientBorrowsAllowed = previousTransient
+    rejectSemanticReceiverLoan(&analyzer, &roots, method.receiver, span)
+    closeSemanticReceiver(&analyzer, opened, span)
     restoreSemanticLoans(&analyzer.state.loanStates, &previousLoans)
 
     var concreteType = copySemanticType(&base)

@@ -1,0 +1,45 @@
+extern c fn probe() i32 as guard_probe
+
+struct Row { a i64 b i64 c i64 d i64 e i64 f i64 g i64 h i64 }
+struct Block { a Row b Row c Row d Row e Row f Row g Row h Row }
+struct Sheet { a Block b Block c Block d Block e Block f Block g Block h Block }
+struct Book { a Sheet b Sheet c Sheet d Sheet e Sheet f Sheet g Sheet h Sheet }
+
+fn row(v i64) Row {
+    Row { a = v b = v c = v d = v e = v f = v g = v h = v }
+}
+
+fn block(v i64) Block {
+    Block { a = row(v) b = row(v) c = row(v) d = row(v) e = row(v) f = row(v) g = row(v) h = row(v) }
+}
+
+fn sheet(v i64) Sheet {
+    Sheet { a = block(v) b = block(v) c = block(v) d = block(v) e = block(v) f = block(v) g = block(v) h = block(v) }
+}
+
+fn book(v i64) Book {
+    Book { a = sheet(v) b = sheet(v) c = sheet(v) d = sheet(v) e = sheet(v) f = sheet(v) g = sheet(v) h = sheet(v) }
+}
+
+fn total(&book Book) i64 {
+    book.a.a.a.a + book.h.h.h.h
+}
+
+/// The frame holds a book, and a call with a positive number touches little of it.
+fn deep(n i32) i64 {
+    if n == 0 return 0
+    if n < 0 {
+        var big = book(i64.From(n))
+        return total(&big)
+    }
+    deep(n - 1) + 1
+}
+
+extern c fn Deep(n i32) i64 as deep_frame {
+    deep(n)
+}
+
+fn main() i32 {
+    if deep(9) != 9 || deep(-3) != -6 return 9
+    probe()
+}

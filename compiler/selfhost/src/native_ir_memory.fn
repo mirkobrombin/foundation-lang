@@ -668,11 +668,13 @@ fn irCopyPlace(
                 Word(register): { b.move(register, value) true }
                 Memory(address): { irStore(&b, address, irWidth(kind), value) true }
                 Fields(first): { discard first false }
+                Address(register): { discard register false }
             }
         }
         Fields(shape): match sink {
             Nothing: true
             Word(register): { discard register false }
+            Address(register): { discard register false }
             Fields(first): {
                 irCopyFields(&b, &machine, &program, shape, source, .Register(first))
             }
@@ -717,7 +719,7 @@ fn irNamesPlace(&function firFunction, id u64) bool {
     }
     match glance.operand {
         Some(operand): !glance.owning && irNamesPlace(&function, operand)
-        None: glance.dereference || (glance.local.IsSome() && !glance.moved)
+        None: glance.dereference || glance.choice || (glance.local.IsSome() && !glance.moved)
     }
 }
 
@@ -754,8 +756,46 @@ fn irLocate(
                 &b, &machine, &program, &function, item.operand) else { return .None }
             .Some(.Memory(address))
         }
+        Conditional(item): {
+            var lent = type
+            const chosen = irChosenPlace(&b, &machine, &program, &lent) else { return .None }
+            if !irSelect(&b, &machine, &program, &function, item, chosen.sink) return .None
+            .Some(chosen.place)
+        }
+        MatchValue(item): {
+            var selection = item
+            var lent = type
+            const chosen = irChosenPlace(&b, &machine, &program, &lent) else { return .None }
+            if !irMatch(&b, &machine, &program, &function, &selection, span, chosen.sink) {
+                return .None
+            }
+            .Some(chosen.place)
+        }
         _: .None
     }
+}
+
+/// Where the branches of a choice leave the loan that they give.
+struct irChosen {
+    sink irSink
+    place irPlace
+}
+
+fn irChosenPlace(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType
+) Option<irChosen> {
+    if irLentType(&type).IsSome() {
+        const address = b.registerFor(.U64)
+        const place = irPlace.Memory(irBehind(irValue { register = address temporary = true }))
+        return .Some(irChosen { sink = .Address(address) place = place })
+    }
+    const shape = irShapeOf(&machine, &program, &type) else { return .None }
+    const plan = irShapePlan(&machine, &program, shape) else { return .None }
+    const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
+    .Some(irChosen { sink = .Fields(first) place = .Register(first) })
 }
 
 /// The storage of an expression that is read as a value of the wanted type.

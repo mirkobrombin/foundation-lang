@@ -1,0 +1,58 @@
+import std.format
+
+struct Box { count i32 name String }
+
+struct Shelf {
+    first own Box
+    second own Box
+    cells own [3]i32
+    words own [2]String
+
+    fn renew(&self, value i32) i32 {
+        self.first = own Box { count = 1 name = "new first" }
+        self.second = own Box { count = 2 name = "new second" }
+        self.cells = own [10, 20, 30]
+        self.words = own ["x" + format.I32(value), "y" + format.I32(value)]
+        value
+    }
+
+    fn word(&self, value String) String {
+        discard self.renew(5)
+        value + " word"
+    }
+
+    fn fill(&self) void {
+        self.first.count = self.renew(70)
+        self.words[1] = self.word("inner")
+    }
+}
+
+fn at(name String, value usize) usize {
+    print("index " + name)
+    value
+}
+
+fn show(shelf Shelf) void {
+    print(format.I32(shelf.first.count) + " " + shelf.first.name + " " + format.I32(shelf.second.count) +
+        " " + format.I32(shelf.cells[0]) + " " + format.I32(shelf.cells[1]) + " " + shelf.words[0] + " " + shelf.words[1])
+}
+
+fn main() i32 {
+    var shelf = Shelf {
+        first = own Box { count = 0 name = "a" + format.I32(1) }
+        second = own Box { count = 0 name = "b" + format.I32(2) }
+        cells = own [0, 0, 0]
+        words = own ["p" + format.I32(3), "q" + format.I32(4)]
+    }
+    shelf.first.count = shelf.renew(7)
+    show(shelf)
+    shelf.cells[at("one", 1)] = shelf.renew(8)
+    show(shelf)
+    shelf.words[at("two", 0)] = shelf.word("outer")
+    show(shelf)
+    shelf.first.name = shelf.word("name")
+    show(shelf)
+    shelf.fill()
+    show(shelf)
+    0
+}

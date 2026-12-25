@@ -1,0 +1,89 @@
+import std.format
+
+contract Equal<T> { fn same(self, other T) bool }
+
+/// The contract names the record that implements it.
+struct Name implements Equal<Name> {
+    text String
+
+    fn same(self, other Name) bool { self.text == other.text }
+}
+
+contract Visitor { fn visit(self, node Node) i32 }
+
+/// The record reaches itself through the contract of a field.
+struct Node {
+    name String
+    next Option<own Visitor>
+}
+
+struct Counter implements Visitor {
+    base i32
+
+    fn visit(self, node Node) i32 { self.base + if node.name == "leaf" { 1 } else { 2 } }
+}
+
+contract Walker { fn walk(self, tree Tree) i32 }
+
+enum Tree {
+    Leaf(String)
+    Seen(own Walker)
+}
+
+struct Steps implements Walker {
+    base i32
+
+    fn walk(self, tree Tree) i32 {
+        self.base + match tree {
+            Leaf(name): if name == "leaf" { 1 } else { 2 }
+            Seen(other): 3
+        }
+    }
+}
+
+/// The drop function hands on the record that it ends.
+struct Guard {
+    name String
+    fn drop(&self) void { report(self, "drop") }
+}
+
+struct Holder<T> {
+    value T
+    name String
+    fn drop(&self) void { count<T>(self) }
+}
+
+fn report(guard Guard, word String) void { print(word + " " + guard.name) }
+
+fn count<T>(holder Holder<T>) void { print("count " + holder.name) }
+
+fn matches(left Equal<Name>, right Name) bool { left.same(right) }
+
+fn equal<T Equal<T>>(left T, right T) bool { left.same(right) }
+
+fn follow(visitor Visitor, node Node) i32 { visitor.visit(node) }
+
+fn step(walker Walker, tree Tree) i32 { walker.walk(tree) }
+
+fn text(value i32) String { "text " + format.I32(value) }
+
+fn main() i32 {
+    const one = Name { text = text(1) }
+    const two = Name { text = text(2) }
+    if !matches(one, one) || matches(one, two) return 1
+    if !equal<Name>(two, two) || equal<Name>(two, one) return 2
+    const leaf = Node { name = "leaf" next = .None }
+    const root = Node { name = text(3) next = .Some(own Counter { base = 10 }) }
+    const counter = Counter { base = 10 }
+    if follow(counter, leaf) != 11 || follow(counter, root) != 12 return 3
+    const steps = Steps { base = 20 }
+    if step(steps, Tree.Leaf("leaf")) != 21 return 4
+    if step(steps, Tree.Seen(own Steps { base = 1 })) != 23 return 5
+    const guard = Guard { name = text(4) }
+    report(guard, "use")
+    const number = Holder<i32> { value = 5 name = text(5) }
+    const word = Holder<String> { value = text(6) name = text(7) }
+    count<i32>(number)
+    count<String>(word)
+    0
+}

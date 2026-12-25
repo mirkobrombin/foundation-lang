@@ -566,6 +566,7 @@ fn compileGeneratedProgram(
         !compilerAddArgument(&command, "-Werror") {
         return 1
     }
+    if !compilerAddStackProbes(&command, &target) return 1
     if verifyAllocations &&
         !compilerAddArgument(&command, "-DFOUNDATION_VERIFY_ALLOCATIONS=1") {
         return 1
@@ -728,6 +729,13 @@ fn compilerRuntimeBitcode(sdkRoot String, triple String) Option<String> {
     const shipped = path.Join(sdkRoot, relative)
     if isRegularFile(shipped) return .Some(shipped)
     compilerExecutableRuntimeBitcode(relative)
+}
+
+/// A large frame touches each of its pages, so a call that goes too deep meets the guard page
+/// of its thread.
+fn compilerAddStackProbes(&command process.Command, &target compilerBuildTarget) bool {
+    if !sameTarget(target.platform, .Linux) return true
+    compilerAddArgument(&command, "-fstack-clash-protection")
 }
 
 /// Blocks reached only by jumps start on a cache line, so a loop runs at the same

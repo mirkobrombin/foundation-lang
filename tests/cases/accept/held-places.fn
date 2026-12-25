@@ -1,0 +1,54 @@
+import std.format
+
+struct Box { value i32 }
+
+struct Shelf { names own [2]String slot Option < String > count i32 box own Box }
+
+fn clear(&slot Option<String>) void {
+    match slot {
+        Some(word): {
+            print(word)
+            slot = .None
+        }
+        None: print("empty")
+    }
+}
+
+fn find(&shelf Shelf, wanted String) bool {
+    for name in shelf.names {
+        shelf.count = shelf.count + 1
+        shelf.slot = .Some("seen " + name)
+        if name == wanted {
+            shelf.names = own ["c", "d"]
+            return true
+        }
+    }
+    false
+}
+
+fn last($box own Box) i32 {
+    var kept = box
+    var turn = 0
+    while turn < 5 {
+        turn += 1
+        if turn == 2 { continue }
+        if turn == 4 {
+            kept = own Box { value = 9 }
+            break
+        }
+    }
+    kept.value
+}
+
+fn main() i32 {
+    var shelf = Shelf {
+        names = own ["a", "b"]slot = .Some("first") count = 0 box = own Box { value = 1 }
+    }
+    clear(&shelf.slot)
+    clear(&shelf.slot)
+    if find(&shelf, "b") { print("found") }
+    clear(&shelf.slot)
+    print(shelf.names[0] + format.I32(shelf.count))
+    print(format.I32(last(own Box { value = 3 })))
+    0
+}

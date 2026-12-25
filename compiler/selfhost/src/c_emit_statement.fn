@@ -288,6 +288,8 @@ fn cEmitBitfieldAssignment(
     }
     cEmitBitfieldCheck(&builder, &state, &valueType, bits, result, span, depth)
     cWrite(&builder, cIndent(depth) + target.value + " = " + result + ";\n")
+    cEmitCleanups(&builder, &program, &state, &value, depth)
+    cEmitCleanups(&builder, &program, &state, &target, depth)
     false
 }
 
@@ -393,6 +395,11 @@ fn cEmitAssignmentStatement(
     const destination = "(*" + address + ")"
     cEmitFunctionDrop(&builder, &program, &state, &valueType, destination, depth)
     cWrite(&builder, cIndent(depth) + destination + " = " + value.value + ";\n")
+    // The binding owns a value again, also when its last one has moved.
+    match firGlanceAt(&function, assignment.target).local {
+        Some(local): cActivateLocal(&builder, &program, &function, &state, local, depth)
+        None: {}
+    }
     cEmitCleanups(&builder, &program, &state, &value, depth)
     cEmitCleanups(&builder, &program, &state, &target, depth)
     false

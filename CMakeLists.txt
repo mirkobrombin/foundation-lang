@@ -9545,6 +9545,17 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-layout-header.cmake
         )
         add_test(
+            NAME compiler.emit-c-header.c-layout-lead
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DC_COMPILER=${CMAKE_C_COMPILER}
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/c-layout-lead-header.fn
+                -DCHECK=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_layout_lead_header.c
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/c-layout-lead-header
+                -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-c-layout-header.cmake
+        )
+        add_test(
             NAME compiler.emit-c-header.c-data-header
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
@@ -11054,6 +11065,13 @@ if(BUILD_TESTING)
             "destructure-malformed;FDN1133"
             "destructure-var;FDN1130"
             "destructure-use-after-move;FDN2065"
+            "assign-moved-target;FDN2065"
+            "assign-maybe-moved-target;FDN2066"
+            "receiver-lent-argument;FDN2073"
+            "receiver-edited-argument;FDN2073"
+            "receiver-lent-loop;FDN2073"
+            "receiver-lent-contract;FDN2073"
+            "receiver-moved-argument;FDN2067"
             "drop-signature;FDN2137"
             "drop-explicit-call;FDN2138"
             "drop-contract;FDN2138"

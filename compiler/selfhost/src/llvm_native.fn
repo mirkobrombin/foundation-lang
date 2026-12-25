@@ -357,20 +357,34 @@ struct llvmObjectRequest {
     optimize bool = true
 }
 
-// Marks every defined function so that the optimizer never introduces C library calls.
-fn llvmForbidLibraryCalls(context *void, module *void) void {
+// Gives every defined function a string attribute.
+fn llvmMarkFunctions(
+    context *void,
+    module *void,
+    key *const u8,
+    keyLength u32,
+    value *const u8,
+    valueLength u32
+) void {
     // SAFETY: the context and module are live; the attribute strings are process-lifetime.
     unsafe {
+        const marker = llvmStringAttribute(context, key, keyLength, value, valueLength)
         var function = llvmFirstFunction(module)
         while !isNull(function) {
             if llvmIsDeclaration(function) == 0 {
-                const marker = llvmStringAttribute(
-                    context, cString("no-builtins"), 11, cString(""), 0)
                 llvmAddAttribute(function, 4294967295, marker)
             }
             function = llvmNextFunction(function)
         }
     }
+}
+
+// A large frame touches each of its pages, so a call that goes too deep meets the guard page of
+// its thread. Windows has its own probes, and other targets have no guard page.
+fn llvmProbesStack(triple String) bool {
+    const architecture = tripleArchitecture(triple)
+    (architecture == "x86_64" || architecture == "aarch64" || architecture == "arm64") &&
+        !text.Contains(triple, "windows") && !text.Contains(triple, "-none")
 }
 
 struct llvmFailure {
@@ -419,6 +433,10 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
         const layout = llvmCreateDataLayout(machine.handle)
         llvmSetModuleLayout(module, layout)
         llvmDisposeDataLayout(layout)
+        if !request.freestanding && llvmProbesStack(request.triple) {
+            llvmMarkFunctions(
+                context, module, cString("probe-stack"), 11, cString("inline-asm"), 10)
+        }
         const verifySlot = llvmNewMessageSlot()
         const invalid = llvmVerifyModule(module, 2, verifySlot) != 0
         phase = compilerReportLlvmPhase(phase, "LLVM verify")
@@ -443,7 +461,8 @@ fn llvmWriteObject($ir String, request llvmObjectRequest, bitcode bool) Option<l
             return .None
         }
         if request.freestanding {
-            llvmForbidLibraryCalls(context, module)
+            // The optimizer never introduces C library calls.
+            llvmMarkFunctions(context, module, cString("no-builtins"), 11, cString(""), 0)
         }
         if request.optimize {
             const passOptions = llvmCreatePassOptions()

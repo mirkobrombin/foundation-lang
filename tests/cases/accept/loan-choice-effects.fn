@@ -1,0 +1,26 @@
+import std.format
+
+struct Row { name String count i32 }
+
+fn long(n i32) String { "a text that is too long to be stored in place " + format.I32(n) }
+
+fn asked(first bool) bool { print("asked") first }
+
+fn same(a String, b String) bool { a == b }
+
+fn work(&a Row, &b Row, first bool) void {
+    print((if asked(first) { a } else { b }).name)
+    print("name: " + (if asked(first) { print("then") a } else { print("else") b }).name + ".")
+    if (if asked(first) { a } else { b }).name == b.name { print("same") }
+    if same((if asked(first) { a } else { b }).name, a.name) { print("same too") }
+    print(format.I32((if asked(first) { a } else { b }).count + 1))
+}
+
+fn main() i32 {
+    var a = Row { name = long(1) count = 1 }
+    var b = Row { name = long(2) count = 2 }
+    work(&a, &b, true)
+    work(&a, &b, false)
+    print(a.name + b.name)
+    0
+}

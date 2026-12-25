@@ -1,0 +1,92 @@
+import std.format
+import std.text
+
+struct Row { name String count i32 }
+
+struct Names { items own [2]String list [2]String }
+
+contract Voice { fn say(self, n i32) void }
+
+struct Dog implements Voice { name String fn say(self, n i32) void { print(self.name + format.I32(n)) } }
+
+fn label(row Row) String { row.name + "!" }
+
+fn bump(&row Row) void { row.count += 1 }
+
+fn speak(voice Voice, n i32) void { voice.say(n) }
+
+fn options(a Option<String>, b Option<String>, first bool) void {
+    match if first { a } else { b } {
+        Some(word): print(word)
+        None: print("none")
+    }
+}
+
+fn slices(a [String], b [String], c [String], way i32) void {
+    for name in if way == 0 { a } else { if way == 1 { b } else { c } } { print(name) }
+}
+
+fn rows(&a Row, b Row, way i32) void {
+    print(label(if way == 0 { b } else { b }))
+    print((if way == 0 { b } else { b }).name)
+    print(format.I32((if way == 0 { b } else { b }).count))
+}
+
+fn edits(&a Row, &b Row, first bool) void {
+    print((if first { a } else { b }).name)
+    print(label(if first { a } else { b }))
+}
+
+fn names(&a Names, &b Names, first bool) void {
+    for name in (if first { a } else { b }).items { print("own " + name) }
+    for name in (if first { a } else { b }).list { print("in place " + name) }
+}
+
+fn payloads(a Option<String>, b Option<String>) void {
+    match match a { Some(word): a None: b } {
+        Some(word): print("payload " + word)
+        None: print("nothing")
+    }
+    match a {
+        Some(left): match b {
+            Some(right): print(if left == "left" { label(Row { name = text.Copy(right) count = 1 }) } else { "other" })
+            None: {}
+        }
+        None: {}
+    }
+}
+
+fn leave(a Option<String>, b Option<String>, way i32) i32 {
+    const none Option<i32> = .None
+    const some Option<i32> = .Some(1)
+    match match if way == 1 { none } else { some } { Some(n): if way == 0 { a } else { b } None: { return 7 } } {
+        Some(word): print("stay " + word)
+        None: print("stay without")
+    }
+    0
+}
+
+fn main() i32 {
+    options(.Some("one"), .None, true)
+    options(.Some("one"), .None, false)
+    slices(["a"], ["b", "c"], ["d", "e", "f"], 0)
+    slices(["a"], ["b", "c"], ["d", "e", "f"], 1)
+    slices(["a"], ["b", "c"], ["d", "e", "f"], 2)
+    var a = Row { name = "row a" count = 1 }
+    var b = Row { name = "row b" count = 2 }
+    rows(&a, b, 0)
+    edits(&a, &b, true)
+    edits(&a, &b, false)
+    bump(&a)
+    var first = Names { items = own ["n1", "n2"]list = ["l1", "l2"] }
+    var second = Names { items = own ["m1", "m2"]list = ["k1", "k2"] }
+    names(&first, &second, true)
+    names(&first, &second, false)
+    payloads(.Some("left"), .Some("right"))
+    payloads(.None, .Some("right"))
+    print(format.I32(leave(.Some("x"), .None, 0)))
+    print(format.I32(leave(.Some("x"), .None, 1)))
+    print(format.I32(leave(.Some("x"), .None, 2)))
+    speak(Dog { name = "dog " }, 3)
+    0
+}

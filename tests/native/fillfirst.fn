@@ -1,7 +1,36 @@
 struct Steps { step usize }
 
-// The first test is decided before the program runs, so the first round comes before every test
-// that is left, also when the start is behind the end.
+// The first round comes before the first test, also when the start is behind the end.
+fn plain(p *u8, start usize, n usize) usize {
+    var i = start
+    // SAFETY: The caller owns every byte up to the larger bound.
+    unsafe {
+        while true {
+            *(p + i) = 7
+            i += 1
+            if i < n continue
+            break
+        }
+    }
+    i
+}
+
+// Both ways of a test lead to the loop, which says nothing about its first round.
+fn asked(p *u8, start usize, n usize) usize {
+    var i = start
+    // SAFETY: The caller owns every byte up to the larger bound.
+    unsafe {
+        if i < n {}
+        while true {
+            *(p + i) = 5
+            i += 1
+            if i < n continue
+            break
+        }
+    }
+    i
+}
+
 fn known(p *u8, start usize, n usize) usize {
     const steps = Steps { step = 1 }
     var i = start
@@ -37,11 +66,14 @@ fn main(args [String]) i32 {
     // SAFETY: Four numbers hold sixteen bytes.
     unsafe {
         const bytes = pointerCast<*u8>(addressOf(words[0]))
-        if known(bytes, start, 3) != 6 || words[1] != 9 * 256 return 1
-        if known(bytes, start - 5, 4) != 4 || words[0] != 9 * 16843009 return 2
-        if words[2] != 0 || words[3] != 3 return 3
-        if blank(bytes, start + 3) != 7 return 4
+        if plain(bytes, start, 3) != 6 || words[1] != 7 * 256 return 1
+        if known(bytes, start, 3) != 6 || words[1] != 9 * 256 return 2
+        if asked(bytes, start, 3) != 6 || words[1] != 5 * 256 return 6
+        if plain(bytes, start, 8) != 8 || words[1] != 117901056 return 3
+        if known(bytes, start - 5, 4) != 4 || words[0] != 9 * 16843009 return 4
+        if words[2] != 0 || words[3] != 3 return 5
+        if blank(bytes, start + 3) != 7 return 7
     }
-    if words[0] != 0 || words[1] != 0 || words[2] != 0 || words[3] != 3 return 5
+    if words[0] != 0 || words[1] != 0 || words[2] != 0 || words[3] != 3 return 8
     0
 }

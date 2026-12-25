@@ -1,0 +1,165 @@
+package foundation.compiler
+
+/// The binding of a place and the fields that lead there, the last one first.
+/// An index stands for every element.
+struct firPlacePath {
+    local Option<u64> = .None
+    steps own arena<Option<u64>> = newArena<Option<u64>>()
+
+    fn step(&self, fromBinding u64) Option<u64> {
+        const index = self.steps.len() - 1 - fromBinding
+        const found = self.steps.take(index) else { panic("missing place step") }
+        self.steps.restore(index, found)
+        found
+    }
+}
+
+fn firPathOf(&function firFunction, id u64) firPlacePath {
+    var path = firPlacePath {}
+    var next = id
+    while true {
+        const firExpression { value type span } = firExpressionAt(&function, next)
+        discard type
+        discard span
+        match value {
+            Field(item): {
+                discard path.steps.add(.Some(item.field))
+                next = item.base
+            }
+            Index(item): {
+                discard path.steps.add(.None)
+                next = item.base
+            }
+            Ownership(item): { next = item.operand }
+            Local(item): { path.local = .Some(item.local) break }
+            Read(item): { path.local = .Some(item.local) break }
+            Move(item): { path.local = .Some(item.local) break }
+            _: { break }
+        }
+    }
+    path
+}
+
+/// Whether a write to one place can change what the other one holds.
+fn firPathsMeet(&place firPlacePath, &written firPlacePath) bool {
+    const local = place.local else { return false }
+    const changed = written.local else { return false }
+    if local != changed return false
+    var at u64 = 0
+    while at < place.steps.len() && at < written.steps.len() {
+        const first = place.step(at)
+        const second = written.step(at)
+        at += 1
+        const field = first else { continue }
+        const other = second else { continue }
+        if field != other return false
+    }
+    true
+}
+
+fn firWritesAt(&function firFunction, id u64, &place firPlacePath) bool {
+    var written = firPathOf(&function, id)
+    firPathsMeet(&place, &written)
+}
+
+fn firExpressionWrites(&function firFunction, id u64, &place firPlacePath) bool {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Ownership(item): {
+            !firOwnershipView(item.operation) && firWritesAt(&function, item.operand, &place)
+        }
+        Move(item): { discard item firWritesAt(&function, id, &place) }
+        ReplaceValue(item): firWritesAt(&function, item.target, &place)
+        Closure(item): {
+            var closure = item
+            firCapturesPlace(&closure, &place)
+        }
+        _: false
+    }
+}
+
+fn firCapturesPlace(&closure firClosureExpression, &place firPlacePath) bool {
+    const local = place.local else { return false }
+    var index u64 = 0
+    while index < closure.captures.len() {
+        const item = closure.captures.take(index) else { panic("missing capture") }
+        closure.captures.restore(index, item)
+        index += 1
+        const changed = match item.mode {
+            Own: true
+            Edit: true
+            _: false
+        }
+        if changed && item.local == local return true
+    }
+    false
+}
+
+/// Whether what was lowered since an operand can change its place.
+fn firWritesSince(
+    &function firFunction,
+    operand u64,
+    last u64,
+    statements u64
+) bool {
+    firPlaceWrittenSince(&function, operand, operand + 1, last, statements)
+}
+
+fn firPlaceWrittenSince(
+    &function firFunction,
+    written u64,
+    first u64,
+    last u64,
+    statements u64
+) bool {
+    var place = firPathOf(&function, written)
+    var id = first
+    while id <= last {
+        if firExpressionWrites(&function, id, &place) return true
+        id += 1
+    }
+    var index = statements
+    while index < function.statements.len() {
+        const firStatement { value span } = firStatementAt(&function, index)
+        discard span
+        const written = match value {
+            Assignment(item): firWritesAt(&function, item.target, &place)
+            _: false
+        }
+        if written return true
+        index += 1
+    }
+    false
+}
+
+/// The left text of an operation is read when both operands are there. If the
+/// right one can write its place, the operation takes a copy made before.
+fn lowerTextOperand(
+    &function firFunction,
+    left u64,
+    right u64,
+    statements u64,
+    span sourceSpan
+) u64 {
+    if firExpressionTypeKind(&function, left) != .StringValue ||
+        !firIsPlaceExpression(&function, left) ||
+        !firWritesSince(&function, left, right, statements) return left
+    const empty = addFirExpression(
+        &function,
+        $firExpressionValue.StringValue(firStringExpression { value = "" }),
+        stringSemanticType(),
+        span
+    )
+    addFirExpression(
+        &function,
+        $firExpressionValue.Binary(firBinaryExpression {
+        left = left
+        operation = .Add
+        right = empty
+    }),
+        stringSemanticType(),
+        span
+    )
+}

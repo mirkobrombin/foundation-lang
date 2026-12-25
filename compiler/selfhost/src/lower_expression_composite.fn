@@ -249,9 +249,11 @@ fn lowerSemanticMemberExpression(
         Some(target): {
             var current = target
             var arguments = newWordTable()
+            var firstStatement u64 = 0
             match current.receiver {
                 None: {}
                 Some(receiver): {
+                    firstStatement = function.statements.len()
                     var loweredReceiver = lowerSemanticExpression(
                         &source,
                         &model,
@@ -359,6 +361,10 @@ fn lowerSemanticMemberExpression(
                     parameter + 1 if hasReceiver else parameter)
                 current.argumentParameters.restore(index, parameter)
                 index += 1
+            }
+            if hasReceiver {
+                lowerReceiverOrder(&function, firstStatement, &arguments, &parameters,
+                    &current.argumentDrops)
             }
             const lowered = addFirExpression(
                 &function,

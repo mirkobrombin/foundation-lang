@@ -77,7 +77,8 @@ fn firHoldFunctionTemporaries(&program firProgram, &function firFunction) void {
                 var call = item
                 if !cCallKindContract(call.kind) || call.arguments.len() == 0 ||
                     cContractCallConsumesReceiver(&program, &call) continue
-                const receiver = cU64At(&call.arguments, 0)
+                const first = firArgumentSource(&call, 0)
+                const receiver = cU64At(&call.arguments, first)
                 if firIsPlaceExpression(&function, receiver) continue
                 var owner = cExpressionTypeAt(&function, receiver)
                 if owner.kind == .Own { firHoldTemporary(&function, receiver, $owner) }

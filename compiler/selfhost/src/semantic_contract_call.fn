@@ -135,6 +135,9 @@ fn analyzeSemanticContractMethod(
         analyzer.diagnostics.reportError(
             "FDN2101", "edit method requires an editable receiver", span)
     }
+    if semantic.receiver == .Edit {
+        endSemanticReceiver(&analyzer, &source, &member, &sourceType, span)
+    }
     if semantic.receiver != .Own {
         rejectSemanticMisalignedReceiver(&analyzer, &source, &member, span)
     }
@@ -155,6 +158,8 @@ fn analyzeSemanticContractMethod(
             }
         }
     }
+    var roots = semanticReceiverRoots(&analyzer, &source, member.base)
+    const opened = openSemanticReceiver(&analyzer, &source, member.base)
     const previousTransient = analyzer.state.transientBorrowsAllowed
     const loanCount = analyzer.state.loanStates.len()
     var previousLoans = semanticLoanPrefix(
@@ -215,6 +220,8 @@ fn analyzeSemanticContractMethod(
         index += 1
     }
     analyzer.state.transientBorrowsAllowed = previousTransient
+    rejectSemanticReceiverLoan(&analyzer, &roots, semantic.receiver, span)
+    closeSemanticReceiver(&analyzer, opened, span)
     restoreSemanticLoans(&analyzer.state.loanStates, &previousLoans)
     if arguments.len() != semantic.parameterTypes.len() {
         analyzer.diagnostics.reportError(

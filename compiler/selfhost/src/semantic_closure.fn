@@ -308,6 +308,11 @@ fn analyzeSemanticClosureBody(
     var savedSpans = replace analyzer.state.localSpans with newArena<sourceSpan>()
     var savedMoves = replace analyzer.state.moveStates with newMoveTable()
     var savedLoans = replace analyzer.state.loanStates with newLoanTable()
+    const savedOperands = analyzer.state.openOperands
+    analyzer.state.openOperands = 0
+    var savedLoops = replace analyzer.state.loopScopeBases with newWordTable()
+    var savedFrames = replace analyzer.state.loopFrames with newArena<semanticLoopFrame>()
+    var savedHeld = replace analyzer.state.heldPlaces with newArena<semanticHeldPlace>()
     var savedTypeParameters = replace analyzer.state.typeParameters with
     newArena<semanticSymbol>()
     var savedTypeParameterNames = replace
@@ -388,6 +393,10 @@ fn analyzeSemanticClosureBody(
     analyzer.state.localSpans = savedSpans
     analyzer.state.moveStates = savedMoves
     analyzer.state.loanStates = savedLoans
+    analyzer.state.openOperands = savedOperands
+    analyzer.state.loopScopeBases = savedLoops
+    analyzer.state.loopFrames = savedFrames
+    analyzer.state.heldPlaces = savedHeld
     analyzer.state.typeParameters = savedTypeParameters
     analyzer.state.currentTypeParameterNames = savedTypeParameterNames
     analyzer.state.closureOuterNames = savedClosureOuterNames

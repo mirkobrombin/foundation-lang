@@ -61,7 +61,8 @@ fn semanticAnalyzeValueBranch(
     block u64,
     value u64,
     &expected semanticExpected,
-    beforeCount u64
+    beforeCount u64,
+    expression u64
 ) semanticBranchState {
     pushSemanticScope(&analyzer.state)
     const blockTerminates = analyzeSemanticBlock(
@@ -72,6 +73,7 @@ fn semanticAnalyzeValueBranch(
     }
     var type = analyzeSemanticExpression(
         &analyzer, &source, value, $expectedValue, .Consume)
+    lendSemanticBranch(&analyzer, &source, expression, value, &type, beforeCount)
     const scopeIndex = analyzer.state.scopes.len() - 1
     const drops = semanticScopeDropsAt(
         &analyzer, &source, scopeIndex)
@@ -176,7 +178,8 @@ fn analyzeSemanticConditional(
         conditional.thenBlock,
         conditional.thenValue,
         &expected,
-        count
+        count,
+        expression
     )
     restoreSemanticBools(
         &analyzer.state.resultOutstanding, &beforeOutstanding)
@@ -196,7 +199,8 @@ fn analyzeSemanticConditional(
         conditional.elseBlock,
         conditional.elseValue,
         &elseExpected,
-        count
+        count,
+        expression
     )
     const thenTerminates = thenState.terminates
     const elseTerminates = elseState.terminates
@@ -479,6 +483,7 @@ fn analyzeSemanticMatch(
     const borrowed = (value.kind == .View || value.kind == .Edit) &&
         value.arguments.len() == 1
     if borrowed { matchedType = semanticTypeArgument(&value, 0) }
+    const heldCount = analyzer.state.heldPlaces.len()
     if matchedType.kind != .EnumValue ||
         matchedType.declaration >= source.enums.len() {
         analyzer.diagnostics.reportError(
@@ -672,6 +677,10 @@ fn analyzeSemanticMatch(
                         )
                         setSemanticLocalReadBinding(
                             &analyzer, local, readBinding)
+                        if readBinding {
+                            holdSemanticPlace(
+                                &analyzer, &source, matchValue.value, local, false)
+                        }
                         binding = .Some(local)
                     } else {
                         if patternPresent {
@@ -797,6 +806,8 @@ fn analyzeSemanticMatch(
                     $armExpected,
                     .Consume
                 )
+                lendSemanticBranch(
+                    &analyzer, &source, expression, valueExpression, &armType, stateCount)
                 if semanticBoolAt(
                     &analyzer.model.expressionBorrowedClosures,
                     valueExpression
@@ -805,6 +816,7 @@ fn analyzeSemanticMatch(
                 }
             }
         }
+        analyzer.state.heldPlaces.truncate(heldCount)
         const scopeIndex = analyzer.state.scopes.len() - 1
         const terminates = blockTerminates || armType.kind == .Never
         if terminates { armType = neverSemanticType() }

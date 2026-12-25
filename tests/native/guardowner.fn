@@ -1,0 +1,51 @@
+import std.format
+
+struct Guard {
+    name String
+    n i32
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn is(self, n i32) bool { self.n == n }
+}
+
+fn guard(n i32) Guard { Guard { name = format.I32(n) n = n } }
+
+fn find(n i32) Option<i32> { if n < 0 {.None } else {.Some(n) } }
+
+/// The guard of an arm is a temporary: it ends before the arm begins, however
+/// the arm ends.
+fn read(n i32) i32 {
+    match find(n) {
+        Some(value) if guard(value).is(4): {
+            print("four")
+            return 40
+        }
+        Some(value) if guard(value).is(5): {
+            print("five")
+            value * 10
+        }
+        Some(value): value
+        None: 0
+    }
+}
+
+fn first(values [i32]) i32 {
+    for value in values {
+        match find(value) {
+            Some(found) if guard(found).is(6): { continue }
+            Some(found) if guard(found).is(7): { break }
+            _: { print("next") }
+        }
+    }
+    1
+}
+
+fn main() i32 {
+    if read(4) != 40 return 1
+    print("left")
+    if read(5) != 50 || read(8) != 8 return 2
+    const values = [6, 9, 7, 9]
+    if first(values) != 1 return 3
+    0
+}

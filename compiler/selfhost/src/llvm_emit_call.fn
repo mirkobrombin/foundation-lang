@@ -817,7 +817,6 @@ fn llvmEmitCallExpression(
         return llvmEmitted(place.value, copySemanticType(&valueType), false, false)
     }
     const mark = state.construction.mark()
-    const suspended = state.taskPoll
     const lastEdge = firLastArgumentEdge(&function, &call)
     var emittedArguments = newArena<llvmEmittedValue>()
     var types = emptyArena<semanticType>()
@@ -832,12 +831,12 @@ fn llvmEmitCallExpression(
             state.construction.complete(mark)
             return emitted
         }
-        if index == 0 && emitted.address {
+        if emitted.address && index == firArgumentSource(&call, 0) {
             contractReceiverAddress = "" + emitted.value
         }
         discard types.add(copySemanticType(&emitted.type))
         discard values.add(llvmEnsureValue(&program, &builder, &state, &emitted))
-        if index == 0 && cCallKindContract(call.kind) &&
+        if cCallKindContract(call.kind) && index == firArgumentSource(&call, 0) &&
             !cContractCallConsumesReceiver(&program, &call) &&
             !firIsPlaceExpression(&function, expression) {
             var receiverType = llvmExpressionTypeAt(&function, expression)
@@ -847,10 +846,10 @@ fn llvmEmitCallExpression(
                 discard emitted.cleanups.add($cleanup)
             }
         }
-        state.construction.argument(&emitted.cleanups, call.arguments.len() - index - 1, suspended)
-        if !suspended && index < lastEdge && firPendingTransfer(&function, &call, index) {
+        state.construction.argument(&emitted.cleanups, call.arguments.len() - index - 1, false)
+        if index < lastEdge && firPendingTransfer(&function, &call, index) {
             const address = llvmEnsureAddress(&program, &builder, &state, &emitted)
-            state.construction.initialized(expression, address, 1, false)
+            state.construction.initialized(expression, address, 1)
         }
         discard emittedArguments.add($emitted)
         index += 1

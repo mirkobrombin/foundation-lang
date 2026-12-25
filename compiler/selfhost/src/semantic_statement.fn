@@ -142,7 +142,7 @@ fn analyzeSemanticStatement(
         DiscardValue(payload): {
             const previousRoot = analyzer.state.taskWaitRoot
             const previousVoid = analyzer.state.taskWaitVoidStatement
-            if semanticFunctionTask(&source, analyzer.state.currentFunction) {
+            if semanticWaitAllowed(&analyzer, &source) {
                 analyzer.state.taskWaitRoot = .Some(payload.value)
                 analyzer.state.taskWaitVoidStatement = true
             }
@@ -262,11 +262,11 @@ fn analyzeSemanticVariable(
     const previousRoot = analyzer.state.taskWaitRoot
     const previousVoid = analyzer.state.taskWaitVoidStatement
     const previousChannelRoot = analyzer.state.channelElseRoot
-    if semanticFunctionTask(&source, analyzer.state.currentFunction) && !hasElse {
+    if semanticWaitAllowed(&analyzer, &source) && !hasElse {
         analyzer.state.taskWaitRoot = .Some(variable.initializer)
         analyzer.state.taskWaitVoidStatement = false
     }
-    if semanticFunctionTask(&source, analyzer.state.currentFunction) && hasElse {
+    if semanticWaitAllowed(&analyzer, &source) && hasElse {
         analyzer.state.channelElseRoot = .Some(variable.initializer)
     }
     var initializer = analyzeSemanticExpression(
@@ -952,6 +952,7 @@ fn analyzeSemanticAssignment(
         }
         requireSameSemanticType(
             &analyzer, &source, &targetType, &value, span, "assignment")
+        endSemanticPlace(&analyzer, &source, assignment.target, &targetType, span)
         recordSemanticTemporaryHandle(
             &analyzer, &source, local, assignment.value, &value)
         if semanticBoolAt(
@@ -976,6 +977,8 @@ fn analyzeSemanticAssignment(
     var target = analyzeSemanticExpressionWithoutExpected(
         &analyzer, &source, assignment.target, .Inspect)
     analyzer.state.unionWriteTargets.truncate(0)
+    const root = semanticPlaceRootLocal(&analyzer, &source, assignment.target)
+    const before = semanticRootMove(&analyzer, root)
     var value = analyzeSemanticExpression(
         &analyzer,
         &source,
@@ -983,6 +986,7 @@ fn analyzeSemanticAssignment(
         expectedSemanticType(&target),
         .Consume
     )
+    if before == .Available { rejectSemanticMovedRoot(&analyzer, root, span) }
     if !isSemanticEditablePlace(&analyzer, &source, assignment.target) {
         analyzer.diagnostics.reportError(
             "FDN2077",
@@ -992,7 +996,30 @@ fn analyzeSemanticAssignment(
     }
     requireSameSemanticType(
         &analyzer, &source, &target, &value, span, "assignment")
+    endSemanticPlace(&analyzer, &source, assignment.target, &target, span)
     false
+}
+
+fn semanticRootMove(&analyzer semanticAnalyzer, root Option<u64>) moveState {
+    const local = root else { return .Available }
+    semanticMoveAt(&analyzer.state.moveStates, local)
+}
+
+/// The value of an assignment can move the binding that holds the target.
+fn rejectSemanticMovedRoot(
+    &analyzer semanticAnalyzer,
+    root Option<u64>,
+    span sourceSpan
+) void {
+    const local = root else { return }
+    const state = semanticMoveAt(&analyzer.state.moveStates, local)
+    const name = semanticLocalName(&analyzer, local)
+    if state == .Moved {
+        analyzer.diagnostics.reportError("FDN2065", "use of moved binding " + name, span)
+    }
+    if state == .MaybeMoved {
+        analyzer.diagnostics.reportError("FDN2066", "binding may have moved " + name, span)
+    }
 }
 
 fn semanticAssignmentBinary(operation assignmentOperator) binaryOperator {
@@ -1017,7 +1044,7 @@ fn analyzeSemanticExpressionStatement(
     const display = shellDisplaysExpression(&analyzer.model, statement.expression)
     const previousRoot = analyzer.state.taskWaitRoot
     const previousVoid = analyzer.state.taskWaitVoidStatement
-    if semanticFunctionTask(&source, analyzer.state.currentFunction) {
+    if semanticWaitAllowed(&analyzer, &source) {
         analyzer.state.taskWaitRoot = .Some(statement.expression)
         analyzer.state.taskWaitVoidStatement = true
     }
@@ -1058,7 +1085,7 @@ fn analyzeSemanticResultElse(
 ) bool {
     const previousRoot = analyzer.state.taskWaitRoot
     const previousVoid = analyzer.state.taskWaitVoidStatement
-    if semanticFunctionTask(&source, analyzer.state.currentFunction) {
+    if semanticWaitAllowed(&analyzer, &source) {
         analyzer.state.taskWaitRoot = .Some(resultElse.expression)
         analyzer.state.taskWaitVoidStatement = true
     }

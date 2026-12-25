@@ -331,22 +331,18 @@ fn cLayoutMemberTypes(&declaration firStruct) arena<semanticType> {
 }
 
 fn cFlexibleOffset(&program firProgram, id u64) String {
+    var layout = firComputeStructLayout(&program, id)
+    "(size_t)" + format.U64(layout.flexibleOffset)
+}
+
+/// The first field carries the alignment of a struct. A bit field cannot do that.
+fn cStructAlignment(&program firProgram, id u64) String {
     var declaration = cStructAt(&program, id)
-    const type = "struct fdn_struct_" + format.U64(id)
-    const last = cFieldName(declaration.fields.len() - 1)
-    const end = "(offsetof(" + type + ", " + last + ") + sizeof(((" + type + " *)0)->" +
-        last + "))"
-    if declaration.packed return end
-    var flexible = copyFirFlexibleMember(&declaration)
-    const element = match flexible {
-        None: panic("struct has no flexible member")
-        Some(found): {
-            var member = found
-            cTypeName(&member.element)
-        }
-    }
-    const alignment = "_Alignof(" + element + ")"
-    "((" + end + " + " + alignment + " - 1) / " + alignment + " * " + alignment + ")"
+    if declaration.alignment == 0 && !firStructHasFlexible(&declaration) return ""
+    const first = declaration.fields.take(0) else { return "" }
+    if first.bits == 0 return ""
+    var layout = firComputeStructLayout(&program, id)
+    "FDN_STRUCT_ALIGN(" + format.U64(layout.alignment) + ") "
 }
 
 fn cFieldAlignment(
@@ -382,6 +378,7 @@ fn cEmitStructDefinition(
     id u64,
     nativeArrays bool
 ) void {
+    const whole = cStructAlignment(&program, id)
     var declaration = match program.structs.take(id) {
         None: panic("FIR struct slot is empty")
         Some(found): found
@@ -407,8 +404,8 @@ fn cEmitStructDefinition(
     if declaration.packed {
         cWrite(&builder, "FDN_PACKED_BEGIN\n")
     }
-    cWrite(&builder, ("union" if declaration.cUnion else "struct") + " fdn_struct_" +
-        format.U64(id) + " {\n")
+    cWrite(&builder, ("union" if declaration.cUnion else "struct") + " " + whole +
+        "fdn_struct_" + format.U64(id) + " {\n")
     if monomorphU64Present(declaration.dropFunction) {
         cWrite(&builder, "    bool fdn_drop_active;\n")
     }

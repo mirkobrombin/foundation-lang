@@ -1,0 +1,85 @@
+import std.format
+
+contract Unit {
+    fn Value(self) i32
+}
+
+struct Box implements Unit {
+    n i32
+    label String
+    fn Value(self) i32 { self.n }
+    fn drop(&self) void { print("drop " + self.label) }
+}
+
+fn boxed(n i32, label String) own Unit { own Box { n = n label = label + "!" } }
+
+fn plain(n i32, label String) Box { Box { n = n label = label + "." } }
+
+fn pass($value own Unit) own Unit { value }
+
+fn eat($value own Unit) void { print("eat") }
+
+task one() i32 { 1 }
+
+task passed() i32 {
+    var value = boxed(1, "passed")
+    value = pass($value)
+    const wait = spawn one()
+    const more = $wait.wait()
+    value.Value() + more
+}
+
+task itself() i32 {
+    var value = boxed(2, "itself")
+    value = value
+    const wait = spawn one()
+    const more = $wait.wait()
+    value.Value() + more
+}
+
+task refilled(early bool) i32 {
+    var value = boxed(3, "old")
+    if early { eat($value) }
+    value = boxed(4, "new")
+    const wait = spawn one()
+    const more = $wait.wait()
+    value.Value() + more
+}
+
+task record() i32 {
+    var value = plain(5, "first")
+    const other = $value
+    value = plain(other.n + 1, "second")
+    const wait = spawn one()
+    const more = $wait.wait()
+    value.n + more
+}
+
+task rounds() i32 {
+    var value = boxed(0, "round")
+    var sum = 0
+    for i in range(0, 3, 1) {
+        value = pass($value)
+        const wait = spawn one()
+        const more = $wait.wait()
+        sum += more + i
+    }
+    sum + value.Value()
+}
+
+fn main() i32 {
+    const a = spawn passed()
+    const first = $a.wait()
+    const b = spawn itself()
+    const second = $b.wait()
+    const c = spawn refilled(true)
+    const third = $c.wait()
+    const d = spawn refilled(false)
+    const fourth = $d.wait()
+    const e = spawn record()
+    const fifth = $e.wait()
+    const f = spawn rounds()
+    const sixth = $f.wait()
+    print(format.I32(first * 100000 + second * 10000 + third * 1000 + fourth * 100 + fifth * 10 + sixth))
+    0
+}
