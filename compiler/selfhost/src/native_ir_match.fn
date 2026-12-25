@@ -963,6 +963,11 @@ fn irFor(
     const mark = b.pending.len()
     const test = firIteration(&function, loop)
     var sequence = irSequence { first = irMemory {} count = irValue {} }
+    // What the call that makes the sequence borrows lives as long as the loop.
+    b.passing = match nativeOperand(&function, loop.sequence) {
+        Call(call): { discard call true }
+        _: false
+    }
     match test {
         Next(id): {
             discard id
@@ -991,6 +996,7 @@ fn irFor(
             sequence.count = b.hold(found.count)
         }
     }
+    b.passing = false
     if !b.open return true
     // A temporary sequence stays in the frame for the whole loop.
     const floor = b.floor
@@ -1061,12 +1067,14 @@ fn irFor(
     b.begin(after)
     b.jump(exit)
     b.begin(exit)
+    if loop.ownsSequence {
+        var drops = newWordTable()
+        discard drops.add(loop.sequenceStorage)
+        if !irDrops(&b, &machine, &program, &function, &drops) return false
+    }
     if !irSettleOwed(&b, &machine, mark) return false
     b.floor = floor
-    if !loop.ownsSequence return true
-    var drops = newWordTable()
-    discard drops.add(loop.sequenceStorage)
-    irDrops(&b, &machine, &program, &function, &drops)
+    true
 }
 
 /// One round of a loop: its element and its body.

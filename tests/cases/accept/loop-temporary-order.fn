@@ -1,0 +1,91 @@
+struct Counter {
+    label String
+    current i32
+
+    fn Next(&self) Option<i32> {
+        if self.current >= 2 return .None
+        self.current = self.current + 1
+        .Some(self.current)
+    }
+
+    fn drop(&self) void { print("drop counter " + self.label) }
+}
+
+struct Shelf {
+    label String
+
+    fn Items(self) Counter { Counter { label = self.label + "" current = 0 } }
+
+    fn First(self) Option<i32> {
+        .Some(1)
+    }
+
+    fn drop(&self) void { print("drop " + self.label) }
+}
+
+fn make(label String) Shelf { Shelf { label = label + " shelf" } }
+
+fn words(shelf Shelf) [2]String {
+    [shelf.label + " one", shelf.label + " two"]
+}
+
+fn nested(wanted i32) i32 {
+    for first in make("outer").Items() {
+        for second in make("inner").Items() {
+            print("body")
+            if first + second == wanted return second
+        }
+    }
+    0
+}
+
+fn jumps() void {
+    for first in make("outer").Items() {
+        for second in make("inner").Items() {
+            if second == 1 continue
+            if first == 1 break
+        }
+        if first == 2 break
+    }
+}
+
+fn list(stop bool) i32 {
+    for word in words(make("list")) {
+        print(word)
+        if stop return 1
+    }
+    0
+}
+
+fn conditional(stop bool) String {
+    const local = "local" + " text"
+    for item in make("text").Items() {
+        match make("subject").First() {
+            None: {}
+            Some(value): {
+                print("arm")
+                if stop {
+                    return local + " early"
+                }
+                if value == item { print("same") }
+            }
+        }
+    }
+    local
+}
+
+fn main() i32 {
+    print("return")
+    discard nested(3)
+    print("through")
+    discard nested(9)
+    print("jumps")
+    jumps()
+    print("list")
+    discard list(true)
+    discard list(false)
+    print("conditional")
+    print(conditional(true))
+    print(conditional(false))
+    0
+}
