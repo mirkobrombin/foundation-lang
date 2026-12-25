@@ -1,0 +1,45 @@
+@layout(c)
+@align(16)
+struct Lead {
+    @bits(4) Kind u8
+    Rest [2]i32
+}
+
+@layout(c)
+struct Pair {
+    First Lead
+    Second i32
+}
+
+@layout(c)
+struct Message {
+    @bits(4) Kind u8
+    @flexible Data [0]u64
+}
+
+@layout(c)
+struct Trailer {
+    First u32
+    @bits(20) Last u32
+    @flexible Data [0]u16
+}
+
+@layout(c)
+@packed
+@align(4)
+struct Tight {
+    @bits(3) Kind u8
+    Value i64
+}
+
+fn main() i32 {
+    if alignOf<Lead>() != 16 || sizeOf<Lead>() != 16 return 1
+    if alignOf<Pair>() != 16 || sizeOf<Pair>() != 32 return 2
+    if offsetOf<Pair>("Second") != 16 return 3
+    if alignOf<Message>() != 8 || sizeOf<Message>() != 8 return 4
+    if offsetOf<Message>("Data") != 8 return 5
+    if sizeOf<Trailer>() != 8 || offsetOf<Trailer>("Data") != 8 return 6
+    if alignOf<Tight>() != 4 || sizeOf<Tight>() != 12 return 7
+    if offsetOf<Tight>("Value") != 1 return 8
+    0
+}

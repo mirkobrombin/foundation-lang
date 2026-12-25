@@ -15,10 +15,12 @@
 #define FDN_ALIGNAS(alignment) _Alignas(alignment)
 #endif
 #if defined(_MSC_VER)
+#define FDN_STRUCT_ALIGN(alignment) __declspec(align(alignment))
 #define FDN_PACKED_BEGIN __pragma(pack(push, 1))
 #define FDN_PACKED_END __pragma(pack(pop))
 #define FDN_PACKED
 #else
+#define FDN_STRUCT_ALIGN(alignment) __attribute__((aligned(alignment)))
 #define FDN_PACKED_BEGIN
 #define FDN_PACKED_END
 #define FDN_PACKED __attribute__((packed))
