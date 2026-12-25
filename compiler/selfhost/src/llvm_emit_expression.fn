@@ -53,7 +53,6 @@ fn llvmEmitArrayExpression(
         panic("LLVM array has no element type")
     }
     const mark = state.construction.mark()
-    const suspended = state.taskPoll
     var index u64 = 0
     while index < array.elements.len() {
         const expression = match array.elements.take(index) {
@@ -67,12 +66,14 @@ fn llvmEmitArrayExpression(
             state.construction.complete(mark)
             return emitted
         }
+        state.construction.argument(
+            &emitted.cleanups, array.elements.len() - index - 1, false)
         llvmMoveCleanups(&result, &emitted)
         const target = llvmArrayElementAddress(&builder, &program, &state, address,
             &valueType, format.U64(index))
         llvmInitializeStorage(&builder, &module, &program, &state, &emitted, target)
         state.construction.initialized(
-            expression, target, array.elements.len() - index - 1, suspended)
+            expression, target, array.elements.len() - index - 1)
         index += 1
     }
     state.construction.complete(mark)
@@ -113,6 +114,8 @@ fn llvmEmitStructExpression(
             state.construction.complete(mark)
             return emitted
         }
+        state.construction.argument(
+            &emitted.cleanups, literal.fields.len() - index - 1, false)
         llvmMoveCleanups(&result, &emitted)
         const target = llvmStructFieldAddress(&builder, &program, &state,
             address, &literal.type, field.field)
@@ -129,9 +132,8 @@ fn llvmEmitStructExpression(
             state.locationColumn = column
         } else {
             llvmInitializeStorage(&builder, &module, &program, &state, &emitted, target)
-            const suspended = state.taskPoll
             state.construction.initialized(
-                field.value, target, literal.fields.len() - index - 1, suspended)
+                field.value, target, literal.fields.len() - index - 1)
         }
         index += 1
     }
@@ -480,8 +482,11 @@ fn llvmEmitIndexExpression(
     var base = llvmEmitExpression(&builder, &module, &program,
         &function, &state, indexValue.base)
     if base.diverges return base
+    const mark = state.construction.mark()
+    state.construction.argument(&base.cleanups, 1, false)
     var emittedIndex = llvmEmitExpression(&builder, &module, &program,
         &function, &state, indexValue.index)
+    state.construction.complete(mark)
     if emittedIndex.diverges return emittedIndex
     const index = llvmEnsureValue(&program, &builder, &state, &emittedIndex)
     var sequence = llvmExpressionTypeAt(&function, indexValue.base)
@@ -602,7 +607,7 @@ fn llvmEmitReplaceExpression(
     }
     if value.diverges return value
     const mark = state.construction.mark()
-    if !state.taskPoll && firPendingReplacement(&program, &function, replaceValue, &valueType) {
+    if firPendingReplacement(&program, &function, replaceValue, &valueType) {
         const pending = llvmEnsureAddress(&program, &builder, &state, &value)
         state.construction.remember($firPendingField {
             expression = replaceValue.value

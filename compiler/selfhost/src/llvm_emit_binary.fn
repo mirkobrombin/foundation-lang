@@ -331,8 +331,9 @@ fn llvmEmitBinaryStep(
     const mark = state.construction.mark()
     if firPendingOperand(&function, binary) {
         const address = llvmEnsureAddress(&program, &builder, &state, &left)
-        state.construction.initialized(binary.left, address, 1, false)
+        state.construction.initialized(binary.left, address, 1)
     }
+    state.construction.argument(&left.cleanups, 1, false)
     var right = llvmEmitExpression(
         &builder, &module, &program, &function, &state, binary.right)
     state.construction.complete(mark)

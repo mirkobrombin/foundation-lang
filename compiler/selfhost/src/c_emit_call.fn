@@ -604,7 +604,6 @@ fn cEmitCallExpression(
     }
 
     const mark = state.construction.mark()
-    const suspended = state.taskPoll
     const lastEdge = firLastArgumentEdge(&function, &call)
     var emittedArguments = newArena<cEmittedExpression>()
     var arguments = newArena<String>()
@@ -637,10 +636,10 @@ fn cEmitCallExpression(
                 discard emitted.cleanups.add($cleanup)
             }
         }
-        state.construction.argument(&emitted.cleanups, call.arguments.len() - index - 1, suspended)
-        if !suspended && index < lastEdge && firPendingTransfer(&function, &call, index) {
+        state.construction.argument(&emitted.cleanups, call.arguments.len() - index - 1, false)
+        if index < lastEdge && firPendingTransfer(&function, &call, index) {
             const address = "" + emitted.value
-            state.construction.initialized(argument, address, 1, false)
+            state.construction.initialized(argument, address, 1)
         }
         discard arguments.add("" + emitted.value)
         discard emittedArguments.add($emitted)

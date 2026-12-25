@@ -370,7 +370,6 @@ fn cEmitArrayExpression(
     var result = cEmitted("", false)
     var values = newArena<String>()
     const mark = state.construction.mark()
-    const suspended = state.taskPoll
     var index u64 = 0
     while index < array.elements.len() {
         const element = match array.elements.take(index) {
@@ -388,7 +387,9 @@ fn cEmitArrayExpression(
             cSnapshotOperand(&builder, &program, &function, &state, element, &emitted, depth)
         }
         state.construction.initialized(
-            element, emitted.value, array.elements.len() - index - 1, suspended)
+            element, emitted.value, array.elements.len() - index - 1)
+        state.construction.argument(
+            &emitted.cleanups, array.elements.len() - index - 1, false)
         cMoveCleanups(&result, &emitted)
         const cEmittedExpression { value diverges cleanups } = emitted
         discard diverges
@@ -674,9 +675,10 @@ fn cEmitStructExpression(
         if index + 1 < literal.fields.len() {
             cSnapshotOperand(&builder, &program, &function, &state, field.value, &emitted, depth)
         }
-        const suspended = state.taskPoll
         state.construction.initialized(
-            field.value, emitted.value, literal.fields.len() - index - 1, suspended)
+            field.value, emitted.value, literal.fields.len() - index - 1)
+        state.construction.argument(
+            &emitted.cleanups, literal.fields.len() - index - 1, false)
         cMoveCleanups(&result, &emitted)
         discard fields.add(field.field)
         const valueExpression = cExpressionAt(&function, field.value)
@@ -781,8 +783,11 @@ fn cEmitIndexExpression(
     var base = cEmitExpression(
         &builder, &program, &function, &state, indexValue.base, depth)
     if base.diverges return base
+    const mark = state.construction.mark()
+    state.construction.argument(&base.cleanups, 1, false)
     var index = cEmitExpression(
         &builder, &program, &function, &state, indexValue.index, depth)
+    state.construction.complete(mark)
     if index.diverges return index
     var sequence = cExpressionTypeAt(&function, indexValue.base)
     var baseType = copySemanticType(&sequence)
@@ -868,7 +873,7 @@ fn cEmitReplaceExpression(
         &builder, &program, &function, &state, replaceValue.value, depth)
     if value.diverges return value
     const mark = state.construction.mark()
-    if !state.taskPoll && firPendingReplacement(&program, &function, replaceValue, &valueType) {
+    if firPendingReplacement(&program, &function, replaceValue, &valueType) {
         state.construction.remember($firPendingField {
             expression = replaceValue.value
             address = text.Copy(value.value)

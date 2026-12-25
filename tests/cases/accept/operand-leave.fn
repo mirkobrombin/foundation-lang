@@ -1,0 +1,87 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn text(self) String { self.name + "!" }
+
+    fn size(self) i32 { 3 }
+}
+
+struct Pair { first String second String }
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn long(name String) String { name + " and so on, too long to be stored in place" }
+
+fn three(a String, b String, c String) String { a + b + c }
+
+fn take($a own Guard, b i32) i32 { a.size() + b }
+
+fn pick(found bool) Option<String> { if found {.Some("w") } else {.None } }
+
+fn leave(found bool, way i32) i32 {
+    if way == 0 {
+        const joined = guard("left").text() + match pick(found) { Some(more): long("x") None: { return 40 } }
+        print(joined)
+    }
+    if way == 1 {
+        const same = guard("compare").size() == match pick(found) { Some(more): 3 None: { return 41 } }
+        if same { print("same") }
+    }
+    if way == 2 {
+        const joined = three(guard("call").text(), long("b"), match pick(found) { Some(more): "c" None: { return 42 } })
+        print(joined)
+    }
+    if way == 3 {
+        const pair = Pair { first = guard("field").text() second = match pick(found) { Some(more): "s" None: { return 43 } } }
+        print(pair.first + pair.second)
+    }
+    if way == 4 {
+        const list = [guard("item").text(), long("i"), match pick(found) { Some(more): "t" None: { return 44 } }]
+        print(list[0] + list[1] + list[2])
+    }
+    if way == 5 {
+        const count = take($own guard("given"), match pick(found) { Some(more): 1 None: { return 45 } })
+        if count == 4 { print("taken") }
+    }
+    if way == 6 {
+        const joined = long("a") + guard("chain").text() + long("b") + match pick(found) { Some(more): "m" None: { return 46 } }
+        print(joined)
+    }
+    if way == 7 {
+        var names = [guard("old"), guard("other")]
+        const old = replace names[match pick(found) { Some(more): 1 None: { return 47 } }] with guard("next")
+        print(old.name)
+    }
+    if way == 8 {
+        const parts = [guard("loop").text(), long("p")]
+        for part in parts {
+            const joined = part + match pick(found) { Some(more): "q" None: { return 48 } }
+            print(joined)
+        }
+    }
+    if way == 9 {
+        var turn = 0
+        while turn < 2 {
+            turn += 1
+            const joined = guard("turn").text() + match pick(found) { Some(more): "q" None: { continue } }
+            print(joined)
+        }
+    }
+    0
+}
+
+fn main() i32 {
+    var way = 0
+    while way < 10 {
+        const left = leave(false, way)
+        print(format.I32(left))
+        const stayed = leave(true, way)
+        print(format.I32(stayed))
+        way += 1
+    }
+    0
+}

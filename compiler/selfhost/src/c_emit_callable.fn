@@ -269,8 +269,10 @@ fn cEmitSpawnExpression(
         }
         if index < lastEdge && firPendingTransfer(&function, &call, index) {
             const address = text.Copy(emitted.value)
-            state.construction.initialized(argument, address, 1, false)
+            state.construction.initialized(argument, address, 1)
         }
+        state.construction.argument(
+            &emitted.cleanups, call.arguments.len() - index - 1, false)
         discard arguments.add(text.Copy(emitted.value))
         cMoveCleanups(&spawned, &emitted)
         index += 1
