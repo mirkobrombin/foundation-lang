@@ -308,19 +308,47 @@ fn irInlinable(
     &callee firFunction,
     level u64
 ) bool {
-    if level > irInlineDepth() || callee.expressions.len() > 160 || callee.statements.len() > 40 ||
-        callee.returnType.kind == .Never || callee.closure return false
+    if level > irInlineDepth() || irTooLong(&callee, 2) || callee.returnType.kind == .Never ||
+        callee.closure return false
     const at = id * irInlineDepth() + level - 1
     while machine.judged.len() <= at { discard machine.judged.add(0) }
     const known = machine.judged.at(at)
     if known != 0 return known == 2
-    const accepted = irAcceptedFunction(&machine, &program, &callee, level)
+    const accepted = (!irTooLong(&callee, 1) || irKeepsVectors(&machine, &program, &callee)) &&
+        irAcceptedFunction(&machine, &program, &callee, level)
     machine.judged.set(at, if accepted { 2 } else { 1 })
     accepted
 }
 
 /// How many bodies can lie inside each other.
 fn irInlineDepth() u64 { 4 }
+
+fn irTooLong(&function firFunction, times u64) bool {
+    function.expressions.len() > times * 160 || function.statements.len() > times * 40
+}
+
+/// Whether a function has names for vectors. No vector register lives across a call, and
+/// each vector counts several calls that turn into one instruction, so more of it can go in
+/// place.
+fn irKeepsVectors(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) bool {
+    if machine.floatVector == 0 && machine.wordVector == 0 return false
+    var i u64 = 0
+    while i < function.locals.len() {
+        var declared = cLocalTypeAt(&function, i)
+        var type = irValueType(&declared)
+        i += 1
+        const vector = match irCarrierOf(&machine, &program, &type) {
+            Fields(shape): irVectorShape(&machine, shape)
+            _: false
+        }
+        if vector return true
+    }
+    false
+}
 
 fn irCallsFunction(&function firFunction, block u64) bool {
     var body = firBlockAt(&function, block)
