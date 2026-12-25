@@ -209,6 +209,8 @@ fn irSplat(&b irBuilder, value irValue) irValue {
 struct irVectorWork {
     opcode u64 = 0
     constant u64 = 0
+    // Some calls need the body all the same.
+    partial bool = false
 }
 
 fn irVectorWorkOf(&machine nativeMachine, &program firProgram, id u64) irVectorWork {
@@ -236,7 +238,8 @@ fn irVectorNamed(name String) irVectorWork {
     if name == "ToArray" return irVectorWork { opcode = 0x11 }
     if name == "Splat" return irVectorWork { opcode = 0x19 }
     if name == "Select" return irVectorWork { opcode = 0x4b }
-    if name == "Shuffle" return irVectorWork { opcode = 0xc6 }
+    // The numbers of a shuffle decide whether one instruction does it.
+    if name == "Shuffle" return irVectorWork { opcode = 0xc6 partial = true }
     irVectorWork {}
 }
 
@@ -251,6 +254,7 @@ fn irNumbersNamed(name String) irVectorWork {
     if name == "Max" return irVectorWork { opcode = 0x5f }
     // VROUNDPD toward zero.
     if name == "Truncate" return irVectorWork { opcode = 0x09 constant = 256 + 11 }
+    if name == "ToI64" return irVectorWork { opcode = 0xe6 partial = true }
     irOrderNamed(name)
 }
 
@@ -317,7 +321,7 @@ fn irVectorCall(
     sink irSink
 ) Option<irValue> {
     const work = irVectorWorkOf(&machine, &program, id)
-    if work.opcode == 0 return .None
+    if work.opcode == 0 || work.opcode == 0xe6 return .None
     if work.opcode == 0x11 {
         const place = irStoredAt(&values, sink) else { return .None }
         const stored = irPassedVector(&b, &values, 0)
@@ -335,6 +339,54 @@ fn irVectorCall(
     const result = irVectorResult(&b, work, &values) else { return .None }
     b.move(first, result)
     .Some(irValue {})
+}
+
+/// Give the integers of ToI64 if they fit into 32 bits, and leave the others to the body of
+/// the function, which the caller writes next. Returns the block behind both, or zero.
+fn irIntegerLanes(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    &values arena<irPassed>,
+    sink irSink
+) u64 {
+    const work = irVectorWorkOf(&machine, &program, id)
+    if work.opcode != 0xe6 return 0
+    const first = match sink {
+        Fields(register): register
+        _: { return 0 }
+    }
+    const given = irPassedVector(&b, &values, 0)
+    // VCVTTPD2DQ gives the lowest integer for a number that does not fit. It is the only one
+    // that VPABSD leaves negative.
+    const lanes = irVector(&b, 0xe6, irValue {}, given, 0)
+    const sizes = irVector(&b, 0x1e, irValue {}, lanes, 0)
+    const lowest = b.define(irInstruction {
+        operation = .Vector
+        wide = false
+        real = true
+        width = 4
+        condition = 0x50
+        right = sizes.register
+    })
+    const weight = b.weight
+    const usual = b.reserve(weight, false)
+    const rare = b.reserve(weight / 64, true)
+    const behind = b.reserve(weight, false)
+    irBranch(&b, irComparison {
+        condition = 0x85
+        wide = false
+        left = lowest
+        right = irValue {}
+    }, rare, usual)
+    b.begin(usual)
+    // VPMOVSXDQ
+    const whole = irVector(&b, 0x25, irValue {}, lanes, 0)
+    b.move(first, whole)
+    b.jump(behind)
+    b.begin(rare)
+    behind
 }
 
 fn irVectorResult(
@@ -573,15 +625,18 @@ fn irWriteVector(
     }
 }
 
-/// The form of an instruction by its opcode.
-fn irLaneForm(opcode u64) irVex {
-    // VUNPCKLPD and VPINSRQ write 128 bits.
-    const half = opcode == 0x14 || opcode == 0x22
-    // VROUNDPD, VBLENDVPD, VPERM2F128, VINSERTF128 and VPINSRQ, and VBROADCASTSD.
+/// The form of an instruction by its opcode and the size of its lanes.
+fn irLaneForm(opcode u64, width u64) irVex {
+    // VMOVMSKPS and VPABSD take 128 bits, and VUNPCKLPD and VPINSRQ write as many.
+    const half = width == 4 || opcode == 0x1e || opcode == 0x14 || opcode == 0x22
+    // VROUNDPD, VBLENDVPD, VPERM2F128, VINSERTF128 and VPINSRQ.
     const third = opcode == 0x09 || opcode == 0x4b || opcode == 0x06 || opcode == 0x18 ||
         opcode == 0x22
-    const map u64 = if third { 3 } else { if opcode == 0x19 { 2 } else { 1 } }
-    irVex { opcode = opcode map = map prefix = 0x66 wide = opcode == 0x22 full = !half }
+    // VBROADCASTSD, VPABSD and VPMOVSXDQ.
+    const second = opcode == 0x19 || opcode == 0x1e || opcode == 0x25
+    const map u64 = if third { 3 } else { if second { 2 } else { 1 } }
+    const prefix u64 = if width == 4 { 0 } else { 0x66 }
+    irVex { opcode = opcode map = map prefix = prefix wide = opcode == 0x22 full = !half }
 }
 
 /// Write one instruction. YMM0 stands in for its target, its left operand or an only one
@@ -617,7 +672,7 @@ fn irWriteLane(
     target u64,
     left u64
 ) void {
-    var form = irLaneForm(item.condition)
+    var form = irLaneForm(item.condition, item.width)
     const home = irHome(&w, item.right)
     // VMOVHPD reads the 64 bits of a float in memory.
     if form.opcode == 0x14 && (home == 16 || item.memory) { form.opcode = 0x16 }

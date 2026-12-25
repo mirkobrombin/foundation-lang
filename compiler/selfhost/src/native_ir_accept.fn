@@ -134,9 +134,8 @@ fn irAcceptedCall(
     if call.typeArguments.len() != 0 || call.arguments.len() > irArgumentLimit() return false
     if level == 0 || irRuntimeLeaf(&program, call.function, callerPackage) return true
     if irOperationPresent(irMathOperation(&program, call.function)) return true
-    // The numbers of a shuffle decide whether one instruction does it.
     const work = irVectorWorkOf(&machine, &program, call.function)
-    if work.opcode != 0 && work.opcode != 0xc6 return true
+    if work.opcode != 0 && !work.partial return true
     const selected = program.functions.take(call.function) else { return false }
     var callee = selected
     const accepted = if callee.hasBody {

@@ -551,6 +551,28 @@ fn irCallFunction(
         Some(value): { return .Some(value) }
         None: {}
     }
+    const behind = irIntegerLanes(&b, &machine, &program, id, &values, sink)
+    const result = irCallBody(&b, &machine, &program, id, leaf, &values, &type, sink, span)
+    if behind != 0 {
+        b.jump(behind)
+        b.begin(behind)
+    }
+    result
+}
+
+/// Enter a function, or lower its body in place.
+fn irCallBody(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    leaf bool,
+    &values arena<irPassed>,
+    &type semanticType,
+    sink irSink,
+    span sourceSpan
+) Option<irValue> {
+    var extra = irValues {}
     var entry = irCall { function = id leaf = leaf }
     const selected = program.functions.take(id) else {
         // The slot of a function being compiled is empty, so this call recurs.
