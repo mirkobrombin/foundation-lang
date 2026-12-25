@@ -413,32 +413,38 @@ fn irHandOver(&b irBuilder, mark u64) void {
 /// A short body takes hardly more room than its call. A longer one must not grow
 /// a path that hardly runs, and grows a long function only where it repeats.
 fn irWorthInlining(&b irBuilder, &callee firFunction) bool {
-    if b.depth != 0 return true
     const length = b.unit.instructions.len()
     if length >= 6000 return false
     if callee.expressions.len() <= 24 return true
     !b.cold && (length < 1500 || b.loop != 0)
 }
 
-/// Accepting an inlined body accepted every call in it, and calls written in
-/// the function itself share one answer per callee.
+/// The level of a callee that is lowered in place, or zero for a call. Accepting an
+/// inlined body accepted every call in it, and calls written in the function itself
+/// share one answer per callee.
 fn irInlines(
     &b irBuilder,
     &machine nativeMachine,
     &program firProgram,
     id u64,
     &callee firFunction
-) bool {
-    if b.depth != 0 return true
+) u64 {
+    if b.depth != 0 return irInlineLevel(&program, id, b.level)
+    if !irWorthInlining(&b, &callee) return 0
+    const copied = irMovedLevels() + 1
     var i u64 = 0
     while i < b.judged.len() {
         const known = cU64At(&b.judged, i)
-        if known / 2 == id return known % 2 == 1
+        if known / 2 == id return if known % 2 == 1 { copied } else { 0 }
         i += 1
     }
-    const accepted = irInlinable(&machine, &program, id, &callee, 1)
+    const accepted = irInlinable(&machine, &program, id, &callee, copied)
     discard b.judged.add(id * 2 + (if accepted { 1 } else { 0 }))
-    accepted
+    if accepted return copied
+    if b.loop == 0 || b.unit.registers > irSplitLimit() || program.shared.at(id) return 0
+    // The body moves to its only caller once. The same call lowered again enters it.
+    if !irInlinable(&machine, &program, id, &callee, 1) return 0
+    1
 }
 
 /// Call the function from now on instead of lowering its body in place.
@@ -587,15 +593,23 @@ fn irCallBody(
     const fixed = callee.parameters.len()
     const body = callee.hasBody
     entry.foreign = !body && !callee.sharedImport
-    const inline = body && known && b.depth < 4 && irWorthInlining(&b, &callee) &&
+    const level = if body && known {
         irInlines(&b, &machine, &program, id, &callee)
+    } else {
+        0
+    }
     var result Option<irValue> = .None
     var inlined = false
-    if inline {
+    if level != 0 && level <= irInlineDepth() {
         const mark = irMark(&b)
         discard b.unit.inlined.add(id)
+        const outer = replace b.level with level
         result = irInlineCall(&b, &machine, &program, &callee, id, &values, &type, sink, span)
+        b.level = outer
         inlined = irValuePresent(result)
+        // A body that moves here must not cost the loops their own registers.
+        if level <= irMovedLevels() && b.unit.registers > irSplitLimit() && mark.depth == 0 &&
+            b.depth == 0 { inlined = false }
         if !inlined && b.depth == mark.depth && mark.depth == 0 {
             irRewind(&b, mark)
             irRefuseInline(&b, id)

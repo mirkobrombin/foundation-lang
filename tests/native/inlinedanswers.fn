@@ -1,0 +1,169 @@
+extern c fn absolute(value i32) i32 as abs
+
+fn opposite(a f64, b f64) bool { (a > 0.5 && b < -0.5) || (a < -0.5 && b > 0.5) }
+
+fn inside(value i32, low i32, high i32) bool { value >= low && value <= high }
+
+/// A branch that only asks an inlined body goes where each of its ends leads.
+fn sides(a f64, b f64, c f64) i32 {
+    var held = 0
+    if opposite(a, b) { held += 1 }
+    if !opposite(b, c) { held += 2 }
+    if opposite(a, c) && !opposite(c, b) || opposite(b, a) { held += 4 }
+    held
+}
+
+/// Something else reads the answer too, behind the branch and beside it.
+fn again(value i32, low i32, high i32) i32 {
+    const answer = inside(value, low, high)
+    var held = 0
+    if answer { held = absolute(value - 100) }
+    if answer || value < low { held += 1000 }
+    held * 2 + (1 if answer else 0)
+}
+
+fn sign(value i32) i32 { if value > 0 { 1 } else { if value < 0 { -1 } else { 0 } } }
+
+fn wideSign(value i32) i64 { if value > 0 { 4294967296 } else { if value < -3 { -1 } else { 0 } } }
+
+/// Numbers and not answers come back, and each test of them is another one.
+fn signs(value i32) i32 {
+    var held = 0
+    if sign(value) < 0 { held += 1 }
+    if sign(value) != 1 { held += 2 }
+    if sign(value) >= 0 { held += 4 }
+    if wideSign(value) > 0 { held += 8 }
+    if wideSign(value) == -1 { held += 16 }
+    if wideSign(value) != 0 { held += 32 }
+    held
+}
+
+/// Both ends of this body lie inside of its loops.
+fn finds(rows i32, columns i32, wanted i32) bool {
+    var row = 0
+    while row < rows {
+        var column = 0
+        while column < columns {
+            if row * 10 + column == wanted return true
+            if row * 10 > wanted return false
+            column += 1
+        }
+        row += 1
+    }
+    false
+}
+
+fn searches(rows i32, wanted i32) i32 {
+    var found = 0
+    var sum = 0
+    var round = 0
+    while round < 4 {
+        sum += round * 3
+        if finds(rows, round + 1, wanted) {
+            found += 1
+            sum += 100
+        }
+        if !finds(round, rows, wanted + round) { sum += 7 }
+        round += 1
+    }
+    found * 10000 + sum
+}
+
+/// The answer decides whether a loop goes on.
+fn climbs(start i32, low i32, high i32) i32 {
+    var at = start
+    while inside(at, low, high) && !inside(at, high - 2, high) { at += 1 }
+    at
+}
+
+/// Not every round asks, and the test then sees an older answer.
+fn remembered(rounds i32, low i32, high i32) i32 {
+    var kept = false
+    var held = 0
+    var round = 0
+    while round < rounds {
+        if round % 3 == 0 { kept = inside(round, low, high) }
+        if kept { held += round }
+        round += 1
+    }
+    held
+}
+
+fn lasting(rounds i32, middle i32) i32 {
+    var last = 0
+    var held = 0
+    var round = 0
+    while round < rounds {
+        if round % 2 == 0 { last = sign(round - middle) }
+        if last > 0 { held += round }
+        round += 1
+    }
+    held
+}
+
+/// The branch reads the answer first, and others read it after that.
+fn asksAgain(rounds i32, low i32, high i32) i32 {
+    var kept = false
+    var held = 0
+    var round = 0
+    while round < rounds {
+        kept = inside(round, low, high)
+        if kept { held += round }
+        if round % 2 == 0 && kept { held += 100 }
+        round += 1
+    }
+    held + (1 if kept else 0)
+}
+
+fn number(value i32, nothing f64) f64 {
+    if value == 3 return nothing
+    f64.From(value) * 0.5 - 1.0
+}
+
+fn floats(one i32) i32 {
+    const zero = f64.From(one) - 1.0
+    var total = 0
+    var a = 0
+    while a < one * 6 {
+        var b = 0
+        while b < one * 6 {
+            var c = 0
+            while c < one * 6 {
+                const nothing = zero / zero
+                const seen = sides(number(a, nothing), number(b, nothing), number(c, nothing))
+                total = (total * 9 + seen) % 1000003
+                c += 1
+            }
+            b += 1
+        }
+        a += 1
+    }
+    total
+}
+
+fn words(one i32) i32 {
+    var total = 0
+    var value = one * -6
+    while value < 7 {
+        total = (total * 31 + again(value, one * -2, one * 3)) % 1000003
+        total = (total * 31 + signs(value)) % 1000003
+        total = (total * 31 + searches(one * 3, value * 4)) % 1000003
+        total = (total * 31 + climbs(value, one * -4, one * 5)) % 1000003
+        value += 1
+    }
+    total
+}
+
+/// The numbers come from C, or the answers would be known before the program runs.
+fn main() i32 {
+    const one = absolute(-1)
+    if signs(one * 5) != 44 || signs(one * -5) != 51 || signs(one - 1) != 6 || signs(-one) != 3 return 1
+    if searches(one * 3, one * 11) != 30346 || climbs(one, one, one * 9) != 7 return 2
+    if again(one * 2, one, one * 3) != 2197 || again(-one, one, one * 3) != 2000 return 3
+    if again(one * 7, one, one * 3) != 0 return 4
+    if remembered(one * 8, one, one * 4) != 12 || lasting(one * 8, one * 4) != 13 return 7
+    if asksAgain(one * 5, one, one * 3) != 106 || asksAgain(one * 5, one * 2, one * 9) != 210 return 8
+    if floats(one) != 984043 return 5
+    if words(one) != 936214 return 6
+    0
+}

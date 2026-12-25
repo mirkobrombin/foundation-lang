@@ -986,7 +986,10 @@ fn instantiateMonomorphFunctionSpecialized(
             semanticTypeKey(&receiver.contractType)
     }
     match findSemanticTableSymbol(&state.functions, key) {
-        Some(id): { return id }
+        Some(id): {
+            state.result.shared.set(id, true)
+            return id
+        }
         None: {}
     }
     if function >= source.functions.len() {
@@ -998,6 +1001,7 @@ fn instantiateMonomorphFunctionSpecialized(
     const id = state.result.functions.len()
     discard addSemanticTableSymbol(&state.functions, key, id)
     discard state.result.functions.add(own newFirFunction())
+    discard state.result.shared.add(false)
     const selected = match source.functions.take(function) {
         None: panic("source function slot is empty")
         Some(found): found
