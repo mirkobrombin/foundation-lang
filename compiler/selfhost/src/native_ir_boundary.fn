@@ -770,32 +770,15 @@ fn irCallable(
     id u64
 ) Option<irUnit> {
     if function.taskFunction return .None
-    irPublicEntry(&machine, &program, &function, id, "", "", true)
+    irPublicEntry(&machine, &program, &function, id, true)
 }
 
-/// A function of this library as others call it, with a frame that names it.
-fn irSharedExport(
-    &machine nativeMachine,
-    &program firProgram,
-    &function firFunction,
-    id u64,
-    name String,
-    input String,
-    callable bool
-) Option<irUnit> {
-    const file = if function.sourcePath == "" { text.Copy(input) } else {
-        text.Copy(function.sourcePath)
-    }
-    irPublicEntry(&machine, &program, &function, id, name, file, callable)
-}
-
+/// A function as the outside calls it. Its body leaves the only row in a trace.
 fn irPublicEntry(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
     id u64,
-    name String,
-    file String,
     callable bool
 ) Option<irUnit> {
     const place = nativeNoPlace()
@@ -813,8 +796,6 @@ fn irPublicEntry(
             &b, &machine, &program, &parameter, &gate.crossing) else { return .None }
         discard values.add(passed)
     }
-    const framed = name != ""
-    const frame = if framed { irEnterExport(&b, &function, name, file) } else { irMemory {} }
     const carrier = irCarrierOf(&machine, &program, &type)
     var slot = irBehind(gate.pointer)
     const sink = irResultSink(&b, &machine, &program, carrier, gate.pointer, &slot) else {
@@ -837,7 +818,6 @@ fn irPublicEntry(
     }
     if !b.open return .Some(replace b.unit with irUnit {})
     const kept = b.hold(answer)
-    if framed { irLeaveExport(&b, frame) }
     irCloseGate(&b, &machine, &program, &type, &gate, sink, slot, kept)
 }
 

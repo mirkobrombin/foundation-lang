@@ -59,13 +59,13 @@ fn nativeEmitExport(
         return false
     }
     const lowered = if shared {
-        irSharedExport(&machine, &program, &function, id, name, input, callable)
+        irPublicEntry(&machine, &program, &function, id, callable)
     } else { irExportUnit(&machine, &program, &function, id, name, input) }
     const unit = lowered else { return false }
     nativeEmitGlue(&machine, &function, $unit, input, name)
 }
 
-/// Write an export, which only adds a frame and a convention to the function.
+/// Write an export, which only gives the function the convention of its callers.
 fn nativeEmitGlue(
     &machine nativeMachine,
     &function firFunction,
