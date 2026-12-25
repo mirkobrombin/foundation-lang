@@ -1145,6 +1145,8 @@ fn llvmEmitSelectStatement(
     &selection firSelectStatement,
     span sourceSpan
 ) bool {
+    // A later case or the time limit can still leave with the messages before it.
+    const mark = state.construction.mark()
     var index u64 = 0
     while index < selection.operations.len() {
         const arm = cSelectOperationAt(&selection, index)
@@ -1158,7 +1160,10 @@ fn llvmEmitSelectStatement(
                     }
                     var emitted = llvmEmitExpression(&builder, &module,
                         &program, &function, &state, expression)
-                    if emitted.diverges return true
+                    if emitted.diverges {
+                        state.construction.complete(mark)
+                        return true
+                    }
                     var storageType = llvmLocalTypeAt(&function, storage)
                     const value = llvmEnsureValue(
                         &program,
@@ -1168,6 +1173,14 @@ fn llvmEmitSelectStatement(
                         value, storageAddress)
                     llvmActivateLocal(&builder, &program,
                         &function, &state, storage)
+                    match llvmActiveLocal(&state, storage) {
+                        None: {}
+                        Some(active): state.construction.remember($firPendingField {
+                            expression = expression
+                            address = storageAddress
+                            active = active
+                        })
+                    }
                     llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
                 }
             }
@@ -1188,13 +1201,17 @@ fn llvmEmitSelectStatement(
                 Some(expression): {
                     var emitted = llvmEmitExpression(&builder, &module,
                         &program, &function, &state, expression)
-                    if emitted.diverges return true
+                    if emitted.diverges {
+                        state.construction.complete(mark)
+                        return true
+                    }
                     duration = llvmEnsureValue(&program, &builder, &state, &emitted)
                     llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
                 }
             }
         }
     }
+    state.construction.complete(mark)
     const deadlineAddress = llvmLocal(
         &state, selection.deadlineStorage)
     var deadlineType = llvmLocalTypeAt(

@@ -233,6 +233,8 @@ fn irWaitForOne(
     const cases = b.claim(count * 24)
     const chosen = b.claim(8)
     var messages = newArena<irOwned>()
+    // An exit from a later case or from the time limit releases the messages before it.
+    const mark = b.pending.len()
     var i u64 = 0
     while i < count {
         const arm = cSelectOperationAt(&choice, i)
@@ -242,6 +244,7 @@ fn irWaitForOne(
         i += 1
     }
     const deadline = irDeadline(&b, &machine, &program, &function, &choice) else { return false }
+    irHandOver(&b, mark)
     if !b.open return true
     irStore(&b, chosen, 8, irValue {})
     var words = irValues {}
@@ -342,6 +345,7 @@ fn irSelectCase(
                     return .None
                 }
                 held = sent
+                irOweTransfer(&b, &machine, sent.place, sent.storage)
             }
         }
     } else {
