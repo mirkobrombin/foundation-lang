@@ -639,14 +639,28 @@ fn irLaneForm(opcode u64, width u64) irVex {
     irVex { opcode = opcode map = map prefix = prefix wide = opcode == 0x22 full = !half }
 }
 
+/// Whether the operands of VADDPD, VMULPD, VANDPD, VORPD or VXORPD had better change places,
+/// because only the right one can stay in the frame.
+fn irTurned(&w irWriter, item irInstruction) bool {
+    const opcode = item.condition
+    const turns = opcode == 0x58 || opcode == 0x59 || opcode == 0x54 || opcode == 0x56 ||
+        opcode == 0x57
+    turns && !item.memory && irHome(&w, item.left) == 16 && irHome(&w, item.right) > 16
+}
+
 /// Write one instruction. YMM0 stands in for its target, its left operand or an only one
 /// that lives in the frame, YMM1 for its mask, and the right operand can stay there.
 fn irWriteLanes(
     &w irWriter,
     &machine nativeMachine,
     &unit irUnit,
-    item irInstruction
+    given irInstruction
 ) void {
+    var item = given
+    if irTurned(&w, given) {
+        item.left = given.right
+        item.right = given.left
+    }
     const answers = item.condition == 0x50
     const target = if answers { irTarget(&w, item.target) } else { irTargetReal(&w, item.target) }
     const left = if item.left == 0 { item.left } else {
