@@ -5504,6 +5504,8 @@ if(BUILD_TESTING)
             "task-wait-without-transfer;FDN2166"
             "task-double-wait;FDN2065"
             "spawn-function;FDN2163"
+            "spawn-builtin;FDN2163"
+            "spawn-closure;FDN2163"
             "qualified-task-direct-call;FDN2163"
             "qualified-spawn-function;FDN2163"
             "task-borrow-parameter;FDN2165"

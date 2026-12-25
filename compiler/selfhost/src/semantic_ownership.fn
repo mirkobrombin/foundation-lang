@@ -815,6 +815,10 @@ fn analyzeSemanticSpawn(
         Some(value): {
             valid = value.kind == .Function &&
                 semanticFunctionTask(&source, value.function)
+            if value.kind != .Function {
+                analyzer.diagnostics.reportError(
+                    "FDN2163", "spawn requires a task call", span)
+            }
             var restored Option<callTarget> = .Some(value)
             analyzer.model.callTargets.restore(spawnValue.call, $restored)
         }
