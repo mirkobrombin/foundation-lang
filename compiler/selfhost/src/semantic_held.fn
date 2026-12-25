@@ -14,6 +14,10 @@ struct semanticHeldPlace {
     // An indexed place has no binding, only its root. This says that the index ended it.
     indexed bool = false
     ended bool = false
+    // A guard must leave the place as it is, so this keeps its first edit. An index or an argument
+    // only has to keep the place.
+    guarded bool = false
+    edited Option<sourceSpan> = .None
     // What the root of an indexed place was before its index ran.
     move moveState = .Available
 }
@@ -356,6 +360,49 @@ fn closeSemanticReceiver(&analyzer semanticAnalyzer, opened u64, span sourceSpan
     analyzer.state.heldPlaces.truncate(opened)
 }
 
+/// Opens the value of a match while a guard runs. The arm reads its payload after the guard.
+fn openSemanticGuard(&analyzer semanticAnalyzer, &source program, value u64) u64 {
+    const opened = openSemanticIndex(&analyzer, &source, value)
+    var index = opened
+    while index < analyzer.state.heldPlaces.len() {
+        var place = match analyzer.state.heldPlaces.take(index) {
+            None: panic("held place slot is empty")
+            Some(place): place
+        }
+        place.guarded = true
+        analyzer.state.heldPlaces.restore(index, $place)
+        index += 1
+    }
+    opened
+}
+
+/// Reports where the guard edits that value, unless the guard has an error already.
+fn closeSemanticGuard(&analyzer semanticAnalyzer, opened u64, failed bool) void {
+    var reported = failed
+    var index = opened
+    while index < analyzer.state.heldPlaces.len() {
+        const place = match analyzer.state.heldPlaces.take(index) {
+            None: panic("held place slot is empty")
+            Some(place): place
+        }
+        const root = place.local
+        const edited = place.edited
+        analyzer.state.heldPlaces.restore(index, $place)
+        index += 1
+        const span = edited else { continue }
+        if !reported {
+            analyzer.diagnostics.reportError(
+                "FDN2073",
+                "match guard cannot edit the value that its match reads in " +
+                semanticLocalName(&analyzer, root),
+                span
+            )
+        }
+        reported = true
+    }
+    analyzer.state.heldPlaces.truncate(opened)
+}
+
 /// Ends the bindings that read a place which gets another value.
 fn endSemanticPlace(
     &analyzer semanticAnalyzer,
@@ -461,6 +508,7 @@ fn endSemanticPath(
         const covered = text.StartsWith(held.path, path)
         const inside = text.StartsWith(path, held.path)
         if indexed && covered && releases { held.ended = true }
+        if held.guarded && covered && !held.edited.IsSome() { held.edited = .Some(span) }
         analyzer.state.heldPlaces.restore(index, $held)
         // A loop reads its elements in place, so only released storage ends the sequence.
         const ended = if sequence { covered && releases } else {

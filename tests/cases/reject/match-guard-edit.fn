@@ -1,0 +1,129 @@
+enum Step {
+    Count(i64)
+    Small(i32)
+}
+
+struct Machine {
+    step Step
+
+    fn change(&self) bool {
+        self.step = .Count(4660)
+        true
+    }
+
+    fn run(&self) i32 {
+        match self.step {
+            Small(n) if self.change(): n
+            _: 0
+        }
+    }
+}
+
+fn clear(&slot Option<String>) bool {
+    slot = .None
+    false
+}
+
+fn payload(&slot Option<String>) void {
+    match slot {
+        Some(word) if clear(&slot): print(word)
+        _: {}
+    }
+}
+
+fn wildcard(&slot Option<String>) void {
+    match slot {
+        _ if clear(&slot): {}
+        Some(word): print(word)
+        None: {}
+    }
+}
+
+fn choice(&first Option<String>, &second Option<String>, flag bool) void {
+    match if flag { first } else { second } {
+        Some(word) if clear(&second): print(word)
+        _: {}
+    }
+}
+
+fn literal(flag bool) i32 {
+    var slot Option<i32> = .Some(5)
+    match slot {
+        Some(5) if (if flag {
+            slot = .Some(9)
+            true
+        } else { false }): 1
+        Some(n): n
+        None: 0
+    }
+}
+
+struct Feed {
+    last Option<i32>
+    left i32
+
+    fn Next(&self) Option<i32> {
+        self.last = .None
+        if self.left == 0 { return .None }
+        self.left -= 1
+        .Some(self.left)
+    }
+}
+
+fn apply(act fn() bool) bool { act() }
+
+fn captured(&machine Machine) i32 {
+    match machine.step {
+        Small(n) if apply(fn() bool capture(&machine) {
+            machine.step = .Count(4660)
+            true
+        }): n
+        _: 0
+    }
+}
+
+fn looped(&steps [Step], flag bool) i32 {
+    match steps[0] {
+        Small(n) if (if flag {
+            for &step in steps { step = .Count(4660) }
+            true
+        } else { false }): n
+        _: 0
+    }
+}
+
+fn stepped(&feed Feed, flag bool) i32 {
+    match feed.last {
+        Some(n) if (if flag {
+            for left in feed { discard left }
+            true
+        } else { false }): n
+        _: 0
+    }
+}
+
+// One edit in two guards is one mistake.
+fn nested(&slot Option<String>) void {
+    match slot {
+        Some(word) if (match slot {
+            Some(other) if clear(&slot): true
+            _: false
+        }): print(word)
+        _: {}
+    }
+}
+
+// The guard takes a binding away, which it cannot do either.
+fn outer(&slots [Option<String>], flag bool) void {
+    for slot in slots {
+        match slot {
+            Some(word) if (if flag {
+                slots[0] = .None
+                true
+            } else { false }): print(word)
+            _: {}
+        }
+    }
+}
+
+fn main() i32 { literal(true) }

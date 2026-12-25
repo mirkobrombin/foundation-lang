@@ -835,8 +835,9 @@ match every `Ok`, so it is rejected with `FDN2550`. Match the payload in a neste
 An arm may add `if condition` between its pattern and `:`. The condition must be `bool`. A payload
 binding is read-only while its guard runs; the guard cannot consume it or move another outer
 binding. A successful guard selects the arm and only then moves an owned payload into the arm
-binding. A false guard continues with the next arm in source order. Guarded arms never establish
-exhaustiveness because their conditions may be false.
+binding. A false guard continues with the next arm in source order. The guard cannot edit the place
+that the match reads, because the arms read it after the guard; the compiler reports FDN2073.
+Guarded arms never establish exhaustiveness because their conditions may be false.
 
 `_:` is the wildcard pattern. It binds no value and covers every variant not selected by an
 earlier arm. A guarded wildcard remains conditional and does not establish exhaustiveness. An

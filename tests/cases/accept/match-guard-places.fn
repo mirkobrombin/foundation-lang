@@ -1,0 +1,63 @@
+import std.format
+
+enum Step {
+    Count(i64)
+    Small(i32)
+}
+
+struct Machine { step Step turns i32 }
+
+fn turn(&turns i32) bool {
+    turns += 1
+    turns == 1
+}
+
+// The guard edits a field beside the one that the match reads.
+fn run(&machine Machine) i32 {
+    match machine.step {
+        Small(n) if turn(&machine.turns): n
+        Small(n): 0 - n
+        Count(n): 1
+    }
+}
+
+struct Table {
+    row i32
+    turns i32
+
+    fn next(&self) bool {
+        self.row = 9
+        turn(&self.turns)
+    }
+
+    fn find(self) Option<i32> {.Some(self.row) }
+}
+
+// The match reads the result of a call, which the guard cannot reach.
+fn look(&table Table) i32 {
+    match table.find() {
+        Some(n) if table.next(): n
+        Some(n): 0 - n
+        None: 0
+    }
+}
+
+fn same(&slot Option<String>) void {
+    match slot {
+        Some(word) if (match slot { Some(other): other == word None: false }): print("same " + word)
+        Some(word): print("other " + word)
+        None: print("none")
+    }
+}
+
+fn main() i32 {
+    var machine = Machine { step = .Small(5) turns = 0 }
+    print(format.I32(run(&machine)))
+    print(format.I32(run(&machine)))
+    var table = Table { row = 5 turns = 0 }
+    print(format.I32(look(&table)))
+    print(format.I32(look(&table)))
+    var slot Option<String> = .Some("word")
+    same(&slot)
+    0
+}
