@@ -21,7 +21,14 @@ fn monomorphSourceTypeCopy(
     &value semanticType
 ) bool {
     var active = newArena<String>()
-    monomorphSourceTypeCopyActive(&source, &value, &active)
+    monomorphSourceTypeCopyActive(&source, &value, false, &active)
+}
+
+/// The same for a type that becomes a record of the program, where a variant with a void
+/// payload holds nothing.
+fn monomorphRecordTypeCopy(&source firProgram, &value semanticType) bool {
+    var active = newArena<String>()
+    monomorphSourceTypeCopyActive(&source, &value, true, &active)
 }
 
 fn monomorphParameterTypeCopy(
@@ -43,6 +50,7 @@ fn monomorphParameterTypeCopy(
 fn monomorphSourceTypeCopyActive(
     &source firProgram,
     &value semanticType,
+    record bool,
     &active arena<String>
 ) bool {
     if isSemanticMachineScalar(&value) && value.kind != .Void &&
@@ -58,7 +66,7 @@ fn monomorphSourceTypeCopyActive(
             None: panic("array element type is missing")
             Some(found): found
         }
-        const copy = monomorphSourceTypeCopyActive(&source, &element, &active)
+        const copy = monomorphSourceTypeCopyActive(&source, &element, record, &active)
         value.arguments.restore(0, $element)
         return copy
     }
@@ -92,7 +100,7 @@ fn monomorphSourceTypeCopyActive(
                 var substituted = substituteSemanticType(
                     &field.type, &value.arguments)
                 copy = monomorphSourceTypeCopyActive(
-                    &source, &substituted, &active)
+                    &source, &substituted, record, &active)
                 declaration.fields.restore(index, $field)
                 index += 1
             }
@@ -121,8 +129,9 @@ fn monomorphSourceTypeCopyActive(
                         var original = payload
                         var substituted = substituteSemanticType(
                             &original, &value.arguments)
-                        copy = monomorphSourceTypeCopyActive(
-                            &source, &substituted, &active)
+                        const empty = record && substituted.kind == .Void
+                        copy = empty || monomorphSourceTypeCopyActive(
+                            &source, &substituted, record, &active)
                         variant.payload = .Some(original)
                     }
                 }
@@ -353,7 +362,7 @@ fn instantiateMonomorphStruct(
     const id = state.result.structs.len()
     discard addSemanticTableSymbol(&state.structs, key, id)
     discard state.result.structs.add(own emptyFirStruct())
-    discard state.copiedStructs.add(monomorphSourceTypeCopy(&source, &value))
+    discard state.copiedStructs.add(monomorphRecordTypeCopy(&source, &value))
     if state.result.instances.enabled {
         discard state.result.instances.records.add(firInstanceType(&source, &value))
     }
@@ -447,7 +456,7 @@ fn instantiateMonomorphEnum(
     const id = state.result.enums.len()
     discard addSemanticTableSymbol(&state.enums, key, id)
     discard state.result.enums.add(own emptyFirEnum())
-    discard state.copiedEnums.add(monomorphSourceTypeCopy(&source, &value))
+    discard state.copiedEnums.add(monomorphRecordTypeCopy(&source, &value))
     if state.result.instances.enabled {
         discard state.result.instances.variants.add(firInstanceType(&source, &value))
     }
