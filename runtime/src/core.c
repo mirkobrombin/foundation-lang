@@ -501,7 +501,7 @@ typedef struct fdn_frame_copies {
     size_t capacity;
 } fdn_frame_copies;
 
-static _Thread_local fdn_frame_copies fdn_copied_frames;
+static _Thread_local FDN_RUNTIME_TLS_MODEL fdn_frame_copies fdn_copied_frames;
 static pthread_once_t fdn_copied_frames_once = PTHREAD_ONCE_INIT;
 static pthread_key_t fdn_copied_frames_key;
 
@@ -1080,7 +1080,7 @@ typedef struct fdn_memory_cache {
 } fdn_memory_cache;
 
 /* Every cached block came from malloc, so another runtime or thread may free it. */
-static _Thread_local fdn_memory_cache fdn_cached_memory;
+static _Thread_local FDN_RUNTIME_TLS_MODEL fdn_memory_cache fdn_cached_memory;
 static pthread_once_t fdn_memory_cache_once = PTHREAD_ONCE_INIT;
 static pthread_key_t fdn_memory_cache_key;
 static bool fdn_memory_cache_available;

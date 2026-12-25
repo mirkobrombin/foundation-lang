@@ -98,7 +98,8 @@ features, and required hooks. Hosted artifacts neither define nor reference the 
 The runtime keeps the innermost source frame of each thread in `fdn_frame_current_slot`, a
 thread-local variable with hidden visibility declared in `foundation/runtime_core.h`. Each
 executable and shared library has its own slot and therefore its own chain; a library boundary is
-marked by a native frame as before. Code from a 1.2 or later toolchain links and unlinks frames
+marked by a native frame as before. A package library built with `--abi fn` and its consumers share
+one runtime library, and with it one slot and one chain. Code from a 1.2 or later toolchain links and unlinks frames
 through the slot without a call. `fdn_frame_enter`, `fdn_frame_enter_native`, and `fdn_frame_leave`
 stay in ABI 1 with their earlier behavior and update the same slot, so objects built by earlier
 toolchains form one chain with newer objects. Library ABI minor 2 adds the slot and
@@ -140,7 +141,9 @@ need rebuilding merely because the compiler changed.
 That file name is also the SONAME. A consumer that declares `link shared` for the dependency links
 the file computed from the same lock and records the SONAME as a needed library. The loader
 therefore accepts only a library built from the same manifest and source digest: any source or
-version change produces a different SONAME and is rejected at link or load time. A module and its
+version change produces a different SONAME and is rejected at link or load time. The build also
+publishes `libfoundation-runtime.so.<digest>`, the runtime that the libraries and their consumers
+load. Its digest covers the runtime sources and the target. A module and its
 package libraries must come from the same package version, with the digest as the exact identifier.
 
 The exported Foundation symbols keep the `fdn_fn_<package>_<name>_<hash>` shape and are not part of

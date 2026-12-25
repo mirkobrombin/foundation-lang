@@ -264,6 +264,10 @@ storage functions for `@threadlocal` and `@tasklocal`, under their `fdn_fn_<pack
 names, together with their function value adapters. The default `--abi c` build is the existing
 native library C ABI build and is unchanged.
 
+The build also writes `lib/libfoundation-runtime.so.<digest>` unless a `--library-path` directory
+already holds it. All package libraries and the programs that use them load this one runtime, so
+install it beside them.
+
 `build`, `run`, `test`, and `build-library` accept repeatable `--library-path <directory>` options
 for shared package dependencies. The compiler resolves `lib<name>.so.<digest>` from the directory
 (or its `lib` subdirectory), where the digest is the locked package digest, links that exact file,
