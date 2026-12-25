@@ -14,6 +14,8 @@ struct typeLookaheadResult {
     matched bool
     next u64
     closing u64
+    // The integer that closes the outermost arguments, or zero.
+    width u64 = 0
 }
 
 methods parser {
@@ -280,22 +282,38 @@ methods parser {
         }
         const name = self.qualifiedName($code, $message, false)
         var arguments = collections.NewList<typeSyntax>()
-        if self.matchToken(.Less) {
-            var more = true
-            while more {
-                arguments.PushFront($self.parseTypeSyntax(
-                        "FDN1063", "expected type argument"))
-                more = self.matchToken(.Comma)
-            }
-            discard self.expectToken(
-                .Greater, "FDN1064", "expected > after type arguments")
+        if self.check(.Less) {
+            arguments = self.parseTypeArguments()
         }
         typeSyntax {
             name = text.Copy(name.name)
-            arguments = reverseList($arguments)
+            arguments = arguments
             span = name.span
             arrayLength = 0
         }
+    }
+
+    // Reads the arguments between angles. Only Vector takes an integer, which
+    // becomes a type of that name until the link step.
+    fn parseTypeArguments(&self) own collections.List<typeSyntax> {
+        const vector = self.previousToken().text == "Vector"
+        discard self.expectToken(
+            .Less, "FDN1063", "expected < before type arguments")
+        var arguments = collections.NewList<typeSyntax>()
+        var more = true
+        while more {
+            if vector && self.matchToken(.Integer) {
+                const width = self.previousToken()
+                arguments.PushFront($namedType(width.text, width.span))
+            } else {
+                arguments.PushFront($self.parseTypeSyntax(
+                        "FDN1063", "expected type argument"))
+            }
+            more = self.matchToken(.Comma)
+        }
+        discard self.expectToken(
+            .Greater, "FDN1064", "expected > after type arguments")
+        reverseList($arguments)
     }
 
     fn startsGenericPrimary(&self) bool {
@@ -304,6 +322,8 @@ methods parser {
         if !scanned.matched || scanned.next >= self.tokens.len() return false
         const close = self.tokens.snapshot(scanned.closing)
         const next = self.tokens.snapshot(scanned.next)
+        // f(Vector < b, 4 > (c)) passes two comparisons.
+        if scanned.width != 0 return sameTokenKind(next.kind, .Dot)
         const continues = next.span.line == close.span.line
         if continues && (sameTokenKind(next.kind, .Dot) ||
             sameTokenKind(next.kind, .LeftBrace) ||
@@ -326,10 +346,16 @@ methods parser {
             return failedTypeLookahead(position)
         }
         var current = position + 1
+        var width u64 = 0
         var scanned = self.scanTypeLookahead(start, current, depth + 1)
         if !scanned.matched return scanned
         current = scanned.next
         while self.lookaheadCheck(start, current, .Comma) {
+            if self.lookaheadWidth(start, position, current + 1) {
+                width = current + 1
+                current += 2
+                break
+            }
             scanned = self.scanTypeLookahead(start, current + 1, depth + 1)
             if !scanned.matched return scanned
             current = scanned.next
@@ -341,7 +367,21 @@ methods parser {
             matched = true
             next = current + 1
             closing = current
+            width = width
         }
+    }
+
+    // An integer before the closing angle is a type argument only after the
+    // name Vector: f(p < q, r < s, 4 >> (t)) passes no type.
+    fn lookaheadWidth(
+        &self,
+        start u64,
+        opening u64,
+        position u64
+    ) bool {
+        self.lookaheadCheck(start, position, .Integer) &&
+            self.lookaheadCheck(start, position + 1, .Greater) &&
+            opening != 0 && self.tokens.snapshot(opening - 1).text == "Vector"
     }
 
     fn scanTypeLookahead(

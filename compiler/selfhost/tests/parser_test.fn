@@ -256,6 +256,38 @@ test "parser distinguishes generic primaries from comparisons" {
     expectBinaryOperation(&parsed.program, 3, .Less)
 }
 
+test "parser takes an integer as type argument only after Vector" {
+    var vectors = parseSource(
+        "package vectors\n" +
+        "fn types($first Vector<f64, 4>, second [2]Vector<i64, 4>, third simd.Vector<f64, 4>)\n" +
+        "    Vector<f64, 4> {\n" +
+        "    const list = NewMap<String, Vector<f64, 4>>(8)\n" +
+        "    Vector<f64, 4>\n" +
+        "        .Splat(simd.Vector<f64, 4>.Of(1.0))\n" +
+        "}\n",
+        52
+    )
+    expect(!vectors.diagnostics.hasErrors())
+    expect(countBinaryExpressions(&vectors.program) == 0)
+
+    var comparisons = parseSource(
+        "package comparisons\n" +
+        "fn two() void { f(a < b, 4 > (c)) }\n" +
+        "fn three() void { f(p < q, r < s, 4 >> (t)) }\n" +
+        "fn named() void { f(Vector < b, 4 > (c)) }\n",
+        53
+    )
+    expect(!comparisons.diagnostics.hasErrors())
+    expect(countBinaryExpressions(&comparisons.program) == 7)
+
+    var other = parseSource(
+        "package other\n" +
+        "fn take(value Option<4>) void {}\n",
+        54
+    )
+    expectDiagnostic($other, "FDN1063")
+}
+
 test "parser folds signed numeric literals" {
     var parsed = parseSource(
         "package signs\n" +
@@ -640,6 +672,28 @@ fn functionAttributeCount(
         index += 1
     }
     0
+}
+
+fn countBinaryExpressions(&program program) u64 {
+    var count u64 = 0
+    var index u64 = 0
+    while index < program.expressions.len() {
+        const node = match program.expressions.take(index) {
+            None: panic("expression slot is empty")
+            Some(node): node
+        }
+        const expressionNode { value span } = node
+        discard span
+        match value {
+            Binary(payload): {
+                discard payload
+                count += 1
+            }
+            _: {}
+        }
+        index += 1
+    }
+    count
 }
 
 fn countConditionalExpressions(&program program) u64 {

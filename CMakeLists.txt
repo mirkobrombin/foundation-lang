@@ -2447,6 +2447,16 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-format.cmake
     )
     add_test(
+        NAME tooling.formatter.vectors
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/vectors-messy.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/vectors-expected.fn
+            -DINVALID=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/invalid.fn
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/formatter-vectors-project
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-format.cmake
+    )
+    add_test(
         NAME tooling.formatter.selfhost-syntax
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
