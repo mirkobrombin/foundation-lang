@@ -217,7 +217,8 @@ fn holdSemanticPaths(
     }
 }
 
-/// Opens an indexed place. Its index runs after the place is found, so it must leave it there.
+/// Opens an indexed place. Its index runs after the place is found, so it must not move it, and it
+/// must leave the owners on the way to it there.
 /// The result is what closes it.
 fn openSemanticIndex(
     &analyzer semanticAnalyzer,
@@ -244,7 +245,24 @@ fn openSemanticIndex(
     opened
 }
 
-fn closeSemanticIndex(&analyzer semanticAnalyzer, opened u64, span sourceSpan) void {
+/// Whether nothing but the sequence itself lies behind an owner. The sequence opens after its
+/// index, so the index can give it another value.
+fn semanticSequenceOpensLate(&analyzer semanticAnalyzer, &source program, base u64) bool {
+    var step = semanticPlaceStepAt(&analyzer, &source, base)
+    while step.local.IsNone() {
+        const next = step.base else { return false }
+        if semanticStorageOwner(&analyzer, next) return false
+        step = semanticPlaceStepAt(&analyzer, &source, next)
+    }
+    true
+}
+
+fn closeSemanticIndex(
+    &analyzer semanticAnalyzer,
+    opened u64,
+    late bool,
+    span sourceSpan
+) void {
     var index = opened
     while index < analyzer.state.heldPlaces.len() {
         const place = match analyzer.state.heldPlaces.take(index) {
@@ -262,7 +280,7 @@ fn closeSemanticIndex(&analyzer semanticAnalyzer, opened u64, span sourceSpan) v
                 "FDN2067", "index cannot move the binding it reads " + name, span)
             continue
         }
-        if ended {
+        if ended && !late {
             analyzer.diagnostics.reportError(
                 "FDN2073", "index cannot edit the place it reads in " + name, span)
         }

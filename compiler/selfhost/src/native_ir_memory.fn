@@ -879,19 +879,40 @@ fn irSequenceAt(
 ) Option<irSequence> {
     const source = irPeel(&function, id)
     var type = cExpressionTypeAt(&function, source)
+    if irSliceType(&type) || irNamesPlace(&function, source) {
+        const place = irLocate(&b, &machine, &program, &function, source) else { return .None }
+        return irSequenceFrom(&b, &machine, &program, place, &type)
+    }
+    var held = irValueType(&type)
+    const array = nativeSequenceType(&held)
+    if array.kind != .Array return .None
+    const count = irValue { literal = array.declaration }
+    if array.declaration == 0 { return .Some(irSequence { first = b.claim(8) count = count }) }
+    const slot = irOwedValue(&b, &machine, &program, &function, source) else { return .None }
+    match irOpened(&b, .Memory(slot), &held) {
+        Memory(address): .Some(irSequence { first = address count = count })
+        Register(first): { discard first return .None }
+    }
+}
+
+/// The elements of a sequence whose place is known.
+fn irSequenceFrom(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    place irPlace,
+    &type semanticType
+) Option<irSequence> {
     if irSliceType(&type) {
         const shape = irPairShape(&program)
-        const first = match irLocate(&b, &machine, &program, &function, source) {
-            Some(place): match place {
-                Register(register): register
-                Memory(address): {
-                    const loaded = irAllocateRecord(&b, &machine, &program, shape, 2)
-                    if !irCopyFields(&b, &machine, &program, shape, .Memory(address),
-                        .Register(loaded)) return .None
-                    loaded
-                }
+        const first = match place {
+            Register(register): register
+            Memory(address): {
+                const loaded = irAllocateRecord(&b, &machine, &program, shape, 2)
+                if !irCopyFields(&b, &machine, &program, shape, .Memory(address),
+                    .Register(loaded)) return .None
+                loaded
             }
-            None: { return .None }
         }
         return .Some(irSequence {
             first = irBehind(irValue { register = first })
@@ -901,18 +922,11 @@ fn irSequenceAt(
     var held = irValueType(&type)
     const array = nativeSequenceType(&held)
     if array.kind != .Array return .None
-    const count = irValue { literal = array.declaration }
-    if irNamesPlace(&function, source) {
-        const place = irLocate(&b, &machine, &program, &function, source) else { return .None }
-        match irOpened(&b, place, &held) {
-            Memory(address): { return .Some(irSequence { first = address count = count }) }
-            Register(first): { discard first return .None }
-        }
-    }
-    if array.declaration == 0 { return .Some(irSequence { first = b.claim(8) count = count }) }
-    const slot = irOwedValue(&b, &machine, &program, &function, source) else { return .None }
-    match irOpened(&b, .Memory(slot), &held) {
-        Memory(address): .Some(irSequence { first = address count = count })
+    match irOpened(&b, place, &held) {
+        Memory(address): .Some(irSequence {
+            first = address
+            count = irValue { literal = array.declaration }
+        })
         Register(first): { discard first return .None }
     }
 }
@@ -944,14 +958,43 @@ fn irElementPlace(
     var element = irElementType(&type)
     const storage = nativeStorageFor(&machine, &program, &element, 0) else { return .None }
     const stride = storage.stride * storage.count
+    if !irWide(firExpressionTypeKind(&function, item.index)) return .None
+    const source = irPeel(&function, item.base)
+    const quiet = irQuiet(&function, item.index, 0)
+    if !quiet && irNamesPlace(&function, source) {
+        // The index can give the owner another sequence, so it opens the owner only afterwards.
+        const located = irLocate(&b, &machine, &program, &function, source) else { return .None }
+        const place = match located {
+            Memory(address): irPlace.Memory(irHoldPlace(&b, address))
+            Register(register): irPlace.Register(register)
+        }
+        const word = irWord(&b, &machine, &program, &function, item.index) else { return .None }
+        const index = b.hold(word)
+        var opened = cExpressionTypeAt(&function, source)
+        const sequence = irSequenceFrom(&b, &machine, &program, place, &opened) else {
+            return .None
+        }
+        return .Some(irCheckedElement(&b, &function, id, sequence, index, stride, span))
+    }
     const opened = irSequenceAt(&b, &machine, &program, &function, item.base) else { return .None }
     var sequence = opened
-    if !irWide(firExpressionTypeKind(&function, item.index)) return .None
-    if !irQuiet(&function, item.index, 0) {
+    if !quiet {
         sequence.first = irHoldPlace(&b, sequence.first)
         sequence.count = b.hold(sequence.count)
     }
     const found = irWord(&b, &machine, &program, &function, item.index) else { return .None }
+    .Some(irCheckedElement(&b, &function, id, sequence, found, stride, span))
+}
+
+fn irCheckedElement(
+    &b irBuilder,
+    &function firFunction,
+    id u64,
+    sequence irSequence,
+    found irValue,
+    stride u64,
+    span sourceSpan
+) irPlace {
     const within = irLiterals(found, sequence.count) && found.literal < sequence.count.literal
     if !within && !firExpressionProved(&function, id) {
         const index = irMaterialize(&b, found)
@@ -965,5 +1008,5 @@ fn irElementPlace(
             site = site
         })
     }
-    .Some(.Memory(irElement(&b, sequence.first, found, stride)))
+    .Memory(irElement(&b, sequence.first, found, stride))
 }

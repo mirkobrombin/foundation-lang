@@ -1,0 +1,56 @@
+import std.format
+
+struct Shelf {
+    rows own [3]i32
+    names own [2]String
+    list [2]String
+    at usize
+
+    fn next(&self) usize {
+        self.rows = own [7, 8, 9]
+        self.names = own ["new" + format.I32(1), "new" + format.I32(2)]
+        self.list = ["l" + format.I32(1), "l" + format.I32(2)]
+        self.at = (self.at + 1) % 2
+        self.at
+    }
+}
+
+struct Ring {
+    cells own [4]i32
+    at usize
+
+    fn next(&self) usize {
+        self.at = (self.at + 1) % 4
+        self.at
+    }
+
+    fn put(&self, value i32) void { self.cells[self.next()] = value }
+
+    fn get(&self) i32 { self.cells[self.next()] }
+}
+
+/// The index can give the owner another array, and the element comes from the new one.
+fn step(&at usize) usize {
+    at = (at + 1) % 3
+    const now = at + 0
+    now
+}
+
+fn main() i32 {
+    var shelf = Shelf { rows = own [1, 2, 3] names = own ["a" + format.I32(1), "b" + format.I32(2)] list = ["c" + format.I32(1), "d" + format.I32(2)] at = 0 }
+    print(format.I32(shelf.rows[shelf.next()]))
+    print(shelf.names[shelf.next()])
+    print(shelf.list[shelf.next()])
+    shelf.rows[shelf.next()] = 50
+    print(format.I32(shelf.rows[0]) + " " + format.I32(shelf.rows[1]))
+    print(format.I32(shelf.rows[shelf.next()] + shelf.rows[shelf.next()]))
+    var ring = Ring { cells = own [0, 0, 0, 0] at = 0 }
+    ring.put(5)
+    ring.put(6)
+    ring.at = 0
+    print(format.I32(ring.get()) + " " + format.I32(ring.get()))
+    var at usize = 0
+    const cells = [4, 5, 6]
+    print(format.I32(cells[step(&at)]) + format.I32(cells[step(&at)]))
+    0
+}

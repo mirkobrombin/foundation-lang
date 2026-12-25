@@ -682,6 +682,9 @@ location. Writing an indexed place requires a `var` root or an `&` slice or arra
 drop-requiring element cannot move out independently, while replacement drops the old element before
 storing the new one.
 
+The index is evaluated before the sequence opens. An index that gives the sequence another value
+selects from the new one, and an index cannot move it.
+
 `[T]` in a plain read parameter contains a read-only element pointer and length. `&values [T]`
 contains a mutable element pointer and length. Passing an array to either form erases the fixed
 length without allocation. Slice loans are transient call arguments and cannot be stored or
