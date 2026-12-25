@@ -233,6 +233,7 @@ fn irVectorWorkOf(&machine nativeMachine, &program firProgram, id u64) irVectorW
 fn irVectorNamed(name String) irVectorWork {
     if name == "Load" return irVectorWork { opcode = 0x10 }
     if name == "Store" return irVectorWork { opcode = 0x11 }
+    if name == "ToArray" return irVectorWork { opcode = 0x11 }
     if name == "Splat" return irVectorWork { opcode = 0x19 }
     if name == "Select" return irVectorWork { opcode = 0x4b }
     if name == "Shuffle" return irVectorWork { opcode = 0xc6 }
@@ -297,6 +298,15 @@ fn irPassedVector(&b irBuilder, &values arena<irPassed>, index u64) irValue {
     }
 }
 
+/// Where Store writes, or ToArray, which has no pointer.
+fn irStoredAt(&values arena<irPassed>, sink irSink) Option<irMemory> {
+    if values.len() == 2 return .Some(irBehind(irPassedWord(&values, 1)))
+    match sink {
+        Memory(place): .Some(place)
+        _: .None
+    }
+}
+
 /// Write the work of a call. None stands for a function that needs its body.
 fn irVectorCall(
     &b irBuilder,
@@ -309,7 +319,7 @@ fn irVectorCall(
     const work = irVectorWorkOf(&machine, &program, id)
     if work.opcode == 0 return .None
     if work.opcode == 0x11 {
-        const place = irBehind(irPassedWord(&values, 1))
+        const place = irStoredAt(&values, sink) else { return .None }
         const stored = irPassedVector(&b, &values, 0)
         irStore(&b, place, 32, stored)
         return .Some(irValue {})

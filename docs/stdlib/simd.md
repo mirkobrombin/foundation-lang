@@ -95,6 +95,6 @@ alignment.
 
 The package is ordinary Foundation code. With `--cpu x86-64-v3`, Forge keeps a value in one 256-bit
 register and writes most functions as one or two instructions, with the same answers. `FromArray`,
-`ToArray`, `ToI64`, `Count`, `First` and `SelectedFirst` still handle the lanes one by one, and so
-does a `Shuffle`, unless its indexes are constants that pick two whole halves, as in `0, 1, 4, 5`,
-or one lane of each pair of `self` and `other` in turn, as in `0, 4, 2, 6`.
+`ToI64`, `Count`, `First` and `SelectedFirst` still handle the lanes one by one, and so does a
+`Shuffle`, unless its indexes are constants that pick two whole halves, as in `0, 1, 4, 5`, or one
+lane of each pair of `self` and `other` in turn, as in `0, 4, 2, 6`.
