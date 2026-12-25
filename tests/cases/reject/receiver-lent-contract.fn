@@ -1,0 +1,23 @@
+struct Inner { text String }
+
+contract Swaps { fn swap(&self, inner Inner) void }
+
+struct Names implements Swaps {
+    inner own Inner
+
+    fn swap(&self, inner Inner) void {
+        self.inner = own Inner { text = "new" }
+        print(inner.text)
+    }
+}
+
+struct Holder { swaps own Swaps inner Inner }
+
+fn main() i32 {
+    var holder = Holder {
+        swaps = own Names { inner = own Inner { text = "old" } }
+        inner = Inner { text = "own" }
+    }
+    holder.swaps.swap(holder.inner)
+    0
+}

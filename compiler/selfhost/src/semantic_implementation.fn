@@ -549,6 +549,7 @@ fn analyzeSemanticDefaultMethod(
         )
     }
 
+    const root = semanticReceiverRoot(&analyzer, &source, member.base)
     const previousTransient = analyzer.state.transientBorrowsAllowed
     const loanCount = analyzer.state.loanStates.len()
     var previousLoans = semanticLoanPrefix(
@@ -626,6 +627,7 @@ fn analyzeSemanticDefaultMethod(
         index += 1
     }
     analyzer.state.transientBorrowsAllowed = previousTransient
+    rejectSemanticReceiverLoan(&analyzer, root, method.receiver, span)
     restoreSemanticLoans(&analyzer.state.loanStates, &previousLoans)
 
     var concreteType = copySemanticType(&base)

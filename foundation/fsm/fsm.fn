@@ -529,7 +529,6 @@ struct Machine<S, G, TE, LE> {
         self.enteredAt = time.MonotonicNow()
 
         const exitFailed = self.publishEffect(
-            &self.exitEffects,
             .ExitState,
             before,
             after,
@@ -547,7 +546,6 @@ struct Machine<S, G, TE, LE> {
         )
         if !exitFailed || runsEveryEffect(self.effectPolicy) {
             discard self.publishEffect(
-                &self.enterEffects,
                 .EnterState,
                 before,
                 after,
@@ -577,7 +575,6 @@ struct Machine<S, G, TE, LE> {
 
     fn publishEffect(
         &self,
-        &bus events.Bus<Event<S, G>, TE>,
         kind EventType,
         before S,
         after S,
@@ -585,13 +582,17 @@ struct Machine<S, G, TE, LE> {
         timestamp time.Instant,
         &failures collections.List<EffectFailure<TE>>
     ) bool {
-        const published = bus.Publish(Event<S, G> {
+        const event = Event<S, G> {
             Type = kind
             From = cloneValue(self.cloneState, before)
             To = cloneValue(self.cloneState, after)
             Trigger = cloneValue(self.cloneTrigger, trigger)
             Timestamp = timestamp
-        })
+        }
+        const published = match kind {
+            ExitState: self.exitEffects.Publish(event)
+            _: self.enterEffects.Publish(event)
+        }
         match published {
             Ok: false
             Err(error): {
