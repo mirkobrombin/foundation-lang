@@ -11040,6 +11040,8 @@ if(BUILD_TESTING)
             "destructure-malformed;FDN1133"
             "destructure-var;FDN1130"
             "destructure-use-after-move;FDN2065"
+            "assign-moved-target;FDN2065"
+            "assign-maybe-moved-target;FDN2066"
             "drop-signature;FDN2137"
             "drop-explicit-call;FDN2138"
             "drop-contract;FDN2138"
