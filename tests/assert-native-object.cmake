@@ -833,6 +833,8 @@ check_evaluation(pairjoin "drop\ndrop\ndone\n")
 check_evaluation(matchphi "join\ndrop\ndrop\njoin\ndrop\njoin\n")
 check_evaluation(guardexit "guard\ndrop\nguard\ndrop\nguard\ndrop\ndone\n")
 check_evaluation(guardreturn "return\ndrop\ndone\n")
+check_evaluation(guardowner
+    "drop 4\nfour\nleft\ndrop 5\ndrop 5\nfive\ndrop 8\ndrop 8\ndrop 6\ndrop 9\ndrop 9\nnext\ndrop 7\ndrop 7\n")
 check_evaluation(fieldloan "stack\nheap\nstack\nheap\n")
 check_evaluation(transferjumps "last\nmoved\nfirst\ncalled\nmoved\nlast\nfirst\nlast\nmoved\nfirst\n")
 check_evaluation(valueedges "scalar\nscalar\nstored\ntest\ndone\n")

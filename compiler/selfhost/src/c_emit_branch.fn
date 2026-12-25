@@ -215,7 +215,6 @@ fn cEmitMatchExpression(
                 cWrite(&builder, ";\n")
             }
         }
-        var guardValue = cEmitted("", false)
         var hasGuard = false
         match guard {
             None: {}
@@ -223,15 +222,15 @@ fn cEmitMatchExpression(
                 const skip = borrowed || state.taskPoll
                 const mark = state.construction.guardSubject(
                     matchValue.value, emittedValue.value, 0, skip)
-                guardValue = cEmitExpression(&builder, &program, &function,
+                var guardValue = cEmitExpression(&builder, &program, &function,
                     &state, guardExpression, armDepth)
                 state.construction.complete(mark)
                 if guardValue.diverges {
                     cWrite(&builder, cIndent(depth) + "}\n")
                     continue
                 }
-                cWrite(&builder, cIndent(armDepth) + "if (" + guardValue.value +
-                    ") {\n")
+                const test = cFinishCondition(&builder, &program, &state, &guardValue, armDepth)
+                cWrite(&builder, cIndent(armDepth) + "if (" + test + ") {\n")
                 armDepth += 1
                 hasGuard = true
             }
@@ -312,16 +311,12 @@ fn cEmitMatchExpression(
                 cEmitFunctionDrop(&builder, &program, &state, &sourceType,
                     emittedValue.value, armDepth)
             }
-            if hasGuard {
-                cEmitCleanups(&builder, &program, &state, &guardValue, armDepth)
-            }
             cWrite(&builder, cIndent(armDepth) + "goto " + done + ";\n")
             needsDone = true
         }
         if hasGuard {
             armDepth -= 1
             cWrite(&builder, cIndent(armDepth) + "}\n")
-            cEmitCleanups(&builder, &program, &state, &guardValue, armDepth)
         }
         cWrite(&builder, cIndent(depth) + "}\n")
     }
