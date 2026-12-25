@@ -718,6 +718,8 @@ check_evaluation(effectedge "first\nsecond\nthird\nfourth\nouter\nlast\nfirst\ns
 check_evaluation(namedcode "ordered\n")
 check_evaluation(ownerswap "changed\nfirst!\ndone\nsecond!\nfourth!\nthird!\n")
 check_evaluation(spawnframe "seven\none\ndrop\ndone!\n")
+check_evaluation(taskrefill
+    "drop passed!\ndrop itself!\neat\ndrop old!\ndrop new!\ndrop old!\ndrop new!\ndrop first.\ndrop second.\ndrop round!\n235576\n")
 check_evaluation(spawnexit "drop\nagain\ncalled\ndrop\n")
 check_evaluation(spentowner
     "drop 1\nreplaced\ndrop 1\nelement\ndrop 2\ntext\ndrop 3\nbits\ndrop 4\nadded\n")
