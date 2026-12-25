@@ -287,7 +287,8 @@ foreach(backend IN ITEMS llvm c)
             "-DBACKEND=${backend}")
     endforeach()
     foreach(fixture IN ITEMS once-closure transferable-once-closure
-            local-counters thread-local-variable task-local-variable)
+            local-counters thread-local-variable task-local-variable
+            vector-types vector-declared vector-function)
         run_selfhost_script("${backend} ${fixture}" assert-run.cmake
             "-DSOURCE=${ROOT}/tests/cases/selfhost/${fixture}.fn"
             "-DEXPECTED=${ROOT}/tests/cases/selfhost/${fixture}.out"
@@ -851,7 +852,8 @@ require_write_parity("imports-write" imports "${imports_source}" "${imports_expe
 require_rejected_parity("imports mode" 2 "imports --check <source-or-project>"
     imports --bogus "${imports_source}")
 
-foreach(fixture IN ITEMS local-counters thread-local-variable task-local-variable)
+foreach(fixture IN ITEMS local-counters thread-local-variable task-local-variable
+        vector-types vector-declared vector-function)
     run_checked("format ${fixture}" "${COMPILER}" format --check
         "${ROOT}/tests/cases/selfhost/${fixture}.fn")
 endforeach()

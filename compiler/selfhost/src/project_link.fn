@@ -306,6 +306,10 @@ fn linkProjectType(
     &typeParameters collections.List<String>,
     &diagnostics diagnostics
 ) void {
+    if linkProjectVector(
+        &syntax, currentPackage, &aliases, &symbols, &typeParameters, &diagnostics) {
+        return
+    }
     var arguments = collections.NewList<typeSyntax>()
     while !syntax.arguments.IsEmpty() {
         var argument = match syntax.arguments.PopFront() {
@@ -589,6 +593,9 @@ fn linkProjectExpression(
         }
         Name(payload): {
             var updated = payload
+            linkProjectVectorName(
+                &updated, span, currentPackage, &aliases, &symbols, &typeParameters,
+                &diagnostics)
             linkProjectTypeList(
                 &updated.typeArguments, currentPackage, &aliases, &symbols,
                 &typeParameters, &diagnostics)
@@ -764,6 +771,9 @@ fn linkProjectMemberExpression(
     &diagnostics diagnostics
 ) expressionValue {
     var updated = payload
+    if rejectVectorMember(&source, &updated, span, &aliases, &diagnostics) {
+        return expressionValue.Member(updated)
+    }
     linkProjectTypeList(
         &updated.typeArguments, currentPackage, &aliases, &symbols, &typeParameters,
         &diagnostics)
