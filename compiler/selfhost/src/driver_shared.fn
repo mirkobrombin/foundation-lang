@@ -84,11 +84,18 @@ fn compilerRuntimeSourceDigest(file String) Option<String> {
     .Some(packageSha256Text(source))
 }
 
+// The machine that a runtime is built for. The host compiler builds the one of a local build,
+// and not every backend knows a triple for it.
+fn compilerRuntimeMachine(&target compilerBuildTarget) String {
+    if target.toolchain return "" + target.selection.triple
+    targetPlatformName(target.platform) + "-" + hostTargetArchitecture()
+}
+
 // Names the runtime library that shared packages and their consumers load. The name carries a digest
 // of the runtime sources and the target, so images only meet the runtime they were built for.
 fn compilerSharedRuntimeSoname(sdkRoot String, &target compilerBuildTarget) Option<String> {
     const root = path.Join(sdkRoot, "runtime")
-    var identity = target.selection.triple + "\n" + target.selection.cpu + "\n"
+    var identity = compilerRuntimeMachine(&target) + "\n" + target.selection.cpu + "\n"
     for header in ["runtime_core.h", "runtime.h", "runtime_arithmetic.h", "process_internal.h"] {
         const file = path.Join(path.Join(path.Join(root, "include"), "foundation"), header)
         const digest = compilerRuntimeSourceDigest(file) else { return .None }
