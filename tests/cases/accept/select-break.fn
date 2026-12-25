@@ -1,0 +1,78 @@
+import std.format
+
+struct Note {
+    name String
+
+    fn drop(&self) void { print("dropped " + self.name) }
+}
+
+task feed($sender Sender<i32>, count i32) void {
+    var next = 0
+    while next < count {
+        next += 1
+        sender.send(next) else error { discard error return }
+    }
+}
+
+// The arm of a select leaves the loop around the select, not only the select.
+task first(count i32, wanted i32) i32 {
+    const Channel { sender receiver } = channel<i32>(1)
+    const job = spawn feed($sender, count)
+    var rounds = 0
+    while true {
+        rounds += 1
+        select {
+            const value = receiver.receive(): {
+                const note = Note { name = format.I32(value) }
+                if value == 1 { continue }
+                if value == wanted { break }
+                print("read " + note.name)
+            }
+            else error: { discard error return -1 }
+        }
+        print("round " + format.I32(rounds))
+    }
+    rounds
+}
+
+task counted(count i32) i32 {
+    const Channel { sender receiver } = channel<i32>(1)
+    const job = spawn feed($sender, count)
+    var sum = 0
+    for turn in range(0, 10, 1) {
+        select {
+            const value = receiver.receive(): {
+                var inner = 0
+                while true {
+                    inner += 1
+                    if inner > value { break }
+                }
+                if value == 2 { continue }
+                sum += inner
+                if turn == 3 { break }
+            }
+            timeout 5.seconds: { return -2 }
+            else error: { discard error break }
+        }
+        sum += 100
+    }
+    sum
+}
+
+task work() i32 {
+    const once = spawn first(5, 4)
+    const rounds = $once.wait()
+    print("rounds " + format.I32(rounds))
+    const many = spawn counted(5)
+    const sum = $many.wait()
+    print("sum " + format.I32(sum))
+    const few = spawn counted(2)
+    const short = $few.wait()
+    print("short " + format.I32(short))
+    0
+}
+
+fn main() i32 {
+    const job = spawn work()
+    $job.wait()
+}

@@ -927,6 +927,7 @@ fn cEmitSelect(
         &state, selection.errorBlock, depth + 1)
     cWrite(&builder, cIndent(depth) + "} else {\n")
     cWrite(&builder, cIndent(depth + 1) + "switch (" + selected + ") {\n")
+    const labelled = replace state.labelled with true
     index = 0
     while index < selection.operations.len() {
         const arm = cSelectOperationAt(&selection, index)
@@ -955,6 +956,7 @@ fn cEmitSelect(
         cWrite(&builder, cIndent(depth + 1) + "}\n")
         index += 1
     }
+    state.labelled = labelled
     cWrite(&builder, cIndent(depth + 1) + "default:\n")
     cWrite(&builder, cIndent(depth + 2) +
         "fdn_panic_cstr(\"invalid select branch\");\n")
