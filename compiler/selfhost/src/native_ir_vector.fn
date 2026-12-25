@@ -39,6 +39,12 @@ fn irLoadVector(&b irBuilder, address irMemory) irValue {
     b.defineVector(load)
 }
 
+/// Whether every lane of a vector is one number of a register.
+fn irRepeats(item irInstruction) bool {
+    item.condition == 0x19 && item.right != 0 && !item.memory &&
+        match item.operation { Vector: true _: false }
+}
+
 fn irCopyVector(&b irBuilder, source irPlace, target irPlace) void {
     const value = match source {
         Register(register): irValue { register = register }

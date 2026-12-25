@@ -23,6 +23,8 @@ struct irAllocation {
     saveHeads wordTable = newWordTable()
     // Values that a suspended task needs again, which only its frame keeps.
     kept wordTable = newWordTable()
+    // A number by the vector that repeats it, and the vector by its number.
+    pairs wordTable = newWordTable()
     // Rows of physical registers: the vector registers follow the row that
     // stands for no register.
     rows u64 = 17
@@ -1045,6 +1047,7 @@ fn irAllocate(&unit irUnit) irAllocation {
     }
     var links = if unit.arm || unit.resident { newWordTable() } else { irFindLinks(&unit) }
     irBuildSegments(&unit, &plan)
+    irPairRepeats(&unit, &plan)
     var busy = newWordTable()
     var known = newWordTable()
     var demand = irMeasureDemand(&unit, &busy, &known)
@@ -1117,6 +1120,62 @@ fn irMeets(&allocation irAllocation, register u64, other u64) bool {
         if mine.end <= theirs.end { at = mine.next } else { facing = theirs.next }
     }
     false
+}
+
+/// Pair every vector that repeats a number with the number. That is its first lane, so one
+/// register can hold both if each gets its value once: nothing reads a vector before it has
+/// one, so it is dead when the number gets its own.
+fn irPairRepeats(&unit irUnit, &allocation irAllocation) void {
+    if unit.vectors.len() == 0 return
+    allocation.pairs = zeroWords(unit.registers + 1)
+    var writes = zeroWords(unit.registers + 1)
+    var repeats = newWordTable()
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        writes.set(unit.parameters.at(i).register, 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            if irRepeats(item) { discard repeats.add(at) }
+            writes.set(item.target, writes.at(item.target) + 1)
+            at += 1
+        }
+    }
+    i = 0
+    while i < repeats.len() {
+        const item = irReadInstruction(&unit, repeats.at(i))
+        i += 1
+        if writes.at(item.right) != 1 || writes.at(item.target) != 1 continue
+        allocation.pairs.set(item.target, item.right)
+        allocation.pairs.set(item.right, item.target)
+    }
+}
+
+/// The physical register that holds the other half of a pair, if a value can move in there.
+fn irPairHome(&allocation irAllocation, register u64) u64 {
+    const nowhere = irNowhere(allocation.arm)
+    if allocation.pairs.len() == 0 return nowhere
+    const other = allocation.pairs.at(register)
+    const home = allocation.homes.at(other)
+    if home == 0 return nowhere
+    // Behind a call each half comes back alone, and the number clears the other lanes.
+    if allocation.around.costs.at(register) != 0 && allocation.around.costs.at(other) != 0 {
+        return nowhere
+    }
+    var holder u64 = 1
+    while holder < allocation.homes.len() {
+        if allocation.homes.at(holder) == home && holder != other &&
+            irMeets(&allocation, register, holder) return nowhere
+        holder += 1
+    }
+    home - 1
 }
 
 /// What the holders of each register that meet a value lose when they move to
@@ -1207,12 +1266,12 @@ fn irAssignHomes(
         const crossed = allocation.around.costs.at(register)
         irHintBonuses(&allocation, &demand, register, &bonuses)
         const weight = demand.weights.at(register)
-        var best = nowhere
-        // Costs start at an offset so that a bonus never goes below zero.
-        const offset u64 = 1 << 40
-        var bestCost = offset + weight
         const real = unit.isReal(register)
         const kept = allocation.kept.len() != 0 && irHasBit(&allocation.kept, 0, register)
+        var best = if kept { nowhere } else { irPairHome(&allocation, register) }
+        // Costs start at an offset so that a bonus never goes below zero.
+        const offset u64 = 1 << 40
+        var bestCost = if best == nowhere { offset + weight } else { 0 }
         const ranks u64 = if kept { 0 } else {
             if real { irVectorCandidates(arm) } else { irCandidates(arm) }
         }
