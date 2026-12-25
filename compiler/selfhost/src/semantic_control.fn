@@ -266,29 +266,30 @@ fn analyzeSemanticFor(
     }
     if !iterator && semanticFunctionTask(
         &source, analyzer.state.currentFunction) &&
-        !isSemanticPlaceExpression(&analyzer, &source, loop.sequence) {
+        !semanticPlaceRootLocal(&analyzer, &source, loop.sequence).IsSome() {
         analyzer.diagnostics.reportError(
             "FDN2203",
             "task iteration requires a bound sequence so it survives suspension",
             span
         )
     }
-    match semanticPlaceRootLocal(&analyzer, &source, loop.sequence) {
-        None: {}
-        Some(local): {
-            const requested loanState = .Edit if iterator || loop.editable else .View
-            const current = semanticLoanAt(&analyzer.state.loanStates, local)
-            if requested == .View && current == .Edit ||
-                requested == .Edit && current != .None {
-                const localName = semanticLocalName(&analyzer, local)
-                analyzer.diagnostics.reportError(
-                    "FDN2073",
-                    "conflicting borrow of binding " + localName,
-                    span
-                )
-            } else {
-                setSemanticLoan(&analyzer.state.loanStates, local, requested)
-            }
+    var roots = semanticPlaceRoots(&analyzer, &source, loop.sequence)
+    const requested loanState = .Edit if iterator || loop.editable else .View
+    var rootIndex u64 = 0
+    while rootIndex < roots.len() {
+        const local = semanticArgumentID(&roots, rootIndex)
+        rootIndex += 1
+        const current = semanticLoanAt(&analyzer.state.loanStates, local)
+        if requested == .View && current == .Edit ||
+            requested == .Edit && current != .None {
+            const localName = semanticLocalName(&analyzer, local)
+            analyzer.diagnostics.reportError(
+                "FDN2073",
+                "conflicting borrow of binding " + localName,
+                span
+            )
+        } else {
+            setSemanticLoan(&analyzer.state.loanStates, local, requested)
         }
     }
     const outstandingCount = analyzer.state.resultOutstanding.len()
@@ -331,7 +332,7 @@ fn analyzeSemanticFor(
         span
     )
     const heldCount = analyzer.state.heldPlaces.len()
-    const place = semanticPlacePath(&analyzer, &source, loop.sequence)
+    var places = semanticPlacePaths(&analyzer, &source, loop.sequence)
     const turnLocals = analyzer.state.moveStates.len()
     var turnMoves = semanticMovePrefix(&analyzer.state.moveStates, turnLocals)
     pushSemanticScope(&analyzer.state)
@@ -364,10 +365,7 @@ fn analyzeSemanticFor(
         span
     )
     setSemanticLocalReadBinding(&analyzer, valueLocal, readBinding)
-    match place {
-        None: {}
-        Some(path): { holdSemanticPath(&analyzer, path, sequenceStorage, true) }
-    }
+    holdSemanticPaths(&analyzer, &places, sequenceStorage, false, true)
     if readBinding { holdSemanticPlace(&analyzer, &source, loop.sequence, valueLocal, true) }
     const jumpsBefore = analyzer.state.loopJumps
     pushSemanticLoop(&analyzer, persistentScope + 1, &turnMoves)

@@ -1,0 +1,71 @@
+import std.format
+
+struct Row {
+    name String
+    slot Option<String>
+
+    fn renew(&self) i32 { self.name = "new" 1 }
+
+    fn show(self, n i32) void { print(self.name + format.I32(n)) }
+}
+
+struct Names { items own [2]String }
+
+struct Shelf {
+    rows own [2]Row
+    at usize
+
+    fn next(&self) usize { self.at += 1 self.at - 1 }
+
+    fn swap(&self) i32 { self.rows = own [Row { name = "a" slot = .None }, Row { name = "b" slot = .None }] 1 }
+
+    fn show(self, n i32) void { print(format.I32(n)) }
+
+    fn all(&self) void { self.rows[self.next()].show(self.swap()) }
+}
+
+fn renew(&slot Option<String>) i32 { slot = .None 1 }
+
+fn show(word String, n i32) void { print(word + format.I32(n)) }
+
+fn text(row Row, n i32) void { print(row.name + format.I32(n)) }
+
+fn subject(&a Option<String>, &b Option<String>, first bool) void {
+    match if first { a } else { b } {
+        Some(word): {
+            a = .Some("other")
+            print(word)
+        }
+        None: {}
+    }
+}
+
+fn nested(&a Option<String>, &b Option<String>) void {
+    match match b { Some(word): b None: a } {
+        Some(word): {
+            a = .Some("other")
+            print(word)
+        }
+        None: {}
+    }
+}
+
+fn argument(&a Row, &b Row, first bool) void {
+    text(if first { a } else { b }, a.renew())
+}
+
+fn payload(&a Option<String>, other String, first bool) void {
+    match a {
+        Some(word): show(if first { word } else { other }, renew(&a))
+        None: {}
+    }
+}
+
+fn sequence(&a Names, &b Names, first bool) void {
+    for name in (if first { a } else { b }).items {
+        b.items = own ["c", "d"]
+        print(name)
+    }
+}
+
+fn main() i32 { 0 }

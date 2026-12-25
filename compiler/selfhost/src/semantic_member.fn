@@ -1457,7 +1457,8 @@ fn analyzeSemanticMethod(
         }
     }
     source.functions.restore(function, $declaration)
-    const root = semanticReceiverRoot(&analyzer, &source, member.base)
+    var roots = semanticReceiverRoots(&analyzer, &source, member.base)
+    const opened = openSemanticReceiver(&analyzer, &source, member.base)
     const previousTransient = analyzer.state.transientBorrowsAllowed
     const loanCount = analyzer.state.loanStates.len()
     var previousLoans = semanticLoanPrefix(
@@ -1520,7 +1521,8 @@ fn analyzeSemanticMethod(
         index += 1
     }
     analyzer.state.transientBorrowsAllowed = previousTransient
-    rejectSemanticReceiverLoan(&analyzer, root, receiver, span)
+    rejectSemanticReceiverLoan(&analyzer, &roots, receiver, span)
+    closeSemanticReceiver(&analyzer, opened, span)
     restoreSemanticLoans(&analyzer.state.loanStates, &previousLoans)
     if arguments.len() != expectedCount {
         analyzer.diagnostics.reportError(
@@ -1610,41 +1612,53 @@ fn semanticConvertMethodArguments(
     }
 }
 
-// The binding a receiver lends to its call, unless it moved before.
-fn semanticReceiverRoot(
+// The bindings a receiver lends to its call, unless they moved before.
+fn semanticReceiverRoots(
     &analyzer semanticAnalyzer,
     &source program,
     base Option<u64>
-) Option<u64> {
-    const expression = base else { return .None }
-    const local = semanticPlaceRootLocal(&analyzer, &source, expression) else { return .None }
-    if semanticMoveAt(&analyzer.state.moveStates, local) != .Available return .None
-    .Some(local)
+) wordTable {
+    const expression = base else { return newWordTable() }
+    var roots = semanticPlaceRoots(&analyzer, &source, expression)
+    var available = newWordTable()
+    var index u64 = 0
+    while index < roots.len() {
+        const local = semanticArgumentID(&roots, index)
+        index += 1
+        if semanticMoveAt(&analyzer.state.moveStates, local) == .Available {
+            discard available.add(local)
+        }
+    }
+    available
 }
 
 // The receiver is borrowed for the call like any other argument. Its binding
 // can carry a loan that an argument took, or one that is still held outside.
 fn rejectSemanticReceiverLoan(
     &analyzer semanticAnalyzer,
-    root Option<u64>,
+    &roots wordTable,
     receiver receiverKind,
     span sourceSpan
 ) void {
     if receiver == .Own return
-    const local = root else { return }
-    const name = semanticLocalName(&analyzer, local)
-    const loan = semanticLoanAt(&analyzer.state.loanStates, local)
-    if receiver == .Edit && loan != .None {
-        analyzer.diagnostics.reportError(
-            "FDN2073", "conflicting borrow of binding " + name, span)
-    }
-    if receiver == .View && loan == .Edit {
-        analyzer.diagnostics.reportError(
-            "FDN2073", "cannot inspect edited binding " + name, span)
-    }
-    if semanticMoveAt(&analyzer.state.moveStates, local) != .Available {
-        analyzer.diagnostics.reportError(
-            "FDN2067", "cannot move borrowed binding " + name, span)
+    var index u64 = 0
+    while index < roots.len() {
+        const local = semanticArgumentID(&roots, index)
+        index += 1
+        const name = semanticLocalName(&analyzer, local)
+        const loan = semanticLoanAt(&analyzer.state.loanStates, local)
+        if receiver == .Edit && loan != .None {
+            analyzer.diagnostics.reportError(
+                "FDN2073", "conflicting borrow of binding " + name, span)
+        }
+        if receiver == .View && loan == .Edit {
+            analyzer.diagnostics.reportError(
+                "FDN2073", "cannot inspect edited binding " + name, span)
+        }
+        if semanticMoveAt(&analyzer.state.moveStates, local) != .Available {
+            analyzer.diagnostics.reportError(
+                "FDN2067", "cannot move borrowed binding " + name, span)
+        }
     }
 }
 

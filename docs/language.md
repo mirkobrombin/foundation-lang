@@ -973,6 +973,13 @@ choice is not observable. `$` transfers the value rather than promising one allo
 An assignment evaluates the indices of its place, then its value. A place behind an owner opens
 after the value is ready, so the value may replace that owner.
 
+The receiver of a method follows the same rule. When an argument can replace an owner that the
+receiver is behind, the receiver opens after the arguments. A receiver whose place contains a call
+cannot wait for them, so the compiler reports FDN2073.
+
+An `if` or a `match` may choose between borrowed places. Its value lends all of them until the
+expression, the loop, or the arm that reads it ends.
+
 `replace place with value` keeps the existing evaluation and drop contract. Compound assignment
 uses `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, and `>>=`. It takes the same edit loan as ordinary
 assignment, evaluates its place once, and applies the checked arithmetic, division, or shift rule

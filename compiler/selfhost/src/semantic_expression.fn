@@ -821,6 +821,7 @@ struct semanticPlaceStep {
     local Option<u64>
     base Option<u64>
     segment String
+    index Option<u64> = .None
 }
 
 fn semanticPlaceStepAt(
@@ -837,6 +838,7 @@ fn semanticPlaceStepAt(
     var next Option<u64> = .None
     var direct Option<u64> = .None
     var segment = ""
+    var position Option<u64> = .None
     const restored = match value {
         Name(payload): {
             direct = semanticPlaceNameLocal(
@@ -854,6 +856,7 @@ fn semanticPlaceStepAt(
         }
         Index(payload): {
             next = .Some(payload.base)
+            position = .Some(payload.index)
             segment = "[]/"
             expressionValue.Index(payload)
         }
@@ -881,7 +884,7 @@ fn semanticPlaceStepAt(
     source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
-    semanticPlaceStep { local = direct base = next segment = segment }
+    semanticPlaceStep { local = direct base = next segment = segment index = position }
 }
 
 fn semanticPlaceRootLocal(
@@ -911,6 +914,9 @@ fn isSemanticPlaceExpression(
     }
     const expressionNode { value span } = node
     var result = false
+    var type = semanticExpressionType(&analyzer, expression)
+    // A choice between loans names the place that it takes.
+    const lends = type.kind == .View || type.kind == .Edit
     const restored = match value {
         Name(payload): {
             match semanticPlaceNameLocal(
@@ -961,8 +967,14 @@ fn isSemanticPlaceExpression(
         StructValue(payload): expressionValue.StructValue(payload)
         Replace(payload): expressionValue.Replace(payload)
         Spawn(payload): expressionValue.Spawn(payload)
-        MatchValue(payload): expressionValue.MatchValue(payload)
-        Conditional(payload): expressionValue.Conditional(payload)
+        MatchValue(payload): {
+            result = lends
+            expressionValue.MatchValue(payload)
+        }
+        Conditional(payload): {
+            result = lends
+            expressionValue.Conditional(payload)
+        }
         FunctionValue(payload): expressionValue.FunctionValue(payload)
     }
     source.expressions.restore(expression, $own expressionNode {

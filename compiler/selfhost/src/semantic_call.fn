@@ -474,7 +474,7 @@ fn semanticAnalyzeCallArgument(
     var actual = analyzeSemanticExpression(
         &analyzer, &source, expression, $contextual, .Inspect)
     if actual.kind == .View {
-        lendSemanticHeld(&analyzer, &source, expression)
+        lendSemanticArgument(&analyzer, &source, expression, span)
         if actual.arguments.len() == 1 {
             var actualTarget = semanticTypeArgument(&actual, 0)
             if sameSemanticType(&actualTarget, &target) {
@@ -503,25 +503,51 @@ fn semanticAnalyzeCallArgument(
     if isSemanticPlaceExpression(&analyzer, &source, expression) {
         rejectSemanticMisalignedBorrow(&analyzer, &source, expression, span)
     }
-    match semanticPlaceRootLocal(&analyzer, &source, expression) {
-        None: {}
-        Some(local): {
-            const loan = semanticLoanAt(&analyzer.state.loanStates, local)
-            if loan == .Edit {
-                analyzer.diagnostics.reportError(
-                    "FDN2073",
-                    "conflicting borrow of binding " +
-                    semanticLocalName(&analyzer, local),
-                    span
-                )
-            }
-            if loan == .None {
-                setSemanticLoan(&analyzer.state.loanStates, local, .View)
-            }
-        }
-    }
+    lendSemanticPlace(&analyzer, &source, expression, span)
     discard actual
     semanticCallArgumentResult($borrowed, $implicitBorrow)
+}
+
+/// Lends the places an argument reads until the call returns.
+fn lendSemanticPlace(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    span sourceSpan
+) void {
+    var roots = semanticPlaceRoots(&analyzer, &source, expression)
+    var index u64 = 0
+    while index < roots.len() {
+        const local = semanticArgumentID(&roots, index)
+        index += 1
+        const loan = semanticLoanAt(&analyzer.state.loanStates, local)
+        if loan == .Edit {
+            analyzer.diagnostics.reportError(
+                "FDN2073",
+                "conflicting borrow of binding " +
+                semanticLocalName(&analyzer, local),
+                span
+            )
+        }
+        if loan == .None {
+            setSemanticLoan(&analyzer.state.loanStates, local, .View)
+        }
+    }
+}
+
+/// An argument that is a loan already: a payload lends what it reads, a choice all it names.
+fn lendSemanticArgument(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    span sourceSpan
+) void {
+    if !semanticPlaceRootLocal(&analyzer, &source, expression).IsSome() {
+        lendSemanticPlace(&analyzer, &source, expression, span)
+        return
+    }
+    const local = semanticPlaceRootLocal(&analyzer, &source, expression) else { return }
+    lendSemanticHeld(&analyzer, local)
 }
 
 fn analyzeSemanticCall(

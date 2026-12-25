@@ -35,9 +35,12 @@ fn firDiscardedLoan(&function firFunction, id u64) bool {
 fn firIsPlaceExpression(&function firFunction, id u64) bool {
     const expression = firExpressionAt(&function, id)
     const firExpression { value type span } = expression
-    discard type
+    // A choice between loans names the place that it takes.
+    const lends = type.kind == .View || type.kind == .Edit
     discard span
     match value {
+        Conditional(item): { discard item lends }
+        MatchValue(item): { discard item lends }
         Local(local): {
             discard local
             true
