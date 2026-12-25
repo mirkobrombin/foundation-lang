@@ -94,8 +94,8 @@ Functions without `self` are called on the type, as in `simd.F64x4.Splat(1.0)`.
 alignment.
 
 The package is ordinary Foundation code. With `--cpu x86-64-v3`, Forge keeps a value in one 256-bit
-register and writes most functions as a few instructions, with the same answers. `FromArray`,
-`Count`, `First` and `SelectedFirst` still handle the lanes one by one, and so does a `Shuffle`,
-unless its indexes are constants that pick two whole halves, as in `0, 1, 4, 5`, or one lane of
-each pair of `self` and `other` in turn, as in `0, 4, 2, 6`. `ToI64` does so only when a lane is at
-the lowest `i32` or does not fit.
+register and writes most functions as a few instructions, with the same answers. `FromArray` and
+`SelectedFirst` still handle the lanes one by one, and so does a `Shuffle`, unless its indexes are
+constants that pick two whole halves, as in `0, 1, 4, 5`, or one lane of each pair of `self` and
+`other` in turn, as in `0, 4, 2, 6`. `ToI64` does so only when a lane is at the lowest `i32` or
+does not fit.

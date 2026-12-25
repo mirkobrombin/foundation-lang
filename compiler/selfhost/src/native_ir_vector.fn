@@ -285,6 +285,9 @@ fn irMaskNamed(name String) irVectorWork {
     if name == "Bits" return irVectorWork { opcode = 0x50 }
     if name == "Any" return irVectorWork { opcode = 0x50 constant = 0x85 }
     if name == "All" return irVectorWork { opcode = 0x50 constant = 0x84 }
+    // POPCNT and TZCNT on the bits of VMOVMSKPD.
+    if name == "Count" return irVectorWork { opcode = 0xb8 }
+    if name == "First" return irVectorWork { opcode = 0xbc }
     irVectorWork {}
 }
 
@@ -337,6 +340,10 @@ fn irVectorCall(
     if work.opcode == 0x50 {
         const mask = irPassedVector(&b, &values, 0)
         return .Some(irMaskAnswer(&b, mask, work.constant))
+    }
+    if irCountsBits(work.opcode) {
+        const mask = irPassedVector(&b, &values, 0)
+        return .Some(irMaskCount(&b, mask, work.opcode))
     }
     const first = match sink {
         Fields(register): register
@@ -470,6 +477,16 @@ fn irMaskAnswer(&b irBuilder, mask irValue, condition u64) irValue {
     })
 }
 
+/// How many lanes of a mask are set, or how many come before the first of them.
+fn irMaskCount(&b irBuilder, mask irValue, opcode u64) irValue {
+    var bits = irMaskAnswer(&b, mask, 0)
+    if opcode == 0xbc {
+        // A bit behind the last lane stops the search at four.
+        bits = b.define(irInstruction { operation = .Or left = bits.register literal = 16 })
+    }
+    b.define(irInstruction { operation = .Vector condition = opcode right = bits.register })
+}
+
 /// Add a vector to the words of a call. It travels on the stack, as without such registers,
 /// so that code for both kinds of processors agrees.
 fn irPassVector(
@@ -601,12 +618,30 @@ fn irKeepVector(&w irWriter, &machine nativeMachine, register u64, source u64) v
     irVexMemory(&machine, irWholeMove(0x11), source, 0, irSlot(&w, register))
 }
 
+/// POPCNT and TZCNT, which take one word to another.
+fn irCountsBits(opcode u64) bool { opcode == 0xb8 || opcode == 0xbc }
+
+fn irWriteCount(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    const target = irTarget(&w, item.target)
+    const home = irHome(&w, item.right)
+    const opcode = item.condition * 256 + 15
+    x64(&machine, 0xf3, 1)
+    if home < 16 { irRegisters(&machine, true, false, opcode, 2, target, home) } else {
+        irMemoryOperand(&machine, true, false, opcode, 2, target, irSlot(&w, item.right))
+    }
+    irKeep(&w, &machine, item.target, target)
+}
+
 fn irWriteVector(
     &w irWriter,
     &machine nativeMachine,
     &unit irUnit,
     item irInstruction
 ) void {
+    if irCountsBits(item.condition) {
+        irWriteCount(&w, &machine, item)
+        return
+    }
     const target = irTargetReal(&w, item.target)
     match item.operation {
         Copy: {
