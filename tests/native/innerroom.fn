@@ -1,0 +1,331 @@
+extern c fn absolute(value i32) i32 as abs
+
+/// The rows change six floats that the columns do not use, while the columns fill
+/// every register with others. A function that calls itself stays one of its own.
+fn rows(count i32, width i32, seed f64) f64 {
+    if count > 100 return rows(count - 100, width, seed)
+    var a = seed
+    var b = seed * 2.0
+    var c = seed * 0.5
+    var d = -seed
+    var e = seed + 3.0
+    var f = 0.25
+    var total = 0.0
+    var y = 0
+    while y < count {
+        a += 1.0
+        b += a
+        c = b - c
+        d += c * 0.5
+        e -= d
+        f += e * 0.25
+        var p = a
+        var q = b * 0.5
+        var r = 1.0
+        var s = 2.0
+        var t = 3.0
+        var u = 4.0
+        var v = 5.0
+        var w = 6.0
+        var i = 0.5
+        var j = 0.25
+        var k = 0.125
+        var l = 8.0
+        var m = 9.0
+        var n = 10.0
+        var x = 0
+        while x < width {
+            p += 0.5
+            q += p
+            r += q * 0.5
+            s += r - p
+            t += s * 0.25
+            u -= t
+            v += u * 0.5
+            w -= v
+            i += w * 0.25
+            j -= i
+            k += j * 0.5
+            l -= k
+            m += l * 0.25
+            n -= m
+            x += 1
+        }
+        total += p + q + r + s + t + u + v + w + i + j + k + l + m + n
+        y += 1
+    }
+    total + a + b * 2.0 + c * 4.0 + d * 8.0 + e * 16.0 + f * 32.0
+}
+
+/// The columns can leave the rows, and what waits is read right after that.
+fn leaves(count i32, width i32, stop i32) f64 {
+    if count > 100 return leaves(count - 100, width, stop)
+    var a = 1.0
+    var b = 2.0
+    var c = 3.0
+    var d = 4.0
+    var y = 0
+    var seen = 0
+    while y < count {
+        a += 0.5
+        b += a
+        c -= b * 0.5
+        d += c
+        var p = a
+        var q = 1.0
+        var r = 2.0
+        var s = 3.0
+        var t = 4.0
+        var u = 5.0
+        var v = 6.0
+        var w = 7.0
+        var i = 8.0
+        var j = 9.0
+        var k = 10.0
+        var l = 11.0
+        var m = 12.0
+        var n = 13.0
+        var x = 0
+        while x < width {
+            seen += 1
+            if seen == stop return a + b * 2.0 + c * 4.0 + d * 8.0
+            p += 0.5
+            q += p
+            r += q * 0.5
+            s += r
+            t += s * 0.25
+            u -= t
+            v += u * 0.5
+            w -= v
+            i += w * 0.25
+            j -= i
+            k += j * 0.5
+            l -= k
+            m += l * 0.25
+            n -= m
+            if n > 1000000.0 break
+            x += 1
+        }
+        d += p + q + r + s + t + u + v + w + i + j + k + l + m + n
+        y += 1
+    }
+    a - b - c - d
+}
+
+/// The outer loop changes what only the innermost one reads again, and what neither of
+/// the inner ones reads.
+fn layers(depth i32, count i32, width i32) f64 {
+    if depth > 100 return layers(depth - 100, count, width)
+    var a = 1.0
+    var b = 0.5
+    var c = 0.0
+    var far = 2.0
+    var z = 0
+    while z < depth {
+        a += b
+        b += 0.25
+        far = a - far
+        var y = 0
+        while y < count {
+            c += 0.5
+            var p = c
+            var q = 1.0
+            var r = 2.0
+            var s = 3.0
+            var t = 4.0
+            var u = 5.0
+            var v = 6.0
+            var w = 7.0
+            var i = 8.0
+            var j = 9.0
+            var k = 10.0
+            var l = 11.0
+            var m = 12.0
+            var n = 13.0
+            var x = 0
+            while x < width {
+                p += far
+                q += p
+                r += q * 0.5
+                s += r
+                t += s * 0.25
+                u -= t
+                v += u * 0.5
+                w -= v
+                i += w * 0.25
+                j -= i
+                k += j * 0.5
+                l -= k
+                m += l * 0.25
+                n -= m
+                x += 1
+            }
+            c += p + q + r + s + t + u + v + w + i + j + k + l + m + n
+            y += 1
+        }
+        z += 1
+    }
+    a + b * 2.0 + c + far * 4.0
+}
+
+/// The rows use their floats so often that these want registers of their own, and the
+/// columns still need every one.
+fn crowded(count i32, width i32, seed f64) f64 {
+    if count > 100 return crowded(count - 100, width, seed)
+    var a = seed + 1.0
+    var b = seed + 2.0
+    var c = seed + 3.0
+    var d = seed + 4.0
+    var e = seed + 5.0
+    var f = seed + 6.0
+    var total = 0.0
+    var y = 0
+    while y < count {
+        a = a * 0.5 + b
+        b = b * 0.5 - c
+        c = c * 0.5 + d
+        d = d * 0.5 - e
+        e = e * 0.5 + f
+        f = f * 0.5 - a
+        a = a * 0.5 - c
+        b = b * 0.5 + d
+        c = c * 0.5 - e
+        d = d * 0.5 + f
+        e = e * 0.5 - a
+        f = f * 0.5 + b
+        a = a * 0.5 + d
+        b = b * 0.5 - e
+        c = c * 0.5 + f
+        d = d * 0.5 - a
+        e = e * 0.5 + b
+        f = f * 0.5 - c
+        a = a * 0.5 - e
+        b = b * 0.5 + f
+        c = c * 0.5 - a
+        d = d * 0.5 + b
+        e = e * 0.5 - c
+        f = f * 0.5 + d
+        a = a * 0.5 + f
+        b = b * 0.5 - a
+        c = c * 0.5 + b
+        d = d * 0.5 - c
+        e = e * 0.5 + d
+        f = f * 0.5 - e
+        a = a * 0.5 - b
+        b = b * 0.5 + c
+        c = c * 0.5 - d
+        d = d * 0.5 + e
+        e = e * 0.5 - f
+        f = f * 0.5 + a
+        a = a * 0.5 + c
+        b = b * 0.5 - d
+        c = c * 0.5 + e
+        d = d * 0.5 - f
+        e = e * 0.5 + a
+        f = f * 0.5 - b
+        a = a * 0.5 - d
+        b = b * 0.5 + e
+        c = c * 0.5 - f
+        d = d * 0.5 + a
+        e = e * 0.5 - b
+        f = f * 0.5 + c
+        var p = a
+        var q = b * 0.5
+        var r = 1.0
+        var s = 2.0
+        var t = 3.0
+        var u = 4.0
+        var v = 5.0
+        var w = 6.0
+        var i = 0.5
+        var j = 0.25
+        var k = 0.125
+        var l = 8.0
+        var m = 9.0
+        var n = 10.0
+        var x = 0
+        while x < width {
+            p += 0.5
+            q += p
+            r += q * 0.5
+            s += r - p
+            t += s * 0.25
+            u -= t
+            v += u * 0.5
+            w -= v
+            i += w * 0.25
+            j -= i
+            k += j * 0.5
+            l -= k
+            m += l * 0.25
+            n -= m
+            x += 1
+        }
+        total += p + q + r + s + t + u + v + w + i + j + k + l + m + n
+        y += 1
+    }
+    total + a + b * 2.0 + c * 4.0 + d * 8.0 + e * 16.0 + f * 32.0
+}
+
+/// The same with integers.
+fn words(count i32, width i32, seed i32) i32 {
+    if count > 100 return words(count - 100, width, seed)
+    var a = seed
+    var b = seed + 1
+    var c = seed + 2
+    var d = seed + 3
+    var total = 0
+    var y = 0
+    while y < count {
+        a += 1
+        b += a % 7
+        c = b - c
+        d += c % 5
+        var p = a
+        var q = b
+        var r = 1
+        var s = 2
+        var t = 3
+        var u = 4
+        var v = 5
+        var w = 6
+        var i = 7
+        var j = 8
+        var k = 9
+        var l = 10
+        var x = 0
+        while x < width {
+            p += 1
+            q += p & 3
+            r += q & 5
+            s += r & 7
+            t += s & 9
+            u += t & 11
+            v += u & 13
+            w += v & 15
+            i += w & 17
+            j += i & 19
+            k += j & 21
+            l += k & 23
+            x += 1
+        }
+        total += p + q + r + s + t + u + v + w + i + j + k + l
+        y += 1
+    }
+    total + a + b * 2 + c * 3 + d * 5
+}
+
+/// The numbers come from C, or the answers would be known before the program runs.
+fn main() i32 {
+    const one = absolute(-1)
+    const seven = absolute(-7)
+    const seed = f64.From(one) * 1.5
+    if rows(seven, one + 3, seed) != -2070.47265625 return 1
+    if rows(seven, one - 1, seed) != -2708.375 return 2
+    if leaves(seven, 4, seven + 3) != 337.8515625 return 3
+    if leaves(seven, 4, 1000) != -205.203125 return 4
+    if layers(3, one + 2, seven) != -12806931821439302.000000 return 5
+    if words(seven, 5, one) != 3159 return 6
+    if crowded(3, one + 1, seed) != -673.5063094990328 return 7
+    0
+}
