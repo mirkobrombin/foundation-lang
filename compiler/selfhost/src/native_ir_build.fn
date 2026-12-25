@@ -44,6 +44,17 @@ fn irDeliver(
         }
         Fields(first): irRecord(&b, &machine, &program, &function, id, first)
         Memory(place): irConstruct(&b, &machine, &program, &function, id, place)
+        Address(register): {
+            var type = cExpressionTypeAt(&function, id)
+            var target = irValueType(&type)
+            const place = irLocateAs(&b, &machine, &program, &function, id, &target) else {
+                return false
+            }
+            match place {
+                Register(first): { discard first false }
+                Memory(address): { b.move(register, irAddress(&b, address)) true }
+            }
+        }
     }
 }
 
