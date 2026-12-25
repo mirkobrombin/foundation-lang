@@ -1,0 +1,116 @@
+import std.text
+
+extern c fn absolute(value i32) i32 as abs
+
+struct Name {
+    label String
+    fn drop(&self) void { print("drop " + self.label) }
+}
+
+struct Board {
+    cells [2] [3]i32
+    names [2]String
+    seen i32 = 0
+    fn mark(&self, places [2]String, &counts [3]i32) i32 {
+        self.seen += 1
+        counts[1] += self.seen
+        if text.ByteLen(places[0]) != 1 || places[1] != "right" return 0
+        self.cells[1][2] + counts[1]
+    }
+}
+
+contract Reader {
+    fn Read(self, lines [2]String) String
+}
+
+struct Joiner implements Reader {
+    between String
+    fn Read(self, lines [2]String) String { lines[0] + self.between + lines[1] }
+}
+
+fn show(v [2]String) void {
+    for line in v { print(line) }
+}
+
+fn zero(&values [i32]) void { values[0] = 0 }
+
+fn step(&v [3]i32) void {
+    zero(&v)
+    for &cell in v { cell += 1 }
+}
+
+fn both(v [2]String) void {
+    show(v)
+    print(v[1] + v[0])
+}
+
+fn fill(&v [3]i32, value i32) void {
+    v[0] = value
+    v[2] = v[0] + v[1]
+}
+
+fn refill(&v [3]i32) void { fill(&v, 5) }
+
+fn total(v [2] [3]i32) i32 {
+    var sum = 0
+    for row in v {
+        for cell in row { sum += cell }
+    }
+    sum
+}
+
+fn rename(&v [2]Name, label String) void {
+    v[1] = Name { label = label + "!" }
+}
+
+fn count(v [String]) i32 {
+    var sum = 0
+    for line in v { sum += 1 if line != "" else 0 }
+    sum
+}
+
+fn ask(reader Reader, lines [2]String) String { reader.Read(lines) }
+
+fn size<T>(v [2]T) i32 {
+    var sum = 0
+    for i, line in v {
+        discard line
+        sum += 1 if i < 2 else 5
+    }
+    sum
+}
+
+fn main() i32 {
+    const three = absolute(-3)
+    const names = ["left", "right"]
+    show(names)
+    both(names)
+    show(["a" + "b", "c" + "d"])
+    var cells = [three, 4, 5]
+    fill(&cells, 9)
+    refill(&cells)
+    if cells[0] != 5 || cells[1] != 4 || cells[2] != 9 return 1
+    var board = Board {
+        cells = [[1, 2, 3], [4, 5, three]]
+        names = ["x", "right"]
+    }
+    if total(board.cells) != 18 return 2
+    fill(&board.cells[0], 7)
+    if board.cells[0][2] != 9 return 3
+    step(&board.cells[1])
+    if board.cells[1][0] != 1 || board.cells[1][2] != 4 return 6
+    board.cells[1][2] = three
+    show(board.names)
+    var marks = [1, 2, 3]
+    if board.mark(["x", "right"], &marks) != 6 return 4
+    const joiner = Joiner { between = "-" }
+    print(joiner.Read(names))
+    print(ask(Joiner { between = "+" }, ["q", "r"]))
+    const last = fn(v [2]String) String { text.Copy(v[1]) }
+    print(last(names))
+    var owners = [Name { label = "one" }, Name { label = "two" }]
+    rename(&owners, "three")
+    if count(names) != 2 || size<String>(names) != 2 || size<i32>([1, 2]) != 2 return 5
+    print("end")
+    0
+}

@@ -11057,7 +11057,8 @@ if(BUILD_TESTING)
             "drop-signature;FDN2137"
             "drop-explicit-call;FDN2138"
             "drop-contract;FDN2138"
-            "destructure-custom-drop;FDN2139")
+            "destructure-custom-drop;FDN2139"
+            "array-loan-length;FDN2011")
         list(GET owned_place_case 0 owned_place_name)
         list(GET owned_place_case 1 owned_place_code)
         add_test(
