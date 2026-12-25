@@ -261,6 +261,20 @@ fn importUsedAliases(
     result
 }
 
+// Whether the source writes Vector<...>, which needs std.simd but names no
+// alias of it.
+fn importUsesVector(&tokens arena<token>) bool {
+    var index u64 = 0
+    while index + 1 < tokens.len() {
+        if importTokenKindIs(&tokens, index + 1, .Less) &&
+            importTokenText(&tokens, index) == "Vector" {
+            return true
+        }
+        index += 1
+    }
+    false
+}
+
 fn importPackageLineEnd(
     &source program,
     &tokens arena<token>,

@@ -2474,6 +2474,15 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-imports.cmake
     )
     add_test(
+        NAME tooling.imports.vectors
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/imports/vectors-messy.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/imports/vectors-expected.fn
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/imports-vectors-project
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-imports.cmake
+    )
+    add_test(
         NAME tooling.documentation.cli
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
