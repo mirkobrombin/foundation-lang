@@ -4075,6 +4075,7 @@ if(BUILD_TESTING)
             saga-compensation-result:FDN2011
             saga-without-compensation:FDN1237
             workflow-malformed-header:FDN1215
+            workflow-stray-token:FDN1221
             workflow-retry-range:FDN1230)
         string(REPLACE ":" ";" workflow_reject_parts ${workflow_reject})
         list(GET workflow_reject_parts 0 workflow_reject_name)
