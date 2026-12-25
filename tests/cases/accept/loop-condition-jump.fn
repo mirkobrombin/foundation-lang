@@ -1,0 +1,135 @@
+import std.format
+
+struct User {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+}
+
+fn user(name String, round i32) User { User { name = name + " " + format.I32(round) } }
+
+/// The condition of a loop is not yet inside of it: its jumps mean the loop around it.
+fn walk(leave bool) i32 {
+    var round = 0
+    while round < 3 {
+        round += 1
+        const held = user("held", round)
+        var i = 0
+        while if i == 2 {
+            i += 1
+            const inner = user("inner", i)
+            if round == 2 && leave break
+            if round == 2 continue
+            inner.name == ""
+        } else { i < 2 } {
+            i += 1
+        }
+        print("after " + held.name)
+    }
+    round
+}
+
+fn each(values [i32]) i32 {
+    var total = 0
+    for value in values {
+        var i = 0
+        while if i == value {
+            i += 1
+            if value == 3 break
+            if value == 2 continue
+            false
+        } else { i < 9 } {
+            i += 1
+            for step in values {
+                if step == 2 continue
+                if step == 3 break
+                total += step
+            }
+        }
+        total += 100
+    }
+    total
+}
+
+/// Three loops, and each of the inner two leaves the one around it in its condition.
+fn nested(limit i32) i32 {
+    var total = 0
+    var round = 0
+    while round < 4 {
+        round += 1
+        var i = 0
+        while if round == limit {
+            if i == 1 break
+            i < 2
+        } else { i < 2 } {
+            i += 1
+            var k = 0
+            while if k == i {
+                k += 1
+                if i == 2 continue
+                false
+            } else { k < 5 } {
+                k += 1
+            }
+            total += 10
+        }
+        total += 1
+    }
+    total
+}
+
+fn find(limit i32, stop i32) i32 {
+    var round = 0
+    while round < limit {
+        round += 1
+        var i = 0
+        while if i == round {
+            if round == stop break
+            false
+        } else { i < 9 } {
+            i += 1
+        }
+    }
+    round
+}
+
+task leaf(value i32) i32 { value }
+
+task waits(leave bool) i32 {
+    var total = 0
+    var round = 0
+    while round < 3 {
+        round += 1
+        const held = user("task", round)
+        var i = 0
+        while if i == 1 {
+            i += 1
+            const inner = user("wait", round)
+            const pending = spawn leaf(round)
+            const found = $pending.wait()
+            if found == 2 && leave break
+            if found == 2 continue
+            inner.name == ""
+        } else { i < 1 } {
+            i += 1
+        }
+        total += 1
+        print("after " + held.name)
+    }
+    round * 10 + total
+}
+
+fn main() i32 {
+    print(format.I32(walk(true)))
+    print(format.I32(walk(false)))
+    print(format.I32(each([1, 2, 4, 3, 1])))
+    print(format.I32(nested(3)))
+    print(format.I32(find(6, 2) * 10 + find(6, 5)))
+    const first = spawn waits(true)
+    const left = $first.wait()
+    print(format.I32(left))
+    const second = spawn waits(false)
+    const passed = $second.wait()
+    print(format.I32(passed))
+    0
+}

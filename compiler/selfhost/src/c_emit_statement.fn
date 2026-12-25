@@ -577,7 +577,9 @@ fn cEmitWhile(
     if region.blocks.len() != 0 {
         const result = cNextTemporary(&state)
         const prefix = cIndent(depth + 1) + result + "_block_"
+        const labelled = replace state.labelled with true
         cEmitPredicateBlocks(&builder, &program, &function, &state, &region, result, depth + 1)
+        state.labelled = labelled
         if firBoolAt(&region.reachable, 1) { cWrite(&builder, prefix + "1: break;\n") }
         if firBoolAt(&region.reachable, 0) { cWrite(&builder, prefix + "0: ;\n") }
     }
@@ -597,8 +599,35 @@ fn cEmitLoopBody(
     depth u64
 ) void {
     const outer = state.construction.enterLoop()
+    const labelled = replace state.labelled with false
+    const next = replace state.next with ""
+    const stop = replace state.stop with ""
     discard cEmitBlock(&builder, &program, &function, &state, body, depth)
+    if state.next != "" { cWrite(&builder, cIndent(depth) + state.next + ": ;\n") }
+    if state.stop != "" {
+        cWrite(&builder, cIndent(depth) + "continue;\n" +
+            cIndent(depth) + state.stop + ": break;\n")
+    }
+    state.labelled = labelled
+    state.next = next
+    state.stop = stop
     state.construction.leaveLoop(outer)
+}
+
+fn cEmitJump(
+    &builder text.Builder,
+    &state cFunctionEmissionState,
+    again bool,
+    depth u64
+) void {
+    var target = if again { "continue" } else { "break" }
+    if state.labelled {
+        const label = if again { "" + state.next } else { "" + state.stop }
+        const named = if label == "" { cNextTemporary(&state) } else { label }
+        target = "goto " + named
+        if again { state.next = named } else { state.stop = named }
+    }
+    cWrite(&builder, cIndent(depth) + target + ";\n")
 }
 
 fn cEmitForStatement(
@@ -785,7 +814,7 @@ fn cEmitStatementValue(
             cReleaseConstruction(&builder, &program, &function, &state, depth, true)
             cEmitDrops(&builder, &program, &function,
                 &state, &jumpValue.drops, depth)
-            cWrite(&builder, cIndent(depth) + "break;\n")
+            cEmitJump(&builder, &state, false, depth)
             true
         }
         ContinueValue(jump): {
@@ -793,7 +822,7 @@ fn cEmitStatementValue(
             cReleaseConstruction(&builder, &program, &function, &state, depth, true)
             cEmitDrops(&builder, &program, &function,
                 &state, &jumpValue.drops, depth)
-            cWrite(&builder, cIndent(depth) + "continue;\n")
+            cEmitJump(&builder, &state, true, depth)
             true
         }
         SelectValue(selection): {
