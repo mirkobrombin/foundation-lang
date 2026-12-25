@@ -103,6 +103,62 @@ fn firPlaceBehindOwner(&function firFunction, id u64) bool {
     false
 }
 
+/// The receiver of a method behind an owner that a later argument can replace opens after the
+/// arguments, for the same reason. The call takes it in its place all the same.
+fn lowerReceiverOrder(
+    &function firFunction,
+    firstStatement u64,
+    &arguments wordTable,
+    &parameters wordTable,
+    &drops flagTable
+) void {
+    const count = arguments.len()
+    if count < 2 || drops.len() != 0 return
+    const receiver = cU64At(&arguments, 0)
+    const place = firLentPlace(&function, receiver)
+    if !firIsPlaceExpression(&function, place) || !firPlaceReopens(&function, place) return
+    const owned = firExpressionTypeKind(&function, place) == .Own ||
+        firPlaceBehindOwner(&function, place)
+    if !owned || !firPlaceSettled(&function, place) return
+    const last = function.expressions.len() - 1
+    const first = receiver + 1
+    if !firPlaceWrittenSince(&function, place, first, last, firstStatement) return
+    var index u64 = 1
+    while index < count {
+        arguments.set(index - 1, cU64At(&arguments, index))
+        parameters.set(index - 1, cU64At(&parameters, index))
+        index += 1
+    }
+    arguments.set(count - 1, receiver)
+    parameters.set(count - 1, 0)
+}
+
+fn firLentPlace(&function firFunction, id u64) u64 {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Ownership(item): if firOwnershipOwn(item.operation) { id } else { item.operand }
+        ContractValue(item): firLentPlace(&function, item.value)
+        _: id
+    }
+}
+
+/// Whether opening a place has no effect of its own.
+fn firPlaceSettled(&function firFunction, id u64) bool {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Field(item): firPlaceSettled(&function, item.base)
+        Index(item): firPlaceSettled(&function, item.base) && firPlaceSettled(&function, item.index)
+        Integer(item): { discard item true }
+        Local(item): { discard item true }
+        Read(item): { discard item true }
+        _: false
+    }
+}
+
 fn firPlaceReopens(&function firFunction, id u64) bool {
     var next = id
     while true {

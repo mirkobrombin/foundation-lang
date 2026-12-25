@@ -831,12 +831,12 @@ fn llvmEmitCallExpression(
             state.construction.complete(mark)
             return emitted
         }
-        if index == 0 && emitted.address {
+        if emitted.address && index == firArgumentSource(&call, 0) {
             contractReceiverAddress = "" + emitted.value
         }
         discard types.add(copySemanticType(&emitted.type))
         discard values.add(llvmEnsureValue(&program, &builder, &state, &emitted))
-        if index == 0 && cCallKindContract(call.kind) &&
+        if cCallKindContract(call.kind) && index == firArgumentSource(&call, 0) &&
             !cContractCallConsumesReceiver(&program, &call) &&
             !firIsPlaceExpression(&function, expression) {
             var receiverType = llvmExpressionTypeAt(&function, expression)

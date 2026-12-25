@@ -104,8 +104,18 @@ fn firWritesSince(
     last u64,
     statements u64
 ) bool {
-    var place = firPathOf(&function, operand)
-    var id = operand + 1
+    firPlaceWrittenSince(&function, operand, operand + 1, last, statements)
+}
+
+fn firPlaceWrittenSince(
+    &function firFunction,
+    written u64,
+    first u64,
+    last u64,
+    statements u64
+) bool {
+    var place = firPathOf(&function, written)
+    var id = first
     while id <= last {
         if firExpressionWrites(&function, id, &place) return true
         id += 1

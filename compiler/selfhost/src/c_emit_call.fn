@@ -491,7 +491,8 @@ fn cCallInvocation(
             panic("contract call has no receiver")
         }
         const receiver = cOrderedArgument(&call, &arguments, 0)
-        var receiverType = cExpressionTypeAt(&function, cU64At(&call.arguments, 0))
+        const source = firArgumentSource(&call, 0)
+        var receiverType = cExpressionTypeAt(&function, cU64At(&call.arguments, source))
         const member = if receiverType.kind == .Own { "->" } else { "." }
         cWrite(&builder, receiver + member + "fdn_vtable->fdn_method_" +
             format.U64(call.method) + "(" + receiver + member + "fdn_data")
@@ -626,7 +627,7 @@ fn cEmitCallExpression(
         if index + 1 < call.arguments.len() {
             cSnapshotOperand(&builder, &program, &function, &state, argument, &emitted, depth)
         }
-        if index == 0 && cCallKindContract(call.kind) &&
+        if cCallKindContract(call.kind) && index == firArgumentSource(&call, 0) &&
             !cContractCallConsumesReceiver(&program, &call) &&
             !firIsPlaceExpression(&function, argument) {
             var receiverType = cExpressionTypeAt(&function, argument)
