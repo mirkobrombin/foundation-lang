@@ -632,11 +632,9 @@ fn cEmitCallExpression(
             !firIsPlaceExpression(&function, argument) {
             var receiverType = cExpressionTypeAt(&function, argument)
             if receiverType.kind == .Own {
-                discard emitted.cleanups.add(firExpressionCleanup {
-                    expression = argument
-                    type = $receiverType
-                    address = "" + emitted.value
-                })
+                const cleanup = cTemporaryCleanup(&builder, &program, &function,
+                    &state, argument, &emitted, &receiverType, depth)
+                discard emitted.cleanups.add($cleanup)
             }
         }
         state.construction.argument(&emitted.cleanups, call.arguments.len() - index - 1, suspended)

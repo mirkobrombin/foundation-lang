@@ -191,10 +191,11 @@ fn cEmitBlockingSuspension(
     var storages = replace blocking.argumentStorages with newWordTable()
     var parameters = replace blocking.argumentParameters with newWordTable()
     var ordered = firSuspensionArguments(&blocking.arguments, &storages, &parameters)
+    var temporaries = cEmitted("", false)
     var index u64 = 0
     while index < ordered.len() {
         const slot = ordered.take(index) else { panic("missing suspension argument") }
-        const argument = cEmitExpression(
+        var argument = cEmitExpression(
             &builder, &program, &function, &state, slot.expression, depth)
         if argument.diverges {
             state.argumentExit = true
@@ -205,6 +206,7 @@ fn cEmitBlockingSuspension(
             cLocalValue(&function, storage, true) + " = " +
             argument.value + ";\n")
         cActivateLocal(&builder, &program, &function, &state, storage, depth)
+        cMoveCleanups(&temporaries, &argument)
         index += 1
     }
     cEmitResumePoint(&builder, &state, depth)
@@ -250,6 +252,7 @@ fn cEmitBlockingSuspension(
             }
         }
     }
+    cEmitCleanups(&builder, &program, &state, &temporaries, depth)
 }
 
 fn cEmitCallbackSuspension(
@@ -266,10 +269,11 @@ fn cEmitCallbackSuspension(
     var storages = replace callback.argumentStorages with newWordTable()
     var parameters = replace callback.argumentParameters with newWordTable()
     var ordered = firSuspensionArguments(&callback.arguments, &storages, &parameters)
+    var temporaries = cEmitted("", false)
     var index u64 = 0
     while index < ordered.len() {
         const slot = ordered.take(index) else { panic("missing suspension argument") }
-        const argument = cEmitExpression(
+        var argument = cEmitExpression(
             &builder, &program, &function, &state, slot.expression, depth)
         if argument.diverges {
             state.argumentExit = true
@@ -280,6 +284,7 @@ fn cEmitCallbackSuspension(
             cLocalValue(&function, storage, true) + " = " +
             argument.value + ";\n")
         cActivateLocal(&builder, &program, &function, &state, storage, depth)
+        cMoveCleanups(&temporaries, &argument)
         index += 1
     }
     cEmitResumePoint(&builder, &state, depth)
@@ -315,6 +320,7 @@ fn cEmitCallbackSuspension(
                 cLocalValue(&function, local, true) + ";\n")
         }
     }
+    cEmitCleanups(&builder, &program, &state, &temporaries, depth)
 }
 
 fn cEmitWaitSuspension(
@@ -391,7 +397,7 @@ fn cEmitChannelSuspension(
                         None: panic("channel send has no value storage")
                         Some(found): found
                     }
-                    const emitted = cEmitExpression(&builder, &program,
+                    var emitted = cEmitExpression(&builder, &program,
                         &function, &state, expression, depth)
                     if emitted.diverges return
                     var storageType = cLocalTypeAt(&function, storage)
@@ -400,6 +406,7 @@ fn cEmitChannelSuspension(
                         emitted.value, depth)
                     cActivateLocal(&builder, &program,
                         &function, &state, storage, depth)
+                    cEmitCleanups(&builder, &program, &state, &emitted, depth)
                 }
             }
         }
@@ -777,7 +784,7 @@ fn cEmitSelect(
                         None: panic("select send has no value storage")
                         Some(found): found
                     }
-                    const emitted = cEmitExpression(&builder, &program,
+                    var emitted = cEmitExpression(&builder, &program,
                         &function, &state, expression, depth)
                     if !emitted.diverges {
                         var storageType = cLocalTypeAt(&function, storage)
@@ -786,6 +793,7 @@ fn cEmitSelect(
                             emitted.value, depth)
                         cActivateLocal(&builder, &program,
                             &function, &state, storage, depth)
+                        cEmitCleanups(&builder, &program, &state, &emitted, depth)
                     }
                 }
             }
@@ -805,9 +813,12 @@ fn cEmitSelect(
             match selectedTimeout.duration {
                 None: {}
                 Some(expression): {
-                    const emitted = cEmitExpression(&builder, &program,
+                    var emitted = cEmitExpression(&builder, &program,
                         &function, &state, expression, depth)
-                    timeoutDuration = "" + emitted.value
+                    timeoutDuration = cNextTemporary(&state)
+                    cWrite(&builder, cIndent(depth) + "uint64_t " + timeoutDuration +
+                        " = " + emitted.value + ";\n")
+                    cEmitCleanups(&builder, &program, &state, &emitted, depth)
                 }
             }
         }

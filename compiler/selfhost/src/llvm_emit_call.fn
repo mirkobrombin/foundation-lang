@@ -842,12 +842,9 @@ fn llvmEmitCallExpression(
             !firIsPlaceExpression(&function, expression) {
             var receiverType = llvmExpressionTypeAt(&function, expression)
             if receiverType.kind == .Own {
-                const owner = llvmEnsureAddress(&program, &builder, &state, &emitted)
-                discard emitted.cleanups.add(firExpressionCleanup {
-                    expression = expression
-                    address = "" + owner
-                    type = copySemanticType(&receiverType)
-                })
+                const cleanup = llvmTemporaryCleanup(&builder, &program, &function,
+                    &state, expression, &emitted, &receiverType)
+                discard emitted.cleanups.add($cleanup)
             }
         }
         state.construction.argument(&emitted.cleanups, call.arguments.len() - index - 1, suspended)

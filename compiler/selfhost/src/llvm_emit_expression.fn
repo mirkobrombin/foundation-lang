@@ -320,12 +320,9 @@ fn llvmEmitOwnershipExpression(
         return operand
     }
     if firBorrowNeedsCleanup(&program, &function, &ownership, &operandType) {
-        const address = llvmEnsureAddress(&program, &builder, &state, &operand)
-        discard operand.cleanups.add(firExpressionCleanup {
-            expression = ownership.operand
-            address = "" + address
-            type = copySemanticType(&operandType)
-        })
+        const cleanup = llvmTemporaryCleanup(&builder, &program, &function,
+            &state, ownership.operand, &operand, &operandType)
+        discard operand.cleanups.add($cleanup)
     }
     if firOwnershipView(ownership.operation) && valueType.kind != .View {
         var value = llvmEnsureValue(&program, &builder, &state, &operand)

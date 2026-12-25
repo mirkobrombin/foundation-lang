@@ -3391,17 +3391,19 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-object-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-object.cmake
         )
-        foreach(forge_case loop-return-temporaries loop-temporary-order
-            expression-temporary-order)
-            add_test(
-                NAME compiler.run.${forge_case}.forge
-                COMMAND ${CMAKE_COMMAND}
-                    -DCOMPILER=$<TARGET_FILE:foundationc>
-                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/${forge_case}.fn
-                    -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/${forge_case}.out
-                    -DBACKEND=forge
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
-            )
+        foreach(temporary_case loop-return-temporaries loop-temporary-order
+            expression-temporary-order task-temporary-order)
+            foreach(temporary_backend forge llvm c)
+                add_test(
+                    NAME compiler.run.${temporary_case}.${temporary_backend}
+                    COMMAND ${CMAKE_COMMAND}
+                        -DCOMPILER=$<TARGET_FILE:foundationc>
+                        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/${temporary_case}.fn
+                        -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/${temporary_case}.out
+                        -DBACKEND=${temporary_backend}
+                        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+                )
+            endforeach()
         endforeach()
         add_test(
             NAME tooling.test.cli.forge

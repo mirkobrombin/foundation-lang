@@ -150,7 +150,10 @@ fn irMessage(
     const storage = irMessageStorage(&machine, &program, &type) else { return .None }
     const slot = b.claimAligned(
         if storage.stride == 0 { 8 } else { storage.stride }, storage.alignment)
+    const mark = b.pending.len()
     if !irConstruct(&b, &machine, &program, &function, id, slot) return .None
+    // The wait can last longer than the temporaries of the message.
+    if b.open && !irSettleOwed(&b, &machine, mark) return .None
     .Some(irOwned { place = slot storage = storage })
 }
 
@@ -376,8 +379,10 @@ fn irDeadline(
     match timer.duration {
         None: {}
         Some(id): {
+            const mark = b.pending.len()
             const found = irWord(&b, &machine, &program, &function, id) else { return .None }
             duration = b.hold(found)
+            if b.open && !irSettleOwed(&b, &machine, mark) return .None
         }
     }
     if !b.open return .Some(irValue {})

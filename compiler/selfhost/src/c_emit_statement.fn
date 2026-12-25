@@ -410,7 +410,7 @@ fn cReleaseConstruction(
     while cursor != 0 {
         const field = state.construction.previous(&cursor, jump) else { break }
         var type = cExpressionTypeAt(&function, field.expression)
-        cEmitFunctionDrop(&builder, &program, &state, &type, field.address, depth)
+        cEndTemporary(&builder, &program, &state, &type, field.address, field.active, depth)
     }
 }
 
@@ -600,6 +600,9 @@ fn cEmitForStatement(
         cWrite(&builder, cTypeName(&sequenceType) + " ")
     }
     cWrite(&builder, sequenceLocal + " = " + emitted.value + ";\n")
+    if ownsSequence {
+        cActivateLocal(&builder, &program, &function, &state, sequenceStorage, depth)
+    }
     if !state.taskPoll {
         cWrite(&builder, cIndent(depth) + "size_t " +
             cLocalValue(&function, index, state.taskPoll) + ";\n")

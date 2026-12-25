@@ -7,6 +7,8 @@ import std.text
 struct firPendingField {
     expression u64
     address String = ""
+    // The flag of a value that the frame of a task keeps.
+    active String = ""
     offset u64 = 0
     transfer bool = false
 }
@@ -15,6 +17,7 @@ struct firExpressionCleanup {
     expression u64
     type semanticType
     address String
+    active String = ""
 }
 
 /// An inspected string is normally released after both operands have
@@ -74,14 +77,17 @@ struct firConstruction {
     /// A later argument may leave the surrounding block before the call
     /// starts. Normal completion keeps ownership with the expression.
     fn argument(&self, &cleanups arena<firExpressionCleanup>, remaining u64, suspended bool) void {
-        if remaining == 0 || suspended return
+        if remaining == 0 return
         var i u64 = 0
         while i < cleanups.len() {
             const item = cleanups.take(i) else { panic("missing argument cleanup") }
-            self.remember($firPendingField {
-                expression = item.expression
-                address = text.Copy(item.address)
-            })
+            if !suspended || item.active != "" {
+                self.remember($firPendingField {
+                    expression = item.expression
+                    address = text.Copy(item.address)
+                    active = text.Copy(item.active)
+                })
+            }
             cleanups.restore(i, $item)
             i += 1
         }
@@ -111,6 +117,7 @@ struct firConstruction {
         const result = firPendingField {
             expression = field.expression
             address = text.Copy(field.address)
+            active = text.Copy(field.active)
             offset = field.offset
         }
         self.fields.restore(index, $field)

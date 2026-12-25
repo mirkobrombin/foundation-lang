@@ -160,7 +160,7 @@ fn cEmitChannelExpression(
         capacity as capacityExpression
     } = channel
     var payloadType = payload
-    const emittedCapacity = cEmitExpression(&builder, &program, &function,
+    var emittedCapacity = cEmitExpression(&builder, &program, &function,
         &state, capacityExpression, depth)
     if emittedCapacity.diverges return emittedCapacity
     const result = cNextTemporary(&state)
@@ -179,7 +179,9 @@ fn cEmitChannelExpression(
     cWrite(&builder, cIndent(depth) + "fdn_channel_open(" + payloadSize +
         ", (size_t)" + emittedCapacity.value + ", " + payloadDrop + ", &" + result +
         ".fdn_field_0, &" + result + ".fdn_field_1);\n")
-    cEmitted($result, false)
+    var opened = cEmitted($result, false)
+    cMoveCleanups(&opened, &emittedCapacity)
+    opened
 }
 
 fn cEmitChannelCloneExpression(
@@ -191,13 +193,15 @@ fn cEmitChannelCloneExpression(
     &valueType semanticType,
     depth u64
 ) cEmittedExpression {
-    const sender = cEmitExpression(&builder, &program, &function,
+    var sender = cEmitExpression(&builder, &program, &function,
         &state, clone.sender, depth)
     if sender.diverges return sender
     const result = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + result +
         " = fdn_channel_clone_sender(" + sender.value + ");\n")
-    cEmitted($result, false)
+    var cloned = cEmitted($result, false)
+    cMoveCleanups(&cloned, &sender)
+    cloned
 }
 
 fn cEmitTaskWaitExpression(
@@ -210,18 +214,21 @@ fn cEmitTaskWaitExpression(
     depth u64
 ) cEmittedExpression {
     const plan = firPlanWait(&function, wait)
+    var waited = cEmitted("", false)
     const handle = match plan.local {
         Some(local): cLocalValue(&function, local, state.taskPoll)
         None: {
-            const emitted = cEmitExpression(&builder, &program, &function,
+            var emitted = cEmitExpression(&builder, &program, &function,
                 &state, wait.taskValue, depth)
             if emitted.diverges return emitted
+            cMoveCleanups(&waited, &emitted)
             text.Copy(emitted.value)
         }
     }
     if plan.empty {
         cWrite(&builder, cIndent(depth) + "fdn_task_wait(&" + handle +
             ", NULL);\n")
+        cEmitCleanups(&builder, &program, &state, &waited, depth)
         return cEmitted("", false)
     }
     const result = cNextTemporary(&state)
@@ -229,7 +236,8 @@ fn cEmitTaskWaitExpression(
         ";\n")
     cWrite(&builder, cIndent(depth) + "fdn_task_wait(&" + handle +
         ", &" + result + ");\n")
-    cEmitted($result, false)
+    waited.value = result
+    waited
 }
 
 fn cEmitSpawnExpression(
@@ -245,6 +253,7 @@ fn cEmitSpawnExpression(
     var call = selected
     var target = callee
     const mark = state.construction.mark()
+    var spawned = cEmitted("", false)
     var arguments = newArena<String>()
     var index u64 = 0
     while index < call.arguments.len() {
@@ -263,6 +272,7 @@ fn cEmitSpawnExpression(
             state.construction.initialized(argument, address, 1, false)
         }
         discard arguments.add(text.Copy(emitted.value))
+        cMoveCleanups(&spawned, &emitted)
         index += 1
     }
     state.construction.complete(mark)
@@ -316,5 +326,6 @@ fn cEmitSpawnExpression(
         cTaskPollName(&program, call.function) + ", &" +
         cTaskMoveResultName(&program, call.function) + ", &" +
         cTaskDropFrameName(&program, call.function) + ");\n")
-    cEmitted($taskHandle, false)
+    spawned.value = taskHandle
+    spawned
 }

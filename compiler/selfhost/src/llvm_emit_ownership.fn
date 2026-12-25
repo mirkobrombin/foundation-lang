@@ -376,6 +376,67 @@ fn llvmEmitDropAddress(
     }
 }
 
+/// Remember a temporary behind a loan. One that can outlive a suspension moves to its local.
+fn llvmTemporaryCleanup(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    expression u64,
+    &emitted llvmEmittedValue,
+    &type semanticType
+) firExpressionCleanup {
+    var active = ""
+    match firHeldLocal(&function, expression) {
+        None: {}
+        Some(local): {
+            const value = llvmEnsureValue(&program, &builder, &state, &emitted)
+            const address = llvmLocal(&state, local)
+            llvmStore(&program, &builder, &state, &type, value, address)
+            llvmActivateLocal(&builder, &program, &function, &state, local)
+            emitted.value = address
+            emitted.address = true
+            active = match llvmActiveLocal(&state, local) {
+                None: panic("task local has no flag")
+                Some(found): found
+            }
+        }
+    }
+    const address = llvmEnsureAddress(&program, &builder, &state, &emitted)
+    firExpressionCleanup {
+        expression = expression
+        address = "" + address
+        active = active
+        type = copySemanticType(&type)
+    }
+}
+
+/// End a temporary. The frame of a task may keep it, and must not release it again.
+fn llvmEndTemporary(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    address String,
+    active String
+) void {
+    if active == "" {
+        llvmEmitDropAddress(&builder, &module, &program, &state, &type, address)
+        return
+    }
+    var boolean = boolSemanticType()
+    const enabled = llvmLoad(&program, &builder, &state, &boolean, active)
+    const dropBlock = llvmNextBlock(&state, "held.drop")
+    const endBlock = llvmNextBlock(&state, "held.drop.end")
+    llvmConditionalBranch(&builder, &state, enabled, dropBlock, endBlock)
+    llvmBlock(&builder, &state, dropBlock)
+    llvmEmitDropAddress(&builder, &module, &program, &state, &type, address)
+    llvmStore(&program, &builder, &state, &boolean, "0", active)
+    llvmBranch(&builder, &state, endBlock)
+    llvmBlock(&builder, &state, endBlock)
+}
+
 fn llvmEmitCleanups(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -391,9 +452,8 @@ fn llvmEmitCleanups(
             Some(found): found
         }
         var cleanupType = copySemanticType(&cleanup.type)
-        const cleanupAddress = "" + cleanup.address
-        llvmEmitDropAddress(&builder, &module, &program,
-            &state, &cleanupType, cleanupAddress)
+        llvmEndTemporary(&builder, &module, &program,
+            &state, &cleanupType, cleanup.address, cleanup.active)
         expression.cleanups.restore(index, $cleanup)
     }
 }

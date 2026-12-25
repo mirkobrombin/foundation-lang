@@ -213,6 +213,56 @@ fn cIntegerConstant(
     constant
 }
 
+/// Remember a temporary behind a loan. One that can outlive a suspension moves to its local.
+fn cTemporaryCleanup(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    expression u64,
+    &emitted cEmittedExpression,
+    &type semanticType,
+    depth u64
+) firExpressionCleanup {
+    var active = ""
+    match firHeldLocal(&function, expression) {
+        None: {}
+        Some(local): {
+            const kept = cLocalValue(&function, local, state.taskPoll)
+            cWrite(&builder, cIndent(depth) + kept + " = " + emitted.value + ";\n")
+            cActivateLocal(&builder, &program, &function, &state, local, depth)
+            emitted.value = kept
+            active = cLocalActive(local)
+        }
+    }
+    firExpressionCleanup {
+        expression = expression
+        type = copySemanticType(&type)
+        address = "" + emitted.value
+        active = active
+    }
+}
+
+/// End a temporary. The frame of a task may keep it, and must not release it again.
+fn cEndTemporary(
+    &builder text.Builder,
+    &program firProgram,
+    &state cFunctionEmissionState,
+    &type semanticType,
+    value String,
+    active String,
+    depth u64
+) void {
+    if active == "" {
+        cEmitFunctionDrop(&builder, &program, &state, &type, value, depth)
+        return
+    }
+    cWrite(&builder, cIndent(depth) + "if (" + active + ") {\n")
+    cEmitFunctionDrop(&builder, &program, &state, &type, value, depth + 1)
+    cWrite(&builder, cIndent(depth + 1) + active + " = false;\n")
+    cWrite(&builder, cIndent(depth) + "}\n")
+}
+
 fn cEmitCleanups(
     &builder text.Builder,
     &program firProgram,
@@ -228,8 +278,8 @@ fn cEmitCleanups(
             Some(found): found
         }
         var cleanupType = copySemanticType(&cleanup.type)
-        const cleanupValue = "" + cleanup.address
-        cEmitFunctionDrop(&builder, &program, &state, &cleanupType, cleanupValue, depth)
+        cEndTemporary(&builder, &program, &state, &cleanupType,
+            cleanup.address, cleanup.active, depth)
         expression.cleanups.restore(index, $cleanup)
     }
 }
@@ -476,11 +526,9 @@ fn cEmitOwnershipExpression(
         return operand
     }
     if firBorrowNeedsCleanup(&program, &function, &ownership, &operandType) {
-        discard operand.cleanups.add(firExpressionCleanup {
-            expression = ownership.operand
-            type = copySemanticType(&operandType)
-            address = "" + operand.value
-        })
+        const cleanup = cTemporaryCleanup(&builder, &program, &function,
+            &state, ownership.operand, &operand, &operandType, depth)
+        discard operand.cleanups.add($cleanup)
     }
     if firOwnershipView(ownership.operation) && valueType.kind != .View return operand
     if valueType.arguments.len() == 1 {

@@ -1,0 +1,152 @@
+@blocking
+extern c fn magnitude(value i32) i32 as abs
+
+@blocking
+extern c fn deleteFile(path String) i32 as foundation_runtime_fs_delete_private_file
+
+/// A value that reports its end.
+struct Shelf {
+    name String
+    size i32
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn Size(self) i32 { self.size }
+
+    fn Length(self) u64 { if self.size == 0 { 0 } else { 1 } }
+
+    fn Items(self) Counter { Counter { name = self.name + " items" left = self.size } }
+
+    fn Label(self) Option<Shelf> {.Some(make(self.name + " label", self.size)) }
+}
+
+struct Counter {
+    name String
+    left i32
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn Next(&self) Option<i32> {
+        if self.left == 0 return .None
+        self.left -= 1
+        .Some(self.left)
+    }
+}
+
+fn make(name String, size i32) Shelf {
+    print("make " + name)
+    Shelf { name = name + "" size = size }
+}
+
+fn maybe($shelf Shelf) Option<Shelf> {.Some(shelf) }
+
+task slow(value i32) i32 { value }
+
+task loops(stop i32) i32 {
+    for outer in make("outer", 2).Items() {
+        for inner in make("inner", 2).Items() {
+            const pending = spawn slow(make("argument", inner).Size())
+            const value = $pending.wait()
+            if value == stop return outer
+            if outer == 0 break
+        }
+        print("next")
+    }
+    5
+}
+
+task matches(stop bool) i32 {
+    match make("subject", 3).Label() {
+        None: {}
+        Some(label): {
+            const pending = spawn slow(label.Size())
+            const value = $pending.wait()
+            print("matched " + label.name)
+            if stop return value
+        }
+    }
+    4
+}
+
+task sends($sender Sender<i32>) Result<void, ChannelError> {
+    const sent = sender.send(make("message", 6).Size())
+    sent
+}
+
+task selects($sender Sender<i32>) i32 {
+    select {
+        sender.send(make("choice", 7).Size()): return 1
+        timeout make("deadline", 1).Length() * 1000000000: return 2
+        else error: {
+            discard error
+            return 3
+        }
+    }
+}
+
+task blocks() i32 {
+    const result = magnitude(make("blocking", 1).Size())
+    result
+}
+
+task deletes() bool {
+    for item in make("folder", 1).Items() {
+        const code = deleteFile("/missing-folder/" + (if item == 0 { "first" } else { "other" }))
+        return code == 0
+    }
+    true
+}
+
+task waits($receiver Receiver<i32>) i32 {
+    for item in make("cancelled", 1).Items() {
+        const pending = spawn slow(item)
+        const value = $pending.wait()
+        print("waiting")
+        const received = receiver.receive()
+        discard received
+        return value
+    }
+    0
+}
+
+fn say(name String, value i32) void { print(name + " " + (if value == 0 { "zero" } else { "other" })) }
+
+fn main() i32 {
+    const all = spawn loops(9)
+    const allValue = $all.wait()
+    say("all", allValue)
+    const early = spawn loops(0)
+    const earlyValue = $early.wait()
+    say("early", earlyValue)
+    const matched = spawn matches(false)
+    const matchedValue = $matched.wait()
+    say("matched", matchedValue)
+    const stopped = spawn matches(true)
+    const stoppedValue = $stopped.wait()
+    say("stopped", stoppedValue)
+    const Channel { sender receiver } = channel<i32>(make("capacity", 1).Length())
+    const sending = spawn sends($sender)
+    const sent = $sending.wait()
+    discard sent
+    discard receiver
+    const Channel { sender as choices receiver as chosen } = channel<i32>(1)
+    const selecting = spawn selects($choices)
+    const selected = $selecting.wait()
+    say("selected", selected)
+    discard chosen
+    const blocking = spawn blocks()
+    const blocked = $blocking.wait()
+    say("blocked", blocked)
+    const deleting = spawn deletes()
+    const deleted = $deleting.wait()
+    if deleted return 1
+    const Channel { sender as open receiver as silent } = channel<i32>(1)
+    const waiting = spawn waits($silent)
+    const other = spawn slow(1)
+    const otherValue = $other.wait()
+    say("before", otherValue)
+    discard waiting
+    print("cancelled")
+    discard open
+    0
+}

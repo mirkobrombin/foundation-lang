@@ -1,0 +1,114 @@
+package foundation.compiler
+
+/// A temporary behind a loan can outlive a suspension: the sequence of a loop and the
+/// subject of a match last as long as their body, and the argument of a blocking call as
+/// long as the call. The stack of a poll does not, so such a temporary gets a local, which
+/// the frame of the task keeps and releases.
+fn firHoldTemporaries(&program firProgram) void {
+    var id u64 = 0
+    while id < program.functions.len() {
+        const selected = program.functions.take(id) else { panic("missing FIR function") }
+        var function = selected
+        if function.taskFunction && function.hasBody && firTaskSuspensionCount(&function) != 0 &&
+            firHasLongLoan(&function) {
+            firHoldFunctionTemporaries(&program, &function)
+        }
+        program.functions.restore(id, $function)
+        id += 1
+    }
+}
+
+fn firHasLongLoan(&function firFunction) bool {
+    var i u64 = 0
+    while i < function.statements.len() {
+        const firStatement { value span } = firStatementAt(&function, i)
+        discard span
+        i += 1
+        match value {
+            ForValue(loop): {
+                discard loop
+                return true
+            }
+            _: {}
+        }
+    }
+    i = 0
+    while i < function.expressions.len() {
+        const firExpression { value type span } = firExpressionAt(&function, i)
+        discard type
+        discard span
+        i += 1
+        match value {
+            MatchValue(selection): {
+                discard selection
+                return true
+            }
+            BlockingCall(call): {
+                discard call
+                return true
+            }
+            CallbackCall(call): {
+                discard call
+                return true
+            }
+            _: {}
+        }
+    }
+    false
+}
+
+fn firHoldFunctionTemporaries(&program firProgram, &function firFunction) void {
+    const count = function.expressions.len()
+    var i u64 = 0
+    while i < count {
+        const firExpression { value type span } = firExpressionAt(&function, i)
+        discard type
+        discard span
+        i += 1
+        match value {
+            Ownership(item): {
+                var ownership = item
+                var operand = cExpressionTypeAt(&function, ownership.operand)
+                if firBorrowNeedsCleanup(&program, &function, &ownership, &operand) {
+                    firHoldTemporary(&function, ownership.operand, $operand)
+                }
+            }
+            Call(item): {
+                var call = item
+                if !cCallKindContract(call.kind) || call.arguments.len() == 0 ||
+                    cContractCallConsumesReceiver(&program, &call) continue
+                const receiver = cU64At(&call.arguments, 0)
+                if firIsPlaceExpression(&function, receiver) continue
+                var owner = cExpressionTypeAt(&function, receiver)
+                if owner.kind == .Own { firHoldTemporary(&function, receiver, $owner) }
+            }
+            _: {}
+        }
+    }
+}
+
+fn firHoldTemporary(&function firFunction, expression u64, $type semanticType) void {
+    if monomorphU64Present(firHeldLocal(&function, expression)) return
+    const local = function.locals.add($firLocal {
+        name = "$held"
+        type = type
+        mutableBinding = false
+        captured = false
+        captureMode = .Copy
+        borrowedClosure = false
+    })
+    discard function.heldTemporaries.add(expression)
+    discard function.heldTemporaries.add(local)
+}
+
+/// The local that keeps a temporary, if a suspension can come before its end.
+fn firHeldLocal(&function firFunction, expression u64) Option<u64> {
+    var i u64 = 0
+    while i < function.heldTemporaries.len() {
+        if function.heldTemporaries.at(i) == expression {
+            return .Some(function.heldTemporaries.at(i + 1))
+        }
+        i += 2
+    }
+    .None
+}
