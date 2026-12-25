@@ -561,6 +561,48 @@ fn irSettleOwed(&b irBuilder, &machine nativeMachine, mark u64) bool {
     true
 }
 
+/// Whether a temporary since this mark runs a destructor written in the program.
+fn irShowsDrops(&b irBuilder, &machine nativeMachine, mark u64) bool {
+    var i = b.pending.len()
+    while i > mark {
+        i -= 1
+        const owed = b.pending.take(i) else { panic("missing owned temporary") }
+        b.pending.restore(i, owed)
+        if nativeDropsCode(&machine, owed.storage.cleanup) return true
+    }
+    false
+}
+
+/// End the temporaries of one part of an expression. A program can see when its own
+/// destructors run, so those wait for the expression around the part.
+fn irSettlePart(&b irBuilder, &machine nativeMachine, mark u64) bool {
+    irShowsDrops(&b, &machine, mark) || irSettleOwed(&b, &machine, mark)
+}
+
+/// Release what two operands left, on a path that leaves it for good. The left one ends
+/// first when a program can see it. The temporaries of the right one start at the middle.
+fn irAbandonSides(&b irBuilder, &machine nativeMachine, mark u64, middle u64) bool {
+    if middle == mark || !irShowsDrops(&b, &machine, mark) {
+        return irAbandon(&b, &machine, mark)
+    }
+    var i = middle
+    while i > mark {
+        i -= 1
+        const owed = b.pending.take(i) else { return false }
+        b.pending.restore(i, owed)
+        if !irDropAt(&b, &machine, owed.place, owed.storage) return false
+    }
+    irAbandon(&b, &machine, middle)
+}
+
+/// End the temporaries of two operands.
+fn irSettleSides(&b irBuilder, &machine nativeMachine, mark u64, middle u64) bool {
+    if b.pending.len() == mark return true
+    if !irAbandonSides(&b, &machine, mark, middle) return false
+    b.pending.truncate(mark)
+    true
+}
+
 fn irReadWord(&b irBuilder, place irPlace, kind semanticTypeKind) irValue {
     match place {
         Register(register): irValue { register = register }

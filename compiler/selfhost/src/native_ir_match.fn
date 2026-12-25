@@ -55,8 +55,10 @@ fn irSubjectOf(
             }
             return .Some(irSubjectAt(&b, &machine, place, declaration, false))
         }
+        const mark = b.pending.len()
         const first = irAllocatePair(&b)
         if !irRecord(&b, &machine, &program, &function, peeled, first) return .None
+        if !loaned && !irSettleOwed(&b, &machine, mark) return .None
         return .Some(irSubjectAt(&b, &machine, .Register(first), declaration, true))
     }
     if named && loaned {
@@ -80,7 +82,9 @@ fn irSubjectOf(
         }
         return .Some(irSubjectAt(&b, &machine, .Memory(lent), declaration, false))
     }
+    const mark = b.pending.len()
     if !irConstruct(&b, &machine, &program, &function, id, slot) return .None
+    if !irSettleOwed(&b, &machine, mark) return .None
     .Some(irSubjectAt(&b, &machine, .Memory(slot), declaration, true))
 }
 

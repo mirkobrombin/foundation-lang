@@ -438,7 +438,8 @@ fn irRefuseInline(&b irBuilder, id u64) void {
     }
 }
 
-/// Evaluate the arguments in source order, call, and end the temporaries.
+/// Evaluate the arguments in source order, call, and end the temporaries that nobody
+/// needs. The expression around the call ends the others.
 fn irInvoke(
     &b irBuilder,
     &machine nativeMachine,
@@ -499,7 +500,10 @@ fn irInvoke(
     const value = result else { return .None }
     if passing && b.open return .Some(value)
     const place = replace b.place with span
-    if !irSettleOwed(&b, &machine, mark) return .None
+    const settled = if type.kind == .Void { irSettleOwed(&b, &machine, mark) } else {
+        irSettlePart(&b, &machine, mark)
+    }
+    if !settled return .None
     b.place = place
     .Some(value)
 }

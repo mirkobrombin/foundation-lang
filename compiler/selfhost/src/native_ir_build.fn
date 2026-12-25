@@ -282,9 +282,9 @@ fn irConstructRecord(
         const target = irShifted(place, member.offset)
         if !irConstruct(&b, &machine, &program, &function, field.value, target) return false
         // An exit from a later member releases the ones before it.
-        irOwe(&b, &machine, target, member)
+        irOweTransfer(&b, &machine, target, member)
     }
-    b.pending.truncate(mark)
+    irHandOver(&b, mark)
     if plan.guarded || plan.count == 0 {
         irStore(&b, place, 1, irValue { literal = if plan.guarded { 1 } else { 0 } })
     }
@@ -311,10 +311,10 @@ fn irConstructArray(
         const id = cU64At(&literal.elements, i)
         const target = irShifted(place, i * stride)
         if !irConstruct(&b, &machine, &program, &function, id, target) return false
-        irOwe(&b, &machine, target, storage)
+        irOweTransfer(&b, &machine, target, storage)
         i += 1
     }
-    b.pending.truncate(mark)
+    irHandOver(&b, mark)
     true
 }
 
@@ -477,10 +477,28 @@ fn irConcat(
     const left = irTextOperand(&b, &machine, &program, &function, item.left, quiet) else {
         return false
     }
+    const middle = b.pending.len()
     const right = irTextOperand(&b, &machine, &program, &function, item.right, true) else {
         return false
     }
-    irJoinTexts(&b, left, right, place, span) && irSettleOwed(&b, &machine, mark)
+    irJoinTexts(&b, left, right, place, span) && irSettleSides(&b, &machine, mark, middle)
+}
+
+/// End the temporaries of a base whose part was read. A temporary that owns something ends
+/// here and takes them along. Without one they wait for the expression around the part.
+fn irEndBase(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    base u64,
+    mark u64
+) bool {
+    if irNamesPlace(&function, base) return irSettlePart(&b, &machine, mark)
+    var type = cExpressionTypeAt(&function, base)
+    const storage = nativeStorageFor(&machine, &program, &type, 0) else { return false }
+    if nativeManaged(&machine, storage.cleanup) return irSettleOwed(&b, &machine, mark)
+    irSettlePart(&b, &machine, mark)
 }
 
 /// Read a member of a temporary, which ends right after. A member with a
@@ -531,7 +549,7 @@ fn irProject(
                 Memory(target): irStore(&b, target, irWidth(type.kind), word)
                 _: { return false }
             }
-            return irSettleOwed(&b, &machine, mark)
+            return irEndBase(&b, &machine, &program, &function, base, mark)
         }
         None: {}
     }
@@ -547,7 +565,7 @@ fn irProject(
         }
         _: {}
     }
-    irSettleOwed(&b, &machine, mark)
+    irEndBase(&b, &machine, &program, &function, base, mark)
 }
 
 /// Take an element out of a sequence that ends with this expression.
@@ -580,7 +598,7 @@ fn irTakeElement(
         }
         _: {}
     }
-    irSettleOwed(&b, &machine, mark)
+    irEndBase(&b, &machine, &program, &function, item.base, mark)
 }
 
 /// Put a new value into a place and deliver the one that was there.
@@ -611,11 +629,11 @@ fn irReplace(
             if !b.open return true
             // An exit from the target releases the new value.
             const mark = b.pending.len()
-            irOwe(&b, &machine, slot, storage)
+            irOweTransfer(&b, &machine, slot, storage)
             const place = irLocateAs(&b, &machine, &program, &function, item.target, &type) else {
                 return false
             }
-            b.pending.truncate(mark)
+            irHandOver(&b, mark)
             if !irCopyPlace(&b, &machine, &program, carrier, place, sink) return false
             match place {
                 Memory(address): {
@@ -791,7 +809,7 @@ fn irTextTest(
             const same = b.reserve(b.weight / 2, false)
             const other = b.reserve(b.weight / 2, false)
             irMatchText(&b, left, literal.value, same, other)
-            return irSettleBranches(&b, &machine, mark, equal, same, other, yes, no)
+            return irSettleBranches(&b, &machine, mark, mark, equal, same, other, yes, no)
         }
         _: {}
     }
@@ -799,6 +817,7 @@ fn irTextTest(
     const left = irTextOperand(&b, &machine, &program, &function, item.left, quiet) else {
         return false
     }
+    const middle = b.pending.len()
     const right = irTextOperand(&b, &machine, &program, &function, item.right, true) else {
         return false
     }
@@ -817,7 +836,7 @@ fn irTextTest(
     const first = irLoad(&b, left, .U64)
     const second = irLoad(&b, right, .U64)
     irCompareBytes(&b, first, second, size, same, other)
-    irSettleBranches(&b, &machine, mark, equal, same, other, yes, no)
+    irSettleBranches(&b, &machine, mark, middle, equal, same, other, yes, no)
 }
 
 /// Release the operands on both sides before the paths continue.
@@ -825,6 +844,7 @@ fn irSettleBranches(
     &b irBuilder,
     &machine nativeMachine,
     mark u64,
+    middle u64,
     equal bool,
     same u64,
     other u64,
@@ -832,10 +852,10 @@ fn irSettleBranches(
     no u64
 ) bool {
     b.begin(same)
-    if !irAbandon(&b, &machine, mark) return false
+    if !irAbandonSides(&b, &machine, mark, middle) return false
     b.jump(if equal { yes } else { no })
     b.begin(other)
-    if !irSettleOwed(&b, &machine, mark) return false
+    if !irSettleSides(&b, &machine, mark, middle) return false
     b.jump(if equal { no } else { yes })
     true
 }

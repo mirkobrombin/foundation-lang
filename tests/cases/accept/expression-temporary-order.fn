@@ -1,0 +1,107 @@
+contract Sized {
+    fn Size(self) i32
+}
+
+struct Shelf implements Sized {
+    label String
+    size i32
+
+    fn Size(self) i32 {
+        self.size
+    }
+
+    fn Name(self) String {
+        "<" + self.label + ">"
+    }
+
+    fn Next(self) Shelf {
+        Shelf { label = self.label + " next" size = self.size }
+    }
+
+    fn Maybe(self) Option<i32> {
+        if self.size == 0 return .None
+        .Some(self.size)
+    }
+
+    fn drop(&self) void {
+        print("drop " + self.label)
+    }
+}
+
+struct Pair {
+    a i32
+    b i32
+}
+
+struct Rack {
+    first Shelf
+    second Shelf
+    size i32
+}
+
+fn make(label String, size i32) Shelf {
+    print("make " + label)
+    Shelf { label = label + "" size = size }
+}
+
+fn say(label String, value i32) i32 {
+    print(label)
+    value
+}
+
+fn sized(item Sized) i32 {
+    item.Size()
+}
+
+fn difference(a Shelf, b Shelf) i32 {
+    a.size - b.size
+}
+
+fn take($shelf Shelf, value i32) i32 {
+    shelf.size + value
+}
+
+fn early(stop bool) i32 {
+    const kept = make("kept", 1)
+    if make("test", 1).Size() == 1 && stop {
+        return make("left", 1).Size() + say("early", kept.Size())
+    }
+    make("late", 2).Next().Size()
+}
+
+fn main() i32 {
+    print("sum")
+    discard make("a", 1).Size() + say("between", 1) - make("b", 2).Size()
+    print("text")
+    print(make("c", 1).Name() + make("d", 1).Next().Name() + "!")
+    print("fields")
+    const pair = Pair { a = make("e", 1).Size() b = say("field", 2) }
+    print("elements")
+    const values = [make("f", 1).Size(), make("g", 2).Size(), pair.a]
+    discard say("element", [make("h", 1).Size(), values[0]][1])
+    print("comparison")
+    const smaller = make("i", 1).Size() < make("j", 2).Next().Size()
+    if smaller || make("skipped", 1).Size() == 1 { print("smaller") }
+    print("calls")
+    discard say("outer", difference(make("k", 3), make("l", 1).Next()))
+    discard take($make("m", 1), sized(make("n", 2)))
+    print("construction")
+    const rack = Rack {
+        first = make("o", make("p", 1).Size())
+        second = make("q", 2).Next()
+        size = make("r", 3).Size()
+    }
+    print("match")
+    match make("s", rack.size).Maybe() {
+        None: print("none")
+        Some(value): {
+            discard say("some", value + make("t", 1).Size())
+        }
+    }
+    print("return")
+    const found = make("u", 0).Maybe() else {
+        print("none")
+        return make("v", 4).Size() - early(true) - early(false)
+    }
+    found
+}

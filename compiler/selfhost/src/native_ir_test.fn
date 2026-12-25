@@ -116,11 +116,13 @@ fn irCompareVariants(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
-    item firBinaryExpression
+    item firBinaryExpression,
+    &middle u64
 ) Option<irComparison> {
     const condition = irConditionCode(item.operation, false) else { return .None }
     const first = irVariantTag(&b, &machine, &program, &function, item.left) else { return .None }
     const left = if irQuiet(&function, item.right, 0) { first } else { b.hold(first) }
+    middle = b.pending.len()
     const right = irVariantTag(&b, &machine, &program, &function, item.right) else { return .None }
     .Some(irComparison {
         condition = condition
@@ -175,11 +177,12 @@ fn irCompare(
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
-    item firBinaryExpression
+    item firBinaryExpression,
+    &middle u64
 ) Option<irComparison> {
     var side = cExpressionTypeAt(&function, item.left)
     if irValueType(&side).kind == .EnumValue {
-        return irCompareVariants(&b, &machine, &program, &function, item)
+        return irCompareVariants(&b, &machine, &program, &function, item, &middle)
     }
     if irValueType(&side).kind == .Own {
         const condition = irConditionCode(item.operation, false) else { return .None }
@@ -187,6 +190,7 @@ fn irCompare(
             return .None
         }
         const left = if irQuiet(&function, item.right, 0) { first } else { b.hold(first) }
+        middle = b.pending.len()
         const right = irOwnerWord(&b, &machine, &program, &function, item.right) else {
             return .None
         }
@@ -199,6 +203,7 @@ fn irCompare(
     }
     const first = irWord(&b, &machine, &program, &function, item.left) else { return .None }
     const left = if irQuiet(&function, item.right, 0) { first } else { b.hold(first) }
+    middle = b.pending.len()
     const right = irWord(&b, &machine, &program, &function, item.right) else { return .None }
     if firFloatingKind(kind) {
         return irCompareFloats(&b, kind, item.operation, left, right)
@@ -226,7 +231,10 @@ fn irTruth(
     var side = cExpressionTypeAt(&function, item.left)
     if !firLogical(item.operation) && irValueType(&side).kind != .StringValue {
         const mark = b.pending.len()
-        const found = irCompare(&b, &machine, &program, &function, item) else { return .None }
+        var middle = mark
+        const found = irCompare(&b, &machine, &program, &function, item, &middle) else {
+            return .None
+        }
         if irLiterals(found.left, found.right) {
             match irLiteralTruth(found.condition, found.left.literal, found.right.literal) {
                 Some(truth): { return .Some(irValue { literal = if truth { 1 } else { 0 } }) }
@@ -235,7 +243,7 @@ fn irTruth(
         }
         const test = irOrderOperands(&b, found)
         const truth = irSetComparison(&b, test)
-        if !irSettleOwed(&b, &machine, mark) return .None
+        if !irSettleSides(&b, &machine, mark, middle) return .None
         return .Some(truth)
     }
     const result = b.register()
@@ -337,10 +345,11 @@ fn irTest(
             if irValueType(&side).kind == .StringValue {
                 return irTextTest(&b, &machine, &program, &function, item, yes, no)
             }
-            const found = irCompare(&b, &machine, &program, &function, item) else {
+            var middle = mark
+            const found = irCompare(&b, &machine, &program, &function, item, &middle) else {
                 return false
             }
-            if !irSettleOwed(&b, &machine, mark) return false
+            if !irSettleSides(&b, &machine, mark, middle) return false
             irBranch(&b, found, yes, no)
             return true
         }

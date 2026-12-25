@@ -3391,7 +3391,8 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-object-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-object.cmake
         )
-        foreach(forge_case loop-return-temporaries loop-temporary-order)
+        foreach(forge_case loop-return-temporaries loop-temporary-order
+            expression-temporary-order)
             add_test(
                 NAME compiler.run.${forge_case}.forge
                 COMMAND ${CMAKE_COMMAND}

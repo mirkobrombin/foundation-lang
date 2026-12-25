@@ -873,15 +873,22 @@ fn irWord(
             if type.kind == .Raw || type.kind == .RawConst {
                 return irPointerSum(&b, &machine, &program, &function, id, item)
             }
+            const mark = b.pending.len()
             const first = irWord(&b, &machine, &program, &function, item.left) else {
                 return .None
             }
             const left = if irQuiet(&function, item.right, 0) { first } else { b.hold(first) }
+            const middle = b.pending.len()
             const right = irWord(&b, &machine, &program, &function, item.right) else {
                 return .None
             }
             const proved = firExpressionProved(&function, id)
-            irBinary(&b, item.operation, type.kind, left, right, proved, span)
+            const result = irBinary(&b, item.operation, type.kind, left, right, proved, span) else {
+                return .None
+            }
+            if irShowsDrops(&b, &machine, mark) &&
+                !irSettleSides(&b, &machine, mark, middle) return .None
+            .Some(result)
         }
         Call(item): {
             var call = item
