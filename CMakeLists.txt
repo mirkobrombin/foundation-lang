@@ -3391,6 +3391,26 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-object-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-object.cmake
         )
+        foreach(forge_case loop-return-temporaries loop-temporary-order)
+            add_test(
+                NAME compiler.run.${forge_case}.forge
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/${forge_case}.fn
+                    -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/${forge_case}.out
+                    -DBACKEND=forge
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+            )
+        endforeach()
+        add_test(
+            NAME tooling.test.cli.forge
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSUCCESS=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/test-declarations.fn
+                -DISOLATION=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/test-isolation.fn
+                -DBACKEND=forge
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-tests.cmake
+        )
         add_test(
             NAME compiler.build.forge-library
             COMMAND ${CMAKE_COMMAND}

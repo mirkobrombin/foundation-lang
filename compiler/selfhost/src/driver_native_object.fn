@@ -94,9 +94,28 @@ fn writeNativeObject(
     var program = firBackendProgram(&source, testEntry, library, 0)
     program.targetArchitecture = text.Copy(source.targetArchitecture)
     source.instances.enabled = false
-    const testing = monomorphU64Present(testEntry)
+    var tests = newWordTable()
+    if monomorphU64Present(testEntry) { discard tests.add(program.main) }
     writeNativeProgramObject(&program, input, outputPath, cacheDirectory,
-        lifetime, isLibrary, testing)
+        lifetime, isLibrary, &tests)
+}
+
+/// Write one program that holds several tests and runs the one its argument names.
+fn writeNativeTestObject(
+    &source firProgram,
+    &selected wordTable,
+    input String,
+    outputPath String,
+    cacheDirectory Option<String>
+) bool {
+    var tests = newWordTable()
+    source.instances.enabled = optionStringPresent(cacheDirectory)
+    var program = monomorphizeTestProgram(&source, &selected, &tests)
+    program.main = tests.at(0)
+    program.targetArchitecture = text.Copy(source.targetArchitecture)
+    source.instances.enabled = false
+    writeNativeProgramObject(&program, input, outputPath, cacheDirectory,
+        .LinkInput, false, &tests)
 }
 
 fn writeNativeProgramObject(
@@ -106,7 +125,7 @@ fn writeNativeProgramObject(
     cacheDirectory Option<String>,
     lifetime nativeObjectLifetime,
     isLibrary bool,
-    testing bool
+    &tests wordTable
 ) bool {
     const teardown = firProgramUsesLocals(&program)
     var exports = newWordTable()
@@ -132,7 +151,7 @@ fn writeNativeProgramObject(
         }
     }
     const result = nativeObject(&program, &exports, input,
-        testing, teardown, isLibrary, $cache)
+        &tests, teardown, isLibrary, $cache)
     const object = result else {
         compilerProcessFailure("unsupported operation or encoding limit in native program")
         return false

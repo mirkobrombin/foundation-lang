@@ -158,11 +158,72 @@ fn irFinalCheck(&b irBuilder, teardown bool, message String) void {
     irPanicUnless(&b, left, 0x84, message)
 }
 
+/// Run the test at the position that the first argument of the program names. A program
+/// with one test runs it at once.
+fn irRunTests(&b irBuilder, &tests wordTable) irValue {
+    if tests.len() == 1 {
+        var words = irValues {}
+        const entry = irCall { function = tests.at(0) leaf = true }
+        b.emit(irQueue(&b, entry, &words, .None))
+        return irValue {}
+    }
+    const weight = b.weight
+    const status = b.register()
+    const count = irPartParameter(&b)
+    const listed = irPartParameter(&b)
+    const named = b.reserve(weight, false)
+    const unknown = b.reserve(weight, false)
+    const ran = b.reserve(weight, false)
+    const done = b.reserve(weight, false)
+    irBranch(&b, irComparison {
+        condition = 0x8f
+        wide = false
+        left = count
+        right = irValue { literal = 1 }
+    }, named, unknown)
+    b.begin(named)
+    var words = irValues {}
+    discard words.add(irLoad(&b, irShifted(irBehind(listed), 8), .U64))
+    const position = b.hold(irRuntimeCall(&b, "atoi", &words, true))
+    var i u64 = 0
+    while i < tests.len() {
+        const selected = b.reserve(weight, false)
+        const next = b.reserve(weight, false)
+        irBranch(&b, irComparison {
+            condition = 0x84
+            wide = false
+            left = position
+            right = irValue { literal = i }
+        }, selected, next)
+        b.begin(selected)
+        var empty = irValues {}
+        const entry = irCall { function = tests.at(i) leaf = true }
+        b.emit(irQueue(&b, entry, &empty, .None))
+        b.jump(ran)
+        b.begin(next)
+        i += 1
+    }
+    b.jump(unknown)
+    b.begin(ran)
+    b.move(status, irValue {})
+    b.jump(done)
+    b.begin(unknown)
+    b.move(status, irValue { literal = 2 })
+    b.jump(done)
+    b.begin(done)
+    irValue { register = status }
+}
+
 /// What the system or the test runner enters. The runner starts a separate
 /// process for each selected test.
-fn irEntryUnit(id u64, arguments bool, testing bool, teardown bool) irUnit {
+fn irEntryUnit(id u64, arguments bool, &tests wordTable, teardown bool) irUnit {
     const place = nativeNoPlace()
     var b = irOpenPart(place)
+    if tests.len() != 0 {
+        const ended = irRunTests(&b, &tests)
+        irFinalCheck(&b, teardown, "live allocations after test")
+        return irClosePart(&b, ended, true)
+    }
     var words = irValues {}
     if arguments {
         const count = b.claim(8)
@@ -176,11 +237,6 @@ fn irEntryUnit(id u64, arguments bool, testing bool, teardown bool) irUnit {
     const total = words.len()
     const entry = irCall { function = id count = total declared = total / 2 leaf = true }
     const invoke = irQueue(&b, entry, &words, .None)
-    if testing {
-        b.emit(invoke)
-        irFinalCheck(&b, teardown, "live allocations after test")
-        return irClosePart(&b, irValue {}, true)
-    }
     const status = b.define(invoke)
     if arguments { irReleaseBlock(&b, words.at(0), 0) }
     irFinalCheck(&b, teardown, "live allocations after main")

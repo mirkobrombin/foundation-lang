@@ -696,9 +696,13 @@ fn emitCompilerProgram(
             program.targetArchitecture = architecture
             target.sharedRuntime = options.sharedPackages.len() != 0
             const object = path.Join(directory, name + ".o")
-            if !writeNativeObject(
-                &program, input, object, testEntry, options.incrementalCache, .LinkInput, .None
-            ) return .None
+            const written = if tests.len() != 0 {
+                writeNativeTestObject(&program, &tests, input, object, options.incrementalCache)
+            } else {
+                writeNativeObject(&program, input, object, testEntry,
+                    options.incrementalCache, .LinkInput, .None)
+            }
+            if !written return .None
             return .Some(object)
         }
         Llvm: true
@@ -1202,7 +1206,7 @@ fn runCompilerTests(
     }
     const suite = match options.backend {
         Llvm: !noRun
-        Native: false
+        Native: !noRun
         C: false
     }
     if suite {

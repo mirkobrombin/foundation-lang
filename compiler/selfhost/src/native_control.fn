@@ -30,12 +30,12 @@ fn nativeProgramEntry(
     &program firProgram,
     &function firFunction,
     input String,
-    testing bool,
+    &tests wordTable,
     teardown bool,
     hasExports bool
 ) bool {
     if !function.hasBody || function.taskFunction || function.parameters.len() > 1 return false
-    if testing {
+    if tests.len() != 0 {
         if function.parameters.len() != 0 || function.returnType.kind != .Void {
             return false
         }
@@ -52,7 +52,7 @@ fn nativeProgramEntry(
     if !nativeContractLayouts(&machine, &program) return false
     const id = program.main
     var target = nativeCallTarget {}
-    var unit = irEntryUnit(id, machine.entryParameters != 0, testing, teardown)
+    var unit = irEntryUnit(id, machine.entryParameters != 0, &tests, teardown)
     if !irEmit(&machine, &unit, &function, input, &target) return false
     target = nativeCallTarget { address = machine.stream.len() + 1 }
     if !nativeEmitUnit(&machine, &program, &function, id, input, &target) &&
@@ -65,7 +65,7 @@ fn nativeObject(
     &program firProgram,
     &exports wordTable,
     input String,
-    testing bool,
+    &tests wordTable,
     teardown bool,
     library bool,
     $cache Option<own nativeCache>
@@ -85,7 +85,7 @@ fn nativeObject(
         const body = program.functions.take(id) else { return .None }
         var function = body
         const ok = nativeProgramEntry(&machine, &program, &function, input,
-            testing, teardown, exports.len() != 0)
+            &tests, teardown, exports.len() != 0)
         program.functions.restore(id, $function)
         if !ok return .None
     }
