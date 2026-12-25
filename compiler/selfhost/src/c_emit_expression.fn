@@ -864,7 +864,7 @@ fn cEmitReplaceExpression(
     &valueType semanticType,
     depth u64
 ) cEmittedExpression {
-    const value = cEmitExpression(
+    var value = cEmitExpression(
         &builder, &program, &function, &state, replaceValue.value, depth)
     if value.diverges return value
     const mark = state.construction.mark()
@@ -874,7 +874,7 @@ fn cEmitReplaceExpression(
             address = text.Copy(value.value)
         })
     }
-    const target = cEmitExpression(
+    var target = cEmitExpression(
         &builder, &program, &function, &state, replaceValue.target, depth)
     state.construction.complete(mark)
     if target.diverges return target
@@ -887,7 +887,10 @@ fn cEmitReplaceExpression(
         previous, target.value, depth)
     cEmitMoveAssignment(&builder, &program, &valueType,
         target.value, value.value, depth)
-    cEmitted($previous, false)
+    var result = cEmitted($previous, false)
+    cMoveCleanups(&result, &value)
+    cMoveCleanups(&result, &target)
+    result
 }
 
 fn cEmitFieldExpression(
