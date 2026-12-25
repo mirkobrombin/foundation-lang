@@ -9256,6 +9256,7 @@ if(BUILD_TESTING)
             "vector-element;FDN2541"
             "vector-width;FDN2541"
             "vector-type-parameter;FDN2541"
+            "vector-shuffle-index;FDN2541"
             "vector-message;FDN2011"
             "vector-import;FDN3009"
             "vector-alias;FDN3009"
