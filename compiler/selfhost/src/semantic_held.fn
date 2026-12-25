@@ -364,18 +364,52 @@ fn endSemanticPlace(
     &type semanticType,
     span sourceSpan
 ) void {
+    endSemanticPlaces(&analyzer, &source, target, "", &type, span)
+}
+
+/// The suffix leads from the target to the places that get another value.
+fn endSemanticPlaces(
+    &analyzer semanticAnalyzer,
+    &source program,
+    target u64,
+    suffix String,
+    &type semanticType,
+    span sourceSpan
+) void {
     if analyzer.state.heldPlaces.len() == 0 return
     var paths = semanticPlacePaths(&analyzer, &source, target)
+    const releases = semanticEditReleases(&analyzer, &source, &type)
+    var index u64 = 0
+    while index < paths.len() {
+        const path = semanticPlacePathAt(&paths, index).path() + suffix
+        endSemanticPath(&analyzer, path, releases, span)
+        index += 1
+    }
+}
+
+/// A closure that edits a binding may replace all of it whenever it runs.
+fn endSemanticCapture(
+    &analyzer semanticAnalyzer,
+    &source program,
+    local u64,
+    &type semanticType,
+    span sourceSpan
+) void {
+    if analyzer.state.heldPlaces.len() == 0 return
+    const releases = semanticEditReleases(&analyzer, &source, &type)
+    endSemanticPath(&analyzer, format.U64(local) + "/", releases, span)
+}
+
+fn semanticEditReleases(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &type semanticType
+) bool {
     var stored = copySemanticType(&type)
     if (stored.kind == .View || stored.kind == .Edit) && stored.arguments.len() == 1 {
         stored = semanticTypeArgument(&stored, 0)
     }
-    const releases = requiresSemanticDrop(&analyzer, &source, &stored)
-    var index u64 = 0
-    while index < paths.len() {
-        endSemanticPath(&analyzer, semanticPlacePathAt(&paths, index).path(), releases, span)
-        index += 1
-    }
+    requiresSemanticDrop(&analyzer, &source, &stored)
 }
 
 /// A method that edits its receiver may replace all of it.

@@ -967,6 +967,11 @@ The same rules apply to receivers (`self`, `&self`, `$self`) and closure capture
 (`capture(value, &editable, $owned)`). A loan lasts through the call or, for a closure, through the
 closure value's lexical lifetime. A compiler may shorten the lifetime when control-flow proof is
 complete but cannot make a conflicting edit or use-after-transfer valid.
+From the point where it begins, an edit capture counts as an edit of its whole binding, an editable
+loop as an edit of every element, and a loop over an iterator as an edit of the iterator. A match
+payload that reads such a place ends there, and a later use of it reports FDN2075. A loop body runs
+again, so it cannot end a payload from outside the loop (FDN2079). An index cannot replace an owner
+on the way to the sequence that it selects from (FDN2073).
 A borrowed temporary owner remains live through the outer call expression and is destroyed
 immediately after that expression completes.
 

@@ -275,6 +275,7 @@ fn analyzeSemanticFor(
     }
     var roots = semanticPlaceRoots(&analyzer, &source, loop.sequence)
     const requested loanState = .Edit if iterator || loop.editable else .View
+    var free = true
     var rootIndex u64 = 0
     while rootIndex < roots.len() {
         const local = semanticArgumentID(&roots, rootIndex)
@@ -288,9 +289,14 @@ fn analyzeSemanticFor(
                 "conflicting borrow of binding " + localName,
                 span
             )
+            free = false
         } else {
             setSemanticLoan(&analyzer.state.loanStates, local, requested)
         }
+    }
+    if free && iterator { endSemanticPlace(&analyzer, &source, loop.sequence, &base, span) }
+    if free && !iterator && loop.editable {
+        endSemanticPlaces(&analyzer, &source, loop.sequence, "[]/", &element, span)
     }
     const outstandingCount = analyzer.state.resultOutstanding.len()
     var beforeOutstanding = semanticBoolPrefix(
