@@ -226,13 +226,15 @@ fn lowerSemanticExpression(
             const left = lowerSemanticExpression(
                 &source, &model, &function, &expressionMap,
                 &statementMap, &blockMap, payload.left)
+            const statements = function.statements.len()
             const right = lowerSemanticExpression(
                 &source, &model, &function, &expressionMap,
                 &statementMap, &blockMap, payload.right)
+            const kept = lowerTextOperand(&function, left, right, statements, span)
             lowered = addFirExpression(
                 &function,
                 $firExpressionValue.Binary(firBinaryExpression {
-                left = left
+                left = kept
                 operation = lowerBinaryOperator(payload.operation)
                 right = right
             }),
