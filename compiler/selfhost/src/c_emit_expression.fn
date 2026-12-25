@@ -791,6 +791,9 @@ fn cEmitIndexExpression(
         &builder, &program, &function, &state, indexValue.base, depth)
     if base.diverges return base
     const mark = state.construction.mark()
+    if firPendingSequence(&program, &function, indexValue) {
+        state.construction.initialized(indexValue.base, base.value, 1)
+    }
     state.construction.argument(&base.cleanups, 1, false)
     var index = cEmitExpression(
         &builder, &program, &function, &state, indexValue.index, depth)
@@ -880,6 +883,7 @@ fn cEmitReplaceExpression(
         &builder, &program, &function, &state, replaceValue.value, depth)
     if value.diverges return value
     const mark = state.construction.mark()
+    state.construction.argument(&value.cleanups, 1, false)
     if firPendingReplacement(&program, &function, replaceValue, &valueType) {
         state.construction.remember($firPendingField {
             expression = replaceValue.value

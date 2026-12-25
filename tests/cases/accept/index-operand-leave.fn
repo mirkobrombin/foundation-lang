@@ -1,0 +1,82 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn size(self) i32 { 5 }
+
+    fn next(self) Guard { Guard { name = "after " + self.name } }
+}
+
+struct Row { cells [2]Guard }
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn owned() own [2]Guard { own [guard("one"), guard("two")] }
+
+fn row() Row { Row { cells = [guard("three"), guard("four")] } }
+
+fn words() own [2]String { own ["first", "second"] }
+
+// The index leaves before the element is read from its temporary.
+fn leave(stop bool, way i32) i32 {
+    if way == 0 {
+        return owned()[if stop {
+            if stop return 40
+            0
+        } else { 1 }].size()
+    }
+    if way == 1 {
+        return row().cells[if stop {
+            if stop return 41
+            0
+        } else { 1 }].size()
+    }
+    if way == 2 {
+        return [guard("five"), guard("six")][if stop {
+            if stop return 42
+            0
+        } else { 0 }].size()
+    }
+    if way == 3 {
+        print(words()[if stop {
+            if stop return 43
+            0
+        } else { 1 }])
+        return 6
+    }
+    var kept = owned()
+    const old = replace kept[if stop {
+        if stop return 44
+        0
+    } else { 1 }] with guard("seven").next()
+    old.size() + 2
+}
+
+fn looped() i32 {
+    var turn = 0
+    var sum = 0
+    while turn < 4 {
+        turn += 1
+        sum += owned()[if turn > 1 {
+            if turn == 2 continue
+            if turn == 4 break
+            0
+        } else { 1 }].size()
+        print("turn " + format.I32(turn))
+    }
+    sum
+}
+
+fn main() i32 {
+    var way = 0
+    while way < 5 {
+        print(format.I32(leave(true, way)))
+        print(format.I32(leave(false, way)))
+        way += 1
+    }
+    print(format.I32(looped()))
+    0
+}

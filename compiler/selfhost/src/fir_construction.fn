@@ -28,6 +28,18 @@ fn firPendingOperand(&function firFunction, binary firBinaryExpression) bool {
     firArgumentEdge(&function, binary.right, 0)
 }
 
+/// The element of a temporary sequence is taken after its index is known.
+/// An exit from the index has to release the whole sequence.
+fn firPendingSequence(
+    &program firProgram,
+    &function firFunction,
+    index firIndexExpression
+) bool {
+    if firIsPlaceExpression(&function, index.base) return false
+    var sequence = cExpressionTypeAt(&function, index.base)
+    firTypeRequiresDrop(&program, &sequence) && firArgumentEdge(&function, index.index, 0)
+}
+
 struct firConstruction {
     fields own arena<firPendingField> = newArena<firPendingField>()
     loopStart u64 = 0
