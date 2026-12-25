@@ -258,6 +258,23 @@ fn cEmitStructDestructureStatement(
     false
 }
 
+/// The value may leave while the place still holds what its index made.
+fn cEmitAssignedValue(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    &target cEmittedExpression,
+    value u64,
+    depth u64
+) cEmittedExpression {
+    const mark = state.construction.mark()
+    state.construction.argument(&target.cleanups, 1, false)
+    const emitted = cEmitExpression(&builder, &program, &function, &state, value, depth)
+    state.construction.complete(mark)
+    emitted
+}
+
 fn cEmitBitfieldAssignment(
     &builder text.Builder,
     &program firProgram,
@@ -272,9 +289,12 @@ fn cEmitBitfieldAssignment(
     var target = cEmitExpression(&builder, &program, &function,
         &state, assignment.target, depth)
     if target.diverges return true
-    var value = cEmitExpression(&builder, &program, &function,
-        &state, assignment.value, depth)
-    if value.diverges return true
+    var value = cEmitAssignedValue(
+        &builder, &program, &function, &state, &target, assignment.value, depth)
+    if value.diverges {
+        cEmitDiscardValue(&builder, &target, depth)
+        return true
+    }
     var result = text.Copy(value.value)
     if !firPlainStore(assignment.operation) {
         const previous = cNextTemporary(&state)
@@ -307,7 +327,8 @@ fn cEmitPackedAssignment(
     const address = cNextTemporary(&state)
     const indent = cIndent(depth)
     cWrite(&builder, indent + "void *" + address + " = &(" + target.value + ");\n")
-    var value = cEmitExpression(&builder, &program, &function, &state, assignment.value, depth)
+    var value = cEmitAssignedValue(
+        &builder, &program, &function, &state, &target, assignment.value, depth)
     if value.diverges {
         cWrite(&builder, indent + "(void)" + address + ";\n")
         return true
@@ -358,8 +379,8 @@ fn cEmitAssignmentStatement(
     const address = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " *" + address +
         " = &(" + target.value + ");\n")
-    var value = cEmitExpression(&builder, &program, &function,
-        &state, assignment.value, depth)
+    var value = cEmitAssignedValue(
+        &builder, &program, &function, &state, &target, assignment.value, depth)
     if value.diverges {
         cWrite(&builder, cIndent(depth) + "(void)" + address + ";\n")
         return true

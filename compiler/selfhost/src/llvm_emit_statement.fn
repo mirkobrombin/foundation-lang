@@ -378,8 +378,11 @@ fn llvmEmitBitfieldAssignment(
     var structure = copySemanticType(&target.structure)
     const fieldAddress = llvmStructFieldAddress(&builder, &program, &state,
         address, &structure, field)
+    const mark = state.construction.mark()
+    state.construction.argument(&base.cleanups, 1, false)
     var value = llvmEmitExpression(&builder, &module, &program,
         &function, &state, assignment.value)
+    state.construction.complete(mark)
     if value.diverges return true
     const emitted = llvmEnsureValue(&program, &builder, &state, &value)
     var result = text.Copy(emitted)
@@ -418,6 +421,9 @@ fn llvmEmitAssignment(
     const address = llvmEnsureAddress(&program, &builder, &state, &target)
     const reuse = state.ownerReplacement.enabled && state.ownerReplacement.second == "" &&
         state.ownerReplacement.replacement == assignment.value
+    // The value may leave while the place still holds what its index made.
+    const mark = state.construction.mark()
+    state.construction.argument(&target.cleanups, 1, false)
     var value = if reuse {
         const slot = "" + state.ownerReplacement.first
         llvmEmitOwnerCallInSlot(&builder, &module, &program, &function, &state,
@@ -425,6 +431,7 @@ fn llvmEmitAssignment(
     } else {
         llvmEmitExpression(&builder, &module, &program, &function, &state, assignment.value)
     }
+    state.construction.complete(mark)
     if value.diverges return true
     const emitted = llvmEnsureValue(&program, &builder, &state, &value)
     var targetType = llvmExpressionTypeAt(&function, assignment.target)
