@@ -398,6 +398,7 @@ scaled text
 scaled
 ")
 check_native_kinds(callbackkinds "112.75\n42\n")
+check_native_kinds(bareblocking "")
 check_native_kinds(pointerfactory "made here\nscaled\n")
 check_native_kinds(callbacktext "it is really big and scaled\nit is really small\n")
 check_native_kinds(rawoffset "")
