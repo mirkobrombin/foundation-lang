@@ -46,6 +46,20 @@ fn readVectorArguments(&syntax typeSyntax) vectorArguments {
     vectorArguments { structName = structName sized = sized integer = integer }
 }
 
+// The spelling of a linked struct name that stands for a vector, or empty.
+fn vectorSpelling(name String) String {
+    if name == "std.simd.F64x4" return "Vector<f64, 4>"
+    if name == "std.simd.I64x4" return "Vector<i64, 4>"
+    ""
+}
+
+// The name that source gives a linked type, without its package.
+fn displayTypeName(name String) String {
+    const vector = vectorSpelling(name)
+    if !text.IsEmpty(vector) return vector
+    metadataShortName(name)
+}
+
 fn projectImportsPackage(
     &aliases arena<projectImportAlias>,
     packageName String
