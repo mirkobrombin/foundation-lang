@@ -470,6 +470,7 @@ fn semanticNameType(
         Some(local): {
             setSemanticExpressionLocal(&analyzer, expression, local)
             var type = semanticLocalType(&analyzer, local)
+            const borrows = type.kind == .View || type.kind == .Edit
             var readTarget = semanticLocalReadBinding(&analyzer, local)
             match semanticParameterLocal(&analyzer, local) {
                 None: {}
@@ -492,6 +493,14 @@ fn semanticNameType(
                     type = target
                     setSemanticExpressionRead(&analyzer, expression, true)
                 }
+            }
+            if borrows && semanticMoveAt(&analyzer.state.moveStates, local) != .Available {
+                analyzer.diagnostics.reportError(
+                    "FDN2075",
+                    "binding " + name.name + " reads a place that was replaced",
+                    span
+                )
+                return type
             }
             if semanticLoanAt(
                 &analyzer.state.loanStates, local) == .Edit {
@@ -807,11 +816,18 @@ fn semanticPlaceNameLocal(
     }
 }
 
-fn semanticPlaceRootLocal(
+/// One step from a place towards its root: the binding that it names, or the place around it.
+struct semanticPlaceStep {
+    local Option<u64>
+    base Option<u64>
+    segment String
+}
+
+fn semanticPlaceStepAt(
     &analyzer semanticAnalyzer,
     &source program,
     expression u64
-) Option<u64> {
+) semanticPlaceStep {
     const selected = source.expressions.take(expression)
     const node = match selected {
         None: panic("expression slot is empty")
@@ -820,6 +836,7 @@ fn semanticPlaceRootLocal(
     const expressionNode { value span } = node
     var next Option<u64> = .None
     var direct Option<u64> = .None
+    var segment = ""
     const restored = match value {
         Name(payload): {
             direct = semanticPlaceNameLocal(
@@ -830,13 +847,14 @@ fn semanticPlaceRootLocal(
             if !payload.invoked {
                 match payload.base {
                     None: {}
-                    Some(base): { next = .Some(base) }
+                    Some(base): { next = .Some(base) segment = payload.member + "/" }
                 }
             }
             expressionValue.Member(payload)
         }
         Index(payload): {
             next = .Some(payload.base)
+            segment = "[]/"
             expressionValue.Index(payload)
         }
         Unary(payload): {
@@ -863,11 +881,20 @@ fn semanticPlaceRootLocal(
     source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
-    match direct {
+    semanticPlaceStep { local = direct base = next segment = segment }
+}
+
+fn semanticPlaceRootLocal(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) Option<u64> {
+    const step = semanticPlaceStepAt(&analyzer, &source, expression)
+    match step.local {
         Some(local): .Some(local)
-        None: match next {
+        None: match step.base {
             None: .None
-            Some(value): semanticPlaceRootLocal(&analyzer, &source, value)
+            Some(base): semanticPlaceRootLocal(&analyzer, &source, base)
         }
     }
 }
@@ -1365,6 +1392,7 @@ fn analyzeSemanticIndex(
 ) semanticType {
     var base = analyzeSemanticExpressionWithoutExpected(
         &analyzer, &source, index.base, .Inspect)
+    const opened = openSemanticIndex(&analyzer, &source, index.base)
     var expectedIndex = usizeSemanticType()
     var actualIndex = analyzeSemanticExpression(
         &analyzer,
@@ -1373,6 +1401,7 @@ fn analyzeSemanticIndex(
         expectedSemanticType(&expectedIndex),
         .Inspect
     )
+    closeSemanticIndex(&analyzer, opened, span)
     requireSameSemanticType(
         &analyzer,
         &source,

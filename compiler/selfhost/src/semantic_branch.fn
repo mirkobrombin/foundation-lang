@@ -479,6 +479,7 @@ fn analyzeSemanticMatch(
     const borrowed = (value.kind == .View || value.kind == .Edit) &&
         value.arguments.len() == 1
     if borrowed { matchedType = semanticTypeArgument(&value, 0) }
+    const heldCount = analyzer.state.heldPlaces.len()
     if matchedType.kind != .EnumValue ||
         matchedType.declaration >= source.enums.len() {
         analyzer.diagnostics.reportError(
@@ -672,6 +673,10 @@ fn analyzeSemanticMatch(
                         )
                         setSemanticLocalReadBinding(
                             &analyzer, local, readBinding)
+                        if readBinding {
+                            holdSemanticPlace(
+                                &analyzer, &source, matchValue.value, local, false)
+                        }
                         binding = .Some(local)
                     } else {
                         if patternPresent {
@@ -805,6 +810,7 @@ fn analyzeSemanticMatch(
                 }
             }
         }
+        analyzer.state.heldPlaces.truncate(heldCount)
         const scopeIndex = analyzer.state.scopes.len() - 1
         const terminates = blockTerminates || armType.kind == .Never
         if terminates { armType = neverSemanticType() }

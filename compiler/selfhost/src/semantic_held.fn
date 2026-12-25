@@ -1,0 +1,290 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+/// A binding that reads a place for as long as it is in scope: the payload of a match on a
+/// borrowed value, the element of a loop, or the sequence that a loop goes over.
+struct semanticHeldPlace {
+    path String
+    local u64
+    sequence bool
+    // An indexed place has no binding, only its root. This says that the index ended it.
+    indexed bool = false
+    ended bool = false
+}
+
+/// What the root of an indexed place was before its index ran.
+struct semanticOpenIndex {
+    root Option<u64>
+    move moveState
+    held Option<u64>
+}
+
+/// What the jumps of a loop do to the bindings around it.
+struct semanticLoopFrame {
+    // The moves at the start of a turn. A turn that goes on must leave them the same.
+    before moveTable
+    // The moves of every break so far.
+    exits moveTable
+    exited bool
+}
+
+/// The place an expression names, as the root binding and the fields after it. A place lies in
+/// another one when its path starts with the path of that one.
+fn semanticPlacePath(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) Option<String> {
+    const step = semanticPlaceStepAt(&analyzer, &source, expression)
+    match step.local {
+        Some(local): { return .Some(format.U64(local) + "/") }
+        None: {}
+    }
+    const base = step.base else { return .None }
+    match semanticPlacePath(&analyzer, &source, base) {
+        None: .None
+        Some(path): .Some(path + step.segment)
+    }
+}
+
+fn holdSemanticPath(&analyzer semanticAnalyzer, path String, local u64, sequence bool) void {
+    discard analyzer.state.heldPlaces.add(semanticHeldPlace {
+        path = text.Copy(path)
+        local = local
+        sequence = sequence
+    })
+}
+
+/// Holds the place an expression names, or an element of it, while a binding reads it.
+fn holdSemanticPlace(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    local u64,
+    element bool
+) void {
+    const path = semanticPlacePath(&analyzer, &source, expression) else { return }
+    holdSemanticPath(&analyzer, if element { path + "[]/" } else { path }, local, false)
+}
+
+/// Opens an indexed place. Its index runs after the place is found, so it must leave it there.
+fn openSemanticIndex(
+    &analyzer semanticAnalyzer,
+    &source program,
+    base u64
+) semanticOpenIndex {
+    const none = semanticOpenIndex { root = .None move = .Available held = .None }
+    const root = semanticPlaceRootLocal(&analyzer, &source, base) else { return none }
+    const path = semanticPlacePath(&analyzer, &source, base) else { return none }
+    const held = analyzer.state.heldPlaces.add(semanticHeldPlace {
+        path = path
+        local = root
+        sequence = true
+        indexed = true
+    })
+    semanticOpenIndex {
+        root = .Some(root)
+        move = semanticMoveAt(&analyzer.state.moveStates, root)
+        held = .Some(held)
+    }
+}
+
+fn closeSemanticIndex(
+    &analyzer semanticAnalyzer,
+    opened semanticOpenIndex,
+    span sourceSpan
+) void {
+    const root = opened.root else { return }
+    const held = opened.held else { return }
+    const place = match analyzer.state.heldPlaces.take(held) {
+        None: panic("held place slot is empty")
+        Some(place): place
+    }
+    const ended = place.ended
+    analyzer.state.heldPlaces.restore(held, $place)
+    analyzer.state.heldPlaces.truncate(held)
+    const name = semanticLocalName(&analyzer, root)
+    if semanticMoveAt(&analyzer.state.moveStates, root) != opened.move {
+        analyzer.diagnostics.reportError(
+            "FDN2067", "index cannot move the binding it reads " + name, span)
+        return
+    }
+    if ended {
+        analyzer.diagnostics.reportError(
+            "FDN2073", "index cannot edit the place it reads in " + name, span)
+    }
+}
+
+/// Ends the bindings that read a place which gets another value.
+fn endSemanticPlace(
+    &analyzer semanticAnalyzer,
+    &source program,
+    target u64,
+    &type semanticType,
+    span sourceSpan
+) void {
+    if analyzer.state.heldPlaces.len() == 0 return
+    const path = semanticPlacePath(&analyzer, &source, target) else { return }
+    const releases = requiresSemanticDrop(&analyzer, &source, &type)
+    endSemanticPath(&analyzer, path, releases, span)
+}
+
+/// A method that edits its receiver may replace all of it.
+fn endSemanticReceiver(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &member memberExpression,
+    &type semanticType,
+    span sourceSpan
+) void {
+    match member.base {
+        None: {}
+        Some(base): { endSemanticPlace(&analyzer, &source, base, &type, span) }
+    }
+}
+
+/// Lends a held binding to the call that gets it as an argument.
+fn lendSemanticHeld(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) void {
+    if analyzer.state.heldPlaces.len() == 0 return
+    const local = semanticPlaceRootLocal(&analyzer, &source, expression) else { return }
+    var index u64 = 0
+    while index < analyzer.state.heldPlaces.len() {
+        const held = match analyzer.state.heldPlaces.take(index) {
+            None: panic("held place slot is empty")
+            Some(held): held
+        }
+        const found = !held.indexed && held.local == local
+        analyzer.state.heldPlaces.restore(index, $held)
+        if found && semanticLoanAt(&analyzer.state.loanStates, local) == .None {
+            setSemanticLoan(&analyzer.state.loanStates, local, .View)
+        }
+        index += 1
+    }
+}
+
+fn endSemanticPath(
+    &analyzer semanticAnalyzer,
+    path String,
+    releases bool,
+    span sourceSpan
+) void {
+    var index u64 = 0
+    while index < analyzer.state.heldPlaces.len() {
+        var held = match analyzer.state.heldPlaces.take(index) {
+            None: panic("held place slot is empty")
+            Some(held): held
+        }
+        const local = held.local
+        const sequence = held.sequence
+        const indexed = held.indexed
+        const covered = text.StartsWith(held.path, path)
+        const inside = text.StartsWith(path, held.path)
+        if indexed && covered && releases { held.ended = true }
+        analyzer.state.heldPlaces.restore(index, $held)
+        // A loop reads its elements in place, so only released storage ends the sequence.
+        const ended = if sequence { covered && releases } else {
+            covered || (inside && releases)
+        }
+        if ended && !indexed && semanticMoveAt(&analyzer.state.moveStates, local) != .Moved {
+            if semanticLoanAt(&analyzer.state.loanStates, local) != .None {
+                analyzer.diagnostics.reportError(
+                    "FDN2073",
+                    "binding " + semanticLocalName(&analyzer, local) +
+                    " still reads the place that is edited",
+                    span
+                )
+            }
+            setSemanticMove(&analyzer.state.moveStates, local, .Moved)
+            if !sequence { endSemanticPath(&analyzer, format.U64(local) + "/", true, span) }
+        }
+        index += 1
+    }
+}
+
+fn pushSemanticLoop(&analyzer semanticAnalyzer, scope u64, &before moveTable) void {
+    const count = before.len()
+    discard analyzer.state.loopScopeBases.add(scope)
+    discard analyzer.state.loopFrames.add(semanticLoopFrame {
+        before = semanticMovePrefix(&before, count)
+        exits = newMoveTable()
+        exited = false
+    })
+}
+
+fn popSemanticLoop(&analyzer semanticAnalyzer) semanticLoopFrame {
+    const last = analyzer.state.loopFrames.len() - 1
+    const frame = match analyzer.state.loopFrames.take(last) {
+        None: panic("loop frame slot is empty")
+        Some(frame): frame
+    }
+    analyzer.state.loopFrames.truncate(last)
+    analyzer.state.loopScopeBases.truncate(last)
+    frame
+}
+
+/// Adds the moves of the breaks to the moves of a loop that ran to its end.
+fn mergeSemanticLoopExits(&analyzer semanticAnalyzer, &frame semanticLoopFrame, count u64) void {
+    if !frame.exited return
+    var index u64 = 0
+    while index < count && index < frame.exits.len() {
+        const ended = semanticMoveAt(&analyzer.state.moveStates, index)
+        const left = semanticMoveAt(&frame.exits, index)
+        setSemanticMove(&analyzer.state.moveStates, index, mergeSemanticMove(ended, left))
+        index += 1
+    }
+}
+
+fn recordSemanticBreak(&analyzer semanticAnalyzer) void {
+    const last = analyzer.state.loopFrames.len() - 1
+    var frame = match analyzer.state.loopFrames.take(last) {
+        None: panic("loop frame slot is empty")
+        Some(frame): frame
+    }
+    const count = frame.before.len()
+    var moves = semanticMovePrefix(&analyzer.state.moveStates, count)
+    if frame.exited {
+        var index u64 = 0
+        while index < count {
+            const earlier = semanticMoveAt(&frame.exits, index)
+            const current = semanticMoveAt(&moves, index)
+            setSemanticMove(&moves, index, mergeSemanticMove(earlier, current))
+            index += 1
+        }
+    }
+    frame.exits = moves
+    frame.exited = true
+    analyzer.state.loopFrames.restore(last, $frame)
+}
+
+fn checkSemanticContinue(&analyzer semanticAnalyzer, span sourceSpan) void {
+    const last = analyzer.state.loopFrames.len() - 1
+    var frame = match analyzer.state.loopFrames.take(last) {
+        None: panic("loop frame slot is empty")
+        Some(frame): frame
+    }
+    var index u64 = 0
+    while index < frame.before.len() {
+        const before = semanticMoveAt(&frame.before, index)
+        if before != semanticMoveAt(&analyzer.state.moveStates, index) {
+            reportSemanticLoopMove(&analyzer, index, span)
+        }
+        index += 1
+    }
+    analyzer.state.loopFrames.restore(last, $frame)
+}
+
+fn reportSemanticLoopMove(&analyzer semanticAnalyzer, local u64, span sourceSpan) void {
+    const name = semanticLocalName(&analyzer, local)
+    const message = if text.StartsWith(name, "$forSequence") {
+        "loop body cannot replace the sequence of its loop"
+    } else {
+        "loop body cannot leave binding " + name + " moved"
+    }
+    analyzer.diagnostics.reportError("FDN2079", $message, span)
+}

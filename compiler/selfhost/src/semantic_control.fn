@@ -98,11 +98,10 @@ fn analyzeSemanticWhile(
     var beforeMoves = semanticMovePrefix(&analyzer.state.moveStates, count)
     const jumpsBefore = analyzer.state.loopJumps
     const loopScopeBase = analyzer.state.scopes.len()
-    discard analyzer.state.loopScopeBases.add(loopScopeBase)
+    pushSemanticLoop(&analyzer, loopScopeBase, &movesBeforeCondition)
     const bodyReturns = analyzeSemanticBlock(
         &analyzer, &source, loop.body, true)
-    const loopDepth = analyzer.state.loopScopeBases.len()
-    analyzer.state.loopScopeBases.truncate(loopDepth - 1)
+    var frame = popSemanticLoop(&analyzer)
     const hasJump = analyzer.state.loopJumps != jumpsBefore
     const branchOutstandingCount = beforeOutstanding.len()
     var bodyOutstanding = semanticBoolPrefix(
@@ -122,19 +121,19 @@ fn analyzeSemanticWhile(
     while index < count {
         const before = semanticMoveAt(&beforeMoves, index)
         const after = semanticMoveAt(&bodyMoves, index)
-        if (!bodyReturns || hasJump) && before != after {
-            const localName = semanticLocalName(&analyzer, index)
-            analyzer.diagnostics.reportError(
-                "FDN2079",
-                "loop body cannot leave binding " + localName + " moved",
-                span
-            )
+        // The next turn runs the condition again, so the body restores what the condition moved.
+        const changed = if bodyReturns { hasJump && before != after } else {
+            after != semanticMoveAt(&movesBeforeCondition, index)
+        }
+        if changed {
+            reportSemanticLoopMove(&analyzer, index, span)
             setSemanticMove(&analyzer.state.moveStates, index, .MaybeMoved)
         } else {
             setSemanticMove(&analyzer.state.moveStates, index, before)
         }
         index += 1
     }
+    mergeSemanticLoopExits(&analyzer, &frame, count)
     false
 }
 
@@ -157,6 +156,11 @@ fn analyzeSemanticLoopJump(
             "FDN2200", keyword + " is only available inside a loop", span)
         Some(scope): {
             analyzer.state.loopJumps += 1
+            if keyword == "break" {
+                recordSemanticBreak(&analyzer)
+            } else {
+                checkSemanticContinue(&analyzer, span)
+            }
             const drops = semanticActiveDropsFrom(&analyzer, &source, scope)
             setSemanticStatementDrops(&analyzer, statement, $drops)
         }
@@ -326,6 +330,10 @@ fn analyzeSemanticFor(
         ownsSequence,
         span
     )
+    const heldCount = analyzer.state.heldPlaces.len()
+    const place = semanticPlacePath(&analyzer, &source, loop.sequence)
+    const turnLocals = analyzer.state.moveStates.len()
+    var turnMoves = semanticMovePrefix(&analyzer.state.moveStates, turnLocals)
     pushSemanticScope(&analyzer.state)
     var indexName = "$forIndex" + suffix
     var copiedIndex = semanticOptionalStringCopy(loop.indexBinding)
@@ -356,15 +364,24 @@ fn analyzeSemanticFor(
         span
     )
     setSemanticLocalReadBinding(&analyzer, valueLocal, readBinding)
+    match place {
+        None: {}
+        Some(path): { holdSemanticPath(&analyzer, path, sequenceStorage, true) }
+    }
+    if readBinding { holdSemanticPlace(&analyzer, &source, loop.sequence, valueLocal, true) }
     const jumpsBefore = analyzer.state.loopJumps
-    discard analyzer.state.loopScopeBases.add(persistentScope + 1)
+    pushSemanticLoop(&analyzer, persistentScope + 1, &turnMoves)
     const bodyReturns = analyzeSemanticBlock(&analyzer, &source, loop.body, false)
-    const loopDepth = analyzer.state.loopScopeBases.len()
-    analyzer.state.loopScopeBases.truncate(loopDepth - 1)
+    var frame = popSemanticLoop(&analyzer)
     const hasJump = analyzer.state.loopJumps != jumpsBefore
     var bodyOutstanding = semanticBoolPrefix(
         &analyzer.state.resultOutstanding, beforeOutstanding.len())
     var bodyMoves = semanticMovePrefix(&analyzer.state.moveStates, outerLocals)
+    analyzer.state.heldPlaces.truncate(heldCount)
+    if !bodyReturns &&
+        semanticMoveAt(&analyzer.state.moveStates, sequenceStorage) != .Available {
+        reportSemanticLoopMove(&analyzer, sequenceStorage, span)
+    }
     const innerScope = analyzer.state.scopes.len() - 1
     reportSemanticScopeAt(&analyzer, innerScope)
     popSemanticScope(&analyzer.state)
@@ -388,12 +405,7 @@ fn analyzeSemanticFor(
         const after = semanticMoveAt(&bodyMoves, local)
         const changed = before != after
         if (!bodyReturns || hasJump) && changed {
-            analyzer.diagnostics.reportError(
-                "FDN2079",
-                "loop body cannot leave binding " + semanticLocalName(&analyzer, local) +
-                " moved",
-                span
-            )
+            reportSemanticLoopMove(&analyzer, local, span)
         }
         if (bodyReturns && !hasJump) || !changed {
             discard loopMoves.add(before)
@@ -403,6 +415,7 @@ fn analyzeSemanticFor(
         local += 1
     }
     restoreSemanticMoves(&analyzer.state.moveStates, &loopMoves)
+    mergeSemanticLoopExits(&analyzer, &frame, outerLocals)
     restoreSemanticLoans(&analyzer.state.loanStates, &loansBefore)
     setSemanticForTarget(
         &analyzer,

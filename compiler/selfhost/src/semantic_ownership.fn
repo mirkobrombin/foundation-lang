@@ -326,6 +326,9 @@ fn analyzeSemanticOwnership(
         if !conflicting && (requested == .Edit || current == .None) {
             setSemanticLoan(&analyzer.state.loanStates, localID, requested)
         }
+        if requested == .Edit {
+            endSemanticPlace(&analyzer, &source, ownership.operand, &target, span)
+        }
     }
     var targetLocal Option<u64> = .Some(localID) if hasLocal else .None
     setSemanticOwnershipTarget(
@@ -610,6 +613,7 @@ fn analyzeSemanticReplace(
     }
     requireSameSemanticType(
         &analyzer, &source, &target, &value, span, "replacement")
+    endSemanticPlace(&analyzer, &source, replacement.target, &target, span)
     if consumedDestination {
         analyzer.diagnostics.reportError(
             "FDN2136", "replacement value consumes its destination", span)
