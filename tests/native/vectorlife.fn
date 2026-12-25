@@ -296,10 +296,13 @@ fn captured() bool {
 task waiting(start simd.F64x4, shift f64) simd.F64x4 {
     const before = start.Add(simd.F64x4.Splat(shift))
     const mask = before.Less(start)
+    const cells = start.ToI64().ToArray()
+    const factor = simd.F64x4.Splat(shift)
     const count = magnitude(-17)
     const after = before.Multiply(simd.F64x4.Splat(f64.From(count)))
     const again = magnitude(-2)
-    if mask.Any() || again != 2 return start
+    if mask.Any() || again != 2 || cells[3] - cells[0] != 3 return start
+    if factor.Subtract(simd.F64x4.Splat(shift)).NotEqual(simd.F64x4.Splat(0.0)).Any() return start
     after.Subtract(before)
 }
 
@@ -417,6 +420,174 @@ fn turned() bool {
     holds(a.Shuffle(b, 7, 0, 5, 5), [7.0, 0.0, 5.0, 5.0])
 }
 
+fn place(cell i64) usize {
+    const converted = usize.From(cell) else {
+        return 7
+    }
+    converted
+}
+
+// The lanes of a vector pick numbers from a table.
+fn looked() bool {
+    const heights [8]f64 = [3.0, 1.0, 4.0, 1.5, 9.0, 2.0, 6.0, 5.0]
+    const half = simd.F64x4.Splat(number(0.5))
+    const step = simd.F64x4.Splat(number(0.75))
+    var at = row(0.25)
+    var sum = simd.F64x4.Splat(0.0)
+    var round = 0
+    while round < 5 {
+        const cells = at.ToI64().ToArray()
+        const high = simd.F64x4.Of(
+            heights[place(cells[0])],
+            heights[place(cells[1])],
+            heights[place(cells[2])],
+            heights[place(cells[3])]
+        )
+        var more = 0
+        while more < 2 {
+            sum = sum.Multiply(half).Add(high)
+            more += 1
+        }
+        at = at.Add(step)
+        round += 1
+    }
+    holds(sum, [3.884765625, 14.537109375, 6.57421875, 10.8134765625])
+}
+
+// The limits of an integer in every lane, and zeros of both signs.
+fn cut(turn i32) bool {
+    const limit = number(2147483647.0)
+    const zero = number(0.0)
+    var given = simd.F64x4.Of(limit + 0.9, -limit - 1.9, number(-7.9), -zero)
+    if turn == 1 {
+        given = given.Shuffle(given, 3, 0, 1, 2)
+    }
+    if turn == 2 {
+        given = given.Shuffle(given, 2, 3, 0, 1)
+    }
+    const cells = given.ToI64().ToArray()
+    if turn == 1 return cells[1] == 2147483647 && cells[2] == -2147483648 && cells[3] == -7 &&
+        cells[0] == 0
+    if turn == 2 return cells[2] == 2147483647 && cells[3] == -2147483648 && cells[0] == -7 &&
+        cells[1] == 0
+    cells[0] == 2147483647 && cells[1] == -2147483648 && cells[2] == -7 && cells[3] == 0
+}
+
+fn weighed(cells [4]i64) i64 {
+    var sum i64 = 0
+    var i usize = 0
+    while i < 4 {
+        sum = sum * 10 + cells[i]
+        i += 1
+    }
+    sum
+}
+
+// An array of lanes that something reads by a number of its own, copies or takes.
+fn given() bool {
+    const cells = row(1.0).ToI64().ToArray()
+    if weighed(cells) != 1234 return false
+    const more = row(-5.5).ToI64().ToArray()
+    const copy = more
+    const three = number(3.0)
+    if copy[0] != -5 || copy[3] != -2 || more[1] != -4 || three != 3.0 return false
+    var changed = row(2.0).ToI64().ToArray()
+    changed[2] = changed[0] * changed[3]
+    changed[0] = 9
+    weighed(changed) == 9405
+}
+
+// A number and the vector that repeats it can share a register, but not while one of them
+// changes, and not across a call.
+fn repeated() bool {
+    const factor = number(1.5)
+    var low = number(0.5)
+    var sum = row(0.0)
+    const factors = simd.F64x4.Splat(factor)
+    const lows = simd.F64x4.Splat(low)
+    var whole = factor
+    var round = 0
+    while round < 4 {
+        sum = sum.Multiply(factors).Add(simd.F64x4.Splat(whole)).Add(lows)
+        whole = whole * factor + 1.0
+        low = low * 2.0
+        round += 1
+    }
+    if low != 8.0 || !holds(sum, [35.0625, 40.125, 45.1875, 50.25]) return false
+    const kept = whole - factor
+    const all = simd.F64x4.Splat(kept)
+    const other = number(kept + 1.0)
+    const twice = all.Add(simd.F64x4.Splat(other))
+    if other - kept != 1.0 return false
+    holds(twice, [29.4375, 29.4375, 29.4375, 29.4375])
+}
+
+// A number lives on while the vector that began with it changes.
+fn grown() bool {
+    const start = number(1.0)
+    var all = simd.F64x4.Splat(start)
+    var sum = 0.0
+    var round = 0
+    while round < 4 {
+        all = all.Add(all)
+        sum = sum * 3.0 + start
+        round += 1
+    }
+    sum == 40.0 && holds(all, [16.0, 16.0, 16.0, 16.0])
+}
+
+// Between equal numbers and numbers without an order the right one counts, also when the
+// left one waits in the frame, as it does here with a call before every use.
+fn tied() bool {
+    const zero = number(0.0)
+    const a = simd.F64x4.Of(-zero, zero, zero / zero, number(1.0))
+    const one = simd.F64x4.Splat(1.0)
+    var round = 0
+    while round < 3 {
+        const first = number(0.0)
+        const b = simd.F64x4.Of(first, -first, first + 2.0, first / first)
+        const low = one.Divide(a.Min(b)).ToArray()
+        if low[0] != 1.0 / first || low[1] != 1.0 / -first || low[2] != 0.5 return false
+        if low[3] == low[3] return false
+        const second = number(0.0)
+        const c = simd.F64x4.Of(second, -second, second + 2.0, second / second)
+        const high = one.Divide(a.Max(c)).ToArray()
+        if high[0] != 1.0 / second || high[1] != 1.0 / -second || high[2] != 0.5 return false
+        if high[3] == high[3] return false
+        round += 1
+    }
+    true
+}
+
+// Every mask, its lanes and the first of them, which is an index too.
+fn masked() bool {
+    const places [5]i32 = [10, 11, 12, 13, 14]
+    var bits = 0
+    while bits < 16 {
+        const lanes = [bits & 1, bits & 2, bits & 4, bits & 8]
+        const mask = simd.F64x4.Of(
+            number(f64.From(lanes[0])),
+            number(f64.From(lanes[1])),
+            number(f64.From(lanes[2])),
+            number(f64.From(lanes[3]))
+        ).Greater(simd.F64x4.Splat(0.5))
+        var count usize = 0
+        var first usize = 4
+        var i usize = 4
+        while i > 0 {
+            i -= 1
+            if lanes[i] != 0 {
+                count += 1
+                first = i
+            }
+        }
+        if mask.Count() != count || mask.First() != first return false
+        if places[mask.First()] != places[first] return false
+        bits += 1
+    }
+    true
+}
+
 // The number of the first case that fails, or 0.
 fn lived() i32 {
     if !across() return 1
@@ -442,10 +613,24 @@ fn counted() i32 {
     0
 }
 
+fn looser() i32 {
+    if !looked() return 16
+    if !cut(0) || !cut(1) || !cut(2) return 17
+    if !given() return 18
+    if !repeated() return 19
+    if !grown() return 20
+    if !tied() return 21
+    if !masked() return 22
+    0
+}
+
 fn main() i32 {
     var failed = lived()
     if failed == 0 {
         failed = counted()
+    }
+    if failed == 0 {
+        failed = looser()
     }
     if failed == 0 {
         print("ok")

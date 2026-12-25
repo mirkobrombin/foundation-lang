@@ -154,6 +154,15 @@ test "x86-64 vectors match the GNU assembler" {
     const spread = irVex { opcode = 0x19 map = 2 prefix = 0x66 full = true }
     // vbroadcastsd ymm3,xmm9
     expect(x64Vex(spread, 3, 0, 9) == "c4c27d19d9")
+    // vcvttpd2dq xmm9,ymm4
+    expect(x64Vex(irVex { opcode = 0xe6 prefix = 0x66 full = true }, 9, 0, 4) == "c57de6cc")
+    // vpabsd xmm3,xmm10
+    expect(x64Vex(irVex { opcode = 0x1e map = 2 prefix = 0x66 }, 3, 0, 10) == "c4c2791eda")
+    // vmovmskps r9d,xmm3
+    expect(x64Vex(irVex { opcode = 0x50 }, 9, 0, 3) == "c57850cb")
+    // vpmovsxdq ymm2,xmm12
+    const widen = irVex { opcode = 0x25 map = 2 prefix = 0x66 full = true }
+    expect(x64Vex(widen, 2, 0, 12) == "c4c27d25d4")
     const factor = irVex { opcode = 0x59 prefix = 0x66 full = true }
     const row = irLocation { base = 0 index = 9 scale = 8 displacement = 64 }
     // vmulpd ymm8,ymm1,YMMWORD PTR [rax+r9*8+64]
