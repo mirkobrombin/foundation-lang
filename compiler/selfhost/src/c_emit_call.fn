@@ -612,11 +612,12 @@ fn cEmitCallExpression(
     while index < call.arguments.len() {
         const argument = cU64At(&call.arguments, index)
         if firExpressionDiverges(&program, &function, state.function, argument) {
+            const result = cEmitExpression(
+                &builder, &program, &function, &state, argument, depth)
             state.construction.complete(mark)
             cEmitArgumentCleanups(
                 &builder, &program, &state, &emittedArguments, depth)
-            return cEmitExpression(
-                &builder, &program, &function, &state, argument, depth)
+            return result
         }
         var emitted = cEmitExpression(
             &builder, &program, &function, &state, argument, depth)
