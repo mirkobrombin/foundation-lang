@@ -903,6 +903,8 @@ check_status(0 "${WORK}/program")
 check_evaluation(rawcopy "ok\n")
 check_evaluation(layoutquery "ok\n")
 check_evaluation(pointerops "ok\n")
+check_evaluation(lateread
+    "sum 111 11\ncall 1121 21\nlist 21 31\npair 31 41\ntarget 5 9\nmoved 506 9\nstep 12 9\n")
 check_evaluation(unsafescope "")
 check_evaluation(indexcheck "")
 check_evaluation(guardframe "")
