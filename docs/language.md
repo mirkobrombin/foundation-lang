@@ -1313,7 +1313,9 @@ chooses the first
 ready branch in source order. A timeout branch is eligible only when no operation completed before
 its duration. Literal durations use `seconds`, `milliseconds`, `microseconds`, or `nanoseconds`.
 A dynamic timeout expression has type `u64` and carries nanoseconds. Its value is evaluated once,
-and deadline addition saturates instead of wrapping. Source-order priority is deterministic; fair
+after the operands of every operation, and deadline addition saturates instead of wrapping. The
+`select` reads the channel ends of its operations last, so neither the message of a later operation
+nor the timeout can take or replace one of them. Source-order priority is deterministic; fair
 scheduling is an explicit higher-level policy.
 
 The transport is synchronized across pool workers. A remote channel operation posts its wake to

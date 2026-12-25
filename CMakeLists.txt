@@ -11080,6 +11080,7 @@ if(BUILD_TESTING)
             "match-guard-edit;FDN2073"
             "text-operand-edited;FDN2073"
             "argument-owner-replaced;FDN2073"
+            "select-part-moved;FDN2065"
             "array-loan-length;FDN2011")
         list(GET owned_place_case 0 owned_place_name)
         list(GET owned_place_case 1 owned_place_code)

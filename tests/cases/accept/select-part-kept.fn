@@ -1,0 +1,70 @@
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+}
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn patience(kept Sender<Guard>, n u64) u64 { n }
+
+fn closed($gone Sender<Guard>) u64 { discard gone 1000000000 }
+
+// The duration may read a channel end of an operation, and operations may share one.
+task shared() i32 {
+    const Channel { sender receiver } = channel<Guard>(1)
+    select {
+        sender.send(guard("first")): print("first")
+        sender.send(guard("second")): print("second")
+        timeout patience(sender, 1000000000): { print("late") }
+        else error: { discard error }
+    }
+    discard receiver
+    1
+}
+
+task other() i32 {
+    const Channel { sender receiver } = channel<Guard>(1)
+    const Channel { sender as spare receiver as side } = channel<Guard>(1)
+    select {
+        sender.send(guard("other")): print("other")
+        timeout closed($spare): { print("late") }
+        else error: { discard error }
+    }
+    discard receiver
+    discard side
+    2
+}
+
+// An arm runs when the select is over.
+task arms() i32 {
+    const Channel { sender receiver } = channel<Guard>(1)
+    const Channel { sender as spare receiver as side } = channel<Guard>(1)
+    var out = sender
+    var turn = 0
+    while turn < 2 {
+        turn += 1
+        select {
+            out.send(guard("turn")): { out = spare.clone() }
+            timeout closed(out.clone()): { print("late") }
+            else error: { discard error }
+        }
+    }
+    discard receiver
+    const got = side.receive()
+    match got {
+        Ok(found): print("got " + found.name)
+        Err(error): { discard error }
+    }
+    3
+}
+
+fn main() i32 {
+    const one = spawn shared()
+    const first = $one.wait()
+    const two = spawn other()
+    const second = $two.wait()
+    const three = spawn arms()
+    const third = $three.wait()
+    if first + second + third == 6 { 0 } else { 1 }
+}

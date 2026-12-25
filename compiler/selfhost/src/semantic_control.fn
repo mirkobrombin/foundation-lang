@@ -445,6 +445,7 @@ fn analyzeSemanticFor(
 struct semanticSelectOperationInfo {
     present bool
     send bool
+    endpoint u64 = 0
 }
 
 struct semanticSelectArmAnalysis {
@@ -482,8 +483,18 @@ fn semanticSelectOperationAt(
             const send = target.kind == .Send
             var restored Option<channelOperationTarget> = .Some(target)
             analyzer.model.channelOperationTargets.restore(expression, $restored)
-            semanticSelectOperationInfo { present = true send = send }
+            semanticSelectOperationInfo { present = true send = send endpoint = target.endpoint }
         }
+    }
+}
+
+fn lendSemanticEndpoint(
+    &analyzer semanticAnalyzer,
+    operation semanticSelectOperationInfo
+) void {
+    if operation.present &&
+        semanticLoanAt(&analyzer.state.loanStates, operation.endpoint) == .None {
+        setSemanticLoan(&analyzer.state.loanStates, operation.endpoint, .View)
     }
 }
 
@@ -577,38 +588,12 @@ fn analyzeSemanticSelect(
                 "FDN2168", "select cannot stand inside an operand of an expression", span)
         }
     }
-    const selectedTimeout = replace selection.timeoutArm with .None
-    match selectedTimeout {
-        None: { discard replace selection.timeoutArm with .None }
-        Some(timeoutArm): {
-            var current = timeoutArm
-            match current.duration {
-                None: {}
-                Some(expression): {
-                    var expected = u64SemanticType()
-                    var duration = analyzeSemanticExpression(
-                        &analyzer,
-                        &source,
-                        expression,
-                        expectedSemanticType(&expected),
-                        .Inspect
-                    )
-                    requireSameSemanticType(
-                        &analyzer,
-                        &source,
-                        &expected,
-                        &duration,
-                        current.span,
-                        "dynamic select timeout"
-                    )
-                }
-            }
-            discard replace selection.timeoutArm with .Some(current)
-        }
-    }
     var payloads = emptyArena<semanticType>()
     var sends = newFlagTable()
     var operations = collections.NewList<selectOperationArm>()
+    // The select reads the channel ends of its operations last, so they are lent until then.
+    const openLoans = analyzer.state.loanStates.len()
+    var loansBefore = semanticLoanPrefix(&analyzer.state.loanStates, openLoans)
     while !selection.operations.IsEmpty() {
         var arm = match selection.operations.PopFront() {
             None: panic("select operation list invariant failed")
@@ -642,6 +627,7 @@ fn analyzeSemanticSelect(
         }
         discard payloads.add($payload)
         discard sends.add(operation.present && operation.send)
+        lendSemanticEndpoint(&analyzer, operation)
         operations.PushFront($arm)
     }
     while !operations.IsEmpty() {
@@ -651,6 +637,37 @@ fn analyzeSemanticSelect(
         }
         selection.operations.PushFront($arm)
     }
+    // The duration is evaluated after the operands of every operation.
+    const selectedTimeout = replace selection.timeoutArm with .None
+    match selectedTimeout {
+        None: { discard replace selection.timeoutArm with .None }
+        Some(timeoutArm): {
+            var current = timeoutArm
+            match current.duration {
+                None: {}
+                Some(expression): {
+                    var expected = u64SemanticType()
+                    var duration = analyzeSemanticExpression(
+                        &analyzer,
+                        &source,
+                        expression,
+                        expectedSemanticType(&expected),
+                        .Inspect
+                    )
+                    requireSameSemanticType(
+                        &analyzer,
+                        &source,
+                        &expected,
+                        &duration,
+                        current.span,
+                        "dynamic select timeout"
+                    )
+                }
+            }
+            discard replace selection.timeoutArm with .Some(current)
+        }
+    }
+    restoreSemanticLoans(&analyzer.state.loanStates, &loansBefore)
 
     const outstandingCount = analyzer.state.resultOutstanding.len()
     const moveCount = analyzer.state.moveStates.len()
