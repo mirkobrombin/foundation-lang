@@ -1,0 +1,80 @@
+import std.format
+
+struct Page { text String count i32 }
+
+struct Book { page own Page other own Page names own [2]String }
+
+fn long(name String) String { name + " and so on, too long to be stored in place" }
+
+fn page(name String, count i32) own Page { own Page { text = long(name) count = count } }
+
+fn both(first String, second String) void {
+    print(first)
+    print(second)
+}
+
+fn same(text String) String { text + "!" }
+
+fn add(count i32, more i32) i32 { count * 10 + more }
+
+// The later argument replaces an owner that the first one is not behind.
+fn other(&book Book, flag bool) void {
+    both(book.page.text, if flag {
+        book.other = page("new", 1)
+        "other"
+    } else { "y" })
+    both(book.names[0], if flag {
+        book.names[1] = long("three")
+        "element"
+    } else { "y" })
+}
+
+// The call that read the text has ended, and a number is read at once.
+fn ended(&book Book, flag bool) void {
+    both(same(book.page.text), if flag {
+        book.page = page("second", 2)
+        "ended"
+    } else { "y" })
+    print(format.I32(add(book.page.count, if flag {
+        book.page = page("third", 3)
+        4
+    } else { 5 })))
+}
+
+// The owner is replaced before the text is read.
+fn before(&book Book, flag bool) void {
+    both(if flag {
+        book.page = page("fourth", 4)
+        "before"
+    } else { "y" }, book.page.text)
+}
+
+fn apply(act fn() String) String { act() }
+
+fn visit(title String, act fn(&Book) void) void {
+    var side = Book { page = page("side", 1) other = page("side", 2) names = own ["a", "b"] }
+    act(&side)
+    print(title)
+    print(side.page.text)
+}
+
+// A closure has bindings of its own, and neither of these is behind the owner of the first text.
+fn inside(&book Book) void {
+    both(book.page.text, apply(fn() String {
+        var pages = own [page("one", 1), page("two", 2)]
+        pages = own [page("three", 3), page("four", 4)]
+        pages[0].text + "!"
+    }))
+    visit(book.page.text, fn(&item Book) void { item.page = page("inner", 5) })
+}
+
+fn main() i32 {
+    var book = Book { page = page("first", 1) other = page("side", 1) names = own [long("one"), long("two")] }
+    other(&book, true)
+    ended(&book, true)
+    before(&book, true)
+    inside(&book)
+    print(book.other.text)
+    print(book.names[1])
+    0
+}

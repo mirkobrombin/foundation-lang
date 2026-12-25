@@ -1096,6 +1096,7 @@ fn analyzeSemanticExpression(
     const expressionNode { value span } = node
     var type = invalidSemanticType()
     const holds = semanticHoldsOperands(value)
+    const lentOwners = analyzer.state.lentOwners.len()
     if holds { analyzer.state.openOperands += 1 }
     const restored = match value {
         Integer(payload): {
@@ -1259,7 +1260,10 @@ fn analyzeSemanticExpression(
             expressionValue.FunctionValue(current)
         }
     }
-    if holds { analyzer.state.openOperands -= 1 }
+    if holds {
+        analyzer.state.openOperands -= 1
+        analyzer.state.lentOwners.truncate(lentOwners)
+    }
     source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })

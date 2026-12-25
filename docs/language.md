@@ -986,6 +986,10 @@ The receiver of a method follows the same rule. When an argument can replace an 
 receiver is behind, the receiver opens after the arguments. A receiver whose place contains a call
 cannot wait for them, so the compiler reports FDN2073.
 
+An argument that the call reads in place stays lent until the call. A later argument cannot assign
+an owner that the place is behind, because the assignment releases what the call reads; the compiler
+reports FDN2073.
+
 An `if` or a `match` may choose between borrowed places. Its value lends all of them until the
 expression, the loop, or the arm that reads it ends.
 

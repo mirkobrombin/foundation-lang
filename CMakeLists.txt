@@ -11079,6 +11079,7 @@ if(BUILD_TESTING)
             "captured-place-read;FDN2073"
             "match-guard-edit;FDN2073"
             "text-operand-edited;FDN2073"
+            "argument-owner-replaced;FDN2073"
             "array-loan-length;FDN2011")
         list(GET owned_place_case 0 owned_place_name)
         list(GET owned_place_case 1 owned_place_code)

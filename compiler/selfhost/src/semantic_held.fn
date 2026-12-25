@@ -490,6 +490,60 @@ fn lendSemanticHeld(&analyzer semanticAnalyzer, local u64) void {
     }
 }
 
+/// Notes the nearest owner that an argument is behind, because its call reads it in place. A
+/// choice can be behind several.
+fn lendSemanticOwner(&analyzer semanticAnalyzer, &source program, argument u64) void {
+    var place = argument
+    while !semanticStorageOwner(&analyzer, place) {
+        const base = semanticPlaceStepAt(&analyzer, &source, place).base else { return }
+        place = base
+    }
+    var paths = semanticPlacePaths(&analyzer, &source, place)
+    var index u64 = 0
+    while index < paths.len() {
+        discard analyzer.state.lentOwners.add(semanticPlacePathAt(&paths, index).path())
+        index += 1
+    }
+}
+
+/// A later argument cannot release the owner that an earlier one is behind.
+fn rejectSemanticLentOwner(
+    &analyzer semanticAnalyzer,
+    &source program,
+    target u64,
+    &type semanticType,
+    span sourceSpan
+) void {
+    if analyzer.state.lentOwners.len() == 0 ||
+        !requiresSemanticDrop(&analyzer, &source, &type) return
+    var paths = semanticPlacePaths(&analyzer, &source, target)
+    var index u64 = 0
+    while index < paths.len() {
+        const place = semanticPlacePathAt(&paths, index)
+        index += 1
+        if !semanticOwnerLent(&analyzer, place.path()) { continue }
+        analyzer.diagnostics.reportError(
+            "FDN2073",
+            "argument cannot replace the owner that an earlier argument is in " +
+            semanticLocalName(&analyzer, place.root),
+            span
+        )
+        return
+    }
+}
+
+fn semanticOwnerLent(&analyzer semanticAnalyzer, path String) bool {
+    var index u64 = 0
+    while index < analyzer.state.lentOwners.len() {
+        const owner = analyzer.state.lentOwners.take(index) else { panic("missing lent owner") }
+        const covered = text.StartsWith(owner, path)
+        analyzer.state.lentOwners.restore(index, $owner)
+        if covered return true
+        index += 1
+    }
+    false
+}
+
 /// The left text of an operation is read when both operands are there, so a binding that only
 /// reads its place is lent until then. The lowering copies every other text that can change. The
 /// result is that binding, if nothing else lends it.
