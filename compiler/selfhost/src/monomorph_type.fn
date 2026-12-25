@@ -24,109 +24,20 @@ fn monomorphSourceTypeCopy(
     monomorphSourceTypeCopyActive(&source, &value, &active)
 }
 
-fn monomorphResultTypeCopy(
-    &program firProgram,
-    &value semanticType
-) bool {
-    var active = newArena<String>()
-    monomorphResultTypeCopyActive(&program, &value, &active)
-}
-
-fn monomorphResultTypeCopyActive(
-    &program firProgram,
-    &value semanticType,
-    &active arena<String>
-) bool {
-    if isSemanticMachineScalar(&value) && value.kind != .Void &&
-        value.kind != .Never {
-        return true
-    }
-    if value.kind == .Raw || value.kind == .RawConst {
-        return value.arguments.len() == 1
-    }
-    if isCSemanticFunction(&value) return true
-    if value.kind == .Array && value.arguments.len() == 1 {
-        var element = match value.arguments.take(0) {
-            None: panic("array element type is missing")
-            Some(found): found
-        }
-        const copy = monomorphResultTypeCopyActive(&program, &element, &active)
-        value.arguments.restore(0, $element)
-        return copy
-    }
-    if value.kind != .StructValue && value.kind != .EnumValue {
-        return false
-    }
-    const key = monomorphTypeKey(&value)
-    if arenaContainsString(&active, key) return false
-    discard active.add(text.Copy(key))
-    var copy = true
-    if value.kind == .StructValue {
-        if value.declaration >= program.structs.len() {
-            copy = false
-        } else {
-            var declaration = match program.structs.take(value.declaration) {
-                None: panic("result struct slot is empty")
-                Some(found): found
-            }
-            if monomorphU64Present(declaration.dropFunction) {
-                copy = false
-            }
-            var index u64 = 0
-            while index < declaration.fields.len() && copy {
-                var field = match declaration.fields.take(index) {
-                    None: panic("result struct field slot is empty")
-                    Some(found): found
-                }
-                copy = monomorphResultTypeCopyActive(
-                    &program, &field.type, &active)
-                declaration.fields.restore(index, $field)
-                index += 1
-            }
-            program.structs.restore(value.declaration, $declaration)
-        }
-    } else {
-        if value.declaration >= program.enums.len() {
-            copy = false
-        } else {
-            var declaration = match program.enums.take(value.declaration) {
-                None: panic("result enum slot is empty")
-                Some(found): found
-            }
-            var index u64 = 0
-            while index < declaration.variants.len() && copy {
-                var variant = match declaration.variants.take(index) {
-                    None: panic("result enum variant slot is empty")
-                    Some(found): found
-                }
-                match replace variant.payload with .None {
-                    None: {}
-                    Some(payload): {
-                        var original = payload
-                        copy = monomorphResultTypeCopyActive(
-                            &program, &original, &active)
-                        variant.payload = .Some(original)
-                    }
-                }
-                declaration.variants.restore(index, $variant)
-                index += 1
-            }
-            program.enums.restore(value.declaration, $declaration)
-        }
-    }
-    active.truncate(active.len() - 1)
-    copy
-}
-
 fn monomorphParameterTypeCopy(
     &state monomorphizer,
     &source firProgram,
     &value semanticType
 ) bool {
-    if state.preserveSourceTypes {
-        return monomorphSourceTypeCopy(&source, &value)
+    if value.kind == .Array && value.arguments.len() == 1 {
+        var element = semanticTypeArgument(&value, 0)
+        return monomorphParameterTypeCopy(&state, &source, &element)
     }
-    monomorphResultTypeCopy(&state.result, &value)
+    if !state.preserveSourceTypes {
+        if value.kind == .StructValue return firBoolAt(&state.copiedStructs, value.declaration)
+        if value.kind == .EnumValue return firBoolAt(&state.copiedEnums, value.declaration)
+    }
+    monomorphSourceTypeCopy(&source, &value)
 }
 
 fn monomorphSourceTypeCopyActive(
@@ -442,6 +353,7 @@ fn instantiateMonomorphStruct(
     const id = state.result.structs.len()
     discard addSemanticTableSymbol(&state.structs, key, id)
     discard state.result.structs.add(own emptyFirStruct())
+    discard state.copiedStructs.add(monomorphSourceTypeCopy(&source, &value))
     if state.result.instances.enabled {
         discard state.result.instances.records.add(firInstanceType(&source, &value))
     }
@@ -535,6 +447,7 @@ fn instantiateMonomorphEnum(
     const id = state.result.enums.len()
     discard addSemanticTableSymbol(&state.enums, key, id)
     discard state.result.enums.add(own emptyFirEnum())
+    discard state.copiedEnums.add(monomorphSourceTypeCopy(&source, &value))
     if state.result.instances.enabled {
         discard state.result.instances.variants.add(firInstanceType(&source, &value))
     }

@@ -631,6 +631,8 @@ check_evaluation(closuretext "")
 check_evaluation(contractdispatch "")
 check_evaluation(contractdelegate "")
 check_evaluation(contractorigin "")
+check_evaluation(ownrecord
+    "use text 4\ncount text 5\ncount text 7\ncount text 7\ncount text 5\ndrop text 4\n")
 check_evaluation(contractoption "read twice\nreleased\n")
 check_evaluation(genericview "")
 check_evaluation(capturedpair "")

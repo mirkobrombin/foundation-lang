@@ -11,6 +11,10 @@ struct monomorphizer {
     methodIndex own semanticSymbolTable
     methodsIndexed bool
     preserveSourceTypes bool
+    // Whether each struct and enum is copied. A contract or a drop function
+    // asks for its own record before the fields are there.
+    copiedStructs flagTable
+    copiedEnums flagTable
 }
 
 fn newMonomorphizer() own monomorphizer {
@@ -23,6 +27,8 @@ fn newMonomorphizer() own monomorphizer {
         methodIndex = newSemanticSymbolTable()
         methodsIndexed = false
         preserveSourceTypes = false
+        copiedStructs = newFlagTable()
+        copiedEnums = newFlagTable()
     }
 }
 
