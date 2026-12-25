@@ -1205,7 +1205,9 @@ or void statements to numbered stackless states. The task leaves the executor qu
 child or native operation runs, then resumes at the suspension point without replaying earlier
 effects. Locals, owned parameters, results, cancellation, branch position, and loop position
 survive in the task frame. Other expression placements report FDN2168 until the task normalization
-pass can spill their intermediate values.
+pass can spill their intermediate values. A block that is an operand, such as an `if` value inside of
+an argument list, is such a placement. A block that gives the whole value of a binding, an
+assignment, a `return`, or a `discard` may suspend.
 
 An `@blocking` call copies ABI-safe arguments into its task frame, submits one generated callback
 to the bounded native worker pool, and moves or drops its result exactly once after completion.

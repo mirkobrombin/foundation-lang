@@ -142,7 +142,7 @@ fn analyzeSemanticStatement(
         DiscardValue(payload): {
             const previousRoot = analyzer.state.taskWaitRoot
             const previousVoid = analyzer.state.taskWaitVoidStatement
-            if semanticFunctionTask(&source, analyzer.state.currentFunction) {
+            if semanticWaitAllowed(&analyzer, &source) {
                 analyzer.state.taskWaitRoot = .Some(payload.value)
                 analyzer.state.taskWaitVoidStatement = true
             }
@@ -262,11 +262,11 @@ fn analyzeSemanticVariable(
     const previousRoot = analyzer.state.taskWaitRoot
     const previousVoid = analyzer.state.taskWaitVoidStatement
     const previousChannelRoot = analyzer.state.channelElseRoot
-    if semanticFunctionTask(&source, analyzer.state.currentFunction) && !hasElse {
+    if semanticWaitAllowed(&analyzer, &source) && !hasElse {
         analyzer.state.taskWaitRoot = .Some(variable.initializer)
         analyzer.state.taskWaitVoidStatement = false
     }
-    if semanticFunctionTask(&source, analyzer.state.currentFunction) && hasElse {
+    if semanticWaitAllowed(&analyzer, &source) && hasElse {
         analyzer.state.channelElseRoot = .Some(variable.initializer)
     }
     var initializer = analyzeSemanticExpression(
@@ -1044,7 +1044,7 @@ fn analyzeSemanticExpressionStatement(
     const display = shellDisplaysExpression(&analyzer.model, statement.expression)
     const previousRoot = analyzer.state.taskWaitRoot
     const previousVoid = analyzer.state.taskWaitVoidStatement
-    if semanticFunctionTask(&source, analyzer.state.currentFunction) {
+    if semanticWaitAllowed(&analyzer, &source) {
         analyzer.state.taskWaitRoot = .Some(statement.expression)
         analyzer.state.taskWaitVoidStatement = true
     }
@@ -1085,7 +1085,7 @@ fn analyzeSemanticResultElse(
 ) bool {
     const previousRoot = analyzer.state.taskWaitRoot
     const previousVoid = analyzer.state.taskWaitVoidStatement
-    if semanticFunctionTask(&source, analyzer.state.currentFunction) {
+    if semanticWaitAllowed(&analyzer, &source) {
         analyzer.state.taskWaitRoot = .Some(resultElse.expression)
         analyzer.state.taskWaitVoidStatement = true
     }

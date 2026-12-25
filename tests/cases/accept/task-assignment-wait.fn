@@ -1,0 +1,49 @@
+import std.format
+
+struct Row { name String cells own [3]i32 }
+
+fn long(name String) String { name + " and so on, too long to be stored in place" }
+
+fn digits(n i32) String {
+    if n == 0 return ""
+    digits(n - 1) + format.I32(n)
+}
+
+task leaf(n i32) i32 { if digits(40) == "" { 0 } else { n } }
+
+fn at(value usize) usize { print("at") value }
+
+task work(n i32) i32 {
+    var count = 1
+    var text = long("first")
+    var row = Row { name = long("row") cells = own [1, 2, 3] }
+    count = if n == 4 {
+        const job = spawn leaf(7)
+        const found = $job.wait()
+        found
+    } else { 2 }
+    text = if n == 4 {
+        const job = spawn leaf(8)
+        const found = $job.wait()
+        long("text" + format.I32(found))
+    } else { "short" }
+    row.name = if n == 4 {
+        const job = spawn leaf(9)
+        const found = $job.wait()
+        long("name" + format.I32(found))
+    } else { "short" }
+    row.cells[at(1)] = if n == 4 {
+        const job = spawn leaf(11)
+        const found = $job.wait()
+        found
+    } else { 5 }
+    print(format.I32(count) + " " + text)
+    print(row.name + " " + format.I32(row.cells[1]))
+    0
+}
+
+fn main() i32 {
+    const job = spawn work(4)
+    const result = $job.wait()
+    result
+}

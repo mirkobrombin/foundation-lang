@@ -1083,6 +1083,8 @@ fn analyzeSemanticExpression(
     }
     const expressionNode { value span } = node
     var type = invalidSemanticType()
+    const holds = semanticHoldsOperands(value)
+    if holds { analyzer.state.openOperands += 1 }
     const restored = match value {
         Integer(payload): {
             if expected.present && isSemanticNumeric(&expected.type) {
@@ -1245,6 +1247,7 @@ fn analyzeSemanticExpression(
             expressionValue.FunctionValue(current)
         }
     }
+    if holds { analyzer.state.openOperands -= 1 }
     source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })

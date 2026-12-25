@@ -567,6 +567,11 @@ fn analyzeSemanticSelect(
     if !semanticFunctionTask(&source, analyzer.state.currentFunction) {
         analyzer.diagnostics.reportError(
             "FDN2174", "select is only available inside a task", span)
+    } else {
+        if !semanticWaitAllowed(&analyzer, &source) {
+            analyzer.diagnostics.reportError(
+                "FDN2168", "select cannot stand inside an operand of an expression", span)
+        }
     }
     const selectedTimeout = replace selection.timeoutArm with .None
     match selectedTimeout {

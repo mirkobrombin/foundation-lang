@@ -69,6 +69,26 @@ fn semanticTaskWaitAt(
     result
 }
 
+/// Tells whether a statement may suspend its task. The operands that an expression has already
+/// computed do not survive a suspension, so a block inside of an expression may not wait.
+fn semanticWaitAllowed(&analyzer semanticAnalyzer, &source program) bool {
+    analyzer.state.openOperands == 0 &&
+        semanticFunctionTask(&source, analyzer.state.currentFunction)
+}
+
+fn semanticHoldsOperands(value expressionValue) bool {
+    match value {
+        Integer(item): { discard item false }
+        Floating(item): { discard item false }
+        Boolean(item): { discard item false }
+        StringValue(item): { discard item false }
+        Name(item): { discard item false }
+        MatchValue(item): { discard item false }
+        Conditional(item): { discard item false }
+        _: true
+    }
+}
+
 fn semanticTaskWaitRootMatches(
     &analyzer semanticAnalyzer,
     expression u64

@@ -1,0 +1,42 @@
+struct Pair { first i32 second i32 }
+
+task leaf(n i32) i32 { n }
+
+task place(n usize) usize { n }
+
+fn add(a i32, b i32) i32 { a + b }
+
+task work(ready bool) i32 {
+    const called = add(1, if ready {
+        const job = spawn leaf(1)
+        const found = $job.wait()
+        found
+    } else { 0 })
+    const sum = called + if ready {
+        const job = spawn leaf(2)
+        const found = $job.wait()
+        found
+    } else { 0 }
+    const pair = Pair { first = sum second = if ready {
+            const job = spawn leaf(3)
+            const found = $job.wait()
+            found
+        } else { 0 } }
+    const items = [pair.first, if ready {
+        const job = spawn leaf(4)
+        const found = $job.wait()
+        found
+    } else { 0 }]
+    const item = items[if ready {
+        const job = spawn place(1)
+        const found = $job.wait()
+        found
+    } else { 0 }]
+    item + pair.second
+}
+
+fn main() i32 {
+    const job = spawn work(true)
+    const result = $job.wait()
+    result
+}
