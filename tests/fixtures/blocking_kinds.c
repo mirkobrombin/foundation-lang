@@ -116,3 +116,11 @@ int32_t kinds_feature(const uint8_t *text, int32_t length, kinds_feature_value *
     slot->end = 2;
     return 1;
 }
+
+static int32_t kinds_pauses;
+
+void kinds_pause(void) { kinds_pauses += 1; }
+
+void kinds_tick(fdn_reactor_operation *operation) {
+    fdn_reactor_complete(operation, kinds_pauses);
+}

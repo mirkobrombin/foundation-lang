@@ -1,0 +1,66 @@
+fn square(value i32) i32 { value * value }
+
+fn across(a i32, b i32) i32 { a * b }
+
+/// Either factor can be read again, or be gone with its product.
+fn chained(a i32, b i32, c i32) i32 {
+    const first = a * b
+    const second = b * first
+    const third = second * c
+    first + second * 3 + third * 5 + b
+}
+
+fn onto(a i64, b i64) i64 {
+    var product = a
+    product = b * product
+    product = product * a
+    product - b
+}
+
+fn power(base i64, count i32) i64 {
+    var result i64 = 1
+    var factor = base
+    var left = count
+    while left > 0 {
+        if (left & 1) != 0 { result = factor * result }
+        left = left >> 1
+        if left > 0 { factor = factor * factor }
+    }
+    result
+}
+
+fn unsigned(a u64, b u64, c u32, d u32) u64 { a * b + u64.From(c * d) }
+
+/// More values than there are registers.
+fn crowded(a i64, b i64, c i64, d i64, e i64, f i64) i64 {
+    const g = a * b
+    const h = c * d
+    const i = e * f
+    const j = a * c
+    const k = b * d
+    const l = c * e
+    const m = d * f
+    const n = g * f
+    const o = h * e
+    const p = i * a
+    g + h * 2 + i * 3 + j * 4 + k * 5 + l * 6 + m * 7 + n * 8 + o * 9 + p * 10 +
+        a + b + c + d + e + f
+}
+
+/// The caller passes mutable locals, or these would be known before the program runs.
+fn main() i32 {
+    var two = 2
+    var least = -46340
+    if square(least) != 2147395600 || square(two) != 4 return 1
+    if across(least, two) != -92680 || across(two, least) != -92680 return 2
+    if chained(two, 3, 5) != 513 || chained(3, two, 5) != 344 return 3
+    var wide i64 = 3000000000
+    if onto(wide, 1) != 8999999999999999999 || onto(1, wide) != 0 return 4
+    var base i64 = -3
+    if power(base, 39) != -4052555153018976267 || power(base, 0) != 1 return 5
+    var most u64 = 4294967295
+    if unsigned(most, most, 65535, 65537) != 18446744069414584320 return 6
+    var one i64 = 1
+    if crowded(one, one + 1, one + 2, one + 3, one + 4, one + 5) != 1383 return 7
+    0
+}

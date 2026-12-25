@@ -1,0 +1,105 @@
+extern c fn absolute(value i32) i32 as abs
+
+extern c fn magnitude(value f64) f64 as fabs
+
+extern c fn above(value f64) f64 as ceil
+
+extern c fn under(value f64) f64 as floor
+
+/// Zero has a sign that only a division shows.
+fn negative(value f64) bool { value < 0.0 || 1.0 / value < 0.0 }
+
+fn magnitudes(one f64, zero f64) i32 {
+    if magnitude(-one) != one || magnitude(one) != one || negative(magnitude(-zero)) return 1
+    if magnitude(-one / zero) != one / zero || magnitude(-one / 3.0) != one / 3.0 return 2
+    const nothing = zero / zero
+    if magnitude(nothing) == magnitude(nothing) return 3
+    if magnitude(one - 3.0) + magnitude(3.0 - one) != 4.0 return 4
+    if -magnitude(-one) != -1.0 || !negative(-magnitude(zero)) return 5
+    0
+}
+
+fn ceilings(one f64, zero f64) i32 {
+    const some = one * 0.3
+    if above(some) != 1.0 || above(-some) != 0.0 || !negative(above(-some)) return 6
+    if above(one) != 1.0 || above(-one) != -1.0 || above(one * 2.75) != 3.0 return 7
+    if above(-one * 2.75) != -2.0 || negative(above(zero)) || !negative(above(-zero)) return 8
+    const large = one * 9007199254740993.0 * 1024.0
+    if above(large) != large || above(-large) != -large || above(one / zero) != one / zero return 9
+    const nothing = zero / zero
+    if above(nothing) == above(nothing) return 10
+    if above(one * 4503599627370495.5) != 4503599627370496.0 return 11
+    0
+}
+
+/// A rounded float has no fraction left to test for.
+fn whole(value f64, missing i32) i32 {
+    const found = i32.From(above(value)) else { return missing }
+    found
+}
+
+fn wholes(one f64, zero f64) i32 {
+    if whole(one * 2.25, 7) != 3 || whole(-one * 2.25, 7) != -2 ||
+        whole(-one * 0.5, 7) != 0 return 12
+    if whole(one * 2147483646.5, 7) != 2147483647 || whole(one * 2147483647.5, 7) != 7 return 13
+    if whole(-one * 2147483648.5, 7) != -2147483647 - 1 ||
+        whole(-one * 2147483649.0, 7) != 7 return 14
+    if whole(zero / zero, 7) != 7 || whole(one / zero, 7) != 7 return 15
+    0
+}
+
+/// More floats than registers, so that some of these stay in the frame.
+fn crowded(seed f64) f64 {
+    var a = seed
+    var b = seed - 1.25
+    var c = seed + 2.5
+    var d = seed - 3.75
+    var e = seed + 4.0
+    var f = seed - 5.25
+    var g = seed + 6.5
+    var h = seed - 7.75
+    var i = seed + 8.0
+    var j = seed - 9.25
+    var k = seed + 10.5
+    var l = seed - 11.75
+    var m = seed + 12.0
+    var n = seed - 13.25
+    var o = seed + 14.5
+    var p = seed - 15.75
+    var round = 0
+    while round < 5 {
+        a = magnitude(b)
+        b = above(c * 0.5)
+        c = magnitude(d) - 2.0
+        d = above(e - 9.75)
+        e = under(magnitude(f))
+        f = magnitude(g) * -0.5
+        g = above(-h)
+        h = magnitude(i) - 20.0
+        i = above(j * 1.25)
+        j = -magnitude(k)
+        k = above(magnitude(l))
+        l = magnitude(m) - 7.25
+        m = above(n * -0.75)
+        n = magnitude(o) - 11.0
+        o = above(p)
+        p = magnitude(a - 30.0)
+        round += 1
+    }
+    a + b * 2.0 + c * 3.0 + d * 4.0 + e * 5.0 + f * 6.0 + g * 7.0 + h * 8.0 + i * 9.0 + j * 10.0 +
+        k * 11.0 + l * 12.0 + m * 13.0 + n * 14.0 + o * 15.0 + p * 16.0
+}
+
+/// The numbers come from C, or these would be known before the program runs.
+fn main() i32 {
+    const one = f64.From(absolute(-1))
+    const zero = one - 1.0
+    const first = magnitudes(one, zero)
+    if first != 0 return first
+    const second = ceilings(one, zero)
+    if second != 0 return second
+    const third = wholes(one, zero)
+    if third != 0 return third
+    if crowded(one * 0.5) != 961.0 return 16
+    0
+}

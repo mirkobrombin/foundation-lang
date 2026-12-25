@@ -199,8 +199,9 @@ fn formatSpaceBetween(
         if formatFlag(&typeBrackets, index) return opening
         return !formatEndsExpression(previous) && opening
     }
+    // The element type of an array touches the bracket, the next field does not.
     if sameTokenKind(previous, .RightBracket) && sameTokenKind(current, .Identifier) {
-        return false
+        return !formatOffsetKnown(&typeStarts, formatTokenOffset(&tokens, index))
     }
     if sameTokenKind(current, .LeftBrace) return true
     if formatComparisonDelimiter(previous) {

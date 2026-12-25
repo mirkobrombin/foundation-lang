@@ -1,0 +1,135 @@
+extern c fn absolute(value i32) i32 as abs
+
+/// A branch right behind the sum or the mask that it asks about finds the answer
+/// in the flags. Every question that holds has a bit of its own.
+fn difference(a i32, b i32) i32 {
+    const rest = a - b
+    var held = 0
+    if rest < 0 { held += 1 }
+    held + others(rest)
+}
+
+fn others(rest i32) i32 {
+    var held = 0
+    if rest >= 0 { held += 2 }
+    if rest == 0 { held += 4 }
+    if rest != 0 { held += 8 }
+    if rest > 0 { held += 16 }
+    if rest <= 0 { held += 32 }
+    held
+}
+
+fn below(a i32, b i32) i32 {
+    const rest = a - b
+    if rest < 0 { rest * 2 } else { rest + 1 }
+}
+
+fn reaches(a i32, b i32) i32 {
+    const sum = a + b
+    if sum >= 0 { sum } else { -sum }
+}
+
+fn same(a i32, b i32) i32 {
+    const rest = a - b
+    if rest == 0 { 7 } else { rest }
+}
+
+fn above(a i32, b i32) i32 {
+    const rest = a - b
+    if rest > 0 { rest } else { 100 - rest }
+}
+
+fn wide(a i64, b i64) i64 {
+    const rest = a - b
+    if rest < 0 { rest + 1 } else { rest }
+}
+
+fn natural(a u64, b u64) u64 {
+    const rest = a - b
+    if rest == 0 { 9 } else { rest }
+}
+
+fn shared(a u32, b u32) u32 {
+    const common = a & b
+    if common != 0 { common } else { a | b }
+}
+
+fn turned(a i32, b i32) i32 {
+    const mixed = a ^ b
+    if mixed < 0 { 1 } else { 0 }
+}
+
+/// The product and the shift leave no such flags behind.
+fn product(a i32, b i32) i32 {
+    const all = a * b
+    if all < 0 { 1 } else { if all == 0 { 2 } else { 3 } }
+}
+
+fn shifted(a i32, count i32) i32 {
+    const rest = a >> count
+    if rest < 0 { 1 } else { if rest == 0 { 2 } else { 3 } }
+}
+
+/// What comes in between takes the flags away.
+fn behind(a i32, b i32, c i32) i32 {
+    const rest = a - b
+    const half = c >> 1
+    if rest < 0 { half } else { half + 1 }
+}
+
+/// The register that held the difference gets another value.
+fn taken(a i32, b i32, next i32) i32 {
+    var rest = a - b
+    const before = rest
+    rest = next
+    if rest < 0 { before } else { before + 1 }
+}
+
+/// A loop that counts down to its end.
+fn countdown(start i32) i32 {
+    var left = start
+    var rounds = 0
+    while left >= 0 {
+        left -= 3
+        rounds += 1
+    }
+    rounds * 10 - left
+}
+
+fn small(top i32, low i32) i32 {
+    if difference(low, 1) != 41 || difference(1, low) != 26 || difference(top, top) != 38 return 1
+    if below(3, 5) != -4 || below(5, 3) != 3 || below(low, top) != low * 2 - top * 2 return 2
+    if reaches(low, 0) != 1 || reaches(low, 1) != 0 || reaches(top, low) != top - 1 return 3
+    if same(top, top) != 7 || same(top, low + 2) != top - 1 return 4
+    if above(3, 5) != 102 || above(5, 3) != 2 || above(5, 5) != 100 return 5
+    if turned(top, low) != 1 || turned(low, low) != 0 return 6
+    if product(low, top) != 1 || product(low, 0) != 2 || product(low, low) != 3 return 7
+    if shifted(low, 4) != 1 || shifted(8, 4) != 2 || shifted(32, 4) != 3 return 8
+    if behind(low, top, 6) != 3 || behind(low, 2, low) != low || behind(top, 2, low) != 0 return 15
+    if taken(low, top, low) != low - top || taken(low, 2, 3) != -2 ||
+        taken(top, 2, low) != top - 2 return 16
+    if countdown(9) != 43 || countdown(10) != 42 || countdown(low) != 1 return 9
+    0
+}
+
+fn large(big i64, all u64, bits u32) i32 {
+    if wide(-big, 1) != -big || wide(big, 1) != big - 1 || wide(1, 1) != 0 return 10
+    if natural(all, all) != 9 || natural(all, 1) != all - 1 return 11
+    if shared(bits, 2147483648) != 2147483648 || shared(5, 2) != 7 return 12
+    0
+}
+
+/// The numbers come from C, or these would be known before the program runs.
+fn main() i32 {
+    const one = absolute(-1)
+    const top = one * 1073741823
+    const low = -one
+    const status = small(top, low)
+    if status != 0 return status
+    const big = i64.From(one) * 9223372036854775806
+    const nothing = u64.From(one - 1) else { return 13 }
+    const little = u32.From(one - 1) else { return 14 }
+    const all = ~nothing
+    const bits = ~little
+    large(big, all, bits)
+}

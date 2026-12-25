@@ -1,0 +1,46 @@
+import std.format
+
+extern c fn absolute(value i32) i32 as abs
+
+fn digits(a i32, b i32) i32 { a * 100 + b }
+
+fn bump(&cell i32) i32 {
+    cell += 10
+    (cell + 0)
+}
+
+struct Pair { a i32 b i32 }
+
+/// Moves the pointer to another cell.
+fn next(&at *i32, to *i32, value i32) i32 {
+    at = to
+    value
+}
+
+fn show(name String, a i32, b i32) void {
+    print(name + " " + format.I32(a) + " " + format.I32(b))
+}
+
+fn main() i32 {
+    var cell = absolute(1)
+    var other = absolute(9)
+    // SAFETY: the pointers name cell and other, which live until the end of main.
+    unsafe {
+        const fixed = addressOf(cell)
+        show("sum", *fixed * 100 + bump(&cell), cell)
+        show("call", digits(*fixed, bump(&cell)), cell)
+        const list = [*fixed, bump(&cell)]
+        show("list", list[0], list[1])
+        const pair = Pair { a = *fixed b = bump(&cell) }
+        show("pair", pair.a, pair.b)
+        const second = addressOf(other)
+        var at = addressOf(cell)
+        *at = next(&at, second, 5)
+        show("target", cell, other)
+        at = addressOf(cell)
+        show("moved", digits(*at, next(&at, second, 6)), *at)
+        at = addressOf(cell)
+        show("step", *at + next(&at, second, 7), *at)
+    }
+    0
+}

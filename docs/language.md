@@ -678,9 +678,9 @@ live elements drop in reverse index order.
 
 `value[index]` reads an array or slice element after a runtime bounds check. The index has type
 `i32`; a negative index or an index at or above the length panics at the active Foundation source
-location. Writing an indexed place requires a `var` root or an `&` slice parameter. A drop-requiring
-element cannot move out independently, while replacement drops the old element before storing the
-new one.
+location. Writing an indexed place requires a `var` root or an `&` slice or array parameter. A
+drop-requiring element cannot move out independently, while replacement drops the old element before
+storing the new one.
 
 `[T]` in a plain read parameter contains a read-only element pointer and length. `&values [T]`
 contains a mutable element pointer and length. Passing an array to either form erases the fixed

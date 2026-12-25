@@ -1678,6 +1678,12 @@ methods parser {
         var compensationCount u64 = 0
         while !self.check(.RightBrace) && !self.atEnd() {
             const stepSpan = self.currentSpan()
+            if !self.check(.Identifier) {
+                self.diagnostics.reportError(
+                    "FDN1221", "expected step in workflow", stepSpan)
+                self.skip()
+                continue
+            }
             self.expectContextual("step", "FDN1221", "expected step in workflow")
             const stepName = self.expectToken(
                 .Identifier, "FDN1222", "expected workflow step name")

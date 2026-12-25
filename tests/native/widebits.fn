@@ -1,0 +1,37 @@
+extern c fn absolute(value i32) i32 as abs
+
+@layout(c)
+struct Fields {
+    @bits(8) Tiny i8
+    @bits(8) Byte u8
+    @bits(16) Short i16
+    @bits(16) Half u16
+    @bits(32) Word i32
+    @bits(32) Count u32
+    @bits(64) Long i64
+    @bits(64) Total u64
+}
+
+fn main() i32 {
+    const word = absolute(-7)
+    var item = Fields {
+        Tiny = -128
+        Byte = 255
+        Short = -32768
+        Half = 65535
+        Word = word
+        Count = 4294967295
+        Long = -9223372036854775808
+        Total = 18446744073709551615
+    }
+    if item.Tiny != -128 || item.Byte != 255 || item.Short != -32768 return 1
+    if item.Half != 65535 || item.Word != 7 || item.Count != 4294967295 return 2
+    if item.Long != -9223372036854775808 || item.Total != 18446744073709551615 return 3
+    item.Tiny = 127
+    item.Byte -= 5
+    item.Word = -2147483648
+    item.Count /= 5
+    if item.Tiny != 127 || item.Byte != 250 || item.Short != -32768 return 4
+    if item.Word != -2147483648 || item.Count != 858993459 return 5
+    0
+}

@@ -1,0 +1,242 @@
+extern c fn absolute(value i32) i32 as abs
+
+/// C may leave anything behind the 32 bits of a short number.
+extern c fn shortened(text *const u8) i32 as atol
+
+extern c fn lowered(text *const u8) u32 as atoll
+
+extern c fn narrowed(text *const u8) i16 as atoi
+
+/// A counter that only grows is not negative, and its test for that is gone.
+fn climb(values *const i32, count i32) i32 {
+    var sum = 0
+    var at = 0
+    // SAFETY: The caller keeps this many values.
+    unsafe {
+        while at < count {
+            const position = usize.From(at) else { return -1 }
+            sum += *(values + position)
+            at += 1
+        }
+    }
+    sum
+}
+
+/// One that shrinks leaves the array in the end.
+fn descend(values *const i32, count i32) i32 {
+    var sum = 0
+    var at = count - 1
+    // SAFETY: The caller keeps this many values, and the walk stops before the first.
+    unsafe {
+        while true {
+            const position = usize.From(at) else { return sum * 100 + at }
+            sum += *(values + position)
+            at -= 1
+        }
+    }
+    sum
+}
+
+/// One that starts below zero is refused until it arrives.
+fn arrive(start i32) i32 {
+    var refused = 0
+    var at = start
+    while at < 3 {
+        refused += count(at)
+        at += 1
+    }
+    refused
+}
+
+fn count(at i32) i32 {
+    const position = usize.From(at) else { return 1 }
+    if position > 2 { 100 } else { 0 }
+}
+
+/// A counter that one round sets back.
+fn relapse(rounds i32) i32 {
+    var refused = 0
+    var at = 0
+    var round = 0
+    while round < rounds {
+        refused += count(at)
+        at += 1
+        if round == 3 { at = -2 }
+        round += 1
+    }
+    refused
+}
+
+fn place(value i32) i64 {
+    const position = usize.From(value) else { return -1 }
+    const back = i64.From(position) else { return -2 }
+    back
+}
+
+fn far(value i64) i64 {
+    const position = usize.From(value) else { return -1 }
+    const back = i64.From(position) else { return -2 }
+    back
+}
+
+/// It calls itself, so that its numbers arrive as those of a caller do.
+fn across(value i32, bits u32, rounds i32) i64 {
+    if rounds == 0 return 0
+    place(value) * 1000 + i64.From(bits) + across(value, bits, rounds - 1)
+}
+
+/// Both numbers have a bit above their 32.
+fn leftovers(rounds i32) i32 {
+    // SAFETY: C reads the texts up to their ends.
+    unsafe {
+        const first = shortened(cString("4294967301"))
+        const second = lowered(cString("4294967302"))
+        if place(first) != 5 || i64.From(second) != 6 return 1
+        if across(first, second, rounds) != i64.From(rounds) * 5006 return 2
+        if short(narrowed(cString("-7"))) != -1 || short(narrowed(cString("65543"))) != 7 return 3
+    }
+    0
+}
+
+/// What was asked before needs no second question, on either side of it.
+fn asked(value i32) i64 { if value >= 0 { place(value) } else { place(value) - 10 } }
+
+fn between(low i32, value i32) i64 {
+    if low < 0 return -20
+    if value < low return place(value) - 30
+    place(value)
+}
+
+fn over(low i32, value i32) i64 { if value > low { place(value) } else { place(value) - 40 } }
+
+fn product(row i32, column i32) i64 { place(row * 3 + column) }
+
+/// One that is not negative says nothing about a sum or a product with another.
+fn mixed(known i32, other i32) i64 {
+    if known < 0 return -50
+    place(known + other) * 100 + place(other * known)
+}
+
+fn swapped(known i32, other i32) i64 {
+    if known < 0 return -50
+    place(other + known) * 100 + place(known * other)
+}
+
+/// Questions that say nothing about the sign.
+fn unsettled(value i32) i64 {
+    if value == 0 return -60
+    if value < -4 return -70
+    place(value)
+}
+
+fn under(top i32, value i32) i64 {
+    if top < 0 return -50
+    if top < value return place(value) - 80
+    place(value)
+}
+
+/// One that is not negative can end below zero.
+fn sunken(value i32) i64 {
+    if value < 0 return -50
+    place(value + -5) * 100 + place(value * -3)
+}
+
+fn read(values *const i16, at usize) i64 {
+    // SAFETY: The caller keeps a value there.
+    unsafe {
+        return short(*(values + at))
+    }
+}
+
+fn readWord(values *const i32, at usize) i64 {
+    // SAFETY: The caller keeps a value there.
+    unsafe {
+        return place(*(values + at))
+    }
+}
+
+fn masked(value i32) i64 { place(value & 255) }
+
+fn kept(value i32) i64 { place(value & -256) }
+
+fn halved(value i32) i64 { place(value >> 1) }
+
+fn short(value i16) i64 {
+    const position = usize.From(value) else { return -1 }
+    const back = i64.From(position) else { return -2 }
+    back
+}
+
+fn byte(value u8) i64 { place(i32.From(value)) }
+
+fn walks(one i32) i32 {
+    var values = [3, 5, 7, 11]
+    // SAFETY: The array holds four values.
+    unsafe {
+        const first = addressOf(values[0])
+        const four = one * 4
+        if climb(first, four) != 26 return 1
+        if descend(first, four) != 2599 return 2
+        if climb(first, four - 4) != 0 || descend(first, four - 4) != -1 return 3
+    }
+    const start = one * -4
+    if arrive(start) != 4 || arrive(start + 4) != 0 return 4
+    const rounds = one * 7
+    if relapse(rounds) != 102 || relapse(rounds - 4) != 0 return 5
+    0
+}
+
+fn numbers(one i32) i32 {
+    const top = one * 2147483647
+    const low = -one
+    const three = one * 3
+    const five = one * 5
+    if place(top) != 2147483647 || place(low) != -1 || place(-top - 1) != -1 return 6
+    const wide = i64.From(one) * 9223372036854775807
+    if far(wide) != wide || far(-wide) != -1 || far(wide - wide) != 0 return 7
+    if leftovers(one + 1) != 0 return 19
+    if asked(top) != 2147483647 || asked(low) != -11 return 8
+    if between(low, five) != -20 || between(three, low) != -31 || between(three, five) != 5 return 9
+    if over(low, five) != 5 || over(low - 5, low - 1) != -1 || over(three, one + 1) != -38 return 10
+    if product(three + 1, low) != 11 || product(low, one) != -1 ||
+        product(low + 1, low + 1) != 0 return 11
+    if mixed(three, five) != 815 || mixed(three, -five) != -101 || mixed(low, five) != -50 return 17
+    if swapped(three, five) != 815 || swapped(five, -three) != 199 return 18
+    if swapped(three, -five) != -101 return 25
+    if masked(low) != 255 || masked(top) != 255 || kept(low) != -1 ||
+        kept(top) != 2147483392 return 12
+    if halved(low) != -1 || halved(top) != 1073741823 return 13
+    const little = i16.From(one * -300) else { return 15 }
+    const tiny = u8.From(one * 200) else { return 16 }
+    if short(little) != -1 || short(-little) != 300 || byte(tiny) != 200 return 14
+    0
+}
+
+fn hints(one i32) i32 {
+    const low = -one
+    const three = one * 3
+    if unsettled(low) != -1 || unsettled(three) != 3 || unsettled(low * 5) != -70 return 20
+    if under(three, low) != -1 || under(three, one) != 1 || under(three, one * 5) != -75 return 21
+    if sunken(three) != -101 || sunken(one * 5) != -1 || sunken(one * 6) != 99 return 22
+    const little = i16.From(one * -300) else { return 23 }
+    const pair = [little, -little]
+    const words = [low, three]
+    // SAFETY: Each array holds two values.
+    unsafe {
+        const first = addressOf(pair[0])
+        if read(first, 0) != -1 || read(first, 1) != 300 return 24
+        const word = addressOf(words[0])
+        if readWord(word, 0) != -1 || readWord(word, 1) != 3 return 26
+    }
+    0
+}
+
+/// The numbers come from C, or these would be known before the program runs.
+fn main() i32 {
+    const one = absolute(-1)
+    const status = walks(one)
+    if status != 0 return status
+    const other = hints(one)
+    if other != 0 return other
+    numbers(one)
+}

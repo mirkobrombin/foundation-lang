@@ -25,6 +25,9 @@ fn emitSelfHostedCImpl(
     // Set GCC 15 CRC options before headers so fortified declarations share them.
     cWrite(&builder, "#if defined(__GNUC__) && __GNUC__ == 15 && !defined(__clang__)\n" +
         "#pragma GCC optimize (\"no-optimize-crc\")\n#endif\n\n")
+    // GCC takes a counter that checked arithmetic guards for one that overflows.
+    cWrite(&builder, "#if defined(__GNUC__) && !defined(__clang__)\n" +
+        "#pragma GCC diagnostic ignored \"-Waggressive-loop-optimizations\"\n#endif\n\n")
     if freestanding {
         cEmitFreestandingPreamble(&builder)
     } else {

@@ -149,6 +149,14 @@ fn semanticNewOperandAllowed(&source program, expression u64) bool {
     allowed
 }
 
+/// Whether a parameter borrows a fixed array and not a slice of one.
+fn semanticBorrowsArray(&expected semanticExpected) bool {
+    if !expected.present || expected.type.kind != .View && expected.type.kind != .Edit ||
+        expected.type.arguments.len() != 1 return false
+    var target = semanticTypeArgument(&expected.type, 0)
+    target.kind == .Array
+}
+
 fn analyzeSemanticOwnership(
     &analyzer semanticAnalyzer,
     &source program,
@@ -295,7 +303,8 @@ fn analyzeSemanticOwnership(
         value.arguments.len() == 1 {
         target = semanticTypeArgument(&value, 0)
     }
-    if target.kind == .Array && target.arguments.len() == 1 {
+    if target.kind == .Array && target.arguments.len() == 1 &&
+        !semanticBorrowsArray(&expected) {
         var element = semanticTypeArgument(&target, 0)
         target = unarySemanticType(.Slice, $element)
     }
@@ -815,6 +824,10 @@ fn analyzeSemanticSpawn(
         Some(value): {
             valid = value.kind == .Function &&
                 semanticFunctionTask(&source, value.function)
+            if value.kind != .Function {
+                analyzer.diagnostics.reportError(
+                    "FDN2163", "spawn requires a task call", span)
+            }
             var restored Option<callTarget> = .Some(value)
             analyzer.model.callTargets.restore(spawnValue.call, $restored)
         }

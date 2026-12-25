@@ -224,12 +224,16 @@ fn irWriteRound(&w irWriter, &machine nativeMachine, item irInstruction) void {
         x64(&machine, 0xc8ff48, 3)
         x64(&machine, 0xc02a0f48f2, 5)
     }
-    // The result keeps the sign, also of zero: movq rax, xmm1; shr; shl; movq xmm1, rax
-    irVectorWord(&machine, 0x7e0f, 1, 0)
-    x64(&machine, 0x3fe8c148, 4)
-    x64(&machine, 0x3fe0c148, 4)
-    irVectorWord(&machine, 0x6e0f, 1, 0)
-    // orps xmm1, xmm0
+    if match item.operation { Ceiling: true _: false } {
+        // ucomisd xmm1, xmm0; jbe +8; inc rax; cvtsi2sd xmm0, rax
+        x64(&machine, 0xc82e0f66, 4)
+        x64(&machine, 0x0876, 2)
+        x64(&machine, 0xc0ff48, 3)
+        x64(&machine, 0xc02a0f48f2, 5)
+    }
+    // The result keeps the sign, also of zero: psrlq xmm1, 63; psllq xmm1, 63; orps xmm1, xmm0
+    x64(&machine, 0x3fd1730f66, 5)
+    x64(&machine, 0x3ff1730f66, 5)
     x64(&machine, 0xc8560f, 3)
     machine.stream.data.setLow(at, machine.stream.len() - at - 1)
     irKeepReal(&w, &machine, item.target, 1)
@@ -262,12 +266,13 @@ fn irWriteReal(&w irWriter, &machine nativeMachine, item irInstruction) void {
             irKeepReal(&w, &machine, item.target, target)
         }
         Floor: irWriteRound(&w, &machine, item)
+        Ceiling: irWriteRound(&w, &machine, item)
         Truncate: irWriteRound(&w, &machine, item)
         Integer: {
             const source = irSourceReal(&w, &machine, item.left, 0)
             const target = irTarget(&w, item.target)
             x64(&machine, irRealPrefix(item), 1)
-            irRegisters(&machine, true, false, 0x2c0f, 2, target, source)
+            irRegisters(&machine, item.wide, false, 0x2c0f, 2, target, source)
             irKeep(&w, &machine, item.target, target)
         }
         Set: irSetReal(&w, &machine, item)
@@ -282,9 +287,20 @@ fn irWriteReal(&w irWriter, &machine nativeMachine, item irInstruction) void {
         Negate: {
             const target = irTargetReal(&w, item.target)
             irFetchReal(&w, &machine, item.left, target)
-            irLoadLiteral(&machine, 0, irBit() << (item.width * 8 - 1), true)
-            irVectorWord(&machine, 0x6e0f, 1, 0)
+            // pcmpeqd xmm1, xmm1; psllq xmm1, bits - 1
+            x64(&machine, 0xc9760f66, 4)
+            x64(&machine, 0xf1730f66, 4)
+            x64(&machine, item.width * 8 - 1, 1)
             irRegisters(&machine, false, false, 0x570f, 2, target, 1)
+            irKeepReal(&w, &machine, item.target, target)
+        }
+        Magnitude: {
+            const target = irTargetReal(&w, item.target)
+            irFetchReal(&w, &machine, item.left, target)
+            // pcmpeqd xmm1, xmm1; psrlq xmm1, 1
+            x64(&machine, 0xc9760f66, 4)
+            x64(&machine, 0x01d1730f66, 5)
+            irRegisters(&machine, false, false, 0x540f, 2, target, 1)
             irKeepReal(&w, &machine, item.target, target)
         }
         Load: {

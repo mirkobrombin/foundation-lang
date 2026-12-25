@@ -1,0 +1,138 @@
+struct Meter { level i32 }
+
+struct Rules {
+    traced bool
+    bounded bool
+}
+
+fn leaving(limit i32) i32 {
+    var n = 0
+    var total = 0
+    while true {
+        if n == limit break
+        n += 1
+        if n % 3 == 0 continue
+        total += n
+    }
+    total
+}
+
+fn staying(limit i32) i32 {
+    var n = 0
+    var total = 0
+    while true {
+        if n < 4 { total += 1 } else { total += 10 }
+        n += 1
+        if n > limit break
+    }
+    total
+}
+
+fn metered(&meter Meter, step i32) i32 {
+    var rounds = 0
+    while true {
+        if meter.level <= 0 return rounds
+        meter.level -= step
+        rounds += 1
+    }
+    - 1
+}
+
+fn halved(start f64) i32 {
+    var value = start
+    var rounds = 0
+    while true {
+        if value < 1.0 break
+        value = value / 2.0
+        rounds += 1
+    }
+    rounds
+}
+
+fn collatz(start u64) i32 {
+    var value = start
+    var rounds = 0
+    while true {
+        if value <= 1 break
+        rounds += 1
+        if value % 2 == 0 {
+            value = value / 2
+            continue
+        }
+        value = value * 3 + 1
+    }
+    rounds
+}
+
+fn grid(rows i32) i32 {
+    var y = 0
+    var total = 0
+    while true {
+        if y >= rows break
+        var x = 0
+        while true {
+            if x >= y break
+            x += 1
+            if x == 2 continue
+            total += x * y
+        }
+        y += 1
+    }
+    total
+}
+
+/// Two lone tests, the first of them beside a call that is never made.
+fn climb(limit i32, far i32) i32 {
+    const rules = Rules { traced = false bounded = true }
+    var i = 0
+    var sum = 0
+    while true {
+        if rules.bounded {
+            if rules.traced { print("round") }
+            if i >= limit break
+        }
+        if sum >= far break
+        sum += i
+        i += 1
+    }
+    sum * 1000 + i
+}
+
+/// The same inside another loop and with two ways back to the start.
+fn climbs(limit i32, far i32, times i32) i32 {
+    const rules = Rules { traced = false bounded = true }
+    var total = 0
+    var time = 0
+    while time < times {
+        var i = 0
+        var sum = 0
+        while true {
+            if rules.bounded {
+                if rules.traced { print("round") }
+                if i >= limit break
+            }
+            if sum >= far break
+            i += 1
+            if i % 3 == 0 continue
+            sum += i
+        }
+        total = total * 7 + sum + i
+        time += 1
+    }
+    total
+}
+
+fn main(args [String]) i32 {
+    // Out of reach of the compiler.
+    const one = if len(args) > 100 { 2 } else { 1 }
+    if leaving(10 * one) != 37 || leaving(one - 1) != 0 return 1
+    if staying(6 * one) != 34 || staying(one - 1) != 1 return 2
+    var meter = Meter { level = 10 * one }
+    if metered(&meter, 3) != 4 || meter.level != -2 || metered(&meter, 3) != 0 return 3
+    if halved(10.0) != 4 || halved(0.5) != 0 return 4
+    if collatz(27) != 111 || collatz(1) != 0 return 5
+    if grid(5 * one) != 47 return 6
+    if climb(5 * one, 1000) != 10005 || climb(50 * one, 100) != 105015 return 7
+    if climbs(10 * one, 1000, 3) != 2679 || climbs(50 * one, 20, 3) != 1995 return 8
+    0
+}

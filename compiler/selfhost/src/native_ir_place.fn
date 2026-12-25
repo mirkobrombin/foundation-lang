@@ -137,9 +137,64 @@ fn irCopyTail(&unit irUnit, start u64, latch u64) u64 {
     irAddBlock(&unit, first, model, false)
 }
 
+/// List the blocks of every loop that jump back to its start. Return the last one of
+/// each loop, plus one. The links lead from each block to the one before it.
+fn irListRounds(&unit irUnit, &links wordTable) wordTable {
+    var lasts = zeroWords(unit.loops.len() + 1)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop == 0 || block.end == block.start continue
+        const last = irReadInstruction(&unit, block.end - 1)
+        const head = unit.heads.at(block.loop - 1)
+        if !match last.operation { Jump: last.taken == head _: false } continue
+        links.set(id, lasts.at(block.loop))
+        lasts.set(block.loop, id + 1)
+    }
+    lasts
+}
+
+/// Start an inner loop behind the lone test that comes first in it, and end every
+/// round with that test. A round then needs one jump instead of two.
+fn irTurnLoops(&unit irUnit, &nested wordTable) void {
+    var links = zeroWords(unit.blocks.len())
+    var rounds = irListRounds(&unit, &links)
+    var i = unit.order.len()
+    while i > 0 {
+        i -= 1
+        const id = unit.order.at(i)
+        const first = irReadBlock(&unit, id)
+        const loop = first.loop
+        if loop == 0 || nested.at(loop) != 0 || unit.heads.at(loop - 1) != id ||
+            rounds.at(loop) == 0 || first.end != first.start + 1 continue
+        var test = irReadInstruction(&unit, first.start)
+        if !match test.operation { Branch: !test.real _: false } continue
+        if irReadBlock(&unit, test.other).loop == loop {
+            const next = test.other
+            test.condition = test.condition ^ 1
+            test.other = test.taken
+            test.taken = next
+        }
+        const inside = irReadBlock(&unit, test.taken).loop
+        const outside = irReadBlock(&unit, test.other).loop
+        if inside != loop || irInsideLoop(&unit, outside, loop) continue
+        unit.instructions.set(first.start, test)
+        unit.heads.set(loop - 1, test.taken)
+        var round = rounds.at(loop)
+        // The next block may be a lone test too, but no round jumps to it any more.
+        rounds.set(loop, 0)
+        while round != 0 {
+            unit.instructions.set(irReadBlock(&unit, round - 1).end - 1, test)
+            round = links.at(round - 1)
+        }
+    }
+}
+
 /// Give every block that jumps to the end of a round a copy of it. A round then
 /// ends where it is, and the processor sees which way led to the test. Return
-/// whether anything changed.
+/// whether there was such an end.
 fn irCopyTails(&unit irUnit) bool {
     if unit.loops.len() == 0 return false
     var nested = zeroWords(unit.loops.len() + 1)
@@ -151,6 +206,7 @@ fn irCopyTails(&unit irUnit) bool {
         if !head.cold && !head.aside { nested.set(edges.parent, 1) }
         i += 1
     }
+    irTurnLoops(&unit, &nested)
     var jumps = irBlockJumps(&unit)
     // One more than the first place and the latch of every tail, by its first block.
     var tails = zeroWords(unit.blocks.len())

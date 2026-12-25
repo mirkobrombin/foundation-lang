@@ -372,8 +372,8 @@ fn llvmEmitOwnershipExpression(
             var arrayAddress = llvmEnsureAddress(
                 &program,
                 &builder, &state, &operand)
-            if arrayType.kind == .Own &&
-                arrayType.arguments.len() == 1 {
+            if (arrayType.kind == .Own || arrayType.kind == .View ||
+                arrayType.kind == .Edit) && arrayType.arguments.len() == 1 {
                 arrayType = semanticTypeArgument(&arrayType, 0)
                 arrayAddress = llvmEnsureValue(&program, &builder, &state, &operand)
             }

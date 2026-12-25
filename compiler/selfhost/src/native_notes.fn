@@ -767,15 +767,11 @@ fn nativeNoteRegister(
     &unit irUnit,
     &allocation irAllocation,
     &placer nativePlacer,
-    named u64,
+    register u64,
     field u64,
     behind bool,
     displacement u64
 ) void {
-    // Without a copy of its own the name stands for the original.
-    var register = named
-    const original = machine.known.at((named - 1) * 5 + 4)
-    if allocation.heads.at(named) == 0 && original != 0 { register = original }
     const known = machine.known.at((register - 1) * 5)
     const value = machine.known.at((register - 1) * 5 + 1)
     if !behind && known != 0 {
@@ -892,6 +888,17 @@ fn irHasSplit(&unit irUnit, register u64) bool {
     false
 }
 
+/// The register that a name shows. Without a copy of its own the name stands for
+/// the original.
+fn nativeShownRegister(
+    &machine nativeMachine,
+    &allocation irAllocation,
+    named u64
+) u64 {
+    const original = machine.known.at((named - 1) * 5 + 4)
+    if allocation.heads.at(named) == 0 && original != 0 { original } else { named }
+}
+
 /// Note where every named value of a part lives, once its code is written.
 fn nativeNoteValues(
     &machine nativeMachine,
@@ -912,21 +919,23 @@ fn nativeNoteValues(
         if form == 0 { nativePutAlways(&machine, .Number, first, nativeWordField()) }
         if form == 3 {
             if first == 0 { nativePutAlways(&machine, .Frame, second, nativeWholeField()) } else {
-                nativeNoteRegister(
-                    &machine, &unit, &allocation, &placer, first, nativeWholeField(), true, second)
+                const register = nativeShownRegister(&machine, &allocation, first)
+                nativeNoteRegister(&machine, &unit, &allocation, &placer, register,
+                    nativeWholeField(), true, second)
             }
         }
         if form == 1 || form == 2 {
             var field u64 = 0
             while field < second {
                 const name = if form == 1 { nativeWordField() } else { field }
+                const register = nativeShownRegister(&machine, &allocation, first + field)
                 nativeNoteRegister(
-                    &machine, &unit, &allocation, &placer, first + field, name, false, 0)
+                    &machine, &unit, &allocation, &placer, register, name, false, 0)
                 // A loop may keep a register of its own for a while.
                 var k u64 = 0
                 while k < unit.splits.len() {
                     const inner = unit.splits.at(k)
-                    if unit.splits.at(k + 1) == first + field {
+                    if unit.splits.at(k + 1) == register {
                         nativeNoteRegister(
                             &machine, &unit, &allocation, &placer, inner, name, false, 0)
                     }

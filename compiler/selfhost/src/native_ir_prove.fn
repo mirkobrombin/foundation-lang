@@ -2,7 +2,8 @@ package foundation.compiler
 
 /// What a comparison proves about a register: it lies below its largest value
 /// or above its smallest one, in signed or unsigned order. With a number of
-/// bits, the whole unsigned word fits into them.
+/// bits, the whole unsigned word fits into them, or its lower half if the fact
+/// is not wide.
 struct irFact {
     register u64
     wide bool
@@ -97,6 +98,24 @@ fn irNeededFact(instruction irInstruction) Option<irFact> {
     })
 }
 
+/// The bits below the sign. A number that fits into them is not negative.
+fn irSignBits(wide bool) u64 { if wide { 63 } else { 31 } }
+
+fn irNatural(fact irFact) bool { fact.bits == irSignBits(fact.wide) }
+
+fn irNaturalFact(register u64, wide bool) irFact {
+    const bits = irSignBits(wide)
+    irFact { register = register wide = wide signed = false above = false bits = bits }
+}
+
+/// The fact that decides a branch on the sign of a register.
+fn irSignFact(instruction irInstruction) Option<irFact> {
+    if !match instruction.operation { Branch: true _: false } || instruction.memory ||
+        instruction.real || instruction.right != 0 || instruction.literal != 0 return .None
+    if instruction.condition != 0x8c && instruction.condition != 0x8d return .None
+    .Some(irNaturalFact(instruction.left, instruction.wide))
+}
+
 fn irFindFact(&proof irProof, wanted irFact) u64 {
     irFindKind(&proof, wanted.register, irFactKind(wanted))
 }
@@ -118,6 +137,13 @@ fn irProve(&proof irProof, register u64, wide bool, signed bool, above bool) voi
         signed = signed
         above = above
     })
+    if at != 0 { irSetBit(&proof.state, 0, at - 1) }
+}
+
+/// Record that a register is not negative where that holds.
+fn irProveNatural(&proof irProof, register u64, wide bool, holds bool) void {
+    if register == 0 || !holds return
+    const at = irFindFact(&proof, irNaturalFact(register, wide))
     if at != 0 { irSetBit(&proof.state, 0, at - 1) }
 }
 
@@ -188,10 +214,29 @@ fn irLearnSize(&proof irProof, instruction irInstruction, condition u64) void {
     }
 }
 
+/// What is not below a number that is not negative is not negative either.
+fn irLearnNatural(&proof irProof, instruction irInstruction, condition u64) void {
+    const wide = instruction.wide
+    const left = instruction.left
+    const right = instruction.right
+    const same = condition == 0x84
+    if right == 0 {
+        const natural = irNaturalLiteral(instruction.literal, wide)
+        const reaches = same || condition == 0x8d || condition == 0x8f
+        irProveNatural(&proof, left, wide, natural && reaches)
+        return
+    }
+    const above = irProven(&proof, irNaturalFact(right, wide), right)
+    const below = irProven(&proof, irNaturalFact(left, wide), left)
+    irProveNatural(&proof, left, wide, above && (same || condition == 0x8d || condition == 0x8f))
+    irProveNatural(&proof, right, wide, below && (same || condition == 0x8c || condition == 0x8e))
+}
+
 /// Record what a comparison that came out true proves about its operands.
 fn irLearn(&proof irProof, instruction irInstruction, condition u64) void {
     if instruction.memory || instruction.real || instruction.left == 0 return
     irLearnSize(&proof, instruction, condition)
+    irLearnNatural(&proof, instruction, condition)
     const wide = instruction.wide
     const left = instruction.left
     const right = instruction.right
@@ -284,9 +329,46 @@ fn irLiteralProves(literal u64, fact irFact) bool {
     value != irLimit(fact.wide, fact.signed, fact.above)
 }
 
+fn irNaturalLiteral(literal u64, wide bool) bool { (literal & irLimit(wide, true, true)) == 0 }
+
+/// How an instruction can prove that the register it writes is not negative.
+fn irNaturalReason(instruction irInstruction, wide bool) irReason {
+    const literal = instruction.right == 0
+    const natural = literal && irNaturalLiteral(instruction.literal, wide)
+    const same = instruction.wide == wide
+    const bytes u64 = if wide { 8 } else { 4 }
+    // Without overflow, such numbers have such a sum and such a product.
+    const checked = same && instruction.trap == 0x80
+    match instruction.operation {
+        Copy: {
+            if instruction.left != 0 return irReason { left = same || !wide }
+            return irReason { holds = natural && (same || !wide) }
+        }
+        Add: { return irReason { left = checked && natural both = checked && !literal } }
+        Multiply: { return irReason { left = checked && natural both = checked && !literal } }
+        And: { return irReason { holds = same && natural left = same right = same && !literal } }
+        ShiftRight: {
+            return irReason {
+                holds = same && !instruction.signed && literal && instruction.literal != 0
+                left = same
+            }
+        }
+        Set: { return irReason { holds = true } }
+        Extend: { return irReason { holds = !instruction.signed && instruction.width < bytes } }
+        Load: { return irReason { holds = !instruction.signed && instruction.width < bytes } }
+        _: {}
+    }
+    irReason {}
+}
+
 /// How an instruction can prove a fact of the register it writes.
 fn irReasonFor(instruction irInstruction, fact irFact) irReason {
     if instruction.real || instruction.memory return irReason {}
+    if irNatural(fact) {
+        const reason = irNaturalReason(instruction, fact.wide)
+        const helps = reason.holds || reason.left || reason.right || reason.both
+        if helps || !fact.wide return reason
+    }
     if fact.bits != 0 return irSizeReason(instruction, fact)
     const literal = instruction.right == 0
     const checked = instruction.trap == 0x82 && !fact.signed && instruction.wide == fact.wide
@@ -462,7 +544,7 @@ fn irSizesPerRegister() u64 { 4 }
 
 fn irAddFact(&proof irProof, fact irFact) void {
     if fact.register == 0 || irFindFact(&proof, fact) != 0 return
-    if fact.bits != 0 {
+    if fact.bits != 0 && !irNatural(fact) {
         var sizes u64 = 0
         var at = proof.heads.at(fact.register)
         while at != 0 {
@@ -540,6 +622,10 @@ fn irGatherFacts(&unit irUnit, &proof irProof) void {
             Some(fact): irAddFact(&proof, fact)
             None: {}
         }
+        match irSignFact(irReadInstruction(&unit, i)) {
+            Some(fact): irAddFact(&proof, fact)
+            None: {}
+        }
         i += 1
     }
     if proof.kinds.len() == 0 return
@@ -586,12 +672,24 @@ fn irGatherFacts(&unit irUnit, &proof irProof) void {
     }
 }
 
+/// Replace the test for a negative number at the end of a block where none can
+/// arrive. Return whether there was one.
+fn irDropSignTest(&unit irUnit, &proof irProof, block irBlock) bool {
+    if block.end == block.start return false
+    const last = irReadInstruction(&unit, block.end - 1)
+    const fact = irSignFact(last) else { return false }
+    if !irProven(&proof, fact, fact.register) return false
+    irAlways(&unit, block.end - 1, if last.condition == 0x8d { last.taken } else { last.other })
+    true
+}
+
 /// Drop the overflow check of a step by one where every path to it proves that
-/// the step stays in range, as the test of a loop does for its counter.
-fn irDropChecks(&unit irUnit) void {
+/// the step stays in range, as the test of a loop does for its counter, and the
+/// test for a negative number where none can arrive. Return whether a test went.
+fn irDropChecks(&unit irUnit) bool {
     var proof = irProof {}
     irGatherFacts(&unit, &proof)
-    if proof.kinds.len() == 0 return
+    if proof.kinds.len() == 0 return false
     irListSteps(&unit, &proof)
     proof.words = (proof.kinds.len() + 63) / 64
     proof.state = zeroWords(proof.words)
@@ -616,6 +714,7 @@ fn irDropChecks(&unit irUnit) void {
             i += 1
         }
     }
+    var decided = false
     i = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -639,5 +738,8 @@ fn irDropChecks(&unit irUnit) void {
             }
             irAdvance(&proof, instruction)
         }
+        const block = irReadBlock(&unit, id)
+        if irDropSignTest(&unit, &proof, block) { decided = true }
     }
+    decided
 }

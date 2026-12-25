@@ -2437,6 +2437,16 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-format.cmake
     )
     add_test(
+        NAME tooling.formatter.layout
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/layout.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/layout-expected.fn
+            -DINVALID=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/invalid.fn
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/formatter-layout
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-format.cmake
+    )
+    add_test(
         NAME tooling.formatter.selfhost-syntax
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
@@ -4075,6 +4085,7 @@ if(BUILD_TESTING)
             saga-compensation-result:FDN2011
             saga-without-compensation:FDN1237
             workflow-malformed-header:FDN1215
+            workflow-stray-token:FDN1221
             workflow-retry-range:FDN1230)
         string(REPLACE ":" ";" workflow_reject_parts ${workflow_reject})
         list(GET workflow_reject_parts 0 workflow_reject_name)
@@ -5504,6 +5515,8 @@ if(BUILD_TESTING)
             "task-wait-without-transfer;FDN2166"
             "task-double-wait;FDN2065"
             "spawn-function;FDN2163"
+            "spawn-builtin;FDN2163"
+            "spawn-closure;FDN2163"
             "qualified-task-direct-call;FDN2163"
             "qualified-spawn-function;FDN2163"
             "task-borrow-parameter;FDN2165"
@@ -8845,6 +8858,7 @@ if(BUILD_TESTING)
     foreach(program IN ITEMS accept/value-places accept/generic-void
             accept/record-values accept/float-conversions accept/float-rounding
             accept/float-order accept/loop-memory accept/operand-order
+            accept/loop-jumps accept/range
             selfhost/once-closure selfhost/temporary-places
             selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable)
@@ -11043,7 +11057,8 @@ if(BUILD_TESTING)
             "drop-signature;FDN2137"
             "drop-explicit-call;FDN2138"
             "drop-contract;FDN2138"
-            "destructure-custom-drop;FDN2139")
+            "destructure-custom-drop;FDN2139"
+            "array-loan-length;FDN2011")
         list(GET owned_place_case 0 owned_place_name)
         list(GET owned_place_case 1 owned_place_code)
         add_test(

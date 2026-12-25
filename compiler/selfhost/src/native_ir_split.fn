@@ -314,8 +314,14 @@ fn irRejoin(&unit irUnit, &allocation irAllocation) bool {
         joined.set(split, outside)
         found = true
     }
-    if !found return false
-    i = 0
+    if found { irJoin(&unit, &joined) }
+    found
+}
+
+/// Put another register in the place of each one that has one, and drop the
+/// copies between the two.
+fn irJoin(&unit irUnit, &joined wordTable) void {
+    var i u64 = 0
     while i < unit.instructions.len() {
         var instruction = irReadInstruction(&unit, i)
         instruction.target = irJoined(&joined, instruction.target)
@@ -336,7 +342,6 @@ fn irRejoin(&unit irUnit, &allocation irAllocation) bool {
         unit.arguments.set(i, value)
         i += 1
     }
-    true
 }
 
 fn irJoined(&joined wordTable, register u64) u64 {
@@ -436,9 +441,11 @@ fn irDropAnchors(&unit irUnit) void {
 }
 
 /// Allocate, split what stayed in the frame around its loops, and allocate again.
-fn irSettle(&unit irUnit) irAllocation {
+fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irDropAnchors(&unit)
     irFoldWhole(&unit)
+    irMoveHeads(&unit)
+    irSkipTests(&unit)
     irMarkCold(&unit)
     irArrange(&unit, true)
     irClean(&unit)
@@ -449,7 +456,12 @@ fn irSettle(&unit irUnit) irAllocation {
         irArrange(&unit, true)
         irClean(&unit)
     }
-    irDropChecks(&unit)
+    if irDropChecks(&unit) {
+        irMoveHeads(&unit)
+        irArrange(&unit, true)
+    }
+    irJoinCopies(&unit, &known)
+    if !unit.arm { irDropExtends(&unit) }
     irForwardCopies(&unit)
     irClean(&unit)
     irHoist(&unit)

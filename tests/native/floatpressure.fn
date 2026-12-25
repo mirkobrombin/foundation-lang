@@ -1,0 +1,157 @@
+extern c fn down(value f64) f64 as floor
+
+extern c fn toward(value f64) f64 as trunc
+
+extern c fn root(value f64) f64 as sqrt
+
+/// Twelve floats that the loop only reads stand beside results that it reads
+/// once, more than there are registers for.
+fn crowd(values [6]f64, scales [12]f64) f64 {
+    const a = scales[0]
+    const b = scales[1]
+    const c = scales[2]
+    const d = scales[3]
+    const e = scales[4]
+    const f = scales[5]
+    const g = scales[6]
+    const h = scales[7]
+    const i = scales[8]
+    const j = scales[9]
+    const k = scales[10]
+    const l = scales[11]
+    var sum = 0.0
+    for v in values {
+        sum += (v - a) * (v + a) + (v * a - a)
+        sum += (v - b) * (v + b) + (v * b - b)
+        sum += (v - c) * (v + c) + (v * c - c)
+        sum += (v - d) * (v + d) + (v * d - d)
+        sum += (v - e) * (v + e) + (v * e - e)
+        sum += (v - f) * (v + f) + (v * f - f)
+        sum += (v - g) * (v + g) + (v * g - g)
+        sum += (v - h) * (v + h) + (v * h - h)
+        sum += (v - i) * (v + i) + (v * i - i)
+        sum += (v - j) * (v + j) + (v * j - j)
+        sum += (v - k) * (v + k) + (v * k - k)
+        sum += (v - l) * (v + l) + (v * l - l)
+    }
+    sum
+}
+
+/// The same in single precision, with quotients and differences on the right.
+fn narrow(values [6]f32, scales [12]f32) f32 {
+    const a = scales[0]
+    const b = scales[1]
+    const c = scales[2]
+    const d = scales[3]
+    const e = scales[4]
+    const f = scales[5]
+    const g = scales[6]
+    const h = scales[7]
+    const i = scales[8]
+    const j = scales[9]
+    const k = scales[10]
+    const l = scales[11]
+    var sum f32 = 0.0
+    for v in values {
+        sum = v * a - (sum - (v - a))
+        sum = v * b - (sum - (v - b))
+        sum = v * c - (sum - (v - c))
+        sum = v * d - (sum - (v - d))
+        sum = v * e - (sum - (v - e))
+        sum = v * f - (sum - (v - f))
+        sum = v * g - (sum - (v - g))
+        sum = v * h - (sum - (v - h))
+        sum = v * i - (sum - (v - i))
+        sum = v * j - (sum - (v - j))
+        sum = v * k - (sum - (v - k))
+        sum = v * l - (sum - (v - l))
+    }
+    sum
+}
+
+/// A result that only the next instruction reads, on each side of every operation.
+fn sides(a f64, b f64, c f64) f64 {
+    const left = (a - b) * c + a * b / c - (a + b) - c
+    const right = c * (a - b) + c / (a * b) - (c - (a + b))
+    const same = a + b
+    left * 64.0 + right * 8.0 + same * same
+}
+
+/// A comparison gets a fresh result on the left or on the right.
+fn compared(a f64, b f64, c f64) u64 {
+    var bits u64 = 0
+    if a - b < c { bits += 1 }
+    if c < a - b { bits += 2 }
+    if a * b >= c { bits += 4 }
+    if c >= a * b { bits += 8 }
+    if a + b == c { bits += 16 }
+    if c == a + b { bits += 32 }
+    if a / b != c { bits += 64 }
+    if c != a / b { bits += 128 }
+    const less = c < a + b
+    const equal = c == a - b
+    const other = a - b == a - b
+    if less { bits += 256 }
+    if equal { bits += 512 }
+    if other { bits += 1024 }
+    bits
+}
+
+fn halve(value f64, times u64) f64 {
+    if times == 0 { value } else { halve(value / 2.0, times - 1) }
+}
+
+/// Results on their way into a call, out of one and across one.
+fn called(a f64, b f64) f64 {
+    const kept = a * b
+    const first = halve(a + b, 1)
+    const second = halve(halve(a - b, 1) * 4.0, 1) - halve(b, 1)
+    kept + first * second
+}
+
+fn negated(a f64, b f64) f64 { -(a * b) - -(a - b) }
+
+fn stored(a f64, b f64) f64 {
+    var rows [2]f64 = [0.0, 0.0]
+    rows[0] = a + b
+    rows[1] = rows[0] * a
+    rows[1] - rows[0]
+}
+
+fn rounded(a f64, b f64) f64 {
+    down(a / b) - toward(-(a / b)) * 8.0 + root(a * a) * 64.0
+}
+
+fn converted(a f64, count i32) f64 {
+    const scaled = f64.From(count) * a
+    const whole = i32.From(scaled + 0.5) else { return -1.0 }
+    f64.From(whole) + scaled
+}
+
+task later(a f64, b f64) f64 {
+    const sum = a + b
+    sum * sum - (a - b) * (a - b)
+}
+
+fn main() i32 {
+    const values [6]f64 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    const scales [12]f64 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+    if crowd(values, scales) != -1638.0 return 1
+    const singles [6]f32 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    const steps [12]f32 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+    if narrow(singles, steps) != 90.0 return 2
+    if sides(scales[7], scales[3], scales[1]) != 928.5 return 3
+    if compared(scales[2], scales[0], scales[1]) != 1988 return 4
+    if compared(scales[0], scales[0], scales[1]) != 1273 return 5
+    const zero = scales[0] - scales[0]
+    if compared(zero / zero, scales[0], scales[1]) != 192 return 6
+    if called(scales[5], scales[1]) != 24.0 return 7
+    if negated(scales[5], scales[1]) != -8.0 return 8
+    if stored(scales[2], scales[4]) != 16.0 return 9
+    if rounded(scales[6], scales[1]) != 475.0 return 10
+    if converted(2.5, 3) != 15.5 return 11
+    const job = spawn later(scales[4], scales[2])
+    if $job.wait() != 60.0 return 12
+    print("ok")
+    0
+}

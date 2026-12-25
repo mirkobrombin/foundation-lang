@@ -1,0 +1,46 @@
+fn count<T>(value T, ask fn(T) bool) i32 {
+    if ask(value) { 1 } else { 0 }
+}
+
+fn always() i32 {
+    const byte u8 = 200
+    const small i8 = -7
+    const short i16 = -7
+    const word u16 = 7
+    const half u32 = 7
+    const long u64 = 7
+    const size usize = 7
+    count(byte, fn(v u8) bool { v >= 0 && v <= 255 }) +
+        count(small, fn(v i8) bool { v >= -128 && v <= 127 }) +
+        count(short, fn(v i16) bool { v >= -32768 && v <= 32767 }) +
+        count(word, fn(v u16) bool { v >= 0 && v <= 65535 }) +
+        count(half, fn(v u32) bool { v >= 0 }) + count(long, fn(v u64) bool { v >= 0 }) +
+        count(size, fn(v usize) bool { v >= 0 })
+}
+
+fn never() i32 {
+    const byte u8 = 255
+    const small i8 = -128
+    const half u32 = 0
+    const size usize = 0
+    count(byte, fn(v u8) bool { v < 0 || v > 255 }) +
+        count(small, fn(v i8) bool { v < -128 || v > 127 }) +
+        count(half, fn(v u32) bool { v < 0 }) + count(size, fn(v usize) bool { v < 0 })
+}
+
+/// One step inside of the limit both answers are left.
+fn inside() i32 {
+    const byte u8 = 255
+    const less u8 = 254
+    const small i8 = -128
+    count(byte, fn(v u8) bool { v > 254 }) + count(less, fn(v u8) bool { v <= 254 }) +
+        count(small, fn(v i8) bool { v <= -128 }) + count(less, fn(v u8) bool { v < 254 })
+}
+
+fn main() i32 {
+    if always() != 7 return 1
+    if never() != 0 return 2
+    if inside() != 3 return 3
+    print("ok")
+    0
+}

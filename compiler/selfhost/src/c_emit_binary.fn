@@ -156,6 +156,31 @@ fn cSelfComparison(operation firBinaryOperator, value String) String {
     "((void) (" + value + "), " + if holds { "true)" } else { "false)" }
 }
 
+/// Whether the right operand is the limit of its type that leaves one answer,
+/// the same as for equal operands. C compilers warn about such a comparison.
+fn cComparesLimit(
+    &function firFunction,
+    binary firBinaryExpression,
+    &type semanticType
+) bool {
+    if !isSemanticInteger(&type) return false
+    const limit = firIntegerLiteralAt(&function, binary.right) else { return false }
+    const signed = isSignedSemanticInteger(&type)
+    const bits = firIntegerBits(type.kind, 64)
+    const reach u64 = 9223372036854775807
+    const highest = if signed { reach >> (64 - bits) } else { (reach >> (64 - bits)) * 2 + 1 }
+    const lowest = if signed { limit.negative && limit.magnitude == highest + 1 } else {
+        limit.magnitude == 0
+    }
+    match binary.operation {
+        Less: lowest
+        GreaterEqual: lowest
+        Greater: !limit.negative && limit.magnitude == highest
+        LessEqual: !limit.negative && limit.magnitude == highest
+        _: false
+    }
+}
+
 fn cComparisonValue(
     operation firBinaryOperator,
     stringOperands bool,
@@ -229,7 +254,7 @@ fn cSnapshotOperand(
     &emitted cEmittedExpression,
     depth u64
 ) void {
-    if !firIsPlaceExpression(&function, id) return
+    if !firNamesPlace(&function, id) return
     var type = cExpressionTypeAt(&function, id)
     if type.kind == .Void || cTypeRequiresDrop(&program, &type) return
     const temporary = cNextTemporary(&state)
@@ -330,7 +355,8 @@ fn cEmitBinaryStep(
             }
         } else {
             const named = left.value == right.value && leftType.kind != .StringValue
-            if named && !isSemanticFloating(&leftType) {
+            const same = named && !isSemanticFloating(&leftType)
+            if same || cComparesLimit(&function, binary, &leftType) {
                 cSelfComparison(binary.operation, left.value)
             } else {
                 cComparisonValue(binary.operation,

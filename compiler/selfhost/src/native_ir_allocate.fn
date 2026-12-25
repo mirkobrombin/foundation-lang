@@ -266,7 +266,8 @@ fn irArrange(&unit irUnit, keep bool) void {
         }
         pass += 1
     }
-    // A block that is gone, or that is part of another one now, holds nothing.
+    // A block that is gone, or that is part of another one now, holds nothing. The
+    // passes over loops leave cold ones alone.
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -275,6 +276,7 @@ fn irArrange(&unit irUnit, keep bool) void {
         var block = irReadBlock(&unit, id)
         block.start = 0
         block.end = 0
+        block.cold = true
         unit.blocks.set(id, block)
     }
     unit.instructions = instructions
@@ -618,7 +620,7 @@ fn irClobbersCounter(instruction irInstruction) bool {
         Leave: true
         Fill: true
         Divide: true
-        Multiply: irClobbersData(instruction) || instruction.right != 0 || literal
+        Multiply: irClobbersData(instruction) || literal
         ShiftLeft: instruction.right != 0
         ShiftRight: instruction.right != 0
         Add: literal
@@ -897,15 +899,34 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
     demand
 }
 
+/// What a float saves at each position that it takes. The addend stands for 32
+/// instructions: values that are much shorter than that go by their weight.
+fn irDensity(&allocation irAllocation, register u64, weight u64) u64 {
+    var length u64 = 64
+    var at = allocation.heads.at(register)
+    while at != 0 {
+        const segment = irSegmentAt(&allocation.segments, at - 1)
+        length += segment.end - segment.start
+        at = segment.next
+    }
+    weight * 1024 / length
+}
+
 /// Sort registers by the weight they save. Long values come before the short
-/// ones around them, which fit into what is left.
+/// ones around them, which fit into what is left. Floats go by their density: a
+/// long one that is only read costs little in the frame, where instructions find
+/// it, and a short one has to be stored and waited for.
 fn irPriorities(&unit irUnit, &allocation irAllocation, &demand irDemand) wordTable {
     var keys = zeroWords(unit.registers + 1)
     var sorted = newWordTable()
     var register u64 = 1
     while register <= unit.registers {
         if allocation.heads.at(register) != 0 {
-            keys.set(register, demand.weights.at(register) + 1)
+            const weight = demand.weights.at(register)
+            const key = if unit.isReal(register) {
+                irDensity(&allocation, register, weight)
+            } else { weight }
+            keys.set(register, key + 1)
             discard sorted.add(register)
         }
         register += 1

@@ -1,0 +1,206 @@
+package foundation.compiler
+
+fn irWritesNumber(instruction irInstruction) bool {
+    instruction.left == 0 && match instruction.operation { Copy: true _: false }
+}
+
+/// Whether two numbers compare as a condition asks.
+fn irNumbersMeet(condition u64, wide bool, left u64, right u64) Option<bool> {
+    const limit u64 = if wide { 18446744073709551615 } else { 4294967295 }
+    const signed = condition >= 0x8c
+    // With their signs flipped, signed numbers have the order of unsigned ones.
+    const sign u64 = if signed { limit / 2 + 1 } else { 0 }
+    const first = (left & limit) ^ sign
+    const second = (right & limit) ^ sign
+    const plain = if condition >= 0x8e { condition - 8 } else {
+        if signed { condition - 10 } else { condition }
+    }
+    irLiteralTruth(plain, first, second)
+}
+
+/// A register that holds the same number all its life stands for it. Sums take a
+/// short one as a literal, and a test of two numbers is a jump.
+fn irFoldNumbers(&unit irUnit, &made wordTable, id u64, given irInstruction) void {
+    const test = match given.operation { Branch: !given.memory _: false }
+    const sum = match given.operation { Add: true Subtract: true _: false }
+    if !test && !sum return
+    var item = given
+    if item.right != 0 {
+        const right = irOrigin(&unit, &made, item.right)
+        if !irWritesNumber(right) || !irByteImmediate(right.literal, item.wide) return
+        item.right = 0
+        item.literal = right.literal
+        unit.instructions.set(id, item)
+    }
+    if !test return
+    const left = irOrigin(&unit, &made, item.left)
+    if !irWritesNumber(left) return
+    match irNumbersMeet(item.condition, item.wide, left.literal, item.literal) {
+        Some(met): irAlways(&unit, id, if met { item.taken } else { item.other })
+        None: {}
+    }
+}
+
+/// The last write of a block to a register.
+fn irLastWrite(&unit irUnit, block irBlock, register u64) irInstruction {
+    var at = block.end
+    while at > block.start {
+        at -= 1
+        const found = irReadInstruction(&unit, at)
+        if found.target == register return found
+    }
+    irInstruction { operation = .Empty }
+}
+
+/// Where a jump to a block ends up when the block only tests a register, as the one
+/// behind an inlined body does with the tag of its result, and the block before it
+/// writes a number there.
+fn irBehindTest(&unit irUnit, from irBlock, id u64) u64 {
+    const block = irReadBlock(&unit, id)
+    const size = block.end - block.start
+    if size == 0 || size > 2 return id
+    // Control enters a loop through its first block only.
+    if block.loop != 0 && unit.heads.at(block.loop - 1) == id return id
+    const check = irReadInstruction(&unit, block.start)
+    const test = irReadInstruction(&unit, block.end - 1)
+    if !match test.operation { Branch: true _: false } || test.memory || test.real ||
+        test.right != 0 return id
+    const written = irLastWrite(&unit, from, test.left)
+    if !irWritesNumber(written) return id
+    if size == 2 {
+        if !match check.operation { Check: true _: false } || check.left != test.left ||
+            check.right != 0 return id
+        const fails = irNumbersMeet(check.trap, check.wide, written.literal, check.literal) else {
+            return id
+        }
+        if fails return id
+    }
+    match irNumbersMeet(test.condition, test.wide, written.literal, test.literal) {
+        Some(met): if met { test.taken } else { test.other }
+        None: id
+    }
+}
+
+/// A loop whose first block only jumps on, now that its test is gone, starts at
+/// the next one.
+fn irMoveHeads(&unit irUnit) void {
+    var i u64 = 0
+    while i < unit.heads.len() {
+        const head = unit.heads.at(i)
+        const next = irThread(&unit, head, true)
+        i += 1
+        if irReadBlock(&unit, next).loop == i { unit.heads.set(i - 1, next) }
+    }
+}
+
+/// Lead the blocks that write a number past the test of it.
+fn irSkipTests(&unit irUnit) void {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.end == block.start continue
+        var last = irReadInstruction(&unit, block.end - 1)
+        if !match last.operation { Jump: true _: false } continue
+        last.taken = irBehindTest(&unit, block, last.taken)
+        unit.instructions.set(block.end - 1, last)
+    }
+}
+
+/// Whether an instruction leaves the upper half of its register zero, as every
+/// result of 32 bits does on x86-64. One that works in place in the frame keeps the
+/// zeros that are there. A shift by a register can leave the upper half alone.
+fn irClearsUpper(instruction irInstruction) bool {
+    match instruction.operation {
+        Copy: instruction.literal >> 32 == 0
+        Extend: !instruction.signed || instruction.width < 4
+        Load: !instruction.real && instruction.width < 8
+        Set: !instruction.real
+        Integer: !instruction.wide
+        Add: !instruction.wide
+        Subtract: !instruction.wide
+        Multiply: !instruction.wide
+        Divide: !instruction.wide
+        And: !instruction.wide
+        Or: !instruction.wide
+        Xor: !instruction.wide
+        Negate: !instruction.wide
+        Not: !instruction.wide
+        ShiftLeft: !instruction.wide && instruction.right == 0
+        ShiftRight: !instruction.wide && instruction.right == 0
+        _: false
+    }
+}
+
+fn irExtendsWithZeros(instruction irInstruction) bool {
+    !instruction.signed && instruction.width == 4 &&
+        match instruction.operation { Extend: true _: false }
+}
+
+/// Find the registers whose upper half may hold something, or is never written.
+fn irFindRough(&unit irUnit) wordTable {
+    var rough = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i <= unit.registers {
+        rough.set(i, 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.instructions.len() {
+        rough.set(irReadInstruction(&unit, i).target, 0)
+        i += 1
+    }
+    i = 0
+    while i < unit.parameters.len() {
+        rough.set(unit.parameters.at(i).register, 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.arrivals.len() {
+        rough.set(unit.arrivals.at(i).register, 1)
+        i += 1
+    }
+    rough.set(unit.environment, 1)
+    var changed = true
+    while changed {
+        changed = false
+        i = 0
+        while i < unit.instructions.len() {
+            const item = irReadInstruction(&unit, i)
+            i += 1
+            if rough.at(item.target) != 0 continue
+            const copies = item.left != 0 && match item.operation { Copy: true _: false }
+            const clean = if copies { rough.at(item.left) == 0 } else { irClearsUpper(item) }
+            if clean continue
+            rough.set(item.target, 1)
+            changed = true
+        }
+    }
+    rough
+}
+
+/// A register whose upper half is zero needs no extension with zeros.
+fn irDropExtends(&unit irUnit) void {
+    var wanted = false
+    var i u64 = 0
+    while i < unit.instructions.len() && !wanted {
+        wanted = irExtendsWithZeros(irReadInstruction(&unit, i))
+        i += 1
+    }
+    if !wanted return
+    var rough = irFindRough(&unit)
+    i = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        if irExtendsWithZeros(item) && rough.at(item.left) == 0 {
+            unit.instructions.set(i, irInstruction {
+                operation = .Copy
+                target = item.target
+                left = item.left
+                spot = item.spot
+            })
+        }
+        i += 1
+    }
+}

@@ -530,10 +530,12 @@ fn irCountTruth(
     true
 }
 
-/// Whether two operands are the same local or the same number.
+/// Whether two operands are the same local or the same number. A literal can lose
+/// digits, or all of them, on its way to a narrower type.
 fn irSameFloat(&function firFunction, a u64, b u64) bool {
     const one = irPeel(&function, a)
     const two = irPeel(&function, b)
+    if firExpressionTypeKind(&function, one) != firExpressionTypeKind(&function, two) return false
     const first = irLocalOf(&function, one)
     const second = irLocalOf(&function, two)
     const local = first else {
@@ -1049,11 +1051,14 @@ fn irFor(
     b.begin(latch)
     if b.open {
         if firCheckedLatch(test) {
-            const next = irBinary(
-                &b, .Add, .Usize, position, irValue { literal = 1 }, false, span) else {
-                return false
+            // Nothing can read an index that the source does not name.
+            if nativeSourceName(cLocalAt(&function, loop.index).name) {
+                const next = irBinary(
+                    &b, .Add, .Usize, position, irValue { literal = 1 }, false, span) else {
+                    return false
+                }
+                b.move(index, next)
             }
-            b.move(index, next)
             b.jump(head)
         } else {
             b.move(index, b.define(irInstruction {

@@ -469,6 +469,8 @@ fn cEmitUnaryExpression(
         &builder, &program, &function, &state, unary.operand, depth)
     if operand.diverges return operand
     if cUnaryDereference(unary.operation) {
+        cSnapshotOperand(
+            &builder, &program, &function, &state, unary.operand, &operand, depth)
         operand.value = "(*(" + operand.value + "))"
         return operand
     }
@@ -551,7 +553,8 @@ fn cEmitOwnershipExpression(
             }
             var arrayType = copySemanticType(&operandType)
             var pointer = false
-            if arrayType.kind == .Own && arrayType.arguments.len() == 1 {
+            if (arrayType.kind == .Own || arrayType.kind == .View ||
+                arrayType.kind == .Edit) && arrayType.arguments.len() == 1 {
                 arrayType = semanticTypeArgument(&arrayType, 0)
                 pointer = true
             }
@@ -628,7 +631,8 @@ fn cEmitBitfieldCheck(
     span sourceSpan,
     depth u64
 ) void {
-    if bits >= 64 return
+    // Every value of the type fits, and a comparison that is never true ends the build.
+    if bits >= firIntegerBits(type.kind, 64) return
     if isSignedSemanticInteger(&type) {
         const limit = "(INT64_C(1) << " + format.U64(bits - 1) + ")"
         cWrite(&builder, cIndent(depth) + "if ((int64_t)(" + value + ") < -" + limit +

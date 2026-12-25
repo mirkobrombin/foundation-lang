@@ -1,0 +1,160 @@
+@blocking
+extern c fn magnitude(value i32) i32 as abs
+
+struct Spot {
+    x f64
+    y f64
+}
+
+struct Range {
+    first i64
+    last i64
+    place usize
+}
+
+fn spot(x f64, y f64) Spot { Spot { x = x y = y } }
+
+/// The fields of a record argument are copies, and checks stand between them and
+/// their uses.
+fn reach(a Spot, b Spot, limit f64) f64 {
+    if a.x > limit return -1.0
+    if b.x > limit return -2.0
+    (a.x - b.x) * (a.y - b.y) + a.x * b.y
+}
+
+fn reaches(values [6]f64, limit f64) f64 {
+    var sum = 0.0
+    var i usize = 0
+    while i < 3 {
+        const a = spot(values[i], values[i + 1])
+        const b = spot(values[i + 2], values[i + 3])
+        sum += reach(a, b, limit) + reach(b, a, limit) * 2.0 - reach(a, a, limit)
+        i += 1
+    }
+    sum
+}
+
+/// The same with words, one of them the index of an address.
+fn pick(values [6]i64, range Range, limit i64) i64 {
+    if range.place >= 6 return range.first
+    if range.last > limit return values[range.place]
+    values[range.place] * range.first - range.last
+}
+
+fn picked(values [6]i64) i64 {
+    var sum i64 = 0
+    var i usize = 0
+    while i < 8 {
+        const range = Range { first = sum + 1 last = sum * 2 place = i }
+        const next = Range { first = range.last last = range.first place = i + 1 }
+        sum += pick(values, range, 1000) + pick(values, next, 500)
+        i += 1
+    }
+    sum
+}
+
+/// The source changes after its copy, and a copy after its source.
+fn changed(start i64) i64 {
+    var source = start
+    const kept = source
+    if start > 100 return 0
+    source += 1
+    var copy = source
+    if start > 50 return 1
+    copy *= 10
+    kept * 10000 + source * 100 + copy
+}
+
+fn altered(start f64) f64 {
+    var source = start
+    const kept = source
+    if start > 100.0 return 0.0
+    source += 1.0
+    var copy = source
+    if start > 50.0 return 1.0
+    copy *= 10.0
+    kept * 10000.0 + source * 100.0 + copy
+}
+
+/// Two values change places in every round.
+fn exchanged(first i64, second i64, rounds i64) i64 {
+    var a = first
+    var b = second
+    var i i64 = 0
+    while i < rounds {
+        const kept = a
+        a = b
+        b = kept
+        i += 1
+    }
+    a * 10 + b
+}
+
+fn swapped(first f64, second f64, rounds i64) f64 {
+    var a = first
+    var b = second
+    var i i64 = 0
+    while i < rounds {
+        const kept = a
+        a = b
+        b = kept
+        i += 1
+    }
+    a * 10.0 + b
+}
+
+/// Every round reads what the one before it left.
+fn previous(values [6]f64) f64 {
+    var last = 0.0
+    var sum = 0.0
+    for v in values {
+        const now = v
+        if now > 100.0 return -1.0
+        sum += now * last
+        last = now
+    }
+    sum * 8.0 + last
+}
+
+/// Copies go into calls and are read after them.
+fn deep(count i32, share f64, times u64) f64 {
+    const word = count
+    const real = share
+    if times == 0 return f64.From(word) * real
+    const rest = deep(word - 1, real + 0.5, times - 1)
+    rest + f64.From(word) * real
+}
+
+/// The task stops between the copies and their uses.
+task resumed(count i32, share f64) f64 {
+    var sum = share
+    const first = sum
+    var i i32 = 0
+    while i < count {
+        const now = share + f64.From(i)
+        const kept = now
+        const place = i
+        const size = magnitude(place - 3)
+        sum += kept * f64.From(size) + f64.From(place) - now
+        i += 1
+    }
+    sum * 2.0 + first
+}
+
+fn main() i32 {
+    const reals [6]f64 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    const words [6]i64 = [1, 2, 3, 4, 5, 6]
+    if reaches(reals, 10.0) != 124.0 return 1
+    if reaches(reals, 2.0) != -18.0 return 2
+    if picked(words) != 97493 return 3
+    if changed(7) != 70880 return 4
+    if altered(7.0) != 70880.0 return 5
+    if exchanged(1, 2, 3) != 21 || exchanged(1, 2, 4) != 12 return 6
+    if swapped(1.0, 2.0, 3) != 21.0 || swapped(1.0, 2.0, 4) != 12.0 return 7
+    if previous(reals) != 566.0 return 8
+    if deep(3, 2.0, 2) != 14.0 return 9
+    const job = spawn resumed(5, 1.5)
+    if $job.wait() != 26.5 return 10
+    print("ok")
+    0
+}
