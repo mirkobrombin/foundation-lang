@@ -21,7 +21,7 @@ fn lowerAssignmentOrder(
         _: { return }
     }
     if !firPlainStore(assignment.operation) return
-    const order = firPlanLatePlace(&function, assignment, firstStatement)
+    const order = firPlanLatePlace(&function, assignment, firstStatement, statement)
     if !order.late return
     if !firPlaceReopens(&function, assignment.target) {
         if order.suspends { panic("assignment target cannot wait for its value") }
@@ -51,7 +51,8 @@ fn replaceFirStatement(
 fn firPlanLatePlace(
     &function firFunction,
     assignment firAssignmentStatement,
-    firstStatement u64
+    firstStatement u64,
+    statement u64
 ) firLatePlace {
     if firExpressionTypeKind(&function, assignment.value) == .Never return firLatePlace {}
     if firSuspendsSince(&function, assignment.target, firstStatement) {
@@ -59,8 +60,8 @@ fn firPlanLatePlace(
     }
     const last = function.expressions.len() - 1
     firLatePlace {
-        late = firPlaceBehindOwner(&function, assignment.target) && firWritesSince(
-            &function, assignment.target, last, firstStatement)
+        late = firPlaceBehindOwner(&function, assignment.target) && firPlaceWrittenSince(
+            &function, assignment.target, assignment.target + 1, last, firstStatement, statement)
     }
 }
 
@@ -122,7 +123,8 @@ fn lowerReceiverOrder(
     if !owned || !firPlaceSettled(&function, place) return
     const last = function.expressions.len() - 1
     const first = receiver + 1
-    if !firPlaceWrittenSince(&function, place, first, last, firstStatement) return
+    const end = function.statements.len()
+    if !firPlaceWrittenSince(&function, place, first, last, firstStatement, end) return
     var index u64 = 1
     while index < count {
         arguments.set(index - 1, cU64At(&arguments, index))

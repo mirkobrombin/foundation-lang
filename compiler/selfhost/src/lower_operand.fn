@@ -104,15 +104,18 @@ fn firWritesSince(
     last u64,
     statements u64
 ) bool {
-    firPlaceWrittenSince(&function, operand, operand + 1, last, statements)
+    const end = function.statements.len()
+    firPlaceWrittenSince(&function, operand, operand + 1, last, statements, end)
 }
 
+/// Looks at the expressions from first to last and at the statements before end.
 fn firPlaceWrittenSince(
     &function firFunction,
     written u64,
     first u64,
     last u64,
-    statements u64
+    statements u64,
+    end u64
 ) bool {
     var place = firPathOf(&function, written)
     var id = first
@@ -121,7 +124,7 @@ fn firPlaceWrittenSince(
         id += 1
     }
     var index = statements
-    while index < function.statements.len() {
+    while index < end {
         const firStatement { value span } = firStatementAt(&function, index)
         discard span
         const written = match value {
