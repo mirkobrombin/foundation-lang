@@ -55,6 +55,10 @@ Use the C source from a verified SDK for the build host. CMake compiles it into 
 The seed emits stage1 from the checkout so changes to the C emitter take effect before the
 stage2 and stage3 comparison.
 
+On Linux, `-DFOUNDATION_COMPILER_BACKEND=forge` lets Forge translate the installed `foundationc`
+in place of the C compiler. Stage2 and stage3 stay C and are still compared. The Linux x86-64
+release is built this way.
+
 For historical comparisons, check out commit `b23135cfe546eaf4dccec7d375d0582a3bc5e878`
 in a separate directory. Pass its root to CMake as `-DFOUNDATION_STAGE0_SOURCE=<path>`.
 Only `compiler/src`, `compiler/include` and `compiler/tests` are needed. This enables the old
@@ -94,13 +98,14 @@ in its own process. The cache stores compiled code, never test results.
 ## Build and output
 
 `build`, `run`, and `test` default to LLVM. Select `--backend c` for C11 or
-`--backend forge` for Forge, the experimental backend for Linux on x86-64 and
-ARM64. Forge emits ELF objects directly from FIR. It uses the host C toolchain
+`--backend forge` for Forge, the backend for Linux on x86-64 and ARM64, where it
+is still experimental. Forge emits ELF objects directly from FIR. It uses the host C toolchain
 for the runtime and explicit foreign inputs, not for translating Foundation
 functions. On x86-64 a built-in linker joins ordinary programs with the runtime
 and the C library. Other inputs, and ARM64, use the linker of the C toolchain.
 A function whose locals need a gigabyte of stack or more is rejected with the
-line that reaches the limit. The original `--backend native` spelling
+line that reaches the limit. CPU options such as `--cpu` and `--features` need
+LLVM. The original `--backend native` spelling
 selects Forge and shares the same incremental cache.
 
 Use `build-library --backend forge --kind shared --abi c` to export a C
