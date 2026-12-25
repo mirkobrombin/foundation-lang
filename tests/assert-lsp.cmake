@@ -29,8 +29,8 @@ send_message([=[{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","
 # Sources write Vector for a struct of std.simd with another name, which the server must not take
 # from the comment behind it.
 file(MAKE_DIRECTORY "${WORK}/vectors" "${WORK}/sdk/std/simd")
-file(WRITE "${WORK}/sdk/std/simd/simd.fn" "package std.simd\n\nstruct F64x4 {\n    a f64\n}\n")
-set(vectors "package sample\nimport std.simd\nfn keep(value Vector<f64, 4>) void {}\n// F64x4\n")
+file(WRITE "${WORK}/sdk/std/simd/simd.fn" "package std.simd\n\nstruct f64x4 {\n    a f64\n}\n")
+set(vectors "package sample\nimport std.simd\nfn keep(value Vector<f64, 4>) void {}\n// f64x4\n")
 file(WRITE "${WORK}/vectors/main.fn" "${vectors}")
 string(REPLACE "src/sample.fn" "vectors/main.fn" vectors_uri "${uri}")
 string(REPLACE "\n" "\\n" vectors "${vectors}")

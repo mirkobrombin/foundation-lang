@@ -11,8 +11,8 @@ fn irFindVectors(&machine nativeMachine, &program firProgram) void {
     var i u64 = 0
     while i < program.structs.len() {
         const found = program.structs.take(i) else { panic("struct slot is empty") }
-        if found.name == "std.simd.F64x4" { machine.floatVector = i + 1 }
-        if found.name == "std.simd.I64x4" { machine.wordVector = i + 1 }
+        if found.name == "std.simd.f64x4" { machine.floatVector = i + 1 }
+        if found.name == "std.simd.i64x4" { machine.wordVector = i + 1 }
         program.structs.restore(i, $found)
         i += 1
     }
@@ -225,12 +225,12 @@ fn irVectorWorkOf(&machine nativeMachine, &program firProgram, id u64) irVectorW
     const name = if selected.packageName == "std.simd" { text.Copy(selected.name) } else { "" }
     program.functions.restore(id, $selected)
     // The names of both structs are as long.
-    const start = text.ByteLen("std.simd.F64x4.")
+    const start = text.ByteLen("std.simd.f64x4.")
     const end = text.ByteLen(name)
     if end <= start return irVectorWork {}
     const owner = projectSlice(name, 0, start)
-    const real = owner == "std.simd.F64x4."
-    if !real && owner != "std.simd.I64x4." return irVectorWork {}
+    const real = owner == "std.simd.f64x4."
+    if !real && owner != "std.simd.i64x4." return irVectorWork {}
     const work = projectSlice(name, start, end)
     const common = irVectorNamed(work)
     const special = if real { irNumbersNamed(work) } else { irMaskNamed(work) }
@@ -249,7 +249,7 @@ fn irVectorNamed(name String) irVectorWork {
     irVectorWork {}
 }
 
-/// The functions of F64x4 alone.
+/// The functions of f64x4 alone.
 fn irNumbersNamed(name String) irVectorWork {
     if name == "Add" return irVectorWork { opcode = 0x58 }
     if name == "Subtract" return irVectorWork { opcode = 0x5c }
@@ -276,7 +276,7 @@ fn irOrderNamed(name String) irVectorWork {
     irVectorWork {}
 }
 
-/// The functions of I64x4 alone, which treat it as a mask.
+/// The functions of i64x4 alone, which treat it as a mask.
 fn irMaskNamed(name String) irVectorWork {
     if name == "And" return irVectorWork { opcode = 0x54 }
     if name == "Or" return irVectorWork { opcode = 0x56 }

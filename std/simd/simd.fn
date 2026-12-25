@@ -4,15 +4,15 @@ extern c fn squareRootNative(value f64) f64 as sqrt
 extern c fn truncateNative(value f64) f64 as trunc
 
 // Four f64 lanes handled as one value.
-struct F64x4 {
+struct f64x4 {
     a f64
     b f64
     c f64
     d f64
 
     // Puts one number in all four lanes.
-    fn Splat(value f64) F64x4 {
-        F64x4 {
+    fn Splat(value f64) f64x4 {
+        f64x4 {
             a = value
             b = value
             c = value
@@ -21,8 +21,8 @@ struct F64x4 {
     }
 
     // Takes the four lanes in order.
-    fn Of(a f64, b f64, c f64, d f64) F64x4 {
-        F64x4 {
+    fn Of(a f64, b f64, c f64, d f64) f64x4 {
+        f64x4 {
             a = a
             b = b
             c = c
@@ -31,8 +31,8 @@ struct F64x4 {
     }
 
     // Takes the lanes from an array, the first element in lane 0.
-    fn FromArray(values [4]f64) F64x4 {
-        F64x4 {
+    fn FromArray(values [4]f64) f64x4 {
+        f64x4 {
             a = values[0]
             b = values[1]
             c = values[2]
@@ -41,13 +41,13 @@ struct F64x4 {
     }
 
     // SAFETY: source must be readable for four numbers during the call. It needs no alignment.
-    fn Load(source *const f64) F64x4 {
+    fn Load(source *const f64) f64x4 {
         var lanes [4]f64 = [0.0, 0.0, 0.0, 0.0]
         // SAFETY: lanes holds 32 bytes and source follows the public pointer contract.
         unsafe {
             copyMemory(addressOf(lanes[0]), source, 32)
         }
-        F64x4.FromArray(lanes)
+        f64x4.FromArray(lanes)
     }
 
     // SAFETY: target must be writable for four numbers during the call. It needs no alignment.
@@ -65,8 +65,8 @@ struct F64x4 {
     }
 
     // Takes each lane from chosen where the mask is negative, else from other.
-    fn Select(mask I64x4, chosen F64x4, other F64x4) F64x4 {
-        F64x4 {
+    fn Select(mask i64x4, chosen f64x4, other f64x4) f64x4 {
+        f64x4 {
             a = chosen.a if mask.a < 0 else other.a
             b = chosen.b if mask.b < 0 else other.b
             c = chosen.c if mask.c < 0 else other.c
@@ -75,8 +75,8 @@ struct F64x4 {
     }
 
     // Adds lane by lane, each lane rounded on its own.
-    fn Add(self, other F64x4) F64x4 {
-        F64x4 {
+    fn Add(self, other f64x4) f64x4 {
+        f64x4 {
             a = self.a + other.a
             b = self.b + other.b
             c = self.c + other.c
@@ -85,8 +85,8 @@ struct F64x4 {
     }
 
     // Subtracts other lane by lane, each lane rounded on its own.
-    fn Subtract(self, other F64x4) F64x4 {
-        F64x4 {
+    fn Subtract(self, other f64x4) f64x4 {
+        f64x4 {
             a = self.a - other.a
             b = self.b - other.b
             c = self.c - other.c
@@ -95,8 +95,8 @@ struct F64x4 {
     }
 
     // Multiplies lane by lane, each lane rounded on its own.
-    fn Multiply(self, other F64x4) F64x4 {
-        F64x4 {
+    fn Multiply(self, other f64x4) f64x4 {
+        f64x4 {
             a = self.a * other.a
             b = self.b * other.b
             c = self.c * other.c
@@ -105,8 +105,8 @@ struct F64x4 {
     }
 
     // Divides by other lane by lane, each lane rounded on its own.
-    fn Divide(self, other F64x4) F64x4 {
-        F64x4 {
+    fn Divide(self, other f64x4) f64x4 {
+        f64x4 {
             a = self.a / other.a
             b = self.b / other.b
             c = self.c / other.c
@@ -115,8 +115,8 @@ struct F64x4 {
     }
 
     // Takes the square root of each lane.
-    fn Sqrt(self) F64x4 {
-        F64x4 {
+    fn Sqrt(self) f64x4 {
+        f64x4 {
             a = squareRootNative(self.a)
             b = squareRootNative(self.b)
             c = squareRootNative(self.c)
@@ -125,8 +125,8 @@ struct F64x4 {
     }
 
     // Keeps the smaller of each pair of lanes, and other for a NaN or two zeros.
-    fn Min(self, other F64x4) F64x4 {
-        F64x4 {
+    fn Min(self, other f64x4) f64x4 {
+        f64x4 {
             a = self.a if self.a < other.a else other.a
             b = self.b if self.b < other.b else other.b
             c = self.c if self.c < other.c else other.c
@@ -135,8 +135,8 @@ struct F64x4 {
     }
 
     // Keeps the larger of each pair of lanes, and other for a NaN or two zeros.
-    fn Max(self, other F64x4) F64x4 {
-        F64x4 {
+    fn Max(self, other f64x4) f64x4 {
+        f64x4 {
             a = self.a if self.a > other.a else other.a
             b = self.b if self.b > other.b else other.b
             c = self.c if self.c > other.c else other.c
@@ -145,8 +145,8 @@ struct F64x4 {
     }
 
     // Drops the fraction of each lane.
-    fn Truncate(self) F64x4 {
-        F64x4 {
+    fn Truncate(self) f64x4 {
+        f64x4 {
             a = truncateNative(self.a)
             b = truncateNative(self.b)
             c = truncateNative(self.c)
@@ -155,8 +155,8 @@ struct F64x4 {
     }
 
     // Gives -1 in each lane where self equals other, else 0.
-    fn Equal(self, other F64x4) I64x4 {
-        I64x4 {
+    fn Equal(self, other f64x4) i64x4 {
+        i64x4 {
             a = -1 if self.a == other.a else 0
             b = -1 if self.b == other.b else 0
             c = -1 if self.c == other.c else 0
@@ -165,8 +165,8 @@ struct F64x4 {
     }
 
     // Gives -1 in each lane where self differs from other, else 0.
-    fn NotEqual(self, other F64x4) I64x4 {
-        I64x4 {
+    fn NotEqual(self, other f64x4) i64x4 {
+        i64x4 {
             a = -1 if self.a != other.a else 0
             b = -1 if self.b != other.b else 0
             c = -1 if self.c != other.c else 0
@@ -175,8 +175,8 @@ struct F64x4 {
     }
 
     // Gives -1 in each lane where self is below other, else 0.
-    fn Less(self, other F64x4) I64x4 {
-        I64x4 {
+    fn Less(self, other f64x4) i64x4 {
+        i64x4 {
             a = -1 if self.a < other.a else 0
             b = -1 if self.b < other.b else 0
             c = -1 if self.c < other.c else 0
@@ -185,8 +185,8 @@ struct F64x4 {
     }
 
     // Gives -1 in each lane where self is at most other, else 0.
-    fn LessEqual(self, other F64x4) I64x4 {
-        I64x4 {
+    fn LessEqual(self, other f64x4) i64x4 {
+        i64x4 {
             a = -1 if self.a <= other.a else 0
             b = -1 if self.b <= other.b else 0
             c = -1 if self.c <= other.c else 0
@@ -195,8 +195,8 @@ struct F64x4 {
     }
 
     // Gives -1 in each lane where self is above other, else 0.
-    fn Greater(self, other F64x4) I64x4 {
-        I64x4 {
+    fn Greater(self, other f64x4) i64x4 {
+        i64x4 {
             a = -1 if self.a > other.a else 0
             b = -1 if self.b > other.b else 0
             c = -1 if self.c > other.c else 0
@@ -205,8 +205,8 @@ struct F64x4 {
     }
 
     // Gives -1 in each lane where self is at least other, else 0.
-    fn GreaterEqual(self, other F64x4) I64x4 {
-        I64x4 {
+    fn GreaterEqual(self, other f64x4) i64x4 {
+        i64x4 {
             a = -1 if self.a >= other.a else 0
             b = -1 if self.b >= other.b else 0
             c = -1 if self.c >= other.c else 0
@@ -215,8 +215,8 @@ struct F64x4 {
     }
 
     // Drops the fraction of each lane. NaN and values outside i32 panic.
-    fn ToI64(self) I64x4 {
-        I64x4 {
+    fn ToI64(self) i64x4 {
+        i64x4 {
             a = wholeNumber(self.a)
             b = wholeNumber(self.b)
             c = wholeNumber(self.c)
@@ -227,13 +227,13 @@ struct F64x4 {
     // Picks each lane by index: 0 to 3 from self, 4 to 7 from other. Another index panics.
     fn Shuffle(
         self,
-        other F64x4,
+        other f64x4,
         first usize,
         second usize,
         third usize,
         fourth usize
-    ) F64x4 {
-        F64x4 {
+    ) f64x4 {
+        f64x4 {
             a = self.pickLane(other, first)
             b = self.pickLane(other, second)
             c = self.pickLane(other, third)
@@ -241,7 +241,7 @@ struct F64x4 {
         }
     }
 
-    fn pickLane(self, other F64x4, index usize) f64 {
+    fn pickLane(self, other f64x4, index usize) f64 {
         if index == 0 return self.a
         if index == 1 return self.b
         if index == 2 return self.c
@@ -255,15 +255,15 @@ struct F64x4 {
 }
 
 // Four i64 lanes. As a mask, a lane is selected when it is negative.
-struct I64x4 {
+struct i64x4 {
     a i64
     b i64
     c i64
     d i64
 
     // Puts one number in all four lanes.
-    fn Splat(value i64) I64x4 {
-        I64x4 {
+    fn Splat(value i64) i64x4 {
+        i64x4 {
             a = value
             b = value
             c = value
@@ -272,8 +272,8 @@ struct I64x4 {
     }
 
     // Takes the four lanes in order.
-    fn Of(a i64, b i64, c i64, d i64) I64x4 {
-        I64x4 {
+    fn Of(a i64, b i64, c i64, d i64) i64x4 {
+        i64x4 {
             a = a
             b = b
             c = c
@@ -282,8 +282,8 @@ struct I64x4 {
     }
 
     // Takes the lanes from an array, the first element in lane 0.
-    fn FromArray(values [4]i64) I64x4 {
-        I64x4 {
+    fn FromArray(values [4]i64) i64x4 {
+        i64x4 {
             a = values[0]
             b = values[1]
             c = values[2]
@@ -292,13 +292,13 @@ struct I64x4 {
     }
 
     // SAFETY: source must be readable for four numbers during the call. It needs no alignment.
-    fn Load(source *const i64) I64x4 {
+    fn Load(source *const i64) i64x4 {
         var lanes [4]i64 = [0, 0, 0, 0]
         // SAFETY: lanes holds 32 bytes and source follows the public pointer contract.
         unsafe {
             copyMemory(addressOf(lanes[0]), source, 32)
         }
-        I64x4.FromArray(lanes)
+        i64x4.FromArray(lanes)
     }
 
     // SAFETY: target must be writable for four numbers during the call. It needs no alignment.
@@ -316,8 +316,8 @@ struct I64x4 {
     }
 
     // Takes each lane from chosen where the mask is negative, else from other.
-    fn Select(mask I64x4, chosen I64x4, other I64x4) I64x4 {
-        I64x4 {
+    fn Select(mask i64x4, chosen i64x4, other i64x4) i64x4 {
+        i64x4 {
             a = chosen.a if mask.a < 0 else other.a
             b = chosen.b if mask.b < 0 else other.b
             c = chosen.c if mask.c < 0 else other.c
@@ -326,8 +326,8 @@ struct I64x4 {
     }
 
     // Takes the bitwise and of each pair of lanes.
-    fn And(self, other I64x4) I64x4 {
-        I64x4 {
+    fn And(self, other i64x4) i64x4 {
+        i64x4 {
             a = self.a & other.a
             b = self.b & other.b
             c = self.c & other.c
@@ -336,8 +336,8 @@ struct I64x4 {
     }
 
     // Takes the bitwise or of each pair of lanes.
-    fn Or(self, other I64x4) I64x4 {
-        I64x4 {
+    fn Or(self, other i64x4) i64x4 {
+        i64x4 {
             a = self.a | other.a
             b = self.b | other.b
             c = self.c | other.c
@@ -346,8 +346,8 @@ struct I64x4 {
     }
 
     // Takes the bitwise exclusive or of each pair of lanes.
-    fn Xor(self, other I64x4) I64x4 {
-        I64x4 {
+    fn Xor(self, other i64x4) i64x4 {
+        i64x4 {
             a = self.a ^ other.a
             b = self.b ^ other.b
             c = self.c ^ other.c
@@ -411,7 +411,7 @@ struct I64x4 {
     }
 
     // Puts the lanes that mask selects first, then the others, both in their old order.
-    fn SelectedFirst(self, mask I64x4) I64x4 {
+    fn SelectedFirst(self, mask i64x4) i64x4 {
         const values = self.ToArray()
         const chosen = mask.ToArray()
         var result [4]i64 = [0, 0, 0, 0]
@@ -428,19 +428,19 @@ struct I64x4 {
             }
             lane += 1
         }
-        I64x4.FromArray(result)
+        i64x4.FromArray(result)
     }
 
     // Picks each lane by index: 0 to 3 from self, 4 to 7 from other. Another index panics.
     fn Shuffle(
         self,
-        other I64x4,
+        other i64x4,
         first usize,
         second usize,
         third usize,
         fourth usize
-    ) I64x4 {
-        I64x4 {
+    ) i64x4 {
+        i64x4 {
             a = self.pickLane(other, first)
             b = self.pickLane(other, second)
             c = self.pickLane(other, third)
@@ -448,7 +448,7 @@ struct I64x4 {
         }
     }
 
-    fn pickLane(self, other I64x4, index usize) i64 {
+    fn pickLane(self, other i64x4, index usize) i64 {
         if index == 0 return self.a
         if index == 1 return self.b
         if index == 2 return self.c
