@@ -621,6 +621,70 @@ fn packed() bool {
     used == 8
 }
 
+struct Words {
+    all [14]i64
+}
+
+fn words() Words {
+    Words { all = [3, 14, 15, 92, 65, 35, 89, 79, 32, 38, 46, 26, 43, 38] }
+}
+
+// More integers than registers are alive around a vector that is read at an index.
+fn crammed(&rows [Vector<f64, 4>], &words Words, vectors bool) Vector<f64, 4> {
+    var a = words.all[0]
+    var b = words.all[1]
+    var c = words.all[2]
+    var d = words.all[3]
+    var e = words.all[4]
+    var f = words.all[5]
+    var g = words.all[6]
+    var h = words.all[7]
+    var i = words.all[8]
+    var j = words.all[9]
+    var k = words.all[10]
+    var l = words.all[11]
+    var m = words.all[12]
+    var n = words.all[13]
+    var sum = Vector<f64, 4>.Splat(0.0)
+    var at usize = 0
+    while at < 8 {
+        if vectors {
+            sum = sum.Add(rows[at])
+        }
+        a = (a ^ b) + (c & 4095)
+        b = (b ^ c) + (d & 4095)
+        c = (c ^ d) + (e & 4095)
+        d = (d ^ e) + (f & 4095)
+        e = (e ^ f) + (g & 4095)
+        f = (f ^ g) + (h & 4095)
+        g = (g ^ h) + (i & 4095)
+        h = (h ^ i) + (j & 4095)
+        i = (i ^ j) + (k & 4095)
+        j = (j ^ k) + (l & 4095)
+        k = (k ^ l) + (m & 4095)
+        l = (l ^ m) + (n & 4095)
+        m = (m ^ n) + (a & 4095)
+        n = (n ^ a) + (b & 4095)
+        at += 1
+    }
+    words.all = [a, b, c, d, e, f, g, h, i, j, k, l, m, n]
+    sum
+}
+
+fn pressed() bool {
+    var rows = [row(1.0), row(2.0), row(3.0), row(4.0), row(5.0), row(6.0), row(7.0), row(8.0)]
+    var first = words()
+    var second = words()
+    const sum = crammed(&rows, &first, true)
+    discard crammed(&rows, &second, false)
+    var at usize = 0
+    while at < 14 {
+        if first.all[at] != second.all[at] return false
+        at += 1
+    }
+    holds(sum, [36.0, 44.0, 52.0, 60.0])
+}
+
 // The number of the first case that fails, or 0.
 fn lived() i32 {
     if !across() return 1
@@ -655,6 +719,7 @@ fn looser() i32 {
     if !tied() return 21
     if !masked() return 22
     if !packed() return 23
+    if !pressed() return 24
     0
 }
 
