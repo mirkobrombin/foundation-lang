@@ -528,7 +528,11 @@ fn irRejoin(&unit irUnit, &allocation irAllocation) bool {
         const outside = unit.splits.at(i + 1)
         i += 2
         if allocation.heads.at(split) == 0 || allocation.homes.at(split) != 0 continue
-        if asides.at(split) != 0 && allocation.homes.at(outside) != 0 continue
+        // A value that ends in front of the loop keeps its register up to there.
+        const first = allocation.heads.at(split) - 1
+        const start = irSegmentAt(&allocation.segments, first).start
+        if allocation.homes.at(outside) != 0 &&
+            (asides.at(split) != 0 || !irLivesAt(&allocation, outside, start)) continue
         joined.set(split, outside)
         found = true
     }
