@@ -710,6 +710,22 @@ int32_t foundation_runtime_fs_create_directory_tree(const fdn_string *path) {
         fdn_dealloc(native_path);
         return 0;
     }
+    /* Start below the deepest directory that is already there. */
+    for (offset = length; offset > first; --offset) {
+        struct stat info;
+        const char saved = native_path[offset];
+        int found;
+        if ((offset != length && saved != '/') || native_path[offset - 1] == '/') {
+            continue;
+        }
+        native_path[offset] = '\0';
+        found = stat(native_path, &info) == 0 && S_ISDIR(info.st_mode);
+        native_path[offset] = saved;
+        if (found) {
+            first = offset + 1;
+            break;
+        }
+    }
     for (offset = first; offset <= length; ++offset) {
         char saved;
         struct stat info;

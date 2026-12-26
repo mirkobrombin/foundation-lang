@@ -209,6 +209,34 @@ static int run_test(int argc, char **argv) {
     (void)umask(previous_mask);
 #endif
     fdn_string_drop(&contents);
+    {
+        char beneath[4096];
+        char deep[4096];
+        fdn_string beneath_value;
+        fdn_string deep_value;
+        if (!join_path(beneath, sizeof(beneath), &source_value, "beneath") ||
+            !join_path(deep, sizeof(deep), &inner_value, "deep//er/")) {
+            fdn_string_drop(&root);
+            return 11;
+        }
+        beneath_value = text(beneath);
+        deep_value = text(deep);
+        if (foundation_runtime_fs_create_directory_tree(&inner_value) != 0 ||
+            foundation_runtime_fs_create_directory_tree(&source_value) != 8 ||
+            foundation_runtime_fs_create_directory_tree(&beneath_value) != 8 ||
+            foundation_runtime_fs_create_directory_tree(&deep_value) != 0 ||
+            foundation_runtime_fs_create_directory_tree(&deep_value) != 0 ||
+            foundation_runtime_fs_remove_empty_directory(&deep_value) != 0 ||
+            !join_path(deep, sizeof(deep), &inner_value, "deep")) {
+            fdn_string_drop(&root);
+            return 11;
+        }
+        deep_value = text(deep);
+        if (foundation_runtime_fs_remove_empty_directory(&deep_value) != 0) {
+            fdn_string_drop(&root);
+            return 11;
+        }
+    }
     if (foundation_runtime_fs_canonicalize(&source_value, &canonical) != 0 ||
         canonical.length == 0 ||
         foundation_runtime_fs_copy_file(&source_value, &copied_value) != 0 ||
