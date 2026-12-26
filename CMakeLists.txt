@@ -478,7 +478,8 @@ if(FOUNDATION_LLVM_LINK AND FOUNDATION_RUNTIME_BITCODE_TRIPLE_RESULT EQUAL 0 AND
 endif()
 
 # Forge and the C backend link these archives, so a build does not compile the runtime again.
-# Programs link the first one, which Forge links by itself. Shared libraries take the second one.
+# Programs link the first one, which Forge links by itself. Shared libraries take the second one,
+# and libraries of Foundation packages the third one, which they load together.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64)$" AND
    CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     set(FOUNDATION_NATIVE_RUNTIME_DIRECTORY "runtime/native/${CMAKE_SYSTEM_PROCESSOR}-linux-gnu")
@@ -530,8 +531,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
     foundation_add_native_runtime(libfoundation_runtime.a FOUNDATION_NATIVE_RUNTIME -fPIE)
     foundation_add_native_runtime(libfoundation_runtime_pic.a FOUNDATION_NATIVE_RUNTIME_PIC
         ${native_runtime_pic})
+    foundation_add_native_runtime(libfoundation_runtime_shared.a FOUNDATION_NATIVE_RUNTIME_SHARED
+        ${native_runtime_pic} -DFOUNDATION_SHARED_RUNTIME=1)
     add_custom_target(foundation_native_runtime ALL
-        DEPENDS "${FOUNDATION_NATIVE_RUNTIME}" "${FOUNDATION_NATIVE_RUNTIME_PIC}")
+        DEPENDS "${FOUNDATION_NATIVE_RUNTIME}" "${FOUNDATION_NATIVE_RUNTIME_PIC}"
+            "${FOUNDATION_NATIVE_RUNTIME_SHARED}")
 endif()
 if(MSVC)
     set(FOUNDATION_SELFHOST_C_COMPILER "${FOUNDATION_SELFHOST_CLANG}")

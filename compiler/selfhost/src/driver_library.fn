@@ -456,13 +456,10 @@ fn extractCompilerRuntimeObjects(
     &target compilerBuildTarget,
     &objects arena<String>
 ) bool {
-    if target.toolchain || target.cross || target.sharedRuntime ||
-        !text.IsEmpty(compilerSanitizer()) return false
-    const name = if build.positionIndependent {
-        "libfoundation_runtime_pic.a"
-    } else {
-        "libfoundation_runtime.a"
-    }
+    if target.toolchain || target.cross || !text.IsEmpty(compilerSanitizer()) return false
+    var name = "libfoundation_runtime.a"
+    if build.positionIndependent { name = "libfoundation_runtime_pic.a" }
+    if target.sharedRuntime { name = "libfoundation_runtime_shared.a" }
     const archive = compilerShippedRuntime(build.compiler, build.sdkRoot, &target, name)
     if text.IsEmpty(archive) return false
     const directory = path.Join(build.temporary, "runtime")

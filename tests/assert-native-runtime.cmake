@@ -74,3 +74,27 @@ foreach(shape IN ITEMS static pic shared)
         message(FATAL_ERROR "${shape} library consumer exited with ${status}")
     endif()
 endforeach()
+
+# The runtime that Foundation packages share comes from the SDK as well.
+set(shared "${WORK}/packages")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/projects/forge-shared/" DESTINATION "${shared}")
+file(WRITE "${WORK}/calls.txt" "")
+foreach(step IN ITEMS
+        "package;resolve;${shared}/producer" "package;resolve;${shared}/consumer"
+        "build-library;${shared}/producer;--backend;forge;--kind;shared;--abi;fn;-o;${shared}/dist"
+        "build;${shared}/consumer;--backend;forge;--library-path;${shared}/dist/lib;-o;${shared}/program")
+    execute_process(COMMAND "${COMPILER}" ${step} RESULT_VARIABLE status
+        OUTPUT_QUIET ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "shared package step failed: ${step}\n${errors}")
+    endif()
+endforeach()
+file(READ "${WORK}/calls.txt" calls)
+if(calls MATCHES "runtime/src/")
+    message(FATAL_ERROR "the shared package compiled the runtime again:\n${calls}")
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "LD_LIBRARY_PATH=${shared}/dist/lib"
+    "${shared}/program" RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "shared package program exited with ${status}: ${errors}")
+endif()
