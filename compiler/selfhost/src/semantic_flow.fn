@@ -243,6 +243,21 @@ fn setSemanticLoan(&values loanTable, index u64, value loanState) void {
     values.set(index, value)
 }
 
+// The type of a local never changes, so the answer is worked out once.
+fn semanticLocalReleases(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &value semanticLocal
+) bool {
+    match value.releases {
+        None: {}
+        Some(known): { return known }
+    }
+    const releases = requiresSemanticDrop(&analyzer, &source, &value.type)
+    value.releases = .Some(releases)
+    releases
+}
+
 fn semanticScopeDrops(
     &analyzer semanticAnalyzer,
     &source program,
@@ -250,6 +265,11 @@ fn semanticScopeDrops(
 ) wordTable {
     var drops = newWordTable()
     var index = scope.bindings.len()
+    if index == 0 return drops
+    var function = match analyzer.model.functions.take(analyzer.state.currentFunction) {
+        None: panic("semantic function slot is empty")
+        Some(function): function
+    }
     while index != 0 {
         index -= 1
         const binding = match scope.bindings.take(index) {
@@ -258,21 +278,16 @@ fn semanticScopeDrops(
         }
         const local = binding.local
         scope.bindings.restore(index, $binding)
-        var function = match analyzer.model.functions.take(analyzer.state.currentFunction) {
-            None: panic("semantic function slot is empty")
-            Some(function): function
-        }
+        if semanticMoveAt(&analyzer.state.moveStates, local) == .Moved continue
         var value = match function.locals.take(local) {
             None: panic("semantic local slot is empty")
             Some(value): value
         }
-        const drop = !value.captured &&
-            semanticMoveAt(&analyzer.state.moveStates, local) != .Moved &&
-            requiresSemanticDrop(&analyzer, &source, &value.type)
+        const drop = !value.captured && semanticLocalReleases(&analyzer, &source, &value)
         function.locals.restore(local, $value)
-        analyzer.model.functions.restore(analyzer.state.currentFunction, $function)
         if drop { discard drops.add(local) }
     }
+    analyzer.model.functions.restore(analyzer.state.currentFunction, $function)
     drops
 }
 
