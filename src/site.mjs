@@ -1,9 +1,9 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.7.2',
+  version: '1.7.3',
   date: '2026-12-26',
-  description: 'The Linux SDKs include the C runtime already compiled, so small programs build with Forge in milliseconds instead of about ten seconds.',
+  description: 'Libraries on Linux build in a fraction of a second with Forge and the C backend, because build-library no longer compiles the C runtime again.',
 };
 export const verificationPost = {
   path: '/verifiability/',
@@ -100,6 +100,7 @@ export const latestSdkRelease = {
 
 export const sdkReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.7.2', url: repository + '/releases/tag/v1.7.2', date: '2026-12-26', description: 'The Linux SDKs include the C runtime already compiled, so small programs build with Forge in milliseconds instead of about ten seconds.' },
   { title: 'Foundation SDK 1.7.1', url: repository + '/releases/tag/v1.7.1', date: '2026-12-25', description: 'Shared package libraries load one runtime. The compiler refuses more programs that could read or write freed memory, and Forge is no longer experimental on Linux x86-64.' },
   { title: 'Foundation SDK 1.7.0', url: repository + '/releases/tag/v1.7.0', date: '2026-12-24', description: 'Build with Forge, an experimental native backend for Linux written in Foundation. The SDK also adds faster incremental builds and fixes for the LLVM and C backends.' },
   { title: 'Foundation SDK 1.6.0', url: repository + '/releases/tag/v1.6.0', date: '2026-12-20', description: 'Check function specifications at compile time in Language 2. Inspect the proof obligations and assumptions in a JSON report.' },
