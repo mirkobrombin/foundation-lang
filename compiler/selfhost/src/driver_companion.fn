@@ -99,8 +99,11 @@ fn companionLimit() u64 { 8 }
 fn companionPrepare(input String, &target compilerBuildTarget, &options compilerNativeOptions) void {
     if target.toolchain || !match options.backend { Native: true _: false } return
     const compiler = compilerProgram(.C)
-    if !options.record.valid && !linkerDirect(compiler, &target, &options) return
     const root = findProjectSdkRoot(input) else { return }
+    if !options.record.valid {
+        const archive = compilerRuntimeArchive(compiler, root, &target)
+        if !linkerDirect(compiler, archive, &target, &options) return
+    }
     if companionHasSource(&options) { discard companionOpen(compiler, root, "", &options) }
 }
 

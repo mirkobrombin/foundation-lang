@@ -98,7 +98,7 @@ in its own process. The cache stores compiled code, never test results.
 ## Build and output
 
 `build`, `run`, and `test` default to LLVM. Select `--backend c` for C11 or
-`--backend forge` for Forge, the backend for Linux on x86-64 and ARM64, where it
+`--backend forge` for Forge, the backend for Linux on x86-64 and on ARM64, which
 is still experimental. Forge emits ELF objects directly from FIR. It uses the host C toolchain
 for the runtime and explicit foreign inputs, not for translating Foundation
 functions. On x86-64 a built-in linker joins ordinary programs with the runtime
@@ -136,6 +136,11 @@ runtime into the program and removes unreachable code. The SDK build installs ru
 as `runtime/bitcode/<triple>/foundation-runtime.bc`; a compiler run from its build tree finds it
 next to its executable. Without bitcode for the triple, the runtime C sources join the same
 link. An unavailable explicitly selected Clang is reported as `FDN8014`.
+
+On Linux x86-64 and ARM64, the SDK also holds the runtime as native code, in
+`runtime/native/<processor>-linux-gnu/libfoundation_runtime.a`. Forge and the C backend link it when
+the C compiler is the one of the system. With another C compiler or for another system, the C
+runtime sources join the build. `FOUNDATION_C_RUNTIME_ARCHIVE` names another archive.
 
 On Linux and macOS, the SDK also builds `foundation-runtime.thin.bc` when a matching
 LLVM `opt` is available. The module summary and hash let ThinLTO cache the runtime

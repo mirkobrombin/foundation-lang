@@ -66,6 +66,12 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND
         NOT EXISTS "${staging}/libexec/foundation/foundation-llvm.so")
     message(FATAL_ERROR "installed SDK is missing its LLVM library")
 endif()
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    file(GLOB native_runtime "${staging}/runtime/native/*/libfoundation_runtime.a")
+    if(NOT native_runtime)
+        message(FATAL_ERROR "installed SDK is missing its native runtime")
+    endif()
+endif()
 
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E compare_files

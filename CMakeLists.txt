@@ -16,7 +16,7 @@ set_property(CACHE FOUNDATION_COMPILER_BACKEND PROPERTY STRINGS c forge)
 if(NOT FOUNDATION_COMPILER_BACKEND MATCHES "^(c|forge)$")
     message(FATAL_ERROR "FOUNDATION_COMPILER_BACKEND must be c or forge")
 endif()
-project(foundation_lang VERSION 1.7.1 LANGUAGES C)
+project(foundation_lang VERSION 1.7.2 LANGUAGES C)
 if(FOUNDATION_WITH_LLVM)
     enable_language(CXX)
 endif()
@@ -476,6 +476,49 @@ if(FOUNDATION_LLVM_LINK AND FOUNDATION_RUNTIME_BITCODE_TRIPLE_RESULT EQUAL 0 AND
     endforeach()
     add_custom_target(foundation_runtime_bitcode ALL DEPENDS ${FOUNDATION_RUNTIME_BITCODE_OUTPUTS})
 endif()
+
+# Forge and the C backend link this archive, so a build does not compile the runtime again.
+# Only programs link it, and Forge links position-independent executables by itself.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64)$" AND
+   CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    set(FOUNDATION_NATIVE_RUNTIME_DIRECTORY "runtime/native/${CMAKE_SYSTEM_PROCESSOR}-linux-gnu")
+    set(FOUNDATION_NATIVE_RUNTIME
+        "${CMAKE_CURRENT_BINARY_DIR}/${FOUNDATION_NATIVE_RUNTIME_DIRECTORY}/libfoundation_runtime.a")
+    set(native_runtime_work "${CMAKE_CURRENT_BINARY_DIR}/runtime-native-objects")
+    get_target_property(native_runtime_sources foundation_runtime SOURCES)
+    file(GLOB native_runtime_headers CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include/foundation/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/*.h"
+    )
+    set(native_runtime_objects)
+    foreach(source IN LISTS native_runtime_sources)
+        get_filename_component(name "${source}" NAME_WE)
+        set(object "${native_runtime_work}/${name}.o")
+        add_custom_command(
+            OUTPUT "${object}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${native_runtime_work}"
+            COMMAND "${CMAKE_C_COMPILER}" -std=c11 -O2 -fPIE -fstack-clash-protection
+                -Wall -Wextra -Wpedantic -Wno-psabi -Werror
+                -I "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
+                "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=foundation-sdk"
+                -c "${CMAKE_CURRENT_SOURCE_DIR}/${source}" -o "${object}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}" ${native_runtime_headers}
+            VERBATIM
+        )
+        list(APPEND native_runtime_objects "${object}")
+    endforeach()
+    add_custom_command(
+        OUTPUT "${FOUNDATION_NATIVE_RUNTIME}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${CMAKE_CURRENT_BINARY_DIR}/${FOUNDATION_NATIVE_RUNTIME_DIRECTORY}"
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${FOUNDATION_NATIVE_RUNTIME}"
+        COMMAND "${CMAKE_AR}" rcsD "${FOUNDATION_NATIVE_RUNTIME}" ${native_runtime_objects}
+        DEPENDS ${native_runtime_objects}
+        VERBATIM
+    )
+    add_custom_target(foundation_native_runtime ALL DEPENDS "${FOUNDATION_NATIVE_RUNTIME}")
+    install(FILES "${FOUNDATION_NATIVE_RUNTIME}" DESTINATION "${FOUNDATION_NATIVE_RUNTIME_DIRECTORY}")
+endif()
 if(MSVC)
     set(FOUNDATION_SELFHOST_C_COMPILER "${FOUNDATION_SELFHOST_CLANG}")
 else()
@@ -750,6 +793,9 @@ else()
 endif()
 if(TARGET foundation_runtime_bitcode)
     add_dependencies(foundationc foundation_runtime_bitcode)
+endif()
+if(TARGET foundation_native_runtime)
+    add_dependencies(foundationc foundation_native_runtime)
 endif()
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAMP}"
@@ -3401,6 +3447,22 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-object-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-object.cmake
         )
+        if(TARGET foundation_native_runtime)
+            set(native_runtime_direct OFF)
+            if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+                set(native_runtime_direct ON)
+            endif()
+            add_test(
+                NAME compiler.build.native-runtime
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DCC=${CMAKE_C_COMPILER}
+                    -DDIRECT=${native_runtime_direct}
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/hello.fn
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-runtime-test
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-runtime.cmake
+            )
+        endif()
         foreach(temporary_case loop-return-temporaries loop-temporary-order
             expression-temporary-order task-temporary-order)
             foreach(temporary_backend forge llvm c)

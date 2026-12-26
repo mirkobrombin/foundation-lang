@@ -442,10 +442,40 @@ fn compilerAddTargetPlatformLinks(
 
 // Compiles the generated C source or links the LLVM object with the runtime, the native inputs,
 // and the libraries into one executable for the target.
+/// Whether this name is a plain C compiler for the C library of the system.
+fn systemCompiler(compiler String) bool {
+    const name = path.FileName(compiler)
+    for known in ["cc", "gcc", "clang", "x86_64-linux-gnu-gcc", "aarch64-linux-gnu-gcc"] {
+        if name == known || text.StartsWith(name, known + "-") && linkerVersion(name, text.ByteLen(known) + 1) {
+            return true
+        }
+    }
+    false
+}
+
+/// The runtime as compiled objects: the archive that the build names, or the one that the SDK
+/// ships for this system. Without one the runtime sources join the build.
+fn compilerRuntimeArchive(compiler String, sdkRoot String, &target compilerBuildTarget) String {
+    if target.toolchain || target.cross return ""
+    if !text.IsEmpty(compilerSanitizer()) return compilerSanitizedRuntimeArchive()
+    const named = compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", "")
+    if !text.IsEmpty(named) return named
+    const processor = nativeBuildArchitecture(&target) else { return "" }
+    if !systemCompiler(compiler) return ""
+    const relative = path.Join(path.Join("runtime/native", processor + "-linux-gnu"), "libfoundation_runtime.a")
+    const shipped = path.Normalize(path.Join(sdkRoot, relative))
+    if path.IsAbsolute(shipped) && isRegularFile(shipped) return shipped
+    match compilerExecutableRuntime(relative) {
+        Some(found): found
+        None: ""
+    }
+}
+
 /// Whether this compiler may link by itself: the build adds no library, and
 /// the C compiler is a plain one for the C library of the system.
 fn linkerDirect(
     compiler String,
+    archive String,
     &target compilerBuildTarget,
     &options compilerNativeOptions
 ) bool {
@@ -456,7 +486,7 @@ fn linkerDirect(
     } return false
     if options.links.len() != 0 || options.libraryPaths.len() != 0 || options.sharedPackages.len() != 0 ||
         !text.IsEmpty(compilerSanitizer()) ||
-        text.IsEmpty(compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", "")) return false
+        text.IsEmpty(archive) return false
     for name in ["LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "LD_RUN_PATH"] {
         if !text.IsEmpty(compilerConfiguredProgram(name, "")) return false
     }
@@ -466,13 +496,7 @@ fn linkerDirect(
         if extension != ".c" && extension != ".o" return false
         index += 1
     }
-    const name = path.FileName(compiler)
-    for known in ["cc", "gcc", "clang", "x86_64-linux-gnu-gcc"] {
-        if name == known || text.StartsWith(name, known + "-") && linkerVersion(name, text.ByteLen(known) + 1) {
-            return true
-        }
-    }
-    false
+    systemCompiler(compiler)
 }
 
 /// Whether the rest of a program name is only a version number.
@@ -486,7 +510,12 @@ fn linkerVersion(name String, start u64) bool {
     at > start
 }
 
-fn linkGeneratedProgram(generated String, outputPath String, &options compilerNativeOptions) bool {
+fn linkGeneratedProgram(
+    generated String,
+    outputPath String,
+    runtime String,
+    &options compilerNativeOptions
+) bool {
     var objects = newArena<String>()
     discard objects.add(text.Copy(generated))
     var index u64 = 0
@@ -494,7 +523,7 @@ fn linkGeneratedProgram(generated String, outputPath String, &options compilerNa
         discard objects.add(cStringAt(&options.companion.objects, index))
         index += 1
     }
-    const archive = path.Normalize(compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", ""))
+    const archive = path.Normalize(runtime)
     var used = newArena<String>()
     if !path.IsAbsolute(archive) || !linkNativeProgram(&objects, archive, outputPath, &used) return false
     options.record.linked = true
@@ -542,13 +571,14 @@ fn compileGeneratedProgram(
             ltoClang, generated, outputPath, sdkRoot, &options, verifyAllocations, &target)
     }
     const directory = path.Parent(generated)
-    const direct = !verifyAllocations && linkerDirect(compiler, &target, &options)
+    var runtimeArchive = compilerRuntimeArchive(compiler, sdkRoot, &target)
+    const direct = !verifyAllocations && linkerDirect(compiler, runtimeArchive, &target, &options)
     const separate = direct || options.record.valid && !target.toolchain
     if separate {
         const status = companionFinish(compiler, sdkRoot, directory, &options)
         if status != 0 return status
     }
-    if direct && linkGeneratedProgram(generated, outputPath, &options) return 0
+    if direct && linkGeneratedProgram(generated, outputPath, runtimeArchive, &options) return 0
     const recording = options.record.valid
     var command = match openCompilerProcess(compiler) {
         None: {
@@ -572,14 +602,6 @@ fn compileGeneratedProgram(
         return 1
     }
     if !compilerAddArgument(&command, generated) return 1
-    var runtimeArchive = ""
-    if !target.toolchain {
-        runtimeArchive = if text.IsEmpty(compilerSanitizer()) {
-            compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", "")
-        } else {
-            compilerSanitizedRuntimeArchive()
-        }
-    }
     if target.sharedRuntime {
         runtimeArchive = compilerRequireSharedRuntime(sdkRoot, &target, &options)
         if text.IsEmpty(runtimeArchive) ||
@@ -701,7 +723,7 @@ fn compilerHostCpuRuntime(sdkRoot String, &target compilerBuildTarget) bool {
     optionStringPresent(compilerRuntimeBitcode(sdkRoot, target.selection.triple))
 }
 
-fn compilerExecutableRuntimeBitcode(relative String) Option<String> {
+fn compilerExecutableRuntime(relative String) Option<String> {
     match process.Executable() {
         Err(error): {
             discard error
@@ -728,7 +750,7 @@ fn compilerRuntimeBitcode(sdkRoot String, triple String) Option<String> {
     const relative = path.Join("runtime/bitcode", filename)
     const shipped = path.Join(sdkRoot, relative)
     if isRegularFile(shipped) return .Some(shipped)
-    compilerExecutableRuntimeBitcode(relative)
+    compilerExecutableRuntime(relative)
 }
 
 /// A large frame touches each of its pages, so a call that goes too deep meets the guard page
