@@ -141,6 +141,8 @@ On Linux x86-64 and ARM64, the SDK also holds the runtime as native code, in
 `runtime/native/<processor>-linux-gnu/libfoundation_runtime.a`. Forge and the C backend link it when
 the C compiler is the one of the system. With another C compiler or for another system, the C
 runtime sources join the build. `FOUNDATION_C_RUNTIME_ARCHIVE` names another archive.
+`build-library` takes the same objects, and those of `libfoundation_runtime_pic.a` beside it for a
+shared library or `--pic`. A package library with `--abi fn` still compiles the runtime it shares.
 
 On Linux and macOS, the SDK also builds `foundation-runtime.thin.bc` when a matching
 LLVM `opt` is available. The module summary and hash let ThinLTO cache the runtime

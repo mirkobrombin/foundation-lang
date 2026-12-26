@@ -4,6 +4,7 @@ import std.format
 import std.fs
 import std.io
 import std.path
+import std.process
 import std.text
 
 struct compilerLibraryRequest {
@@ -449,12 +450,63 @@ fn compileCompilerLibraryObjects(
     compileCompilerLibraryNativeInputs(&build, &target, &options.inputs, &objects)
 }
 
-// Compiles the hosted runtime into one object per source.
+// Takes the runtime objects out of the archive that the SDK ships for this kind of library.
+fn extractCompilerRuntimeObjects(
+    &build compilerLibraryBuild,
+    &target compilerBuildTarget,
+    &objects arena<String>
+) bool {
+    if target.toolchain || target.cross || target.sharedRuntime ||
+        !text.IsEmpty(compilerSanitizer()) return false
+    const name = if build.positionIndependent {
+        "libfoundation_runtime_pic.a"
+    } else {
+        "libfoundation_runtime.a"
+    }
+    const archive = compilerShippedRuntime(build.compiler, build.sdkRoot, &target, name)
+    if text.IsEmpty(archive) return false
+    const directory = path.Join(build.temporary, "runtime")
+    fs.CreateDirectory(directory) else error {
+        discard error
+        return false
+    }
+    const processOptions = process.Options {
+        WorkingDirectory = .Some(text.Copy(directory))
+        InheritEnvironment = true
+        OutputLimit = 65536
+    }
+    const archiver = compilerToolPath(compilerConfiguredProgram("FOUNDATION_ARCHIVER", "ar"))
+    const opened = process.Open(archiver, $processOptions) else error {
+        discard error
+        return false
+    }
+    var command = opened
+    if !compilerAddArgument(&command, "x") || !compilerAddArgument(&command, archive) return false
+    const output = command.Capture() else error {
+        discard error
+        return false
+    }
+    if output.ExitCode != 0 return false
+    const known = objects.len()
+    for source in compilerRuntimeSources() {
+        const stem = packageSlice(source, 0, text.ByteLen(source) - 2)
+        const object = path.Join(directory, stem + ".o")
+        if !isRegularFile(object) {
+            objects.truncate(known)
+            return false
+        }
+        discard objects.add($object)
+    }
+    true
+}
+
+// Puts one object per runtime source in the build, compiling them when the SDK ships none.
 fn compileCompilerRuntimeObjects(
     &build compilerLibraryBuild,
     &target compilerBuildTarget,
     &objects arena<String>
 ) bool {
+    if extractCompilerRuntimeObjects(&build, &target, &objects) return true
     const extension = compilerObjectExtensionFor(target.platform)
     const runtimeRoot = path.Join(path.Join(build.sdkRoot, "runtime"), "src")
     var index u64 = 0

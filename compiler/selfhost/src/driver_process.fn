@@ -460,9 +460,19 @@ fn compilerRuntimeArchive(compiler String, sdkRoot String, &target compilerBuild
     if !text.IsEmpty(compilerSanitizer()) return compilerSanitizedRuntimeArchive()
     const named = compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", "")
     if !text.IsEmpty(named) return named
+    compilerShippedRuntime(compiler, sdkRoot, &target, "libfoundation_runtime.a")
+}
+
+/// A runtime archive that the SDK ships for this system, or nothing.
+fn compilerShippedRuntime(
+    compiler String,
+    sdkRoot String,
+    &target compilerBuildTarget,
+    name String
+) String {
     const processor = nativeBuildArchitecture(&target) else { return "" }
     if !systemCompiler(compiler) return ""
-    const relative = path.Join(path.Join("runtime/native", processor + "-linux-gnu"), "libfoundation_runtime.a")
+    const relative = path.Join(path.Join("runtime/native", processor + "-linux-gnu"), name)
     const shipped = path.Normalize(path.Join(sdkRoot, relative))
     if path.IsAbsolute(shipped) && isRegularFile(shipped) return shipped
     match compilerExecutableRuntime(relative) {
