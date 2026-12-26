@@ -3546,6 +3546,24 @@ if(BUILD_TESTING)
     set_tests_properties(compiler.build.llvm.toolchain PROPERTIES
         ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
     )
+    set(small_value_backends llvm c)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64)$")
+        list(APPEND small_value_backends forge)
+    endif()
+    foreach(small_value_backend IN LISTS small_value_backends)
+        add_test(
+            NAME compiler.run.small-values.${small_value_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DCLANG=${FOUNDATION_SELFHOST_CLANG}
+                -DBACKEND=${small_value_backend}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/small-values-${small_value_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-small-values.cmake
+        )
+        set_tests_properties(compiler.run.small-values.${small_value_backend} PROPERTIES
+            ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR};FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
+        )
+    endforeach()
     add_test(
         NAME compiler.emit.llvm.ownership-attributes
         COMMAND ${CMAKE_COMMAND}

@@ -1,0 +1,62 @@
+extern c fn sameU8(value u8, expected u32) bool as small_u8
+extern c fn sameI8(value i8, expected i32) bool as small_i8
+extern c fn sameU16(value u16, expected u32) bool as small_u16
+extern c fn sameI16(value i16, expected i32) bool as small_i16
+extern c fn number(value bool) u32 as small_bool
+
+extern c fn throughCallback(
+    call extern c fn(u8, *void) u8,
+    data *void,
+    value u32
+) u32 as small_callback
+
+extern c fn throughAddress(call extern c fn(*const i8) i8, values *const i8) i32 as small_address
+
+extern c fn First(values *const i8) i8 as small_first {
+    // SAFETY: the C fixture passes the pointer it received from main.
+    unsafe {
+        return *values
+    }
+}
+
+fn check(name String, same bool) i32 {
+    if same return 0
+    print(name)
+    1
+}
+
+fn fill(&bytes [4]u8, &signed [4]i8, &shorts [2]u16, &signedShorts [2]i16) void {
+    bytes[0] = 108
+    bytes[1] = 33
+    signed[0] = -3
+    signed[1] = 5
+    shorts[0] = 513
+    shorts[1] = 65535
+    signedShorts[0] = -300
+    signedShorts[1] = 9
+}
+
+fn main() i32 {
+    var bytes [4]u8 = [0, 0, 0, 0]
+    var signed [4]i8 = [0, 0, 0, 0]
+    var shorts [2]u16 = [0, 0]
+    var signedShorts [2]i16 = [0, 0]
+    fill(&bytes, &signed, &shorts, &signedShorts)
+    var bad = 0
+    bad += check("u8", sameU8(bytes[0], 108))
+    bad += check("i8", sameI8(signed[0], -3))
+    bad += check("u16", sameU16(shorts[0], 513))
+    bad += check("i16", sameI16(signedShorts[0], -300))
+    bad += check("bool", number(bytes[0] > bytes[1]) == 1)
+    const pointer extern c fn(i8, i32) bool = sameI8
+    const offset = bytes[1]
+    const callback = cCallback<extern c fn(u8, *void) u8>(
+        fn(value u8) u8 capture(offset) { value ^ offset })
+    // SAFETY: C calls these functions before the callback goes away.
+    unsafe {
+        bad += check("pointer", pointer(signed[0], -3))
+        bad += check("callback", throughCallback(callback.Function, callback.Data, 0x1234) == 0x15)
+        bad += check("export", throughAddress(First, addressOf(signed[0])) == -3)
+    }
+    bad
+}

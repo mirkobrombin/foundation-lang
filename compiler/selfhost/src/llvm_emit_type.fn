@@ -87,6 +87,23 @@ fn llvmFunctionTypeTag(&value semanticType) String {
     result
 }
 
+// Names a small value that goes to C. Some C compilers read the whole register, so the
+// caller extends it. A small value that comes from C has no such guarantee.
+fn llvmCTypeName(&program firProgram, &value semanticType) String {
+    const name = llvmTypeName(&program, &value)
+    if value.kind == .I8 || value.kind == .I16 return name + " signext"
+    if value.kind == .U8 || value.kind == .U16 || value.kind == .Bool return name + " zeroext"
+    name
+}
+
+// Names the result of a function that C calls. The attribute goes before the type.
+fn llvmCResultName(&program firProgram, &value semanticType) String {
+    const name = llvmTypeName(&program, &value)
+    if value.kind == .I8 || value.kind == .I16 return "signext " + name
+    if value.kind == .U8 || value.kind == .U16 || value.kind == .Bool return "zeroext " + name
+    name
+}
+
 fn llvmTypeName(&program firProgram, &value semanticType) String {
     match value.kind {
         Void: "void"

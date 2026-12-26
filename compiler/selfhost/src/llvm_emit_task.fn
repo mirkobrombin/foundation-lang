@@ -250,9 +250,9 @@ fn llvmEmitPendingTaskReturn(
     &state llvmFunctionEmission
 ) void {
     llvmRequireExternal(&module, "fdn_task_cancellation_leave",
-        "void @fdn_task_cancellation_leave(i1)")
+        "void @fdn_task_cancellation_leave(i1 zeroext)")
     llvmInstruction(&builder, &state,
-        "call void @fdn_task_cancellation_leave(i1 %fdn_previous_cancellation)")
+        "call void @fdn_task_cancellation_leave(i1 zeroext %fdn_previous_cancellation)")
     llvmEmitFrameLeave(&builder, &module, &state)
     llvmInstruction(&builder, &state, "ret i32 0")
     state.terminated = true
@@ -293,9 +293,9 @@ fn llvmTaskComplete(
     &state llvmFunctionEmission
 ) void {
     llvmRequireExternal(&module, "fdn_task_cancellation_leave",
-        "void @fdn_task_cancellation_leave(i1)")
+        "void @fdn_task_cancellation_leave(i1 zeroext)")
     llvmInstruction(&builder, &state,
-        "call void @fdn_task_cancellation_leave(i1 %fdn_previous_cancellation)")
+        "call void @fdn_task_cancellation_leave(i1 zeroext %fdn_previous_cancellation)")
     llvmEmitFrameLeave(&builder, &module, &state)
     llvmInstruction(&builder, &state, "ret i32 1")
     state.terminated = true
@@ -1569,9 +1569,9 @@ fn llvmEmitTaskPoll(
     var state = newLlvmFunctionEmission(id, function.locals.len())
     llvmBlock(&builder, &state, "entry")
     llvmRequireExternal(&module, "fdn_task_cancellation_enter",
-        "i1 @fdn_task_cancellation_enter(i1)")
+        "i1 @fdn_task_cancellation_enter(i1 zeroext)")
     llvmInstruction(&builder, &state, "%fdn_previous_cancellation = " +
-        "call i1 @fdn_task_cancellation_enter(i1 " +
+        "call i1 @fdn_task_cancellation_enter(i1 zeroext " +
         "%fdn_cancellation_requested)")
     const suspensions = firTaskSuspensionCount(&function)
     if suspensions == 0 {

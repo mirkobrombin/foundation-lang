@@ -420,15 +420,16 @@ fn llvmAppendArguments(
     &call firCallExpression,
     &types arena<semanticType>,
     &values arena<String>,
-    offset u64
+    external bool
 ) void {
-    var parameter = offset
+    var parameter u64 = 0
     while parameter < values.len() {
-        if parameter != offset {
+        if parameter != 0 {
             llvmWrite(&builder, ", ")
         }
         var type = semanticTypeArenaAt(&types, parameter)
-        llvmWrite(&builder, llvmTypeName(&program, &type) + " " +
+        const name = if external { llvmCTypeName(&program, &type) } else { llvmTypeName(&program, &type) }
+        llvmWrite(&builder, name + " " +
             llvmOrderedArgument(&call, &values, parameter))
         parameter += 1
     }
@@ -454,7 +455,7 @@ fn llvmAppendVariadicArguments(
         var type = semanticTypeArenaAt(&types, parameter)
         const value = llvmOrderedArgument(&call, &values, parameter)
         llvmWrite(&invocation, if parameter < fixed {
-            llvmTypeName(&program, &type) + " " + value
+            llvmCTypeName(&program, &type) + " " + value
         } else {
             llvmPromoteVariadic(&program, &builder, &state, &type, value)
         })
@@ -576,7 +577,7 @@ fn llvmEmitDirectCall(
         llvmAppendVariadicArguments(&program, &builder, &invocation, &state, &call, &types, &values,
             target.parameters.len())
     } else {
-        llvmAppendArguments(&program, &invocation, &call, &types, &values, 0)
+        llvmAppendArguments(&program, &invocation, &call, &types, &values, !target.hasBody)
     }
     llvmWrite(&invocation, ")")
     const callText = llvmFinish(&invocation)
@@ -1167,13 +1168,13 @@ fn llvmEmitLocalCall(
         llvmInstruction(&builder, &state, keyValue + " = ptrtoint ptr " + key + " to " + width)
         if operation == 1 {
             llvmRequireExternal(&module, "fdn_local_find",
-                width + " @fdn_local_find(" + width + ", i1)")
+                width + " @fdn_local_find(" + width + ", i1 zeroext)")
             llvmInstruction(&builder, &state, handle + " = call " + width + " @fdn_local_find(" +
-                width + " " + keyValue + ", i1 " + scope + ")")
+                width + " " + keyValue + ", i1 zeroext " + scope + ")")
             return llvmEmitted(handle, copySemanticType(&valueType), false, false)
         }
         llvmRequireExternal(&module, "fdn_local_install",
-            width + " @fdn_local_install(" + width + ", i1, ptr, ptr, ptr)")
+            width + " @fdn_local_install(" + width + ", i1 zeroext, ptr, ptr, ptr)")
         const store = llvmOrderedArgument(&call, &values, 2)
         const environment = llvmNextTemporary(&state)
         const invoke = llvmNextTemporary(&state)
@@ -1182,7 +1183,7 @@ fn llvmEmitLocalCall(
         llvmInstruction(&builder, &state, invoke + " = extractvalue %fdn.function " + store + ", 1")
         llvmInstruction(&builder, &state, drop + " = extractvalue %fdn.function " + store + ", 2")
         llvmInstruction(&builder, &state, handle + " = call " + width + " @fdn_local_install(" +
-            width + " " + keyValue + ", i1 " + scope + ", ptr " + environment + ", ptr " + invoke +
+            width + " " + keyValue + ", i1 zeroext " + scope + ", ptr " + environment + ", ptr " + invoke +
             ", ptr " + drop + ")")
         return llvmEmitted(handle, copySemanticType(&valueType), false, false)
     }

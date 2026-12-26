@@ -160,7 +160,11 @@ fn llvmNamedFunctionSignature(
         if wrote {
             llvmWrite(&builder, ", ")
         }
-        llvmWrite(&builder, llvmTypeName(&program, &declaration.type))
+        llvmWrite(&builder, if native {
+            llvmCTypeName(&program, &declaration.type)
+        } else {
+            llvmTypeName(&program, &declaration.type)
+        })
         wrote = true
         function.locals.restore(local, $declaration)
         function.parameters.restore(parameter, local)

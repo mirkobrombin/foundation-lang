@@ -836,7 +836,12 @@ fn llvmEmitExportedWrapper(
         if structResult.direct == "" { text.Copy(internal) } else { text.Copy(structResult.direct) }
     }
     var builder = text.NewBuilder()
-    llvmWrite(&builder, "define " + text.Copy(result) + " @" + symbol + "(")
+    const extended = !function.diverges && !structResult.indirect && structResult.direct == ""
+    llvmWrite(&builder, "define " + if extended {
+        llvmCResultName(&program, &function.returnType)
+    } else {
+        text.Copy(result)
+    } + " @" + symbol + "(")
     if structResult.indirect {
         llvmWrite(&builder, "ptr sret(" + text.Copy(internal) + ") %fdn_result")
     }
