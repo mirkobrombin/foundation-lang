@@ -1,0 +1,21 @@
+extern c fn reserve(count usize, size usize) *void as calloc
+
+@layout(c)
+struct Block {
+    Items [70000]u64
+}
+
+fn last(block Block) u64 { block.Items[69999] }
+
+fn same(block Block) Block { block }
+
+fn main() i32 {
+    // SAFETY: The block holds one zeroed record, which nothing else changes.
+    unsafe {
+        const place = pointerCast<*Block>(reserve(1, 560000))
+        (*place).Items[69999] = 9
+        const other = same(*place)
+        if last(other) == 9 { return 0 }
+    }
+    1
+}

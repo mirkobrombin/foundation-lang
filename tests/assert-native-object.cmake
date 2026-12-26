@@ -345,6 +345,38 @@ check_evaluation(realmoves "moved\n")
 check_evaluation(framekeep "kept\n")
 check_evaluation(farplaces "")
 check_evaluation(farfields "")
+# LLVM takes minutes for a value of this size.
+check_native_program(farvalue 0 "")
+
+# A select waits for any number of channels.
+set(arms "")
+foreach(arm RANGE 1 1500)
+    string(APPEND arms "        const event${arm} = events.receive(): {
+            discard event${arm}
+            return 1
+        }
+")
+endforeach()
+file(WRITE "${WORK}/wideselect.fn" "task pick($events Receiver<String>) i32 {
+    select {
+${arms}        else error: {
+            discard error
+            return 0
+        }
+    }
+}
+
+fn main() i32 {
+    const Channel { sender receiver } = channel<String>(1)
+    discard sender
+    const running = spawn pick($receiver)
+    $running.wait()
+}
+")
+check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+    "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${WORK}/wideselect.fn"
+    --backend forge -o "${WORK}/wideselect")
+check_status(0 "${WORK}/wideselect")
 check_evaluation(argumentexit "stop\ndrop a!\na!b!\ndrop b!\ndrop a!\n")
 check_evaluation(alignedvalues "")
 check_evaluation(alignedtasks "")
