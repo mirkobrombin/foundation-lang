@@ -5,6 +5,10 @@ file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 unset(ENV{FOUNDATION_C_RUNTIME_ARCHIVE})
 unset(ENV{FOUNDATION_TEST_SANITIZER})
+# Forge leaves the link to the C compiler when one of these is set.
+foreach(name IN ITEMS LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX LD_RUN_PATH)
+    unset(ENV{${name}})
+endforeach()
 
 # A C compiler that writes down what it is asked to build.
 file(WRITE "${WORK}/cc" "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '${WORK}/calls.txt'\nexec '${CC}' \"$@\"\n")
