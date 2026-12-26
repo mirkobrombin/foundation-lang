@@ -17,6 +17,18 @@ extern c fn inspectNative(
     &logicalCPUs u64
 ) i32 as foundation_runtime_system_info
 
+extern c fn architectureNative(
+    &architecture String
+) void as foundation_runtime_system_architecture
+
+/// The architecture of the current process, or nothing when it has no name here.
+fn Architecture() Option<String> {
+    var architecture = ""
+    architectureNative(&architecture)
+    if !architecture return .None
+    .Some(architecture)
+}
+
 fn Snapshot() Result<Info, Error> {
     var hostname = ""
     var architecture = ""

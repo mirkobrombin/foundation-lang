@@ -626,6 +626,17 @@ static const char *fdn_system_architecture(void) {
 #endif
 }
 
+void foundation_runtime_system_architecture(fdn_string *architecture) {
+    const char *value;
+    if (architecture == NULL) {
+        fdn_panic_cstr("system architecture output is null");
+    }
+    value = fdn_system_architecture();
+    fdn_string_drop(architecture);
+    *architecture = value == NULL ? fdn_string_static("", 0)
+                                  : fdn_string_static(value, strlen(value));
+}
+
 int32_t foundation_runtime_system_info(fdn_string *hostname,
                                        fdn_string *architecture,
                                        uint64_t *logical_cpus) {

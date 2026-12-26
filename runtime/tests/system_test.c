@@ -11,6 +11,14 @@ int main(void) {
         hostname.length == 0 || architecture.length == 0 || logical_cpus == 0) {
         result = 1;
     }
+    {
+        fdn_string alone = fdn_string_static("", 0);
+        foundation_runtime_system_architecture(&alone);
+        if (!fdn_string_equal(alone, architecture)) {
+            result = 3;
+        }
+        fdn_string_drop(&alone);
+    }
     fdn_string_drop(&hostname);
     fdn_string_drop(&architecture);
     if (fdn_live_allocations() != 0) {

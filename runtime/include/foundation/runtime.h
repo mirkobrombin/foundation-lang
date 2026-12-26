@@ -100,6 +100,7 @@ void fdn_retry_wait(uint32_t retry_index);
 size_t fdn_channel_live_count(void);
 int32_t foundation_runtime_env_read(const fdn_string *name, fdn_string *value);
 int32_t foundation_runtime_env_set(const fdn_string *name, const fdn_string *value);
+void foundation_runtime_system_architecture(fdn_string *architecture);
 int32_t foundation_runtime_system_info(fdn_string *hostname,
                                        fdn_string *architecture,
                                        uint64_t *logical_cpus);
