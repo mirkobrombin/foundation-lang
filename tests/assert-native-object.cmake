@@ -373,9 +373,14 @@ fn main() i32 {
     $running.wait()
 }
 ")
-check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+# A compiler built with sanitizers needs more than a minute for this source.
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
     "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${WORK}/wideselect.fn"
-    --backend forge -o "${WORK}/wideselect")
+    --backend forge -o "${WORK}/wideselect"
+    RESULT_VARIABLE status ERROR_VARIABLE errors TIMEOUT 400)
+if(NOT status EQUAL 0 OR errors)
+    message(FATAL_ERROR "wide select: ${status}: ${errors}")
+endif()
 check_status(0 "${WORK}/wideselect")
 check_evaluation(argumentexit "stop\ndrop a!\na!b!\ndrop b!\ndrop a!\n")
 check_evaluation(alignedvalues "")
