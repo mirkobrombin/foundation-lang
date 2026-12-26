@@ -49,15 +49,15 @@ fn irBlindSite(&function firFunction, item firLetElseStatement) Option<irChecked
     }
     i = 0
     while i < function.statements.len() && uses != 0 {
-        match nativeStatementAt(&function, i) {
-            Discard(dropped): {
-                const peeled = irPeel(&function, dropped.expression)
+        match firDiscardedAt(&function, i) {
+            Some(dropped): {
+                const peeled = irPeel(&function, dropped)
                 match irLocalOf(&function, peeled) {
                     Some(local): { if local == item.errorLocal { uses -= 1 } }
                     None: {}
                 }
             }
-            _: {}
+            None: {}
         }
         i += 1
     }
@@ -71,13 +71,13 @@ fn irErrorLocal(&function firFunction, local u64) bool {
     while i < function.statements.len() {
         const id = i
         i += 1
-        match nativeStatementAt(&function, id) {
-            LetElse(item): {
+        match firLetElseAt(&function, id) {
+            Some(item): {
                 if item.errorLocal == local {
                     return irCheckedPresent(irBlindSite(&function, item))
                 }
             }
-            _: {}
+            None: {}
         }
     }
     false

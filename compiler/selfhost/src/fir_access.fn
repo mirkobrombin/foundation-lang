@@ -100,3 +100,36 @@ fn firGlanceAt(&function firFunction, id u64) firGlance {
     function.expressions.restore(id, $selected)
     result
 }
+
+fn firLetElseValue(&value firStatementValue) Option<firLetElseStatement> {
+    match value {
+        LetElse(item): .Some(firLetElseStatement {
+            local = item.local initializer = item.initializer
+            errorLocal = item.errorLocal elseBlock = item.elseBlock
+            fallback = copyFirU64Option(item.fallback)
+        })
+        _: .None
+    }
+}
+
+/// The let-else at a statement, without copying the other kinds.
+fn firLetElseAt(&function firFunction, id u64) Option<firLetElseStatement> {
+    const taken = function.statements.take(id) else { panic("FIR statement slot is empty") }
+    var selected = taken
+    const result = firLetElseValue(&selected.value)
+    function.statements.restore(id, $selected)
+    result
+}
+
+fn firDiscardedValue(&value firStatementValue) Option<u64> {
+    match value { Discard(item): .Some(item.expression) _: .None }
+}
+
+/// The expression that a statement discards, without copying the other kinds.
+fn firDiscardedAt(&function firFunction, id u64) Option<u64> {
+    const taken = function.statements.take(id) else { panic("FIR statement slot is empty") }
+    var selected = taken
+    const result = firDiscardedValue(&selected.value)
+    function.statements.restore(id, $selected)
+    result
+}
