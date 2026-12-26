@@ -163,6 +163,17 @@ struct irInstructions {
         self.set(id, item)
         id
     }
+
+    /// Add an instruction of another table as it is.
+    fn take(&self, &from irInstructions, id u64) void {
+        const source = from.words.row(id * 8, 8)
+        const at = self.words.extend(8)
+        // SAFETY: Both rows hold eight words, and the tables are different ones.
+        unsafe {
+            copyMemory(
+                pointerCast<*u8>(self.words.row(at, 8)), pointerCast<*const u8>(source), 64)
+        }
+    }
 }
 
 struct irBlocks {

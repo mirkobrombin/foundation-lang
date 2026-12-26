@@ -55,6 +55,13 @@ struct tokenBuffer {
         self.codes.at(index)
     }
 
+    fn textIs(&self, index u64, expected String) bool {
+        const value = self.values.take(index) else { panic("token index out of bounds") }
+        const same = value.text == expected
+        self.values.restore(index, $value)
+        same
+    }
+
     fn span(&self, index u64) sourceSpan {
         const row = self.spans.row(index * 5, 5)
         // SAFETY: The row holds the five fields that add wrote.

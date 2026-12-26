@@ -171,8 +171,8 @@ fn buildResultKeep(place buildResult, &record buildRecord, outputPath String) vo
 /// Record the sources of a checked project and the SDK directories that chose them.
 fn buildRecordSources(&record buildRecord, &sources arena<projectSource>, input String, root String) void {
     if isRealDirectory(input) { record.directory(input, true) }
+    const library = sdkLibraryOf(root)
     const standard = path.Join(root, "std")
-    const framework = path.Join(root, "foundation")
     var seen = newArena<String>()
     record.directory(path.Join(standard, "prelude"), true)
     discard seen.add(projectSourceIdentity(path.Join(standard, "prelude")))
@@ -185,10 +185,10 @@ fn buildRecordSources(&record buildRecord, &sources arena<projectSource>, input 
         if !provided { record.source(identity, source.contents) }
         sources.restore(index, $source)
         index += 1
-        if provided || !projectSdkLibraryInput(root, identity) continue
+        if provided || !projectSdkLibraryInput(library, identity) continue
         const directory = path.Parent(identity)
         if arenaContainsString(&seen, directory) continue
-        if directory != projectSourceIdentity(standard) && directory != projectSourceIdentity(framework) {
+        if directory != library.standard && directory != library.framework {
             record.directory(directory, true)
         }
         discard seen.add($directory)

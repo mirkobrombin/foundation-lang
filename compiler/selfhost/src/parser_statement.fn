@@ -90,7 +90,7 @@ methods parser {
         if self.matchToken(.Continue) return self.parseLoopJump(self.previousToken(), true)
         if self.matchToken(.Select) return self.parseSelectStatement(self.previousToken())
         if self.matchToken(.Unsafe) return self.parseUnsafeStatement(self.previousToken())
-        if self.check(.Identifier) && self.currentToken().text == "assume" &&
+        if self.check(.Identifier) && self.currentTextIs("assume") &&
             self.startsAssumptionStatement() {
             const start = self.advance()
             const expression = self.parseExpression()
@@ -99,7 +99,7 @@ methods parser {
                 safetyProof = start.leadingSafetyProof
             }), start.span)
         }
-        if self.check(.Identifier) && self.currentToken().text == "prove" &&
+        if self.check(.Identifier) && self.currentTextIs("prove") &&
             self.startsAssumptionStatement() {
             const start = self.advance()
             const expression = self.parseExpression()
@@ -260,7 +260,7 @@ methods parser {
     }
 
     fn rejectResultElse(&self, $message String) void {
-        const span = self.previousToken().span
+        const span = self.previousSpan()
         self.diagnostics.reportError("FDN1023", $message, span)
         if self.check(.Identifier) && self.peekIs(1, .LeftBrace) {
             self.skip()
@@ -276,7 +276,7 @@ methods parser {
         const condition = self.parseExpression()
         self.structLiteralsAllowed = allowed
         if !self.check(.LeftBrace) {
-            const sameLine = self.currentSpan().line == self.previousToken().span.line
+            const sameLine = self.currentSpan().line == self.previousSpan().line
             var statements = collections.NewList<u64>()
             if !sameLine || !(self.check(.Return) || self.check(.Break) || self.check(.Continue)) {
                 self.diagnostics.reportError(

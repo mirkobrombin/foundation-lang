@@ -187,9 +187,9 @@ methods parser {
     }
 
     fn atUnionDeclaration(&self) bool {
-        self.check(.Identifier) && self.currentToken().text == "union" &&
-            self.peekToken(1).kind == .Identifier &&
-            self.peekToken(2).kind == .LeftBrace
+        self.check(.Identifier) && self.currentTextIs("union") &&
+            self.peekIs(1, .Identifier) &&
+            self.peekIs(2, .LeftBrace)
     }
 
     fn parseUnionDeclaration(&self) structDeclaration {
@@ -205,7 +205,7 @@ methods parser {
             discard selected
             if !self.check(.Identifier) {
                 self.diagnostics.reportError(
-                    "FDN1034", "expected union field name", self.currentToken().span)
+                    "FDN1034", "expected union field name", self.currentSpan())
                 discard self.advance()
                 discard applications
                 continue
@@ -216,7 +216,7 @@ methods parser {
                 self.diagnostics.reportError(
                     "FDN2504",
                     "union field " + field.text + " cannot have a default",
-                    self.currentToken().span
+                    self.currentSpan()
                 )
                 discard self.advance()
                 discard self.parseExpression()
@@ -476,7 +476,7 @@ methods parser {
         discard self.expectToken(
             .RightParen, "FDN1156", "expected ) after attribute targets")
         var repeatable = false
-        if self.check(.Identifier) && self.currentToken().text == "repeatable" {
+        if self.check(.Identifier) && self.currentTextIs("repeatable") {
             self.skip()
             repeatable = true
         }
@@ -1062,7 +1062,7 @@ methods parser {
             }
             return .Own
         }
-        if self.check(.Identifier) && self.currentToken().text == "self" {
+        if self.check(.Identifier) && self.currentTextIs("self") {
             discard code
             discard message
             self.skip()
@@ -1107,7 +1107,7 @@ methods parser {
         }
         if self.check(.RightParen) &&
             sameTokenKind(self.previousToken().kind, .Comma) {
-            const span = self.previousToken().span
+            const span = self.previousSpan()
             self.diagnostics.reportError(
                 "FDN1026",
                 "trailing comma is not allowed in a parameter list",
@@ -1160,7 +1160,7 @@ methods parser {
             .Identifier, "FDN1191", "expected state machine name")
         var typeParameters = self.parseTypeParameters()
         var stateInvariant Option<u64> = .None
-        while self.check(.Identifier) && self.currentToken().text == "invariant" {
+        while self.check(.Identifier) && self.currentTextIs("invariant") {
             const clause = self.currentToken()
             self.skip()
             const invariantExpression = self.parseExpression()
@@ -1177,7 +1177,7 @@ methods parser {
         var transitions = collections.NewList<pendingStateTransition>()
         var sawTransition = false
         while !self.check(.RightBrace) && !self.atEnd() {
-            if self.check(.Identifier) && self.currentToken().text == "state" {
+            if self.check(.Identifier) && self.currentTextIs("state") {
                 self.skip()
                 const state = self.expectToken(
                     .Identifier, "FDN1194", "expected state name")
@@ -1215,7 +1215,7 @@ methods parser {
                 })
                 continue
             }
-            if self.check(.Identifier) && self.currentToken().text == "on" {
+            if self.check(.Identifier) && self.currentTextIs("on") {
                 self.skip()
                 sawTransition = true
                 const event = self.expectToken(
@@ -1264,7 +1264,7 @@ methods parser {
                     )
                 }
                 var timeoutNanoseconds Option<u64> = .None
-                if self.check(.Identifier) && self.currentToken().text == "after" {
+                if self.check(.Identifier) && self.currentTextIs("after") {
                     self.skip()
                     const amount = self.expectToken(
                         .Integer,
@@ -1329,7 +1329,7 @@ methods parser {
                 }
                 var transitionRequires = collections.NewList<u64>()
                 while self.check(.Identifier) &&
-                    self.currentToken().text == "requires" {
+                    self.currentTextIs("requires") {
                     self.skip()
                     transitionRequires.PushFront(self.parseExpression())
                 }
@@ -1691,7 +1691,7 @@ methods parser {
             const function = self.qualifiedName(
                 "FDN1224", "expected workflow step function", false)
             var attempts u64 = 1
-            if self.check(.Identifier) && self.currentToken().text == "retry" {
+            if self.check(.Identifier) && self.currentTextIs("retry") {
                 self.skip()
                 self.expectContextual(
                     "exponential", "FDN1225", "expected exponential retry strategy")
@@ -1717,7 +1717,7 @@ methods parser {
             var compensation Option<String> = .None
             var compensationSpan Option<sourceSpan> = .None
             if !isPipeline && self.check(.Identifier) &&
-                self.currentToken().text == "compensate" {
+                self.currentTextIs("compensate") {
                 self.skip()
                 const value = self.qualifiedName(
                     "FDN1232", "expected compensation function", false)
@@ -1913,10 +1913,10 @@ methods parser {
 
     fn startsReceiver(&self) bool {
         self.check(.View) || self.check(.Edit) || self.check(.Own) ||
-            self.check(.Identifier) && self.currentToken().text == "self" ||
+            self.check(.Identifier) && self.currentTextIs("self") ||
             (self.check(.Ampersand) || self.check(.Dollar)) &&
             self.peekIs(1, .Identifier) &&
-            self.peekToken(1).text == "self"
+            self.peekTextIs(1, "self")
     }
 }
 

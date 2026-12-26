@@ -158,6 +158,14 @@ methods parser {
         self.tokens.len() - 1
     }
 
+    fn currentTextIs(&self, expected String) bool {
+        self.tokens.textIs(self.current, expected)
+    }
+
+    fn peekTextIs(&self, distance u64, expected String) bool {
+        self.tokens.textIs(self.peekIndex(distance), expected)
+    }
+
     fn peekIs(&self, distance u64, kind tokenKind) bool {
         self.tokens.kindIs(self.peekIndex(distance), kind)
     }
@@ -451,8 +459,8 @@ methods parser {
                 }
                 continue
             }
-            if self.check(.Identifier) && self.currentToken().text == "spec" &&
-                self.peekToken(1).kind == .Fn {
+            if self.check(.Identifier) && self.currentTextIs("spec") &&
+                self.peekIs(1, .Fn) {
                 self.skip()
                 var declaration = self.parseFunction(false, false)
                 declaration.specFunction = true
@@ -494,7 +502,7 @@ methods parser {
                 continue
             }
             if self.check(.Test) ||
-                self.check(.Identifier) && self.currentToken().text == "test" {
+                self.check(.Identifier) && self.currentTextIs("test") {
                 var declaration = self.parseTestDeclaration()
                 declaration.attributes = declarationAttributes
                 if declarationSelected {

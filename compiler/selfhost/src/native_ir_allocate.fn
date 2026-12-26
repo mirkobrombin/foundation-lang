@@ -99,9 +99,16 @@ fn irOperands(&unit irUnit, instruction irInstruction, &registers wordTable) voi
 /// The registers that the instruction at a place reads.
 fn irOperandsAt(&unit irUnit, at u64, &registers wordTable) void {
     registers.clear()
-    const left = unit.instructions.left(at)
-    const right = unit.instructions.right(at)
-    const index = unit.instructions.index(at)
+    const row = unit.instructions.words.row(at * 8, 8)
+    var left u64 = 0
+    var right u64 = 0
+    var index u64 = 0
+    // SAFETY: The row holds the eight words of the instruction.
+    unsafe {
+        left = *(row + 1) >> 32
+        right = irLow(*(row + 2))
+        index = *(row + 2) >> 32
+    }
     if left != 0 { discard registers.add(left) }
     if right != 0 { discard registers.add(right) }
     if index != 0 { discard registers.add(index) }
@@ -250,9 +257,8 @@ fn irArrange(&unit irUnit, keep bool) void {
                 const end = if joins { part.end - 1 } else { part.end }
                 var at = part.start
                 while at < end {
-                    const instruction = irReadInstruction(&unit, at)
-                    if !match instruction.operation { Empty: true _: false } {
-                        discard instructions.add(instruction)
+                    if !match unit.instructions.operation(at) { Empty: true _: false } {
+                        instructions.take(&unit.instructions, at)
                     }
                     at += 1
                 }

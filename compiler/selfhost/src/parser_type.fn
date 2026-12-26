@@ -29,7 +29,7 @@ methods parser {
                 names.PushFront($text.Copy(name.text))
                 var canTransfer = false
                 if self.check(.Identifier) &&
-                    self.currentToken().text == "transferable" {
+                    self.currentTextIs("transferable") {
                     self.skip()
                     canTransfer = true
                 }
@@ -106,15 +106,15 @@ methods parser {
             }
         }
         const cFunction = self.check(.Extern) &&
-            self.peekToken(1).text == "c" &&
+            self.peekTextIs(1, "c") &&
             self.peekIs(2, .Fn)
         const transferable = self.check(.Identifier) &&
-            self.currentToken().text == "transferable"
+            self.currentTextIs("transferable")
         const transferableOnce = transferable && self.peekIs(1, .Identifier) &&
-            self.peekToken(1).text == "once" && self.peekIs(2, .Fn)
+            self.peekTextIs(1, "once") && self.peekIs(2, .Fn)
         const transferableFunction = transferable && (self.peekIs(1, .Fn) || transferableOnce)
         const onceFunction = transferableOnce || (self.check(.Identifier) &&
-            self.currentToken().text == "once" && self.peekIs(1, .Fn))
+            self.currentTextIs("once") && self.peekIs(1, .Fn))
         if cFunction || transferableFunction || onceFunction || self.matchToken(.Fn) {
             const start = self.advance() if cFunction || transferableFunction || onceFunction
             else self.previousToken()

@@ -778,12 +778,25 @@ fn projectPathWithin(value String, directory String) bool {
     next == 47 || next == 92
 }
 
+// The resolved directories of the SDK sources, both empty without an SDK.
+struct sdkLibrary {
+    standard String
+    framework String
+}
+
+fn sdkLibraryOf(sdkRoot String) sdkLibrary {
+    const known = !text.IsEmpty(sdkRoot)
+    sdkLibrary {
+        standard = projectSourceIdentity(path.Join(sdkRoot, "std")) if known else ""
+        framework = projectSourceIdentity(path.Join(sdkRoot, "foundation")) if known else ""
+    }
+}
+
 // Reports whether one input comes from the standard library or the framework
 // of the SDK rather than from a project or a locked package.
-fn projectSdkLibraryInput(sdkRoot String, identity String) bool {
-    if text.IsEmpty(sdkRoot) return false
-    projectPathWithin(identity, projectSourceIdentity(path.Join(sdkRoot, "std"))) ||
-        projectPathWithin(identity, projectSourceIdentity(path.Join(sdkRoot, "foundation")))
+fn projectSdkLibraryInput(library sdkLibrary, identity String) bool {
+    if text.IsEmpty(library.standard) return false
+    projectPathWithin(identity, library.standard) || projectPathWithin(identity, library.framework)
 }
 
 fn parseProjectInputs(
@@ -798,6 +811,7 @@ fn parseProjectInputs(
     &postponed postponedFiles,
     &diagnostics diagnostics
 ) void {
+    const library = sdkLibraryOf(sdkRoot)
     // Every input before this one has its source.
     var index = loaded.sources.len()
     while index < inputs.len() {
@@ -850,7 +864,7 @@ fn parseProjectInputs(
             continue
         }
         const sourceText = text.Copy(contents)
-        const late = postponed.enabled && projectTrims(sdkRoot, identity, contents)
+        const late = postponed.enabled && projectTrims(library, identity, contents)
         if late {
             var whole = byteTableOf(bytes.FromText(contents))
             contents = packageSlice(sourceText, 0, librarySourceHeader(&whole))
@@ -875,7 +889,7 @@ fn parseProjectInputs(
         // Under the freestanding target, a complete SDK load keeps only the freestanding set
         // in the graph, as stage0 does. The source keeps its slot so source ids stay aligned.
         if sameTarget(target, .Freestanding) &&
-            projectSdkLibraryInput(sdkRoot, identity) &&
+            projectSdkLibraryInput(library, identity) &&
             !freestandingSdkPackage(source.packageName) {
             discard loaded.sources.add(projectSource {
                 path = text.Copy(displayPath)
@@ -1184,6 +1198,7 @@ fn sdkRootOf(input String) String {
 // Moves the generated source, added last, to its path order among the project
 // sources, which precede the SDK sources, as stage0 orders its inputs.
 fn sortProjectGeneratedInput(&inputs arena<projectInputFile>, sdkRoot String) void {
+    const library = sdkLibraryOf(sdkRoot)
     const last = inputs.len() - 1
     const generated = match inputs.take(last) {
         None: panic("project input slot is empty")
@@ -1196,7 +1211,7 @@ fn sortProjectGeneratedInput(&inputs arena<projectInputFile>, sdkRoot String) vo
             None: panic("project input slot is empty")
             Some(value): value
         }
-        if projectSdkLibraryInput(sdkRoot, value.identity) ||
+        if projectSdkLibraryInput(library, value.identity) ||
             text.Compare(value.identity, generated.identity) > 0 {
             position = index
         }

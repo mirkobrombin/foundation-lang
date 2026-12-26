@@ -55,6 +55,16 @@ struct byteTable {
         self.length += width
     }
 
+    /// Add a word seven bits at a time, the lowest first, with a mark on all but the last byte.
+    fn number(&self, value u64) void {
+        var rest = value
+        while rest >= 128 {
+            self.word((rest & 127) | 128, 1)
+            rest = rest >> 7
+        }
+        self.word(rest, 1)
+    }
+
     fn append(&self, value bytes.Bytes) void {
         const count = value.Len() else { panic("source bytes invariant failed") }
         if count == 0 return

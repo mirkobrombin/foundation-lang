@@ -1578,6 +1578,11 @@ fn irWriteBody(
     }
     if named { irCloseTrail(&machine) }
     w.finish = machine.stream.len() - w.origin
+    if !w.final {
+        // Only the distances up to here count.
+        irWriteStubs(&w, &machine, &unit, &function, input)
+        return
+    }
     i = 0
     while i < w.fixups.len() {
         const fixup = w.fixups.take(i) else { panic("register jump is missing") }
