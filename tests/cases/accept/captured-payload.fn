@@ -1,0 +1,103 @@
+import std.format
+import std.text
+
+struct Pair { a i64 b i64 }
+
+struct Wide { a i64 b i64 c i64 name String }
+
+enum Shape {
+    Dot
+    Named(String)
+    Sized(Pair)
+    Big(Wide)
+    Count(i32)
+    Held(own Wide)
+}
+
+fn long(value String) i64 {
+    const size = i64.From(text.ByteLen(value)) else { return -1 }
+    size
+}
+
+fn run(f fn() i64) i64 { f() }
+
+fn measure(shape Shape, more i64) i64 {
+    match shape {
+        Dot: { return run(fn() i64 capture(more) { more }) }
+        Named(name): { return run(fn() i64 capture(name, more) { long(name) + more }) }
+        Sized(pair): { return run(fn() i64 capture(pair, more) { pair.a * pair.b + more }) }
+        Big(wide): { return run(fn() i64 capture(wide, more) { wide.a + wide.c + long(wide.name) + more }) }
+        Count(n): { return run(fn() i64 capture(n, more) { i64.From(n) + more }) }
+        Held(wide): { return run(fn() i64 capture(wide, more) { wide.b + long(wide.name) + more }) }
+    }
+}
+
+fn nested(data Option<String>) i64 {
+    match data {
+        Some(payload): {
+            return run(fn() i64 capture(payload) {
+                run(fn() i64 capture(payload) { long(payload) * 10 })
+            })
+        }
+        None: { return 0 }
+    }
+}
+
+fn words(items [String]) i64 {
+    var sum i64 = 0
+    for item in items { sum = sum * 10 + run(fn() i64 capture(item) { long(item) }) }
+    sum
+}
+
+fn wides(items [Wide]) i64 {
+    var sum i64 = 0
+    for item in items { sum = sum * 10 + run(fn() i64 capture(item) { item.a + long(item.name) }) }
+    sum
+}
+
+fn numbers(items [i32]) i64 {
+    var sum i64 = 0
+    for item in items { sum = sum * 10 + run(fn() i64 capture(item) { i64.From(item) }) }
+    sum
+}
+
+fn both(a Option<String>, b Option<Pair>) i64 {
+    match a {
+        Some(name): match b {
+            Some(pair): { return run(fn() i64 capture(name, pair) { long(name) * pair.a + pair.b }) }
+            None: { return run(fn() i64 capture(name) { long(name) }) }
+        }
+        None: { return -1 }
+    }
+}
+
+fn second(location Option< [2]String>) String {
+    match location {
+        Some(names): { return tell(fn() String capture(names) { text.Copy(names[1]) }) }
+        None: { return "" }
+    }
+}
+
+fn tell(f fn() String) String { f() }
+
+fn wide(a i64) Wide { Wide { a = a b = a + 1 c = a + 2 name = text.Copy("wide") } }
+
+fn main() i32 {
+    print(format.I64(measure(.Dot, 5)))
+    print(format.I64(measure(.Named(text.Copy("four")), 1)))
+    print(format.I64(measure(.Sized(Pair { a = 3 b = 4 }), 1)))
+    print(format.I64(measure(.Big(wide(10)), 1)))
+    print(format.I64(measure(.Count(7), 1)))
+    print(format.I64(nested(.Some(text.Copy("abc")))))
+    print(format.I64(nested(.None)))
+    const list = [text.Copy("a"), text.Copy("bb"), text.Copy("ccc")]
+    print(format.I64(words(list)))
+    const all = [wide(1), wide(2)]
+    print(format.I64(wides(all)))
+    print(format.I64(numbers([1, 2, 3])))
+    print(format.I64(both(.Some(text.Copy("ab")), .Some(Pair { a = 5 b = 6 }))))
+    print(format.I64(both(.Some(text.Copy("ab")), .None)))
+    print(second(.Some([text.Copy("left"), text.Copy("right")])))
+    print("a ??= b")
+    return 0
+}

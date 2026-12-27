@@ -56,6 +56,11 @@ fn irMemoryOperand(
     if !irFitsImmediate(address.displacement, true) { machine.failed = true }
     irPrefix(&machine, wide, byte && register >= 4, register, address.index, address.base)
     x64(&machine, opcode, length)
+    irPlaceOperand(&machine, register, address)
+}
+
+/// Encode the place that an instruction names after its opcode.
+fn irPlaceOperand(&machine nativeMachine, register u64, address irLocation) void {
     const short = irShortDisplacement(address.displacement)
     const mode u64 = if address.displacement == 0 && address.base % 8 != 5 { 0 } else {
         if short { 0x40 } else { 0x80 }

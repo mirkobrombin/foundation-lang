@@ -1,0 +1,117 @@
+package main
+
+import std.format
+import std.memory
+
+struct Array<T> {
+    block *T
+    count usize
+    room usize
+
+    fn Len(self) usize {
+        self.count
+    }
+
+    fn Push(&self, $value T) void {
+        if self.count == self.room { self.grow() }
+        const slot = self.count
+        // SAFETY: bounds: the block has room past the count.
+        unsafe { moveInto(self.block + slot, $value) }
+        self.count += 1
+    }
+
+    fn Pop(&self) Option<T> {
+        if self.count == 0 return .None
+        self.count -= 1
+        const slot = self.count
+        // SAFETY: init: the last value was stored and leaves the block once.
+        unsafe { return .Some(moveFrom(self.block + slot)) }
+    }
+
+    fn Set(&self, slot usize, $value T) void {
+        if slot >= self.count { panic("array index is out of range") }
+        // SAFETY: bounds: the slot is below the count.
+        unsafe { *(self.block + slot) = $value }
+    }
+
+    fn Each(self, visit fn(T) void) void {
+        var slot usize = 0
+        while slot < self.count {
+            // SAFETY: bounds: the slot is below the count.
+            unsafe { visit(*(self.block + slot)) }
+            slot += 1
+        }
+    }
+
+    fn grow(&self) void {
+        const room = self.room * 2 + 4
+        // SAFETY: alloc: the block keeps the size it was last given.
+        unsafe {
+            const next = memory.Resize(pointerCast<*void>(self.block),
+                self.room * sizeOf<T>(), room * sizeOf<T>())
+            if isNull(next) { panic("out of memory") }
+            self.block = pointerCast<*T>(next)
+        }
+        self.room = room
+    }
+
+    fn drop(&self) void {
+        while self.count > 0 { discard self.Pop() }
+        // SAFETY: alloc: the block was given this size and is not used again.
+        unsafe { memory.Release(pointerCast<*void>(self.block), self.room * sizeOf<T>()) }
+    }
+}
+
+fn newArray<T>() Array<T> {
+    // SAFETY: init: a null block has no room and is never read.
+    unsafe { return Array<T> { block = null<*T>() count = 0 room = 0 } }
+}
+
+struct person {
+    name String
+    age i32
+    marks [3]i64
+}
+
+struct loud {
+    id i32
+
+    fn drop(&self) void { print("drop " + format.I32(self.id)) }
+}
+
+fn main() i32 {
+    var words = newArray<String>()
+    var i i32 = 0
+    while i < 20 { words.Push("w" + format.I32(i)) i += 1 }
+    words.Set(3, "three")
+    words.Each(fn(word String) void { print(word) })
+    match words.Pop() { None: {} Some(last): print("popped " + last) }
+
+    var people = newArray<person>()
+    people.Push(person { name = "a" + "b" age = 7 marks = [1, 2, 3] })
+    people.Push(person { name = "cd" + "e" age = 9 marks = [4, 5, 6] })
+    people.Each(fn(one person) void {
+        print(one.name + format.I32(one.age) + format.I64(one.marks[2]))
+    })
+
+    var numbers = newArray<i64>()
+    var n i64 = 0
+    while n < 100000 { numbers.Push(n) n += 1 }
+    var total i64 = 0
+    while numbers.Len() > 0 { match numbers.Pop() { None: {} Some(x): { total += x } } }
+    print(format.I64(total))
+
+    var bells = newArray<loud>()
+    bells.Push(loud { id = 1 })
+    bells.Push(loud { id = 2 })
+    bells.Push(loud { id = 3 })
+    bells.Set(1, loud { id = 4 })
+    match bells.Pop() { None: {} Some(bell): print("took " + format.I32(bell.id)) }
+
+    var nested = newArray<Array<String>>()
+    var inner = newArray<String>()
+    inner.Push("in" + "side")
+    nested.Push($inner)
+    print(format.U64(u64.From(nested.Len())))
+    0
+}

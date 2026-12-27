@@ -1,0 +1,88 @@
+package std.cstring
+
+import std.bytes
+import std.text
+
+extern c fn allocateNative(count usize, size usize) *void as calloc
+
+extern c fn releaseNative(memory *void) void as free
+
+// A NUL-terminated copy of a String for native calls, released when dropped.
+struct CString {
+    pointer *u8
+
+    // The text, or null for an absent value.
+    // The pointer is valid only while this CString is alive.
+    fn Pointer(self) *const u8 {
+        self.pointer
+    }
+
+    fn drop(&self) void {
+        if isNull(self.pointer) return
+        // SAFETY: the storage came from calloc and is released once here.
+        unsafe {
+            releaseNative(pointerCast<*void>(self.pointer))
+        }
+    }
+}
+
+// Copies value into native storage, followed by a NUL byte.
+fn New(value String) CString {
+    const length = text.ByteLen(value)
+    const data = bytes.FromText(value)
+    // SAFETY: the buffer holds length + 1 zeroed bytes, so the copy keeps the terminator.
+    unsafe {
+        const target = pointerCast<*u8>(allocateNative(usize.From(length + 1), 1))
+        if isNull(target) {
+            panic("out of memory copying text for a native call")
+        }
+        data.CopyToRaw(target, length) else { panic("text copy failed") }
+        return CString { pointer = target }
+    }
+}
+
+// Copies value like New, but an empty value becomes a null pointer.
+fn NewOrNull(value String) CString {
+    if value != "" return New(value)
+    // SAFETY: a null pointer is never dereferenced or released.
+    unsafe {
+        return CString { pointer = null<*u8>() }
+    }
+}
+
+// The pointer must be a valid NUL-terminated string.
+fn terminatedLength(pointer *const u8) usize {
+    var length usize = 0
+    // SAFETY: every byte up to the terminator belongs to the string.
+    unsafe {
+        while *(pointer + length) != 0 {
+            length += 1
+        }
+    }
+    length
+}
+
+// Copies a NUL-terminated native string; null and invalid UTF-8 give "".
+// The pointer must be null or a valid NUL-terminated string.
+fn Read(pointer *const u8) String {
+    if isNull(pointer) return ""
+    // SAFETY: the caller passes a valid NUL-terminated string.
+    unsafe {
+        const length = u64.From(terminatedLength(pointer))
+        const copied = bytes.CopyFromRaw(pointer, length) else { return "" }
+        const decoded = copied.Text() else { return "" }
+        return text.Copy(decoded)
+    }
+}
+
+// Copies a native string the caller owns and releases it with free.
+// The pointer must be null or a malloc string whose ownership the caller transfers.
+fn Take(pointer *u8) String {
+    const value = Read(pointer)
+    if isNull(pointer) return value
+    // SAFETY: ownership was transferred, so the string is released exactly once.
+    unsafe {
+        releaseNative(pointerCast<*void>(pointer))
+    }
+    value
+}

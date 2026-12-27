@@ -1,0 +1,53 @@
+package main
+
+import std.format
+import std.text
+
+// An index or a length that changes after they were compared, so that the next use of the index
+// has to fail.
+
+fn ahead(values [u64]) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < len(values) {
+        var at = i
+        sum += values[at]
+        at += 1
+        sum += values[at]
+        i += 1
+    }
+    sum
+}
+
+fn other(values [u64], shorter [u64]) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < len(values) {
+        sum += values[i] + shorter[i]
+        i += 1
+    }
+    sum
+}
+
+fn stretched(values [u64]) u64 {
+    var sum u64 = 0
+    var length = len(values)
+    var i usize = 0
+    while i < length {
+        sum += values[i]
+        if i == 2 { length = 9 }
+        i += 1
+    }
+    sum
+}
+
+fn main(args [String]) i32 {
+    const values [5]u64 = [1, 2, 3, 4, 5]
+    const shorter [3]u64 = [10, 20, 30]
+    var mode = ""
+    for argument in args { mode = text.Copy(argument) }
+    if mode == "ahead" { print(format.U64(ahead(values))) }
+    if mode == "other" { print(format.U64(other(values, shorter))) }
+    if mode == "stretched" { print(format.U64(stretched(values))) }
+    0
+}

@@ -1,0 +1,93 @@
+package main
+
+import std.format
+import std.map
+import std.text
+
+struct cell {
+    column i64
+    name String
+}
+
+fn hashCell(value cell, seed map.Seed) u64 {
+    map.HashWord(map.HashText(value.name, seed) ^ map.HashNumber(value.column, seed), seed)
+}
+
+fn sameCell(left cell, right cell) bool {
+    left.column == right.column && left.name == right.name
+}
+
+fn main() i32 {
+    var counts = map.NewText<i32>()
+    const words = ["red", "blue", "red", "green", "blue", "red", ""]
+    for word in words {
+        const at = counts.Place("" + word, 0)
+        counts[at] += 1
+    }
+    counts.Each(fn(word String, count i32) void { print(word + "=" + format.I32(count)) })
+    print(format.Usize(len(counts)))
+    const gone = counts.Remove("red") else { return 1 }
+    print(format.I32(gone))
+    counts.Each(fn(word String, count i32) void { print(word + ":" + format.I32(count)) })
+
+    var names = map.New<i64, String>(map.Numbers())
+    var seed i64 = 77
+    var i i64 = 0
+    while i < 20000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        const key = seed / 9 % 3000 - 1500
+        if seed / 5 % 3 == 0 {
+            discard names.Remove(key)
+        } else {
+            discard names.Set(key, "v" + format.I64(i))
+        }
+        i += 1
+    }
+    var alive i64 = 0
+    var key i64 = -1500
+    while key < 1500 {
+        if names.Has(key) { alive += 1 }
+        key += 1
+    }
+    var length u64 = 0
+    for name in names { length += u64.From(len(name)) }
+    print(format.I64(alive) + " " + format.Usize(names.Len()) + " " + format.U64(length))
+
+    var cells = map.New<cell, own String>(map.Rule<cell>(hashCell, sameCell))
+    discard cells.Set(cell { column = 1 name = "a" + "" }, own ("x" + ""))
+    discard cells.Set(cell { column = 2 name = "a" + "" }, own ("y" + ""))
+    const old = cells.Set(cell { column = 1 name = "a" + "" }, own ("z" + "")) else { return 2 }
+    print(text.Copy(old) + format.Usize(len(cells)))
+    cells.Clear()
+    print(format.Usize(len(cells)))
+
+    // Texts on both sides of the length that fits in a word.
+    var sizes = map.NewText<usize>()
+    var grown = ""
+    while len(grown) < 20 {
+        discard sizes.Place("" + grown, len(grown))
+        discard sizes.Place(grown + "b", 100 + len(grown))
+        grown += "a"
+    }
+    var taken usize = 0
+    grown = ""
+    while len(grown) < 20 {
+        if len(grown) % 3 == 0 {
+            const size = sizes.Remove(grown) else { return 3 }
+            taken += size
+        }
+        grown += "a"
+    }
+    var found usize = 0
+    grown = ""
+    while len(grown) < 20 {
+        const plain = sizes.Has(grown)
+        if plain == (len(grown) % 3 == 0) return 4
+        const at = sizes.Find(grown + "b") else { return 5 }
+        if sizes[at] != 100 + len(grown) return 6
+        found += sizes[at]
+        grown += "a"
+    }
+    print(format.Usize(len(sizes)) + " " + format.Usize(taken) + " " + format.Usize(found))
+    0
+}

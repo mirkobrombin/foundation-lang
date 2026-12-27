@@ -1,0 +1,101 @@
+package main
+
+import std.format
+import std.math
+
+/// The quotients of two rounds need nothing of each other, the sum takes them in order.
+fn shares(values [24]f64, count usize, first f64) f64 {
+    var sum = 0.0
+    var under = first
+    var step = 0.75
+    var i usize = 0
+    while i < count {
+        sum += values[i] / under
+        under += step
+        step += 1.0
+        i += 1
+    }
+    sum
+}
+
+/// Every quotient needs the one before it.
+fn chained(values [24]f64, count usize) f64 {
+    var last = 1.0
+    var i usize = 0
+    while i < count {
+        last = values[i] / (last + 0.5)
+        i += 1
+    }
+    last
+}
+
+/// The loop writes what the next round reads.
+fn through(&values [24]f64, count usize) f64 {
+    var i usize = 1
+    var sum = 0.0
+    while i < count {
+        values[i] = values[i - 1] / 3.0
+        sum += values[i]
+        i += 1
+    }
+    sum
+}
+
+fn lengths(values [24]f64, count usize) f64 {
+    var sum = 0.0
+    var i usize = 0
+    while i < count {
+        const root = math.Sqrt(values[i] * values[i] + 2.0)
+        sum = sum * 0.5 + 1.0 / root
+        i += 1
+    }
+    sum
+}
+
+/// The first quotient goes into the place that the second one reads.
+fn places(a f64, b f64) f64 {
+    var kept = [a, b, 0.0, 0.0]
+    kept[0] = a / b
+    kept[1] = kept[0] + 1.0
+    const second = b / kept[1]
+    kept[2] = second
+    kept[3] = b / a
+    kept[0] * 1000.0 + kept[1] * 100.0 + kept[2] * 10.0 + kept[3]
+}
+
+/// Quotients without a value and without a limit stay what they are.
+fn odd(top f64, zero f64) u64 {
+    const none = zero / zero
+    const large = top / zero
+    const small = (0.0 - top) / zero
+    var seen u64 = 0
+    if none != none { seen += 1 }
+    if large > 1.0e300 { seen += 10 }
+    if small < -1.0e300 { seen += 100 }
+    if math.Sqrt(0.0 - top) != math.Sqrt(0.0 - top) { seen += 1000 }
+    seen
+}
+
+fn main() i32 {
+    var values [24]f64 = [0.0; 24]
+    var i usize = 0
+    while i < 24 {
+        const place = i32.From(i) else { return 1 }
+        values[i] = f64.From(place) * 1.25 + 0.5
+        i += 1
+    }
+    var count usize = 0
+    while count < 8 {
+        print(format.F64(shares(values, count, 1.5)))
+        print(format.F64(lengths(values, count)))
+        count += 1
+    }
+    print(format.F64(shares(values, 23, 2.0)))
+    print(format.F64(shares(values, 24, 2.0)))
+    print(format.F64(chained(values, 24)))
+    print(format.F64(lengths(values, 23)))
+    print(format.F64(through(&values, 24)))
+    print(format.F64(places(3.0, 7.0)))
+    print(format.U64(odd(2.0, 0.0)))
+    0
+}

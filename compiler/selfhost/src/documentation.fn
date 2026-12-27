@@ -501,10 +501,16 @@ fn runCompilerDocumentation(input String, outputPath String, target targetPlatfo
         compilerProcessFailure("documentation output must use the .md extension")
         return 2
     }
+    const contents = compilerDocumentation(input, target) else { return 1 }
+    writeCompilerOutput(outputPath, contents)
+}
+
+/// The API reference of an input, or None after a report of its errors.
+fn compilerDocumentation(input String, target targetPlatform) Option<String> {
     var analysis = analyzeCompilerProject(input, false, false, .Production, target, false)
     if compilerDiagnosticsHaveErrors(&analysis.diagnostics) {
         writeCompilerReport(input, &analysis)
-        return 1
+        return .None
     }
     const compilerAnalysis { loaded diagnostics model } = analysis
     discard diagnostics
@@ -516,5 +522,5 @@ fn runCompilerDocumentation(input String, outputPath String, target targetPlatfo
     var syntax = program
     var projectSources = sources
     var roots = compilerRootSources(input, &projectSources)
-    writeCompilerOutput(outputPath, emitDocumentation(&syntax, &projectSources, &roots))
+    .Some(emitDocumentation(&syntax, &projectSources, &roots))
 }

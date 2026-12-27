@@ -208,16 +208,34 @@ fn instantiateMonomorphType(
         if copyRead return target
         return monomorphUnaryType(value.kind, value.declaration, $target)
     }
-    if value.kind == .ContractValue {
-        return instantiateMonomorphContract(&state, &source, &value)
+    if value.kind != .ContractValue && value.kind != .StructValue && value.kind != .EnumValue {
+        return copySemanticType(&value)
     }
-    if value.kind == .StructValue {
-        return instantiateMonomorphStruct(&state, &source, &value)
+    var settled = settleMonomorphReads(&source, &value)
+    if settled.kind == .ContractValue {
+        return instantiateMonomorphContract(&state, &source, &settled)
     }
-    if value.kind == .EnumValue {
-        return instantiateMonomorphEnum(&state, &source, &value)
+    if settled.kind == .StructValue {
+        return instantiateMonomorphStruct(&state, &source, &settled)
     }
-    copySemanticType(&value)
+    instantiateMonomorphEnum(&state, &source, &settled)
+}
+
+/// Gives a type one spelling: a function takes a small argument by value, also where the type
+/// comes from a generic declaration that lends it.
+fn settleMonomorphReads(&source firProgram, &value semanticType) semanticType {
+    var result = declaredSemanticType(value.kind, value.declaration)
+    var index u64 = 0
+    while index < value.arguments.len() {
+        var argument = semanticTypeArgument(&value, index)
+        discard result.arguments.add(settleMonomorphReads(&source, &argument))
+        index += 1
+    }
+    if result.kind == .View && result.declaration == 1 && result.arguments.len() == 1 {
+        var target = semanticTypeArgument(&result, 0)
+        if monomorphSourceTypeCopy(&source, &target) return target
+    }
+    result
 }
 
 fn monomorphWrapperType(kind semanticTypeKind) bool {

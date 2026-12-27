@@ -39,6 +39,4 @@ fn Clear(&self) void
 caller and returns `.None` when empty. Rotation is amortized constant time and cleanup remains
 iterative.
 
-This package does not provide indexed access, iteration, implicit hashing, synchronized mutation,
-or a stable allocator parameter. Those policies require an explicit domain type or concurrent
-owner instead of hidden collection behavior.
+Use [`std.array`](array.md) for indexed access and [`std.map`](map.md) for access by key.

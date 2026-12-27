@@ -180,6 +180,14 @@ void fdn_dealloc_aligned(void *value, size_t alignment);
 void *foundation_runtime_memory_allocate(size_t size);
 void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size);
 void foundation_runtime_memory_release(void *value, size_t size);
+
+/* Keyed hashes for tables. The seed is drawn once for each process. A freestanding program has no
+   source of entropy and gets a fixed seed. */
+void foundation_runtime_hash_seed(uint64_t *first, uint64_t *second);
+uint64_t foundation_runtime_hash_text(const fdn_string *value, uint64_t first, uint64_t second);
+/* A text of up to seven bytes as a number that no other text has, or UINT64_MAX. */
+uint64_t foundation_runtime_text_word(const fdn_string *value);
+uint64_t foundation_runtime_hash_word(uint64_t value, uint64_t first, uint64_t second);
 size_t fdn_total_allocations(void);
 size_t fdn_total_deallocations(void);
 size_t fdn_live_allocations(void);
@@ -412,6 +420,10 @@ int32_t foundation_runtime_string_byte_at(const fdn_string *value, uint64_t inde
                                           uint64_t *result);
 bool foundation_runtime_string_find(const fdn_string *value, const fdn_string *part,
                                     uint64_t *result);
+bool foundation_runtime_string_find_from(const fdn_string *value, const fdn_string *part,
+                                         uint64_t start, uint64_t *result);
+/* Changes the ASCII letters only. */
+fdn_string foundation_runtime_string_change_case(const fdn_string *value, bool upper);
 int32_t foundation_runtime_string_compare(const fdn_string *left, const fdn_string *right);
 uint64_t foundation_runtime_string_hash_fnv1a(const fdn_string *value);
 uint64_t foundation_runtime_string_builder_open(void);

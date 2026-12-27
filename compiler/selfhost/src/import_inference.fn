@@ -97,8 +97,10 @@ fn importUnknownAlias(value diagnostic) Option<String> {
                 value.message, text.ByteLen(unknownImport), text.ByteLen(value.message)))
     }
     if value.code == "FDN2004" && text.StartsWith(value.message, unknownBinding) {
-        return .Some(applicationSlice(
-                value.message, text.ByteLen(unknownBinding), text.ByteLen(value.message)))
+        const length = text.ByteLen(value.message)
+        var end = text.ByteLen(unknownBinding)
+        while end < length && byteOf(value.message, end) != 46 { end += 1 }
+        return .Some(applicationSlice(value.message, text.ByteLen(unknownBinding), end))
     }
     .None
 }

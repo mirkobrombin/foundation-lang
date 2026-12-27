@@ -1,0 +1,130 @@
+import std.text
+
+extern c fn sort(
+    base *void,
+    count usize,
+    size usize,
+    compare extern c fn(*void, *void) i32
+) void as qsort
+
+struct Wide {
+    a u64
+    b u64
+    c u64
+    d u64
+}
+
+struct Guard {
+    value u64
+
+    fn drop(&self) void {
+        discard down(self.value, 3)
+    }
+}
+
+/// Recur, so that no call is written in place.
+fn down(value u64, floor u64) u64 {
+    if value == 77 { panic("reached the floor") }
+    if value <= floor return value
+    down(value - 1, floor) + down(floor, floor)
+}
+
+fn even(value u64, stop u64) bool {
+    if value == stop { panic("even stopped") }
+    if value == 0 return true
+    odd(value - 1, stop)
+}
+
+fn odd(value u64, stop u64) bool {
+    if value == 0 return false
+    const found = even(value - 1, stop)
+    if found { print("odd") }
+    !found
+}
+
+/// Pass more words than the registers hold.
+fn many(
+    a u64,
+    b u64,
+    c u64,
+    d u64,
+    e u64,
+    f u64,
+    wide Wide,
+    depth u64
+) u64 {
+    if depth == 0 return down(a + b + c + d + e + f + wide.a + wide.d, 3)
+    many(b, c, d, e, f, a, wide, depth - 1) + 1
+}
+
+/// Return more than the registers hold.
+fn widen(value u64, depth u64) Wide {
+    if depth == 0 return Wide { a = down(value, 3) b = 1 c = 2 d = 3 }
+    var wide = widen(value, depth - 1)
+    wide.b += 1
+    wide
+}
+
+fn spelled(value u64, depth u64) String {
+    if depth == 0 return if down(value, 3) == 0 { "none" } else { "some" }
+    spelled(value, depth - 1) + "."
+}
+
+fn guarded(value u64, depth u64) u64 {
+    const guard = Guard { value = value }
+    if depth > 0 return guarded(value, depth - 1) + guard.value
+    guard.value
+}
+
+fn lend(depth u64, &step fn(u64) u64) u64 {
+    if depth == 0 return step(81)
+    lend(depth - 1, &step) + 1
+}
+
+extern c fn compareWords(a *void, b *void) i32 as callers_compare {
+    // SAFETY: The sort passes two elements of the block.
+    unsafe {
+        const left = *pointerCast<*u64>(a)
+        const right = *pointerCast<*u64>(b)
+        discard down(left, 5) + down(right, 5)
+        if left < right { return -1 }
+        return if left == right { 0 } else { 1 }
+    }
+}
+
+fn arranged(value u64, depth u64) u64 {
+    if depth > 0 return arranged(value, depth - 1) + 1
+    var words [4]u64 = [9, value, 8, 6]
+    // SAFETY: The block holds four words.
+    unsafe {
+        sort(pointerCast<*void>(addressOf(words[0])), 4, 8, compareWords)
+    }
+    words[0]
+}
+
+task work(value u64) u64 {
+    down(value, 3)
+}
+
+fn main(args [String]) i32 {
+    var mode = ""
+    for value in args { mode = text.Copy(value) }
+    var sum = down(8, 3)
+    if even(9, 100) return 1
+    sum += if mode == "deep" { down(90, 3) } else { 0 }
+    if mode == "turns" && even(31, 7) return 2
+    const wide = Wide { a = 1 b = 2 c = 3 d = if mode == "stack" { 90 } else { 4 } }
+    sum += many(1, 2, 3, 4, 5, 6, wide, 4)
+    sum += widen(if mode == "wide" { 83 } else { 6 }, 2).b
+    if spelled(if mode == "text" { 84 } else { 6 }, 2) == "" return 4
+    sum += guarded(if mode == "drop" { 79 } else { 6 }, 3)
+    const extra u64 = if mode == "closure" { 0 } else { 70 }
+    var step = fn(value u64) u64 capture(extra) { down(value - extra, 4) }
+    sum += lend(3, &step)
+    sum += arranged(if mode == "callback" { 79 } else { 7 }, 2)
+    const pending = spawn work(if mode == "task" { 80 } else { 5 })
+    sum += $pending.wait()
+    if sum == 0 return 3
+    print("callers ok")
+    0
+}

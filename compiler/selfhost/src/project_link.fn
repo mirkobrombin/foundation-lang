@@ -135,6 +135,34 @@ fn findProjectDeclaration(
     projectDeclarationLookup { found = false internalName = "" packageName = "" exported = false }
 }
 
+/// Which exported name of a package a wrong one probably means, as the end of a message.
+fn projectNameHint(
+    &symbols projectSymbolTable,
+    packageName String,
+    name String,
+    function bool
+) String {
+    var best = ""
+    // Half of the letters can differ, as in Uint64 and U64. Between equals the first letter counts.
+    var least = text.ByteLen(name) + 2
+    const initial = lowerByte(byteOf(name, 0))
+    var i u64 = 0
+    while i < symbols.entries.len() {
+        const value = symbols.entries.take(i) else { panic("project symbol slot is empty") }
+        if value.exported && value.function == function && value.packageName == packageName {
+            const distance = nameDistance(name, value.name) * 2 +
+                if lowerByte(byteOf(value.name, 0)) == initial { 0 } else { 1 }
+            if distance < least {
+                least = distance
+                best = text.Copy(value.name)
+            }
+        }
+        symbols.entries.restore(i, $value)
+        i += 1
+    }
+    if best == "" { "" } else { ". Did you mean " + best + "?" }
+}
+
 fn findProjectAlias(
     &aliases arena<projectImportAlias>,
     name String
@@ -351,7 +379,8 @@ fn linkProjectType(
             if !declaration.found {
                 diagnostics.reportError(
                     "FDN3009",
-                    "unknown type " + imported.packageName + "." + member,
+                    "unknown type " + imported.packageName + "." + member +
+                    projectNameHint(&symbols, imported.packageName, member, false),
                     syntax.span
                 )
                 return
@@ -848,7 +877,8 @@ fn linkProjectMemberExpression(
                         diagnostics.reportError(
                             "FDN3009",
                             "unknown declaration " + imported.packageName + "." +
-                            updated.member,
+                            updated.member + projectNameHint(
+                                &symbols, imported.packageName, updated.member, true),
                             span
                         )
                     }

@@ -69,6 +69,51 @@ int main(void) {
         foundation_runtime_string_byte_at(&copied, 14, &byte) != 1) {
         return 7;
     }
+    {
+        /* The bytes 200, 237, 18, ... with a zero key, for every way of loading the last word. */
+        static const uint64_t expected[] = {
+            UINT64_C(0xd1fba762150c532c),
+            UINT64_C(0xacc5b14672913377),
+            UINT64_C(0xff7ea7a54ba84fd5),
+            UINT64_C(0xc2cb16f592a34ac5),
+            UINT64_C(0x71a4a3db1e14b96e),
+            UINT64_C(0x2c17aa3163677eb0),
+            UINT64_C(0x9a394b0813c724fd),
+            UINT64_C(0xad6467c423dffd50),
+            UINT64_C(0x338500592f5c8f3e),
+            UINT64_C(0xb2ebbe9fcffdd5cd),
+            UINT64_C(0xaf4e884163414e02),
+            UINT64_C(0x2432042041b77e99),
+            UINT64_C(0xddeea182645fba28),
+            UINT64_C(0x2ca6b4f8a2f16f05),
+            UINT64_C(0x47d386660fb2f01c),
+            UINT64_C(0x04826bd4919e4793),
+            UINT64_C(0x389a5c475bceabb7),
+            UINT64_C(0xd34e675f43ff367e),
+        };
+        char bytes[17];
+        for (size_t index = 0; index < sizeof(bytes); index += 1U) {
+            bytes[index] = (char)(unsigned char)(index * 37U + 200U);
+        }
+        for (size_t length = 0; length <= sizeof(bytes); length += 1U) {
+            const fdn_string keyed = fdn_string_static(bytes, length);
+            if (foundation_runtime_hash_text(&keyed, 0, 0) != expected[length]) return 37;
+        }
+        for (size_t length = 0; length <= sizeof(bytes); length += 1U) {
+            const fdn_string keyed = fdn_string_static(bytes, length);
+            uint64_t word = (uint64_t)length << 56U;
+            for (size_t index = 0; index < length && index < 7U; index += 1U) {
+                word |= (uint64_t)(unsigned char)bytes[index] << (8U * index);
+            }
+            if (length > 7U) word = UINT64_MAX;
+            if (foundation_runtime_text_word(&keyed) != word) return 39;
+        }
+        uint64_t first[2];
+        uint64_t second[2];
+        foundation_runtime_hash_seed(&first[0], &first[1]);
+        foundation_runtime_hash_seed(&second[0], &second[1]);
+        if (first[0] != second[0] || first[1] != second[1]) return 38;
+    }
     const fdn_string hash_input = fdn_string_static("hello", 5);
     if (foundation_runtime_string_hash_fnv1a(&hash_input) !=
         UINT64_C(0xa430d84680aabd0b)) {

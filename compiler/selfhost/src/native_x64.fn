@@ -7,6 +7,10 @@ struct nativeMachine {
     planned Option<irUnit> = .None
     // Whether each function can be inlined at each depth: unknown, no or yes.
     judged wordTable = newWordTable()
+    // A copy of a function that calls itself, while the function is being compiled.
+    twin Option<firFunction> = .None
+    // One more than the function whose copy is being written into itself.
+    unfolds u64 = 0
     // Offsets of the instructions being written, for the names of the unit.
     trail nativeTrail = nativeTrail {}
     // Registers of the current part whose value never changes.
@@ -22,6 +26,8 @@ struct nativeMachine {
     // The code emitted last expects to start on a cache line.
     lined bool = false
     library bool = false
+    // Whether no code of a library takes part in the program.
+    alone bool = false
     // Whether the code is for ARM64.
     arm bool = false
     // The object describes its code for debuggers.
@@ -37,6 +43,9 @@ struct nativeMachine {
     }
     stream nativeBuffer
     exports own arena<nativeExport> = newArena<nativeExport>()
+    // The functions that C enters by a symbol, and those symbols.
+    entered wordTable = newWordTable()
+    symbols own arena<String> = newArena<String>()
     variants own arena<nativeVariantState> = newArena<nativeVariantState>()
     tagOnly flagTable = newFlagTable()
     variantLayouts flagTable = newFlagTable()

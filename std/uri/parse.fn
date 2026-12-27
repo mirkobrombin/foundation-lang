@@ -1,0 +1,242 @@
+package std.uri
+
+import std.buffer
+import std.format
+
+struct cutter {
+    rest buffer.Buffer
+
+    // Takes what is after a sign away and returns it.
+    fn after(&self, sign u64) Option<String> {
+        const at = self.rest.Find(sign, 0) else {
+            return .None
+        }
+        const out = written(self.rest.Part(at + 1, self.rest.Len()))
+        self.rest.Resize(at, 0)
+        .Some(out)
+    }
+
+    // Drops the first bytes.
+    fn skip(&self, size usize) void {
+        const rest = self.rest.Part(size, self.rest.Len())
+        self.rest = rest
+    }
+
+    // Takes the scheme and the authority away. Returns what is wrong with them,
+    // or an empty text.
+    fn head(&self, &out Uri) String {
+        match self.rest.Find(58, 0) {
+            Some(at): {
+                const scheme = self.rest.Part(0, at)
+                if isScheme(scheme) {
+                    out.Scheme = written(scheme)
+                    self.skip(at + 1)
+                } else {
+                    // A path must not look like a scheme that is wrong.
+                    if scheme.Find(47, 0).IsNone() {
+                        return "scheme is not right"
+                    }
+                }
+            }
+            None: {}
+        }
+        if !self.rest.Holds(buffer.FromText("//"), 0) return ""
+        self.skip(2)
+        const end = placeOr(self.rest.Find(47, 0), self.rest.Len())
+        const authority = self.rest.Part(0, end)
+        out.Authority = .Some(written(authority))
+        self.skip(end)
+        authorityFault(authority)
+    }
+}
+
+fn isScheme(data buffer.Buffer) bool {
+    if data.IsEmpty() return false
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        const small = code | 32
+        const isLetter = small >= 97 && small <= 122 && code < 128
+        const isOther = (code >= 48 && code <= 57) || isIn(code, "+-.")
+        if !isLetter && (at == 0 || !isOther) return false
+        at += 1
+    }
+    true
+}
+
+// Gives every sign beyond ASCII an escape, and finds the first sign that may
+// not be in an identifier.
+fn cleaned(value String) Result<buffer.Buffer, String> {
+    const data = buffer.FromText(value)
+    var out = buffer.New()
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        const isRight = code < 128 &&
+            (isFree(code) || isIn(code, "!$&'()*+,;=:@/?#[]"))
+        if code > 127 {
+            pushEscape(&out, code)
+        } else {
+            if !isRight && escapeAt(data, at) > 255 {
+                return .Err(
+                    "byte " + format.Usize(at) + ": sign needs an escape"
+                )
+            }
+            out.Push(code)
+        }
+        at += 1
+    }
+    .Ok(out)
+}
+
+// Reads an identifier, whole or relative. Signs beyond ASCII get their escapes
+// on the way, except in the host, where they are refused. The error tells the
+// byte.
+fn Parse(value String) Result<Uri, String> {
+    const data = cleaned(value) else reason {
+        return .Err(reason)
+    }
+    var cutter = cutter { rest = data }
+    const fragment = cutter.after(35)
+    const query = cutter.after(63)
+    var out = Uri {
+        Scheme = ""
+        Authority = .None
+        Path = ""
+        Query = query
+        Fragment = fragment
+    }
+    const wrong = cutter.head(&out)
+    if wrong != "" return .Err(wrong)
+    const path = cutter.rest.Copy()
+    const last = buffer.FromText(inside(out.Fragment))
+    const isWrong = hasBracket(path) || hasBracket(last) ||
+        hasBracket(buffer.FromText(inside(out.Query)))
+    if isWrong return .Err("brackets need an escape")
+    if last.Find(35, 0).IsSome() return .Err("number sign needs an escape")
+    out.Path = written(path)
+    .Ok(out)
+}
+
+fn hasBracket(data buffer.Buffer) bool {
+    data.Find(91, 0).IsSome() || data.Find(93, 0).IsSome()
+}
+
+fn authorityFault(authority buffer.Buffer) String {
+    const place = hostOf(authority)
+    const wrong = portFault(buffer.FromText(place.port))
+    if wrong != "" return wrong
+    const host = buffer.FromText(place.host)
+    const user = lastOf(authority, 64)
+    var start usize = 0
+    if user.IsSome() {
+        const name = authority.Part(0, placeOr(user, 0))
+        if hasBracket(name) || name.Find(64, 0).IsSome() {
+            return "name of the user is not right"
+        }
+        start = placeOr(user, 0) + 1
+    }
+    if start < authority.Len() && authority.At(start) == 91 {
+        // What is between the brackets must be all of the host.
+        const bracketed = "[" + place.host + "]"
+        const isClosed = authority.Holds(buffer.FromText(bracketed), start)
+        if isClosed && isAddress(host) return ""
+        return "address in brackets is not right"
+    }
+    hostFault(host)
+}
+
+fn portFault(port buffer.Buffer) String {
+    var at usize = 0
+    while at < port.Len() {
+        if port.At(at) < 48 || port.At(at) > 57 return "port is not a number"
+        at += 1
+    }
+    if port.Len() > 5 return "port is too large"
+    ""
+}
+
+fn hostFault(host buffer.Buffer) String {
+    var at usize = 0
+    while at < host.Len() {
+        const code = host.At(at)
+        if isIn(code, "[]:@") return "host is not right"
+        if code == 37 && escapeAt(host, at) > 127 {
+            return "host has signs beyond ASCII"
+        }
+        at += 1
+    }
+    ""
+}
+
+// Tells whether a text can be a number of IPv6: groups of four hexadecimal
+// digits at most between colons, one gap at most, and perhaps a number of IPv4
+// at the end.
+fn isAddress(host buffer.Buffer) bool {
+    var groups = 0
+    var digits = 0
+    var gaps = 0
+    var at usize = 0
+    while at < host.Len() {
+        const code = host.At(at)
+        if code == 46 return isMixed(host, groups, gaps)
+        if code == 58 {
+            const next = at + 1 < host.Len() && host.At(at + 1) == 58
+            if next {
+                gaps += 1
+                at += 1
+            }
+            if digits == 0 && !next return false
+            groups += 1 if digits > 0 else 0
+            digits = 0
+        } else {
+            if digitOf(code) > 15 || digits == 4 return false
+            digits += 1
+        }
+        at += 1
+    }
+    const isOpen = digits == 0 && !endsWithGap(host)
+    groups += 1 if digits > 0 else 0
+    if isOpen || gaps > 1 return false
+    (gaps == 1 && groups < 8) || (gaps == 0 && groups == 8)
+}
+
+fn endsWithGap(host buffer.Buffer) bool {
+    host.Len() > 1 && host.Big(host.Len() - 2, 2) == 0x3A3A
+}
+
+// Checks an address with a number of IPv4 at the end, which takes the place of
+// two groups.
+fn isMixed(host buffer.Buffer, groups i32, gaps i32) bool {
+    if gaps > 1 || groups > 6 || (gaps == 0 && groups != 6) return false
+    if gaps == 1 && groups > 5 return false
+    const colon = lastOf(host, 58) else {
+        return false
+    }
+    isFour(host.Part(colon + 1, host.Len()))
+}
+
+fn isFour(value buffer.Buffer) bool {
+    var parts = 1
+    var number u64 = 0
+    var digits = 0
+    var at usize = 0
+    while at < value.Len() {
+        const code = value.At(at)
+        at += 1
+        if code == 46 {
+            if digits == 0 return false
+            parts += 1
+            digits = 0
+            number = 0
+            continue
+        }
+        if code < 48 || code > 57 || digits == 3 return false
+        // A zero at the start could mean an octal number.
+        if digits > 0 && number == 0 return false
+        number = number * 10 + code - 48
+        digits += 1
+        if number > 255 return false
+    }
+    parts == 4 && digits > 0
+}

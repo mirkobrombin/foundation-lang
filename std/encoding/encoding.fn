@@ -1,0 +1,412 @@
+package std.encoding
+
+import std.buffer
+
+// Names a way to write bytes as letters.
+enum Alphabet {
+    // Digits and `a` to `f`. Both cases are read.
+    Base16
+    // `A` to `Z` and `2` to `7`, filled up with `=`. Both cases are read.
+    Base32
+    // `0` to `9` and `A` to `V`, filled up with `=`, which keeps the order of
+    // the bytes. Both cases are read.
+    Base32Hex
+    // The letters of Douglas Crockford, without `I`, `L`, `O` and `U`. They
+    // are read as the digits they look like, and dashes are skipped.
+    Crockford
+    // The letters of Bitcoin, without `0`, `I`, `O` and `l`. This takes time
+    // with the square of the size, so it suits keys, not files.
+    Base58
+    // `A` to `Z`, `a` to `z`, digits, `+` and `/`, filled up with `=`.
+    Base64
+    // As `Base64`, with `-` and `_`, and not filled up. This suits addresses
+    // and file names.
+    Base64URL
+    // The 85 letters of Adobe, with `z` for four zeros.
+    Ascii85
+    // The 85 letters of ZeroMQ. The size must be a multiple of four.
+    Z85
+}
+
+fn lettersOf(alphabet Alphabet) String {
+    const capitals = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    const digits = "0123456789"
+    const small = "abcdefghijklmnopqrstuvwxyz"
+    match alphabet {
+        Base16: "0123456789abcdef"
+        Base32: capitals + "234567"
+        Base32Hex: digits + "ABCDEFGHIJKLMNOPQRSTUV"
+        Crockford: digits + "ABCDEFGHJKMNPQRSTVWXYZ"
+        Base58: "123456789ABCDEFGHJKLMNPQRSTUVWXYZ" +
+            "abcdefghijkmnopqrstuvwxyz"
+        Base64: capitals + small + digits + "+/"
+        Base64URL: capitals + small + digits + "-_"
+        Ascii85: "!\"#$%&'()*+,-./" + digits + ":;<=>?@" + capitals +
+            "[\\]^_`abcdefghijklmnopqrstu"
+        Z85: digits + small + capitals + ".-:+=^!/*?&<>()[]{}@%$#"
+    }
+}
+
+// Returns how many bits a letter holds, or zero when it holds no whole
+// number of them.
+fn bitsOf(alphabet Alphabet) u64 {
+    match alphabet {
+        Base16: 4
+        Base32: 5
+        Base32Hex: 5
+        Crockford: 5
+        Base64: 6
+        Base64URL: 6
+        _: 0
+    }
+}
+
+fn isPadded(alphabet Alphabet) bool {
+    match alphabet {
+        Base32: true
+        Base32Hex: true
+        Base64: true
+        _: false
+    }
+}
+
+// Writes bytes as letters. Only `Z85` can refuse them, by returning an empty
+// text when their size is no multiple of four.
+fn Encode(data buffer.Buffer, alphabet Alphabet) String {
+    const letters = buffer.FromText(lettersOf(alphabet))
+    const bits = bitsOf(alphabet)
+    var out = buffer.New()
+    if bits > 0 {
+        writeBits(data, letters, bits, &out)
+        if isPadded(alphabet) {
+            const group usize = 4 if bits == 6 else 8
+            while out.Len() % group != 0 {
+                out.Push(61)
+            }
+        }
+        return textOf(out)
+    }
+    match alphabet {
+        Base58: write58(data, letters, &out)
+        Z85: {
+            if data.Len() % 4 != 0 return ""
+            write85(data, letters, false, &out)
+        }
+        _: write85(data, letters, true, &out)
+    }
+    textOf(out)
+}
+
+fn textOf(letters buffer.Buffer) String {
+    const out = letters.Text() else {
+        return ""
+    }
+    out
+}
+
+fn writeBits(
+    data buffer.Buffer,
+    letters buffer.Buffer,
+    bits u64,
+    &out buffer.Buffer
+) void {
+    var held u64 = 0
+    var count u64 = 0
+    var at usize = 0
+    while at < data.Len() {
+        held = ((held << 8) | data.At(at)) & 0xFFFF
+        count += 8
+        while count >= bits {
+            count -= bits
+            const place = (held >> count) & mask(bits)
+            out.Push(letters.At(usize.From(place)))
+        }
+        at += 1
+    }
+    if count > 0 {
+        const place = (held << (bits - count)) & mask(bits)
+        out.Push(letters.At(usize.From(place)))
+    }
+}
+
+fn mask(bits u64) u64 {
+    const one u64 = 1
+    (one << bits) - 1
+}
+
+// Returns for each byte the place of that letter, plus one.
+fn placesOf(alphabet Alphabet) buffer.Buffer {
+    const letters = buffer.FromText(lettersOf(alphabet))
+    var out = buffer.New()
+    out.Resize(256, 0)
+    var at usize = 0
+    while at < letters.Len() {
+        const letter = letters.At(at)
+        out.Set(usize.From(letter), u64.From(at) + 1)
+        if ignoresCase(alphabet) && letter >= 65 {
+            out.Set(usize.From(letter ^ 32), u64.From(at) + 1)
+        }
+        at += 1
+    }
+    match alphabet {
+        Crockford: {
+            const alike [4]usize = [73, 76, 105, 108]
+            for letter in alike {
+                out.Set(letter, 2)
+            }
+            out.Set(79, 1)
+            out.Set(111, 1)
+        }
+        _: {}
+    }
+    out
+}
+
+fn ignoresCase(alphabet Alphabet) bool {
+    match alphabet {
+        Base16: true
+        Base32: true
+        Base32Hex: true
+        Crockford: true
+        _: false
+    }
+}
+
+// Reads letters back into bytes. Returns nothing when there is another
+// letter, a size that cannot be, or a last letter with bits that belong to no
+// byte, so that no two texts give the same bytes. What fills a text up may be
+// missing, but not be there in part.
+fn Decode(value String, alphabet Alphabet) Option<buffer.Buffer> {
+    const places = placesOf(alphabet)
+    var given = buffer.FromText(value)
+    const bits = bitsOf(alphabet)
+    if bits > 0 {
+        if isPadded(alphabet) {
+            const group usize = 4 if bits == 6 else 8
+            if !unfill(&given, group) return .None
+        }
+        match alphabet {
+            Crockford: {
+                given = without(given, 45)
+            }
+            _: {}
+        }
+        return readBits(given, places, bits)
+    }
+    match alphabet {
+        Base58: read58(given, places)
+        Z85: {
+            if given.Len() % 5 != 0 return .None
+            read85(given, places, false)
+        }
+        _: read85(given, places, true)
+    }
+}
+
+fn without(letters buffer.Buffer, letter u64) buffer.Buffer {
+    var out = buffer.New()
+    var at usize = 0
+    while at < letters.Len() {
+        if letters.At(at) != letter {
+            out.Push(letters.At(at))
+        }
+        at += 1
+    }
+    out
+}
+
+// Takes what fills a text up away. Returns false when it is not as much as
+// it must be.
+fn unfill(&letters buffer.Buffer, group usize) bool {
+    const whole = letters.Len()
+    var size = whole
+    while size > 0 && letters.At(size - 1) == 61 {
+        size -= 1
+    }
+    if size == whole return true
+    letters.Resize(size, 0)
+    whole % group == 0 && whole - size < group && size % group != 0
+}
+
+fn readBits(
+    letters buffer.Buffer,
+    places buffer.Buffer,
+    bits u64
+) Option<buffer.Buffer> {
+    var out = buffer.New()
+    var held u64 = 0
+    var count u64 = 0
+    var at usize = 0
+    while at < letters.Len() {
+        const place = places.At(usize.From(letters.At(at)))
+        if place == 0 return .None
+        held = ((held << bits) | (place - 1)) & 0xFFFF
+        count += bits
+        if count >= 8 {
+            count -= 8
+            out.Push((held >> count) & 255)
+        }
+        at += 1
+    }
+    // A whole letter that gives no byte, or bits that are lost.
+    if count >= bits || (held & mask(count)) != 0 return .None
+    .Some(out)
+}
+
+fn write58(
+    data buffer.Buffer,
+    letters buffer.Buffer,
+    &out buffer.Buffer
+) void {
+    // The digits of the number, the lowest first.
+    var digits = buffer.New()
+    var zeros usize = 0
+    var at usize = 0
+    while at < data.Len() {
+        if data.At(at) == 0 && zeros == at {
+            zeros += 1
+        }
+        grow(&digits, data.At(at), 256, 58)
+        at += 1
+    }
+    while zeros > 0 {
+        out.Push(letters.At(0))
+        zeros -= 1
+    }
+    var left = digits.Len()
+    while left > 0 {
+        left -= 1
+        out.Push(letters.At(usize.From(digits.At(left))))
+    }
+}
+
+// Multiplies a number in some base and adds to it.
+fn grow(&digits buffer.Buffer, add u64, by u64, base u64) void {
+    var carry = add
+    var at usize = 0
+    while at < digits.Len() {
+        carry += digits.At(at) * by
+        digits.Set(at, carry % base)
+        carry = carry / base
+        at += 1
+    }
+    while carry > 0 {
+        digits.Push(carry % base)
+        carry = carry / base
+    }
+}
+
+fn read58(
+    letters buffer.Buffer,
+    places buffer.Buffer
+) Option<buffer.Buffer> {
+    var digits = buffer.New()
+    var out = buffer.New()
+    var at usize = 0
+    while at < letters.Len() {
+        const place = places.At(usize.From(letters.At(at)))
+        if place == 0 return .None
+        if place == 1 && out.Len() == at {
+            out.Push(0)
+        }
+        grow(&digits, place - 1, 58, 256)
+        at += 1
+    }
+    var left = digits.Len()
+    while left > 0 {
+        left -= 1
+        out.Push(digits.At(left))
+    }
+    .Some(out)
+}
+
+fn write85(
+    data buffer.Buffer,
+    letters buffer.Buffer,
+    short bool,
+    &out buffer.Buffer
+) void {
+    var at usize = 0
+    while at < data.Len() {
+        var size = data.Len() - at
+        if size > 4 {
+            size = 4
+        }
+        const room usize = 4
+        var word = data.Big(at, size) << (u64.From(room - size) * 8)
+        at += size
+        if short && size == 4 && word == 0 {
+            out.Push(122)
+            continue
+        }
+        const start = out.Len()
+        out.Resize(start + 5, 0)
+        var left usize = 5
+        while left > 0 {
+            left -= 1
+            out.Set(start + left, letters.At(usize.From(word % 85)))
+            word = word / 85
+        }
+        out.Resize(start + size + 1, 0)
+    }
+}
+
+fn read85(
+    letters buffer.Buffer,
+    places buffer.Buffer,
+    short bool
+) Option<buffer.Buffer> {
+    var out = buffer.New()
+    var word u64 = 0
+    var count usize = 0
+    var at usize = 0
+    while at < letters.Len() {
+        const letter = letters.At(at)
+        at += 1
+        if short && letter == 122 && count == 0 {
+            out.PushBig(0, 4)
+            continue
+        }
+        const place = places.At(usize.From(letter))
+        if place == 0 return .None
+        word = word * 85 + place - 1
+        count += 1
+        if count == 5 {
+            if word > 0xFFFFFFFF return .None
+            out.PushBig(word, 4)
+            word = 0
+            count = 0
+        }
+    }
+    if count == 0 return .Some(out)
+    const last = lastBytes(word, count, short) else {
+        return .None
+    }
+    // Only the letters that these bytes give are right.
+    if !letters.Holds(last.letters, letters.Len() - count) return .None
+    out.Add(last.bytes)
+    .Some(out)
+}
+
+struct ending {
+    bytes buffer.Buffer
+    letters buffer.Buffer
+}
+
+// Reads the letters after the last group of five.
+fn lastBytes(word u64, count usize, short bool) Option<ending> {
+    if count == 1 return .None
+    var whole = word
+    var have = count
+    while have < 5 {
+        whole = whole * 85 + 84
+        have += 1
+    }
+    if whole > 0xFFFFFFFF return .None
+    const full usize = 5
+    var held = buffer.New()
+    held.PushBig(whole >> (u64.From(full - count) * 8), count - 1)
+    var written = buffer.New()
+    write85(held, buffer.FromText(lettersOf(.Ascii85)), short, &written)
+    .Some(ending { bytes = held letters = written })
+}

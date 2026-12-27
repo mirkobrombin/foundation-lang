@@ -48,7 +48,9 @@ fn llvmEmitArrayExpression(
     const address = llvmNextTemporary(&state)
     var result = llvmEmitted(address, copySemanticType(&valueType), true, false)
     llvmStackSlot(&state, address, llvmTypeName(&program, &valueType))
-    llvmStore(&program, &builder, &state, &valueType, "zeroinitializer", address)
+    if !array.repeated {
+        llvmStore(&program, &builder, &state, &valueType, "zeroinitializer", address)
+    }
     if valueType.arguments.len() != 1 {
         panic("LLVM array has no element type")
     }
@@ -77,7 +79,48 @@ fn llvmEmitArrayExpression(
         index += 1
     }
     state.construction.complete(mark)
+    if array.repeated {
+        llvmRepeatFirstElement(&builder, &module, &program, &state, address, &valueType)
+    }
     result
+}
+
+/// Fill an array from its first element. The optimizer knows this loop as a fill.
+fn llvmRepeatFirstElement(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    address String,
+    &type semanticType
+) void {
+    if type.declaration < 2 return
+    var element = semanticTypeArgument(&type, 0)
+    const source = llvmArrayElementAddress(&builder, &program, &state, address, &type, "0")
+    var first = llvmEmitted(source, copySemanticType(&element), true, false)
+    if module.freestanding || llvmTransferWidth(&program, &element) <= 64 {
+        discard llvmEnsureValue(&program, &builder, &state, &first)
+    }
+    const size = llvmSizeType(&program)
+    const slot = llvmNextTemporary(&state)
+    llvmStackSlot(&state, slot, size)
+    llvmInstruction(&builder, &state, "store " + size + " 1, ptr " + slot)
+    const body = llvmNextBlock(&state, "array.fill")
+    const end = llvmNextBlock(&state, "array.filled")
+    llvmBranch(&builder, &state, body)
+    llvmBlock(&builder, &state, body)
+    const index = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, index + " = load " + size + ", ptr " + slot)
+    const target = llvmArrayElementAddress(&builder, &program, &state, address, &type, index)
+    llvmInitializeStorage(&builder, &module, &program, &state, &first, target)
+    const next = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, next + " = add nuw nsw " + size + " " + index + ", 1")
+    llvmInstruction(&builder, &state, "store " + size + " " + next + ", ptr " + slot)
+    const done = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, done + " = icmp eq " + size + " " + next + ", " +
+        format.U64(type.declaration))
+    llvmConditionalBranch(&builder, &state, done, end, body)
+    llvmBlock(&builder, &state, end)
 }
 
 fn llvmEmitStructExpression(
@@ -262,6 +305,14 @@ fn llvmEmitUnaryExpression(
         operand.address = true
         return operand
     }
+    if match unary.operation { Sequence: true _: false } {
+        const elements = llvmSequenceElements(
+            &builder, &program, &function, &state, unary, &operand, &valueType)
+        operand.value = elements
+        operand.type = copySemanticType(&valueType)
+        operand.address = false
+        return operand
+    }
     const value = llvmEnsureValue(&program, &builder, &state, &operand)
     if cUnaryNegate(unary.operation) && !isSemanticFloating(&valueType) {
         var negated = ""
@@ -418,6 +469,41 @@ fn llvmEmitOwnershipExpression(
     operand.type = copySemanticType(&valueType)
     operand.address = false
     operand
+}
+
+fn llvmSequenceElements(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    unary firUnaryExpression,
+    &operand llvmEmittedValue,
+    &valueType semanticType
+) String {
+    var held = llvmExpressionTypeAt(&function, unary.operand)
+    var address = ""
+    if held.kind == .View || held.kind == .Edit || held.kind == .Own {
+        address = llvmEnsureValue(&program, &builder, &state, &operand)
+        held = semanticTypeArgument(&held, 0)
+    } else {
+        address = llvmEnsureAddress(&program, &builder, &state, &operand)
+    }
+    const first = llvmStructFieldAddress(
+        &builder, &program, &state, address, &held, unary.items)
+    const items = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, items + " = load ptr, ptr " + first)
+    const second = llvmStructFieldAddress(
+        &builder, &program, &state, address, &held, unary.count)
+    var counted = usizeSemanticType()
+    const count = llvmLoad(&program, &builder, &state, &counted, second)
+    const name = llvmTypeName(&program, &valueType)
+    const half = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, half + " = insertvalue " + name + " poison, ptr " +
+        items + ", 0")
+    const whole = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, whole + " = insertvalue " + name + " " + half + ", " +
+        llvmTypeName(&program, &counted) + " " + count + ", 1")
+    whole
 }
 
 fn llvmEmitFieldExpression(

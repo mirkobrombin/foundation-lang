@@ -1,0 +1,162 @@
+package foundation.compiler
+
+/// What a function can do with an address that a caller lends to it. A loan cannot be stored or
+/// returned, so only a raw pointer to it can stay behind. Everything unknown keeps the address.
+struct firSettling {
+    keeps flagTable = newFlagTable()
+    // Pairs of a function and one that it lends an address to.
+    lends wordTable = newWordTable()
+}
+
+/// Whether a value of this type can hold the address of a loan.
+fn firLends(&type semanticType) bool {
+    if firFrameFreeType(&type) { return type.kind == .View || type.kind == .Edit }
+    match type.kind {
+        StringValue: false
+        StructValue: false
+        EnumValue: false
+        Array: false
+        Own: false
+        Never: false
+        _: true
+    }
+}
+
+/// Whether the address of a place leads into a local of the function itself.
+fn firOwnPlace(&function firFunction, id u64) bool {
+    var at = id
+    var left = function.expressions.len()
+    while left != 0 {
+        left -= 1
+        const firExpression { value type span } = cExpressionAt(&function, at)
+        discard type
+        discard span
+        const base Option<u64> = match value {
+            Local(item): { return firOwnLocal(&function, item.local) }
+            Read(item): { return firOwnLocal(&function, item.local) }
+            Field(item): .Some(item.base)
+            _: .None
+        }
+        const next = base else { return false }
+        at = next
+    }
+    false
+}
+
+fn firOwnLocal(&function firFunction, local u64) bool {
+    var type = cLocalTypeAt(&function, local)
+    !firLends(&type)
+}
+
+fn firCallLends(&function firFunction, &arguments wordTable, foreign bool) bool {
+    var i u64 = 0
+    while i < arguments.len() {
+        const id = cU64At(&arguments, i)
+        i += 1
+        if id >= function.expressions.len() return true
+        var type = cExpressionTypeAt(&function, id)
+        if firLends(&type) || (foreign && !firFrameFreeType(&type)) return true
+    }
+    false
+}
+
+/// Whether an expression can leave an address behind. Calls to other functions are noted.
+fn firKeepsAddress(
+    &program firProgram,
+    &function firFunction,
+    &found firSettling,
+    from u64,
+    id u64
+) bool {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard span
+    match value {
+        Closure(item): item.captures.len() != 0
+        ContractValue(item): { discard item true }
+        Spawn(item): { discard item true }
+        TaskWait(item): { discard item true }
+        BlockingCall(item): { discard item true }
+        CallbackCall(item): { discard item true }
+        ChannelValue(item): { discard item true }
+        ChannelSenderClone(item): { discard item true }
+        ChannelSend(item): { discard item true }
+        ChannelReceive(item): { discard item true }
+        RawPointer(item): {
+            var base = cExpressionTypeAt(&function, item.base)
+            base.kind != .StringValue
+        }
+        Ownership(item): { discard item type.kind == .Raw || type.kind == .RawConst }
+        Call(item): {
+            var call = item
+            match call.kind {
+                AddressOf: !firOwnPlace(&function, cU64At(&call.arguments, 0))
+                ContractValue: true
+                Constrained: true
+                FunctionValue: firCallLends(&function, &call.arguments, false)
+                Function: {
+                    const target = call.function
+                    if target == from || target >= program.functions.len() return target != from
+                    const body = cFunctionAt(&program, target).hasBody
+                    if !firCallLends(&function, &call.arguments, !body) return false
+                    if !body return true
+                    discard found.lends.add(from)
+                    discard found.lends.add(target)
+                    false
+                }
+                _: false
+            }
+        }
+        _: false
+    }
+}
+
+fn firKeepsAnything(
+    &program firProgram,
+    &function firFunction,
+    &found firSettling,
+    from u64
+) bool {
+    if !function.hasBody || function.generic || function.closure || function.taskFunction ||
+        function.blocking || function.callback || function.sharedImport ||
+        function.sessionImport || function.variadic || !firHasEntryBlock(&function) return true
+    var i u64 = 0
+    while i < function.expressions.len() {
+        if firKeepsAddress(&program, &function, &found, from, i) return true
+        i += 1
+    }
+    false
+}
+
+/// Note the functions that keep no address they are lent. A function that lends an address
+/// further keeps it when that one does.
+fn firNoteSettling(&program firProgram) void {
+    var found = firSettling {}
+    var i u64 = 0
+    while i < program.functions.len() {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        discard found.keeps.add(firKeepsAnything(&program, &function, &found, i))
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    var changed = true
+    while changed {
+        changed = false
+        i = found.lends.len()
+        while i != 0 {
+            i -= 2
+            const from = found.lends.at(i)
+            if found.keeps.at(from) || !found.keeps.at(found.lends.at(i + 1)) continue
+            found.keeps.set(from, true)
+            changed = true
+        }
+    }
+    i = 0
+    while i < program.functions.len() {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        function.settles = !found.keeps.at(i)
+        program.functions.restore(i, $function)
+        i += 1
+    }
+}

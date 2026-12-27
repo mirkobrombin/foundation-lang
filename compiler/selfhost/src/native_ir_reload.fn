@@ -84,9 +84,12 @@ fn irSamePlace(a irInstruction, b irInstruction) bool {
 /// read of the place gives back the same word.
 fn irKeepable(instruction irInstruction) bool {
     match instruction.operation {
-        Load: instruction.condition == 0 && (instruction.left != 0 || instruction.frame)
+        Load: {
+            instruction.condition == 0 && instruction.width <= 8 &&
+                (instruction.left != 0 || instruction.frame)
+        }
         Store: {
-            instruction.condition == 0 && (instruction.width == 8 || !instruction.real) &&
+            instruction.condition == 0 && instruction.width <= 8 && (instruction.width == 8 || !instruction.real) &&
                 (instruction.left != 0 || instruction.frame) &&
                 (instruction.right != 0 || !instruction.real)
         }
@@ -247,7 +250,7 @@ fn irFollow(&reloads irReloads, instruction irInstruction, use u64) void {
         _: {}
     }
     irForgetPlaces(&reloads, instruction.target)
-    if use == 0 || match instruction.operation { Branch: true _: false } return
+    if use == 0 return
     const bit = reloads.places.bit(use - 1)
     if bit == 0 return
     const target = instruction.target
@@ -319,7 +322,12 @@ fn irSolveReloads(&unit irUnit, &reloads irReloads) void {
 }
 
 /// Mark the reads of known places and give each of those places a register.
-fn irMarkReloads(&unit irUnit, &reloads irReloads, &known wordTable) bool {
+fn irMarkReloads(
+    &unit irUnit,
+    &reloads irReloads,
+    &known wordTable,
+    &refused wordTable
+) bool {
     // What the reads of every known place weigh, and what keeping it costs.
     var gains = zeroWords(reloads.places.len())
     var costs = zeroWords(reloads.places.len())
@@ -347,7 +355,7 @@ fn irMarkReloads(&unit irUnit, &reloads irReloads, &known wordTable) bool {
             at += 1
         }
     }
-    irChooseHolders(&unit, &reloads, &gains, &costs)
+    irChooseHolders(&unit, &reloads, &gains, &costs, &refused)
 }
 
 /// Give a register to every place whose reads are worth it.
@@ -355,13 +363,15 @@ fn irChooseHolders(
     &unit irUnit,
     &reloads irReloads,
     &gains wordTable,
-    &costs wordTable
+    &costs wordTable,
+    &refused wordTable
 ) bool {
     var found = false
     var i u64 = 0
     while i < reloads.places.len() {
         const gain = gains.at(i)
-        if gain != 0 && gain * 4 >= costs.at(i) {
+        const stays = i < refused.len() && refused.at(i) != 0
+        if gain != 0 && gain * 4 >= costs.at(i) && !stays {
             var kept = reloads.places.at(i)
             unit.registers += 1
             kept.holder = unit.registers
@@ -427,18 +437,89 @@ fn irHoldNames(&unit irUnit, &reloads irReloads) void {
     }
 }
 
+/// The unit before some of its places got registers, to take back those that do not get one of
+/// the machine: a place that is read from the frame needs no second home there.
+struct irRetreat {
+    instructions irInstructions = irInstructions {}
+    blocks wordTable = newWordTable()
+    names wordTable = newWordTable()
+    // The register of every place, and one for each place that has to stay in memory.
+    holders wordTable = newWordTable()
+    refused wordTable = newWordTable()
+}
+
+/// So many floats in registers can leave none for others.
+fn irManyHolders() u64 { 10 }
+
+/// Put back what the pass below changed when some places only moved within the frame, and
+/// remember those. Return whether there were any.
+fn irLeavePlaces(&unit irUnit, &retreat irRetreat) bool {
+    if retreat.blocks.len() == 0 return false
+    var trial = irAllocate(&unit)
+    if retreat.refused.len() == 0 { retreat.refused = zeroWords(retreat.holders.len()) }
+    var found = false
+    var i u64 = 0
+    while i < retreat.holders.len() {
+        const holder = retreat.holders.at(i)
+        if holder != 0 && trial.heads.at(holder) != 0 && trial.homes.at(holder) == 0 {
+            retreat.refused.set(i, 1)
+            found = true
+        }
+        i += 1
+    }
+    if !found return false
+    unit.instructions = replace retreat.instructions with irInstructions {}
+    unit.names = replace retreat.names with newWordTable()
+    i = 0
+    while i < unit.blocks.len() {
+        var block = irReadBlock(&unit, i)
+        block.start = retreat.blocks.at(i * 2)
+        block.end = retreat.blocks.at(i * 2 + 1)
+        unit.blocks.set(i, block)
+        i += 1
+    }
+    retreat.blocks = newWordTable()
+    true
+}
+
 /// Read a place once where nothing can have changed it since. The value stays
 /// in a register that every read and write of the place sets. Return whether
 /// anything changed.
-fn irDropReloads(&unit irUnit) bool {
+fn irDropReloads(&unit irUnit, &retreat irRetreat) bool {
     var reloads = irReloads {}
     irGatherReloads(&unit, &reloads)
     if reloads.bits == 0 return false
-    reloads.reach = irFindReach(&unit)
+    reloads.reach = irFindReach(&unit, true)
     var extents = irFindExtents(&unit)
     irSolveReloads(&unit, &reloads)
     var known = zeroWords(unit.instructions.len())
-    if !irMarkReloads(&unit, &reloads, &known) return false
+    if !irMarkReloads(&unit, &reloads, &known, &retreat.refused) return false
+    var floats u64 = 0
+    var place u64 = 0
+    while place < reloads.places.len() {
+        const holder = reloads.places.holder(place)
+        if holder != 0 && unit.isReal(holder) { floats += 1 }
+        place += 1
+    }
+    const wary = floats >= irManyHolders()
+    if wary {
+        retreat.names = unit.names.copy()
+        retreat.holders = newWordTable()
+        place = 0
+        while place < reloads.places.len() {
+            const holder = reloads.places.holder(place)
+            const frame = reloads.places.samples.at(place).frame
+            discard retreat.holders.add(if frame && unit.isReal(holder) { holder } else { 0 })
+            place += 1
+        }
+        place = 0
+        while place < unit.blocks.len() {
+            const block = irReadBlock(&unit, place)
+            discard retreat.blocks.add(block.start)
+            discard retreat.blocks.add(block.end)
+            place += 1
+        }
+    }
     irHoldNames(&unit, &reloads)
     var output = irInstructions {}
     var i u64 = 0
@@ -455,7 +536,23 @@ fn irDropReloads(&unit irUnit) bool {
             const holder = if use == 0 { none } else { reloads.places.holder(use - 1) }
             const again = holder != 0 && known.at(at) != 0
             at += 1
-            if again && match instruction.operation { Branch: true _: false } {
+            if holder != 0 && match instruction.operation { Branch: true _: false } {
+                // Without the value so far, the test leaves it for the reads that follow.
+                if !again {
+                    discard output.add(irInstruction {
+                        operation = .Load
+                        real = instruction.real
+                        wide = instruction.width == 8
+                        width = instruction.width
+                        target = holder
+                        left = instruction.left
+                        frame = instruction.frame
+                        index = instruction.index
+                        scale = instruction.scale
+                        displacement = instruction.displacement
+                        spot = instruction.spot
+                    })
+                }
                 var test = instruction
                 test.memory = false
                 test.frame = false
@@ -476,7 +573,7 @@ fn irDropReloads(&unit irUnit) bool {
                 })
                 continue
             }
-            if holder == 0 || match instruction.operation { Branch: true _: false } {
+            if holder == 0 {
                 discard output.add(instruction)
                 continue
             }
@@ -507,6 +604,7 @@ fn irDropReloads(&unit irUnit) bool {
         block.end = output.len()
         unit.blocks.set(id, block)
     }
-    unit.instructions = output
+    const before = replace unit.instructions with output
+    if wary { retreat.instructions = before }
     true
 }

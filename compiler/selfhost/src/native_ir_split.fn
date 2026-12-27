@@ -37,6 +37,8 @@ fn irCollectSplit(
     unit.registers += 1
     const split = unit.registers
     if unit.isReal(register) { unit.markReal(split) }
+    if unit.isPack(register) { unit.markPack(split) }
+    if unit.isWide(register) { unit.markWide(split) }
     const next = renames.heads.at(register)
     const id = renames.entries.add(irRename {
         loop = loop
@@ -440,6 +442,21 @@ fn irDropAnchors(&unit irUnit) void {
     unit.order = order
 }
 
+/// Keep places in registers as long as the machine has some for them. Return whether any are.
+fn irKeepPlaces(&unit irUnit) bool {
+    var retreat = irRetreat {}
+    var rounds u64 = 0
+    while true {
+        const kept = irDropReloads(&unit, &retreat)
+        if !kept return false
+        irForwardCopies(&unit)
+        irClean(&unit)
+        rounds += 1
+        if rounds > 3 || !irLeavePlaces(&unit, &retreat) return true
+    }
+    false
+}
+
 /// Allocate, split what stayed in the frame around its loops, and allocate again.
 fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irDropAnchors(&unit)
@@ -456,15 +473,22 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
         irClean(&unit)
     }
+    if irUnrollLoops(&unit) { irForwardCopies(&unit) }
+    irCheckEarly(&unit)
     if irDropChecks(&unit) {
         irMoveHeads(&unit)
         irArrange(&unit, true)
     }
+    irReuse(&unit)
     irJoinCopies(&unit, &known)
     if !unit.arm { irDropExtends(&unit) }
     irForwardCopies(&unit)
     irClean(&unit)
     irHoist(&unit)
+    if !unit.arm && irPackLoops(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+    }
     // ARM64 compares registers only.
     if !unit.arm { irFoldCompares(&unit) }
     if irSplits(&unit) {
@@ -476,12 +500,22 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     }
     irArrange(&unit, false)
     if irCopyTails(&unit) { irArrange(&unit, false) }
-    const kept = irDropReloads(&unit)
-    if kept {
-        irForwardCopies(&unit)
+    irOpenTransfers(&unit)
+    const kept = irKeepPlaces(&unit)
+    irReadOrigins(&unit)
+    if irDropStores(&unit, kept) { irClean(&unit) }
+    // The length of a list has one register for all its reads by now.
+    if irDropBounds(&unit) {
+        irArrange(&unit, false)
         irClean(&unit)
     }
-    if irDropStores(&unit, kept) { irClean(&unit) }
+    if !unit.arm {
+        if irTwinLoops(&unit) {
+            irArrange(&unit, false)
+            irClean(&unit)
+        }
+        irPairFloats(&unit)
+    }
     irDelayFrame(&unit)
     var allocation = irAllocate(&unit)
     if irRejoin(&unit, &allocation) { allocation = irAllocate(&unit) }

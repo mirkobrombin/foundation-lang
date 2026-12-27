@@ -1,0 +1,534 @@
+package foundation.compiler
+
+/// Divisions and roots keep their part of a processor busy for long, but two floats at once take
+/// no longer than one there.
+fn irTakesLong(item irInstruction) bool {
+    item.real && item.width == 8 && item.scale <= 1 &&
+        match item.operation { Divide: true Root: true _: false }
+}
+
+/// Whether an instruction reads or writes one place of the frame and no other memory.
+fn irTouchesPlace(item irInstruction) bool {
+    if !item.frame || item.index != 0 || item.condition != 0 return false
+    match item.operation { Load: true Store: true _: false }
+}
+
+fn irTouchesMemory(item irInstruction) bool {
+    match item.operation {
+        Load: true
+        Store: true
+        Fill: true
+        Transfer: true
+        Clear: true
+        _: false
+    }
+}
+
+/// How far apart two of them can be.
+fn irTwinDistance() u64 { 64 }
+
+/// How many instructions can wait for the second of a pair. More of them keep so many floats that
+/// some have to live in the frame, which costs more than the pair saves.
+fn irMostWaiting() u64 { 8 }
+
+/// Whether an instruction only computes a float from others or uses a place of the frame, so that
+/// it can wait.
+fn irCanWait(&unit irUnit, item irInstruction) bool {
+    if match item.operation { Store: true _: false } return irTouchesPlace(item)
+    if item.target == 0 || !unit.isReal(item.target) || unit.isPack(item.target) return false
+    match item.operation {
+        Load: irTouchesPlace(item)
+        Copy: item.left == 0 || unit.isReal(item.left) && !unit.isPack(item.left)
+        Add: item.real
+        Subtract: item.real
+        Multiply: item.real
+        Divide: item.real
+        Least: item.real
+        Most: item.real
+        Root: item.real
+        Magnitude: item.real
+        Negate: item.real
+        _: false
+    }
+}
+
+/// What an instruction before the second of a pair can do without the result of the first.
+fn irGoesAhead(item irInstruction) bool {
+    match item.operation {
+        Call: false
+        Enter: false
+        Leave: false
+        Branch: false
+        Jump: false
+        Return: false
+        Panic: false
+        Narrow: false
+        _: true
+    }
+}
+
+/// What lies between two of a pair, by register: whether something writes it, and whether those
+/// that wait write or read it.
+struct irTwinSearch {
+    // The round of the search that marked a register, so that no search has to clear them.
+    written wordTable
+    late wordTable
+    needed wordTable
+    round u64 = 0
+    // The instructions that wait, and the places of the frame that they use, three words each: the
+    // depth, the width and whether it is written.
+    waiting wordTable = newWordTable()
+    places wordTable = newWordTable()
+}
+
+/// Whether an instruction and one of those that wait use the same bytes and one of them writes.
+fn irMeetsPlace(&search irTwinSearch, item irInstruction) bool {
+    const depth = irFrameDepth(item.displacement)
+    const stores = match item.operation { Store: true _: false }
+    var i u64 = 0
+    while i < search.places.len() {
+        const other = search.places.at(i)
+        const width = search.places.at(i + 1)
+        const written = search.places.at(i + 2) != 0
+        i += 3
+        if (stores || written) && depth + width > other && other + item.width > depth return true
+    }
+    false
+}
+
+/// Whether the rest of the memory that an instruction uses could be one of those places.
+fn irMeetsMemory(&search irTwinSearch, item irInstruction) bool {
+    if !irTouchesMemory(item) || irTouchesPlace(item) return false
+    const reads = match item.operation { Load: item.condition == 0 _: false }
+    var i u64 = 0
+    while i < search.places.len() {
+        if !reads || search.places.at(i + 2) != 0 return true
+        i += 3
+    }
+    false
+}
+
+/// The instruction that can run at the same time as another one, or none.
+fn irFindTwin(&unit irUnit, &search irTwinSearch, first u64, end u64) Option<u64> {
+    search.round += 1
+    search.waiting.clear()
+    search.places.clear()
+    const round = search.round
+    const start = irReadInstruction(&unit, first)
+    search.late.set(start.target, round)
+    search.needed.set(start.target, round)
+    var operands = newWordTable()
+    var at = first + 1
+    while at < end && at - first <= irTwinDistance() {
+        const item = irReadInstruction(&unit, at)
+        irOperandsAt(&unit, at, &operands)
+        var waits = irTouchesPlace(item) && irMeetsPlace(&search, item)
+        var i u64 = 0
+        while i < operands.len() {
+            if search.late.at(operands.at(i)) == round { waits = true }
+            i += 1
+        }
+        const clear = item.target == 0 || search.needed.at(item.target) != round
+        if !waits && clear && irTakesLong(item) && !unit.isPack(item.target) &&
+            irOperationCode(item.operation) == irOperationCode(start.operation) return .Some(at)
+        if waits {
+            if !irCanWait(&unit, item) || search.waiting.len() == irMostWaiting() return .None
+            discard search.waiting.add(at)
+            if item.target != 0 {
+                search.late.set(item.target, round)
+                search.needed.set(item.target, round)
+            }
+            i = 0
+            while i < operands.len() {
+                search.needed.set(operands.at(i), round)
+                i += 1
+            }
+            if irTouchesPlace(item) {
+                discard search.places.add(irFrameDepth(item.displacement))
+                discard search.places.add(item.width)
+                discard search.places.add(match item.operation { Store: 1 _: 0 })
+            }
+        } else {
+            if !clear || !irGoesAhead(item) || irMeetsMemory(&search, item) return .None
+            if item.target != 0 { search.written.set(item.target, round) }
+        }
+        at += 1
+    }
+    .None
+}
+
+/// A register for an operand of the first of a pair that keeps its value up to the second.
+fn irHoldOperand(
+    &unit irUnit,
+    &search irTwinSearch,
+    &output irInstructions,
+    register u64,
+    literal u64
+) u64 {
+    if register != 0 && search.written.at(register) != search.round return register
+    const held = irNewRegister(&unit)
+    unit.markReal(held)
+    discard output.add(irInstruction {
+        operation = .Copy
+        target = held
+        left = register
+        literal = literal
+    })
+    held
+}
+
+fn irNewPack(&unit irUnit) u64 {
+    const pack = irNewRegister(&unit)
+    unit.markPack(pack)
+    pack
+}
+
+/// Put two floats into one register.
+fn irJoinTwins(&unit irUnit, &output irInstructions, low u64, high u64) u64 {
+    const both = irNewPack(&unit)
+    discard output.add(irInstruction {
+        operation = .Join
+        real = true
+        target = both
+        left = low
+        right = high
+    })
+    both
+}
+
+/// Write everything between two of a pair in its new order: what does not need the first one, the
+/// pair, and the rest.
+fn irWriteTwins(
+    &unit irUnit,
+    &search irTwinSearch,
+    &output irInstructions,
+    first u64,
+    second u64
+) void {
+    const one = irReadInstruction(&unit, first)
+    const two = irReadInstruction(&unit, second)
+    const divides = match one.operation { Divide: true _: false }
+    const left = irHoldOperand(&unit, &search, &output, one.left, 0)
+    var right u64 = 0
+    if divides { right = irHoldOperand(&unit, &search, &output, one.right, one.literal) }
+    var next u64 = 0
+    var at = first + 1
+    while at < second {
+        if next < search.waiting.len() && search.waiting.at(next) == at { next += 1 } else {
+            const item = irReadInstruction(&unit, at)
+            discard output.add(item)
+        }
+        at += 1
+    }
+    var pair = one
+    pair.scale = 2
+    pair.literal = 0
+    pair.left = irJoinTwins(&unit, &output, left, two.left)
+    if divides {
+        var other = two.right
+        if other == 0 {
+            other = irNewRegister(&unit)
+            unit.markReal(other)
+            discard output.add(irInstruction {
+                operation = .Copy
+                target = other
+                literal = two.literal
+            })
+        }
+        pair.right = irJoinTwins(&unit, &output, right, other)
+    }
+    pair.target = irNewPack(&unit)
+    discard output.add(pair)
+    discard output.add(irInstruction {
+        operation = .Upper
+        real = true
+        target = two.target
+        left = pair.target
+        spot = two.spot
+    })
+    discard output.add(irInstruction { operation = .Copy target = one.target left = pair.target })
+    var i u64 = 0
+    while i < search.waiting.len() {
+        const item = irReadInstruction(&unit, search.waiting.at(i))
+        discard output.add(item)
+        i += 1
+    }
+}
+
+/// Compute two quotients or two roots of a block at once where neither needs the other one. Every
+/// result has the same bits as before.
+fn irPairFloats(&unit irUnit) void {
+    if unit.reals.len() == 0 || unit.registers > 20000 return
+    irPairAll(&unit, .Root)
+    irPairAll(&unit, .Divide)
+}
+
+fn irPairAll(&unit irUnit, operation irOperation) void {
+    var search = irTwinSearch {
+        written = zeroWords(unit.registers + 1)
+        late = zeroWords(unit.registers + 1)
+        needed = zeroWords(unit.registers + 1)
+    }
+    var pairs = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold continue
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            if irTakesLong(item) && !unit.isPack(item.target) &&
+                irOperationCode(item.operation) == irOperationCode(operation) {
+                match irFindTwin(&unit, &search, at, block.end) {
+                    Some(second): {
+                        discard pairs.add(at)
+                        discard pairs.add(second)
+                        at = second
+                    }
+                    None: {}
+                }
+            }
+            at += 1
+        }
+    }
+    if pairs.len() == 0 return
+    var output = irInstructions {}
+    var next u64 = 0
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        const start = output.len()
+        var at = block.start
+        while at < block.end {
+            if next < pairs.len() && pairs.at(next) == at {
+                const second = pairs.at(next + 1)
+                next += 2
+                // Search once more for what the instructions between the two write.
+                discard irFindTwin(&unit, &search, at, block.end)
+                irWriteTwins(&unit, &search, &output, at, second)
+                at = second + 1
+                continue
+            }
+            const item = irReadInstruction(&unit, at)
+            discard output.add(item)
+            at += 1
+        }
+        block.start = start
+        block.end = output.len()
+        unit.blocks.set(id, block)
+    }
+    unit.instructions = output
+}
+
+/// Whether the next round of a body has a quotient or a root that needs none of this one.
+fn irRoundsPair(&unit irUnit, body irBlock) bool {
+    var long u64 = 0
+    var first u64 = 0
+    var at = body.start
+    while at < body.end {
+        const item = irReadInstruction(&unit, at)
+        if !irGoesAhead(item) && at + 1 < body.end return false
+        if irTakesLong(item) {
+            if long == 0 { first = at }
+            long += 1
+        }
+        at += 1
+    }
+    if long == 0 || long > 2 return false
+    var late = zeroWords(unit.registers + 1)
+    late.set(unit.instructions.target(first), 1)
+    var operands = newWordTable()
+    var round u64 = 0
+    at = first + 1
+    while round < 2 {
+        while at < body.end {
+            irOperandsAt(&unit, at, &operands)
+            var waits = false
+            var i u64 = 0
+            while i < operands.len() {
+                if late.at(operands.at(i)) != 0 { waits = true }
+                i += 1
+            }
+            if round == 1 && at == first return !waits
+            const target = unit.instructions.target(at)
+            if target != 0 { late.set(target, if waits { 1 } else { 0 }) }
+            at += 1
+        }
+        round += 1
+        at = body.start
+    }
+    false
+}
+
+/// Write one round of a pair. The second one has registers of its own for what stays in a round.
+fn irWriteRoundOf(&unit irUnit, body irBlock, &homes wordTable, home u64) void {
+    var renewed = zeroWords(homes.len())
+    var at = body.start
+    while at + 1 < body.end {
+        var item = irReadInstruction(&unit, at)
+        at += 1
+        if home != 0 {
+            item.left = irRenewed(&renewed, item.left)
+            item.right = irRenewed(&renewed, item.right)
+            item.index = irRenewed(&renewed, item.index)
+            const target = item.target
+            if target != 0 && homes.at(target) == home {
+                if renewed.at(target) == 0 {
+                    const register = irNewRegister(&unit)
+                    if unit.isReal(target) { unit.markReal(register) }
+                    renewed.set(target, register + 1)
+                }
+                item.target = irRenewed(&renewed, target)
+            }
+        }
+        discard unit.instructions.add(item)
+    }
+}
+
+/// How often a block writes a register.
+fn irWritesIn(&unit irUnit, block irBlock, register u64) u64 {
+    var count u64 = 0
+    var at = block.start
+    while at < block.end {
+        if unit.instructions.target(at) == register { count += 1 }
+        at += 1
+    }
+    count
+}
+
+/// Lead every way into a loop of one block elsewhere.
+fn irEnterElsewhere(&unit irUnit, head u64, first u64) void {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if id == head || block.end == block.start continue
+        var last = irReadInstruction(&unit, block.end - 1)
+        const branches = match last.operation { Branch: true _: false }
+        if !branches && !match last.operation { Jump: true _: false } continue
+        if last.taken != head && (!branches || last.other != head) continue
+        if last.taken == head { last.taken = first }
+        if branches && last.other == head { last.other = first }
+        unit.instructions.set(block.end - 1, last)
+    }
+}
+
+/// Run two rounds at a time in a loop of one block that takes most of its time for a quotient or
+/// a root in each. The last round stays with the loop as it was.
+fn irTwinLoop(&unit irUnit, place u64) bool {
+    const head = unit.order.at(place)
+    const body = irReadBlock(&unit, head)
+    if place == 0 || body.cold || body.end - body.start < 3 || body.end - body.start > 40 {
+        return false
+    }
+    var test = irReadInstruction(&unit, body.end - 1)
+    if test.other == head && test.taken != head {
+        test.other = test.taken
+        test.taken = head
+        test.condition = test.condition ^ 1
+    }
+    if !match test.operation { Branch: true _: false } || test.memory || test.real || !test.wide ||
+        test.condition != 0x82 || test.left == 0 || test.taken != head || test.other == head {
+        return false
+    }
+    // The index grows by one, and the limit stays.
+    const step = irLastWrite(&unit, body, test.left)
+    if !match step.operation { Add: true _: false } || step.target != test.left ||
+        step.left != test.left || step.right != 0 || step.literal != 1 || !step.wide ||
+        irWritesIn(&unit, body, test.left) != 1 ||
+        test.right != 0 && irWritesIn(&unit, body, test.right) != 0 return false
+    if !irRoundsPair(&unit, body) return false
+    var homes = irFindShort(&unit)
+    var parent u64 = 0
+    if body.loop != 0 { parent = irLoopAt(&unit, body.loop).parent }
+    const before = unit.order.at(place - 1)
+    var model = irReadBlock(&unit, before)
+    model.cold = false
+    model.aside = false
+    model.kept = false
+    model.loop = parent
+    // Without two rounds ahead the loop as it was runs.
+    var start = unit.instructions.len()
+    const limit = irNewRegister(&unit)
+    const most = irNewRegister(&unit)
+    discard unit.instructions.add(irInstruction {
+        operation = .Copy
+        target = limit
+        left = test.right
+        literal = if test.right == 0 { test.literal } else { 0 }
+    })
+    const guard = unit.instructions.add(irInstruction {
+        operation = .Branch
+        condition = 0x83
+        left = test.left
+        right = limit
+    })
+    const first = irAddBlock(&unit, start, model, false)
+    start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction {
+        operation = .Subtract
+        target = most
+        left = limit
+        literal = 1
+    })
+    const choice = unit.instructions.add(irInstruction {
+        operation = .Branch
+        condition = 0x82
+        left = test.left
+        right = most
+    })
+    const choose = irAddBlock(&unit, start, model, false)
+    start = unit.instructions.len()
+    discard unit.instructions.add(test)
+    const after = irAddBlock(&unit, start, model, false)
+    const twin = unit.loops.add(irLoopEdges {
+        parent = parent
+        before = choose
+        after = after
+    }) + 1
+    start = unit.instructions.len()
+    irWriteRoundOf(&unit, body, &homes, 0)
+    irWriteRoundOf(&unit, body, &homes, head + 1)
+    const again = unit.instructions.add(irInstruction {
+        operation = .Branch
+        condition = 0x82
+        left = test.left
+        right = most
+    })
+    var many = body
+    many.loop = twin
+    const rounds = irAddBlock(&unit, start, many, false)
+    discard unit.heads.add(rounds)
+    irLinkTest(&unit, guard, head, choose)
+    irLinkTest(&unit, choice, rounds, head)
+    irLinkTest(&unit, again, rounds, after)
+    irEnterElsewhere(&unit, head, first)
+    var added = newWordTable()
+    discard added.add(first)
+    discard added.add(choose)
+    discard added.add(rounds)
+    discard added.add(after)
+    irInsertBlocks(&unit, before, &added)
+    var seldom = irReadBlock(&unit, head)
+    seldom.weight = model.weight
+    unit.blocks.set(head, seldom)
+    true
+}
+
+/// Return whether there was a loop to run by two rounds.
+fn irTwinLoops(&unit irUnit) bool {
+    if unit.registers > 4000 || unit.reals.len() == 0 return false
+    var changed = false
+    var i u64 = 1
+    while i < unit.order.len() {
+        const count = unit.order.len()
+        if irTwinLoop(&unit, i) { changed = true }
+        i += 1 + unit.order.len() - count
+    }
+    changed
+}

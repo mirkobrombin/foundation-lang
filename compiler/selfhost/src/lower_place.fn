@@ -88,6 +88,9 @@ fn firPlaceBase(&function firFunction, id u64) Option<u64> {
     match value {
         Field(item): .Some(item.base)
         Index(item): .Some(item.base)
+        Unary(item): if item.operation == .Sequence { Option<u64>.Some(item.operand) } else {
+            .None
+        }
         _: .None
     }
 }
@@ -101,6 +104,7 @@ fn firPlaceLeaves(&function firFunction, id u64) bool {
         Field(item): firPlaceLeaves(&function, item.base)
         Index(item): firExpressionTypeKind(&function, item.index) == .Never ||
             firPlaceLeaves(&function, item.base)
+        Unary(item): item.operation == .Sequence && firPlaceLeaves(&function, item.operand)
         _: false
     }
 }
@@ -113,9 +117,16 @@ fn firPlaceBehindOwner(&function firFunction, id u64) bool {
             None: { return false }
         }
         const kind = firExpressionTypeKind(&function, next)
-        if kind == .Own || kind == .Slice return true
+        if kind == .Own || kind == .Slice || firNamesSequence(&function, next) return true
     }
     false
+}
+
+fn firNamesSequence(&function firFunction, id u64) bool {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value { Unary(item): item.operation == .Sequence _: false }
 }
 
 /// The receiver of a method behind an owner that a later argument can replace opens after the
@@ -168,6 +179,7 @@ fn firPlaceSettled(&function firFunction, id u64) bool {
     match value {
         Field(item): firPlaceSettled(&function, item.base)
         Index(item): firPlaceSettled(&function, item.base) && firPlaceSettled(&function, item.index)
+        Unary(item): item.operation == .Sequence && firPlaceSettled(&function, item.operand)
         Integer(item): { discard item true }
         Local(item): { discard item true }
         Read(item): { discard item true }
@@ -204,7 +216,11 @@ fn lowerPlaceAgain(&function firFunction, id u64, &statements wordTable) u64 {
         Index(item): firExpressionValue.Index(lowerIndexAgain(&function, item, &statements))
         Unary(item): firExpressionValue.Unary(firUnaryExpression {
             operation = item.operation
-            operand = lowerKeptValue(&function, item.operand, item.operand, &statements)
+            operand = if item.operation == .Sequence {
+                lowerPlaceAgain(&function, item.operand, &statements)
+            } else { lowerKeptValue(&function, item.operand, item.operand, &statements) }
+            items = item.items
+            count = item.count
         })
         Local(item): firExpressionValue.Local(item)
         Read(item): firExpressionValue.Read(item)

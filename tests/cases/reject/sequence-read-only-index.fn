@@ -1,0 +1,25 @@
+package main
+
+import std.format
+
+@sequence(items, count)
+struct fixed {
+    items *const i32
+    count usize
+}
+
+fn total(values [i32]) i32 {
+    var sum i32 = 0
+    for value in values { sum += value }
+    sum
+}
+
+fn main() i32 {
+    var data = [4, 5, 6]
+    // SAFETY: lifetime: data outlives the window on it.
+    unsafe {
+        var window = fixed { items = pointerCast<*const i32>(addressOf(data[0])) count = 3 }
+        window[1] = 9
+    }
+    0
+}

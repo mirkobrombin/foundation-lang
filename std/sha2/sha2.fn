@@ -1,0 +1,230 @@
+package std.sha2
+
+import std.buffer
+import std.bytes
+
+// Names a function of the SHA-2 family.
+enum Kind {
+    // SHA-224, with 28 bytes.
+    SHA224
+    // SHA-256, with 32 bytes.
+    SHA256
+    // SHA-384, with 48 bytes.
+    SHA384
+    // SHA-512, with 64 bytes.
+    SHA512
+    // SHA-512/256, with 32 bytes. On long data it is faster than SHA-256, and
+    // nobody can add to the data without knowing it.
+    SHA512For256
+}
+
+// Returns the bytes a digest takes.
+fn Size(kind Kind) u64 {
+    match kind {
+        SHA224: 28
+        SHA256: 32
+        SHA384: 48
+        SHA512: 64
+        SHA512For256: 32
+    }
+}
+
+// Returns the bytes that are taken at a time.
+fn BlockSize(kind Kind) u64 {
+    if isShort(kind) return 64
+    128
+}
+
+fn isShort(kind Kind) bool {
+    kind == .SHA224 || kind == .SHA256
+}
+
+fn start(kind Kind) [8]u64 {
+    match kind {
+        SHA224: halves(start384(), 0)
+        SHA256: halves(start512(), 32)
+        SHA384: start384()
+        SHA512: start512()
+        SHA512For256: start512For256()
+    }
+}
+
+// Takes the lower or the upper 32 bits of every word. SHA-224 starts from the
+// lower halves of SHA-384, and SHA-256 from the upper ones of SHA-512.
+fn halves(words [8]u64, by u64) [8]u64 {
+    var out = words
+    for index, word in words {
+        out[index] = (word >> by) & 0xFFFFFFFF
+    }
+    out
+}
+
+// Makes the digest of data that comes in parts.
+struct Hasher {
+    kind Kind
+    state [8]u64
+    // Holds the bytes that no whole block took yet.
+    left buffer.Buffer
+    total u64
+
+    // Adds the next part of the data.
+    fn Write(&self, data bytes.Bytes) void {
+        const size = lengthOf(data)
+        const most u64 = 65536
+        if size <= most {
+            self.left.AddBytes(data)
+            self.mix()
+        } else {
+            // Long data goes in pieces, so that no second copy of it is made.
+            var at u64 = 0
+            while at < size {
+                const end = at + most if size - at > most else size
+                const part = data.Slice(at, end) else {
+                    panic("closed bytes")
+                }
+                self.left.AddBytes(part)
+                self.mix()
+                at = end
+            }
+        }
+        self.total += size
+    }
+
+    // Works in every whole block and keeps the rest.
+    fn mix(&self) void {
+        const width = usize.From(BlockSize(self.kind))
+        if self.left.Len() < width return
+        const constants = roundConstants()
+        const isSmall = isShort(self.kind)
+        var at usize = 0
+        while self.left.Len() - at >= width {
+            if isSmall {
+                self.state = mixShort(self.state, self.left, at, constants)
+            } else {
+                self.state = mixLong(self.state, self.left, at, constants)
+            }
+            at += width
+        }
+        const rest = self.left.Part(at, self.left.Len())
+        self.left.Clear()
+        self.left.Add(rest)
+    }
+
+    // Returns the digest of everything added so far. More can be added after.
+    fn Sum(self) own bytes.Bytes {
+        var last = Hasher {
+            kind = self.kind
+            state = self.state
+            left = self.left.Copy()
+            total = self.total
+        }
+        last.close()
+        digestOf(last.state, Size(self.kind), isShort(self.kind))
+    }
+
+    // Adds the end: a bit, zeros and the length in bits.
+    fn close(&self) void {
+        const width = usize.From(BlockSize(self.kind))
+        self.left.Push(0x80)
+        var end = width
+        if self.left.Len() > width - width / 8 {
+            end += width
+        }
+        self.left.Resize(end - 8, 0)
+        if !isShort(self.kind) {
+            self.left.Resize(end - 16, 0)
+            self.left.PushBig(self.total >> 61, 8)
+        }
+        self.left.PushBig((self.total & 0x1FFFFFFFFFFFFFFF) << 3, 8)
+        self.mix()
+    }
+}
+
+fn digestOf(state [8]u64, size u64, short bool) own bytes.Bytes {
+    const width usize = 4 if short else 8
+    var out = buffer.New()
+    for word in state {
+        out.PushBig(word, width)
+    }
+    out.Resize(usize.From(size), 0)
+    out.Bytes()
+}
+
+fn lengthOf(data bytes.Bytes) u64 {
+    const size = data.Len() else {
+        panic("closed bytes")
+    }
+    size
+}
+
+// Starts a digest.
+fn New(kind Kind) Hasher {
+    Hasher {
+        kind = kind
+        state = start(kind)
+        left = buffer.New()
+        total = 0
+    }
+}
+
+fn zeros() [80]u64 {
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+}
+
+// Returns the digest of data that is all there.
+fn Sum(kind Kind, data bytes.Bytes) own bytes.Bytes {
+    if kind == .SHA256 return nativeSum(data)
+    var hasher = New(kind)
+    hasher.Write(data)
+    hasher.Sum()
+}
+
+// The standard library has this one in native code.
+fn nativeSum(data bytes.Bytes) own bytes.Bytes {
+    const digest = bytes.SumSha256(data) else {
+        panic("closed bytes")
+    }
+    var out = buffer.New()
+    for byte in digest {
+        out.Push(u64.From(byte))
+    }
+    out.Bytes()
+}
+
+// Returns the message authentication code of RFC 2104: only who holds the
+// key can make it. Compare codes with `bytes.ConstantTimeEqual`.
+fn Hmac(kind Kind, key bytes.Bytes, data bytes.Bytes) own bytes.Bytes {
+    if kind == .SHA256 {
+        const code = bytes.HmacSha256(key, data) else {
+            panic("closed bytes")
+        }
+        return code
+    }
+    const block = BlockSize(kind)
+    if lengthOf(key) > block return Hmac(kind, Sum(kind, key), data)
+    var inner = New(kind)
+    inner.Write(padded(key, block, 0x36))
+    inner.Write(data)
+    var outer = New(kind)
+    outer.Write(padded(key, block, 0x5C))
+    outer.Write(inner.Sum())
+    outer.Sum()
+}
+
+fn padded(key bytes.Bytes, block u64, mask u64) own bytes.Bytes {
+    var out = buffer.New()
+    out.AddBytes(key)
+    const size = usize.From(block)
+    out.Resize(size, 0)
+    var at usize = 0
+    while at < size {
+        out.Set(at, out.At(at) ^ mask)
+        at += 1
+    }
+    out.Bytes()
+}

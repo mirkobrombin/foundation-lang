@@ -26,6 +26,13 @@ enum irOperation {
     Convert
     // Give a float the precision of its width.
     Resize
+    // Fill sixteen bytes or more with copies of a float.
+    Spread
+    // Put two floats into sixteen bytes, and take the upper one of such a pair.
+    Join
+    Upper
+    // End the use of registers of thirty-two bytes.
+    Narrow
     Root
     // The float without its sign.
     Magnitude
@@ -65,7 +72,8 @@ struct irInstruction {
     frame bool = false
     // A branch that compares the word at its address with its literal.
     memory bool = false
-    // The operands are floats, which live in vector registers.
+    // The operands are floats, which live in vector registers. The scale of a
+    // computation says how many of them it takes at once.
     real bool = false
     target u64 = 0
     left u64 = 0
@@ -171,6 +179,12 @@ struct irCall {
     variadic bool = false
     // The callee is a function of C.
     foreign bool = false
+    // The callee lies in a library, which may keep a chain of frames of its own.
+    shared bool = false
+    // The callee keeps no address that it is lent.
+    settles bool = false
+    // The code belongs to a function value or a contract, so this program wrote it.
+    valued bool = false
 }
 
 enum irPurpose {
@@ -250,10 +264,14 @@ struct irUnit {
     delayed bool = false
     // Whether the code is for ARM64.
     arm bool = false
+    // One more than the symbol that a trace shows for a function that C enters, or zero.
+    boundary u64 = 0
     // Whether C enters this code, by the rules of its convention.
     foreign bool = false
     // A library reaches its thread-local frame pointer through the runtime.
     library bool = false
+    // Whether no code of a library takes part, so that every function value is of this program.
+    alone bool = false
     // Alignments beyond that of the frame, each with the register of its base.
     anchors wordTable = newWordTable()
     // Where a library function keeps that pointer once its frame is linked.
@@ -282,10 +300,39 @@ struct irUnit {
     heads wordTable = newWordTable()
     // Pairs of a register split for a loop and the register it came from.
     splits wordTable = newWordTable()
+    // Written-out loops, for a debugger. Numbers beyond the scopes stand for a scope in one
+    // round: the scope, which can be such a number itself, and the round.
+    rounds wordTable = newWordTable()
+    // Registers that hold a literal in all of a round: register, literal and round.
+    steady wordTable = newWordTable()
     // What names stand for, for a debugger.
     names wordTable = newWordTable()
     // One bit for every register that holds a float.
     reals wordTable = newWordTable()
+    // One bit for every one of them that holds sixteen bytes of floats.
+    packs wordTable = newWordTable()
+    // One bit for every one of these that holds thirty-two bytes.
+    wides wordTable = newWordTable()
+
+    fn markWide(&self, register u64) void {
+        self.markPack(register)
+        while self.wides.len() <= register / 64 { discard self.wides.add(0) }
+        irSetBit(&self.wides, 0, register)
+    }
+
+    fn isWide(&self, register u64) bool {
+        register / 64 < self.wides.len() && irHasBit(&self.wides, 0, register)
+    }
+
+    fn markPack(&self, register u64) void {
+        self.markReal(register)
+        while self.packs.len() <= register / 64 { discard self.packs.add(0) }
+        irSetBit(&self.packs, 0, register)
+    }
+
+    fn isPack(&self, register u64) bool {
+        register / 64 < self.packs.len() && irHasBit(&self.packs, 0, register)
+    }
 
     fn markReal(&self, register u64) void {
         while self.reals.len() <= register / 64 { discard self.reals.add(0) }

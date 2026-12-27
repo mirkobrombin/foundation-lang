@@ -208,9 +208,12 @@ fn tableFunction(&table byteTable, caller u64) void {
     tableWord(&table, 0)
 }
 
+/// A function, a line and a column, and how far the place is from the start.
 fn tablePlace(&table byteTable, function u64) void {
+    const at = table.length
     tableWord(&table, function)
     table.word(0, 8)
+    tableWord(&table, at)
 }
 
 fn tableHolds(&table byteTable) bool {
@@ -221,26 +224,35 @@ fn tableHolds(&table byteTable) bool {
 
 test "a cached table of call places leads back to its own function" {
     var table = newByteTable()
-    tablePlace(&table, 12)
+    tablePlace(&table, 16)
     tableFunction(&table, 0)
     expect(tableHolds(&table))
     // A place in an inlined function whose caller comes next.
-    tablePlace(&table, 44)
-    tableFunction(&table, 64)
+    tablePlace(&table, 52)
+    tableFunction(&table, 72)
     expect(!tableHolds(&table))
-    tablePlace(&table, 12)
+    tablePlace(&table, 16)
     expect(tableHolds(&table))
     // Another function that the same place calls.
-    tablePlace(&table, 88)
-    tableFunction(&table, 64)
+    tablePlace(&table, 104)
+    tableFunction(&table, 72)
     expect(tableHolds(&table))
 }
 
 test "a cached table of call places has no circle" {
     var table = newByteTable()
-    tablePlace(&table, 12)
+    tablePlace(&table, 16)
     tableFunction(&table, 0)
-    tablePlace(&table, 44)
-    tableFunction(&table, 32)
+    tablePlace(&table, 52)
+    tableFunction(&table, 36)
+    expect(!tableHolds(&table))
+}
+
+test "a cached place knows where its table starts" {
+    var table = newByteTable()
+    tableWord(&table, 16)
+    table.word(0, 8)
+    tableWord(&table, 4)
+    tableFunction(&table, 0)
     expect(!tableHolds(&table))
 }

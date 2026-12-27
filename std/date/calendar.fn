@@ -1,0 +1,149 @@
+package std.date
+
+// Returns the days of a month, February with 29 in a leap year.
+fn monthLength(month i32, leap bool) i32
+{
+    if month == 2 {
+        if leap return 29
+        return 28
+    }
+    if month == 4 || month == 6 return 30
+    if month == 9 || month == 11 return 30
+    31
+}
+
+// Reports whether a year of the Gregorian calendar has 366 days.
+fn IsLeap(year i64) bool {
+    if year % 400 == 0 return true
+    year % 4 == 0 && year % 100 != 0
+}
+
+// Returns the days of a month, or zero when there is no such month.
+fn DaysIn(year i64, month i64) i64 {
+    if month < 1 || month > 12 return 0
+    const small = i32.From(month) else {
+        return 0
+    }
+    i64.From(monthLength(small, IsLeap(year)))
+}
+
+// Divides so that the remainder is never negative.
+fn floorDivide(value i64, by i64) i64 {
+    const quotient = value / by
+    if value % by < 0 return quotient - 1
+    quotient
+}
+
+fn floorRemainder(value i64, by i64) i64 {
+    value - floorDivide(value, by) * by
+}
+
+fn orderOf(left i64, right i64) i32 {
+    if left < right return -1
+    if left > right return 1
+    0
+}
+
+// A day of the Gregorian calendar, which also stands for the days before it
+// was adopted.
+struct Date {
+    // Holds the year. The year before 1 is 0.
+    Year i64
+    // Holds the month, from 1 to 12.
+    Month i64
+    // Holds the day of the month, from 1.
+    Day i64
+
+    // Counts the days since the first of January 1970, negative before it.
+    fn Days(self) i64 {
+        // The year starts in March, so that the leap day is its last one.
+        var year = self.Year
+        var month = self.Month - 3
+        if month < 0 {
+            month += 12
+            year -= 1
+        }
+        const era = floorDivide(year, 400)
+        const inEra = year - era * 400
+        const inYear = (month * 153 + 2) / 5 + self.Day - 1
+        era * 146097 + inEra * 365 + inEra / 4 - inEra / 100 + inYear -
+            719468
+    }
+
+    // Returns the day of the week, from 1 for Monday to 7 for Sunday.
+    fn Weekday(self) i64 {
+        floorRemainder(self.Days() + 3, 7) + 1
+    }
+
+    // Returns the day of the year, from 1.
+    fn YearDay(self) i64 {
+        self.Days() - Date { Year = self.Year Month = 1 Day = 1 }.Days() + 1
+    }
+
+    // Returns the week of the ISO 8601 calendar and the year it belongs to.
+    fn Week(self) Week {
+        const thursday = self.AddDays(4 - self.Weekday())
+        Week {
+            Year = thursday.Year
+            Number = (thursday.YearDay() - 1) / 7 + 1
+        }
+    }
+
+    // Returns the date some days later, or earlier when they are negative.
+    fn AddDays(self, days i64) Date {
+        FromDays(self.Days() + days)
+    }
+
+    // Returns the same day some months later, or the last one of a month
+    // that is too short for it.
+    fn AddMonths(self, months i64) Date {
+        const count = self.Year * 12 + self.Month - 1 + months
+        const year = floorDivide(count, 12)
+        const month = floorRemainder(count, 12) + 1
+        const last = DaysIn(year, month)
+        const day = last if self.Day > last else self.Day
+        Date { Year = year Month = month Day = day }
+    }
+
+    // Orders two dates: -1, 0 or 1.
+    fn Compare(self, other Date) i32 {
+        orderOf(self.Days(), other.Days())
+    }
+
+    // Returns the date as ISO 8601 writes it, `2026-12-25`.
+    fn Text(self) String {
+        yearText(self.Year) + "-" + padded(self.Month, 2) + "-" +
+            padded(self.Day, 2)
+    }
+}
+
+// A week of the ISO 8601 calendar, which starts on Monday.
+struct Week {
+    // Holds the year most of the week lies in.
+    Year i64
+    // Holds the number of the week, from 1 to 53.
+    Number i64
+}
+
+// Makes a date, or nothing when there is no such day.
+fn NewDate(year i64, month i64, day i64) Option<Date> {
+    if day < 1 || day > DaysIn(year, month) return .None
+    .Some(Date { Year = year Month = month Day = day })
+}
+
+// Returns the date some days after the first of January 1970.
+fn FromDays(days i64) Date {
+    const shifted = days + 719468
+    const era = floorDivide(shifted, 146097)
+    const inEra = shifted - era * 146097
+    const years = (inEra - inEra / 1460 + inEra / 36524 - inEra / 146096) /
+        365
+    const inYear = inEra - (years * 365 + years / 4 - years / 100)
+    const month = (inYear * 5 + 2) / 153
+    const day = inYear - (month * 153 + 2) / 5 + 1
+    const year = era * 400 + years
+    if month < 10 {
+        return Date { Year = year Month = month + 3 Day = day }
+    }
+    Date { Year = year + 1 Month = month - 9 Day = day }
+}

@@ -97,6 +97,7 @@ quit
             "#0  main.joined \\(value=[^\n]*inline.fn:8"
             "#1  main.main \\(args=[^\n]*\\) at [^\n]*inline.fn:20"
             "scaled = 20"
+            "\ni = 0"
             "count = 0"
             "total = 0")
         if(NOT gdb_output MATCHES "${expected}")

@@ -177,6 +177,13 @@ fn semanticBorrowsArray(&expected semanticExpected) bool {
     target.kind == .Array
 }
 
+fn semanticBorrowsSlice(&expected semanticExpected) bool {
+    if !expected.present || expected.type.kind != .View && expected.type.kind != .Edit ||
+        expected.type.arguments.len() != 1 return false
+    const target = semanticTypeArgument(&expected.type, 0)
+    target.kind == .Slice
+}
+
 fn analyzeSemanticOwnership(
     &analyzer semanticAnalyzer,
     &source program,
@@ -328,6 +335,10 @@ fn analyzeSemanticOwnership(
         var element = semanticTypeArgument(&target, 0)
         target = unarySemanticType(.Slice, $element)
     }
+    if semanticBorrowsSlice(&expected) {
+        target = openSemanticSequence(&analyzer, &source, ownership.operand, &target,
+            ownership.operation == .Edit, span)
+    }
     if value.kind == .View && ownership.operation == .Edit {
         analyzer.diagnostics.reportError(
             "FDN2071", "shared view cannot become an edit", span)
@@ -380,7 +391,8 @@ fn analyzeSemanticUnary(
     expression u64,
     &unary unaryExpression,
     &expected semanticExpected,
-    span sourceSpan
+    span sourceSpan,
+    use expressionUse
 ) semanticType {
     if unary.operation == .Dereference {
         var operand = analyzeSemanticExpressionWithoutExpected(
@@ -402,6 +414,10 @@ fn analyzeSemanticUnary(
             analyzer.diagnostics.reportError(
                 "FDN2214", "void raw pointer cannot be dereferenced", span)
             return invalidSemanticType()
+        }
+        if use == .Consume && requiresSemanticDrop(&analyzer, &source, &result) {
+            analyzer.diagnostics.reportError(
+                "FDN2078", "value behind a raw pointer moves only through moveFrom", span)
         }
         return result
     }
@@ -438,6 +454,8 @@ fn analyzeSemanticUnary(
         base.arguments.len() == 1 {
         base = semanticTypeArgument(&base, 0)
     }
+    base = openSemanticSequence(&analyzer, &source, unary.operand, &base, false, span)
+    if base.kind == .Invalid return invalidSemanticType()
     if base.kind == .StringValue || base.kind == .Array || base.kind == .Slice {
         setSemanticBool(&analyzer.model.emptyTests, expression, true)
         var target = newCallTarget(.Len)
@@ -758,8 +776,8 @@ fn semanticPlaceContextType(
             }
             return match findSemanticField(&source, baseType.declaration, memberName) {
                 None: invalidSemanticType()
-                Some(field): semanticStructFieldType(
-                    &analyzer, baseType.declaration, field, &baseType.arguments)
+                Some(field): semanticConcreteFieldType(
+                    &analyzer, &source, baseType.declaration, field, &baseType.arguments)
             }
         }
     }
@@ -767,7 +785,8 @@ fn semanticPlaceContextType(
         None: invalidSemanticType()
         Some(base): {
             var context = semanticPlaceContextType(&analyzer, &source, base)
-            var baseType = semanticUnwrapPlaceType($context)
+            var opened = semanticUnwrapPlaceType($context)
+            var baseType = semanticSequenceElements(&analyzer, &opened)
             if (baseType.kind == .Array || baseType.kind == .Slice) &&
                 baseType.arguments.len() == 1 {
                 return semanticTypeArgument(&baseType, 0)

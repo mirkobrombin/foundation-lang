@@ -6,7 +6,7 @@ fn goRenderArray(
     &emitter goSourceEmitter,
     &program firProgram,
     &function firFunction,
-    &elements wordTable,
+    &literal firArrayExpression,
     &expressionType semanticType,
     span sourceSpan,
     depth u64
@@ -18,11 +18,16 @@ fn goRenderArray(
         }
         Some(found): found
     }
-    const values = match goRenderList(&emitter, &program, &function, &elements, depth) {
+    const values = match goRenderList(
+        &emitter, &program, &function, &literal.elements, depth) {
         None: {
             return .None
         }
         Some(found): found
+    }
+    if literal.repeated {
+        return .Some("func() (result " + rendered + ") { value := " + rendered + "{" + values +
+            "}[0]; for index := range result { result[index] = value }; return result }()")
     }
     .Some(rendered + "{" + values + "}")
 }

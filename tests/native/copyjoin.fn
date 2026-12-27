@@ -22,10 +22,10 @@ fn reach(a Spot, b Spot, limit f64) f64 {
     (a.x - b.x) * (a.y - b.y) + a.x * b.y
 }
 
-fn reaches(values [6]f64, limit f64) f64 {
+fn reaches(values [6]f64, limit f64, rounds usize) f64 {
     var sum = 0.0
     var i usize = 0
-    while i < 3 {
+    while i < rounds {
         const a = spot(values[i], values[i + 1])
         const b = spot(values[i + 2], values[i + 3])
         sum += reach(a, b, limit) + reach(b, a, limit) * 2.0 - reach(a, a, limit)
@@ -104,11 +104,13 @@ fn swapped(first f64, second f64, rounds i64) f64 {
 }
 
 /// Every round reads what the one before it left.
-fn previous(values [6]f64) f64 {
+fn previous(values [6]f64, count usize) f64 {
     var last = 0.0
     var sum = 0.0
-    for v in values {
-        const now = v
+    var i usize = 0
+    while i < count {
+        const now = values[i]
+        i += 1
         if now > 100.0 return -1.0
         sum += now * last
         last = now
@@ -141,17 +143,20 @@ task resumed(count i32, share f64) f64 {
     sum * 2.0 + first
 }
 
-fn main() i32 {
+fn main(args [String]) i32 {
+    // Loops whose number of rounds is known are written out.
+    const more = len(args)
+    const three = i64.From(more + 3) else { return 11 }
     const reals [6]f64 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
     const words [6]i64 = [1, 2, 3, 4, 5, 6]
-    if reaches(reals, 10.0) != 124.0 return 1
-    if reaches(reals, 2.0) != -18.0 return 2
+    if reaches(reals, 10.0, more + 3) != 124.0 return 1
+    if reaches(reals, 2.0, more + 3) != -18.0 return 2
     if picked(words) != 97493 return 3
     if changed(7) != 70880 return 4
     if altered(7.0) != 70880.0 return 5
-    if exchanged(1, 2, 3) != 21 || exchanged(1, 2, 4) != 12 return 6
-    if swapped(1.0, 2.0, 3) != 21.0 || swapped(1.0, 2.0, 4) != 12.0 return 7
-    if previous(reals) != 566.0 return 8
+    if exchanged(1, 2, three) != 21 || exchanged(1, 2, three + 1) != 12 return 6
+    if swapped(1.0, 2.0, three) != 21.0 || swapped(1.0, 2.0, three + 1) != 12.0 return 7
+    if previous(reals, more + 6) != 566.0 return 8
     if deep(3, 2.0, 2) != 14.0 return 9
     const job = spawn resumed(5, 1.5)
     if $job.wait() != 26.5 return 10

@@ -24,6 +24,8 @@ enum callTargetKind {
     PointerAddress
     CopyMemory
     SetMemory
+    MoveInto
+    MoveFrom
     DataAddress
     CCallback
     Channel
@@ -137,6 +139,14 @@ struct semanticStruct {
     flexibleField Option<u64>
     cUnion bool
     fieldBits wordTable
+    sequence Option<semanticSequence> = .None
+}
+
+// The fields that @sequence names: the first element and how many follow it.
+struct semanticSequence {
+    items u64
+    count u64
+    readOnly bool
 }
 
 struct semanticEnum {
@@ -253,6 +263,8 @@ methods callTargetKind {
             PointerAddress: name == "PointerAddress"
             CopyMemory: name == "CopyMemory"
             SetMemory: name == "SetMemory"
+            MoveInto: name == "MoveInto"
+            MoveFrom: name == "MoveFrom"
             DataAddress: name == "DataAddress"
             CCallback: name == "CCallback"
             Channel: name == "Channel"
@@ -310,6 +322,8 @@ struct semanticModel {
     expressionLocals optionalTable
     callTargets own semanticSlots<callTarget>
     emptyTests flagTable
+    // How an expression lends the elements of a sequence: 1 to read, 2 to edit.
+    sequenceUses wordTable
     structTargets own semanticSlots<structLiteralTarget>
     expressionFields optionalTable
     enumTargets own semanticSlots<enumTarget>
@@ -574,6 +588,7 @@ fn emptySemanticModel() own semanticModel {
         expressionLocals = newOptionalTable()
         callTargets = newSemanticSlots<callTarget>()
         emptyTests = newFlagTable()
+        sequenceUses = newWordTable()
         structTargets = newSemanticSlots<structLiteralTarget>()
         expressionFields = newOptionalTable()
         enumTargets = newSemanticSlots<enumTarget>()
@@ -635,6 +650,7 @@ fn extendSemanticModel(&result semanticModel, &source program) void {
         discard result.expressionReads.add(false)
         discard result.expressionLocals.add(.None)
         discard result.emptyTests.add(false)
+        discard result.sequenceUses.add(0)
         discard result.expressionFields.add(.None)
         discard result.channelSenderClones.add(false)
         discard result.expressionBorrowedClosures.add(false)

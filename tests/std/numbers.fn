@@ -1,0 +1,71 @@
+package main
+
+import std.format
+import std.math
+import std.parse
+
+fn parsed(value String, base u32) String {
+    match parse.U64Base(value, base) {
+        Ok(number): format.U64(number)
+        Err(reason): match reason {
+            Empty: "empty"
+            Invalid: "invalid"
+            Overflow: "overflow"
+        }
+    }
+}
+
+test "numbers are written in any base and read back" {
+    const largest u64 = 18446744073709551615
+    expect(format.U64Base(0, 2) == "0" && format.U64Base(255, 16) == "ff")
+    expect(format.U64Base(35, 36) == "z" && format.U64Base(511, 8) == "777")
+    expect(format.U64Base(largest, 16) == "ffffffffffffffff")
+    var base u32 = 2
+    while base <= 36 {
+        for value in [largest, 1, 1234567890123456789, 0] {
+            expect(parsed(format.U64Base(value, base), base) == format.U64(value))
+        }
+        base += 1
+    }
+    expect(parsed("FF", 16) == "255" && parsed("fF", 16) == "255")
+}
+
+test "text that is not a number in the base is refused" {
+    expect(parsed("", 10) == "empty" && parsed("12", 2) == "invalid")
+    expect(parsed("-1", 10) == "invalid" && parsed(" 1", 10) == "invalid")
+    expect(parsed("18446744073709551616", 10) == "overflow")
+    expect(parsed("10000000000000000", 16) == "overflow")
+    expect(parsed("99999999999999999999x", 10) == "invalid")
+}
+
+test "real numbers keep the digits asked for" {
+    expect(format.Fixed(3.14159, 2) == "3.14" && format.Fixed(-0.5, 0) == "-0")
+    expect(format.Fixed(1e300, 1) != "" && format.Fixed(0.1, 20) == "0.10000000000000000555")
+    expect(format.General(1234.5678, 6) == "1234.57")
+    expect(format.Fixed(math.Sqrt(-1.0), 2) == "NaN")
+}
+
+test "the shortest form reads back as the same number" {
+    expect(format.Shortest(5e-324) == "5e-324" && format.Shortest(-0.0) == "-0")
+    expect(format.Shortest(1.7976931348623157e308) == "1.7976931348623157e+308")
+    expect(format.Shortest(0.3) == "0.3" && format.Shortest(0.1 + 0.2) == "0.30000000000000004")
+    var bits u64 = 88172645463325252
+    var turn = 0
+    while turn < 20000 {
+        bits = bits ^ ((bits & 2251799813685247) << 13)
+        bits = bits ^ (bits >> 7)
+        bits = bits ^ ((bits & 140737488355327) << 17)
+        const value = math.FromBits(bits)
+        if math.IsFinite(value) {
+            const back = parse.F64(format.Shortest(value)) else { panic("not a number") }
+            expect(math.Bits(back) == bits)
+        }
+        turn += 1
+    }
+}
+
+test "the number at the start of a text stops where it ends" {
+    const read = parse.F64Prefix("-1.5e3kg")
+    expect(read.Value == -1500.0 && read.Length == 6)
+    expect(parse.F64Prefix("kg").Length == 0 && parse.F64Prefix("").Length == 0)
+}

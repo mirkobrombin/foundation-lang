@@ -1,0 +1,121 @@
+package std.random
+
+import std.bytes
+
+// Adds two numbers and drops what does not fit 64 bits.
+fn plus(left u64, right u64) u64 {
+    const room u64 = 18446744073709551615 - right
+    if left > room return left - room - 1
+    left + right
+}
+
+// Multiplies two numbers and drops what does not fit 64 bits.
+fn times(left u64, right u64) u64 {
+    const low = left & 4294967295
+    const other = right & 4294967295
+    const first = ((left >> 32) * other) & 4294967295
+    const second = (low * (right >> 32)) & 4294967295
+    const upper = (first + second) & 4294967295
+    plus(low * other, upper << 32)
+}
+
+// Shifts to the left and drops what does not fit 64 bits.
+fn shifted(value u64, by u64) u64 {
+    (value & ((1 << (64 - by)) - 1)) << by
+}
+
+fn turned(value u64, by u64) u64 {
+    shifted(value, by) | (value >> (64 - by))
+}
+
+// A source of random numbers. The same seed always gives the same ones, on
+// every machine. They are good for games, tests and simulations, but whoever
+// sees some can work out the rest: take keys and passwords from
+// `bytes.Random` instead.
+struct Random {
+    a u64
+    b u64
+    c u64
+    d u64
+
+    // Returns the next number, any of 64 bits.
+    fn Next(&self) u64 {
+        const out = plus(turned(plus(self.a, self.d), 23), self.a)
+        const kept = shifted(self.b, 17)
+        self.c = self.c ^ self.a
+        self.d = self.d ^ self.b
+        self.b = self.b ^ self.c
+        self.a = self.a ^ self.d
+        self.c = self.c ^ kept
+        self.d = turned(self.d, 45)
+        out
+    }
+
+    // Makes another source whose numbers do not meet those of this one, for
+    // work done side by side. This one goes on from another place.
+    fn Fork(&self) Random {
+        const out = Random { a = self.a b = self.b c = self.c d = self.d }
+        const jumps [4]u64 = [
+            0x180ec6d33cfd0aba, 0xd5a61266f0c9392c, 0xa9582618e03fc9aa,
+            0x39abdc4529b1661c
+        ]
+        var a u64 = 0
+        var b u64 = 0
+        var c u64 = 0
+        var d u64 = 0
+        for jump in jumps {
+            var bit u64 = 0
+            while bit < 64 {
+                if ((jump >> bit) & 1) == 1 {
+                    a = a ^ self.a
+                    b = b ^ self.b
+                    c = c ^ self.c
+                    d = d ^ self.d
+                }
+                discard self.Next()
+                bit += 1
+            }
+        }
+        self.a = a
+        self.b = b
+        self.c = c
+        self.d = d
+        out
+    }
+}
+
+// Makes a source from a seed.
+fn New(seed u64) Random {
+    Random {
+        a = spread(seed, 1)
+        b = spread(seed, 2)
+        c = spread(seed, 3)
+        d = spread(seed, 4)
+    }
+}
+
+// Spreads a seed over all bits, so that seeds that are close give sources
+// that are not.
+fn spread(seed u64, step u64) u64 {
+    const start = plus(seed, times(step, 0x9e3779b97f4a7c15))
+    const first = times(start ^ (start >> 30), 0xbf58476d1ce4e5b9)
+    const second = times(first ^ (first >> 27), 0x94d049bb133111eb)
+    second ^ (second >> 31)
+}
+
+// Makes a source from a seed that the system draws.
+fn FromSystem() Result<Random, String> {
+    const data = bytes.Random(8) else {
+        return .Err("the system gives no random bytes")
+    }
+    var seed u64 = 0
+    var at u64 = 0
+    while at < 8 {
+        const byte = data.At(at) else {
+            return .Err("the system gives no random bytes")
+        }
+        seed = (seed << 8) | byte
+        at += 1
+    }
+    .Ok(New(seed))
+}

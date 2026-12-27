@@ -1,0 +1,92 @@
+package std.bits
+
+// Turns the bits to the left: those that leave at the top come back at the
+// bottom. `by` is taken modulo 64.
+fn Left(value u64, by u64) u64 {
+    const shift = by & 63
+    if shift == 0 return value
+    const all u64 = 64
+    ((value & (largest() >> shift)) << shift) | (value >> (all - shift))
+}
+
+// Turns the bits to the right. `by` is taken modulo 64.
+fn Right(value u64, by u64) u64 {
+    const all u64 = 64
+    Left(value, all - (by & 63))
+}
+
+// Turns the lowest 32 bits to the left. The others must be zero.
+fn Left32(value u64, by u64) u64 {
+    const shift = by & 31
+    const all u64 = 32
+    ((value << shift) | (value >> (all - shift))) & 0xFFFFFFFF
+}
+
+// Turns the lowest 32 bits to the right. The others must be zero.
+fn Right32(value u64, by u64) u64 {
+    const all u64 = 32
+    Left32(value, all - (by & 31))
+}
+
+// Counts the bits that are one.
+fn Ones(value u64) u64 {
+    const pairs = value - ((value >> 1) & 0x5555555555555555)
+    const fours = (pairs & 0x3333333333333333) +
+        ((pairs >> 2) & 0x3333333333333333)
+    var out = (fours + (fours >> 4)) & 0x0F0F0F0F0F0F0F0F
+    out = out + (out >> 8)
+    out = out + (out >> 16)
+    out = out + (out >> 32)
+    out & 127
+}
+
+// Counts the zeros above the highest bit that is one, 64 when there is none.
+fn LeadingZeros(value u64) u64 {
+    var filled = value
+    filled = filled | (filled >> 1)
+    filled = filled | (filled >> 2)
+    filled = filled | (filled >> 4)
+    filled = filled | (filled >> 8)
+    filled = filled | (filled >> 16)
+    filled = filled | (filled >> 32)
+    Ones(largest() - filled)
+}
+
+// Counts the zeros below the lowest bit that is one, 64 when there is none.
+fn TrailingZeros(value u64) u64 {
+    if value == 0 return 64
+    Ones((value ^ (value - 1)) >> 1)
+}
+
+// Turns the order of the eight bytes around.
+fn Swap(value u64) u64 {
+    var out = ((value & 0x00FF00FF00FF00FF) << 8) |
+        ((value >> 8) & 0x00FF00FF00FF00FF)
+    out = ((out & 0x0000FFFF0000FFFF) << 16) |
+        ((out >> 16) & 0x0000FFFF0000FFFF)
+    ((out & 0xFFFFFFFF) << 32) | (out >> 32)
+}
+
+// Turns the order of the 64 bits around.
+fn Reverse(value u64) u64 {
+    var out = ((value & 0x5555555555555555) << 1) |
+        ((value >> 1) & 0x5555555555555555)
+    out = ((out & 0x3333333333333333) << 2) |
+        ((out >> 2) & 0x3333333333333333)
+    out = ((out & 0x0F0F0F0F0F0F0F0F) << 4) |
+        ((out >> 4) & 0x0F0F0F0F0F0F0F0F)
+    Swap(out)
+}
+
+// Returns the logarithm to the base of two times 256, wrong by less than 5.
+// This is enough to guess how many bits something takes. Zero gives zero.
+fn Log2(value u64) u64 {
+    if value == 0 return 0
+    const zeros = LeadingZeros(value)
+    const word u64 = 64
+    const whole u64 = 256
+    const rest = ((value << zeros) >> 55) & 255
+    // The curve lies above the line from one power to the next.
+    const more = (rest * (whole - rest) * 88) >> 16
+    (word - zeros - 1) * 256 + rest + more
+}

@@ -31,6 +31,10 @@ fn firPathOf(&function firFunction, id u64) firPlacePath {
                 next = item.base
             }
             Ownership(item): { next = item.operand }
+            Unary(item): {
+                if item.operation != .Sequence { break }
+                next = item.operand
+            }
             Local(item): { path.local = .Some(item.local) break }
             Read(item): { path.local = .Some(item.local) break }
             Move(item): { path.local = .Some(item.local) break }

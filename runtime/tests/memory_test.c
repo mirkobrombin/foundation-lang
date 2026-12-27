@@ -19,7 +19,8 @@
 enum { BLOCKS = 200 };
 
 static size_t size_at(size_t index) {
-    static const size_t edges[] = {0, 1, 15, 16, 17, 1008, 1023, 1024, 1025, 4096, 70000};
+    static const size_t edges[] = {0,  1,    16,   24,   25,   40,   41,
+                                   1023, 1024, 1032, 1033, 1048, 4096, 70000};
     return edges[index % (sizeof(edges) / sizeof(edges[0]))];
 }
 
@@ -102,10 +103,11 @@ int main(int argc, char **argv) {
         return 0;
     }
     foundation_runtime_memory_release(NULL, 64);
-    void *moved = foundation_runtime_memory_resize(NULL, 0, 32);
+    void *moved = foundation_runtime_memory_resize(NULL, 0, 40);
     REQUIRE(moved != NULL);
-    REQUIRE(foundation_runtime_memory_resize(moved, 32, 24) == moved);
-    foundation_runtime_memory_release(moved, 24);
+    /* Both sizes fit into the same block. */
+    REQUIRE(foundation_runtime_memory_resize(moved, 40, 25) == moved);
+    foundation_runtime_memory_release(moved, 25);
     REQUIRE(foundation_runtime_memory_allocate(SIZE_MAX) == NULL);
     REQUIRE(fill_and_resize() == 0);
 #if !defined(_WIN32)

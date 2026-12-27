@@ -195,6 +195,12 @@ fn analyzeSemanticFor(
         base.arguments.len() == 1 {
         base = semanticTypeArgument(&base, 0)
     }
+    var opened = false
+    if base.kind == .StructValue {
+        opened = semanticSequenceAt(&analyzer, &base).IsSome()
+        base = openSemanticSequence(
+            &analyzer, &source, loop.sequence, &base, loop.editable, span)
+    }
     var element = invalidSemanticType()
     var indexed = false
     if (base.kind == .Array || base.kind == .Slice) &&
@@ -303,7 +309,7 @@ fn analyzeSemanticFor(
     analyzer.state.iterationStorage += 1
     var arrayOwner Option<u64> = .None
     var dropArray = false
-    if indexed && sequence.kind == .Array &&
+    if indexed && (sequence.kind == .Array || opened) &&
         !isSemanticPlaceExpression(&analyzer, &source, loop.sequence) {
         arrayOwner = .Some(addSemanticLocalToFunction(
                 &analyzer, &source, "$forArray" + suffix,

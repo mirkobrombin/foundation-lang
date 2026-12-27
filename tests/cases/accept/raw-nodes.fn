@@ -1,0 +1,39 @@
+package main
+
+import std.format
+import std.memory
+
+struct node {
+    name String
+    next *node
+}
+
+fn push(first *node, $name String) *node {
+    // SAFETY: allocation: the block holds one node, and it is empty when the node moves in.
+    unsafe {
+        const block = memory.Allocate(sizeOf<node>())
+        if isNull(block) { panic("out of memory") }
+        const added = pointerCast<*node>(block)
+        moveInto(added, node { name = name next = first })
+        return added
+    }
+}
+
+fn main() i32 {
+    // SAFETY: allocation: every node leaves its block once, before the block is released.
+    unsafe {
+        var first = null<*node>()
+        var index i32 = 0
+        while index < 4 {
+            first = push(first, "n" + format.I32(index))
+            index += 1
+        }
+        while !isNull(first) {
+            const taken = moveFrom(first)
+            memory.Release(pointerCast<*void>(first), sizeOf<node>())
+            print(taken.name)
+            first = taken.next
+        }
+    }
+    0
+}

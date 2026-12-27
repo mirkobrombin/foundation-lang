@@ -1,0 +1,192 @@
+package main
+
+import std.array
+import std.format
+import std.ordered
+import std.text
+
+struct random {
+    state u64
+
+    fn below(&self, limit u64) u64 {
+        self.state = (self.state * 48271) % 2147483647
+        self.state % limit
+    }
+}
+
+// The same map in the plainest way: a place for each possible key.
+struct plain {
+    held array.Array<u64>
+
+    fn count(self, from usize, end usize) usize {
+        var out usize = 0
+        var at = from
+        while at < end {
+            if self.held[at] != 0 {
+                out += 1
+            }
+            at += 1
+        }
+        out
+    }
+}
+
+fn placeOf(key i64) usize {
+    const place = usize.From(key) else {
+        panic("key")
+    }
+    place
+}
+
+fn valueOf(found Option<u64>) u64 {
+    match found {
+        Some(value): value
+        None: 0
+    }
+}
+
+fn compareAll(map ordered.Map<i64, u64>, plain plain) void {
+    expect(map.Len() == plain.count(0, 300))
+    var last i64 = -1
+    var seen usize = 0
+    map.Each(
+        fn(key i64, value u64) void capture(plain, &last, &seen) {
+            expect(key > last && plain.held[placeOf(key)] == value)
+            last = key
+            seen += 1
+        }
+    )
+    expect(seen == map.Len())
+}
+
+fn compareNear(map ordered.Map<i64, u64>, plain plain, key usize) void {
+    const asked = i64.From(key) else {
+        panic("key")
+    }
+    expect(map.Rank(asked) == plain.count(0, key))
+    expect(map.Has(asked) == (plain.held[key] != 0))
+    const above = map.Ceiling(
+        asked,
+        fn(found i64, value u64) void capture(asked, plain, key) {
+            expect(found >= asked)
+            expect(plain.count(key, placeOf(found)) == 0)
+        }
+    )
+    expect(above == (plain.count(key, 300) > 0))
+    const below = map.Floor(
+        asked,
+        fn(found i64, value u64) void capture(asked, plain, key) {
+            expect(found <= asked)
+            expect(plain.count(placeOf(found) + 1, key + 1) == 0)
+        }
+    )
+    expect(below == (plain.count(0, key + 1) > 0))
+}
+
+test "random changes give what a plain table gives" {
+    var random = random { state = 7 }
+    var map = ordered.NewNumbers<u64>()
+    var plain = plain { held = array.New<u64>() }
+    var spare = 0
+    while spare < 300 { plain.held.Push(0)
+        spare += 1 }
+    var turn u64 = 0
+    while turn < 20000 {
+        turn += 1
+        const key = usize.From(random.below(300))
+        const asked = i64.From(key) else {
+            panic("key")
+        }
+        // Times of growing and times of shrinking take turns.
+        const growing = turn / 1000 % 2 == 0
+        const limit u64 = 7 if growing else 3
+        if random.below(10) < limit {
+            expect(valueOf(map.Set(asked, turn)) == plain.held[key])
+            plain.held[key] = turn
+        } else {
+            expect(valueOf(map.Remove(asked)) == plain.held[key])
+            plain.held[key] = 0
+        }
+        compareNear(map, plain, usize.From(random.below(300)))
+        if turn % 50 == 0 {
+            compareAll(map, plain)
+        }
+    }
+}
+
+test "keys in order keep the tree balanced" {
+    var map = ordered.NewNumbers<i64>()
+    var key i64 = 0
+    while key < 5000 {
+        discard map.Set(key, key * 2)
+        key += 1
+    }
+    while map.Len() > 10 {
+        expect(map.RemoveAt(0).IsSome())
+    }
+    var found i64 = 0
+    expect(map.First(fn(key i64, value i64) void capture(&found) {
+        found = key + value
+    }))
+    expect(found == 4990 * 3)
+    expect(map.RemoveAt(10).IsNone())
+}
+
+fn names(map ordered.Map<String, i32>, from String, end String) String {
+    var out = ""
+    map.EachBetween(from, end, fn(key String, value i32) void capture(&out) {
+        out += key + format.I32(value) + " "
+    })
+    out
+}
+
+test "texts are keys too" {
+    var map = ordered.NewText<i32>()
+    for name in ["pear", "apple", "fig", "Zoe", "è", "plum"] {
+        const size = i32.From(text.ByteLen(name)) else {
+            panic("size")
+        }
+        expect(map.Set(text.Copy(name), size).IsNone())
+    }
+    expect(names(map, "", "zz") == "Zoe3 apple5 fig3 pear4 plum4 ")
+    expect(names(map, "b", "pl") == "fig3 pear4 ")
+    expect(names(map, "pl", "b") == "")
+    expect(map.Edit("fig", fn(&value i32) void {
+        value = 9
+    }))
+    expect(!map.Edit("figs", fn(&value i32) void {
+        value = 9
+    }))
+    const fig = map.Get("fig", fn(value i32) i32 {
+        value
+    }) else {
+        panic("no fig")
+    }
+    expect(fig == 9)
+    var last = ""
+    expect(map.Last(fn(key String, value i32) void capture(&last) {
+        last = text.Copy(key)
+    }))
+    expect(last == "è")
+    map.Clear()
+    expect(map.IsEmpty() && !map.Has("fig"))
+    expect(!map.Last(fn(key String, value i32) void {}))
+    discard map.Set("again", 1)
+    expect(map.Len() == 1)
+}
+
+test "any order is possible" {
+    var map = ordered.New<i64, bool>(fn(left i64, right i64) i32 {
+        if left % 10 != right % 10 return -1 if left % 10 < right % 10 else 1
+        if left == right return 0
+        1 if left < right else -1
+    })
+    for key in [21, 35, 11, 5, 40] {
+        discard map.Set(i64.From(key), true)
+    }
+    var out = ""
+    map.Each(fn(key i64, value bool) void capture(&out) {
+        out += format.I64(key) + " "
+    })
+    expect(out == "40 21 11 35 5 ")
+}

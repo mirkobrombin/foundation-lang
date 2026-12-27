@@ -13,6 +13,7 @@ struct semanticConstantProbe {
     operand u64
     typeArguments own collections.List<typeSyntax>
     children own collections.List<u64>
+    count u64
     names own collections.List<String>
     spans own collections.List<sourceSpan>
     structType Option<typeSyntax>
@@ -34,6 +35,7 @@ fn semanticConstantProbeAt(&source program, expression u64) semanticConstantProb
         operand = 0
         typeArguments = collections.NewList<typeSyntax>()
         children = collections.NewList<u64>()
+        count = 1
         names = collections.NewList<String>()
         spans = collections.NewList<sourceSpan>()
         structType = .None
@@ -64,6 +66,8 @@ fn semanticConstantProbeAt(&source program, expression u64) semanticConstantProb
             var current = payload
             result.kind = "Array"
             result.children = copyU64List(&current.elements)
+            const count = arrayLength(current.count, 1)
+            result.count = count
             expressionValue.Array(current)
         }
         Name(payload): {
@@ -298,6 +302,7 @@ fn declareSemanticDataSymbolsFrom(
                 "data symbol " + declaration.name + " has no C representation",
                 declaration.type.span)
         }
+        requireSemanticCPointee(&analyzer, &source, &type, declaration.type.span)
         const imported = declaration.kind == .Import
         const cSymbol = text.Copy(declaration.cSymbol)
         if !isSemanticCIdentifier(cSymbol) {
@@ -505,7 +510,8 @@ fn semanticConstantValue(
         return semanticConstantFunction(&analyzer, &source, &probe, &type, span)
     }
     if probe.kind == "Array" && type.kind == .Array && type.arguments.len() == 1 {
-        if listLength(&probe.children) != type.declaration {
+        const repeated = probe.count
+        if listLength(&probe.children) * repeated != type.declaration {
             analyzer.diagnostics.reportError(
                 "FDN2514",
                 "array initializer needs " + format.U64(type.declaration) + " elements",
@@ -518,8 +524,12 @@ fn semanticConstantValue(
                 None: panic("array element list invariant failed")
                 Some(value): value
             }
-            discard result.elements.add(semanticConstantValue(
-                    &analyzer, &source, child, &element))
+            var copies u64 = 0
+            while copies < repeated {
+                discard result.elements.add(semanticConstantValue(
+                        &analyzer, &source, child, &element))
+                copies += 1
+            }
         }
         return result
     }

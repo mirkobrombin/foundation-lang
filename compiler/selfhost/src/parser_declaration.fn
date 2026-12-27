@@ -91,12 +91,15 @@ methods parser {
                 }
                 if !self.check(.Identifier) {
                     self.diagnostics.reportError(
-                        "FDN1034", "expected struct field or method", self.currentSpan())
+                        "FDN1034", if self.check(.Comma) {
+                        "a field ends with its line, without ,"
+                    } else { "expected struct field or method" }, self.currentSpan())
                     self.skip()
                     discard applications
                     continue
                 }
                 const field = self.advance()
+                self.skipTypeMark("FDN1036")
                 var type = self.parseTypeSyntax(
                     "FDN1036", "expected struct field type")
                 var defaultFunction Option<u64> = .None
@@ -544,6 +547,7 @@ methods parser {
         }
         discard self.expectToken(
             .RightParen, "FDN1005", "expected ) after function parameters")
+        self.skipReturnMark()
         const returnType = self.parseTypeSyntax(
             "FDN1007", "expected function return type")
         var requiresList = collections.NewList<u64>()
@@ -1125,6 +1129,7 @@ methods parser {
         const nameLine = self.currentSpan().line
         const name = self.parseBindingName(
             nameLine, "FDN1026", "expected parameter name")
+        self.skipTypeMark("FDN1028")
         const inferredType = allowInferredType &&
             (self.check(.Comma) || self.check(.RightParen))
         var type = emptyType(name.span) if inferredType else

@@ -1,0 +1,138 @@
+package main
+
+import std.format
+import std.math
+
+// Loops on floats whose places overlap at every distance, end at every round and need more
+// registers than there are. Every backend prints the same sums.
+fn stir(total u64, word u64) u64 {
+    const next = total ^ word
+    (next % 4294967291) * 2654435761 + (next >> 32)
+}
+
+fn fold(values [f64]) u64 {
+    var total u64 = 14695981039346656037
+    for value in values { total = stir(total, math.Bits(value)) }
+    total
+}
+
+fn foldShort(values [f32]) u64 {
+    var total u64 = 14695981039346656037
+    for value in values { total = stir(total, math.Bits(f64.From(value))) }
+    total
+}
+
+fn fill(&values [f64], seed f64) void {
+    var i usize = 0
+    var value = seed
+    while i < len(values) {
+        values[i] = value
+        value = value * 1.25 - 0.375
+        if value > 1000.0 { value = value / 4096.0 }
+        i += 1
+    }
+}
+
+/// The distance decides which rounds may run together.
+fn ahead(&values [f64], distance usize, count usize) void {
+    var i usize = 0
+    while i < count {
+        values[i] = values[i + distance] * 0.5 + values[i]
+        i += 1
+    }
+}
+
+fn behind(&values [f64], distance usize, count usize) void {
+    var i usize = 0
+    while i < count {
+        values[i + distance] = values[i] * 0.5 + 1.0
+        i += 1
+    }
+}
+
+fn unary(&target [f64], source [f64], from usize, count usize) void {
+    var i = from
+    while i < count {
+        const x = source[i]
+        target[i] = math.Sqrt(math.Abs(x)) - -x / 3.0
+        i += 1
+    }
+}
+
+fn short(&target [f32], source [f32], factor f32, from usize, count usize) void {
+    var i = from
+    while i < count {
+        const x = source[i]
+        target[i] = (x - factor) / (x * x + 2.0) + target[i] * factor
+        i += 1
+    }
+}
+
+/// More values live at once than the processor has registers.
+fn crowded(&target [f64], a [f64], b [f64], p f64, q f64, r f64, count usize) void {
+    var i usize = 0
+    while i < count {
+        const x = a[i]
+        const y = b[i]
+        const k = x * p
+        const l = y * q
+        const m = x * r
+        const n = y * p
+        const o = x * q
+        const s = y * r
+        const t = k - y
+        const u = l - x
+        const v = m - k
+        const w = n - l
+        const z = o - m
+        target[i] = ((((((((((x + y) * k + l) * m + n) * o + s) * t + u) * v + w) * z + k) + n) * s + t) - u) -
+            w
+        i += 1
+    }
+}
+
+fn main() i32 {
+    var a = [0.0; 128]
+    var b = [0.0; 128]
+    var c = [0.0; 128]
+    var total u64 = 0
+    var n usize = 0
+    while n <= 70 {
+        fill(&a, 1.5)
+        fill(&b, -2.25)
+        fill(&c, 0.5)
+        var distance usize = 0
+        while distance <= 40 {
+            ahead(&a, distance, n)
+            behind(&b, distance, n)
+            distance += 1
+        }
+        total = stir(total, fold(a) ^ fold(b))
+        unary(&c, a, n / 5, n)
+        total = stir(total, fold(c))
+        crowded(&c, a, b, 0.001, 0.25, -0.125, n)
+        total = stir(total, fold(c))
+        if n % 10 == 0 { print(format.U64(total)) }
+        n += 1
+    }
+    var near = [0.0; 90]
+    var far = [0.0; 90]
+    fill(&near, 0.75)
+    var x [90]f32 = [0.0; 90]
+    var y [90]f32 = [1.0; 90]
+    var i usize = 0
+    var step f32 = 0.0
+    while i < 90 {
+        x[i] = step
+        step += 0.375
+        i += 1
+    }
+    n = 0
+    while n <= 90 {
+        short(&y, x, 0.5, n / 7, n)
+        n += 1
+    }
+    unary(&far, near, 0, 90)
+    print(format.U64(foldShort(y)) + " " + format.U64(fold(far)))
+    0
+}

@@ -283,18 +283,28 @@ test "lexer rejects NUL inside string values" {
 
 test "diagnostics stop after the limit marker" {
     var diagnostics = newDiagnostics()
-    var index = 0
-    const span = sourceSpan {
-        offset = 0
-        length = 1
-        line = 1
-        column = 1
-        source = 0
-    }
+    var index u64 = 0
     while index < 110 {
+        const span = sourceSpan {
+            offset = index
+            length = 1
+            line = 1
+            column = index + 1
+            source = 0
+        }
         diagnostics.reportError("FDN9999", "failure", span)
         index += 1
     }
     expect(diagnostics.len() == 101)
     expect(diagnostics.hasErrors())
+}
+
+test "a diagnostic that repeats the last one is dropped" {
+    var diagnostics = newDiagnostics()
+    const span = sourceSpan { offset = 4 length = 1 line = 1 column = 5 source = 0 }
+    diagnostics.reportError("FDN9999", "failure", span)
+    diagnostics.reportError("FDN9999", "failure", span)
+    expect(diagnostics.len() == 1)
+    diagnostics.reportError("FDN9999", "another failure", span)
+    expect(diagnostics.len() == 2)
 }

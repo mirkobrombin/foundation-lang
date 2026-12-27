@@ -1,0 +1,214 @@
+package main
+
+import std.array
+import std.fs
+import std.math
+import std.parse
+import std.random
+import std.text
+
+fn numbers() array.Array<u64> {
+    const content = fs.ReadTextSync("random/reference.txt", 1048576) else {
+        panic("cannot read the vectors")
+    }
+    var out = array.New<u64>()
+    var start u64 = 0
+    var at u64 = 0
+    while at < text.ByteLen(content) {
+        const code = text.ByteAt(content, at) else {
+            panic("byte")
+        }
+        if code == 32 || code == 10 {
+            const part = text.Slice(content, start, at) else {
+                panic("slice")
+            }
+            const value = parse.U64(part) else {
+                panic("number " + part)
+            }
+            out.Push(value)
+            start = at + 1
+        }
+        at += 1
+    }
+    out
+}
+
+test "numbers and jumps are those of the reference" {
+    const want = numbers()
+    expect(want.Len() == 5 * 202)
+    var line usize = 0
+    while line < 5 {
+        var source = random.New(want[line * 202])
+        var index usize = 1
+        while index <= 200 {
+            expect(source.Next() == want[line * 202 + index])
+            index += 1
+        }
+        discard source.Fork()
+        expect(source.Next() == want[line * 202 + 201])
+        line += 1
+    }
+}
+
+test "a fork goes on where its source was" {
+    var left = random.New(5)
+    var right = random.New(5)
+    var fork = left.Fork()
+    expect(fork.Next() == right.Next() && left.Next() != right.Next())
+}
+
+test "numbers below a limit are spread evenly" {
+    var source = random.New(1)
+    var counts = array.New<u64>()
+    while counts.Len() < 7 { counts.Push(0) }
+    var left = 70000
+    while left > 0 {
+        const at = usize.From(source.Below(7))
+        const old = counts[at]
+        counts[at] = old + 1
+        left -= 1
+    }
+    var index usize = 0
+    while index < 7 {
+        // Five deviations around ten thousand.
+        expect(counts[index] > 9537 && counts[index] < 10463)
+        index += 1
+    }
+    expect(source.Below(1) == 0)
+}
+
+test "ranges keep both ends" {
+    var source = random.New(2)
+    var low = false
+    var high = false
+    var left = 1000
+    while left > 0 {
+        const value = source.Between(-3, 3)
+        expect(value >= -3 && value <= 3)
+        low = low || value == -3
+        high = high || value == 3
+        left -= 1
+    }
+    expect(low && high && source.Between(9, 9) == 9)
+    const least i64 = -9223372036854775807 - 1
+    var below = false
+    var above = false
+    left = 200
+    while left > 0 {
+        const value = source.Between(least, 9223372036854775807)
+        below = below || value < 0
+        above = above || value > 0
+        left -= 1
+    }
+    expect(below && above)
+}
+
+struct moments {
+    mean f64
+    variance f64
+}
+
+fn measure(draw fn() f64) moments {
+    var count = 0.0
+    var mean = 0.0
+    var sum = 0.0
+    while count < 100000.0 {
+        count += 1.0
+        const value = draw()
+        const step = value - mean
+        mean += step / count
+        sum += step * (value - mean)
+    }
+    moments { mean = mean variance = sum / count }
+}
+
+fn near(value f64, want f64, by f64) bool {
+    value > want - by && value < want + by
+}
+
+test "distributions have their mean and variance" {
+    var source = random.New(3)
+    const even = measure(fn() f64 capture(&source) {
+        source.Float()
+    })
+    expect(near(even.mean, 0.5, 0.005))
+    expect(near(even.variance, 1.0 / 12.0, 0.002))
+    const normal = measure(fn() f64 capture(&source) {
+        source.Normal(10.0, 2.0)
+    })
+    expect(near(normal.mean, 10.0, 0.035))
+    expect(near(normal.variance, 4.0, 0.1))
+    const waiting = measure(fn() f64 capture(&source) {
+        source.Exponential(4.0)
+    })
+    expect(near(waiting.mean, 0.25, 0.005))
+    expect(near(waiting.variance, 0.0625, 0.004))
+    const events = measure(fn() f64 capture(&source) {
+        math.FromU64(source.Poisson(3.0))
+    })
+    expect(near(events.mean, 3.0, 0.03) && near(events.variance, 3.0, 0.08))
+    const heads = measure(fn() f64 capture(&source) {
+        if source.Chance(0.3) return 1.0
+        0.0
+    })
+    expect(near(heads.mean, 0.3, 0.008))
+}
+
+test "samples hold different numbers and shuffles lose none" {
+    var source = random.New(4)
+    const some = source.Sample(50, 60)
+    expect(some.Len() == 50 && source.Sample(9, 4).Len() == 4)
+    var seen = array.New<u64>()
+    while seen.Len() < 60 { seen.Push(0) }
+    var index usize = 0
+    while index < 50 {
+        const value = usize.From(some[index])
+        expect(seen[value] == 0)
+        seen[value] = 1
+        index += 1
+    }
+    expect(source.Sample(3, 18446744073709551615).Len() == 3)
+    var cards = array.New<u64>()
+    var card u64 = 0
+    while card < 52 {
+        cards.Push(card)
+        card += 1
+    }
+    random.Shuffle(&source, &cards)
+    var sum u64 = 0
+    var kept = 0
+    for at, value in cards {
+        sum += value
+        if u64.From(at) == value {
+            kept += 1
+        }
+    }
+    expect(sum == 1326 && kept < 10)
+}
+
+test "weights set the chance" {
+    var source = random.New(6)
+    var counts = array.New<u64>()
+    while counts.Len() < 4 { counts.Push(0) }
+    var left = 40000
+    while left > 0 {
+        const at = source.Weighted([1.0, 0.0, 3.0, 0.0])
+        const old = counts[at]
+        counts[at] = old + 1
+        left -= 1
+    }
+    expect(counts[1] == 0 && counts[3] == 0)
+    expect(counts[0] > 9560 && counts[0] < 10440)
+}
+
+test "the system seeds a source" {
+    const first = random.FromSystem() else reason {
+        panic(reason)
+    }
+    const second = random.FromSystem() else reason {
+        panic(reason)
+    }
+    var left = first
+    var right = second
+    expect(left.Next() != right.Next())
+}

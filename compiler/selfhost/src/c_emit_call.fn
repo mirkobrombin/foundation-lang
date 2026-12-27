@@ -98,6 +98,20 @@ fn cEmitRawMemoryCall(
             cOrderedArgument(&call, &arguments, 1) + ";\n")
         return cEmitted("", false)
     }
+    if match call.kind { MoveFrom: true _: false } {
+        const taken = cNextTemporary(&state)
+        cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + taken + " = *(" +
+            cOrderedArgument(&call, &arguments, 0) + ");\n")
+        return cEmitted($taken, false)
+    }
+    if match call.kind { MoveInto: true _: false } {
+        if arguments.len() != 2 {
+            panic("moveInto has invalid arguments")
+        }
+        cWrite(&builder, cIndent(depth) + "*(" + cOrderedArgument(&call, &arguments, 0) +
+            ") = " + cOrderedArgument(&call, &arguments, 1) + ";\n")
+        return cEmitted("", false)
+    }
     if arguments.len() != 1 {
         panic("raw memory call has invalid arguments")
     }

@@ -1,0 +1,378 @@
+package std.uri
+
+import std.buffer
+import std.concurrent
+import std.parse
+import std.text
+
+// A uniform resource identifier after RFC 3986, whole or relative. Its parts
+// stand as they are written, with their escapes.
+@concurrent.Transferable()
+struct Uri {
+    // Holds what is before the first colon, such as `https`, or an empty text.
+    Scheme String
+    // Holds what is between two slashes and the path, such as
+    // `me@example.com:80`. There is none in `mailto:me@example.com`.
+    Authority Option<String>
+    // Holds the path, which may be empty.
+    Path String
+    // Holds what is after the question mark. An empty query is not the same as
+    // none.
+    Query Option<String>
+    // Holds what is after the number sign.
+    Fragment Option<String>
+
+    // Returns the same identifier again.
+    fn Copy(self) Uri {
+        Uri {
+            Scheme = text.Copy(self.Scheme)
+            Authority = copied(self.Authority)
+            Path = text.Copy(self.Path)
+            Query = copied(self.Query)
+            Fragment = copied(self.Fragment)
+        }
+    }
+
+    // Writes the identifier.
+    fn Text(self) String {
+        var out = buffer.New()
+        if self.Scheme != "" {
+            out.AddText(self.Scheme)
+            out.Push(58)
+        }
+        add(&out, "//", self.Authority)
+        out.AddText(self.Path)
+        add(&out, "?", self.Query)
+        add(&out, "#", self.Fragment)
+        written(out)
+    }
+
+    // Tells whether the identifier has a scheme, so that it stands for itself.
+    fn IsWhole(self) bool {
+        self.Scheme != ""
+    }
+
+    // Returns what is before the `@`, without escapes, or an empty text. It is
+    // often a name, and must not hold a password.
+    fn User(self) String {
+        plain(loginOf(self.Authority))
+    }
+
+    // Returns the name before the `@`, which ends at the first `:`, without
+    // escapes. It may hold a `:` that has an escape.
+    fn Name(self) String {
+        const all = buffer.FromText(loginOf(self.Authority))
+        const at = all.Find(58, 0) else {
+            return plain(written(all))
+        }
+        plain(written(all.Part(0, at)))
+    }
+
+    // Returns the password before the `@`, without escapes, or an empty text.
+    fn Password(self) String {
+        const all = buffer.FromText(loginOf(self.Authority))
+        const at = all.Find(58, 0) else {
+            return ""
+        }
+        plain(written(all.Part(at + 1, all.Len())))
+    }
+
+    // Returns the name or the number of the host in small letters, without the
+    // brackets around numbers of IPv6. An address without a host gives an
+    // empty text.
+    fn Host(self) String {
+        const place = hostOf(buffer.FromText(inside(self.Authority)))
+        small(plain(place.host))
+    }
+
+    // Returns the port, or the usual one of the scheme, or nothing when
+    // neither is known.
+    fn Port(self) Option<u64> {
+        const place = hostOf(buffer.FromText(inside(self.Authority)))
+        if place.port == "" return usualPort(small(self.Scheme))
+        const port = parse.U64(place.port) else {
+            return .None
+        }
+        .Some(port)
+    }
+
+    // Finds what another identifier means on a page with this one, as a link
+    // of the page. This one must be whole.
+    fn Resolve(self, link Uri) Uri {
+        var out = link.Copy()
+        if link.Scheme != "" {
+            out.Path = withoutDots(link.Path)
+            return out
+        }
+        out.Scheme = text.Copy(self.Scheme)
+        if link.Authority.IsSome() {
+            out.Path = withoutDots(link.Path)
+            return out
+        }
+        out.Authority = copied(self.Authority)
+        if link.Path == "" {
+            out.Path = text.Copy(self.Path)
+            if link.Query.IsNone() {
+                out.Query = copied(self.Query)
+            }
+            return out
+        }
+        if text.StartsWith(link.Path, "/") {
+            out.Path = withoutDots(link.Path)
+            return out
+        }
+        out.Path = withoutDots(merged(self, link.Path))
+        out
+    }
+
+    // Returns the one way to write the identifier: small letters where the
+    // case does not count, no escapes that are not needed, no dots in the path
+    // and no port that is usual. Two that are the same after this lead to the
+    // same.
+    fn Normal(self) Uri {
+        var out = self.Copy()
+        out.Scheme = small(self.Scheme)
+        out.Path = tidy(self.Path)
+        if self.Scheme != "" {
+            out.Path = withoutDots(out.Path)
+        }
+        if self.Query.IsSome() {
+            out.Query = .Some(tidy(inside(self.Query)))
+        }
+        if self.Fragment.IsSome() {
+            out.Fragment = .Some(tidy(inside(self.Fragment)))
+        }
+        if self.Authority.IsSome() {
+            out.Authority = .Some(self.normalAuthority())
+            if out.Path == "" && usualPort(out.Scheme).IsSome() {
+                out.Path = "/"
+            }
+        }
+        out
+    }
+
+    fn normalAuthority(self) String {
+        const authority = buffer.FromText(inside(self.Authority))
+        const place = hostOf(authority)
+        var out = buffer.New()
+        match lastOf(authority, 64) {
+            Some(at): {
+                out.AddText(tidy(written(authority.Part(0, at))))
+                out.Push(64)
+            }
+            None: {}
+        }
+        var host = tidy(small(place.host))
+        if text.Contains(host, ":") {
+            host = "[" + host + "]"
+        }
+        out.AddText(host)
+        const usual = usualPort(small(self.Scheme))
+        const port = parse.U64(place.port) else {
+            return written(out)
+        }
+        if !isSame(usual, port) {
+            out.Push(58)
+            out.AddText(place.port)
+        }
+        written(out)
+    }
+
+    // Tells whether both lead to the same, after `Normal`.
+    fn Equal(self, other Uri) bool {
+        self.Normal().Text() == other.Normal().Text()
+    }
+}
+
+fn copied(value Option<String>) Option<String> {
+    match value {
+        Some(held): .Some(text.Copy(held))
+        None: .None
+    }
+}
+
+fn inside(value Option<String>) String {
+    match value {
+        Some(held): text.Copy(held)
+        None: ""
+    }
+}
+
+fn loginOf(value Option<String>) String {
+    const authority = buffer.FromText(inside(value))
+    const at = lastOf(authority, 64) else {
+        return ""
+    }
+    written(authority.Part(0, at))
+}
+
+fn isSame(usual Option<u64>, port u64) bool {
+    match usual {
+        Some(number): number == port
+        None: false
+    }
+}
+
+fn add(&out buffer.Buffer, sign String, value Option<String>) void {
+    match value {
+        Some(held): {
+            out.AddText(sign)
+            out.AddText(held)
+        }
+        None: {}
+    }
+}
+
+fn written(data buffer.Buffer) String {
+    const out = data.Text() else {
+        return ""
+    }
+    out
+}
+
+fn plain(value String) String {
+    const out = Decode(value) else {
+        return text.Copy(value)
+    }
+    out
+}
+
+fn lastOf(data buffer.Buffer, sign u64) Option<usize> {
+    var at = data.Len()
+    while at > 0 {
+        at -= 1
+        if data.At(at) == sign return .Some(at)
+    }
+    .None
+}
+
+struct place {
+    host String
+    port String
+}
+
+fn hostOf(authority buffer.Buffer) place {
+    var start usize = 0
+    match lastOf(authority, 64) {
+        Some(at): {
+            start = at + 1
+        }
+        None: {}
+    }
+    var end = authority.Len()
+    var port = ""
+    const colon = lastOf(authority, 58)
+    const bracket = lastOf(authority, 93)
+    match colon {
+        Some(at): {
+            if at >= start && !isBefore(at, bracket) {
+                port = written(authority.Part(at + 1, end))
+                end = at
+            }
+        }
+        None: {}
+    }
+    if start < end && authority.At(start) == 91 {
+        start += 1
+        end -= 1
+    }
+    place { host = written(authority.Part(start, end)) port = port }
+}
+
+fn isBefore(at usize, other Option<usize>) bool {
+    match other {
+        Some(place): at < place
+        None: false
+    }
+}
+
+fn usualPort(scheme String) Option<u64> {
+    if scheme == "http" || scheme == "ws" return .Some(80)
+    if scheme == "https" || scheme == "wss" return .Some(443)
+    serverPort(scheme)
+}
+
+fn serverPort(scheme String) Option<u64> {
+    const all = [
+        "ftp:21", "ssh:22", "sftp:22", "smtp:25", "ldap:389", "imap:143",
+        "smtps:465", "ldaps:636", "imaps:993", "mysql:3306",
+        "postgres:5432", "postgresql:5432", "redis:6379", "rediss:6379",
+        "amqp:5672", "amqps:5671", "mqtt:1883", "mqtts:8883", "nats:4222"
+    ]
+    for one in all {
+        if text.StartsWith(one, scheme + ":") {
+            const size = text.ByteLen(scheme) + 1
+            const data = buffer.FromText(one)
+            const digits = data.Part(usize.From(size), data.Len())
+            const port = parse.U64(written(digits)) else {
+                return .None
+            }
+            return .Some(port)
+        }
+    }
+    .None
+}
+
+// Puts the path of a link in place of the last part of a path.
+fn merged(base Uri, path String) String {
+    if base.Authority.IsSome() && base.Path == "" return "/" + path
+    const data = buffer.FromText(base.Path)
+    const slash = lastOf(data, 47) else {
+        return text.Copy(path)
+    }
+    written(data.Part(0, slash + 1)) + path
+}
+
+// Follows the parts of one and two dots in a path, with the steps of section
+// 5.2.4.
+fn withoutDots(path String) String {
+    const data = buffer.FromText(path)
+    var out = buffer.New()
+    var at usize = 0
+    while at < data.Len() {
+        const rooted = data.At(at) == 47
+        const start = at + 1 if rooted else at
+        var end = data.Len()
+        match data.Find(47, start) {
+            Some(slash): {
+                end = slash
+            }
+            None: {}
+        }
+        const dots = dotsIn(data, start, end)
+        const isLast = end == data.Len()
+        if dots == 0 {
+            out.AddPart(data, at, end)
+            at = end
+            continue
+        }
+        if rooted && dots == 2 {
+            const slash = lastOf(out, 47)
+            out.Resize(placeOr(slash, 0), 0)
+        }
+        if rooted && isLast {
+            out.Push(47)
+        }
+        // The slash after the dots starts the next part, but at the start of a
+        // path without a root it goes too.
+        at = end
+        if !rooted && !isLast {
+            at += 1
+        }
+    }
+    written(out)
+}
+
+// Counts the dots of a part that is one or two dots, or returns zero.
+fn dotsIn(data buffer.Buffer, start usize, end usize) i32 {
+    if end == start + 1 && data.At(start) == 46 return 1
+    if end == start + 2 && data.Big(start, 2) == 0x2E2E return 2
+    0
+}
+
+fn placeOr(place Option<usize>, other usize) usize {
+    match place {
+        Some(at): at
+        None: other
+    }
+}

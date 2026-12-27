@@ -102,6 +102,13 @@ fn irCallWord(
             }
         }
         DataAddress: { return irDataAddress(&b, &machine, call.function) }
+        MoveFrom: {
+            const address = irPointer(
+                &b, &machine, &program, &function, cU64At(&call.arguments, 0)) else {
+                return .None
+            }
+            return .Some(irReadWord(&b, .Memory(address), kind))
+        }
         VolatileRead: {
             const pointer = cU64At(&call.arguments, 0)
             const address = irPointer(&b, &machine, &program, &function, pointer) else {
@@ -170,6 +177,21 @@ fn irCallInto(
         Memory(storage): match sink {
             Memory(place): sink
             _: irSink.Memory(b.claimFor(storage))
+        }
+    }
+    if match call.kind { MoveFrom: true _: false } {
+        const pointer = cU64At(&call.arguments, 0)
+        const address = irPointer(&b, &machine, &program, &function, pointer) else {
+            return false
+        }
+        if !b.open return true
+        const carrier = irCarrierOf(&machine, &program, &type)
+        match sink {
+            Nothing: match carrier {
+                Memory(storage): { return irDropAt(&b, &machine, address, storage) }
+                _: { return true }
+            }
+            _: { return irCopyPlace(&b, &machine, &program, carrier, .Memory(address), sink) }
         }
     }
     if cCallKindNumericConversion(call.kind) {
@@ -539,7 +561,11 @@ fn irCallFunction(
     var entry = irCall { function = id leaf = leaf }
     const selected = program.functions.take(id) else {
         // The slot of a function being compiled is empty, so this call recurs.
-        if b.scope != 0 return .None
+        if b.scope != 0 && (b.depth != 1 || machine.unfolds != id + 1) return .None
+        if b.scope == 0 {
+            const found = irUnfold(&b, &machine, &program, id, &values, &type, sink, span)
+            if irValuePresent(found) return found
+        }
         return irDirectCall(&b, &machine, &program, entry, &values, &extra, &type, sink, span)
     }
     var callee = selected
@@ -550,6 +576,8 @@ fn irCallFunction(
     const fixed = callee.parameters.len()
     const body = callee.hasBody
     entry.foreign = !body && !callee.sharedImport
+    entry.shared = callee.sharedImport
+    entry.settles = callee.settles
     const inline = body && known && b.depth < 4 && irWorthInlining(&b, &callee) &&
         irInlines(&b, &machine, &program, id, &callee)
     var result Option<irValue> = .None
@@ -603,6 +631,32 @@ fn irCallFunction(
         &b, &machine, &program, entry, &values, &extra, &type, sink, position)
     b.scope = outer
     returned
+}
+
+/// Write the body of the function being compiled in place of a call to itself.
+fn irUnfold(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    &values arena<irPassed>,
+    &type semanticType,
+    sink irSink,
+    span sourceSpan
+) Option<irValue> {
+    const taken = replace machine.twin with .None
+    const found = taken else { return .None }
+    var twin = found
+    machine.unfolds = id + 1
+    var result Option<irValue> = .None
+    if irWorthInlining(&b, &twin) && irAcceptedFunction(&machine, &program, &twin, 1) {
+        const mark = irMark(&b)
+        result = irInlineCall(&b, &machine, &program, &twin, id, &values, &type, sink, span)
+        if !irValuePresent(result) { irRewind(&b, mark) }
+    }
+    machine.unfolds = 0
+    machine.twin = .Some(twin)
+    result
 }
 
 fn irBoundaryName(&callee firFunction) String {

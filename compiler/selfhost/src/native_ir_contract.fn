@@ -123,7 +123,7 @@ fn irTableAddress(&b irBuilder, surface u64, record u64, origin u64) irValue {
         operation = .Name
         condition = 6
         literal = surface
-        width = record
+        displacement = record
         other = origin
     })
 }
@@ -190,8 +190,8 @@ fn irCallContract(
     var extra = irValues {}
     discard extra.add(irLoad(&b, irShifted(table, 8 + call.method * 8), .U64))
     discard extra.add(irValue {})
-    irPublicCall(&b, &machine, &program, irCall { entry = .Code }, .Some(irValue { register = first }),
-        &types, &values, &extra, &type, sink, .Some(span))
+    irPublicCall(&b, &machine, &program, irCall { entry = .Code valued = true },
+        .Some(irValue { register = first }), &types, &values, &extra, &type, sink, .Some(span))
 }
 
 /// Whether the code of a method can stand in a table. Then the receiver is its

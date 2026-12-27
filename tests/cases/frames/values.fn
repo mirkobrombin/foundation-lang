@@ -1,0 +1,96 @@
+import std.text
+
+extern c fn absolute(value i32) i32 as abs
+
+/// More than the registers return.
+struct Wide {
+    a u64
+    b u64
+    c u64
+}
+
+contract Shape {
+    fn Area(self, extra u64) u64
+    fn Grow(&self, by u64) Wide
+}
+
+struct Square implements Shape {
+    side u64
+
+    fn Area(self, extra u64) u64 {
+        down(self.side, 3) + extra
+    }
+
+    fn Grow(&self, by u64) Wide {
+        self.side += by
+        Wide { a = down(self.side, 3) b = by c = self.side }
+    }
+}
+
+struct Rule {
+    weigh fn(String, Wide) u64
+    same fn(u64, u64) bool
+}
+
+/// Recur, so that no call is written in place.
+fn down(value u64, floor u64) u64 {
+    if value == 77 { panic("reached the floor") }
+    if value <= floor return value
+    down(value - 1, floor) + down(floor, floor)
+}
+
+fn weigh(name String, wide Wide) u64 {
+    down(text.ByteLen(name) + wide.a, 3) + wide.c
+}
+
+fn same(left u64, right u64) bool {
+    down(left, 3) == down(right, 3)
+}
+
+fn weighWith(weigh fn(String, Wide) u64, name String, wide Wide) u64 {
+    weigh(name, wide)
+}
+
+fn sameWith(same fn(u64, u64) bool, left u64, right u64) bool {
+    same(left, right)
+}
+
+fn weighed(rule Rule, name String, start u64, depth u64) u64 {
+    if depth > 0 return weighed(rule, name, start, depth - 1) + 1
+    const wide = Wide { a = start b = 1 c = 2 }
+    weighWith(rule.weigh, name, wide) + weighWith(rule.weigh, "", wide)
+}
+
+fn alike(rule Rule, left u64, depth u64) bool {
+    if depth > 0 return alike(rule, left, depth - 1)
+    sameWith(rule.same, left, 5) || sameWith(rule.same, 5, left)
+}
+
+fn measured(&shape Shape, by u64, depth u64) u64 {
+    if depth > 0 return measured(&shape, by, depth - 1) + 1
+    const wide = shape.Grow(by)
+    wide.a + shape.Area(depth)
+}
+
+fn apply(step fn(u64) u64, value u64, depth u64) u64 {
+    if depth > 0 return apply(fn(inner u64) u64 capture(step) { step(inner) + 1 }, value, depth - 1)
+    step(value)
+}
+
+fn main(args [String]) i32 {
+    var mode = ""
+    for value in args { mode = text.Copy(value) }
+    const rule = Rule { weigh = weigh same = same }
+    var sum = weighed(rule, "abc", if mode == "record" { 90 } else { 4 }, 2)
+    if alike(rule, if mode == "word" { 85 } else { 9 }, 2) { sum += 1 }
+    var square = Square { side = 4 }
+    sum += measured(&square, if mode == "contract" { 80 } else { 1 }, 2)
+    const offset u64 = 1
+    const step = fn(value u64) u64 capture(offset) { down(value + offset, 3) }
+    sum += apply(step, if mode == "nested" { 79 } else { 5 }, 3)
+    // SAFETY: abi: the function takes and returns a plain word.
+    unsafe { if absolute(-3) != 3 return 2 }
+    if sum == 0 return 3
+    print("values ok")
+    0
+}

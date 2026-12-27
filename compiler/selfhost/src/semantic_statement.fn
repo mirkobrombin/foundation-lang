@@ -738,8 +738,8 @@ fn analyzeSemanticStructDestructure(
                     }
                     setSemanticBool(&bound, field, true)
                     if validSource && type.declaration == declarationID {
-                        fieldType = semanticStructFieldType(
-                            &analyzer, declarationID, field, &type.arguments)
+                        fieldType = semanticConcreteFieldType(
+                            &analyzer, &source, declarationID, field, &type.arguments)
                     }
                     const info = semanticFieldInfoAt(
                         &source, declarationID, field)
@@ -809,6 +809,13 @@ fn analyzeSemanticStructDestructure(
     false
 }
 
+/// Whether a place holds a number, also behind an edit borrow.
+fn isSemanticNumericPlace(&type semanticType) bool {
+    if type.kind != .Edit || type.arguments.len() != 1 return isSemanticNumeric(&type)
+    var held = semanticTypeArgument(&type, 0)
+    isSemanticNumeric(&held)
+}
+
 fn analyzeSemanticAssignment(
     &analyzer semanticAnalyzer,
     &source program,
@@ -840,8 +847,10 @@ fn analyzeSemanticAssignment(
                             span
                         )
                     } else {
-                        setSemanticLoan(
-                            &analyzer.state.loanStates, local, .Edit)
+                        // The value can read a number that it updates, and nothing else.
+                        const reads = isSemanticNumericPlace(&target)
+                        setSemanticLoan(&analyzer.state.loanStates, local,
+                            if reads { loanState.View } else { loanState.Edit })
                     }
                 }
             }

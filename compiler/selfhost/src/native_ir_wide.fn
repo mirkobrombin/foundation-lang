@@ -1,0 +1,140 @@
+package foundation.compiler
+
+/// Code for vector registers of thirty-two bytes. Only a processor with AVX2 enters
+/// it, and the loop around it ends with an instruction that clears the upper halves,
+/// because other code would wait for them.
+fn irIsWide(&w irWriter, register u64) bool {
+    register / 64 < w.allocation.wides.len() && irHasBit(&w.allocation.wides, 0, register)
+}
+
+fn irWritesWide(&w irWriter, item irInstruction) bool {
+    if match item.operation { Store: true _: false } return irIsWide(&w, item.right)
+    item.target != 0 && irIsWide(&w, item.target)
+}
+
+/// The three bytes in front of an opcode. The first operand is the one that the
+/// ordinary form of an instruction overwrites. The prefix is one for floats of 64
+/// bits and for integers, and the table of opcodes is one or two.
+fn irWidePrefix(
+    &machine nativeMachine,
+    table u64,
+    prefix u64,
+    register u64,
+    first u64,
+    index u64,
+    base u64
+) void {
+    // The bits of the upper registers are inverted.
+    const upper u64 = (if register >= 8 { 0 } else { 0x80 }) +
+        (if index >= 8 && index < 16 { 0 } else { 0x40 }) + (if base >= 8 { 0 } else { 0x20 })
+    x64(&machine, 0xc4, 1)
+    x64(&machine, upper + table, 1)
+    x64(&machine, (15 - first) * 8 + 4 + prefix, 1)
+}
+
+fn irWideRegisters(
+    &machine nativeMachine,
+    table u64,
+    prefix u64,
+    opcode u64,
+    register u64,
+    first u64,
+    second u64
+) void {
+    irWidePrefix(&machine, table, prefix, register, first, 16, second)
+    x64(&machine, opcode, 1)
+    x64(&machine, 0xc0 + register % 8 * 8 + second % 8, 1)
+}
+
+/// Move between a register and memory, which needs no alignment.
+fn irMoveWidely(
+    &machine nativeMachine,
+    prefix u64,
+    opcode u64,
+    register u64,
+    address irLocation
+) void {
+    if !irFitsImmediate(address.displacement, true) { machine.failed = true }
+    irWidePrefix(&machine, 1, prefix, register, 0, address.index, address.base)
+    x64(&machine, opcode, 1)
+    irPlaceOperand(&machine, register, address)
+}
+
+fn irKeepWide(&w irWriter, &machine nativeMachine, register u64, source u64) void {
+    const home = irHome(&w, register)
+    if home > 16 {
+        const target = irVectorOf(home)
+        // vmovapd target, source
+        if target != source { irWideRegisters(&machine, 1, 1, 0x28, target, 0, source) }
+        return
+    }
+    if w.allocation.slots.at(register) != 0 { irVectorSlot(&w, &machine, 0x110f, source, register) }
+}
+
+/// Fill YMM1 with a mask: all bits of a float but the sign, or the sign alone.
+fn irWideMask(&machine nativeMachine, width u64, sign bool) void {
+    // vpcmpeqd ymm1, ymm1, ymm1
+    irWideRegisters(&machine, 1, 1, 0x76, 1, 1, 1)
+    // vpsllq or vpsrlq ymm1, ymm1, count
+    const field u64 = if sign { 6 } else { 2 }
+    irWideRegisters(&machine, 1, 1, if width == 8 { 0x73 } else { 0x72 }, field, 1, 1)
+    x64(&machine, if sign { width * 8 - 1 } else { 1 }, 1)
+}
+
+fn irWriteWide(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    const target u64 = if item.target == 0 { 0 } else { irTargetReal(&w, item.target) }
+    const prefix u64 = if item.width == 4 { 0 } else { 1 }
+    const opcode u64 = match item.operation {
+        Load: {
+            const address = irAddressOf(&w, &machine, item)
+            irMoveWidely(&machine, 1, 0x10, target, address)
+            irKeepWide(&w, &machine, item.target, target)
+            return
+        }
+        Store: {
+            const address = irAddressOf(&w, &machine, item)
+            const source = irSourceReal(&w, &machine, item.right, 0)
+            irMoveWidely(&machine, 1, 0x11, source, address)
+            return
+        }
+        Spread: {
+            const source = irSourceReal(&w, &machine, item.left, 0)
+            // vbroadcastss or vbroadcastsd target, source
+            irWideRegisters(
+                &machine, 2, 1, if item.width == 4 { 0x18 } else { 0x19 }, target, 0, source)
+            irKeepWide(&w, &machine, item.target, target)
+            return
+        }
+        Root: {
+            const source = irSourceReal(&w, &machine, item.left, 0)
+            irWideRegisters(&machine, 1, prefix, 0x51, target, 0, source)
+            irKeepWide(&w, &machine, item.target, target)
+            return
+        }
+        Negate: {
+            const source = irSourceReal(&w, &machine, item.left, 0)
+            irWideMask(&machine, item.width, true)
+            irWideRegisters(&machine, 1, prefix, 0x57, target, source, 1)
+            irKeepWide(&w, &machine, item.target, target)
+            return
+        }
+        Magnitude: {
+            const source = irSourceReal(&w, &machine, item.left, 0)
+            irWideMask(&machine, item.width, false)
+            irWideRegisters(&machine, 1, prefix, 0x54, target, source, 1)
+            irKeepWide(&w, &machine, item.target, target)
+            return
+        }
+        Add: 0x58
+        Multiply: 0x59
+        Subtract: 0x5c
+        Least: 0x5d
+        Divide: 0x5e
+        Most: 0x5f
+        _: panic("this operation has no form of thirty-two bytes")
+    }
+    const left = irSourceReal(&w, &machine, item.left, 0)
+    const right = irSourceReal(&w, &machine, item.right, 1)
+    irWideRegisters(&machine, 1, prefix, opcode, target, left, right)
+    irKeepWide(&w, &machine, item.target, target)
+}

@@ -1,0 +1,124 @@
+package std.sha2
+
+import std.bits
+import std.buffer
+
+// Works in the block of 128 bytes at a position.
+fn mixLong(
+    state [8]u64,
+    data buffer.Buffer,
+    at usize,
+    constants [80]u64
+) [8]u64 {
+    var plan = zeros()
+    var index usize = 0
+    while index < 16 {
+        plan[index] = data.Big(at + index * 8, 8)
+        index += 1
+    }
+    while index < 80 {
+        const early = plan[index - 15]
+        const late = plan[index - 2]
+        const first = bits.Right(early, 1) ^ bits.Right(early, 8) ^
+            (early >> 7)
+        const second = bits.Right(late, 19) ^ bits.Right(late, 61) ^
+            (late >> 6)
+        plan[index] = bits.Add(
+            bits.Add(plan[index - 16], first),
+            bits.Add(plan[index - 7], second)
+        )
+        index += 1
+    }
+    var a = state[0]
+    var b = state[1]
+    var c = state[2]
+    var d = state[3]
+    var e = state[4]
+    var f = state[5]
+    var g = state[6]
+    var h = state[7]
+    for round, constant in constants {
+        const turn = bits.Right(e, 14) ^ bits.Right(e, 18) ^
+            bits.Right(e, 41)
+        const pick = g ^ (e & (f ^ g))
+        const fed = bits.Add(constant, plan[round])
+        const first = bits.Add(
+            bits.Add(h, turn),
+            bits.Add(pick, fed)
+        )
+        const other = bits.Right(a, 28) ^ bits.Right(a, 34) ^
+            bits.Right(a, 39)
+        const most = (a & b) | (c & (a | b))
+        h = g
+        g = f
+        f = e
+        e = bits.Add(d, first)
+        d = c
+        c = b
+        b = a
+        a = bits.Add(first, bits.Add(other, most))
+    }
+    added(state, [a, b, c, d, e, f, g, h], 0xFFFFFFFFFFFFFFFF)
+}
+
+// Works in the block of 64 bytes at a position.
+fn mixShort(
+    state [8]u64,
+    data buffer.Buffer,
+    at usize,
+    constants [80]u64
+) [8]u64 {
+    var plan = zeros()
+    var index usize = 0
+    while index < 16 {
+        plan[index] = data.Big(at + index * 4, 4)
+        index += 1
+    }
+    while index < 64 {
+        const early = plan[index - 15]
+        const late = plan[index - 2]
+        const first = bits.Right32(early, 7) ^ bits.Right32(early, 18) ^
+            (early >> 3)
+        const second = bits.Right32(late, 17) ^ bits.Right32(late, 19) ^
+            (late >> 10)
+        const sum = plan[index - 16] + first + plan[index - 7] + second
+        plan[index] = sum & 0xFFFFFFFF
+        index += 1
+    }
+    var a = state[0]
+    var b = state[1]
+    var c = state[2]
+    var d = state[3]
+    var e = state[4]
+    var f = state[5]
+    var g = state[6]
+    var h = state[7]
+    index = 0
+    while index < 64 {
+        const turn = bits.Right32(e, 6) ^ bits.Right32(e, 11) ^
+            bits.Right32(e, 25)
+        const pick = g ^ (e & (f ^ g))
+        const first = h + turn + pick + (constants[index] >> 32) + plan[index]
+        const other = bits.Right32(a, 2) ^ bits.Right32(a, 13) ^
+            bits.Right32(a, 22)
+        const most = (a & b) | (c & (a | b))
+        h = g
+        g = f
+        f = e
+        e = (d + first) & 0xFFFFFFFF
+        d = c
+        c = b
+        b = a
+        a = (first + other + most) & 0xFFFFFFFF
+        index += 1
+    }
+    added(state, [a, b, c, d, e, f, g, h], 0xFFFFFFFF)
+}
+
+fn added(state [8]u64, work [8]u64, mask u64) [8]u64 {
+    var out = state
+    for index, word in work {
+        out[index] = bits.Add(state[index], word) & mask
+    }
+    out
+}

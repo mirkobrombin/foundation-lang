@@ -1,0 +1,123 @@
+package std.bits
+
+// Returns the largest number of 64 bits.
+fn largest() u64 {
+    0xFFFFFFFFFFFFFFFF
+}
+
+// Adds two numbers and keeps the lowest 64 bits.
+fn Add(left u64, right u64) u64 {
+    const low = (left & 0xFFFFFFFF) + (right & 0xFFFFFFFF)
+    const high = (left >> 32) + (right >> 32) + (low >> 32)
+    ((high & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF)
+}
+
+// Takes a number from another and keeps the lowest 64 bits.
+fn Sub(left u64, right u64) u64 {
+    if left >= right return left - right
+    largest() - (right - left) + 1
+}
+
+// Multiplies two numbers and keeps the lowest 64 bits.
+fn Mul(left u64, right u64) u64 {
+    const low = (left & 0xFFFFFFFF) * (right & 0xFFFFFFFF)
+    const crossed = ((left >> 32) * (right & 0xFFFFFFFF) & 0xFFFFFFFF) +
+        ((left & 0xFFFFFFFF) * (right >> 32) & 0xFFFFFFFF) + (low >> 32)
+    ((crossed & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF)
+}
+
+// Adds two numbers and keeps the lowest 32 bits. Both must fit in 32 bits.
+fn Add32(left u64, right u64) u64 {
+    (left + right) & 0xFFFFFFFF
+}
+
+// Multiplies two numbers and keeps the lowest 32 bits. Both must fit in 32
+// bits.
+fn Mul32(left u64, right u64) u64 {
+    (left * right) & 0xFFFFFFFF
+}
+
+// A number of 128 bits.
+struct Wide {
+    // Holds the highest 64 bits.
+    High u64
+    // Holds the lowest 64 bits.
+    Low u64
+}
+
+// Multiplies two numbers and keeps all 128 bits.
+fn MulWide(left u64, right u64) Wide {
+    const a = left >> 32
+    const b = left & 0xFFFFFFFF
+    const c = right >> 32
+    const d = right & 0xFFFFFFFF
+    const low = b * d
+    const first = a * d + (low >> 32)
+    const second = b * c + (first & 0xFFFFFFFF)
+    Wide {
+        High = a * c + (first >> 32) + (second >> 32)
+        Low = ((second & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF)
+    }
+}
+
+// What a division gives.
+struct Division {
+    // Holds how often the divisor fits.
+    Quotient u64
+    // Holds what is left.
+    Rest u64
+}
+
+// Divides a number of 128 bits by one of 64. Panics when the quotient would
+// not fit in 64 bits, that is when `high` is not below `by`.
+fn DivWide(high u64, low u64, by u64) Division {
+    if high >= by {
+        panic("quotient does not fit in 64 bits")
+    }
+    if high == 0 return Division { Quotient = low / by Rest = low % by }
+    // The divisor gets its highest bit set, and is taken in halves.
+    const shift = LeadingZeros(by)
+    const whole = by << shift
+    const top = whole >> 32
+    const bottom = whole & 0xFFFFFFFF
+    var head = high
+    if shift > 0 {
+        const kept u64 = 64
+        head = ((high << shift) | (low >> (kept - shift)))
+    }
+    const tail = lowShift(low, shift)
+    const first = digit(head, tail >> 32, top, bottom, whole)
+    const second = digit(first.Rest, tail & 0xFFFFFFFF, top, bottom, whole)
+    Division {
+        Quotient = (first.Quotient << 32) | second.Quotient
+        Rest = second.Rest >> shift
+    }
+}
+
+// Shifts to the left and drops what leaves the 64 bits.
+fn lowShift(value u64, shift u64) u64 {
+    if shift == 0 return value
+    (value & (largest() >> shift)) << shift
+}
+
+// Finds the next 32 bits of a quotient.
+fn digit(
+    head u64,
+    next u64,
+    top u64,
+    bottom u64,
+    whole u64
+) Division {
+    var guess = head / top
+    var rest = head % top
+    while guess >> 32 != 0 || guess * bottom > ((rest << 32) | next) {
+        guess -= 1
+        rest += top
+        if rest >> 32 != 0 {
+            break
+        }
+    }
+    const taken = Mul(guess, whole)
+    const from = Add(lowShift(head, 32), next)
+    Division { Quotient = guess Rest = Sub(from, taken) }
+}

@@ -1,0 +1,52 @@
+package main
+
+import std.format
+import std.memory
+
+@sequence(items, count)
+struct Array<T> {
+    items *T
+    count usize
+    room usize
+
+    fn Push(&self, $value T) void {
+        if self.count == self.room { self.grow() }
+        const slot = self.count
+        // SAFETY: bounds: the block has room past the count.
+        unsafe { moveInto(self.items + slot, $value) }
+        self.count += 1
+    }
+
+    fn Pop(&self) Option<T> {
+        if self.count == 0 return .None
+        self.count -= 1
+        const slot = self.count
+        // SAFETY: init: the last value was stored and leaves the block once.
+        unsafe { return .Some(moveFrom(self.items + slot)) }
+    }
+
+    fn grow(&self) void {
+        const room = self.room * 2 + 4
+        // SAFETY: alloc: the block keeps the size it was last given.
+        unsafe {
+            const next = memory.Resize(pointerCast<*void>(self.items),
+                self.room * sizeOf<T>(), room * sizeOf<T>())
+            if isNull(next) { panic("out of memory") }
+            self.items = pointerCast<*T>(next)
+        }
+        self.room = room
+    }
+
+    fn drop(&self) void {
+        while self.count > 0 { discard self.Pop() }
+        // SAFETY: alloc: the block was given this size and is not used again.
+        unsafe { memory.Release(pointerCast<*void>(self.items), self.room * sizeOf<T>()) }
+    }
+}
+
+fn newArray<T>() Array<T> {
+    // SAFETY: init: a null block has no room and is never read.
+    unsafe { return Array<T> { items = null<*T>() count = 0 room = 0 } }
+}
+
+fn main() i32 { var v = newArray<String>() v.Push("a") const s = v[0] discard s 0 }

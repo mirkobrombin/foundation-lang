@@ -1,0 +1,524 @@
+package foundation.compiler
+
+/// A loop whose counter starts at a literal, grows by one and meets a literal in the test at the
+/// end of its rounds, so that the number of rounds is known.
+struct irCounted {
+    loop u64
+    counter u64
+    start u64
+    step u64
+    rounds u64
+    // The block that ends a round, and where the loop goes after the last one.
+    latch u64
+    exit u64
+    // The instructions of a round.
+    size u64
+}
+
+/// What a copy of a round puts in the place of registers, blocks and loops.
+struct irRound {
+    registers wordTable
+    blocks wordTable
+    loops wordTable
+    // The number of the round, and its names for scopes.
+    id u64
+    scopes wordTable
+}
+
+/// Loops with more rounds stay loops.
+fn irMostRounds() u64 { 8 }
+
+/// The instructions that the copies of all rounds may have together. A loop inside of another one
+/// runs often enough for more.
+fn irMostCopied(nested bool) u64 { if nested { 640 } else { 160 } }
+
+/// The only block that leads to another one, or none.
+fn irOnlyWay(&unit irUnit, id u64) Option<u64> {
+    var found = unit.blocks.len()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const from = unit.order.at(i)
+        const block = irReadBlock(&unit, from)
+        i += 1
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            if next != id || from == found continue
+            if found != unit.blocks.len() return .None
+            found = from
+        }
+    }
+    if found == unit.blocks.len() return .None
+    .Some(found)
+}
+
+/// The literal that a register holds at the end of a block, if one way alone leads there.
+fn irLiteralBefore(&unit irUnit, id u64, register u64) Option<u64> {
+    var at = id
+    var steps u64 = 0
+    while steps < 4 {
+        const block = irReadBlock(&unit, at)
+        const last = irLastWrite(&unit, block, register)
+        if last.target == register {
+            if !match last.operation { Copy: true _: false } || last.left != 0 || last.real {
+                return .None
+            }
+            return .Some(last.literal)
+        }
+        const next = irOnlyWay(&unit, at) else { return .None }
+        at = next
+        steps += 1
+    }
+    .None
+}
+
+/// Whether the copies of a loop can hold an instruction. The frames of calls stay as they are.
+fn irRepeats(instruction irInstruction) bool {
+    match instruction.operation {
+        Call: false
+        Enter: false
+        Leave: false
+        Return: false
+        _: true
+    }
+}
+
+fn irCountRounds(&unit irUnit, loop u64) Option<irCounted> {
+    const head = unit.heads.at(loop - 1)
+    const edges = irLoopAt(&unit, loop)
+    if irReadBlock(&unit, head).cold return .None
+    var latch = unit.blocks.len()
+    var size u64 = 0
+    var entered = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        const inside = irInsideLoop(&unit, block.loop, loop)
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            if next != head continue
+            if inside {
+                if latch != unit.blocks.len() return .None
+                latch = id
+            } else {
+                if id != edges.before return .None
+                entered = true
+            }
+        }
+        if !inside continue
+        size += block.end - block.start
+        if size * 2 > irMostCopied(true) return .None
+        var at = block.start
+        while at < block.end {
+            if !irRepeats(irReadInstruction(&unit, at)) return .None
+            at += 1
+        }
+    }
+    if !entered || latch == unit.blocks.len() return .None
+    const last = irReadBlock(&unit, latch)
+    if last.end < last.start + 2 return .None
+    const test = irReadInstruction(&unit, last.end - 1)
+    const step = irReadInstruction(&unit, last.end - 2)
+    const counter = test.left
+    const counts = match step.operation { Add: true _: false } && step.target == counter &&
+        step.left == counter && step.right == 0 && step.wide && !step.real &&
+        step.literal != 0 && step.literal < 65536
+    const tests = match test.operation { Branch: true _: false } && !test.memory && !test.real &&
+        test.wide && test.right == 0 && counter != 0 && test.taken != test.other
+    if !counts || !tests return .None
+    if irCountWrites(&unit, loop, counter) != 1 return .None
+    const start = irLiteralBefore(&unit, edges.before, counter) else { return .None }
+    // The first value beyond the last round.
+    if start > 0x3fffffff || test.literal > 0x3fffffff return .None
+    var value = start
+    var rounds u64 = 0
+    while rounds <= irMostRounds() {
+        rounds += 1
+        value += step.literal
+        const holds = irCompares(test.condition, value, test.literal) else { return .None }
+        if holds != (test.taken == head) break
+    }
+    if rounds > irMostRounds() || rounds * size > irMostCopied(edges.parent != 0) return .None
+    .Some(irCounted {
+        loop = loop
+        counter = counter
+        start = start
+        step = step.literal
+        rounds = rounds
+        latch = latch
+        exit = if test.taken == head { test.other } else { test.taken }
+        size = size
+    })
+}
+
+fn irCountWrites(&unit irUnit, loop u64, register u64) u64 {
+    var count u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var at = block.start
+        while at < block.end {
+            if unit.instructions.target(at) == register { count += 1 }
+            at += 1
+        }
+    }
+    count
+}
+
+/// Mark every register that only one block names, after writing it: one more than that block. The
+/// largest word stands for the others.
+fn irFindShort(&unit irUnit) wordTable {
+    var homes = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        homes.set(unit.parameters.at(i).register, irLasting())
+        i += 1
+    }
+    homes.set(unit.environment, irLasting())
+    i = 0
+    while i < unit.anchors.len() {
+        homes.set(unit.anchors.at(i + 1), irLasting())
+        i += 2
+    }
+    var operands = newWordTable()
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            irOperandsAt(&unit, at, &operands)
+            const target = unit.instructions.target(at)
+            at += 1
+            var k u64 = 0
+            while k < operands.len() {
+                const register = operands.at(k)
+                if homes.at(register) != id + 1 { homes.set(register, irLasting()) }
+                k += 1
+            }
+            const home = homes.at(target)
+            if home != id + 1 { homes.set(target, if home == 0 { id + 1 } else { irLasting() }) }
+        }
+    }
+    homes.set(0, irLasting())
+    homes
+}
+
+/// The registers that a debugger shows for names.
+fn irFindNamed(&unit irUnit) wordTable {
+    var named = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.names.len() {
+        const form = unit.names.at(i + 2)
+        const first = unit.names.at(i + 3)
+        const count = unit.names.at(i + 4)
+        i += 6
+        if form != 1 && form != 2 continue
+        var k u64 = 0
+        while k < count && first + k < named.len() {
+            named.set(first + k, first + k)
+            k += 1
+        }
+    }
+    // A register of an earlier copy stands for the one that it came from.
+    i = 0
+    while i < unit.splits.len() {
+        named.set(unit.splits.at(i), unit.splits.at(i + 1))
+        i += 2
+    }
+    named
+}
+
+/// The numbers of scopes, with those in rounds.
+fn irScopeCount(&unit irUnit) u64 { unit.scopes.len() + unit.rounds.len() / 2 + 1 }
+
+/// The same place in the source, in a round.
+fn irSpotInRound(&unit irUnit, &round irRound, spot u64) u64 {
+    const scope = irSpotScope(spot)
+    if spot == 0 || scope >= round.scopes.len() return spot
+    var inside = round.scopes.at(scope)
+    if inside == 0 {
+        inside = irScopeCount(&unit)
+        if inside >> 24 != 0 return spot
+        discard unit.rounds.add(scope)
+        discard unit.rounds.add(round.id)
+        round.scopes.set(scope, inside)
+    }
+    (inside << 40) | (spot & 0xffffffffff)
+}
+
+/// Remember the literals in the registers of a round that names stand for. Later passes drop them.
+fn irNoteSteady(&unit irUnit, from u64) void {
+    var rounds = zeroWords(unit.registers + 1)
+    var i = from
+    while i < unit.steady.len() {
+        rounds.set(unit.steady.at(i), i + 1)
+        i += 3
+    }
+    var writes = zeroWords(unit.registers + 1)
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            const place = rounds.at(item.target)
+            if item.target == 0 || place == 0 continue
+            const plain = match item.operation { Copy: item.left == 0 && !item.real _: false }
+            const only = plain && writes.at(item.target) == 0
+            writes.set(item.target, if only { 1 } else { 2 })
+            unit.steady.set(place, item.literal)
+        }
+    }
+    // Keep those with one write, a literal.
+    var kept = from
+    i = from
+    while i < unit.steady.len() {
+        const register = unit.steady.at(i)
+        const literal = unit.steady.at(i + 1)
+        const round = unit.steady.at(i + 2)
+        i += 3
+        if writes.at(register) != 1 continue
+        unit.steady.set(kept, register)
+        unit.steady.set(kept + 1, literal)
+        unit.steady.set(kept + 2, round)
+        kept += 3
+    }
+    unit.steady.shrink(kept)
+}
+
+/// Another register for the same kind of value.
+fn irRenewRegister(&unit irUnit, register u64, &named wordTable, round u64) u64 {
+    const renewed = irNewRegister(&unit)
+    if unit.isReal(register) { unit.markReal(renewed) }
+    if unit.isPack(register) { unit.markPack(renewed) }
+    if unit.isWide(register) { unit.markWide(renewed) }
+    const name = named.at(register)
+    if name != 0 {
+        discard unit.splits.add(renewed)
+        discard unit.splits.add(name)
+        discard unit.steady.add(renewed)
+        discard unit.steady.add(0)
+        discard unit.steady.add(round)
+    }
+    renewed
+}
+
+fn irRenewed(&table wordTable, id u64) u64 {
+    const found = if id < table.len() { table.at(id) } else { 0 }
+    if found == 0 { id } else { found - 1 }
+}
+
+/// Give blocks and loops of their own to a round. The blocks get their instructions later.
+fn irOpenRound(&unit irUnit, counted irCounted, &inside wordTable) irRound {
+    var round = irRound {
+        registers = newWordTable()
+        blocks = zeroWords(unit.blocks.len())
+        loops = zeroWords(unit.loops.len() + 1)
+        id = unit.blocks.len()
+        scopes = zeroWords(irScopeCount(&unit))
+    }
+    const edges = irLoopAt(&unit, counted.loop)
+    round.loops.set(counted.loop, edges.parent + 1)
+    const head = unit.heads.at(counted.loop - 1)
+    const often = irReadBlock(&unit, head).weight
+    const entry = irReadBlock(&unit, edges.before).weight
+    var i u64 = 0
+    while i < inside.len() {
+        const id = inside.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        // Each block runs as often as a single round of its loop.
+        const share = block.weight * entry / often
+        block.weight = if share == 0 { 1 } else { share }
+        const copy = unit.blocks.add(block)
+        round.blocks.set(id, copy + 1)
+    }
+    const count = unit.loops.len()
+    var loop = counted.loop + 1
+    while loop <= count {
+        const inner = irLoopAt(&unit, loop)
+        if irInsideLoop(&unit, inner.parent, counted.loop) && inner.parent != 0 {
+            const parent = irRenewed(&round.loops, inner.parent)
+            const before = irRenewed(&round.blocks, inner.before)
+            const after = irRenewed(&round.blocks, inner.after)
+            const copy = unit.loops.add(irLoopEdges {
+                parent = parent
+                before = before
+                after = after
+            }) + 1
+            const first = irRenewed(&round.blocks, unit.heads.at(loop - 1))
+            discard unit.heads.add(first)
+            round.loops.set(loop, copy + 1)
+        }
+        loop += 1
+    }
+    round
+}
+
+/// Write one round. The next one, or the end of the loop, follows it without a test.
+fn irCopyRound(
+    &unit irUnit,
+    counted irCounted,
+    &round irRound,
+    &inside wordTable,
+    &homes wordTable,
+    &named wordTable,
+    value u64,
+    next u64
+) void {
+    round.registers = zeroWords(homes.len())
+    const holder = irRenewRegister(&unit, counted.counter, &named, round.id)
+    round.registers.set(counted.counter, holder + 1)
+    const head = unit.heads.at(counted.loop - 1)
+    var i u64 = 0
+    while i < inside.len() {
+        const id = inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        const copy = irRenewed(&round.blocks, id)
+        var renewed = irReadBlock(&unit, copy)
+        renewed.loop = irRenewed(&round.loops, block.loop)
+        renewed.start = unit.instructions.len()
+        if id == head {
+            discard unit.instructions.add(irInstruction {
+                operation = .Copy
+                target = holder
+                literal = value
+            })
+        }
+        const end = if id == counted.latch { block.end - 2 } else { block.end }
+        var at = block.start
+        while at < end {
+            var item = irReadInstruction(&unit, at)
+            at += 1
+            item.spot = irSpotInRound(&unit, &round, item.spot)
+            item.left = irRenewed(&round.registers, item.left)
+            item.right = irRenewed(&round.registers, item.right)
+            item.index = irRenewed(&round.registers, item.index)
+            if item.target != 0 && homes.at(item.target) == id + 1 {
+                if round.registers.at(item.target) == 0 {
+                    const register = irRenewRegister(&unit, item.target, &named, round.id)
+                    round.registers.set(item.target, register + 1)
+                }
+                item.target = irRenewed(&round.registers, item.target)
+            }
+            match item.operation {
+                Jump: { item.taken = irRenewed(&round.blocks, item.taken) }
+                Branch: {
+                    item.taken = irRenewed(&round.blocks, item.taken)
+                    item.other = irRenewed(&round.blocks, item.other)
+                }
+                _: {}
+            }
+            discard unit.instructions.add(item)
+        }
+        if id == counted.latch {
+            // What follows the loop can read the counter too.
+            var step = irReadInstruction(&unit, block.end - 2)
+            const spot = irSpotInRound(&unit, &round, step.spot)
+            step = irInstruction {
+                operation = .Copy
+                target = counted.counter
+                literal = value + counted.step
+                spot = spot
+            }
+            discard unit.instructions.add(step)
+            discard unit.instructions.add(irInstruction { operation = .Jump taken = next })
+        }
+        renewed.end = unit.instructions.len()
+        unit.blocks.set(copy, renewed)
+    }
+}
+
+fn irUnrollLoop(&unit irUnit, counted irCounted) void {
+    var inside = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if irInsideLoop(&unit, block.loop, counted.loop) { discard inside.add(id) }
+    }
+    var homes = irFindShort(&unit)
+    var named = irFindNamed(&unit)
+    const head = unit.heads.at(counted.loop - 1)
+    const before = irLoopAt(&unit, counted.loop).before
+    var copied = newWordTable()
+    // Every round leads to the one written before it.
+    var next = counted.exit
+    var left = counted.rounds
+    while left > 0 {
+        left -= 1
+        var round = irOpenRound(&unit, counted, &inside)
+        const value = counted.start + left * counted.step
+        irCopyRound(&unit, counted, &round, &inside, &homes, &named, value, next)
+        next = irRenewed(&round.blocks, head)
+        i = inside.len()
+        while i > 0 {
+            i -= 1
+            discard copied.add(irRenewed(&round.blocks, inside.at(i)))
+        }
+    }
+    const entry = irReadBlock(&unit, before)
+    var jump = irReadInstruction(&unit, entry.end - 1)
+    if jump.taken == head { jump.taken = next }
+    match jump.operation {
+        Branch: { if jump.other == head { jump.other = next } }
+        _: {}
+    }
+    unit.instructions.set(entry.end - 1, jump)
+    var order = newWordTable()
+    var placed = false
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if !placed && id == inside.at(0) {
+            placed = true
+            var at = copied.len()
+            while at > 0 {
+                at -= 1
+                discard order.add(copied.at(at))
+            }
+        }
+        discard order.add(id)
+    }
+    unit.order = order
+}
+
+/// Write out the rounds of loops with a small number of them, which turns the counter into
+/// literals and its checks into nothing. Return whether there was one.
+fn irUnrollLoops(&unit irUnit) bool {
+    // The parts of a task continue in the middle of a loop.
+    if unit.resident || unit.resumes.len() != 0 return false
+    var changed = false
+    var loop u64 = 1
+    while loop <= unit.loops.len() && unit.instructions.len() < 20000 {
+        const counted = irCountRounds(&unit, loop) else {
+            loop += 1
+            continue
+        }
+        loop += 1
+        const steady = unit.steady.len()
+        irUnrollLoop(&unit, counted)
+        discard irFoldLiterals(&unit)
+        irNoteSteady(&unit, steady)
+        irArrange(&unit, true)
+        irClean(&unit)
+        changed = true
+    }
+    changed
+}

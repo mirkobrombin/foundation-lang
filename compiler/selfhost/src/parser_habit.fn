@@ -1,0 +1,214 @@
+package foundation.compiler
+
+import std.text
+
+/// Forms of other languages. Each one gets a single error that says what to write here, and the
+/// parser goes on behind it as if the right form had been there.
+methods parser {
+    fn replaceForm(&self, tokens u64, $code String, $message String) void {
+        self.diagnostics.reportError($code, $message, self.currentSpan())
+        var left = tokens
+        while left != 0 {
+            self.skip()
+            left -= 1
+        }
+    }
+
+    /// An arrow or a colon before the type of a result.
+    fn skipReturnMark(&self) void {
+        const arrow = self.check(.Minus) && self.peekIs(1, .Greater)
+        if !arrow && !self.check(.Colon) return
+        self.replaceForm(
+            if arrow { 2 } else { 1 },
+            "FDN1007", "the return type follows the parameters without " +
+            if arrow { "->" } else { ":" })
+    }
+
+    /// A colon between a name and its type.
+    fn skipTypeMark(&self, $code String) void {
+        if !self.check(.Colon) return
+        self.replaceForm(1, $code, "the type follows the name without :, as in count u64")
+    }
+
+    /// Whether the name before a brace can only be that of a struct, not the value of a match.
+    fn namesRecord(&self) bool {
+        if self.current < 2 return false
+        const name = self.previousToken()
+        const initial = byteOf(name.text, 0)
+        if initial < 65 || initial > 90 return false
+        const at = self.current - 2
+        self.tokens.kindIs(at, .Equal) || self.tokens.kindIs(at, .Return) ||
+            self.tokens.kindIs(at, .Own) || self.tokens.kindIs(at, .LeftParen) ||
+            self.tokens.kindIs(at, .Comma)
+    }
+
+    /// A field that takes its value with a colon.
+    fn skipValueMark(&self) bool {
+        if !self.check(.Colon) return false
+        self.replaceForm(1, "FDN1039", "a field takes its value with =, as in count = 1")
+        true
+    }
+
+    /// The arrow of a match arm.
+    fn skipArmMark(&self) bool {
+        if !self.check(.Equal) || !self.peekIs(1, .Greater) return false
+        self.replaceForm(2, "FDN1059", "a match arm takes : before its value, as in Some(value): value")
+        true
+    }
+
+    /// A conversion with as behind an expression.
+    fn skipConversion(&self) void {
+        while self.check(.As) && self.continuesLine() {
+            const span = self.currentSpan()
+            self.skip()
+            const token = self.currentToken()
+            const name = text.Copy(token.text)
+            const type = self.parseTypeSyntax("FDN1023", "expected type")
+            discard type
+            self.diagnostics.reportError(
+                "FDN1023", "as does not convert a value. Use " + name + ".From(value)", span)
+        }
+    }
+
+    /// The mark that lets a binding change.
+    fn skipMutable(&self) void {
+        if !self.currentTextIs("mut") || !self.peekIs(1, .Identifier) return
+        self.replaceForm(1, "FDN1184", "there is no mut. Use var for a binding that changes")
+    }
+
+    /// Whether else leads to another if, which is reported.
+    fn chainsConditions(&self) bool {
+        if !self.check(.If) return false
+        self.diagnostics.reportError(
+            "FDN1008", "else takes a block. Write else { if ... } or use match",
+            self.currentSpan())
+        true
+    }
+
+    /// What to say where no expression starts.
+    fn expressionProblem(&self, bad tokenSnapshot) String {
+        const before = self.previousToken().kind
+        if sameTokenKind(bad.kind, .Plus) && sameTokenKind(before, .Plus) {
+            return "there is no ++. Write += 1"
+        }
+        if sameTokenKind(bad.kind, .Minus) && sameTokenKind(before, .Minus) {
+            return "there is no --. Write -= 1"
+        }
+        const code = tokenCode(bad.kind)
+        if code >= tokenCode(.Package) && code <= tokenCode(.False) {
+            return "expected expression, got the reserved word '" + bad.text + "'"
+        }
+        "expected expression"
+    }
+
+    /// What to say where no declaration starts.
+    fn declarationProblem(&self) String {
+        const token = self.currentToken()
+        const word = text.Copy(token.text)
+        if word == "pub" || word == "public" || word == "export" {
+            return "a name with a capital letter is exported. Remove " + word
+        }
+        if word == "func" || word == "function" || word == "def" {
+            return "a function starts with fn, not " + word
+        }
+        if word == "class" { return "there are no classes. Use struct with methods" }
+        if word == "interface" || word == "trait" { return "use contract, not " + word }
+        "expected type or function declaration"
+    }
+
+    /// Whether a member is the second dot of a range, which is stepped over.
+    fn skipRange(&self) bool {
+        if !self.check(.Dot) return false
+        self.replaceForm(
+            1, "FDN1051", "there is no range operator. Count with while, or iterate over a list")
+        discard self.matchToken(.Equal)
+        discard self.parseExpression()
+        true
+    }
+}
+
+/// What else to say about a character that starts no token.
+fn unexpectedCharacter(value u64) String {
+    if value == 59 return "unexpected ;. A statement ends with its line"
+    if value == 63 return "unexpected ?. Use const value = result else { ... } or match"
+    "unexpected character"
+}
+
+/// What to say about a name that other languages have.
+fn unknownNameHint(name String) String {
+    if name == "null" || name == "nil" || name == "None" || name == "undefined" {
+        return ". Use an Option with .None for a missing value"
+    }
+    if name == "println" || name == "printf" || name == "puts" || name == "console" {
+        return ". Use print(text)"
+    }
+    if name == "wait" || name == "await" {
+        return ". Use $handle.wait() on the handle that spawn gave"
+    }
+    if name == "String" || name == "str" { return ". Use std.format to make text from a value" }
+    const standard = name == "array" || name == "bytes" || name == "collections" ||
+        name == "env" || name == "format" || name == "fs" || name == "io" || name == "json" ||
+        name == "map" || name == "math" || name == "parse" || name == "path" ||
+        name == "process" || name == "random" || name == "split" || name == "text" ||
+        name == "time"
+    if standard { ". Use import std." + name } else { "" }
+}
+
+/// How to get the type that a place expects from the number or truth value that it has.
+fn conversionHint(&expected semanticType, &actual semanticType) String {
+    if !isSemanticNumeric(&actual) return ""
+    if expected.kind == .StringValue {
+        return ". Use std.format." + actual.kind.Name() + "(value)"
+    }
+    if isSemanticNumeric(&expected) && expected.kind != actual.kind {
+        const checked = if portableSemanticNumericConversionIsInfallible(&actual, &expected) { "" } else {
+            " else { ... }, since not every value fits"
+        }
+        return ". Use " + semanticTypeName(expected.kind) + ".From(value)" + checked
+    }
+    ""
+}
+
+fn byteOf(value String, at u64) u64 {
+    match text.ByteAt(value, at) {
+        Ok(found): found
+        Err(error): {
+            discard error
+            0
+        }
+    }
+}
+
+/// How many letters to add, drop or change to get from one name to another. Case counts for
+/// nothing.
+fn nameDistance(first String, second String) u64 {
+    const columns = text.ByteLen(second)
+    var row = newWordTable()
+    var i u64 = 0
+    while i <= columns {
+        discard row.add(i)
+        i += 1
+    }
+    i = 0
+    while i < text.ByteLen(first) {
+        var corner = i
+        row.set(0, i + 1)
+        var j u64 = 0
+        while j < columns {
+            const same = lowerByte(byteOf(first, i)) == lowerByte(byteOf(second, j))
+            const above = row.at(j + 1)
+            var least = corner + if same { 0 } else { 1 }
+            if above + 1 < least { least = above + 1 }
+            if row.at(j) + 1 < least { least = row.at(j) + 1 }
+            row.set(j + 1, least)
+            corner = above
+            j += 1
+        }
+        i += 1
+    }
+    row.at(columns)
+}
+
+fn lowerByte(value u64) u64 {
+    if value >= 65 && value <= 90 { value + 32 } else { value }
+}

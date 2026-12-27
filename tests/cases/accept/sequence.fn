@@ -1,0 +1,139 @@
+package main
+
+import std.format
+import std.memory
+
+@sequence(items, count)
+struct Array<T> {
+    items *T
+    count usize
+    room usize
+
+    fn Push(&self, $value T) void {
+        if self.count == self.room { self.grow() }
+        const slot = self.count
+        // SAFETY: bounds: the block has room past the count.
+        unsafe { moveInto(self.items + slot, $value) }
+        self.count += 1
+    }
+
+    fn Pop(&self) Option<T> {
+        if self.count == 0 return .None
+        self.count -= 1
+        const slot = self.count
+        // SAFETY: init: the last value was stored and leaves the block once.
+        unsafe { return .Some(moveFrom(self.items + slot)) }
+    }
+
+    fn grow(&self) void {
+        const room = self.room * 2 + 4
+        // SAFETY: alloc: the block keeps the size it was last given.
+        unsafe {
+            const next = memory.Resize(pointerCast<*void>(self.items),
+                self.room * sizeOf<T>(), room * sizeOf<T>())
+            if isNull(next) { panic("out of memory") }
+            self.items = pointerCast<*T>(next)
+        }
+        self.room = room
+    }
+
+    fn drop(&self) void {
+        while self.count > 0 { discard self.Pop() }
+        // SAFETY: alloc: the block was given this size and is not used again.
+        unsafe { memory.Release(pointerCast<*void>(self.items), self.room * sizeOf<T>()) }
+    }
+}
+
+fn newArray<T>() Array<T> {
+    // SAFETY: init: a null block has no room and is never read.
+    unsafe { return Array<T> { items = null<*T>() count = 0 room = 0 } }
+}
+
+fn fill(&v Array<String>, count i32) String {
+    var i i32 = 0
+    while i < count { v.Push("p" + format.I32(i)) i += 1 }
+    "f" + format.I32(count)
+}
+
+fn nested(&v Array<Array<String>>) String {
+    var i i32 = 0
+    while i < 40 { v.Push(newArray<String>()) i += 1 }
+    "n" + format.Usize(len(v))
+}
+
+struct point { x i64 name String }
+
+struct shelf {
+    rows Array<Array<point>>
+
+    fn Add(&self, x i64) usize {
+        var row = newArray<point>()
+        row.Push(point { x = x name = "r" + format.I64(x) })
+        self.rows.Push($row)
+        len(self.rows)
+    }
+
+    fn Name(self, row usize) String { self.rows[row][0].name + "" }
+}
+
+fn join(a String, b String) String { a + "," + b }
+
+fn tail(&words [String]) void { words[len(words) - 1] = words[0] + "!" }
+
+fn main() i32 {
+    var words = newArray<String>()
+    words.Push("a" + "0")
+    words[0] = fill(&words, 60)
+    print(words[0] + words[60])
+    words[1] = words[2] + fill(&words, 100)
+    print(words[1])
+    const old = replace words[2] with fill(&words, 200)
+    print(old + words[2] + format.Usize(len(words)))
+    print(join(words[3], words[4]))
+    tail(&words)
+    print(words[len(words) - 1])
+
+    var i usize = 0
+    var seen usize = 0
+    while i < len(words) {
+        if i % 50 == 0 && len(words) < 500 { words.Push("grown" + format.Usize(i)) }
+        if words[i] == "grown0" { seen += 1 }
+        i += 1
+    }
+    print(format.Usize(seen) + " " + format.Usize(i))
+    while len(words) > 3 { discard words.Pop() }
+    print(format.Usize(len(words)))
+
+    var table = newArray<Array<String>>()
+    var first = newArray<String>()
+    first.Push("z" + "z")
+    table.Push($first)
+    table[0][0] = nested(&table)
+    print(table[0][0] + format.Usize(len(table)))
+    table[0].Push("s" + "t")
+    table[0][1] += "u"
+    for &row in table { row.Push("e" + "nd") }
+    print(table[0][2] + table[40][0])
+
+    var store = shelf { rows = newArray<Array<point>>() }
+    discard store.Add(5)
+    discard store.Add(6)
+    store.rows[1][0].x += 10
+    store.rows[1][0].name = store.Name(0) + "x"
+    print(format.I64(store.rows[1][0].x) + store.Name(1))
+    const lifted = replace store.rows[0] with newArray<point>()
+    print(lifted[0].name + format.Usize(len(store.rows[0])))
+
+    var flags = newArray<bool>()
+    var bytes = newArray<u8>()
+    var k usize = 0
+    while k < 300 { flags.Push(k % 3 == 0) bytes.Push(7) k += 1 }
+    var hits usize = 0
+    for flag in flags { if flag { hits += 1 } }
+    var total u64 = 0
+    for byte in bytes { total += u64.From(byte) }
+    print(format.Usize(hits) + " " + format.U64(total))
+    while !(!flags) { discard flags.Pop() }
+    print(format.Usize(len(flags)))
+    0
+}

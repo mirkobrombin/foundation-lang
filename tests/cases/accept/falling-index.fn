@@ -1,0 +1,121 @@
+package main
+
+import std.format
+
+struct mixed {
+    small u8
+    signed i8
+    half i32
+    single f32
+    flag bool
+    word u64
+}
+
+/// Reverse the first words in place, as often as the first one is not zero.
+fn flips(start [8]usize) u64 {
+    var work = start
+    var count u64 = 0
+    while work[0] != 0 {
+        var left usize = 0
+        var right = work[0]
+        while left < right {
+            const value = work[left]
+            work[left] = work[right]
+            work[right] = value
+            left += 1
+            right -= 1
+        }
+        count += 1
+    }
+    count
+}
+
+/// The index falls by two and starts at the last place.
+fn everySecond(values [9]i64, from usize) i64 {
+    var total i64 = 0
+    var at = from
+    while at > 1 {
+        total = total * 3 + values[at]
+        at -= 2
+    }
+    total + values[at]
+}
+
+/// The index also grows, so its test stays inside.
+fn swinging(values [9]i64) i64 {
+    var total i64 = 0
+    var at usize = 8
+    var round u64 = 0
+    while round < 12 {
+        total = total * 2 + values[at]
+        if round % 3 == 2 { at += 3 } else { at -= 2 }
+        round += 1
+    }
+    total
+}
+
+/// A copy keeps what it had when its origin changes.
+fn copies(rounds u64) i64 {
+    var origin [6]i64 = [5, 4, 3, 2, 1, 0]
+    var sum i64 = 0
+    var round u64 = 0
+    while round < rounds {
+        const copy = origin
+        sum = sum * 7 + copy[0] - copy[5]
+        origin[0] = copy[1]
+        origin[1] = copy[2]
+        origin[5] = copy[0]
+        sum += copy[0] * 10 + origin[0] + copy[1] - origin[5]
+        if copy[0] == 3 { sum += 1000 }
+        round += 1
+    }
+    sum
+}
+
+fn tests(given mixed, rounds u64) u64 {
+    var item = given
+    const low i8 = -3
+    const high u64 = 2
+    var seen u64 = 0
+    var round u64 = 0
+    while round < rounds {
+        if item.small != 0 { seen += u64.From(item.small) }
+        if item.signed < 0 { seen += 100 }
+        if low < item.signed { seen += 1000 }
+        if item.half > 5 { seen += 10000 }
+        if 7 > item.half { seen += 100000 }
+        if item.single > 1.5 { seen += 1000000 }
+        if item.flag { seen += 10000000 }
+        if high < item.word { seen += 100000000 }
+        if high >= item.word { seen += 1000000000 }
+        item.small = if item.small == 0 { 255 } else { item.small - 1 }
+        item.signed = if item.signed == 4 { -5 } else { item.signed + 1 }
+        item.half += 3
+        item.single = item.single - 0.5
+        item.flag = !item.flag
+        item.word = item.word % 4 + 1
+        round += 1
+    }
+    seen
+}
+
+fn main() i32 {
+    print(format.U64(flips([3, 6, 1, 7, 5, 2, 4, 0])))
+    print(format.U64(flips([0, 6, 1, 7, 5, 2, 4, 3])))
+    var from usize = 0
+    while from < 9 {
+        print(format.I64(everySecond([3, -1, 4, 1, -5, 9, 2, -6, 5], from)))
+        from += 1
+    }
+    print(format.I64(swinging([3, -1, 4, 1, -5, 9, 2, -6, 5])))
+    print(format.I64(copies(9)))
+    print(format.U64(tests(mixed {
+        small = 2
+        signed = -4
+        half = -2
+        single = 3.0
+        flag = false
+        word = 9
+    }, 11)))
+    0
+}

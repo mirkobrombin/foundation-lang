@@ -48,8 +48,7 @@ fn irChanged(&copies irCopies, register u64) void {
     copies.changes.set(register, count)
 }
 
-/// Read the source of a copy in place of the copy while both hold the same.
-fn irForwardCopies(&unit irUnit) void {
+fn irNewCopies(&unit irUnit) irCopies {
     const count = unit.registers + 1
     var copies = irCopies {
         sources = zeroWords(count)
@@ -59,6 +58,62 @@ fn irForwardCopies(&unit irUnit) void {
         fixed = zeroWords(count)
     }
     irPinNames(&unit, &copies)
+    copies
+}
+
+/// Let an instruction read the sources of the copies that it names.
+fn irReadSources(&unit irUnit, &copies irCopies, at u64) irInstruction {
+    var instruction = irReadInstruction(&unit, at)
+    instruction.left = irSourceOf(&copies, instruction.left)
+    instruction.right = irSourceOf(&copies, instruction.right)
+    instruction.index = irSourceOf(&copies, instruction.index)
+    unit.instructions.set(at, instruction)
+    if !match instruction.operation { Call: true _: false } return instruction
+    const call = irReadCall(&unit, instruction.call)
+    var k u64 = 0
+    while k < irCallWords(call) {
+        var value = irReadArgument(&unit, call.first + k)
+        value.register = irSourceOf(&copies, value.register)
+        unit.arguments.set(call.first + k, value)
+        k += 1
+    }
+    instruction
+}
+
+/// Follow what an instruction writes, and remember it when it is a copy.
+fn irNoteCopy(
+    &unit irUnit,
+    &copies irCopies,
+    &touched wordTable,
+    instruction irInstruction
+) void {
+    const target = instruction.target
+    irChanged(&copies, target)
+    const source = instruction.left
+    if !match instruction.operation { Copy: true _: false } || source == 0 ||
+        source == target || !instruction.wide || copies.pinned.at(target) != 0 ||
+        copies.fixed.at(source) != 0 ||
+        unit.isReal(source) != unit.isReal(target) return
+    copies.sources.set(target, source)
+    const version = copies.changes.at(source)
+    copies.made.set(target, version)
+    discard touched.add(target)
+}
+
+/// The end of a block, behind which other paths can arrive.
+fn irForgetCopies(&copies irCopies, &touched wordTable) void {
+    var k u64 = 0
+    while k < touched.len() {
+        const register = touched.at(k)
+        copies.sources.set(register, 0)
+        k += 1
+    }
+    touched.clear()
+}
+
+/// Read the source of a copy in place of the copy while both hold the same.
+fn irForwardCopies(&unit irUnit) void {
+    var copies = irNewCopies(&unit)
     var touched = newWordTable()
     var i u64 = 0
     while i < unit.order.len() {
@@ -67,41 +122,11 @@ fn irForwardCopies(&unit irUnit) void {
         i += 1
         var at = block.start
         while at < block.end {
-            var instruction = irReadInstruction(&unit, at)
-            instruction.left = irSourceOf(&copies, instruction.left)
-            instruction.right = irSourceOf(&copies, instruction.right)
-            instruction.index = irSourceOf(&copies, instruction.index)
-            unit.instructions.set(at, instruction)
+            const instruction = irReadSources(&unit, &copies, at)
+            irNoteCopy(&unit, &copies, &touched, instruction)
             at += 1
-            if match instruction.operation { Call: true _: false } {
-                const call = irReadCall(&unit, instruction.call)
-                var k u64 = 0
-                while k < irCallWords(call) {
-                    var value = irReadArgument(&unit, call.first + k)
-                    value.register = irSourceOf(&copies, value.register)
-                    unit.arguments.set(call.first + k, value)
-                    k += 1
-                }
-            }
-            const target = instruction.target
-            irChanged(&copies, target)
-            const source = instruction.left
-            if !match instruction.operation { Copy: true _: false } || source == 0 ||
-                source == target || !instruction.wide || copies.pinned.at(target) != 0 ||
-                copies.fixed.at(source) != 0 ||
-                unit.isReal(source) != unit.isReal(target) continue
-            copies.sources.set(target, source)
-            const version = copies.changes.at(source)
-            copies.made.set(target, version)
-            discard touched.add(target)
         }
-        var k u64 = 0
-        while k < touched.len() {
-            const register = touched.at(k)
-            copies.sources.set(register, 0)
-            k += 1
-        }
-        touched.clear()
+        irForgetCopies(&copies, &touched)
     }
 }
 

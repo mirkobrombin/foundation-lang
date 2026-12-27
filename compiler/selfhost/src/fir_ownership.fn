@@ -51,8 +51,17 @@ fn firIsPlaceExpression(&function firFunction, id u64) bool {
         }
         Field(field): firIsPlaceExpression(&function, field.base)
         Index(index): firIsPlaceExpression(&function, index.base)
+        Unary(unary): firNamesPointee(&function, unary) ||
+            match unary.operation { Sequence: true _: false }
         _: false
     }
+}
+
+/// What a raw pointer names belongs to the memory, never to the expression.
+fn firNamesPointee(&function firFunction, unary firUnaryExpression) bool {
+    if !match unary.operation { Dereference: true _: false } return false
+    const kind = firExpressionTypeKind(&function, unary.operand)
+    kind == .Raw || kind == .RawConst
 }
 
 /// A place, or a part of what a pointer names.
@@ -63,7 +72,7 @@ fn firNamesPlace(&function firFunction, id u64) bool {
     match value {
         Field(field): firNamesPlace(&function, field.base)
         Index(index): firNamesPlace(&function, index.base)
-        Unary(unary): match unary.operation { Dereference: true _: false }
+        Unary(unary): match unary.operation { Dereference: true Sequence: true _: false }
         _: firIsPlaceExpression(&function, id)
     }
 }

@@ -195,7 +195,8 @@ fn irBindPayload(
     }
     if payload.kind == .Own && !sameSemanticType(&type, &payload) {
         if !irLoaned(&type) return false
-        b.bind(local, .Place(irBehind(irPayloadWord(&b, place, .U64))))
+        const word = irPayloadWord(&b, place, .U64)
+        irBindLent(&b, local, irBehind(word))
         return true
     }
     if !sameSemanticType(&type, &payload) return false
@@ -243,12 +244,18 @@ fn irBindLoan(
 ) bool {
     match place {
         Memory(address): {
-            b.bind(local, .Place(address))
+            irBindLent(&b, local, address)
             true
         }
         Register(register): match irCarrierOf(&machine, &program, &payload) {
             Word(kind): {
                 const word = irPayloadWord(&b, .Register(register), kind)
+                if irPinned(&b, local) {
+                    const slot = b.claim(8)
+                    irStore(&b, slot, irWidth(kind), word)
+                    irBindLent(&b, local, slot)
+                    return true
+                }
                 b.bind(local, .Word(irValue { register = word.register }))
                 true
             }
@@ -911,7 +918,7 @@ fn irSplit(
         if !b.open return true
         const pointer = irLoad(&b, holder, .U64)
         irCopyBytes(&b, irBehind(pointer), slot, plan.size)
-        irReleaseBlock(&b, pointer, plan.alignment)
+        irReleaseBlock(&b, pointer, plan.size, plan.alignment)
     } else {
         if !irConstruct(&b, &machine, &program, &function, item.initializer, slot) return false
     }
@@ -1150,7 +1157,8 @@ fn irForRound(
                 irBindWord(&b, &function, loop.value, .U64, word)
             } else {
                 if lent {
-                    b.bind(loop.value, .Place(irHeldElement(&b, element)))
+                    const held = irHeldElement(&b, element)
+                    irBindLent(&b, loop.value, held)
                 } else {
                     if !irBindElement(
                         &b, &machine, &program, &function, loop.value, element) return false

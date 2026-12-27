@@ -535,6 +535,9 @@ fn irEffectCall(
     if match call.kind { VolatileWrite: true _: false } {
         return irVolatileStore(&b, &machine, &program, &function, &call)
     }
+    if match call.kind { MoveInto: true _: false } {
+        return irMoveInto(&b, &machine, &program, &function, &call)
+    }
     const message = firMessageCall(call.kind) else {
         return irCallInto(&b, &machine, &program, &function, &call, &type, .Nothing, span)
     }
@@ -1120,6 +1123,7 @@ fn irLowerWhole(
 ) bool {
     if !irAcceptedFunction(&machine, &program, &function, 0) return false
     b.unit.library = machine.library
+    b.unit.alone = machine.alone
     b.unit.arm = machine.arm
     irOpenLocals(&b, &function)
     irOpenUnit(&b)

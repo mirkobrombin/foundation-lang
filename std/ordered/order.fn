@@ -1,0 +1,219 @@
+package std.ordered
+
+import std.array
+
+// A balanced tree over slots that knows each slot by its position. It has no
+// keys: whoever uses it finds the position first. Links are slots plus one,
+// and zero for none.
+struct order {
+    root u64
+    left array.Array<u64>
+    right array.Array<u64>
+    // Counts the slots under each one, with itself.
+    sizes array.Array<u64>
+    free array.Array<u64>
+
+    fn size(self, link u64) u64 {
+        if link == 0 return 0
+        self.sizes[usize.From(link - 1)]
+    }
+
+    fn leftOf(self, link u64) u64 {
+        self.left[usize.From(link - 1)]
+    }
+
+    fn rightOf(self, link u64) u64 {
+        self.right[usize.From(link - 1)]
+    }
+
+    fn count(self) usize {
+        usize.From(self.size(self.root))
+    }
+
+    // Sets both sides of a slot and returns its link.
+    fn join(&self, link u64, left u64, right u64) u64 {
+        const slot = usize.From(link - 1)
+        const size = self.size(left) + self.size(right) + 1
+        self.left[slot] = left
+        self.right[slot] = right
+        self.sizes[slot] = size
+        link
+    }
+
+    // Returns a slot that is in no place yet.
+    fn take(&self) usize {
+        const used = self.free.Pop() else {
+            self.left.Push(0)
+            self.right.Push(0)
+            self.sizes.Push(1)
+            return self.sizes.Len() - 1
+        }
+        const slot = usize.From(used)
+        self.left[slot] = 0
+        self.right[slot] = 0
+        self.sizes[slot] = 1
+        slot
+    }
+
+    // Finds the slot at a position, which must be there.
+    fn at(self, position usize) usize {
+        var link = self.root
+        var left = u64.From(position)
+        while true {
+            const before = self.size(self.leftOf(link))
+            if left == before {
+                break
+            }
+            if left < before {
+                link = self.leftOf(link)
+            } else {
+                left -= before + 1
+                link = self.rightOf(link)
+            }
+        }
+        usize.From(link - 1)
+    }
+
+    fn insert(&self, position usize, slot usize) void {
+        const root = self.root
+        self.root = self.insertIn(
+            root,
+            u64.From(position),
+            u64.From(slot) + 1
+        )
+    }
+
+    fn insertIn(&self, link u64, position u64, fresh u64) u64 {
+        if link == 0 return fresh
+        const left = self.leftOf(link)
+        const right = self.rightOf(link)
+        const before = self.size(left)
+        if position <= before {
+            const grown = self.insertIn(left, position, fresh)
+            return self.balance(link, grown, right)
+        }
+        const grown = self.insertIn(right, position - before - 1, fresh)
+        self.balance(link, left, grown)
+    }
+
+    // Takes a position out and returns the slot that was there.
+    fn remove(&self, position usize) usize {
+        const slot = self.at(position)
+        const root = self.root
+        self.root = self.removeIn(root, u64.From(position))
+        self.free.Push(u64.From(slot))
+        slot
+    }
+
+    fn removeIn(&self, link u64, position u64) u64 {
+        const left = self.leftOf(link)
+        const right = self.rightOf(link)
+        const before = self.size(left)
+        if position < before {
+            const less = self.removeIn(left, position)
+            return self.balance(link, less, right)
+        }
+        if position > before {
+            const less = self.removeIn(right, position - before - 1)
+            return self.balance(link, left, less)
+        }
+        if left == 0 return right
+        if right == 0 return left
+        // The neighbour on the larger side takes the place.
+        if before > self.size(right) {
+            const next = self.edge(left, false)
+            const less = self.removeIn(left, before - 1)
+            return self.balance(next, less, right)
+        }
+        const next = self.edge(right, true)
+        const less = self.removeIn(right, 0)
+        self.balance(next, left, less)
+    }
+
+    fn edge(self, link u64, first bool) u64 {
+        var out = link
+        while true {
+            var next = self.rightOf(out)
+            if first {
+                next = self.leftOf(out)
+            }
+            if next == 0 {
+                break
+            }
+            out = next
+        }
+        out
+    }
+
+    // Joins two sides that differ by one step at most from being balanced. No
+    // side may weigh more than three times the other one, where the weight is
+    // the size plus one.
+    fn balance(&self, link u64, left u64, right u64) u64 {
+        const leftWeight = self.size(left) + 1
+        const rightWeight = self.size(right) + 1
+        if rightWeight > leftWeight * 3 {
+            const inner = self.leftOf(right)
+            const outer = self.rightOf(right)
+            if self.size(inner) + 1 < (self.size(outer) + 1) * 2 {
+                const low = self.join(link, left, inner)
+                return self.join(right, low, outer)
+            }
+            const first = self.leftOf(inner)
+            const second = self.rightOf(inner)
+            const low = self.join(link, left, first)
+            const high = self.join(right, second, outer)
+            return self.join(inner, low, high)
+        }
+        if leftWeight > rightWeight * 3 {
+            const inner = self.rightOf(left)
+            const outer = self.leftOf(left)
+            if self.size(inner) + 1 < (self.size(outer) + 1) * 2 {
+                const high = self.join(link, inner, right)
+                return self.join(left, outer, high)
+            }
+            const first = self.leftOf(inner)
+            const second = self.rightOf(inner)
+            const low = self.join(left, outer, first)
+            const high = self.join(link, second, right)
+            return self.join(inner, low, high)
+        }
+        self.join(link, left, right)
+    }
+
+    // Visits the slots from one position up to another one.
+    fn each(
+        self,
+        link u64,
+        from u64,
+        end u64,
+        visit fn(usize) void
+    ) void {
+        if link == 0 || from >= end return
+        const left = self.leftOf(link)
+        const before = self.size(left)
+        if from < before {
+            const last = end if end < before else before
+            self.each(left, from, last, visit)
+        }
+        if from <= before && before < end {
+            visit(usize.From(link - 1))
+        }
+        if end > before + 1 {
+            var start u64 = 0
+            if from > before {
+                start = from - before - 1
+            }
+            self.each(self.rightOf(link), start, end - before - 1, visit)
+        }
+    }
+}
+
+fn newOrder() order {
+    order {
+        root = 0
+        left = array.New<u64>()
+        right = array.New<u64>()
+        sizes = array.New<u64>()
+        free = array.New<u64>()
+    }
+}

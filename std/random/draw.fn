@@ -1,0 +1,182 @@
+package std.random
+
+import std.array
+import std.map
+import std.math
+
+methods Random {
+    // Returns a number below a limit, each as likely as the others. The limit
+    // must not be zero.
+    fn Below(&self, limit u64) u64 {
+        if limit == 0 {
+            panic("the limit is zero")
+        }
+        // The fewest bits that hold every number are drawn again until they
+        // fall below the limit. That takes two draws at most on average.
+        var mask = limit - 1
+        const steps [6]u64 = [1, 2, 4, 8, 16, 32]
+        for by in steps {
+            mask = mask | (mask >> by)
+        }
+        while true {
+            const value = self.Next() & mask
+            if value < limit return value
+        }
+        0
+    }
+
+    // Returns a number from the first to the last, both included. The last
+    // must not come before the first.
+    fn Between(&self, first i64, last i64) i64 {
+        if last < first {
+            panic("the last number comes before the first")
+        }
+        const low = ordered(first)
+        const span = ordered(last) - low
+        if span == 18446744073709551615 return unordered(self.Next())
+        unordered(low + self.Below(span + 1))
+    }
+
+    // Returns a real number from 0 up to 1, without 1.
+    fn Float(&self) f64 {
+        math.FromU64(self.Next() >> 11) / 9007199254740992.0
+    }
+
+    // Returns true with a chance from 0 to 1.
+    fn Chance(&self, chance f64) bool {
+        self.Float() < chance
+    }
+
+    // Returns a number of the normal distribution around a mean.
+    fn Normal(&self, mean f64, deviation f64) f64 {
+        while true {
+            const x = self.Float() * 2.0 - 1.0
+            const y = self.Float() * 2.0 - 1.0
+            const size = x * x + y * y
+            if size > 0.0 && size < 1.0 {
+                const wide = math.Sqrt(-2.0 * math.Log(size) / size)
+                return mean + deviation * x * wide
+            }
+        }
+        mean
+    }
+
+    // Returns the time until the next event when so many come in a unit of
+    // time on average.
+    fn Exponential(&self, rate f64) f64 {
+        -math.Log(1.0 - self.Float()) / rate
+    }
+
+    // Returns how many events come in a time in which so many come on
+    // average. The work grows with the mean.
+    fn Poisson(&self, mean f64) u64 {
+        var count u64 = 0
+        var time = self.Exponential(1.0)
+        while time < mean {
+            count += 1
+            time += self.Exponential(1.0)
+        }
+        count
+    }
+
+    // Draws different numbers below a limit, in a random order. It draws all
+    // of them when it cannot draw so many.
+    fn Sample(&self, count usize, limit u64) array.Array<u64> {
+        var out = array.New<u64>()
+        // Holds the numbers that changed places, as a shuffle would move
+        // them, so that a large limit takes no memory.
+        var moved = map.New<u64, u64>(map.Words())
+        var at u64 = 0
+        while out.Len() < count && at < limit {
+            const other = at + self.Below(limit - at)
+            out.Push(placeOf(moved, other))
+            const here = placeOf(moved, at)
+            discard moved.Set(other, here)
+            at += 1
+        }
+        out
+    }
+
+    // Returns a position with the chance its weight has among all. Weights
+    // must not be below zero, nor all be zero.
+    fn Weighted(&self, weights [f64]) usize {
+        var total = 0.0
+        for weight in weights {
+            if !(weight >= 0.0) {
+                panic("a weight is below zero")
+            }
+            total += weight
+        }
+        if !(total > 0.0) {
+            panic("no weight is above zero")
+        }
+        var left = self.Float() * total
+        var last usize = 0
+        for index, weight in weights {
+            if weight > 0.0 {
+                if left < weight return index
+                left -= weight
+                last = index
+            }
+        }
+        // Rounding can leave a little over, which goes to the last one.
+        last
+    }
+}
+
+// Puts values in a random order.
+fn Shuffle<T>(&source Random, &values [T]) void {
+    var left = len(values)
+    while left > 1 {
+        const other = usize.From(source.Below(u64.From(left)))
+        left -= 1
+        if left != other {
+            // SAFETY: bounds: both slots are inside the slice and differ.
+            unsafe {
+                const held = moveFrom(values.pointer + left)
+                moveInto(values.pointer + left, moveFrom(values.pointer + other))
+                moveInto(values.pointer + other, $held)
+            }
+        }
+    }
+}
+
+fn placeOf(moved map.Map<u64, u64>, at u64) u64 {
+    const other = moved.Get(at, same) else {
+        return at
+    }
+    other
+}
+
+fn same(value u64) u64 {
+    value
+}
+
+// Moves a number with a sign to one without, in the same order.
+fn ordered(value i64) u64 {
+    const middle u64 = 9223372036854775808
+    if value >= 0 {
+        const positive = u64.From(value) else {
+            return middle
+        }
+        return middle + positive
+    }
+    const below = u64.From(-(value + 1)) else {
+        return 0
+    }
+    middle - 1 - below
+}
+
+fn unordered(value u64) i64 {
+    const middle u64 = 9223372036854775808
+    if value >= middle {
+        const positive = i64.From(value - middle) else {
+            return 0
+        }
+        return positive
+    }
+    const below = i64.From(middle - 1 - value) else {
+        return 0
+    }
+    - below - 1
+}

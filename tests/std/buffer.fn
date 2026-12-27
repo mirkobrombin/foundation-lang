@@ -1,0 +1,293 @@
+package main
+
+import std.buffer
+
+fn hex(value String) buffer.Buffer {
+    const out = buffer.FromHex(value) else {
+        panic("not hexadecimal: " + value)
+    }
+    out
+}
+
+test "bytes are written and read in both orders" {
+    var out = buffer.New()
+    out.PushBig(0x0102030405060708, 8)
+    out.PushLittle(0x0102030405060708, 8)
+    out.PushBig(0xABCDEF, 2)
+    out.PushLittle(0xABCDEF, 3)
+    expect(out.Hex() == "01020304050607080807060504030201cdefefcdab")
+    expect(out.Big(0, 8) == 0x0102030405060708)
+    expect(out.Little(8, 8) == 0x0102030405060708)
+    expect(out.Big(16, 2) == 0xCDEF && out.Little(18, 3) == 0xABCDEF)
+    out.SetBig(0, 0xFFFFFFFFFFFFFFFF, 8)
+    expect(out.Little(0, 8) == 0xFFFFFFFFFFFFFFFF)
+    out.SetLittle(1, 0x1234, 2)
+    expect(out.Part(0, 4).Hex() == "ff3412ff")
+    out.Set(0, 0x1FE)
+    expect(out.At(0) == 0xFE)
+}
+
+test "blocks grow, shrink and copy" {
+    var out = buffer.New()
+    expect(out.IsEmpty() && out.Hex() == "" && out.Copy().IsEmpty())
+    var index u64 = 0
+    while index < 100000 {
+        out.Push(index)
+        index += 1
+    }
+    expect(out.Len() == 100000 && out.At(99999) == 159)
+    const copy = out.Copy()
+    out.Resize(10, 0)
+    out.Resize(12, 7)
+    expect(out.Hex() == "000102030405060708090707")
+    var filled = buffer.FromText("ab")
+    filled.Resize(2, 9)
+    filled.Resize(1000, 9)
+    expect(filled.Len() == 1000 && filled.At(1) == 98)
+    var place usize = 2
+    while place < 1000 {
+        expect(filled.At(place) == 9)
+        place += 1
+    }
+    expect(copy.Len() == 100000 && copy.At(300) == 44)
+    out.Clear()
+    out.AddText("né")
+    out.AddPart(copy, 65, 68)
+    out.Add(buffer.FromText("!"))
+    const whole = out.Text() else {
+        panic("text")
+    }
+    expect(whole == "néABC!")
+    expect(hex("ff").Text().IsNone())
+    const kept = out.Bytes()
+    const size = kept.Len() else {
+        panic("length")
+    }
+    expect(size == 7 && buffer.FromBytes(kept).Equal(out))
+    const none = buffer.New().Bytes()
+    expect(buffer.FromBytes(none).IsEmpty())
+}
+
+test "a repeat may reach into itself" {
+    var out = buffer.FromText("abc")
+    out.Repeat(3, 7)
+    out.Repeat(1, 3)
+    out.Repeat(5, 0)
+    const whole = out.Text() else {
+        panic("text")
+    }
+    expect(whole == "abcabcabcaaaa")
+}
+
+test "bytes that are the same are counted" {
+    const whole = buffer.FromText("abcabcabx")
+    expect(whole.Alike(0, 3, 100) == 5 && whole.Alike(3, 0, 100) == 5)
+    expect(whole.Alike(0, 3, 2) == 2 && whole.Alike(0, 1, 9) == 0)
+    expect(whole.Alike(8, 8, 9) == 1 && whole.Alike(0, 9, 9) == 0)
+    expect(whole.Find(0x162, 0).IsNone())
+}
+
+test "parts are found and compared" {
+    const whole = buffer.FromText("abababc")
+    const found = whole.FindPart(buffer.FromText("ababc"), 0) else {
+        panic("not found")
+    }
+    expect(found == 2)
+    expect(whole.FindPart(buffer.FromText("ababc"), 3).IsNone())
+    expect(whole.FindPart(buffer.New(), 7).IsSome())
+    expect(whole.FindPart(buffer.New(), 8).IsNone())
+    expect(whole.Find(99, 0).IsSome() && whole.Find(99, 7).IsNone())
+    expect(whole.Holds(buffer.FromText("bc"), 5) && !whole.Holds(buffer.FromText("bc"), 6))
+    expect(!whole.Holds(buffer.FromText("c"), 100))
+    expect(hex("01").Compare(hex("0100")) == -1)
+    expect(hex("02").Compare(hex("0100")) == 1)
+    expect(hex("ff").Compare(hex("FF")) == 0)
+    expect(buffer.FromHex("abc").IsNone() && buffer.FromHex("0g").IsNone())
+}
+
+test "numbers in groups of seven bits come back" {
+    const values [9]u64 = [
+        0, 1, 127, 128, 300, 16383, 16384, 0x7FFFFFFFFFFFFFFF,
+        0xFFFFFFFFFFFFFFFF
+    ]
+    for value in values {
+        var out = buffer.New()
+        out.PushVarint(value)
+        var from = buffer.Read($out)
+        const got = from.Varint() else {
+            panic("varint")
+        }
+        expect(got == value && from.Left() == 0)
+    }
+    var out = buffer.New()
+    out.PushVarint(300)
+    expect(out.Hex() == "ac02")
+    // Eleven bytes, more than 64 bits, and one that is cut short.
+    for wrong in ["8080808080808080808001", "ffffffffffffffffff02", "80", ""] {
+        const held = hex(wrong)
+        var from = buffer.Read($held)
+        expect(from.Varint().IsNone() && from.Position() == 0)
+    }
+}
+
+test "signs map to numbers without one and back" {
+    const least i64 = -9223372036854775808
+    const most i64 = 9223372036854775807
+    const values [7]i64 = [0, -1, 1, -2, 2147483647, most, least]
+    for value in values {
+        expect(buffer.UnZigZag(buffer.ZigZag(value)) == value)
+        expect(buffer.Signed(buffer.Unsigned(value)) == value)
+    }
+    expect(buffer.ZigZag(-1) == 1 && buffer.ZigZag(1) == 2 && buffer.ZigZag(least) == buffer.Unsigned(-1))
+    expect(buffer.Unsigned(-2) == 0xFFFFFFFFFFFFFFFE)
+}
+
+test "a reader stops at the end" {
+    const held = hex("0102030405c3a9ff")
+    var from = buffer.Read($held)
+    const first = from.Byte() else {
+        panic("byte")
+    }
+    const second = from.Big(2) else {
+        panic("big")
+    }
+    const third = from.Little(2) else {
+        panic("little")
+    }
+    expect(first == 1 && second == 0x0203 && third == 0x0504)
+    expect(from.Big(4).IsNone() && from.Position() == 5)
+    const letter = from.Text(2) else {
+        panic("text")
+    }
+    expect(letter == "é")
+    expect(from.Text(1).IsNone() && from.Left() == 1)
+    expect(from.Peek().IsSome() && from.Take(2).IsNone())
+    expect(!from.Skip(2) && from.Skip(1))
+    expect(from.Byte().IsNone() && from.Peek().IsNone())
+    const rest = from.Take(0) else {
+        panic("nothing")
+    }
+    expect(rest.IsEmpty())
+}
+
+test "real numbers become narrower and wider" {
+    // Pairs of a number and the nearest of 32 bits, as the C compiler rounds.
+    const pairs [150]u64 = [
+        0x7FF0000000000000, 0x7F800000,
+        0x7FF8000000000000, 0x7FC00000,
+        0x0, 0x0,
+        0x1, 0x0,
+        0x8000000000000000, 0x80000000,
+        0x47EFFFFFE0000000, 0x7F7FFFFF,
+        0x47EFFFFFEFFFFFFF, 0x7F7FFFFF,
+        0x47EFFFFFF0000000, 0x7F800000,
+        0x3690000000000000, 0x0,
+        0x3690000000000001, 0x1,
+        0x36A0000000000000, 0x1,
+        0x380FFFFFFFFFFFFF, 0x800000,
+        0x3810000000000000, 0x800000,
+        0x380FFFFFE0000000, 0x800000,
+        0x36A8000000000000, 0x2,
+        0x36A1E2FE50000000, 0x1,
+        0x3FCC9E9C612E7696, 0x3E64F4E3,
+        0xC7B9B8106EC9D286, 0xFDCDC083,
+        0xC74B8B6D50000000, 0xFA5C5B6A,
+        0x36D51431E6C3F339, 0xB,
+        0xC2AF06C1025B413F, 0xD5783608,
+        0xC7E076F3B0000000, 0xFF03B79E,
+        0x4803BAB68D88348A, 0x7F800000,
+        0xC7E4A2F2F3C64AF7, 0xFF251798,
+        0x45AA46D6F0000000, 0x6D5236B8,
+        0x47EBE3ED1EF2A4F0, 0x7F5F1F69,
+        0xC7DEFBA9803468B6, 0xFEF7DD4C,
+        0x4584DA9830000000, 0x6C26D4C2,
+        0xC0396C8D64B2D2BC, 0xC1CB646B,
+        0x3C2677F6CC22AF58, 0x2133BFB6,
+        0xBE1B3FA7F0000000, 0xB0D9FD40,
+        0xB7BA9EC0705FCA16, 0x800353D8,
+        0x3AD64AC5D707107E, 0x16B2562F,
+        0xC7F4EFBC10000000, 0xFF800000,
+        0x41BA5AC064C2F2E3, 0x4DD2D603,
+        0xB6B33138C541013D, 0x80000002,
+        0x3838386870000000, 0x1C1C344,
+        0xC7D44EF7E8E5B461, 0xFEA277BF,
+        0xC796239701762741, 0xFCB11CB8,
+        0x478CF23C90000000, 0x7C6791E4,
+        0x376F320C6D14475B, 0x1F32,
+        0xBE13328A8DED3C96, 0xB0999454,
+        0x47A5898970000000, 0x7D2C4C4C,
+        0xC237549154C56C9A, 0xD1BAA48B,
+        0xBBE8CFE52D5DB79B, 0x9F467F29,
+        0xB9BD9ED1D0000000, 0x8DECF68E,
+        0xB8C154ED12093D26, 0x860AA769,
+        0x47B44C5B3FE31D03, 0x7DA262DA,
+        0x47D11CBC50000000, 0x7E88E5E2,
+        0xB6B45DDBA81AA40A, 0x80000003,
+        0x3F87F1A3526EB523, 0x3C3F8D1B,
+        0xC746BC1550000000, 0xFA35E0AA,
+        0xC78BAEB4E65A8149, 0xFC5D75A7,
+        0x36C0492C39B21C95, 0x4,
+        0xB6AB461070000000, 0x80000002,
+        0xB7BF9C08FA1B1BF1, 0x8003F381,
+        0xC7F861E039235BC0, 0xFF800000,
+        0xC30523D2D0000000, 0xD8291E96,
+        0xB93202CC4C717095, 0x89901662,
+        0x482DBC79121B2800, 0x7F800000,
+        0x48228804B0000000, 0x7F800000,
+        0xB78E0F3A8F8B2B83, 0x8000783D,
+        0xB67E69BAF652D008, 0x80000000,
+        0x4578245890000000, 0x6BC122C4,
+        0xB7292C9334ACCD78, 0x80000193,
+        0xB821ABB87E0AB2ED, 0x810D5DC4,
+        0x3CF0467370000000, 0x2782339C,
+        0x481282EE04A1BDE4, 0x7F800000,
+        0x4532298BC85F0D46, 0x69914C5E,
+        0x3C8D673910000000, 0x246B39C8,
+        0xBDC7C08188C9DA8A, 0xAE3E040C,
+        0x39415AD90A57AF35, 0xA0AD6C8,
+        0xC6D449C430000000, 0xF6A24E22,
+        0x47D56BEF5E3C536C, 0x7EAB5F7B,
+        0xBC0F44D7C78FEC45, 0xA07A26BE
+    ]
+    var index usize = 0
+    while index < 150 {
+        expect(buffer.Single(pairs[index]) == pairs[index + 1])
+        index += 2
+    }
+    // Every number of 16 bits comes back.
+    var half u64 = 0
+    while half < 65536 {
+        const wide = buffer.Widened(half, 5, 10)
+        const back = buffer.Narrowed(wide, 5, 10) else {
+            panic("lost a number")
+        }
+        expect(back == half)
+        half += 1
+    }
+    expect(buffer.Widened(0x3C00, 5, 10) == 0x3FF0000000000000)
+    expect(buffer.Widened(0x0001, 5, 10) == 0x3E70000000000000)
+    expect(buffer.Widened(0x7F7FFFFF, 8, 23) == 0x47EFFFFFE0000000)
+    expect(buffer.Narrowed(0x3FB999999999999A, 8, 23).IsNone())
+}
+
+test "characters become UTF-8" {
+    const codes [8]u64 = [
+        0x24, 0x7F, 0x80, 0xA3, 0x7FF, 0x800, 0x20AC, 0xFFFF
+    ]
+    var out = buffer.New()
+    for code in codes {
+        out.PushCode(code)
+    }
+    out.PushCode(0x10000)
+    out.PushCode(0x10FFFF)
+    expect(
+        out.Hex() ==
+        "247fc280c2a3dfbfe0a080e282acefbfbff0908080f48fbfbf"
+    )
+    // Halves of a pair and numbers that are too large are no characters.
+    var none = buffer.New()
+    none.PushCode(0xD800)
+    none.PushCode(0xDFFF)
+    none.PushCode(0x110000)
+    expect(none.Hex() == "efbfbdefbfbdefbfbd")
+}

@@ -117,6 +117,8 @@ fn irAcceptedCall(
         AddressOf: { return level == 0 }
         CopyMemory: { return true }
         SetMemory: { return true }
+        MoveInto: { return true }
+        MoveFrom: { return true }
         PointerCast: { return true }
         PointerFromAddress: { return true }
         PointerAddress: { return true }
@@ -133,6 +135,7 @@ fn irAcceptedCall(
     }
     if call.typeArguments.len() != 0 || call.arguments.len() > irArgumentLimit() return false
     if level == 0 || irRuntimeLeaf(&program, call.function, callerPackage) return true
+    if level == 1 && machine.unfolds == call.function + 1 return true
     if irOperationPresent(irMathOperation(&program, call.function)) return true
     const selected = program.functions.take(call.function) else { return false }
     var callee = selected
@@ -199,7 +202,11 @@ fn irAcceptedExpressions(
                     Call(item): item
                     _: { return false }
                 }
-                irAcceptedCall(&machine, &program, &call, function.packageName, level, guarded)
+                const valued = match call.kind { FunctionValue: level != 0 _: false }
+                if valued { irOpenValue(&machine, &function, &call) } else {
+                    irAcceptedCall(
+                        &machine, &program, &call, function.packageName, level, guarded)
+                }
             }
         }
         if !accepted return false
@@ -213,6 +220,14 @@ fn irAcceptedExpressions(
         i += 1
     }
     true
+}
+
+/// Whether an inlined body can call a function value: a trace has to find the call
+/// by its return address, and the value has to outlive it.
+fn irOpenValue(&machine nativeMachine, &function firFunction, &call firCallExpression) bool {
+    if machine.arm || !machine.alone || call.arguments.len() > irArgumentLimit() return false
+    var signature = cLocalTypeAt(&function, call.local)
+    !isCSemanticFunction(&signature) && !isOnceSemanticFunction(&signature)
 }
 
 /// Joining two texts allocates.
@@ -315,6 +330,32 @@ fn irInlinable(
     const accepted = irAcceptedFunction(&machine, &program, &callee, level)
     machine.judged.set(at, if accepted { 2 } else { 1 })
     accepted
+}
+
+/// Whether a function is short and calls itself. Its body can then lie once inside
+/// itself, which leaves less than half of the calls. Those calls lie in an inlined
+/// body, so a trace has to find them by their return address.
+fn irUnfolds(&machine nativeMachine, &function firFunction, id u64) bool {
+    if machine.arm || !machine.alone || !function.hasBody || function.taskFunction ||
+        function.expressions.len() > 64 return false
+    // Larger values stay in the frame, and the outer body would move them there and back.
+    var i u64 = 0
+    while i < function.locals.len() {
+        if !irWordKind(cLocalTypeAt(&function, i).kind) return false
+        i += 1
+    }
+    var calls u64 = 0
+    i = 0
+    while i < function.expressions.len() {
+        match nativeOperand(&function, i) {
+            Call(call): {
+                if cCallKindFunction(call.kind) && call.function == id { calls += 1 }
+            }
+            _: {}
+        }
+        i += 1
+    }
+    calls != 0 && calls * function.expressions.len() <= 128
 }
 
 /// How many bodies can lie inside each other.

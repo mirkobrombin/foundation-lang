@@ -74,6 +74,9 @@ fn firGlanceValue(&value firExpressionValue) firGlance {
         Field(item): firGlance { base = .Some(item.base) field = true }
         Index(item): firGlance { base = .Some(item.base) }
         Unary(item): firGlance {
+            base = if match item.operation { Sequence: true _: false } {
+                Option<u64>.Some(item.operand)
+            } else {.None }
             dereference = match item.operation { Dereference: true _: false }
         }
         Conditional(item): { discard item firGlance { choice = true } }

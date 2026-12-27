@@ -1,0 +1,151 @@
+package std.uri
+
+import std.buffer
+
+// Names a part of an identifier, which decides which signs need an escape.
+enum Part {
+    // One part between the slashes of a path.
+    Segment
+    // A path with its slashes.
+    Path
+    // The name or the value of a parameter in a query.
+    Parameter
+    // A fragment.
+    Fragment
+}
+
+fn isIn(code u64, signs String) bool {
+    const all = buffer.FromText(signs)
+    var at usize = 0
+    while at < all.Len() {
+        if all.At(at) == code return true
+        at += 1
+    }
+    false
+}
+
+// Tells whether a sign never needs an escape: letters, digits and `-._~`.
+fn isFree(code u64) bool {
+    if code >= 48 && code <= 57 return true
+    const small = code | 32
+    if small >= 97 && small <= 122 && code < 128 return true
+    code == 45 || code == 46 || code == 95 || code == 126
+}
+
+fn allowed(code u64, part Part) bool {
+    if isFree(code) return true
+    match part {
+        Segment: isIn(code, "!$&'()*+,;=:@")
+        Path: isIn(code, "!$&'()*+,;=:@/")
+        Parameter: false
+        Fragment: isIn(code, "!$&'()*+,;=:@/?")
+    }
+}
+
+fn pushEscape(&out buffer.Buffer, code u64) void {
+    const digits = buffer.FromText("0123456789ABCDEF")
+    out.Push(37)
+    out.Push(digits.At(usize.From(code >> 4)))
+    out.Push(digits.At(usize.From(code & 15)))
+}
+
+// Writes a text so that it can stand in a part of an identifier. Percent signs
+// get an escape too, so do not do this twice.
+fn Encode(value String, part Part) String {
+    const data = buffer.FromText(value)
+    var out = buffer.New()
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        if allowed(code, part) {
+            out.Push(code)
+        } else {
+            pushEscape(&out, code)
+        }
+        at += 1
+    }
+    written(out)
+}
+
+fn digitOf(code u64) u64 {
+    if code >= 48 && code <= 57 return code - 48
+    const small = code | 32
+    if small >= 97 && small <= 102 return small - 87
+    16
+}
+
+// Returns the byte that an escape stands for, or 256 when there is none.
+fn escapeAt(data buffer.Buffer, at usize) u64 {
+    if at + 2 >= data.Len() || data.At(at) != 37 return 256
+    const high = digitOf(data.At(at + 1))
+    const low = digitOf(data.At(at + 2))
+    if high > 15 || low > 15 return 256
+    high * 16 + low
+}
+
+// Returns a text without its escapes, or nothing when an escape is cut short or
+// the bytes are not UTF-8. Plus signs stay: only queries of forms use them for
+// blanks.
+fn Decode(value String) Option<String> {
+    const data = DecodeBytes(value) else {
+        return .None
+    }
+    data.Text()
+}
+
+// Returns the bytes that a text stands for, or nothing when an escape is cut
+// short.
+fn DecodeBytes(value String) Option<buffer.Buffer> {
+    const data = buffer.FromText(value)
+    var out = buffer.New()
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        if code != 37 {
+            out.Push(code)
+            at += 1
+            continue
+        }
+        const byte = escapeAt(data, at)
+        if byte > 255 return .None
+        out.Push(byte)
+        at += 3
+    }
+    .Some(out)
+}
+
+// Takes the escapes away that are not needed, and writes the others with large
+// letters.
+fn tidy(value String) String {
+    const data = buffer.FromText(value)
+    var out = buffer.New()
+    var at usize = 0
+    while at < data.Len() {
+        const byte = escapeAt(data, at)
+        if byte > 255 {
+            out.Push(data.At(at))
+            at += 1
+            continue
+        }
+        if isFree(byte) {
+            out.Push(byte)
+        } else {
+            pushEscape(&out, byte)
+        }
+        at += 3
+    }
+    written(out)
+}
+
+fn small(value String) String {
+    var data = buffer.FromText(value)
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        if code >= 65 && code <= 90 {
+            data.Set(at, code + 32)
+        }
+        at += 1
+    }
+    written(data)
+}

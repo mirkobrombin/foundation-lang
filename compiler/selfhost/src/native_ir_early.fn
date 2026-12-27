@@ -1,0 +1,109 @@
+package foundation.compiler
+
+/// More blocks than this rarely run before a function returns early.
+fn irEarlyLimit() u64 { 8 }
+
+/// Whether a register stays out of the frame and belongs to the called function.
+fn irStaysFree(&w irWriter, register u64) bool {
+    if register == 0 return true
+    const home = irHome(&w, register)
+    if home == 16 return false
+    home > 16 || ((w.allocation.saved >> home) & 1) == 0
+}
+
+/// Whether an instruction works before the frame is open.
+fn irNeedsNothing(&w irWriter, item irInstruction) bool {
+    const plain = match item.operation {
+        Empty: true
+        Copy: true
+        Extend: true
+        Add: true
+        Subtract: true
+        And: true
+        Or: true
+        Xor: true
+        ShiftLeft: true
+        ShiftRight: true
+        Negate: true
+        Not: true
+        Load: true
+        Set: true
+        Branch: true
+        Jump: true
+        Return: item.size == 0
+        _: false
+    }
+    plain && !item.frame && irStaysFree(&w, item.target) && irStaysFree(&w, item.left) &&
+        irStaysFree(&w, item.right) && irStaysFree(&w, item.index)
+}
+
+fn irArrivesFree(&w irWriter, &unit irUnit) bool {
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        const value = unit.parameters.at(i)
+        i += 1
+        if value.wide || value.stacked return false
+        if value.register == 0 || w.allocation.heads.at(value.register) == 0 continue
+        if !irStaysFree(&w, value.register) return false
+    }
+    unit.environment == 0 || irStaysFree(&w, unit.environment)
+}
+
+/// How many of the first blocks can run before the frame is open, so that a function which
+/// returns from them never opens it. Only they lead to the block behind them, where it opens.
+fn irEarlyBlocks(&w irWriter, &unit irUnit) u64 {
+    if !w.framed || unit.arm || unit.resident || unit.library ||
+        irFrameBytes(&w) >= 4096 || irPassesOnStack(&unit) ||
+        !irArrivesFree(&w, &unit) return 0
+    const count = unit.order.len()
+    var places = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < count {
+        const id = unit.order.at(i)
+        places.set(id, i)
+        i += 1
+    }
+    // The first block that needs the frame ends the search.
+    var limit u64 = 0
+    var returning u64 = 0
+    while limit < count && limit < irEarlyLimit() {
+        const id = unit.order.at(limit)
+        const block = irReadBlock(&unit, id)
+        var at = block.start
+        while at < block.end && irNeedsNothing(&w, irReadInstruction(&unit, at)) { at += 1 }
+        if at < block.end || block.end == block.start break
+        limit += 1
+        const last = irReadInstruction(&unit, block.end - 1)
+        if returning == 0 && match last.operation { Return: true _: false } { returning = limit }
+    }
+    if returning == 0 return 0
+    while limit >= returning {
+        if limit < count && irSeparates(&unit, &places, limit) return limit
+        limit -= 1
+    }
+    0
+}
+
+/// Whether control passes from the blocks before a place to the others only through
+/// the block at that place, and never comes back.
+fn irSeparates(&unit irUnit, &places wordTable, limit u64) bool {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        const early = i < limit
+        i += 1
+        var side u64 = 0
+        while side < 2 {
+            match irSuccessor(&unit, block, side) {
+                Some(target): {
+                    const place = places.at(target)
+                    if if early { place > limit } else { place <= limit } return false
+                }
+                None: {}
+            }
+            side += 1
+        }
+    }
+    true
+}

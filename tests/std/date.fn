@@ -1,0 +1,142 @@
+package main
+
+import std.date
+import std.fs
+import std.parse
+import std.text
+
+fn field(line String, wanted i32) String {
+    var start u64 = 0
+    var at u64 = 0
+    var index = 0
+    const size = text.ByteLen(line)
+    while at <= size {
+        if at == size || byteAt(line, at) == 9 {
+            if index == wanted return slice(line, start, at)
+            index += 1
+            start = at + 1
+        }
+        at += 1
+    }
+    ""
+}
+
+fn numberIn(line String, wanted i32) i64 {
+    const value = parse.I64(field(line, wanted)) else {
+        panic("number in " + line)
+    }
+    value
+}
+
+fn stamped(result Result<date.Stamp, String>) date.Stamp {
+    match result {
+        Ok(stamp): stamp
+        Err(reason): panic(reason)
+    }
+}
+
+fn checkLine(line String) void {
+    const stamp = date.Stamp {
+        Unix = numberIn(line, 0)
+        Nanosecond = numberIn(line, 1) * 1000
+        Offset = numberIn(line, 2)
+    }
+    const pattern = "%F|%T.%f|%z|%j|%a|%A|%b|%B|%y|%I|%p|%u|%V|%G"
+    const got = date.Format(stamp, pattern)
+    const want = field(line, 3)
+    if got != want {
+        panic(got + ", not " + want)
+    }
+    const again = stamped(date.ParseRFC3339(stamp.Text()))
+    expect(again.Compare(stamp) == 0 && again.Offset == stamp.Offset)
+    const read = "%A %d %B %Y %I:%M:%S.%f %p %z"
+    const parsed = stamped(date.Parse(date.Format(stamp, read), read))
+    expect(parsed.Compare(stamp) == 0)
+    const mail = stamped(date.ParseMail(date.Mail(stamp)))
+    expect(mail.Unix == stamp.Unix && mail.Offset == stamp.Offset)
+    expect(stamped(date.ParseHTTP(date.HTTP(stamp))).Unix == stamp.Unix)
+}
+
+test "stamps are written as Python writes them and read back" {
+    const content = fs.ReadTextSync("date/python.txt", 1048576) else {
+        panic("cannot read the vectors")
+    }
+    const size = text.ByteLen(content)
+    var start u64 = 0
+    var at u64 = 0
+    var checked = 0
+    while at < size {
+        if byteAt(content, at) == 10 {
+            checkLine(slice(content, start, at))
+            checked += 1
+            start = at + 1
+        }
+        at += 1
+    }
+    expect(checked == 610)
+}
+
+test "days and dates turn into each other over 1600 years" {
+    var days i64 = -300000
+    while days < 300000 {
+        const day = date.FromDays(days)
+        expect(day.Days() == days)
+        expect(day.Day <= date.DaysIn(day.Year, day.Month))
+        days += 1
+    }
+    expect(date.FromDays(0).Text() == "1970-01-01")
+    expect(date.FromDays(-719529).Text() == "-0001-12-31")
+}
+
+test "months are added without leaving the month" {
+    const last = date.Date { Year = 2024 Month = 1 Day = 31 }
+    expect(last.AddMonths(1).Text() == "2024-02-29")
+    expect(last.AddMonths(13).Text() == "2025-02-28")
+    expect(last.AddMonths(-2).Text() == "2023-11-30")
+    expect(last.AddMonths(-13).Text() == "2022-12-31")
+    const stamp = stamped(date.ParseRFC3339("2024-03-31T10:00:00+02:00"))
+    expect(stamp.AddMonths(-1).Text() == "2024-02-29T10:00:00+02:00")
+}
+
+test "RFC 3339 times that do not exist are refused" {
+    const wrong = [
+        "", "2026-12-25", "2026-02-29T00:00:00Z", "2026-13-01T00:00:00Z",
+        "2026-12-25T24:00:00Z", "2026-12-25T10:60:00Z",
+        "2026-12-25T10:00:60Z", "2026-12-25T10:00:00",
+        "2026-12-25T10:00:00.Z", "2026-12-25T10:00:00+0100",
+        "2026-12-25T10:00:00Z ", "26-12-25T10:00:00Z", "2026-00-10T00:00:00Z"
+    ]
+    for value in wrong {
+        match date.ParseRFC3339(value) {
+            Ok(stamp): panic("accepted " + value)
+            Err(reason): expect(reason != "")
+        }
+    }
+    const leap = stamped(date.ParseRFC3339("2016-12-31T23:59:60Z"))
+    expect(leap.Text() == "2017-01-01T00:00:00Z")
+    const fine = stamped(date.ParseRFC3339("2026-12-25t10:00:00.1234567891z"))
+    expect(fine.Text() == "2026-12-25T10:00:00.123456789Z")
+}
+
+test "mail dates allow what RFC 5322 allows" {
+    const short = stamped(date.ParseMail("5 Jan 2026 07:08 GMT"))
+    expect(short.Text() == "2026-01-05T07:08:00Z")
+    match date.ParseMail("Mon, 25 Dec 2026 07:08:00 +0000") {
+        Ok(stamp): fail(stamp.Unix)
+        Err(reason): expect(reason == "the date is another day of the week")
+    }
+}
+
+test "the clock of the machine is after this package was written" {
+    expect(date.Now().Unix > 1798000000)
+}
+
+fn byteAt(value String, at u64) u64 {
+    const byte = text.ByteAt(value, at) else { return 0 }
+    byte
+}
+
+fn slice(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else { return "" }
+    part
+}

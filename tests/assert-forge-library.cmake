@@ -167,6 +167,7 @@ lock
 fallback
 owners
 crowded
+rounds
 ")
 foreach(producer IN LISTS backends)
     foreach(consumer IN LISTS backends)

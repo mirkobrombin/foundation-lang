@@ -1,0 +1,210 @@
+package main
+
+import std.buffer
+import std.fs
+import std.uri
+
+fn read(value String) uri.Uri {
+    const out = uri.Parse(value) else reason {
+        panic(value + ": " + reason)
+    }
+    out
+}
+
+fn linked(base String, link String) String {
+    read(base).Resolve(read(link)).Text()
+}
+
+fn word(&from buffer.Reader) String {
+    var out = buffer.New()
+    while true {
+        const byte = from.Byte() else {
+            panic("cases are cut short")
+        }
+        if byte == 32 || byte == 10 return written(out)
+        out.Push(byte)
+    }
+    ""
+}
+
+fn checkQuery(source String, want String) void {
+    const query = uri.ParseQuery(source)
+    var out = ""
+    query.Each(fn(name String, value String) void capture(&out) {
+        if out != "" {
+            out += ","
+        }
+        out += buffer.FromText(name).Hex() + ":" +
+            buffer.FromText(value).Hex()
+    })
+    if out != want {
+        panic(source + " gave " + out)
+    }
+    expect(query.Text() == source)
+}
+
+test "links, addresses and queries are those of another reader" {
+    const file = fs.ReadBytesSync("uri/cases.txt", 1048576) else {
+        panic("cannot read the cases")
+    }
+    const all = buffer.FromBytes(file)
+    var from = buffer.Read($all)
+    var seen = 0
+    while from.Left() > 0 {
+        const kind = word(&from)
+        const first = word(&from)
+        const second = word(&from)
+        if kind == "link" {
+            const want = word(&from)
+            var got = ""
+            if second == "-" {
+                got = linked(first, "")
+            } else {
+                got = linked(first, second)
+            }
+            if got != want {
+                panic(first + " and " + second + ": " + got + " not " + want)
+            }
+        }
+        if kind == "address" {
+            const right = isHost(first)
+            if right != (second == "1") {
+                panic("wrong about " + first)
+            }
+        }
+        if kind == "query" {
+            checkQuery(first, second)
+        }
+        seen += 1
+    }
+    expect(seen == 3200)
+}
+
+test "the examples of the standard" {
+    const base = "http://a/b/c/d;p?q"
+    expect(linked(base, "g:h") == "g:h" && linked(base, "") == base)
+    expect(linked(base, "?y") == "http://a/b/c/d;p?y")
+    expect(linked(base, "g?y#s") == "http://a/b/c/g?y#s")
+    expect(linked(base, "#s") == "http://a/b/c/d;p?q#s")
+    expect(linked(base, "../../../g") == "http://a/g")
+    expect(linked(base, "/./g") == "http://a/g")
+    expect(linked(base, "..g") == "http://a/b/c/..g")
+    expect(linked(base, "g;x=1/../y") == "http://a/b/c/y")
+    expect(linked(base, "http:g") == "http:g")
+    const samples = [
+        "ftp://ftp.is.co.za/rfc/rfc1808.txt",
+        "http://www.ietf.org/rfc/rfc2396.txt",
+        "ldap://[2001:db8::7]/c=GB?objectClass?one",
+        "mailto:John.Doe@example.com",
+        "news:comp.infosystems.www.servers.unix", "tel:+1-816-555-1212",
+        "telnet://192.0.2.16:80/",
+        "urn:oasis:names:specification:docbook:dtd:xml:4.1.2"
+    ]
+    for sample in samples {
+        expect(read(sample).Text() == sample && read(sample).IsWhole())
+    }
+}
+
+fn portOf(value String) u64 {
+    const port = read(value).Port() else {
+        return 0
+    }
+    port
+}
+
+test "names and passwords are apart" {
+    const both = read("redis://a%3Ab:c%2540:d@h/0")
+    expect(both.Name() == "a:b" && both.Password() == "c%40:d")
+    const one = read("redis://me%40x@h")
+    expect(one.Name() == "me@x" && one.Password() == "")
+    const word = read("redis://:word@h")
+    expect(word.Name() == "" && word.Password() == "word")
+    expect(read("redis://h").Name() == "" && read("/a").Password() == "")
+}
+
+test "servers have usual ports" {
+    expect(portOf("redis://h") == 6379 && portOf("postgres://h") == 5432)
+    expect(portOf("amqps://h") == 5671 && portOf("ftp://h") == 21)
+    expect(portOf("ft://h") == 0 && portOf("nats://h:1") == 1)
+}
+
+test "parts are found" {
+    const whole = read("https://me%40x:p@Example.COM:8443/a%20b?q=1#top")
+    expect(whole.User() == "me@x:p" && whole.Host() == "example.com")
+    expect(portOf("https://a:8443") == 8443 && portOf("https://a") == 443)
+    expect(portOf("x://a") == 0 && portOf("ws://[::1]") == 80)
+    expect(portOf("ws://[::1]:99") == 99 && portOf("http://a:") == 80)
+    expect(read("x://[::1]:99").Host() == "::1")
+    expect(read("mailto:a@b").Host() == "" && read("/a").User() == "")
+    expect(!read("//a/b").IsWhole() && read("a/b:c").Scheme == "")
+    expect(read("/è?ü").Text() == "/%C3%A8?%C3%BC")
+    const wrong = [
+        "http://a b/", "http://a:b/", "http://a:123456/", "http://[1::2::3]/",
+        "http://[::1/", "http://é.it/", "/%2", "/%zz", "/a[1]", "1a:b",
+        "a\"b", "http://[1.2.3.4]/", "http://%C3%A9/", "/a\nb", ":a",
+        "http://[::ffff:01.2.3.4]/", "http://[@a/", "http://a@b@c/", "#a#b",
+        "#[a]"
+    ]
+    for value in wrong {
+        match uri.Parse(value) {
+            Ok(link): panic("took " + value)
+            Err(reason): expect(reason != "")
+        }
+    }
+}
+
+test "there is one normal way to write" {
+    const same = [
+        "HTTP://EXAMPLE.com:80/%7Ea/./b/../%c3%A9?%61",
+        "http://example.com/~a/%C3%A9?a"
+    ]
+    expect(read(same[0]).Normal().Text() == same[1])
+    expect(read(same[0]).Equal(read(same[1])))
+    expect(read("https://a").Normal().Text() == "https://a/")
+    expect(read("https://u%41@[2001:DB8::1]:444").Normal().Text() ==
+        "https://uA@[2001:db8::1]:444/")
+    // An escaped slash is not a slash.
+    expect(!read("http://a/b%2Fc").Equal(read("http://a/b/c")))
+}
+
+test "texts get escapes and lose them" {
+    expect(uri.Encode("a/b c%é", .Segment) == "a%2Fb%20c%25%C3%A9")
+    expect(uri.Encode("a/b?", .Path) == "a/b%3F")
+    expect(uri.Encode("a/b?&", .Fragment) == "a/b?&")
+    expect(uri.Encode("a&b=c", .Parameter) == "a%26b%3Dc")
+    const back = uri.Decode("a%2fb%20+%C3%A9") else {
+        panic("cannot decode")
+    }
+    expect(back == "a/b +é")
+    expect(uri.Decode("%C3").IsNone() && uri.Decode("%4").IsNone())
+    expect(uri.Decode("%g0").IsNone() && uri.DecodeBytes("%C3").IsSome())
+}
+
+fn valueOf(query uri.Query, name String) String {
+    const value = query.At(name) else {
+        return "none"
+    }
+    value
+}
+
+test "parameters are changed" {
+    var query = uri.ParseQuery("a=1&b=2&&a=3&c&d=%zz")
+    expect(query.Len() == 5 && valueOf(query, "a") == "1")
+    expect(valueOf(query, "c") == "" && valueOf(query, "x") == "none")
+    expect(valueOf(query, "d") == "%zz")
+    query.Set("a", "x y")
+    query.Remove("d")
+    expect(query.Text() == "b=2&c=&a=x+y")
+}
+
+fn written(out buffer.Buffer) String {
+    const value = out.Text() else { return "" }
+    value
+}
+
+fn isHost(address String) bool {
+    match uri.Parse("//[" + address + "]") {
+        Ok(link): true
+        Err(reason): false
+    }
+}

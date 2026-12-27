@@ -1,0 +1,65 @@
+import std.format
+import std.text
+
+struct State {
+    on bool
+    number i32
+    real f64
+    name Option<String>
+    wide u64
+}
+
+fn visitState(&state State, visit fn(&State) void) void { visit(&state) }
+
+/// The closure changes a name that the function returns, whatever its type is.
+fn read<T>(&state State, $fallback T, visit fn(State) T) T {
+    var result = fallback
+    visitState(&state, fn(&inner State) void capture(&result, visit) {
+        result = visit(inner)
+    })
+    result
+}
+
+fn named(value Option<String>) Option<String> {
+    match value {
+        Some(name): { return .Some(text.Copy(name)) }
+        None: { return .None }
+    }
+}
+
+fn count(find fn() i32) i32 { find() }
+
+/// Captured names read like the names that they come from.
+fn compared(value Option<String>, other String) i32 {
+    match value {
+        None: { return 0 }
+        Some(name): {
+            return count(fn() i32 capture(name, other) {
+                if name == other return 1
+                if name + "z" == "bz" return 2
+                return count(fn() i32 capture(name) {
+                        if name != "c" return 3
+                        return 4
+                    })
+            })
+        }
+    }
+}
+
+fn main() i32 {
+    var state = State { on = true number = 4 real = 2.5 name = .Some("kept") wide = 9 }
+    if read<bool>(&state, false, fn(found State) bool { found.on }) { print("on") }
+    print(format.I32(read<i32>(&state, 1, fn(found State) i32 { found.number })))
+    print(format.F64(read<f64>(&state, 1.0, fn(found State) f64 { found.real })))
+    print(format.U64(read<u64>(&state, 1, fn(found State) u64 { found.wide })))
+    const name = read<Option<String>>(&state, .None, fn(found State) Option<String> { named(found.name) })
+    match name {
+        Some(found): { print(found) }
+        None: { print("none") }
+    }
+    print(format.I32(compared(.Some("a"), "a")))
+    print(format.I32(compared(.Some("b"), "a")))
+    print(format.I32(compared(.Some("c"), "a")))
+    print(format.I32(compared(.Some("d"), "a")))
+    0
+}

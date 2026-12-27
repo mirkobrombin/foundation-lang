@@ -457,6 +457,15 @@ fn semanticParameterLocal(
     found
 }
 
+/// Whether a name lent to its function stands for the value that it reads.
+fn semanticLocalReadsTarget(&analyzer semanticAnalyzer, &source program, local u64) bool {
+    if semanticLocalReadBinding(&analyzer, local) return true
+    const parameter = semanticParameterLocal(&analyzer, local) else { return false }
+    const info = semanticFunctionParameterInfoAt(
+        &source, analyzer.state.currentFunction, parameter)
+    info.present && info.mode == .Read
+}
+
 fn semanticNameType(
     &analyzer semanticAnalyzer,
     &source program,
@@ -471,20 +480,7 @@ fn semanticNameType(
             setSemanticExpressionLocal(&analyzer, expression, local)
             var type = semanticLocalType(&analyzer, local)
             const borrows = type.kind == .View || type.kind == .Edit
-            var readTarget = semanticLocalReadBinding(&analyzer, local)
-            match semanticParameterLocal(&analyzer, local) {
-                None: {}
-                Some(parameter): {
-                    const info = semanticFunctionParameterInfoAt(
-                        &source,
-                        analyzer.state.currentFunction,
-                        parameter
-                    )
-                    if info.present && info.mode == .Read {
-                        readTarget = true
-                    }
-                }
-            }
+            const readTarget = semanticLocalReadsTarget(&analyzer, &source, local)
             if use == .Inspect && type.arguments.len() == 1 &&
                 (type.kind == .View || type.kind == .Edit) {
                 var target = semanticTypeArgument(&type, 0)
@@ -506,7 +502,8 @@ fn semanticNameType(
                 &analyzer.state.loanStates, local) == .Edit {
                 analyzer.diagnostics.reportError(
                     "FDN2073",
-                    "cannot inspect edited binding " + name.name,
+                    "cannot inspect edited binding " + name.name +
+                    ". Read it into a const first",
                     span
                 )
             }
@@ -1025,7 +1022,7 @@ fn isSemanticEditablePlace(
             expressionValue.Member(payload)
         }
         Index(payload): {
-            next = .Some(payload.base)
+            if !semanticSequenceReadOnly(&analyzer, payload.base) { next = .Some(payload.base) }
             expressionValue.Index(payload)
         }
         Integer(payload): expressionValue.Integer(payload)
@@ -1166,7 +1163,7 @@ fn analyzeSemanticExpression(
         Unary(payload): {
             var current = payload
             type = analyzeSemanticUnary(
-                &analyzer, &source, expression, &current, &expected, span)
+                &analyzer, &source, expression, &current, &expected, span, use)
             expressionValue.Unary(current)
         }
         Ownership(payload): {
@@ -1305,13 +1302,14 @@ fn analyzeSemanticArray(
     &expected semanticExpected,
     span sourceSpan
 ) semanticType {
+    const length = arrayLength(array.count, listLength(&array.elements))
     var expectedElement = invalidSemanticType()
     var hasExpectedElement = false
     if expected.present && expected.type.kind == .Array &&
         expected.type.arguments.len() == 1 {
         expectedElement = semanticTypeArgument(&expected.type, 0)
         hasExpectedElement = true
-        if expected.type.declaration != listLength(&array.elements) {
+        if expected.type.declaration != length {
             analyzer.diagnostics.reportError(
                 "FDN2082",
                 "array literal length does not match its type",
@@ -1319,7 +1317,6 @@ fn analyzeSemanticArray(
             )
         }
     }
-    const length = listLength(&array.elements)
     if length == 0 {
         if !hasExpectedElement {
             analyzer.diagnostics.reportError(
@@ -1393,6 +1390,14 @@ fn analyzeSemanticArray(
         )
         element = copySemanticType(&expectedElement)
     }
+    if optionU64Present(array.count) && element.kind != .Invalid &&
+        !isCopySemanticParameterType(&analyzer, &source, &element) {
+        analyzer.diagnostics.reportError(
+            "FDN2085",
+            "repeated array element must have a type that copies",
+            span
+        )
+    }
     var result = unarySemanticType(.Array, $element)
     result.declaration = length
     result
@@ -1430,6 +1435,16 @@ fn analyzeSemanticIndex(
         base.arguments.len() == 1 {
         base = semanticTypeArgument(&base, 0)
     }
+    if base.kind == .StructValue {
+        const editable = !semanticSequenceReadOnly(&analyzer, index.base) &&
+            isSemanticEditablePlace(&analyzer, &source, index.base)
+        if semanticSequenceAt(&analyzer, &base).IsSome() &&
+            !requireSemanticSequencePlace(&analyzer, &source, index.base, span) {
+            return invalidSemanticType()
+        }
+        base = openSemanticSequence(&analyzer, &source, index.base, &base, editable, span)
+        if base.kind == .Invalid return invalidSemanticType()
+    }
     if (base.kind != .Array && base.kind != .Slice) ||
         base.arguments.len() != 1 {
         analyzer.diagnostics.reportError(
@@ -1439,7 +1454,10 @@ fn analyzeSemanticIndex(
     var element = semanticTypeArgument(&base, 0)
     if use == .Consume && requiresSemanticDrop(&analyzer, &source, &element) {
         analyzer.diagnostics.reportError(
-            "FDN2083", "owned array element cannot move independently", span)
+            "FDN2083", "owned array element cannot move independently" +
+            if element.kind == .StringValue { ". Use std.text.Copy to keep a copy" } else {
+            ". Remove takes an element out of a list"
+        }, span)
     }
     element
 }

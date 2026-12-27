@@ -686,7 +686,7 @@ fn collectProjectInputs(
 
     var inputs = newArena<projectInputFile>()
     var seen = newArena<String>()
-    const manifest = discoverPackageManifest(input)
+    const manifest = projectManifest(input)
     const collected = match manifest {
         Some(manifestPath): {
             const sdk = packageSDKVersion()
@@ -961,8 +961,29 @@ fn appendProjectOptionPredicates(
     })
 }
 
+/// The manifest of the project that an input belongs to. The sources of an SDK that is stored
+/// inside of a project belong to the SDK.
+fn projectManifest(input String) Option<String> {
+    const found = discoverPackageManifest(input) else { return .None }
+    const directory = path.Parent(found)
+    if directory == path.Normalize(input) return .Some(found)
+    const library = sdkLibraryOf(sdkRootOf(input))
+    if projectSdkInside(library, projectSourceIdentity(input)) &&
+        !projectSdkInside(library, projectSourceIdentity(directory)) {
+        return .None
+    }
+    .Some(found)
+}
+
+/// Whether a path is a library directory of the SDK or in one.
+fn projectSdkInside(library sdkLibrary, identity String) bool {
+    if text.IsEmpty(library.standard) return false
+    identity == library.standard || identity == library.framework ||
+        projectSdkLibraryInput(library, identity)
+}
+
 fn projectInputIsDirectoryOrPackage(input String) bool {
-    match discoverPackageManifest(input) {
+    match projectManifest(input) {
         Some(value): {
             discard value
             true

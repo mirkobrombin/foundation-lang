@@ -53,6 +53,7 @@ methods parser {
         }
         self.expressionCalls += 1
         const result = self.parseConditional()
+        self.skipConversion()
         self.expressionCalls -= 1
         result
     }
@@ -391,7 +392,7 @@ methods parser {
         if !found {
             const bad = self.currentToken()
             self.diagnostics.reportError(
-                "FDN1023", "expected expression", bad.span)
+                "FDN1023", self.expressionProblem(bad), bad.span)
             if !self.atEnd() {
                 self.skip()
             }
@@ -547,11 +548,13 @@ methods parser {
                 self.skip()
             } else {
                 const field = self.advance()
-                discard self.expectToken(
-                    .Equal,
-                    "FDN1039",
-                    "expected = after struct literal field name"
-                )
+                if !self.skipValueMark() {
+                    discard self.expectToken(
+                        .Equal,
+                        "FDN1039",
+                        "expected = after struct literal field name"
+                    )
+                }
                 const value = self.parseExpression()
                 if self.matchToken(.Else) {
                     self.rejectResultElse("struct fields cannot use else. Unwrap the value first.")
@@ -572,6 +575,17 @@ methods parser {
     }
 
     fn finishMember(&self, base Option<u64>) parsedMember {
+        if self.skipRange() {
+            const span = self.previousSpan()
+            return parsedMember {
+                expression = self.addExpression(
+                    .Integer(integerExpression { magnitude = 0 negative = false }), span)
+                member = ""
+                typeArguments = collections.NewList<typeSyntax>()
+                invoked = false
+                span = span
+            }
+        }
         const member = self.expectToken(
             .Identifier, "FDN1051", "expected member name")
         var typeArguments = collections.NewList<typeSyntax>()
@@ -681,11 +695,28 @@ methods parser {
                 more = self.matchToken(.Comma)
             }
         }
+        var count Option<u64> = .None
+        if elements.Len() == 1 && self.matchToken(.Semicolon) {
+            count = .Some(self.parseArrayCount())
+        }
         discard self.expectToken(
             .RightBracket, "FDN1085", "expected ] after array literal")
         self.addExpression(.Array(arrayExpression {
             elements = reverseList($elements)
+            count = count
         }), start.span)
+    }
+
+    fn parseArrayCount(&self) u64 {
+        const token = self.expectToken(
+            .Integer, "FDN1086", "array repeat count must be an integer literal")
+        const parsed = parseUnsigned(text.Copy(token.text))
+        if parsed.valid && parsed.value != 0 && parsed.value <= 2147483647 {
+            return parsed.value
+        }
+        self.diagnostics.reportError(
+            "FDN1086", "array repeat count must be between 1 and 2147483647", token.span)
+        1
     }
 
     fn parseMatchExpression(&self, $start tokenSnapshot) u64 {
@@ -715,8 +746,10 @@ methods parser {
             if self.matchToken(.If) {
                 guard = .Some(self.parseExpression())
             }
-            discard self.expectToken(
-                .Colon, "FDN1059", "expected : after match pattern")
+            if !self.skipArmMark() {
+                discard self.expectToken(
+                    .Colon, "FDN1059", "expected : after match pattern")
+            }
             const parsed = self.parseMatchArm()
             arms.PushFront($matchArm {
                 wildcard = variant.text == "_"
@@ -858,7 +891,13 @@ methods parser {
             "FDN1175",
             "expected else after conditional expression branch"
         )
-        const elseValue = self.parseExpressionBlock()
+        const elseValue = if self.chainsConditions() {
+            const value = self.parseIfExpression(self.advance())
+            parsedValueBlock {
+                block = self.addBlock(collections.NewList<u64>(), start.span)
+                value = value
+            }
+        } else { self.parseExpressionBlock() }
         self.addExpression(.Conditional(conditionalExpression {
             condition = condition
             thenBlock = thenValue.block
@@ -1078,7 +1117,7 @@ methods parser {
         const first = self.peekToken(1)
         sameTokenKind(first.kind, .RightBrace) ||
             sameTokenKind(first.kind, .Identifier) &&
-            self.peekIs(2, .Equal)
+            (self.peekIs(2, .Equal) || self.peekIs(2, .Colon) && self.namesRecord())
     }
 }
 

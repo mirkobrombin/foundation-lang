@@ -1,0 +1,127 @@
+package main
+
+import std.array
+import std.format
+
+struct Pair {
+    first u64
+    second u64
+}
+
+fn fold(values [u64]) u64 {
+    var total u64 = 17
+    for value in values { total = (total ^ value) % 4294967291 * 31 + 7 }
+    total
+}
+
+fn foldShort(values [i32]) i64 {
+    var total i64 = 17
+    for value in values { total = (total * 31 + i64.From(value)) % 1000003 }
+    total
+}
+
+fn clear(&values [u64], from usize, count usize) void {
+    var i = from
+    while i < count {
+        values[i] = 0
+        i += 1
+    }
+}
+
+fn fill(&values [u64], value u64, from usize, count usize) void {
+    var i = from
+    while i < count {
+        values[i] = value + 3
+        i += 1
+    }
+}
+
+fn shift(&values [u64], distance usize, count usize) void {
+    var i usize = 0
+    while i < count {
+        values[i] = values[i + distance]
+        i += 1
+    }
+}
+
+/// The first words repeat, because every round reads what an earlier one wrote.
+fn smear(&values [u64], distance usize, count usize) void {
+    var i usize = 0
+    while i < count {
+        values[i + distance] = values[i]
+        i += 1
+    }
+}
+
+fn swap(&left [u64], &right [u64], count usize) void {
+    var i usize = 0
+    while i < count {
+        const held = left[i]
+        left[i] = right[i]
+        right[i] = held
+        i += 1
+    }
+}
+
+fn narrow(&target [i32], source [i32], value i32, count usize) void {
+    var i usize = 0
+    while i < count {
+        target[i] = source[i]
+        i += 1
+    }
+    while i < len(target) {
+        target[i] = value
+        i += 1
+    }
+}
+
+/// The index is a value too.
+fn count(&values [u64], until usize) void {
+    var i usize = 0
+    while i < until {
+        values[i] = u64.From(i)
+        i += 1
+    }
+}
+
+fn main() i32 {
+    var a [100]u64 = [0; 100]
+    var b [100]u64 = [0; 100]
+    var total u64 = 1
+    var n usize = 0
+    while n <= 60 {
+        count(&a, 100)
+        fill(&b, u64.From(n) * 1000000007, n / 3, n)
+        var distance usize = 0
+        while distance <= 40 {
+            shift(&a, distance, n)
+            smear(&b, distance, n)
+            distance += 1
+        }
+        swap(&a, &b, n)
+        clear(&b, n / 2, n)
+        total = total ^ fold(a) * 3 ^ fold(b)
+        if n % 10 == 0 { print(format.U64(total)) }
+        n += 1
+    }
+    var x [50]i32 = [-7; 50]
+    var y [50]i32 = [9; 50]
+    n = 0
+    while n < 50 {
+        x[n] = x[n] * 3 + 1
+        narrow(&y, x, -5, n)
+        n += 1
+    }
+    print(format.I64(foldShort(y)))
+    var pairs = array.New<Pair>()
+    while len(pairs) < 40 { pairs.Push(Pair { first = 1 second = 2 }) }
+    var i usize = 0
+    while i < len(pairs) {
+        pairs[i].second = 5
+        i += 1
+    }
+    var sum u64 = 0
+    for pair in pairs { sum += pair.first * 10 + pair.second }
+    print(format.U64(sum))
+    0
+}

@@ -1,0 +1,191 @@
+package std.unicode
+
+import std.text
+
+// One character of a text.
+struct Rune {
+    // The code point, or 65533 when the bytes there are not valid UTF-8.
+    Code u64
+    // The number of bytes that it takes, and 1 when they are not valid.
+    Width u64
+    Valid bool
+}
+
+fn broken() Rune {
+    Rune { Code = 65533 Width = 1 Valid = false }
+}
+
+fn byteAt(value String, index u64) u64 {
+    const code = text.ByteAt(value, index) else { return 0 }
+    code
+}
+
+fn continuation(value String, index u64) bool {
+    const code = byteAt(value, index)
+    code >= 128 && code < 192
+}
+
+// Reads a character of more than one byte, given its first byte.
+fn longRune(value String, offset u64, first u64) Rune {
+    var width u64 = 2
+    var code = first & 31
+    if first >= 224 {
+        width = 3
+        code = first & 15
+    }
+    if first >= 240 {
+        width = 4
+        code = first & 7
+    }
+    if offset + width > text.ByteLen(value) return broken()
+    var index u64 = 1
+    while index < width {
+        if !continuation(value, offset + index) return broken()
+        code = (code << 6) | (byteAt(value, offset + index) & 63)
+        index += 1
+    }
+    const short = (width == 3 && code < 2048) || (width == 4 && code < 65536)
+    const surrogate = code >= 55296 && code <= 57343
+    if short || surrogate || code > 1114111 return broken()
+    Rune { Code = code Width = width Valid = true }
+}
+
+// The character that starts at a byte offset. Past the end it has no width.
+fn At(value String, offset u64) Rune {
+    if offset >= text.ByteLen(value) {
+        return Rune { Code = 0 Width = 0 Valid = false }
+    }
+    const first = byteAt(value, offset)
+    if first < 128 return Rune { Code = first Width = 1 Valid = true }
+    if first < 194 || first > 244 return broken()
+    longRune(value, offset, first)
+}
+
+// The text of one character, or nothing for a number that is not one.
+fn FromCode(code u64) String {
+    var builder = text.NewBuilder()
+    const written = builder.WriteCodePoint(code) else { return "" }
+    discard written
+    const made = builder.Finish() else { return "" }
+    made
+}
+
+fn hexAt(table String, offset u64) u64 {
+    var value u64 = 0
+    var index u64 = 0
+    while index < 6 {
+        var digit = byteAt(table, offset + index)
+        if digit >= 97 {
+            digit -= 87
+        } else {
+            digit -= 48
+        }
+        value = (value << 4) | digit
+        index += 1
+    }
+    value
+}
+
+// Reports whether a code point lies in one of the ranges of a table: a
+// text of twelve hexadecimal digits for each range, six for its first code
+// point and six for its last, the ranges in rising order.
+fn inRanges(table String, code u64) bool {
+    var low u64 = 0
+    var high = text.ByteLen(table) / 12
+    while low < high {
+        const middle = low + (high - low) / 2
+        const first = hexAt(table, middle * 12)
+        const last = hexAt(table, middle * 12 + 6)
+        if code >= first && code <= last return true
+        if code < first {
+            high = middle
+        } else {
+            low = middle + 1
+        }
+    }
+    false
+}
+
+// Reports whether a code point is a control character.
+fn IsControl(code u64) bool {
+    code < 32 || (code >= 127 && code < 160)
+}
+
+// Reports whether a code point is a letter of any script.
+fn IsLetter(code u64) bool {
+    if code < 128 {
+        return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    }
+    inRanges(letterRanges(), code)
+}
+
+// Reports whether a code point is a decimal digit of any script.
+fn IsDigit(code u64) bool {
+    if code < 128 return code >= 48 && code <= 57
+    inRanges(digitRanges(), code)
+}
+
+// Reports whether a code point is a number of any kind: a decimal digit,
+// a letter that counts such as a Roman numeral, or another numeric sign
+// such as a fraction.
+fn IsNumber(code u64) bool {
+    if code < 128 return code >= 48 && code <= 57
+    inRanges(numberRanges(), code)
+}
+
+// Reports whether a code point prints: Unicode 17.0 assigns it, and it is not a control, a format
+// character or a surrogate. Spaces and private use characters print.
+fn IsPrintable(code u64) bool {
+    if code >= 32 && code < 127 return true
+    if code > 1114111 return false
+    !inRanges(unprintableRanges(), code)
+}
+
+// Reports whether a code point is a letter or a number.
+fn IsAlphanumeric(code u64) bool {
+    if code < 128 {
+        return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) ||
+            (code >= 97 && code <= 122)
+    }
+    inRanges(alphanumericRanges(), code)
+}
+
+// Reports whether a code point is white space in any script.
+fn IsSpace(code u64) bool {
+    if code < 128 return code == 32 || (code >= 9 && code <= 13)
+    inRanges(spaceRanges(), code)
+}
+
+// Drops the white space of any script from both ends.
+fn Trim(value String) String {
+    const size = text.ByteLen(value)
+    var start u64 = 0
+    var scanning = true
+    while scanning && start < size {
+        const rune = At(value, start)
+        scanning = rune.Valid && IsSpace(rune.Code)
+        if scanning {
+            start += rune.Width
+        }
+    }
+    var end = size
+    scanning = true
+    while scanning && end > start {
+        var from = end - 1
+        while from > start && continuation(value, from) && end - from < 4 {
+            from -= 1
+        }
+        const rune = At(value, from)
+        scanning = rune.Valid && from + rune.Width == end &&
+            IsSpace(rune.Code)
+        if scanning {
+            end = from
+        }
+    }
+    piece(value, start, end)
+}
+
+fn piece(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else { return "" }
+    part
+}

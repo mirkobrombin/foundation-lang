@@ -12,6 +12,7 @@ extern c fn parseU64RecordsNative(
 ) i32 as foundation_runtime_parse_u64_records
 extern c fn parseI64Native(value String, &result i64) i32 as foundation_runtime_parse_i64
 extern c fn parseF32Native(value String, &result f32) i32 as foundation_runtime_parse_f32
+extern c fn prefixNative(value String, &result f64) u64 as foundation_runtime_parse_f64_prefix
 extern c fn parseF64Native(value String, &result f64) i32 as foundation_runtime_parse_f64
 
 enum IntegerError {
@@ -82,11 +83,57 @@ fn F64(value String) Result<f64, FloatError> {
     .Err(floatError(status))
 }
 
+// The number at the start of a text.
+struct FloatPrefix {
+    Value f64
+    // The bytes that the number takes with the spaces before it, and 0 when there is none.
+    Length u64
+}
+
+// Reads the number at the start of a text and leaves what follows it. A number that is too large
+// is infinite.
+fn F64Prefix(value String) FloatPrefix {
+    var result f64 = 0.0
+    const length = prefixNative(value, &result)
+    FloatPrefix { Value = result Length = length }
+}
+
 fn U64(value String) Result<u64, IntegerError> {
     var result u64 = 0
     const status = parseU64Native(value, &result)
     if status == 0 return .Ok(result)
     .Err(integerError(status))
+}
+
+// Parses a number in a base from 2 to 36, with letters of either case after the digits. Another
+// base panics.
+fn U64Base(value String, base u32) Result<u64, IntegerError> {
+    if base < 2 || base > 36 { panic("number base must be from 2 to 36") }
+    const size = text.ByteLen(value)
+    if size == 0 return .Err(.Empty)
+    const width = u64.From(base)
+    const largest u64 = 18446744073709551615
+    var result u64 = 0
+    var index u64 = 0
+    var overflows = false
+    while index < size {
+        const digit = digitValue(value, index)
+        if digit >= width return .Err(.Invalid)
+        if result > (largest - digit) / width { overflows = true }
+        if !overflows { result = result * width + digit }
+        index += 1
+    }
+    if overflows return .Err(.Overflow)
+    .Ok(result)
+}
+
+// The value of a digit or a letter, and 36 for any other byte.
+fn digitValue(value String, index u64) u64 {
+    const code = text.ByteAt(value, index) else { return 36 }
+    if code >= 48 && code <= 57 return code - 48
+    if code >= 65 && code <= 90 return code - 55
+    if code >= 97 && code <= 122 return code - 87
+    36
 }
 
 // Parses up to eight unsigned decimal records separated by an ASCII non-digit byte.

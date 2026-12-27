@@ -279,8 +279,14 @@ fn nativeResolveSite(
         const external = if site.callable { callee.sharedImport } else {
             !callee.hasBody && !bridge
         }
+        if !site.callable && irUnfolds(&machine, &callee, site.function) {
+            const firFunctionCopy { original value } = copyFirFunction($callee)
+            callee = original
+            machine.twin = .Some(value)
+        }
         const ok = nativeReachTarget(
             &machine, &program, &callee, &target, site, external, bridge, input)
+        machine.twin = .None
         const recovered = ok || nativeRejectFunction(&machine, &callee)
         program.functions.restore(site.function, $callee)
         target.rejected = !ok

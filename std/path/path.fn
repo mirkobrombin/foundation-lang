@@ -327,6 +327,15 @@ fn Normalize(value String) String {
     result
 }
 
+// Reports whether a path stays below the directory that it is read from: it is not empty, it does
+// not start at a root or a volume, and its .. segments never leave that directory. It reads the text
+// only, so a symbolic link can still lead elsewhere.
+fn IsLocal(value String) bool {
+    if text.IsEmpty(value) || rootLength(value) > 0 || volumeLength(value) > 0 return false
+    const plain = Normalize(value)
+    plain != ".." && !text.StartsWith(plain, ".." + SeparatorFor(value))
+}
+
 fn Parent(value String) String {
     const normalized = Normalize(value)
     const root = rootLength(normalized)

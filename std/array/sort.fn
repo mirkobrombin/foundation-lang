@@ -1,0 +1,89 @@
+package std.array
+
+import std.memory
+
+// Puts values in ascending order. Values that compare equal keep their order. The comparison
+// returns a negative number, zero, or a positive number.
+fn Sort<T>(&values [T], compare fn(T, T) i32) void {
+    const count = len(values)
+    const width usize = 16
+    var start usize = 0
+    while start < count {
+        const end = if count - start > width { start + width } else { count }
+        sortRun(&values, start, end, compare)
+        start = end
+    }
+    if count <= width return
+    const size = count * sizeOf<T>()
+    // SAFETY: allocation: the block holds count values, is empty before and after every merge,
+    // and is released with the size it was given.
+    unsafe {
+        const block = memory.Allocate(size)
+        if isNull(block) { panic("out of memory") }
+        var run = width
+        while run < count {
+            var low usize = 0
+            while count - low > run {
+                const middle = low + run
+                const high = if count - middle > run { middle + run } else { count }
+                if compare(values[middle - 1], values[middle]) > 0 {
+                    mergeRuns(values.pointer, pointerCast<*T>(block), low, middle, high, compare)
+                }
+                low = high
+            }
+            run *= 2
+        }
+        memory.Release(block, size)
+    }
+}
+
+// Sorts a short part by insertion.
+fn sortRun<T>(&values [T], start usize, end usize, compare fn(T, T) i32) void {
+    var next = start + 1
+    while next < end {
+        var slot = next
+        while slot > start && compare(values[slot - 1], values[slot]) > 0 {
+            // SAFETY: bounds: both slots are inside the slice and differ.
+            unsafe {
+                const held = moveFrom(values.pointer + slot)
+                moveInto(values.pointer + slot, moveFrom(values.pointer + (slot - 1)))
+                moveInto(values.pointer + (slot - 1), $held)
+            }
+            slot -= 1
+        }
+        next += 1
+    }
+}
+
+// Merges two sorted neighbours. The first one waits in the spare block.
+fn mergeRuns<T>(
+    items *T,
+    spare *T,
+    low usize,
+    middle usize,
+    high usize,
+    compare fn(T, T) i32
+) void {
+    const kept = middle - low
+    var left usize = 0
+    var right = middle
+    var slot = low
+    // SAFETY: bounds: the merge fills one slot for each value that it takes, so a slot is always
+    // empty when a value moves into it.
+    unsafe {
+        copyMemory(pointerCast<*void>(spare), pointerCast<*void>(items + low),
+            kept * sizeOf<T>())
+        while left < kept && right < high {
+            if compare(*(spare + left), *(items + right)) <= 0 {
+                moveInto(items + slot, moveFrom(spare + left))
+                left += 1
+            } else {
+                moveInto(items + slot, moveFrom(items + right))
+                right += 1
+            }
+            slot += 1
+        }
+        copyMemory(pointerCast<*void>(items + slot), pointerCast<*void>(spare + left),
+            (kept - left) * sizeOf<T>())
+    }
+}

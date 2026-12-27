@@ -1,0 +1,153 @@
+package std.ip
+
+import std.buffer
+
+// Reads an address such as `192.0.2.1`, `2001:db8::1` or `::ffff:192.0.2.1`.
+// Zeros at the start of a part of IPv4 are refused, for some programs take them
+// for octal numbers. Names of interfaces, such as `%eth0`, are refused too.
+fn Parse(value String) Option<Address> {
+    const data = buffer.FromText(value)
+    if data.Len() > 45 return .None
+    if data.Find(58, 0).IsNone() {
+        const number = parseFour(data, 0) else {
+            return .None
+        }
+        return .Some(FromFour(number))
+    }
+    parseSix(data)
+}
+
+fn parseFour(data buffer.Buffer, from usize) Option<u64> {
+    var out u64 = 0
+    var part u64 = 0
+    var digits = 0
+    var dots = 0
+    var at = from
+    while at < data.Len() {
+        const code = data.At(at)
+        at += 1
+        if code == 46 {
+            if digits == 0 || dots == 3 return .None
+            out = out * 256 + part
+            part = 0
+            digits = 0
+            dots += 1
+            continue
+        }
+        if code < 48 || code > 57 || (digits > 0 && part == 0) return .None
+        part = part * 10 + code - 48
+        digits += 1
+        if part > 255 return .None
+    }
+    if dots != 3 || digits == 0 return .None
+    .Some(out * 256 + part)
+}
+
+fn digitOf(code u64) u64 {
+    if code >= 48 && code <= 57 return code - 48
+    const small = code | 32
+    if small >= 97 && small <= 102 return small - 87
+    16
+}
+
+// The groups of an address of IPv6 while it is read.
+struct groups {
+    high u64
+    low u64
+    count u64
+    // Holds how many groups are before the gap, or 9 without one.
+    gap u64
+
+    fn push(&self, group u64) void {
+        self.high = ((self.high & 0xFFFFFFFFFFFF) << 16) | (self.low >> 48)
+        self.low = ((self.low & 0xFFFFFFFFFFFF) << 16) | group
+        self.count += 1
+    }
+
+    // Goes past the colon after a group. A second one is the gap.
+    fn colon(&self, data buffer.Buffer, end usize) Option<usize> {
+        if end == data.Len() return .Some(end)
+        const next = end + 1
+        if data.At(end) != 58 || next == data.Len() return .None
+        if data.At(next) != 58 return .Some(next)
+        if self.gap < 9 return .None
+        self.gap = self.count
+        .Some(next + 1)
+    }
+
+    // Moves the groups after the gap to the end.
+    fn whole(self) Option<Address> {
+        if self.gap > 8 {
+            if self.count != 8 return .None
+            return .Some(FromSix(self.high, self.low))
+        }
+        if self.count > 7 return .None
+        const after = self.count - self.gap
+        var out = groups { high = 0 low = 0 count = 0 gap = 9 }
+        var at u64 = 0
+        while at < 8 {
+            var group u64 = 0
+            if at < self.gap {
+                group = self.group(self.count - 1 - at)
+            }
+            if at >= 8 - after {
+                group = self.group(7 - at)
+            }
+            out.push(group)
+            at += 1
+        }
+        .Some(FromSix(out.high, out.low))
+    }
+
+    // Returns a group counted from the last one.
+    fn group(self, back u64) u64 {
+        const half = self.low if back < 4 else self.high
+        (half >> (back % 4 * 16)) & 0xFFFF
+    }
+}
+
+fn parseSix(data buffer.Buffer) Option<Address> {
+    var out = groups { high = 0 low = 0 count = 0 gap = 9 }
+    var at usize = 0
+    if data.Len() > 1 && data.Big(0, 2) == 0x3A3A {
+        out.gap = 0
+        at = 2
+    }
+    while at < data.Len() {
+        const end = groupEnd(data, at)
+        if end < data.Len() && data.At(end) == 46 {
+            const number = parseFour(data, at) else {
+                return .None
+            }
+            if out.count > 6 return .None
+            out.push(number >> 16)
+            out.push(number & 0xFFFF)
+            break
+        }
+        if end == at || end - at > 4 || out.count == 8 return .None
+        out.push(groupIn(data, at, end))
+        const next = out.colon(data, end) else {
+            return .None
+        }
+        at = next
+    }
+    out.whole()
+}
+
+fn groupEnd(data buffer.Buffer, from usize) usize {
+    var at = from
+    while at < data.Len() && digitOf(data.At(at)) < 16 {
+        at += 1
+    }
+    at
+}
+
+fn groupIn(data buffer.Buffer, from usize, end usize) u64 {
+    var out u64 = 0
+    var at = from
+    while at < end {
+        out = out * 16 + digitOf(data.At(at))
+        at += 1
+    }
+    out
+}

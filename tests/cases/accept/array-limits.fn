@@ -1,0 +1,102 @@
+package main
+
+import std.format
+
+struct Step {
+    at usize
+    back usize
+}
+
+/// Both ends of the walk stay below the length once the right one was checked.
+fn turn(values [12]usize) u64 {
+    var work = values
+    var turns u64 = 0
+    while work[0] != 0 {
+        var left usize = 0
+        var right = work[0]
+        while left < right {
+            const value = work[left]
+            work[left] = work[right]
+            work[right] = value
+            left += 1
+            right -= 1
+        }
+        turns += 1
+    }
+    turns
+}
+
+fn down(values [7]u64, from usize) u64 {
+    var total u64 = 0
+    var at = from
+    while at > 0 {
+        total = total * 3 + values[at]
+        at -= 1
+    }
+    total + values[at]
+}
+
+fn halves(values [100]u64, from usize) u64 {
+    var total u64 = 0
+    var at = from
+    while at > 0 {
+        total = total * 5 + values[at]
+        at = at >> 1
+    }
+    total
+}
+
+/// The sum can leave the array, so its test has to stay.
+fn hop(values [7]u64, steps [Step]) u64 {
+    var total u64 = 0
+    var at usize = 0
+    for step in steps {
+        total += values[at]
+        at = at + step.at - step.back
+    }
+    total + values[at]
+}
+
+fn masked(values [6]u64, seed u64) u64 {
+    var total u64 = 0
+    var word = seed
+    while word != 0 {
+        total = total * 7 + values[usize.From(word & 5)]
+        word = word >> 3
+    }
+    total
+}
+
+fn main(args [String]) i32 {
+    print(format.U64(turn([4, 9, 11, 2, 7, 1, 10, 3, 6, 5, 8, 0])))
+    const seven [7]u64 = [3, 1, 4, 1, 5, 9, 2]
+    var i usize = 0
+    while i < 7 {
+        print(format.U64(down(seven, i)))
+        i += 1
+    }
+    var hundred [100]u64 = [0; 100]
+    i = 0
+    while i < 100 {
+        hundred[i] = u64.From(i * i)
+        i += 1
+    }
+    print(format.U64(halves(hundred, 99)))
+    print(format.U64(masked([1, 2, 3, 4, 5, 6], 987654321)))
+    const steps [4]Step = [
+        Step { at = 6 back = 0 },
+        Step { at = 0 back = 4 },
+        Step { at = 9 back = 6 },
+        Step { at = 0 back = 5 }
+    ]
+    print(format.U64(hop(seven, steps)))
+    if len(args) == 0 return 0
+    if args[0] == "down" { print(format.U64(down(seven, 7))) }
+    if args[0] == "turn" { print(format.U64(turn([12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))) }
+    if args[0] == "halves" { print(format.U64(halves(hundred, 100))) }
+    if args[0] == "hop" {
+        const far [2]Step = [Step { at = 6 back = 0 }, Step { at = 1 back = 0 }]
+        print(format.U64(hop(seven, far)))
+    }
+    0
+}

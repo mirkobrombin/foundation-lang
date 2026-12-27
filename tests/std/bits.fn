@@ -1,0 +1,81 @@
+package main
+
+import std.bits
+import std.fs
+import std.text
+
+fn numberAt(value String, start u64) u64 {
+    var out u64 = 0
+    var at u64 = 0
+    while at < 16 {
+        const code = text.ByteAt(value, start + at) else {
+            panic("line is too short")
+        }
+        out = out * 16 + (code - 48 if code < 58 else code - 87)
+        at += 1
+    }
+    out
+}
+
+test "every operation gives what whole numbers of any size give" {
+    const all = fs.ReadTextSync("bits/numbers.txt", 4194304) else {
+        panic("cannot read the numbers")
+    }
+    var start u64 = 0
+    var seen = 0
+    while start < text.ByteLen(all) {
+        var row [16]u64 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        var column u64 = 0
+        while column < 16 {
+            row[usize.From(column)] = numberAt(all, start + column * 16)
+            column += 1
+        }
+        const a = row[0]
+        const b = row[1]
+        expect(bits.Add(a, b) == row[2] && bits.Sub(a, b) == row[3])
+        expect(bits.Mul(a, b) == row[4])
+        const wide = bits.MulWide(a, b)
+        expect(wide.Low == row[4] && wide.High == row[5])
+        expect(bits.Left(a, b) == row[6] && bits.Right(a, b) == row[7])
+        expect(bits.Ones(a) == row[8] && bits.LeadingZeros(a) == row[9])
+        expect(bits.TrailingZeros(a) == row[10])
+        expect(bits.Swap(a) == row[11] && bits.Reverse(a) == row[12])
+        if b > 0 {
+            const division = bits.DivWide(row[13], a, b)
+            expect(division.Quotient == row[14] && division.Rest == row[15])
+        }
+        start += 257
+        seen += 1
+    }
+    expect(seen == 3100)
+}
+
+test "numbers of 32 bits stay in them" {
+    expect(bits.Add32(0xFFFFFFFF, 2) == 1)
+    expect(bits.Mul32(0xFFFFFFFF, 0xFFFFFFFF) == 1)
+    expect(bits.Left32(0x80000001, 1) == 3 && bits.Right32(3, 1) == 0x80000001)
+    expect(bits.Left32(0x12345678, 0) == 0x12345678)
+    expect(bits.Right32(0x12345678, 32) == 0x12345678)
+    expect(bits.Left32(0x12345678, 8) == 0x34567812)
+}
+
+test "logarithms are near enough" {
+    expect(bits.Log2(0) == 0 && bits.Log2(1) == 0 && bits.Log2(2) == 256)
+    expect(bits.Log2(18446744073709551615) == 16383)
+    // The right values are 405.8, 594.4, 1700.8 and 10205.0.
+    const three = bits.Log2(3)
+    const five = bits.Log2(5)
+    const hundred = bits.Log2(100)
+    const trillion = bits.Log2(1000000000000)
+    expect(three > 402 && three < 409 && five > 591 && five < 598)
+    expect(hundred > 1697 && hundred < 1704)
+    expect(trillion > 10201 && trillion < 10208)
+    var value u64 = 1
+    var last u64 = 0
+    while value < 5000 {
+        const next = bits.Log2(value)
+        expect(next >= last)
+        last = next
+        value += 1
+    }
+}

@@ -1048,6 +1048,17 @@ fn llvmEmitRawMemory(
             llvmOrderedArgument(&call, &values, 1) + ", ptr " + first)
         return ""
     }
+    if match call.kind { MoveFrom: true _: false } {
+        const taken = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, taken + " = load " +
+            llvmTypeName(&program, &valueType) + ", ptr " + first)
+        return taken
+    }
+    if match call.kind { MoveInto: true _: false } {
+        var moved = semanticTypeArenaAt(&types, 1)
+        llvmStore(&program, &builder, &state, &moved, llvmOrderedArgument(&call, &values, 1), first)
+        return ""
+    }
     match firMemoryTransferFor(&call) {
         Some(plan): {
             const length = llvmOrderedArgument(&call, &values, 2)

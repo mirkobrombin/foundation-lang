@@ -108,7 +108,14 @@ fn piiRenderExpression(
         Array(payload): {
             var current = payload
             rendered = "[" + piiRenderExpressionList(
-                &source, &current.elements, depth) + "]"
+                &source, &current.elements, depth)
+            match current.count {
+                None: {}
+                Some(count): {
+                    rendered += "; " + format.U64(count)
+                }
+            }
+            rendered += "]"
             expressionValue.Array(current)
         }
         Unary(payload): {

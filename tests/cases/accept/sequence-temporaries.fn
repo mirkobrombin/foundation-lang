@@ -1,0 +1,59 @@
+package main
+
+import std.array
+import std.format
+
+struct box {
+    items array.Array<String>
+    tag i32
+}
+
+fn make(tag String, count i32) array.Array<String> {
+    var out = array.New<String>()
+    var index i32 = 0
+    while index < count {
+        out.Push(tag + format.I32(index))
+        index += 1
+    }
+    out
+}
+
+fn makeBox(tag String) box {
+    box { items = make(tag, 2) tag = 1 }
+}
+
+fn joined(parts [String], extra String) String {
+    var out = ""
+    for part in parts { out += part + extra }
+    out
+}
+
+fn early(limit i32) String {
+    for part in make("e", 5) {
+        if len(part) > 1 && limit > 0 return part + "!"
+    }
+    "none"
+}
+
+fn main() i32 {
+    print(joined(make("a", 3), "," + ""))
+    print(format.Usize(len(make("b", 4))))
+    if !make("c", 0) { print("empty") }
+    for part in make("d", 3) {
+        if part == "d1" continue
+        print(part)
+    }
+    for part in make("f", 3) {
+        if part == "f1" break
+        print(part)
+    }
+    print(early(1) + early(0))
+    print(joined(makeBox("g").items, ";"))
+    for part in makeBox("h").items { print(part) }
+    var round i32 = 0
+    while round < 3 {
+        print(joined(make("r", round), ".") + format.Usize(len(make("s", round))))
+        round += 1
+    }
+    0
+}

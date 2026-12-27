@@ -426,6 +426,20 @@ fn semanticStructFieldType(
     result
 }
 
+/// The type of a field once the type arguments are known. A function in the field takes a small
+/// argument by value, as a function declared with that type does.
+fn semanticConcreteFieldType(
+    &analyzer semanticAnalyzer,
+    &source program,
+    type u64,
+    field u64,
+    &arguments arena<semanticType>
+) semanticType {
+    const value = semanticStructFieldType(&analyzer, type, field, &arguments)
+    if arguments.len() == 0 return value
+    normalizeSubstitutedSemanticType(&analyzer, &source, $value)
+}
+
 fn setSemanticExpressionField(
     &analyzer semanticAnalyzer,
     expression u64,
@@ -575,8 +589,8 @@ fn analyzeSemanticStruct(
                     }
                     var expected = absentSemanticType()
                     if complete {
-                        var fieldType = semanticStructFieldType(
-                            &analyzer, type, field, &knownArguments)
+                        var fieldType = semanticConcreteFieldType(
+                            &analyzer, &source, type, field, &knownArguments)
                         expected = expectedSemanticType(&fieldType)
                     }
                     var actual = analyzeSemanticExpression(
@@ -655,8 +669,8 @@ fn analyzeSemanticStruct(
             None: panic("struct initializer type slot is empty")
             Some(value): value
         }
-        var expected = semanticStructFieldType(
-            &analyzer, type, targetField, &result.arguments)
+        var expected = semanticConcreteFieldType(
+            &analyzer, &source, type, targetField, &result.arguments)
         requireSameSemanticType(
             &analyzer,
             &source,
@@ -1035,8 +1049,8 @@ fn analyzeSemanticMember(
             "FDN2504", "reading union field " + member.member + " requires an unsafe block", span)
     }
     setSemanticExpressionField(&analyzer, expression, field)
-    var result = semanticStructFieldType(
-        &analyzer, base.declaration, field, &base.arguments)
+    var result = semanticConcreteFieldType(
+        &analyzer, &source, base.declaration, field, &base.arguments)
     if requiresSemanticDrop(&analyzer, &source, &result) {
         if use == .Consume {
             analyzer.diagnostics.reportError(
@@ -1381,7 +1395,9 @@ fn analyzeSemanticMethod(
     }
     if !foundOwner {
         analyzer.diagnostics.reportError(
-            "FDN2050", "method call requires a struct, enum, or contract", span)
+            "FDN2050", "method call requires a struct, enum, or contract" + if base.kind == .Array {
+            ". A list that grows is std.array.New<T>()"
+        } else { "" }, span)
         return invalidSemanticType()
     }
     const function = match findSemanticMethod(

@@ -269,6 +269,10 @@ fn jsStorageRuntime() String {
         "    }\n" +
         "    return copy;\n" +
         "}\n" +
+        "function fdnRepeat(value, count) {\n" +
+        "    const first = value[1];\n" +
+        "    for (let i = 2; i <= count; ++i) value[i] = Array.isArray(first) ? fdnClone(first) : first;\n" +
+        "}\n" +
         "function fdnFieldRef(value, index) {\n" +
         "    return { get value() { return value[index]; }, set value(next) { value[index] = next; } };\n" +
         "}\n" +
@@ -455,17 +459,20 @@ fn jsArrayLiteral(
     &state jsEmitter,
     &program firProgram,
     &function firFunction,
-    &values wordTable,
+    &literal firArrayExpression,
     &type semanticType
 ) String {
     const layout = jsLayout(&state, &program, &type)
     const result = jsNextTemporary(&state)
     var code = "(" + result + " = fdnAcquire(" + layout + "), "
     var index u64 = 0
-    while index < values.len() {
-        const rendered = jsTransferExpression(&state, &program, &function, goU64At(&values, index))
+    while index < literal.elements.len() {
+        const rendered = jsTransferExpression(&state, &program, &function, goU64At(&literal.elements, index))
         code += result + "[" + format.U64(index + 1) + "] = " + rendered + ", "
         index += 1
+    }
+    if literal.repeated {
+        code += "fdnRepeat(" + result + ", " + format.U64(type.declaration) + "), "
     }
     code + result + ")"
 }

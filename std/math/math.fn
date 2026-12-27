@@ -1,0 +1,349 @@
+package std.math
+
+extern c fn sinNative(value f64) f64 as sin
+extern c fn cosNative(value f64) f64 as cos
+extern c fn tanNative(value f64) f64 as tan
+extern c fn asinNative(value f64) f64 as asin
+extern c fn acosNative(value f64) f64 as acos
+extern c fn atanNative(value f64) f64 as atan
+extern c fn sinhNative(value f64) f64 as sinh
+extern c fn coshNative(value f64) f64 as cosh
+extern c fn tanhNative(value f64) f64 as tanh
+extern c fn asinhNative(value f64) f64 as asinh
+extern c fn acoshNative(value f64) f64 as acosh
+extern c fn atanhNative(value f64) f64 as atanh
+extern c fn exp2Native(value f64) f64 as exp2
+extern c fn expLess1Native(value f64) f64 as expm1
+extern c fn log2Native(value f64) f64 as log2
+extern c fn log10Native(value f64) f64 as log10
+extern c fn log1PlusNative(value f64) f64 as log1p
+extern c fn cbrtNative(value f64) f64 as cbrt
+extern c fn gammaNative(value f64) f64 as tgamma
+extern c fn erfNative(value f64) f64 as erf
+extern c fn erfcNative(value f64) f64 as erfc
+extern c fn sqrtNative(value f64) f64 as sqrt
+extern c fn fabsNative(value f64) f64 as fabs
+extern c fn floorNative(value f64) f64 as floor
+extern c fn ceilNative(value f64) f64 as ceil
+extern c fn truncNative(value f64) f64 as trunc
+extern c fn roundNative(value f64) f64 as round
+extern c fn expNative(value f64) f64 as exp
+extern c fn logNative(value f64) f64 as log
+extern c fn atan2Native(y f64, x f64) f64 as atan2
+extern c fn powNative(base f64, power f64) f64 as pow
+extern c fn hypotNative(left f64, right f64) f64 as hypot
+extern c fn modNative(value f64, by f64) f64 as fmod
+extern c fn nextNative(value f64, towards f64) f64 as nextafter
+extern c fn mulAddNative(left f64, right f64, add f64) f64 as fma
+extern c fn toI64Native(value f64) i64 as foundation_runtime_f64_to_i64
+extern c fn fromI64Native(value i64) f64 as foundation_runtime_f64_from_i64
+extern c fn fromU64Native(value u64) f64 as foundation_runtime_f64_from_u64
+
+// The plain function writes the sign to a global, which threads would share.
+@target(linux)
+extern c fn logGammaNative(value f64, &sign i32) f64 as lgamma_r
+
+@target(macos)
+extern c fn logGammaNative(value f64, &sign i32) f64 as lgamma_r
+
+@target(freebsd)
+extern c fn logGammaNative(value f64, &sign i32) f64 as lgamma_r
+
+@target(windows)
+extern c fn logGammaPlain(value f64) f64 as lgamma
+
+@target(windows)
+fn logGammaNative(value f64, &sign i32) f64 {
+    logGammaPlain(value)
+}
+
+@target(freestanding)
+extern c fn logGammaPlain(value f64) f64 as lgamma
+
+@target(freestanding)
+fn logGammaNative(value f64, &sign i32) f64 {
+    logGammaPlain(value)
+}
+
+// Returns the ratio of a circle's circumference to its diameter.
+fn Pi() f64 {
+    3.141592653589793
+}
+
+// Returns a whole turn in radians, twice `Pi`.
+fn Tau() f64 {
+    6.283185307179586
+}
+
+// Returns the base of the natural logarithm.
+fn E() f64 {
+    2.718281828459045
+}
+
+// Turns degrees into radians.
+fn Radians(degrees f64) f64 {
+    degrees * (Pi() / 180.0)
+}
+
+// Turns radians into degrees.
+fn Degrees(radians f64) f64 {
+    radians * (180.0 / Pi())
+}
+
+// Returns a number without its sign.
+fn Abs(value f64) f64 {
+    fabsNative(value)
+}
+
+// Returns the smaller of two numbers.
+fn Min(left f64, right f64) f64 {
+    if right < left return right
+    left
+}
+
+// Returns the larger of two numbers.
+fn Max(left f64, right f64) f64 {
+    if right > left return right
+    left
+}
+
+// Returns a number kept between two bounds.
+fn Clamp(value f64, low f64, high f64) f64 {
+    Max(low, Min(high, value))
+}
+
+// Returns the nearest whole number. A half goes away from zero.
+fn Round(value f64) f64 {
+    roundNative(value)
+}
+
+// Returns the largest whole number that is not above the value.
+fn Floor(value f64) f64 {
+    floorNative(value)
+}
+
+// Returns the smallest whole number that is not below the value.
+fn Ceil(value f64) f64 {
+    ceilNative(value)
+}
+
+// Drops what follows the point.
+fn Trunc(value f64) f64 {
+    truncNative(value)
+}
+
+// Returns the square root. Not a number below 0.
+fn Sqrt(value f64) f64 {
+    sqrtNative(value)
+}
+
+// Returns e raised to a power.
+fn Exp(value f64) f64 {
+    expNative(value)
+}
+
+// Returns the natural logarithm: negative infinity for 0, and not a number below 0.
+fn Log(value f64) f64 {
+    logNative(value)
+}
+
+// Returns the whole part of a number. One that does not fit gives the nearest that does, and what
+// is not a number gives 0.
+fn ToI64(value f64) i64 {
+    toI64Native(value)
+}
+
+// Returns the nearest binary64 number, which is the same one up to 2 to the 53rd.
+fn FromI64(value i64) f64 {
+    fromI64Native(value)
+}
+
+// Returns the nearest binary64 number, which is the same one up to 2 to the 53rd.
+fn FromU64(value u64) f64 {
+    fromU64Native(value)
+}
+
+// Returns the bits of a number as IEEE 754 binary64 lays them out.
+fn Bits(value f64) u64 {
+    var held = value
+    // SAFETY: lifetime: both types have eight bytes and any bits are valid for them.
+    unsafe { return *pointerCast<*u64>(addressOf(held)) }
+}
+
+// Returns the number that these IEEE 754 binary64 bits stand for.
+fn FromBits(bits u64) f64 {
+    var held = bits
+    // SAFETY: lifetime: both types have eight bytes and any bits are valid for them.
+    unsafe { return *pointerCast<*f64>(addressOf(held)) }
+}
+
+fn IsNaN(value f64) bool {
+    value != value
+}
+
+fn IsFinite(value f64) bool {
+    value - value == 0.0
+}
+
+// Returns the sine of an angle in radians.
+fn Sin(value f64) f64 {
+    sinNative(value)
+}
+
+// Returns the cosine of an angle in radians.
+fn Cos(value f64) f64 {
+    cosNative(value)
+}
+
+// Returns the tangent of an angle in radians.
+fn Tan(value f64) f64 {
+    tanNative(value)
+}
+
+// Returns the angle with this sine, from minus to plus a quarter turn. Not a
+// number outside -1 to 1.
+fn Asin(value f64) f64 {
+    asinNative(value)
+}
+
+// Returns the angle with this cosine, from 0 to half a turn. Not a number
+// outside -1 to 1.
+fn Acos(value f64) f64 {
+    acosNative(value)
+}
+
+// Returns the angle with this tangent, from minus to plus a quarter turn.
+fn Atan(value f64) f64 {
+    atanNative(value)
+}
+
+// Returns the hyperbolic sine.
+fn Sinh(value f64) f64 {
+    sinhNative(value)
+}
+
+// Returns the hyperbolic cosine.
+fn Cosh(value f64) f64 {
+    coshNative(value)
+}
+
+// Returns the hyperbolic tangent.
+fn Tanh(value f64) f64 {
+    tanhNative(value)
+}
+
+// Returns the number with this hyperbolic sine.
+fn Asinh(value f64) f64 {
+    asinhNative(value)
+}
+
+// Returns the number with this hyperbolic cosine. Not a number below 1.
+fn Acosh(value f64) f64 {
+    acoshNative(value)
+}
+
+// Returns the number with this hyperbolic tangent. Infinite for -1 and 1, and
+// not a number beyond them.
+fn Atanh(value f64) f64 {
+    atanhNative(value)
+}
+
+// Returns 2 raised to a power.
+fn Exp2(value f64) f64 {
+    exp2Native(value)
+}
+
+// Returns e raised to a power, less 1. It stays exact for powers near 0, where
+// the subtraction would lose the digits.
+fn ExpM1(value f64) f64 {
+    expLess1Native(value)
+}
+
+// Returns the logarithm to base 2: negative infinity for 0, and not a number
+// below 0.
+fn Log2(value f64) f64 {
+    log2Native(value)
+}
+
+// Returns the logarithm to base 10: negative infinity for 0, and not a number
+// below 0.
+fn Log10(value f64) f64 {
+    log10Native(value)
+}
+
+// Returns the natural logarithm of 1 plus a number. It stays exact for numbers
+// near 0, where the sum would lose the digits.
+fn Log1P(value f64) f64 {
+    log1PlusNative(value)
+}
+
+// Returns the cube root, which numbers below 0 have too.
+fn Cbrt(value f64) f64 {
+    const root = cbrtNative(value)
+    const size = Abs(value)
+    if !(size > 1e-290 && size < 1e300) return root
+    // The C library may miss the last place even for whole roots. One step of Newton with the
+    // exact difference corrects it.
+    const square = root * root
+    const lost = MulAdd(root, root, -square)
+    const over = MulAdd(square, root, -value) + lost * root
+    root - over / (3.0 * square)
+}
+
+// Returns the gamma function, which gives the factorial of the number below a
+// whole one.
+fn Gamma(value f64) f64 {
+    gammaNative(value)
+}
+
+// Returns the natural logarithm of the gamma function without its sign, which
+// stays finite where the function itself is too large.
+fn LogGamma(value f64) f64 {
+    var sign = 0
+    logGammaNative(value, &sign)
+}
+
+// Returns the error function, the share of a normal distribution within a
+// distance.
+fn Erf(value f64) f64 {
+    erfNative(value)
+}
+
+// Returns 1 less the error function. It stays exact for large numbers, where
+// the subtraction would give 0.
+fn Erfc(value f64) f64 {
+    erfcNative(value)
+}
+
+// Returns the angle of the point with these coordinates, from minus to plus
+// half a turn. The height comes first.
+fn Atan2(y f64, x f64) f64 {
+    atan2Native(y, x)
+}
+
+// Returns a number raised to a power. Not a number when the base is below 0 and
+// the power is not whole.
+fn Pow(base f64, power f64) f64 {
+    powNative(base, power)
+}
+
+// Returns the length of the diagonal, without an overflow on the way.
+fn Hypot(left f64, right f64) f64 {
+    hypotNative(left, right)
+}
+
+// Returns the rest of a division whose quotient is rounded towards zero. The
+// rest is exact and has the sign of the first number.
+fn Mod(value f64, by f64) f64 {
+    modNative(value, by)
+}
+
+// Returns the next number that binary64 has towards another one.
+fn Next(value f64, towards f64) f64 {
+    nextNative(value, towards)
+}
+
+// Multiplies and adds, and rounds only once.
+fn MulAdd(left f64, right f64, add f64) f64 {
+    mulAddNative(left, right, add)
+}

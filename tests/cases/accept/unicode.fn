@@ -1,0 +1,77 @@
+package main
+
+import std.array
+import std.bytes
+import std.format
+import std.split
+import std.text
+import std.unicode
+
+fn classes(code u64) String {
+    var flags = ""
+    if unicode.IsLetter(code) { flags += "L" }
+    if unicode.IsDigit(code) { flags += "D" }
+    if unicode.IsControl(code) { flags += "C" }
+    if unicode.IsNumber(code) { flags += "N" }
+    if unicode.IsSpace(code) { flags += "S" }
+    if flags == "" { "-" } else { flags }
+}
+
+fn show(number usize, value String) void {
+    const label = " " + format.Usize(number) + ": "
+    print("quote" + label + unicode.Quote(value))
+    print("json" + label + unicode.QuoteJSON(value))
+    var runes = array.New<String>()
+    var kinds = array.New<String>()
+    const size = text.ByteLen(value)
+    var index u64 = 0
+    while index < size {
+        const rune = unicode.At(value, index)
+        runes.Push(unicode.QuoteAt(value, index))
+        kinds.Push(classes(rune.Code))
+        index += rune.Width
+    }
+    print("runes" + label + split.Join(runes, " "))
+    print("classes" + label + split.Join(kinds, " "))
+}
+
+fn count(accepts fn(u64) bool) String {
+    var found i32 = 0
+    var code u64 = 0
+    while code <= 1114111 {
+        if accepts(code) { found += 1 }
+        code += 1
+    }
+    format.I32(found)
+}
+
+fn repaired(codes [u64], runs bool) String {
+    const opened = bytes.NewBuilder(32) else { return "no builder" }
+    var builder = opened
+    for code in codes { builder.WriteByte(code) else { return "no room" } }
+    const data = builder.Finish() else { return "no bytes" }
+    unicode.FromBytes(data, runs)
+}
+
+fn main() i32 {
+    const cases = ["plain ascii", "", "with \"quotes\" and \\", "it's", "tab\there\n", "caffè üñî",
+        "日本語", "emoji 😀 end", "a<b>&c", "٣٤ ०", "½ Ⅻ ¹", "\0"]
+    var number usize = 0
+    for value in cases {
+        show(number, value)
+        number += 1
+    }
+    print("letters " + count(unicode.IsLetter) + " digits " + count(unicode.IsDigit) +
+        " numbers " + count(unicode.IsNumber) + " spaces " + count(unicode.IsSpace))
+    print("printable " + count(unicode.IsPrintable) + " alphanumeric " +
+        count(unicode.IsAlphanumeric))
+    const wide = unicode.FromCode(12288) + "x" + unicode.FromCode(133) + unicode.FromCode(160)
+    print("<" + unicode.Trim(wide) + "><" + unicode.Trim("   ") + "><" + unicode.Trim("è ") + ">")
+    print("<" + unicode.FromCode(55296) + unicode.FromCode(1114112) + ">")
+    const inside = unicode.At("è", 1)
+    const past = unicode.At("abc", 3)
+    print(format.Bool(inside.Valid) + format.U64(inside.Code) + format.U64(past.Width))
+    const codes [7]u64 = [97, 255, 254, 98, 237, 160, 128]
+    print(repaired(codes, true) + " " + repaired(codes, false))
+    0
+}

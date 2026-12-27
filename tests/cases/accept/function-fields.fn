@@ -1,0 +1,49 @@
+package main
+
+import std.format
+
+struct rule<K> {
+    same fn(K, K) bool
+}
+
+enum step<K> {
+    Test(run fn(K) bool)
+    Stop
+}
+
+fn sameWord(left u64, right u64) bool {
+    left == right
+}
+
+fn small(value u64) bool {
+    value < 9
+}
+
+fn longWord(value String) bool {
+    len(value) > 3
+}
+
+fn direct<K>(same fn(K, K) bool, left K, right K) bool {
+    same(left, right)
+}
+
+fn check<K>(rule rule<K>, left K, right K) bool {
+    direct<K>(rule.same, left, right)
+}
+
+fn runStep<K>(step step<K>, value K) bool {
+    match step {
+        Test(run): run(value)
+        Stop: false
+    }
+}
+
+fn main() i32 {
+    const words = rule<u64> { same = sameWord }
+    print(format.Bool(check<u64>(words, 4, 5)) + format.Bool(check<u64>(words, 4, 4)))
+    print(format.Bool(runStep<u64>(step<u64>.Test(small), 4)))
+    print(format.Bool(runStep<String>(step<String>.Test(longWord), "abcd")))
+    const texts = rule<String> { same = fn(left String, right String) bool { left == right } }
+    print(format.Bool(check<String>(texts, "a", "a")))
+    0
+}

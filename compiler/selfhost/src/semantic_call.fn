@@ -473,6 +473,20 @@ fn semanticAnalyzeCallArgument(
     }
     var actual = analyzeSemanticExpression(
         &analyzer, &source, expression, $contextual, .Inspect)
+    if target.kind == .Slice {
+        var held = semanticUnwrapPlaceType($copySemanticType(&actual))
+        if semanticSequenceAt(&analyzer, &held).IsSome() {
+            var elements = openSemanticSequence(
+                &analyzer, &source, expression, &held, false, span)
+            if elements.kind == .Invalid {
+                return semanticCallArgumentWithoutBorrow($elements)
+            }
+            lendSemanticPlace(&analyzer, &source, expression, span)
+            var lent = unarySemanticType(.View, $elements)
+            lent.declaration = expected.type.declaration
+            return semanticCallArgumentWithoutBorrow($lent)
+        }
+    }
     if actual.kind == .View {
         lendSemanticArgument(&analyzer, &source, expression, span)
         if actual.arguments.len() == 1 {
@@ -653,7 +667,7 @@ fn analyzeSemanticCallInner(
                 }
             }
             analyzer.diagnostics.reportError(
-                "FDN2009", "unknown function " + call.callee, span)
+                "FDN2009", "unknown function " + call.callee + unknownNameHint(call.callee), span)
             var index u64 = 0
             while index < count {
                 discard analyzeSemanticExpressionWithoutExpected(
@@ -682,7 +696,7 @@ fn analyzeSemanticCallInner(
     }
     if !taskCall && spawned {
         analyzer.diagnostics.reportError(
-            "FDN2163", "spawn requires a task call", span)
+            "FDN2163", "spawn requires a task call. Declare it with task instead of fn", span)
     }
     if semanticFunctionName(&source, function) == "main" {
         analyzer.diagnostics.reportError("FDN2019", "main cannot be called", span)
@@ -1177,7 +1191,8 @@ fn analyzeSemanticBuiltinCall(
             expected = semanticRawMemoryExpected(callee, index, &types)
         }
         discard types.add(analyzeSemanticExpression(
-                &analyzer, &source, argument, $expected, .Inspect))
+                &analyzer, &source, argument, $expected,
+                .Consume if callee == "moveInto" && index == 1 else .Inspect))
         index += 1
     }
     if callee == "print" || callee == "panic" {
@@ -1233,7 +1248,14 @@ fn analyzeSemanticBuiltinCall(
                 sequence.arguments.len() == 1 {
                 sequence = semanticTypeArgument(&sequence, 0)
             }
-            if sequence.kind != .StringValue && sequence.kind != .Array &&
+            if sequence.kind == .Own && sequence.arguments.len() == 1 {
+                var owned = semanticTypeArgument(&sequence, 0)
+                if semanticSequenceAt(&analyzer, &owned).IsSome() { sequence = $owned }
+            }
+            sequence = openSemanticSequence(&analyzer, &source,
+                semanticArgumentID(&arguments, 0), &sequence, false, span)
+            if sequence.kind != .Invalid && sequence.kind != .StringValue &&
+                sequence.kind != .Array &&
                 sequence.kind != .Slice {
                 analyzer.diagnostics.reportError(
                     "FDN2011", "len requires a String, array, or slice", span)
@@ -1336,7 +1358,9 @@ fn analyzeSemanticBuiltinCall(
         return boolSemanticType()
     }
     if callee == "cString" {
-        if types.len() != 1 {
+        const literal = arguments.len() == 1 && semanticStringLiteralAt(
+            &source, semanticArgumentID(&arguments, 0)).IsSome()
+        if !literal {
             analyzer.diagnostics.reportError(
                 "FDN2010", "cString expects one string literal", span)
         }

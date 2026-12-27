@@ -1,0 +1,274 @@
+package std.date
+
+import std.format
+import std.text
+
+fn monthName(month i64) String {
+    const names = [
+        "January", "February", "March", "April", "May", "June", "July",
+        "August", "September", "October", "November", "December"
+    ]
+    const index = usize.From(month - 1) else {
+        return ""
+    }
+    text.Copy(names[index])
+}
+
+fn dayName(weekday i64) String {
+    const names = [
+        "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+        "Sunday"
+    ]
+    const index = usize.From(weekday - 1) else {
+        return ""
+    }
+    text.Copy(names[index])
+}
+
+fn twelfth(hour i64) i64 {
+    const rest = hour % 12
+    if rest == 0 return 12
+    rest
+}
+
+fn dateDirective(code i32, date Date) Option<String> {
+    if code == 89 return .Some(yearText(date.Year))
+    if code == 121 return .Some(padded(floorRemainder(date.Year, 100), 2))
+    if code == 109 return .Some(padded(date.Month, 2))
+    if code == 100 return .Some(padded(date.Day, 2))
+    if code == 70 return .Some(date.Text())
+    if code == 66 return .Some(monthName(date.Month))
+    if code == 98 return .Some(slice(monthName(date.Month), 0, 3))
+    .None
+}
+
+fn weekDirective(code i32, date Date) Option<String> {
+    if code == 65 return .Some(dayName(date.Weekday()))
+    if code == 97 return .Some(slice(dayName(date.Weekday()), 0, 3))
+    if code == 106 return .Some(padded(date.YearDay(), 3))
+    if code == 117 return .Some(format.I64(date.Weekday()))
+    if code == 86 return .Some(padded(date.Week().Number, 2))
+    if code == 71 return .Some(yearText(date.Week().Year))
+    .None
+}
+
+fn clockDirective(code i32, clock Clock) Option<String> {
+    if code == 72 return .Some(padded(clock.Hour, 2))
+    if code == 73 return .Some(padded(twelfth(clock.Hour), 2))
+    if code == 77 return .Some(padded(clock.Minute, 2))
+    if code == 83 return .Some(padded(clock.Second, 2))
+    if code == 84 return .Some(clockText(clock))
+    if code == 102 return .Some(padded(clock.Nanosecond / 1000, 6))
+    if code == 112 {
+        return .Some("AM" if clock.Hour < 12 else "PM")
+    }
+    .None
+}
+
+fn directive(code i32, stamp Stamp) String {
+    match dateDirective(code, stamp.Date()) {
+        Some(written): {
+            return written
+        }
+        None: {}
+    }
+    match weekDirective(code, stamp.Date()) {
+        Some(written): {
+            return written
+        }
+        None: {}
+    }
+    match clockDirective(code, stamp.Clock()) {
+        Some(written): {
+            return written
+        }
+        None: {}
+    }
+    if code == 122 return offsetText(stamp.Offset, "")
+    if code == 115 return format.I64(stamp.Unix)
+    if code == 37 return "%"
+    ""
+}
+
+// Writes a stamp as a pattern says, with the directives of C's strftime and
+// English names:
+//
+// `%Y` year, `%y` its last two digits, `%m` month, `%d` day, `%F` date,
+// `%B` and `%b` name of the month, `%A` and `%a` name of the day, `%j` day of
+// the year, `%u` weekday, `%V` and `%G` ISO week and its year, `%H` hour, `%I`
+// hour of twelve, `%p` half of the day, `%M` minute, `%S` second, `%T` time,
+// `%f` microseconds, `%z` offset, `%s` seconds since 1970, `%%` a percent sign.
+// Any other directive writes nothing.
+fn Format(stamp Stamp, pattern String) String {
+    const size = text.ByteLen(pattern)
+    var out = ""
+    var start u64 = 0
+    var at u64 = 0
+    while at < size {
+        if byteAt(pattern, at) != 37 {
+            at += 1
+            continue
+        }
+        out += slice(pattern, start, at)
+        out += directive(byteAt(pattern, at + 1), stamp)
+        at += 2
+        start = at
+    }
+    out + slice(pattern, start, size)
+}
+
+// The parts of a stamp that a pattern has read so far.
+struct parts {
+    year i64 = 1970
+    month i64 = 1
+    day i64 = 1
+    weekday i64 = 0
+    hour i64 = 0
+    // Tells which half of the day the hour is in: 1, 2, or 0 for a full one.
+    half i64 = 0
+    minute i64 = 0
+    second i64 = 0
+    nanosecond i64 = 0
+    offset i64 = 0
+
+    fn whole(self) Result<Stamp, String> {
+        const date = NewDate(self.year, self.month, self.day) else {
+            return .Err("no such date")
+        }
+        var hour = self.hour
+        if self.half > 0 {
+            if hour < 1 || hour > 12 return .Err("no such hour")
+            hour = hour % 12 + (self.half - 1) * 12
+        }
+        const read = NewClock(
+            hour,
+            self.minute,
+            self.second,
+            self.nanosecond
+        )
+        const clock = read else {
+            return .Err("no such time")
+        }
+        if self.weekday != 0 && self.weekday != date.Weekday() {
+            return .Err("the date is another day of the week")
+        }
+        .Ok(Combine(date, clock, self.offset))
+    }
+}
+
+fn readName(&from scanner, count i64, short bool, days bool) i64 {
+    var position i64 = 1
+    while position <= count {
+        var name = ""
+        if days {
+            name = dayName(position)
+        } else {
+            name = monthName(position)
+        }
+        if short {
+            name = slice(name, 0, 3)
+        }
+        if from.accept(name) return position
+        position += 1
+    }
+    from.failed = true
+    0
+}
+
+fn readDate(code i32, &from scanner, &into parts) bool {
+    if code == 89 {
+        into.year = from.digits(4)
+        return true
+    }
+    if code == 109 {
+        into.month = from.digits(2)
+        return true
+    }
+    if code == 100 {
+        into.day = from.digits(2)
+        return true
+    }
+    if code == 66 || code == 98 {
+        into.month = readName(&from, 12, code == 98, false)
+        return true
+    }
+    if code == 65 || code == 97 {
+        into.weekday = readName(&from, 7, code == 97, true)
+        return true
+    }
+    false
+}
+
+fn readClock(code i32, &from scanner, &into parts) bool {
+    if code == 72 || code == 73 {
+        into.hour = from.digits(2)
+        return true
+    }
+    if code == 77 {
+        into.minute = from.digits(2)
+        return true
+    }
+    if code == 83 {
+        into.second = from.digits(2)
+        return true
+    }
+    if code == 102 {
+        into.nanosecond = from.fraction()
+        return true
+    }
+    if code == 112 {
+        into.half = from.name(["AM", "PM"])
+        return true
+    }
+    if code == 122 {
+        into.offset = from.offset(false)
+        return true
+    }
+    false
+}
+
+// Reads a stamp written as a pattern says. It takes `%Y`, `%m`, `%d`, `%B`,
+// `%b`, `%A`, `%a`, `%H`, `%I`, `%p`, `%M`, `%S`, `%f`, `%z`, `%F`, `%T` and
+// `%%`. Parts the pattern leaves out are those of 1970-01-01T00:00:00Z.
+fn Parse(value String, pattern String) Result<Stamp, String> {
+    const full = replaced(replaced(pattern, "%F", "%Y-%m-%d"), "%T", "%H:%M:%S")
+    const size = text.ByteLen(full)
+    var from = scan(value)
+    var into = parts {}
+    var at u64 = 0
+    while at < size && !from.failed {
+        const code = byteAt(full, at)
+        at += 1
+        if code != 37 {
+            from.failed = from.peek() != code
+            from.at += 1
+            continue
+        }
+        const name = byteAt(full, at)
+        at += 1
+        if name == 37 {
+            from.expect("%")
+            continue
+        }
+        const known = readDate(name, &from, &into) ||
+            readClock(name, &from, &into)
+        if !known return .Err("pattern has a directive that cannot be read")
+    }
+    if !from.done() {
+        return .Err("\"" + value + "\" is not written as \"" + pattern + "\"")
+    }
+    into.whole()
+}
+
+fn replaced(value String, old String, fresh String) String {
+    var out = ""
+    var rest = text.Copy(value)
+    while true {
+        const at = text.Find(rest, old) else {
+            return out + rest
+        }
+        out += slice(rest, 0, at) + fresh
+        rest = slice(rest, at + text.ByteLen(old), text.ByteLen(rest))
+    }
+    out
+}

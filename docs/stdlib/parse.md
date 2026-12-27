@@ -6,6 +6,7 @@
 fn Bool(value String) Result<bool, BooleanError>
 fn F32(value String) Result<f32, FloatError>
 fn F64(value String) Result<f64, FloatError>
+fn F64Prefix(value String) FloatPrefix
 fn I8(value String) Result<i8, IntegerError>
 fn I16(value String) Result<i16, IntegerError>
 fn I32(value String) Result<i32, IntegerError>
@@ -15,6 +16,7 @@ fn U8(value String) Result<u8, IntegerError>
 fn U16(value String) Result<u16, IntegerError>
 fn U32(value String) Result<u32, IntegerError>
 fn U64(value String) Result<u64, IntegerError>
+fn U64Base(value String, base u32) Result<u64, IntegerError>
 fn U64Records(
     value String,
     separator u8,
@@ -46,3 +48,7 @@ a binary exponent. Underscores may separate digits. `NaN`, signed infinity, and 
 `Infinity` spelling are case-insensitive. Parsing always uses the C numeric locale, regardless of
 the process locale. Empty, malformed, and out-of-range input produce distinct errors. Underflow
 rounds to the target format and is not an error.
+
+`U64Base` reads digits and letters of either case in a base from 2 to 36, without a prefix such as
+`0x`. `F64Prefix` reads the number at the start of a text. Its `Length` counts the bytes of the number
+and of the spaces before it, and is 0 when there is no number.

@@ -18,6 +18,20 @@ fn irCodeName(
     // The size of a record is only known once something asked for its layout.
     discard irCarrierOf(&machine, &program, &result)
     const indirect = nativeIndirectResult(&machine, &result)
+    if plan.external {
+        // C knows an exported function by its symbol, and a trace names it by that.
+        match nativeExportedName(&machine, target) {
+            Some(name): {
+                const symbol = irNameSymbol(&b, name) - 1
+                return .Some(b.define(irInstruction {
+                    operation = .Name
+                    condition = 4
+                    literal = symbol
+                }))
+            }
+            None: {}
+        }
+    }
     if plan.external || (closure && irOpenSignature(&machine, &program, &plan.signature)) {
         return .Some(irNameCode(&b, target, plan.fixed, indirect))
     }
@@ -110,7 +124,7 @@ fn irNameRoutine(
         }
         i += 1
     }
-    irReleaseBlock(&w, block, alignment)
+    irReleaseBlock(&w, block, 0, alignment)
     const code = irClosePart(&w, irValue {}, false)
     .Some(irAddWorker(&b, $code))
 }
@@ -336,7 +350,7 @@ fn irCallCode(
     if plan.external && !nativeCallbackSignature(&plan) return .None
     const place = irBoundPlace(&b, call.local) else { return .None }
     var extra = irValues {}
-    const entry = irCall { entry = .Code variadic = plan.variadic foreign = plan.external }
+    const entry = irCall { entry = .Code variadic = plan.variadic foreign = plan.external valued = !plan.external }
     if plan.external {
         discard extra.add(irReadWord(&b, place, .U64))
         discard extra.add(irValue {})

@@ -16,6 +16,7 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <locale.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +52,7 @@ static SRWLOCK fdn_uuid_lock = SRWLOCK_INIT;
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <unistd.h>
 #if defined(__linux__)
@@ -1016,37 +1018,116 @@ fdn_string foundation_runtime_format_bool(bool value) {
         &(fdn_string){text, value ? (size_t)4 : (size_t)5, 0});
 }
 
-#define FDN_DEFINE_SIGNED_FORMAT(TYPE, NAME, FORMAT)                                      \
+/* Write a number from its last digit, two digits for each division. */
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+/* The eight decimal digits of a number below 10^8, the first one in the lowest byte. Each step
+   splits every group of digits into its upper and lower half. */
+static uint64_t fdn_decimal_digits(uint64_t value) {
+    const uint64_t fours = value / 10000U | (value % 10000U) << 32U;
+    const uint64_t hundreds = ((fours * 10486U) >> 20U) & UINT64_C(0x0000007f0000007f);
+    const uint64_t pairs = hundreds | (fours - hundreds * 100U) << 16U;
+    const uint64_t tens = ((pairs * 103U) >> 10U) & UINT64_C(0x000f000f000f000f);
+    return tens | (pairs - tens * 10U) << 8U;
+}
+
+/* Every group of eight digits is written with one store. A processor that reads the text right
+   after waits when a read spans several stores. */
+static fdn_string fdn_format_integer(uint64_t value, bool negative) {
+    const uint64_t zeros = UINT64_C(0x3030303030303030);
+    const uint64_t group = UINT64_C(100000000);
+    uint64_t rest[2];
+    size_t groups = 0;
+    while (value >= group) {
+        rest[groups++] = value % group;
+        value /= group;
+    }
+    const uint64_t digits = fdn_decimal_digits(value);
+    /* The last digit stays, also when it is a zero. */
+    const unsigned leading = (unsigned)__builtin_ctzll(digits | UINT64_C(1) << 56U) / 8U;
+    uint64_t word = (digits | zeros) >> (8U * leading);
+    size_t length = 8U - leading;
+    char *data = fdn_alloc(groups == 0 && !(negative && length == 8U) ? 8U : 24U);
+    char last = 0;
+    if (negative) {
+        last = (char)(word >> 56U);
+        word = word << 8U | (uint64_t)'-';
+        length += 1U;
+    }
+    memcpy(data, &word, sizeof(word));
+    if (length > 8U) data[8] = last;
+    while (groups != 0) {
+        word = fdn_decimal_digits(rest[--groups]) | zeros;
+        memcpy(data + length, &word, sizeof(word));
+        length += 8U;
+    }
+    return (fdn_string){data, length, 1};
+}
+#else
+static fdn_string fdn_format_integer(uint64_t value, bool negative) {
+    static const char pairs[] = "00010203040506070809101112131415161718192021222324"
+                                "25262728293031323334353637383940414243444546474849"
+                                "50515253545556575859606162636465666768697071727374"
+                                "75767778798081828384858687888990919293949596979899";
+    char buffer[24];
+    size_t start = sizeof(buffer);
+    while (value >= 100U) {
+        const size_t pair = (size_t)(value % 100U) * 2U;
+        value /= 100U;
+        start -= 2U;
+        memcpy(buffer + start, pairs + pair, 2U);
+    }
+    if (value >= 10U) {
+        start -= 2U;
+        memcpy(buffer + start, pairs + (size_t)value * 2U, 2U);
+    } else {
+        buffer[--start] = (char)('0' + (char)value);
+    }
+    if (negative) {
+        buffer[--start] = '-';
+    }
+    return foundation_runtime_string_copy(
+        &(fdn_string){buffer + start, sizeof(buffer) - start, 0});
+}
+#endif
+
+#define FDN_DEFINE_SIGNED_FORMAT(TYPE, NAME)                                              \
     fdn_string foundation_runtime_format_##NAME(TYPE value) {                            \
-        char buffer[32];                                                                  \
-        const int length = snprintf(buffer, sizeof(buffer), "%" FORMAT, value);          \
-        return fdn_format_result(#NAME, buffer, sizeof(buffer), length);                  \
+        const uint64_t bits = (uint64_t)(int64_t)value;                                  \
+        return fdn_format_integer(value < 0 ? UINT64_C(0) - bits : bits, value < 0);      \
     }
 
-#define FDN_DEFINE_UNSIGNED_FORMAT(TYPE, NAME, FORMAT)                                    \
+#define FDN_DEFINE_UNSIGNED_FORMAT(TYPE, NAME)                                            \
     fdn_string foundation_runtime_format_##NAME(TYPE value) {                            \
-        char buffer[32];                                                                  \
-        const int length = snprintf(buffer, sizeof(buffer), "%" FORMAT, value);          \
-        return fdn_format_result(#NAME, buffer, sizeof(buffer), length);                  \
+        return fdn_format_integer((uint64_t)value, false);                                \
     }
 
-FDN_DEFINE_SIGNED_FORMAT(int8_t, i8, PRId8)
-FDN_DEFINE_SIGNED_FORMAT(int16_t, i16, PRId16)
-FDN_DEFINE_SIGNED_FORMAT(int32_t, i32, PRId32)
-FDN_DEFINE_SIGNED_FORMAT(int64_t, i64, PRId64)
-FDN_DEFINE_SIGNED_FORMAT(intptr_t, isize, PRIdPTR)
-FDN_DEFINE_UNSIGNED_FORMAT(uint8_t, u8, PRIu8)
-FDN_DEFINE_UNSIGNED_FORMAT(uint16_t, u16, PRIu16)
-FDN_DEFINE_UNSIGNED_FORMAT(uint32_t, u32, PRIu32)
-FDN_DEFINE_UNSIGNED_FORMAT(uint64_t, u64, PRIu64)
+FDN_DEFINE_SIGNED_FORMAT(int8_t, i8)
+FDN_DEFINE_SIGNED_FORMAT(int16_t, i16)
+FDN_DEFINE_SIGNED_FORMAT(int32_t, i32)
+FDN_DEFINE_SIGNED_FORMAT(int64_t, i64)
+FDN_DEFINE_SIGNED_FORMAT(intptr_t, isize)
+FDN_DEFINE_UNSIGNED_FORMAT(uint8_t, u8)
+FDN_DEFINE_UNSIGNED_FORMAT(uint16_t, u16)
+FDN_DEFINE_UNSIGNED_FORMAT(uint32_t, u32)
+FDN_DEFINE_UNSIGNED_FORMAT(uint64_t, u64)
+FDN_DEFINE_UNSIGNED_FORMAT(size_t, usize)
 
 #undef FDN_DEFINE_SIGNED_FORMAT
 #undef FDN_DEFINE_UNSIGNED_FORMAT
 
-fdn_string foundation_runtime_format_usize(size_t value) {
-    char buffer[32];
-    const int length = snprintf(buffer, sizeof(buffer), "%" PRIuPTR, (uintptr_t)value);
-    return fdn_format_result("usize", buffer, sizeof(buffer), length);
+fdn_string foundation_runtime_format_u64_base(uint64_t value, uint32_t base) {
+    if (base < 2 || base > 36) {
+        fdn_panic_cstr("number base must be from 2 to 36");
+    }
+    char buffer[64];
+    size_t start = sizeof(buffer);
+    do {
+        buffer[--start] = "0123456789abcdefghijklmnopqrstuvwxyz"[value % base];
+        value /= base;
+    } while (value != 0);
+    return foundation_runtime_string_copy(
+        &(fdn_string){buffer + start, sizeof(buffer) - start, 0});
 }
 
 fdn_string foundation_runtime_format_f32(float value) {
@@ -1066,14 +1147,18 @@ fdn_string foundation_runtime_format_f32(float value) {
     return fdn_format_result("f32", buffer, sizeof(buffer), length);
 }
 
-fdn_string foundation_runtime_format_f64(double value) {
+static fdn_string fdn_format_special(double value) {
     if (isnan(value)) {
         return foundation_runtime_string_copy(&(fdn_string){"NaN", 3, 0});
     }
-    if (isinf(value)) {
-        const char *text = signbit(value) ? "-Infinity" : "Infinity";
-        return foundation_runtime_string_copy(
-            &(fdn_string){text, signbit(value) ? (size_t)9 : (size_t)8, 0});
+    const char *text = signbit(value) ? "-Infinity" : "Infinity";
+    return foundation_runtime_string_copy(
+        &(fdn_string){text, signbit(value) ? (size_t)9 : (size_t)8, 0});
+}
+
+fdn_string foundation_runtime_format_f64(double value) {
+    if (!isfinite(value)) {
+        return fdn_format_special(value);
     }
     char buffer[32];
     int length = snprintf(buffer, sizeof(buffer), "%.17g", value);
@@ -1081,6 +1166,123 @@ fdn_string foundation_runtime_format_f64(double value) {
         length = fdn_normalize_decimal_point(buffer, sizeof(buffer), length);
     }
     return fdn_format_result("f64", buffer, sizeof(buffer), length);
+}
+
+fdn_string foundation_runtime_format_f64_fixed(double value, uint32_t decimals) {
+    if (!isfinite(value)) {
+        return fdn_format_special(value);
+    }
+    /* The largest value has 309 digits before the point. */
+    char buffer[448];
+    const int precision = decimals > UINT32_C(100) ? 100 : (int)decimals;
+    int length = snprintf(buffer, sizeof(buffer), "%.*f", precision, value);
+    if (length >= 0 && (size_t)length < sizeof(buffer)) {
+        length = fdn_normalize_decimal_point(buffer, sizeof(buffer), length);
+    }
+    return fdn_format_result("f64", buffer, sizeof(buffer), length);
+}
+
+fdn_string foundation_runtime_format_f64_general(double value, uint32_t digits) {
+    if (!isfinite(value)) {
+        return fdn_format_special(value);
+    }
+    char buffer[40];
+    const int precision = digits > UINT32_C(17) ? 17 : (int)digits;
+    int length = snprintf(buffer, sizeof(buffer), "%.*g", precision, value);
+    if (length >= 0 && (size_t)length < sizeof(buffer)) {
+        length = fdn_normalize_decimal_point(buffer, sizeof(buffer), length);
+    }
+    return fdn_format_result("f64", buffer, sizeof(buffer), length);
+}
+
+/* Writes the fewest digits that read back as the same value and returns their count. */
+static int fdn_shortest_digits(double value, char digits[24], int *exponent) {
+    char buffer[40];
+    /* Up to 15 digits always survive, so fewer need no trial unless precision is lost. */
+    int precision = fabs(value) < DBL_MIN ? 1 : 15;
+    for (; precision <= 17; precision++) {
+        const int length = snprintf(buffer, sizeof(buffer), "%.*e", precision - 1, value);
+        if (length < 0 || (size_t)length >= sizeof(buffer)) {
+            fdn_panic_cstr("f64 formatting failed");
+        }
+        /* The same process locale writes the text and reads it back. */
+        if (precision == 17 || strtod(buffer, NULL) == value) {
+            break;
+        }
+    }
+    int count = 0;
+    const char *cursor = buffer;
+    for (; *cursor != 'e'; cursor++) {
+        if (*cursor >= '0' && *cursor <= '9') {
+            digits[count++] = *cursor;
+        }
+    }
+    *exponent = (int)strtol(cursor + 1, NULL, 10);
+    while (count > 1 && digits[count - 1] == '0') {
+        count--;
+    }
+    return count;
+}
+
+fdn_string foundation_runtime_format_f64_shortest(double value) {
+    if (!isfinite(value)) {
+        return fdn_format_special(value);
+    }
+    char digits[24];
+    char buffer[48];
+    int exponent = 0;
+    int length = 0;
+    const int count = fdn_shortest_digits(fabs(value), digits, &exponent);
+    if (signbit(value)) {
+        buffer[length++] = '-';
+    }
+    if (exponent < -6 || exponent >= 21) {
+        buffer[length++] = digits[0];
+        if (count > 1) {
+            buffer[length++] = '.';
+            memcpy(buffer + length, digits + 1, (size_t)count - 1);
+            length += count - 1;
+        }
+        length += snprintf(buffer + length, sizeof(buffer) - (size_t)length, "e%c%02d",
+                           exponent < 0 ? '-' : '+', abs(exponent));
+        return fdn_format_result("f64", buffer, sizeof(buffer), length);
+    }
+    if (exponent < 0) {
+        buffer[length++] = '0';
+        buffer[length++] = '.';
+        for (int zero = -1; zero > exponent; zero--) {
+            buffer[length++] = '0';
+        }
+    }
+    for (int index = 0; index <= exponent || index < count; index++) {
+        if (exponent >= 0 && index == exponent + 1) {
+            buffer[length++] = '.';
+        }
+        buffer[length++] = index < count ? digits[index] : '0';
+    }
+    buffer[length] = '\0';
+    return fdn_format_result("f64", buffer, sizeof(buffer), length);
+}
+
+int64_t foundation_runtime_f64_to_i64(double value) {
+    if (isnan(value)) {
+        return 0;
+    }
+    if (value >= 9223372036854775808.0) {
+        return INT64_MAX;
+    }
+    if (value < -9223372036854775808.0) {
+        return INT64_MIN;
+    }
+    return (int64_t)value;
+}
+
+double foundation_runtime_f64_from_i64(int64_t value) {
+    return (double)value;
+}
+
+double foundation_runtime_f64_from_u64(uint64_t value) {
+    return (double)value;
 }
 
 uint64_t foundation_runtime_time_unix_seconds(void) {
@@ -1178,11 +1380,11 @@ static uint64_t fdn_uuid_unix_milliseconds(void) {
 #endif
 }
 
-static void fdn_uuid_random(void *buffer, size_t length) {
+static void fdn_random_words(void *buffer, size_t length) {
 #if defined(_WIN32)
     if (BCryptGenRandom(NULL, (PUCHAR)buffer, (ULONG)length,
                         BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
-        fdn_panic_cstr("UUID entropy failed");
+        fdn_panic_cstr("system entropy failed");
     }
 #elif defined(__APPLE__)
     arc4random_buf(buffer, length);
@@ -1195,22 +1397,56 @@ static void fdn_uuid_random(void *buffer, size_t length) {
         } else if (read < 0 && errno == EINTR) {
             continue;
         } else {
-            fdn_panic_cstr("UUID entropy failed");
+            fdn_panic_cstr("system entropy failed");
         }
     }
 #else
     FILE *source = fopen("/dev/urandom", "rb");
     if (source == NULL) {
-        fdn_panic_cstr("UUID entropy failed");
+        fdn_panic_cstr("system entropy failed");
     }
     if (fread(buffer, 1, length, source) != length) {
         (void)fclose(source);
-        fdn_panic_cstr("UUID entropy failed");
+        fdn_panic_cstr("system entropy failed");
     }
     if (fclose(source) != 0) {
-        fdn_panic_cstr("UUID entropy failed");
+        fdn_panic_cstr("system entropy failed");
     }
 #endif
+}
+
+static uint64_t fdn_hash_seed_words[2];
+
+#if defined(_WIN32)
+static INIT_ONCE fdn_hash_seed_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK fdn_hash_seed_draw(PINIT_ONCE once, PVOID parameter, PVOID *context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    fdn_random_words(fdn_hash_seed_words, sizeof(fdn_hash_seed_words));
+    return TRUE;
+}
+#else
+static pthread_once_t fdn_hash_seed_once = PTHREAD_ONCE_INIT;
+
+static void fdn_hash_seed_draw(void) {
+    fdn_random_words(fdn_hash_seed_words, sizeof(fdn_hash_seed_words));
+}
+#endif
+
+void foundation_runtime_hash_seed(uint64_t *first, uint64_t *second) {
+#if defined(_WIN32)
+    if (!InitOnceExecuteOnce(&fdn_hash_seed_once, fdn_hash_seed_draw, NULL, NULL)) {
+        fdn_panic_cstr("hash seed failed");
+    }
+#else
+    if (pthread_once(&fdn_hash_seed_once, fdn_hash_seed_draw) != 0) {
+        fdn_panic_cstr("hash seed failed");
+    }
+#endif
+    *first = fdn_hash_seed_words[0];
+    *second = fdn_hash_seed_words[1];
 }
 
 void foundation_runtime_uuid_v4(uint64_t *high, uint64_t *low) {
@@ -1218,7 +1454,7 @@ void foundation_runtime_uuid_v4(uint64_t *high, uint64_t *low) {
     if (high == NULL || low == NULL) {
         fdn_panic_cstr("UUID output is null");
     }
-    fdn_uuid_random(words, sizeof(words));
+    fdn_random_words(words, sizeof(words));
     *high = (words[0] & ~UINT64_C(0xf000)) | UINT64_C(0x4000);
     *low = (words[1] & UINT64_C(0x3fffffffffffffff)) |
            UINT64_C(0x8000000000000000);
@@ -1238,7 +1474,7 @@ void foundation_runtime_uuid_v7(uint64_t *high, uint64_t *low) {
     if (milliseconds > UINT64_C(0xffffffffffff)) {
         fdn_panic_cstr("UUID v7 timestamp is out of range");
     }
-    fdn_uuid_random(words, sizeof(words));
+    fdn_random_words(words, sizeof(words));
 #if defined(_WIN32)
     AcquireSRWLockExclusive(&fdn_uuid_lock);
 #else

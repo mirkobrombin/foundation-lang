@@ -44,18 +44,23 @@ fn irOperationCode(operation irOperation) u64 {
         Most: 37
         Magnitude: 38
         Ceiling: 39
+        Spread: 40
+        Narrow: 41
+        Join: 42
+        Upper: 43
     }
 }
 
 /// The operations in the order of their codes.
-fn irOperationNames() [40]irOperation {
+fn irOperationNames() [44]irOperation {
     [
         .Empty, .Copy, .Extend, .Add, .Subtract, .Multiply, .And,
         .Or, .Xor, .ShiftLeft, .ShiftRight, .Negate, .Not, .Divide,
         .Load, .Store, .Fill, .Address, .Set, .Check, .Call,
         .Enter, .Leave, .Branch, .Jump, .Return, .Panic,
         .Convert, .Root, .Floor, .Truncate, .Integer, .Name, .Transfer,
-        .Clear, .Resize, .Least, .Most, .Magnitude, .Ceiling
+        .Clear, .Resize, .Least, .Most, .Magnitude, .Ceiling,
+        .Spread, .Narrow, .Join, .Upper
     ]
 }
 
@@ -78,7 +83,7 @@ fn irSmall(value u64, bit u64) u64 {
 
 struct irInstructions {
     words wordTable = newWordTable()
-    names [40]irOperation = irOperationNames()
+    names [44]irOperation = irOperationNames()
 
     fn len(self) u64 { self.words.length / 8 }
 
@@ -304,7 +309,10 @@ struct irCalls {
                 leaf = (flags & 2) != 0
                 variadic = (flags & 4) != 0
                 foreign = (flags & 8) != 0
-                entry = irEntryOf(flags >> 4)
+                shared = (flags & 16) != 0
+                settles = (flags & 32) != 0
+                valued = (flags & 64) != 0
+                entry = irEntryOf(flags >> 7)
             }
         }
     }
@@ -321,7 +329,8 @@ struct irCalls {
             *(row + 4) = call.declared
             *(row + 5) = irFlag(call.indirect, 0) | irFlag(call.leaf, 1) |
                 irFlag(call.variadic, 2) | irFlag(call.foreign, 3) |
-                (irEntryCode(call.entry) << 4)
+                irFlag(call.shared, 4) | irFlag(call.settles, 5) |
+                irFlag(call.valued, 6) | (irEntryCode(call.entry) << 7)
         }
         at / 6
     }

@@ -1,0 +1,141 @@
+package std.date
+
+import std.format
+import std.text
+
+fn byteAt(value String, index u64) i32 {
+    const code = text.ByteAt(value, index) else {
+        return 0
+    }
+    const byte = i32.From(code) else {
+        return 0
+    }
+    byte
+}
+
+fn slice(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else {
+        return ""
+    }
+    part
+}
+
+fn padded(value i64, width u64) String {
+    var out = format.I64(value)
+    while text.ByteLen(out) < width {
+        out = "0" + out
+    }
+    out
+}
+
+fn yearText(year i64) String {
+    if year < 0 return "-" + padded(-year, 4)
+    padded(year, 4)
+}
+
+fn isDigit(code i32) bool
+{
+    if code < 48 || code > 57 return false
+    true
+}
+
+// Reads the parts of a text one after the other. The first part that is not
+// there fails the whole.
+struct scanner {
+    value String
+    at u64
+    failed bool
+
+    fn done(self) bool {
+        !self.failed && self.at == text.ByteLen(self.value)
+    }
+
+    fn peek(self) i32 {
+        byteAt(self.value, self.at)
+    }
+
+    // Reads exactly as many digits as asked.
+    fn digits(&self, count u64) i64 {
+        self.number(count, count)
+    }
+
+    fn number(&self, least u64, most u64) i64 {
+        var value i64 = 0
+        var read u64 = 0
+        while read < most && isDigit(self.peek()) {
+            value = value * 10 + i64.From(self.peek() - 48)
+            self.at += 1
+            read += 1
+        }
+        if read < least {
+            self.failed = true
+        }
+        value
+    }
+
+    // Reads a fraction of a second as nanoseconds. Digits past the ninth
+    // are dropped.
+    fn fraction(&self) i64 {
+        const start = self.at
+        var value i64 = 0
+        var scale i64 = 100000000
+        while isDigit(self.peek()) {
+            value += i64.From(self.peek() - 48) * scale
+            scale = scale / 10
+            self.at += 1
+        }
+        if self.at == start {
+            self.failed = true
+        }
+        value
+    }
+
+    fn expect(&self, part String) void {
+        if !self.accept(part) {
+            self.failed = true
+        }
+    }
+
+    // Skips a text when it comes next, and tells whether it did.
+    fn accept(&self, part String) bool {
+        const end = self.at + text.ByteLen(part)
+        if slice(self.value, self.at, end) != part return false
+        self.at = end
+        true
+    }
+
+    // Reads one of several names, and returns its position from one.
+    fn name(&self, names [String]) i64 {
+        var position i64 = 0
+        for name in names {
+            position += 1
+            if self.accept(name) return position
+        }
+        self.failed = true
+        0
+    }
+
+    // Reads an offset such as `+02:00` in seconds. The colon is required or
+    // left out as asked.
+    fn offset(&self, colon bool) i64 {
+        const negative = self.accept("-")
+        if !negative {
+            self.expect("+")
+        }
+        const hours = self.digits(2)
+        if colon {
+            self.expect(":")
+        }
+        const minutes = self.digits(2)
+        if hours > 23 || minutes > 59 {
+            self.failed = true
+        }
+        const seconds = hours * 3600 + minutes * 60
+        if negative return -seconds
+        seconds
+    }
+}
+
+fn scan(value String) scanner {
+    scanner { value = text.Copy(value) at = 0 failed = false }
+}

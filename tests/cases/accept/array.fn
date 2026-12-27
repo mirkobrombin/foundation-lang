@@ -1,0 +1,56 @@
+package main
+
+import std.array
+import std.format
+
+struct card {
+    rank i64
+    name String
+}
+
+fn show(values [String]) String {
+    var out = ""
+    for value in values { out += value + " " }
+    out
+}
+
+fn main() i32 {
+    var words = array.New<String>()
+    words.Push("b" + "")
+    words.Push("d" + "")
+    words.Insert(0, "a" + "")
+    words.Insert(2, "c" + "")
+    words.Insert(4, "e" + "")
+    print(show(words))
+    print(words.Remove(1) + words.SwapRemove(0) + show(words))
+    words.Swap(0, 2)
+    print(show(words) + format.Usize(words.Len()))
+    words.Truncate(1)
+    words.Reserve(100)
+    print(show(words))
+
+    var cards = array.New<card>()
+    var seed i64 = 12345
+    var i i64 = 0
+    while i < 5000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        cards.Push(card { rank = seed / 7 % 500 name = "n" + format.I64(i) })
+        i += 1
+    }
+    array.Sort(&cards, fn(a card, b card) i32 {
+        if a.rank < b.rank return -1
+        if a.rank > b.rank return 1
+        0
+    })
+    var wrong i32 = 0
+    var at usize = 1
+    while at < len(cards) {
+        if cards[at - 1].rank > cards[at].rank { wrong += 1 }
+        at += 1
+    }
+    print(format.I32(wrong) + cards[0].name + cards[1].name + cards[4999].name)
+    var few = [3, 1, 2]
+    array.Sort(&few, fn(a i32, b i32) i32 { a - b })
+    print(format.I32(few[0] * 100 + few[1] * 10 + few[2]))
+    0
+}

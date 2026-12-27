@@ -1,0 +1,155 @@
+package main
+
+import std.array
+import std.format
+import std.math
+
+fn stir(total u64, word u64) u64 {
+    const next = total ^ word
+    // Modulo keeps the product in range.
+    (next % 4294967291) * 2654435761 + (next >> 32)
+}
+
+fn fold(values [f64]) u64 {
+    var total u64 = 14695981039346656037
+    var i usize = 0
+    while i < len(values) {
+        total = stir(total, math.Bits(values[i]))
+        i += 1
+    }
+    total
+}
+
+fn fill(&values [f64], seed f64) void {
+    var i usize = 0
+    var value = seed
+    while i < len(values) {
+        values[i] = value
+        value = value * 1.25 - 0.375
+        if value > 1000.0 { value = value / 4096.0 }
+        i += 1
+    }
+}
+
+/// Another place is read than the one written.
+fn scale(&target [f64], source [f64], factor f64, from usize, count usize) void {
+    var i = from
+    while i < count {
+        target[i] = source[i] * factor + target[i]
+        i += 1
+    }
+}
+
+/// Every round reads what the one before it wrote.
+fn chain(&values [f64], distance usize, count usize) void {
+    var i usize = 0
+    while i < count {
+        values[i + distance] = values[i] * 0.5 + 1.0
+        i += 1
+    }
+}
+
+/// Every round reads what a later one writes.
+fn pull(&values [f64], distance usize, count usize) void {
+    var i usize = 0
+    while i < count {
+        values[i] = values[i + distance] - values[i]
+        i += 1
+    }
+}
+
+fn rows(&c [f64], a [f64], b [f64], n usize) void {
+    var i usize = 0
+    while i < n {
+        var k usize = 0
+        while k < n {
+            const x = a[i * n + k]
+            var j usize = 0
+            while j < n {
+                c[i * n + j] = c[i * n + j] + x * b[k * n + j]
+                j += 1
+            }
+            k += 1
+        }
+        i += 1
+    }
+}
+
+fn single(&target [f32], source [f32], factor f32, count usize) void {
+    var i usize = 0
+    while i < count {
+        const x = source[i]
+        target[i] = (x - factor) / (x * x + 2.0)
+        i += 1
+    }
+}
+
+fn many(&target [f64], a [f64], b [f64], count usize) void {
+    var i usize = 0
+    while i < count {
+        const x = a[i]
+        const y = b[i]
+        const p = x * y
+        const q = x + y
+        const r = x - y
+        const s = p * 3.0 + q
+        const t = q * 5.0 - r
+        const u = r * 7.0 + p
+        const v = s * t - u
+        const w = t * u + s
+        target[i] = (p + q * r) * (s - t) + (u * v - w) * (p - s) + (q + v) * (r + w)
+        i += 1
+    }
+}
+
+fn main(args [String]) i32 {
+    var a = [0.0; 64]
+    var b = array.New<f64>()
+    while len(b) < 64 { b.Push(0.0) }
+    var n usize = 0
+    var total u64 = 0
+    while n <= 40 {
+        fill(&a, 1.5)
+        fill(&b, -2.25)
+        scale(&b, a, 0.75, 0, n)
+        scale(&b, a, -3.5, n / 3, n)
+        total = total ^ fold(b)
+        var distance usize = 0
+        while distance < 9 {
+            chain(&a, distance, n)
+            pull(&a, distance, n)
+            distance += 1
+        }
+        total = stir(total, fold(a))
+        many(&a, b, b, n)
+        total = stir(total, fold(a))
+        n += 1
+    }
+    print(format.U64(total))
+    n = 1
+    while n <= 8 {
+        fill(&a, 0.5)
+        fill(&b, 0.125)
+        var c = [0.0; 64]
+        rows(&c, a, b, n)
+        print(format.U64(fold(c)))
+        n += 1
+    }
+    var small [21]f32 = [0.0; 21]
+    var whole [21]f32 = [1.0; 21]
+    var i usize = 0
+    var step f32 = 0.0
+    while i < 21 {
+        whole[i] = step
+        step += 0.5
+        i += 1
+    }
+    single(&small, whole, 1.5, 21)
+    i = 0
+    while i < 21 {
+        print(format.F64(f64.From(small[i])))
+        i += 1
+    }
+    if len(args) > 0 { scale(&b, a, 1.0, 0, 65 + len(args)) }
+    0
+}

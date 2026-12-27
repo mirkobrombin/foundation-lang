@@ -13,6 +13,8 @@ enum firUnaryOperator {
     BitwiseNot
     Empty
     Dereference
+    // The elements that a sequence holds, as a slice loan.
+    Sequence
 }
 
 enum firOwnershipOperator {
@@ -71,6 +73,8 @@ enum firCallKind {
     PointerAddress
     CopyMemory
     SetMemory
+    MoveInto
+    MoveFrom
     DataAddress
     CCallback
     NumericConversion
@@ -93,8 +97,10 @@ struct firStringExpression {
     value String
 }
 
+// The elements of an array, or a single one that fills it. A repeated element copies.
 struct firArrayExpression {
     elements wordTable
+    repeated bool
 }
 
 struct firLocalExpression {
@@ -127,6 +133,9 @@ struct firClosureExpression {
 struct firUnaryExpression {
     operation firUnaryOperator
     operand u64
+    // The fields of a sequence with its first element and its count.
+    items u64 = 0
+    count u64 = 0
 }
 
 struct firOwnershipExpression {
@@ -560,6 +569,8 @@ struct firFunction {
     stableSymbol String = ""
     specializationHash u64 = 0
     provedChecks flagTable = newFlagTable()
+    // Whether no address that a caller lends stays behind after the call.
+    settles bool = false
     // Pairs of an expression and the local that keeps its value across suspensions.
     heldTemporaries wordTable = newWordTable()
 }

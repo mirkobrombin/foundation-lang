@@ -3,7 +3,8 @@ package foundation.compiler
 fn isSemanticRawMemoryBuiltin(name String) bool {
     name == "addressOf" || name == "volatileRead" || name == "volatileWrite" ||
         name == "pointerFromAddress" || name == "pointerAddress" ||
-        name == "copyMemory" || name == "setMemory"
+        name == "copyMemory" || name == "setMemory" ||
+        name == "moveInto" || name == "moveFrom"
 }
 
 fn isSemanticRawPointer(&type semanticType) bool {
@@ -34,7 +35,7 @@ fn semanticRawMemoryExpected(
         var byte = newSemanticType(.U8)
         return expectedSemanticType(&byte)
     }
-    if callee != "volatileWrite" || index != 1 || types.len() == 0 return absentSemanticType()
+    if (callee != "volatileWrite" && callee != "moveInto") || index != 1 || types.len() == 0 return absentSemanticType()
     var pointer = semanticTypeArenaAt(&types, 0)
     if !isSemanticRawPointer(&pointer) return absentSemanticType()
     var pointee = semanticTypeArgument(&pointer, 0)
@@ -48,7 +49,7 @@ fn semanticRawMemoryArgument(&types arena<semanticType>, index u64) semanticType
 
 fn semanticRawMemoryArity(callee String) u64 {
     if callee == "copyMemory" || callee == "setMemory" return 3
-    if callee == "volatileWrite" return 2
+    if callee == "volatileWrite" || callee == "moveInto" return 2
     1
 }
 
@@ -59,6 +60,8 @@ fn semanticRawMemoryKind(callee String) callTargetKind {
     if callee == "pointerFromAddress" return .PointerFromAddress
     if callee == "pointerAddress" return .PointerAddress
     if callee == "copyMemory" return .CopyMemory
+    if callee == "moveInto" return .MoveInto
+    if callee == "moveFrom" return .MoveFrom
     .SetMemory
 }
 
@@ -126,8 +129,66 @@ fn analyzeSemanticRawMemoryCall(
     if callee == "copyMemory" || callee == "setMemory" {
         checkSemanticMemoryOperation(&analyzer, &source, callee, &types, span)
     }
+    if callee == "moveInto" || callee == "moveFrom" {
+        result = semanticMoveType(&analyzer, &source, callee, &types, span)
+    }
     setSemanticCallTarget(&analyzer, expression, $target)
     result
+}
+
+// Moves a value into memory that holds none, or out of memory that holds none afterwards.
+fn semanticMoveType(
+    &analyzer semanticAnalyzer,
+    &source program,
+    callee String,
+    &types arena<semanticType>,
+    span sourceSpan
+) semanticType {
+    var pointer = semanticRawMemoryArgument(&types, 0)
+    if pointer.kind == .Invalid return invalidSemanticType()
+    if pointer.kind != .Raw || pointer.arguments.len() != 1 {
+        analyzer.diagnostics.reportError(
+            "FDN2507", callee + " requires a mutable raw pointer", span)
+        return invalidSemanticType()
+    }
+    var pointee = semanticTypeArgument(&pointer, 0)
+    if pointee.kind == .Void {
+        analyzer.diagnostics.reportError(
+            "FDN2507", callee + " requires a pointer to a value", span)
+        return invalidSemanticType()
+    }
+    if callee == "moveFrom" return pointee
+    var value = semanticRawMemoryArgument(&types, 1)
+    if types.len() == 2 && value.kind != .Invalid {
+        requireSameSemanticType(
+            &analyzer, &source, &pointee, &value, span, "moveInto value")
+    }
+    voidSemanticType()
+}
+
+// C sees only pointers to its own types. Records wait until their layouts are known.
+fn requireSemanticCPointee(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &type semanticType,
+    span sourceSpan
+) void {
+    if type.arguments.len() != 1 return
+    var pointee = semanticTypeArgument(&type, 0)
+    if type.kind == .Array || isSemanticRawPointer(&pointee) {
+        requireSemanticCPointee(&analyzer, &source, &pointee, span)
+        return
+    }
+    if !isSemanticRawPointer(&type) || pointee.kind == .Void || pointee.kind == .Invalid ||
+        isSemanticMachineScalar(&pointee) return
+    if analyzer.state.deferRecordPointees && pointee.kind == .StructValue {
+        discard analyzer.state.pendingRecordPointees.add($pointee)
+        discard analyzer.state.pendingRecordPointeeSpans.add(span)
+        return
+    }
+    if isSemanticCRecordType(&analyzer, &source, &pointee) return
+    analyzer.diagnostics.reportError(
+        "FDN2214", "C pointer must name a C ABI scalar, record, or pointer", span)
 }
 
 fn checkSemanticMemoryOperation(

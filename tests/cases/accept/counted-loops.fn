@@ -1,0 +1,144 @@
+package main
+
+import std.format
+import std.parse
+
+struct Cell {
+    value i64
+    weight i64
+}
+
+fn show(value u64) void { print(format.U64(value)) }
+
+/// Every round of the outer loop gives the inner one another start.
+fn pairs(values [6]u64) u64 {
+    var total u64 = 0
+    var i usize = 0
+    while i < 6 {
+        var j = i + 1
+        while j < 6 {
+            total = total * 31 % 1000003 + values[i] * values[j]
+            j += 1
+        }
+        i += 1
+    }
+    total
+}
+
+fn after(limit u64) u64 {
+    var i u64 = 0
+    var total u64 = 0
+    while i < 7 {
+        if total > limit break
+        total += i * i + 1
+        i += 1
+    }
+    total * 100 + i
+}
+
+fn skips(mask u64) u64 {
+    var total u64 = 0
+    var i u64 = 1
+    while i <= 8 {
+        const bit = (mask >> i) & 1
+        i += 1
+        if bit == 0 continue
+        total = total * 10 + i
+    }
+    total
+}
+
+fn strides(values [9]u64) u64 {
+    var total u64 = 0
+    var i usize = 0
+    while i < 9 {
+        total = total * 7 + values[i]
+        i += 4
+    }
+    i = 5
+    while i != 8 {
+        total = total * 7 + values[i]
+        i += 1
+    }
+    total
+}
+
+fn never(values [4]u64) u64 {
+    var total u64 = 3
+    var i usize = 9
+    while i < 4 {
+        total += values[i]
+        i += 1
+    }
+    total + u64.From(i)
+}
+
+fn cross(&left [4]Cell, right [4]Cell) i64 {
+    var i usize = 0
+    while i < 4 {
+        var k usize = 0
+        while k < 4 {
+            const x = left[i].value * right[k].weight
+            const y = left[i].weight - right[k].value
+            left[i].value += x % 1000
+            left[k].weight -= y % 1000
+            k += 1
+        }
+        i += 1
+    }
+    var total i64 = 0
+    i = 0
+    while i < 4 {
+        total = total * 17 + left[i].value - left[i].weight
+        i += 1
+    }
+    total
+}
+
+fn mixed(rounds u64) f64 {
+    var state [3]f64 = [1.0, 2.0, 3.0]
+    var round u64 = 0
+    while round < rounds {
+        var i usize = 0
+        while i < 3 {
+            var k usize = 0
+            while k < 3 {
+                if k != i { state[i] = state[i] * 0.5 + state[k] * 0.25 }
+                k += 1
+            }
+            i += 1
+        }
+        round += 1
+    }
+    state[0] * 100.0 + state[1] * 10.0 + state[2]
+}
+
+/// The last round reaches past the end.
+fn beyond(values [5]u64, extra usize) u64 {
+    var total u64 = 0
+    var i usize = 0
+    while i < 6 {
+        total += values[i - extra]
+        i += 1
+    }
+    total
+}
+
+fn main(args [String]) i32 {
+    show(pairs([3, 1, 4, 1, 5, 9]))
+    show(after(5))
+    show(after(1000))
+    show(skips(0x1b6))
+    show(skips(0))
+    show(strides([1, 2, 3, 4, 5, 6, 7, 8, 9]))
+    show(never([1, 2, 3, 4]))
+    var left [4]Cell = [Cell { value = 3 weight = 5 }; 4]
+    left[2].value = -11
+    const right [4]Cell = [Cell { value = 7 weight = -2 }; 4]
+    print(format.I64(cross(&left, right)))
+    print(format.F64(mixed(50)))
+    if len(args) == 0 return 0
+    const extra = parse.U64(args[0]) else { return 2 }
+    show(beyond([1, 2, 3, 4, 5], usize.From(extra)))
+    0
+}

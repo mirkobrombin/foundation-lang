@@ -633,6 +633,7 @@ fn resolveSemanticType(
                     syntax.span
                 )
             }
+            requireSemanticCPointee(&analyzer, &source, &returnType, syntax.span)
             arguments.restore(0, $returnType)
             var parameterIndex u64 = 1
             while parameterIndex < supplied {
@@ -655,6 +656,7 @@ fn resolveSemanticType(
                         syntax.span
                     )
                 }
+                requireSemanticCPointee(&analyzer, &source, &parameter, syntax.span)
                 arguments.restore(parameterIndex, $parameter)
                 parameterIndex += 1
             }
@@ -702,25 +704,11 @@ fn resolveSemanticType(
     if (base.kind == .Raw || base.kind == .RawConst) &&
         base.arguments.len() != 0 {
         var pointee = semanticTypeArgument(&base, 0)
-        const deferred = analyzer.state.deferRecordPointees &&
-            pointee.kind == .StructValue
-        if deferred {
-            discard analyzer.state.pendingRecordPointees.add(
-                copySemanticType(&pointee)
-            )
-            discard analyzer.state.pendingRecordPointeeSpans.add(syntax.span)
-        }
-        var supported = deferred || pointee.kind == .Void ||
-            (isSemanticMachineScalar(&pointee) && pointee.kind != .Never) ||
-            isSemanticCRecordType(&analyzer, &source, &pointee)
-        if (pointee.kind == .Raw || pointee.kind == .RawConst) &&
-            pointee.arguments.len() == 1 {
-            supported = true
-        }
-        if !supported {
+        if pointee.kind == .View || pointee.kind == .Edit || pointee.kind == .Slice ||
+            pointee.kind == .Never || pointee.kind == .ContractValue {
             analyzer.diagnostics.reportError(
                 "FDN2214",
-                "raw pointer pointee must be a C ABI scalar or pointer",
+                "raw pointer must name a value that can be stored",
                 syntax.span
             )
         }
@@ -2159,6 +2147,30 @@ fn isInfiniteSemanticTypeRecurrence(
     false
 }
 
+/// Whether the way from a type to its next appearance leads through one of its arguments. Such an
+/// appearance comes from the argument, so it does not repeat by itself.
+fn entersSemanticArgument(&active arena<semanticType>, ancestor u64) bool {
+    var outer = semanticTypeArenaAt(&active, ancestor)
+    var argument u64 = 0
+    while argument < outer.arguments.len() {
+        var wanted = semanticTypeArgument(&outer, argument)
+        argument += 1
+        while wanted.kind == .Array && wanted.arguments.len() == 1 {
+            wanted = semanticTypeArgument(&wanted, 0)
+        }
+        var index = ancestor + 1
+        while index < active.len() {
+            var step = semanticTypeArenaAt(&active, index)
+            if sameSemanticType(&step, &wanted) return true
+            index += 1
+        }
+    }
+    false
+}
+
+/// How often one declaration may appear inside of itself with other arguments.
+fn mostSemanticAppearances() u64 { 64 }
+
 fn rejectSemanticTypeCycleFrom(
     &analyzer semanticAnalyzer,
     &source program,
@@ -2168,6 +2180,7 @@ fn rejectSemanticTypeCycleFrom(
     &validated semanticSymbolTable
 ) bool {
     var activeIndex u64 = 0
+    var appearances u64 = 0
     while activeIndex < active.len() {
         var ancestor = match active.take(activeIndex) {
             None: panic("active type slot is empty")
@@ -2175,9 +2188,12 @@ fn rejectSemanticTypeCycleFrom(
         }
         const sameNode = sameSemanticTypeKind(ancestor.kind, type.kind) &&
             ancestor.declaration == type.declaration
-        const infinite = sameNode && isInfiniteSemanticTypeRecurrence(&ancestor, &type)
+        if sameNode { appearances += 1 }
+        const repeats = sameNode && sameSemanticType(&ancestor, &type)
+        const grows = sameNode && !repeats && isInfiniteSemanticTypeRecurrence(&ancestor, &type)
         active.restore(activeIndex, $ancestor)
-        if infinite {
+        if repeats || appearances > mostSemanticAppearances() ||
+            (grows && !entersSemanticArgument(&active, activeIndex)) {
             analyzer.diagnostics.reportError(
                 "FDN2023",
                 "recursive value type is not allowed",
@@ -2808,6 +2824,7 @@ fn validateSemanticCLayout(
                     field.span
                 )
             }
+            requireSemanticCPointee(&analyzer, &source, &fieldType, field.span)
         }
         if semanticFieldBits(&analyzer, id, index) != 0 {
             validateSemanticBitfield(&analyzer, id, index, field.name, field.span, &fieldType)
@@ -3521,6 +3538,8 @@ fn declareSemanticFunctionsFrom(
                     function.returnType.span
                 )
             }
+            requireSemanticCPointee(
+                &analyzer, &source, &semantic.returnType, function.returnType.span)
             var parameters = collections.NewList<parameter>()
             var parameterIndex u64 = 0
             while !function.parameters.IsEmpty() {
@@ -3565,6 +3584,7 @@ fn declareSemanticFunctionsFrom(
                         parameter.span
                     )
                 }
+                requireSemanticCPointee(&analyzer, &source, &parameterType, parameter.span)
                 semantic.parameterTypes.restore(parameterIndex, $parameterType)
                 parameters.PushFront($parameter)
                 parameterIndex += 1

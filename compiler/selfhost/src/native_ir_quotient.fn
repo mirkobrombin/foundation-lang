@@ -28,10 +28,11 @@ fn irInverseOf(divisor u64, slack u64) irInverse {
         if divisor - rest <= slack << shift {
             return irInverse { factor = factor + 1 shift = shift }
         }
-        const carries = rest * 2 >= divisor
+        // Twice the rest can be longer than a word.
+        const carries = rest >= divisor - rest
         const lost = factor >> 63 != 0
         factor = (factor & (largest >> 1)) * 2 + if carries { 1 } else { 0 }
-        rest = if carries { rest * 2 - divisor } else { rest * 2 }
+        rest = if carries { rest - (divisor - rest) } else { rest * 2 }
         shift += 1
         if lost { return irInverse { factor = factor + 1 shift = shift carried = true } }
     }
@@ -107,7 +108,7 @@ fn irDivideNatural(&machine nativeMachine, wide bool, divisor u64) void {
 /// Whether a division needs neither DIV nor IDIV. The front end turns the unsigned
 /// ones by a power of two into shifts and masks.
 fn irDividesByLiteral(item irInstruction) bool {
-    item.right == 0 && item.literal != 0 && item.literal <= 0x7fffffff &&
+    item.right == 0 && item.literal != 0 && (!item.signed || item.literal <= 0x7fffffff) &&
         (item.signed || (item.literal & (item.literal - 1)) != 0)
 }
 
@@ -128,6 +129,13 @@ fn irWriteQuotient(&w irWriter, &machine nativeMachine, item irInstruction) void
     }
     if !item.remainder {
         irKeep(&w, &machine, item.target, quotient)
+        return
+    }
+    if item.wide && divisor > 0x7fffffff {
+        irLoadLiteral(&machine, 0, divisor, true)
+        irRegisters(&machine, true, false, 0xaf0f, 2, 0, quotient)
+        irRegisters(&machine, true, false, 0x29, 1, 0, 1)
+        irKeep(&w, &machine, item.target, 1)
         return
     }
     if halves {

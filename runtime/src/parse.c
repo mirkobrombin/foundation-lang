@@ -774,6 +774,21 @@ int32_t foundation_runtime_parse_f64(const fdn_string *value, double *result) {
     return FDN_PARSE_OK;
 }
 
+uint64_t foundation_runtime_parse_f64_prefix(const fdn_string *value, double *result) {
+    if (value == NULL || result == NULL || value->data == NULL || value->length == 0) {
+        return 0;
+    }
+    char *copy = fdn_float_copy(value);
+    if (copy == NULL) {
+        return 0;
+    }
+    char *end = copy;
+    *result = fdn_strtod_c(copy, &end);
+    const uint64_t length = (uint64_t)(end - copy);
+    fdn_dealloc(copy);
+    return length;
+}
+
 static bool fdn_duration_unit(const char *value, size_t length, uint64_t *unit) {
     if (length == 2 && value[0] == 'n' && value[1] == 's') {
         *unit = UINT64_C(1);

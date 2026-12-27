@@ -102,6 +102,8 @@ fn firRawMemoryCall(value firCallKind) bool {
         VolatileWrite: true
         CopyMemory: true
         SetMemory: true
+        MoveInto: true
+        MoveFrom: true
         _: false
     }
 }
@@ -164,6 +166,31 @@ fn firArgumentEdge(&function firFunction, id u64, depth u64) bool {
             while i < call.arguments.len() {
                 const child = cU64At(&call.arguments, i)
                 if firArgumentEdge(&function, child, depth + 1) return true
+                i += 1
+            }
+            false
+        }
+        StructValue(item): {
+            var record = item
+            var i u64 = 0
+            while i < record.fields.len() {
+                const field = record.fields.take(i) else { return true }
+                record.fields.restore(i, field)
+                if firArgumentEdge(&function, field.value, depth + 1) return true
+                i += 1
+            }
+            false
+        }
+        EnumValue(item): match item.payload {
+            Some(payload): firArgumentEdge(&function, payload, depth + 1)
+            None: false
+        }
+        Array(item): {
+            var literal = item
+            var i u64 = 0
+            while i < literal.elements.len() {
+                const element = cU64At(&literal.elements, i)
+                if firArgumentEdge(&function, element, depth + 1) return true
                 i += 1
             }
             false

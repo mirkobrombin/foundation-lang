@@ -18,6 +18,13 @@ extern c fn endsWithNative(value String, suffix String) bool as foundation_runti
 extern c fn sliceNative(value String, start u64, end u64, &result String) i32 as foundation_runtime_string_slice
 extern c fn byteAtNative(value String, index u64, &result u64) i32 as foundation_runtime_string_byte_at
 extern c fn findNative(value String, part String, &result u64) bool as foundation_runtime_string_find
+extern c fn findFromNative(
+    value String,
+    part String,
+    start u64,
+    &result u64
+) bool as foundation_runtime_string_find_from
+extern c fn changeCaseNative(value String, upper bool) String as foundation_runtime_string_change_case
 extern c fn compareNative(left String, right String) i32 as foundation_runtime_string_compare
 extern c fn openBuilderNative() u64 as foundation_runtime_string_builder_open
 extern c fn appendBuilderNative(handle u64, value String) void as foundation_runtime_string_builder_append
@@ -134,4 +141,106 @@ fn Compare(left String, right String) i32 {
 
 fn Equal(left String, right String) bool {
     Compare(left, right) == 0
+}
+
+// The offset of a part at or after another offset.
+fn FindFrom(value String, part String, start u64) Option<u64> {
+    var result u64 = 0
+    if findFromNative(value, part, start, &result) {
+        return .Some(result)
+    }
+    .None
+}
+
+// Drops ASCII white space from both ends.
+fn Trim(value String) String {
+    var start u64 = 0
+    var end = ByteLen(value)
+    while start < end && blankAt(value, start) {
+        start += 1
+    }
+    while end > start && blankAt(value, end - 1) {
+        end -= 1
+    }
+    piece(value, start, end)
+}
+
+// The two sides of a separator.
+struct Halves {
+    Before String
+    After String
+}
+
+// Cuts a text around the first separator.
+fn Cut(value String, separator String) Option<Halves> {
+    const at = Find(value, separator) else { return .None }
+    .Some(Halves {
+        Before = piece(value, 0, at)
+        After = piece(value, at + ByteLen(separator), ByteLen(value))
+    })
+}
+
+// Changes the ASCII letters to lower case.
+fn Lower(value String) String {
+    changeCaseNative(value, false)
+}
+
+// Changes the ASCII letters to upper case.
+fn Upper(value String) String {
+    changeCaseNative(value, true)
+}
+
+// Replaces every occurrence of a part. An empty part changes nothing.
+fn Replace(value String, part String, fresh String) String {
+    if IsEmpty(part) return Copy(value)
+    var next = FindFrom(value, part, 0)
+    if !next.IsSome() return Copy(value)
+    const builder = openBuilderNative()
+    const width = ByteLen(part)
+    var start u64 = 0
+    while true {
+        const at = next else { break }
+        appendBuilderNative(builder, piece(value, start, at))
+        appendBuilderNative(builder, fresh)
+        start = at + width
+        next = FindFrom(value, part, start)
+    }
+    appendBuilderNative(builder, piece(value, start, ByteLen(value)))
+    finishBuilderNative(builder)
+}
+
+// A text many times in a row.
+fn Repeat(value String, count u64) String {
+    const builder = openBuilderNative()
+    var index u64 = 0
+    while index < count {
+        appendBuilderNative(builder, value)
+        index += 1
+    }
+    finishBuilderNative(builder)
+}
+
+// Adds spaces before a text up to a width in bytes.
+fn PadLeft(value String, width u64) String {
+    const size = ByteLen(value)
+    if size >= width return Copy(value)
+    Repeat(" ", width - size) + value
+}
+
+// Adds spaces after a text up to a width in bytes.
+fn PadRight(value String, width u64) String {
+    const size = ByteLen(value)
+    if size >= width return Copy(value)
+    value + Repeat(" ", width - size)
+}
+
+fn blankAt(value String, index u64) bool {
+    const code = ByteAt(value, index) else { return false }
+    code == 32 || (code >= 9 && code <= 13)
+}
+
+// The part between two offsets that are known to be boundaries.
+fn piece(value String, start u64, end u64) String {
+    const part = Slice(value, start, end) else { panic("text offsets are not boundaries") }
+    part
 }

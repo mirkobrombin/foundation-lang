@@ -1,0 +1,357 @@
+package std.map
+
+import std.concurrent
+import std.memory
+
+// The random numbers that a map gives to its hash, so that nobody can choose keys that collide.
+struct Seed {
+    first u64
+    second u64
+}
+
+// How a map tells keys apart. Keys that are the same must have the same hash.
+struct Keys<K> {
+    hash transferable fn(K, Seed) u64
+    same transferable fn(K, K) bool
+    // With words, the map compares a number that no other key has in place of the key, where there
+    // is one.
+    word transferable fn(K) u64
+    words bool
+}
+
+// Values that are found by key. The entries are contiguous and keep the order in which they were
+// added until a removal. values[position] reaches the value at a position, and len, for and a
+// loan to a [V] parameter work on the values.
+@sequence(values, count)
+@concurrent.Transferable()
+struct Map<K, V> {
+    @concurrent.TransferableHandle()
+    keys *K
+    @concurrent.TransferableHandle()
+    values *V
+    // The word of each key, null when the rule gives none.
+    @concurrent.TransferableHandle()
+    words *u64
+    @concurrent.TransferableHandle()
+    slots *u64
+    count usize
+    room usize
+    width usize
+    seed Seed
+    rule Keys<K>
+
+    fn Len(self) usize {
+        self.count
+    }
+
+    fn IsEmpty(self) bool {
+        self.count == 0
+    }
+
+    fn Has(self, key K) bool {
+        self.Find(key).IsSome()
+    }
+
+    // The position of a key. It stays valid until a removal.
+    fn Find(self, key K) Option<usize> {
+        if self.count == 0 return .None
+        const slot = self.look(key, self.mark(key), self.word(key))
+        const entry = self.entryAt(slot)
+        if entry == 0 return .None
+        .Some(position(entry))
+    }
+
+    // The position of a key, which is added with the value when it is missing. The value of a key
+    // that is already there does not change.
+    fn Place(&self, $key K, $value V) usize {
+        if self.count == self.room { self.grow(self.count + 1) }
+        const mark = self.mark(key)
+        const word = self.word(key)
+        const slot = self.look(key, mark, word)
+        const entry = self.entryAt(slot)
+        if entry != 0 return position(entry)
+        const at = self.count
+        // SAFETY: bounds: every block has room past the count, and the slot is empty.
+        unsafe {
+            moveInto(self.keys + at, $key)
+            moveInto(self.values + at, $value)
+            if !isNull(self.words) { *(self.words + at) = word }
+            *(self.slots + slot) = mark | u64.From(at + 1)
+        }
+        self.count = at + 1
+        at
+    }
+
+    // Sets the value of a key and returns the one it had.
+    fn Set(&self, $key K, $value V) Option<V> {
+        const known = self.Find(key)
+        match known {
+            None: {
+                discard self.Place($key, $value)
+                .None
+            }
+            Some(at): {
+                // SAFETY: bounds: the position is alive, and its value moves out before the new
+                // one moves in.
+                unsafe {
+                    const previous = moveFrom(self.values + at)
+                    moveInto(self.values + at, $value)
+                    return .Some(previous)
+                }
+            }
+        }
+    }
+
+    // A copy of the value of a key.
+    fn Get(self, key K, copy fn(V) V) Option<V> {
+        const at = self.Find(key) else { return .None }
+        // SAFETY: bounds: the position is alive.
+        unsafe { return .Some(copy(*(self.values + at))) }
+    }
+
+    // Takes the value of a key out. The last entry takes the position of the one that leaves.
+    fn Remove(&self, key K) Option<V> {
+        if self.count == 0 return .None
+        const slot = self.look(key, self.mark(key), self.word(key))
+        const entry = self.entryAt(slot)
+        if entry == 0 return .None
+        const at = position(entry)
+        const last = self.count - 1
+        // SAFETY: bounds: both positions are alive, and the last one is empty afterwards.
+        unsafe {
+            if at != last {
+                const moved = self.slotOf(last)
+                *(self.slots + moved) = (*(self.slots + moved) & hashBits()) | u64.From(at + 1)
+            }
+            self.empty(slot)
+            self.count = last
+            discard moveFrom(self.keys + at)
+            const removed = moveFrom(self.values + at)
+            if at != last {
+                moveInto(self.keys + at, moveFrom(self.keys + last))
+                moveInto(self.values + at, moveFrom(self.values + last))
+                if !isNull(self.words) { *(self.words + at) = *(self.words + last) }
+            }
+            return .Some(removed)
+        }
+    }
+
+    // Lends every key with its value, in order.
+    fn Each(self, visit fn(K, V) void) void {
+        var at usize = 0
+        while at < self.count {
+            // SAFETY: bounds: every position below the count is alive.
+            unsafe { visit(*(self.keys + at), *(self.values + at)) }
+            at += 1
+        }
+    }
+
+    // Lends the key at a position. A position past the end panics.
+    fn KeyAt(self, at usize, visit fn(K) void) void {
+        if at >= self.count { panic("position past the end of the map") }
+        // SAFETY: bounds: the position is below the count.
+        unsafe { visit(*(self.keys + at)) }
+    }
+
+    // Makes room for more keys, so that adding them does not move the entries again.
+    fn Reserve(&self, more usize) void {
+        if self.count + more > self.room { self.grow(self.count + more) }
+    }
+
+    // Drops every entry and keeps the memory.
+    fn Clear(&self) void {
+        // SAFETY: bounds: each alive entry moves out once, and the whole table is cleared.
+        unsafe {
+            if self.width != 0 {
+                setMemory(pointerCast<*void>(self.slots), 0, self.width * sizeOf<u64>())
+            }
+            while self.count > 0 {
+                const last = self.count - 1
+                self.count = last
+                discard moveFrom(self.keys + last)
+                discard moveFrom(self.values + last)
+            }
+        }
+    }
+
+    fn mark(self, key K) u64 {
+        hashWith<K>(self.rule.hash, key, self.seed) & hashBits()
+    }
+
+    fn word(self, key K) u64 {
+        if !self.rule.words return noWord()
+        wordWith<K>(self.rule.word, key)
+    }
+
+    fn entryAt(self, slot usize) u64 {
+        // SAFETY: bounds: callers pass a slot inside the table.
+        unsafe { return *(self.slots + slot) }
+    }
+
+    // The slot that holds a key, or the empty slot where it belongs.
+    fn look(self, key K, mark u64, word u64) usize {
+        const mask = self.width - 1
+        var slot = home(mark, mask)
+        // SAFETY: bounds: the mask keeps the slot inside the table, which always has an empty
+        // slot, and an entry names an alive position.
+        unsafe {
+            while true {
+                const entry = *(self.slots + slot)
+                if entry == 0 return slot
+                if (entry & hashBits()) == mark {
+                    const at = position(entry)
+                    if word != noWord() {
+                        if *(self.words + at) == word return slot
+                    } else {
+                        if sameWith<K>(self.rule.same, *(self.keys + at), key) return slot
+                    }
+                }
+                slot = (slot + 1) & mask
+            }
+        }
+        slot
+    }
+
+    // The slot of the entry at a position.
+    fn slotOf(self, at usize) usize {
+        const mask = self.width - 1
+        // SAFETY: bounds: the position is alive, so one slot names it.
+        unsafe {
+            var slot = home(self.mark(*(self.keys + at)), mask)
+            while position(*(self.slots + slot)) != at { slot = (slot + 1) & mask }
+            return slot
+        }
+    }
+
+    // Empties a slot and moves back the entries that had stepped over it.
+    fn empty(&self, start usize) void {
+        const mask = self.width - 1
+        var hole = start
+        var slot = (start + 1) & mask
+        // SAFETY: bounds: the mask keeps every slot inside the table.
+        unsafe {
+            while *(self.slots + slot) != 0 {
+                const entry = *(self.slots + slot)
+                const from = home(entry, mask)
+                if ((slot + self.width - from) & mask) >= ((slot + self.width - hole) & mask) {
+                    *(self.slots + hole) = entry
+                    hole = slot
+                }
+                slot = (slot + 1) & mask
+            }
+            *(self.slots + hole) = 0
+        }
+    }
+
+    fn grow(&self, wanted usize) void {
+        // One slot in four stays empty, so that searches end after a few steps.
+        var width usize = if self.width == 0 { 8 } else { self.width }
+        while width / 4 * 3 < wanted {
+            if u64.From(width) > 2147483648 { panic("map is full") }
+            width *= 2
+        }
+        const room = width / 4 * 3
+        self.keys = resized<K>(self.keys, self.room, room)
+        self.values = resized<V>(self.values, self.room, room)
+        if self.rule.words { self.words = resized<u64>(self.words, self.room, room) }
+        const size = width * sizeOf<u64>()
+        // SAFETY: allocation: the new table is cleared before use, every old entry moves to it,
+        // and the old one is released with the size it was given.
+        unsafe {
+            const block = memory.Allocate(size)
+            if isNull(block) { panic("out of memory") }
+            setMemory(block, 0, size)
+            const slots = pointerCast<*u64>(block)
+            const mask = width - 1
+            var old usize = 0
+            while old < self.width {
+                const entry = *(self.slots + old)
+                if entry != 0 {
+                    var slot = home(entry, mask)
+                    while *(slots + slot) != 0 { slot = (slot + 1) & mask }
+                    *(slots + slot) = entry
+                }
+                old += 1
+            }
+            memory.Release(pointerCast<*void>(self.slots), self.width * sizeOf<u64>())
+            self.slots = slots
+        }
+        self.room = room
+        self.width = width
+    }
+
+    fn drop(&self) void {
+        self.Clear()
+        // SAFETY: allocation: each block is released once with the size it was given.
+        unsafe {
+            memory.Release(pointerCast<*void>(self.keys), self.room * sizeOf<K>())
+            memory.Release(pointerCast<*void>(self.values), self.room * sizeOf<V>())
+            memory.Release(pointerCast<*void>(self.words), self.room * sizeOf<u64>())
+            memory.Release(pointerCast<*void>(self.slots), self.width * sizeOf<u64>())
+        }
+    }
+}
+
+fn hashWith<K>(hash fn(K, Seed) u64, key K, seed Seed) u64 {
+    hash(key, seed)
+}
+
+fn sameWith<K>(same fn(K, K) bool, left K, right K) bool {
+    same(left, right)
+}
+
+fn wordWith<K>(word fn(K) u64, key K) u64 {
+    word(key)
+}
+
+// What a key gives when no number stands for it.
+fn noWord() u64 {
+    18446744073709551615
+}
+
+// The bits of a slot that hold the hash. The others hold the position plus one.
+fn hashBits() u64 {
+    18446744069414584320
+}
+
+fn position(entry u64) usize {
+    usize.From((entry & 4294967295) - 1)
+}
+
+fn home(entry u64, mask usize) usize {
+    usize.From(entry >> 32) & mask
+}
+
+fn resized<T>(items *T, previous usize, room usize) *T {
+    // SAFETY: allocation: the block was last given the previous size, and the bytes of every
+    // value move with it.
+    unsafe {
+        const block = memory.Resize(
+            pointerCast<*void>(items), previous * sizeOf<T>(), room * sizeOf<T>())
+        if isNull(block) { panic("out of memory") }
+        return pointerCast<*T>(block)
+    }
+}
+
+// An empty map that tells keys apart by a rule.
+fn New<K, V>($rule Keys<K>) Map<K, V> {
+    // SAFETY: initialization: null blocks have no room and are never read.
+    unsafe {
+        return Map<K, V> {
+            keys = null<*K>()
+            values = null<*V>()
+            words = null<*u64>()
+            slots = null<*u64>()
+            count = 0
+            room = 0
+            width = 0
+            seed = newSeed()
+            rule = rule
+        }
+    }
+}
+
+// An empty map with text keys.
+fn NewText<V>() Map<String, V> {
+    New<String, V>(Text())
+}

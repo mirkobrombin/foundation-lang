@@ -1,0 +1,306 @@
+package foundation.compiler
+
+/// A relation between two registers at some point: the first lies below the second as an unsigned
+/// word, or both hold the same. Facts are numbered by the checks that need them.
+struct irBounds {
+    // Two registers and the kind of each fact: one for the same value, zero for below.
+    facts wordTable = newWordTable()
+    // The first fact plus one that names a register, and the next one after each fact by either
+    // of its registers.
+    heads wordTable = newWordTable()
+    links wordTable = newWordTable()
+    words u64 = 0
+    state wordTable = newWordTable()
+    saved wordTable = newWordTable()
+    entry wordTable = newWordTable()
+
+    fn len(&self) u64 { self.facts.len() / 3 }
+
+    fn first(&self, id u64) u64 { self.facts.at(id * 3) }
+
+    fn second(&self, id u64) u64 { self.facts.at(id * 3 + 1) }
+
+    fn same(&self, id u64) bool { self.facts.at(id * 3 + 2) != 0 }
+
+    fn next(&self, id u64, register u64) u64 {
+        self.links.at(id * 2 + if self.first(id) == register { 0 } else { 1 })
+    }
+
+    fn holds(&self, id u64) bool { irHasBit(&self.state, 0, id) }
+
+    /// The place of a fact plus one, or zero.
+    fn find(&self, first u64, second u64, same bool) u64 {
+        var at = self.heads.at(first)
+        while at != 0 {
+            const id = at - 1
+            if self.same(id) == same && (self.first(id) == first && self.second(id) == second ||
+                same && self.first(id) == second && self.second(id) == first) return at
+            at = self.next(id, first)
+        }
+        0
+    }
+
+    fn add(&self, first u64, second u64, same bool) void {
+        if first == 0 || second == 0 || first == second || self.len() >= irBoundLimit() ||
+            self.find(first, second, same) != 0 return
+        const id = self.len()
+        discard self.facts.add(first)
+        discard self.facts.add(second)
+        discard self.facts.add(if same { 1 } else { 0 })
+        discard self.links.add(self.heads.at(first))
+        discard self.links.add(self.heads.at(second))
+        self.heads.set(first, id + 1)
+        self.heads.set(second, id + 1)
+    }
+
+    fn proven(&self, first u64, second u64, same bool) bool {
+        if first == second return same
+        if first == 0 || second == 0 return false
+        const at = self.find(first, second, same)
+        at != 0 && self.holds(at - 1)
+    }
+}
+
+/// Facts beyond this number cost more time than they save.
+fn irBoundLimit() u64 { 512 }
+
+/// Whether a check only passes when its left register lies below the right one.
+fn irChecksBelow(item irInstruction) bool {
+    match item.operation {
+        Check: item.trap == 0x83 && item.wide && !item.memory && !item.real && item.left != 0 &&
+            item.right != 0 && item.target == 0
+        _: false
+    }
+}
+
+/// Whether a branch compares two whole registers in unsigned order.
+fn irBranchesBelow(item irInstruction) bool {
+    match item.operation {
+        Branch: item.wide && !item.memory && !item.real && item.left != 0 && item.right != 0 &&
+            (item.condition == 0x82 || item.condition == 0x83 || item.condition == 0x86 ||
+            item.condition == 0x87)
+        _: false
+    }
+}
+
+/// Whether a branch leaves for a path that hardly ever runs, like a check that the
+/// source writes out.
+fn irBranchesAside(&unit irUnit, item irInstruction) bool {
+    if !irBranchesBelow(item) return false
+    const taken = irReadBlock(&unit, item.taken)
+    const other = irReadBlock(&unit, item.other)
+    taken.cold != other.cold
+}
+
+fn irCopiesWhole(item irInstruction) bool {
+    match item.operation { Copy: item.left != 0 && item.wide && !item.real _: false }
+}
+
+/// Pairs of registers in one list for each first register.
+struct irPartners {
+    heads wordTable = newWordTable()
+    // The other register, and the pair before this one plus one.
+    pairs wordTable = newWordTable()
+
+    fn add(&self, register u64, partner u64) void {
+        discard self.pairs.add(partner)
+        discard self.pairs.add(self.heads.at(register))
+        self.heads.set(register, self.pairs.len() / 2)
+    }
+
+    fn partner(&self, at u64) u64 { self.pairs.at(at * 2 - 2) }
+
+    fn before(&self, at u64) u64 { self.pairs.at(at * 2 - 1) }
+}
+
+/// Number the facts that checks need, and those that prove them behind a copy or a branch.
+fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
+    bounds.heads = zeroWords(unit.registers + 1)
+    var sources = irPartners { heads = zeroWords(unit.registers + 1) }
+    var rivals = irPartners { heads = zeroWords(unit.registers + 1) }
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        if irChecksBelow(item) || irBranchesAside(&unit, item) {
+            bounds.add(item.left, item.right, false)
+        }
+        if irCopiesWhole(item) { sources.add(item.target, item.left) }
+        if irChecksBelow(item) || irBranchesBelow(item) {
+            rivals.add(item.left, item.right)
+            rivals.add(item.right, item.left)
+        }
+    }
+    var next u64 = 0
+    while next < bounds.len() {
+        const first = bounds.first(next)
+        const second = bounds.second(next)
+        const same = bounds.same(next)
+        next += 1
+        var at = sources.heads.at(first)
+        while at != 0 {
+            bounds.add(sources.partner(at), second, same)
+            at = sources.before(at)
+        }
+        at = sources.heads.at(second)
+        while at != 0 {
+            bounds.add(first, sources.partner(at), same)
+            at = sources.before(at)
+        }
+        if same continue
+        at = rivals.heads.at(first)
+        while at != 0 {
+            bounds.add(rivals.partner(at), second, true)
+            at = rivals.before(at)
+        }
+    }
+}
+
+/// Record that one register lies below another, for every fact that this proves.
+fn irLearnBelow(&bounds irBounds, first u64, second u64) void {
+    var at = bounds.heads.at(first)
+    while at != 0 {
+        const id = at - 1
+        at = bounds.next(id, first)
+        if bounds.same(id) || bounds.first(id) != first continue
+        const limit = bounds.second(id)
+        if limit == second || bounds.proven(second, limit, true) { irSetBit(&bounds.state, 0, id) }
+    }
+}
+
+/// Follow what an instruction does to the facts.
+fn irFollowBounds(&bounds irBounds, item irInstruction) void {
+    if irChecksBelow(item) { irLearnBelow(&bounds, item.left, item.right) }
+    const target = item.target
+    if target == 0 || bounds.heads.at(target) == 0 return
+    const source = if irCopiesWhole(item) { item.left } else { 0 }
+    if source == target return
+    // The source keeps its value, so what it proves is there before and after.
+    var at = bounds.heads.at(target)
+    while at != 0 {
+        const id = at - 1
+        at = bounds.next(id, target)
+        const first = if bounds.first(id) == target { source } else { bounds.first(id) }
+        const second = if bounds.second(id) == target { source } else { bounds.second(id) }
+        if source != 0 && bounds.proven(first, second, bounds.same(id)) {
+            irSetBit(&bounds.state, 0, id)
+        } else { irForgetBit(&bounds.state, id) }
+    }
+}
+
+/// What a branch with this condition says about its registers on the way it leads.
+fn irLearnBranch(&bounds irBounds, item irInstruction, condition u64) void {
+    if !irBranchesBelow(item) return
+    if condition == 0x82 { irLearnBelow(&bounds, item.left, item.right) }
+    if condition == 0x87 { irLearnBelow(&bounds, item.right, item.left) }
+}
+
+fn irPassBounds(&bounds irBounds, target u64) bool {
+    const base = target * bounds.words
+    var changed = false
+    var i u64 = 0
+    while i < bounds.words {
+        const known = bounds.entry.at(base + i)
+        const met = known & bounds.state.at(i)
+        if met != known {
+            bounds.entry.set(base + i, met)
+            changed = true
+        }
+        i += 1
+    }
+    changed
+}
+
+fn irOpenBounds(&bounds irBounds, id u64) void {
+    var i u64 = 0
+    while i < bounds.words {
+        const word = bounds.entry.at(id * bounds.words + i)
+        bounds.state.set(i, word)
+        i += 1
+    }
+}
+
+fn irFollowBlock(&unit irUnit, &bounds irBounds, id u64) bool {
+    const block = irReadBlock(&unit, id)
+    irOpenBounds(&bounds, id)
+    var at = block.start
+    while at < block.end {
+        irFollowBounds(&bounds, irReadInstruction(&unit, at))
+        at += 1
+    }
+    if block.end == block.start return false
+    const last = irReadInstruction(&unit, block.end - 1)
+    match last.operation {
+        Jump: irPassBounds(&bounds, last.taken)
+        Branch: {
+            bounds.saved = bounds.state.copy()
+            irLearnBranch(&bounds, last, last.condition)
+            const taken = irPassBounds(&bounds, last.taken)
+            bounds.state = bounds.saved.copy()
+            irLearnBranch(&bounds, last, last.condition ^ 1)
+            const other = irPassBounds(&bounds, last.other)
+            taken || other
+        }
+        _: false
+    }
+}
+
+/// Where a branch leads whose left register lies below the right one.
+fn irLeadsBelow(item irInstruction) u64 {
+    if item.condition == 0x82 || item.condition == 0x86 { item.taken } else { item.other }
+}
+
+/// Drop a check of an index against a length where every path has compared them already, also
+/// through copies of either. The same goes for a branch that stands for a check. Return whether
+/// one went.
+fn irDropBounds(&unit irUnit) bool {
+    var bounds = irBounds {}
+    irGatherBounds(&unit, &bounds)
+    if bounds.len() == 0 return false
+    bounds.words = (bounds.len() + 63) / 64
+    bounds.state = zeroWords(bounds.words)
+    bounds.entry = zeroWords(bounds.words * unit.blocks.len())
+    // Start from every fact and take away what some path does not prove.
+    const entry = bounds.words * unit.order.at(0)
+    var i u64 = 0
+    while i < bounds.entry.len() {
+        if i < entry || i >= entry + bounds.words { bounds.entry.set(i, 18446744073709551615) }
+        i += 1
+    }
+    var changed = true
+    while changed {
+        changed = false
+        i = 0
+        while i < unit.order.len() {
+            const id = unit.order.at(i)
+            if irFollowBlock(&unit, &bounds, id) { changed = true }
+            i += 1
+        }
+    }
+    var dropped = false
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        irOpenBounds(&bounds, id)
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            if irChecksBelow(item) && bounds.proven(item.left, item.right, false) {
+                unit.instructions.set(at, irInstruction { operation = .Empty })
+                dropped = true
+            }
+            if irBranchesAside(&unit, item) && bounds.proven(item.left, item.right, false) {
+                unit.instructions.set(at, irInstruction {
+                    operation = .Jump
+                    taken = irLeadsBelow(item)
+                })
+                dropped = true
+            }
+            irFollowBounds(&bounds, item)
+            at += 1
+        }
+    }
+    dropped
+}

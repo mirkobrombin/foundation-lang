@@ -62,8 +62,12 @@ methods parser {
             const declaration = self.advance()
             if sameTokenKind(declaration.kind, .Let) {
                 self.diagnostics.reportError(
-                    "FDN1184", "let was removed; use const", declaration.span)
+                    "FDN1184", "let was removed; use const" + if self.currentTextIs("mut") {
+                    ", or var for a binding that changes"
+                } else { "" }, declaration.span)
+                if self.currentTextIs("mut") && self.peekIs(1, .Identifier) { self.skip() }
             }
+            self.skipMutable()
             if self.startsStructPattern() {
                 return self.parseStructDestructureStatement(declaration)
             }
@@ -192,6 +196,7 @@ methods parser {
         const name = self.parseBindingName(
             start.span.line, "FDN1018", "expected binding name")
         var type Option<typeSyntax> = .None
+        self.skipTypeMark("FDN1019")
         if !self.check(.Equal) {
             type = .Some(self.parseTypeSyntax("FDN1019", "expected binding type"))
         }
@@ -302,7 +307,11 @@ methods parser {
         const thenBlock = self.parseBlock(false)
         var elseBlock Option<u64> = .None
         if self.matchToken(.Else) {
-            elseBlock = .Some(self.parseBlock(false))
+            if self.chainsConditions() {
+                var chained = collections.NewList<u64>()
+                chained.PushFront(self.parseIfStatement(self.advance()))
+                elseBlock = .Some(self.addBlock($chained, start.span))
+            } else { elseBlock = .Some(self.parseBlock(false)) }
         }
         self.addStatement(.IfValue(ifStatement {
             condition = condition
@@ -676,6 +685,12 @@ methods parser {
         while position < self.tokens.len() && !self.tokens.kindIs(position, .Eof) {
             if delimiters == 0 && self.tokens.kindIs(position, .LeftBrace) {
                 break
+            }
+            // A short if has no block, and the next one belongs to another statement.
+            if delimiters == 0 && (self.tokens.kindIs(position, .Return) ||
+                self.tokens.kindIs(position, .Break) ||
+                self.tokens.kindIs(position, .Continue)) {
+                return false
             }
             if self.tokens.kindIs(position, .LeftParen) ||
                 self.tokens.kindIs(position, .LeftBracket) {

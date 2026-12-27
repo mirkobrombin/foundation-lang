@@ -1,0 +1,244 @@
+package foundation.compiler
+
+import std.fs
+import std.io
+import std.path
+import std.text
+
+/// What a guide topic says, or None where the SDK has no such topic.
+fn guideTopic(sdk String, topic String, target targetPlatform) Option<String> {
+    const skill = path.Join(sdk, "skills/foundation")
+    if topic == "" {
+        const contents = guideRead(path.Join(skill, "SKILL.md")) else { return .None }
+        return .Some(guideWithoutHeader(contents))
+    }
+    if topic == "std" return .Some(guideModules(sdk))
+    if text.StartsWith(topic, "std.") return guideSignatures(sdk, topic, target)
+    if text.StartsWith(topic, "FDN") return guideCode(path.Join(skill, "references/errors.md"), topic)
+    if !guideName(topic) return .None
+    match guideRead(path.Join(skill, "references/" + topic + ".md")) {
+        Some(found): { return .Some(found) }
+        None: {}
+    }
+    match guideRead(path.Join(skill, "examples/" + topic + ".fn")) {
+        Some(found): { return .Some(found) }
+        None: {}
+    }
+    guideRead(path.Join(sdk, "docs/" + topic + ".md"))
+}
+
+/// The section of a page below the first heading that contains some words.
+fn guideSection(contents String, heading String) Option<String> {
+    const needle = applicationLowerASCII(heading)
+    var lines = lintSourceLines(contents)
+    var level u64 = 0
+    var start u64 = 0
+    var index u64 = 0
+    while index < lines.len() {
+        const line = lintLineAt(&lines, index)
+        index += 1
+        const hashes = guideHeading(line.text)
+        if hashes == 0 continue
+        if level != 0 && hashes <= level {
+            return .Some(applicationSlice(contents, start, line.offset))
+        }
+        if level == 0 && text.Contains(applicationLowerASCII(line.text), needle) {
+            start = line.offset
+            level = hashes
+        }
+    }
+    if level == 0 return .None
+    .Some(applicationSlice(contents, start, text.ByteLen(contents)))
+}
+
+/// How deep the heading in a line is, or 0 where the line is no heading.
+fn guideHeading(line String) u64 {
+    var hashes u64 = 0
+    while hashes < text.ByteLen(line) && applicationByteAt(line, hashes) == 35 { hashes += 1 }
+    if hashes == text.ByteLen(line) || applicationByteAt(line, hashes) != 32 { 0 } else { hashes }
+}
+
+fn guideRead(file String) Option<String> {
+    const contents = fs.ReadTextSync(file, 67108864) else { return .None }
+    .Some(contents)
+}
+
+/// Whether a topic names a page, not a path to somewhere else.
+fn guideName(topic String) bool {
+    var index u64 = 0
+    while index < text.ByteLen(topic) {
+        const value = applicationByteAt(topic, index)
+        if !(isIdentifierStart(value) || isDigit(value) || value == 45) return false
+        index += 1
+    }
+    index != 0
+}
+
+fn guideWithoutHeader(contents String) String {
+    if !text.StartsWith(contents, "---\n") return text.Copy(contents)
+    const end = text.FindFrom(contents, "\n---\n", 3) else { return text.Copy(contents) }
+    var start = end + 5
+    while applicationByteAt(contents, start) == 10 { start += 1 }
+    applicationSlice(contents, start, text.ByteLen(contents))
+}
+
+/// The lines of the error reference that are about one code.
+fn guideCode(file String, code String) Option<String> {
+    const contents = guideRead(file) else { return .None }
+    var lines = lintSourceLines(contents)
+    var result = ""
+    var index u64 = 0
+    while index < lines.len() {
+        const line = lintLineAt(&lines, index)
+        if text.Contains(line.text, code) { result += line.text + "\n" }
+        index += 1
+    }
+    if result == "" {.None } else {.Some(result) }
+}
+
+fn guideModules(sdk String) String {
+    var names = newArena<String>()
+    const root = path.Join(sdk, "std")
+    const opened = fs.OpenDir(root) else { return "" }
+    var directory = opened
+    var more = true
+    while more {
+        match directory.Next() {
+            Err(error): {
+                discard error
+                more = false
+            }
+            Ok(entry): match entry {
+                None: { more = false }
+                Some(name): {
+                    if name != "prelude" && !text.Contains(name, ".") {
+                        var at u64 = 0
+                        while at < names.len() && guideComesBefore(&names, at, name) { at += 1 }
+                        insertGuideName(&names, at, $name)
+                    }
+                }
+            }
+        }
+    }
+    discard directory.Close()
+    var result = "Modules of the standard library. foundationc guide std.<name> lists the signatures of one.\n\n"
+    var index u64 = 0
+    while index < names.len() {
+        const name = names.take(index) else { panic("module name slot is empty") }
+        result += "std." + name + "\n"
+        names.restore(index, $name)
+        index += 1
+    }
+    result
+}
+
+fn guideComesBefore(&names arena<String>, at u64, name String) bool {
+    const value = names.take(at) else { panic("module name slot is empty") }
+    const before = text.Compare(value, name) < 0
+    names.restore(at, $value)
+    before
+}
+
+fn insertGuideName(&names arena<String>, at u64, $name String) void {
+    var held = name
+    var index = at
+    while index < names.len() {
+        const next = names.take(index) else { panic("module name slot is empty") }
+        names.restore(index, $held)
+        held = next
+        index += 1
+    }
+    discard names.add($held)
+}
+
+/// The exported names of a standard module, read from its source.
+fn guideSignatures(sdk String, topic String, target targetPlatform) Option<String> {
+    const name = applicationSlice(topic, 4, text.ByteLen(topic))
+    if !guideName(name) return .None
+    const directory = path.Join(sdk, "std/" + name)
+    match fs.IsDirectory(directory) {
+        Ok(found): {
+            if !found return .None
+        }
+        Err(error): {
+            discard error
+            return .None
+        }
+    }
+    const pages = compilerDocumentation(directory, target) else { return .None }
+    .Some(guideCompact(topic, pages))
+}
+
+/// Puts each name of an API reference on one line with the first sentence about it.
+fn guideCompact(topic String, pages String) String {
+    var lines = lintSourceLines(pages)
+    var result = "import " + topic + "\n"
+    var about = ""
+    var indent = ""
+    var signature = ""
+    var fenced = false
+    var index u64 = 0
+    while index < lines.len() {
+        const line = lintLineAt(&lines, index)
+        index += 1
+        const value = symbolTrim(line.text)
+        const hashes = guideHeading(line.text)
+        if text.StartsWith(value, "```") {
+            if fenced {
+                result += guideEntry(indent, signature, about)
+                about = ""
+                signature = ""
+            }
+            fenced = !fenced
+            continue
+        }
+        if fenced {
+            const gap = if signature == "" { "" } else { "\n" + indent }
+            signature += gap + line.text
+            continue
+        }
+        if hashes != 0 {
+            about = ""
+            indent = if hashes == 6 { "    " } else { "" }
+            if hashes == 4 { result += "\n" }
+            continue
+        }
+        if text.StartsWith(value, "- `") {
+            result += "    " + applicationSlice(value, 3, text.ByteLen(value) - 1) + "\n"
+            continue
+        }
+        if value == "" continue
+        const gap = if about == "" { "" } else { " " }
+        about += gap + value
+    }
+    result
+}
+
+fn guideEntry(indent String, signature String, about String) String {
+    var end = text.ByteLen(about)
+    match text.Find(about, ". ") {
+        None: {}
+        Some(at): { end = at + 1 }
+    }
+    const comment = if about == "" { "" } else { indent + "/// " + applicationSlice(about, 0, end) + "\n" }
+    comment + indent + signature + "\n"
+}
+
+fn runCompilerGuide(topic String, heading String, target targetPlatform) i32 {
+    const sdk = sdkRootOf(".")
+    const contents = guideTopic(sdk, topic, target) else {
+        compilerProcessFailure("no guide topic " + topic +
+            ". Try foundationc guide, guide std, guide std.array, guide errors or guide language")
+        return 1
+    }
+    if heading == "" {
+        discard io.WriteStdoutText(contents)
+        return 0
+    }
+    const section = guideSection(contents, heading) else {
+        compilerProcessFailure("no heading with " + heading + " in " + topic)
+        return 1
+    }
+    discard io.WriteStdoutText(section)
+    0
+}

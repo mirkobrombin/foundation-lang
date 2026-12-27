@@ -23,6 +23,7 @@ struct scanner {
     line u64
     column u64
     sourceID u64
+    brackets u64
     safetyCommentLine Option<u64>
     diagnostics own diagnostics
 }
@@ -55,6 +56,7 @@ fn scanTokens($source own bytes.Bytes, sourceID u64) own scannedTokens {
         line = 1
         column = 1
         sourceID = sourceID
+        brackets = 0
         safetyCommentLine = .None
         diagnostics = newDiagnostics()
     }
@@ -98,6 +100,12 @@ fn next(&state scanner) token {
         }
 
         const value = advance(&state)
+        if value == 91 {
+            state.brackets += 1
+        }
+        if value == 93 && state.brackets != 0 {
+            state.brackets -= 1
+        }
         if isIdentifierStart(value) {
             return identifier(&state, start)
         }
@@ -134,7 +142,7 @@ fn next(&state scanner) token {
 
         state.diagnostics.reportError(
             "FDN0001",
-            "unexpected character",
+            unexpectedCharacter(value),
             spanFrom(state, start.offset, start.line, start.column)
         )
     }
@@ -167,6 +175,10 @@ fn punctuationToken(
     if value == 91 return .Some(simple(state, .LeftBracket, "[", start))
     if value == 93 return .Some(simple(state, .RightBracket, "]", start))
     if value == 44 return .Some(simple(state, .Comma, ",", start))
+    // A semicolon only has a meaning between brackets.
+    if value == 59 && state.brackets != 0 {
+        return .Some(simple(state, .Semicolon, ";", start))
+    }
     if value == 58 return .Some(simple(state, .Colon, ":", start))
     if value == 46 return .Some(simple(state, .Dot, ".", start))
     if value == 64 return .Some(simple(state, .At, "@", start))

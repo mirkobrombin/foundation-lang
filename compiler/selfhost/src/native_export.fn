@@ -85,6 +85,54 @@ fn nativeEmitGlue(
     true
 }
 
+/// Whether the functions of a program are all its own. Those of a library keep a chain of
+/// frames that cannot name a caller which linked none.
+fn nativeAlone(&program firProgram) bool {
+    var i u64 = 0
+    while i < program.functions.len() {
+        const taken = program.functions.take(i) else { return false }
+        const outside = taken.sharedImport || taken.sharedExport || taken.sessionImport ||
+            taken.sessionDefinition
+        program.functions.restore(i, $taken)
+        if outside return false
+        i += 1
+    }
+    true
+}
+
+/// Keep the symbols that C uses for functions of this program.
+fn nativeNoteExports(
+    &machine nativeMachine,
+    &program firProgram,
+    &exports wordTable
+) void {
+    var i u64 = 0
+    while i < exports.len() {
+        const id = cU64At(&exports, i)
+        i += 1
+        const taken = program.functions.take(id) else { continue }
+        var function = taken
+        match copyFirStringOption(function.cSymbol) {
+            Some(name): {
+                discard machine.entered.add(id)
+                discard machine.symbols.add($name)
+            }
+            None: {}
+        }
+        program.functions.restore(id, $function)
+    }
+}
+
+/// The symbol that C uses for a function of this program.
+fn nativeExportedName(&machine nativeMachine, id u64) Option<String> {
+    var i u64 = 0
+    while i < machine.entered.len() {
+        if machine.entered.at(i) == id return .Some(cStringAt(&machine.symbols, i))
+        i += 1
+    }
+    .None
+}
+
 fn nativeEmitExports(
     &machine nativeMachine,
     &program firProgram,

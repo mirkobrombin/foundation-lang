@@ -297,6 +297,7 @@ fn analyzeSemanticClosureBody(
     &info semanticClosureInfo,
     &captureTypes arena<semanticType>,
     &captureModes arena<captureMode>,
+    &captureReads flagTable,
     once bool
 ) void {
     const savedFunction = analyzer.state.currentFunction
@@ -343,6 +344,7 @@ fn analyzeSemanticClosureBody(
             captureInfo.mutableBinding,
             captureInfo.span
         )
+        setSemanticLocalReadBinding(&analyzer, local, captureReads.at(index))
         semanticSetCaptureLocal(&analyzer, local, mode, once && semanticCaptureModeMatches(mode, "Own"))
         captureTypes.restore(index, $type)
         index += 1
@@ -571,6 +573,7 @@ fn analyzeSemanticClosure(
     var parameterNames = semanticClosureParameterNames(&info)
     var captureSources = newWordTable()
     var captureModes = newArena<captureMode>()
+    var captureReads = newFlagTable()
     var captureTypes = emptyArena<semanticType>()
     var borrowed = false
     index = 0
@@ -718,6 +721,7 @@ fn analyzeSemanticClosure(
             }
         }
         discard captureSources.add(local)
+        discard captureReads.add(semanticLocalReadsTarget(&analyzer, &source, local))
         discard captureModes.add(mode)
         discard captureTypes.add($type)
         index += 1
@@ -783,6 +787,7 @@ fn analyzeSemanticClosure(
             &info,
             &captureTypes,
             &captureModes,
+            &captureReads,
             once
         )
     }

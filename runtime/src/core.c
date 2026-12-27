@@ -17,6 +17,7 @@
 #if defined(FDN_BYTE_THREAD_CACHE)
 #include <dlfcn.h>
 #include <link.h>
+#include <malloc.h>
 #include <pthread.h>
 #endif
 
@@ -163,6 +164,16 @@ static bool fdn_utf8_has_avx2(void) {
     }
     return selected == 2;
 }
+
+/* Compiled loops read this to choose the size of their registers. */
+unsigned char fdn_processor_wide = 0;
+
+#if !defined(FOUNDATION_FREESTANDING)
+__attribute__((constructor))
+static void fdn_find_processor_wide(void) {
+    fdn_processor_wide = fdn_utf8_has_avx2();
+}
+#endif
 
 __attribute__((target("avx2")))
 static size_t fdn_ascii_prefix_avx2(const char *value, size_t length) {
@@ -424,13 +435,23 @@ fdn_frame **fdn_frame_open(fdn_frame *frame, const char *package_name, const cha
    its line. A place names its function and a function names the place that called it, both by
    their distance from the start of the table. The function of the frame has no caller. Texts are
    distances from the word that holds them. The table follows the code without padding, so
-   nothing in it is aligned. */
+   nothing in it is aligned.
+
+   A frame with three as its native boundary holds the same, and it lies right below the saved RBP
+   of its function. Its callers may have linked no frame at all. Such a caller leaves an
+   instruction behind its call that does nothing and holds the distance from the return address to
+   a place, and it keeps its own RBP, so that the callers can be followed on the stack. A place ends
+   with its own distance from the start of its table. Code that only passes a call on leaves a
+   distance that no table reaches, and a trace goes on with its caller. */
 #define FDN_FRAME_RECORDED 2
+#define FDN_FRAME_STACKED 3
+#define FDN_FRAME_PASSED UINT32_MAX
 
 typedef struct fdn_frame_place {
     uint32_t function;
     uint32_t line;
     uint32_t column;
+    uint32_t distance;
 } fdn_frame_place;
 
 typedef struct fdn_frame_function {
@@ -461,7 +482,7 @@ static uint32_t fdn_frame_count(const fdn_frame *frame) {
     fdn_frame_function function;
     uint32_t distance = frame->line;
     uint32_t count = 1;
-    if (frame->native_boundary != FDN_FRAME_RECORDED) {
+    if (frame->native_boundary < FDN_FRAME_RECORDED) {
         return 1;
     }
     (void)fdn_frame_entry(frame, distance, &place, &function);
@@ -475,7 +496,7 @@ static uint32_t fdn_frame_count(const fdn_frame *frame) {
 /* What a trace shows for one of the calls behind a frame, the innermost first. */
 static fdn_frame fdn_frame_read(const fdn_frame *frame, uint32_t index) {
     fdn_frame shown = *frame;
-    if (frame->native_boundary == FDN_FRAME_RECORDED) {
+    if (frame->native_boundary >= FDN_FRAME_RECORDED) {
         fdn_frame_place place;
         fdn_frame_function function;
         const char *at = fdn_frame_entry(frame, frame->line, &place, &function);
@@ -494,6 +515,69 @@ static fdn_frame fdn_frame_read(const fdn_frame *frame, uint32_t index) {
         shown.native_boundary = (uint8_t)function.native_boundary;
     }
     return shown;
+}
+
+/* Follows the frames of a thread, those that no one linked included. */
+typedef struct fdn_frame_walk {
+    fdn_frame shown;
+    const fdn_frame *linked;
+    const char *base;
+} fdn_frame_walk;
+
+/* The distance that a caller left behind its call, or zero. Padding never holds one. */
+static uint32_t fdn_frame_returned(const char *address) {
+    static const unsigned char mark[3] = {0x0f, 0x1f, 0x80};
+    uint32_t distance;
+    size_t index;
+    for (index = 0; index < sizeof(mark); ++index) {
+        if ((unsigned char)address[index] != mark[index]) {
+            return 0;
+        }
+    }
+    (void)memcpy(&distance, address + sizeof(mark), sizeof(distance));
+    return distance;
+}
+
+static const fdn_frame *fdn_frame_linked(fdn_frame_walk *walk, const fdn_frame *frame) {
+    walk->linked = frame;
+    walk->base = frame != NULL && frame->native_boundary == FDN_FRAME_STACKED
+                     ? (const char *)frame + sizeof(*frame)
+                     : NULL;
+    return frame;
+}
+
+static const fdn_frame *fdn_frame_first(fdn_frame_walk *walk) {
+    return fdn_frame_linked(walk, fdn_frame_current_slot);
+}
+
+static const fdn_frame *fdn_frame_next(fdn_frame_walk *walk) {
+    const fdn_frame *previous = walk->linked->previous;
+    while (walk->base != NULL) {
+        const char *words[2];
+        fdn_frame_place place;
+        uint32_t distance;
+        (void)memcpy(words, walk->base, sizeof(words));
+        distance = fdn_frame_returned(words[1]);
+        if (distance == 0) {
+            break;
+        }
+        walk->base = words[0];
+        /* The frame that this caller linked for other calls says less than its place. */
+        if ((const char *)previous == walk->base - sizeof(*previous)) {
+            walk->linked = previous;
+            previous = previous->previous;
+        }
+        if (distance == FDN_FRAME_PASSED) {
+            continue;
+        }
+        (void)memcpy(&place, words[1] + distance, sizeof(place));
+        memset(&walk->shown, 0, sizeof(walk->shown));
+        walk->shown.package_name = words[1] + distance - place.distance;
+        walk->shown.line = place.distance;
+        walk->shown.native_boundary = FDN_FRAME_STACKED;
+        return &walk->shown;
+    }
+    return fdn_frame_linked(walk, previous);
 }
 
 typedef struct fdn_frame_copies {
@@ -523,9 +607,10 @@ static void fdn_copied_frames_initialize(void) {
 static fdn_frame *fdn_frame_copy(void) {
     fdn_frame_copies *copies = &fdn_copied_frames;
     const fdn_frame *frame;
+    fdn_frame_walk walk;
     size_t count = 0;
     size_t at = 0;
-    for (frame = fdn_frame_current_slot; frame != NULL; frame = frame->previous) {
+    for (frame = fdn_frame_first(&walk); frame != NULL; frame = fdn_frame_next(&walk)) {
         count += fdn_frame_count(frame);
     }
     if (count > copies->capacity) {
@@ -538,7 +623,7 @@ static fdn_frame *fdn_frame_copy(void) {
         (void)pthread_once(&fdn_copied_frames_once, fdn_copied_frames_initialize);
         (void)pthread_setspecific(fdn_copied_frames_key, copies);
     }
-    for (frame = fdn_frame_current_slot; frame != NULL; frame = frame->previous) {
+    for (frame = fdn_frame_first(&walk); frame != NULL; frame = fdn_frame_next(&walk)) {
         uint32_t index;
         for (index = 0; index < fdn_frame_count(frame); ++index) {
             copies->frames[at] = fdn_frame_read(frame, index);
@@ -549,6 +634,20 @@ static fdn_frame *fdn_frame_copy(void) {
     return copies->frames;
 }
 #elif !defined(FOUNDATION_FREESTANDING)
+typedef struct fdn_frame_walk {
+    const fdn_frame *linked;
+} fdn_frame_walk;
+
+static const fdn_frame *fdn_frame_first(fdn_frame_walk *walk) {
+    walk->linked = fdn_frame_current_slot;
+    return walk->linked;
+}
+
+static const fdn_frame *fdn_frame_next(fdn_frame_walk *walk) {
+    walk->linked = walk->linked->previous;
+    return walk->linked;
+}
+
 static uint32_t fdn_frame_count(const fdn_frame *frame) {
     (void)frame;
     return 1;
@@ -567,7 +666,7 @@ fdn_frame *fdn_frame_current(void) {
 #if defined(FDN_FRAME_RECORDS)
     const fdn_frame *frame;
     for (frame = fdn_frame_current_slot; frame != NULL; frame = frame->previous) {
-        if (frame->native_boundary == FDN_FRAME_RECORDED) {
+        if (frame->native_boundary >= FDN_FRAME_RECORDED) {
             return fdn_frame_copy();
         }
     }
@@ -635,6 +734,7 @@ FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
 #else
 FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
     const fdn_frame *frame;
+    fdn_frame_walk walk;
     fputs("foundation panic: ", stderr);
     if (message.data == NULL) {
         fputs("panic", stderr);
@@ -642,7 +742,7 @@ FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
         (void)fwrite(message.data, 1, message.length, stderr);
     }
     fputc('\n', stderr);
-    for (frame = fdn_frame_current_slot; frame != NULL; frame = frame->previous) {
+    for (frame = fdn_frame_first(&walk); frame != NULL; frame = fdn_frame_next(&walk)) {
         uint32_t index;
         for (index = 0; index < fdn_frame_count(frame); ++index) {
             const fdn_frame shown = fdn_frame_read(frame, index);
@@ -757,6 +857,91 @@ static inline size_t fdn_increment_allocation_counter(atomic_size_t *counter, me
 }
 #endif
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define FDN_MEMORY_SANITIZED 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define FDN_MEMORY_SANITIZED 1
+#endif
+#if defined(FDN_BYTE_THREAD_CACHE) && !defined(FDN_MEMORY_SANITIZED)
+#define FDN_MEMORY_THREAD_CACHE 1
+#endif
+
+#if defined(FDN_MEMORY_THREAD_CACHE)
+/* What a thread allocates from its cache and releases into it. Only the thread writes these, and
+   it never releases more than it allocates here: a block from elsewhere counts globally. */
+typedef struct fdn_memory_counts {
+    atomic_size_t allocated;
+    atomic_size_t released;
+    struct fdn_memory_counts *next;
+    struct fdn_memory_counts **link;
+} fdn_memory_counts;
+
+static pthread_mutex_t fdn_memory_counts_mutex = PTHREAD_MUTEX_INITIALIZER;
+static fdn_memory_counts *fdn_memory_counts_first;
+
+static void fdn_memory_counts_lock(void) {
+    if (pthread_mutex_lock(&fdn_memory_counts_mutex) != 0) fdn_panic_cstr("mutex lock failed");
+}
+
+static void fdn_memory_counts_unlock(void) {
+    if (pthread_mutex_unlock(&fdn_memory_counts_mutex) != 0) {
+        fdn_panic_cstr("mutex unlock failed");
+    }
+}
+
+static void fdn_memory_counts_enter(fdn_memory_counts *counts) {
+    fdn_memory_counts_lock();
+    counts->next = fdn_memory_counts_first;
+    counts->link = &fdn_memory_counts_first;
+    if (counts->next != NULL) counts->next->link = &counts->next;
+    fdn_memory_counts_first = counts;
+    fdn_memory_counts_unlock();
+}
+
+static void fdn_memory_counts_leave(fdn_memory_counts *counts) {
+    const size_t allocated = atomic_load_explicit(&counts->allocated, memory_order_relaxed);
+    const size_t released = atomic_load_explicit(&counts->released, memory_order_relaxed);
+    fdn_memory_counts_lock();
+    atomic_fetch_add_explicit(&fdn_allocation_count, allocated, memory_order_relaxed);
+    atomic_fetch_add_explicit(&fdn_deallocation_count, released, memory_order_acq_rel);
+    atomic_store_explicit(&counts->allocated, 0, memory_order_relaxed);
+    atomic_store_explicit(&counts->released, 0, memory_order_relaxed);
+    *counts->link = counts->next;
+    if (counts->next != NULL) counts->next->link = counts->link;
+    fdn_memory_counts_unlock();
+}
+
+static size_t fdn_memory_allocated(void) {
+    size_t total = atomic_load_explicit(&fdn_allocation_count, memory_order_relaxed);
+    const fdn_memory_counts *counts = fdn_memory_counts_first;
+    for (; counts != NULL; counts = counts->next) {
+        total += atomic_load_explicit(&counts->allocated, memory_order_relaxed);
+    }
+    return total;
+}
+
+static size_t fdn_memory_released(void) {
+    size_t total = atomic_load_explicit(&fdn_deallocation_count, memory_order_acquire);
+    const fdn_memory_counts *counts = fdn_memory_counts_first;
+    for (; counts != NULL; counts = counts->next) {
+        total += atomic_load_explicit(&counts->released, memory_order_acquire);
+    }
+    return total;
+}
+
+/* The global counters alone can show more releases than allocations. */
+FDN_COLD_PATH static bool fdn_memory_covered(void) {
+    fdn_memory_counts_lock();
+    const size_t released = fdn_memory_released();
+    const bool covered = released <= fdn_memory_allocated();
+    fdn_memory_counts_unlock();
+    return covered;
+}
+#endif
+
 static bool fdn_record_allocation(void) {
 #if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
     return (uint64_t)InterlockedIncrement64(&fdn_allocation_count) <= (uint64_t)SIZE_MAX &&
@@ -774,11 +959,18 @@ static bool fdn_record_deallocation(void) {
     /* Each release publishes its allocation to subsequent deallocations. */
     const size_t released =
         fdn_increment_allocation_counter(&fdn_deallocation_count, memory_order_acq_rel);
-    return released < atomic_load_explicit(&fdn_allocation_count, memory_order_relaxed);
+    if (FDN_LIKELY(released < atomic_load_explicit(&fdn_allocation_count, memory_order_relaxed))) {
+        return true;
+    }
+#if defined(FDN_MEMORY_THREAD_CACHE)
+    return fdn_memory_covered();
+#else
+    return false;
+#endif
 #endif
 }
 
-int32_t fdn_try_alloc(size_t size, void **result) {
+static int32_t fdn_try_alloc_fresh(size_t size, void **result) {
 #if defined(FOUNDATION_FREESTANDING)
     void *value = fdn_hook_alloc(size == 0 ? 1 : size);
 #else
@@ -795,15 +987,6 @@ FDN_PANIC_PATH _Noreturn void fdn_panic_allocation(int32_t status) {
         fdn_panic_cstr("allocation failed");
     }
     fdn_panic_cstr("allocation counter overflow");
-}
-
-void *fdn_alloc(size_t size) {
-    void *value;
-    const int32_t status = fdn_try_alloc(size, &value);
-    if (status != FDN_ALLOCATION_OK) {
-        fdn_panic_allocation(status);
-    }
-    return value;
 }
 
 #if !defined(FOUNDATION_FREESTANDING)
@@ -824,16 +1007,13 @@ fdn_string *fdn_program_arguments(int32_t argc, char **argv, size_t *count) {
 }
 #endif
 
-void fdn_dealloc(void *value) {
-    if (value != NULL) {
-        if (!fdn_record_deallocation()) {
-            fdn_panic_cstr("allocation counter underflow");
-        }
-#if defined(FOUNDATION_FREESTANDING)
-        fdn_hook_free(value);
-#endif
+static void fdn_dealloc_fresh(void *value) {
+    if (!fdn_record_deallocation()) {
+        fdn_panic_cstr("allocation counter underflow");
     }
-#if !defined(FOUNDATION_FREESTANDING)
+#if defined(FOUNDATION_FREESTANDING)
+    fdn_hook_free(value);
+#else
     free(value);
 #endif
 }
@@ -1040,27 +1220,24 @@ void fdn_dealloc_cached_bytes(void *value, fdn_byte_cache_class bin) {
 }
 #endif
 
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define FDN_MEMORY_SANITIZED 1
-#endif
-#endif
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define FDN_MEMORY_SANITIZED 1
-#endif
-#if defined(FDN_BYTE_THREAD_CACHE) && !defined(FDN_MEMORY_SANITIZED)
-#define FDN_MEMORY_THREAD_CACHE 1
-#endif
-
+/* The classes follow the blocks of malloc, which hold 24 bytes and then 16 more each. */
 enum {
     FDN_MEMORY_STEP = 16,
     FDN_MEMORY_CLASSES = 64,
-    FDN_MEMORY_LARGEST = FDN_MEMORY_STEP * FDN_MEMORY_CLASSES,
-    FDN_MEMORY_DEPTH = 16,
+    FDN_MEMORY_SMALLEST = 24,
+    FDN_MEMORY_LARGEST = FDN_MEMORY_SMALLEST + FDN_MEMORY_STEP * (FDN_MEMORY_CLASSES - 1),
+    /* The bytes of released blocks that a thread keeps at first, and at most. */
+    FDN_MEMORY_ROOM = 4 * 1024 * 1024,
+    FDN_MEMORY_ROOM_LIMIT = 32 * 1024 * 1024,
 };
 
 static inline size_t fdn_memory_class(size_t size) {
-    return (size - (size != 0)) / FDN_MEMORY_STEP;
+    return size <= FDN_MEMORY_SMALLEST
+        ? 0 : (size - FDN_MEMORY_SMALLEST + FDN_MEMORY_STEP - 1) / FDN_MEMORY_STEP;
+}
+
+static inline size_t fdn_memory_capacity(size_t bin) {
+    return FDN_MEMORY_SMALLEST + FDN_MEMORY_STEP * bin;
 }
 
 #if defined(FDN_MEMORY_THREAD_CACHE)
@@ -1069,14 +1246,16 @@ typedef struct fdn_memory_block {
     const void *owner;
 } fdn_memory_block;
 
-typedef struct fdn_memory_bin {
-    fdn_memory_block *head;
-    size_t count;
-} fdn_memory_bin;
-
+/* The room is zero until the thread has registered its cache. Blocks that found no room are
+   refused. When the thread asks for new ones after that, it could have used them, and the cache
+   grows by as much. */
 typedef struct fdn_memory_cache {
-    fdn_memory_bin bins[FDN_MEMORY_CLASSES];
+    fdn_memory_counts counts;
+    size_t room;
+    size_t limit;
+    size_t refused;
     bool registered;
+    fdn_memory_block *bins[FDN_MEMORY_CLASSES];
 } fdn_memory_cache;
 
 /* Every cached block came from malloc, so another runtime or thread may free it. */
@@ -1087,10 +1266,12 @@ static bool fdn_memory_cache_available;
 
 static void fdn_memory_cache_destroy(void *context) {
     fdn_memory_cache *cache = context;
+    fdn_memory_counts_leave(&cache->counts);
     cache->registered = false;
+    cache->room = 0;
     for (size_t index = 0; index < FDN_MEMORY_CLASSES; ++index) {
-        fdn_memory_block *block = cache->bins[index].head;
-        cache->bins[index] = (fdn_memory_bin){0};
+        fdn_memory_block *block = cache->bins[index];
+        cache->bins[index] = NULL;
         while (block != NULL) {
             fdn_memory_block *next = block->next;
             block->owner = NULL;
@@ -1101,98 +1282,183 @@ static void fdn_memory_cache_destroy(void *context) {
 }
 
 static void fdn_memory_cache_init(void) {
-    fdn_memory_cache_available = fdn_runtime_is_permanent(&fdn_memory_cache_key) &&
+    /* A program that looks for misused memory has to see every release. */
+    fdn_memory_cache_available = dlsym(RTLD_DEFAULT, "__asan_init") == NULL &&
+        fdn_runtime_is_permanent(&fdn_memory_cache_key) &&
         pthread_key_create(&fdn_memory_cache_key, fdn_memory_cache_destroy) == 0;
 }
 
 FDN_COLD_PATH static bool fdn_memory_cache_register(void) {
+    if (fdn_cached_memory.registered) return true;
     if (pthread_once(&fdn_memory_cache_once, fdn_memory_cache_init) != 0 ||
         !fdn_memory_cache_available ||
         pthread_setspecific(fdn_memory_cache_key, &fdn_cached_memory) != 0) {
         return false;
     }
+    fdn_memory_counts_enter(&fdn_cached_memory.counts);
     fdn_cached_memory.registered = true;
+    fdn_cached_memory.room = FDN_MEMORY_ROOM;
+    fdn_cached_memory.limit = FDN_MEMORY_ROOM;
     return true;
 }
 
-static inline void fdn_memory_cache_block(fdn_memory_bin *bin, fdn_memory_block *block) {
-    block->next = bin->head;
-    block->owner = &fdn_cached_memory;
-    bin->head = block;
-    bin->count += 1;
+static inline void fdn_memory_cache_block(fdn_memory_cache *cache, size_t bin,
+                                          fdn_memory_block *block) {
+    block->next = cache->bins[bin];
+    block->owner = cache;
+    cache->bins[bin] = block;
+    cache->room -= fdn_memory_capacity(bin);
 }
 
-FDN_COLD_PATH static bool fdn_memory_cached(const fdn_memory_bin *bin, const void *value) {
-    for (const fdn_memory_block *block = bin->head; block != NULL; block = block->next) {
+static inline void fdn_memory_take_block(fdn_memory_cache *cache, size_t bin,
+                                         fdn_memory_block *block) {
+    fdn_memory_block *next = block->next;
+    /* The next allocation has to read this block, which can be far away. */
+    __builtin_prefetch(next, 1);
+    cache->bins[bin] = next;
+    cache->room += fdn_memory_capacity(bin);
+    block->owner = NULL;
+}
+
+/* A block of the cache, or null. */
+static FDN_ALWAYS_INLINE void *fdn_memory_take(size_t bin) {
+    fdn_memory_cache *cache = &fdn_cached_memory;
+    fdn_memory_block *block = cache->bins[bin];
+    if (!FDN_LIKELY(block != NULL)) return NULL;
+    const size_t allocated = atomic_load_explicit(&cache->counts.allocated, memory_order_relaxed);
+    atomic_store_explicit(&cache->counts.allocated, allocated + 1, memory_order_relaxed);
+    fdn_memory_take_block(cache, bin, block);
+    return block;
+}
+
+FDN_COLD_PATH static bool fdn_memory_cached(size_t bin, const void *value) {
+    const fdn_memory_block *block = fdn_cached_memory.bins[bin];
+    for (; block != NULL; block = block->next) {
         if (block == value) return true;
     }
     return false;
 }
+
+/* Double releases, a full cache, blocks that the thread did not take from its cache and the first
+   release of a thread. */
+FDN_COLD_PATH static void fdn_memory_put_slow(void *value, size_t bin) {
+    fdn_memory_block *block = value;
+    if (block->owner == &fdn_cached_memory && fdn_memory_cached(bin, value)) {
+        fdn_panic_cstr("memory released twice");
+    }
+    if (fdn_memory_cache_register()) {
+        if (fdn_cached_memory.room >= fdn_memory_capacity(bin)) {
+            if (!fdn_record_deallocation()) fdn_panic_cstr("allocation counter underflow");
+            fdn_memory_cache_block(&fdn_cached_memory, bin, block);
+            return;
+        }
+        if (fdn_cached_memory.refused < FDN_MEMORY_ROOM_LIMIT) {
+            fdn_cached_memory.refused += fdn_memory_capacity(bin);
+        }
+    }
+    fdn_dealloc_fresh(value);
+}
+
+static FDN_ALWAYS_INLINE void fdn_memory_put(void *value, size_t bin) {
+    fdn_memory_block *block = value;
+    fdn_memory_cache *cache = &fdn_cached_memory;
+    const size_t released = atomic_load_explicit(&cache->counts.released, memory_order_relaxed);
+    if (FDN_LIKELY(block->owner != cache && cache->room >= fdn_memory_capacity(bin) &&
+                   released !=
+                       atomic_load_explicit(&cache->counts.allocated, memory_order_relaxed))) {
+        /* Whoever reads this count has to see the allocation too. */
+        atomic_store_explicit(&cache->counts.released, released + 1, memory_order_release);
+        fdn_memory_cache_block(cache, bin, block);
+        return;
+    }
+    fdn_memory_put_slow(value, bin);
+}
 #endif
 
-FDN_COLD_PATH static void *fdn_memory_allocate_slow(size_t size) {
+FDN_COLD_PATH static int32_t fdn_memory_allocate_slow(size_t size, void **result) {
+    if (size <= FDN_MEMORY_LARGEST) {
+        size = fdn_memory_capacity(fdn_memory_class(size));
+#if defined(FDN_MEMORY_THREAD_CACHE)
+        if (fdn_cached_memory.refused != 0) {
+            const size_t left = FDN_MEMORY_ROOM_LIMIT - fdn_cached_memory.limit;
+            const size_t more =
+                fdn_cached_memory.refused < left ? fdn_cached_memory.refused : left;
+            fdn_cached_memory.limit += more;
+            fdn_cached_memory.room += more;
+            fdn_cached_memory.refused = 0;
+        }
+#endif
+    }
+    return fdn_try_alloc_fresh(size, result);
+}
+
+static FDN_ALWAYS_INLINE int32_t fdn_memory_try_allocate(size_t size, void **result) {
+#if defined(FDN_MEMORY_THREAD_CACHE)
+    if (FDN_LIKELY(size <= FDN_MEMORY_LARGEST)) {
+        void *cached = fdn_memory_take(fdn_memory_class(size));
+        if (FDN_LIKELY(cached != NULL)) {
+            *result = cached;
+            return FDN_ALLOCATION_OK;
+        }
+    }
+#endif
+    return fdn_memory_allocate_slow(size, result);
+}
+
+int32_t fdn_try_alloc(size_t size, void **result) {
+    return fdn_memory_try_allocate(size, result);
+}
+
+void *fdn_alloc(size_t size) {
     void *value;
-    if (size <= FDN_MEMORY_LARGEST) size = (fdn_memory_class(size) + 1) * FDN_MEMORY_STEP;
-    return fdn_try_alloc(size, &value) == FDN_ALLOCATION_OK ? value : NULL;
+    const int32_t status = fdn_memory_try_allocate(size, &value);
+    if (FDN_LIKELY(status == FDN_ALLOCATION_OK)) return value;
+    fdn_panic_allocation(status);
+}
+
+void fdn_dealloc(void *value) {
+    if (value == NULL) return;
+#if defined(FDN_MEMORY_THREAD_CACHE)
+    const size_t usable = malloc_usable_size(value);
+    if (FDN_LIKELY(usable >= FDN_MEMORY_SMALLEST &&
+                   usable < FDN_MEMORY_LARGEST + FDN_MEMORY_STEP)) {
+        fdn_memory_put(value, (usable - FDN_MEMORY_SMALLEST) / FDN_MEMORY_STEP);
+        return;
+    }
+#endif
+    fdn_dealloc_fresh(value);
+}
+
+FDN_COLD_PATH static void *fdn_memory_allocate_fresh(size_t size) {
+    void *value;
+    return fdn_memory_allocate_slow(size, &value) == FDN_ALLOCATION_OK ? value : NULL;
 }
 
 static FDN_ALWAYS_INLINE void *fdn_memory_allocate(size_t size) {
 #if defined(FDN_MEMORY_THREAD_CACHE)
-    if (size <= FDN_MEMORY_LARGEST) {
-        fdn_memory_bin *bin = &fdn_cached_memory.bins[fdn_memory_class(size)];
-        fdn_memory_block *block = bin->head;
-        if (block != NULL && fdn_record_allocation()) {
-            bin->head = block->next;
-            bin->count -= 1;
-            block->owner = NULL;
-            return block;
-        }
+    if (FDN_LIKELY(size <= FDN_MEMORY_LARGEST)) {
+        void *cached = fdn_memory_take(fdn_memory_class(size));
+        if (FDN_LIKELY(cached != NULL)) return cached;
     }
 #endif
-    return fdn_memory_allocate_slow(size);
+    return fdn_memory_allocate_fresh(size);
 }
 
 void *foundation_runtime_memory_allocate(size_t size) {
     return fdn_memory_allocate(size);
 }
 
-/* Double releases, full bins, large blocks and the first release of a thread. */
-FDN_COLD_PATH static void fdn_memory_release_slow(void *value, size_t size) {
-#if defined(FDN_MEMORY_THREAD_CACHE)
-    if (size <= FDN_MEMORY_LARGEST) {
-        fdn_memory_bin *bin = &fdn_cached_memory.bins[fdn_memory_class(size)];
-        fdn_memory_block *block = value;
-        if (block->owner == &fdn_cached_memory && fdn_memory_cached(bin, value)) {
-            fdn_panic_cstr("memory released twice");
-        }
-        if (bin->count < FDN_MEMORY_DEPTH &&
-            (fdn_cached_memory.registered || fdn_memory_cache_register())) {
-            if (!fdn_record_deallocation()) fdn_panic_cstr("allocation counter underflow");
-            fdn_memory_cache_block(bin, block);
-            return;
-        }
-    }
-#else
-    (void)size;
-#endif
-    fdn_dealloc(value);
-}
-
 static FDN_ALWAYS_INLINE void fdn_memory_release(void *value, size_t size) {
     if (value == NULL) return;
 #if defined(FDN_MEMORY_THREAD_CACHE)
     if (FDN_LIKELY(size <= FDN_MEMORY_LARGEST)) {
-        fdn_memory_bin *bin = &fdn_cached_memory.bins[fdn_memory_class(size)];
-        fdn_memory_block *block = value;
-        if (FDN_LIKELY(block->owner != &fdn_cached_memory && bin->count < FDN_MEMORY_DEPTH &&
-                       fdn_cached_memory.registered)) {
-            if (!fdn_record_deallocation()) fdn_panic_cstr("allocation counter underflow");
-            fdn_memory_cache_block(bin, block);
-            return;
-        }
+        fdn_memory_put(value, fdn_memory_class(size));
+        return;
     }
+#else
+    (void)size;
 #endif
-    fdn_memory_release_slow(value, size);
+    fdn_dealloc_fresh(value);
 }
 
 void foundation_runtime_memory_release(void *value, size_t size) {
@@ -1203,22 +1469,20 @@ void foundation_runtime_memory_release(void *value, size_t size) {
 /* Trade a small block for a cached one. Like realloc, this neither adds nor
  * removes an allocation, so the counters stay as they are. */
 static FDN_ALWAYS_INLINE void *fdn_memory_exchange(void *value, size_t previous, size_t size) {
-    fdn_memory_bin *source = &fdn_cached_memory.bins[fdn_memory_class(size)];
-    fdn_memory_bin *target = &fdn_cached_memory.bins[fdn_memory_class(previous)];
-    fdn_memory_block *replacement = source->head;
+    const size_t source = fdn_memory_class(size);
+    const size_t target = fdn_memory_class(previous);
+    fdn_memory_block *replacement = fdn_cached_memory.bins[source];
     fdn_memory_block *block = value;
     if (replacement == NULL || block->owner == &fdn_cached_memory ||
-        target->count >= FDN_MEMORY_DEPTH || !fdn_cached_memory.registered) {
+        fdn_cached_memory.room < fdn_memory_capacity(target)) {
         return NULL;
     }
-    source->head = replacement->next;
-    source->count -= 1;
-    replacement->owner = NULL;
+    fdn_memory_take_block(&fdn_cached_memory, source, replacement);
     size_t length = previous < size ? previous : size;
     /* A known upper bound makes GCC copy with REP MOVS, which starts slowly. */
     __asm__("" : "+r"(length));
     memcpy(replacement, value, length);
-    fdn_memory_cache_block(target, block);
+    fdn_memory_cache_block(&fdn_cached_memory, target, block);
     return replacement;
 }
 #endif
@@ -1245,9 +1509,125 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
     return replacement;
 }
 
+/* SipHash with one round for each word and three to finish. */
+typedef struct fdn_hash_state {
+    uint64_t v0;
+    uint64_t v1;
+    uint64_t v2;
+    uint64_t v3;
+} fdn_hash_state;
+
+static FDN_ALWAYS_INLINE uint64_t fdn_hash_turn(uint64_t value, unsigned int count) {
+    return (value << count) | (value >> (64U - count));
+}
+
+static FDN_ALWAYS_INLINE void fdn_hash_round(fdn_hash_state *state) {
+    state->v0 += state->v1;
+    state->v2 += state->v3;
+    state->v1 = fdn_hash_turn(state->v1, 13U) ^ state->v0;
+    state->v3 = fdn_hash_turn(state->v3, 16U) ^ state->v2;
+    state->v0 = fdn_hash_turn(state->v0, 32U);
+    state->v2 += state->v1;
+    state->v0 += state->v3;
+    state->v1 = fdn_hash_turn(state->v1, 17U) ^ state->v2;
+    state->v3 = fdn_hash_turn(state->v3, 21U) ^ state->v0;
+    state->v2 = fdn_hash_turn(state->v2, 32U);
+}
+
+static FDN_ALWAYS_INLINE fdn_hash_state fdn_hash_open(uint64_t first, uint64_t second) {
+    const fdn_hash_state state = {
+        first ^ UINT64_C(0x736f6d6570736575),
+        second ^ UINT64_C(0x646f72616e646f6d),
+        first ^ UINT64_C(0x6c7967656e657261),
+        second ^ UINT64_C(0x7465646279746573),
+    };
+    return state;
+}
+
+static FDN_ALWAYS_INLINE void fdn_hash_take(fdn_hash_state *state, uint64_t word) {
+    state->v3 ^= word;
+    fdn_hash_round(state);
+    state->v0 ^= word;
+}
+
+static FDN_ALWAYS_INLINE uint64_t fdn_hash_close(fdn_hash_state *state) {
+    state->v2 ^= UINT64_C(0xff);
+    fdn_hash_round(state);
+    fdn_hash_round(state);
+    fdn_hash_round(state);
+    return state->v0 ^ state->v1 ^ state->v2 ^ state->v3;
+}
+
+/* The first bytes of a text as a little-endian number, up to eight of them. */
+static FDN_ALWAYS_INLINE uint64_t fdn_hash_load(const char *data, size_t length) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    uint64_t word = 0;
+    for (size_t index = 0; index < length; index += 1U) {
+        word |= (uint64_t)(unsigned char)data[index] << (8U * index);
+    }
+    return word;
+#else
+    if (length == 8U) {
+        uint64_t word = 0;
+        memcpy(&word, data, sizeof(word));
+        return word;
+    }
+    if (length >= 4U) {
+        uint32_t low = 0;
+        uint32_t high = 0;
+        memcpy(&low, data, sizeof(low));
+        memcpy(&high, data + length - 4U, sizeof(high));
+        return (uint64_t)low | ((uint64_t)high << (8U * (length - 4U)));
+    }
+    if (length == 0U) return 0;
+    const size_t middle = length >> 1U;
+    return (uint64_t)(unsigned char)data[0] |
+           ((uint64_t)(unsigned char)data[middle] << (8U * middle)) |
+           ((uint64_t)(unsigned char)data[length - 1U] << (8U * (length - 1U)));
+#endif
+}
+
+uint64_t foundation_runtime_hash_text(const fdn_string *value, uint64_t first, uint64_t second) {
+    fdn_hash_state state = fdn_hash_open(first, second);
+    const char *data = value->data;
+    size_t left = value->length;
+    const uint64_t length = (uint64_t)left << 56U;
+    while (left >= 8U) {
+        fdn_hash_take(&state, fdn_hash_load(data, 8U));
+        data += 8;
+        left -= 8U;
+    }
+    fdn_hash_take(&state, length | fdn_hash_load(data, left));
+    return fdn_hash_close(&state);
+}
+
+uint64_t foundation_runtime_text_word(const fdn_string *value) {
+    const size_t length = value->length;
+    if (length > 7U) return UINT64_MAX;
+    return ((uint64_t)length << 56U) | fdn_hash_load(value->data, length);
+}
+
+#if defined(FOUNDATION_FREESTANDING)
+void foundation_runtime_hash_seed(uint64_t *first, uint64_t *second) {
+    *first = UINT64_C(0x9e3779b97f4a7c15);
+    *second = UINT64_C(0xc2b2ae3d27d4eb4f);
+}
+#endif
+
+uint64_t foundation_runtime_hash_word(uint64_t value, uint64_t first, uint64_t second) {
+    fdn_hash_state state = fdn_hash_open(first, second);
+    fdn_hash_take(&state, value);
+    return fdn_hash_close(&state);
+}
+
 size_t fdn_total_allocations(void) {
 #if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
     return (size_t)InterlockedCompareExchange64(&fdn_allocation_count, 0, 0);
+#elif defined(FDN_MEMORY_THREAD_CACHE)
+    fdn_memory_counts_lock();
+    const size_t total = fdn_memory_allocated();
+    fdn_memory_counts_unlock();
+    return total;
 #else
     return atomic_load_explicit(&fdn_allocation_count, memory_order_relaxed);
 #endif
@@ -1256,6 +1636,11 @@ size_t fdn_total_allocations(void) {
 size_t fdn_total_deallocations(void) {
 #if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
     return (size_t)InterlockedCompareExchange64(&fdn_deallocation_count, 0, 0);
+#elif defined(FDN_MEMORY_THREAD_CACHE)
+    fdn_memory_counts_lock();
+    const size_t total = fdn_memory_released();
+    fdn_memory_counts_unlock();
+    return total;
 #else
     return atomic_load_explicit(&fdn_deallocation_count, memory_order_relaxed);
 #endif
@@ -1264,6 +1649,18 @@ size_t fdn_total_deallocations(void) {
 size_t fdn_live_allocations(void) {
 #if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
     return (size_t)InterlockedCompareExchange64(&fdn_live_allocation_count, 0, 0);
+#elif defined(FDN_MEMORY_THREAD_CACHE)
+    size_t released;
+    size_t allocated;
+    fdn_memory_counts_lock();
+    /* Read the allocation total while the deallocation total is stable. */
+    do {
+        released = fdn_memory_released();
+        allocated = fdn_memory_allocated();
+        atomic_thread_fence(memory_order_acquire);
+    } while (released != fdn_memory_released());
+    fdn_memory_counts_unlock();
+    return allocated - released;
 #else
     size_t released;
     size_t allocated;
@@ -1755,26 +2152,54 @@ int32_t foundation_runtime_string_byte_at(const fdn_string *value, uint64_t inde
     return 0;
 }
 
-bool foundation_runtime_string_find(const fdn_string *value, const fdn_string *part,
-                                    uint64_t *result) {
-    size_t offset;
+bool foundation_runtime_string_find_from(const fdn_string *value, const fdn_string *part,
+                                         uint64_t start, uint64_t *result) {
     if (value == NULL || part == NULL || result == NULL) {
         fdn_panic_cstr("invalid String find argument");
     }
     *result = 0;
-    if (part->length == 0) {
-        return true;
-    }
-    if (part->length > value->length) {
+    if (start > (uint64_t)value->length) {
         return false;
     }
-    for (offset = 0; offset <= value->length - part->length; ++offset) {
-        if (memcmp(value->data + offset, part->data, part->length) == 0) {
+    size_t offset = (size_t)start;
+    if (part->length == 0) {
+        *result = start;
+        return true;
+    }
+    while (value->length - offset >= part->length) {
+        const size_t places = value->length - offset - part->length + 1U;
+        const char *found = fdn_find_byte(value->data + offset, part->data[0], places);
+        if (found == NULL) {
+            return false;
+        }
+        offset = (size_t)(found - value->data);
+        if (memcmp(found, part->data, part->length) == 0) {
             *result = (uint64_t)offset;
             return true;
         }
+        offset += 1U;
     }
     return false;
+}
+
+bool foundation_runtime_string_find(const fdn_string *value, const fdn_string *part,
+                                    uint64_t *result) {
+    return foundation_runtime_string_find_from(value, part, 0, result);
+}
+
+fdn_string foundation_runtime_string_change_case(const fdn_string *value, bool upper) {
+    fdn_string result = foundation_runtime_string_copy(value);
+    if (result.length == 0) {
+        return result;
+    }
+    /* The copy has one owner, this function. */
+    unsigned char *data = (unsigned char *)(uintptr_t)result.data;
+    const unsigned char first = upper ? (unsigned char)'a' : (unsigned char)'A';
+    for (size_t index = 0; index < result.length; index += 1U) {
+        const unsigned char letter = (unsigned char)((unsigned int)data[index] - first) < 26U;
+        data[index] = (unsigned char)(data[index] ^ (unsigned char)(letter << 5U));
+    }
+    return result;
 }
 
 int32_t foundation_runtime_string_compare(const fdn_string *left, const fdn_string *right) {

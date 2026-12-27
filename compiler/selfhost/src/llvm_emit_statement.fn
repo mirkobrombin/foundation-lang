@@ -124,9 +124,13 @@ fn llvmEmitVariableStatement(
     }
     if initializer.diverges return true
     var valueType = llvmLocalTypeAt(&function, variable.local)
-    const value = llvmEnsureValue(&program, &builder, &state, &initializer)
     const address = llvmLocal(&state, variable.local)
-    llvmStore(&program, &builder, &state, &valueType, value, address)
+    if valueType.kind == .Array {
+        llvmInitializeStorage(&builder, &module, &program, &state, &initializer, address)
+    } else {
+        const value = llvmEnsureValue(&program, &builder, &state, &initializer)
+        llvmStore(&program, &builder, &state, &valueType, value, address)
+    }
     llvmActivateLocal(
         &builder, &program, &function, &state, variable.local)
     llvmEmitCleanups(&builder, &module, &program, &state, &initializer)
@@ -426,8 +430,15 @@ fn llvmEmitAssignment(
         llvmEmitExpression(&builder, &module, &program, &function, &state, assignment.value)
     }
     if value.diverges return true
-    const emitted = llvmEnsureValue(&program, &builder, &state, &value)
     var targetType = llvmExpressionTypeAt(&function, assignment.target)
+    if firPlainStore(assignment.operation) && targetType.kind == .Array &&
+        !llvmTypeRequiresDrop(&program, &targetType) {
+        llvmInitializeStorage(&builder, &module, &program, &state, &value, address)
+        llvmEmitCleanups(&builder, &module, &program, &state, &value)
+        llvmEmitCleanups(&builder, &module, &program, &state, &target)
+        return false
+    }
+    const emitted = llvmEnsureValue(&program, &builder, &state, &value)
     if firPlainStore(assignment.operation) {
         llvmEmitDropAddress(&builder, &module, &program,
             &state, &targetType, address)

@@ -83,6 +83,7 @@ fn lowerSemanticExpression(
         }
         Array(payload): {
             var current = payload
+            const repeated = optionU64Present(current.count)
             var elements = newWordTable()
             var pending = collections.NewList<u64>()
             while !current.elements.IsEmpty() {
@@ -112,6 +113,7 @@ fn lowerSemanticExpression(
                 &function,
                 $firExpressionValue.Array(firArrayExpression {
                 elements = elements
+                repeated = repeated
             }),
                 lowerExpressionType(&model, expression),
                 span
@@ -393,8 +395,55 @@ fn lowerSemanticExpression(
     source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
+    lowered = lowerSequenceUse(&model, &function, expression, lowered, span)
     setLowerMap(&expressionMap, expression, lowered)
     lowered
+}
+
+/// Lends the elements of a sequence where the program uses it as one.
+fn lowerSequenceUse(
+    &model semanticModel,
+    &function firFunction,
+    expression u64,
+    lowered u64,
+    span sourceSpan
+) u64 {
+    if expression >= model.sequenceUses.len() return lowered
+    const use = model.sequenceUses.at(expression)
+    if use == 0 return lowered
+    var type = semanticUnwrapPlaceType($lowerExpressionType(&model, expression))
+    var semantic = match model.structs.take(type.declaration) {
+        None: panic("sequence has no struct")
+        Some(semantic): semantic
+    }
+    const sequence = semantic.sequence else { panic("struct is not a sequence") }
+    const kind = firExpressionTypeKind(&function, lowered)
+    var operand = lowered
+    if kind != .View && kind != .Edit && !firIsPlaceExpression(&function, lowered) {
+        operand = addFirExpression(
+            &function,
+            $firExpressionValue.Ownership(firOwnershipExpression {
+            operation = .View operand = lowered implicitRead = false
+        }),
+            unarySemanticType(.View, copySemanticType(&type)),
+            span
+        )
+    }
+    var pointer = semanticTypeArenaAt(&semantic.fieldTypes, sequence.items)
+    model.structs.restore(type.declaration, $semantic)
+    var pointee = semanticTypeArgument(&pointer, 0)
+    var element = substituteSemanticType(&pointee, &type.arguments)
+    addFirExpression(
+        &function,
+        $firExpressionValue.Unary(firUnaryExpression {
+        operation = .Sequence
+        operand = operand
+        items = sequence.items
+        count = sequence.count
+    }),
+        $unarySemanticType(.Edit if use == 2 else .View, unarySemanticType(.Slice, $element)),
+        span
+    )
 }
 
 fn lowerSemanticEmptyExpression(
@@ -598,6 +647,8 @@ fn lowerCallKind(kind callTargetKind) firCallKind {
         PointerAddress: .PointerAddress
         CopyMemory: .CopyMemory
         SetMemory: .SetMemory
+        MoveInto: .MoveInto
+        MoveFrom: .MoveFrom
         DataAddress: .DataAddress
         CCallback: .CCallback
         Channel: .Function

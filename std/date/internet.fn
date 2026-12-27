@@ -1,0 +1,96 @@
+package std.date
+
+// Reads a stamp as RFC 3339 writes it. The `T` and the `Z` may be lower case,
+// and a blank may stand for the `T`. A leap second reads as the second after.
+fn ParseRFC3339(value String) Result<Stamp, String> {
+    var from = scan(value)
+    var into = parts {}
+    into.year = from.digits(4)
+    from.expect("-")
+    into.month = from.digits(2)
+    from.expect("-")
+    into.day = from.digits(2)
+    const separated = from.accept("T") || from.accept("t") ||
+        from.accept(" ")
+    into.hour = from.digits(2)
+    from.expect(":")
+    into.minute = from.digits(2)
+    from.expect(":")
+    into.second = from.digits(2)
+    if from.accept(".") {
+        into.nanosecond = from.fraction()
+    }
+    const utc = from.accept("Z") || from.accept("z")
+    if !utc {
+        into.offset = from.offset(true)
+    }
+    if !separated || !from.done() {
+        return .Err("\"" + value + "\" is not an RFC 3339 time")
+    }
+    withLeapSecond(into)
+}
+
+// A leap second is the last one of a day in UTC.
+fn withLeapSecond(read parts) Result<Stamp, String> {
+    if read.second != 60 return read.whole()
+    var into = read
+    into.second = 59
+    into.nanosecond = 0
+    const stamp = into.whole() else reason {
+        return .Err(reason)
+    }
+    if floorRemainder(stamp.Unix, 86400) != 86399 {
+        return .Err("no such time")
+    }
+    .Ok(stamp.AddSeconds(1))
+}
+
+// Returns a stamp as HTTP headers write it, in GMT:
+// `Fri, 25 Dec 2026 08:30:00 GMT`.
+fn HTTP(stamp Stamp) String {
+    Format(stamp.At(0), "%a, %d %b %Y %T GMT")
+}
+
+// Reads a stamp as HTTP headers write it.
+fn ParseHTTP(value String) Result<Stamp, String> {
+    Parse(value, "%a, %d %b %Y %T GMT")
+}
+
+// Returns a stamp as mail headers write it:
+// `Fri, 25 Dec 2026 09:30:00 +0100`.
+fn Mail(stamp Stamp) String {
+    Format(stamp, "%a, %d %b %Y %T %z")
+}
+
+// Reads a stamp as mail headers write it. The day of the week and the
+// seconds may be missing, the day of the month may have one digit, and
+// `GMT` or `UT` may stand for the offset.
+fn ParseMail(value String) Result<Stamp, String> {
+    var from = scan(value)
+    var into = parts {}
+    if !isDigit(from.peek()) {
+        into.weekday = readName(&from, 7, true, true)
+        from.expect(", ")
+    }
+    into.day = from.number(1, 2)
+    from.expect(" ")
+    into.month = readName(&from, 12, true, false)
+    from.expect(" ")
+    into.year = from.digits(4)
+    from.expect(" ")
+    into.hour = from.digits(2)
+    from.expect(":")
+    into.minute = from.digits(2)
+    if from.accept(":") {
+        into.second = from.digits(2)
+    }
+    from.expect(" ")
+    const utc = from.accept("GMT") || from.accept("UT")
+    if !utc {
+        into.offset = from.offset(false)
+    }
+    if !from.done() {
+        return .Err("\"" + value + "\" is not a mail date")
+    }
+    into.whole()
+}

@@ -154,7 +154,10 @@ fn irStride(&machine nativeMachine, &program firProgram, &pointer semanticType) 
     }
     if pointer.arguments.len() != 1 return 0
     var element = semanticTypeArgument(&pointer, 0)
-    if element.kind != .StructValue return 0
+    if element.kind != .StructValue {
+        const storage = nativeStorageFor(&machine, &program, &element, 0) else { return 0 }
+        return storage.stride * storage.count
+    }
     const plan = nativeRecordLayout(&machine, &program, element.declaration, 0) else { return 0 }
     if plan.size % plan.alignment != 0 return 0
     plan.size
@@ -411,16 +414,21 @@ fn irDivide(
     const signed = semanticSignedKind(kind)
     const left = irMaterialize(&b, value)
     const amount = divisor.literal
-    if divisor.register == 0 && amount != 0 && amount <= 0x7fffffff {
+    if divisor.register == 0 && amount != 0 && (!signed || amount <= 0x7fffffff) {
         if signed || (amount & (amount - 1)) != 0 {
             return .Some(irQuotient(&b, kind, remainder, left, divisor))
         }
         if remainder {
+            // Only a short mask fits into the instruction.
+            const mask = if amount - 1 <= 0x7fffffff { irValue { literal = amount - 1 } } else {
+                irMaterialize(&b, irValue { literal = amount - 1 })
+            }
             return .Some(b.define(irInstruction {
                 operation = .And
                 wide = wide
                 left = left.register
-                literal = amount - 1
+                right = mask.register
+                literal = mask.literal
             }))
         }
         var count u64 = 0
@@ -803,6 +811,11 @@ fn irWord(
         return .Some(irReadWord(&b, place, kind))
     }
     match value {
+        Move(item): {
+            // A closure keeps the address of this local. Words own nothing, so none is left to release.
+            const place = irBoundPlace(&b, item.local) else { return .None }
+            .Some(irReadWord(&b, place, kind))
+        }
         Integer(item): irLiteral(type.kind, item)
         Floating(item): {
             const bits = firFloatingBits(type.kind, item.text) else { return .None }

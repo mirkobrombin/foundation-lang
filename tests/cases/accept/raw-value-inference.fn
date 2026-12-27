@@ -1,0 +1,20 @@
+package main
+
+import std.format
+
+fn first<T>(items *T) *T {
+    items
+}
+
+fn second<K, V>(keys *K, values *V) *V {
+    discard first<K>(keys)
+    first<V>(values)
+}
+
+fn main() i32 {
+    var a i32 = 3
+    var b u64 = 9
+    // SAFETY: lifetime: both locals outlive the pointers.
+    unsafe { print(format.U64(*second<i32, u64>(addressOf(a), addressOf(b)))) }
+    0
+}

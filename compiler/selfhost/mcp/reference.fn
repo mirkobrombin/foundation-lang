@@ -45,6 +45,17 @@ fn mcpSearch(sdk String, query String) mcpResult {
         ",\"results\":" + matches.Render() + "}")
 }
 
+fn mcpGuide(sdk String, topic String, heading String) mcpResult {
+    const contents = guideTopic(sdk, topic, hostTargetPlatform()) else {
+        return mcpFailure("No such topic. Use no topic, errors, std, std.<name> or language.")
+    }
+    if heading == "" return mcpSuccess(contents)
+    const section = guideSection(contents, heading) else {
+        return mcpFailure("Heading is not in this topic.")
+    }
+    mcpSuccess(section)
+}
+
 fn mcpReference(sdk String, name String, heading String) mcpResult {
     var pages = mcpPages(sdk)
     var index u64 = 0
@@ -62,29 +73,8 @@ fn mcpReference(sdk String, name String, heading String) mcpResult {
         Some(value): value
     }
     if heading == "" return mcpSuccess(contents)
-    const needle = applicationLowerASCII(heading)
-    var lines = lintSourceLines(contents)
-    var level u64 = 0
-    var start u64 = 0
-    index = 0
-    while index < lines.len() {
-        const line = lintLineAt(&lines, index)
-        index += 1
-        var hashes u64 = 0
-        while hashes < text.ByteLen(line.text) && lsByte(line.text, hashes) == 35 {
-            hashes += 1
-        }
-        if hashes == 0 || hashes == text.ByteLen(line.text) || lsByte(line.text, hashes) != 32 {
-            continue
-        }
-        if level != 0 && hashes <= level {
-            return mcpSuccess(lsSlice(contents, start, line.offset))
-        }
-        if level == 0 && text.Contains(applicationLowerASCII(line.text), needle) {
-            start = line.offset
-            level = hashes
-        }
+    const section = guideSection(contents, heading) else {
+        return mcpFailure("Heading is not in this reference page.")
     }
-    if level == 0 return mcpFailure("Heading is not in this reference page.")
-    mcpSuccess(lsSlice(contents, start, text.ByteLen(contents)))
+    mcpSuccess(section)
 }

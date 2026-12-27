@@ -57,20 +57,48 @@ fn irListNamed(&unit irUnit, item irInstruction, &named wordTable) void {
     }
 }
 
+/// The registers with more use than to lend what they hold to calls that keep no address.
+fn irListLoose(&unit irUnit) wordTable {
+    var loose = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        loose.set(item.left, 1)
+        loose.set(item.right, 1)
+        loose.set(item.index, 1)
+        if !match item.operation { Call: true _: false } continue
+        const call = irReadCall(&unit, item.call)
+        if call.settles continue
+        var j u64 = 0
+        while j < irCallWords(call) {
+            loose.set(irReadArgument(&unit, call.first + j).register, 1)
+            j += 1
+        }
+    }
+    loose
+}
+
 /// Find what a pointer can reach: every claim that holds a place whose address
 /// the unit takes. Every address starts inside the value that it leads through.
-fn irFindReach(&unit irUnit) irReach {
+///
+/// With `after`, only what a pointer can still reach once the calls of the unit are over. The
+/// calls themselves can change more than that.
+fn irFindReach(&unit irUnit, after bool) irReach {
     var reach = irReach {}
     if unit.resident || unit.anchors.len() != 0 || unit.storage > irReachLimit() {
         reach.whole = true
         return reach
     }
     var named = newWordTable()
+    var loose = if after { irListLoose(&unit) } else { newWordTable() }
     var i u64 = 0
     while i < unit.instructions.len() {
         const item = irReadInstruction(&unit, i)
-        irListNamed(&unit, item, &named)
         i += 1
+        const lent = after && item.frame && item.index == 0 &&
+            match item.operation { Address: loose.at(item.target) == 0 _: false }
+        if !lent { irListNamed(&unit, item, &named) }
     }
     i = 0
     while i < unit.parameters.len() {
@@ -198,7 +226,7 @@ fn irMoveNames(&unit irUnit, &lost wordTable, kept bool) void {
 /// was. Names know their registers when the pass before this one kept places.
 fn irDropStores(&unit irUnit, kept bool) bool {
     if unit.claims.len() == 0 return false
-    var reach = irFindReach(&unit)
+    var reach = irFindReach(&unit, false)
     if reach.whole return false
     var read = zeroWords(unit.storage / 8)
     var i u64 = 0

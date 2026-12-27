@@ -15,6 +15,29 @@ struct irConstants {
         self.known.set(register, 1)
         self.values.set(register, value)
     }
+
+    /// Follow a register with several writers as far as its block goes.
+    fn follow(&self, &unit irUnit, at u64, &local wordTable) void {
+        const target = unit.instructions.target(at)
+        if target == 0 || self.writers.at(target) == 1 || unit.isReal(target) return
+        const copies = match unit.instructions.operation(at) { Copy: true _: false }
+        if !copies || unit.instructions.left(at) != 0 {
+            self.known.set(target, 0)
+            return
+        }
+        self.known.set(target, 1)
+        self.values.set(target, irReadInstruction(&unit, at).literal)
+        discard local.add(target)
+    }
+
+    fn forget(&self, &local wordTable) void {
+        var i u64 = 0
+        while i < local.len() {
+            self.known.set(local.at(i), 0)
+            i += 1
+        }
+        local.clear()
+    }
 }
 
 fn irCountWriters(&unit irUnit) wordTable {
@@ -51,15 +74,18 @@ fn irFoldLiterals(&unit irUnit) bool {
         writers = irCountWriters(&unit)
     }
     var decided = false
+    var local = newWordTable()
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
+        constants.forget(&local)
         var at = block.start
         while at < block.end {
             const place = at
             at += 1
+            if place != block.start { constants.follow(&unit, place - 1, &local) }
             const left = unit.instructions.left(place)
             const right = unit.instructions.right(place)
             const index = unit.instructions.index(place)
@@ -75,7 +101,12 @@ fn irFoldLiterals(&unit irUnit) bool {
             if !copies && !constants.has(left) && !constants.has(right) &&
                 !constants.has(index) continue
             var item = irReadInstruction(&unit, place)
-            if item.real || (item.target != 0 && unit.isReal(item.target)) continue
+            if item.real || (item.target != 0 && unit.isReal(item.target)) {
+                // The address of a float is a word.
+                const moves = match item.operation { Load: true Store: true _: false }
+                if moves && irFoldIndex(&constants, &item) { unit.instructions.set(place, item) }
+                continue
+            }
             if !copies {
                 if !irFoldLiteral(&constants, &item) continue
                 unit.instructions.set(place, item)
@@ -104,19 +135,29 @@ fn irFoldArguments(&unit irUnit, &constants irConstants, id u64) void {
     }
 }
 
+/// Make a literal index part of the displacement. Return whether there was one.
+fn irFoldIndex(&constants irConstants, &item irInstruction) bool {
+    if !constants.has(item.index) return false
+    const steps = constants.values.at(item.index)
+    if steps >= 65536 || item.scale >= 65536 return false
+    // A check stops an index that leaves the frame, which has no name for such a place.
+    if item.frame && steps * item.scale >= irFrameDepth(item.displacement) return false
+    item.displacement = irDisplace(item.displacement, steps * item.scale)
+    item.index = 0
+    item.scale = 1
+    true
+}
+
 /// Fold the operands of an instruction. Return whether it changed.
 fn irFoldLiteral(&constants irConstants, &item irInstruction) bool {
-    var changed = false
-    if constants.has(item.index) {
-        const steps = constants.values.at(item.index)
-        if steps < 65536 && item.scale < 65536 {
-            item.displacement = irDisplace(item.displacement, steps * item.scale)
-            item.index = 0
-            item.scale = 1
-            changed = true
-        }
-    }
+    var changed = irFoldIndex(&constants, &item)
     match item.operation {
+        Copy: {
+            if !item.wide || !constants.has(item.left) return changed
+            const value = constants.values.at(item.left)
+            irHoldLiteral(&item, value)
+            return true
+        }
         Extend: {
             if constants.has(item.left) {
                 const limit u64 = if item.width == 4 { 4294967296 } else { irBit() << (item.width * 8) }

@@ -198,6 +198,26 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
             parameter = "destination *void"
         })
     }
+    if name == "moveInto" {
+        return .Some(lsBuiltin {
+            name = "moveInto"
+            signature = "fn moveInto<T>(pointer *T, $value T) void"
+            insertText = "moveInto(${1:pointer}, \\$${2:value})"
+            documentation = "Moves a value into memory that holds none. The previous bytes do " +
+                "not drop. This is available only inside `unsafe`."
+            parameter = "pointer *T"
+        })
+    }
+    if name == "moveFrom" {
+        return .Some(lsBuiltin {
+            name = "moveFrom"
+            signature = "fn moveFrom<T>(pointer *T) T"
+            insertText = "moveFrom(${1:pointer})"
+            documentation = "Takes the value out of memory, which holds none afterwards. This " +
+                "is available only inside `unsafe`."
+            parameter = "pointer *T"
+        })
+    }
     if name == "channel" {
         return .Some(lsBuiltin {
             name = "channel"
@@ -232,6 +252,8 @@ fn lsBuiltinNames() own arena<String> {
     discard result.add("pointerAddress")
     discard result.add("copyMemory")
     discard result.add("setMemory")
+    discard result.add("moveInto")
+    discard result.add("moveFrom")
     discard result.add("channel")
     result
 }

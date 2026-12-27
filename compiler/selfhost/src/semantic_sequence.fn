@@ -1,0 +1,212 @@
+package foundation.compiler
+
+import std.collections
+
+/// Reads the @sequence attribute of every struct.
+fn resolveSemanticSequences(&analyzer semanticAnalyzer, &source program) void {
+    var id u64 = 0
+    while id < source.structs.len() {
+        const selected = source.structs.take(id)
+        var declaration = match selected {
+            None: panic("struct slot is empty")
+            Some(declaration): declaration
+        }
+        var kept = collections.NewList<attributeApplication>()
+        var names = newArena<String>()
+        var applied Option<sourceSpan> = .None
+        while !declaration.attributes.IsEmpty() {
+            var application = match declaration.attributes.PopFront() {
+                None: panic("struct attribute list invariant failed")
+                Some(application): application
+            }
+            if application.name == "sequence" {
+                if applied.IsSome() {
+                    analyzer.diagnostics.reportError(
+                        "FDN2551", "struct has more than one @sequence", application.span)
+                }
+                applied = .Some(application.span)
+                names = semanticAttributeNames(&source, &application)
+            }
+            kept.PushFront($application)
+        }
+        while !kept.IsEmpty() {
+            const application = match kept.PopFront() {
+                None: panic("struct attribute restore invariant failed")
+                Some(application): application
+            }
+            declaration.attributes.PushFront($application)
+        }
+        source.structs.restore(id, $declaration)
+        match applied {
+            None: {}
+            Some(span): resolveSemanticSequence(&analyzer, &source, id, &names, span)
+        }
+        id += 1
+    }
+}
+
+/// The plain names among the arguments of an attribute. Another argument leaves the list empty.
+fn semanticAttributeNames(
+    &source program,
+    &application attributeApplication
+) own arena<String> {
+    var names = newArena<String>()
+    var kept = collections.NewList<attributeArgument>()
+    var plain = true
+    while !application.arguments.IsEmpty() {
+        var argument = match application.arguments.PopFront() {
+            None: panic("attribute argument list invariant failed")
+            Some(argument): argument
+        }
+        const named = replace argument.name with .None
+        match named {
+            None: {}
+            Some(name): {
+                argument.name = .Some(name)
+                plain = false
+            }
+        }
+        const probe = semanticNameAt(&source, argument.value)
+        if !probe.matched { plain = false }
+        discard names.add("" + probe.name)
+        kept.PushFront($argument)
+    }
+    while !kept.IsEmpty() {
+        const argument = match kept.PopFront() {
+            None: panic("attribute argument restore invariant failed")
+            Some(argument): argument
+        }
+        application.arguments.PushFront($argument)
+    }
+    if plain { names } else { newArena<String>() }
+}
+
+fn resolveSemanticSequence(
+    &analyzer semanticAnalyzer,
+    &source program,
+    id u64,
+    &names arena<String>,
+    span sourceSpan
+) void {
+    if names.len() != 2 {
+        analyzer.diagnostics.reportError(
+            "FDN2551", "@sequence names the field of the elements and the field of their count",
+            span)
+        return
+    }
+    const items = semanticSequenceField(&source, id, &names, 0) else {
+        reportSemanticSequenceFields(&analyzer, span)
+        return
+    }
+    const count = semanticSequenceField(&source, id, &names, 1) else {
+        reportSemanticSequenceFields(&analyzer, span)
+        return
+    }
+    var semantic = match analyzer.model.structs.take(id) {
+        None: panic("semantic struct slot is empty")
+        Some(semantic): semantic
+    }
+    var elements = semanticTypeArenaAt(&semantic.fieldTypes, items)
+    const counted = semanticTypeArenaAt(&semantic.fieldTypes, count)
+    const readOnly = elements.kind == .RawConst
+    var valid = (elements.kind == .Raw || readOnly) && elements.arguments.len() == 1 && counted.kind == .Usize
+    if valid {
+        const element = semanticTypeArgument(&elements, 0)
+        valid = element.kind != .Void
+    }
+    if valid {
+        semantic.sequence = .Some(semanticSequence {
+            items = items
+            count = count
+            readOnly = readOnly
+        })
+    } else {
+        reportSemanticSequenceFields(&analyzer, span)
+    }
+    analyzer.model.structs.restore(id, $semantic)
+}
+
+fn reportSemanticSequenceFields(&analyzer semanticAnalyzer, span sourceSpan) void {
+    analyzer.diagnostics.reportError(
+        "FDN2551", "@sequence needs a *T or *const T field of elements and a usize field of their count",
+        span)
+}
+
+fn semanticSequenceField(
+    &source program,
+    id u64,
+    &names arena<String>,
+    index u64
+) Option<u64> {
+    const name = match names.take(index) {
+        None: panic("sequence field name slot is empty")
+        Some(name): name
+    }
+    const found = findSemanticField(&source, id, name)
+    names.restore(index, $name)
+    found
+}
+
+fn semanticSequenceAt(&analyzer semanticAnalyzer, &type semanticType) Option<semanticSequence> {
+    if type.kind != .StructValue || type.declaration >= analyzer.model.structs.len() return .None
+    const semantic = match analyzer.model.structs.take(type.declaration) {
+        None: {
+            return .None
+        }
+        Some(semantic): semantic
+    }
+    const result = semantic.sequence
+    analyzer.model.structs.restore(type.declaration, $semantic)
+    result
+}
+
+/// The slice that a sequence lends, and any other type unchanged.
+fn semanticSequenceElements(&analyzer semanticAnalyzer, &type semanticType) semanticType {
+    const sequence = semanticSequenceAt(&analyzer, &type) else { return copySemanticType(&type) }
+    var pointer = semanticStructFieldType(
+        &analyzer, type.declaration, sequence.items, &type.arguments)
+    if pointer.arguments.len() != 1 return invalidSemanticType()
+    var element = semanticTypeArgument(&pointer, 0)
+    unarySemanticType(.Slice, $element)
+}
+
+fn requireSemanticSequencePlace(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    span sourceSpan
+) bool {
+    if isSemanticPlaceExpression(&analyzer, &source, expression) return true
+    analyzer.diagnostics.reportError(
+        "FDN2552", "the elements of a temporary sequence need a binding that keeps it", span)
+    false
+}
+
+/// Opens the elements of a sequence that an expression names, so that the rest of a rule sees a
+/// slice. Any other type stays as it is. A temporary can lend its elements to a call or a loop, which
+/// keep it for as long as they run, and not to an index, whose element could outlive it.
+fn openSemanticSequence(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    &type semanticType,
+    editable bool,
+    span sourceSpan
+) semanticType {
+    const sequence = semanticSequenceAt(&analyzer, &type) else { return copySemanticType(&type) }
+    if editable && !requireSemanticSequencePlace(&analyzer, &source, expression, span) {
+        return invalidSemanticType()
+    }
+    if editable && sequence.readOnly {
+        analyzer.diagnostics.reportError(
+            "FDN2072", "the elements of this sequence are read only", span)
+    }
+    analyzer.model.sequenceUses.set(expression, if editable { 2 } else { 1 })
+    semanticSequenceElements(&analyzer, &type)
+}
+
+fn semanticSequenceReadOnly(&analyzer semanticAnalyzer, expression u64) bool {
+    var type = semanticUnwrapPlaceType($semanticExpressionType(&analyzer, expression))
+    const sequence = semanticSequenceAt(&analyzer, &type) else { return false }
+    sequence.readOnly
+}

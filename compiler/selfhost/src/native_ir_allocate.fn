@@ -23,6 +23,10 @@ struct irAllocation {
     saveHeads wordTable = newWordTable()
     // Values that a suspended task needs again, which only its frame keeps.
     kept wordTable = newWordTable()
+    // Registers of sixteen bytes that have a slot, which is two of them.
+    packs wordTable = newWordTable()
+    // One bit for every register that holds thirty-two bytes.
+    wides wordTable = newWordTable()
     // Rows of physical registers: the vector registers follow the row that
     // stands for no register.
     rows u64 = 17
@@ -1042,6 +1046,7 @@ fn irHintBonuses(&allocation irAllocation, &demand irDemand, register u64, &bonu
 /// and a home pays for every call that it has to survive.
 fn irAllocate(&unit irUnit) irAllocation {
     var plan = irAllocation {
+        wides = unit.wides.copy()
         homes = newWordTable()
         slots = newWordTable()
         heads = zeroWords(unit.registers + 1)
@@ -1247,8 +1252,14 @@ fn irAssignHomes(
             irReserveAll(&allocation, &occupied, register, best)
         }
         if best == nowhere || (crossed != 0 && !irPreserved(arm, best)) {
-            allocation.slotCount += 1
+            const pack = unit.isPack(register)
+            const wide = unit.isWide(register)
+            allocation.slotCount += if wide { 4 } else { if pack { 2 } else { 1 } }
             const slot = allocation.slotCount
+            if pack {
+                while allocation.packs.len() <= register / 64 { discard allocation.packs.add(0) }
+                irSetBit(&allocation.packs, 0, register)
+            }
             allocation.slots.set(register, slot)
         }
     }

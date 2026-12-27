@@ -1,0 +1,37 @@
+package main
+
+import std.format
+
+struct policy<T> {
+    test Option<fn(T) bool>
+    limit i32
+}
+
+enum outcome {
+    Good
+    Bad
+}
+
+fn bad(value outcome) bool {
+    match value { Good: false Bad: true }
+}
+
+fn check<T>($rules policy<T>, value T) bool {
+    const policy { test limit } = rules
+    discard limit
+    match test {
+        None: false
+        Some(test): test(value)
+    }
+}
+
+fn main() i32 {
+    const test Option<fn(outcome) bool> = .Some(bad)
+    const first = policy<outcome> { test = test limit = 1 }
+    print(format.Bool(check<outcome>($first, .Bad)))
+    const second = policy<u64> { test = .Some(fn(value u64) bool { value > 3 }) limit = 2 }
+    print(format.Bool(check<u64>($second, 4)))
+    const third = policy<String> { test = .None limit = 3 }
+    print(format.Bool(check<String>($third, "a")))
+    0
+}

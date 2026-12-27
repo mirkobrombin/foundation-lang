@@ -1,0 +1,40 @@
+package std.heap
+
+// Reports whether one value leaves before another: by rank, then by turn.
+fn earlier(rank u64, turn u64, otherRank u64, otherTurn u64) bool
+{
+    if rank < otherRank return true
+    if rank > otherRank return false
+    if turn < otherTurn return true
+    false
+}
+
+// Turns a priority into an unsigned number that keeps the same order: the
+// lowest priority becomes zero.
+fn rankOf(priority i64) u64 {
+    const middle u64 = 9223372036854775808
+    if priority >= 0 {
+        const positive = u64.From(priority) else {
+            return middle
+        }
+        return middle + positive
+    }
+    const below = u64.From(-(priority + 1)) else {
+        return 0
+    }
+    middle - 1 - below
+}
+
+fn priorityOf(rank u64) i64 {
+    const middle u64 = 9223372036854775808
+    if rank >= middle {
+        const positive = i64.From(rank - middle) else {
+            return 0
+        }
+        return positive
+    }
+    const below = i64.From(middle - 1 - rank) else {
+        return 0
+    }
+    - below - 1
+}

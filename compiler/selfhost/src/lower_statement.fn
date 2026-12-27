@@ -359,6 +359,27 @@ fn lowerSemanticStructDestructureStatement(
     result
 }
 
+/// The node that opens a sequence, when an expression is one.
+fn firOpenedSequence(&function firFunction, id u64) Option<firUnaryExpression> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Unary(item): if item.operation == .Sequence { Option<firUnaryExpression>.Some(item) } else {
+            .None
+        }
+        _: .None
+    }
+}
+
+/// The value behind the loan of a temporary.
+fn firLentValue(&function firFunction, id u64) u64 {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value { Ownership(item): item.operand _: id }
+}
+
 fn lowerSemanticForStatement(
     &source program,
     &model semanticModel,
@@ -382,7 +403,8 @@ fn lowerSemanticForStatement(
         &source, &model, &function, &expressionMap,
         &statementMap, &blockMap, payload.sequence)
     const span = semanticExpressionSpan(&source, payload.sequence)
-    const initializer = sequence
+    var initializer = sequence
+    const original = sequence
     const owner = copyFirU64Option(target.arrayOwner)
     match owner {
         None: {}
@@ -391,6 +413,23 @@ fn lowerSemanticForStatement(
             sequence = addFirExpression(
                 &function, $firExpressionValue.Local(firLocalExpression { local = local }),
                 $type, span)
+            const opened = firOpenedSequence(&function, initializer)
+            match opened {
+                None: {}
+                Some(unary): {
+                    initializer = firLentValue(&function, unary.operand)
+                    var elements = cExpressionTypeAt(&function, original)
+                    sequence = addFirExpression(
+                        &function,
+                        $firExpressionValue.Unary(firUnaryExpression {
+                        operation = .Sequence
+                        operand = sequence
+                        items = unary.items
+                        count = unary.count
+                    }),
+                        $elements, span)
+                }
+            }
         }
     }
     if !target.iterator || !target.ownsSequence {

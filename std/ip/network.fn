@@ -1,0 +1,153 @@
+package std.ip
+
+import std.buffer
+import std.concurrent
+import std.format
+import std.parse
+import std.text
+
+// All addresses that share their first bits, such as `10.0.0.0/8`.
+@concurrent.Transferable()
+struct Network {
+    // Holds an address of the network, mostly the first.
+    Address Address
+    // Counts the bits that are shared.
+    Bits u64
+
+    // Returns the bits that are free in each half, as ones.
+    fn free(self) Address {
+        const full u64 = 0xFFFFFFFFFFFFFFFF
+        if !self.Address.IsSix {
+            const all u64 = 0xFFFFFFFF
+            return FromFour(all >> self.Bits if self.Bits < 32 else 0)
+        }
+        if self.Bits < 64 {
+            return FromSix(full >> self.Bits, full)
+        }
+        const left = self.Bits - 64
+        FromSix(0, full >> left if left < 64 else 0)
+    }
+
+    // Returns the first address.
+    fn First(self) Address {
+        const free = self.free()
+        const address = self.Address
+        Address {
+            IsSix = address.IsSix
+            High = address.High - (address.High & free.High)
+            Low = address.Low - (address.Low & free.Low)
+        }
+    }
+
+    // Returns the last address, which is for all machines in IPv4.
+    fn Last(self) Address {
+        const free = self.free()
+        const address = self.Address
+        Address {
+            IsSix = address.IsSix
+            High = address.High | free.High
+            Low = address.Low | free.Low
+        }
+    }
+
+    // Tells whether an address is in the network. One of IPv4 is never in a
+    // network of IPv6.
+    fn Holds(self, address Address) bool {
+        if self.Address.IsSix != address.IsSix return false
+        const other = Network { Address = address Bits = self.Bits }
+        self.First().Equal(other.First())
+    }
+
+    // Tells whether all of another network is in this one.
+    fn HoldsAll(self, other Network) bool {
+        other.Bits >= self.Bits && self.Holds(other.Address)
+    }
+
+    // Writes the network, such as `10.0.0.0/8`.
+    fn Text(self) String {
+        self.First().Text() + "/" + format.U64(self.Bits)
+    }
+}
+
+// Reads a network such as `10.0.0.0/8`. An address alone is a network of one.
+// Refuses one with bits after the shared ones, for `10.1.2.3/8` is often a
+// slip.
+fn ParseNetwork(value String) Option<Network> {
+    const out = ParseInside(value) else {
+        return .None
+    }
+    if !out.First().Equal(out.Address) return .None
+    .Some(out)
+}
+
+// Reads an address with the size of its network, such as `10.1.2.3/8`, as
+// interfaces have it.
+fn ParseInside(value String) Option<Network> {
+    const slash = text.Find(value, "/") else {
+        const address = Parse(value) else {
+            return .None
+        }
+        return .Some(Network { Address = address Bits = address.Bits() })
+    }
+    const start = text.Slice(value, 0, slash) else {
+        return .None
+    }
+    const end = text.Slice(value, slash + 1, text.ByteLen(value)) else {
+        return .None
+    }
+    const address = Parse(start) else {
+        return .None
+    }
+    const digits = buffer.FromText(end)
+    const bits = parse.U64(end) else {
+        return .None
+    }
+    const isPlain = digits.At(0) >= 48 && digits.At(0) <= 57 &&
+        (digits.Len() == 1 || digits.At(0) != 48)
+    if !isPlain || bits > address.Bits() return .None
+    .Some(Network { Address = address Bits = bits })
+}
+
+fn isIn(address Address, start u64, bits u64) bool {
+    const network = Network { Address = FromFour(start) Bits = bits }
+    network.Holds(address)
+}
+
+fn isGlobalFour(address Address) bool {
+    // These are open islands in a block that is not.
+    if address.Low == 0xC0000009 || address.Low == 0xC000000A return true
+    const starts [14]u64 = [
+        0x00000000, 0x0A000000, 0x64400000, 0x7F000000, 0xA9FE0000,
+        0xAC100000, 0xC0000000, 0xC0000200, 0xC0A80000, 0xC6120000,
+        0xC6336400, 0xCB007100, 0xE0000000, 0xF0000000
+    ]
+    const sizes [14]u64 = [8, 8, 10, 8, 16, 12, 24, 24, 16, 15, 24, 24, 4, 4]
+    for index, start in starts {
+        if isIn(address, start, sizes[index]) return false
+    }
+    true
+}
+
+fn isInSix(address Address, high u64, bits u64) bool {
+    const network = Network { Address = FromSix(high, 0) Bits = bits }
+    network.Holds(address)
+}
+
+fn isGlobalSix(address Address) bool {
+    // Only one eighth of all addresses is given out.
+    if isInSix(address, 0x0064FF9B00000000, 96) {
+        return isGlobalFour(FromFour(address.Low & 0xFFFFFFFF))
+    }
+    if !isInSix(address, 0x2000000000000000, 3) return false
+    if isInSix(address, 0x20010DB800000000, 32) return false
+    if isInSix(address, 0x3FFF000000000000, 20) return false
+    // An address of 6to4 holds one of IPv4.
+    if isInSix(address, 0x2002000000000000, 16) {
+        return isGlobalFour(FromFour((address.High >> 16) & 0xFFFFFFFF))
+    }
+    if !isInSix(address, 0x2001000000000000, 23) return true
+    isInSix(address, 0x2001000300000000, 32) ||
+        isInSix(address, 0x2001000401120000, 48) ||
+        isInSix(address, 0x2001002000000000, 28) ||
+        isInSix(address, 0x2001003000000000, 28)
+}

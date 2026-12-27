@@ -673,6 +673,7 @@ value.
 `[N]T` is a fixed array of `N` inline elements. `N` is a non-negative compile-time integer in the
 `i32` index range. A non-empty literal such as `[1, 2]` infers both element type and length. The
 empty literal `[]` requires an expected fixed-array type. Every element must have the same type.
+`[value; N]` repeats one copyable value `N` times, where `N` is a constant expression.
 An array copies only when its element type copies; otherwise the whole array is move-only and its
 live elements drop in reverse index order.
 
@@ -689,6 +690,14 @@ selects from the new one, and an index cannot move it.
 contains a mutable element pointer and length. Passing an array to either form erases the fixed
 length without allocation. Slice loans are transient call arguments and cannot be stored or
 returned.
+
+`@sequence(items, count)` on a struct names a `*T` or `*const T` field with the first element and a
+`usize` field with the number of elements. A place of that type then works as an array does: an
+index, `len`, `!`, `for`, and a loan to a `[T]` or `&[T]` parameter reach the elements, and the
+struct stays borrowed for as long. With a `*const T` field the elements are read only. A call and a
+loop also take a temporary sequence and keep it until they end. An index needs a binding first
+(`FDN2552`). `std.array.Array<T>` and `std.map.Map<K, V>` are
+sequences.
 
 ## Value structs
 
@@ -990,7 +999,9 @@ of the corresponding binary operator. `String += String` concatenates; other Str
 operators are rejected.
 The edit loan begins after the place is materialized and remains exclusive through evaluation of
 the right-hand side. Reading, editing, or transferring the same root from that expression is a
-conflicting access.
+conflicting access. A place that holds a number is the one exception: the right-hand side may read
+its root, as in `n += n * 2`, and sees the values from before the assignment. Editing or
+transferring that root there stays a conflicting access.
 
 The compiler rejects the retired `view`, `edit`, and `own` parameter, receiver, call, and capture
 spellings with targeted diagnostics. It also rejects the retired capture clause without
@@ -1131,8 +1142,9 @@ conditions are not Foundation source control flow.
 Raw pointer types are `*T` and read-only `*const T`. `*void` and `*const void` represent opaque C
 handles and cannot be dereferenced or used for arithmetic. A mutable pointer converts to the
 corresponding read-only pointer, and any typed pointer converts to a `void` pointer with compatible
-mutability. Reverse casts are not implicit. The current portable ABI surface permits machine scalar,
-`void`, nested raw-pointer pointees, and checked C-layout structs.
+mutability. Reverse casts are not implicit. A pointer may name any type that a field can store. In
+a C interface the pointee is a machine scalar, `void`, another raw pointer, or a checked C-layout
+struct.
 
 Pointer construction with `null<P>()`, where `P` is the complete raw-pointer type, pointer arithmetic
 by a `usize` element offset, dereference, slice `.pointer` access, `pointerCast<P>(pointer)`, and
@@ -1154,7 +1166,7 @@ from a pointer without proving alignment, lifetime, bounds, and exclusivity. Tho
 at the boundary when a safe value leaves the block. `unsafe` does not disable type checking,
 ownership, Result must-use, or target checks.
 
-Seven builtins work on raw memory and, except `pointerAddress`, are valid only in `unsafe`
+Nine builtins work on raw memory and, except `pointerAddress`, are valid only in `unsafe`
 (`FDN2213`):
 
 - `addressOf(place)` returns `*T` for a mutable local, field, or array element of type `T`, and
@@ -1172,6 +1184,9 @@ Seven builtins work on raw memory and, except `pointerAddress`, are valid only i
   overlap, and `setMemory(destination, value u8, length usize)` fills bytes. They have `memcpy` and
   `memset` semantics and lower to the compiler's memory intrinsics, which a `freestanding` target
   resolves through the memory primitives every C toolchain provides.
+- `moveInto(pointer, $value)` moves a value into memory that holds none, and `moveFrom(pointer)`
+  takes the value out and leaves the memory without one. Neither drops anything. The pointer is a
+  `*T` for a type `T` of any kind. `*pointer = value` replaces a value that is alive and drops it.
 
 A package that declares a function with one of these names in the same package calls its own
 function instead of the builtin.

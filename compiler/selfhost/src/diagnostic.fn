@@ -63,6 +63,7 @@ struct diagnostics {
         $message String,
         span sourceSpan
     ) void {
+        if self.repeats(code, message, span) return
         const error = isErrorSeverity(severity)
         if error && self.errorLimit > 0 && self.errors >= self.errorLimit {
             if !self.limited {
@@ -89,6 +90,16 @@ struct diagnostics {
         if isErrorSeverity(severity) {
             self.errors += 1
         }
+    }
+
+    /// Whether the last diagnostic says the same about the same place.
+    fn repeats(&self, code String, message String, span sourceSpan) bool {
+        const last = self.values.PopFront() else { return false }
+        const same = last.code == code && last.message == message &&
+            last.span.source == span.source && last.span.offset == span.offset &&
+            last.span.length == span.length
+        self.values.PushFront($last)
+        same
     }
 
     fn takeAll($self) own collections.List<diagnostic> {

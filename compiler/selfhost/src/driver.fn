@@ -42,6 +42,7 @@ fn compilerUsage() String {
         "--format <mermaid|graphviz> [--machine <name>]\n" +
         "  foundationc documentation <source-or-project> -o <output.md> " +
         "[--target <platform>]\n" +
+        "  foundationc guide [<topic>] [<heading>]\n" +
         "  foundationc emit-app-plan <source-or-project> -o <output.json>\n" +
         "  foundationc emit-openapi <source-or-project> -o <output.json> " +
         "[--title <title>] [--version <version>]\n" +
@@ -642,6 +643,12 @@ fn runCompilerCommand(args [String]) Option<i32> {
                         value))
             }
         }
+    }
+    if command == "guide" && len(args) <= 3 {
+        return .Some(runCompilerGuide(
+                if len(args) > 1 { compilerArgument(args, 1) } else { "" },
+                if len(args) > 2 { compilerArgument(args, 2) } else { "" },
+                hostTargetPlatform()))
     }
     if command == "documentation" {
         const target = parseCompilerOutputTarget(args)

@@ -1,0 +1,24 @@
+package main
+
+import std.cstring
+
+extern c fn duplicate(value *const u8) *u8 as strdup
+
+test "a text goes to native memory and back" {
+    const sent = cstring.New("caffè ☃")
+    // SAFETY: lifetime: the copy lives until the end of the test, and the duplicate is taken once.
+    unsafe {
+        expect(cstring.Read(sent.Pointer()) == "caffè ☃")
+        expect(cstring.Take(duplicate(sent.Pointer())) == "caffè ☃")
+    }
+}
+
+test "an absent text is a null pointer" {
+    const none = cstring.NewOrNull("")
+    const empty = cstring.New("")
+    // SAFETY: lifetime: both copies live until the end of the test.
+    unsafe {
+        expect(isNull(none.Pointer()) && cstring.Read(none.Pointer()) == "")
+        expect(!isNull(empty.Pointer()) && cstring.Read(empty.Pointer()) == "")
+    }
+}

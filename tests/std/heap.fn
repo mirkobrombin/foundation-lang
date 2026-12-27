@@ -1,0 +1,102 @@
+package main
+
+import std.format
+import std.heap
+import std.text
+
+fn next(&queue heap.Heap<String>) String {
+    match queue.Pop() {
+        Some(value): value
+        None: "nothing"
+    }
+}
+
+test "values leave by priority, and in turn when it is the same" {
+    var queue = heap.New<String>()
+    discard queue.Push("late", 9)
+    discard queue.Push("first", -3)
+    discard queue.Push("second", 1)
+    discard queue.Push("third", 1)
+    expect(queue.Len() == 4)
+    const seen = queue.Peek(fn(value String, priority i64) void {
+        expect(value == "first" && priority == -3)
+    })
+    expect(seen)
+    expect(next(&queue) == "first" && next(&queue) == "second")
+    expect(next(&queue) == "third" && next(&queue) == "late")
+    expect(next(&queue) == "nothing" && queue.IsEmpty())
+}
+
+test "a ticket moves or removes its own value only" {
+    var queue = heap.New<String>()
+    const slow = queue.Push("slow", 50)
+    const gone = queue.Push("gone", 10)
+    discard queue.Push("steady", 20)
+    match queue.Remove(gone) {
+        Some(value): expect(value == "gone")
+        None: fail(0)
+    }
+    const reused = queue.Push("reused", 30)
+    expect(!queue.Has(gone) && !queue.Change(gone, 0) && queue.Has(reused))
+    match queue.Remove(gone) {
+        Some(value): fail(1)
+        None: pass()
+    }
+    expect(queue.Change(slow, 1))
+    expect(next(&queue) == "slow")
+    expect(queue.Change(reused, 5))
+    expect(next(&queue) == "reused" && next(&queue) == "steady")
+    expect(!queue.Has(slow))
+}
+
+test "extreme priorities keep their order" {
+    const lowest i64 = -9223372036854775807 - 1
+    var queue = heap.New<i64>()
+    for value in [i64.From(1), 9223372036854775807, -1, lowest, 0, -9223372036854775807] {
+        discard queue.Push(value, value)
+    }
+    var before = lowest
+    var seen = 0
+    while !queue.IsEmpty() {
+        const shown = queue.Peek(fn(value i64, priority i64) void { expect(value == priority) })
+        const value = queue.Pop() else { panic("empty") }
+        expect(shown && value >= before)
+        before = value
+        seen += 1
+    }
+    expect(seen == 6 && before == 9223372036854775807)
+}
+
+test "ten thousand values with changes come out in order" {
+    var queue = heap.New<i64>()
+    var seed i64 = 12345
+    var index = 0
+    while index < 10000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        const ticket = queue.Push(seed % 5000, seed % 5000)
+        if index % 7 == 0 {
+            discard queue.Remove(ticket)
+        }
+        index += 1
+    }
+    expect(queue.Len() == 8571)
+    var last i64 = -1
+    while !queue.IsEmpty() {
+        const value = queue.Pop() else {
+            panic("empty")
+        }
+        expect(value >= last)
+        last = value
+    }
+}
+
+test "clearing drops what is left" {
+    var queue = heap.New<String>()
+    var index = 0
+    while index < 40 {
+        discard queue.Push(format.I32(index) + text.Copy("!"), 0)
+        index += 1
+    }
+    queue.Clear()
+    expect(queue.IsEmpty())
+}

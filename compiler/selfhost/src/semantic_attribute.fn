@@ -364,14 +364,19 @@ fn semanticAttributeValue(
         Array(payload): {
             var current = payload
             result.kind = .Array
+            const count = arrayLength(current.count, 1)
             var pending = collections.NewList<u64>()
             while !current.elements.IsEmpty() {
                 const element = match current.elements.PopFront() {
                     None: panic("array element list invariant failed")
                     Some(element): element
                 }
-                discard result.children.add(semanticAttributeValue(
-                        &analyzer, &source, element))
+                var copies u64 = 0
+                while copies < count {
+                    discard result.children.add(semanticAttributeValue(
+                            &analyzer, &source, element))
+                    copies += 1
+                }
                 pending.PushFront(element)
             }
             while !pending.IsEmpty() {
@@ -540,6 +545,13 @@ fn resolveSemanticAttributeApplication(
             analyzer.diagnostics.reportError(
                 "FDN2500", "@" + application.name + " can only target a struct",
                 application.span)
+        }
+        return .None
+    }
+    if application.name == "sequence" {
+        if target != .StructValue {
+            analyzer.diagnostics.reportError(
+                "FDN2551", "@sequence can only target a struct", application.span)
         }
         return .None
     }

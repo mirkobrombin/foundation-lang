@@ -3,13 +3,14 @@ package foundation.compiler
 /// What a comparison proves about a register: it lies below its largest value
 /// or above its smallest one, in signed or unsigned order. With a number of
 /// bits, the whole unsigned word fits into them, or its lower half if the fact
-/// is not wide.
+/// is not wide. With a limit, the whole unsigned word lies below that.
 struct irFact {
     register u64
     wide bool
     signed bool
     above bool
     bits u64 = 0
+    limit u64 = 0
 }
 
 /// Facts are numbered by the steps that need them, one bit per fact and block.
@@ -63,7 +64,7 @@ struct irProof {
 }
 
 fn irFactKind(fact irFact) u64 {
-    var kind = fact.bits * 8
+    var kind = (fact.limit * 128 + fact.bits) * 8
     if fact.wide { kind += 1 }
     if fact.signed { kind += 2 }
     if fact.above { kind += 4 }
@@ -77,7 +78,8 @@ fn irFactAt(&proof irProof, index u64) irFact {
         wide = (kind & 1) != 0
         signed = (kind & 2) != 0
         above = (kind & 4) != 0
-        bits = kind / 8
+        bits = kind / 8 % 128
+        limit = kind / 1024
     }
 }
 
@@ -96,6 +98,57 @@ fn irNeededFact(instruction irInstruction) Option<irFact> {
         signed = instruction.trap == 0x80
         above = above
     })
+}
+
+/// How many bits a number needs.
+fn irBitCount(value u64) u64 {
+    var rest = value
+    var count u64 = 0
+    while rest != 0 {
+        rest = rest >> 1
+        count += 1
+    }
+    count
+}
+
+fn irSizedFact(register u64, bits u64) irFact {
+    irFact { register = register wide = true signed = false above = false bits = bits }
+}
+
+/// Limits from here on have no facts.
+fn irLargestLimit() u64 { irBit() << 48 }
+
+/// The fact that makes the test of an operand against a limit redundant, as
+/// the one before a product with a literal or of an index into an array.
+fn irNeededSize(instruction irInstruction) Option<irFact> {
+    if !match instruction.operation { Check: true _: false } || !instruction.wide ||
+        instruction.memory || instruction.real || instruction.left == 0 ||
+        instruction.right != 0 || instruction.literal == 0 return .None
+    if instruction.trap == 0x83 {
+        if instruction.literal >= irLargestLimit() return .None
+        var fact = irSizedFact(instruction.left, 0)
+        fact.limit = instruction.literal
+        return .Some(fact)
+    }
+    if instruction.trap != 0x87 return .None
+    const count = irBitCount(instruction.literal)
+    // Every number of this many bits is at most as large as the limit.
+    const full = count < 64 && instruction.literal + 1 == irBit() << count
+    if count == 64 || (count == 1 && !full) return .None
+    .Some(irSizedFact(instruction.left, if full { count } else { count - 1 }))
+}
+
+/// Whether two halves of the range make the overflow check of a sum redundant.
+fn irNeedsHalves(instruction irInstruction) bool {
+    if !match instruction.operation { Add: true _: false } return false
+    instruction.trap == 0x82 && instruction.wide && !instruction.real && instruction.left != 0 &&
+        (instruction.right != 0 || instruction.literal > 1) && (instruction.literal >> 63) == 0
+}
+
+fn irHalvesProven(&proof irProof, instruction irInstruction) bool {
+    const half = irSizedFact(0, 63)
+    irNeedsHalves(instruction) && irProven(&proof, half, instruction.left) &&
+        (instruction.right == 0 || irProven(&proof, half, instruction.right))
 }
 
 /// The bits below the sign. A number that fits into them is not negative.
@@ -191,8 +244,10 @@ fn irCapBy(&proof irProof, register u64, wide bool, limit u64) void {
 fn irCapAt(&proof irProof, register u64, largest u64) void {
     var at = proof.heads.at(register)
     while at != 0 {
-        const bits = proof.kinds.at(at - 1) / 8
-        if bits != 0 && (largest >> bits) == 0 { irSetBit(&proof.state, 0, at - 1) }
+        const fact = irFactAt(&proof, at - 1)
+        if fact.bits != 0 && (largest >> fact.bits) == 0 || largest < fact.limit {
+            irSetBit(&proof.state, 0, at - 1)
+        }
         at = proof.links.at(at - 1)
     }
 }
@@ -310,6 +365,11 @@ fn irSizeReason(instruction irInstruction, fact irFact) irReason {
         Add: { return irSumReason(instruction, bits) }
         Subtract: { return irReason { left = instruction.trap == 0x82 } }
         And: { return irReason { holds = fits left = true right = !literal } }
+        Multiply: {
+            const factor = irBitCount(instruction.literal)
+            if !literal || factor == 0 || factor >= bits return irReason {}
+            return irReason { left = true bits = bits - factor }
+        }
         ShiftRight: {
             if instruction.signed return irReason {}
             return irReason { holds = literal && instruction.literal + bits >= 64 left = true }
@@ -321,6 +381,28 @@ fn irSizeReason(instruction irInstruction, fact irFact) irReason {
         _: {}
     }
     irReason {}
+}
+
+/// How an instruction can prove that the word it writes lies below a limit.
+fn irLimitReason(instruction irInstruction, fact irFact) irReason {
+    const literal = instruction.right == 0
+    const fits = literal && instruction.literal < fact.limit
+    match instruction.operation {
+        Load: {
+            return irReason {
+                holds = !instruction.signed && instruction.width < 8 &&
+                    irBit() << (instruction.width * 8) <= fact.limit
+            }
+        }
+        _: { if !instruction.wide return irReason {} }
+    }
+    match instruction.operation {
+        Copy: irReason { holds = fits && instruction.left == 0 left = instruction.left != 0 }
+        Subtract: irReason { left = instruction.trap == 0x82 }
+        And: irReason { holds = fits left = true right = !literal }
+        ShiftRight: irReason { left = !instruction.signed }
+        _: irReason {}
+    }
 }
 
 /// A literal that is not the value which the fact excludes.
@@ -369,6 +451,7 @@ fn irReasonFor(instruction irInstruction, fact irFact) irReason {
         const helps = reason.holds || reason.left || reason.right || reason.both
         if helps || !fact.wide return reason
     }
+    if fact.limit != 0 return irLimitReason(instruction, fact)
     if fact.bits != 0 return irSizeReason(instruction, fact)
     const literal = instruction.right == 0
     const checked = instruction.trap == 0x82 && !fact.signed && instruction.wide == fact.wide
@@ -548,7 +631,7 @@ fn irAddFact(&proof irProof, fact irFact) void {
         var sizes u64 = 0
         var at = proof.heads.at(fact.register)
         while at != 0 {
-            if proof.kinds.at(at - 1) >= 8 { sizes += 1 }
+            if irFactAt(&proof, at - 1).bits != 0 { sizes += 1 }
             at = proof.links.at(at - 1)
         }
         if sizes >= irSizesPerRegister() return
@@ -564,9 +647,12 @@ fn irInforms(&proof irProof, instruction irInstruction) bool {
     if instruction.target != 0 && proof.heads.at(instruction.target) != 0 return true
     match instruction.operation {
         Check: proof.heads.at(instruction.left) != 0 || proof.heads.at(instruction.right) != 0
-        _: match irNeededFact(instruction) {
-            Some(fact): { discard fact true }
-            None: false
+        _: {
+            if irNeedsHalves(instruction) return true
+            match irNeededFact(instruction) {
+                Some(fact): { discard fact true }
+                None: false
+            }
         }
     }
 }
@@ -625,6 +711,15 @@ fn irGatherFacts(&unit irUnit, &proof irProof) void {
         match irSignFact(irReadInstruction(&unit, i)) {
             Some(fact): irAddFact(&proof, fact)
             None: {}
+        }
+        match irNeededSize(irReadInstruction(&unit, i)) {
+            Some(fact): irAddFact(&proof, fact)
+            None: {}
+        }
+        if irNeedsHalves(irReadInstruction(&unit, i)) {
+            const sum = irReadInstruction(&unit, i)
+            irAddFact(&proof, irSizedFact(sum.left, 63))
+            irAddFact(&proof, irSizedFact(sum.right, 63))
         }
         i += 1
     }
@@ -735,6 +830,19 @@ fn irDropChecks(&unit irUnit) bool {
                     }
                 }
                 None: {}
+            }
+            match irNeededSize(instruction) {
+                Some(fact): {
+                    if irProven(&proof, fact, fact.register) {
+                        unit.instructions.set(at, irInstruction { operation = .Empty })
+                    }
+                }
+                None: {}
+            }
+            if irHalvesProven(&proof, instruction) {
+                var plain = instruction
+                plain.trap = 0
+                unit.instructions.set(at, plain)
             }
             irAdvance(&proof, instruction)
         }

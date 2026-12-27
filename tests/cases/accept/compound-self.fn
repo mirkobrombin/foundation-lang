@@ -1,0 +1,60 @@
+package main
+
+import std.format
+
+struct Counter {
+    count u64
+    step u64
+    parts [3]i64
+
+    fn total(self) u64 { self.count + self.step }
+}
+
+/// An edit borrow of a number reads it too.
+fn grow(&value i64) void {
+    value += value * 2
+    value -= value / 3
+}
+
+fn fields(&counter Counter) void {
+    counter.count += counter.step
+    counter.count *= counter.count - counter.step
+    counter.step <<= counter.step % 3
+    counter.parts[1] -= counter.parts[0] * counter.parts[1] + counter.parts[2]
+}
+
+fn main() i32 {
+    var n = 7
+    n += n * 2
+    n -= n / 4
+    n *= n
+    n %= n - 200
+    print(format.I64(i64.From(n)))
+    var big i64 = 10
+    grow(&big)
+    print(format.I64(big))
+    var counter = Counter {
+        count = 3
+        step = 2
+        parts = [4, 5, 6]
+    }
+    fields(&counter)
+    counter.count += counter.total()
+    print(format.U64(counter.count) + " " + format.U64(counter.step))
+    print(format.I64(counter.parts[1]))
+    var real = 1.5
+    real += real * real - real
+    print(format.F64(real))
+    var values [4]u32 = [1, 2, 3, 4]
+    var i usize = 0
+    while i < 3 {
+        values[i] += values[i + 1] * values[i]
+        i += 1
+    }
+    print(format.U64(u64.From(values[0] * 10000 + values[1] * 100 + values[2])))
+    var place usize = 1
+    values[place] += values[place]
+    place += place + place
+    print(format.U64(u64.From(values[1])) + " " + format.U64(u64.From(place)))
+    0
+}

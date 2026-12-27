@@ -76,8 +76,37 @@ fn nativeNoteRow(&machine nativeMachine, spot u64) void {
     discard machine.sites.notes.rows.add(spot)
 }
 
+/// The place in the source without the round of a written-out loop.
+fn irPlainSpot(&unit irUnit, spot u64) u64 {
+    var scope = irSpotScope(spot)
+    if scope <= unit.scopes.len() return spot
+    while scope > unit.scopes.len() { scope = unit.rounds.at((scope - unit.scopes.len() - 1) * 2) }
+    (scope << 40) | (spot & 0xffffffffff)
+}
+
+/// Whether a scope belongs to a round, or to one of a loop inside of it.
+fn irScopeInRound(&unit irUnit, inside u64, round u64) bool {
+    var scope = inside
+    while scope > unit.scopes.len() {
+        const at = (scope - unit.scopes.len() - 1) * 2
+        if unit.rounds.at(at + 1) == round return true
+        scope = unit.rounds.at(at)
+    }
+    false
+}
+
 /// A call or a check knows its own place, the rest the one of its statement.
-fn nativeNoteSpot(&machine nativeMachine, &unit irUnit, spot u64, id u64) void {
+fn nativeNoteSpot(&machine nativeMachine, &unit irUnit, place u64, id u64) void {
+    const spot = irPlainSpot(&unit, place)
+    if unit.rounds.len() != 0 && (place != 0 || id != 0) {
+        const scope = irSpotScope(place)
+        const round = if scope > unit.scopes.len() { scope } else { 0 }
+        const count = machine.trail.rounds.len()
+        if count == 0 || machine.trail.rounds.at(count - 1) != round {
+            discard machine.trail.rounds.add(machine.stream.len())
+            discard machine.trail.rounds.add(round)
+        }
+    }
     if id == 0 {
         nativeNoteRow(&machine, spot)
         return
@@ -512,6 +541,8 @@ struct nativeTrail {
     // starts. The end of the last one follows.
     sources wordTable = newWordTable()
     stubs wordTable = newWordTable()
+    // Pairs of an offset and the scope of the code from there on, if it is in a round.
+    rounds wordTable = newWordTable()
     // Frames that the code of a panic has added so far.
     nested u64 = 0
     // The first word of the places of the current name.
@@ -600,6 +631,18 @@ fn nativeNotePart(
     discard machine.sites.notes.parts.add(distance)
     discard machine.sites.notes.parts.add(outgoing)
     discard machine.sites.notes.parts.add(0)
+}
+
+/// Describe code of a function that runs before its frame opens.
+fn nativeNoteEarly(&machine nativeMachine, start u64, end u64) void {
+    discard machine.sites.notes.parts.add(start)
+    discard machine.sites.notes.parts.add(end)
+    discard machine.sites.notes.parts.add(start)
+    var i u64 = 0
+    while i < 5 {
+        discard machine.sites.notes.parts.add(0)
+        i += 1
+    }
 }
 
 struct nativePlacer {
@@ -899,6 +942,31 @@ fn nativeShownRegister(
     if allocation.heads.at(named) == 0 && original != 0 { original } else { named }
 }
 
+/// Note a literal in the code of its round. Return whether the register has one.
+fn nativeNoteSteady(
+    &machine nativeMachine,
+    &unit irUnit,
+    &placer nativePlacer,
+    register u64,
+    field u64
+) bool {
+    var at u64 = 0
+    while at < unit.steady.len() && unit.steady.at(at) != register { at += 3 }
+    if at == unit.steady.len() return false
+    const round = unit.steady.at(at + 2)
+    var i u64 = 0
+    while i < machine.trail.rounds.len() {
+        const from = machine.trail.rounds.at(i)
+        const scope = machine.trail.rounds.at(i + 1)
+        i += 2
+        const last = i == machine.trail.rounds.len()
+        const to = if last { placer.end } else { machine.trail.rounds.at(i) }
+        if !irScopeInRound(&unit, scope, round) continue
+        nativePutPlace(&machine, from, to, .Number, unit.steady.at(at + 1), field, 0)
+    }
+    true
+}
+
 /// Note where every named value of a part lives, once its code is written.
 fn nativeNoteValues(
     &machine nativeMachine,
@@ -935,7 +1003,8 @@ fn nativeNoteValues(
                 var k u64 = 0
                 while k < unit.splits.len() {
                     const inner = unit.splits.at(k)
-                    if unit.splits.at(k + 1) == register {
+                    if unit.splits.at(k + 1) == register &&
+                        !nativeNoteSteady(&machine, &unit, &placer, inner, name) {
                         nativeNoteRegister(
                             &machine, &unit, &allocation, &placer, inner, name, false, 0)
                     }

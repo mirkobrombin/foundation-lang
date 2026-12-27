@@ -1,0 +1,75 @@
+package std.split
+
+import std.array
+import std.text
+
+// The parts of a text between separators, the empty ones included. An empty separator gives the
+// whole text.
+fn Split(value String, separator String) array.Array<String> {
+    var parts = array.New<String>()
+    const size = text.ByteLen(value)
+    const width = text.ByteLen(separator)
+    var start u64 = 0
+    while width != 0 {
+        const at = text.FindFrom(value, separator, start) else { break }
+        parts.Push(piece(value, start, at))
+        start = at + width
+    }
+    parts.Push(piece(value, start, size))
+    parts
+}
+
+// The words of a text, which any run of ASCII white space separates.
+fn Fields(value String) array.Array<String> {
+    var words = array.New<String>()
+    const size = text.ByteLen(value)
+    var start u64 = 0
+    var index u64 = 0
+    while index <= size {
+        if index == size || blankAt(value, index) {
+            if index > start { words.Push(piece(value, start, index)) }
+            start = index + 1
+        }
+        index += 1
+    }
+    words
+}
+
+// The lines of a text without their line feeds. A line feed at the end does not start another line.
+fn Lines(value String) array.Array<String> {
+    var lines = array.New<String>()
+    const size = text.ByteLen(value)
+    var start u64 = 0
+    while start < size {
+        const end = text.FindFrom(value, "\n", start) else {
+            lines.Push(piece(value, start, size))
+            break
+        }
+        lines.Push(piece(value, start, end))
+        start = end + 1
+    }
+    lines
+}
+
+// Joins texts with a separator between them.
+fn Join(parts [String], separator String) String {
+    var builder = text.NewBuilder()
+    var index usize = 0
+    while index < len(parts) {
+        if index != 0 { discard builder.Write(separator) }
+        discard builder.Write(parts[index])
+        index += 1
+    }
+    const joined = builder.Finish() else { return "" }
+    joined
+}
+
+fn blankAt(value String, index u64) bool {
+    const code = text.ByteAt(value, index) else { return false }
+    code == 32 || (code >= 9 && code <= 13)
+}
+
+fn piece(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else { panic("text offsets are not boundaries") }
+    part
+}

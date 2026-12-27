@@ -349,8 +349,8 @@ foreach(case IN ITEMS
     run_selfhost_script("${name}" assert-reject.cmake
         "-DSOURCE=${ROOT}/tests/cases/reject/${name}.fn" "-DCODE=${code}")
 endforeach()
-require_rejected_parity("recursive raw pointee" 1 "FDN2214"
-    check "${ROOT}/tests/cases/reject/raw-recursive-pointee.fn")
+require_rejected_parity("raw pointee in a C interface" 1 "FDN2214"
+    check "${ROOT}/tests/cases/reject/raw-value-c.fn")
 
 require_rejected_parity("variant named binding" 1 "FDN2550"
     check "${ROOT}/tests/cases/reject/variant-named-binding.fn")

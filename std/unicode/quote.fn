@@ -1,0 +1,205 @@
+package std.unicode
+
+import std.bytes
+import std.text
+
+fn hexDigits(value u64, width u64) String {
+    const digits = "0123456789abcdef"
+    var out = ""
+    var index u64 = 0
+    while index < width {
+        const digit = (value >> ((width - 1 - index) * 4)) & 15
+        out += piece(digits, digit, digit + 1)
+        index += 1
+    }
+    out
+}
+
+// Returns the letter that stands for a control character after a
+// backslash, or nothing when it has none.
+fn escapeLetter(code u64) String {
+    if code == 7 return "a"
+    if code == 8 return "b"
+    if code == 12 return "f"
+    if code == 10 return "n"
+    if code == 13 return "r"
+    if code == 9 return "t"
+    if code == 11 return "v"
+    ""
+}
+
+// Returns how a character is written inside quotes, or nothing when it
+// is written as it is.
+fn escapeOf(rune Rune, value String, offset u64, quote u64) String {
+    if !rune.Valid return "\\x" + hexDigits(byteAt(value, offset), 2)
+    const code = rune.Code
+    if code == quote && quote == 34 return "\\\""
+    if code == quote && quote == 39 return "\\'"
+    if code == 92 return "\\\\"
+    const letter = escapeLetter(code)
+    if letter != "" return "\\" + letter
+    numberEscape(code)
+}
+
+// Returns the escape that names a character by its number, or nothing
+// when the character shows as it is.
+fn numberEscape(code u64) String {
+    if code < 32 || code == 127 return "\\x" + hexDigits(code, 2)
+    if code < 128 || inRanges(printRanges(), code) return ""
+    if code < 65536 return "\\u" + hexDigits(code, 4)
+    "\\U" + hexDigits(code, 8)
+}
+
+fn quotedWith(value String, quote u64) String {
+    const mark = if quote == 39 { "'" } else { "\"" }
+    var builder = text.NewBuilder()
+    discard builder.Write(mark)
+    const size = text.ByteLen(value)
+    var start u64 = 0
+    var index u64 = 0
+    while index < size {
+        const rune = At(value, index)
+        const escape = escapeOf(rune, value, index, quote)
+        if escape != "" {
+            discard builder.Write(piece(value, start, index))
+            discard builder.Write(escape)
+            start = index + rune.Width
+        }
+        index += rune.Width
+    }
+    discard builder.Write(piece(value, start, size))
+    discard builder.Write(mark)
+    const quoted = builder.Finish() else { return "" }
+    quoted
+}
+
+// Writes a text between double quotes and escapes what does not show, to name a value in a message.
+fn Quote(value String) String {
+    quotedWith(value, 34)
+}
+
+// Writes the character at a byte offset between single quotes, escaped the same way.
+fn QuoteAt(value String, offset u64) String {
+    const rune = At(value, offset)
+    if !rune.Valid return "'�'"
+    quotedWith(piece(value, offset, offset + rune.Width), 39)
+}
+
+fn jsonEscape(rune Rune) String {
+    if !rune.Valid return "\\ufffd"
+    const code = rune.Code
+    if code == 34 return "\\\""
+    if code == 92 return "\\\\"
+    const letter = escapeLetter(code)
+    if letter != "" && code != 7 && code != 11 return "\\" + letter
+    const marked = code == 60 || code == 62 || code == 38
+    if code < 32 || marked return "\\u" + hexDigits(code, 4)
+    if code == 8232 || code == 8233 return "\\u" + hexDigits(code, 4)
+    ""
+}
+
+// Writes a text as a JSON string. It escapes `<`, `>` and `&` too, so the result can go inside a web
+// page.
+fn QuoteJSON(value String) String {
+    var builder = text.NewBuilder()
+    discard builder.Write("\"")
+    const size = text.ByteLen(value)
+    var start u64 = 0
+    var index u64 = 0
+    while index < size {
+        const rune = At(value, index)
+        const escape = jsonEscape(rune)
+        if escape != "" {
+            discard builder.Write(piece(value, start, index))
+            discard builder.Write(escape)
+            start = index + rune.Width
+        }
+        index += rune.Width
+    }
+    discard builder.Write(piece(value, start, size))
+    discard builder.Write("\"")
+    const quoted = builder.Finish() else { return "" }
+    quoted
+}
+
+fn byteOf(data bytes.Bytes, index u64) u64 {
+    const code = data.At(index) else { return 0 }
+    code
+}
+
+fn widthOf(first u64) u64 {
+    if first >= 240 return 4
+    if first >= 224 return 3
+    2
+}
+
+// The lowest second byte a character may have after its first byte.
+fn lowestAfter(first u64) u64 {
+    if first == 224 return 160
+    if first == 240 return 144
+    128
+}
+
+// The highest second byte a character may have after its first byte.
+fn highestAfter(first u64) u64 {
+    if first == 237 return 159
+    if first == 244 return 143
+    191
+}
+
+// Counts the bytes of the valid UTF-8 character that starts at an index,
+// or 0 when the bytes there are not one.
+fn widthAt(data bytes.Bytes, index u64, size u64) u64 {
+    const first = byteOf(data, index)
+    if first < 128 return 1
+    if first < 194 || first > 244 return 0
+    const width = widthOf(first)
+    if index + width > size return 0
+    const second = byteOf(data, index + 1)
+    if second < lowestAfter(first) || second > highestAfter(first) return 0
+    var next u64 = 2
+    while next < width {
+        const code = byteOf(data, index + next)
+        if code < 128 || code > 191 return 0
+        next += 1
+    }
+    width
+}
+
+fn textOf(data bytes.Bytes, start u64, end u64) String {
+    if start >= end return ""
+    const part = data.Slice(start, end) else { return "" }
+    const written = part.Text() else { return "" }
+    written
+}
+
+// Makes text of bytes. Each byte that does not belong to valid UTF-8 becomes U+FFFD, or each run of
+// them when runs count as one.
+fn FromBytes(data bytes.Bytes, runs bool) String {
+    const whole = data.Text()
+    match whole {
+        Ok(written): { return written }
+        Err(error): { discard error }
+    }
+    const size = data.Len() else { return "" }
+    var builder = text.NewBuilder()
+    var start u64 = 0
+    var index u64 = 0
+    var after = false
+    while index < size {
+        const width = widthAt(data, index, size)
+        if width > 0 {
+            after = false
+            index += width
+            continue
+        }
+        discard builder.Write(textOf(data, start, index))
+        if !after || !runs { discard builder.WriteCodePoint(65533) }
+        after = true
+        index += 1
+        start = index
+    }
+    discard builder.Write(textOf(data, start, size))
+    const made = builder.Finish() else { return "" }
+    made
+}

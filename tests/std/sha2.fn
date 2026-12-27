@@ -1,0 +1,121 @@
+package main
+
+import std.buffer
+import std.bytes
+import std.fs
+import std.parse
+import std.sha2
+import std.text
+
+fn hex(data bytes.Bytes) String {
+    buffer.FromBytes(data).Hex()
+}
+
+fn cut(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else {
+        panic("slice")
+    }
+    part
+}
+
+fn sample(size u64) own bytes.Bytes {
+    var out = buffer.New()
+    var at u64 = 0
+    while at < size {
+        out.Push((at * 7 + size) % 256)
+        at += 1
+    }
+    out.Bytes()
+}
+
+fn kinds() [5]sha2.Kind {
+    [.SHA224, .SHA256, .SHA384, .SHA512, .SHA512For256]
+}
+
+fn checkLine(line String) void {
+    var end u64 = 0
+    while cut(line, end, end + 1) != " " {
+        end += 1
+    }
+    const first = cut(line, 0, end)
+    const size = parse.U64(first) else {
+        panic("size")
+    }
+    const data = sample(size)
+    const key = sample(size % 200)
+    var sums = ""
+    var codes = ""
+    for kind in kinds() {
+        sums += " " + hex(sha2.Sum(kind, data))
+        codes += " " + hex(sha2.Hmac(kind, key, data))
+    }
+    if first + sums + codes != line {
+        panic("digests of " + first)
+    }
+}
+
+test "digests and codes are those of Python" {
+    const content = fs.ReadTextSync("sha2/python.txt", 4194304) else {
+        panic("cannot read the vectors")
+    }
+    var start u64 = 0
+    var at u64 = 0
+    var seen = 0
+    while at < text.ByteLen(content) {
+        if cut(content, at, at + 1) == "\n" {
+            checkLine(cut(content, start, at))
+            start = at + 1
+            seen += 1
+        }
+        at += 1
+    }
+    expect(seen == 303)
+}
+
+test "data can come in parts" {
+    const data = sample(1000)
+    for kind in kinds() {
+        var hasher = sha2.New(kind)
+        var at u64 = 0
+        var step u64 = 1
+        while at < 1000 {
+            var end = at + step
+            if end > 1000 {
+                end = 1000
+            }
+            const part = data.Slice(at, end) else {
+                panic("slice")
+            }
+            hasher.Write(part)
+            // A digest on the way changes nothing.
+            expect(sizeIn(hasher.Sum()) == sha2.Size(kind))
+            at = end
+            step += 13
+        }
+        expect(hex(hasher.Sum()) == hex(sha2.Sum(kind, data)))
+    }
+}
+
+test "long data goes in pieces" {
+    const data = sample(200001)
+    for kind in kinds() {
+        var hasher = sha2.New(kind)
+        hasher.Write(data)
+        const whole = hex(hasher.Sum())
+        var parts = sha2.New(kind)
+        const first = data.Slice(0, 70001) else {
+            panic("slice")
+        }
+        const second = data.Slice(70001, 200001) else {
+            panic("slice")
+        }
+        parts.Write(first)
+        parts.Write(second)
+        expect(hex(parts.Sum()) == whole && hex(sha2.Sum(kind, data)) == whole)
+    }
+}
+
+fn sizeIn(data bytes.Bytes) u64 {
+    const size = data.Len() else { return 0 }
+    size
+}

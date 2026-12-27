@@ -1,0 +1,35 @@
+package main
+
+import std.format
+import std.split
+import std.text
+
+fn show(parts [String]) void {
+    print(format.Usize(len(parts)) + "[" + split.Join(parts, "|") + "]")
+}
+
+fn main() i32 {
+    print("<" + text.Trim("  a b\t\n") + "><" + text.Trim("") + "><" + text.Trim(" \n") + ">")
+    show(split.Split("a,,b,", ","))
+    show(split.Split("", ","))
+    show(split.Split("one--two--", "--"))
+    show(split.Split("abc", ""))
+    show(split.Fields("  one two\tthree \n"))
+    show(split.Fields("   "))
+    show(split.Lines("a\n\nb\n"))
+    show(split.Lines(""))
+    show(split.Lines("a\nb"))
+    show(split.Split("caffè·tè", "·"))
+    const halves = text.Cut("key=value=more", "=") else { return 1 }
+    print(halves.Before + " " + halves.After)
+    if text.Cut("plain", "=").IsSome() return 2
+    print(text.Lower("ÀB[Z@az`{") + text.Upper("àb[Z@az`{"))
+    print(text.Replace("aXbXX", "X", "--") + text.Replace("aaa", "aa", "b") + text.Replace("q", "", "b"))
+    print(text.PadLeft("ab", 5) + "|" + text.PadRight("ab", 5) + "|" + text.PadLeft("abc", 2) + "|" + text.Repeat("xy", 3))
+    const late = text.FindFrom("abcabc", "bc", 2) else { return 3 }
+    const end = text.FindFrom("abc", "", 3) else { return 4 }
+    print(format.U64(late) + format.U64(end))
+    if text.FindFrom("abc", "", 4).IsSome() || text.FindFrom("abc", "c", 3).IsSome() return 5
+    if text.Find("ab", "abc").IsSome() return 6
+    0
+}

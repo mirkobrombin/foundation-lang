@@ -161,6 +161,11 @@ fn parallelSemanticTransferSafeActive(
                         resolved.kind == .RawConst) {
                         safe = semanticParallelHandleOptIn(
                             &analyzer, &source, type.declaration, index)
+                        var pointee = semanticTypeArgument(&resolved, 0)
+                        if safe && semanticOwnedPointee(&analyzer, &source, &pointee) {
+                            safe = parallelSemanticTransferSafeActive(
+                                &analyzer, &source, &pointee, &active)
+                        }
                     } else {
                         safe = parallelSemanticTransferSafeActive(
                             &analyzer, &source, &resolved, &active)
@@ -208,6 +213,17 @@ fn parallelSemanticTransferSafeActive(
     }
     active.truncate(active.len() - 1)
     safe
+}
+
+// A handle to memory of the language answers for the values in it. A handle to memory that C
+// knows answers only for itself.
+fn semanticOwnedPointee(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &pointee semanticType
+) bool {
+    pointee.kind != .Void && !isSemanticMachineScalar(&pointee) &&
+        !isSemanticRawPointer(&pointee) && !isSemanticCRecordType(&analyzer, &source, &pointee)
 }
 
 fn verifySemanticTransferableTypeArguments(

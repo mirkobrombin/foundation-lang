@@ -1,0 +1,96 @@
+package main
+
+import std.format
+import std.math
+import std.parse
+
+test "rounding sends a half away from zero" {
+    expect(math.Round(2.5) == 3.0)
+    expect(math.Round(-2.5) == -3.0)
+    expect(math.Round(2.4) == 2.0)
+    expect(math.Round(-0.4) == 0.0)
+    expect(math.Floor(-0.5) == -1.0)
+    expect(math.Floor(7.9) == 7.0)
+}
+
+test "ceiling and truncation keep their result as a real number" {
+    expect(math.Ceil(7.9) == 8.0)
+    expect(math.Ceil(-7.9) == -7.0)
+    expect(math.Trunc(7.9) == 7.0)
+    expect(math.Trunc(-7.9) == -7.0)
+    expect(math.Bits(math.Ceil(-0.5)) == 9223372036854775808)
+    expect(math.Bits(math.Trunc(-0.5)) == 9223372036854775808)
+    expect(math.Trunc(1e30) == 1e30)
+    expect(math.Ceil(math.FromBits(9218868437227405312)) == math.FromBits(9218868437227405312))
+}
+
+test "a real number gives its whole part and takes one back" {
+    expect(math.ToI64(3.99) == 3)
+    expect(math.ToI64(-3.99) == -3)
+    expect(math.ToI64(1e30) == 9223372036854775807)
+    expect(math.FromI64(-12) == -12.0)
+    expect(math.FromU64(4000000000) == 4000000000.0)
+}
+
+test "bounds keep a number in its range" {
+    expect(math.Abs(-1.5) == 1.5)
+    expect(math.Min(1.0, 2.0) == 1.0)
+    expect(math.Max(1.0, 2.0) == 2.0)
+    expect(math.Clamp(120.0, 0.0, 100.0) == 100.0)
+    expect(math.Clamp(-3.0, 0.0, 100.0) == 0.0)
+}
+
+test "a number is written with fixed digits or with the fewest" {
+    expect(format.Fixed(12.345, 0) == "12")
+    expect(format.Fixed(12.345, 2) == "12.35" || format.Fixed(12.345, 2) == "12.34")
+    expect(format.Fixed(0.5, 1) == "0.5")
+    expect(format.Shortest(0.1) == "0.1")
+    expect(format.Shortest(97.5) == "97.5")
+    expect(format.Shortest(100.0) == "100")
+    expect(format.Shortest(0.0) == "0")
+    expect(format.Shortest(-1.25) == "-1.25")
+    expect(format.Shortest(0.000001) == "0.000001")
+    expect(format.Shortest(0.0000001) == "1e-07")
+    expect(format.Shortest(1e21) == "1e+21")
+    expect(format.Shortest(123456789012345680000.0) == "123456789012345680000")
+    expect(format.Shortest(53.63636363636363) == "53.63636363636363")
+}
+
+test "e is raised to a power" {
+    expect(math.Exp(0.0) == 1.0)
+    expect(math.Abs(math.Exp(1.0) - 2.718281828459045) < 0.000000000000001)
+    expect(math.Exp(-745.2) == 0.0 || math.Exp(-745.2) < 0.0000000001)
+}
+
+test "the logarithm undoes the power and roots are squared back" {
+    expect(math.Log(1.0) == 0.0)
+    expect(math.Abs(math.Log(math.Exp(2.5)) - 2.5) < 0.000000000000001)
+    expect(math.Sqrt(16.0) == 4.0)
+    expect(math.Abs(math.Sqrt(2.0) * math.Sqrt(2.0) - 2.0) < 0.000000000000001)
+    expect(math.Sqrt(0.0) == 0.0)
+}
+
+test "bits go both ways" {
+    expect(math.Bits(1.5) == 4609434218613702656)
+    expect(math.FromBits(4609434218613702656) == 1.5)
+    expect(math.Bits(math.FromBits(9221120237041090560)) == 9221120237041090560)
+}
+
+test "general writes as printf does" {
+    expect(format.General(1.5, 17) == "1.5")
+    expect(format.General(1000.0, 17) == "1000")
+    expect(format.General(0.1, 17) == "0.10000000000000001")
+    expect(format.General(1e300, 17) == "1.0000000000000001e+300")
+    expect(format.General(-0.0, 17) == "-0")
+    expect(format.General(math.Exp(1000.0), 17) == "Infinity")
+}
+
+test "scan stops where the number ends" {
+    const half = parse.F64Prefix("-.5x")
+    expect(half.Value == -0.5 && half.Length == 3)
+    expect(parse.F64Prefix("5.").Length == 2)
+    expect(parse.F64Prefix("0x10").Value == 16.0)
+    expect(parse.F64Prefix("1e").Length == 1)
+    expect(parse.F64Prefix("abc").Length == 0)
+    expect(!math.IsFinite(parse.F64Prefix("1e999").Value))
+}

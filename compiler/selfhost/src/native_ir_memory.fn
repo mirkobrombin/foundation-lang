@@ -244,6 +244,8 @@ fn irTracedCall(
     .Some(irValue {})
 }
 
+/// Allocate a block of a known size. The common way cannot panic, so nothing links a frame
+/// for it. Where it finds no memory, the call that reports that takes over.
 fn irAllocateBytes(
     &b irBuilder,
     size u64,
@@ -252,15 +254,39 @@ fn irAllocateBytes(
 ) Option<irValue> {
     var words = irValues {}
     discard words.add(irValue { literal = size })
-    if alignment <= 16 return irTracedCall(&b, "fdn_alloc", &words, true, span)
+    if alignment <= 16 {
+        const block = b.registerFor(.U64)
+        b.move(block, irRuntimeCall(&b, "foundation_runtime_memory_allocate", &words, true))
+        const weight = b.weight
+        const failed = b.reserve(weight / 64, true)
+        const done = b.reserve(weight, false)
+        irBranch(&b, irComparison {
+            condition = 0x84
+            wide = true
+            left = irValue { register = block }
+            right = irValue {}
+        }, failed, done)
+        b.begin(failed)
+        const found = irTracedCall(&b, "fdn_alloc", &words, true, span) else { return .None }
+        b.move(block, found)
+        b.jump(done)
+        b.begin(done)
+        return .Some(irValue { register = block })
+    }
     discard words.add(irValue { literal = alignment })
     irTracedCall(&b, "fdn_alloc_aligned", &words, true, span)
 }
 
-fn irReleaseBlock(&b irBuilder, pointer irValue, alignment u64) void {
+/// Give a block back. The runtime finds its size out where it is not known here.
+fn irReleaseBlock(&b irBuilder, pointer irValue, size u64, alignment u64) void {
     var words = irValues {}
     discard words.add(pointer)
     if alignment <= 16 {
+        if size != 0 {
+            discard words.add(irValue { literal = size })
+            discard irRuntimeCall(&b, "foundation_runtime_memory_release", &words, false)
+            return
+        }
         discard irRuntimeCall(&b, "fdn_dealloc", &words, false)
         return
     }
@@ -273,6 +299,24 @@ fn irRecordAlignment(&machine nativeMachine, id u64) u64 {
     match nativeKnownRecord(&machine, id) {
         Some(plan): plan.alignment
         None: panic("unknown record behind a pointer")
+    }
+}
+
+fn irRecordSize(&machine nativeMachine, id u64) u64 {
+    match nativeKnownRecord(&machine, id) {
+        Some(plan): plan.size
+        None: 0
+    }
+}
+
+/// An enum can own itself, so its owner may not know the size.
+fn irPayloadSize(payload nativeStorage) u64 {
+    match payload.cleanup {
+        Variant(id): {
+            discard id
+            0
+        }
+        _: payload.stride * payload.count
     }
 }
 
@@ -354,7 +398,14 @@ fn irDropRoutine(
     const shown = custom && !b.bare
     b.emit(irQueue(
             &b,
-            irCall { function = id entry = entry count = 1 declared = 1 leaf = !shown },
+            irCall {
+        function = id
+        entry = entry
+        count = 1
+        declared = 1
+        leaf = !shown
+        settles = true
+    },
             &words,
             if shown { Option<sourceSpan>.Some(place) } else { Option<sourceSpan>.None }))
     true
@@ -435,7 +486,7 @@ fn irDropOne(
             const owned = irLoad(&b, irShifted(address, 16), .U8)
             irWhenSet(&b, owned, false, done)
             const block = irLoad(&b, address, .U64)
-            irReleaseBlock(&b, block, 0)
+            irReleaseBlock(&b, block, 0, 0)
             b.jump(done)
             b.begin(done)
         }
@@ -447,7 +498,7 @@ fn irDropOne(
                 const custom = nativeDropsCode(&machine, cleanup)
                 if !irDropRoutine(&b, .Owner, id, address, custom) return false
             } else {
-                irReleaseBlock(&b, pointer, irRecordAlignment(&machine, id))
+                irReleaseBlock(&b, pointer, irRecordSize(&machine, id), irRecordAlignment(&machine, id))
             }
             b.jump(done)
             b.begin(done)
@@ -459,7 +510,8 @@ fn irDropOne(
             const pointer = irLoad(&b, address, .U64)
             irWhenSet(&b, pointer, true, done)
             if !irDropAt(&b, &machine, irBehind(pointer), payload) return false
-            irReleaseBlock(&b, pointer, irPayloadAlignment(&machine, payload))
+            irReleaseBlock(
+                &b, pointer, irPayloadSize(payload), irPayloadAlignment(&machine, payload))
             b.jump(done)
             b.begin(done)
         }
@@ -482,7 +534,7 @@ fn irDropOne(
             const table = irLoad(&b, irShifted(object, 8), .U64)
             const code = irLoad(&b, irBehind(table), .U64)
             if !irDropThrough(&b, code, value) return false
-            irReleaseBlock(&b, pointer, 0)
+            irReleaseBlock(&b, pointer, 16, 0)
             b.jump(done)
             b.begin(done)
         }
@@ -751,6 +803,9 @@ fn irLocate(
         Field(item): irFieldPlace(&b, &machine, &program, &function, item)
         Index(item): irIndexPlace(&b, &machine, &program, &function, id, item, span)
         Unary(item): {
+            if match item.operation { Sequence: true _: false } {
+                return irSequenceElements(&b, &machine, &program, &function, item)
+            }
             if !match item.operation { Dereference: true _: false } return .None
             const address = irDereferenced(
                 &b, &machine, &program, &function, item.operand) else { return .None }
@@ -812,6 +867,52 @@ fn irLocateAs(
     var held = irValueType(&type)
     if wanted.kind == .Own return .Some(place)
     .Some(irOpened(&b, place, &held))
+}
+
+/// The first element of a sequence and its count, in two registers.
+fn irSequenceElements(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    item firUnaryExpression
+) Option<irPlace> {
+    const source = irPeel(&function, item.operand)
+    const base = if irNamesPlace(&function, source) {
+        irLocate(&b, &machine, &program, &function, item.operand)
+    } else {
+        // A temporary stays in the frame until the operation that borrows it is over.
+        const slot = irOwedValue(&b, &machine, &program, &function, source) else { return .None }
+        Option<irPlace>.Some(irPlace.Memory(slot))
+    } else { return .None }
+    var type = cExpressionTypeAt(&function, source)
+    var held = irValueType(&type)
+    const record = if held.kind == .Own { semanticTypeArgument(&held, 0) } else {
+        copySemanticType(&held)
+    }
+    if record.kind != .StructValue return .None
+    const shape = irPairShape(&program)
+    const pair = irAllocateRecord(&b, &machine, &program, shape, 2)
+    match irOpened(&b, base, &held) {
+        Register(first): {
+            b.move(pair, irValue { register = first + item.items })
+            b.move(pair + 1, irValue { register = first + item.count })
+        }
+        Memory(address): {
+            const items = irMember(&machine, &program, record.declaration, item.items) else {
+                return .None
+            }
+            const count = irMember(&machine, &program, record.declaration, item.count) else {
+                return .None
+            }
+            const steady = irHoldPlace(&b, address)
+            const first = irInside(&b, steady, items.offset)
+            b.move(pair, irReadWord(&b, .Memory(first), .U64))
+            const second = irInside(&b, steady, count.offset)
+            b.move(pair + 1, irReadWord(&b, .Memory(second), .U64))
+        }
+    }
+    .Some(.Register(pair))
 }
 
 fn irFieldPlace(

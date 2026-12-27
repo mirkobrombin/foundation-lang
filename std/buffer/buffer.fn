@@ -1,0 +1,553 @@
+package std.buffer
+
+import std.bytes
+import std.concurrent
+import std.memory
+
+fn smaller(left usize, right usize) usize
+{
+    if left < right return left
+    right
+}
+
+// Bytes in a single block of memory that grows at its end. A byte is given
+// and returned as a number from 0 to 255.
+@concurrent.Transferable()
+struct Buffer {
+    @concurrent.TransferableHandle()
+    block *u8
+    count usize
+    room usize
+
+    // Counts the bytes.
+    fn Len(self) usize {
+        self.count
+    }
+
+    // Reports whether there are no bytes.
+    fn IsEmpty(self) bool {
+        self.count == 0
+    }
+
+    // Returns the byte at a position. A position past the end panics, as an
+    // array index does.
+    fn At(self, index usize) u64 {
+        if index >= self.count {
+            panic("position past the end of the bytes")
+        }
+        // SAFETY: bounds: the position is under the count, and every byte
+        // under the count was written.
+        unsafe {
+            return u64.From(*(self.block + index))
+        }
+    }
+
+    // Writes the byte at a position. A position past the end panics. Only
+    // the lowest eight bits of the value count.
+    fn Set(&self, index usize, value u64) void {
+        if index >= self.count {
+            panic("position past the end of the bytes")
+        }
+        var low = value
+        // SAFETY: bounds: the position is under the count, and the first byte
+        // of a number is its lowest on every target.
+        unsafe {
+            *(self.block + index) = *pointerCast<*u8>(addressOf(low))
+        }
+    }
+
+    // Adds a byte at the end. Only the lowest eight bits of the value count.
+    fn Push(&self, value u64) void {
+        if self.count == self.room {
+            self.grow(self.room * 2 + 16)
+        }
+        var low = value
+        // SAFETY: bounds: the block has room for one more byte, and the
+        // first byte of a number is its lowest on every target.
+        unsafe {
+            *(self.block + self.count) = *pointerCast<*u8>(addressOf(low))
+        }
+        self.count += 1
+    }
+
+    // Adds a number of `size` bytes, the highest byte first.
+    fn PushBig(&self, value u64, size usize) void {
+        self.Resize(self.count + size, 0)
+        self.SetBig(self.count - size, value, size)
+    }
+
+    // Adds a number of `size` bytes, the lowest byte first.
+    fn PushLittle(&self, value u64, size usize) void {
+        if size > 8 {
+            panic("a number has eight bytes at most")
+        }
+        self.reserve(size)
+        var held = value
+        // SAFETY: bounds: there is room for the bytes, the number has eight,
+        // and its first one is the lowest on every target.
+        unsafe {
+            copyMemory(
+                self.block + self.count,
+                pointerCast<*u8>(addressOf(held)),
+                size
+            )
+        }
+        self.count += size
+    }
+
+    // Adds a number in as few groups of seven bits as it needs, the lowest
+    // first, as protocol buffers write it.
+    fn PushVarint(&self, value u64) void {
+        var rest = value
+        while rest > 127 {
+            self.Push((rest & 127) | 128)
+            rest = rest >> 7
+        }
+        self.Push(rest)
+    }
+
+    // Adds a character in UTF-8. A code point that no text can hold becomes
+    // U+FFFD.
+    fn PushCode(&self, code u64) void {
+        if code < 128 {
+            self.Push(code)
+            return
+        }
+        var kept = code
+        if (code >= 0xD800 && code < 0xE000) || code > 0x10FFFF {
+            kept = 0xFFFD
+        }
+        if kept < 0x800 {
+            self.Push((kept >> 6) | 0xC0)
+        } else {
+            if kept < 0x10000 {
+                self.Push((kept >> 12) | 0xE0)
+            } else {
+                self.Push((kept >> 18) | 0xF0)
+                self.Push(((kept >> 12) & 63) | 0x80)
+            }
+            self.Push(((kept >> 6) & 63) | 0x80)
+        }
+        self.Push((kept & 63) | 0x80)
+    }
+
+    // Returns the number of `size` bytes, eight at most, at a position, the
+    // highest byte first. Bytes past the end panic.
+    fn Big(self, index usize, size usize) u64 {
+        if size == 0 return 0
+        turnedOver(self.Little(index, size)) >> ((8 - u64.From(size)) * 8)
+    }
+
+    // Returns the number of `size` bytes, eight at most, at a position, the
+    // lowest byte first. Bytes past the end panic.
+    fn Little(self, index usize, size usize) u64 {
+        if size > 8 || index > self.count || self.count - index < size {
+            panic("number past the end of the bytes")
+        }
+        var out u64 = 0
+        // SAFETY: bounds: the bytes lie under the count, the number has room
+        // for eight, and its first byte is the lowest on every target.
+        unsafe {
+            copyMemory(
+                pointerCast<*u8>(addressOf(out)),
+                self.block + index,
+                size
+            )
+        }
+        out
+    }
+
+    // Writes a number over `size` bytes at a position, the highest first.
+    fn SetBig(&self, index usize, value u64, size usize) void {
+        var at usize = 0
+        while at < size {
+            self.Set(index + at, byteOf(value, size - 1 - at))
+            at += 1
+        }
+    }
+
+    // Writes a number over `size` bytes at a position, the lowest first.
+    fn SetLittle(&self, index usize, value u64, size usize) void {
+        var at usize = 0
+        while at < size {
+            self.Set(index + at, byteOf(value, at))
+            at += 1
+        }
+    }
+
+    // Counts how many bytes in a row are the same at two positions, `most` at
+    // most. Stops at the end of the bytes.
+    fn Alike(self, first usize, second usize, most usize) usize {
+        const later = first if first > second else second
+        if later >= self.count return 0
+        const end = smaller(most, self.count - later)
+        var out usize = 0
+        // SAFETY: bounds: both positions plus `out` stay under the count.
+        unsafe {
+            const left = self.block + first
+            const right = self.block + second
+            while out < end && *(left + out) == *(right + out) {
+                out += 1
+            }
+        }
+        out
+    }
+
+    // Adds other bytes at the end.
+    fn Add(&self, part Buffer) void {
+        self.AddPart(part, 0, part.count)
+    }
+
+    // Adds the bytes of another block from a position up to another one. A
+    // range that is not inside it panics.
+    fn AddPart(&self, from Buffer, start usize, end usize) void {
+        if start > end || end > from.count {
+            panic("range outside the bytes")
+        }
+        if start == end return
+        const size = end - start
+        self.reserve(size)
+        // SAFETY: bounds: the range lies inside the other block, there is
+        // room for it here, and two blocks never overlap.
+        unsafe {
+            copyMemory(self.block + self.count, from.block + start, size)
+        }
+        self.count += size
+    }
+
+    // Adds the bytes of a text.
+    fn AddText(&self, part String) void {
+        const held = bytes.FromText(part)
+        self.AddBytes(held)
+    }
+
+    // Adds bytes of the standard library.
+    fn AddBytes(&self, part bytes.Bytes) void {
+        const size = part.Len() else {
+            panic("bytes are closed")
+        }
+        const wide = usize.From(size)
+        if wide == 0 return
+        self.reserve(wide)
+        // SAFETY: bounds: the block has room for that many bytes after the
+        // count.
+        unsafe {
+            part.CopyToRaw(self.block + self.count, size) else {
+                panic("bytes are closed")
+            }
+        }
+        self.count += wide
+    }
+
+    // Adds `size` bytes that start `distance` before the end, which may be
+    // bytes that this call adds. This is how compressed data repeats itself. A
+    // distance of zero or past the start panics.
+    fn Repeat(&self, distance usize, size usize) void {
+        if distance == 0 || distance > self.count {
+            panic("distance outside the bytes")
+        }
+        self.reserve(size)
+        var left = size
+        while left > 0 {
+            const part = smaller(left, distance)
+            // SAFETY: bounds: there is room for all, the source lies before
+            // the count, and no part is longer than the distance, so the two
+            // never overlap.
+            unsafe {
+                copyMemory(
+                    self.block + self.count,
+                    self.block + (self.count - distance),
+                    part
+                )
+            }
+            self.count += part
+            left -= part
+        }
+    }
+
+    // Makes the length `count`, dropping bytes from the end or adding `fill`
+    // there.
+    fn Resize(&self, count usize, fill u64) void {
+        if count <= self.count {
+            self.count = count
+            return
+        }
+        const start = self.count
+        self.reserve(count - start)
+        self.Push(fill)
+        // What is there already is repeated, twice as much each time.
+        while self.count < count {
+            const done = self.count - start
+            self.Repeat(done, smaller(count - self.count, done))
+        }
+    }
+
+    // Drops every byte and keeps the memory for new ones.
+    fn Clear(&self) void {
+        self.count = 0
+    }
+
+    // Returns a copy of the bytes.
+    fn Copy(self) Buffer {
+        self.Part(0, self.count)
+    }
+
+    // Returns a copy of the bytes from a position up to another one. A range
+    // that is not inside them panics.
+    fn Part(self, start usize, end usize) Buffer {
+        var out = New()
+        out.AddPart(self, start, end)
+        out
+    }
+
+    // Reports whether two blocks hold the same bytes. How long it takes tells
+    // where they differ, so do not compare secrets with it.
+    fn Equal(self, other Buffer) bool {
+        self.count == other.count && self.Compare(other) == 0
+    }
+
+    // Returns -1, 0 or 1 when these bytes come before, with or after others.
+    fn Compare(self, other Buffer) i32 {
+        const both = smaller(self.count, other.count)
+        var index usize = 0
+        // SAFETY: bounds: the position is under the count of both.
+        unsafe {
+            while index < both {
+                const left = *(self.block + index)
+                const right = *(other.block + index)
+                if left < right return -1
+                if left > right return 1
+                index += 1
+            }
+        }
+        if self.count < other.count return -1
+        if self.count > other.count return 1
+        0
+    }
+
+    // Finds a byte at a position or after it.
+    fn Find(self, value u64, from usize) Option<usize> {
+        const byte = u8.From(value) else {
+            return .None
+        }
+        var index = from
+        // SAFETY: bounds: the position is under the count.
+        unsafe {
+            while index < self.count {
+                if *(self.block + index) == byte return .Some(index)
+                index += 1
+            }
+        }
+        .None
+    }
+
+    // Finds several bytes in a row at a position or after it.
+    fn FindPart(self, part Buffer, from usize) Option<usize> {
+        if part.count == 0 {
+            if from <= self.count return .Some(from)
+            return .None
+        }
+        var at = from
+        while at + part.count <= self.count {
+            const found = self.Find(part.At(0), at) else {
+                return .None
+            }
+            if self.Holds(part, found) return .Some(found)
+            at = found + 1
+        }
+        .None
+    }
+
+    // Reports whether other bytes stand at a position.
+    fn Holds(self, part Buffer, index usize) bool {
+        if index > self.count || self.count - index < part.count return false
+        var at usize = 0
+        while at < part.count {
+            if self.At(index + at) != part.At(at) return false
+            at += 1
+        }
+        true
+    }
+
+    // Returns the bytes as a text, or nothing when they are not UTF-8.
+    fn Text(self) Option<String> {
+        const held = self.Bytes()
+        const out = held.Text() else {
+            return .None
+        }
+        .Some(out)
+    }
+
+    // Returns the bytes as the standard library holds them.
+    fn Bytes(self) own bytes.Bytes {
+        if self.count == 0 return bytes.FromText("")
+        // SAFETY: bounds: the block holds count bytes, and they are copied.
+        unsafe {
+            const out = bytes.CopyFromRaw(
+                self.block,
+                u64.From(self.count)
+            ) else {
+                panic("out of memory")
+            }
+            return out
+        }
+    }
+
+    // Returns the bytes as pairs of hexadecimal digits.
+    fn Hex(self) String {
+        var out = New()
+        out.reserve(self.count * 2)
+        var index usize = 0
+        while index < self.count {
+            const byte = self.At(index)
+            out.Push(digit(byte >> 4))
+            out.Push(digit(byte & 15))
+            index += 1
+        }
+        const written = out.Text() else {
+            return ""
+        }
+        written
+    }
+
+    fn reserve(&self, more usize) void {
+        const needed = self.count + more
+        if needed <= self.room return
+        const twice = self.room * 2 + 16
+        self.grow(twice if twice > needed else needed)
+    }
+
+    fn grow(&self, room usize) void {
+        // SAFETY: lifetime: the block came from the same allocator with this
+        // much room, or is null.
+        unsafe {
+            const moved = memory.Resize(self.block, self.room, room)
+            if isNull(moved) {
+                panic("out of memory")
+            }
+            self.block = pointerCast<*u8>(moved)
+        }
+        self.room = room
+    }
+
+    fn drop(&self) void {
+        // SAFETY: lifetime: the block is released once, with the size it was
+        // last given.
+        unsafe {
+            memory.Release(self.block, self.room)
+        }
+    }
+}
+
+// Returns one byte of a number, counted from the lowest.
+fn byteOf(value u64, index usize) u64 {
+    if index > 7 return 0
+    (value >> (u64.From(index) * 8)) & 255
+}
+
+fn digit(value u64) u64
+{
+    if value < 10 return value + 48
+    if value < 16 return value + 87
+    48
+}
+
+// Returns the value of a hexadecimal digit, or 16.
+fn digitValue(code u64) u64
+{
+    if code >= 48 && code <= 57 return code - 48
+    if code >= 65 && code <= 70 return code - 55
+    if code >= 97 && code <= 102 return code - 87
+    16
+}
+
+// Makes an empty block.
+fn New() Buffer {
+    // SAFETY: initialization: a null block has no room and is never read.
+    unsafe {
+        return Buffer { block = null<*u8>() count = 0 room = 0 }
+    }
+}
+
+// Makes a block with the bytes of a text.
+fn FromText(value String) Buffer {
+    var out = New()
+    out.AddText(value)
+    out
+}
+
+// Makes a block with a copy of bytes of the standard library.
+fn FromBytes(value bytes.Bytes) Buffer {
+    var out = New()
+    out.AddBytes(value)
+    out
+}
+
+// Reads pairs of hexadecimal digits, in either case. Returns nothing when
+// there is anything else.
+fn FromHex(value String) Option<Buffer> {
+    const digits = FromText(value)
+    if digits.count % 2 == 1 return .None
+    var out = New()
+    var index usize = 0
+    while index < digits.count {
+        const high = digitValue(digits.At(index))
+        const low = digitValue(digits.At(index + 1))
+        if high == 16 || low == 16 return .None
+        out.Push(high * 16 + low)
+        index += 2
+    }
+    .Some(out)
+}
+
+// Maps a signed number to one without a sign, so that numbers near zero
+// stay small: 0, -1, 1, -2 become 0, 1, 2, 3.
+fn ZigZag(value i64) u64 {
+    if value >= 0 return u64FromSigned(value) * 2
+    u64FromSigned(-(value + 1)) * 2 + 1
+}
+
+// Maps a number back to the one that `ZigZag` was given.
+fn UnZigZag(value u64) i64 {
+    const half = Signed(value >> 1)
+    if (value & 1) == 0 return half
+    - half - 1
+}
+
+fn u64FromSigned(value i64) u64 {
+    const out = u64.From(value) else {
+        return 0
+    }
+    out
+}
+
+// Returns the signed number that has the same 64 bits, in two's complement.
+fn Signed(value u64) i64 {
+    if value > 9223372036854775807 {
+        const all u64 = 0xFFFFFFFFFFFFFFFF
+        const low = i64.From(all - value) else {
+            return 0
+        }
+        return -low - 1
+    }
+    const out = i64.From(value) else {
+        return 0
+    }
+    out
+}
+
+// Returns the 64 bits of a signed number, in two's complement.
+fn Unsigned(value i64) u64 {
+    if value >= 0 return u64FromSigned(value)
+    const all u64 = 0xFFFFFFFFFFFFFFFF
+    all - u64FromSigned(-(value + 1))
+}
+
+// Puts the eight bytes of a number in the other order.
+fn turnedOver(value u64) u64 {
+    const ones = ((value >> 8) & 0x00FF00FF00FF00FF) |
+        ((value & 0x00FF00FF00FF00FF) << 8)
+    const twos = ((ones >> 16) & 0x0000FFFF0000FFFF) |
+        ((ones & 0x0000FFFF0000FFFF) << 16)
+    (twos >> 32) | ((twos & 0xFFFFFFFF) << 32)
+}

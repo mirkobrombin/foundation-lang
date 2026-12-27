@@ -41,6 +41,23 @@ fn irVolatileStore(
     true
 }
 
+/// Build a value in memory that holds none.
+fn irMoveInto(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression
+) bool {
+    if call.arguments.len() != 2 return false
+    const pointer = irWord(&b, &machine, &program, &function, cU64At(&call.arguments, 0)) else {
+        return false
+    }
+    const kept = b.hold(pointer)
+    if !b.open return true
+    irConstruct(&b, &machine, &program, &function, cU64At(&call.arguments, 1), irBehind(kept))
+}
+
 /// Hand six words and the number of an operation to the kernel.
 fn irKernelCall(
     &b irBuilder,

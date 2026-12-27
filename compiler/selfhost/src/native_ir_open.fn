@@ -177,6 +177,10 @@ fn irRootOf(&function firFunction, id u64) Option<u64> {
         Move(item): .Some(item.local)
         Field(item): irRootOf(&function, item.base)
         Index(item): irRootOf(&function, item.base)
+        Unary(item): match item.operation {
+            Sequence: irRootOf(&function, item.operand)
+            _: .None
+        }
         Ownership(item): {
             if firOwnershipOwn(item.operation) return .None
             irRootOf(&function, item.operand)

@@ -73,7 +73,7 @@ fn irRecordRelease(
     }
     b.jump(finish)
     b.begin(finish)
-    if pointer { irReleaseBlock(&b, value, layout.alignment) }
+    if pointer { irReleaseBlock(&b, value, layout.size, layout.alignment) }
     b.jump(done)
     b.begin(done)
     .Some(irClosePart(&b, irValue {}, false))
@@ -238,7 +238,7 @@ fn irEntryUnit(id u64, arguments bool, &tests wordTable, teardown bool) irUnit {
     const entry = irCall { function = id count = total declared = total / 2 leaf = true }
     const invoke = irQueue(&b, entry, &words, .None)
     const status = b.define(invoke)
-    if arguments { irReleaseBlock(&b, words.at(0), 0) }
+    if arguments { irReleaseBlock(&b, words.at(0), 0, 0) }
     irFinalCheck(&b, teardown, "live allocations after main")
     irClosePart(&b, status, true)
 }
@@ -275,7 +275,8 @@ fn irPassOn(
     }
 }
 
-/// A function under the name that C knows, with a frame that names it.
+/// A function under the name that C knows, with a frame that names it. Where a trace finds
+/// calls by the address that they return to, nothing has to link that frame.
 fn irExportUnit(
     &machine nativeMachine,
     &program firProgram,
@@ -303,7 +304,12 @@ fn irExportUnit(
     const file = if function.sourcePath == "" { text.Copy(input) } else {
         text.Copy(function.sourcePath)
     }
-    const frame = irEnterExport(&b, &function, name, file)
+    const silent = !machine.arm && !machine.library
+    var frame = irMemory {}
+    if silent {
+        b.unit.traced = true
+        b.unit.boundary = irNameSymbol(&b, name)
+    } else { frame = irEnterExport(&b, &function, name, file) }
     var values = newArena<irPassed>()
     var i u64 = 0
     while i < function.parameters.len() {
@@ -319,17 +325,17 @@ fn irExportUnit(
     const sink = irResultSink(&b, &machine, &program, carrier, pointer, &slot) else {
         return .None
     }
-    const entry = irCall { function = id leaf = true }
+    const entry = irCall { function = id leaf = !silent }
     var extra = irValues {}
     const answer = irDirectCall(&b, &machine, &program, entry, &values, &extra, &type, sink,
-        place) else { return .None }
+        function.sourceSpan) else { return .None }
     if function.diverges && b.open {
         b.emit(irInstruction { operation = .Panic })
         b.finish()
     }
     if !b.open return .Some(replace b.unit with irUnit {})
     const kept = b.hold(answer)
-    irLeaveExport(&b, frame)
+    if !silent { irLeaveExport(&b, frame) }
     if record && !pointed {
         const place = b.claim(32)
         const copied = match carrier {

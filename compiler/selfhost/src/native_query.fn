@@ -78,10 +78,12 @@ fn nativeRecordQuery(
         _: { return .None }
     }
     if call.typeArguments.len() != 1 || call.arguments.len() != 0 return .None
-    const type = semanticTypeArenaAt(&call.typeArguments, 0)
-    if type.kind != .StructValue return .None
+    var type = semanticTypeArenaAt(&call.typeArguments, 0)
+    if type.kind != .StructValue {
+        const storage = nativeStorageFor(&machine, &program, &type, 0) else { return .None }
+        return .Some(if alignment { storage.alignment } else { storage.stride * storage.count })
+    }
     const plan = nativeRecordLayout(&machine, &program, type.declaration, 0) else { return .None }
-    if !plan.physical return .None
     .Some(if alignment { plan.alignment } else { plan.size })
 }
 

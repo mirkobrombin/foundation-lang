@@ -130,8 +130,15 @@ fdn_string foundation_runtime_format_u16(uint16_t value);
 fdn_string foundation_runtime_format_u32(uint32_t value);
 fdn_string foundation_runtime_format_u64(uint64_t value);
 fdn_string foundation_runtime_format_usize(size_t value);
+fdn_string foundation_runtime_format_u64_base(uint64_t value, uint32_t base);
 fdn_string foundation_runtime_format_f32(float value);
 fdn_string foundation_runtime_format_f64(double value);
+fdn_string foundation_runtime_format_f64_fixed(double value, uint32_t decimals);
+fdn_string foundation_runtime_format_f64_general(double value, uint32_t digits);
+fdn_string foundation_runtime_format_f64_shortest(double value);
+int64_t foundation_runtime_f64_to_i64(double value);
+double foundation_runtime_f64_from_i64(int64_t value);
+double foundation_runtime_f64_from_u64(uint64_t value);
 int32_t foundation_runtime_parse_u64(const fdn_string *value, uint64_t *result);
 /* results must have space for eight values. */
 int32_t foundation_runtime_parse_u64_records(const fdn_string *value, uint8_t separator,
@@ -140,6 +147,8 @@ int32_t foundation_runtime_parse_u64_records(const fdn_string *value, uint8_t se
 int32_t foundation_runtime_parse_i64(const fdn_string *value, int64_t *result);
 int32_t foundation_runtime_parse_f32(const fdn_string *value, float *result);
 int32_t foundation_runtime_parse_f64(const fdn_string *value, double *result);
+/* Reads the number at the start and returns how many bytes it takes, or zero. */
+uint64_t foundation_runtime_parse_f64_prefix(const fdn_string *value, double *result);
 uint64_t foundation_runtime_bytes_from_text(const fdn_string *value);
 int32_t foundation_runtime_bytes_random(uint64_t length, uint64_t *result);
 int32_t foundation_runtime_bytes_copy(uint64_t handle, uint64_t *result);

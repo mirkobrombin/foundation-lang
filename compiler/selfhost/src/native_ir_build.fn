@@ -312,7 +312,7 @@ fn irConstructArray(
     place irMemory
 ) bool {
     var element = irElementType(&type)
-    if literal.elements.len() != type.declaration return false
+    if !literal.repeated && literal.elements.len() != type.declaration return false
     if type.declaration == 0 return true
     const storage = nativeStorageFor(&machine, &program, &element, 0) else { return false }
     const stride = storage.stride * storage.count
@@ -326,7 +326,19 @@ fn irConstructArray(
         i += 1
     }
     irHandOver(&b, mark)
+    if literal.repeated && b.open { irRepeatFirst(&b, place, stride, type.declaration) }
     true
+}
+
+/// Fill an array from its first element. Every copy doubles what is there.
+fn irRepeatFirst(&b irBuilder, place irMemory, stride u64, count u64) void {
+    var filled u64 = 1
+    while filled < count {
+        const rest = count - filled
+        const part = if rest < filled { rest } else { filled }
+        irCopyBytes(&b, place, irShifted(place, filled * stride), part * stride)
+        filled += part
+    }
 }
 
 /// The payload of a variant that only consists of a tag is that tag.

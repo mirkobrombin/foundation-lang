@@ -412,6 +412,11 @@ fn cEmitArrayExpression(
         values.restore(index, $selected)
         index += 1
     }
+    if array.repeated {
+        cWrite(&builder, cIndent(depth) + "for (size_t fdn_index = 1; fdn_index < " +
+            format.U64(valueType.declaration) + "; ++fdn_index) " + temporary +
+            ".fdn_data[fdn_index] = " + temporary + ".fdn_data[0];\n")
+    }
     result.value = temporary
     result
 }
@@ -476,6 +481,16 @@ fn cEmitUnaryExpression(
         return operand
     }
     const temporary = cNextTemporary(&state)
+    if match unary.operation { Sequence: true _: false } {
+        const held = cExpressionTypeAt(&function, unary.operand)
+        const loan = held.kind == .View || held.kind == .Edit || held.kind == .Own
+        const access = "(" + operand.value + ")" + if loan { "->" } else { "." }
+        cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary +
+            " = { .fdn_data = " + access + cFieldName(unary.items) + ", .fdn_length = " +
+            access + cFieldName(unary.count) + " };\n")
+        operand.value = temporary
+        return operand
+    }
     var result = ""
     if cUnaryNegate(unary.operation) {
         if isSemanticFloating(&valueType) {

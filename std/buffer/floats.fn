@@ -1,0 +1,97 @@
+package std.buffer
+
+// Returns the bits of a 64-bit real number with the value of a narrower one,
+// which has `exponent` bits for its exponent and `fraction` for its fraction:
+// 8 and 23 for 32 bits, 5 and 10 for 16 bits.
+fn Widened(bits u64, exponent u64, fraction u64) u64 {
+    const top = highest(exponent)
+    const sign = ((bits >> (exponent + fraction)) & 1) << 63
+    const power = (bits >> fraction) & top
+    const rest = bits & highest(fraction)
+    if power == top {
+        return sign | (highest(11) << 52) | (rest << (52 - fraction))
+    }
+    if power == 0 && rest == 0 return sign
+    const middle = top >> 1
+    if power > 0 {
+        return sign | ((power + 1023 - middle) << 52) |
+            (rest << (52 - fraction))
+    }
+    // A number without its leading one gets it here.
+    var shifted = rest
+    var steps u64 = 0
+    while shifted >> fraction == 0 {
+        shifted = shifted << 1
+        steps += 1
+    }
+    const one u64 = 1024
+    sign | ((one - middle - steps) << 52) |
+        ((shifted & highest(fraction)) << (52 - fraction))
+}
+
+// Returns the bits of the narrower real number with the same value as one of
+// 64 bits, or nothing when there is none.
+fn Narrowed(bits u64, exponent u64, fraction u64) Option<u64> {
+    const sign = (bits >> 63) << (exponent + fraction)
+    const power = (bits >> 52) & 0x7FF
+    const rest = bits & highest(52)
+    const middle = highest(exponent) >> 1
+    var out u64 = 0
+    if power == 0x7FF {
+        out = (highest(exponent) << fraction) | (rest >> (52 - fraction))
+    }
+    if power + middle > 1023 && power <= middle + 1023 {
+        out = ((power + middle - 1023) << fraction) | (rest >> (52 - fraction))
+    }
+    if power > 0 && power + middle <= 1023 {
+        // The leading one moves into the fraction.
+        const place u64 = 1076
+        const steps = place - middle - power - fraction
+        if steps > 52 return .None
+        out = (rest | (highest(52) + 1)) >> steps
+    }
+    out = out | sign
+    if Widened(out, exponent, fraction) == bits return .Some(out)
+    .None
+}
+
+// Returns the number that has this many bits, all of them one.
+fn highest(bits u64) u64 {
+    const one u64 = 1
+    (one << bits) - 1
+}
+
+// Returns the bits of the 32-bit real number nearest to one of 64 bits. The
+// even one counts when two are as near, and what is too large is infinite.
+fn Single(bits u64) u64 {
+    const sign = (bits >> 63) << 31
+    const magnitude = bits & highest(63)
+    const infinite = highest(11) << 52
+    const none u64 = 0x7F800000
+    if magnitude > infinite {
+        return sign | 0x7FC00000 | ((magnitude >> 29) & 0x3FFFFF)
+    }
+    const power = magnitude >> 52
+    // The smallest number that rounds to one past the largest.
+    if power > 1150 return sign | none
+    if power < 873 return sign
+    const whole = (magnitude & highest(52)) | (highest(52) + 1)
+    if power > 896 {
+        const out = ((power - 896) << 23) + rounded(whole, 29)
+        // The leading one of the fraction counts into the exponent.
+        return sign | (out - 0x800000)
+    }
+    // A small number has no leading one.
+    const reach u64 = 926
+    sign | rounded(whole, reach - power)
+}
+
+// Drops the lowest bits of a number and rounds to the nearest, or to the even
+// one of two.
+fn rounded(value u64, bits u64) u64 {
+    const out = value >> bits
+    const rest = value & highest(bits)
+    const half = (highest(bits) >> 1) + 1
+    if rest > half || (rest == half && (out & 1) == 1) return out + 1
+    out
+}

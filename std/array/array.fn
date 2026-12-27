@@ -1,0 +1,145 @@
+package std.array
+
+import std.concurrent
+import std.memory
+
+// Values in order, one after the other in a single block of memory that grows. An array works as
+// a fixed one: values[index], len(values), for, and a loan to a [T] parameter.
+@sequence(items, count)
+@concurrent.Transferable()
+struct Array<T> {
+    @concurrent.TransferableHandle()
+    items *T
+    count usize
+    room usize
+
+    fn Len(self) usize {
+        self.count
+    }
+
+    fn IsEmpty(self) bool {
+        self.count == 0
+    }
+
+    // Makes room for more values, so that adding them does not move the block again.
+    fn Reserve(&self, more usize) void {
+        const wanted = self.count + more
+        if wanted > self.room { self.resize(wanted) }
+    }
+
+    // Adds a value at the end.
+    fn Push(&self, $value T) void {
+        const slot = self.count
+        if slot == self.room { self.resize(slot * 2 + 4) }
+        // SAFETY: bounds: the block has room past the count.
+        unsafe { moveInto(self.items + slot, $value) }
+        self.count = slot + 1
+    }
+
+    // Takes the last value out.
+    fn Pop(&self) Option<T> {
+        if self.count == 0 return .None
+        const slot = self.count - 1
+        self.count = slot
+        // SAFETY: initialization: the value was alive and the count no longer covers it.
+        unsafe { return .Some(moveFrom(self.items + slot)) }
+    }
+
+    // Puts a value before the one at a position and moves the rest. The length is a position too.
+    fn Insert(&self, index usize, $value T) void {
+        const count = self.count
+        if index > count { panic("position past the end of the array") }
+        if count == self.room { self.resize(count * 2 + 4) }
+        var slot = count
+        // SAFETY: bounds: every slot up to the count is in the block, and each value moves into
+        // the slot that the previous one left.
+        unsafe {
+            while slot > index {
+                moveInto(self.items + slot, moveFrom(self.items + (slot - 1)))
+                slot -= 1
+            }
+            moveInto(self.items + index, $value)
+        }
+        self.count = count + 1
+    }
+
+    // Takes the value at a position out and moves the rest. A position past the end panics.
+    fn Remove(&self, index usize) T {
+        const last = self.lastFor(index)
+        self.count = last
+        // SAFETY: bounds: every slot up to the last is alive and moves once.
+        unsafe {
+            const removed = moveFrom(self.items + index)
+            var slot = index
+            while slot < last {
+                moveInto(self.items + slot, moveFrom(self.items + (slot + 1)))
+                slot += 1
+            }
+            return removed
+        }
+    }
+
+    // Takes the value at a position out and puts the last one in its place.
+    fn SwapRemove(&self, index usize) T {
+        const last = self.lastFor(index)
+        self.count = last
+        // SAFETY: bounds: both slots are alive, and the last one is empty afterwards.
+        unsafe {
+            const removed = moveFrom(self.items + index)
+            if index != last { moveInto(self.items + index, moveFrom(self.items + last)) }
+            return removed
+        }
+    }
+
+    // Exchanges two values.
+    fn Swap(&self, left usize, right usize) void {
+        if left >= self.count || right >= self.count {
+            panic("position past the end of the array")
+        }
+        if left == right return
+        // SAFETY: bounds: both slots are alive and differ.
+        unsafe {
+            const held = moveFrom(self.items + left)
+            moveInto(self.items + left, moveFrom(self.items + right))
+            moveInto(self.items + right, $held)
+        }
+    }
+
+    // Drops the values past a length. A longer length changes nothing.
+    fn Truncate(&self, length usize) void {
+        while self.count > length { discard self.Pop() }
+    }
+
+    fn Clear(&self) void {
+        self.Truncate(0)
+    }
+
+    fn lastFor(self, index usize) usize {
+        if index >= self.count { panic("position past the end of the array") }
+        self.count - 1
+    }
+
+    fn resize(&self, room usize) void {
+        const width = sizeOf<T>()
+        // SAFETY: allocation: the block was last given this size, and the bytes of every value
+        // move with it.
+        unsafe {
+            const block = memory.Resize(
+                pointerCast<*void>(self.items), self.room * width, room * width)
+            if isNull(block) { panic("out of memory") }
+            self.items = pointerCast<*T>(block)
+        }
+        self.room = room
+    }
+
+    fn drop(&self) void {
+        self.Clear()
+        // SAFETY: allocation: the block was last given this size and is released once.
+        unsafe { memory.Release(pointerCast<*void>(self.items), self.room * sizeOf<T>()) }
+    }
+}
+
+fn New<T>() Array<T> {
+    // SAFETY: initialization: a null block has no room and is never read.
+    unsafe { return Array<T> { items = null<*T>() count = 0 room = 0 } }
+}

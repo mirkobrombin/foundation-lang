@@ -368,6 +368,22 @@ into the frame only before a call and on the failure path of a checked operation
 arithmetic, shifts, negation, and index checks run inline and call the runtime only to report a
 failure, so traces keep the same locations.
 
+Forge links a frame only around calls into C. A call to Foundation code leaves a marker at its
+return address instead, and the runtime reads those markers when a panic walks the stack.
+
+Forge drops an index or overflow check when every path to it has proven the outcome: an earlier
+check, the test of a loop, or a literal limit. A loop with at most eight rounds, a literal start and
+a literal end is written out round by round while the copies stay small, so its counter and most of
+its checks disappear. A debugger still shows the values of every round. An index that a loop only
+lowers is checked once before the first round, with the same error at the same place. On x86-64, a loop of one block that works on consecutive floats, or fills or
+copies words, runs several rounds at once. The checks of all rounds happen before the first one; if
+one could fail, or if two slices overlap, the plain loop runs and reports the same error at the same
+place. The binary holds a version of such a loop for registers of 16 bytes and one for registers of
+32 bytes. It asks the processor at startup which of them to use, so a program needs no option for
+the machine that runs it. Two quotients or two square roots that do not need each other share one
+instruction, and a loop with one of them in each round runs two rounds at a time for that. Every
+result keeps the same bits.
+
 The compiler emits calls through the stable C runtime ABI. Standard-library and Foundation
 packages implement data-format and application policy in Foundation source. Detailed package
 contracts live under [standard library](stdlib/) and [Foundation packages](framework/).

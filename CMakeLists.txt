@@ -1080,6 +1080,7 @@ install(FILES
         providers/openssl/README.md
         DESTINATION providers/openssl)
 install(DIRECTORY providers/sdl/ DESTINATION providers/sdl)
+install(DIRECTORY skills/foundation/ DESTINATION skills/foundation)
 install(DIRECTORY docs/ DESTINATION docs FILES_MATCHING PATTERN "*.md")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mcp-assets/reference.txt"
         DESTINATION share/foundation/mcp)
@@ -1364,6 +1365,23 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(TARGET foundationc)
+        add_test(
+            NAME compiler.parser.habits
+            COMMAND ${CMAKE_COMMAND}
+                "-DCOMPILER=$<TARGET_FILE:foundationc>"
+                "-DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/habit-diagnostics"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-habit-diagnostics.cmake"
+        )
+        add_test(
+            NAME compiler.guide
+            COMMAND ${CMAKE_COMMAND}
+                "-DCOMPILER=$<TARGET_FILE:foundationc>"
+                "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/guide"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-guide.cmake"
+        )
+    endif()
     foreach(parser_compiler IN ITEMS foundationc-stage0 foundationc)
         if(TARGET ${parser_compiler})
             add_test(
@@ -3157,29 +3175,31 @@ if(BUILD_TESTING)
     add_test(NAME runtime.memory-released-twice COMMAND foundation_runtime_memory_test twice)
     set_tests_properties(runtime.memory-released-twice PROPERTIES
         PASS_REGULAR_EXPRESSION "memory released twice|allocation counter underflow")
-    set(FOUNDATION_SELFHOST_LLVM_SHARDS "4" CACHE STRING "Number of CTest shards for the LLVM self-host tests")
-    if(NOT FOUNDATION_SELFHOST_LLVM_SHARDS MATCHES "^[1-9][0-9]*$" OR
-       FOUNDATION_SELFHOST_LLVM_SHARDS GREATER 16)
-        message(FATAL_ERROR "FOUNDATION_SELFHOST_LLVM_SHARDS must be between 1 and 16")
+    set(FOUNDATION_SELFHOST_SHARDS "4" CACHE STRING "Number of CTest shards for the self-host tests of each backend")
+    if(NOT FOUNDATION_SELFHOST_SHARDS MATCHES "^[1-9][0-9]*$" OR FOUNDATION_SELFHOST_SHARDS GREATER 16)
+        message(FATAL_ERROR "FOUNDATION_SELFHOST_SHARDS must be between 1 and 16")
     endif()
-    set(selfhost_llvm_tests)
-    foreach(shard RANGE 1 ${FOUNDATION_SELFHOST_LLVM_SHARDS})
-        set(test_name compiler.selfhost.llvm)
-        set(shard_options)
-        if(FOUNDATION_SELFHOST_LLVM_SHARDS GREATER 1)
-            string(APPEND test_name ".${shard}")
-            set(shard_options --shard "${shard}/${FOUNDATION_SELFHOST_LLVM_SHARDS}")
-        endif()
-        add_test(
-            NAME ${test_name}
-            COMMAND $<TARGET_FILE:foundationc> test
-                ${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost
-                --backend llvm ${shard_options}
-        )
-        if(FOUNDATION_SELFHOST_LLVM_SHARDS GREATER 1)
-            set_tests_properties(${test_name} PROPERTIES PROCESSORS 2)
-        endif()
-        list(APPEND selfhost_llvm_tests "${test_name}")
+    set(selfhost_tests)
+    foreach(backend IN ITEMS llvm c)
+        foreach(shard RANGE 1 ${FOUNDATION_SELFHOST_SHARDS})
+            set(test_name compiler.selfhost.${backend})
+            set(shard_options)
+            if(FOUNDATION_SELFHOST_SHARDS GREATER 1)
+                string(APPEND test_name ".${shard}")
+                set(shard_options --shard "${shard}/${FOUNDATION_SELFHOST_SHARDS}")
+            endif()
+            add_test(
+                NAME ${test_name}
+                COMMAND $<TARGET_FILE:foundationc> test
+                    ${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost
+                    --backend ${backend} ${shard_options}
+            )
+            # LLVM links with several threads. The C compiler uses one.
+            if(FOUNDATION_SELFHOST_SHARDS GREATER 1 AND backend STREQUAL "llvm")
+                set_tests_properties(${test_name} PROPERTIES PROCESSORS 2)
+            endif()
+            list(APPEND selfhost_tests "${test_name}")
+        endforeach()
     endforeach()
     add_test(
         NAME compiler.test.shards
@@ -3188,15 +3208,8 @@ if(BUILD_TESTING)
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/json-take-key-cleanup.fn
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-test-shards.cmake
     )
-    add_test(
-        NAME compiler.selfhost.c
-        COMMAND $<TARGET_FILE:foundationc> test
-            ${CMAKE_CURRENT_SOURCE_DIR}/compiler/selfhost
-            --backend c
-    )
     set_tests_properties(
-        ${selfhost_llvm_tests}
-        compiler.selfhost.c
+        ${selfhost_tests}
         PROPERTIES
             TIMEOUT ${FOUNDATION_SELFHOST_TEST_TIMEOUT}
             ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
@@ -7550,6 +7563,30 @@ if(BUILD_TESTING)
             -DCODE=FDN2073
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
     )
+    add_test(
+        NAME compiler.check.compound-string-self
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/compound-string-self.fn
+            -DCODE=FDN2073
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.compound-edit-receiver
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/compound-edit-receiver.fn
+            -DCODE=FDN2073
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.compound-transfer
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/compound-transfer.fn
+            -DCODE=FDN2067
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
     foreach(compound_failure IN ITEMS compound-overflow:overflow compound-divide-zero:division.by.zero)
         string(REPLACE ":" ";" compound_failure_parts ${compound_failure})
         list(GET compound_failure_parts 0 compound_failure_name)
@@ -8142,6 +8179,56 @@ if(BUILD_TESTING)
             -DRUNTIME_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/runtime.c
             -DRUNTIME_CRYPTO_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/crypto.c
             -DRUNTIME_PARSE_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/parse.c
+            -DRUNTIME_TASK_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/task.c
+            -DRUNTIME_CHANNEL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/channel.c
+            -DRUNTIME_POOL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/pool.c
+            -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-allocations.cmake
+    )
+    add_test(
+        NAME compiler.run.array
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/array.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/array.out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
+        NAME compiler.run.array-allocations
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DC_COMPILER=${CMAKE_C_COMPILER}
+            -DC_COMPILER_ID=${CMAKE_C_COMPILER_ID}
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/array.fn
+            -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/array.c
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/array
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/array.out
+            -DRUNTIME_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/runtime.c
+            -DRUNTIME_TASK_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/task.c
+            -DRUNTIME_CHANNEL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/channel.c
+            -DRUNTIME_POOL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/pool.c
+            -DRUNTIME_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/include
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-allocations.cmake
+    )
+    add_test(
+        NAME compiler.run.map
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/map.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/map.out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
+        NAME compiler.run.map-allocations
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DC_COMPILER=${CMAKE_C_COMPILER}
+            -DC_COMPILER_ID=${CMAKE_C_COMPILER_ID}
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/map.fn
+            -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/map.c
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/map
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/map.out
+            -DRUNTIME_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/runtime.c
             -DRUNTIME_TASK_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/task.c
             -DRUNTIME_CHANNEL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/channel.c
             -DRUNTIME_POOL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/pool.c
@@ -8956,8 +9043,14 @@ if(BUILD_TESTING)
     foreach(program IN ITEMS accept/value-places accept/generic-void
             accept/record-values accept/float-conversions accept/float-rounding
             accept/float-order accept/loop-memory accept/operand-order
-            accept/loop-jumps accept/range
-            selfhost/once-closure selfhost/temporary-places
+            accept/array-repeat accept/raw-values accept/sequence
+            accept/raw-value-inference accept/sequence-read-only
+            accept/function-fields accept/array accept/map
+            accept/sequence-temporaries accept/text-parts
+            accept/function-options accept/raw-nodes accept/unicode
+            accept/loop-jumps accept/float-loops accept/index-checks
+            accept/large-divisors accept/short-if-tail accept/wide-loops accept/word-loops accept/array-limits accept/counted-loops accept/text-lengths accept/falling-index accept/float-pairs accept/compound-self
+            accept/captured-payload accept/captured-names accept/select-without-delay accept/range selfhost/once-closure selfhost/temporary-places
             selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable)
         list(APPEND agreement_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
@@ -8972,6 +9065,40 @@ if(BUILD_TESTING)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
     )
+    string(REPLACE "," ";" library_backends "${agreement_backends}")
+    file(GLOB library_tests CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/std/*.fn")
+    foreach(library_test IN LISTS library_tests)
+        get_filename_component(library_module "${library_test}" NAME_WE)
+        foreach(backend IN LISTS library_backends)
+            add_test(
+                NAME std.${library_module}.${backend}
+                COMMAND $<TARGET_FILE:foundationc> test ${library_test} --backend ${backend}
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests/std
+            )
+        endforeach()
+    endforeach()
+    add_test(
+        NAME compiler.run.many-contract-types
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/many-contract-types-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-many-contract-types.cmake
+    )
+    add_test(
+        NAME compiler.check.recursive-types
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/recursive-types-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-recursive-types.cmake
+    )
+    add_test(
+        NAME compiler.reject.readable-errors
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/readable-errors-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-readable-errors.cmake
+    )
     add_test(
         NAME compiler.run.deferred-frame-traces
         COMMAND ${CMAKE_COMMAND}
@@ -8980,6 +9107,36 @@ if(BUILD_TESTING)
             -DMODES=store,early,late,count,box
             -DBACKENDS=${agreement_backends}
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/deferred-frame-traces-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    add_test(
+        NAME compiler.run.caller-traces
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/callers.fn
+            -DMODES=deep,turns,stack,wide,text,drop,closure,callback
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/caller-traces-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    add_test(
+        NAME compiler.run.value-traces
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/values.fn
+            -DMODES=record,word,contract,nested
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/value-traces-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    add_test(
+        NAME compiler.run.stale-index-traces
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/stale-index.fn
+            -DMODES=ahead,other,stretched
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/stale-index-traces-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
     )
     add_test(
@@ -9280,7 +9437,6 @@ if(BUILD_TESTING)
             "raw-const-write;FDN2077"
             "raw-void-dereference;FDN2214"
             "raw-unsupported-pointee;FDN2214"
-            "raw-recursive-pointee;FDN2214"
             "pointer-cast-values;FDN2010"
             "pointer-cast-type;FDN2043"
             "pointer-cast-source;FDN2214"
@@ -10924,6 +11080,142 @@ if(BUILD_TESTING)
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/array-length-mismatch.fn
             -DCODE=FDN2082
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.array-repeat-owned
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/array-repeat-owned.fn
+            -DCODE=FDN2085
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.array-repeat-count
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/array-repeat-count.fn
+            -DCODE=FDN1086
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.array-repeat-length
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/array-repeat-length.fn
+            -DCODE=FDN2082
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.sequence-read-only-index
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/sequence-read-only-index.fn
+            -DCODE=FDN2077
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.sequence-read-only-loop
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/sequence-read-only-loop.fn
+            -DCODE=FDN2072
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.array-transfer
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/array-transfer.fn
+            -DCODE=FDN2185
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.sequence-index-edits
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/sequence-index-edits.fn
+            -DCODE=FDN2073
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.sequence-loop-edits
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/sequence-loop-edits.fn
+            -DCODE=FDN2073
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.sequence-two-loans
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/sequence-two-loans.fn
+            -DCODE=FDN2073
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.sequence-move-out
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/sequence-move-out.fn
+            -DCODE=FDN2083
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.sequence-temporary
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/sequence-temporary.fn
+            -DCODE=FDN2552
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.sequence-attr-type
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/sequence-attr-type.fn
+            -DCODE=FDN2551
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.sequence-attr-one
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/sequence-attr-one.fn
+            -DCODE=FDN2551
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.raw-value-move
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/raw-value-move.fn
+            -DCODE=FDN2078
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.raw-value-safe
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/raw-value-safe.fn
+            -DCODE=FDN2213
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.raw-value-c
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/raw-value-c.fn
+            -DCODE=FDN2214
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+    )
+    add_test(
+        NAME compiler.check.raw-value-type
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/raw-value-type.fn
+            -DCODE=FDN2011
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
     )
     add_test(

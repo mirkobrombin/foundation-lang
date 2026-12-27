@@ -1,0 +1,36 @@
+package main
+
+import std.format
+import std.text
+
+/// Compare every pair of texts with one changed byte, over all short lengths.
+fn compare(length u64) u64 {
+    const base = text.Repeat("abcdefghij", 5)
+    const first = text.Slice(base, 0, length) else { return 1001 }
+    const again = text.Slice(base, 0, length) else { return 1002 }
+    var found u64 = 0
+    if first == again { found += 1 }
+    var at u64 = 0
+    while at < length {
+        const before = text.Slice(base, 0, at) else { return 1003 }
+        const behind = text.Slice(base, at + 1, length) else { return 1004 }
+        const changed = before + "#" + behind
+        if changed == first { found += 100 }
+        if first != changed { found += 1 }
+        at += 1
+    }
+    const longer = first + "x"
+    if longer == first { found += 100 }
+    found
+}
+
+fn main() i32 {
+    var length u64 = 0
+    while length < 40 {
+        const found = compare(length)
+        if found != length + 1 { print("length " + format.U64(length) + " gives " + format.U64(found)) }
+        length += 1
+    }
+    print("done")
+    0
+}

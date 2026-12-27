@@ -1,0 +1,104 @@
+package foundation.compiler
+
+/// Results further back cost more time than they save.
+fn irResultLimit() u64 { 24 }
+
+fn irReuses(instruction irInstruction) bool {
+    if instruction.memory || instruction.real return false
+    match instruction.operation {
+        Check: instruction.left != 0
+        _: irComputes(instruction)
+    }
+}
+
+fn irSameWork(first irInstruction, second irInstruction) bool {
+    first.wide == second.wide && first.signed == second.signed && first.left == second.left &&
+        first.right == second.right && first.index == second.index &&
+        first.literal == second.literal && first.width == second.width &&
+        first.trap == second.trap && first.frame == second.frame &&
+        irOperationCode(first.operation) == irOperationCode(second.operation)
+}
+
+/// The instruction that did the same work and whose operands and result did not
+/// change since, plus one.
+fn irFindResult(
+    &unit irUnit,
+    &copies irCopies,
+    &rows wordTable,
+    instruction irInstruction
+) u64 {
+    const count = rows.len() / 5
+    var i = count
+    while i > 0 && count - i < irResultLimit() {
+        i -= 1
+        const at = rows.at(i * 5)
+        const earlier = irReadInstruction(&unit, at)
+        if irSameWork(earlier, instruction) &&
+            rows.at(i * 5 + 1) == copies.changes.at(earlier.target) &&
+            rows.at(i * 5 + 2) == copies.changes.at(earlier.left) &&
+            rows.at(i * 5 + 3) == copies.changes.at(earlier.right) &&
+            rows.at(i * 5 + 4) == copies.changes.at(earlier.index) return at + 1
+    }
+    0
+}
+
+/// Remember a result, five words each: the instruction, and how often its target,
+/// left, right and index have changed once it is done.
+fn irNoteResult(
+    &copies irCopies,
+    &rows wordTable,
+    at u64,
+    instruction irInstruction
+) void {
+    // An instruction that overwrites its own operand cannot be repeated.
+    const target = instruction.target
+    if target != 0 && (target == instruction.left || target == instruction.right ||
+        target == instruction.index) return
+    discard rows.add(at)
+    discard rows.add(copies.changes.at(target) + if target == 0 { 0 } else { 1 })
+    discard rows.add(copies.changes.at(instruction.left))
+    discard rows.add(copies.changes.at(instruction.right))
+    discard rows.add(copies.changes.at(instruction.index))
+}
+
+/// Read a word that the block computed already in place of computing it again,
+/// and drop a check that the block passed already.
+fn irReuse(&unit irUnit) void {
+    var copies = irNewCopies(&unit)
+    var touched = newWordTable()
+    var rows = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            var instruction = irReadSources(&unit, &copies, at)
+            const repeats = irReuses(instruction)
+            const found = if repeats { irFindResult(&unit, &copies, &rows, instruction) } else { 0 }
+            if found != 0 {
+                instruction = irRepeat(&unit, instruction, found - 1)
+                unit.instructions.set(at, instruction)
+            }
+            // The operands are read before the target changes.
+            if repeats && found == 0 { irNoteResult(&copies, &rows, at, instruction) }
+            irNoteCopy(&unit, &copies, &touched, instruction)
+            at += 1
+        }
+        irForgetCopies(&copies, &touched)
+        rows.clear()
+    }
+}
+
+/// What stands in the place of an instruction whose result is there already.
+fn irRepeat(&unit irUnit, instruction irInstruction, earlier u64) irInstruction {
+    if instruction.target == 0 return irInstruction { operation = .Empty }
+    const source = irReadInstruction(&unit, earlier).target
+    irInstruction {
+        operation = .Copy
+        target = instruction.target
+        left = source
+        spot = instruction.spot
+    }
+}

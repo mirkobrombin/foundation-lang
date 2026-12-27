@@ -1,0 +1,111 @@
+package main
+
+import std.format
+
+// Each function compares an index with a length and then changes one of them, so
+// that only some of the later checks repeat what is known.
+
+struct List {
+    data [8]u64 = [0; 8]
+    length u64 = 0
+
+    fn Len(&self) u64 { self.length }
+
+    fn At(&self, index u64) u64 {
+        if index >= self.length return 1000
+        self.data[usize.From(index)]
+    }
+
+    fn Set(&self, index u64, value u64) bool {
+        if index >= self.length return false
+        self.data[usize.From(index)] = value
+        true
+    }
+
+    fn Shrink(&self) void { self.length -= 1 }
+}
+
+fn plain(&list List) u64 {
+    const n = list.Len()
+    var sum u64 = 0
+    var i u64 = 0
+    while i < n {
+        sum += list.At(i)
+        i += 1
+    }
+    sum
+}
+
+fn shrinking(&list List) u64 {
+    const n = list.Len()
+    var sum u64 = 0
+    var i u64 = 0
+    while i < n {
+        sum += list.At(i)
+        if i == 3 { list.Shrink() }
+        i += 1
+    }
+    sum
+}
+
+fn moved(&list List) u64 {
+    var sum u64 = 0
+    var i u64 = 0
+    while i < list.Len() {
+        var at = i
+        sum += list.At(at)
+        at += 2
+        sum += list.At(at)
+        i += 1
+    }
+    sum
+}
+
+fn swapped(&first List, &second List) u64 {
+    var sum u64 = 0
+    var i u64 = 0
+    var n = first.Len()
+    while i < n {
+        sum += second.At(i)
+        n = first.Len()
+        i += 1
+    }
+    sum
+}
+
+fn slices(values [u64], other [u64]) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < len(values) {
+        var at = i
+        if at >= len(other) { at = 0 }
+        sum += values[i] * other[at]
+        i += 1
+    }
+    sum
+}
+
+fn fresh(length u64) List {
+    var list = List { length = length }
+    var i u64 = 0
+    while i < length {
+        discard list.Set(i, i + 1)
+        i += 1
+    }
+    list
+}
+
+fn main() i32 {
+    var list = fresh(8)
+    print(format.U64(plain(&list)))
+    print(format.U64(shrinking(&list)))
+    print(format.U64(plain(&list)))
+    print(format.U64(moved(&list)))
+    var short = fresh(3)
+    print(format.U64(swapped(&list, &short)))
+    print(format.U64(swapped(&short, &list)))
+    const values [5]u64 = [1, 2, 3, 4, 5]
+    const other [3]u64 = [10, 20, 30]
+    print(format.U64(slices(values, other)))
+    0
+}

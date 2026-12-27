@@ -1,0 +1,159 @@
+package std.date
+
+import std.time
+
+// The time of a day.
+struct Clock {
+    // Holds the hour, from 0 to 23.
+    Hour i64
+    // Holds the minute, from 0 to 59.
+    Minute i64
+    // Holds the second, from 0 to 59.
+    Second i64
+    // Holds the part of the second in nanoseconds.
+    Nanosecond i64
+
+    fn seconds(self) i64 {
+        self.Hour * 3600 + self.Minute * 60 + self.Second
+    }
+}
+
+// Makes a time of day, or nothing when a part is out of range.
+fn NewClock(
+    hour i64,
+    minute i64,
+    second i64,
+    nanosecond i64
+) Option<Clock> {
+    if hour < 0 || hour > 23 return .None
+    if minute < 0 || minute > 59 return .None
+    if second < 0 || second > 59 return .None
+    if nanosecond < 0 || nanosecond > 999999999 return .None
+    .Some(Clock {
+        Hour = hour
+        Minute = minute
+        Second = second
+        Nanosecond = nanosecond
+    })
+}
+
+// A moment, and the distance from UTC at which it is read.
+struct Stamp {
+    // Holds the seconds since 1970 in UTC, negative before it.
+    Unix i64
+    // Holds the nanoseconds after them, from 0 to 999999999.
+    Nanosecond i64
+    // Holds the seconds the local time is ahead of UTC.
+    Offset i64
+
+    fn local(self) i64 {
+        self.Unix + self.Offset
+    }
+
+    // Returns the local date.
+    fn Date(self) Date {
+        FromDays(floorDivide(self.local(), 86400))
+    }
+
+    // Returns the local time of day.
+    fn Clock(self) Clock {
+        const seconds = floorRemainder(self.local(), 86400)
+        Clock {
+            Hour = seconds / 3600
+            Minute = seconds / 60 % 60
+            Second = seconds % 60
+            Nanosecond = self.Nanosecond
+        }
+    }
+
+    // Returns the same moment read at another distance from UTC.
+    fn At(self, offset i64) Stamp {
+        Stamp {
+            Unix = self.Unix
+            Nanosecond = self.Nanosecond
+            Offset = offset
+        }
+    }
+
+    // Returns the moment some seconds later, or earlier when they are
+    // negative.
+    fn AddSeconds(self, seconds i64) Stamp {
+        Stamp {
+            Unix = self.Unix + seconds
+            Nanosecond = self.Nanosecond
+            Offset = self.Offset
+        }
+    }
+
+    // Returns the same local time some months later, on the last day of a
+    // month that is too short.
+    fn AddMonths(self, months i64) Stamp {
+        Combine(self.Date().AddMonths(months), self.Clock(), self.Offset)
+    }
+
+    // Orders two moments: -1, 0 or 1. The offsets do not count.
+    fn Compare(self, other Stamp) i32 {
+        const seconds = orderOf(self.Unix, other.Unix)
+        if seconds != 0 return seconds
+        orderOf(self.Nanosecond, other.Nanosecond)
+    }
+
+    // Returns the moment as RFC 3339 writes it, such as
+    // `2026-12-25T09:30:00.5+01:00`. The fraction has as many digits as it
+    // needs, and UTC is `Z`.
+    fn Text(self) String {
+        const clock = self.Clock()
+        self.Date().Text() + "T" + clockText(clock) +
+            fractionText(self.Nanosecond) + zoneText(self.Offset)
+    }
+}
+
+// Makes a stamp of a date and a time of day at a distance from UTC.
+fn Combine(date Date, clock Clock, offset i64) Stamp {
+    Stamp {
+        Unix = date.Days() * 86400 + clock.seconds() - offset
+        Nanosecond = clock.Nanosecond
+        Offset = offset
+    }
+}
+
+// Makes a stamp of the seconds since 1970, in UTC.
+fn FromUnix(seconds i64) Stamp {
+    Stamp { Unix = seconds Nanosecond = 0 Offset = 0 }
+}
+
+// Returns the present second, in UTC.
+fn Now() Stamp {
+    const seconds = i64.From(time.Now().Unix()) else {
+        return FromUnix(0)
+    }
+    FromUnix(seconds)
+}
+
+fn clockText(clock Clock) String {
+    padded(clock.Hour, 2) + ":" + padded(clock.Minute, 2) + ":" +
+        padded(clock.Second, 2)
+}
+
+fn fractionText(nanosecond i64) String {
+    if nanosecond == 0 return ""
+    var value = nanosecond
+    var width u64 = 9
+    while value % 10 == 0 {
+        value = value / 10
+        width -= 1
+    }
+    "." + padded(value, width)
+}
+
+fn zoneText(offset i64) String {
+    if offset == 0 return "Z"
+    offsetText(offset, ":")
+}
+
+fn offsetText(offset i64, colon String) String {
+    const ahead = offset >= 0
+    const size = offset if ahead else -offset
+    const sign = "+" if ahead else "-"
+    sign + padded(size / 3600, 2) + colon + padded(size / 60 % 60, 2)
+}

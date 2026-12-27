@@ -248,6 +248,8 @@ fn openSemanticIndex(
 /// Whether nothing but the sequence itself lies behind an owner. The sequence opens after its
 /// index, so the index can give it another value.
 fn semanticSequenceOpensLate(&analyzer semanticAnalyzer, &source program, base u64) bool {
+    var held = semanticUnwrapPlaceType($semanticExpressionType(&analyzer, base))
+    if semanticSequenceAt(&analyzer, &held).IsSome() return false
     var step = semanticPlaceStepAt(&analyzer, &source, base)
     while step.local.IsNone() {
         const next = step.base else { return false }
@@ -330,7 +332,7 @@ fn semanticStorageOwner(&analyzer semanticAnalyzer, expression u64) bool {
     if (type.kind == .View || type.kind == .Edit) && type.arguments.len() == 1 {
         type = semanticTypeArgument(&type, 0)
     }
-    type.kind == .Own || type.kind == .Slice
+    type.kind == .Own || type.kind == .Slice || semanticSequenceAt(&analyzer, &type).IsSome()
 }
 
 fn closeSemanticReceiver(&analyzer semanticAnalyzer, opened u64, span sourceSpan) void {

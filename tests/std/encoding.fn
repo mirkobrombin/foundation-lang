@@ -1,0 +1,97 @@
+package main
+
+import std.buffer
+import std.encoding
+import std.fs
+
+fn alphabet(index i32) encoding.Alphabet {
+    if index == 0 return .Base16
+    if index == 1 return .Base32
+    if index == 2 return .Base32Hex
+    if index == 3 return .Crockford
+    alphabetAfter(index)
+}
+
+fn alphabetAfter(index i32) encoding.Alphabet {
+    if index == 4 return .Base58
+    if index == 5 return .Base64
+    if index == 6 return .Base64URL
+    if index == 7 return .Ascii85
+    .Z85
+}
+
+test "texts are those of another library and come back" {
+    const file = fs.ReadBytesSync("encoding/texts.txt", 1048576) else {
+        panic("cannot read the texts")
+    }
+    const all = buffer.FromBytes(file)
+    var at usize = 0
+    var seen = 0
+    while at < all.Len() {
+        var data = buffer.New()
+        var index = 0
+        while index < 9 {
+            var end = at
+            while all.At(end) != 9 && all.At(end) != 10 {
+                end += 1
+            }
+            const want = all.Part(at, end).Text() else {
+                panic("text")
+            }
+            if index == 0 {
+                const read = buffer.FromHex(want) else {
+                    panic("hex")
+                }
+                data = read
+            }
+            const got = encoding.Encode(data, alphabet(index))
+            if got != want {
+                panic(data.Hex() + " gave " + got + ", not " + want)
+            }
+            if index < 8 || data.Len() % 4 == 0 {
+                const back = encoding.Decode(want, alphabet(index)) else {
+                    panic("cannot read " + want)
+                }
+                expect(back.Equal(data))
+            }
+            at = end + 1
+            index += 1
+        }
+        seen += 1
+    }
+    expect(seen == 400)
+}
+
+fn refused(value String, alphabet encoding.Alphabet) bool {
+    encoding.Decode(value, alphabet).IsNone()
+}
+
+test "texts that no bytes give are refused" {
+    expect(refused("abc", .Base16) && refused("0g", .Base16))
+    expect(refused("A", .Base64) && refused("QR==", .Base64))
+    expect(refused("QQ=", .Base64) && refused("QQ===", .Base64))
+    expect(refused("====", .Base64) && refused("QUJD====", .Base64))
+    expect(refused("Q-==", .Base64) && refused("QQ==\n", .Base64))
+    expect(refused("QQ==", .Base64URL) && refused("+/", .Base64URL))
+    expect(refused("ME=", .Base32) && refused("MF======", .Base32))
+    expect(refused("1", .Base32) && refused("AAA", .Base32))
+    expect(refused("0", .Base58) && refused("é", .Base58))
+    expect(refused("!", .Ascii85) && refused("s8W-\"", .Ascii85))
+    expect(refused("!z", .Ascii85) && refused("5s", .Ascii85))
+    expect(refused("abcd", .Z85) && refused("#####", .Z85))
+}
+
+fn plain(value String, alphabet encoding.Alphabet) String {
+    const data = encoding.Decode(value, alphabet) else {
+        panic("cannot read " + value)
+    }
+    data.Hex()
+}
+
+test "texts that people type are read" {
+    expect(plain("DEADbeef", .Base16) == "deadbeef")
+    expect(plain("mzxw6", .Base32) == "666f6f")
+    expect(plain("QQ", .Base64) == "41" && plain("QQ==", .Base64) == "41")
+    expect(plain("oI1L-il0o", .Crockford) == plain("01111100", .Crockford))
+    expect(plain("", .Base58) == "" && plain("11", .Base58) == "0000")
+}

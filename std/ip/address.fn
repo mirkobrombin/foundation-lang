@@ -1,0 +1,191 @@
+package std.ip
+
+import std.buffer
+import std.concurrent
+import std.format
+
+// An address of IPv4 or IPv6.
+@concurrent.Transferable()
+struct Address {
+    // Tells whether it is one of IPv6.
+    IsSix bool
+    // Holds the upper half of an address of IPv6, and zero for IPv4.
+    High u64
+    // Holds the lower half, or all 32 bits of IPv4.
+    Low u64
+
+    // Returns the same address again.
+    fn Copy(self) Address {
+        Address { IsSix = self.IsSix High = self.High Low = self.Low }
+    }
+
+    // Counts the bits: 32 or 128.
+    fn Bits(self) u64 {
+        const long u64 = 128
+        const short u64 = 32
+        long if self.IsSix else short
+    }
+
+    // Returns the 4 or 16 bytes, the highest first.
+    fn Bytes(self) buffer.Buffer {
+        var out = buffer.New()
+        if !self.IsSix {
+            out.PushBig(self.Low, 4)
+            return out
+        }
+        out.PushBig(self.High, 8)
+        out.PushBig(self.Low, 8)
+        out
+    }
+
+    // Writes the address in its one usual form, after RFC 5952.
+    fn Text(self) String {
+        if !self.IsSix return four(self.Low)
+        if self.isMapped() return "::ffff:" + four(self.Low & 0xFFFFFFFF)
+        const gap = self.gap()
+        var out = ""
+        var at u64 = 0
+        while at < 8 {
+            if gap.size > 1 && at == gap.start {
+                out += "::"
+                at += gap.size
+                continue
+            }
+            if at > 0 && !(gap.size > 1 && at == gap.start + gap.size) {
+                out += ":"
+            }
+            out += hex(self.group(at))
+            at += 1
+        }
+        out
+    }
+
+    fn group(self, at u64) u64 {
+        const half = self.High if at < 4 else self.Low
+        (half >> (48 - at % 4 * 16)) & 0xFFFF
+    }
+
+    // Finds the first of the longest runs of zeros.
+    fn gap(self) gap {
+        var best = gap { start = 0 size = 0 }
+        var size u64 = 0
+        var at u64 = 0
+        while at < 8 {
+            size += 1
+            if self.group(at) != 0 {
+                size = 0
+            }
+            at += 1
+            if size > best.size {
+                best = gap { start = at - size size = size }
+            }
+        }
+        best
+    }
+
+    fn isMapped(self) bool {
+        self.IsSix && self.High == 0 && self.Low >> 32 == 0xFFFF
+    }
+
+    // Returns the address of IPv4 inside one such as `::ffff:1.2.3.4`, or the
+    // address as it is. Do this before a check, or the other form gets around
+    // it.
+    fn Unmapped(self) Address {
+        if !self.isMapped() return self.Copy()
+        FromFour(self.Low & 0xFFFFFFFF)
+    }
+
+    // Compares two addresses. Those of IPv4 come first.
+    fn Compare(self, other Address) i32 {
+        if self.IsSix != other.IsSix return 1 if self.IsSix else -1
+        if self.High != other.High return 1 if self.High > other.High else -1
+        if self.Low == other.Low return 0
+        1 if self.Low > other.Low else -1
+    }
+
+    // Tells whether both are the same address.
+    fn Equal(self, other Address) bool {
+        self.Compare(other) == 0
+    }
+
+    // Returns the address after this one, or nothing after the last.
+    fn Next(self) Option<Address> {
+        const last = Network { Address = self.Copy() Bits = 0 }.Last()
+        if self.Equal(last) return .None
+        if self.Low != 0xFFFFFFFFFFFFFFFF {
+            return .Some(Address {
+                IsSix = self.IsSix
+                High = self.High
+                Low = self.Low + 1
+            })
+        }
+        .Some(Address { IsSix = true High = self.High + 1 Low = 0 })
+    }
+
+    // Tells whether the address is the machine itself, such as `127.0.0.1`.
+    fn IsLoopback(self) bool {
+        const bare = self.Unmapped()
+        if bare.IsSix return bare.High == 0 && bare.Low == 1
+        bare.Low >> 24 == 127
+    }
+
+    // Tells whether anybody on the internet can reach the address, after the
+    // registries of IANA. A server that opens addresses which others give it
+    // should refuse all that are not.
+    fn IsGlobal(self) bool {
+        const bare = self.Unmapped()
+        if bare.IsSix return isGlobalSix(bare)
+        isGlobalFour(bare)
+    }
+
+    // Tells whether the address stands for a group of machines.
+    fn IsMulticast(self) bool {
+        const bare = self.Unmapped()
+        if bare.IsSix return bare.High >> 56 == 0xFF
+        bare.Low >> 28 == 14
+    }
+}
+
+struct gap {
+    start u64
+    size u64
+}
+
+fn four(value u64) String {
+    format.U64(value >> 24) + "." + format.U64((value >> 16) & 255) + "." +
+        format.U64((value >> 8) & 255) + "." + format.U64(value & 255)
+}
+
+fn hex(value u64) String {
+    const digits = buffer.FromText("0123456789abcdef")
+    var out = buffer.New()
+    var shift u64 = 16
+    while shift > 0 {
+        shift -= 4
+        const digit = (value >> shift) & 15
+        if digit > 0 || !out.IsEmpty() || shift == 0 {
+            out.Push(digits.At(usize.From(digit)))
+        }
+    }
+    const written = out.Text() else {
+        return ""
+    }
+    written
+}
+
+// Makes an address of IPv4 of its 32 bits.
+fn FromFour(value u64) Address {
+    Address { IsSix = false High = 0 Low = value & 0xFFFFFFFF }
+}
+
+// Makes an address of IPv6 of its two halves.
+fn FromSix(high u64, low u64) Address {
+    Address { IsSix = true High = high Low = low }
+}
+
+// Reads the 4 or 16 bytes of an address.
+fn FromBytes(value buffer.Buffer) Option<Address> {
+    if value.Len() == 4 return .Some(FromFour(value.Big(0, 4)))
+    if value.Len() != 16 return .None
+    .Some(FromSix(value.Big(0, 8), value.Big(8, 8)))
+}

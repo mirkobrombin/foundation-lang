@@ -1,0 +1,103 @@
+package std.buffer
+
+// Reads bytes from the start to the end. What reaches past the end gives
+// nothing and moves nothing, so data that is cut short cannot do harm.
+struct Reader {
+    data Buffer
+    at usize
+
+    // Returns the position of the next byte.
+    fn Position(self) usize {
+        self.at
+    }
+
+    // Counts the bytes that are left.
+    fn Left(self) usize {
+        self.data.Len() - self.at
+    }
+
+    // Returns the next byte and stays before it.
+    fn Peek(self) Option<u64> {
+        if self.at == self.data.Len() return .None
+        .Some(self.data.At(self.at))
+    }
+
+    // Reads a byte.
+    fn Byte(&self) Option<u64> {
+        const out = self.Peek() else {
+            return .None
+        }
+        self.at += 1
+        .Some(out)
+    }
+
+    // Reads a number of `size` bytes, eight at most, the highest first.
+    fn Big(&self, size usize) Option<u64> {
+        if size > self.Left() return .None
+        const out = self.data.Big(self.at, size)
+        self.at += size
+        .Some(out)
+    }
+
+    // Reads a number of `size` bytes, eight at most, the lowest first.
+    fn Little(&self, size usize) Option<u64> {
+        if size > self.Left() return .None
+        const out = self.data.Little(self.at, size)
+        self.at += size
+        .Some(out)
+    }
+
+    // Reads a number in groups of seven bits, the lowest first. More than
+    // 64 bits give nothing.
+    fn Varint(&self) Option<u64> {
+        const start = self.at
+        var out u64 = 0
+        var shift u64 = 0
+        while shift < 64 {
+            const byte = self.Byte() else {
+                self.at = start
+                return .None
+            }
+            const part = byte & 127
+            if shift == 63 && part > 1 {
+                self.at = start
+                return .None
+            }
+            out = out | (part << shift)
+            if byte < 128 return .Some(out)
+            shift += 7
+        }
+        self.at = start
+        .None
+    }
+
+    // Reads the next bytes.
+    fn Take(&self, size usize) Option<Buffer> {
+        if size > self.Left() return .None
+        const out = self.data.Part(self.at, self.at + size)
+        self.at += size
+        .Some(out)
+    }
+
+    // Reads the next bytes as a text. Bytes that are not UTF-8 give nothing.
+    fn Text(&self, size usize) Option<String> {
+        if size > self.Left() return .None
+        const out = self.data.Part(self.at, self.at + size).Text() else {
+            return .None
+        }
+        self.at += size
+        .Some(out)
+    }
+
+    // Goes over the next bytes, and tells whether there were as many.
+    fn Skip(&self, size usize) bool {
+        if size > self.Left() return false
+        self.at += size
+        true
+    }
+}
+
+// Makes a reader of some bytes.
+fn Read($data Buffer) Reader {
+    Reader { data = data at = 0 }
+}

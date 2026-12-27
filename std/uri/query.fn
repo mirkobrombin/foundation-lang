@@ -1,0 +1,138 @@
+package std.uri
+
+import std.array
+import std.buffer
+import std.text
+
+struct pair {
+    name String
+    value String
+}
+
+// The parameters of a query, as forms write them. A name can be there more than
+// once.
+struct Query {
+    pairs array.Array<pair>
+
+    // Counts the parameters.
+    fn Len(self) usize {
+        self.pairs.Len()
+    }
+
+    // Returns the first value of a name.
+    fn At(self, name String) Option<String> {
+        for pair in self.pairs {
+            if pair.name == name return .Some(text.Copy(pair.value))
+        }
+        .None
+    }
+
+    // Visits the parameters in their order.
+    fn Each(self, visit fn(String, String) void) void {
+        for pair in self.pairs { visit(pair.name, pair.value) }
+    }
+
+    // Adds a parameter at the end.
+    fn Add(&self, name String, value String) void {
+        self.pairs.Push(pair {
+            name = text.Copy(name)
+            value = text.Copy(value)
+        })
+    }
+
+    // Puts one value in place of all those of a name.
+    fn Set(&self, name String, value String) void {
+        self.Remove(name)
+        self.Add(name, value)
+    }
+
+    // Takes all values of a name out.
+    fn Remove(&self, name String) void {
+        var kept usize = 0
+        var at usize = 0
+        while at < self.pairs.Len() {
+            if self.pairs[at].name != name {
+                self.pairs.Swap(kept, at)
+                kept += 1
+            }
+            at += 1
+        }
+        self.pairs.Truncate(kept)
+    }
+
+    // Writes the parameters, with a plus sign for each blank.
+    fn Text(self) String {
+        var out = buffer.New()
+        self.Each(fn(name String, value String) void capture(&out) {
+            if !out.IsEmpty() {
+                out.Push(38)
+            }
+            pushParameter(&out, name)
+            out.Push(61)
+            pushParameter(&out, value)
+        })
+        written(out)
+    }
+}
+
+fn pushParameter(&out buffer.Buffer, value String) void {
+    const data = buffer.FromText(value)
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        at += 1
+        if isFree(code) {
+            out.Push(code)
+            continue
+        }
+        if code == 32 {
+            out.Push(43)
+            continue
+        }
+        pushEscape(&out, code)
+    }
+}
+
+// Makes parameters without any.
+fn NewQuery() Query {
+    Query { pairs = array.New<pair>() }
+}
+
+// Reads the parameters of a query, where plus signs are blanks. Escapes that
+// are not right stay as they are.
+fn ParseQuery(value String) Query {
+    const data = buffer.FromText(value)
+    var out = NewQuery()
+    var start usize = 0
+    while start < data.Len() {
+        var end = data.Len()
+        match data.Find(38, start) {
+            Some(at): {
+                end = at
+            }
+            None: {}
+        }
+        if end > start {
+            readPair(data.Part(start, end), &out)
+        }
+        start = end + 1
+    }
+    out
+}
+
+fn readPair(part buffer.Buffer, &out Query) void {
+    var whole = part.Copy()
+    var at usize = 0
+    while at < whole.Len() {
+        if whole.At(at) == 43 {
+            whole.Set(at, 32)
+        }
+        at += 1
+    }
+    const equal = whole.Find(61, 0) else {
+        out.Add(plain(written(whole)), "")
+        return
+    }
+    const name = written(whole.Part(0, equal))
+    out.Add(plain(name), plain(written(whole.Part(equal + 1, whole.Len()))))
+}

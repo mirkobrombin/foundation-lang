@@ -467,6 +467,7 @@ fn requireSameSemanticType(
             message += ". Use std.text.Copy to return or store an owned String"
         }
     }
+    message += conversionHint(&expected, &actual)
     analyzer.diagnostics.reportError("FDN2011", $message, span)
 }
 
@@ -573,6 +574,24 @@ fn inferSemanticType(
                     }
                 }
             }
+        }
+    }
+    if (pattern.kind == .Raw || pattern.kind == .RawConst) && pattern.arguments.len() == 1 &&
+        (actual.kind == .Raw || (pattern.kind == .RawConst && actual.kind == .RawConst)) &&
+        actual.arguments.len() == 1 {
+        var patternTarget = semanticTypeArgument(&pattern, 0)
+        if patternTarget.kind != .Void {
+            var actualTarget = semanticTypeArgument(&actual, 0)
+            inferSemanticType(
+                &analyzer,
+                &source,
+                &patternTarget,
+                &actualTarget,
+                &inferred,
+                span,
+                context
+            )
+            return
         }
     }
     if (pattern.kind == .StructValue || pattern.kind == .EnumValue ||
