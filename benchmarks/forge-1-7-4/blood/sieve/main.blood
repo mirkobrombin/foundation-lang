@@ -1,0 +1,36 @@
+namespace sieve
+
+fn count(mut marks: [u64]) -> u64 {
+    let n = marks.len()
+    for index in 0..n { marks[index] = 1 }
+    let total: u64 = 0
+    let number: u64 = 2
+    while number < n {
+        if marks[number] == 1 {
+            total += 1
+            let multiple = number * number
+            while multiple < n {
+                marks[multiple] = 0
+                multiple += number
+            }
+        }
+        number += 1
+    }
+    total
+}
+
+fn run(rounds: u64) -> u64 {
+    let marks = Vec.filled<u64>(100000, 1)
+    let sum: u64 = 0
+    for _ in 0..rounds { sum += count(mut marks) }
+    sum
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let size = std.num.parse_u64(std.os.args()[0])?
+        let r = run(size)
+        std.sys.Stdio.write_out("$r\n")?
+        0
+    } catch { _ => 2 }
+}

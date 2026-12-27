@@ -1,0 +1,43 @@
+namespace sort
+
+fn quick(mut items: [u64], low: u64, high: u64) {
+    let pivot = items[(low + high) / 2]
+    let i = low
+    let j = high
+    while true {
+        while items[i] < pivot { i += 1 }
+        while items[j] > pivot { j -= 1 }
+        if i >= j { break }
+        let value = items[i]
+        items[i] = items[j]
+        items[j] = value
+        i += 1
+        j -= 1
+    }
+    if i > low + 1 { quick(mut items, low, i - 1) }
+    if j + 1 < high { quick(mut items, j + 1, high) }
+}
+
+fn run(rounds: u64) -> u64 {
+    let items = Vec.filled<u64>(300000, 0)
+    let seed: u64 = 42
+    let sum: u64 = 0
+    for _ in 0..rounds {
+        for index in 0..300000u64 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            items[index] = seed
+        }
+        quick(mut items, 0, 299999)
+        sum += items[150000]
+    }
+    sum
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let size = std.num.parse_u64(std.os.args()[0])?
+        let r = run(size)
+        std.sys.Stdio.write_out("$r\n")?
+        0
+    } catch { _ => 2 }
+}

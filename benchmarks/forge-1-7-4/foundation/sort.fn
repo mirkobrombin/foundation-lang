@@ -1,0 +1,58 @@
+package main
+
+import std.format
+import std.parse
+import std.array
+
+fn quick(&items [u64], low usize, high usize) void {
+    const pivot = items[(low + high) / 2]
+    var i = low
+    var j = high
+    while true {
+        while items[i] < pivot {
+            i += 1
+        }
+        while items[j] > pivot {
+            j -= 1
+        }
+        if i >= j break
+        const value = items[i]
+        const other = items[j]
+        items[i] = other
+        items[j] = value
+        i += 1
+        j -= 1
+    }
+    if i > low + 1 {
+        quick(&items, low, i - 1)
+    }
+    if j + 1 < high {
+        quick(&items, j + 1, high)
+    }
+}
+
+fn run(rounds u64) u64 {
+    var items = array.New<u64>()
+    while len(items) < 300000 { items.Push(0) }
+    var seed u64 = 42
+    var sum u64 = 0
+    var round u64 = 0
+    while round < rounds {
+        var index usize = 0
+        while index < 300000 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            items[index] = seed
+            index += 1
+        }
+        quick(&items, 0, 299999)
+        sum += items[150000]
+        round += 1
+    }
+    sum
+}
+
+fn main(args [String]) i32 {
+    const size = parse.U64(args[0]) else { return 2 }
+    print(format.U64(run(size)))
+    0
+}

@@ -1,0 +1,35 @@
+namespace matrix
+
+fn multiply(mut c: [f64], a: [f64], b: [f64], n: u64) {
+    for i in 0..n {
+        for k in 0..n {
+            let x = a[i * n + k]
+            for j in 0..n {
+                c[i * n + j] += x * b[k * n + j]
+            }
+        }
+    }
+}
+
+fn run(rounds: u64) -> f64 {
+    let a = Vec.filled<f64>(90000, 0.0)
+    let b = Vec.filled<f64>(90000, 0.0)
+    let c = Vec.filled<f64>(90000, 0.0)
+    let value = 0.0f64
+    for index in 0..90000u64 {
+        a[index] = value
+        b[index] = 1.0 - value
+        value += 0.00001
+    }
+    for _ in 0..rounds { multiply(mut c, a, b, 300) }
+    c[45150]
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let size = std.num.parse_u64(std.os.args()[0])?
+        let r = run(size)
+        std.sys.Stdio.write_out("$r\n")?
+        0
+    } catch { _ => 2 }
+}

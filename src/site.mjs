@@ -1,9 +1,15 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.7.3',
-  date: '2026-12-26',
-  description: 'Libraries on Linux build in a fraction of a second with Forge and the C backend, because build-library no longer compiles the C runtime again.',
+  version: '1.7.4',
+  date: '2026-12-28',
+  description: 'Programs built with Forge run faster, and arrays, maps, dates and SHA-2 come with the compiler. It also fixes programs that could read freed memory, so please update.',
+};
+export const forgePost = {
+  path: '/forge-1-7-4/',
+  title: 'Foundation 1.7.4 rebuilds a small program in 10 ms',
+  date: '2026-12-28',
+  description: 'Foundation is a compiled language with its own backend, Forge. I measured how fast it builds and how fast its programs run, next to Rust and Blood.',
 };
 export const verificationPost = {
   path: '/verifiability/',
@@ -52,6 +58,7 @@ export const pages = {
   '/strata/made/': { description: 'Games to play and films to watch in your browser, most of them made with Strata, a toolkit for making 3D games by writing code.', kind: 'CollectionPage' },
   '/strata/hold-on/': { description: 'Hold On is an animated series without words. Every picture, movement and sound in it comes from code. Watch the first episode.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
+  [forgePost.path]: { description: forgePost.description, kind: 'BlogPosting', date: forgePost.date },
   [verificationPost.path]: { description: verificationPost.description, kind: 'BlogPosting', date: verificationPost.date },
   [javascriptLaunchPost.path]: { description: javascriptLaunchPost.description, kind: 'BlogPosting', date: javascriptLaunchPost.date },
   [sintyTimingPost.path]: { description: sintyTimingPost.description, kind: 'BlogPosting', date: sintyTimingPost.date },
@@ -90,7 +97,7 @@ export function bookAlternates(path) {
 
 export function coverFor(path) {
   if (path === javascriptLaunchPost.path) return absolute('/covers/javascript.png');
-  if (path === verificationPost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
+  if (path === verificationPost.path || path === forgePost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
 }
@@ -103,6 +110,7 @@ export const latestSdkRelease = {
 
 export const sdkReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.7.3', url: repository + '/releases/tag/v1.7.3', date: '2026-12-26', description: 'Libraries on Linux build in a fraction of a second with Forge and the C backend, because build-library no longer compiles the C runtime again.' },
   { title: 'Foundation SDK 1.7.2', url: repository + '/releases/tag/v1.7.2', date: '2026-12-26', description: 'The Linux SDKs include the C runtime already compiled, so small programs build with Forge in milliseconds instead of about ten seconds.' },
   { title: 'Foundation SDK 1.7.1', url: repository + '/releases/tag/v1.7.1', date: '2026-12-25', description: 'Shared package libraries load one runtime. The compiler refuses more programs that could read or write freed memory, and Forge is no longer experimental on Linux x86-64.' },
   { title: 'Foundation SDK 1.7.0', url: repository + '/releases/tag/v1.7.0', date: '2026-12-24', description: 'Build with Forge, an experimental native backend for Linux written in Foundation. The SDK also adds faster incremental builds and fixes for the LLVM and C backends.' },
@@ -135,6 +143,7 @@ export const sdkReleases = [
 ];
 
 export const news = [
+  { ...forgePost, url: absolute(forgePost.path) },
   { ...verificationPost, url: absolute(verificationPost.path) },
   { ...javascriptLaunchPost, url: absolute(javascriptLaunchPost.path) },
   { ...sintyTimingPost, url: absolute(sintyTimingPost.path) },

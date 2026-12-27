@@ -1,0 +1,181 @@
+---
+import { readFileSync } from 'node:fs';
+import CodeFileMark from '../components/CodeFileMark.astro';
+import CodeFrame from '../components/CodeFrame.astro';
+import Document from '../layouts/Document.astro';
+import RebuildRace from '../components/RebuildRace.astro';
+import { forgePost } from '../site.mjs';
+
+const data = JSON.parse(readFileSync('src/news/blood-race.json', 'utf8'));
+const titles = {
+    names: 'Counting names',
+    calls: 'Recursion',
+    matrix: 'Matrices',
+    spectral: 'Spectral norm',
+    sieve: 'Prime sieve',
+    sort: 'Sorting',
+    fannkuch: 'Fannkuch',
+    bodies: 'Planets',
+    boxes: 'Trees'
+};
+const best = (run: any) => Math.min(run.blood, run.bloodv3, run.bloodo3);
+const programs = Object.entries(titles).map(([key, title]) => {
+    const { run, build } = data[key];
+    return { key, title, build: [build.forge, build.rust, Math.min(build.blood, build.blooddev)], old: run.old, same: run.same,
+        forge: run.forge, llvm: run.llvm, rust: Math.min(run.rust, run.rustv3), blood: best(run), plain: run.bloodv3,
+        ours: Math.min(run.forge, run.llvm), with: run.forge <= run.llvm ? 'Forge' : 'LLVM' };
+});
+const by = Object.fromEntries(programs.map(item => [item.key, item]));
+const ms = (value: number) => value.toFixed(0) + ' ms';
+const middle = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+const build = [0, 1, 2].map(i => middle(programs.map(item => item.build[i])));
+const slowest = Math.max(...programs.map(item => item.build[0]));
+const mean = (other: 'rust' | 'blood') =>
+    Math.exp(programs.reduce((sum, item) => sum + Math.log(item.forge / item[other]), 0) / programs.length);
+// Less than one part in a hundred counts as level.
+const ratios = (other: 'plain' | 'blood') => programs.map(item => item.ours / item[other]);
+const ahead = (other: 'plain' | 'blood') => ratios(other).filter(ratio => ratio < 0.99).length;
+const level = (other: 'plain' | 'blood') => ratios(other).filter(ratio => ratio >= 0.99 && ratio <= 1.01).length;
+const losses = ratios('plain').filter(ratio => ratio > 1.01).map(ratio => Math.round((ratio - 1) * 100));
+const byLead = [...programs].sort((a, b) => a.ours / a.plain - b.ours / b.plain);
+const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+const percent = (value: number) => Math.round(Math.abs(value - 1) * 100) + '%';
+const gains = [...programs].sort((a, b) => b.old / b.same - a.old / a.same);
+const average = mean('blood');
+const count = `import std.format
+import std.map
+
+fn main() i32 {
+    var seen = map.NewText<i32>()
+    for name in ["ada", "alan", "ada"] {
+        const at = seen.Place("" + name, 0)
+        seen[at] += 1
+    }
+    seen.Each(fn(name String, times i32) void {
+        print(name + " " + format.I32(times))
+    })
+    0
+}`;
+---
+<Document title={`${forgePost.title} | Foundation Lang`} path="/forge-1-7-4/" bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
+            <div class="news-meta"><time datetime="2026-12-28">28 December 2026</time><span>Mirko Brombin</span></div>
+            <h1>{forgePost.title}</h1>
+            <p class="news-deck">Foundation is a compiled language with its own backend, called Forge. In 1.7.4 the programs that Forge writes also run faster, up to {(gains[0].old / gains[0].same).toFixed(1)} times in my tests. I compared them with Rust and with Blood, a new language built on the same idea.</p>
+            <div class="pair"><img src="/assets/foundation.svg" alt="Foundation" width="70" height="70"><span>and</span><img src="/assets/languages/blood.svg" alt="Blood" width="220" height="60"></div>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#idea">Two languages, one idea</a></li>
+                    <li><a href="#build">Ready in {ms(build[0])}</a></li>
+                    <li><a href="#faster">Faster programs</a></li>
+                    <li><a href="#others">Next to Rust and Blood</a></li>
+                    <li><a href="#std">Sixteen new modules</a></li>
+                    <li><a href="#try">Trying it</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <p>Foundation is a compiled language where every value has one owner. When the owner goes away the memory is freed, so there is no garbage collector to wait for.</p>
+                <p>Compiled languages usually make you wait somewhere else, when you build. Forge is my answer to that. It is the part of the Foundation compiler that writes machine code by itself, without LLVM and, on x86-64, without a separate linker. Version 1.7.4 is its biggest step so far.</p>
+                <p><a href="https://github.com/anomalyco/blood">Blood</a> is a new language from the team behind OpenCode. It starts from the same idea as Foundation, so I put the two next to each other.</p>
+
+                <h2 id="idea">Two languages, one idea</h2>
+                <p>Foundation and Blood agree on a lot. Both check at compile time who owns each value, and neither asks you to write lifetimes. Both stop a program when a number overflows, instead of carrying on with a wrong result. They differ in how they get there:</p>
+                <div class="versus"><table>
+                    <thead><tr><td></td><th scope="col">Foundation 1.7.4</th><th scope="col">Blood 0.0.25</th></tr></thead>
+                    <tbody>
+                        <tr><th scope="row">New program after a change</th><td data-name="Foundation"><b>{ms(build[0])}</b> with Forge</td><td data-name="Blood">{ms(build[2])}</td></tr>
+                        <tr><th scope="row">Machine code</th><td data-name="Foundation">Forge, written in Foundation, or LLVM</td><td data-name="Blood">LLVM, through Clang</td></tr>
+                        <tr><th scope="row">Contracts on functions</th><td data-name="Foundation">Proved before the program runs, with <code>@proved</code></td><td data-name="Blood">Checked while the program runs</td></tr>
+                        <tr><th scope="row">Map with text keys</th><td data-name="Foundation">Safe with keys you do not trust</td><td data-name="Blood">Predictable hash. <code>SecureMap</code> for keys you do not trust</td></tr>
+                        <tr><th scope="row">State</th><td data-name="Foundation">1.x, language 1 stays compatible</td><td data-name="Blood">Early pre-alpha, by its own README</td></tr>
+                    </tbody>
+                </table></div>
+
+                <h2 id="build">Ready in {ms(build[0])}</h2>
+                <p>This is what happens after you change a line and build again. Pick one of nine small programs:</p>
+                <RebuildRace programs={programs} />
+                <p>The median over the nine programs is {ms(build[0])} with Forge, {ms(build[1])} with Rust and {ms(build[2])} with Blood. That makes Forge {Math.floor(build[2] / build[0])} times quicker than Blood, and even its slowest build here takes {ms(slowest)}.</p>
+                <p>A blink lasts at least 100 ms. You can build and run on every save, and the result is there when you look up.</p>
+
+                <h2 id="faster">Faster programs</h2>
+                <p>A quick build is worth little if the program is slow, so most of the work in 1.7.4 went into the code that Forge writes. This is the same source, built with Forge from 1.7.3 and from 1.7.4. The bar is what is left of the old time:</p>
+                <div class="results single">
+                    <table><tbody>{gains.map(item => <tr class="ours"><th scope="row">{item.title}</th><td><div class="bar"><i style={{ width: item.same / item.old * 100 + '%' }}></i></div></td><td>{ms(item.old)} to <b>{ms(item.same)}</b></td></tr>)}</tbody></table>
+                </div>
+                <p>Loops over decimal numbers now work on four of them at once when the processor can. The same file still runs on older processors, because the program checks when it starts. Large arrays now begin exactly at a cache line, so these loops no longer read half of their numbers across two lines. Forge also drops a bounds check when an earlier one already covers it, so you keep the safety and lose the repetition. A pointer that may be missing, such as the child of a tree, no longer takes more memory than one that is always there. And what a function still needs stays in registers while it calls another one, which helps the trees most.</p>
+                <p>The sources for matrices, counting names, the prime sieve and sorting took their arrays and maps from a package, because 1.7.3 had none of its own. With the ones that now come with the compiler, two of these programs change completely: matrices go down again to {ms(by.matrix.forge)} and counting names to {ms(by.names.forge)}. The new map keeps short texts as a single number, so finding a name no longer means reading it letter by letter from memory. From here on, the numbers use these new arrays and maps.</p>
+
+                <h2 id="others">Next to Rust and Blood</h2>
+                <p>Foundation can build a program with Forge or with LLVM, and I measured both. This is the faster of the two for each program, next to what <code>blood build</code> gives you:</p>
+                <div class="times"><table>
+                    <thead><tr><th scope="col">Run time</th><th scope="col">Foundation</th><th scope="col">Blood</th></tr></thead>
+                    <tbody>{byLead.map(item => <tr><th scope="row">{item.title}</th><td class:list={{ lead: item.ours / item.plain < 0.99 }}>{ms(item.ours)} <small>{item.with}</small></td><td class:list={{ lead: item.ours / item.plain > 1.01 }}>{ms(item.plain)}</td></tr>)}</tbody>
+                </table></div>
+                <p>Foundation is ahead in {words[ahead('plain')]} programs, level in {words[level('plain')]} and behind in {words[losses.length]}, by {Math.min(...losses)} to {Math.max(...losses)}%.</p>
+                <p>Blood also has stronger options, <code>--opt 3 --lto full</code>. Against the best I could get out of it, Foundation is ahead in {words[ahead('blood')]}, level in {words[level('blood')]} and behind in the other {words[programs.length - ahead('blood') - level('blood')]}. Forge alone, without any help from LLVM, is then {Math.abs(average - 1) < 0.01 ? 'level with Blood' : percent(average) + (average > 1 ? ' slower' : ' faster') + ' than Blood'} on average, and {percent(mean('rust'))} faster than Rust.</p>
+                <details>
+                    <summary>All the run times, and how I measured</summary>
+                    <div class="times"><table>
+                        <thead><tr><th scope="col">Median, ms</th><th scope="col">Forge</th><th scope="col">LLVM</th><th scope="col">Rust</th><th scope="col">Blood</th><th scope="col">Blood, best</th></tr></thead>
+                        <tbody>{programs.map(item => <tr><th scope="row">{item.title}</th><td>{item.forge.toFixed(0)}</td><td>{item.llvm.toFixed(0)}</td><td>{item.rust.toFixed(0)}</td><td>{item.plain.toFixed(0)}</td><td>{item.blood.toFixed(0)}</td></tr>)}</tbody>
+                    </table></div>
+                    <p>Forge and LLVM are the two backends of Foundation. Every language runs the same algorithm and prints the same answer. Counting names, matrices, the prime sieve and sorting use the arrays and maps of 1.7.4, except where I compare with 1.7.3. Spectral norm still takes its arrays from a package.</p>
+                    <p>Linux x86-64 on a laptop with an Intel i7-13700H, idle and with its power limited to 18 W. Run times are the median CPU time of nine runs on one core, in a different order each round. Averages are geometric means. Build times are the median of five builds, each after a new change to the source.</p>
+                    <p>Blood is version 0.0.25. <code>blood build</code> writes code for the processor of the machine it runs on. The last column is the fastest of three builds: that one, one for any x86-64 processor, and one with <code>--opt 3 --lto full</code>. Rust is the faster of a build for any x86-64 processor and one for AVX2. It uses full LTO and overflow checks, because Foundation and Blood check overflow too. For build times Rust uses <code>opt-level=3</code> without LTO, and Blood the quicker of <code>blood build</code> and <code>blood build --dev</code>.</p>
+                    <p>You can repeat all of it: the <a href="https://github.com/mirkobrombin/foundation-lang/tree/website/benchmarks/forge-1-7-4">sources of the nine programs</a> are in the repository of this site, with the commands.</p>
+                    <p>These are small programs. They show how good the generated code is, not how fast your application will be.</p>
+                </details>
+
+                <h2 id="std">Sixteen new modules</h2>
+                <p>The standard library grows with this release. Maps that keep the order you add things in, sorted maps, priority queues, dates, random numbers, mathematics, Unicode, IP addresses and SHA-2 now come with the compiler. This program counts names, and there is nothing to install:</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="names.fn" /> names.fn</div><pre><code data-foundation>{count}</code></pre></CodeFrame>
+                <p>The map also protects itself. Its hash changes every time the program starts, so nobody can prepare keys that slow it down.</p>
+                <p>If you come from another language, the compiler recognises habits such as <code>else if</code> and tells you what to write instead. <code>foundationc guide std.map</code> prints every function of a module in the terminal, for you or for your coding agent.</p>
+
+                <h2 id="try">Trying it</h2>
+                <p>You can <a href="/#download">download Foundation 1.7.4</a> for Linux, macOS and Windows. Forge itself runs on Linux, on x86-64 and, still as an experiment, on ARM64. LLVM is the default, so turn Forge on with one option:</p>
+                <figure class="snippet"><pre><code>foundationc run names.fn --backend forge</code></pre></figure>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+</Document>
+<style>
+.results { margin:1.25rem 0; font-size:.93rem; }
+.results table { width:100%; border-collapse:collapse; }
+.results th { text-align:left; font-weight:400; width:1%; white-space:nowrap; }
+.results td:last-child { width:1%; white-space:nowrap; text-align:right; font-variant-numeric:tabular-nums; }
+.results th, .results td { padding:.35rem 0; }
+.results b { color:var(--heading); }
+.bar { margin:0 .8rem; height:.7rem; background:var(--rule); border-radius:2px; }
+.bar i { display:block; height:100%; background:var(--accent); border-radius:2px; }
+.times { overflow-x:auto; }
+.times .lead { color:var(--heading); font-weight:600; }
+.times small { color:var(--muted); font-weight:400; }
+.times table { width:100%; border-collapse:collapse; font-size:.88rem; font-variant-numeric:tabular-nums; }
+.times th, .times td { padding:.35rem .4rem .35rem 0; border-bottom:1px solid var(--rule); text-align:right; }
+.times th:first-child { text-align:left; font-weight:400; }
+summary { color:var(--accent); cursor:pointer; }
+.article-copy { min-width:0; }
+.article-copy p > code { overflow-wrap:anywhere; }
+.pair { display:flex; align-items:center; gap:1.5rem; margin-top:1.5rem; color:var(--muted); }
+.pair img { height:60px; width:auto; }
+.versus table { width:100%; border-collapse:collapse; font-size:.92rem; }
+.versus th, .versus td { padding:.7rem .8rem .7rem 0; border-bottom:1px solid var(--rule); text-align:left; vertical-align:top; }
+@media (max-width:640px) {
+    .versus thead { display:none; }
+    .versus tr { display:block; padding:.8rem 0; border-bottom:1px solid var(--rule); }
+    .versus th, .versus td { display:block; padding:.15rem 0; border:0; }
+    .versus td::before { content:attr(data-name) ": "; color:var(--heading); font-weight:600; }
+}
+</style>

@@ -1,0 +1,55 @@
+package main
+
+import std.format
+import std.parse
+
+fn fannkuch(n usize) u64 {
+    var order [12]usize = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    var turns [12]usize = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var rank = n
+    var best u64 = 0
+    while true {
+        while rank > 1 {
+            turns[rank - 1] = rank
+            rank -= 1
+        }
+        var work = order
+        var flips u64 = 0
+        while work[0] != 0 {
+            var left usize = 0
+            var right = work[0]
+            while left < right {
+                const value = work[left]
+                work[left] = work[right]
+                work[right] = value
+                left += 1
+                right -= 1
+            }
+            flips += 1
+        }
+        if flips > best {
+            best = flips
+        }
+        while rank < n {
+            const first = order[0]
+            var index usize = 0
+            while index < rank {
+                order[index] = order[index + 1]
+                index += 1
+            }
+            order[rank] = first
+            turns[rank] -= 1
+            if turns[rank] != 0 break
+            rank += 1
+        }
+        if rank == n break
+    }
+    best
+}
+
+fn main(args [String]) i32 {
+    const size = parse.U64(args[0]) else { return 23 }
+    print(format.U64(fannkuch(usize.From(size))))
+    0
+}
+// mark 452514240

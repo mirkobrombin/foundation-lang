@@ -1,0 +1,37 @@
+namespace boxes
+
+struct Node { left: Option<Box<Node>>, right: Option<Box<Node>> }
+
+fn tree(depth: u64) -> Box<Node> {
+    if depth == 0 { return Box.new(Node { left: .None, right: .None }) }
+    let left = tree(depth - 1)
+    let right = tree(depth - 1)
+    Box.new(Node { left: .Some(left), right: .Some(right) })
+}
+
+fn child(move side: Option<Box<Node>>) -> u64 {
+    match move side {
+        .Some(node) => count_tree(move node),
+        .None => 0,
+    }
+}
+
+fn count_tree(move node: Box<Node>) -> u64 {
+    let Node { left, right } = node.take()
+    1 + child(move left) + child(move right)
+}
+
+fn run(rounds: u64) -> u64 {
+    let sum: u64 = 0
+    for _ in 0..rounds { sum += count_tree(tree(16)) }
+    sum
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let size = std.num.parse_u64(std.os.args()[0])?
+        let r = run(size)
+        std.sys.Stdio.write_out("$r\n")?
+        0
+    } catch { _ => 2 }
+}

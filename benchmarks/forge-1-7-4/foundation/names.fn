@@ -1,0 +1,25 @@
+package main
+
+import std.format
+import std.map
+import std.parse
+
+fn run(rounds u64) u64 {
+    var seen = map.NewText<u64>()
+    var seed u64 = 42
+    var round u64 = 0
+    while round < rounds {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        const at = seen.Place(format.U64(seed / 8 % 50000), 0)
+        seen[at] += 1
+        round += 1
+    }
+    const at = seen.Find("77") else { return 0 }
+    u64.From(seen.Len()) * 1000 + seen[at]
+}
+
+fn main(args [String]) i32 {
+    const size = parse.U64(args[0]) else { return 2 }
+    print(format.U64(run(size)))
+    0
+}

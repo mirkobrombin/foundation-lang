@@ -1,0 +1,88 @@
+---
+const { programs } = Astro.props;
+const first = programs[0];
+const lanes = [
+    { name: 'Foundation', note: 'Forge', icon: '/assets/foundation.svg' },
+    { name: 'Rust', note: '', icon: '/assets/languages/rust.svg' },
+    { name: 'Blood', note: '', icon: '' }
+];
+---
+<div class="rebuild" data-programs={JSON.stringify(programs)}>
+    <div class="controls">
+        <label>Program
+            <select aria-label="Program">
+                {programs.map((item: any) => <option>{item.title}</option>)}
+            </select>
+        </label>
+        <button type="button" hidden>Replay</button>
+    </div>
+    {lanes.map((lane, i) => (
+        <div class:list={['lane', { ours: i === 0 }]}>
+            <div class="team">
+                {lane.icon && <img src={lane.icon} alt="" width="26" height="26" class:list={{ mono: lane.name === 'Rust' }} />}
+                <strong>{lane.name} {lane.note && <small>{lane.note}</small>}</strong>
+                <b>{first.build[i].toFixed(0)} ms</b>
+            </div>
+            <div class="track"><i style={{ width: first.build[i] / Math.max(...first.build) * 100 + '%' }}></i></div>
+        </div>
+    ))}
+    <p class="legend">Time to a new program after a change in the source. Replayed ten times slower.</p>
+</div>
+<script>
+for (const race of document.querySelectorAll<HTMLElement>('.rebuild')) {
+    const programs = JSON.parse(race.dataset.programs!);
+    const choice = race.querySelector('select')!;
+    const replay = race.querySelector('button')!;
+    const lanes = Array.from(race.querySelectorAll('.lane'), lane => ({
+        time: lane.querySelector('b')!, bar: lane.querySelector<HTMLElement>('i')!
+    }));
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    let start = 0, frame = 0, visible = false;
+    const show = (passed: number) => {
+        const times: number[] = programs[choice.selectedIndex].build;
+        const longest = Math.max(...times);
+        lanes.forEach(({ time, bar }, i) => {
+            const now = Math.min(times[i], passed);
+            bar.style.width = now / longest * 100 + '%';
+            time.textContent = now.toFixed(0) + ' ms';
+        });
+        return passed < longest;
+    };
+    const tick = (now: number) => {
+        start ||= now;
+        if (show((now - start) / 10)) frame = requestAnimationFrame(tick);
+    };
+    const reset = () => {
+        cancelAnimationFrame(frame);
+        start = 0;
+        if (reduced.matches || !visible) show(Infinity);
+        else frame = requestAnimationFrame(tick);
+    };
+    replay.hidden = false;
+    replay.onclick = reset;
+    choice.onchange = reset;
+    new IntersectionObserver(([entry]) => {
+        if (visible === entry.isIntersecting) return;
+        visible = entry.isIntersecting;
+        if (visible) reset();
+    }, { threshold: .4 }).observe(race);
+}
+</script>
+<style>
+.rebuild { margin:1.5rem 0; padding:clamp(1rem, 3vw, 1.6rem); border:1px solid var(--code-border); border-radius:.75rem; background:var(--page); }
+.controls { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.8rem; color:var(--heading); font-weight:600; }
+select, button { color:inherit; font:inherit; font-weight:400; cursor:pointer; padding:.35rem .6rem; border-radius:.35rem; background:var(--code-block); border:1px solid var(--code-border); }
+button:hover, select:hover { border-color:var(--accent); }
+.lane { margin-top:1rem; }
+.team { display:flex; align-items:center; gap:.55rem; min-height:2rem; color:var(--muted); }
+.team b { margin-inline-start:auto; font-variant-numeric:tabular-nums; }
+.team small { font-weight:400; }
+@media (prefers-color-scheme:dark) { .mono { filter:invert(1); } }
+.ours .team { color:var(--heading); font-size:1.4rem; }
+.ours .team b { color:var(--accent); }
+.track { height:.7rem; border-radius:.25rem; background:var(--rule); overflow:hidden; }
+.track i { display:block; height:100%; background:var(--muted); }
+.ours .track { height:1.1rem; }
+.ours .track i { background:var(--accent); }
+.rebuild .legend { margin:1.1rem 0 0; font-size:.88rem; color:var(--muted); }
+</style>

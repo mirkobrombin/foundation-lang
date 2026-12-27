@@ -1,0 +1,46 @@
+package main
+
+import std.array
+import std.format
+import std.parse
+
+fn count(&marks [u64]) u64 {
+    const n = len(marks)
+    var index usize = 0
+    while index < n {
+        marks[index] = 1
+        index += 1
+    }
+    var total u64 = 0
+    var number usize = 2
+    while number < n {
+        if marks[number] == 1 {
+            total += 1
+            var multiple = number * number
+            while multiple < n {
+                marks[multiple] = 0
+                multiple += number
+            }
+        }
+        number += 1
+    }
+    total
+}
+
+fn run(rounds u64) u64 {
+    var marks = array.New<u64>()
+    while len(marks) < 100000 { marks.Push(1) }
+    var sum u64 = 0
+    var round u64 = 0
+    while round < rounds {
+        sum += count(&marks)
+        round += 1
+    }
+    sum
+}
+
+fn main(args [String]) i32 {
+    const size = parse.U64(args[0]) else { return 2 }
+    print(format.U64(run(size)))
+    0
+}

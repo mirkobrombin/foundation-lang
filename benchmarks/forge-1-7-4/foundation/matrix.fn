@@ -1,0 +1,50 @@
+package main
+
+import std.format
+import std.parse
+import std.array
+
+fn multiply(&c [f64], a [f64], b [f64], n usize) void {
+    var i usize = 0
+    while i < n {
+        var k usize = 0
+        while k < n {
+            const x = a[i * n + k]
+            var j usize = 0
+            while j < n {
+                const next = c[i * n + j] + x * b[k * n + j]
+                c[i * n + j] = next
+                j += 1
+            }
+            k += 1
+        }
+        i += 1
+    }
+}
+
+fn run(rounds u64) f64 {
+    var a = array.New<f64>()
+    var b = array.New<f64>()
+    var c = array.New<f64>()
+    while len(c) < 90000 { c.Push(0.0) }
+    var index usize = 0
+    var value f64 = 0.0
+    while index < 90000 {
+        a.Push(value)
+        b.Push(1.0 - value)
+        value += 0.00001
+        index += 1
+    }
+    var round u64 = 0
+    while round < rounds {
+        multiply(&c, a, b, 300)
+        round += 1
+    }
+    c[45150]
+}
+
+fn main(args [String]) i32 {
+    const size = parse.U64(args[0]) else { return 2 }
+    print(format.F64(run(size)))
+    0
+}

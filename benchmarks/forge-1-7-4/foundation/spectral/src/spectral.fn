@@ -1,0 +1,58 @@
+package race.spectral
+
+import std.format
+import std.parse
+import vec
+
+fn product(&into vec.Floats, from vec.Floats, flip f64) void {
+    const n = from.Len()
+    var row usize = 0
+    var r f64 = 0.0
+    while row < n {
+        var under = r * (r + 1.0) * 0.5 + r * flip + 1.0
+        var step = r + 2.0 - flip
+        var sum f64 = 0.0
+        var column usize = 0
+        while column < n {
+            sum += from.At(column) / under
+            under += step
+            step += 1.0
+            column += 1
+        }
+        into.Set(row, sum)
+        row += 1
+        r += 1.0
+    }
+}
+
+fn spectral(rounds u64) f64 {
+    var u = vec.NewFloats()
+    var v = vec.NewFloats()
+    var t = vec.NewFloats()
+    u.Resize(2000, 1.0)
+    v.Resize(2000, 0.0)
+    t.Resize(2000, 0.0)
+    var round u64 = 0
+    while round < rounds {
+        product(&t, u, 1.0)
+        product(&v, t, 0.0)
+        product(&t, v, 1.0)
+        product(&u, t, 0.0)
+        round += 1
+    }
+    var uv f64 = 0.0
+    var vv f64 = 0.0
+    var index usize = 0
+    while index < 2000 {
+        uv += u.At(index) * v.At(index)
+        vv += v.At(index) * v.At(index)
+        index += 1
+    }
+    uv / vv
+}
+
+fn main(args [String]) i32 {
+    const size = parse.U64(args[0]) else { return 2 }
+    print(format.F64(spectral(size)))
+    0
+}

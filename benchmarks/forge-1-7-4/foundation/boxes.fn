@@ -1,0 +1,47 @@
+package main
+
+import std.format
+import std.parse
+
+struct Node {
+    left Option<own Node>
+    right Option<own Node>
+}
+
+fn tree(depth u64) own Node {
+    if depth == 0 {
+        return own Node { left = .None right = .None }
+    }
+    const left = tree(depth - 1)
+    const right = tree(depth - 1)
+    own Node { left = .Some($left) right = .Some($right) }
+}
+
+fn countTree($root own Node) u64 {
+    const Node { left right } = root
+    const a = match left {
+        Some(child): countTree($child)
+        None: 0
+    }
+    const b = match right {
+        Some(child): countTree($child)
+        None: 0
+    }
+    1 + a + b
+}
+
+fn run(rounds u64) u64 {
+    var sum u64 = 0
+    var round u64 = 0
+    while round < rounds {
+        sum += countTree(tree(16))
+        round += 1
+    }
+    sum
+}
+
+fn main(args [String]) i32 {
+    const size = parse.U64(args[0]) else { return 2 }
+    print(format.U64(run(size)))
+    0
+}

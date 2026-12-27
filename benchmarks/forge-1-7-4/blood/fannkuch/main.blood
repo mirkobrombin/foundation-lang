@@ -1,0 +1,52 @@
+namespace fannkuch
+
+fn fannkuch(n: u64) -> u64 {
+    let order: [u64; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    let turns: [u64; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let rank = n
+    let best: u64 = 0
+    while true {
+        while rank > 1 {
+            turns[rank - 1] = rank
+            rank -= 1
+        }
+        let work = order
+        let flips: u64 = 0
+        while work[0] != 0 {
+            let left: u64 = 0
+            let right = work[0]
+            while left < right {
+                let value = work[left]
+                work[left] = work[right]
+                work[right] = value
+                left += 1
+                right -= 1
+            }
+            flips += 1
+        }
+        if flips > best { best = flips }
+        while rank < n {
+            let first = order[0]
+            let index: u64 = 0
+            while index < rank {
+                order[index] = order[index + 1]
+                index += 1
+            }
+            order[rank] = first
+            turns[rank] -= 1
+            if turns[rank] != 0 { break }
+            rank += 1
+        }
+        if rank == n { break }
+    }
+    best
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let size = std.num.parse_u64(std.os.args()[0])?
+        let r = fannkuch(size)
+        std.sys.Stdio.write_out("$r\n")?
+        0
+    } catch { _ => 5 }
+}

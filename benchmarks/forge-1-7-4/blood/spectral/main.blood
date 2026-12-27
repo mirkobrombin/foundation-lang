@@ -1,0 +1,45 @@
+namespace spectral
+
+fn product(mut into: [f64], from_: [f64], flip: f64) {
+    let r = 0.0f64
+    for row in 0..into.len() {
+        let under = r * (r + 1.0) * 0.5 + r * flip + 1.0
+        let step = r + 2.0 - flip
+        let sum = 0.0f64
+        for column in 0..from_.len() {
+            sum += from_[column] / under
+            under += step
+            step += 1.0
+        }
+        into[row] = sum
+        r += 1.0
+    }
+}
+
+fn spectral(rounds: u64) -> f64 {
+    let u = Vec.filled<f64>(2000, 1.0)
+    let v = Vec.filled<f64>(2000, 0.0)
+    let t = Vec.filled<f64>(2000, 0.0)
+    for _ in 0..rounds {
+        product(mut t, u, 1.0)
+        product(mut v, t, 0.0)
+        product(mut t, v, 1.0)
+        product(mut u, t, 0.0)
+    }
+    let uv = 0.0f64
+    let vv = 0.0f64
+    for index in 0..2000u64 {
+        uv += u[index] * v[index]
+        vv += v[index] * v[index]
+    }
+    uv / vv
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let size = std.num.parse_u64(std.os.args()[0])?
+        let r = spectral(size)
+        std.sys.Stdio.write_out("$r\n")?
+        0
+    } catch { _ => 2 }
+}

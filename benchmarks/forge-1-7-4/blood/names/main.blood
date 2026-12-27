@@ -1,0 +1,24 @@
+namespace names
+
+fn run(rounds: u64) -> u64 {
+    let seen = Map.new<str, u64>()
+    let seed: u64 = 42
+    for _ in 0..rounds {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let number = seed / 8 % 50000
+        let key = "$number"
+        let times = seen.lookup(key) ?? 0
+        seen.insert(key, times + 1)
+    }
+    let last = seen.lookup("77") ?? 0
+    seen.len() * 1000 + last
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let size = std.num.parse_u64(std.os.args()[0])?
+        let r = run(size)
+        std.sys.Stdio.write_out("$r\n")?
+        0
+    } catch { _ => 2 }
+}
