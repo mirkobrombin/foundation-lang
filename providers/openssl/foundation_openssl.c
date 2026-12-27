@@ -102,7 +102,7 @@ static int foundation_openssl_deadline_remaining(uint64_t deadline, int64_t *res
 
 static void foundation_openssl_resolver_release(foundation_openssl_resolver *resolver) {
     if (resolver == NULL || atomic_fetch_sub_explicit(&resolver->references, 1, memory_order_acq_rel) != 1) return;
-    freeaddrinfo(resolver->addresses);
+    if (resolver->addresses != NULL) freeaddrinfo(resolver->addresses);
     OPENSSL_free(resolver->name);
     OPENSSL_free(resolver);
 }
@@ -1809,7 +1809,7 @@ static int32_t foundation_openssl_server_open_with_protocol(
     socket_fd = FOUNDATION_OPENSSL_INVALID_SOCKET;
     status = FOUNDATION_OPENSSL_OK;
 cleanup:
-    freeaddrinfo(addresses);
+    if (addresses != NULL) freeaddrinfo(addresses);
     OPENSSL_free(host);
     if (server != NULL) {
         foundation_openssl_server_certificates_free(server->certificates);
