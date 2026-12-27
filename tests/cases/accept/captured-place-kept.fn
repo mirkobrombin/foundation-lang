@@ -1,0 +1,66 @@
+import std.format
+
+struct Page { names own [2]String }
+
+struct Book { page own Page marks i32 }
+
+fn long(name String) String { name + " and so on, too long to be stored in place" }
+
+fn page(name String) own Page { own Page { names = own [long(name), long("two")] } }
+
+fn apply(act fn() void) void { act() }
+
+// The closure edits a binding that the payload does not read.
+fn beside(&slot Option<String>) i32 {
+    var turns = 0
+    match slot {
+        Some(word): {
+            apply(fn() void capture(&turns) { turns += 1 })
+            print(word)
+        }
+        None: { turns = 9 }
+    }
+    turns
+}
+
+// The payload is read for the last time before the closure clears its place.
+fn before(&slot Option<String>) void {
+    match slot {
+        Some(word): {
+            print(word)
+            apply(fn() void capture(&slot) { slot = .None })
+        }
+        None: print("none")
+    }
+}
+
+// The loops edit elements, and the index reads the sequence that holds them.
+fn elements(&names [String], flag bool) void {
+    print(names[if flag {
+        for &name in names { name = long("new") }
+        1
+    } else { 0 }])
+}
+
+fn others(&book Book, &names [String], flag bool) void {
+    print(book.page.names[if flag {
+        for &name in names { name = long("more") }
+        for turn in range(0, 3, 1) { book.marks += turn }
+        0
+    } else { 1 }])
+}
+
+fn main() i32 {
+    var slot Option<String> = .Some(long("one"))
+    print(format.I32(beside(&slot)))
+    before(&slot)
+    before(&slot)
+    print(format.I32(beside(&slot)))
+    var names = [long("three"), long("four")]
+    elements(&names, true)
+    var book = Book { page = page("five") marks = 0 }
+    others(&book, &names, true)
+    print(names[0])
+    print(format.I32(book.marks))
+    0
+}

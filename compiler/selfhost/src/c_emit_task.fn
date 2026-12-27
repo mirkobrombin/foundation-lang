@@ -773,6 +773,8 @@ fn cEmitSelect(
     depth u64
 ) void {
     var selection = input
+    // A later case or the time limit can still leave with the messages before it.
+    const mark = state.construction.mark()
     var index u64 = 0
     while index < selection.operations.len() {
         const arm = cSelectOperationAt(&selection, index)
@@ -793,6 +795,13 @@ fn cEmitSelect(
                             emitted.value, depth)
                         cActivateLocal(&builder, &program,
                             &function, &state, storage, depth)
+                        if cTypeRequiresDrop(&program, &storageType) {
+                            state.construction.remember($firPendingField {
+                                expression = expression
+                                address = cLocalValue(&function, storage, true)
+                                active = cLocalActive(storage)
+                            })
+                        }
                         cEmitCleanups(&builder, &program, &state, &emitted, depth)
                     }
                 }
@@ -823,6 +832,7 @@ fn cEmitSelect(
             }
         }
     }
+    state.construction.complete(mark)
     const now = cNextTemporary(&state)
     if hasTimeout {
         cWrite(&builder, cIndent(depth) +
@@ -918,6 +928,7 @@ fn cEmitSelect(
         &state, selection.errorBlock, depth + 1)
     cWrite(&builder, cIndent(depth) + "} else {\n")
     cWrite(&builder, cIndent(depth + 1) + "switch (" + selected + ") {\n")
+    const labelled = replace state.labelled with true
     index = 0
     while index < selection.operations.len() {
         const arm = cSelectOperationAt(&selection, index)
@@ -946,6 +957,7 @@ fn cEmitSelect(
         cWrite(&builder, cIndent(depth + 1) + "}\n")
         index += 1
     }
+    state.labelled = labelled
     cWrite(&builder, cIndent(depth + 1) + "default:\n")
     cWrite(&builder, cIndent(depth + 2) +
         "fdn_panic_cstr(\"invalid select branch\");\n")

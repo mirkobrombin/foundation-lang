@@ -1,0 +1,96 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+}
+
+contract Runner {
+    fn run(self, $work fn(i32) i32, n i32) i32
+}
+
+struct Now implements Runner {
+    more i32
+
+    fn run(self, $work fn(i32) i32, n i32) i32 { work(n) + self.more }
+}
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn pick(found bool) Option<i32> { if found {.Some(1) } else {.None } }
+
+fn run($work fn(i32) i32, n i32) i32 { work(n) }
+
+task leaf($given Guard, n i32) i32 {
+    print("leaf " + given.name)
+    n
+}
+
+task call($work fn(i32) i32, n i32) i32 { work(n) }
+
+fn finish($job Task<i32>, n i32) i32 {
+    const found = $job.wait()
+    found + n
+}
+
+fn close($sender Sender<Guard>, $receiver Receiver<Guard>, n i32) i32 {
+    discard sender
+    print("closing")
+    discard receiver
+    n
+}
+
+fn direct(found bool) i32 {
+    const mark = guard("closure")
+    run(fn(n i32) i32 capture($mark) { print(mark.name) n }, match pick(found) {
+        Some(n): n
+        None: { return 40 }
+    })
+}
+
+fn indirect(runner Runner, found bool) i32 {
+    const mark = guard("contract closure")
+    runner.run(fn(n i32) i32 capture($mark) { print(mark.name) n }, match pick(found) {
+        Some(n): n
+        None: { return 41 }
+    })
+}
+
+fn job(found bool) i32 {
+    finish(spawn leaf(guard("task"), 5), match pick(found) { Some(n): n None: { return 42 } })
+}
+
+task ends(found bool) i32 {
+    const Channel { sender receiver } = channel<Guard>(1)
+    const sent = sender.send(guard("message"))
+    discard sent
+    const count = close($sender, $receiver, match pick(found) { Some(n): n None: { return 43 } })
+    count
+}
+
+fn start(found bool) i32 {
+    const mark = guard("spawned closure")
+    const work = spawn call(fn(n i32) i32 capture($mark) { print(mark.name) n }, match pick(found) {
+        Some(n): n
+        None: { return 44 }
+    })
+    const count = $work.wait()
+    count
+}
+
+fn show(found bool) void {
+    print(format.I32(direct(found)))
+    print(format.I32(indirect(Now { more = 1 }, found)))
+    print(format.I32(job(found)))
+    const work = spawn ends(found)
+    const count = $work.wait()
+    print(format.I32(count))
+    print(format.I32(start(found)))
+}
+
+fn main() i32 {
+    show(false)
+    show(true)
+    0
+}

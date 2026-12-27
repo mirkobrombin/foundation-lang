@@ -1,0 +1,111 @@
+struct Page { names own [2]String }
+
+struct Book { page own Page }
+
+struct Feed {
+    page own Page
+    left i32
+
+    fn Next(&self) Option<i32> {
+        if self.left == 0 { return .None }
+        self.left -= 1
+        self.page = page("next")
+        .Some(self.left)
+    }
+}
+
+fn page(name String) own Page { own Page { names = own [name + ".", "two"] } }
+
+fn apply(act fn() String) String { act() }
+
+fn at(act fn() usize) usize { act() }
+
+fn both(first String, second String) void {
+    print(first)
+    print(second)
+}
+
+fn late(&slot Option<String>) void {
+    match slot {
+        Some(word): {
+            print(apply(fn() String capture(&slot) {
+                slot = .None
+                "other"
+            }))
+            print(word)
+        }
+        None: {}
+    }
+}
+
+fn kept(&slot Option<String>) void {
+    match slot {
+        Some(word): {
+            const turn = fn() String capture(&slot) {
+                slot = .None
+                "other"
+            }
+            print(word)
+            print(turn())
+        }
+        None: {}
+    }
+}
+
+fn argument(&slot Option<String>) void {
+    match slot {
+        Some(word): both(word, apply(fn() String capture(&slot) {
+            slot = .None
+            "other"
+        }))
+        None: {}
+    }
+}
+
+fn indexed(&book Book) void {
+    print(book.page.names[at(fn() usize capture(&book) {
+        book.page = page("new")
+        0
+    })])
+}
+
+fn looped(&books [Book], flag bool) void {
+    print(books[0].page.names[if flag {
+        for &book in books { book.page = page("new") }
+        0
+    } else { 1 }])
+}
+
+fn stepped(&feed Feed, flag bool) void {
+    print(feed.page.names[if flag {
+        for left in feed { discard left }
+        0
+    } else { 1 }])
+}
+
+fn turned(&slot Option<String>) void {
+    var turns = 0
+    match slot {
+        Some(word): {
+            print(word)
+            while turns < 2 {
+                print(apply(fn() String capture(&slot) {
+                    slot = .None
+                    "other"
+                }))
+                turns += 1
+            }
+        }
+        None: {}
+    }
+}
+
+// The loop inside is the one mistake, so the use after it is no second one.
+fn nested(&books [Book]) void {
+    for book in books {
+        for &other in books { other.page = page("new") }
+        print(book.page.names[0])
+    }
+}
+
+fn main() i32 { 0 }

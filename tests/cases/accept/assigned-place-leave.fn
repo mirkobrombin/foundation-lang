@@ -1,0 +1,155 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+}
+
+@layout(c)
+@packed
+struct Tight { mark u8 value i32 }
+
+@layout(c)
+struct Flags { @bits(3) mode u32 @bits(6) level i32 }
+
+struct Table {
+    rows [3]i32
+    far own [3]i32
+    names own [2]String
+    tight [2]Tight
+    flags [2]Flags
+}
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn at(held Guard, index usize) usize { index }
+
+fn table() Table {
+    Table {
+        rows = [1, 2, 3]
+        far = own [4, 5, 6]
+        names = own ["seven", "eight"]
+        tight = [Tight { mark = 1 value = 9 }, Tight { mark = 2 value = 10 }]
+        flags = [Flags { mode = 1 level = 12 }, Flags { mode = 2 level = 13 }]
+    }
+}
+
+// The value leaves while the index of the place still holds a guard.
+fn number(stop bool, way i32) i32 {
+    var kept = table()
+    if way == 0 {
+        kept.rows[at(guard("near"), 1)] = if stop {
+            if stop return 40
+            0
+        } else { 7 }
+        return kept.rows[1]
+    }
+    if way == 1 {
+        kept.far[at(guard("far"), 1)] = if stop {
+            if stop return 41
+            0
+        } else { 8 }
+        return kept.far[1]
+    }
+    if way == 2 {
+        kept.rows[at(guard("sum"), 2)] += if stop {
+            if stop return 42
+            0
+        } else { 9 }
+        return kept.rows[2]
+    }
+    if way == 3 {
+        kept.tight[at(guard("packed"), 1)].value = if stop {
+            if stop return 43
+            0
+        } else { 11 }
+        return kept.tight[1].value
+    }
+    kept.flags[at(guard("bits"), 1)].level = if stop {
+        if stop return 44
+        0
+    } else { 14 }
+    kept.flags[1].level
+}
+
+fn found(way i32) Option<i32> { if way % 2 == 0 {.Some(50 + way) } else {.None } }
+
+// The value never arrives at its place.
+fn never(way i32) i32 {
+    var kept = table()
+    if way == 0 {
+        kept.rows[at(guard("lost"), 1)] = match found(way) {
+            Some(early): { return early }
+            None: { return 60 }
+        }
+    }
+    if way == 1 {
+        kept.far[at(guard("lost sum"), 1)] += match found(way) {
+            Some(early): { return early }
+            None: { return 61 }
+        }
+    }
+    if way == 2 {
+        kept.tight[at(guard("lost packed"), 1)].value = match found(way) {
+            Some(early): { return early }
+            None: { return 62 }
+        }
+    }
+    kept.flags[at(guard("lost bits"), 1)].level = match found(way) {
+        Some(early): { return early }
+        None: { return 63 }
+    }
+    0
+}
+
+fn word(stop bool, joined bool) String {
+    var kept = table()
+    if joined {
+        kept.names[at(guard("joined"), 1)] += if stop {
+            if stop return "left joined"
+            "never"
+        } else { " more" }
+        return "" + kept.names[1]
+    }
+    kept.names[at(guard("word"), 0)] = if stop {
+        if stop return "left word"
+        "never"
+    } else { "stayed" }
+    "" + kept.names[0]
+}
+
+fn looped() i32 {
+    var kept = table()
+    var turn = 0
+    while turn < 4 {
+        turn += 1
+        kept.rows[at(guard("turn " + format.I32(turn)), 0)] = if turn > 1 {
+            if turn == 2 continue
+            if turn == 4 break
+            turn
+        } else { 50 }
+        print(format.I32(kept.rows[0]))
+    }
+    kept.rows[0]
+}
+
+fn main() i32 {
+    var way = 0
+    while way < 5 {
+        print(format.I32(number(true, way)))
+        print(format.I32(number(false, way)))
+        way += 1
+    }
+    way = 0
+    while way < 4 {
+        print(format.I32(never(way)))
+        way += 1
+    }
+    print(word(true, false))
+    print(word(false, false))
+    print(word(true, true))
+    print(word(false, true))
+    print(format.I32(looped()))
+    0
+}

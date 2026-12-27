@@ -1,0 +1,72 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn text(self) String { self.name + "!" }
+}
+
+contract Taker {
+    fn take(self, $given own Guard, read String, n i32) i32
+}
+
+struct Hand implements Taker {
+    mark Guard
+
+    fn take(self, $given own Guard, read String, n i32) i32 {
+        print(self.mark.name + " takes " + given.name + read)
+        n
+    }
+}
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn hand(name String) own Taker { own Hand { mark = guard(name) } }
+
+fn taken($given own Guard, read String, n i32) i32 {
+    print("taken " + given.name + read)
+    n
+}
+
+fn fail(reason String) never { panic(reason) }
+
+fn pick(found bool) Option<String> { if found {.Some("reason") } else {.None } }
+
+// The call never starts, and the panic is left before it has its text.
+fn leave(found bool, way i32) i32 {
+    const work fn($own Guard, String, i32) i32 = taken
+    if way == 0 {
+        return taken($own guard("direct"), guard("read").text(), panic(match pick(found) {
+            Some(reason): reason
+            None: { return 40 }
+        }))
+    }
+    if way == 1 {
+        return taken($own guard("failing"), guard("read").text(), fail(match pick(found) {
+            Some(reason): reason
+            None: { return 41 }
+        }))
+    }
+    if way == 2 {
+        return hand("new").take($own guard("given"), guard("read").text(), panic(match pick(found) {
+            Some(reason): reason
+            None: { return 42 }
+        }))
+    }
+    work($own guard("value"), guard("read").text(), panic(match pick(found) {
+        Some(reason): reason
+        None: { return 43 }
+    }))
+}
+
+fn main() i32 {
+    var way = 0
+    while way < 4 {
+        const left = leave(false, way)
+        print(format.I32(left))
+        way += 1
+    }
+    0
+}

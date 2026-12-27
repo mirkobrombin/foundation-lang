@@ -234,9 +234,8 @@ fn llvmEmitMatchGuard(
     &arm firMatchArm,
     &payloadType semanticType,
     payload String,
-    subject u64,
-    sourceAddress String,
-    borrowed bool,
+    matched u64,
+    &subject llvmMatchSubject,
     following String
 ) bool {
     match arm.guardBinding {
@@ -249,9 +248,8 @@ fn llvmEmitMatchGuard(
     match arm.guard {
         None: {}
         Some(guardExpression): {
-            const skip = borrowed || state.taskPoll
             const mark = state.construction.guardSubject(
-                subject, sourceAddress, 0, skip)
+                matched, subject.address, subject.active, subject.borrowed)
             var guard = llvmEmitExpression(&builder, &module, &program,
                 &function, &state, guardExpression)
             state.construction.complete(mark)
@@ -271,11 +269,24 @@ fn llvmMaterializeSubject(
     &builder text.Builder,
     &module llvmModuleEmission,
     &program firProgram,
+    &function firFunction,
     &state llvmFunctionEmission,
     &source llvmEmittedValue,
     &sourceType semanticType,
+    storage Option<u64>,
     borrowed bool
 ) String {
+    match storage {
+        None: {}
+        Some(local): {
+            const kept = llvmEnsureValue(&program, &builder, &state, &source)
+            const place = llvmLocal(&state, local)
+            llvmStore(&program, &builder, &state, &sourceType, kept, place)
+            llvmActivateLocal(&builder, &program, &function, &state, local)
+            if !borrowed { llvmEmitCleanups(&builder, &module, &program, &state, &source) }
+            return place
+        }
+    }
     if borrowed || source.cleanups.len() == 0 {
         return llvmMatchSourceAddress(&program, &builder, &state, &source, &sourceType)
     }
@@ -285,6 +296,77 @@ fn llvmMaterializeSubject(
     llvmStore(&program, &builder, &state, &sourceType, value, address)
     llvmEmitCleanups(&builder, &module, &program, &state, &source)
     address
+}
+
+/// The subject of a match. A guard can wait, and a wait leaves no value from before it, so a
+/// subject that is kept in the frame opens again after a guard.
+struct llvmMatchSubject {
+    place String
+    active String
+    kept bool
+    borrowed bool
+    address String = ""
+    tag String = ""
+}
+
+fn llvmOpenSubject(
+    &program firProgram,
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    &sourceType semanticType,
+    &enumType semanticType,
+    &subject llvmMatchSubject
+) void {
+    subject.address = if subject.kept && subject.borrowed {
+        llvmLoad(&program, &builder, &state, &sourceType, subject.place)
+    } else { text.Copy(subject.place) }
+    const tagAddress = llvmEnumTagAddress(
+        &program,
+        &builder, &state, subject.address, &enumType)
+    var tagType = i32SemanticType()
+    subject.tag = llvmLoad(&program, &builder, &state, &tagType, tagAddress)
+}
+
+fn llvmReopenSubject(
+    &program firProgram,
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    &sourceType semanticType,
+    &enumType semanticType,
+    &subject llvmMatchSubject
+) void {
+    if !subject.kept return
+    llvmOpenSubject(&program, &builder, &state, &sourceType, &enumType, &subject)
+}
+
+/// The arm takes the subject from here on. The result is where its payload lies now.
+fn llvmTakeSubject(
+    &program firProgram,
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    &sourceType semanticType,
+    &enumType semanticType,
+    &subject llvmMatchSubject,
+    variant u64,
+    payload String
+) String {
+    if subject.active != "" {
+        var boolean = boolSemanticType()
+        llvmStore(&program, &builder, &state, &boolean, "0", subject.active)
+    }
+    if !subject.kept || payload == "" return text.Copy(payload)
+    llvmOpenSubject(&program, &builder, &state, &sourceType, &enumType, &subject)
+    llvmEnumPayloadAddress(&program, &builder, &state, subject.address, &enumType, variant)
+}
+
+fn llvmSubjectActive(&state llvmFunctionEmission, storage Option<u64>) String {
+    match storage {
+        None: ""
+        Some(local): match llvmActiveLocal(&state, local) {
+            None: ""
+            Some(active): active
+        }
+    }
 }
 
 /// Cleanup can split the arm. Record the predecessor that actually branches.
@@ -313,14 +395,15 @@ fn llvmEmitMatchExpression(
     if source.diverges return source
     var sourceType = llvmExpressionTypeAt(&function, matchValue.value)
     const borrowed = sourceType.kind == .View || sourceType.kind == .Edit
-    const sourceAddress = llvmMaterializeSubject(&builder, &module, &program,
-        &state, &source, &sourceType, borrowed)
+    var subject = llvmMatchSubject {
+        place = llvmMaterializeSubject(&builder, &module, &program, &function,
+            &state, &source, &sourceType, matchValue.valueStorage, borrowed)
+        active = llvmSubjectActive(&state, matchValue.valueStorage)
+        kept = monomorphU64Present(matchValue.valueStorage)
+        borrowed = borrowed
+    }
     var enumType = copySemanticType(&matchValue.type)
-    const tagAddress = llvmEnumTagAddress(
-        &program,
-        &builder, &state, sourceAddress, &enumType)
-    var tagType = i32SemanticType()
-    const tag = llvmLoad(&program, &builder, &state, &tagType, tagAddress)
+    llvmOpenSubject(&program, &builder, &state, &sourceType, &enumType, &subject)
     var resultAddress = ""
     var incoming = text.NewBuilder()
     var reaches = false
@@ -339,6 +422,7 @@ fn llvmEmitMatchExpression(
         const routed = firMatchRoute(&function, &matchValue.arms, &armIndex) else { break }
         var arm = routed
         llvmBlock(&builder, &state, nextBlock)
+        llvmReopenSubject(&program, &builder, &state, &sourceType, &enumType, &subject)
         const bodyBlock = llvmNextBlock(&state, "match.arm.body")
         const following = llvmNextBlock(&state, "match.arm.check")
         if arm.wildcard {
@@ -346,7 +430,7 @@ fn llvmEmitMatchExpression(
         } else {
             const selected = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, selected + " = icmp eq i32 " +
-                tag + ", " + format.U64(arm.variant))
+                subject.tag + ", " + format.U64(arm.variant))
             llvmConditionalBranch(
                 &builder, &state, selected, bodyBlock, following)
         }
@@ -360,7 +444,7 @@ fn llvmEmitMatchExpression(
         var payload = ""
         if !arm.wildcard && payloadType.kind != .Invalid {
             payload = llvmEnumPayloadAddress(&program, &builder, &state,
-                sourceAddress, &enumType, arm.variant)
+                subject.address, &enumType, arm.variant)
         }
         match arm.pattern {
             None: {}
@@ -384,10 +468,12 @@ fn llvmEmitMatchExpression(
             }
         }
         if !llvmEmitMatchGuard(&builder, &module, &program, &function, &state,
-            &arm, &payloadType, payload, matchValue.value, sourceAddress, borrowed, following) {
+            &arm, &payloadType, payload, matchValue.value, &subject, following) {
             nextBlock = following
             continue
         }
+        payload = llvmTakeSubject(&program, &builder, &state,
+            &sourceType, &enumType, &subject, arm.variant, payload)
         const movedPayload = match arm.binding {
             None: false
             Some(local): llvmEmitMatchBinding(&builder, &program, &function,
@@ -397,7 +483,7 @@ fn llvmEmitMatchExpression(
             None: {}
             Some(storage): {
                 const value = llvmLoad(
-                    &program, &builder, &state, &sourceType, sourceAddress)
+                    &program, &builder, &state, &sourceType, subject.address)
                 const address = llvmLocal(&state, storage)
                 llvmStore(&program, &builder, &state, &sourceType, value, address)
                 llvmActivateLocal(&builder, &program, &function, &state, storage)
@@ -412,7 +498,7 @@ fn llvmEmitMatchExpression(
         if firDropMatchSource(
             arm.valueStorage, arm.wildcard, movedPayload, &program, &payloadType) {
             llvmEmitDropAddress(&builder, &module, &program,
-                &state, &sourceType, sourceAddress)
+                &state, &sourceType, subject.address)
         }
         if scalar {
             llvmMatchIncoming(&incoming, argument, state.currentBlock, reaches)

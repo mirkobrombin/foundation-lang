@@ -129,7 +129,8 @@ fn irTableAddress(&b irBuilder, surface u64, record u64, origin u64) irValue {
 }
 
 /// Evaluate the object of a method call. A method that takes its receiver
-/// leaves an empty object, which ends after the call.
+/// leaves an empty object, which ends after the call. The object stays in its
+/// block until the call begins, since a later argument can leave.
 fn irReceiver(
     &b irBuilder,
     &machine nativeMachine,
@@ -140,7 +141,7 @@ fn irReceiver(
 ) Option<irPassed> {
     const method = nativeSelectedMethod(&machine, &call) else { return .None }
     const first = irAllocatePair(&b)
-    const passed = irPassed {
+    var passed = irPassed {
         argument = .Fields(first)
         compound = true
         shape = irPairShape(&program)
@@ -150,9 +151,8 @@ fn irReceiver(
         const owner = nativeContractOwner(&type) else { return .None }
         if owner != call.contractID return .None
         const slot = irOwedValue(&b, &machine, &program, &function, id) else { return .None }
-        const block = b.hold(irLoad(&b, slot, .U64))
-        irReadContract(&b, block, first)
-        irStore(&b, irBehind(block), 8, irValue {})
+        passed.block = b.hold(irLoad(&b, slot, .U64))
+        irReadContract(&b, passed.block, first)
         return .Some(passed)
     }
     const read = irContractFields(&b, &machine, &program, &function, id, first) else {
@@ -175,10 +175,12 @@ fn irCallContract(
 ) Option<irValue> {
     const method = nativeSelectedMethod(&machine, &call) else { return .None }
     if method.count != given.len() return .None
-    const first = match irReadPassed(&given, 0).argument {
+    const receiver = irReadPassed(&given, 0)
+    const first = match receiver.argument {
         Fields(found): found
         _: { return .None }
     }
+    if method.consumes { irStore(&b, irBehind(receiver.block), 8, irValue {}) }
     var types = nativeMethodTypes(&program, call.contractID, call.method)
     var values = newArena<irPassed>()
     var i u64 = 1

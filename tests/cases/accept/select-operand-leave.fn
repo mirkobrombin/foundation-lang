@@ -1,0 +1,83 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+}
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn pick(found bool) Option<u64> { if found {.Some(1000000000) } else {.None } }
+
+task cases(found bool) i32 {
+    const Channel { sender as left receiver as leftEnd } = channel<Guard>(1)
+    const Channel { sender as right receiver as rightEnd } = channel<Guard>(1)
+    select {
+        left.send(guard("first")): print("first sent")
+        right.send(match pick(found) { Some(n): guard("second") None: { return 40 } }): {
+            print("second sent")
+        }
+        else error: {
+            discard error
+            return 1
+        }
+    }
+    discard leftEnd
+    discard rightEnd
+    0
+}
+
+task limit(found bool) i32 {
+    const Channel { sender receiver } = channel<Guard>(1)
+    select {
+        sender.send(guard("message")): print("message sent")
+        timeout match pick(found) { Some(n): n None: { return 41 } }: { print("late") }
+        else error: {
+            discard error
+            return 1
+        }
+    }
+    discard receiver
+    0
+}
+
+task turns(found bool) i32 {
+    const Channel { sender receiver } = channel<Guard>(2)
+    var turn = 0
+    while turn < 2 {
+        turn += 1
+        select {
+            sender.send(guard("turn")): print("turn sent")
+            timeout match pick(found) { Some(n): n None: { continue } }: { print("late") }
+            else error: {
+                discard error
+                return 1
+            }
+        }
+    }
+    discard receiver
+    turn
+}
+
+fn main() i32 {
+    const job1 = spawn cases(false)
+    const answer1 = $job1.wait()
+    print(format.I32(answer1))
+    const job2 = spawn cases(true)
+    const answer2 = $job2.wait()
+    print(format.I32(answer2))
+    const job3 = spawn limit(false)
+    const answer3 = $job3.wait()
+    print(format.I32(answer3))
+    const job4 = spawn limit(true)
+    const answer4 = $job4.wait()
+    print(format.I32(answer4))
+    const job5 = spawn turns(false)
+    const answer5 = $job5.wait()
+    print(format.I32(answer5))
+    const job6 = spawn turns(true)
+    const answer6 = $job6.wait()
+    print(format.I32(answer6))
+    0
+}

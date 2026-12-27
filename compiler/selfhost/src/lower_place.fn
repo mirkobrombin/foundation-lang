@@ -56,7 +56,7 @@ fn firPlanLatePlace(
 ) firLatePlace {
     if firExpressionTypeKind(&function, assignment.value) == .Never return firLatePlace {}
     if firPlaceLeaves(&function, assignment.target) return firLatePlace {}
-    if firSuspendsSince(&function, assignment.target, firstStatement) {
+    if firSuspendsSince(&function, assignment.target + 1, firstStatement) {
         return firLatePlace { late = true suspends = true }
     }
     const last = function.expressions.len() - 1
@@ -66,9 +66,9 @@ fn firPlanLatePlace(
     }
 }
 
-fn firSuspendsSince(&function firFunction, expression u64, firstStatement u64) bool {
+fn firSuspendsSince(&function firFunction, firstExpression u64, firstStatement u64) bool {
     if !function.taskFunction return false
-    var id = expression + 1
+    var id = firstExpression
     while id < function.expressions.len() {
         if firExpressionSuspends(firExpressionAt(&function, id)) return true
         id += 1

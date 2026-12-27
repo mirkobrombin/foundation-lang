@@ -737,6 +737,10 @@ fn irLoop(
         if !irBlockBody(&b, &machine, &program, &function, loop.body, .None, .Nothing) return false
         b.jump(latch)
     }
+    // A jump in the condition belongs to the loop around this one.
+    b.next = outerNext
+    b.stop = outerStop
+    b.fence = outerFence
     b.begin(latch)
     if b.open {
         if !irTest(&b, &machine, &program, &function, loop.condition, body, after) return false
@@ -744,9 +748,6 @@ fn irLoop(
     b.loop = outer
     b.begin(after)
     b.jump(exit)
-    b.next = outerNext
-    b.stop = outerStop
-    b.fence = outerFence
     b.begin(exit)
     true
 }

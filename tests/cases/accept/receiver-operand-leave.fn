@@ -1,0 +1,85 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+}
+
+contract Shows {
+    fn alone($self, n i32) i32
+    fn both($self, read Guard, $given Guard, n i32) i32
+}
+
+struct Shower implements Shows {
+    mark Guard
+
+    fn alone($self, n i32) i32 {
+        print("alone " + self.mark.name)
+        n
+    }
+
+    fn both($self, read Guard, $given Guard, n i32) i32 {
+        print(self.mark.name + " with " + read.name + " and " + given.name)
+        n
+    }
+}
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn shower(name String) own Shows { own Shower { mark = guard(name) } }
+
+fn pick(found bool) Option<i32> { if found {.Some(1) } else {.None } }
+
+fn leave(found bool, way i32) i32 {
+    if way == 0 {
+        const shown = shower("owner")
+        return shown.alone(match pick(found) { Some(n): n None: { return 40 } })
+    }
+    if way == 1 {
+        const shown = shower("owner")
+        return shown.both(guard("read"), guard("given"), match pick(found) {
+            Some(n): n
+            None: { return 41 }
+        })
+    }
+    var turn = 0
+    while turn < 2 {
+        turn += 1
+        const shown = shower("turn")
+        const count = shown.alone(match pick(found) { Some(n): n None: { continue } })
+        print(format.I32(count))
+    }
+    turn
+}
+
+task leaf(n i32) i32 { n }
+
+task inside(found bool) i32 {
+    const shown = shower("task")
+    const job = spawn leaf(3)
+    const three = $job.wait()
+    const count = shown.both(guard("read"), guard("given"), match pick(found) {
+        Some(n): n
+        None: { return 40 + three }
+    })
+    count + three
+}
+
+fn main() i32 {
+    var way = 0
+    while way < 3 {
+        const left = leave(false, way)
+        print(format.I32(left))
+        const stayed = leave(true, way)
+        print(format.I32(stayed))
+        way += 1
+    }
+    const first = spawn inside(false)
+    const left = $first.wait()
+    print(format.I32(left))
+    const second = spawn inside(true)
+    const stayed = $second.wait()
+    print(format.I32(stayed))
+    0
+}

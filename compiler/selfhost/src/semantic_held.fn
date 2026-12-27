@@ -14,6 +14,10 @@ struct semanticHeldPlace {
     // An indexed place has no binding, only its root. This says that the index ended it.
     indexed bool = false
     ended bool = false
+    // A guard must leave the place as it is, so this keeps its first edit. An index or an argument
+    // only has to keep the place.
+    guarded bool = false
+    edited Option<sourceSpan> = .None
     // What the root of an indexed place was before its index ran.
     move moveState = .Available
 }
@@ -358,6 +362,49 @@ fn closeSemanticReceiver(&analyzer semanticAnalyzer, opened u64, span sourceSpan
     analyzer.state.heldPlaces.truncate(opened)
 }
 
+/// Opens the value of a match while a guard runs. The arm reads its payload after the guard.
+fn openSemanticGuard(&analyzer semanticAnalyzer, &source program, value u64) u64 {
+    const opened = openSemanticIndex(&analyzer, &source, value)
+    var index = opened
+    while index < analyzer.state.heldPlaces.len() {
+        var place = match analyzer.state.heldPlaces.take(index) {
+            None: panic("held place slot is empty")
+            Some(place): place
+        }
+        place.guarded = true
+        analyzer.state.heldPlaces.restore(index, $place)
+        index += 1
+    }
+    opened
+}
+
+/// Reports where the guard edits that value, unless the guard has an error already.
+fn closeSemanticGuard(&analyzer semanticAnalyzer, opened u64, failed bool) void {
+    var reported = failed
+    var index = opened
+    while index < analyzer.state.heldPlaces.len() {
+        const place = match analyzer.state.heldPlaces.take(index) {
+            None: panic("held place slot is empty")
+            Some(place): place
+        }
+        const root = place.local
+        const edited = place.edited
+        analyzer.state.heldPlaces.restore(index, $place)
+        index += 1
+        const span = edited else { continue }
+        if !reported {
+            analyzer.diagnostics.reportError(
+                "FDN2073",
+                "match guard cannot edit the value that its match reads in " +
+                semanticLocalName(&analyzer, root),
+                span
+            )
+        }
+        reported = true
+    }
+    analyzer.state.heldPlaces.truncate(opened)
+}
+
 /// Ends the bindings that read a place which gets another value.
 fn endSemanticPlace(
     &analyzer semanticAnalyzer,
@@ -366,18 +413,52 @@ fn endSemanticPlace(
     &type semanticType,
     span sourceSpan
 ) void {
+    endSemanticPlaces(&analyzer, &source, target, "", &type, span)
+}
+
+/// The suffix leads from the target to the places that get another value.
+fn endSemanticPlaces(
+    &analyzer semanticAnalyzer,
+    &source program,
+    target u64,
+    suffix String,
+    &type semanticType,
+    span sourceSpan
+) void {
     if analyzer.state.heldPlaces.len() == 0 return
     var paths = semanticPlacePaths(&analyzer, &source, target)
+    const releases = semanticEditReleases(&analyzer, &source, &type)
+    var index u64 = 0
+    while index < paths.len() {
+        const path = semanticPlacePathAt(&paths, index).path() + suffix
+        endSemanticPath(&analyzer, path, releases, span)
+        index += 1
+    }
+}
+
+/// A closure that edits a binding may replace all of it whenever it runs.
+fn endSemanticCapture(
+    &analyzer semanticAnalyzer,
+    &source program,
+    local u64,
+    &type semanticType,
+    span sourceSpan
+) void {
+    if analyzer.state.heldPlaces.len() == 0 return
+    const releases = semanticEditReleases(&analyzer, &source, &type)
+    endSemanticPath(&analyzer, format.U64(local) + "/", releases, span)
+}
+
+fn semanticEditReleases(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &type semanticType
+) bool {
     var stored = copySemanticType(&type)
     if (stored.kind == .View || stored.kind == .Edit) && stored.arguments.len() == 1 {
         stored = semanticTypeArgument(&stored, 0)
     }
-    const releases = requiresSemanticDrop(&analyzer, &source, &stored)
-    var index u64 = 0
-    while index < paths.len() {
-        endSemanticPath(&analyzer, semanticPlacePathAt(&paths, index).path(), releases, span)
-        index += 1
-    }
+    requiresSemanticDrop(&analyzer, &source, &stored)
 }
 
 /// A method that edits its receiver may replace all of it.
@@ -411,6 +492,77 @@ fn lendSemanticHeld(&analyzer semanticAnalyzer, local u64) void {
     }
 }
 
+/// Notes the nearest owner that an argument is behind, because its call reads it in place. A
+/// choice can be behind several.
+fn lendSemanticOwner(&analyzer semanticAnalyzer, &source program, argument u64) void {
+    var place = argument
+    while !semanticStorageOwner(&analyzer, place) {
+        const base = semanticPlaceStepAt(&analyzer, &source, place).base else { return }
+        place = base
+    }
+    var paths = semanticPlacePaths(&analyzer, &source, place)
+    var index u64 = 0
+    while index < paths.len() {
+        discard analyzer.state.lentOwners.add(semanticPlacePathAt(&paths, index).path())
+        index += 1
+    }
+}
+
+/// A later argument cannot release the owner that an earlier one is behind.
+fn rejectSemanticLentOwner(
+    &analyzer semanticAnalyzer,
+    &source program,
+    target u64,
+    &type semanticType,
+    span sourceSpan
+) void {
+    if analyzer.state.lentOwners.len() == 0 ||
+        !requiresSemanticDrop(&analyzer, &source, &type) return
+    var paths = semanticPlacePaths(&analyzer, &source, target)
+    var index u64 = 0
+    while index < paths.len() {
+        const place = semanticPlacePathAt(&paths, index)
+        index += 1
+        if !semanticOwnerLent(&analyzer, place.path()) { continue }
+        analyzer.diagnostics.reportError(
+            "FDN2073",
+            "argument cannot replace the owner that an earlier argument is in " +
+            semanticLocalName(&analyzer, place.root),
+            span
+        )
+        return
+    }
+}
+
+fn semanticOwnerLent(&analyzer semanticAnalyzer, path String) bool {
+    var index u64 = 0
+    while index < analyzer.state.lentOwners.len() {
+        const owner = analyzer.state.lentOwners.take(index) else { panic("missing lent owner") }
+        const covered = text.StartsWith(owner, path)
+        analyzer.state.lentOwners.restore(index, $owner)
+        if covered return true
+        index += 1
+    }
+    false
+}
+
+/// The left text of an operation is read when both operands are there, so a binding that only
+/// reads its place is lent until then. The lowering copies every other text that can change. The
+/// result is that binding, if nothing else lends it.
+fn lendSemanticOperand(
+    &analyzer semanticAnalyzer,
+    &source program,
+    operand u64
+) Option<u64> {
+    const local = semanticPlaceRootLocal(&analyzer, &source, operand) else { return .None }
+    const type = semanticLocalType(&analyzer, local)
+    if type.kind == .Edit || semanticLoanAt(&analyzer.state.loanStates, local) != .None {
+        return .None
+    }
+    lendSemanticHeld(&analyzer, local)
+    .Some(local)
+}
+
 fn endSemanticPath(
     &analyzer semanticAnalyzer,
     path String,
@@ -429,6 +581,7 @@ fn endSemanticPath(
         const covered = text.StartsWith(held.path, path)
         const inside = text.StartsWith(path, held.path)
         if indexed && covered && releases { held.ended = true }
+        if held.guarded && covered && !held.edited.IsSome() { held.edited = .Some(span) }
         analyzer.state.heldPlaces.restore(index, $held)
         // A loop reads its elements in place, so only released storage ends the sequence.
         const ended = if sequence { covered && releases } else {

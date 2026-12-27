@@ -1093,6 +1093,7 @@ fn analyzeSemanticExpression(
     const expressionNode { value span } = node
     var type = invalidSemanticType()
     const holds = semanticHoldsOperands(value)
+    const lentOwners = analyzer.state.lentOwners.len()
     if holds { analyzer.state.openOperands += 1 }
     const restored = match value {
         Integer(payload): {
@@ -1256,7 +1257,10 @@ fn analyzeSemanticExpression(
             expressionValue.FunctionValue(current)
         }
     }
-    if holds { analyzer.state.openOperands -= 1 }
+    if holds {
+        analyzer.state.openOperands -= 1
+        analyzer.state.lentOwners.truncate(lentOwners)
+    }
     source.expressions.restore(expression, $own expressionNode {
         value = restored span = span
     })
@@ -1546,8 +1550,16 @@ fn analyzeSemanticBinary(
     }
     const moveCount = analyzer.state.moveStates.len()
     var movesBeforeRight = semanticMovePrefix(&analyzer.state.moveStates, moveCount)
+    var lent Option<u64> = .None
+    if left.kind == .StringValue {
+        lent = lendSemanticOperand(&analyzer, &source, binary.left)
+    }
     var right = analyzeSemanticExpression(
         &analyzer, &source, binary.right, $rightExpected, .Inspect)
+    match lent {
+        None: {}
+        Some(local): setSemanticLoan(&analyzer.state.loanStates, local, .None)
+    }
     if binary.operation == .And || binary.operation == .Or {
         var merged = newMoveTable()
         var local u64 = 0

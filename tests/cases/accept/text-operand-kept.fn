@@ -1,0 +1,64 @@
+import std.format
+
+struct Job { name String count i32 }
+
+fn long(name String) String { name + " and so on, too long to be stored in place" }
+
+fn clear(&slot Option<String>) String {
+    slot = .None
+    long("other")
+}
+
+fn finish(&slot Option<Job>) i32 {
+    slot = .None
+    4
+}
+
+fn turn(&name String) String {
+    name = long("new")
+    long("other")
+}
+
+// The text is ready before the right operand edits the place of its first part.
+fn joined(&slot Option<String>) void {
+    match slot {
+        Some(word): print(word + ", " + clear(&slot))
+        None: print("none")
+    }
+}
+
+fn count(&slot Option<Job>) i32 {
+    match slot {
+        Some(job): job.count + finish(&slot)
+        None: 0
+    }
+}
+
+// An element that the loop can edit is no payload. Its text is copied like that of a binding.
+fn elements(&names [String], flag bool) void {
+    for &name in names { print(name + turn(&name)) }
+    for &name in names {
+        print(name + if flag {
+            name = long("newer")
+            long("other")
+        } else { "y" })
+    }
+}
+
+fn main() i32 {
+    var slot Option<String> = .Some(long("one"))
+    joined(&slot)
+    joined(&slot)
+    var job Option<Job> = .Some(Job { name = long("job") count = 30 })
+    print(format.I32(count(&job)))
+    print(format.I32(count(&job)))
+    var name = long("old")
+    print(name + turn(&name))
+    print(if name == turn(&name) { "same" } else { "other" })
+    var names = [long("first"), long("second")]
+    print(names[1] + turn(&names[1]))
+    print(names[1])
+    elements(&names, true)
+    print(names[0])
+    0
+}

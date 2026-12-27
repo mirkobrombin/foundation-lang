@@ -1,0 +1,105 @@
+struct Page { text String }
+
+struct Book { page own Page names own [2]String }
+
+struct Shelf { book Book }
+
+@layout(c)
+struct Spot { X i32 Y i32 }
+
+struct Room { spot own Spot }
+
+contract Shows { fn both(self, first String, second String) void }
+
+struct Printer implements Shows {
+    n i32
+
+    fn both(self, first String, second String) void { both(first, second) }
+
+    fn pair(self, first String, second String) void { both(first, second) }
+}
+
+extern c fn remember(spot Spot, extra i32) i32 as remember_spot
+
+fn both(first String, second String) void {
+    print(first)
+    print(second)
+}
+
+fn same(text String) String { text + "!" }
+
+fn show(page Page, n i32) void { print(page.text) }
+
+fn page(text String) own Page { own Page { text = text + "." } }
+
+fn text(&book Book, flag bool) void {
+    both(book.page.text, if flag {
+        book.page = page("new")
+        "x"
+    } else { "y" })
+}
+
+fn whole(&book Book, flag bool) void {
+    show(book.page, if flag {
+        book.page = page("new")
+        1
+    } else { 2 })
+}
+
+fn element(&book Book, flag bool) void {
+    both(book.names[0], if flag {
+        book.names = own ["three", "four"]
+        "x"
+    } else { "y" })
+}
+
+fn outer(&shelf Shelf, flag bool) void {
+    both(shelf.book.page.text, if flag {
+        shelf.book = Book { page = page("new") names = own ["one", "two"] }
+        "x"
+    } else { "y" })
+}
+
+fn nested(&book Book, flag bool) void {
+    both(book.page.text, same(if flag {
+        book.page = page("new")
+        "x"
+    } else { "y" }))
+}
+
+fn method(&book Book, printer Printer, flag bool) void {
+    printer.pair(book.page.text, if flag {
+        book.page = page("new")
+        "x"
+    } else { "y" })
+}
+
+fn contracted(&book Book, shows Shows, flag bool) void {
+    shows.both(book.page.text, if flag {
+        book.page = page("new")
+        "x"
+    } else { "y" })
+}
+
+fn value(&book Book, act fn(String, String) void, flag bool) void {
+    act(book.page.text, if flag {
+        book.page = page("new")
+        "x"
+    } else { "y" })
+}
+
+fn native(&room Room, flag bool) i32 {
+    remember(room.spot, if flag {
+        room.spot = own Spot { X = 5 Y = 6 }
+        3
+    } else { 4 })
+}
+
+fn chosen(&a Book, &b Book, first bool, flag bool) void {
+    both((if first { a } else { b }).page.text, if flag {
+        b.page = page("new")
+        "x"
+    } else { "y" })
+}
+
+fn main() i32 { 0 }

@@ -370,6 +370,7 @@ fn semanticMatchBindingType(
 fn analyzeSemanticMatchGuard(
     &analyzer semanticAnalyzer,
     &source program,
+    value u64,
     guard Option<u64>,
     bindingPresent bool,
     bindingName String,
@@ -417,6 +418,8 @@ fn analyzeSemanticMatchGuard(
         &analyzer.state.moveStates, moveCount)
     var boolType = boolSemanticType()
     const guardSpan = semanticExpressionSpan(&source, guardExpression)
+    const errors = analyzer.diagnostics.errors
+    const opened = openSemanticGuard(&analyzer, &source, value)
     var guardType = analyzeSemanticExpression(
         &analyzer,
         &source,
@@ -446,6 +449,8 @@ fn analyzeSemanticMatchGuard(
         }
         index += 1
     }
+    const failed = analyzer.diagnostics.errors != errors
+    closeSemanticGuard(&analyzer, opened, failed)
     restoreSemanticMoves(&analyzer.state.moveStates, &movesBeforeGuard)
     restoreSemanticLoans(&analyzer.state.loanStates, &loansBeforeArms)
     if guardScope {
@@ -575,6 +580,7 @@ fn analyzeSemanticMatch(
             guardBinding = analyzeSemanticMatchGuard(
                 &analyzer,
                 &source,
+                matchValue.value,
                 guardCopy,
                 false,
                 "",
@@ -629,6 +635,7 @@ fn analyzeSemanticMatch(
                     guardBinding = analyzeSemanticMatchGuard(
                         &analyzer,
                         &source,
+                        matchValue.value,
                         guardCopy,
                         false,
                         "",
@@ -651,6 +658,7 @@ fn analyzeSemanticMatch(
                         guardBinding = analyzeSemanticMatchGuard(
                             &analyzer,
                             &source,
+                            matchValue.value,
                             guardCopy,
                             true,
                             bindingName,
@@ -721,6 +729,7 @@ fn analyzeSemanticMatch(
                             guardBinding = analyzeSemanticMatchGuard(
                                 &analyzer,
                                 &source,
+                                matchValue.value,
                                 guardCopy,
                                 false,
                                 "",
@@ -750,6 +759,7 @@ fn analyzeSemanticMatch(
                             guardBinding = analyzeSemanticMatchGuard(
                                 &analyzer,
                                 &source,
+                                matchValue.value,
                                 guardCopy,
                                 false,
                                 "",
@@ -765,6 +775,7 @@ fn analyzeSemanticMatch(
                 guardBinding = analyzeSemanticMatchGuard(
                     &analyzer,
                     &source,
+                    matchValue.value,
                     guardCopy,
                     false,
                     "",

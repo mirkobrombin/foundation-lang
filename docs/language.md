@@ -844,8 +844,9 @@ match every `Ok`, so it is rejected with `FDN2550`. Match the payload in a neste
 An arm may add `if condition` between its pattern and `:`. The condition must be `bool`. A payload
 binding is read-only while its guard runs; the guard cannot consume it or move another outer
 binding. A successful guard selects the arm and only then moves an owned payload into the arm
-binding. A false guard continues with the next arm in source order. Guarded arms never establish
-exhaustiveness because their conditions may be false.
+binding. A false guard continues with the next arm in source order. The guard cannot edit the place
+that the match reads, because the arms read it after the guard; the compiler reports FDN2073.
+Guarded arms never establish exhaustiveness because their conditions may be false.
 
 `_:` is the wildcard pattern. It binds no value and covers every variant not selected by an
 earlier arm. A guarded wildcard remains conditional and does not establish exhaustiveness. An
@@ -976,6 +977,11 @@ The same rules apply to receivers (`self`, `&self`, `$self`) and closure capture
 (`capture(value, &editable, $owned)`). A loan lasts through the call or, for a closure, through the
 closure value's lexical lifetime. A compiler may shorten the lifetime when control-flow proof is
 complete but cannot make a conflicting edit or use-after-transfer valid.
+From the point where it begins, an edit capture counts as an edit of its whole binding, an editable
+loop as an edit of every element, and a loop over an iterator as an edit of the iterator. A match
+payload that reads such a place ends there, and a later use of it reports FDN2075. A loop body runs
+again, so it cannot end a payload from outside the loop (FDN2079). An index cannot replace an owner
+on the way to the sequence that it selects from (FDN2073).
 A borrowed temporary owner remains live through the outer call expression and is destroyed
 immediately after that expression completes.
 
@@ -989,8 +995,16 @@ The receiver of a method follows the same rule. When an argument can replace an 
 receiver is behind, the receiver opens after the arguments. A receiver whose place contains a call
 cannot wait for them, so the compiler reports FDN2073.
 
+An argument that the call reads in place stays lent until the call. A later argument cannot assign
+an owner that the place is behind, because the assignment releases what the call reads; the compiler
+reports FDN2073.
+
 An `if` or a `match` may choose between borrowed places. Its value lends all of them until the
 expression, the loop, or the arm that reads it ends.
+
+The left text of `+`, `==`, or `!=` keeps the value that it has when its operand is evaluated. A
+payload or a read-only loop element is not copied for that, so the right operand cannot edit the
+place that it reads, and the compiler reports FDN2073.
 
 `replace place with value` keeps the existing evaluation and drop contract. Compound assignment
 uses `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, and `>>=`. It takes the same edit loan as ordinary
@@ -1314,7 +1328,9 @@ chooses the first
 ready branch in source order. A timeout branch is eligible only when no operation completed before
 its duration. Literal durations use `seconds`, `milliseconds`, `microseconds`, or `nanoseconds`.
 A dynamic timeout expression has type `u64` and carries nanoseconds. Its value is evaluated once,
-and deadline addition saturates instead of wrapping. Source-order priority is deterministic; fair
+after the operands of every operation, and deadline addition saturates instead of wrapping. The
+`select` reads the channel ends of its operations last, so neither the message of a later operation
+nor the timeout can take or replace one of them. Source-order priority is deterministic; fair
 scheduling is an explicit higher-level policy.
 
 The transport is synchronized across pool workers. A remote channel operation posts its wake to
