@@ -3,6 +3,19 @@ if(NOT EXISTS "${stage0}/src/main.cpp" OR NOT EXISTS "${stage0}/tests/compiler_t
     message(FATAL_ERROR "FOUNDATION_STAGE0_SOURCE must contain the historical compiler and tests")
 endif()
 
+# Stage0 parses every library source, whatever a program imports, so it gets a copy of the SDK
+# without the sources that need a newer language.
+set(FOUNDATION_STAGE0_ROOT "${CMAKE_CURRENT_BINARY_DIR}/stage0-sdk")
+set(FOUNDATION_STAGE0_TESTS
+    "^(compiler[.]unit|compiler[.]parser[.]diagnostics[.]foundationc-stage0|packages[.](unit|target-freestanding)|tooling[.]formatter[.]unit|tooling[.]lsp[.](unit|selfhost)([.][0-9]+)?)$")
+add_custom_target(foundation_stage0_sdk
+    COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DOUTPUT=${FOUNDATION_STAGE0_ROOT}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/compiler/stage0_sdk.cmake"
+    VERBATIM
+)
+
 add_library(foundation_compiler STATIC
     "${stage0}/src/application.cpp"
     "${stage0}/src/backend.cpp"
@@ -43,6 +56,7 @@ add_library(foundation_compiler STATIC
     "${stage0}/src/target.cpp"
     "${stage0}/src/type.cpp"
 )
+add_dependencies(foundation_compiler foundation_stage0_sdk)
 target_include_directories(foundation_compiler PUBLIC "${stage0}/include")
 target_include_directories(foundation_compiler SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 target_compile_options(foundation_compiler PRIVATE ${FOUNDATION_LLVM_DEFINITIONS})
@@ -81,9 +95,9 @@ target_compile_definitions(foundation_compiler PRIVATE
     FOUNDATION_RUNTIME_NET_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/net.c"
     FOUNDATION_RUNTIME_PLUGIN_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/plugin.c"
     FOUNDATION_RUNTIME_PLUGIN_SANDBOX_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/plugin_sandbox.c"
-    FOUNDATION_STANDARD_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/std"
-    FOUNDATION_FRAMEWORK_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/foundation"
-    FOUNDATION_SDK_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+    FOUNDATION_STANDARD_LIBRARY="${FOUNDATION_STAGE0_ROOT}/std"
+    FOUNDATION_FRAMEWORK_LIBRARY="${FOUNDATION_STAGE0_ROOT}/foundation"
+    FOUNDATION_SDK_SOURCE_ROOT="${FOUNDATION_STAGE0_ROOT}"
 )
 if(FOUNDATION_WAMR_SANITIZERS)
     target_compile_definitions(foundation_compiler PRIVATE
@@ -143,14 +157,17 @@ function(foundation_stage0_tests)
     add_executable(foundation_compiler_tests "${stage0}/tests/compiler_test.cpp")
     target_link_libraries(foundation_compiler_tests PRIVATE foundation_compiler)
     target_compile_definitions(foundation_compiler_tests PRIVATE
-        FOUNDATION_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        FOUNDATION_TEST_SOURCE_DIR="${FOUNDATION_STAGE0_ROOT}"
     )
     add_executable(foundation_lsp_tests "${stage0}/tests/lsp_test.cpp")
     target_link_libraries(foundation_lsp_tests PRIVATE foundation_compiler)
+    add_executable(foundation_stage0_language_server
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/stage0_language_server.cpp")
+    add_dependencies(foundation_lsp_tests foundation_stage0_language_server foundation-ls)
     add_executable(foundation_formatter_tests "${stage0}/tests/formatter_test.cpp")
     target_link_libraries(foundation_formatter_tests PRIVATE foundation_compiler)
     target_compile_definitions(foundation_formatter_tests PRIVATE
-        FOUNDATION_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        FOUNDATION_TEST_SOURCE_DIR="${FOUNDATION_STAGE0_ROOT}"
     )
     if(FOUNDATION_BUILD_FUZZERS)
         target_link_options(foundation_compiler_tests PRIVATE -fsanitize=address,undefined)
@@ -160,6 +177,7 @@ function(foundation_stage0_tests)
     if(MSVC)
         target_compile_options(foundation_compiler_tests PRIVATE /W4 /permissive- /EHsc)
         target_compile_options(foundation_lsp_tests PRIVATE /W4 /permissive- /EHsc)
+        target_compile_options(foundation_stage0_language_server PRIVATE /W4 /permissive- /EHsc)
         target_compile_options(foundation_formatter_tests PRIVATE /W4 /permissive- /EHsc)
         target_link_options(foundation_compiler_tests PRIVATE /STACK:16777216)
         target_link_options(foundation_lsp_tests PRIVATE /STACK:16777216)
@@ -167,15 +185,18 @@ function(foundation_stage0_tests)
         if(FOUNDATION_WARNINGS_AS_ERRORS)
             target_compile_options(foundation_compiler_tests PRIVATE /WX)
             target_compile_options(foundation_lsp_tests PRIVATE /WX)
+            target_compile_options(foundation_stage0_language_server PRIVATE /WX)
             target_compile_options(foundation_formatter_tests PRIVATE /WX)
         endif()
     else()
         target_compile_options(foundation_compiler_tests PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(foundation_lsp_tests PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(foundation_stage0_language_server PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(foundation_formatter_tests PRIVATE -Wall -Wextra -Wpedantic)
         if(FOUNDATION_WARNINGS_AS_ERRORS)
             target_compile_options(foundation_compiler_tests PRIVATE -Werror)
             target_compile_options(foundation_lsp_tests PRIVATE -Werror)
+            target_compile_options(foundation_stage0_language_server PRIVATE -Werror)
             target_compile_options(foundation_formatter_tests PRIVATE -Werror)
         endif()
     endif()
@@ -198,7 +219,7 @@ function(foundation_stage0_tests)
             COMMAND foundation_lsp_tests --shard "${shard}" "${FOUNDATION_LSP_TEST_SHARDS}")
         set_tests_properties(tooling.lsp.selfhost${suffix} PROPERTIES
             ENVIRONMENT
-                "FOUNDATION_LS_SERVER=$<TARGET_FILE:foundation-ls>;FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                "FOUNDATION_LS_SERVER=$<TARGET_FILE:foundation_stage0_language_server>;FOUNDATION_LS_COMPARED_SERVER=$<TARGET_FILE:foundation-ls>"
             TIMEOUT 7200
         )
         if(FOUNDATION_BUILD_FUZZERS)
@@ -248,4 +269,13 @@ function(foundation_stage0_tests)
         endif()
     endif()
     add_test(NAME packages.target-freestanding COMMAND foundation_package_target_tests)
+    add_test(NAME compiler.stage0.newer-sources
+        COMMAND ${CMAKE_COMMAND}
+            "-DCOMPILER=$<TARGET_FILE:foundationc>"
+            "-DSTAGE0=$<TARGET_FILE:foundationc-stage0>"
+            "-DSTAGE0_ROOT=${FOUNDATION_STAGE0_ROOT}"
+            "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/stage0-newer-sources"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-newer-sources.cmake"
+    )
 endfunction()

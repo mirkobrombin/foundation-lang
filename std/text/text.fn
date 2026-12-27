@@ -173,7 +173,10 @@ struct Halves {
 
 // Cuts a text around the first separator.
 fn Cut(value String, separator String) Option<Halves> {
-    const at = Find(value, separator) else { return .None }
+    const at = match Find(value, separator) {
+        None: { return .None }
+        Some(found): found
+    }
     .Some(Halves {
         Before = piece(value, 0, at)
         After = piece(value, at + ByteLen(separator), ByteLen(value))
@@ -193,17 +196,22 @@ fn Upper(value String) String {
 // Replaces every occurrence of a part. An empty part changes nothing.
 fn Replace(value String, part String, fresh String) String {
     if IsEmpty(part) return Copy(value)
-    var next = FindFrom(value, part, 0)
-    if !next.IsSome() return Copy(value)
+    var at = match FindFrom(value, part, 0) {
+        None: { return Copy(value) }
+        Some(found): found
+    }
     const builder = openBuilderNative()
     const width = ByteLen(part)
     var start u64 = 0
-    while true {
-        const at = next else { break }
+    var more = true
+    while more {
         appendBuilderNative(builder, piece(value, start, at))
         appendBuilderNative(builder, fresh)
         start = at + width
-        next = FindFrom(value, part, start)
+        match FindFrom(value, part, start) {
+            None: { more = false }
+            Some(found): { at = found }
+        }
     }
     appendBuilderNative(builder, piece(value, start, ByteLen(value)))
     finishBuilderNative(builder)

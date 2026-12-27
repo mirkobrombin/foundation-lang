@@ -23,7 +23,8 @@ methods, responses, and error codes as the stage0 server, built only for compari
 With `FOUNDATION_STAGE0_SOURCE` set, the LSP suite runs twice. `tooling.lsp.unit` drives the stage0 server in process.
 `tooling.lsp.selfhost` sets `FOUNDATION_LS_SERVER` to the built `foundation-ls`, runs every
 transcript through both servers, and fails when the responses, error output, or exit status
-differ by a single byte.
+differ by a single byte. `tests/stage0_language_server.cpp` first leaves out the completion items of
+newer builtins and the import suggested for an unknown name, which stage0 does not have.
 
 `foundationc check <source-or-project> --max-errors <count>` limits the errors reported by
 each diagnostic pass. The default is 100. `FOUNDATION_MAX_ERRORS` sets the default for
@@ -63,6 +64,9 @@ For historical comparisons, check out commit `b23135cfe546eaf4dccec7d375d0582a3b
 in a separate directory. Pass its root to CMake as `-DFOUNDATION_STAGE0_SOURCE=<path>`.
 Only `compiler/src`, `compiler/include` and `compiler/tests` are needed. This enables the old
 unit tests and adds command and diagnostic comparisons to `foundation_selfhost_verify`.
+It parses the whole library for every program, so the comparisons use a copy of the SDK without the
+sources in `tests/fixtures/selfhost-sources.txt`. Add a source there when it needs syntax that the
+historical compiler does not read; `compiler.stage0.newer-sources` rejects any other entry.
 The historical compiler never seeds the build.
 
 The target resolves the package for the host, compiles both Foundation generations, compares their

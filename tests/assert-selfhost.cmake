@@ -5,6 +5,10 @@ if(NOT DEFINED COMPILER OR NOT DEFINED STAGE0 OR NOT DEFINED ROOT OR
     )
 endif()
 
+# Comparisons with stage0 read the library in FOUNDATION_SDK_ROOT, which holds what stage0
+# understands. Checks of the self-hosted compiler alone read the whole library.
+set(WITH_WHOLE_LIBRARY "${CMAKE_COMMAND}" -E env "FOUNDATION_SDK_ROOT=${ROOT}")
+
 function(run_checked label)
     execute_process(
         COMMAND ${ARGN}
@@ -166,7 +170,7 @@ endfunction()
 # Runs one existing command test script with the self-hosted compiler.
 function(run_selfhost_script label script)
     execute_process(
-        COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=${COMPILER}" ${ARGN}
+        COMMAND ${WITH_WHOLE_LIBRARY} "${CMAKE_COMMAND}" "-DCOMPILER=${COMPILER}" ${ARGN}
             -P "${ROOT}/tests/${script}"
         RESULT_VARIABLE script_status
         OUTPUT_VARIABLE script_output
@@ -821,13 +825,18 @@ require_emit_parity("emit-pii freestanding triple" "freestanding.pii.json" emit-
 
 require_emit_parity("emit-metadata" "workflows.metadata.json" emit-metadata
     "${ROOT}/tests/cases/accept/workflows.fn")
+run_checked("emit-metadata with the whole library" ${WITH_WHOLE_LIBRARY} "${COMPILER}" emit-metadata
+    "${ROOT}/tests/cases/accept/workflows.fn" -o "${PARITY_DIRECTORY}/workflows.metadata.json")
 require_same_file("emit-metadata fixture" "${ROOT}/tests/cases/accept/workflows.metadata.json"
-    "${PARITY_DIRECTORY}/selfhost/workflows.metadata.json")
+    "${PARITY_DIRECTORY}/workflows.metadata.json")
 require_emit_parity("emit-metadata project" "typed-attributes.metadata.json" emit-metadata
     "${ROOT}/tests/projects/typed-attributes")
+run_checked("emit-metadata project with the whole library" ${WITH_WHOLE_LIBRARY} "${COMPILER}"
+    emit-metadata "${ROOT}/tests/projects/typed-attributes"
+    -o "${PARITY_DIRECTORY}/typed-attributes.metadata.json")
 require_same_file("emit-metadata project fixture"
     "${ROOT}/tests/projects/typed-attributes/expected.metadata.json"
-    "${PARITY_DIRECTORY}/selfhost/typed-attributes.metadata.json")
+    "${PARITY_DIRECTORY}/typed-attributes.metadata.json")
 require_rejected_parity("emit-metadata target" 2 "emit-metadata <source-or-project>"
     emit-metadata "${ROOT}/tests/cases/accept/workflows.fn"
     -o "${PARITY_DIRECTORY}/invalid.json" --target plan9)
@@ -1235,6 +1244,7 @@ endif()
 run_selfhost_script("diagnostic parity" assert-diagnostic-parity.cmake
     "-DSTAGE0=${STAGE0}"
     "-DROOT=${ROOT}"
+    "-DSHARED_LIBRARY=$ENV{FOUNDATION_SDK_ROOT}"
     "-DWORK=${PARITY_DIRECTORY}/diagnostics")
 
 message(STATUS "self-hosted compiler commands passed")

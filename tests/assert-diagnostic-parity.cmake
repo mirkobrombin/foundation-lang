@@ -1,6 +1,9 @@
-if(NOT DEFINED COMPILER OR NOT DEFINED STAGE0 OR NOT DEFINED ROOT OR NOT DEFINED WORK)
-    message(FATAL_ERROR "diagnostic parity requires COMPILER, STAGE0, ROOT, and WORK")
+if(NOT DEFINED COMPILER OR NOT DEFINED STAGE0 OR NOT DEFINED ROOT OR
+   NOT DEFINED SHARED_LIBRARY OR NOT DEFINED WORK)
+    message(FATAL_ERROR
+        "diagnostic parity requires COMPILER, STAGE0, ROOT, SHARED_LIBRARY, and WORK")
 endif()
+set(WITH_SHARED_LIBRARY "${CMAKE_COMMAND}" -E env "FOUNDATION_SDK_ROOT=${SHARED_LIBRARY}")
 
 set(differences "")
 set(compared 0)
@@ -16,7 +19,7 @@ function(compare_check label)
         file(COPY "${project_source}/" DESTINATION "${project_copy}")
     endif()
     execute_process(
-        COMMAND "${STAGE0}" check ${ARGN}
+        COMMAND ${WITH_SHARED_LIBRARY} "${STAGE0}" check ${ARGN}
         RESULT_VARIABLE expected_status
         OUTPUT_VARIABLE expected_output
         ERROR_VARIABLE expected_error
@@ -26,7 +29,7 @@ function(compare_check label)
         file(COPY "${project_source}/" DESTINATION "${project_copy}")
     endif()
     execute_process(
-        COMMAND "${COMPILER}" check ${ARGN}
+        COMMAND ${WITH_SHARED_LIBRARY} "${COMPILER}" check ${ARGN}
         RESULT_VARIABLE actual_status
         OUTPUT_VARIABLE actual_output
         ERROR_VARIABLE actual_error

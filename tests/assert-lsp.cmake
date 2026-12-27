@@ -45,6 +45,7 @@ foreach(request IN ITEMS "4;hover;16" "5;definition;16" "6;hover;3" "7;documentS
     list(GET request 2 character)
     send_message("{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"textDocument/${method}\",\"params\":{\"textDocument\":{\"uri\":\"${vectors_uri}\"},\"position\":{\"line\":2,\"character\":${character}}}}")
 endforeach()
+send_message([=[{"jsonrpc":"2.0","id":8,"method":"textDocument/completion","params":{"textDocument":{"uri":"@URI@"},"position":{"line":1,"character":16}}}]=])
 send_message([=[{"jsonrpc":"2.0","id":3,"method":"shutdown"}]=])
 send_message([=[{"jsonrpc":"2.0","method":"exit"}]=])
 
@@ -66,3 +67,10 @@ if(NOT output MATCHES "\"id\":4,[^\n]*struct Vector<f64, 4>" OR
    NOT output MATCHES "\"id\":7,[^\n]*fn keep\\(value Vector<f64, 4>\\)")
     message(FATAL_ERROR "The language server does not find a vector:\n${output}\n${diagnostics}")
 endif()
+# The comparison with stage0 leaves these out, so they are checked here.
+foreach(builtin IN ITEMS "fn moveInto<T>(pointer *T, $value T) void" "fn moveFrom<T>(pointer *T) T")
+    string(FIND "${output}" "\"detail\":\"${builtin}\"" found)
+    if(found EQUAL -1)
+        message(FATAL_ERROR "The language server does not complete ${builtin}\n${output}")
+    endif()
+endforeach()

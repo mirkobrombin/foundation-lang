@@ -853,9 +853,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT FOUNDATION_CROSS_TEST_SYSROOT STRE
     set(FOUNDATION_CROSS_TESTS ON)
 endif()
 if(FOUNDATION_STAGE0_SOURCE)
+    # Both compilers read the library that stage0 understands, so their output can be compared.
     set(FOUNDATION_SELFHOST_PARITY_CHECK
         ${CMAKE_COMMAND} -E env
-            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            "FOUNDATION_SDK_ROOT=${FOUNDATION_STAGE0_ROOT}"
             "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
             "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
             "FOUNDATION_ARCHIVER=${CMAKE_AR}"
@@ -1457,8 +1458,12 @@ if(BUILD_TESTING)
         set(FOUNDATION_SHORT_COMPILE_RUN_TIMEOUT 60)
         set(FOUNDATION_COMPILE_RUN_TIMEOUT 120)
         set(FOUNDATION_SELFHOST_TEST_TIMEOUT 3600)
-    elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
-        set(FOUNDATION_SELFHOST_TEST_TIMEOUT 3600)
+    elseif(APPLE)
+        # The C backend compiles the whole runtime for each program there.
+        set(FOUNDATION_COMPILE_RUN_TIMEOUT 120)
+        if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+            set(FOUNDATION_SELFHOST_TEST_TIMEOUT 3600)
+        endif()
     endif()
     if(FOUNDATION_BUILD_FUZZERS OR FOUNDATION_WAMR_SANITIZERS OR
        FOUNDATION_WAMR_TSAN OR FOUNDATION_OPENSSL_TSAN)
@@ -11585,8 +11590,12 @@ if(BUILD_TESTING)
         endif()
         if(test MATCHES "^(compiler|providers|packages|abi|tooling)[.]" AND
            NOT test STREQUAL "tooling.sdk.relocated")
+            set(test_sdk "${CMAKE_CURRENT_SOURCE_DIR}")
+            if(FOUNDATION_STAGE0_SOURCE AND test MATCHES "${FOUNDATION_STAGE0_TESTS}")
+                set(test_sdk "${FOUNDATION_STAGE0_ROOT}")
+            endif()
             set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
-                "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                "FOUNDATION_SDK_ROOT=${test_sdk}"
                 "FOUNDATION_CLANG=${FOUNDATION_SELFHOST_CLANG}"
                 "FOUNDATION_C_COMPILER=${FOUNDATION_SELFHOST_C_COMPILER}"
                 "FOUNDATION_ARCHIVER=${CMAKE_AR}"

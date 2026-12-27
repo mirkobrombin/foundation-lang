@@ -2,14 +2,24 @@ package main
 
 import std.cstring
 
-extern c fn duplicate(value *const u8) *u8 as strdup
+extern c fn allocate(count usize, size usize) *void as calloc
 
 test "a text goes to native memory and back" {
     const sent = cstring.New("caffè ☃")
-    // SAFETY: lifetime: the copy lives until the end of the test, and the duplicate is taken once.
+    // SAFETY: lifetime: the copy lives until the end of the test.
     unsafe {
         expect(cstring.Read(sent.Pointer()) == "caffè ☃")
-        expect(cstring.Take(duplicate(sent.Pointer())) == "caffè ☃")
+    }
+}
+
+test "native memory is taken over once" {
+    // SAFETY: bounds, lifetime: the block holds three zeroed bytes and is taken once.
+    unsafe {
+        const owned = pointerCast<*u8>(allocate(3, 1))
+        expect(!isNull(owned))
+        *owned = 104
+        *(owned + 1) = 105
+        expect(cstring.Take(owned) == "hi")
     }
 }
 
