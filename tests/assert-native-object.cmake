@@ -1454,15 +1454,15 @@ function(check_native_rejection name code)
     endif()
 endfunction()
 function(check_processor_levels)
-    set(x86 --triple x86_64-unknown-linux-gnu)
-    set(arm --triple aarch64-unknown-linux-gnu)
+    set(x86_options --triple x86_64-unknown-linux-gnu)
+    set(arm_options --triple aarch64-unknown-linux-gnu)
     set(source "${cases}/floatforeign.fn")
     foreach(target IN ITEMS x86 arm)
-        check_status(0 "${COMPILER}" emit-native "${source}" -o plain.o ${${target}})
+        check_status(0 "${COMPILER}" emit-native "${source}" -o plain.o ${${target}_options})
         foreach(cpu IN ITEMS generic x86-64 x86-64-v3 native no-such-cpu)
             file(REMOVE "${WORK}/level.o")
             execute_process(COMMAND "${COMPILER}" emit-native "${source}" -o level.o
-                ${${target}} --cpu "${cpu}"
+                ${${target}_options} --cpu "${cpu}"
                 WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE status ERROR_VARIABLE errors TIMEOUT 30)
             if(cpu STREQUAL "generic" OR (target STREQUAL "x86" AND cpu MATCHES "^x86"))
                 if(NOT status STREQUAL "0" OR errors)
@@ -1475,7 +1475,7 @@ function(check_processor_levels)
             endif()
         endforeach()
     endforeach()
-    execute_process(COMMAND "${COMPILER}" emit-native "${source}" -o level.o ${x86}
+    execute_process(COMMAND "${COMPILER}" emit-native "${source}" -o level.o ${x86_options}
         --cpu x86-64-v3 --features +avx2
         WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE status ERROR_VARIABLE errors TIMEOUT 30)
     if(NOT status STREQUAL "1" OR NOT errors MATCHES "FDN8007" OR EXISTS "${WORK}/level.o")
