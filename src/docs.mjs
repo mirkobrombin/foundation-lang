@@ -85,3 +85,13 @@ async function load() {
 }
 
 export const docs = await load();
+
+/** The writing guide of this SDK, without its header. Releases before it have none. */
+export function writingGuide() {
+    try {
+        const text = git(sourceTree(), 'show', ref + ':skills/foundation/SKILL.md').replace(/^---\n[\s\S]*?\n---\n/, '');
+        return text.includes('# Writing Foundation') ? text.trim() : '';
+    } catch {
+        return '';
+    }
+}

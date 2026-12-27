@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Nightmare</title>
+<meta name="description" content="You are Santa, and a child asked you not to come. A first person horror story in five chapters, for the browser.">
+<meta property="og:title" content="Nightmare">
+<meta property="og:description" content="You are Santa, and a child asked you not to come. A first person horror story in five chapters, for the browser.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://lang.foundation/play/nightmare/">
+<meta property="og:image" content="https://lang.foundation/covers/nightmare.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://lang.foundation/covers/nightmare.png">
+<link rel="canonical" href="https://lang.foundation/play/nightmare/">
+<link rel="icon" href="/strata/icon.svg" type="image/svg+xml">
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#000;color:#d8cdb8;font:17px/1.5 Georgia,serif;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+canvas{position:fixed;inset:0;width:100%;height:100%}.full{position:fixed;inset:0;pointer-events:none}
+#pain{opacity:0;background:radial-gradient(ellipse at center,#0000 38%,#5a0505cc 78%,#200000 100%)}#dark{background:#000;opacity:1}
+#page{pointer-events:auto;display:grid;place-content:center;justify-items:center;gap:16px;text-align:center;padding:24px;white-space:pre-line}#page[hidden],#note[hidden]{display:none}
+h1{font-weight:400;letter-spacing:.32em;margin:0 0 0 .32em;font-size:clamp(26px,7vw,64px)}#roman{letter-spacing:.3em;color:#9b2b22;margin:0}#state{margin:0;opacity:.85}#keys{margin:0;opacity:.6;font-size:15px}
+#page button,#note button{font:inherit;font-size:20px;color:inherit;background:#0006;border:1px solid #d8cdb866;padding:10px 32px;min-width:200px;cursor:pointer}button:focus-visible{outline:2px solid #fff}button[hidden]{display:none!important}
+#bar{width:min(300px,60vw);height:2px;background:#d8cdb822}#bar i{display:block;height:100%;width:0;background:#9b2b22}
+#say{left:0;right:0;top:auto;bottom:calc(9vh + env(safe-area-inset-bottom));text-align:center;padding:0 12vw;font-size:clamp(17px,2.4vmin,25px);text-shadow:0 1px 3px #000,0 0 14px #000;opacity:0;transition:opacity .35s}
+#goal{left:calc(22px + env(safe-area-inset-left));top:18px;right:auto;bottom:auto;font-size:15px;opacity:0;transition:opacity .8s;text-shadow:0 1px 3px #000;border-left:2px solid #9b2b22;padding-left:10px}
+#act{top:58%;bottom:auto;text-align:center;font-size:17px;text-shadow:0 1px 3px #000;opacity:0;transition:opacity .15s}#act b{font-weight:400;border:1px solid #d8cdb888;padding:1px 9px;margin-right:9px}
+#dot{left:50%;top:50%;right:auto;bottom:auto;width:4px;height:4px;margin:-2px;border-radius:50%;background:#e8dfcc;opacity:.35}
+#arm{left:auto;top:auto;right:calc(24px + env(safe-area-inset-right));bottom:20px;text-align:right;font-size:24px;text-shadow:0 1px 3px #000;opacity:.85}#arm small{font-size:15px;opacity:.65}
+#note{pointer-events:auto;display:grid;place-content:center;justify-items:center;gap:18px;background:#000b;padding:20px}#paper{white-space:pre-line;background:#d9ccab;color:#2a1c18;font:italic clamp(16px,2.7vmin,22px)/1.5 'Segoe Print','Bradley Hand','Comic Sans MS',cursive;padding:30px 34px;max-width:min(520px,86vw);max-height:66vh;overflow:auto;transform:rotate(-1.1deg);box-shadow:0 10px 60px #000;touch-action:pan-y}
+.pad{position:fixed;display:none;border-radius:50%;width:66px;height:66px;padding:0;font:14px Georgia,serif;color:#d8cdb8;background:#0004;border:1px solid #d8cdb855}.pad.on{background:#d8cdb833}
+.thumbs.play .pad{display:block}.thumbs #arm{bottom:auto;top:16px}#fire{width:88px;height:88px;right:calc(26px + env(safe-area-inset-right));bottom:64px}#use{right:calc(128px + env(safe-area-inset-right));bottom:44px}#load2{right:calc(30px + env(safe-area-inset-right));bottom:166px}#swap{right:calc(108px + env(safe-area-inset-right));bottom:136px}#torch{left:calc(20px + env(safe-area-inset-left));top:70px;width:56px;height:56px}
+.unarmed #fire,.unarmed #load2,.unarmed #arm,.one #swap{display:none!important}
+@media(max-height:480px){#note{gap:10px;padding:8px}#paper{font-size:14px;line-height:1.3;padding:16px 26px;max-height:78vh}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas><div id="pain" class="full"></div><div id="dot" class="full"></div><div id="goal" class="full"></div><div id="arm" class="full"></div><div id="act" class="full"></div><div id="dark" class="full"></div><div id="say" class="full" role="status"></div>
+<button class="pad" id="torch"></button><button class="pad" id="swap"></button><button class="pad" id="load2"></button><button class="pad" id="use"></button><button class="pad" id="fire"></button>
+<div id="note" class="full" hidden><div id="paper"></div><button id="shut"></button></div>
+<div id="page" class="full"><p id="roman"></p><h1 id="title">NIGHTMARE</h1><p id="state"></p><div id="bar"><i></i></div><button id="go" hidden></button><button id="other" hidden></button><p id="keys"></p></div>
+<script type="module">
+import shaders from './shaders.js'
+import { browser } from './strata.js'
+import { cards, goals, acts, says, notes, page } from './words.js'
+const $ = id => document.getElementById(id), canvas = $('c'), query = new URLSearchParams(location.search), tongue = (query.get('lang') || navigator.language).startsWith('it') ? 0 : 1, t = w => w ? w[tongue] : ''
+document.documentElement.lang = tongue ? 'en' : 'it'
+const thumbs = matchMedia('(pointer:coarse)').matches && !matchMedia('(pointer:fine)').matches || query.has('touch')
+if (thumbs) document.body.classList.add('thumbs')
+for (const id of ['use', 'fire', 'load2', 'swap', 'torch']) $(id).textContent = t(page[id]); $('shut').textContent = t(page.shut)
+const store = { get: () => { try { return JSON.parse(localStorage.nightmare || '{}') } catch (e) { return {} } }, set: v => { try { localStorage.nightmare = JSON.stringify(v) } catch (e) {} } }
+/* Sound */
+const pcm = [], clips = [], loops = {}; let audio, out, wet
+function wake() {
+  if (audio) { audio.resume(); return } audio = new (window.AudioContext || window.webkitAudioContext)()
+  const lid = audio.createDynamicsCompressor(); lid.threshold.value = -14; lid.connect(audio.destination); out = audio.createGain(); out.gain.value = .9; out.connect(lid)
+  const n = audio.sampleRate * 2.2 | 0, b = audio.createBuffer(2, n, audio.sampleRate); for (let c = 0; c < 2; c++) { const d = b.getChannelData(c); let l = 0; for (let i = 0; i < n; i++) { l += ((Math.random() * 2 - 1) - l) * (.55 - .45 * i / n); d[i] = l * Math.pow(1 - i / n, 3.2) * (i < 600 ? 0 : 1) } }
+  wet = audio.createGain(); wet.gain.value = .38; const r = audio.createConvolver(); r.buffer = b; wet.connect(r); r.connect(out)
+  pcm.forEach((d, i) => { const o = audio.createBuffer(1, d.length, 24000); o.copyToChannel(d, 0); clips[i] = o })
+  for (const i of [0, 20, 30, 17]) { const s = audio.createBufferSource(), g = audio.createGain(), p = audio.createStereoPanner?.(); s.buffer = clips[i]; s.loop = true; g.gain.value = 0; s.connect(g); if (p) { g.connect(p); p.connect(out) } else g.connect(out); s.start(); loops[i] = { g, p } }
+}
+function sound(i, v, side, pace) { (window.heard ||= {})[i] = (window.heard[i] || 0) + 1; if (!audio || !clips[i] || v < .004) return; const s = audio.createBufferSource(), g = audio.createGain(), p = audio.createStereoPanner?.(); s.buffer = clips[i]; s.playbackRate.value = pace; g.gain.value = Math.min(v, 1.6); s.connect(g); if (p) { p.pan.value = Math.max(-1, Math.min(1, side)); g.connect(p) } const e = p || g; e.connect(out); e.connect(wet); s.start() }
+const level = (i, v, side) => { const l = loops[i]; if (!l) return; l.g.gain.setTargetAtTime(v, audio.currentTime, .12); if (l.p && side !== undefined) l.p.pan.setTargetAtTime(side, audio.currentTime, .1) }
+const quiet = () => { for (const i in loops) level(i, 0) }
+/* What the game says */
+const queue = []; let speaking = 0, mode = 'load', panel, game, chapter = 1
+function next() { if (!queue.length) { $('say').style.opacity = 0; speaking = 0; return } const s = queue.shift(); $('say').textContent = s; $('say').style.opacity = 1; speaking = setTimeout(() => { $('say').style.opacity = 0; speaking = setTimeout(next, 350) }, 1700 + s.length * 52) }
+function word(slot, n) {
+  (window.told ||= []).push([slot, n])
+  if (slot === 0 && says[n]) { queue.length = Math.min(queue.length, 1); queue.push(t(says[n])); if (!speaking) next() }
+  if (slot === 1) { $('goal').textContent = t(goals[n]); $('goal').style.opacity = n ? .9 : 0 }
+  if (slot === 2) { $('act').innerHTML = n > 0 ? (thumbs ? '' : '<b>E</b>') + t(acts[n]) : ''; $('act').style.opacity = n > 0 ? 1 : 0; $('use').classList.toggle('on', n > 0) }
+  if (slot === 4 && notes[n]) { $('paper').textContent = t(notes[n]); mode = 'note'; $('note').hidden = false; free(); if (document.pointerLockElement) document.exitPointerLock(); $('shut').focus() }
+}
+$('shut').onclick = () => { if (mode !== 'note') return; $('note').hidden = true; mode = 'play'; last = performance.now(); if (!thumbs) lock() }
+/* Hands */
+const keys = {}, hand = { x: 0, y: 0, turn: 0, look: 0, run: 0 }, taps = {}, held = {}, fingers = new Map(); let locked = 0
+const free = () => { for (const k in keys) keys[k] = 0; for (const k in held) held[k] = 0; hand.x = hand.y = hand.run = 0; fingers.clear() }
+const lock = () => { try { const p = canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}) } catch (e) {} }
+const map = { KeyF: 'torch', KeyE: 'use', Enter: 'use', KeyR: 'load2', KeyQ: 'swap' }
+addEventListener('keydown', e => { if (mode === 'note' && ['KeyE', 'Escape', 'Space'].includes(e.code)) { $('shut').click(); e.preventDefault(); return } if (mode !== 'play') return; if (!e.repeat && map[e.code]) taps[map[e.code]] = 2; keys[e.code] = 1; if (e.code === 'KeyP' || e.code === 'Escape') pause(); if (!/^F\d/.test(e.code)) e.preventDefault() })
+addEventListener('keyup', e => keys[e.code] = 0); addEventListener('blur', () => { free(); if (mode === 'play' && !query.has('test')) pause() })
+addEventListener('mousemove', e => { if (!document.pointerLockElement || mode !== 'play') { locked = 0; return } if (!locked) locked = performance.now(); if (performance.now() - locked < 150) return; const m = v => Math.max(-200, Math.min(200, v)) * .002; hand.turn += m(e.movementX); hand.look -= m(e.movementY) })
+document.addEventListener('pointerlockchange', () => { locked = 0; if (!document.pointerLockElement && mode === 'play' && !thumbs) pause() })
+canvas.addEventListener('mousedown', e => { if (mode !== 'play' || thumbs) return; if (!document.pointerLockElement) { lock(); return } if (e.button === 0) { held.fire = 1; taps.fire = 2 } if (e.button === 2) taps.swap = 2 })
+addEventListener('mouseup', () => { if (!thumbs) held.fire = 0 }); addEventListener('contextmenu', e => e.preventDefault()); addEventListener('wheel', () => { if (mode === 'play') taps.swap = 2 }, { passive: true })
+addEventListener('pointerdown', e => { if (!thumbs || mode !== 'play') return; const id = e.target.classList?.contains('pad') ? e.target.id : ''; if (id) { taps[id] = 2; held[id] = 1; e.target.classList.add('on') } fingers.set(e.pointerId, { id, move: !id && e.clientX < innerWidth * .45, x: e.clientX, y: e.clientY }) })
+addEventListener('pointermove', e => { const f = fingers.get(e.pointerId); if (!f) return; const dx = e.clientX - f.x, dy = e.clientY - f.y; if (f.move) { hand.x = Math.max(-1, Math.min(1, dx / 50)); hand.y = Math.max(-1, Math.min(1, -dy / 50)); hand.run = Math.hypot(dx, dy) > 85 ? 1 : 0 } else { hand.turn += dx * .0052; hand.look -= dy * .0042; f.x = e.clientX; f.y = e.clientY } })
+const lift = e => { const f = fingers.get(e.pointerId); if (!f) return; fingers.delete(e.pointerId); if (f.move) hand.x = hand.y = hand.run = 0; if (f.id) { held[f.id] = 0; $(f.id).classList.remove('on') } }; addEventListener('pointerup', lift); addEventListener('pointercancel', lift)
+/* Pages */
+const buttons = (a, b) => { $('go').hidden = !a; $('other').hidden = !b; if (a) { $('go').textContent = t(page[a[0]]); $('go').onclick = a[1]; $('go').focus() } if (b) { $('other').textContent = t(page[b[0]]); $('other').onclick = b[1] } }
+function sheet(roman, title, state, bar) { $('page').hidden = false; $('roman').textContent = roman; $('title').textContent = title; $('state').textContent = state; $('bar').hidden = !bar; $('bar').style.visibility = bar ? '' : 'hidden'; $('keys').textContent = ''; $('bar').firstElementChild.style.width = 0; document.body.classList.remove('play') }
+const progress = v => $('bar').firstElementChild.style.width = v + '%', rest = () => new Promise(r => setTimeout(r, 0))
+function play() { wake(); $('page').hidden = true; mode = 'play'; document.body.classList.add('play'); last = performance.now(); if (!thumbs) lock(); else if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().then(() => screen.orientation?.lock?.('landscape').catch(() => {})).catch(() => {}) }
+function pause() { if (mode !== 'play') return; mode = 'paused'; free(); quiet(); if (document.pointerLockElement) document.exitPointerLock(); sheet('', t(page.paused), $('goal').textContent, false); $('dark').style.opacity = .6; buttons(['back', play]) }
+/* Helpers make shapes, sounds and light beside the game, so that the next chapter is ready before this one ends. */
+const many = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 2)), helpers = [], jobs = new Map(), waiting = [], built = new Map(); let ids = 0
+const hire = () => { while (helpers.length < many) { const w = new Worker('./helper.js', { type: 'module' }); w.job = 0; w.onerror = e => { const j = jobs.get(w.job); j && j.no(new Error(e.message || 'helper')) }; w.onmessage = e => { const m = e.data, j = jobs.get(m.id); if (!j) return; if (m.progress) { j.progress?.(m.progress); return } jobs.delete(m.id); w.job = 0; m.failed ? j.no(new Error(m.failed)) : j.yes(m.done); give() }; helpers.push(w) } }
+const give = () => { for (const w of helpers) if (!w.job && waiting.length) { const j = waiting.shift(); w.job = j.id; w.postMessage(j.job) } if (!waiting.length && !jobs.size) { for (const w of helpers.splice(0)) w.terminate() } }
+const ask = (job, watcher) => new Promise((yes, no) => { const id = job.id = ++ids; jobs.set(id, { yes, no, progress: watcher }); waiting.push({ id, job }); hire(); give() })
+function prepare(n) {
+  if (built.has(n)) return built.get(n)
+  const parts = Array(many).fill(0), job = { parts }; job.done = Promise.all(parts.map((_, k) => ask({ kind: 'chapter', which: n, part: k, parts: many, fine: thumbs ? 1 : 2 }, v => { parts[k] = v; job.watch?.(Math.min(...parts)) }))); built.set(n, job); return job
+}
+async function open(n, owned = -1) {
+  mode = 'load'; free(); quiet(); chapter = n; $('say').style.opacity = 0; queue.length = 0; $('act').style.opacity = 0; $('dark').style.opacity = 1
+  const c = cards[n], began = performance.now(); sheet(c[0], c[tongue + 1], '', true); buttons()
+  const job = prepare(n); job.watch = progress; const got = await job.done; built.delete(n); progress(100)
+  game.drop(); const all = new Uint8Array(game.memory.buffer), put = (which, from) => all.set(new Uint8Array(from), game.table(which)), first = got[0]
+  put(1, first.order); put(2, first.scene); put(3, first.boxes); put(4, first.made); put(0, first.points)
+  /* Every part holds the light of its own groups of 64 points. */
+  const to = new Uint32Array(game.memory.buffer, game.table(0), first.points.byteLength / 4)
+  for (let k = 1; k < got.length; k++) { const from = new Uint32Array(got[k].points); for (let i = k * 64; i < from.length / 6; i += 64 * got.length) for (let q = i; q < Math.min(i + 64, from.length / 6); q++) to[q * 6 + 5] = from[q * 6 + 5] }
+  game.turn(first.points.byteLength / 24, first.order.byteLength / 4, owned); fit()
+  const took = performance.now() - began; (window.opened ||= []).push({ n, wait: Math.round(took), built: Math.round(first.built), light: got.map(g => Math.round(g.took - g.built)), points: first.points.byteLength / 24, order: first.order.byteLength / 4 }); store.set({ chapter: n > 5 ? 1 : n, owned: panel()[5] })
+  await new Promise(r => setTimeout(r, Math.max(0, (query.has('test') ? 0 : 2600) - took))); if (audio || query.has('test')) play(); else { $('keys').textContent = t(thumbs ? page.thumbs : page.keys); buttons(['start', play]); mode = 'ready' }
+  if (n < 6 && !query.has('test')) setTimeout(() => prepare(n + 1).done.catch(() => built.delete(n + 1)), 4000)
+}
+function dead() { mode = 'dead'; free(); quiet(); if (document.pointerLockElement) document.exitPointerLock(); sheet('', t(page.dead), '', false); buttons(['retry', () => { game.again(); play() }]) }
+function ending() { mode = 'ended'; free(); if (document.pointerLockElement) document.exitPointerLock(); $('dark').style.opacity = 1; const c = cards[7]; sheet('', c[tongue + 1], t(page.gone), false); setTimeout(quiet, 4000); buttons(['again', () => open(1, 0)]) }
+/* Picture */
+let share = query.has('share') ? +query.get('share') : thumbs ? .5 : .7, top = 1, slow = 0, easy = 0, last = 0, spent = 0, ticks = 0
+const fit = () => { const d = Math.min(devicePixelRatio || 1, 2), k = Math.min(1, (thumbs ? 1600 : 2560) / (Math.max(innerWidth, innerHeight) * d)); canvas.width = innerWidth * d * k & ~1; canvas.height = innerHeight * d * k & ~1; game.size(canvas.width, canvas.height, share) }
+let late; addEventListener('resize', () => { clearTimeout(late); late = setTimeout(() => game && mode !== 'load' && fit(), 150) })
+const press = () => { let b = hand.run || keys.ShiftLeft || keys.ShiftRight ? 1 : 0; for (const [n, bit] of [['torch', 2], ['fire', 4], ['use', 8], ['load2', 16], ['swap', 32]]) { if (taps[n] > 0 || n === 'fire' && held.fire) b |= bit; if (taps[n] > 0) taps[n]-- } return b }
+const show = () => {
+  const p = panel(); $('pain').style.opacity = Math.min(1, p[6] * .8 + (1 - p[1] / 100) * .85); $('dark').style.opacity = p[13]
+  const arm = p[5] === 1 ? `${p[2]} <small>/ ${p[3]}</small>` : p[5] === 2 ? `${p[4]}` : ''; if ($('arm').innerHTML !== arm) $('arm').innerHTML = arm
+  document.body.classList.toggle('unarmed', !p[5]); document.body.classList.toggle('one', p[14] < 3 || !p[4] && p[5] === 1); $('dot').style.opacity = p[5] ? .5 : .22
+  if (audio) { level(0, p[8] * .5); level(20, p[9] * .8); level(30, p[10]); level(17, p[11], p[12]) }
+  if (p[0] === 1 && p[13] >= 1) dead(); if (p[0] === 2 && p[13] >= 1) open(p[7]); if (p[0] === 3) ending()
+}
+function frame(now) {
+  requestAnimationFrame(frame); const raw = (now - last) / 1000; last = now; if (mode !== 'play') return
+  const k = c => keys[c] ? 1 : 0, x = hand.x + (k('KeyD') || k('ArrowRight')) - (k('KeyA') || k('ArrowLeft')), y = hand.y + (k('KeyW') || k('ArrowUp')) - (k('KeyS') || k('ArrowDown'))
+  game.walk(Math.min(.05, raw), x, y, hand.turn, hand.look, press()); hand.turn = hand.look = 0; show()
+  if (query.has('share')) return; spent += raw; if (++ticks < 45) return
+  const ms = spent / 45 * 1000; (window.log ||= []).push([Math.round(ms * 10) / 10, +share.toFixed(2), chapter])
+  if (window.log.length > 6) { slow = ms > 21 ? slow + 1 : 0; easy = ms < 17.8 ? easy + 1 : 0; if (slow > 1 && share > .4) { top = share *= .88; slow = 0; fit() } else if (easy > 3 && share * 1.1 <= top) { share *= 1.1; easy = 0; fit() } } spent = ticks = 0
+}
+try {
+  sheet('', 'NIGHTMARE', t(page.load), true)
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' }); if (!gl) throw new Error(tongue ? 'This needs a browser with WebGL 2.' : 'Serve un browser con WebGL 2.')
+  const libc = {}; for (const n of ['sin', 'cos', 'exp', 'atan2', 'tan', 'pow']) libc[n] = Math[n]
+  await rest(); await rest()
+  const env = { ...browser(gl, shaders, () => game.memory), ...libc, js_tell: word, js_play: sound, js_sound() {} }
+  game = (await WebAssembly.instantiate(await (await fetch('nightmare.wasm')).arrayBuffer(), { env })).instance.exports
+  panel = () => new Float64Array(game.memory.buffer, game.panel(), 16)
+  game.start(thumbs ? 512 : 1024); progress(20); let left = 0, whole = 0
+  const step = p => { whole++; left++; return p.then(r => { progress(20 + 80 * (1 - --left / whole)); return r }) }
+  const shapes = Array.from({ length: 32 }, (_, i) => step(ask({ kind: 'shape', which: i, fine: thumbs ? 1 : 2 })).then(m => { if (!m.used) return; const all = new Uint8Array(game.memory.buffer), a = game.table(0), b = game.table(1); all.set(new Uint8Array(m.points), a); all.set(new Uint8Array(m.order), b); game.shape(i, env.js_mesh(a, m.count, b, m.used)) }))
+  const sounds = Array.from({ length: 49 }, (_, i) => step(ask({ kind: 'sound', which: i })).then(m => { if (m.samples) pcm[i] = new Float32Array(m.samples) }))
+  await Promise.all([...shapes, ...sounds])
+  Object.assign(window, { game, panel, prepare, open, play, gl, ready: 1, mode: () => mode, fit })
+  const saved = store.get(), start = +query.get('chapter') || 0; requestAnimationFrame(frame); mode = 'title'
+  if (start) open(start); else { sheet('', 'NIGHTMARE', '', false); $('keys').textContent = t(thumbs ? page.thumbs : page.keys); const go = (n, o) => () => { wake(); open(n, o) }; prepare(saved.chapter > 1 ? saved.chapter : 1); saved.chapter > 1 ? buttons(['more', go(saved.chapter, saved.owned)], ['fresh', go(1, 0)]) : buttons(['start', go(1, 0)]) }
+} catch (e) { console.error(e); window.failed = String(e.stack); sheet('', 'NIGHTMARE', e.message, false) }
+</script>
+</html>

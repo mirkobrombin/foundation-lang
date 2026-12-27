@@ -69,6 +69,12 @@ for path in pages:
         assert struct.unpack(">2I", card[16:24]) == (1200, 630), rel
         assert path.with_name("snow.wasm").read_bytes().startswith(b"\0asm"), rel
         continue
+    if rel == "play/nightmare/index.html":
+        assert [link["href"] for link in head.links if link.get("rel") == "canonical"] == [canonical], rel
+        assert head.meta["og:description"] == head.meta["description"] and head.meta["og:url"] == canonical, rel
+        assert head.meta["og:image"] == head.meta["twitter:image"] == origin + "/covers/nightmare.png", rel
+        assert path.with_name("nightmare.wasm").read_bytes().startswith(b"\0asm"), rel
+        continue
     metadata_pages += 1
     assert [link["href"] for link in head.links if link["rel"] == "canonical"] == [canonical], rel
     assert head.meta["description"] and head.meta["og:description"] == head.meta["description"], rel
