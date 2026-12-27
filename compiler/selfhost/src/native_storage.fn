@@ -148,6 +148,8 @@ struct nativeVariantInfo {
     pair bool = true
     // Of two variants, one more than the tag of the only one that owns nothing.
     idle u64 = 0
+    // The value is an owner, and a null pointer stands for the idle variant.
+    bare bool = false
 }
 
 /// A value in one word that owns nothing.
@@ -268,9 +270,23 @@ fn nativeComputeVariant(
         tag += 1
     }
     if count == 2 && layout.managed { layout.idle = idle }
+    if machine.compact && nativeBareVariant(&program, id, idle) {
+        layout.bare = true
+        layout.alignment = 8
+        layout.stride = 8
+        return .Some(layout)
+    }
     if !nativePlaceVariant(&machine, &program, id, &layout, depth) return .None
     if layout.stride > nativeStorageLimit() return .None
     .Some(layout)
+}
+
+/// Whether an enum is one owner or nothing. An owner is never null, so it needs no tag.
+fn nativeBareVariant(&program firProgram, id u64, idle u64) bool {
+    if firEnumVariantCount(&program, id) != 2 || idle == 0 return false
+    const empty = firEnumPayloadType(&program, id, idle - 1)
+    const full = firEnumPayloadType(&program, id, 2 - idle)
+    empty.kind == .Invalid && full.kind == .Own
 }
 
 /// Lay an enum out like the other backends, so that a library of one serves
@@ -459,6 +475,13 @@ fn nativeIdleTag(&machine nativeMachine, id u64) u64 {
     const state = machine.variants.take(id) else { return 0 }
     machine.variants.restore(id, state)
     match state { Ready(plan): plan.idle _: 0 }
+}
+
+/// One more than the tag that a null pointer stands for, or zero for an enum with a tag.
+fn nativeBareTag(&machine nativeMachine, id u64) u64 {
+    const state = machine.variants.take(id) else { return 0 }
+    machine.variants.restore(id, state)
+    match state { Ready(plan): if plan.bare { plan.idle } else { 0 } _: 0 }
 }
 
 /// Lay out a result before its size decides how a call returns it.

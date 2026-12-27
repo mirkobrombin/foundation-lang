@@ -149,7 +149,12 @@ fn irVariantTag(
     }
     if irNamesPlace(&function, id) {
         const place = irLocate(&b, &machine, &program, &function, id) else { return .None }
-        return .Some(irReadWord(&b, place, .U32))
+        var held = cExpressionTypeAt(&function, id)
+        while held.kind == .View || held.kind == .Edit { held = semanticTypeArgument(&held, 0) }
+        return match place {
+            Memory(address): .Some(irLoadTag(&b, &machine, held.declaration, address))
+            _: .Some(irReadWord(&b, place, .U32))
+        }
     }
     var type = cExpressionTypeAt(&function, id)
     if !irTagPayload(&machine, &type) return .None

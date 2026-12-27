@@ -451,13 +451,8 @@ fn irDropOne(
             // An Option is empty more often than not where a value was taken out of it.
             const done = b.reserve(weight, false)
             const held = b.reserve(weight / 2, false)
-            const tag = irLoad(&b, address, .U32)
-            irBranch(&b, irComparison {
-                condition = 0x84
-                wide = false
-                left = tag
-                right = irValue { literal = idle - 1 }
-            }, done, held)
+            const empty = irTestVariant(&b, &machine, id, address, idle - 1)
+            irBranch(&b, empty, done, held)
             b.begin(held)
             if !irDropRoutine(&b, .Variant, id, address, custom) return false
             b.jump(done)

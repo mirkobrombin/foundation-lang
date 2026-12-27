@@ -341,6 +341,64 @@ fn irRepeatFirst(&b irBuilder, place irMemory, stride u64, count u64) void {
     }
 }
 
+/// Write the tag of a variant whose payload is in place.
+fn irStoreTag(
+    &b irBuilder,
+    &machine nativeMachine,
+    declaration u64,
+    place irMemory,
+    variant u64
+) void {
+    const bare = nativeBareTag(&machine, declaration)
+    if bare == 0 {
+        irStore(&b, place, 4, irValue { literal = variant })
+        return
+    }
+    if variant == bare - 1 { irStore(&b, place, 8, irValue {}) }
+}
+
+/// Read the tag of a variant in memory.
+fn irLoadTag(
+    &b irBuilder,
+    &machine nativeMachine,
+    declaration u64,
+    place irMemory
+) irValue {
+    const bare = nativeBareTag(&machine, declaration)
+    if bare == 0 return irLoad(&b, place, .U32)
+    b.define(irInstruction {
+        operation = .Set
+        wide = true
+        condition = if bare == 1 { 0x85 } else { 0x84 }
+        left = irLoad(&b, place, .U64).register
+    })
+}
+
+/// Test a value in memory for a variant.
+fn irTestVariant(
+    &b irBuilder,
+    &machine nativeMachine,
+    declaration u64,
+    place irMemory,
+    variant u64
+) irComparison {
+    const bare = nativeBareTag(&machine, declaration)
+    if bare != 0 {
+        return irComparison {
+            condition = if variant == bare - 1 { 0x84 } else { 0x85 }
+            wide = true
+            left = irLoad(&b, place, .U64)
+            right = irValue {}
+        }
+    }
+    irComparison {
+        condition = 0x84
+        wide = false
+        left = irLoad(&b, place, .U32)
+        right = irValue { literal = variant }
+    }
+}
+
 /// The payload of a variant that only consists of a tag is that tag.
 fn irTagPayload(&machine nativeMachine, &type semanticType) bool {
     type.kind == .EnumValue && firBoolAt(&machine.tagOnly, type.declaration)
@@ -369,7 +427,7 @@ fn irConstructVariant(
             }
         }
     }
-    irStore(&b, place, 4, irValue { literal = item.variant })
+    irStoreTag(&b, &machine, declaration, place, item.variant)
     true
 }
 

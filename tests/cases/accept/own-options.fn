@@ -1,0 +1,90 @@
+package main
+
+import std.format
+
+/// Two owners that can be absent take one word each.
+struct Tree {
+    value u64
+    left Option<own Tree>
+    right Option<own Tree>
+}
+
+struct Named {
+    name String
+    next Option<own Named>
+}
+
+enum Step {
+    Stop
+    Go(Option<own Tree>)
+    Jump(u64)
+}
+
+fn insert($tree Option<own Tree>, value u64) own Tree {
+    const node = match tree {
+        Some(found): found
+        None: { return own Tree { value = value left = .None right = .None } }
+    }
+    const Tree { value as here left right } = node
+    if value < here {
+        return own Tree { value = here left = .Some(insert($left, value)) right = $right }
+    }
+    own Tree { value = here left = $left right = .Some(insert($right, value)) }
+}
+
+fn sum(tree Option<own Tree>) u64 {
+    match tree {
+        Some(node): node.value + sum(node.left) + sum(node.right)
+        None: 0
+    }
+}
+
+fn depth(tree Option<own Tree>) u64 {
+    match tree {
+        Some(node): {
+            const left = depth(node.left)
+            const right = depth(node.right)
+            1 + (left if left > right else right)
+        }
+        None: 0
+    }
+}
+
+fn walk($step Step) u64 {
+    match step {
+        Stop: 1
+        Go(tree): { 10 + sum(tree) }
+        Jump(far): far
+    }
+}
+
+fn main() i32 {
+    var tree Option<own Tree> = .None
+    print(format.U64(sum(tree)))
+    const values [8]u64 = [50, 20, 80, 10, 30, 70, 90, 60]
+    var i usize = 0
+    while i < 8 {
+        tree = .Some(insert($tree, values[i]))
+        i += 1
+    }
+    print(format.U64(sum(tree)))
+    print(format.U64(depth(tree)))
+    print("some" if tree.IsSome() else "none")
+    print(format.U64(walk(.Go($tree))))
+    print(format.U64(walk(.Go(.None))))
+    print(format.U64(walk(.Stop) + walk(.Jump(7))))
+    var list Option<own Named> = .None
+    i = 0
+    while i < 3 {
+        list = .Some(own Named { name = "name " + format.U64(u64.From(i)) next = $list })
+        i += 1
+    }
+    var rest = $list
+    while true {
+        const node = rest else { break }
+        const Named { name next } = node
+        print(name)
+        rest = $next
+    }
+    0
+}

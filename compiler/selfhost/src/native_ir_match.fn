@@ -28,7 +28,7 @@ fn irSubjectAt(
         }
         Memory(address): irSubject {
             place = place
-            tag = irLoad(&b, address, .U32)
+            tag = irLoadTag(&b, &machine, declaration, address)
             payload = .Memory(irShifted(address, cU64At(&machine.variantOffsets, declaration)))
             owned = owned
         }
@@ -316,7 +316,7 @@ fn irMatch(
     if !b.open return true
     var subject = found
     const known = irKnownWord(&b, subject.tag)
-    const settled = match known {
+    var settled = match known {
         Some(tag): { subject.tag = irValue { literal = tag & 0xffffffff } true }
         None: false
     }
@@ -417,6 +417,12 @@ fn irMatch(
         }
         b.jump(done)
         if next != 0 { b.begin(next) }
+        // A pointer that is not null leaves one variant, and so does a null one.
+        if nativeBareTag(&machine, selection.type.declaration) != 0 && !settled && !placed &&
+            !arm.wildcard && !monomorphU64Present(arm.pattern) && !monomorphU64Present(arm.guard) {
+            settled = true
+            subject.tag = irValue { literal = 1 - arm.variant }
+        }
     }
     if placed && routes.len() * 2 == order.len() { b.begin(missed) }
     if b.open {
