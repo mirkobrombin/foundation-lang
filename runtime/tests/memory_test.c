@@ -50,6 +50,25 @@ static int fill_and_resize(void) {
     return 0;
 }
 
+/* Blocks by class and by size are the same blocks. */
+static int take_and_give(void) {
+    for (size_t round = 0; round < 3; ++round) {
+        for (size_t bin = 0; bin < 64; ++bin) {
+            const size_t size = 24 + 16 * bin;
+            unsigned char *first = foundation_runtime_memory_take(bin);
+            unsigned char *second = foundation_runtime_memory_allocate(size);
+            REQUIRE(first != NULL && second != NULL && first != second);
+            REQUIRE((uintptr_t)first % 16 == 0);
+            memset(first, 0x5a, size);
+            memset(second, 0xa5, size);
+            REQUIRE(first[size - 1] == 0x5a);
+            foundation_runtime_memory_release(first, size);
+            foundation_runtime_memory_give(second, bin);
+        }
+    }
+    return 0;
+}
+
 #if !defined(_WIN32)
 static void *worker_fill(void *result) {
     *(int *)result = fill_and_resize();
@@ -102,6 +121,12 @@ int main(int argc, char **argv) {
         foundation_runtime_memory_release(block, 64);
         return 0;
     }
+    if (argc > 1 && strcmp(argv[1], "given-twice") == 0) {
+        void *block = foundation_runtime_memory_take(3);
+        foundation_runtime_memory_give(block, 3);
+        foundation_runtime_memory_give(block, 3);
+        return 0;
+    }
     foundation_runtime_memory_release(NULL, 64);
     void *moved = foundation_runtime_memory_resize(NULL, 0, 40);
     REQUIRE(moved != NULL);
@@ -110,6 +135,7 @@ int main(int argc, char **argv) {
     foundation_runtime_memory_release(moved, 25);
     REQUIRE(foundation_runtime_memory_allocate(SIZE_MAX) == NULL);
     REQUIRE(fill_and_resize() == 0);
+    REQUIRE(take_and_give() == 0);
 #if !defined(_WIN32)
     REQUIRE(cross_threads() == 0);
 #endif

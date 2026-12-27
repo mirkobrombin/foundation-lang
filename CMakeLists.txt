@@ -3199,6 +3199,9 @@ if(BUILD_TESTING)
     add_test(NAME runtime.memory-released-twice COMMAND foundation_runtime_memory_test twice)
     set_tests_properties(runtime.memory-released-twice PROPERTIES
         PASS_REGULAR_EXPRESSION "memory released twice|allocation counter underflow")
+    add_test(NAME runtime.memory-given-twice COMMAND foundation_runtime_memory_test given-twice)
+    set_tests_properties(runtime.memory-given-twice PROPERTIES
+        PASS_REGULAR_EXPRESSION "memory released twice|allocation counter underflow")
     set(FOUNDATION_SELFHOST_SHARDS "4" CACHE STRING "Number of CTest shards for the self-host tests of each backend")
     if(NOT FOUNDATION_SELFHOST_SHARDS MATCHES "^[1-9][0-9]*$" OR FOUNDATION_SELFHOST_SHARDS GREATER 16)
         message(FATAL_ERROR "FOUNDATION_SELFHOST_SHARDS must be between 1 and 16")
@@ -9073,7 +9076,7 @@ if(BUILD_TESTING)
             accept/sequence-temporaries accept/text-parts
             accept/function-options accept/raw-nodes accept/unicode
             accept/loop-jumps accept/float-loops accept/index-checks
-            accept/large-divisors accept/short-if-tail accept/wide-loops accept/word-loops accept/array-limits accept/counted-loops accept/text-lengths accept/falling-index accept/float-pairs accept/float-operands accept/own-options accept/compound-self
+            accept/large-divisors accept/short-if-tail accept/wide-loops accept/word-loops accept/array-limits accept/counted-loops accept/text-lengths accept/falling-index accept/float-pairs accept/float-operands accept/own-options accept/frame-calls accept/compound-self
             accept/captured-payload accept/captured-names accept/select-without-delay accept/range selfhost/once-closure selfhost/temporary-places
             selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable

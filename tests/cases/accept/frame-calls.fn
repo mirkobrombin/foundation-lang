@@ -1,0 +1,180 @@
+package main
+
+import std.format
+
+/// Too wide for registers, so its values live in the frame.
+struct Wide {
+    a u64
+    b u64
+    c u64
+    d u64
+    e u64
+    f u64
+    g u64
+    h u64
+    i u64
+}
+
+struct Pair {
+    left Option<own Leaf>
+    right Option<own Leaf>
+}
+
+struct Leaf {
+    value u64
+}
+
+fn wide(from u64) Wide {
+    Wide {
+        a = from
+        b = from + 1
+        c = from + 2
+        d = from + 3
+        e = from + 4
+        f = from + 5
+        g = from + 6
+        h = from + 7
+        i = from + 8
+    }
+}
+
+/// Calls itself, so it stays a call.
+fn depth(n u64) u64 {
+    if n == 0 return 0
+    1 + depth(n - 1)
+}
+
+fn raise(&wide Wide, by u64) u64 {
+    if by == 0 return 0
+    wide.a += 1
+    wide.i += 2
+    1 + raise(&wide, by - 1)
+}
+
+fn swap(&left Wide, &right Wide, turns u64) void {
+    if turns == 0 return
+    const kept = left.c
+    left.c = right.c
+    right.c = kept
+    swap(&left, &right, turns - 1)
+}
+
+fn read(wide Wide, n u64) u64 {
+    if n == 0 return wide.a + wide.i
+    read(wide, n - 1)
+}
+
+/// A call changes what it borrows and nothing else.
+fn edited() u64 {
+    var first = wide(10)
+    var second = wide(100)
+    var sum = first.a + first.i + second.a + second.i
+    sum += raise(&first, 3)
+    sum += first.a + first.i + second.a + second.i
+    sum += depth(5)
+    sum += first.a + first.i + second.a + second.i
+    swap(&first, &second, 3)
+    sum += first.c * 1000 + second.c
+    first.c = depth(9)
+    sum += read(first, 2) + first.c
+    sum
+}
+
+/// The same places in a loop, where the way back has to know them too.
+fn turned(turns u64) u64 {
+    var item = wide(1)
+    var other = wide(2)
+    var sum u64 = 0
+    var turn u64 = 0
+    while turn < turns {
+        sum += item.a + other.a
+        if turn % 3 == 1 { sum += raise(&item, 2) }
+        if turn % 4 == 2 { other.a = depth(turn) }
+        sum += item.a * 3 + other.a + other.i
+        turn += 1
+    }
+    sum
+}
+
+fn apply(work fn(u64) void, by u64) u64 {
+    work(by)
+    depth(by)
+}
+
+/// A closure gets the address of what it captures.
+fn captured() u64 {
+    var item = wide(7)
+    var count u64 = 0
+    var sum = item.a + count
+    sum += apply(fn(by u64) void capture(&item, &count) {
+        item.a += by
+        count += depth(by)
+    }, 2)
+    sum += item.a * 10 + count
+    sum += apply(fn(by u64) void capture(&item, &count) {
+        item.i += by
+        count += depth(by)
+    }, 3)
+    sum += item.a * 100 + item.i * 1000 + count
+    sum += depth(4)
+    sum + item.a + item.i + count
+}
+
+fn take($leaf own Leaf) u64 {
+    const Leaf { value } = leaf
+    value + depth(3)
+}
+
+/// Both sides wait in the frame while calls take one after the other.
+fn taken($pair own Pair, late bool) u64 {
+    const Pair { left right } = pair
+    var sum = depth(2)
+    if late {
+        sum += match right { Some(leaf): take($leaf) None: 1000 }
+        sum += match left { Some(leaf): take($leaf) * 2 None: 2000 }
+    } else {
+        sum += match left { Some(leaf): take($leaf) * 3 None: 3000 }
+        sum += match right { Some(leaf): take($leaf) * 4 None: 4000 }
+    }
+    sum
+}
+
+/// One side is dropped at the end on one way only.
+fn dropped($pair own Pair, use bool) u64 {
+    const Pair { left right } = pair
+    var sum = depth(1)
+    if use {
+        sum += match left { Some(leaf): take($leaf) None: 5 }
+    }
+    match right { Some(leaf): { sum += leaf.value } None: { sum += 6 } }
+    sum + depth(2)
+}
+
+fn floats(turns u64) f64 {
+    var low [4]f64 = [0.5, 1.5, 2.5, 3.5]
+    var sum f64 = 0.0
+    var turn u64 = 0
+    while turn < turns {
+        sum += low[0] * 2.0 + low[3]
+        if depth(turn) % 2 == 1 { low[0] = low[0] + low[2] }
+        sum += low[0] + low[1]
+        turn += 1
+    }
+    sum
+}
+
+fn leaf(value u64) Option<own Leaf> {.Some(own Leaf { value = value }) }
+
+fn main() i32 {
+    print(format.U64(edited()))
+    print(format.U64(turned(11)))
+    print(format.U64(captured()))
+    print(format.U64(taken(own Pair { left = leaf(1) right = leaf(2) }, true)))
+    print(format.U64(taken(own Pair { left = leaf(3) right = .None }, false)))
+    print(format.U64(taken(own Pair { left = .None right = leaf(4) }, true)))
+    print(format.U64(dropped(own Pair { left = leaf(5) right = leaf(6) }, true)))
+    print(format.U64(dropped(own Pair { left = leaf(7) right = leaf(8) }, false)))
+    print(format.U64(dropped(own Pair { left = .None right = .None }, true)))
+    print(format.F64(floats(6)))
+    0
+}
