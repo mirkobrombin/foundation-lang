@@ -92,8 +92,8 @@ int main(void) {
             UINT64_C(0xd34e675f43ff367e),
         };
         char bytes[17];
-        for (size_t index = 0; index < sizeof(bytes); index += 1U) {
-            bytes[index] = (char)(unsigned char)(index * 37U + 200U);
+        for (size_t at = 0; at < sizeof(bytes); at += 1U) {
+            bytes[at] = (char)(unsigned char)(at * 37U + 200U);
         }
         for (size_t length = 0; length <= sizeof(bytes); length += 1U) {
             const fdn_string keyed = fdn_string_static(bytes, length);
@@ -102,8 +102,8 @@ int main(void) {
         for (size_t length = 0; length <= sizeof(bytes); length += 1U) {
             const fdn_string keyed = fdn_string_static(bytes, length);
             uint64_t word = (uint64_t)length << 56U;
-            for (size_t index = 0; index < length && index < 7U; index += 1U) {
-                word |= (uint64_t)(unsigned char)bytes[index] << (8U * index);
+            for (size_t at = 0; at < length && at < 7U; at += 1U) {
+                word |= (uint64_t)(unsigned char)bytes[at] << (8U * at);
             }
             if (length > 7U) word = UINT64_MAX;
             if (foundation_runtime_text_word(&keyed) != word) return 39;
