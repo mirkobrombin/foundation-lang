@@ -726,7 +726,15 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irOpenTransfers(&unit)
     const kept = irKeepPlaces(&unit)
     irReadOrigins(&unit)
-    if irDropStores(&unit, kept) { irClean(&unit) }
+    if irDropStores(&unit, kept) {
+        irClean(&unit)
+        // Without the writes, more values are set once.
+        if kept {
+            irKnowCopies(&unit, &known)
+            irJoinCopies(&unit, &known)
+            irClean(&unit)
+        }
+    }
     // The length of a list has one register for all its reads by now.
     if irDropBounds(&unit) {
         irArrange(&unit, false)

@@ -23,6 +23,8 @@ struct irReloads {
     uses wordTable = newWordTable()
     // What a pointer can reach in the frame.
     reach irReach = irReach {}
+    // One for every instruction that lends more of the frame than that for as long as it runs.
+    lends wordTable = newWordTable()
     bits u64 = 0
     words u64 = 0
     entry wordTable = newWordTable()
@@ -227,8 +229,57 @@ fn irForgetAll(&reloads irReloads) void {
     }
 }
 
-/// Follow what an instruction does to the known places.
-fn irFollow(&reloads irReloads, instruction irInstruction, use u64) void {
+/// Find the calls that get the address of a place in the frame, which they can write until
+/// they return. What keeps such an address is in reach all the time.
+fn irFindLends(&unit irUnit) wordTable {
+    var lends = zeroWords(unit.instructions.len())
+    var lent = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        if item.frame && match item.operation { Address: true _: false } {
+            lent.set(item.target, 1)
+        }
+    }
+    i = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        const at = i
+        i += 1
+        if !match item.operation { Call: true _: false } continue
+        const call = irReadCall(&unit, item.call)
+        var j u64 = 0
+        while j < irCallWords(call) {
+            if lent.at(irReadArgument(&unit, call.first + j).register) != 0 { lends.set(at, 1) }
+            j += 1
+        }
+    }
+    lends
+}
+
+/// A call can write everything but the places in the frame that no pointer leads to.
+fn irCallPlaces(&reloads irReloads, at u64) void {
+    if reloads.lends.at(at) != 0 {
+        irForgetAll(&reloads)
+        return
+    }
+    var i u64 = 0
+    while i < reloads.places.len() {
+        const bit = reloads.places.bit(i)
+        const id = i
+        i += 1
+        if bit == 0 || !irHasBit(&reloads.state, 0, bit - 1) continue
+        const sample = reloads.places.samples.at(id)
+        if !sample.frame || reloads.reach.coversPlace(sample) {
+            irForgetBit(&reloads.state, bit - 1)
+        }
+    }
+}
+
+/// Follow what the instruction at a place does to the known places.
+fn irFollow(&reloads irReloads, instruction irInstruction, at u64) void {
+    const use = reloads.uses.at(at)
     match instruction.operation {
         // What another processor or a device wrote can show after such a read.
         Load: { if instruction.condition != 0 { irForgetAll(&reloads) } }
@@ -250,7 +301,7 @@ fn irFollow(&reloads irReloads, instruction irInstruction, use u64) void {
             displacement = instruction.displacement
             width = instruction.size
         })
-        Call: irForgetAll(&reloads)
+        Call: irCallPlaces(&reloads, at)
         Enter: irForgetAll(&reloads)
         Leave: irForgetAll(&reloads)
         _: {}
@@ -311,8 +362,7 @@ fn irSolveReloads(&unit irUnit, &reloads irReloads) void {
             irOpenReloads(&reloads, id)
             var at = block.start
             while at < block.end {
-                const use = reloads.uses.at(at)
-                irFollow(&reloads, irReadInstruction(&unit, at), use)
+                irFollow(&reloads, irReadInstruction(&unit, at), at)
                 at += 1
             }
             var side u64 = 0
@@ -357,7 +407,7 @@ fn irMarkReloads(
                     costs.set(use - 1, costs.at(use - 1) + block.weight)
                 }
             }
-            irFollow(&reloads, instruction, use)
+            irFollow(&reloads, instruction, at)
             at += 1
         }
     }
@@ -497,6 +547,7 @@ fn irDropReloads(&unit irUnit, &retreat irRetreat) bool {
     irGatherReloads(&unit, &reloads)
     if reloads.bits == 0 return false
     reloads.reach = irFindReach(&unit, true)
+    reloads.lends = irFindLends(&unit)
     var extents = irFindExtents(&unit)
     irSolveReloads(&unit, &reloads)
     var known = zeroWords(unit.instructions.len())
