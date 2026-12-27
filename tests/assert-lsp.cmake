@@ -26,6 +26,7 @@ send_message([=[{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"process
 send_message([=[{"jsonrpc":"2.0","method":"initialized","params":{}}]=])
 send_message([=[{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@URI@","languageId":"foundation","version":1,"text":"package sample\nfn main() i32 { 0 }\n"}}}]=])
 send_message([=[{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"@URI@"}}}]=])
+send_message([=[{"jsonrpc":"2.0","id":4,"method":"textDocument/completion","params":{"textDocument":{"uri":"@URI@"},"position":{"line":1,"character":16}}}]=])
 send_message([=[{"jsonrpc":"2.0","id":3,"method":"shutdown"}]=])
 send_message([=[{"jsonrpc":"2.0","method":"exit"}]=])
 
@@ -41,3 +42,10 @@ if(NOT status EQUAL 0 OR NOT output MATCHES "\"name\":\"foundation-ls\"" OR
    NOT output MATCHES "\"name\":\"main\"" OR NOT output MATCHES "\"id\":3,\"jsonrpc\":\"2.0\",\"result\":null")
     message(FATAL_ERROR "Unexpected language server response: ${status}\n${output}\n${diagnostics}")
 endif()
+# The comparison with stage0 leaves these out, so they are checked here.
+foreach(builtin IN ITEMS "fn moveInto<T>(pointer *T, $value T) void" "fn moveFrom<T>(pointer *T) T")
+    string(FIND "${output}" "\"detail\":\"${builtin}\"" found)
+    if(found EQUAL -1)
+        message(FATAL_ERROR "The language server does not complete ${builtin}\n${output}")
+    endif()
+endforeach()
