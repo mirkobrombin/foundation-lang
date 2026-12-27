@@ -300,6 +300,12 @@ static inline void fdn_frame_push_native(fdn_frame *frame, const char *function_
 #endif
 }
 
+/* A function unlinks only a frame that it linked, which filled it. With sanitizers GCC does not
+   follow that condition. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 static inline void fdn_frame_pop(fdn_frame *frame) {
 #if defined(FOUNDATION_FREESTANDING)
     fdn_frame_leave(frame);
@@ -310,6 +316,9 @@ static inline void fdn_frame_pop(fdn_frame *frame) {
     fdn_frame_current_slot = frame->previous;
 #endif
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 /* What a function shows in a trace, for a frame that is linked only when something
    needs it. */
