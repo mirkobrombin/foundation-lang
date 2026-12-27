@@ -20,6 +20,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%}.full{position:fixed;inset:
 #page{pointer-events:auto;display:grid;place-content:center;justify-items:center;gap:16px;text-align:center;padding:24px;white-space:pre-line}#page[hidden],#note[hidden]{display:none}
 h1{font-weight:400;letter-spacing:.32em;margin:0 0 0 .32em;font-size:clamp(26px,7vw,64px)}#roman{letter-spacing:.3em;color:#9b2b22;margin:0}#state{margin:0;opacity:.85}#keys{margin:0;opacity:.6;font-size:15px}
 #page button,#note button{font:inherit;font-size:20px;color:inherit;background:#0006;border:1px solid #d8cdb866;padding:10px 32px;min-width:200px;cursor:pointer}button:focus-visible{outline:2px solid #fff}button[hidden]{display:none!important}
+#who{color:inherit;opacity:.45;font-size:13px}#page:has(#bar:not([hidden])) #who{visibility:hidden}
 #bar{width:min(300px,60vw);height:2px;background:#d8cdb822}#bar i{display:block;height:100%;width:0;background:#9b2b22}
 #say{left:0;right:0;top:auto;bottom:calc(9vh + env(safe-area-inset-bottom));text-align:center;padding:0 12vw;font-size:clamp(17px,2.4vmin,25px);text-shadow:0 1px 3px #000,0 0 14px #000;opacity:0;transition:opacity .35s}
 #goal{left:calc(22px + env(safe-area-inset-left));top:18px;right:auto;bottom:auto;font-size:15px;opacity:0;transition:opacity .8s;text-shadow:0 1px 3px #000;border-left:2px solid #9b2b22;padding-left:10px}
@@ -37,7 +38,7 @@ h1{font-weight:400;letter-spacing:.32em;margin:0 0 0 .32em;font-size:clamp(26px,
 <canvas id="c"></canvas><div id="pain" class="full"></div><div id="dot" class="full"></div><div id="goal" class="full"></div><div id="arm" class="full"></div><div id="act" class="full"></div><div id="dark" class="full"></div><div id="say" class="full" role="status"></div>
 <button class="pad" id="torch"></button><button class="pad" id="swap"></button><button class="pad" id="load2"></button><button class="pad" id="use"></button><button class="pad" id="fire"></button>
 <div id="note" class="full" hidden><div id="paper"></div><button id="shut"></button></div>
-<div id="page" class="full"><p id="roman"></p><h1 id="title">NIGHTMARE</h1><p id="state"></p><div id="bar"><i></i></div><button id="go" hidden></button><button id="other" hidden></button><p id="keys"></p></div>
+<div id="page" class="full"><p id="roman"></p><h1 id="title">NIGHTMARE</h1><p id="state"></p><div id="bar"><i></i></div><button id="go" hidden></button><button id="other" hidden></button><p id="keys"></p><a id="who" href="credits.txt" target="_blank" rel="noopener">credits</a></div>
 <script type="module">
 import shaders from './shaders.js'
 import { browser } from './strata.js'
@@ -142,14 +143,24 @@ try {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' }); if (!gl) throw new Error(tongue ? 'This needs a browser with WebGL 2.' : 'Serve un browser con WebGL 2.')
   const libc = {}; for (const n of ['sin', 'cos', 'exp', 'atan2', 'tan', 'pow']) libc[n] = Math[n]
   await rest(); await rest()
-  const env = { ...browser(gl, shaders, () => game.memory), ...libc, js_tell: word, js_play: sound, js_sound() {} }
+  /* The pictures of the materials that were photographed. Without them the game paints those materials itself. */
+  const photos = [], photographed = query.has('painted') ? [] : [0, 1, 2, 4, 5, 7, 10, 11, 12, 13, 15, 19], small = n => thumbs ? { resizeWidth: n, resizeHeight: n, resizeQuality: 'high' } : {}
+  const picture = async (n, size = 512) => createImageBitmap(await (await fetch(`pics/${n}.webp`)).blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none', ...small(size) })
+  await Promise.all(photographed.map(async i => { try { photos[i] = await Promise.all(['c', 'n', 'o'].map(k => picture(i + k))) } catch { photos[i] = undefined } }))
+  const env = { ...browser(gl, shaders, () => game.memory, photos), ...libc, js_tell: word, js_play: sound, js_sound() {} }
   game = (await WebAssembly.instantiate(await (await fetch('nightmare.wasm')).arrayBuffer(), { env })).instance.exports
   panel = () => new Float64Array(game.memory.buffer, game.panel(), 16)
   game.start(thumbs ? 512 : 1024); progress(20); let left = 0, whole = 0
   const step = p => { whole++; left++; return p.then(r => { progress(20 + 80 * (1 - --left / whole)); return r }) }
   const shapes = Array.from({ length: 32 }, (_, i) => step(ask({ kind: 'shape', which: i, fine: thumbs ? 1 : 2 })).then(m => { if (!m.used) return; const all = new Uint8Array(game.memory.buffer), a = game.table(0), b = game.table(1); all.set(new Uint8Array(m.points), a); all.set(new Uint8Array(m.order), b); game.shape(i, env.js_mesh(a, m.count, b, m.used)) }))
+  /* Shapes that come from files, each with its own pictures. Without the file the game keeps the shape it carved. */
+  const models = query.has('painted') ? [] : [{ shape: 0, file: 'santa', material: 24, coat: .22, rough: 1, deep: 1, metal: 0 }, { shape: 3, file: 'elf', material: 25, coat: .28, rough: 1, deep: 1, metal: 0 }, { shape: 2, file: 'ash', material: 26, coat: 0, rough: 1, deep: 1.2, metal: 0 }]
+  await Promise.all(models.map(m => step((async () => {
+    const [data, ...maps] = await Promise.all([fetch(`models/${m.file}.bin`).then(r => r.arrayBuffer()), ...['c', 'n', 'o'].map(k => picture('../models/' + m.material + k, thumbs ? 1024 : 2048))]), [count, used] = new Uint32Array(data, 0, 2); photos[m.material] = maps
+    m.make = () => { const all = new Uint8Array(game.memory.buffer), a = game.table(0), b = game.table(1); all.set(new Uint8Array(data, 8, count * 24), a); all.set(new Uint8Array(data, 8 + count * 24, used * 4), b); const mesh = env.js_mesh(a, count, b, used); game.shape(m.shape, mesh); game.dress(mesh, m.material, m.coat, m.rough, m.deep, m.metal) }
+  })().catch(e => console.warn(m.file, String(e))))))
   const sounds = Array.from({ length: 49 }, (_, i) => step(ask({ kind: 'sound', which: i })).then(m => { if (m.samples) pcm[i] = new Float32Array(m.samples) }))
-  await Promise.all([...shapes, ...sounds])
+  await Promise.all([...shapes, ...sounds]); models.forEach(m => m.make?.())
   Object.assign(window, { game, panel, prepare, open, play, gl, ready: 1, mode: () => mode, fit })
   const saved = store.get(), start = +query.get('chapter') || 0; requestAnimationFrame(frame); mode = 'title'
   if (start) open(start); else { sheet('', 'NIGHTMARE', '', false); $('keys').textContent = t(thumbs ? page.thumbs : page.keys); const go = (n, o) => () => { wake(); open(n, o) }; prepare(saved.chapter > 1 ? saved.chapter : 1); saved.chapter > 1 ? buttons(['more', go(saved.chapter, saved.owned)], ['fresh', go(1, 0)]) : buttons(['start', go(1, 0)]) }

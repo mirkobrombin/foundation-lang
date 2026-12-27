@@ -10,8 +10,9 @@ uniform sampler2D picture;
 out vec4 result;
 void main() { ivec2 p = ivec2(gl_FragCoord.xy); result = vec4(texelFetch(picture, ivec2(p.x, textureSize(picture, 0).y - 1 - p.y), 0).rgb, 1); }`
 
-/* Returns the functions that the program imports. `memory` gives the memory of the program once it runs. */
-export function browser(gl, shaders, memory) {
+/* Returns the functions that the program imports. `memory` gives the memory of the program once it runs. `photos` has the three pictures
+   of every material that is not painted: color, slope with roughness in blue, and how open it is. */
+export function browser(gl, shaders, memory, photos = []) {
   for (const name of ['EXT_color_buffer_float', 'EXT_color_buffer_half_float', 'OES_texture_float_linear']) gl.getExtension(name)
   const sharp = gl.getExtension('EXT_texture_filter_anisotropic')
   const programs = [null], images = [null], targets = [null], meshes = [null], given = new Map(), names = new Map(), empty = gl.createVertexArray(), batch = gl.createBuffer()
@@ -23,9 +24,9 @@ export function browser(gl, shaders, memory) {
   const place = at => { const n = name(at); if (!(n in current.places)) current.places[n] = gl.getUniformLocation(current.program, n) || gl.getUniformLocation(current.program, n + '[0]'); return current.places[n] }
   const source = (n, end) => {
     if (n === 'screen' && end === '.vert') return SCREEN
-    const [base, define] = n.split('+'), found = shaders[base + end] || shaders[base]
+    const [base, ...defines] = n.split('+'), found = shaders[base + end] || shaders[base]
     if (!found) throw new Error('No shader is called ' + base)
-    return define ? found.replace('#define WEB\n', `#define WEB\n#define ${define}\n`) : found
+    return found.replace('#define WEB\n', '#define WEB\n' + defines.map(d => `#define ${d}\n`).join(''))
   }
   gl.bindBuffer(gl.UNIFORM_BUFFER, blocks[0]); gl.bufferData(gl.UNIFORM_BUFFER, 576, gl.DYNAMIC_DRAW)
   gl.bindBuffer(gl.UNIFORM_BUFFER, blocks[1]); gl.bufferData(gl.UNIFORM_BUFFER, 16 + 95 * 48, gl.DYNAMIC_DRAW)
@@ -103,6 +104,20 @@ export function browser(gl, shaders, memory) {
       gl.depthFunc(gl.GEQUAL); gl.depthMask(!!write)
       /* The third way of blending leaves the fourth value of the target as it was. */
       if (blend === 3) gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); else if (blend) gl.blendFunc(gl.ONE, blend === 1 ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE)
+    },
+    js_photo(old, material, part) {
+      const picture = photos[material]?.[part]
+      if (old) { gl.deleteTexture(images[old].texture); images[old] = null }
+      if (!picture) return 0
+      const texture = gl.createTexture()
+      gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_2D, texture)
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, picture)
+      gl.generateMipmap(gl.TEXTURE_2D)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+      const image = { texture, kind: gl.TEXTURE_2D }
+      if (old) { images[old] = image; return old }
+      return images.push(image) - 1
     },
     js_mips(which) { const image = images[which]; gl.activeTexture(gl.TEXTURE15); gl.bindTexture(image.kind, image.texture); gl.generateMipmap(image.kind) },
     js_mesh(points, count, order, used) {
