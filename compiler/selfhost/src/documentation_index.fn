@@ -208,7 +208,8 @@ fn collectDocTypes(
             None: panic("struct slot is empty")
             Some(found): found
         }
-        if value.exported && docInProject(&flags, value.span.source) {
+        const public = value.exported || !text.IsEmpty(vectorSpelling(value.name))
+        if public && docInProject(&flags, value.span.source) {
             addDocEntry(&packages, value.packageName, 0, value.name, index)
             discard exportedTypes.add(text.Copy(value.name))
         }

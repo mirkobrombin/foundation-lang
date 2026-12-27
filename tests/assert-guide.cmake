@@ -99,6 +99,16 @@ foreach(module IN LISTS modules)
     endif()
 endforeach()
 
+# The structs behind vectors are private, their operations are not.
+run_guide(vectors std.simd)
+foreach(expected IN ITEMS "struct Vector<f64, 4>" "struct Vector<i64, 4>"
+        "fn Splat(value f64) Vector<f64, 4>" "fn Less(self, other Vector<f64, 4>) Vector<i64, 4>")
+    string(FIND "${vectors}" "${expected}\n" found)
+    if(found EQUAL -1)
+        message(SEND_ERROR "std.simd does not list ${expected}:\n${vectors}")
+    endif()
+endforeach()
+
 foreach(wrong IN ITEMS nothing std.nothing ../README FDN9999)
     execute_process(COMMAND "${COMPILER}" guide ${wrong}
         RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
