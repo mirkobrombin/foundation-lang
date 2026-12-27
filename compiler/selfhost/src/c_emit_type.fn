@@ -77,8 +77,9 @@ fn cStringLiteral(value String) String {
             discard error
             panic("invalid string byte offset")
         }
-        if byte == 92 {
-            cWrite(&builder, "\\\\")
+        if byte == 92 || byte == 63 {
+            // Two question marks can begin a trigraph.
+            cWrite(&builder, "\\\\" if byte == 92 else "\\?")
         } else {
             if byte == 34 {
                 cWrite(&builder, "\\\"")
