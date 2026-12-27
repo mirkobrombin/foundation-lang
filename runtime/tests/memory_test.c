@@ -50,6 +50,33 @@ static int fill_and_resize(void) {
     return 0;
 }
 
+#if defined(__linux__)
+/* A large block starts at a cache line, also after it has grown between other blocks. */
+static int large_blocks(void) {
+    unsigned char *blocks[16];
+    size_t size = 4096;
+    for (size_t index = 0; index < 16; ++index) {
+        blocks[index] = foundation_runtime_memory_allocate(size + index * 24);
+        REQUIRE(blocks[index] != NULL && (uintptr_t)blocks[index] % 64 == 0);
+        memset(blocks[index], (int)index, size + index * 24);
+    }
+    for (; size < 1000000; size *= 2) {
+        for (size_t index = 0; index < 16; ++index) {
+            const size_t previous = size + index * 24;
+            const size_t next = size * 2 + index * 24;
+            blocks[index] = foundation_runtime_memory_resize(blocks[index], previous, next);
+            REQUIRE(blocks[index] != NULL && (uintptr_t)blocks[index] % 64 == 0);
+            REQUIRE(blocks[index][0] == index && blocks[index][previous - 1] == index);
+            memset(blocks[index] + previous, (int)index, next - previous);
+        }
+    }
+    for (size_t index = 0; index < 16; ++index) {
+        foundation_runtime_memory_release(blocks[index], size + index * 24);
+    }
+    return 0;
+}
+#endif
+
 /* Blocks by class and by size are the same blocks. */
 static int take_and_give(void) {
     for (size_t round = 0; round < 3; ++round) {
@@ -136,6 +163,9 @@ int main(int argc, char **argv) {
     REQUIRE(foundation_runtime_memory_allocate(SIZE_MAX) == NULL);
     REQUIRE(fill_and_resize() == 0);
     REQUIRE(take_and_give() == 0);
+#if defined(__linux__)
+    REQUIRE(large_blocks() == 0);
+#endif
 #if !defined(_WIN32)
     REQUIRE(cross_threads() == 0);
 #endif

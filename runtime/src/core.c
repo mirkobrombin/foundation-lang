@@ -970,11 +970,43 @@ static bool fdn_record_deallocation(void) {
 #endif
 }
 
+#if !defined(FOUNDATION_FREESTANDING)
+enum { FDN_CACHE_LINE = 64, FDN_LARGE_BLOCK = 4096 };
+
+/* malloc starts a large block 16 bytes into a line, and then half of the vectors in it lie on two
+   lines. free takes both kinds of blocks. */
+static void *fdn_block_alloc(size_t size) {
+#if defined(__linux__)
+    if (size >= FDN_LARGE_BLOCK) {
+        void *value;
+        return posix_memalign(&value, FDN_CACHE_LINE, size) == 0 ? value : NULL;
+    }
+#endif
+    return malloc(size == 0 ? 1 : size);
+}
+
+/* realloc keeps the place in the line only while the block stays where it is. */
+static void *fdn_block_resize(void *value, size_t size) {
+    void *moved = realloc(value, size);
+#if defined(__linux__)
+    if (moved != NULL && size >= FDN_LARGE_BLOCK && (uintptr_t)moved % FDN_CACHE_LINE != 0) {
+        void *placed = fdn_block_alloc(size);
+        if (placed != NULL) {
+            (void)memcpy(placed, moved, size);
+            free(moved);
+            return placed;
+        }
+    }
+#endif
+    return moved;
+}
+#endif
+
 static int32_t fdn_try_alloc_fresh(size_t size, void **result) {
 #if defined(FOUNDATION_FREESTANDING)
     void *value = fdn_hook_alloc(size == 0 ? 1 : size);
 #else
-    void *value = malloc(size == 0 ? 1 : size);
+    void *value = fdn_block_alloc(size);
 #endif
     if (value == NULL) return FDN_ALLOCATION_FAILED;
     if (!fdn_record_allocation()) return FDN_ALLOCATION_OVERFLOW;
@@ -1511,7 +1543,9 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
         return value;
     }
 #if !defined(FOUNDATION_FREESTANDING)
-    if (previous > FDN_MEMORY_LARGEST && size > FDN_MEMORY_LARGEST) return realloc(value, size);
+    if (previous > FDN_MEMORY_LARGEST && size > FDN_MEMORY_LARGEST) {
+        return fdn_block_resize(value, size);
+    }
 #endif
 #if defined(FDN_MEMORY_THREAD_CACHE)
     if (FDN_LIKELY(previous <= FDN_MEMORY_LARGEST && size <= FDN_MEMORY_LARGEST)) {
