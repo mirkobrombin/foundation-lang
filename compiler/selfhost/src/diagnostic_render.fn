@@ -20,6 +20,14 @@ fn renderDiagnosticHeader(path String, value diagnostic) String {
         severity + "[" + value.code + "]: " + value.message + "\n"
 }
 
+// The first byte of the character that a position falls into, so that a cut never splits one.
+fn characterStart(line String, position u64) u64 {
+    const size = text.ByteLen(line)
+    var at = position
+    while at > 0 && at < size && applicationByteAt(line, at) / 64 == 2 { at -= 1 }
+    at
+}
+
 // Renders one diagnostic with its source line. The excerpt keeps at most 120
 // bytes, starting up to 40 bytes before the marker; elided ends print "...".
 fn renderSourceDiagnostic(path String, source String, value diagnostic) String {
@@ -50,10 +58,12 @@ fn renderSourceDiagnostic(path String, source String, value diagnostic) String {
     if excerptStart > maximumStart {
         excerptStart = maximumStart
     }
-    var excerptLength = lineLength - excerptStart
-    if excerptLength > excerptWidth {
-        excerptLength = excerptWidth
+    excerptStart = characterStart(line, excerptStart)
+    var excerptEnd = lineLength
+    if lineLength - excerptStart > excerptWidth {
+        excerptEnd = characterStart(line, excerptStart + excerptWidth)
     }
+    const excerptLength = excerptEnd - excerptStart
     const prefixed = excerptStart != 0
     const suffixed = excerptStart + excerptLength != lineLength
     var markerColumn = offset - excerptStart
