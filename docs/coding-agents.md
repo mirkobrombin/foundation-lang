@@ -23,6 +23,7 @@ The server provides these tools:
 | Tool | Arguments | Behavior |
 | --- | --- | --- |
 | `sdk_check_update` | None | Check for a newer stable SDK and read its release notes. |
+| `guide` | optional `topic`, optional `heading` | Read how to write Foundation, an error code, or the signatures of a standard module. |
 | `reference_search` | `query` | Search headings in this SDK's bundled reference. |
 | `reference_read` | `path`, optional `heading` | Read a page from the reference index or one of its sections. |
 | `project_init` | `path`, `name`, `kind` | Create an application or library in a new directory. |
@@ -37,6 +38,22 @@ On startup, the server uses `curl`, if available, to check the latest stable
 release on GitHub. It tells the client when a newer SDK is available. The
 installed SDK stays in use until you choose to update it. Set
 `FOUNDATION_MCP_OFFLINE=1` in the server environment to disable release checks.
+
+## Read the guide
+
+`foundationc guide` prints a short guide to writing Foundation, with the forms that differ from
+other languages. It works offline and is about the installed SDK.
+
+```sh
+foundationc guide                # the guide
+foundationc guide std            # the modules of the standard library
+foundationc guide std.map        # every signature of one module
+foundationc guide FDN2073        # what an error code wants
+foundationc guide language tasks # a chapter of the language reference
+```
+
+The same files are in `skills/foundation` of the SDK. An agent that loads skills from a directory
+can use that directory as it is.
 
 ## Create and verify a project
 

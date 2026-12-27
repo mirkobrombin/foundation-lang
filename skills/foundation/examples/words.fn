@@ -1,0 +1,35 @@
+import std.array
+import std.format
+import std.map
+import std.split
+import std.text
+
+// Counts words, then prints them by how often they appear.
+struct Word {
+    text String
+    count u64
+}
+
+fn compareWords(left Word, right Word) i32 {
+    if left.count != right.count {
+        return if left.count > right.count { -1 } else { 1 }
+    }
+    text.Compare(left.text, right.text)
+}
+
+fn main() i32 {
+    var counts = map.NewText<u64>()
+    for word in split.Fields("the cat and the dog and the bird") {
+        const before = counts.Get(word, fn(n u64) u64 { n }) else { 0 }
+        discard counts.Set(text.Copy(word), before + 1)
+    }
+    var words = array.New<Word>()
+    counts.Each(fn(key String, count u64) void capture(&words) {
+        words.Push($Word { text = text.Copy(key) count = count })
+    })
+    array.Sort(&words, compareWords)
+    for word in words {
+        print(text.PadRight(word.text, 6) + format.U64(word.count))
+    }
+    0
+}

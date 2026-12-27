@@ -184,6 +184,6 @@ kernel 1.
 
 ## Workflow with coding agents
 
-See `skills/foundation/SKILL.md` for the agent workflow: write specifications, run
+See `skills/foundation/references/verification.md` for the workflow: write specifications, run
 `foundationc check`, close open obligations, and never weaken a contract or add `assume`
 to make a build pass. If an obligation cannot be proved, report the open goal.

@@ -100,6 +100,7 @@ FOUNDATION_MCP_OFFLINE=1 "$mcp" stdio > mcp-project.jsonl <<'JSON'
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"reference_read","arguments":{"path":"../README.md"}}}
 {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"project_init","arguments":{"path":"order demo","name":"example.other","kind":"library"}}}
 {"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"sdk_check_update"}}
+{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"guide","arguments":{"topic":"std.map"}}}
 JSON
 grep -q "\"name\":\"foundation-mcp\",\"version\":\"$version\"" mcp-project.jsonl
 grep '"id":2,' mcp-project.jsonl | grep -q '"name":"project_verify"'
@@ -112,6 +113,7 @@ grep '"id":8,' mcp-project.jsonl | grep -q '"isError":true'
 grep '"id":1,' mcp-project.jsonl | grep -qv '"instructions"'
 grep '"id":2,' mcp-project.jsonl | grep -q '"name":"sdk_check_update"'
 grep '"id":9,' mcp-project.jsonl | grep -q 'Unable to check for Foundation SDK updates.'
+grep '"id":10,' mcp-project.jsonl | grep -q 'fn Find<K, V>'
 grep -q '^name example.order$' 'order demo/foundation.package'
 test -f 'order demo/foundation.lock'
 test -f 'order demo/.github/workflows/foundation.yml'

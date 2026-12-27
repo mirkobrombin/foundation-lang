@@ -1,0 +1,47 @@
+import std.array
+import std.format
+
+struct Account {
+    owner String
+    balance i64
+}
+
+methods Account {
+    // self reads, &self edits.
+    fn CanPay(self, amount i64) bool { self.balance >= amount }
+
+    fn Pay(&self, amount i64) bool {
+        if !self.CanPay(amount) return false
+        self.balance -= amount
+        true
+    }
+}
+
+// Reads a list without taking it.
+fn sum(accounts [Account]) i64 {
+    var total i64 = 0
+    for account in accounts { total += account.balance }
+    total
+}
+
+// Edits the caller's value.
+fn addInterest(&account Account, percent i64) void {
+    const interest = account.balance * percent / 100
+    account.balance += interest
+}
+
+// Takes the value.
+fn close($account Account) i64 { account.balance }
+
+fn main() i32 {
+    var accounts = array.New<Account>()
+    accounts.Push($Account { owner = "Ada" balance = 100 })
+    accounts.Push($Account { owner = "Bob" balance = 50 })
+    if !accounts[0].Pay(30) { print("refused") }
+    if !accounts[1].Pay(80) { print("refused") }
+    addInterest(&accounts[0], 10)
+    print(format.I64(sum(accounts)))
+    const last = accounts.Pop() else { return 1 }
+    print(format.I64(close($last)))
+    0
+}

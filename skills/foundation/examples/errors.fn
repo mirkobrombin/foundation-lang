@@ -1,0 +1,44 @@
+import std.format
+import std.parse
+import std.split
+import std.text
+
+// Reads "name=number" lines. Every failure is a value of one enum.
+enum ReadError {
+    MissingEquals(line String)
+    BadNumber(part String)
+}
+
+fn readTotal(source String) Result<i64, ReadError> {
+    var total i64 = 0
+    for line in split.Lines(source) {
+        const parts = split.Split(line, "=")
+        if parts.Len() != 2 return .Err(.MissingEquals(text.Copy(line)))
+        const number = match parse.I64(parts[1]) {
+            Ok(value): value
+            Err(error): {
+                discard error
+                return .Err(.BadNumber(text.Copy(parts[1])))
+            }
+        }
+        total += number
+    }
+    .Ok(total)
+}
+
+fn describe(source String) String {
+    match readTotal(source) {
+        Ok(total): "total " + format.I64(total)
+        Err(error): match error {
+            MissingEquals(line): "no = in " + line
+            BadNumber(part): "not a number: " + part
+        }
+    }
+}
+
+fn main() i32 {
+    print(describe("a=1\nb=41"))
+    print(describe("a=1\nb"))
+    print(describe("a=x"))
+    0
+}

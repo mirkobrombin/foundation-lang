@@ -181,7 +181,7 @@ launcher. Run `fnsh` for a prompt or `fnsh script.fn` to run a file.
 
 - [Language reference](docs/language.md)
 - [Code standard](docs/foundation-code-standard.md)
-- [Use with a coding agent](docs/coding-agents.md)
+- [Use with a coding agent](docs/coding-agents.md): start with `foundationc guide`
 - [Standard library](docs/stdlib/)
 - [Foundation application packages](docs/framework/)
 - [Native UI](docs/framework/ui.md)

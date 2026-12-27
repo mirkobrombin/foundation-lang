@@ -257,8 +257,8 @@ old value is needed; direct assignment is Standard when it is not. Use `+=`, `-=
 assignment.
 Compound assignment has the same edit-loan, overflow, division, ownership, and drop rules as its
 ordinary operator. `String += String` is the only String compound form.
-Its right-hand side must not read, edit, or transfer the root held by the compound assignment's
-exclusive edit loan.
+Its right-hand side must not edit or transfer the root held by the compound assignment's edit loan.
+It may read that root only when the place holds a number.
 
 ## Comments and documentation
 
