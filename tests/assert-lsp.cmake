@@ -68,9 +68,10 @@ if(NOT output MATCHES "\"id\":4,[^\n]*struct Vector<f64, 4>" OR
     message(FATAL_ERROR "The language server does not find a vector:\n${output}\n${diagnostics}")
 endif()
 # The comparison with stage0 leaves these out, so they are checked here.
-foreach(builtin IN ITEMS "fn moveInto<T>(pointer *T, $value T) void" "fn moveFrom<T>(pointer *T) T")
-    string(FIND "${output}" "\"detail\":\"${builtin}\"" found)
+foreach(item IN ITEMS "\"detail\":\"fn moveInto<T>(pointer *T, $value T) void\""
+        "\"detail\":\"fn moveFrom<T>(pointer *T) T\"" "{\"kind\":25,\"label\":\"Vector\"}")
+    string(FIND "${output}" "${item}" found)
     if(found EQUAL -1)
-        message(FATAL_ERROR "The language server does not complete ${builtin}\n${output}")
+        message(FATAL_ERROR "The language server does not complete ${item}\n${output}")
     endif()
 endforeach()

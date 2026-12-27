@@ -1,5 +1,5 @@
 // Runs the self-hosted language server for the comparison with stage0 and leaves out what stage0
-// does not know: the completion items of newer builtins, and the import that an unknown name asks
+// does not know: the completion items of newer names, and the import that an unknown name asks
 // for. Everything else passes unchanged.
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +17,7 @@
 
 namespace {
 
-constexpr std::string_view newerBuiltins[]{"moveInto", "moveFrom", "Vector"};
+constexpr std::string_view newerNames[]{"moveInto", "moveFrom", "Vector"};
 
 std::string environmentValue(const char *name) {
 #ifdef _WIN32
@@ -137,7 +137,7 @@ int main() {
             break;
         }
         auto body = output.substr(start, length);
-        for (const auto label : newerBuiltins) {
+        for (const auto label : newerNames) {
             removeItem(body, label);
         }
         removeImportAdvice(body);

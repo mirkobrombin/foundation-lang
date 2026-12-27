@@ -24,7 +24,7 @@ With `FOUNDATION_STAGE0_SOURCE` set, the LSP suite runs twice. `tooling.lsp.unit
 `tooling.lsp.selfhost` sets `FOUNDATION_LS_SERVER` to the built `foundation-ls`, runs every
 transcript through both servers, and fails when the responses, error output, or exit status
 differ by a single byte. `tests/stage0_language_server.cpp` first leaves out the completion items of
-newer builtins and the import suggested for an unknown name, which stage0 does not have.
+newer names and the import suggested for an unknown name, which stage0 does not have.
 
 `foundationc check <source-or-project> --max-errors <count>` limits the errors reported by
 each diagnostic pass. The default is 100. `FOUNDATION_MAX_ERRORS` sets the default for
