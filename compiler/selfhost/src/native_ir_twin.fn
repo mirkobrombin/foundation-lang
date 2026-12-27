@@ -261,6 +261,7 @@ fn irPairFloats(&unit irUnit) void {
     if unit.reals.len() == 0 || unit.registers > 20000 return
     irPairAll(&unit, .Root)
     irPairAll(&unit, .Divide)
+    irLoadTwins(&unit)
 }
 
 fn irPairAll(&unit irUnit, operation irOperation) void {
@@ -322,6 +323,206 @@ fn irPairAll(&unit irUnit, operation irOperation) void {
         unit.blocks.set(id, block)
     }
     unit.instructions = output
+}
+
+/// Where the block wrote a register last before an instruction, or none.
+fn irWrittenBefore(&unit irUnit, block irBlock, at u64, register u64) Option<u64> {
+    var i = at
+    while i > block.start && at - i < irTwinDistance() {
+        i -= 1
+        if unit.instructions.target(i) == register return .Some(i)
+    }
+    .None
+}
+
+fn irLoadsFloat(&unit irUnit, item irInstruction) bool {
+    match item.operation {
+        Load: item.width == 8 && item.condition == 0 && !item.frame && item.left != 0 &&
+            unit.isReal(item.target) && !unit.isPack(item.target)
+        _: false
+    }
+}
+
+/// Whether nothing writes memory or leaves the block from one instruction up to another.
+fn irOnlyReads(&unit irUnit, first u64, second u64) bool {
+    var at = first
+    while at < second {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        if !irGoesAhead(item) return false
+        match item.operation {
+            Load: {}
+            _: { if irTouchesMemory(item) return false }
+        }
+    }
+    true
+}
+
+/// Whether the bases of two loads are one register, or were read from one place of the frame.
+fn irSameBase(&unit irUnit, block irBlock, first u64, second u64) bool {
+    const one = irReadInstruction(&unit, first).left
+    const two = irReadInstruction(&unit, second).left
+    if one == two return true
+    const early = irWrittenBefore(&unit, block, first, one) else { return false }
+    const late = irWrittenBefore(&unit, block, second, two) else { return false }
+    const source = irReadInstruction(&unit, early)
+    const again = irReadInstruction(&unit, late)
+    const loads = match source.operation { Load: true _: false } &&
+        match again.operation { Load: true _: false }
+    loads && early < late && irTouchesPlace(source) && irTouchesPlace(again) &&
+        source.width == 8 && again.width == 8 && source.displacement == again.displacement &&
+        irOnlyReads(&unit, early, late)
+}
+
+/// Whether the second of two loads reads the eight bytes after the first one, and nothing writes
+/// memory or leaves the block between them.
+fn irLoadsNext(&unit irUnit, block irBlock, first u64, second u64) bool {
+    const one = irReadInstruction(&unit, first)
+    const two = irReadInstruction(&unit, second)
+    if !irLoadsFloat(&unit, one) || !irLoadsFloat(&unit, two) ||
+        !irSameBase(&unit, block, first, second) || !irOnlyReads(&unit, first, second) ||
+        one.index != two.index || one.index != 0 && one.scale != two.scale ||
+        one.target == one.left return false
+    var grown u64 = 0
+    var at = first + 1
+    while at < second {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        if item.target == 0 continue
+        if item.target == one.left && one.left == two.left return false
+        if item.target != one.index continue
+        const steps = match item.operation { Add: true _: false }
+        if !steps || !item.wide || item.memory || item.left != one.index || item.right != 0 {
+            return false
+        }
+        grown = irDisplace(grown, item.literal)
+    }
+    if grown > 8 return false
+    irDisplace(two.displacement, grown * one.scale) == irDisplace(one.displacement, 8)
+}
+
+/// Whether an instruction only adds a number to a register of its own.
+fn irOnlySteps(item irInstruction) bool {
+    match item.operation {
+        Add: item.wide && !item.real && !item.memory && item.trap == 0 && item.target != 0 &&
+            item.left == item.target && item.right == 0 && item.index == 0
+        _: false
+    }
+}
+
+/// Take two steps of an index at once where nothing reads it between them.
+fn irJoinSteps(&unit irUnit, block irBlock) void {
+    var operands = newWordTable()
+    var at = block.start
+    while at < block.end {
+        const first = at
+        const step = irReadInstruction(&unit, first)
+        at += 1
+        if !irOnlySteps(step) continue
+        var next = at
+        while next < block.end {
+            const item = irReadInstruction(&unit, next)
+            irOperandsAt(&unit, next, &operands)
+            var reads = item.target == step.target || !irGoesAhead(item)
+            var i u64 = 0
+            while i < operands.len() {
+                if operands.at(i) == step.target { reads = true }
+                i += 1
+            }
+            if reads { break }
+            next += 1
+        }
+        if next == block.end continue
+        var both = irReadInstruction(&unit, next)
+        if !irOnlySteps(both) || both.target != step.target continue
+        both.literal = irDisplace(both.literal, step.literal)
+        if both.literal > 0x7fffffff continue
+        unit.instructions.set(next, both)
+        unit.instructions.set(first, irInstruction {
+            operation = .Copy
+            target = step.target
+            left = step.target
+        })
+    }
+}
+
+/// Read two floats that lie side by side with one load where both only go into one register.
+fn irLoadTwins(&unit irUnit) void {
+    var pairs = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold continue
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            if !match item.operation { Join: true _: false } continue
+            const first = irWrittenBefore(&unit, block, at - 1, item.left) else { continue }
+            const second = irWrittenBefore(&unit, block, at - 1, item.right) else { continue }
+            if first < second && irLoadsNext(&unit, block, first, second) {
+                discard pairs.add(first)
+                discard pairs.add(at - 1)
+            }
+        }
+    }
+    if pairs.len() == 0 return
+    // Every load takes its place in the list of the instruction in front of it.
+    var loads = zeroWords(unit.instructions.len() + 1)
+    var joined = zeroWords(unit.instructions.len() + 1)
+    i = 0
+    while i < pairs.len() {
+        const both = irNewPack(&unit)
+        const first = pairs.at(i)
+        if loads.at(first) == 0 {
+            loads.set(first, both)
+            joined.set(pairs.at(i + 1), both)
+        }
+        i += 2
+    }
+    var output = irInstructions {}
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        const start = output.len()
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            if loads.at(at) != 0 {
+                var wide = item
+                wide.width = 16
+                wide.real = true
+                wide.target = loads.at(at)
+                discard output.add(wide)
+            }
+            if joined.at(at) != 0 {
+                discard output.add(irInstruction {
+                    operation = .Copy
+                    target = item.target
+                    left = joined.at(at)
+                    spot = item.spot
+                })
+            } else { discard output.add(item) }
+            at += 1
+        }
+        block.start = start
+        block.end = output.len()
+        unit.blocks.set(id, block)
+    }
+    unit.instructions = output
+    irClean(&unit)
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !block.cold { irJoinSteps(&unit, block) }
+    }
+    irClean(&unit)
 }
 
 /// Whether the next round of a body has a quotient or a root that needs none of this one.
