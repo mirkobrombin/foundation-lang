@@ -17,7 +17,7 @@
 
 namespace {
 
-constexpr std::string_view newerBuiltins[]{"moveInto", "moveFrom"};
+constexpr std::string_view newerBuiltins[]{"moveInto", "moveFrom", "Vector"};
 
 std::string environmentValue(const char *name) {
 #ifdef _WIN32
