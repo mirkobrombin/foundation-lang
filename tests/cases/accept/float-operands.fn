@@ -1,0 +1,122 @@
+package main
+
+import std.format
+
+struct Point {
+    x f64
+    y f64
+    z f64
+}
+
+/// The place that was read is written before the value is used.
+fn written(&values [6]f64, at usize) f64 {
+    const old = values[at]
+    values[at] = 100.0
+    const other = values[at + 1]
+    values[at + 1] = old - other
+    values[at] - old
+}
+
+/// Both values of a difference and of a quotient come from memory, in either order.
+fn ordered(values [6]f64, at usize) f64 {
+    const down = values[at] - values[at + 1]
+    const up = values[at + 1] - values[at]
+    const less = values[at] / values[at + 1]
+    const more = values[at + 1] / values[at]
+    down * 1000.0 + up * 100.0 + less * 10.0 + more
+}
+
+fn apart(&points [3]Point) f64 {
+    var sum = 0.0
+    var i usize = 0
+    while i < 3 {
+        var j = i + 1
+        while j < 3 {
+            const x = points[i].x - points[j].x
+            const y = points[i].y - points[j].y
+            const z = points[i].z - points[j].z
+            const square = x * x + y * y + z * z
+            points[i].x -= x / square
+            points[j].x += x / square
+            points[i].y -= y * square
+            points[j].z += z * square
+            sum += square
+            j += 1
+        }
+        i += 1
+    }
+    sum
+}
+
+/// Two rounds read two floats that lie side by side, and an odd number of rounds leaves one.
+fn shares(&values [f64], first f64) f64 {
+    var sum = 0.0
+    var under = first
+    var i usize = 0
+    while i < len(values) {
+        sum += values[i] / under
+        under += 1.5
+        i += 1
+    }
+    sum
+}
+
+/// The float beside the one that is read is written in the same round.
+fn ahead(&values [f64]) f64 {
+    var sum = 0.0
+    var under = 3.0
+    var i usize = 0
+    while i + 1 < len(values) {
+        const value = values[i] / under
+        values[i + 1] = value + 1.0
+        sum += value
+        under += 1.0
+        i += 1
+    }
+    sum
+}
+
+/// Every other float is not the one beside.
+fn sparse(&values [f64]) f64 {
+    var sum = 0.0
+    var under = 2.0
+    var i usize = 0
+    while i < len(values) / 2 {
+        sum += values[i * 2] / under
+        under += 0.5
+        i += 1
+    }
+    sum
+}
+
+fn short(values [4]f32, at usize) f32 {
+    const difference = values[at] - values[at + 1]
+    const share = values[at + 2] / values[at]
+    difference * values[at + 1] + share
+}
+
+fn main() i32 {
+    var values = [4.0, 0.5, 8.0, 0.25, 3.0, 7.0]
+    print(format.F64(written(&values, 0)))
+    print(format.F64(values[1]))
+    print(format.F64(ordered(values, 2)))
+    var points = [
+        Point { x = 1.0 y = 2.0 z = 3.0 },
+        Point { x = 4.0 y = 6.0 z = 3.5 },
+        Point { x = 0.5 y = 1.0 z = 9.0 }
+    ]
+    print(format.F64(apart(&points)))
+    print(format.F64(points[0].x + points[1].y * 10.0 + points[2].z * 100.0))
+    var many = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+    print(format.F64(shares(&many, 2.0)))
+    var even = [1.0, 2.0, 3.0, 4.0]
+    print(format.F64(shares(&even, 2.0)))
+    var one = [9.0]
+    print(format.F64(shares(&one, 2.0)))
+    print(format.F64(sparse(&many)))
+    print(format.F64(ahead(&many)))
+    print(format.F64(many[6]))
+    const small [4]f32 = [2.5, 0.5, 5.0, 1.0]
+    print(format.F64(f64.From(short(small, 0))))
+    0
+}

@@ -168,6 +168,14 @@ fn irRealOperand(
     vector u64,
     item irInstruction
 ) void {
+    if item.memory {
+        var place = item
+        place.left = item.right
+        place.scale = item.size
+        const address = irAddressOf(&w, &machine, place)
+        irVectorOperand(&machine, prefix, opcode, vector, address)
+        return
+    }
     if item.right == 0 {
         irRealConstant(&machine, prefix, opcode, vector, item.literal)
         return

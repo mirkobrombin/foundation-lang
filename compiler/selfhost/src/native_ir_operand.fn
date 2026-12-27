@@ -1,0 +1,99 @@
+package foundation.compiler
+
+/// Whether an instruction computes one float from two and can read the second one in memory.
+fn irComputesFloat(item irInstruction) bool {
+    if !item.real || item.memory || item.scale != 1 || item.left == 0 || item.right == 0 {
+        return false
+    }
+    match item.operation {
+        Add: true
+        Subtract: true
+        Multiply: true
+        Divide: true
+        _: false
+    }
+}
+
+fn irSwapsFloats(item irInstruction) bool {
+    match item.operation {
+        Add: true
+        Multiply: true
+        _: false
+    }
+}
+
+/// Whether two places of the frame that no index moves share no byte.
+fn irPlacesApart(one irInstruction, two irInstruction) bool {
+    if !irTouchesPlace(one) || !irTouchesPlace(two) return false
+    const ahead = irDisplace(two.displacement, irOpposite(one.displacement))
+    const behind = irDisplace(one.displacement, irOpposite(two.displacement))
+    // Of two different places one lies a small distance above the other one.
+    const above = if ahead >> 63 == 0 { ahead >= one.width } else { behind >= two.width }
+    ahead != 0 && above
+}
+
+/// Return where a float is loaded that only the instruction at a place reads, if the same bytes
+/// are still there when that instruction runs.
+fn irLoadedFor(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    register u64
+) Option<u64> {
+    if register == 0 || readers.at(register) != 1 return .None
+    const from = irWrittenBefore(&unit, block, at, register) else { return .None }
+    const load = irReadInstruction(&unit, from)
+    if !match load.operation { Load: true _: false } || !load.real || load.trap != 0 ||
+        load.condition != 0 || load.width != irReadInstruction(&unit, at).width ||
+        load.left == 0 && !load.frame return .None
+    var next = from + 1
+    while next < at {
+        const item = irReadInstruction(&unit, next)
+        next += 1
+        if !irGoesAhead(item) return .None
+        if item.target != 0 && (item.target == load.left || item.target == load.index) {
+            return .None
+        }
+        match item.operation {
+            Load: {}
+            Store: { if !irPlacesApart(load, item) return .None }
+            _: { if irTouchesMemory(item) return .None }
+        }
+    }
+    .Some(from)
+}
+
+/// A float that is loaded for one computation needs no register. The base takes the place of the
+/// second operand, and the size keeps the scale of the index.
+fn irFoldFloats(&unit irUnit) void {
+    if unit.reals.len() == 0 return
+    var readers = irCountReaders(&unit)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            var item = irReadInstruction(&unit, at)
+            at += 1
+            if !irComputesFloat(item) continue
+            var found = irLoadedFor(&unit, &readers, block, at - 1, item.right)
+            if found.IsNone() && irSwapsFloats(item) {
+                found = irLoadedFor(&unit, &readers, block, at - 1, item.left)
+                if found.IsSome() { item.left = item.right }
+            }
+            const from = found else { continue }
+            const load = irReadInstruction(&unit, from)
+            item.memory = true
+            item.right = load.left
+            item.index = load.index
+            item.size = load.scale
+            item.frame = load.frame
+            item.displacement = load.displacement
+            unit.instructions.set(at - 1, item)
+            unit.instructions.set(from, irInstruction { operation = .Empty })
+        }
+    }
+}
