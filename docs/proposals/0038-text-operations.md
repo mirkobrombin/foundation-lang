@@ -1,6 +1,6 @@
 # Proposal 0038: common text operations
 
-- Status: proposed
+- Status: accepted
 - Language impact: none
 - Library impact: `std.text`, `std.split`, and `std.unicode`
 - Affected subsystems: runtime, standard library

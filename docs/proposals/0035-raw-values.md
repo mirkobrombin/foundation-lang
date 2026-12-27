@@ -1,6 +1,6 @@
 # 0035: Store any value in raw memory
 
-Status: proposed
+Status: accepted
 
 ## User problem
 

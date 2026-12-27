@@ -1,6 +1,6 @@
 # Proposal 0039: everyday modules in the standard library
 
-- Status: proposed
+- Status: accepted
 - Language impact: none
 - Library impact: `std.buffer`, `std.bits`, `std.encoding`, `std.math`, `std.random`, `std.heap`,
   `std.ordered`, `std.date`, `std.uri`, `std.ip`, `std.sha2`, and `std.cstring`; new functions in

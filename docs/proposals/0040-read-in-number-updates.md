@@ -1,6 +1,6 @@
 # 0040: Read a number while updating it
 
-Status: proposed
+Status: accepted
 
 ## User problem
 

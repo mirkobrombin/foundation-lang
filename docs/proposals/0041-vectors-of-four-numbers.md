@@ -1,6 +1,6 @@
 # 0041: Vectors of four numbers
 
-Status: proposed
+Status: accepted
 
 ## User problem
 

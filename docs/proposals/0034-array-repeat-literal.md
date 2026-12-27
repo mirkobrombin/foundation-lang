@@ -1,6 +1,6 @@
 # 0034: Repeat an element in an array literal
 
-Status: proposed
+Status: accepted
 
 ## User problem
 

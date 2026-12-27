@@ -1,6 +1,6 @@
 # 0036: Index a library type
 
-Status: proposed
+Status: accepted
 
 ## User problem
 

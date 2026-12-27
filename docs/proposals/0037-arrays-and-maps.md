@@ -1,6 +1,6 @@
 # Proposal 0037: arrays and maps in the standard library
 
-- Status: proposed
+- Status: accepted
 - Language impact: function fields of generic structs accept functions with small parameters
 - Library impact: `std.array` and `std.map`
 - Affected subsystems: compiler, runtime, standard library
