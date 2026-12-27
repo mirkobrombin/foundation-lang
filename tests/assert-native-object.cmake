@@ -1222,6 +1222,9 @@ if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "index out of bounds.*badco
     message(FATAL_ERROR "incorrect comparison bounds check: ${diagnostic}")
 endif()
 check_native_program(recursive 120 "")
+check_native_program(selfcalls 0 "")
+# The body of a short function that calls itself lies once inside itself.
+check_listing(selfcalls 2 4 "0x5a5a5a")
 check_native_program(stack 87 "")
 check_native_program(signed 9 "")
 check_native_program(preserve 0 "60\n")
