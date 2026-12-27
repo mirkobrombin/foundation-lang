@@ -1465,6 +1465,23 @@ void foundation_runtime_memory_release(void *value, size_t size) {
     fdn_memory_release(value, size);
 }
 
+void *foundation_runtime_memory_take(size_t bin) {
+#if defined(FDN_MEMORY_THREAD_CACHE)
+    void *cached = fdn_memory_take(bin);
+    if (FDN_LIKELY(cached != NULL)) return cached;
+#endif
+    return fdn_memory_allocate_fresh(fdn_memory_capacity(bin));
+}
+
+void foundation_runtime_memory_give(void *value, size_t bin) {
+#if defined(FDN_MEMORY_THREAD_CACHE)
+    fdn_memory_put(value, bin);
+#else
+    (void)bin;
+    fdn_dealloc_fresh(value);
+#endif
+}
+
 #if defined(FDN_MEMORY_THREAD_CACHE)
 /* Trade a small block for a cached one. Like realloc, this neither adds nor
  * removes an allocation, so the counters stay as they are. */

@@ -238,6 +238,12 @@ fn irTracedCall(
     .Some(irValue {})
 }
 
+/// The largest block that the runtime keeps by its class.
+fn irLargestClass() u64 { 1032 }
+
+/// The class of a small block, where the first holds 24 bytes and every other one 16 more.
+fn irMemoryClass(size u64) u64 { if size <= 24 { 0 } else { (size - 9) / 16 } }
+
 /// Allocate a block of a known size. The common way cannot panic, so nothing links a frame
 /// for it. Where it finds no memory, the call that reports that takes over.
 fn irAllocateBytes(
@@ -250,7 +256,13 @@ fn irAllocateBytes(
     discard words.add(irValue { literal = size })
     if alignment <= 16 {
         const block = b.registerFor(.U64)
-        b.move(block, irRuntimeCall(&b, "foundation_runtime_memory_allocate", &words, true))
+        if size <= irLargestClass() {
+            var classed = irValues {}
+            discard classed.add(irValue { literal = irMemoryClass(size) })
+            b.move(block, irRuntimeCall(&b, "foundation_runtime_memory_take", &classed, true))
+        } else {
+            b.move(block, irRuntimeCall(&b, "foundation_runtime_memory_allocate", &words, true))
+        }
         const weight = b.weight
         const failed = b.reserve(weight / 64, true)
         const done = b.reserve(weight, false)
@@ -276,6 +288,11 @@ fn irReleaseBlock(&b irBuilder, pointer irValue, size u64, alignment u64) void {
     var words = irValues {}
     discard words.add(pointer)
     if alignment <= 16 {
+        if size != 0 && size <= irLargestClass() {
+            discard words.add(irValue { literal = irMemoryClass(size) })
+            discard irRuntimeCall(&b, "foundation_runtime_memory_give", &words, false)
+            return
+        }
         if size != 0 {
             discard words.add(irValue { literal = size })
             discard irRuntimeCall(&b, "foundation_runtime_memory_release", &words, false)

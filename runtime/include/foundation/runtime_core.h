@@ -180,6 +180,9 @@ void fdn_dealloc_aligned(void *value, size_t alignment);
 void *foundation_runtime_memory_allocate(size_t size);
 void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size);
 void foundation_runtime_memory_release(void *value, size_t size);
+/* The same for blocks of 24 + 16 * bin bytes, with a bin below 64. */
+void *foundation_runtime_memory_take(size_t bin);
+void foundation_runtime_memory_give(void *value, size_t bin);
 
 /* Keyed hashes for tables. The seed is drawn once for each process. A freestanding program has no
    source of entropy and gets a fixed seed. */
