@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Hold On in Strata Studio</title>
+<meta name="theme-color" content="#f97316">
+<style>
+  @font-face { font-family: Outfit; src: url(type/outfit.woff2) format('woff2'); font-weight: 100 900 }
+  html, body { margin: 0; height: 100%; background: #f97316; overflow: hidden; overscroll-behavior: none; touch-action: none; user-select: none; -webkit-user-select: none }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; object-fit: contain }
+  #typed { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px }
+  #note { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; font: 600 18px Outfit, system-ui; color: #1c0d02; background: linear-gradient(#ffa24a, #f1520c) }
+</style>
+<link rel="icon" href="/strata/icon.svg" type="image/svg+xml">
+<meta name="robots" content="noindex">
+</head>
+<canvas id="view" tabindex="0" role="application" aria-label="Strata Studio, an editor for games and films. Its panels are drawn by Strata and have no text for screen readers yet."></canvas>
+<input id="typed" autocomplete="off" autocapitalize="off" spellcheck="false" tabindex="-1" aria-hidden="true">
+<div id="note" role="status">The film is being made</div>
+<script type="module">
+import shaders from './shaders.js'
+import { browser } from './strata.js'
+import { studio } from './studio.js'
+import { hear, tapeOf } from './film.js'
+
+const get = path => fetch(path).then(r => r.ok ? r : Promise.reject(new Error(path + ' is missing')))
+const note = document.getElementById('note'), breath = () => new Promise(done => setTimeout(done)), sounds = [], notes = []
+const reel = {
+  name: 'holdon',
+  env: app => ({
+    js_sound(which, from, count) { sounds[which] = new Float32Array(app().memory.buffer, from, count).slice() },
+    js_note(...one) { notes.push(one) }
+  }),
+  async make(app) {
+    const step = part => { note.textContent = `The film is being made, ${Math.round(part * 100)}%` }
+    hear(await tapeOf(app, notes, sounds, i => step(i * .0029))).then(music => { reel.music = music })
+    for (let i = 0, left = 1; left > 0; i++) { left = app.make(); step(.22 + i * .028); await breath() }
+  }
+}
+studio({
+  reel,
+  browser, shaders,
+  program: () => get('game.wasm').then(r => r.arrayBuffer()),
+  picture: name => get(`pics/${name}.webp`).then(r => r.blob()),
+  font: () => document.fonts.load('600 16px Outfit'),
+  get
+}).catch(error => { note.hidden = false; note.style.display = ''; note.textContent = error.message })
+</script>
+</html>

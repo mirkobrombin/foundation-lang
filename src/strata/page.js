@@ -1,30 +1,17 @@
 import { mount } from './scene.js';
+import { film } from './film.js';
+import { land, walk } from './walk.js';
 
-const tell = mount(document.querySelector('.strata-page .stage'));
-const sections = [...document.querySelectorAll('.strata-page [data-aside]')];
-const narrow = matchMedia('(max-width: 56rem)');
+const page = document.querySelector('.strata-page');
+const tell = mount(page.querySelector('.stage'), (word) => { if (word === 'failed') { page.classList.remove('films'); ask(); } else cinema.at(word.time); });
+const cinema = film(page.querySelector('.cinema'), (wish) => tell({ film: wish }));
+page.classList.add('films');
+/* The section of the film was hidden until now, so the browser could not go there by itself. */
+if (location.hash === '#film') scrollTo({ top: scrollY + cinema.section.getBoundingClientRect().top + innerHeight * 0.4, behavior: 'instant' });
 const packages = [...document.querySelectorAll('.packages li')];
-const last = sections.length - 1;
-let asked = false, held = -1, chosen = -1;
+let held = -1, chosen = -1;
 
-/* The figure follows the scroll: it stays while a section is in the middle and changes on the way to the next one. */
-function follow() {
-    asked = false;
-    const middle = innerHeight / 2;
-    const middles = sections.map((section) => { const box = section.getBoundingClientRect(); return box.top + box.height / 2; });
-    let from = middles.findLastIndex((at) => at <= middle);
-    from = Math.max(0, Math.min(from, last));
-    const to = Math.min(from + 1, last);
-    const way = to === from ? 0 : (middle - middles[from]) / (middles[to] - middles[from]);
-    const step = Math.min(1, Math.max(0, (way - 0.25) / 0.5));
-    const part = step * step * (3 - 2 * step);
-    const aside = (at) => Number(sections[at].dataset.aside);
-    tell({ progress: from + part, aside: narrow.matches ? 0 : aside(from) + (aside(to) - aside(from)) * part, raise: narrow.matches ? 0.46 : 0 });
-}
-const ask = () => { if (!asked) { asked = true; requestAnimationFrame(follow); } };
-addEventListener('scroll', ask, { passive: true });
-addEventListener('resize', ask);
-follow();
+const ask = walk(page, tell, cinema);
 
 /* Each package is a layer of the last figure. The first of the list is the highest. */
 function hold(at) {
@@ -44,8 +31,6 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 if (!calm) {
     let turn = 0;
     setInterval(() => { if (chosen < 0) hold(turn++ % packages.length); }, 1700);
-    const seen = new IntersectionObserver((entries) => {
-        for (const entry of entries) if (entry.isIntersecting) { entry.target.classList.add('landed'); seen.unobserve(entry.target); }
-    }, { threshold: 0.12 });
-    for (const block of document.querySelectorAll('.strata-page .block')) { block.classList.add('falls'); seen.observe(block); }
 }
+
+land(page);

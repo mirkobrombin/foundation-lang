@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Hold On</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #fff; font: 500 15px/1.4 system-ui, sans-serif }
+  canvas { width: 100%; height: 100%; display: block; object-fit: contain }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; min-width: 44px; min-height: 44px; display: grid; place-items: center }
+  button:focus-visible, input:focus-visible { outline: 2px solid #ffc46b; outline-offset: 2px; border-radius: 6px }
+  svg { width: 22px; height: 22px; fill: currentColor }
+  #start { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 18px; background: #0006; text-align: center }
+  #start h1 { margin: 0; font-size: clamp(40px, 9vw, 96px); letter-spacing: -.03em; line-height: 1; text-shadow: 0 4px 40px #000a }
+  #start p { margin: 0; opacity: .85 }
+  #go { background: #fff; color: #111; border-radius: 999px; padding: 0 30px; font-weight: 700; font-size: 17px }
+  #go[disabled] { opacity: .6; cursor: default }
+  #bar { position: fixed; inset: auto 0 0; display: flex; align-items: center; gap: 8px; padding: 30px 14px max(10px, env(safe-area-inset-bottom)); background: linear-gradient(#0000, #000b); transition: opacity .3s }
+  #bar input { flex: 1; accent-color: #ff9a3c; min-height: 44px; min-width: 0 }
+  #bar time { font-variant-numeric: tabular-nums; opacity: .9 }
+  #full { position: fixed; z-index: 2; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); width: 48px; height: 48px; border-radius: 12px; background: #0008; transition: opacity .3s }
+  body.quiet #bar, body.quiet #full:not(:focus-visible) { opacity: 0 } body.quiet { cursor: none }
+  [hidden] { display: none !important }
+</style>
+<link rel="icon" href="/strata/icon.svg" type="image/svg+xml">
+<meta name="robots" content="noindex">
+</head>
+<canvas id="view" aria-label="The first episode of Hold On"></canvas>
+<div id="start"><h1>Hold On</h1><p>Episode 1: The Shadow</p><button id="go" disabled>Loading</button></div>
+<button id="full" aria-label="Full screen" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z"/></svg></button>
+<div id="bar" hidden>
+  <button id="play" aria-label="Pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg></button><time id="at">0:00</time>
+  <input id="seek" type="range" min="0" step="0.1" value="0" aria-label="Time">
+  <time id="end"></time>
+  <button id="mute" aria-label="Turn the sound off"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9zM15 8c2 2 2 6 0 8l1.4 1.4c3-3 3-7.800 0-10.800z"/></svg></button>
+</div>
+<script type="module">
+import { film, hear } from './film.js'
+
+const $ = id => document.getElementById(id), wanted = new URLSearchParams(location.search), still = wanted.get('still')
+const view = $('view'), touch = matchMedia('(pointer: coarse)').matches
+const width = +(wanted.get('w') || (touch ? 960 : 1280)), height = +(wanted.get('h') || width * 0.42 & ~1)
+
+/* The film is made and drawn beside the page, so that the page always answers. Old browsers draw it here. */
+async function open(tell) {
+  let work, plain
+  if (!still && view.transferControlToOffscreen) try {
+    const canvas = view.transferControlToOffscreen(); work = new Worker('work.js', { type: 'module' })
+    work.postMessage({ open: canvas, width, height }, [canvas])
+    work.onerror = e => tell({ broken: e.message || 'The film could not start' })
+    work.onmessage = e => tell(e.data)
+    return { show: time => work.postMessage({ show: time }) }
+  } catch (e) { tell({ broken: String(e) }); return }
+  return plain = await film(view, width, height, tell, !still || wanted.get('mix'))
+}
+
+/* The button at the top right fills the screen and gives it back. A phone also turns to its long side. */
+const root = document.documentElement, whole = () => document.fullscreenElement || document.webkitFullscreenElement
+$('full').onclick = async () => {
+  if (whole()) return (document.exitFullscreen || document.webkitExitFullscreen).call(document)
+  try { await (root.requestFullscreen || root.webkitRequestFullscreen).call(root); await screen.orientation?.lock?.('landscape') } catch { /* The browser may keep its bars or its side. */ }
+}
+const filled = () => {
+  $('full').setAttribute('aria-pressed', !!whole()); $('full').ariaLabel = whole() ? 'Leave full screen' : 'Full screen'
+  $('full').querySelector('path').setAttribute('d', whole() ? 'M8 4h2v6H4V8h4zM14 4h2v4h4v2h-6zM4 14h6v6H8v-4H4zM14 14h6v2h-4v4h-2z' : 'M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z')
+}
+document.addEventListener('fullscreenchange', filled); document.addEventListener('webkitfullscreenchange', filled)
+
+const began = performance.now()
+let eye, music, long = 152, free = 0, drawn = 0
+const mixed = new Promise(done => window.mixing = done)
+window.frames = []
+eye = await open(news => {
+  if (news.broken) { $('go').disabled = true; $('go').textContent = 'This browser cannot show the film'; console.error(news.broken) }
+  if (news.part !== undefined) $('go').textContent = `Loading ${Math.round(news.part * 100)}%`
+  if (news.tape) mixing(hear(news.tape))
+  if (news.drawn !== undefined) { free++; drawn = news.drawn; frames.push(performance.now()) }
+  if (news.ready) begin(news.ready)
+})
+if (still) {
+  $('start').hidden = $('full').hidden = true
+  window.film = eye.film; window.eye_ = eye; window.recording = () => music
+  /* Shows a moment as the film would, with a few frames before it. */
+  window.still = (time, before = 24) => { for (let i = before; i >= 0; i--) eye.film.frame(time - i / 24 >= Math.floor(time) || !wanted.get('test') ? Math.max(0, time - i / 24) : time); eye.gl.finish() }
+  if (wanted.get('mix')) music = await mixed
+  window.ready = Math.round(performance.now() - began)
+}
+async function begin(length) {
+  long = length; if (still) return
+  music = await mixed
+  while (!eye) await new Promise(done => setTimeout(done))
+  const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
+  let sound, tapeNode, playing = false, offset = 0, base = 0, last = -1, loud = true, volume, idle
+  const now = () => playing ? Math.max(0, Math.min(long, offset + sound.currentTime - base)) : offset
+  const hush = () => { if (tapeNode) { tapeNode.stop(); tapeNode = null } }
+  const sign = () => { $('play').querySelector('path').setAttribute('d', playing ? 'M6 5h4v14H6zM14 5h4v14h-4z' : 'M7 4v16l13-8z'); $('play').ariaLabel = playing ? 'Pause' : 'Play'; stir() }
+  const stir = () => { document.body.classList.remove('quiet'); clearTimeout(idle); if (playing) idle = setTimeout(() => document.body.classList.add('quiet'), 2200) }
+  const run = () => {
+    if (offset >= long - .1) offset = 0
+    if (!sound) { sound = new AudioContext(); volume = sound.createGain(); volume.connect(sound.destination) }
+    sound.resume(); hush(); tapeNode = sound.createBufferSource(); tapeNode.buffer = music; tapeNode.connect(volume)
+    base = sound.currentTime + .03; tapeNode.start(base, offset); playing = true; sign()
+  }
+  const pause = () => { offset = now(); playing = false; hush(); sign() }
+  /* Asks for the next picture only when the one before is on the screen. */
+  const show = t => { const k = Math.floor(t * 24); if (k !== last && free > 0) { free--; last = k; eye.show(k / 24) } }
+  const go = t => { const was = playing; if (was) pause(); offset = Math.max(0, Math.min(long, t)); last = -1; $('seek').value = offset; $('at').textContent = clock(offset); if (was) run() }
+  const step = () => {
+    const t = now(); show(Math.min(t, long - .05))
+    if (playing) {
+      $('seek').value = t; $('at').textContent = clock(t)
+      if (t >= long) { pause(); offset = 0; $('start').hidden = false; $('go').textContent = 'Play again' }
+    }
+    requestAnimationFrame(step)
+  }
+  $('seek').max = long; $('end').textContent = clock(long)
+  $('go').onclick = () => { $('start').hidden = true; $('bar').hidden = false; run() }
+  $('play').onclick = () => playing ? pause() : run()
+  $('mute').onclick = () => { loud = !loud; if (volume) volume.gain.value = loud ? 1 : 0; $('mute').style.opacity = loud ? 1 : .4; $('mute').ariaLabel = loud ? 'Turn the sound off' : 'Turn the sound on' }
+  $('seek').oninput = e => go(+e.target.value)
+  view.onclick = () => { if ($('bar').hidden) return; if (!playing) run(); else if (touch) stir(); else pause() }
+  addEventListener('pointermove', stir); addEventListener('pointerdown', stir)
+  addEventListener('keydown', e => {
+    if (e.target.tagName === 'BUTTON' && e.key === ' ') return
+    if (e.key === 'f') return $('full').click()
+    if ($('bar').hidden) return
+    if (e.key === ' ') { e.preventDefault(); playing ? pause() : run() }
+    if (e.key === 'ArrowRight' && e.target.id !== 'seek') go(now() + 5)
+    if (e.key === 'ArrowLeft' && e.target.id !== 'seek') go(now() - 5)
+  })
+  document.addEventListener('visibilitychange', () => { if (document.hidden && playing) pause() })
+  window.player = { go, run, pause, now, drawn: () => drawn }
+  offset = +(wanted.get('t') || 0); free = 1
+  $('go').disabled = false; $('go').textContent = 'Play'
+  window.ready = Math.round(performance.now() - began)
+  requestAnimationFrame(step)
+}
+</script>
+</html>

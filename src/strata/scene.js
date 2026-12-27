@@ -1,16 +1,17 @@
 const place = '/strata/scene/';
 
-/* Shows the blocks on a canvas. `stage` gets the class "live" with the first picture. Returns the function that tells the scene what changed. */
-export function mount(stage) {
+/* Shows the blocks on a canvas. `stage` gets the class "live" with the first picture. Returns the function that tells the scene what changed. `hear` gets the time of the film, or "failed". */
+export function mount(stage, hear = () => {}) {
     const still = matchMedia('(prefers-reduced-motion: reduce)');
     let canvas, send, failed = false, seen = false;
     const kept = {};
 
     const heard = (word) => {
+        if (word.time !== undefined || word === 'failed') hear(word);
         if (word === 'shown') stage.classList.add('live');
         if (word === 'failed') { failed = true; canvas.remove(); stage.classList.remove('live'); }
     };
-    const tell = (news) => { Object.assign(kept, news); if (send) send(news); };
+    const tell = (news) => { Object.assign(kept, news, news.film && { film: { ...kept.film, ...news.film } }); if (send) send(news); };
 
     const start = async () => {
         canvas = document.createElement('canvas');

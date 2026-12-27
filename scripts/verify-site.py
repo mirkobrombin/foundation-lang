@@ -75,6 +75,10 @@ for path in pages:
         assert head.meta["og:image"] == head.meta["twitter:image"] == origin + "/covers/nightmare.png", rel
         assert path.with_name("nightmare.wasm").read_bytes().startswith(b"\0asm"), rel
         continue
+    if rel.startswith("play/"):
+        assert "noindex" in head.meta["robots"], rel
+        assert path.with_name("game.wasm").read_bytes().startswith(b"\0asm"), rel
+        continue
     metadata_pages += 1
     assert [link["href"] for link in head.links if link["rel"] == "canonical"] == [canonical], rel
     assert head.meta["description"] and head.meta["og:description"] == head.meta["description"], rel

@@ -7,25 +7,28 @@ const LAST = `#version 300 es
 precision highp float;
 precision highp sampler2D;
 uniform sampler2D picture;
+uniform ivec2 at;
 out vec4 result;
-void main() { ivec2 p = ivec2(gl_FragCoord.xy); result = vec4(texelFetch(picture, ivec2(p.x, textureSize(picture, 0).y - 1 - p.y), 0).rgb, 1); }`
+void main() { ivec2 p = ivec2(gl_FragCoord.xy); result = vec4(texelFetch(picture, ivec2(p.x - at.x, textureSize(picture, 0).y - 1 - p.y + at.y), 0).rgb, 1); }`
 
-/* Returns the functions that the program imports. `memory` gives the memory of the program once it runs. */
-export function browser(gl, shaders, memory) {
+/* Returns the functions that the program imports. `memory` gives the memory of the program once it runs. `photos` has the three pictures
+   of every material that is not painted: color, slope with roughness in blue, and how open it is. `fonts` are the names that strata.web
+   writes with, as in CSS: FONT stands for the weight and the size. */
+export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT sans-serif']) {
   for (const name of ['EXT_color_buffer_float', 'EXT_color_buffer_half_float', 'OES_texture_float_linear']) gl.getExtension(name)
   const sharp = gl.getExtension('EXT_texture_filter_anisotropic')
   const programs = [null], images = [null], targets = [null], meshes = [null], given = new Map(), names = new Map(), empty = gl.createVertexArray(), batch = gl.createBuffer()
   const blocks = [gl.createBuffer(), gl.createBuffer()]
-  let current
+  let current, paper
   const bytes = () => new Uint8Array(memory().buffer), floats = (at, count) => new Float32Array(memory().buffer, at, count)
   const text = at => { const all = bytes(); let end = at; while (all[end]) end++; return new TextDecoder().decode(all.subarray(at, end)) }
   const name = at => { let found = names.get(at); if (found === undefined) names.set(at, found = text(at)); return found }
   const place = at => { const n = name(at); if (!(n in current.places)) current.places[n] = gl.getUniformLocation(current.program, n) || gl.getUniformLocation(current.program, n + '[0]'); return current.places[n] }
   const source = (n, end) => {
     if (n === 'screen' && end === '.vert') return SCREEN
-    const [base, define] = n.split('+'), found = shaders[base + end] || shaders[base]
+    const [base, ...defines] = n.split('+'), found = shaders[base + end] || shaders[base]
     if (!found) throw new Error('No shader is called ' + base)
-    return define ? found.replace('#define WEB\n', `#define WEB\n#define ${define}\n`) : found
+    return found.replace('#define WEB\n', '#define WEB\n' + defines.map(d => `#define ${d}\n`).join(''))
   }
   gl.bindBuffer(gl.UNIFORM_BUFFER, blocks[0]); gl.bufferData(gl.UNIFORM_BUFFER, 576, gl.DYNAMIC_DRAW)
   gl.bindBuffer(gl.UNIFORM_BUFFER, blocks[1]); gl.bufferData(gl.UNIFORM_BUFFER, 16 + 95 * 48, gl.DYNAMIC_DRAW)
@@ -43,7 +46,27 @@ export function browser(gl, shaders, memory) {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`${what} do not link: ${gl.getProgramInfoLog(program) || (gl.isContextLost() ? 'the graphics card was lost' : 'the driver gives no reason')}`)
     return program
   }
-  const final = link('screen and last', SCREEN, LAST)
+  const final = link('screen and last', SCREEN, LAST), corner = gl.getUniformLocation(final, 'at')
+
+  /* The letters that were written so far lie next to each other in one picture. */
+  const open = () => {
+    const side = 2048, pen = new OffscreenCanvas(256, 256).getContext('2d', { willReadFrequently: true }), texture = gl.createTexture(), array = gl.createVertexArray(), rows = gl.createBuffer()
+    pen.textBaseline = 'alphabetic'; pen.fillStyle = pen.strokeStyle = '#fff'
+    gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_2D, texture); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, side, side)
+    for (const what of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, what, gl.NEAREST)
+    gl.bindVertexArray(array); gl.bindBuffer(gl.ARRAY_BUFFER, rows)
+    for (let i = 0; i < 6; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 96, i * 16); gl.vertexAttribDivisor(i, 1) }
+    gl.bindVertexArray(null)
+    return paper = { side, pen, array, rows, image: images.push({ texture, kind: gl.TEXTURE_2D }) - 1, x: 1, y: 1, high: 0 }
+  }
+  /* Finds room for what the pen drew and copies it there. Returns nothing when the picture is full. */
+  const lay = (w, h) => {
+    const p = paper; if (p.x + w + 1 > p.side) { p.x = 1; p.y += p.high + 1; p.high = 0 }
+    if (p.y + h + 1 > p.side) return
+    const from = p.pen.getImageData(0, 0, w, h).data, to = new Uint8Array(w * h); for (let i = 0; i < to.length; i++) to[i] = from[i * 4 + 3]
+    gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_2D, images[p.image].texture); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.texSubImage2D(gl.TEXTURE_2D, 0, p.x, p.y, w, h, gl.RED, gl.UNSIGNED_BYTE, to); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
+    const at = [p.x, p.y]; p.x += w + 1; p.high = Math.max(p.high, h); return at
+  }
 
   /* Before each draw, every image that the program reads takes the place it had when the program was linked. */
   const ready = () => { for (const s of current.samplers) { const image = images[given.get(s.name)]; gl.activeTexture(gl.TEXTURE0 + s.unit); gl.bindTexture(s.kind, image && image.kind === s.kind ? image.texture : null) } }
@@ -104,6 +127,20 @@ export function browser(gl, shaders, memory) {
       /* The third way of blending leaves the fourth value of the target as it was. */
       if (blend === 3) gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); else if (blend) gl.blendFunc(gl.ONE, blend === 1 ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE)
     },
+    js_photo(old, material, part) {
+      const picture = photos[material]?.[part]
+      if (old) { gl.deleteTexture(images[old].texture); images[old] = null }
+      if (!picture) return 0
+      const texture = gl.createTexture()
+      gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_2D, texture)
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, picture)
+      gl.generateMipmap(gl.TEXTURE_2D)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+      const image = { texture, kind: gl.TEXTURE_2D }
+      if (old) { images[old] = image; return old }
+      return images.push(image) - 1
+    },
     js_mips(which) { const image = images[which]; gl.activeTexture(gl.TEXTURE15); gl.bindTexture(image.kind, image.texture); gl.generateMipmap(image.kind) },
     js_mesh(points, count, order, used) {
       const array = gl.createVertexArray(), buffers = [gl.createBuffer(), gl.createBuffer()]
@@ -113,16 +150,56 @@ export function browser(gl, shaders, memory) {
       gl.bindBuffer(gl.ARRAY_BUFFER, batch)
       for (let i = 0; i < 7; i++) { gl.enableVertexAttribArray(i); if (i > 3) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, (i - 4) * 16); gl.vertexAttribDivisor(i, 1) } }
       gl.bindVertexArray(null)
-      return meshes.push({ array, buffers, used }) - 1
+      return meshes.push({ array, buffers, used, levels: [[0, used, used]] }) - 1
     },
-    js_drop(which) { const m = meshes[which]; if (!m) return; gl.deleteVertexArray(m.array); for (const b of m.buffers) gl.deleteBuffer(b); meshes[which] = null },
+    /* The order of a shape may go on with coarser versions of it. A level with 8 added is for shadows. */
+    js_levels(which, at, full) {
+      const m = meshes[which]; m.slim = floats(at, 19).slice(); m.used = full; m.levels = [[0, full, m.slim[14]]]
+      for (let i = 0; i < m.slim[1]; i++) m.levels.push([m.slim[6 + i] * 4, m.slim[10 + i], m.slim[15 + i]])
+    },
+    js_slim(which, to) { const slim = meshes[which]?.slim; if (slim) floats(to, 19).set(slim) },
+    js_drop(which) { const m = meshes[which]; if (!m) return; gl.deleteVertexArray(m.array); if (m.free) { gl.deleteVertexArray(m.free); gl.deleteBuffer(m.rows) } for (const b of m.buffers) gl.deleteBuffer(b); meshes[which] = null },
     js_copies(at, count) { gl.bindBuffer(gl.ARRAY_BUFFER, batch); gl.bufferData(gl.ARRAY_BUFFER, 200 * 48, gl.STREAM_DRAW); gl.bufferSubData(gl.ARRAY_BUFFER, 0, floats(at, count)) },
-    js_draw(which, copies) { const m = meshes[which]; if (!m) return; ready(); gl.bindVertexArray(m.array); gl.drawElementsInstanced(gl.TRIANGLES, m.used, gl.UNSIGNED_INT, 0, copies) },
+    js_draw(which, copies, level) { const m = meshes[which]; if (!m) return; const [first, all, fronts] = m.levels[level & 7], used = level & 8 ? fronts : all; ready(); gl.bindVertexArray(m.array); gl.drawElementsInstanced(gl.TRIANGLES, used, gl.UNSIGNED_INT, first, copies) },
+    /* Draws copies that have a place of their own, with nine rows of four numbers for each. */
+    js_solids(which, at, copies, level) {
+      const m = meshes[which]; if (!m) return
+      if (!m.free) {
+        m.free = gl.createVertexArray(); m.rows = gl.createBuffer(); gl.bindVertexArray(m.free); gl.bindBuffer(gl.ARRAY_BUFFER, m.buffers[0])
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(1, 4, gl.BYTE, true, 24, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 24, 16); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, false, 24, 20)
+        gl.bindBuffer(gl.ARRAY_BUFFER, m.rows); for (let i = 0; i < 13; i++) { gl.enableVertexAttribArray(i); if (i > 3) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 144, (i - 4) * 16); gl.vertexAttribDivisor(i, 1) } }
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.buffers[1])
+      }
+      ready(); gl.bindVertexArray(m.free); gl.bindBuffer(gl.ARRAY_BUFFER, m.rows); gl.bufferData(gl.ARRAY_BUFFER, floats(at, copies * 36), gl.STREAM_DRAW); const [first, all, fronts] = m.levels[level & 7], used = level & 8 ? fronts : all; gl.drawElementsInstanced(gl.TRIANGLES, used, gl.UNSIGNED_INT, first, copies)
+    },
+    /* Draws a letter for strata.web and tells where it lies: its place in the picture, its size, how far it stands from the pen and how
+       far the pen moves on. Returns 0 when there is no more room. */
+    js_letter(font, size, code, out) {
+      if (!paper) open()
+      const pen = paper.pen, letter = String.fromCodePoint(code); pen.font = fonts[font].replace('FONT', size + 'px')
+      const m = pen.measureText(letter), left = Math.ceil(m.actualBoundingBoxLeft) + 1, up = Math.ceil(m.actualBoundingBoxAscent) + 1, w = Math.min(256, left + Math.ceil(m.actualBoundingBoxRight) + 1), h = Math.min(256, up + Math.ceil(m.actualBoundingBoxDescent) + 1)
+      let at = [0, 0]; if (letter.trim()) { pen.clearRect(0, 0, 256, 256); pen.fillText(letter, left, up); at = lay(w, h); if (!at) return 0 }
+      floats(out, 7).set([...at, letter.trim() ? w : 0, h, -left, -up, m.width]); return 1
+    },
+    /* Draws a sign from the text of an SVG path on a square of 24. A path that starts with an exclamation mark is filled. */
+    js_sign(path, size, out) {
+      if (!paper) open()
+      const pen = paper.pen, t = name(path), solid = t[0] === '!', p = new Path2D(solid ? t.slice(1) : t)
+      pen.clearRect(0, 0, 256, 256); pen.save(); pen.scale(size / 24, size / 24); pen.lineWidth = 1.8; pen.lineCap = pen.lineJoin = 'round'; solid ? pen.fill(p, 'evenodd') : pen.stroke(p); pen.restore()
+      const at = lay(size, size); if (!at) return 0; floats(out, 7).set([...at, size, size, 0, 0, size]); return 1
+    },
+    js_wipe() { if (paper) { paper.x = paper.y = 1; paper.high = 0 } },
+    /* Draws quads over the finished picture, in the order of the list. */
+    js_paper(at, count, w, h) {
+      if (!paper) open()
+      given.set('paperMap', paper.image); ready(); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      gl.bindVertexArray(paper.array); gl.bindBuffer(gl.ARRAY_BUFFER, paper.rows); gl.bufferData(gl.ARRAY_BUFFER, floats(at, count * 24), gl.STREAM_DRAW); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count)
+    },
     js_triangle() { ready(); gl.bindVertexArray(empty); gl.drawArrays(gl.TRIANGLES, 0, 3) },
-    js_show(target, w, h) {
+    js_show(target, x, y, w, h) {
       /* The first row of the picture is the top one, so it turns around here. Some phones turn a blit wrongly, a draw never. */
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE)
-      gl.useProgram(final); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, images[targets[target].first].texture); gl.bindVertexArray(empty); gl.drawArrays(gl.TRIANGLES, 0, 3)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(x, gl.drawingBufferHeight - y - h, w, h); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE)
+      gl.useProgram(final); gl.uniform2i(corner, x, gl.drawingBufferHeight - y - h); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, images[targets[target].first].texture); gl.bindVertexArray(empty); gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
   }
 }

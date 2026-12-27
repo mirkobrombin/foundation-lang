@@ -1,0 +1,79 @@
+/* Loads the film, makes its sounds and shapes, and draws its frames. It runs beside the page or in it. */
+import shaders from './shaders.js'
+import { browser } from './strata.js'
+
+const RATE = 44100, LOUD = .74, breath = () => new Promise(done => setTimeout(done))
+
+/* Makes all sounds with the program and mixes the whole film into one tape. */
+export async function tapeOf(program, notes, sounds, step = () => {}) {
+  for (let i = 0, left = 1; left > 0; i++) { const at = performance.now(); left = program.sound(i); (globalThis.sung ||= []).push(Math.round(performance.now() - at)); step(i); await breath() }
+  program.score(); return lay(sounds, notes, program.length())
+}
+
+/* Turns the notes into what one hears: the hall and an even loudness. */
+export async function hear({ rate, dry, wet, hall }) {
+  const room = new OfflineAudioContext(2, dry[0].length, rate)
+  const tape = list => { const b = room.createBuffer(2, list[0].length, rate), s = room.createBufferSource(); list.forEach((v, i) => b.copyToChannel(v, i)); s.buffer = b; return s }
+  /* The loud parts are held a little, then a warm bottom and some air on top, and a wall that nothing passes. */
+  const even = room.createDynamicsCompressor(); even.threshold.value = -20; even.knee.value = 18; even.ratio.value = 2.2; even.attack.value = .012; even.release.value = .28
+  const warm = room.createBiquadFilter(); warm.type = 'lowshelf'; warm.frequency.value = 160; warm.gain.value = 2.5
+  const light = room.createBiquadFilter(); light.type = 'highshelf'; light.frequency.value = 5200; light.gain.value = 3
+  const under = room.createBiquadFilter(); under.type = 'highpass'; under.frequency.value = 28
+  const wall = room.createDynamicsCompressor(); wall.threshold.value = -4; wall.knee.value = 0; wall.ratio.value = 20; wall.attack.value = .001; wall.release.value = .12
+  const gain = room.createGain(); gain.gain.value = LOUD; const end = room.createGain(); end.gain.value = .92
+  even.connect(warm).connect(light).connect(under).connect(gain).connect(wall).connect(end).connect(room.destination)
+  const far = room.createConvolver(); far.buffer = tape(hall).buffer; far.connect(even)
+  const near = tape(dry), sent = tape(wet); near.connect(even); sent.connect(far); near.start(); sent.start()
+  return room.startRendering()
+}
+
+/* Lays every note on the tape: once as it is, and once as far as it goes into the hall. */
+function lay(sounds, notes, long) {
+  const size = Math.ceil((long + 1) * RATE), dry = [0, 1].map(() => new Float32Array(size)), wet = [0, 1].map(() => new Float32Array(size))
+  for (const [which, when, loud, side, speed, length, far, rise] of notes) {
+    if (!(loud > 0)) continue
+    const from = sounds[which], climb = Math.max(1, rise * RATE), start = Math.max(0, Math.round(when * RATE)), whole = Math.floor((from.length - 1) / speed), cut = length > 0 ? Math.floor(length * RATE) : Infinity
+    const count = Math.min(whole, cut, size - start), tail = cut < whole ? Math.min(cut, .35 * RATE) : 0, turn = (Math.max(-1, Math.min(1, side)) + 1) * Math.PI / 4
+    const left = Math.cos(turn) * loud * (1 - far * .45), right = Math.sin(turn) * loud * (1 - far * .45)
+    for (let i = 0; i < count; i++) {
+      const at = i * speed, k = at | 0, v = (from[k] + (from[k + 1] - from[k]) * (at - k)) * (tail && i > cut - tail ? (cut - i) / tail : 1) * (i < climb ? i / climb : 1), l = v * left, r = v * right, j = start + i
+      dry[0][j] += l; dry[1][j] += r; wet[0][j] += l * far; wet[1][j] += r * far
+    }
+  }
+  return { rate: RATE, dry, wet, hall: sounds.slice(-2) }
+}
+
+export async function film(canvas, width, height, tell, sounding) {
+  canvas.width = width; canvas.height = height
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' })
+  if (!gl) throw new Error('This browser has no WebGL 2')
+  let program
+  const sounds = [], notes = [], costs = [], env = {
+    ...browser(gl, shaders, () => program.memory),
+    js_sound(which, from, count) { sounds[which] = new Float32Array(program.memory.buffer, from, count).slice() },
+    js_note(...note) { notes.push(note) }
+  }
+  for (const name of ['sin', 'cos', 'tan', 'exp', 'atan2']) env[name] = Math[name]
+  program = (await WebAssembly.instantiate(await (await fetch('game.wasm')).arrayBuffer(), { env })).instance.exports
+  const long = program.length()
+  if (sounding) {
+    const tape = await tapeOf(program, notes, sounds, i => tell({ part: i * .0029 })); tell({ tape }, [...tape.dry, ...tape.wet].map(v => v.buffer))
+  }
+  for (let i = 0, left = 1; left > 0; i++) { const at = performance.now(); left = program.make(); costs.push(Math.round(performance.now() - at)); tell({ part: .24 + i * .024 }); await breath() }
+  const me = {
+    film: program, gl, costs, width, sounds, notes,
+    fit(w) { me.width = w; canvas.width = w; canvas.height = Math.round(w * height / width) & ~1; program.fit(canvas.width, canvas.height, 1) },
+    show(time) { program.frame(time); tell({ drawn: time }) },
+    /* Draws a frame and waits until the card is done with it. */
+    async draw(time) {
+      program.frame(time); const mark = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush()
+      while (gl.clientWaitSync(mark, 0, 0) === gl.TIMEOUT_EXPIRED) await new Promise(done => setTimeout(done, 1))
+      gl.deleteSync(mark)
+    }
+  }
+  program.fit(width, height, 1)
+  /* The first frame of each kind compiles what it needs. That belongs to the loading. */
+  if (sounding) for (const [i, time] of [1, 24, 45, 57, 75, 97, 109].entries()) { await me.draw(time); tell({ part: .9 + i * .014 }) }
+  tell({ ready: long })
+  return me
+}

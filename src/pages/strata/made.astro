@@ -1,0 +1,81 @@
+---
+import Document from '../../layouts/Document.astro';
+
+const games = [
+    { name: 'Nightmare', link: '/play/nightmare/', picture: '/play/nightmare/card.jpg', act: 'Play Nightmare', dark: true, edit: '/play/nightmare/editor/',
+        about: 'A horror story in five chapters that you play in first person. You are Santa, the sleigh has crashed, the reindeer are dead, and a child had written asking you not to come.' },
+    { name: 'Snowfight', link: '/play/snowfight/', picture: '/play/snowfight/card.png', act: 'Play Snowfight',
+        about: 'The snowmen took the village, and you take it back with snowballs. This is the only one here that I made without Strata.' },
+];
+const films = [
+    { name: 'Hold On', link: '/strata/hold-on/', picture: '/strata/hold-on/card.jpg', act: 'Open the series', edit: '/play/hold-on/editor/',
+        about: 'An animated series without words. Two friends are out for a walk when a shadow takes one of them away. The first episode lasts 2 minutes and 32 seconds.' },
+    { name: 'The Chase', link: '/strata/#film', picture: '/strata/made/chase.jpg', act: 'Film the chase', edit: '/play/the-chase/editor/',
+        about: 'A car chase of 30 seconds where you hold the camera. Your browser draws it while you watch, so you can stop it, zoom in and look around.' },
+];
+const shelves = [['games', 'Games', games, 0.42], ['cinema', 'Cinema', films, -0.42]];
+---
+<Document title="Games and films made with Strata | Foundation Lang" path="/strata/made/" bodyClass="strata-body">
+<Fragment slot="head">
+<link rel="icon" href="/strata/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/strata/blocks.css">
+</Fragment>
+<main class="strata-page made">
+    <div class="stage"><img src="/strata/icon.svg" width="512" height="512" alt=""></div>
+    <section class="opening" data-aside="0.42">
+        <div class="words">
+            <h1>Play it, watch it</h1>
+            <p>Here are games to play and films to watch, all in your browser. I made them with <a href="/strata/">Strata</a>, my toolkit for making 3D games in Foundation, a programming language I made.</p>
+            <nav class="actions" aria-label="On this page">
+                <a class="block button bright" href="#games">Games</a>
+                <a class="block button" href="#cinema">Cinema</a>
+                <a class="block button" href="#science">Science</a>
+                <a class="block button" href="#editor">Editor</a>
+            </nav>
+        </div>
+    </section>
+    {shelves.map(([id, title, things, aside]) => (
+    <section class="shelf" id={id} data-aside={aside} data-long>
+        <div class="column">
+            <h2>{title}</h2>
+            {things.map((thing) => (
+            <article class:list={['block', 'card', { dark: thing.dark }]}>
+                <a class="poster" href={thing.link} tabindex="-1" aria-hidden="true"><img src={thing.picture} width="960" height="540" loading="lazy" alt=""></a>
+                <h3>{thing.name}</h3>
+                <p>{thing.about}</p>
+                <div class="actions">
+                    <a class:list={['block', 'button', thing.dark ? 'red' : 'bright']} href={thing.link}>{thing.act}</a>
+                    {thing.edit && <a class="block button" href={thing.edit} aria-label={'Change ' + thing.name + ' in the editor'}>Change it in the editor</a>}
+                </div>
+            </article>
+            ))}
+        </div>
+    </section>
+    ))}
+    <section class="shelf" id="science" data-aside="0.42" data-long>
+        <div class="column">
+            <h2>Science</h2>
+            <article class="block card">
+                <h3>Coming soon</h3>
+                <p>There is nothing to open here yet.</p>
+            </article>
+        </div>
+    </section>
+    <section class="shelf" id="editor" data-aside="-0.42" data-long>
+        <div class="column">
+            <h2>Make your own</h2>
+            <article class="block card">
+                <h3>Strata Studio</h3>
+                <p>This is the editor behind the buttons above. It opens in your browser, with nothing to install. Pull shapes, lights and a camera into a scene, press Play and walk around in it.</p>
+                <p>From Nightmare, Hold On and The Chase it opens the real thing: move a monster or a door, then play the game with your change. What you do stays in your browser, and you can save it to a file.</p>
+                <p>Use a computer with a mouse. A phone screen is small for this.</p>
+                <a class="block button bright" href="/play/editor/">Start with an empty scene</a>
+            </article>
+        </div>
+    </section>
+</main>
+<script>
+    import '../../strata/made.js';
+</script>
+</Document>

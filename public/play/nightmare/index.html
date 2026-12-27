@@ -42,6 +42,7 @@ h1{font-weight:400;letter-spacing:.32em;margin:0 0 0 .32em;font-size:clamp(26px,
 <script type="module">
 import shaders from './shaders.js'
 import { browser } from './strata.js'
+import { maker, pour, dress, painter } from './make.js'
 import { cards, goals, acts, says, notes, page } from './words.js'
 const $ = id => document.getElementById(id), canvas = $('c'), query = new URLSearchParams(location.search), tongue = (query.get('lang') || navigator.language).startsWith('it') ? 0 : 1, t = w => w ? w[tongue] : ''
 document.documentElement.lang = tongue ? 'en' : 'it'
@@ -92,29 +93,27 @@ const buttons = (a, b) => { $('go').hidden = !a; $('other').hidden = !b; if (a) 
 function sheet(roman, title, state, bar) { $('page').hidden = false; $('roman').textContent = roman; $('title').textContent = title; $('state').textContent = state; $('bar').hidden = !bar; $('bar').style.visibility = bar ? '' : 'hidden'; $('keys').textContent = ''; $('bar').firstElementChild.style.width = 0; document.body.classList.remove('play') }
 const progress = v => $('bar').firstElementChild.style.width = v + '%', rest = () => new Promise(r => setTimeout(r, 0))
 function play() { wake(); $('page').hidden = true; mode = 'play'; document.body.classList.add('play'); last = performance.now(); if (!thumbs) lock(); else if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().then(() => screen.orientation?.lock?.('landscape').catch(() => {})).catch(() => {}) }
-function pause() { if (mode !== 'play') return; mode = 'paused'; free(); quiet(); if (document.pointerLockElement) document.exitPointerLock(); sheet('', t(page.paused), $('goal').textContent, false); $('dark').style.opacity = .6; buttons(['back', play]) }
-/* Helpers make shapes, sounds and light beside the game, so that the next chapter is ready before this one ends. */
-const many = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 2)), helpers = [], jobs = new Map(), waiting = [], built = new Map(); let ids = 0
-const hire = () => { while (helpers.length < many) { const w = new Worker('./helper.js', { type: 'module' }); w.job = 0; w.onerror = e => { const j = jobs.get(w.job); j && j.no(new Error(e.message || 'helper')) }; w.onmessage = e => { const m = e.data, j = jobs.get(m.id); if (!j) return; if (m.progress) { j.progress?.(m.progress); return } jobs.delete(m.id); w.job = 0; m.failed ? j.no(new Error(m.failed)) : j.yes(m.done); give() }; helpers.push(w) } }
-const give = () => { for (const w of helpers) if (!w.job && waiting.length) { const j = waiting.shift(); w.job = j.id; w.postMessage(j.job) } if (!waiting.length && !jobs.size) { for (const w of helpers.splice(0)) w.terminate() } }
-const ask = (job, watcher) => new Promise((yes, no) => { const id = job.id = ++ids; jobs.set(id, { yes, no, progress: watcher }); waiting.push({ id, job }); hire(); give() })
-function prepare(n) {
-  if (built.has(n)) return built.get(n)
-  const parts = Array(many).fill(0), job = { parts }; job.done = Promise.all(parts.map((_, k) => ask({ kind: 'chapter', which: n, part: k, parts: many, fine: thumbs ? 1 : 2 }, v => { parts[k] = v; job.watch?.(Math.min(...parts)) }))); built.set(n, job); return job
+function pause() { if (mode !== 'play') return; if (editing) { back(); return } mode = 'paused'; free(); quiet(); if (document.pointerLockElement) document.exitPointerLock(); sheet('', t(page.paused), $('goal').textContent, false); $('dark').style.opacity = .6; buttons(['back', play]) }
+const makes = maker({ fine: thumbs ? 1 : 2 }), { ask, prepare, built } = makes
+/* Strata Studio shows this page over itself and sends what somebody changed: a list of numbers for each thing, see studio_row. */
+const editing = query.has('edit') && parent !== window; let changes, casts = false
+function change() {
+  game.plain(); for (const [kind, which, , gone, , , , , , , , , , x, y, z, ...more] of changes) if (kind === 6 || kind === 4) game.put(kind === 4 ? -1 : which, x, y, z, more[9], gone)
+  for (const one of changes) if (!one[3] && [1, 2, 5].includes(one[0])) { new Float64Array(game.memory.buffer, game.row(), 26).set(one); game.add() }
+  game.fences()
 }
+function back(tells = true) { mode = 'title'; free(); quiet(); if (document.pointerLockElement) document.exitPointerLock(); sheet('', '', '', false); buttons(); if (tells) parent.postMessage({ nightmare: 'back' }, location.origin) }
+if (editing) addEventListener('message', e => { if (e.source === parent && e.origin === location.origin && e.data?.nightmare === 'play') { changes = e.data.changes; wake(); open(e.data.chapter) } if (e.source === parent && e.origin === location.origin && e.data?.nightmare === 'stop') back(false) })
 async function open(n, owned = -1) {
   mode = 'load'; free(); quiet(); chapter = n; $('say').style.opacity = 0; queue.length = 0; $('act').style.opacity = 0; $('dark').style.opacity = 1
   const c = cards[n], began = performance.now(); sheet(c[0], c[tongue + 1], '', true); buttons()
-  const job = prepare(n); job.watch = progress; const got = await job.done; built.delete(n); progress(100)
-  game.drop(); const all = new Uint8Array(game.memory.buffer), put = (which, from) => all.set(new Uint8Array(from), game.table(which)), first = got[0]
-  put(1, first.order); put(2, first.scene); put(3, first.boxes); put(4, first.made); put(0, first.points)
-  /* Every part holds the light of its own groups of 64 points. */
-  const to = new Uint32Array(game.memory.buffer, game.table(0), first.points.byteLength / 4)
-  for (let k = 1; k < got.length; k++) { const from = new Uint32Array(got[k].points); for (let i = k * 64; i < from.length / 6; i += 64 * got.length) for (let q = i; q < Math.min(i + 64, from.length / 6); q++) to[q * 6 + 5] = from[q * 6 + 5] }
-  game.turn(first.points.byteLength / 24, first.order.byteLength / 4, owned); fit()
-  const took = performance.now() - began; (window.opened ||= []).push({ n, wait: Math.round(took), built: Math.round(first.built), light: got.map(g => Math.round(g.took - g.built)), points: first.points.byteLength / 24, order: first.order.byteLength / 4 }); store.set({ chapter: n > 5 ? 1 : n, owned: panel()[5] })
-  await new Promise(r => setTimeout(r, Math.max(0, (query.has('test') ? 0 : 2600) - took))); if (audio || query.has('test')) play(); else { $('keys').textContent = t(thumbs ? page.thumbs : page.keys); buttons(['start', play]); mode = 'ready' }
-  if (n < 6 && !query.has('test')) setTimeout(() => prepare(n + 1).done.catch(() => built.delete(n + 1)), 4000)
+  const job = prepare(n); job.watch = progress; const got = await job.done; if (!editing) built.delete(n); progress(100)
+  if (changes && !casts) { game.casts(); casts = true } // On the table that the chapter takes next.
+  const [count, used] = pour(game, got), first = got[0]; if (changes) change()
+  game.turn(count, used, owned); fit()
+  const took = performance.now() - began; (window.opened ||= []).push({ n, wait: Math.round(took), built: Math.round(first.built), light: got.map(g => Math.round(g.took - g.built)), points: first.points.byteLength / 24, order: first.order.byteLength / 4 }); editing || store.set({ chapter: n > 5 ? 1 : n, owned: panel()[5] })
+  await new Promise(r => setTimeout(r, Math.max(0, (query.has('test') || editing ? 0 : 2600) - took))); if (audio || query.has('test')) play(); else { $('keys').textContent = t(thumbs ? page.thumbs : page.keys); buttons(['start', play]); mode = 'ready' }
+  if (n < 6 && !query.has('test') && !editing) setTimeout(() => prepare(n + 1).done.catch(() => built.delete(n + 1)), 4000)
 }
 function dead() { mode = 'dead'; free(); quiet(); if (document.pointerLockElement) document.exitPointerLock(); sheet('', t(page.dead), '', false); buttons(['retry', () => { game.again(); play() }]) }
 function ending() { mode = 'ended'; free(); if (document.pointerLockElement) document.exitPointerLock(); $('dark').style.opacity = 1; const c = cards[7]; sheet('', c[tongue + 1], t(page.gone), false); setTimeout(quiet, 4000); buttons(['again', () => open(1, 0)]) }
@@ -128,7 +127,7 @@ const show = () => {
   const arm = p[5] === 1 ? `${p[2]} <small>/ ${p[3]}</small>` : p[5] === 2 ? `${p[4]}` : ''; if ($('arm').innerHTML !== arm) $('arm').innerHTML = arm
   document.body.classList.toggle('unarmed', !p[5]); document.body.classList.toggle('one', p[14] < 3 || !p[4] && p[5] === 1); $('dot').style.opacity = p[5] ? .5 : .22
   if (audio) { level(0, p[8] * .5); level(20, p[9] * .8); level(30, p[10]); level(17, p[11], p[12]) }
-  if (p[0] === 1 && p[13] >= 1) dead(); if (p[0] === 2 && p[13] >= 1) open(p[7]); if (p[0] === 3) ending()
+  if (p[0] === 1 && p[13] >= 1) dead(); if (p[0] === 2 && p[13] >= 1) editing ? back() : open(p[7]); if (p[0] === 3) ending()
 }
 function frame(now) {
   requestAnimationFrame(frame); const raw = (now - last) / 1000; last = now; if (mode !== 'play') return
@@ -143,27 +142,18 @@ try {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' }); if (!gl) throw new Error(tongue ? 'This needs a browser with WebGL 2.' : 'Serve un browser con WebGL 2.')
   const libc = {}; for (const n of ['sin', 'cos', 'exp', 'atan2', 'tan', 'pow']) libc[n] = Math[n]
   await rest(); await rest()
-  /* The pictures of the materials that were photographed. Without them the game paints those materials itself. */
-  const photos = [], photographed = query.has('painted') ? [] : [0, 1, 2, 4, 5, 7, 10, 11, 12, 13, 15, 19], small = n => thumbs ? { resizeWidth: n, resizeHeight: n, resizeQuality: 'high' } : {}
-  const picture = async (n, size = 512) => createImageBitmap(await (await fetch(`pics/${n}.webp`)).blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none', ...small(size) })
-  await Promise.all(photographed.map(async i => { try { photos[i] = await Promise.all(['c', 'n', 'o'].map(k => picture(i + k))) } catch { photos[i] = undefined } }))
+  const { photos, picture } = await painter({ thumbs, painted: query.has('painted') })
   const env = { ...browser(gl, shaders, () => game.memory, photos), ...libc, js_tell: word, js_play: sound, js_sound() {} }
   game = (await WebAssembly.instantiate(await (await fetch('nightmare.wasm')).arrayBuffer(), { env })).instance.exports
   panel = () => new Float64Array(game.memory.buffer, game.panel(), 16)
   game.start(thumbs ? 512 : 1024); progress(20); let left = 0, whole = 0
   const step = p => { whole++; left++; return p.then(r => { progress(20 + 80 * (1 - --left / whole)); return r }) }
-  const shapes = Array.from({ length: 32 }, (_, i) => step(ask({ kind: 'shape', which: i, fine: thumbs ? 1 : 2 })).then(m => { if (!m.used) return; const all = new Uint8Array(game.memory.buffer), a = game.table(0), b = game.table(1); all.set(new Uint8Array(m.points), a); all.set(new Uint8Array(m.order), b); game.shape(i, env.js_mesh(a, m.count, b, m.used)) }))
-  /* Shapes that come from files, each with its own pictures. Without the file the game keeps the shape it carved. */
-  const models = query.has('painted') ? [] : [{ shape: 0, file: 'santa', material: 24, coat: .22, rough: 1, deep: 1, metal: 0 }, { shape: 3, file: 'elf', material: 25, coat: .28, rough: 1, deep: 1, metal: 0 }, { shape: 2, file: 'ash', material: 26, coat: 0, rough: 1, deep: 1.2, metal: 0 }]
-  await Promise.all(models.map(m => step((async () => {
-    const [data, ...maps] = await Promise.all([fetch(`models/${m.file}.bin`).then(r => r.arrayBuffer()), ...['c', 'n', 'o'].map(k => picture('../models/' + m.material + k, thumbs ? 1024 : 2048))]), [count, used] = new Uint32Array(data, 0, 2); photos[m.material] = maps
-    m.make = () => { const all = new Uint8Array(game.memory.buffer), a = game.table(0), b = game.table(1); all.set(new Uint8Array(data, 8, count * 24), a); all.set(new Uint8Array(data, 8 + count * 24, used * 4), b); const mesh = env.js_mesh(a, count, b, used); game.shape(m.shape, mesh); game.dress(mesh, m.material, m.coat, m.rough, m.deep, m.metal) }
-  })().catch(e => console.warn(m.file, String(e))))))
+  const shapes = dress(game, env, { ask, photos, picture, thumbs, painted: query.has('painted'), step })
   const sounds = Array.from({ length: 49 }, (_, i) => step(ask({ kind: 'sound', which: i })).then(m => { if (m.samples) pcm[i] = new Float32Array(m.samples) }))
-  await Promise.all([...shapes, ...sounds]); models.forEach(m => m.make?.())
+  await Promise.all([shapes, ...sounds])
   Object.assign(window, { game, panel, prepare, open, play, gl, ready: 1, mode: () => mode, fit })
   const saved = store.get(), start = +query.get('chapter') || 0; requestAnimationFrame(frame); mode = 'title'
-  if (start) open(start); else { sheet('', 'NIGHTMARE', '', false); $('keys').textContent = t(thumbs ? page.thumbs : page.keys); const go = (n, o) => () => { wake(); open(n, o) }; prepare(saved.chapter > 1 ? saved.chapter : 1); saved.chapter > 1 ? buttons(['more', go(saved.chapter, saved.owned)], ['fresh', go(1, 0)]) : buttons(['start', go(1, 0)]) }
+  if (editing) { sheet('', '', '', false); prepare(start).done.then(() => parent.postMessage({ nightmare: 'ready' }, location.origin)) } else if (start) open(start); else { sheet('', 'NIGHTMARE', '', false); $('keys').textContent = t(thumbs ? page.thumbs : page.keys); const go = (n, o) => () => { wake(); open(n, o) }; prepare(saved.chapter > 1 ? saved.chapter : 1); saved.chapter > 1 ? buttons(['more', go(saved.chapter, saved.owned)], ['fresh', go(1, 0)]) : buttons(['start', go(1, 0)]) }
 } catch (e) { console.error(e); window.failed = String(e.stack); sheet('', 'NIGHTMARE', e.message, false) }
 </script>
 </html>

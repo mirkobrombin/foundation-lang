@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Nightmare in Strata Studio</title>
+<meta name="theme-color" content="#f97316">
+<style>
+  @font-face { font-family: Outfit; src: url(type/outfit.woff2) format('woff2'); font-weight: 100 900 }
+  html, body { margin: 0; height: 100%; background: #f97316; overflow: hidden; overscroll-behavior: none; touch-action: none; user-select: none; -webkit-user-select: none }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; object-fit: contain }
+  #typed { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px }
+  #note { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; font: 600 18px Outfit, system-ui; color: #1c0d02; background: linear-gradient(#ffa24a, #f1520c) }
+  #game { position: fixed; inset: 0; background: #000; visibility: hidden }
+  #game.on { visibility: visible }
+  #game iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0 }
+  #game p { position: absolute; inset: 0; margin: 0; display: grid; place-content: center; font: 600 18px Outfit, system-ui; color: #f3f4f6; background: #000 }
+  #game button { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); min-height: 44px; padding: 0 16px; border: 0; border-radius: 6px; font: 600 15px Outfit, system-ui; color: #1c0d02; background: #f97316; cursor: pointer }
+  #game button:focus-visible { outline: 3px solid #fff; outline-offset: 2px }
+  [hidden] { display: none !important }
+</style>
+<link rel="icon" href="/strata/icon.svg" type="image/svg+xml">
+<meta name="robots" content="noindex">
+</head>
+<canvas id="view" tabindex="0" role="application" aria-label="Strata Studio with a chapter of Nightmare. Its panels are drawn by Strata and have no text for screen readers yet."></canvas>
+<input id="typed" autocomplete="off" autocapitalize="off" spellcheck="false" tabindex="-1" aria-hidden="true">
+<div id="game" aria-hidden="true"><p role="status">The game is getting ready</p><button>Back to the editor</button></div>
+<div id="note" role="status">The chapter is being built</div>
+<script type="module">
+import shaders from './shaders.js'
+import { browser } from './strata.js'
+import { studio } from './studio.js'
+import { maker, pour, dress, painter } from '../make.js'
+
+const get = path => fetch(path).then(r => r.ok ? r : Promise.reject(new Error(path + ' is missing')))
+const note = document.getElementById('note'), box = document.getElementById('game'), query = new URLSearchParams(location.search)
+const chapter = Math.min(5, Math.max(1, +query.get('chapter') || 2)), thumbs = Math.min(screen.width, screen.height) < 700
+
+/* The game itself, in the page that people play. It opens over the editor with the changes. */
+let ready = false, wanted, back
+const frame = document.createElement('iframe'); frame.title = 'Nightmare'; frame.allow = 'fullscreen; autoplay'
+const send = () => { if (!ready || !wanted) return; box.querySelector('p').hidden = true; frame.contentWindow.focus(); frame.contentWindow.postMessage({ nightmare: 'play', chapter, changes: wanted }, location.origin); wanted = undefined }
+const leave = () => { wanted = undefined; box.classList.remove('on'); box.setAttribute('aria-hidden', 'true'); back?.(); back = undefined }
+box.querySelector('button').onclick = () => { frame.contentWindow.postMessage({ nightmare: 'stop' }, location.origin); leave() }
+addEventListener('message', event => { if (event.source !== frame.contentWindow || event.origin !== location.origin) return; if (event.data?.nightmare === 'ready') { ready = true; send() } if (event.data?.nightmare === 'back') leave() })
+
+const makes = maker({ fine: thumbs ? 1 : 2 }), art = await painter({ thumbs, painted: false })
+const reel = {
+  name: 'nightmare.' + chapter, photos: art.photos,
+  env: () => ({ js_tell() {}, js_play() {}, js_sound() {} }),
+  async make(app, env) {
+    let left = 0, whole = 0; const step = p => { whole++; left++; return p.then(r => { left--; note.textContent = `The chapter is being built, ${Math.round(100 * (1 - left / whole))}%`; return r }) }
+    app.make(thumbs ? 512 : 1024)
+    const level = step(makes.prepare(chapter).done)
+    await dress(app, env, { ...makes, ...art, thumbs, painted: false, step })
+    app.enter(...pour(app, await level))
+  },
+  play(changes, done) { wanted = changes; back = done; box.classList.add('on'); box.setAttribute('aria-hidden', 'false'); if (!frame.isConnected) begin(); send() },
+  level(n) { location.search = '?chapter=' + n }
+}
+const begin = () => { frame.src = `../index.html?edit&chapter=${chapter}`; box.prepend(frame) }
+studio({
+  reel, browser, shaders, get,
+  program: () => get('game.wasm').then(r => r.arrayBuffer()),
+  picture: name => get(`pics/${name}.webp`).then(r => r.blob()),
+  font: () => document.fonts.load('600 16px Outfit')
+}).then(() => { note.style.display = 'none'; if (!thumbs) setTimeout(begin, 1500) }).catch(error => { console.error(error); note.style.display = ''; note.textContent = error.message })
+</script>
+</html>

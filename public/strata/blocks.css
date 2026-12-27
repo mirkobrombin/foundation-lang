@@ -90,6 +90,36 @@ a.button:active { translate: 0 0; }
 .strata-page .card .packages .held a { color: var(--ink); background: #ff8a38; }
 .strata-page .packages .held b { color: var(--ink); }
 
+/* The film: a long section whose picture stays between two black bars. */
+.strata-page section.cinema { display: none; }
+.strata-page.films section.cinema { display: block; min-height: 320vh; min-height: 320svh; padding: 0; }
+.finder { position: sticky; top: 0; display: flex; flex-direction: column; height: 100vh; height: 100svh; overflow: clip; color: #f3f4f6; visibility: hidden; transition: visibility 0s .5s; }
+.finder.rolling { visibility: visible; transition: none; }
+.finder .bar { display: flex; align-items: center; gap: .9rem 1.4rem; padding: 1.1rem var(--gutter); background: #0b0b0d; translate: 0 -101%; transition: translate .5s cubic-bezier(.3, 0, .2, 1); }
+.finder .desk { flex-wrap: wrap; translate: 0 101%; }
+.finder.rolling .bar { translate: 0 0; }
+.strata-page .finder h2 { margin: 0; color: #fff; font-size: clamp(1.2rem, 2.4vw, 1.7rem); line-height: 1.1; }
+.finder .record { display: flex; align-items: center; gap: .6rem; margin: 0 0 0 auto; color: #fff; font-variant-numeric: tabular-nums; }
+.finder .record::before { content: ""; width: .7rem; height: .7rem; background: #ff3b1f; animation: record 1.2s steps(2, jump-none) infinite; }
+@keyframes record { to { opacity: .15; } }
+.finder .picture { position: relative; flex: 1; cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.finder .picture:active { cursor: grabbing; }
+.finder .picture p { position: absolute; left: 50%; bottom: 1.2rem; translate: -50% 0; margin: 0; padding: .5rem .9rem; white-space: nowrap; color: #fff; background: #0b0b0dcc; pointer-events: none; transition: opacity .3s; }
+.finder .picture .caption { bottom: auto; top: 1.2rem; opacity: 0; font-weight: 600; }
+.finder .picture .caption.told { opacity: 1; }
+.finder.pulled .hint { opacity: 0; }
+.finder button { min-height: 2.75rem; padding: .3rem 1rem; border: 0; border-radius: 0; color: #f3f4f6; background: var(--left); font: inherit; font-weight: 600; cursor: pointer; box-shadow: inset 0 3px var(--top), inset -3px 0 var(--right); }
+.finder button:hover { background: #3a3e47; }
+.finder :focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+.finder .play { display: grid; place-items: center; width: 2.75rem; padding: 0; }
+.finder .play[hidden] { display: none; }
+.finder .play::before { content: ""; width: .85rem; height: 1rem; background: linear-gradient(90deg, currentColor 36%, #0000 36% 64%, currentColor 64%); }
+.finder .play.paused::before { background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.finder input { accent-color: #ff8a38; min-height: 2.75rem; margin: 0; cursor: pointer; }
+.finder .line { flex: 1 1 12rem; min-width: 0; }
+.finder label { display: flex; align-items: center; gap: .6rem; }
+.finder .zoom { width: 7rem; }
+
 @media (min-width: 56.01rem) {
     .strata-page .last { padding-block: 4rem; }
     .strata-page .last .card { width: min(35rem, 100% - var(--deep)); padding: 1.8rem 2rem; }
@@ -108,6 +138,10 @@ a.button:active { translate: 0 0; }
 .strata-home .words { max-width: 29rem; }
 
 @media (max-width: 56rem) {
+    .finder .bar { padding-block: .9rem; gap: .6rem; }
+    .finder .line { flex-basis: 60%; }
+    .finder label { flex: 1 1 100%; margin: 0; }
+    .finder .zoom { flex: 1; }
     .stage img { right: auto; left: 50%; top: 27%; translate: -50% -50%; width: min(52%, 15rem); }
     .strata-page section, .strata-page section[data-aside^="-"] { align-items: flex-end; justify-content: flex-start; min-height: 175vh; min-height: 175svh; padding-block: 60vh 3rem; padding-block: 60svh 3rem; }
     .strata-page .opening { min-height: calc(100vh - 7.2rem); min-height: calc(100svh - 7.2rem); padding-block: 42vh 2rem; padding-block: 42svh 2rem; }
@@ -119,9 +153,26 @@ a.button:active { translate: 0 0; }
     .home main > section.strata-home { align-items: end; min-height: 100vh; min-height: 100svh; padding-block: 45vh 2.5rem; padding-block: 45svh 2.5rem; }
 }
 @media (prefers-reduced-motion: reduce) {
+    .finder .bar { transition: none; }
+    .finder .record::before { animation: none; }
     .stage canvas, .block, .strata-page a.button, .strata-home a.button { transition: none; }
 }
 @media (forced-colors: active) {
     .block { border: 1px solid; }
     .block::before, .block::after { display: none; }
+}
+
+/* The gallery: shelves of things to open, next to the figure of their kind. */
+.strata-page.made h1 { font-size: clamp(3.6rem, 9vw, 7.5rem); }
+.strata-page.made nav { margin-inline: 0; padding: 0; }
+.strata-page.made .words a:not(.button) { color: inherit; }
+.strata-page section.shelf { min-height: 150vh; min-height: 150svh; padding-block: 5rem; }
+.strata-page #science { min-height: 100vh; min-height: 100svh; }
+.shelf .column { display: grid; gap: 3.2rem; width: min(31rem, 100%); }
+.strata-page .shelf h2 { margin: 0 0 -.6rem; color: var(--ink); font-size: clamp(3.4rem, 8vw, 6.5rem); font-weight: 800; line-height: .9; letter-spacing: -.055em; }
+.strata-page .card h3 { margin: 0 0 .8rem; color: #fff; font-size: clamp(1.5rem, 2.4vw, 2rem); line-height: 1.1; }
+.strata-page .shelf .poster img { aspect-ratio: 16 / 9; object-fit: cover; }
+@media (max-width: 56rem) {
+    .strata-page section.shelf, .strata-page section.shelf[data-aside^="-"] { min-height: 0; padding-block: 58vh 4rem; padding-block: 58svh 4rem; }
+    .strata-page .shelf .poster { display: block; }
 }
