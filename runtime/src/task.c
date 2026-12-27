@@ -55,6 +55,7 @@ static FDN_THREAD_LOCAL fdn_task *fdn_task_current;
 static FDN_THREAD_LOCAL fdn_task_idle_wake_fn fdn_task_timer_wake;
 static FDN_THREAD_LOCAL fdn_task_idle_deadline_fn fdn_task_timer_deadline;
 static FDN_THREAD_LOCAL fdn_task_idle_sleep_fn fdn_task_timer_sleep;
+static FDN_THREAD_LOCAL unsigned int fdn_task_turns;
 static FDN_THREAD_LOCAL fdn_task *fdn_task_transfer_target;
 static FDN_THREAD_LOCAL fdn_task_cancel_check_fn fdn_task_transfer_cancel;
 static FDN_THREAD_LOCAL void *fdn_task_transfer_context;
@@ -432,7 +433,15 @@ static void fdn_task_wake_waiter(fdn_task *task) {
     fdn_task_enqueue(waiter);
 }
 
+// Tasks that keep each other ready must not hold back timers and finished
+// blocking work, so those get a look after this many turns.
+#define FDN_TASK_BUSY_TURNS 64U
+
 static void fdn_task_run_one(void) {
+    if (++fdn_task_turns >= FDN_TASK_BUSY_TURNS) {
+        fdn_task_turns = 0;
+        (void)fdn_task_poll_idle_sources();
+    }
     fdn_task *task = fdn_task_dequeue();
     fdn_task *previous;
     fdn_task_poll result;

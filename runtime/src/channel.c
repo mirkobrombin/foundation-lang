@@ -850,6 +850,7 @@ fdn_channel_status fdn_channel_poll_select(
     uint64_t deadline_nanoseconds, size_t *selected) {
     fdn_task *current = fdn_task_current_get();
     unsigned int wake;
+    bool waited = false;
     if (current == NULL || context == NULL || cases == NULL || count == 0 ||
         selected == NULL) {
         fdn_panic_cstr("invalid channel select");
@@ -875,6 +876,7 @@ fdn_channel_status fdn_channel_poll_select(
             }
             return status;
         }
+        waited = true;
     }
     if (current->cancellation_requested) {
         return FDN_CHANNEL_CANCELLED;
@@ -900,7 +902,9 @@ fdn_channel_status fdn_channel_poll_select(
             return status;
         }
     }
-    if (fdn_monotonic_nanoseconds() >= deadline_nanoseconds) {
+    // An expired deadline waits for one turn too, so a loop of selects without a
+    // delay leaves the other tasks and finished blocking work their time.
+    if (waited && fdn_monotonic_nanoseconds() >= deadline_nanoseconds) {
         fdn_channel_select_unlock_cases(channels, unique_count);
         return FDN_CHANNEL_TIMEOUT;
     }

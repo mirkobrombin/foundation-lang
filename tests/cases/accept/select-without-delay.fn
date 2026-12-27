@@ -1,0 +1,36 @@
+import std.fs
+
+task read($done Sender<i32>) void {
+    const pending = spawn fs.ReadText("/etc/hostname")
+    const found = $pending.wait()
+    discard found
+    discard done.send(1)
+}
+
+task watch($done Receiver<i32>) bool {
+    var rounds i64 = 0
+    while rounds < 5000000 {
+        select {
+            const value = done.receive(): { discard value return true }
+            timeout 0.milliseconds: { rounds += 1 }
+            else error: { discard error return false }
+        }
+    }
+    false
+}
+
+task work() i32 {
+    const Channel { sender receiver } = channel<i32>(1)
+    const reading = spawn read($sender)
+    const alone = spawn watch($receiver)
+    const seen = $alone.wait()
+    $reading.wait()
+    if seen { return 0 }
+    print("the read never came back")
+    1
+}
+
+fn main() i32 {
+    const work = spawn work()
+    $work.wait()
+}

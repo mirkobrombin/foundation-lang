@@ -829,11 +829,12 @@ fn cEmitSelect(
             "uint64_t " + now + " = fdn_monotonic_nanoseconds();\n")
         cWrite(&builder, cIndent(depth) +
             cLocalValue(&function, selection.deadlineStorage, true) + " = ")
-        if timeoutDuration != "" {
-            cWrite(&builder, timeoutDuration + " > UINT64_MAX - " + now +
-                " ? UINT64_MAX : " + now + " + " + timeoutDuration + ";\n")
+        if timeoutDuration == "" && timeoutNanoseconds == 0 {
+            cWrite(&builder, now + ";\n")
         } else {
-            const duration = "UINT64_C(" + format.U64(timeoutNanoseconds) + ")"
+            const duration = if timeoutDuration != "" { timeoutDuration } else {
+                "UINT64_C(" + format.U64(timeoutNanoseconds) + ")"
+            }
             cWrite(&builder, duration + " > UINT64_MAX - " + now +
                 " ? UINT64_MAX : " + now + " + " + duration + ";\n")
         }
