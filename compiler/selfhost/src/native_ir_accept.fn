@@ -137,10 +137,13 @@ fn irAcceptedCall(
     if level == 0 || irRuntimeLeaf(&program, call.function, callerPackage) return true
     if level == 1 && machine.unfolds == call.function + 1 return true
     if irOperationPresent(irMathOperation(&program, call.function)) return true
+    const work = irVectorWorkOf(&machine, &program, call.function)
+    if work.opcode != 0 && !work.partial return true
     const selected = program.functions.take(call.function) else { return false }
     var callee = selected
+    const inner = irInlineLevel(&program, call.function, level)
     const accepted = if callee.hasBody {
-        irInlinable(&machine, &program, call.function, &callee, level + 1)
+        irInlinable(&machine, &program, call.function, &callee, inner)
     } else {
         guarded && !machine.library && irOrdinaryFunction(&callee) &&
             callee.returnType.kind != .StructValue
@@ -310,6 +313,18 @@ fn irAcceptedFunction(
         irAcceptedExpressions(&machine, &program, &function, level)
 }
 
+/// Up to eight functions with one caller each come before the other levels of bodies
+/// in place, because the code of such a function moves instead of being copied.
+fn irMovedLevels() u64 { 8 }
+
+/// The level of a body in place, from the one of the body that calls it.
+fn irInlineLevel(&program firProgram, id u64, level u64) u64 {
+    const moved = irMovedLevels()
+    if level < moved && program.shared.at(id) { moved + 1 } else { level + 1 }
+}
+
+fn irInlineDepth() u64 { irMovedLevels() + 4 }
+
 /// An inlined body enters no frame. What it calls must be inlined as well,
 /// need no frame, or be an import. Where frames open for such a call, it must be
 /// on a slow path. The answer is the same wherever the call is: a function that
@@ -321,13 +336,16 @@ fn irInlinable(
     &callee firFunction,
     level u64
 ) bool {
-    if level > irInlineDepth() || callee.expressions.len() > 160 || callee.statements.len() > 40 ||
-        callee.returnType.kind == .Never || callee.closure return false
+    const moved = level <= irMovedLevels()
+    const most u64 = if moved { 4 } else { 2 }
+    if level > irInlineDepth() || irTooLong(&callee, most) || callee.returnType.kind == .Never ||
+        callee.closure return false
     const at = id * irInlineDepth() + level - 1
     while machine.judged.len() <= at { discard machine.judged.add(0) }
     const known = machine.judged.at(at)
     if known != 0 return known == 2
-    const accepted = irAcceptedFunction(&machine, &program, &callee, level)
+    const fits = moved || !irTooLong(&callee, 1) || irKeepsVectors(&machine, &program, &callee)
+    const accepted = fits && irAcceptedFunction(&machine, &program, &callee, level)
     machine.judged.set(at, if accepted { 2 } else { 1 })
     accepted
 }
@@ -358,8 +376,32 @@ fn irUnfolds(&machine nativeMachine, &function firFunction, id u64) bool {
     calls != 0 && calls * function.expressions.len() <= 128
 }
 
-/// How many bodies can lie inside each other.
-fn irInlineDepth() u64 { 4 }
+fn irTooLong(&function firFunction, times u64) bool {
+    function.expressions.len() > times * 160 || function.statements.len() > times * 40
+}
+
+/// Whether a function has names for vectors. No vector register lives across a call, and
+/// each vector counts several calls that turn into one instruction, so more of it can go in
+/// place.
+fn irKeepsVectors(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) bool {
+    if machine.floatVector == 0 && machine.wordVector == 0 return false
+    var i u64 = 0
+    while i < function.locals.len() {
+        var declared = cLocalTypeAt(&function, i)
+        var type = irValueType(&declared)
+        i += 1
+        const vector = match irCarrierOf(&machine, &program, &type) {
+            Fields(shape): irVectorShape(&machine, shape)
+            _: false
+        }
+        if vector return true
+    }
+    false
+}
 
 fn irCallsFunction(&function firFunction, block u64) bool {
     var body = firBlockAt(&function, block)

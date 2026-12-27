@@ -1,0 +1,92 @@
+import std.collections
+import std.simd
+
+contract Source<T> {
+    fn Read(self) T
+}
+
+struct Rows implements Source<Vector<f64, 4>> {
+    first Vector<f64, 4>
+    marks Vector<i64, 4>
+    more [2]Vector<f64, 4>
+
+    fn Read(self) Vector<f64, 4> { self.first }
+}
+
+struct Box<T> {
+    value T
+}
+
+enum Lanes {
+    None
+    Numbers(Vector<f64, 4>)
+}
+
+fn keep<T>($value T) T { value }
+
+fn grow(&value Vector<f64, 4>) void {
+    value = value.Add(Vector<f64, 4>.Splat(1.0))
+}
+
+fn apply(change fn(Vector<f64, 4>) Vector<f64, 4>, value Vector<f64, 4>) Vector<f64, 4> {
+    change(value)
+}
+
+fn total(values [Vector<f64, 4>]) f64 {
+    var sum = Vector<f64, 4>.Splat(0.0)
+    for value in values {
+        sum = sum.Add(value)
+    }
+    const lanes = sum.ToArray()
+    lanes[0] + lanes[1] + lanes[2] + lanes[3]
+}
+
+fn half(value Vector<f64, 4>) Result<Vector<f64, 4>, String> {
+    if value.Equal(value).All() return .Ok(value.Multiply(Vector<f64, 4>.Splat(0.5)))
+    .Err("a lane is no number")
+}
+
+fn types() bool {
+    var ones Vector<f64, 4> = Vector<f64, 4>.Splat(1.0)
+    grow(&ones)
+    const rows = Rows {
+        first = ones
+        marks = Vector<i64, 4>.Of(-1, 0, 0, -1)
+        more = [ones, Vector<f64, 4>
+            .Splat(3.0)]
+    }
+    const chosen = Vector<f64, 4>.Select(rows.marks, rows.Read(), rows.more[1])
+    if total([chosen]) != 10.0 return false
+    const doubled = apply(
+        fn(value Vector<f64, 4>) Vector<f64, 4> { value.Add(value) }, chosen)
+    const lanes = Lanes.Numbers(doubled)
+    const box = Box<Vector<f64, 4>> { value = keep<Vector<f64, 4>>(doubled) }
+    var list = collections.NewList<Vector<f64, 4>>()
+    list.PushFront(box.value)
+    const halved = half(doubled) else { return false }
+    match lanes {
+        None: false
+        Numbers(value): total([value, halved]) == 30.0
+    }
+}
+
+fn both(first bool, second bool) bool { first && second }
+
+fn picked(first bool, second bool, value i32) i32 {
+    if first && second { value } else { -value }
+}
+
+// Without a dot after the angle an integer belongs to a comparison.
+fn comparisons(a i32, b i32, c i32) bool {
+    const Vector = a
+    both(a < b, 4 > (c)) && both(Vector < b, 4 > (c)) && picked(a < b, b < c, 4 >> (a)) == 2
+}
+
+// A type parameter comes before the vectors of the compiler.
+fn same<Vector>($value Vector) Vector { value }
+
+fn main() i32 {
+    if types() { print("types") }
+    if comparisons(1, 2, same<i32>(3)) { print("comparisons") }
+    0
+}

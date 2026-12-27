@@ -351,17 +351,7 @@ methods parser {
             const name = self.previousToken()
             var typeArguments = collections.NewList<typeSyntax>()
             if self.startsGenericPrimary() {
-                discard self.expectToken(
-                    .Less, "FDN1063", "expected < before type arguments")
-                var more = true
-                while more {
-                    typeArguments.PushFront($self.parseTypeSyntax(
-                            "FDN1063", "expected type argument"))
-                    more = self.matchToken(.Comma)
-                }
-                discard self.expectToken(
-                    .Greater, "FDN1064", "expected > after type arguments")
-                typeArguments = reverseList($typeArguments)
+                typeArguments = self.parseTypeArguments()
             }
             if self.continuesLine() && self.matchToken(.LeftParen) {
                 result = self.finishCall($name, $typeArguments)
@@ -590,17 +580,7 @@ methods parser {
             .Identifier, "FDN1051", "expected member name")
         var typeArguments = collections.NewList<typeSyntax>()
         if self.startsGenericPrimary() {
-            discard self.expectToken(
-                .Less, "FDN1063", "expected < before type arguments")
-            var more = true
-            while more {
-                typeArguments.PushFront($self.parseTypeSyntax(
-                        "FDN1063", "expected type argument"))
-                more = self.matchToken(.Comma)
-            }
-            discard self.expectToken(
-                .Greater, "FDN1064", "expected > after type arguments")
-            typeArguments = reverseList($typeArguments)
+            typeArguments = self.parseTypeArguments()
         }
         var invoked = false
         var arguments = emptyArguments()

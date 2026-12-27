@@ -30,6 +30,11 @@ struct nativeMachine {
     alone bool = false
     // Whether the code is for ARM64.
     arm bool = false
+    // Whether the code being written fills vector registers of 256 bits.
+    vex bool = false
+    // One more than the declarations in std.simd that fill one such register, or zero.
+    floatVector u64 = 0
+    wordVector u64 = 0
     // The object describes its code for debuggers.
     described bool = false
     globalIds wordTable = newWordTable()
@@ -129,7 +134,14 @@ fn x64RelocateCall(&machine nativeMachine, name String, at u64) void {
     machine.sites.calls.add(name, at)
 }
 
+/// Clear the upper halves of all vector registers before other code runs, which waits for
+/// them in every instruction of the older form.
+fn x64ClearUpper(&machine nativeMachine) void {
+    if machine.vex { x64(&machine, 0x77f8c5, 3) }
+}
+
 fn x64Call(&machine nativeMachine, name String) void {
+    x64ClearUpper(&machine)
     x64(&machine, 0xe8, 1)
     const at = machine.stream.len()
     x64RelocateCall(&machine, name, at)

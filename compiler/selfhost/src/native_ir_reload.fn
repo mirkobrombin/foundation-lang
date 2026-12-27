@@ -82,14 +82,15 @@ fn irSamePlace(a irInstruction, b irInstruction) bool {
 
 /// Whether an access can go through a register instead. A write counts when a
 /// read of the place gives back the same word.
-fn irKeepable(instruction irInstruction) bool {
+fn irKeepable(&unit irUnit, instruction irInstruction) bool {
     match instruction.operation {
         Load: {
-            instruction.condition == 0 && instruction.width <= 8 &&
+            instruction.condition == 0 && irKeepableSize(&unit, instruction, instruction.target) &&
                 (instruction.left != 0 || instruction.frame)
         }
         Store: {
-            instruction.condition == 0 && instruction.width <= 8 && (instruction.width == 8 || !instruction.real) &&
+            instruction.condition == 0 && irKeepableSize(&unit, instruction, instruction.right) &&
+                (instruction.width >= 8 || !instruction.real) &&
                 (instruction.left != 0 || instruction.frame) &&
                 (instruction.right != 0 || !instruction.real)
         }
@@ -98,9 +99,14 @@ fn irKeepable(instruction irInstruction) bool {
     }
 }
 
+/// A word or a vector. The wide accesses of a packed loop stay where they are.
+fn irKeepableSize(&unit irUnit, instruction irInstruction, value u64) bool {
+    instruction.width <= 8 || (instruction.width == 32 && unit.isVector(value))
+}
+
 fn irSameValue(kept irInstruction, instruction irInstruction) bool {
     if kept.width != instruction.width || kept.real != instruction.real return false
-    instruction.width == 8 || irExtends(kept) == irExtends(instruction)
+    instruction.width >= 8 || irExtends(kept) == irExtends(instruction)
 }
 
 /// How an access extends a narrow word: with zeros, or with its sign to a half
@@ -121,7 +127,7 @@ fn irGatherReloads(&unit irUnit, &reloads irReloads) void {
         const instruction = irReadInstruction(&unit, i)
         const at = i
         i += 1
-        if !irKeepable(instruction) continue
+        if !irKeepable(&unit, instruction) continue
         const reads u64 = match instruction.operation { Store: 0 _: 1 }
         var id = reloads.bases.at(instruction.left)
         while id != 0 {
@@ -376,6 +382,7 @@ fn irChooseHolders(
             unit.registers += 1
             kept.holder = unit.registers
             if kept.sample.real { unit.markReal(unit.registers) }
+            if kept.sample.width == 32 { unit.markVector(unit.registers) }
             reloads.places.set(i, kept)
             found = true
         }

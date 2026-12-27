@@ -42,6 +42,10 @@ enum irOperation {
     Truncate
     // The integer part of a float. A value out of range gives the lowest integer.
     Integer
+    // An instruction on vectors, which its condition names by the opcode on x86-64. Its
+    // size is 256 plus the byte behind it, or zero, and its index the mask of a choice. If
+    // it reads memory, its right operand is the base of an address and its index the index.
+    Vector
     Load
     Store
     // Write its literal to every byte of a range of eight byte elements.
@@ -70,7 +74,8 @@ struct irInstruction {
     signed bool = false
     remainder bool = false
     frame bool = false
-    // A branch that compares the word at its address with its literal.
+    // A branch that compares the word at its address with its literal, or an instruction on
+    // vectors whose last operand is there.
     memory bool = false
     // The operands are floats, which live in vector registers. The scale of a
     // computation says how many of them it takes at once.
@@ -305,6 +310,8 @@ struct irUnit {
     rounds wordTable = newWordTable()
     // Registers that hold a literal in all of a round: register, literal and round.
     steady wordTable = newWordTable()
+    // The registers split for a loop that does not use them.
+    asides wordTable = newWordTable()
     // What names stand for, for a debugger.
     names wordTable = newWordTable()
     // One bit for every register that holds a float.
@@ -333,6 +340,8 @@ struct irUnit {
     fn isPack(&self, register u64) bool {
         register / 64 < self.packs.len() && irHasBit(&self.packs, 0, register)
     }
+    // The same for the vectors among them, which have 256 bits.
+    vectors wordTable = newWordTable()
 
     fn markReal(&self, register u64) void {
         while self.reals.len() <= register / 64 { discard self.reals.add(0) }
@@ -342,6 +351,16 @@ struct irUnit {
     fn isReal(&self, register u64) bool {
         register / 64 < self.reals.len() && irHasBit(&self.reals, 0, register)
     }
+
+    fn markVector(&self, register u64) void {
+        self.markReal(register)
+        while self.vectors.len() <= register / 64 { discard self.vectors.add(0) }
+        irSetBit(&self.vectors, 0, register)
+    }
+
+    fn isVector(&self, register u64) bool {
+        register / 64 < self.vectors.len() && irHasBit(&self.vectors, 0, register)
+    }
 }
 
 struct irBuilder {
@@ -350,6 +369,8 @@ struct irBuilder {
     base u64 = 0
     scope u64 = 0
     depth u64 = 0
+    // The level of the body in place, which decides what it may inline.
+    level u64 = 0
     block u64 = 0
     weight u64 = 64
     cold bool = false
@@ -481,6 +502,13 @@ struct irBuilder {
     fn defineReal(&self, instruction irInstruction) irValue {
         const value = self.define(instruction)
         self.unit.markReal(value.register)
+        value
+    }
+
+    /// Define a new temporary that holds a vector.
+    fn defineVector(&self, instruction irInstruction) irValue {
+        const value = self.define(instruction)
+        self.unit.markVector(value.register)
         value
     }
 

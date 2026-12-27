@@ -1,0 +1,91 @@
+import std.simd
+
+struct Rows {
+    all [13]Vector<f64, 4>
+}
+
+fn row(start f64) Vector<f64, 4> {
+    Vector<f64, 4>.Of(start, start + 1.0, start + 2.0, start + 3.0)
+}
+
+fn rows(first f64) Rows {
+    Rows {
+        all = [
+            row(first), row(first + 1.0), row(first + 2.0),
+            row(first + 3.0), row(first + 4.0), row(first + 5.0),
+            row(first + 6.0), row(first + 7.0), row(first + 8.0),
+            row(first + 9.0), row(first + 10.0), row(first + 11.0),
+            row(first + 12.0)
+        ]
+    }
+}
+
+/// Six vectors of the outer loop wait in the frame while the inner one fills every
+/// register with others.
+fn step(&outer Rows, &inner Rows, rounds usize) Vector<f64, 4> {
+    var a = outer.all[0]
+    var b = outer.all[1]
+    var c = outer.all[2]
+    var d = outer.all[3]
+    var e = outer.all[4]
+    var f = outer.all[5]
+    var round usize = 0
+    while round < rounds {
+        a = a.Add(b)
+        b = b.Add(c)
+        c = c.Add(d)
+        d = d.Add(e)
+        e = e.Add(f)
+        f = f.Add(a)
+        var at usize = 0
+        while at < 3 {
+            const g = inner.all[0]
+            const h = inner.all[1]
+            const i = inner.all[2]
+            const j = inner.all[3]
+            const k = inner.all[4]
+            const l = inner.all[5]
+            const m = inner.all[6]
+            const n = inner.all[7]
+            const o = inner.all[8]
+            const p = inner.all[9]
+            const q = inner.all[10]
+            const r = inner.all[11]
+            const s = inner.all[12]
+            inner.all[0] = g.Add(l)
+            inner.all[1] = h.Add(m)
+            inner.all[2] = i.Add(n)
+            inner.all[3] = j.Add(o)
+            inner.all[4] = k.Add(p)
+            inner.all[5] = l.Add(q)
+            inner.all[6] = m.Add(r)
+            inner.all[7] = n.Add(s)
+            inner.all[8] = o.Add(g)
+            inner.all[9] = p.Add(h)
+            inner.all[10] = q.Add(i)
+            inner.all[11] = r.Add(j)
+            inner.all[12] = s.Add(k)
+            at += 1
+        }
+        a = a.Add(inner.all[3])
+        b = b.Add(a)
+        c = c.Add(b)
+        d = d.Add(c)
+        e = e.Add(d)
+        f = f.Add(e)
+        round += 1
+    }
+    a.Add(b).Add(c).Add(d).Add(e).Add(f)
+}
+
+fn main() i32 {
+    var outer = rows(1.0)
+    var inner = rows(21.0)
+    const act = step
+    const sum = act(&outer, &inner, 2).ToArray()
+    if sum[0] != 19311.0 return 1
+    if sum[1] != 20300.0 return 2
+    if sum[2] != 21289.0 return 3
+    if sum[3] != 22278.0 return 4
+    0
+}

@@ -1540,6 +1540,9 @@ fn analyzeSemanticMethod(
     rejectSemanticReceiverLoan(&analyzer, &roots, receiver, span)
     closeSemanticReceiver(&analyzer, opened, span)
     restoreSemanticLoans(&analyzer.state.loanStates, &previousLoans)
+    if member.member == "Shuffle" && !text.IsEmpty(vectorSpelling(owner)) {
+        rejectSemanticShuffleIndexes(&analyzer, &source, &arguments)
+    }
     if arguments.len() != expectedCount {
         analyzer.diagnostics.reportError(
             "FDN2010", "wrong argument count for method " + member.member, span)
@@ -1576,6 +1579,26 @@ fn analyzeSemanticMethod(
     )
     setSemanticCallTarget(&analyzer, expression, $target)
     substituteCheckedSemanticType(&analyzer, &source, &signature.returnType, &base.arguments)
+}
+
+// Rejects literals that pick no lane. A computed index panics instead.
+fn rejectSemanticShuffleIndexes(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &arguments wordTable
+) void {
+    var index u64 = 0
+    while index < arguments.len() {
+        const argument = semanticArgumentID(&arguments, index)
+        const literal = semanticIntegerAt(&source, argument)
+        if literal.matched && literal.magnitude > 7 {
+            analyzer.diagnostics.reportError(
+                "FDN2541",
+                "shuffle index must be below 8",
+                semanticExpressionSpan(&source, argument))
+        }
+        index += 1
+    }
 }
 
 fn semanticMemberBaseEditable(

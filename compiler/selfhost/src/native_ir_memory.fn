@@ -52,13 +52,7 @@ fn irScaleIndex(&b irBuilder, index irValue, stride u64) irScaled {
         })
         return irScaled { index = several scale = scale }
     }
-    irScaled {
-        index = b.define(irInstruction {
-            operation = .Multiply
-            left = index.register
-            literal = stride
-        })
-    }
+    irScaled { index = irStrideOffset(&b, index, stride) }
 }
 
 /// An instruction holds a distance of 31 bits. Up to this one, any field of a record can follow.
@@ -671,6 +665,10 @@ fn irCopyFields(
     source irPlace,
     target irPlace
 ) bool {
+    if irVectorShape(&machine, shape) {
+        irCopyVector(&b, source, target)
+        return true
+    }
     const plan = irShapePlan(&machine, &program, shape) else { return false }
     match source {
         Memory(origin): {
@@ -932,7 +930,7 @@ fn irFieldPlace(
     }
     if record.kind != .StructValue return .None
     match place {
-        Register(first): .Some(.Register(first + field.field))
+        Register(first): .Some(irPartPlace(&b, &machine, record.declaration, first, field.field))
         Memory(address): {
             const member = irMember(&machine, &program, record.declaration, field.field) else {
                 return .None

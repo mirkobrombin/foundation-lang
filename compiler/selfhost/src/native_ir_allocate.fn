@@ -27,6 +27,8 @@ struct irAllocation {
     packs wordTable = newWordTable()
     // One bit for every register that holds thirty-two bytes.
     wides wordTable = newWordTable()
+    // A number by the vector that repeats it, and the vector by its number.
+    pairs wordTable = newWordTable()
     // Rows of physical registers: the vector registers follow the row that
     // stands for no register.
     rows u64 = 17
@@ -654,6 +656,7 @@ fn irLoadsCounter(&allocation irAllocation, instruction irInstruction) bool {
         Load: index
         Address: index
         Branch: index && instruction.memory
+        Vector: index && instruction.memory
         Store: index ||
             instruction.right != 0 && allocation.homes.at(instruction.right) == 0
         Transfer: instruction.right != 0 && allocation.homes.at(instruction.right) == 0
@@ -805,13 +808,28 @@ struct irDemand {
     // physical register has an odd first word.
     hints wordTable = newWordTable()
     heads wordTable
+    // The same for registers with which one should not share a home.
+    shuns wordTable
 
     fn hint(&self, register u64, other u64, physical bool, weight u64) void {
         const next = self.heads.at(register)
-        const id = self.hints.add(other * 2 + (if physical { 1 } else { 0 })) / 3
+        const wanted = other * 2 + (if physical { 1 } else { 0 })
+        self.heads.set(register, self.list(wanted, weight, next))
+    }
+
+    fn list(&self, wanted u64, weight u64, next u64) u64 {
+        const id = self.hints.add(wanted) / 3
         discard self.hints.add(weight)
         discard self.hints.add(next)
-        self.heads.set(register, id + 1)
+        id + 1
+    }
+
+    fn part(&self, a u64, b u64, weight u64) void {
+        if a == 0 || b == 0 || a == b return
+        var next = self.shuns.at(a)
+        self.shuns.set(a, self.list(b * 2, weight, next))
+        next = self.shuns.at(b)
+        self.shuns.set(b, self.list(a * 2, weight, next))
     }
 
     fn pair(&self, a u64, b u64, weight u64) void {
@@ -826,10 +844,23 @@ struct irDemand {
     }
 }
 
+/// Whether the result costs a copy more in the place of the right operand, which has to
+/// wait there for the left one.
+fn irWaitsForLeft(item irInstruction) bool {
+    match item.operation {
+        Subtract: true
+        Divide: item.real
+        Least: true
+        Most: true
+        _: false
+    }
+}
+
 fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand {
     var demand = irDemand {
         weights = zeroWords(unit.registers + 1)
         heads = zeroWords(unit.registers + 1)
+        shuns = zeroWords(unit.registers + 1)
     }
     var operands = newWordTable()
     var i u64 = 0
@@ -874,7 +905,12 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
                         const place u64 = if real { irVectorRow(true) } else { 0 }
                         demand.hint(instruction.target, place, true, weight)
                     }
-                    _: demand.pair(instruction.target, instruction.left, weight)
+                    _: {
+                        demand.pair(instruction.target, instruction.left, weight)
+                        if !unit.arm && irWaitsForLeft(instruction) {
+                            demand.part(instruction.target, instruction.right, weight)
+                        }
+                    }
                 }
             }
             if !unit.arm {
@@ -939,6 +975,12 @@ fn irPriorities(&unit irUnit, &allocation irAllocation, &demand irDemand) wordTa
             keys.set(register, key + 1)
             discard sorted.add(register)
         }
+        register += 1
+    }
+    // What only makes room takes a register that nobody else wants.
+    register = 0
+    while register < unit.asides.len() {
+        keys.set(unit.asides.at(register), 0)
         register += 1
     }
     var gap = sorted.len() / 2
@@ -1022,23 +1064,29 @@ fn irOverlaps(&allocation irAllocation, &occupied irOccupied, row u64, register 
 
 /// How much each physical register would save the copies of a register.
 fn irHintBonuses(&allocation irAllocation, &demand irDemand, register u64, &bonuses wordTable) void {
+    const first = demand.heads.at(register)
+    irSumHints(&allocation, &demand.hints, first, &bonuses)
+}
+
+/// Add up the weights of a list of hints by the homes that they name.
+fn irSumHints(&allocation irAllocation, &hints wordTable, first u64, &bonuses wordTable) void {
     var physical u64 = 0
     while physical < bonuses.len() {
         bonuses.set(physical, 0)
         physical += 1
     }
-    var at = demand.heads.at(register)
+    var at = first
     while at != 0 {
         const hint = at * 3 - 3
-        const other = demand.hints.at(hint)
+        const other = hints.at(hint)
         const wanted = if other % 2 == 1 { other / 2 + 1 } else {
             allocation.homes.at(other / 2)
         }
         if wanted != 0 {
-            const total = bonuses.at(wanted - 1) + demand.hints.at(hint + 1)
+            const total = bonuses.at(wanted - 1) + hints.at(hint + 1)
             bonuses.set(wanted - 1, total)
         }
-        at = demand.hints.at(hint + 2)
+        at = hints.at(hint + 2)
     }
 }
 
@@ -1055,6 +1103,7 @@ fn irAllocate(&unit irUnit) irAllocation {
     }
     var links = if unit.arm || unit.resident { newWordTable() } else { irFindLinks(&unit) }
     irBuildSegments(&unit, &plan)
+    irPairRepeats(&unit, &plan)
     var busy = newWordTable()
     var known = newWordTable()
     var demand = irMeasureDemand(&unit, &busy, &known)
@@ -1127,6 +1176,62 @@ fn irMeets(&allocation irAllocation, register u64, other u64) bool {
         if mine.end <= theirs.end { at = mine.next } else { facing = theirs.next }
     }
     false
+}
+
+/// Pair every vector that repeats a number with the number. That is its first lane, so one
+/// register can hold both if each gets its value once: nothing reads a vector before it has
+/// one, so it is dead when the number gets its own.
+fn irPairRepeats(&unit irUnit, &allocation irAllocation) void {
+    if unit.vectors.len() == 0 return
+    allocation.pairs = zeroWords(unit.registers + 1)
+    var writes = zeroWords(unit.registers + 1)
+    var repeats = newWordTable()
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        writes.set(unit.parameters.at(i).register, 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            if irRepeatsNumber(item) { discard repeats.add(at) }
+            writes.set(item.target, writes.at(item.target) + 1)
+            at += 1
+        }
+    }
+    i = 0
+    while i < repeats.len() {
+        const item = irReadInstruction(&unit, repeats.at(i))
+        i += 1
+        if writes.at(item.right) != 1 || writes.at(item.target) != 1 continue
+        allocation.pairs.set(item.target, item.right)
+        allocation.pairs.set(item.right, item.target)
+    }
+}
+
+/// The physical register that holds the other half of a pair, if a value can move in there.
+fn irPairHome(&allocation irAllocation, register u64) u64 {
+    const nowhere = irNowhere(allocation.arm)
+    if allocation.pairs.len() == 0 return nowhere
+    const other = allocation.pairs.at(register)
+    const home = allocation.homes.at(other)
+    if home == 0 return nowhere
+    // Behind a call each half comes back alone, and the number clears the other lanes.
+    if allocation.around.costs.at(register) != 0 && allocation.around.costs.at(other) != 0 {
+        return nowhere
+    }
+    var holder u64 = 1
+    while holder < allocation.homes.len() {
+        if allocation.homes.at(holder) == home && holder != other &&
+            irMeets(&allocation, register, holder) return nowhere
+        holder += 1
+    }
+    home - 1
 }
 
 /// What the holders of each register that meet a value lose when they move to
@@ -1209,6 +1314,7 @@ fn irAssignHomes(
     const arm = allocation.arm
     const nowhere = irNowhere(arm)
     var bonuses = zeroWords(allocation.rows)
+    var copies = zeroWords(allocation.rows)
     var i u64 = 0
     while i < sorted.len() {
         const register = sorted.at(i)
@@ -1216,13 +1322,15 @@ fn irAssignHomes(
         if allocation.homes.at(register) != 0 continue
         const crossed = allocation.around.costs.at(register)
         irHintBonuses(&allocation, &demand, register, &bonuses)
+        const shuns = demand.shuns.at(register)
+        if shuns != 0 { irSumHints(&allocation, &demand.hints, shuns, &copies) }
         const weight = demand.weights.at(register)
-        var best = nowhere
-        // Costs start at an offset so that a bonus never goes below zero.
-        const offset u64 = 1 << 40
-        var bestCost = offset + weight
         const real = unit.isReal(register)
         const kept = allocation.kept.len() != 0 && irHasBit(&allocation.kept, 0, register)
+        var best = if kept { nowhere } else { irPairHome(&allocation, register) }
+        // Costs start at an offset so that a bonus never goes below zero.
+        const offset u64 = 1 << 40
+        var bestCost = if best == nowhere { offset + weight } else { 0 }
         const ranks u64 = if kept { 0 } else {
             if real { irVectorCandidates(arm) } else { irCandidates(arm) }
         }
@@ -1238,7 +1346,8 @@ fn irAssignHomes(
                 if used == 0 { irWeightUnit() * 2 } else { 0 }
             } else { crossed }
             const bonus = bonuses.at(physical)
-            const total = offset + cost - (if bonus > offset { 0 } else { bonus })
+            const extra u64 = if shuns == 0 { 0 } else { copies.at(physical) }
+            const total = offset + cost + extra - (if bonus > offset { 0 } else { bonus })
             if total >= bestCost || irOverlaps(&allocation, &occupied, physical, register) continue
             best = physical
             bestCost = total
@@ -1253,7 +1362,8 @@ fn irAssignHomes(
         }
         if best == nowhere || (crossed != 0 && !irPreserved(arm, best)) {
             const pack = unit.isPack(register)
-            const wide = unit.isWide(register)
+            const wide = unit.isWide(register) || unit.isVector(register)
+            // The last of several slots is the lowest.
             allocation.slotCount += if wide { 4 } else { if pack { 2 } else { 1 } }
             const slot = allocation.slotCount
             if pack {

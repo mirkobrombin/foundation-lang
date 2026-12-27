@@ -1,0 +1,30 @@
+import std.simd
+
+fn main(args [String]) i32 {
+    const mode = len(args)
+    var zero = 0.0
+    var index usize = 8
+    var limit = 2147483647.0
+    const numbers = Vector<f64, 4>.Splat(1.0)
+    const lanes = Vector<i64, 4>.Splat(1)
+    if mode == 1 {
+        discard numbers.Shuffle(numbers, 0, 1, 2, index)
+    }
+    if mode == 2 {
+        discard lanes.Shuffle(lanes, index, 1, 2, 3)
+    }
+    if mode == 3 {
+        discard Vector<f64, 4>.Splat(zero / zero).ToI64()
+    }
+    if mode == 4 {
+        discard Vector<f64, 4>.Of(0.0, limit + 1.0, 0.0, 0.0).ToI64()
+    }
+    if mode == 5 {
+        discard Vector<f64, 4>.Of(0.0, 0.0, 0.0, -limit - 2.0).ToI64()
+    }
+    // The lowest integer passes, and the lane behind it does not.
+    if mode == 6 {
+        discard Vector<f64, 4>.Of(-limit - 1.9, 0.0, 1.0 / zero, 0.0).ToI64()
+    }
+    0
+}

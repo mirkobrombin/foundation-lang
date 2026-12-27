@@ -1,0 +1,177 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+// Vector<f64, 4> and Vector<i64, 4> spell two structs of std.simd. Linking
+// puts the struct in their place, so later stages see nothing but a struct.
+struct vectorArguments {
+    structName String
+    sized bool
+    integer sourceSpan
+}
+
+// Reads the arguments of a written Vector. The struct name stays empty
+// unless they are f64 or i64 and the width 4.
+fn readVectorArguments(&syntax typeSyntax) vectorArguments {
+    var element = ""
+    var width u64 = 0
+    var sized = false
+    var integer = syntax.span
+    var count = 0
+    var arguments = collections.NewList<typeSyntax>()
+    while !syntax.arguments.IsEmpty() {
+        const argument = match syntax.arguments.PopFront() {
+            None: panic("vector argument list invariant failed")
+            Some(value): value
+        }
+        const parsed = parseUnsigned(text.Copy(argument.name))
+        if parsed.valid {
+            sized = true
+            integer = argument.span
+            width = parsed.value
+        }
+        if count == 0 && argument.arguments.IsEmpty() {
+            element = text.Copy(argument.name)
+        }
+        count += 1
+        arguments.PushFront($argument)
+    }
+    syntax.arguments = reverseList($arguments)
+    var structName = ""
+    if count == 2 && width == 4 {
+        if element == "f64" { structName = "std.simd.f64x4" }
+        if element == "i64" { structName = "std.simd.i64x4" }
+    }
+    vectorArguments { structName = structName sized = sized integer = integer }
+}
+
+// The spelling of a linked struct name that stands for a vector, or empty.
+fn vectorSpelling(name String) String {
+    if name == "std.simd.f64x4" return "Vector<f64, 4>"
+    if name == "std.simd.i64x4" return "Vector<i64, 4>"
+    ""
+}
+
+// The name that source gives a linked type, without its package.
+fn displayTypeName(name String) String {
+    const vector = vectorSpelling(name)
+    if !text.IsEmpty(vector) return vector
+    metadataShortName(name)
+}
+
+fn projectImportsPackage(
+    &aliases arena<projectImportAlias>,
+    packageName String
+) bool {
+    var index u64 = 0
+    while index < aliases.len() {
+        const value = match aliases.take(index) {
+            None: panic("project alias slot is empty")
+            Some(value): value
+        }
+        const found = value.packageName == packageName
+        aliases.restore(index, $value)
+        if found return true
+        index += 1
+    }
+    false
+}
+
+// Reports simd.Vector<f64, 4>: the name stands alone, like Option.
+fn rejectQualifiedVector(
+    &aliases arena<projectImportAlias>,
+    aliasName String,
+    span sourceSpan,
+    &diagnostics diagnostics
+) bool {
+    if findProjectAlias(&aliases, aliasName).packageName != "std.simd" return false
+    diagnostics.reportError(
+        "FDN3009", "Vector<f64, 4> is written without " + aliasName, span)
+    true
+}
+
+// Links a written Vector and reports one that has no struct. False leaves
+// the type to the declarations of the program, which come first.
+fn linkProjectVector(
+    &syntax typeSyntax,
+    currentPackage String,
+    &aliases arena<projectImportAlias>,
+    &symbols projectSymbolTable,
+    &typeParameters collections.List<String>,
+    &diagnostics diagnostics
+) bool {
+    const qualified = text.EndsWith(syntax.name, ".Vector")
+    if !qualified && syntax.name != "Vector" return false
+    if qualified {
+        const aliasName = projectSlice(syntax.name, 0, text.ByteLen(syntax.name) - 7)
+        if rejectQualifiedVector(&aliases, aliasName, syntax.span, &diagnostics) return true
+    }
+    const written = readVectorArguments(&syntax)
+    if qualified || projectListContains(&typeParameters, syntax.name) ||
+        findProjectDeclaration(&symbols, currentPackage, syntax.name, false, false).found ||
+        findProjectDeclaration(&symbols, currentPackage, syntax.name, true, false).found {
+        if written.sized {
+            diagnostics.reportError("FDN1063", "expected type argument", written.integer)
+        }
+        return written.sized
+    }
+    if !projectImportsPackage(&aliases, "std.simd") {
+        if !written.sized return false
+        diagnostics.reportError("FDN3009", "Vector needs import std.simd", syntax.span)
+        return true
+    }
+    if text.IsEmpty(written.structName) {
+        diagnostics.reportError(
+            "FDN2541",
+            "Vector takes f64 or i64 and the width 4, as in Vector<f64, 4>",
+            syntax.span)
+        return true
+    }
+    syntax.name = text.Copy(written.structName)
+    syntax.arguments = collections.NewList<typeSyntax>()
+    true
+}
+
+// Links the receiver in Vector<f64, 4>.Splat(1.0).
+fn linkProjectVectorName(
+    &value nameExpression,
+    span sourceSpan,
+    currentPackage String,
+    &aliases arena<projectImportAlias>,
+    &symbols projectSymbolTable,
+    &typeParameters collections.List<String>,
+    &diagnostics diagnostics
+) void {
+    if value.name != "Vector" || value.typeArguments.IsEmpty() return
+    var syntax = typeSyntax {
+        name = text.Copy(value.name)
+        arguments = replace value.typeArguments with collections.NewList<typeSyntax>()
+        span = span
+        arrayLength = 0
+    }
+    const linked = linkProjectVector(
+        &syntax, currentPackage, &aliases, &symbols, &typeParameters, &diagnostics)
+    value.name = text.Copy(syntax.name)
+    if !linked {
+        value.typeArguments = replace syntax.arguments with collections.NewList<typeSyntax>()
+    }
+}
+
+// Reports the receiver in simd.Vector<f64, 4>.Splat(1.0).
+fn rejectVectorMember(
+    &source program,
+    &member memberExpression,
+    span sourceSpan,
+    &aliases arena<projectImportAlias>,
+    &diagnostics diagnostics
+) bool {
+    if member.member != "Vector" || member.typeArguments.IsEmpty() return false
+    match member.base {
+        None: false
+        Some(base): match projectExpressionName(&source, base) {
+            None: false
+            Some(aliasName): rejectQualifiedVector(&aliases, aliasName, span, &diagnostics)
+        }
+    }
+}

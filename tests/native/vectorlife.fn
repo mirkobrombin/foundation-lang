@@ -1,0 +1,738 @@
+import std.simd
+
+extern c fn scaled(value f64, exponent i32) f64 as ldexp
+
+@blocking
+extern c fn magnitude(value i32) i32 as abs
+
+struct Cell {
+    mark u8
+    numbers Vector<f64, 4>
+    lanes Vector<i64, 4>
+    last u8
+}
+
+struct Scale {
+    head f64
+    factor f64
+    more [2]f64
+}
+
+struct Holder<T> {
+    cells [2]T
+}
+
+// A number that only the running program knows.
+fn number(value f64) f64 {
+    scaled(value, 0)
+}
+
+fn row(start f64) Vector<f64, 4> {
+    Vector<f64, 4>.Of(number(start), number(start + 1.0), number(start + 2.0), number(start + 3.0))
+}
+
+fn holds(got Vector<f64, 4>, expected [4]f64) bool {
+    const lanes = got.ToArray()
+    var i usize = 0
+    while i < 4 {
+        if lanes[i] != expected[i] return false
+        i += 1
+    }
+    true
+}
+
+// Every call can use all vector registers.
+fn across() bool {
+    const a = row(1.0)
+    const b = row(10.0)
+    const sum = a.Add(b)
+    const c = row(100.0)
+    const product = a.Multiply(c)
+    const far = a.Greater(Vector<f64, 4>.Splat(number(2.0)))
+    const shift = number(3.0)
+    if !holds(sum.Add(Vector<f64, 4>.Splat(shift)), [14.0, 16.0, 18.0, 20.0]) return false
+    if !holds(product, [100.0, 202.0, 306.0, 412.0]) return false
+    number(1.0) == 1.0 && far.Bits() == 12 && holds(b, [10.0, 11.0, 12.0, 13.0])
+}
+
+// One lane of crowd.
+fn alone(lane f64) f64 {
+    var values [16]f64 = [
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    ]
+    var i usize = 0
+    var start = lane
+    while i < 16 {
+        values[i] = start
+        start += 10.0
+        i += 1
+    }
+    var round = 0
+    while round < 5 {
+        const first = values[0]
+        i = 0
+        while i < 15 {
+            values[i] = values[i] * 0.5 + values[i + 1]
+            i += 1
+        }
+        values[15] = values[15] * 0.5 + first
+        round += 1
+    }
+    var result = 0.0
+    i = 0
+    while i < 16 {
+        result = result * 1.5 + values[i]
+        i += 1
+    }
+    result
+}
+
+// More vectors than registers.
+fn crowd() bool {
+    var a = row(0.0)
+    var b = row(10.0)
+    var c = row(20.0)
+    var d = row(30.0)
+    var e = row(40.0)
+    var f = row(50.0)
+    var g = row(60.0)
+    var h = row(70.0)
+    var i = row(80.0)
+    var j = row(90.0)
+    var k = row(100.0)
+    var l = row(110.0)
+    var m = row(120.0)
+    var n = row(130.0)
+    var o = row(140.0)
+    var p = row(150.0)
+    const half = Vector<f64, 4>.Splat(number(0.5))
+    var round = 0
+    while round < 5 {
+        const first = a
+        a = a.Multiply(half).Add(b)
+        b = b.Multiply(half).Add(c)
+        c = c.Multiply(half).Add(d)
+        d = d.Multiply(half).Add(e)
+        e = e.Multiply(half).Add(f)
+        f = f.Multiply(half).Add(g)
+        g = g.Multiply(half).Add(h)
+        h = h.Multiply(half).Add(i)
+        i = i.Multiply(half).Add(j)
+        j = j.Multiply(half).Add(k)
+        k = k.Multiply(half).Add(l)
+        l = l.Multiply(half).Add(m)
+        m = m.Multiply(half).Add(n)
+        n = n.Multiply(half).Add(o)
+        o = o.Multiply(half).Add(p)
+        p = p.Multiply(half).Add(first)
+        round += 1
+    }
+    const more = Vector<f64, 4>.Splat(number(1.5))
+    var all = a.Multiply(more).Add(b).Multiply(more).Add(c).Multiply(more).Add(d)
+    all = all.Multiply(more).Add(e).Multiply(more).Add(f).Multiply(more).Add(g)
+    all = all.Multiply(more).Add(h).Multiply(more).Add(i).Multiply(more).Add(j)
+    all = all.Multiply(more).Add(k).Multiply(more).Add(l).Multiply(more).Add(m)
+    all = all.Multiply(more).Add(n).Multiply(more).Add(o).Multiply(more).Add(p)
+    holds(all, [alone(0.0), alone(1.0), alone(2.0), alone(3.0)])
+}
+
+// A function that calls itself takes and gives vectors through memory.
+fn climb(
+    steps i32,
+    a Vector<f64, 4>,
+    mask Vector<i64, 4>,
+    shift f64,
+    b Vector<f64, 4>,
+    last i32
+) Vector<f64, 4> {
+    if steps == 0 return Vector<f64, 4>.Select(mask, a, b.Add(Vector<f64, 4>.Splat(shift)))
+    if last != 7 return a
+    climb(steps - 1, a.Add(Vector<f64, 4>.Splat(shift)), mask, shift, b.Subtract(a), last)
+}
+
+fn arguments() bool {
+    const a = row(1.0)
+    const b = row(100.0)
+    const mask = a.Less(Vector<f64, 4>.Splat(number(3.0)))
+    const got = climb(3, a, mask, number(2.0), b, 7)
+    holds(got, [7.0, 8.0, 89.0, 87.0]) && holds(a, [1.0, 2.0, 3.0, 4.0])
+}
+
+fn places() bool {
+    const zero = row(0.0)
+    var cells [3]Cell = [
+        Cell { mark = 1 numbers = zero lanes = Vector<i64, 4>.Splat(0) last = 2 },
+        Cell { mark = 3 numbers = zero lanes = Vector<i64, 4>.Splat(0) last = 4 },
+        Cell { mark = 5 numbers = zero lanes = Vector<i64, 4>.Splat(0) last = 6 }
+    ]
+    var i usize = 0
+    var start = number(1.0)
+    while i < 3 {
+        cells[i].numbers = row(start).Add(cells[i].numbers)
+        cells[i].lanes = cells[i].numbers.Equal(Vector<f64, 4>.Splat(start + 2.0))
+        start *= 10.0
+        i += 1
+    }
+    const copy = cells
+    cells[1].numbers = zero
+    if copy[1].lanes.Bits() != 2 || copy[1].mark != 3 || copy[1].last != 4 return false
+    if !holds(cells[1].numbers, [0.0, 1.0, 2.0, 3.0]) return false
+    holds(copy[1].numbers, [10.0, 12.0, 14.0, 16.0]) &&
+        holds(copy[2].numbers, [100.0, 102.0, 104.0, 106.0]) && copy[2].last == 6
+}
+
+fn total(&rows [Vector<f64, 4>]) Vector<f64, 4> {
+    var sum = Vector<f64, 4>.Splat(0.0)
+    var i usize = 0
+    while i < len(rows) {
+        rows[i] = rows[i].Multiply(Vector<f64, 4>.Splat(0.5))
+        sum = sum.Add(rows[i])
+        i += 1
+    }
+    sum
+}
+
+// The index changes between two reads of a row, and numbers come from a record in memory.
+fn stepped(&rows [Vector<f64, 4>], scale Scale, first usize) Vector<f64, 4> {
+    var i = first
+    var sum = rows[i].Multiply(rows[i])
+    i += 1
+    sum = sum.Add(rows[i]).Subtract(rows[i - 1])
+    rows[i] = sum
+    i += 1
+    sum = rows[i].Multiply(Vector<f64, 4>.Splat(scale.factor)).Add(rows[i - 1])
+    sum.Add(Vector<f64, 4>.Of(scale.head, scale.factor, scale.more[0], scale.more[1]))
+}
+
+fn steps() bool {
+    var rows [4]Vector<f64, 4> = [row(5.0), row(1.0), row(10.0), row(100.0)]
+    const scale = Scale {
+        head = number(1000.0)
+        factor = number(2.0)
+        more = [number(3000.0), number(4000.0)]
+    }
+    var first usize = 0
+    if number(1.0) == 1.0 { first = 1 }
+    if !holds(stepped(&rows, scale, first), [1210.0, 217.0, 3222.0, 4231.0]) return false
+    holds(rows[2], [10.0, 13.0, 18.0, 25.0]) && holds(rows[1], [1.0, 2.0, 3.0, 4.0])
+}
+
+// A pointer with an index, and one address for a load and a store.
+fn walked() bool {
+    var room [16]f64 = [
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    ]
+    var i usize = 0
+    var start = number(1.0)
+    // SAFETY: Every access lies in room.
+    unsafe {
+        const first = addressOf(room[0])
+        while i < 16 {
+            row(start).Store(first + i)
+            start += 4.0
+            i += 4
+        }
+        if number(1.0) == 1.0 { i = 4 }
+        const there = first + i
+        const sum = Vector<f64, 4>.Load(there).Add(Vector<f64, 4>.Load(there + 8))
+        sum.Store(there)
+        i += 1
+        Vector<f64, 4>.Load(first + i).Store(first + i + 4)
+        if !holds(Vector<f64, 4>.Load(first), [1.0, 2.0, 3.0, 4.0]) return false
+        if !holds(Vector<f64, 4>.Load(there), [18.0, 20.0, 22.0, 24.0]) return false
+        if !holds(Vector<f64, 4>.Load(there + 4), [9.0, 20.0, 22.0, 24.0]) return false
+        return holds(Vector<f64, 4>.Load(there + 8), [9.0, 14.0, 15.0, 16.0])
+    }
+}
+
+// Masks decide whether the bits of a word change.
+fn answers() bool {
+    const a = row(1.0)
+    var at = Vector<f64, 4>.Splat(number(1.0))
+    var bits u32 = 12
+    var round = 0
+    while round < 4 {
+        if a.Greater(at).Any() {
+            bits = bits | 1
+        }
+        if a.Less(at).All() {
+            bits = bits ^ 6
+        }
+        if a.Equal(at).Any() {
+            bits = bits & 4294967291
+        }
+        bits = bits * 16 + 4
+        at = at.Add(Vector<f64, 4>.Splat(1.5))
+        round += 1
+    }
+    bits == 610340
+}
+
+// A few bytes are cleared and copied beside vectors.
+fn cleared() bool {
+    const full u64 = 18446744073709551615
+    var room [6]u64 = [7, full, full, full, full, full]
+    const a = row(1.0)
+    // SAFETY: All bytes lie in room, and the ranges of the copy are apart.
+    unsafe {
+        const first = pointerCast<*u8>(addressOf(room[0]))
+        setMemory(first + 8, 0, 11)
+        copyMemory(first + 32, first, 9)
+    }
+    if room[0] != 7 || room[1] != 0 || room[2] != full - 16777215 || room[3] != full return false
+    room[4] == 7 && room[5] == full - 255 && holds(a.Add(a), [2.0, 4.0, 6.0, 8.0])
+}
+
+fn captured() bool {
+    const a = row(1.0)
+    const mask = a.Greater(Vector<f64, 4>.Splat(number(2.0)))
+    const pick = fn(other Vector<f64, 4>) Vector<f64, 4> capture(a, mask) {
+        Vector<f64, 4>.Select(mask, a, other)
+    }
+    if !holds(pick(row(7.0)), [7.0, 8.0, 3.0, 4.0]) return false
+    holds(pick(a.Add(a)), [2.0, 4.0, 3.0, 4.0])
+}
+
+task waiting(start Vector<f64, 4>, shift f64) Vector<f64, 4> {
+    const before = start.Add(Vector<f64, 4>.Splat(shift))
+    const mask = before.Less(start)
+    const cells = start.ToI64().ToArray()
+    const factor = Vector<f64, 4>.Splat(shift)
+    const count = magnitude(-17)
+    const after = before.Multiply(Vector<f64, 4>.Splat(f64.From(count)))
+    const again = magnitude(-2)
+    if mask.Any() || again != 2 || cells[3] - cells[0] != 3 return start
+    const change = factor.Subtract(Vector<f64, 4>.Splat(shift))
+    if change.NotEqual(Vector<f64, 4>.Splat(0.0)).Any() return start
+    after.Subtract(before)
+}
+
+fn suspended() bool {
+    const a = row(1.0)
+    const first = spawn waiting(a, number(1.0))
+    const second = spawn waiting(row(5.0), number(2.0))
+    const b = $second.wait()
+    const c = $first.wait()
+    holds(c, [32.0, 48.0, 64.0, 80.0]) && holds(b, [112.0, 128.0, 144.0, 160.0]) &&
+        holds(a, [1.0, 2.0, 3.0, 4.0])
+}
+
+fn mixed(a Vector<f64, 4>, b Vector<f64, 4>) Vector<f64, 4> {
+    a.Multiply(b).Subtract(a)
+}
+
+fn divided(a Vector<f64, 4>, b Vector<f64, 4>) Vector<f64, 4> {
+    a.Divide(b)
+}
+
+fn apply(
+    step fn(Vector<f64, 4>, Vector<f64, 4>) Vector<f64, 4>,
+    a Vector<f64, 4>,
+    b Vector<f64, 4>
+) Vector<f64, 4> {
+    step(step(a, b), b)
+}
+
+fn values() bool {
+    var step fn(Vector<f64, 4>, Vector<f64, 4>) Vector<f64, 4> = mixed
+    const a = row(1.0)
+    const b = row(2.0)
+    if !holds(apply(step, a, b), [1.0, 8.0, 27.0, 64.0]) return false
+    if number(1.0) == 1.0 {
+        step = divided
+    }
+    holds(apply(step, a.Multiply(b).Multiply(b), b), [1.0, 2.0, 3.0, 4.0])
+}
+
+fn maybe(start f64) Option<Vector<f64, 4>> {
+    if number(start) > 2.0 {
+        .Some(row(start))
+    } else {
+        .None
+    }
+}
+
+fn visit<T, R>(held Holder<T>, visitor fn(T, T) R) R {
+    visitor(held.cells[0], held.cells[1])
+}
+
+fn same<T>($value T) T {
+    value
+}
+
+fn wrapped() bool {
+    const found = maybe(3.0) else {
+        return false
+    }
+    match maybe(1.0) {
+        Some(value): {
+            return holds(value, [0.0, 0.0, 0.0, 0.0])
+        }
+        None: {}
+    }
+    const other = row(20.0)
+    const held = Holder<Vector<f64, 4>> { cells = [found, found.Add(found)] }
+    const far = number(1.0) > 2.0
+    const chosen = found if far else other
+    if !holds(chosen, [20.0, 21.0, 22.0, 23.0]) return false
+    const both = visit<Vector<f64, 4>, Vector<f64, 4>>(held, mixed)
+    holds(both, [15.0, 28.0, 45.0, 66.0]) &&
+        holds(same<Vector<f64, 4>>(row(9.0)), [9.0, 10.0, 11.0, 12.0])
+}
+
+// Numbers without an order, zeros of both signs and infinities.
+fn special() bool {
+    const zero = number(0.0)
+    const least = -zero
+    const none = zero / zero
+    const huge = 1.0 / zero
+    const a = Vector<f64, 4>.Of(none, least, huge, number(1.0))
+    const b = Vector<f64, 4>.Of(none, zero, huge, number(2.0))
+    if a.Equal(b).Bits() != 6 || a.NotEqual(b).Bits() != 9 return false
+    if a.Less(b).Bits() != 8 || a.LessEqual(b).Bits() != 14 return false
+    if a.Greater(b).Bits() != 0 || a.GreaterEqual(b).Bits() != 6 return false
+    if b.Greater(a).Bits() != 8 || b.GreaterEqual(a).Bits() != 14 return false
+    // A division shows the sign of a zero.
+    const one = Vector<f64, 4>.Splat(number(1.0))
+    const signs = one.Divide(Vector<f64, 4>.Of(least, zero, least, zero)).Less(one)
+    if signs.Bits() != 5 return false
+    const low = one.Divide(a.Min(b)).ToArray()
+    const high = one.Divide(b.Max(a)).ToArray()
+    if low[0] == low[0] || low[1] != huge || low[2] != 0.0 || low[3] != 1.0 return false
+    if high[1] != -huge || high[3] != 0.5 return false
+    const roots = Vector<f64, 4>.Of(least, huge, -huge, number(4.0)).Sqrt().ToArray()
+    if 1.0 / roots[0] != -huge || roots[1] != huge || roots[2] == roots[2] return false
+    const whole = Vector<f64, 4>.Of(number(-0.5), number(2.75), number(-2.75), -huge).Truncate()
+    const cut = whole.ToArray()
+    roots[3] == 2.0 && 1.0 / cut[0] == -huge && cut[1] == 2.0 && cut[2] == -2.0 && cut[3] == -huge
+}
+
+// Shuffles of known lanes, with one and with two sources.
+fn turned() bool {
+    const a = row(0.0)
+    const b = row(4.0)
+    if !holds(a.Shuffle(b, 0, 4, 2, 6), [0.0, 4.0, 2.0, 6.0]) return false
+    if !holds(a.Shuffle(b, 1, 5, 3, 7), [1.0, 5.0, 3.0, 7.0]) return false
+    if !holds(a.Shuffle(b, 1, 4, 3, 6), [1.0, 4.0, 3.0, 6.0]) return false
+    if !holds(a.Shuffle(b, 0, 1, 4, 5), [0.0, 1.0, 4.0, 5.0]) return false
+    if !holds(a.Shuffle(b, 2, 3, 6, 7), [2.0, 3.0, 6.0, 7.0]) return false
+    if !holds(a.Shuffle(b, 6, 7, 0, 1), [6.0, 7.0, 0.0, 1.0]) return false
+    if !holds(a.Shuffle(b, 3, 2, 1, 0), [3.0, 2.0, 1.0, 0.0]) return false
+    holds(a.Shuffle(b, 7, 0, 5, 5), [7.0, 0.0, 5.0, 5.0])
+}
+
+fn place(cell i64) usize {
+    const converted = usize.From(cell) else {
+        return 7
+    }
+    converted
+}
+
+// The lanes of a vector pick numbers from a table.
+fn looked() bool {
+    const heights [8]f64 = [3.0, 1.0, 4.0, 1.5, 9.0, 2.0, 6.0, 5.0]
+    const half = Vector<f64, 4>.Splat(number(0.5))
+    const step = Vector<f64, 4>.Splat(number(0.75))
+    var at = row(0.25)
+    var sum = Vector<f64, 4>.Splat(0.0)
+    var round = 0
+    while round < 5 {
+        const cells = at.ToI64().ToArray()
+        const high = Vector<f64, 4>.Of(
+            heights[place(cells[0])],
+            heights[place(cells[1])],
+            heights[place(cells[2])],
+            heights[place(cells[3])]
+        )
+        var more = 0
+        while more < 2 {
+            sum = sum.Multiply(half).Add(high)
+            more += 1
+        }
+        at = at.Add(step)
+        round += 1
+    }
+    holds(sum, [3.884765625, 14.537109375, 6.57421875, 10.8134765625])
+}
+
+// The limits of an integer in every lane, and zeros of both signs.
+fn cut(turn i32) bool {
+    const limit = number(2147483647.0)
+    const zero = number(0.0)
+    var given = Vector<f64, 4>.Of(limit + 0.9, -limit - 1.9, number(-7.9), -zero)
+    if turn == 1 {
+        given = given.Shuffle(given, 3, 0, 1, 2)
+    }
+    if turn == 2 {
+        given = given.Shuffle(given, 2, 3, 0, 1)
+    }
+    const cells = given.ToI64().ToArray()
+    if turn == 1 return cells[1] == 2147483647 && cells[2] == -2147483648 && cells[3] == -7 &&
+        cells[0] == 0
+    if turn == 2 return cells[2] == 2147483647 && cells[3] == -2147483648 && cells[0] == -7 &&
+        cells[1] == 0
+    cells[0] == 2147483647 && cells[1] == -2147483648 && cells[2] == -7 && cells[3] == 0
+}
+
+fn weighed(cells [4]i64) i64 {
+    var sum i64 = 0
+    var i usize = 0
+    while i < 4 {
+        sum = sum * 10 + cells[i]
+        i += 1
+    }
+    sum
+}
+
+// An array of lanes that something reads by a number of its own, copies or takes.
+fn given() bool {
+    const cells = row(1.0).ToI64().ToArray()
+    if weighed(cells) != 1234 return false
+    const more = row(-5.5).ToI64().ToArray()
+    const copy = more
+    const three = number(3.0)
+    if copy[0] != -5 || copy[3] != -2 || more[1] != -4 || three != 3.0 return false
+    var changed = row(2.0).ToI64().ToArray()
+    changed[2] = changed[0] * changed[3]
+    changed[0] = 9
+    weighed(changed) == 9405
+}
+
+// A number and the vector that repeats it can share a register, but not while one of them
+// changes, and not across a call.
+fn repeated() bool {
+    const factor = number(1.5)
+    var low = number(0.5)
+    var sum = row(0.0)
+    const factors = Vector<f64, 4>.Splat(factor)
+    const lows = Vector<f64, 4>.Splat(low)
+    var whole = factor
+    var round = 0
+    while round < 4 {
+        sum = sum.Multiply(factors).Add(Vector<f64, 4>.Splat(whole)).Add(lows)
+        whole = whole * factor + 1.0
+        low = low * 2.0
+        round += 1
+    }
+    if low != 8.0 || !holds(sum, [35.0625, 40.125, 45.1875, 50.25]) return false
+    const kept = whole - factor
+    const all = Vector<f64, 4>.Splat(kept)
+    const other = number(kept + 1.0)
+    const twice = all.Add(Vector<f64, 4>.Splat(other))
+    if other - kept != 1.0 return false
+    holds(twice, [29.4375, 29.4375, 29.4375, 29.4375])
+}
+
+// A number lives on while the vector that began with it changes.
+fn grown() bool {
+    const start = number(1.0)
+    var all = Vector<f64, 4>.Splat(start)
+    var sum = 0.0
+    var round = 0
+    while round < 4 {
+        all = all.Add(all)
+        sum = sum * 3.0 + start
+        round += 1
+    }
+    sum == 40.0 && holds(all, [16.0, 16.0, 16.0, 16.0])
+}
+
+// Between equal numbers and numbers without an order the right one counts, also when the
+// left one waits in the frame, as it does here with a call before every use.
+fn tied() bool {
+    const zero = number(0.0)
+    const a = Vector<f64, 4>.Of(-zero, zero, zero / zero, number(1.0))
+    const one = Vector<f64, 4>.Splat(1.0)
+    var round = 0
+    while round < 3 {
+        const first = number(0.0)
+        const b = Vector<f64, 4>.Of(first, -first, first + 2.0, first / first)
+        const low = one.Divide(a.Min(b)).ToArray()
+        if low[0] != 1.0 / first || low[1] != 1.0 / -first || low[2] != 0.5 return false
+        if low[3] == low[3] return false
+        const second = number(0.0)
+        const c = Vector<f64, 4>.Of(second, -second, second + 2.0, second / second)
+        const high = one.Divide(a.Max(c)).ToArray()
+        if high[0] != 1.0 / second || high[1] != 1.0 / -second || high[2] != 0.5 return false
+        if high[3] == high[3] return false
+        round += 1
+    }
+    true
+}
+
+// Every mask, its lanes and the first of them, which is an index too.
+fn masked() bool {
+    const places [5]i32 = [10, 11, 12, 13, 14]
+    var bits = 0
+    while bits < 16 {
+        const lanes = [bits & 1, bits & 2, bits & 4, bits & 8]
+        const mask = Vector<f64, 4>.Of(
+            number(f64.From(lanes[0])),
+            number(f64.From(lanes[1])),
+            number(f64.From(lanes[2])),
+            number(f64.From(lanes[3]))
+        ).Greater(Vector<f64, 4>.Splat(0.5))
+        var count usize = 0
+        var first usize = 4
+        var i usize = 4
+        while i > 0 {
+            i -= 1
+            if lanes[i] != 0 {
+                count += 1
+                first = i
+            }
+        }
+        if mask.Count() != count || mask.First() != first return false
+        if places[mask.First()] != places[first] return false
+        bits += 1
+    }
+    true
+}
+
+// The numbers from 3 to 10, each row written where the selected ones of the last end.
+fn packed() bool {
+    var list [16]i64 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    const expected [16]i64 = [5, 10, 4, 9, 3, 8, 7, 6, 12, 1, 11, 0, 0, 0, 0, 0]
+    const middle = Vector<f64, 4>.Splat(number(6.5))
+    var used usize = 0
+    var at = 0
+    while at < 80 {
+        const numbers = Vector<f64, 4>.Of(
+            number(f64.From(at % 16)),
+            number(f64.From((at + 5) % 16)),
+            number(f64.From((at + 10) % 16)),
+            number(f64.From((at + 15) % 16))
+        )
+        const off = numbers.Subtract(middle)
+        const near = off.Multiply(off).Less(Vector<f64, 4>.Splat(16.0))
+        const row = numbers.ToI64().SelectedFirst(near)
+        // SAFETY: Eight numbers are selected, so the last row still has room for four.
+        unsafe {
+            row.Store(addressOf(list[used]))
+        }
+        used += near.Count()
+        at += 20
+    }
+    var i usize = 0
+    while i < 16 {
+        if list[i] != expected[i] return false
+        i += 1
+    }
+    used == 8
+}
+
+struct Words {
+    all [14]i64
+}
+
+fn words() Words {
+    Words { all = [3, 14, 15, 92, 65, 35, 89, 79, 32, 38, 46, 26, 43, 38] }
+}
+
+// More integers than registers are alive around a vector that is read at an index.
+fn crammed(&rows [Vector<f64, 4>], &words Words, vectors bool) Vector<f64, 4> {
+    var a = words.all[0]
+    var b = words.all[1]
+    var c = words.all[2]
+    var d = words.all[3]
+    var e = words.all[4]
+    var f = words.all[5]
+    var g = words.all[6]
+    var h = words.all[7]
+    var i = words.all[8]
+    var j = words.all[9]
+    var k = words.all[10]
+    var l = words.all[11]
+    var m = words.all[12]
+    var n = words.all[13]
+    var sum = Vector<f64, 4>.Splat(0.0)
+    var at usize = 0
+    while at < 8 {
+        if vectors {
+            sum = sum.Add(rows[at])
+        }
+        a = (a ^ b) + (c & 4095)
+        b = (b ^ c) + (d & 4095)
+        c = (c ^ d) + (e & 4095)
+        d = (d ^ e) + (f & 4095)
+        e = (e ^ f) + (g & 4095)
+        f = (f ^ g) + (h & 4095)
+        g = (g ^ h) + (i & 4095)
+        h = (h ^ i) + (j & 4095)
+        i = (i ^ j) + (k & 4095)
+        j = (j ^ k) + (l & 4095)
+        k = (k ^ l) + (m & 4095)
+        l = (l ^ m) + (n & 4095)
+        m = (m ^ n) + (a & 4095)
+        n = (n ^ a) + (b & 4095)
+        at += 1
+    }
+    words.all = [a, b, c, d, e, f, g, h, i, j, k, l, m, n]
+    sum
+}
+
+fn pressed() bool {
+    var rows = [row(1.0), row(2.0), row(3.0), row(4.0), row(5.0), row(6.0), row(7.0), row(8.0)]
+    var first = words()
+    var second = words()
+    const sum = crammed(&rows, &first, true)
+    discard crammed(&rows, &second, false)
+    var at usize = 0
+    while at < 14 {
+        if first.all[at] != second.all[at] return false
+        at += 1
+    }
+    holds(sum, [36.0, 44.0, 52.0, 60.0])
+}
+
+// The number of the first case that fails, or 0.
+fn lived() i32 {
+    if !across() return 1
+    if !crowd() return 2
+    if !arguments() return 3
+    if !places() return 4
+    var rows [3]Vector<f64, 4> = [row(2.0), row(4.0), row(8.0)]
+    if !holds(total(&rows), [7.0, 8.5, 10.0, 11.5]) return 5
+    if !captured() return 6
+    if !suspended() return 7
+    0
+}
+
+fn counted() i32 {
+    if !values() return 8
+    if !wrapped() return 9
+    if !special() return 10
+    if !turned() return 11
+    if !steps() return 12
+    if !answers() return 13
+    if !cleared() return 14
+    if !walked() return 15
+    0
+}
+
+fn looser() i32 {
+    if !looked() return 16
+    if !cut(0) || !cut(1) || !cut(2) return 17
+    if !given() return 18
+    if !repeated() return 19
+    if !grown() return 20
+    if !tied() return 21
+    if !masked() return 22
+    if !packed() return 23
+    if !pressed() return 24
+    0
+}
+
+fn main() i32 {
+    var failed = lived()
+    if failed == 0 {
+        failed = counted()
+    }
+    if failed == 0 {
+        failed = looser()
+    }
+    if failed == 0 {
+        print("ok")
+    }
+    failed
+}

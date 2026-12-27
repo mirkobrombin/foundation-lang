@@ -544,8 +544,8 @@ fn irProject(
             const plan = irShapePlan(&machine, &program, shape) else { return false }
             const first = irAllocateRecord(&b, &machine, &program, shape, plan.count)
             if !irRecord(&b, &machine, &program, &function, base, first) return false
-            return irCopyPlace(
-                &b, &machine, &program, carrier, .Register(first + field.field), sink)
+            const part = irPartPlace(&b, &machine, shape, first, field.field)
+            return irCopyPlace(&b, &machine, &program, carrier, part, sink)
         }
         Memory(found): { discard found }
         _: { return false }

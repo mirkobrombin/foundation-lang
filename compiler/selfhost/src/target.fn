@@ -38,6 +38,17 @@ fn nativeProcessor(architecture String) Option<String> {
     .None
 }
 
+/// The code Forge writes for a processor of an architecture, or none when it
+/// does not know the processor. Without a level it may use only what every
+/// processor of the architecture has.
+fn nativeProcessorLevel(architecture String, cpu String) Option<String> {
+    if cpu == "generic" return .Some(text.Copy(architecture))
+    if architecture != "x86_64" return .None
+    if cpu == "x86-64" return .Some(text.Copy(architecture))
+    if cpu == "x86-64-v3" return .Some("x86_64_v3")
+    .None
+}
+
 fn nativeHostSupported() bool {
     if !sameTarget(hostTargetPlatform(), .Linux) return false
     optionStringPresent(nativeProcessor(hostTargetArchitecture()))

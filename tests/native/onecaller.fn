@@ -1,0 +1,122 @@
+extern c fn absolute(value i32) i32 as abs
+
+fn most(a i32, b i32) i32 { if a > b { a } else { b } }
+
+/// One loop calls this function and nothing else does, so its code moves there
+/// although it is long.
+fn mixed(value i32, round i32) i32 {
+    var a = value
+    var b = value + 1
+    var c = value + 2
+    var d = value + 3
+    a = a * 3 + b
+    b = b * 5 - c
+    c = c * 7 + d
+    d = d * 9 - a
+    if a > b { a = a - b } else { a = a + b }
+    if b > c { b = b - c } else { b = b + c }
+    if c > d { c = c - d } else { c = c + d }
+    if d > a { d = d - a } else { d = d + a }
+    a = most(a, b) % 1000
+    b = most(b, c) % 1000
+    c = most(c, d) % 1000
+    d = most(d, a) % 1000
+    a = a * 3 + b
+    b = b * 5 - c
+    c = c * 7 + d
+    d = d * 9 - a
+    if round % 2 == 0 { return a + b }
+    if round % 3 == 0 { return c - d }
+    var i = 0
+    while i < round % 5 {
+        a += b ^ i
+        b += a % 11
+        if b > 100000 return b
+        i += 1
+    }
+    most(a, b) + most(c, d)
+}
+
+fn callsOnce(count i32) i32 {
+    var total = 0
+    var i = 0
+    while i < count {
+        total = (total + mixed(i, total & 7)) % 100003
+        i += 1
+    }
+    total
+}
+
+/// Two functions with one caller each that call one another through a third place stop
+/// at a call.
+fn even(n i32) bool { if n == 0 { true } else { odd(n - 1) } }
+
+fn odd(n i32) bool { if n == 0 { false } else { even(n - 1) } }
+
+fn counts(limit i32) i32 {
+    var found = 0
+    var i = 0
+    while i < limit {
+        if even(i) { found += 1 }
+        i += 1
+    }
+    found
+}
+
+/// Nine functions, one in the other, are more than may move at once.
+fn first(n i32) i32 { second(n + 1) * 2 }
+
+fn second(n i32) i32 { third(n + 2) - 1 }
+
+fn third(n i32) i32 { fourth(n * 3) + 4 }
+
+fn fourth(n i32) i32 { fifth(n - 4) ^ 5 }
+
+fn fifth(n i32) i32 { sixth(n + 6) + 7 }
+
+fn sixth(n i32) i32 { seventh(n + 8) - 9 }
+
+fn seventh(n i32) i32 { eighth(n * 2) + 1 }
+
+fn eighth(n i32) i32 { ninth(n + 3) * 2 }
+
+fn ninth(n i32) i32 { tenth(n - 5) + 6 }
+
+fn tenth(n i32) i32 { if n % 2 == 0 { n / 2 } else { n + 7 } }
+
+fn chained(limit i32) i32 {
+    var total = 0
+    var i = 0
+    while i < limit {
+        total += first(i)
+        i += 1
+    }
+    total
+}
+
+/// The place of a call in the source is one, and a loop still asks it twice.
+fn next(at i32) bool {
+    var sum = 0
+    var i = 0
+    while i < at % 4 {
+        sum += i * at
+        i += 1
+    }
+    sum + at < 60
+}
+
+fn asked(start i32) i32 {
+    var at = start
+    while next(at) { at += 3 }
+    at
+}
+
+/// The numbers come from C, or the answers would be known before the program runs.
+fn main() i32 {
+    const count = absolute(-40)
+    if callsOnce(count) != 30189 return 1
+    if counts(count) != 20 return 2
+    if chained(count) != 13280 return 3
+    if asked(absolute(-1)) != 19 return 4
+    0
+}

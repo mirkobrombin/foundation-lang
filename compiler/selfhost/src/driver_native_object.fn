@@ -66,11 +66,12 @@ fn runCompilerEmitNative(
         compilerProcessFailure("emit-native requires Linux on x86-64 or ARM64")
         return 2
     }
+    const level = nativeTargetLevel(input, architecture, options) else { return 1 }
     const selected = loadLoweredProgram(input, true, .Production, .Linux) else {
         return 1
     }
     var lowered = selected
-    lowered.program.targetArchitecture = architecture
+    lowered.program.targetArchitecture = level
     if !writeNativeObject(&lowered.program, input, outputPath, .None, .None, .Published, .None) return 1
     0
 }

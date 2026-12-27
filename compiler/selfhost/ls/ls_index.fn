@@ -344,6 +344,13 @@ fn lsReservedIdentifier(name String) bool {
     false
 }
 
+// Whether the source at the anchor writes Vector for this struct.
+fn lsWritesVector(source String, anchor sourceSpan, identifier String) bool {
+    const end = anchor.offset + 6
+    end <= text.ByteLen(source) && lsSlice(source, anchor.offset, end) == "Vector" &&
+        !text.IsEmpty(vectorSpelling("std.simd." + identifier))
+}
+
 // Locates a declared name within 1024 bytes after its anchor and after
 // start, falling back to the anchor.
 fn lsIdentifierSpan(
@@ -357,6 +364,7 @@ fn lsIdentifierSpan(
     const length = text.ByteLen(identifier)
     const source = compilerProjectSourceContents(&sources, anchor.source)
     const size = text.ByteLen(source)
+    if lsWritesVector(source, anchor, identifier) return anchor
     var offset = anchor.offset if anchor.offset > start else start
     const limit = size if offset + 1024 > size else offset + 1024
     while offset < limit {
@@ -844,7 +852,7 @@ methods lsIndexBuilder {
             const pendingSymbol = lsSymbol {
                 id = symbol
                 name = metadataShortName(declaration.name)
-                detail = kind + metadataShortName(declaration.name) +
+                detail = kind + displayTypeName(declaration.name) +
                     symbolTypeParameters(&declaration.typeParameters)
                 scope = "type:" + declaration.packageName
                 definition = lsIdentifierSpan(&sources, declaration.span, declaration.name, 0)

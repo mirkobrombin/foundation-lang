@@ -83,7 +83,8 @@ function-type-parameter = ("&" | "$")? type ;
 fixed-array      = "[" integer "]" type ;
 slice            = "[" type "]" ;
 ownership        = "own" | "view" | "edit" ;
-type-arguments   = "<" type ("," type)* ">" ;
+type-arguments   = "<" type-argument ("," type-argument)* ">" ;
+type-argument    = type | integer ;
 block            = "{" statement* "}" ;
 function-block   = "{" statement* tail-expression? "}" ;
 statement        = binding | struct-destructure | assignment | return | discard | branch | loop
@@ -601,6 +602,10 @@ an explicit application before `(`, `.`, or `{`, and before a value terminator: 
 bounded type list. A keyword, literal, assignment, or other non-type token ends the lookahead, so
 an expression such as `x < y` cannot consume a later statement while searching for `>`.
 
+Only `Vector` takes an integer as a type argument. In an expression, `Vector<f64, 4>` is a type when
+`.` follows it, as in `Vector<f64, 4>.Splat(1.0)`, or when it is itself a type argument.
+`f(a < b, 4 > (c))` passes two comparisons.
+
 `a < b > (c)` is intentionally read as a generic application because `(` is an active follower.
 Write `(a < b) > (c)` when comparison is intended. The lexer keeps `>=` as one token. The
 expression parser composes `<<`, `>>`, `<<=`, and `>>=` from adjacent delimiter tokens, so
@@ -698,6 +703,14 @@ struct stays borrowed for as long. With a `*const T` field the elements are read
 loop also take a temporary sequence and keep it until they end. An index needs a binding first
 (`FDN2552`). `std.array.Array<T>` and `std.map.Map<K, V>` are
 sequences.
+
+## Vectors
+
+`Vector<f64, 4>` and `Vector<i64, 4>` hold four numbers as one value, which copies. The compiler
+knows the name, so it is written without an alias, but only in a file that imports `std.simd`, the
+package of its [operations](stdlib/simd.md). A type parameter `Vector` or a declaration `Vector` of
+the same package comes first. `FDN2541` rejects every other element type and width, a type parameter
+as element type, and a literal index of `Shuffle` above 7.
 
 ## Value structs
 

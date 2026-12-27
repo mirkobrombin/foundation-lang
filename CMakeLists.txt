@@ -2529,6 +2529,16 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-format.cmake
     )
     add_test(
+        NAME tooling.formatter.vectors
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/vectors-messy.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/vectors-expected.fn
+            -DINVALID=${CMAKE_CURRENT_SOURCE_DIR}/tests/formatter/invalid.fn
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/formatter-vectors-project
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-format.cmake
+    )
+    add_test(
         NAME tooling.formatter.selfhost-syntax
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
@@ -2543,6 +2553,15 @@ if(BUILD_TESTING)
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/imports/messy.fn
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/imports/expected.fn
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/imports-project
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-imports.cmake
+    )
+    add_test(
+        NAME tooling.imports.vectors
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/imports/vectors-messy.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/imports/vectors-expected.fn
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/imports-vectors-project
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-imports.cmake
     )
     add_test(
@@ -9052,9 +9071,11 @@ if(BUILD_TESTING)
             accept/large-divisors accept/short-if-tail accept/wide-loops accept/word-loops accept/array-limits accept/counted-loops accept/text-lengths accept/falling-index accept/float-pairs accept/compound-self
             accept/captured-payload accept/captured-names accept/select-without-delay accept/range selfhost/once-closure selfhost/temporary-places
             selfhost/transferable-once-closure
-            selfhost/thread-local-variable selfhost/task-local-variable)
+            selfhost/thread-local-variable selfhost/task-local-variable
+            selfhost/vector-types selfhost/vector-declared selfhost/vector-function)
         list(APPEND agreement_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
     endforeach()
+    list(APPEND agreement_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/vectors")
     string(REPLACE ";" "," agreement_sources "${agreement_sources}")
     add_test(
         NAME compiler.run.backends-agree
@@ -9491,6 +9512,27 @@ if(BUILD_TESTING)
                 -DCOMPILER=$<TARGET_FILE:foundationc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/${local_variable_name}.fn
                 -DCODE=${local_variable_code}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+        )
+    endforeach()
+    foreach(vector_case IN ITEMS
+            "vector-element;FDN2541"
+            "vector-width;FDN2541"
+            "vector-type-parameter;FDN2541"
+            "vector-shuffle-index;FDN2541"
+            "vector-message;FDN2011"
+            "vector-import;FDN3009"
+            "vector-alias;FDN3009"
+            "vector-private;FDN3008"
+            "vector-declared-integer;FDN1063")
+        list(GET vector_case 0 vector_name)
+        list(GET vector_case 1 vector_code)
+        add_test(
+            NAME compiler.check.${vector_name}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/${vector_name}.fn
+                -DCODE=${vector_code}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
         )
     endforeach()

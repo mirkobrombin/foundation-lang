@@ -26,6 +26,25 @@ send_message([=[{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"process
 send_message([=[{"jsonrpc":"2.0","method":"initialized","params":{}}]=])
 send_message([=[{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@URI@","languageId":"foundation","version":1,"text":"package sample\nfn main() i32 { 0 }\n"}}}]=])
 send_message([=[{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"@URI@"}}}]=])
+# Sources write Vector for a struct of std.simd with another name, which the server must not take
+# from the comment behind it.
+file(MAKE_DIRECTORY "${WORK}/vectors" "${WORK}/sdk/std/simd")
+file(WRITE "${WORK}/sdk/std/simd/simd.fn" "package std.simd\n\nstruct f64x4 {\n    a f64\n}\n")
+set(vectors "package sample\nimport std.simd\nfn keep(value Vector<f64, 4>) void {}\n// f64x4\n")
+file(WRITE "${WORK}/vectors/main.fn" "${vectors}")
+string(REPLACE "src/sample.fn" "vectors/main.fn" vectors_uri "${uri}")
+string(REPLACE "\n" "\\n" vectors "${vectors}")
+string(CONCAT opened [=[{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{]=]
+    [=["uri":"@VECTORS@","languageId":"foundation","version":1,"text":"@TEXT@"}}}]=])
+string(REPLACE "@TEXT@" "${vectors}" opened "${opened}")
+string(REPLACE "@VECTORS@" "${vectors_uri}" opened "${opened}")
+send_message("${opened}")
+foreach(request IN ITEMS "4;hover;16" "5;definition;16" "6;hover;3" "7;documentSymbol;0")
+    list(GET request 0 id)
+    list(GET request 1 method)
+    list(GET request 2 character)
+    send_message("{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"textDocument/${method}\",\"params\":{\"textDocument\":{\"uri\":\"${vectors_uri}\"},\"position\":{\"line\":2,\"character\":${character}}}}")
+endforeach()
 send_message([=[{"jsonrpc":"2.0","id":3,"method":"shutdown"}]=])
 send_message([=[{"jsonrpc":"2.0","method":"exit"}]=])
 
@@ -40,4 +59,10 @@ execute_process(
 if(NOT status EQUAL 0 OR NOT output MATCHES "\"name\":\"foundation-ls\"" OR
    NOT output MATCHES "\"name\":\"main\"" OR NOT output MATCHES "\"id\":3,\"jsonrpc\":\"2.0\",\"result\":null")
     message(FATAL_ERROR "Unexpected language server response: ${status}\n${output}\n${diagnostics}")
+endif()
+if(NOT output MATCHES "\"id\":4,[^\n]*struct Vector<f64, 4>" OR
+   NOT output MATCHES "\"id\":5,[^\n]*std/simd/simd.fn" OR
+   NOT output MATCHES "\"id\":6,[^\n]*fn keep\\(value Vector<f64, 4>\\)" OR
+   NOT output MATCHES "\"id\":7,[^\n]*fn keep\\(value Vector<f64, 4>\\)")
+    message(FATAL_ERROR "The language server does not find a vector:\n${output}\n${diagnostics}")
 endif()

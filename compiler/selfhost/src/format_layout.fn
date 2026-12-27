@@ -262,7 +262,8 @@ fn formatGenericFollower(kind tokenKind) bool {
 // rather than comparisons.
 fn formatGenericDelimiters(
     &tokens arena<formatToken>,
-    &lookahead parser
+    &lookahead parser,
+    &typeStarts wordTable
 ) flagTable {
     var result = newFlagTable()
     while result.len() < tokens.len() {
@@ -282,7 +283,9 @@ fn formatGenericDelimiters(
             closing = formatParameterListClosing(&tokens, index)
         } else {
             const scanned = lookahead.scanTypeArgumentsLookahead(index, index, 0)
-            if scanned.matched {
+            // The parser noted an integer as a type only where it is one.
+            if scanned.matched && (scanned.width == 0 || formatOffsetKnown(
+                    &typeStarts, formatTokenOffset(&tokens, scanned.width))) {
                 closing = .Some(scanned.closing)
             }
         }

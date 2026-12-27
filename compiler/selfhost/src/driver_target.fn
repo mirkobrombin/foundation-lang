@@ -40,9 +40,14 @@ fn compilerTargetPlatformPresent(value Option<targetPlatform>) bool {
 }
 
 fn compilerTargetOptionsEmpty(options compilerTargetOptions) bool {
+    compilerTargetOptionsLocal(options) &&
+        !optionStringPresent(copyFirStringOption(options.cpu))
+}
+
+// Whether nothing is selected but, perhaps, a processor.
+fn compilerTargetOptionsLocal(options compilerTargetOptions) bool {
     !compilerTargetPlatformPresent(options.platform) &&
         !optionStringPresent(copyFirStringOption(options.triple)) &&
-        !optionStringPresent(copyFirStringOption(options.cpu)) &&
         !optionStringPresent(copyFirStringOption(options.features)) &&
         !optionStringPresent(copyFirStringOption(options.sysroot)) &&
         !optionStringPresent(copyFirStringOption(options.compiler))
@@ -139,8 +144,7 @@ fn compilerHostSelection($triple String) own compilerBuildTarget {
 /// The processor that the native backend writes code for: the one of a Linux
 /// triple, or the one of this machine.
 fn nativeTargetArchitecture(options compilerTargetOptions) Option<String> {
-    if optionStringPresent(options.cpu) || optionStringPresent(options.features) ||
-        options.sixNative return .None
+    if options.sixNative return .None
     match options.platform {
         Some(platform): { if !sameTarget(platform, .Linux) return .None }
         None: {}
@@ -154,11 +158,45 @@ fn nativeTargetArchitecture(options compilerTargetOptions) Option<String> {
     nativeProcessor(tripleArchitecture(triple))
 }
 
-/// The processor of a build whose target has been resolved.
+/// The code for an architecture under the processor options of a command.
+/// Reports FDN8006 for a processor Forge does not know and FDN8007 for any
+/// feature: Forge only knows whole levels.
+fn nativeTargetLevel(
+    input String,
+    architecture String,
+    options compilerTargetOptions
+) Option<String> {
+    var found = newDiagnostics()
+    if optionStringPresent(copyFirStringOption(options.features)) {
+        found.reportError(
+            "FDN8007", "Forge has no single features, only --cpu", compilerTargetSpan())
+        compilerTargetFailure(input, $found)
+        return .None
+    }
+    const cpu = copyFirStringOption(options.cpu) else {
+        return .Some(text.Copy(architecture))
+    }
+    const level = nativeProcessorLevel(architecture, cpu)
+    if !optionStringPresent(level) {
+        found.reportError(
+            "FDN8006", "unknown CPU " + cpu + " for Forge on " + architecture,
+            compilerTargetSpan())
+        compilerTargetFailure(input, $found)
+    }
+    level
+}
+
+/// The architecture of a build whose target has been resolved.
 fn nativeBuildArchitecture(&target compilerBuildTarget) Option<String> {
     if !sameTarget(target.platform, .Linux) return .None
     if !target.toolchain return nativeProcessor(hostTargetArchitecture())
     nativeProcessor(tripleArchitecture(target.selection.triple))
+}
+
+/// The code Forge writes for that build.
+fn nativeBuildLevel(&target compilerBuildTarget) Option<String> {
+    const architecture = nativeBuildArchitecture(&target) else { return .None }
+    nativeProcessorLevel(architecture, target.selection.cpu)
 }
 
 // The system C compiler selects its own host ABI. Only LLVM and explicit
@@ -179,12 +217,21 @@ fn resolveBackendTarget(
             if local return .Some(compilerHostSelection(""))
         }
         Native: {
-            if !optionStringPresent(nativeTargetArchitecture(options.target)) {
-                compilerProcessFailure(
-                    "Forge requires Linux on x86-64 or ARM64, without CPU options")
+            const architecture = nativeTargetArchitecture(options.target) else {
+                compilerProcessFailure("Forge requires Linux on x86-64 or ARM64")
                 return .None
             }
-            if local return .Some(compilerHostSelection(""))
+            if !optionStringPresent(nativeTargetLevel(input, architecture, options.target)) {
+                return .None
+            }
+            if compilerTargetOptionsLocal(options.target) {
+                var host = compilerHostSelection("")
+                match copyFirStringOption(options.target.cpu) {
+                    None: {}
+                    Some(cpu): { host.selection.cpu = cpu }
+                }
+                return .Some(host)
+            }
         }
     }
     resolveCompilerBuildTarget(input, options.target)
