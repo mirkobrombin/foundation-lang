@@ -5,13 +5,13 @@ import Document from '../layouts/Document.astro';
 import { sdkPath } from '../site.mjs';
 
 const sections = [
-    ['connect', 'MCP server configuration'],
-    ['project', 'Project scaffolding'],
-    ['task', 'Sample agent prompt'],
-    ['diagnostics', 'Compiler and FCS verification'],
+    ['connect', 'Connect your agent'],
+    ['project', 'Start a project'],
+    ['task', 'Give it a first task'],
+    ['diagnostics', 'What it sees when something is wrong'],
 ];
 ---
-<Document title="Coding agent integration | Foundation Lang" path="/coding-agents/">
+<Document title="Use Foundation with a coding agent | Foundation Lang" path="/coding-agents/">
 <Fragment slot="head">
 <link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
 <link rel="stylesheet" href="/site.css">
@@ -26,39 +26,40 @@ const sections = [
 </Fragment>
 <Guide sections={sections}>
     <div class="intro" slot="intro">
-        <h1>Coding agent integration</h1>
-        <p><code>foundation-mcp</code> exposes the SDK's offline language reference, Foundation Code Standard (FCS), project templates, and compiler checks over stdio MCP.</p>
+        <h1>Use Foundation with a coding agent</h1>
+        <p>Foundation is a young language, so your agent may not know it well. The SDK includes <code>foundation-mcp</code>, which gives the agent the language reference, new projects to start from and the answers of the compiler. It uses MCP, the way most agents connect to outside tools, and it runs on your computer.</p>
     </div>
     <div class="guide-art" slot="illustration"><Clients /></div>
 
-    <h2 id="connect">MCP server configuration</h2>
-    <p>With the SDK <code>bin</code> directory on <code>PATH</code>, print the stdio server command and arguments:</p>
+    <h2 id="connect">Connect your agent</h2>
+    <p>The commands for the most common agents are on this page. For any other, add the SDK <code>bin</code> directory to <code>PATH</code> and print what to put in its configuration:</p>
     <div class="snippet"><pre><code>foundation-mcp config</code></pre></div>
-    <p>Register the output as a local MCP server named <code>foundation</code> in your client. Reference and FCS lookups read the files bundled inside the installed SDK offline.</p>
-    <p>To run Foundation code as well as read the SDK reference, <a href="/fnsh/#mcp">connect through <code>fnsh --mcp</code></a>. Agents sharing the server can each keep their own shell session.</p>
+    <p>Add it as a local MCP server named <code>foundation</code>. The reference is read from the SDK on your computer, so it matches your version and works offline.</p>
+    <p>On Linux the agent can also run Foundation code line by line in <code>fnsh</code>, the Foundation shell. For that, <a href="/fnsh/#mcp">connect it through <code>fnsh --mcp</code></a> instead.</p>
 
-    <p>Since SDK 1.2.1, the server checks for newer stable releases on connect and exposes release notes through <code>sdk_check_update</code>. Updates remain manual; set <code>FOUNDATION_MCP_OFFLINE=1</code> to disable update checks.</p>
+    <p>When the agent connects, the server checks if a newer SDK is out and can show its release notes. It never updates anything by itself. To turn the check off, set <code>FOUNDATION_MCP_OFFLINE=1</code>.</p>
 
-    <h2 id="project">Project scaffolding</h2>
+    <h2 id="project">Start a project</h2>
+    <p>This makes a small project about an order, with a test, and checks that everything passes:</p>
     <div class="snippet"><pre><code>foundation-mcp init ./order example.order application
 cd order
 foundation-mcp verify .
 foundationc test .</code></pre></div>
-    <p>See <a href="/getting-started/#install">Installation</a> for host native toolchain requirements used by <code>foundationc test</code>.</p>
-    <p>Pass <code>library</code> instead of <code>application</code> for reusable packages. Both templates include a manifest, lockfile, source and test directories, and CI configured with FCS Strict.</p>
+    <p>The tests are native programs, so you need the C compiler and linker from <a href="/getting-started/#install">Getting started</a>.</p>
+    <p>If you are making a package for other projects, write <code>library</code> instead of <code>application</code>. Both also set up automatic checks for your repository.</p>
 
-    <h2 id="task">Sample agent prompt</h2>
-    <p>Run the agent in <code>order</code> with the prompt below:</p>
+    <h2 id="task">Give it a first task</h2>
+    <p>Start your agent in the <code>order</code> folder and paste this. It is a small change, and the agent has to use the reference and the compiler to finish it:</p>
     <figure class="snippet">
         <figcaption class="agent-task-heading">Order workflow <button class="action-link" type="button" id="copy-task" hidden>Copy task</button></figcaption>
         <pre class="agent-task"><code id="task-text">Add a Cancelled state to Order and allow Cancel from Submitted. Add a test that submits a draft, cancels it, and verifies the final state. Consult the installed Foundation reference. Run foundation-mcp verify . and foundationc test . before reporting the change.</code></pre>
     </figure>
     <span id="copy-status" role="status"></span>
 
-    <h2 id="diagnostics">Compiler and FCS verification</h2>
-    <p>Misspelling a target state (for example, <code>Canceled</code> when the state is <code>Cancelled</code>) causes <code>foundation-mcp verify .</code> to reject the transition at compile time:</p>
+    <h2 id="diagnostics">What it sees when something is wrong</h2>
+    <p>Say the agent writes <code>Canceled</code> where the state is called <code>Cancelled</code>. <code>foundation-mcp verify .</code> tells it the line and the name that does not exist:</p>
     <div class="snippet"><pre><code>src/main.fn:24:33: error[FDN1210]: unknown state Canceled</code></pre></div>
-    <p>Omitting the doc comment above an exported symbol triggers an FCS Strict warning:</p>
+    <p>It also checks the Foundation Code Standard, the style rules of the language. For example, everything a package exports needs a comment:</p>
     <div class="snippet"><pre><code>warning[FCS2001]: strict profile requires documentation for exported enum Order</code></pre></div>
     <p><a href="/getting-started/">Getting started</a></p>
 </Guide>

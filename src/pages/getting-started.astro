@@ -4,11 +4,11 @@ import Document from '../layouts/Document.astro';
 import { repository, sdkPath, sdkVersion } from '../site.mjs';
 
 const sections = [
-    ['install', 'Installation'],
-    ['run', 'HTTP server example'],
-    ['routing', 'Dependency injection and routing'],
-    ['check', 'Static service checking'],
-    ['next', 'Next steps'],
+    ['install', 'Install the SDK'],
+    ['run', 'Run a small web server'],
+    ['routing', 'How the server works'],
+    ['check', 'Break it on purpose'],
+    ['next', 'Where to go next'],
 ];
 ---
 <Document title="Getting started | Foundation Lang" path="/getting-started/">
@@ -19,7 +19,7 @@ const sections = [
 <Guide sections={sections}>
     <div class="intro" slot="intro">
         <h1>Getting started</h1>
-        <p>Install the SDK, build a minimal HTTP route with compile-time dependency injection, and verify static service checking.</p>
+        <p>You will install Foundation and run a small web server on your computer. Then you will break the server on purpose, to see what the compiler tells you.</p>
     </div>
     <div class="guide-art install" slot="illustration">
         <a class="action-link hero-action" href="/#download">↓ Foundation SDK <span data-sdk-version>{sdkVersion}</span></a>
@@ -27,22 +27,22 @@ const sections = [
     </div>
 
 
-    <h2 id="install">Installation</h2>
+    <h2 id="install">Install the SDK</h2>
     <p><a class="sdk-link" data-sdk-release href={repository + "/releases/latest"}><span aria-hidden="true">↓</span> Foundation SDK <span data-sdk-version>{sdkVersion}</span></a></p>
-    <p>Unpack the archive for your OS and architecture and add its <code>bin</code> directory to <code>PATH</code>. Native builds require the host C toolchain and linker; see <a href="/compiler/">Compiler and backends</a> for backend and target options.</p>
-    <p>Verify the installation:</p>
+    <p>The SDK is one archive with the compiler, the standard library and the tools. Unpack the one for your system and add its <code>bin</code> directory to <code>PATH</code>. You also need a C compiler and a linker on your computer, because Foundation uses them to finish a native program.</p>
+    <p>Check that it works:</p>
     <div class="snippet"><pre><code>foundationc version</code></pre></div>
-    <p>Expected output: <code>foundationc <span data-sdk-version>{sdkVersion}</span></code>.</p>
+    <p>It prints <code>foundationc <span data-sdk-version>{sdkVersion}</span></code>.</p>
 
-    <h2 id="run">HTTP server example</h2>
-    <p>Download <a href="/greeting.fn" download><code>greeting.fn</code></a> and run it:</p>
+    <h2 id="run">Run a small web server</h2>
+    <p><a href="/greeting.fn" download><code>greeting.fn</code></a> is a web server in one file. Download it and run it:</p>
     <div class="snippet"><pre><code>foundationc run greeting.fn</code></pre></div>
-    <p>Query the endpoint from another terminal (use <code>curl.exe</code> in Windows PowerShell):</p>
+    <p>Leave it running and ask it for a page from another terminal. In Windows PowerShell write <code>curl.exe</code> instead of <code>curl</code>.</p>
     <div class="snippet"><pre><code>curl http://127.0.0.1:8080/hello</code></pre></div>
-    <p>The endpoint returns <code>Hello, Foundation</code>.</p>
+    <p>It answers <code>Hello, Foundation</code>.</p>
 
-    <h2 id="routing">Dependency injection and routing</h2>
-    <p>The route injects <code>Greeter</code>, and the compiler verifies service registration and method resolution at compile time:</p>
+    <h2 id="routing">How the server works</h2>
+    <p>The file has two parts. <code>Greeter</code> is a service, the part that knows what to say. The function <code>Hello</code> answers requests to <code>/hello</code>, and <code>@web.Inject</code> asks Foundation to pass it a <code>Greeter</code>, so you do not create one yourself. <code>@di.Scope(.Singleton)</code> means that the whole server shares one <code>Greeter</code>.</p>
     <figure class="snippet">
         <figcaption>greeting.fn</figcaption>
         <pre><code><span class="attribute">@di.Scope</span>(.Singleton)
@@ -62,21 +62,22 @@ const sections = [
 &#125;</code></pre>
     </figure>
 
-    <h2 id="check">Static service checking</h2>
-    <p>Adding an unregistered dependency such as <code>prefix String</code> to <code>Hello</code> fails type-checking:</p>
+    <h2 id="check">Break it on purpose</h2>
+    <p>Now ask for something that no service provides. Add <code>prefix String</code> to <code>Hello</code>:</p>
     <div class="snippet"><pre><code>fn Hello(
     @web.Inject() greeter Greeter,
     @web.Inject() prefix String
 ) web.Response &#123;</code></pre></div>
-    <p>Check the file with:</p>
+    <p>Then check the file without running it:</p>
     <div class="snippet"><pre><code>foundationc check greeting.fn</code></pre></div>
-    <p>The compiler emits <code>FDN2357</code> because no service provides <code>String</code> for <code>prefix</code>.</p>
+    <p>The compiler stops with error <code>FDN2357</code>: no service provides a <code>String</code> for <code>prefix</code>. You find out before the server starts, not when somebody opens the page.</p>
 
-    <h2 id="next">Next steps</h2>
-    <p><a href="/coding-agents/">Coding agent integration</a></p>
+    <h2 id="next">Where to go next</h2>
     <ul>
-        <li><a href="/docs/framework/web/">HTTP package guide</a></li>
-        <li><a data-sdk-ref="tree/examples/web-app" href={sdkPath("tree", "/examples/web-app")}>Web application example</a> with request binding and middleware</li>
+        <li><a href="/tour/">Foundation Tour</a>, to learn the language one small program at a time</li>
+        <li><a href="/docs/framework/web/">HTTP package guide</a>, to add more pages to this server</li>
+        <li><a data-sdk-ref="tree/examples/web-app" href={sdkPath("tree", "/examples/web-app")}>Web application example</a>, a larger server that reads data from requests</li>
+        <li><a href="/coding-agents/">Coding agents</a>, if you want yours to look things up in the SDK</li>
     </ul>
 </Guide>
 </Document>

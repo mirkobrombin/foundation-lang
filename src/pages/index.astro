@@ -5,6 +5,7 @@ import Knot from '../components/Knot.astro';
 import Shell from '../components/Shell.astro';
 import Clients from '../components/Clients.astro';
 import ProjectOrigin from '../components/ProjectOrigin.astro';
+import StrataHome from '../components/StrataHome.astro';
 import JavaScriptBanner from '../components/JavaScriptBanner.astro';
 import Document from '../layouts/Document.astro';
 import { verificationPost, sdkReleases, repository, sdkDownload, sdkPath, sdkVersion } from '../site.mjs';
@@ -13,6 +14,7 @@ import { verificationPost, sdkReleases, repository, sdkDownload, sdkPath, sdkVer
 <Fragment slot="head">
 <link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
 <link rel="stylesheet" href="/site.css?v=7">
+<link rel="stylesheet" href="/strata/blocks.css">
 
 </Fragment>
 <main>
@@ -20,7 +22,7 @@ import { verificationPost, sdkReleases, repository, sdkDownload, sdkPath, sdkVer
         <div class="page-width">
             <div class="mast-copy">
                 <h1 id="foundation">Foundation</h1>
-                <p>A compiled language with explicit ownership and statically checked application contracts. Native binaries via LLVM or C11.</p>
+                <p>Foundation is a programming language for native programs. The compiler finds mistakes with memory before you run the code, and there is no garbage collector. You can also write the rules of your application in it, like the steps an order goes through, and a wrong step comes back as an error you have to handle.</p>
                 <div class="mast-actions">
                     <a class="action-link hero-action" href="/getting-started/">Get started <span aria-hidden="true">→</span></a>
                     <a class="action-link" href="/book/"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>Read the Book</a>
@@ -59,7 +61,7 @@ import { verificationPost, sdkReleases, repository, sdkDownload, sdkPath, sdkVer
     <span class="keyword">on</span> Pay <span class="keyword">from</span> Submitted <span class="keyword">to</span> Paid
     <span class="keyword">on</span> Cancel <span class="keyword">from</span> Draft, Submitted <span class="keyword">to</span> Cancelled
 &#125;</code></pre><button type="button" class="copy" aria-label="Copy code"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg></button></div>
-                <div class="sample-note"><h2>Application contracts in source</h2><p>State machines, services, and dependencies are language constructs checked at compile time rather than runtime reflection.</p>
+                <div class="sample-note"><h2>Write the rules of your app once</h2><p>This order can be paid only after it has been submitted. If your code pays a draft, <code>Pay</code> returns an error and the order stays a draft. The compiler does not let you ignore that error.</p>
                     <a href="/examples/#state-machine">Order state machine</a>
                 </div>
             </div>
@@ -73,7 +75,7 @@ import { verificationPost, sdkReleases, repository, sdkDownload, sdkPath, sdkVer
     consume($message)
     0
 &#125;</code></pre><button type="button" class="copy" aria-label="Copy code"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/></svg></button></div>
-                <div class="sample-note"><h2>Explicit ownership</h2><p>Values transfer ownership at <code>$</code> sites, verified statically by the compiler, and release deterministically when their owner leaves scope.</p>
+                <div class="sample-note"><h2>Every value has one owner</h2><p>The <code>$</code> hands the message over to <code>consume</code>, so <code>main</code> can no longer use it. The memory is freed when <code>consume</code> ends, and the compiler checks that nobody touches it after that.</p>
                     <a href="/docs/language/#target-ownership-spelling">Explicit ownership</a>
                 </div>
             </div>
@@ -83,27 +85,27 @@ import { verificationPost, sdkReleases, repository, sdkDownload, sdkPath, sdkVer
 
     <section class="language-section" aria-labelledby="language-title">
         <div class="page-width">
-            <h2 id="language-title">Language design</h2>
-            <p>Foundation lowers checked source to Foundation IR (FIR) and emits native code through LLVM by default or C11 for a C toolchain. Domain rules sit alongside data declarations so the compiler and tooling verify the same specification.</p>
+            <h2 id="language-title">What the language gives you</h2>
+            <p>Your code becomes a native program through LLVM, or C source if you want to build it with a C compiler. These are three things you would otherwise do by hand or with a library.</p>
             <div class="feature-layout">
                 <section>
                     <h3>State machines</h3>
                     <div>
-                        <p>States, transition events, and payload types live in one declaration. Invalid transitions fail compilation, and state diagrams are generated directly from source.</p>
+                        <p>You write in one place which states exist and what moves you from one to the next. A step taken from the wrong state returns an error, and the compiler makes you deal with it. <code>foundationc</code> can also draw the states and the steps as a diagram, straight from your code.</p>
                         <p><a data-sdk-ref="tree/examples/state-machine" href={sdkPath("tree", "/examples/state-machine")}>Order state machine example</a></p>
                     </div>
                 </section>
                 <section>
                     <h3>Tasks and channels</h3>
                     <div>
-                        <p>Concurrent tasks exchange values over typed channels. Ownership transfers at send sites prevent data races without a garbage collector.</p>
+                        <p>Tasks run at the same time and send each other values through channels. A task that sends a value gives it away, so two tasks cannot change the same data at once.</p>
                         <p><a href="/docs/language/#tasks-channels-and-selection">Tasks and channels reference</a></p>
                     </div>
                 </section>
                 <section>
-                    <h3>C ABI interoperability</h3>
+                    <h3>Working with C</h3>
                     <div>
-                        <p>Call C libraries directly from Foundation, or export Foundation libraries through a C ABI with explicit <code>@layout(c)</code> struct layouts.</p>
+                        <p>You can call the C libraries you already use, or write a library in Foundation and call it from C. Mark a struct with <code>@layout(c)</code> and both sides see it the same way.</p>
                         <p><a data-sdk-ref="tree/examples/c-abi" href={sdkPath("tree", "/examples/c-abi")}>C interoperability example</a></p>
                     </div>
                 </section>
@@ -111,6 +113,8 @@ import { verificationPost, sdkReleases, repository, sdkDownload, sdkPath, sdkVer
             <p><a class="action-link" href="/book/">Read the Book <span aria-hidden="true">&rarr;</span></a></p>
         </div>
     </section>
+
+    <StrataHome />
 
     <JavaScriptBanner />
 
@@ -123,8 +127,8 @@ import { verificationPost, sdkReleases, repository, sdkDownload, sdkPath, sdkVer
         </svg>
         <div class="page-width">
             <div>
-                <h2 id="agent-banner-title">SDK tooling for coding agents</h2>
-                <p>Expose the bundled language reference, FCS profiles, project templates, and compiler diagnostics over local MCP.</p>
+                <h2 id="agent-banner-title">Give your coding agent the manual</h2>
+                <p>The SDK includes a local MCP server. Through it your agent can search the language reference, start a project and check its code with the compiler.</p>
                 <a class="action-link hero-action" href="/coding-agents/">Configure MCP <span aria-hidden="true">&rarr;</span></a>
             </div>
             <Clients />
@@ -135,7 +139,7 @@ import { verificationPost, sdkReleases, repository, sdkDownload, sdkPath, sdkVer
         <div class="page-width download-layout">
             <div>
                 <h2 id="download-title">Foundation SDK <span data-sdk-version>{sdkVersion}</span></h2>
-                <p>Prebuilt native toolchains for Linux, macOS, and Windows. Unpack the archive and add <code>bin</code> to <code>PATH</code>.</p>
+                <p>The SDK has the compiler, the standard library and the tools, ready to use on Linux, macOS and Windows. Unpack the archive and add <code>bin</code> to <code>PATH</code>.</p>
                 <p><a class="action-link" href="/getting-started/#install">Installation guide <span aria-hidden="true">→</span></a></p>
             </div>
             <div>
@@ -178,8 +182,8 @@ import { verificationPost, sdkReleases, repository, sdkDownload, sdkPath, sdkVer
         <div class="page-width shell-layout">
             <div>
                 <h2 id="shell-title">fnsh</h2>
-                <p>An interactive shell and script runner backed by the Foundation compiler, type checker, and FIR.</p>
-                <p>Typed bindings and functions persist across inputs in memory. External processes compose through <code>run</code>, <code>pipe</code>, and <code>redirect</code> with inspectable exit status, using the same syntax as <code>.fn</code> source files.</p>
+                <p>fnsh is a shell where you type Foundation. Use it to try a line of code without making a project, or to write scripts.</p>
+                <p>What you define on one line is there on the next, and every line is checked by the compiler. To start other programs you use <code>run</code>, <code>pipe</code>, and <code>redirect</code>.</p>
                 <p>Included in the Linux x86_64 and ARM64 SDKs.</p>
                 <a class="action-link" href="/fnsh/">fnsh reference <span aria-hidden="true">&rarr;</span></a>
             </div>

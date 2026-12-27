@@ -5,11 +5,11 @@ import Document from '../layouts/Document.astro';
 import { sdkPath } from '../site.mjs';
 
 const sections = [
-    ['build', 'Compilation'],
-    ['fir', 'Foundation IR'],
-    ['cgo', 'Build Go programs that use C'],
-    ['cross-targets', 'Cross-compilation: FreeBSD and SIX'],
-    ['bootstrap', 'Self-hosting bootstrap'],
+    ['build', 'Build a program'],
+    ['fir', 'What the backends share'],
+    ['cgo', 'Use it to build the C in a Go project'],
+    ['cross-targets', 'Build for FreeBSD and SIX'],
+    ['bootstrap', 'The compiler is written in Foundation'],
 ];
 ---
 <Document title="Compiler and backends | Foundation Lang" path="/compiler/" bodyClass="compiler-page">
@@ -20,35 +20,41 @@ const sections = [
 <Guide sections={sections}>
     <div class="intro" slot="intro">
         <h1>Compiler and backends</h1>
-        <p>Foundation compiles ahead of time to native machine code through LLVM by default, or emits C11 for an external C toolchain.</p>
+        <p><code>foundationc</code> turns your code into a native program. It has three ways to do it, called backends. The default one is fine to start with, and this page tells you when another one helps.</p>
     </div>
     <div class="guide-art" slot="illustration"><CompilerStack /></div>
 
-    <h2 id="build">Compilation</h2>
-    <p>Compile a source file or package with <code>foundationc build</code>; pass <code>--backend c</code> to emit C11 instead of LLVM IR.</p>
+    <h2 id="build">Build a program</h2>
+    <p>Give <code>foundationc build</code> a file or a package. To use another backend, name it with <code>--backend</code>.</p>
     <div class="snippet"><pre><code>foundationc build main.fn -o main
+foundationc build main.fn --backend forge -o main
 foundationc build main.fn --backend c -o main</code></pre></div>
 
     <dl class="compiler-paths">
         <div>
-            <dt>Default build</dt>
-            <dd>Foundation source &rarr; FIR &rarr; LLVM IR &rarr; native code</dd>
+            <dt>LLVM, the default</dt>
+            <dd>LLVM optimizes the program. It works on every system the SDK supports.</dd>
+        </div>
+        <div>
+            <dt><code>--backend forge</code></dt>
+            <dd>Forge is made for Foundation. It writes the machine code by itself, without LLVM, so you wait less for a build. It works on Linux, and on ARM64 it is still experimental.</dd>
         </div>
         <div>
             <dt><code>--backend c</code></dt>
-            <dd>Foundation source &rarr; FIR &rarr; C11 &rarr; native code</dd>
+            <dd>Foundation writes C11 and your C compiler builds it. Use it when you want to read the C or need your own C compiler.</dd>
         </div>
     </dl>
 
-    <h2 id="fir">Foundation IR</h2>
-    <p>After type and ownership checking, the compiler lowers the program to Foundation IR (FIR), representing typed control flow, ownership transfers, scope cleanup, and task suspension. Both backends lower from FIR.</p>
-    <p>Inspect backend output directly with <code>emit-llvm</code> or <code>emit-c</code>:</p>
+    <h2 id="fir">What the backends share</h2>
+    <p>The compiler first checks types and ownership. Then it rewrites the program in a simpler form called Foundation IR, or FIR, where every move of a value and every cleanup is written out. All three backends start from there.</p>
+    <p>To read what the compiler hands to LLVM or to a C compiler, use <code>emit-llvm</code> or <code>emit-c</code>:</p>
     <div class="snippet"><pre><code>foundationc emit-llvm main.fn -o main.ll
 foundationc emit-c main.fn -o main.c</code></pre></div>
 
-    <h2 id="cgo">Build Go programs that use C</h2>
-    <p>Use Foundation SDK 1.4.14 or later for <code>foundationc cc</code> and <code>foundationc c++</code>. They pass arguments to Clang and preserve the compiler's input, output, and exit status. Install Clang, add the SDK's <code>bin</code> directory to <code>PATH</code>, and verify it with <code>foundationc cc --version</code>. Set <code>FOUNDATION_CLANG</code> if your Clang is outside <code>PATH</code>.</p>
-    <p>Go compiles the Go source. For packages using <code>import "C"</code>, cgo uses <code>CC</code> to compile the C code and drive external linking. Save this example as <code>main.go</code>:</p>
+    <h2 id="cgo">Use it to build the C in a Go project</h2>
+    <p>This one is not about Foundation code. Some Go packages contain C, and Go needs a C compiler to build them. <code>foundationc cc</code> and <code>foundationc c++</code> can be that compiler: they run Clang with the arguments they receive. They are in the SDK since version 1.4.14.</p>
+    <p>Install Clang, add the SDK's <code>bin</code> directory to <code>PATH</code>, and verify it with <code>foundationc cc --version</code>. Set <code>FOUNDATION_CLANG</code> if your Clang is outside <code>PATH</code>.</p>
+    <p>Go still compiles the Go files. You tell it which C compiler to use with <code>CC</code>. To try it, save this example as <code>main.go</code>:</p>
     <div class="snippet"><pre><code>{`package main
 
 // #include <stdlib.h>
@@ -71,17 +77,17 @@ readelf -h cgo-arm64</code></pre></div>
     <p>The ELF header identifies the machine as <code>AArch64</code>. Run that binary on an ARM64 Linux system. If your cross toolchain uses a separate sysroot, pass its <code>--sysroot</code> argument through <code>CC</code> and install any additional C libraries for the target. For projects with C++ sources, set <code>CXX</code> to <code>foundationc c++</code> with the matching target options.</p>
     <p><a href="https://pkg.go.dev/cmd/cgo">Go cgo reference</a></p>
 
-    <h2 id="cross-targets">Cross-compilation: FreeBSD and SIX</h2>
-    <p>Hosted FreeBSD builds take a target triple and a matching base-system sysroot; the SDK links against the target C library.</p>
+    <h2 id="cross-targets">Build for FreeBSD and SIX</h2>
+    <p>You can build a FreeBSD program from another system. You need the libraries of that FreeBSD version in a folder, called a sysroot, and the name of the target:</p>
     <div class="snippet"><pre><code>foundationc build main.fn --target freebsd \
   --triple aarch64-unknown-freebsd15.1 --sysroot "$FREEBSD_SYSROOT" -o main</code></pre></div>
-    <p>For the native SIX ABI, compile a freestanding static library and link it against the SIX native SDK, which provides the entry point, ABI note, and <code>libsix.a</code>.</p>
+    <p>SIX has its own interface for programs. For it you build a static library, and link it with the SIX native SDK, which has the entry point, the ABI note and <code>libsix.a</code>.</p>
     <div class="snippet"><pre><code>foundationc build-library native --kind static --target six \
   --triple aarch64-unknown-freebsd15.1 -o six-library</code></pre></div>
     <p>For amd64 targets, substitute <code>x86_64-unknown-freebsd15.1</code>. <a href="/docs/language/#target-selection">Target selection reference</a>.</p>
 
-    <h2 id="bootstrap">Self-hosting bootstrap</h2>
-    <p>The SDK ships the self-hosted compiler written in Foundation. Release builds compile the new compiler from a prior SDK through the C backend, rebuild it with itself, and verify identical C output across the last two stages.</p>
+    <h2 id="bootstrap">The compiler is written in Foundation</h2>
+    <p>For every release, the SDK before it builds the new compiler, and then the new compiler builds itself again. The last two results have to be the same C code.</p>
     <p><a href="/docs/compiler/">Compiler implementation guide</a></p>
 </Guide>
 </Document>

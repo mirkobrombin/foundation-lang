@@ -5,10 +5,10 @@ import Document from '../layouts/Document.astro';
 import { sdkPath } from '../site.mjs';
 
 const sections = [
-    ['prompt', 'Interactive session'],
-    ['processes', 'Process control'],
-    ['scripts', 'Scripts and standalone binaries'],
-    ['mcp', 'MCP server'],
+    ['prompt', 'Type a line and see the result'],
+    ['processes', 'Run other programs'],
+    ['scripts', 'Save it as a script'],
+    ['mcp', 'Let a coding agent use it'],
 ];
 ---
 <Document title="fnsh | Foundation Lang" path="/fnsh/" bodyClass="compiler-page">
@@ -19,23 +19,25 @@ const sections = [
 <Guide sections={sections}>
     <div class="intro" slot="intro">
         <h1>fnsh</h1>
-        <p>Interactive Foundation shell and script runner for Linux x86_64 and ARM64, backed by the same compiler, type checker, and FIR used for <code>.fn</code> builds.</p>
+        <p>fnsh is a command shell, like Bash, where you write Foundation. You move between folders, start programs and define functions in one language, and the lines worth keeping become a script. It comes with the SDK for Linux, on x86_64 and ARM64.</p>
     </div>
     <div class="guide-art" slot="illustration"><Shell /></div>
 
-    <h2 id="prompt">Interactive session</h2>
-    <p><code>fnsh</code> evaluates expressions in memory and preserves typed bindings and functions across inputs. <code>Tab</code> inserts and completes functions, bindings, and filesystem paths while keeping <code>~</code> intact; <code>Ctrl+R</code> searches history, and <code>Ctrl+C</code> interrupts the foreground process.</p>
+    <h2 id="prompt">Type a line and see the result</h2>
+    <p>What you define on one line is there on the next. Here <code>projects</code> is a folder, and <code>cd</code> uses it right after:</p>
     <div class="snippet"><pre><code><span class="keyword">const</span> projects = <span class="string">&quot;~/Projects&quot;</span>
 cd(projects)
 pwd()</code></pre></div>
+    <p><code>Tab</code> completes functions, names and paths. <code>Ctrl+R</code> searches what you typed before, and <code>Ctrl+C</code> stops the program that is running.</p>
 
-    <h2 id="processes">Process control</h2>
-    <p>External commands accept argument lists and expose exit status through <code>run</code>, <code>pipe</code>, <code>redirect</code>, and <code>exec</code>. Built-ins include <code>cd</code>, <code>pwd</code>, and <code>ls</code>; <code>discard run("cat", ["file.txt"])</code> runs a command while discarding its status return.</p>
+    <h2 id="processes">Run other programs</h2>
+    <p><code>run</code> starts a program, with its arguments in a list. <code>pipe</code> sends the output of one program to the next, and <code>redirect</code> connects a program to files. Each of them returns how the program ended. If you do not need that, write <code>discard</code> in front.</p>
+    <p>This counts the Foundation files in a Git repository, and <code>status()</code> then says if it went well:</p>
     <div class="snippet"><pre><code><span class="keyword">discard</span> pipe(<span class="string">&quot;git&quot;</span>, [<span class="string">&quot;ls-files&quot;</span>, <span class="string">&quot;*.fn&quot;</span>], <span class="string">&quot;wc&quot;</span>, [<span class="string">&quot;-l&quot;</span>])
 status()</code></pre></div>
 
-    <h2 id="scripts">Scripts and standalone binaries</h2>
-    <p>Files with a <code>#!/usr/bin/env fnsh</code> shebang compile on first run and reuse the cached binary for the current boot. Any change to source, dependencies, the SDK, or build flags invalidates the cache.</p>
+    <h2 id="scripts">Save it as a script</h2>
+    <p>Put <code>#!/usr/bin/env fnsh</code> on the first line and the file runs like any other script. It is compiled the first time. After that it starts from the compiled copy, until you change something or restart the computer.</p>
     <figure class="snippet">
         <figcaption class="snippet-label">report.fn</figcaption>
         <pre><code>#!/usr/bin/env fnsh
@@ -47,14 +49,14 @@ status()</code></pre></div>
     <div class="snippet"><pre><code>chmod +x report.fn
 ./report.fn
 foundationc shell-build report.fn -o report</code></pre></div>
-    <p><code>foundationc shell-build</code> produces a standalone executable with no runtime dependency on <code>fnsh</code>. Shared definitions for interactive sessions and scripts can be placed in <code>~/.config/fnsh/config.fn</code>.</p>
+    <p>The last line builds an executable, so you can give the program to somebody who does not have <code>fnsh</code>. Functions that you want in every session and script go in <code>~/.config/fnsh/config.fn</code>.</p>
 
-    <h2 id="mcp">MCP server</h2>
-    <p><code>fnsh --mcp</code> starts the SDK MCP stdio server with the shell reference loaded.</p>
+    <h2 id="mcp">Let a coding agent use it</h2>
+    <p><code>fnsh --mcp</code> is a local MCP server, the kind of program a coding agent connects to for its tools. Through it the agent can run Foundation code and look up the reference. Add this to the configuration of the agent:</p>
     <div class="snippet"><pre><code>&#123;"command":"/path/to/sdk/bin/fnsh","args":["--mcp"]&#125;</code></pre></div>
-    <p>Call <code>fnsh_run</code> with Foundation source. On a shared connection, give each agent a different <code>session</code> name to run independently with its own directory, environment, and bindings. Calls within one session run in order.</p>
+    <p>The agent sends code with <code>fnsh_run</code>. If more agents share the connection, give each one its own <code>session</code> name, so that each keeps its folder, its environment and what it defined. Calls in the same session run one after the other.</p>
     <div class="snippet"><pre><code>&#123;"session":"reviewer","source":"pwd()"&#125;</code></pre></div>
-    <p><a href="/coding-agents/">SDK MCP configuration and verification</a></p>
+    <p><a href="/coding-agents/">Set up the other tools for coding agents</a></p>
 
     <p><a href="/#download">Foundation SDK for Linux</a> · <a href="/docs/fnsh/">fnsh reference</a></p>
 </Guide>
