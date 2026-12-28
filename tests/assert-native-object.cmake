@@ -272,6 +272,7 @@ function(check_acceptance_cases)
             methods-contracts borrowed-values contract-owned-read-parameters
             ownership-markers contract-constraints enum-shared-storage
             generic-owned-payload contract-inheritance owned-temporary-borrows for-iterators
+            owned-value-kinds
             channel-close-cancel channel-operations channel-sender-clone
             channel-else channel-else-fallback channel-select channel-select-match match-exits
             aggregate-transfer function-values generic-copy-callback-option enum-equality named-enum-payloads field-borrows sequences match-read-parameter supervisor task-group
