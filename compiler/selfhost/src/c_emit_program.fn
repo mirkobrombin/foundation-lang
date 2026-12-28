@@ -38,6 +38,9 @@ fn emitSelfHostedCImpl(
         cEmitFreestandingPreamble(&builder)
     } else {
         cEmitPreamble(&builder, true)
+        // Clang can drop every access to the frame slot and still name it, without its type.
+        cWrite(&builder, "#if defined(__clang__) && defined(__ELF__)\n" +
+            "__asm__(\".type fdn_frame_current_slot, %tls_object\");\n#endif\n\n")
     }
     cEmitTypeForwards(&builder, &program, &collected)
     cEmitFunctionTypeDefinitions(&builder, &collected)
