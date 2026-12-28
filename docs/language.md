@@ -349,6 +349,9 @@ called only as a standalone binding or `discard` inside a `task`.
 runtime length of a slice. It inspects its argument without consuming it. `len`, `print`, and
 `panic` are reserved builtins and cannot be redeclared. `sizeOf<T>() usize` returns the storage size
 of a value type for the current compilation target, and `alignOf<T>() usize` returns its alignment.
+`needsDrop<T>() bool` returns whether releasing a value of the type does anything, which is `false`
+for numbers and for structs made of them. The compiler answers it, so a container that keeps values
+in raw memory can skip those that hold nothing.
 `offsetOf<T>("Field") usize` returns the byte offset of a field of a `@layout(c)` struct. The field
 is a string literal and may name a nested field with dots, as in `"Modified.Nanoseconds"`. An
 unknown field, a path through a field that is not a struct, or a struct without `@layout(c)` is

@@ -59,8 +59,9 @@ fn sameCell(left cell, right cell) bool {
 var cells = map.New<cell, i32>(map.Rule<cell>(hashCell, sameCell))
 ```
 
-The hash is SipHash-1-3 with a seed that each process draws at random, so that input from outside
-cannot be chosen to make a map slow. A freestanding program has no source of random numbers and uses
-a fixed seed.
+Each process draws a seed at random, so that input from outside cannot be chosen to make a map slow.
+The hash of a text is SipHash-1-3 with that seed. A number is hidden with a secret word of the seed and
+multiplied by a constant, and both halves of the product are joined, so which numbers meet depends on
+the secret. A freestanding program has no source of random numbers and uses a fixed seed.
 
 A map can move to another thread when its keys and values can. Use `std.safemap` to share one.

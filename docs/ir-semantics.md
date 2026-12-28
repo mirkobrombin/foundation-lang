@@ -75,7 +75,7 @@ A call evaluates its arguments, applies the ownership conversions, invokes the t
 and produces its result value. Calls to tasks suspend according to the task runtime.
 Foreign C functions have no FIR body; their ABI declarations and callbacks follow the C
 ABI contract. Builtins lower directly: `len` reads the length component of a sequence or
-string, `panic` terminates, `sizeOf`/`alignOf` are compile-time constants for the target.
+string, `panic` terminates, `sizeOf`/`alignOf`/`needsDrop` are compile-time constants for the target.
 
 ## Backend contract
 

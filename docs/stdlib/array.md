@@ -17,6 +17,7 @@ The public surface is:
 
 ```foundation
 fn New<T>() Array<T>
+fn Filled<T>(count usize, $value T) Array<T>
 fn Len(self) usize
 fn IsEmpty(self) bool
 fn Reserve(&self, more usize) void
@@ -31,6 +32,10 @@ fn Clear(&self) void
 
 fn Sort<T>(&values [T], compare fn(T, T) i32) void
 ```
+
+`Filled` returns an array that starts with `count` copies of a value, so
+`array.Filled<i64>(1000, 0)` is a table of a thousand zeros. The value has to be one that copies: a
+number, a `bool` or a struct of them. For other values it panics.
 
 An index past the end panics. `Push` is amortized constant time. `Insert` and `Remove` move the
 values after the position, while `SwapRemove` puts the last value in the free place.
