@@ -267,7 +267,7 @@ note.onclick = () => {
   function frame(now) {
     requestAnimationFrame(frame)
     if (away) return
-    const passed = (now - last) / 1000, busy = app.tell(3) || app.tell(17) || app.tell(16) || fingers.size
+    const passed = Math.max(0, now - last) / 1000, busy = app.tell(3) || app.tell(17) || app.tell(16) || fingers.size
     drawn++
     /* Nothing moves in an editor that nobody touches, so it draws rarely then. */
     if (!busy && now - stirred > 2500 && drawn % 8) return
