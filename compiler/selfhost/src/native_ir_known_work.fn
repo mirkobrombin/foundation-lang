@@ -1,0 +1,189 @@
+package foundation.compiler
+
+/// Do the work of a function of the standard library in place. The result is nothing if the
+/// function is another one, or if an argument cannot be lowered. The first argument can be known
+/// to be above zero.
+fn irKnownCall(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    work firKnownWork,
+    positive bool
+) Option<irValue> {
+    var words = irValues {}
+    var i u64 = 0
+    while i < call.arguments.len() {
+        discard words.add(irValue {})
+        i += 1
+    }
+    i = 0
+    while i < call.arguments.len() {
+        const id = cU64At(&call.arguments, i)
+        const found = irWord(&b, &machine, &program, &function, id) else { return .None }
+        const held = b.hold(found)
+        words.set(firArgumentParameter(&call, i), held)
+        i += 1
+    }
+    const value = words.at(0)
+    match work {
+        TrailingZeros: .Some(irBitWork(&b, value, 0, positive))
+        LeadingZeros: .Some(irBitWork(&b, value, 1, positive))
+        Swap: .Some(irBitWork(&b, value, 2, false))
+        HashWord: .Some(irHashWord(&b, value, words.at(1), words.at(2)))
+        SameBytes: .Some(irSameBytes(&b, value, words.at(1)))
+        None: .None
+    }
+}
+
+fn irBitWork(&b irBuilder, value irValue, work u64, positive bool) irValue {
+    const held = irMaterialize(&b, value)
+    b.define(irInstruction {
+        operation = .Bits
+        left = held.register
+        condition = work
+        literal = if positive { 1 } else { 0 }
+    })
+}
+
+/// A bit for each of sixteen bytes that is the same as the lowest one of a word.
+fn irSameBytes(&b irBuilder, place irValue, byte irValue) irValue {
+    const address = irMaterialize(&b, place)
+    if byte.register == 0 && byte.literal == 0 {
+        return b.define(irInstruction { operation = .Bits left = address.register condition = 3 })
+    }
+    const word = irMaterialize(&b, byte)
+    b.define(irInstruction {
+        operation = .Bits
+        left = address.register
+        right = word.register
+        condition = 3
+    })
+}
+
+/// movd, punpcklbw, pshuflw and pshufd fill xmm1 with the byte, or pxor with zeros. Then pcmpeqb
+/// and pmovmskb say which bytes of the group are the same.
+fn irWriteSameBytes(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    if item.right == 0 { irVectorPair(&machine, 0x66, 0xef0f, 1, 1) } else {
+        const byte = irSource(&w, &machine, item.right, 1)
+        irVectorPair(&machine, 0x66, 0x6e0f, 1, byte)
+        irVectorPair(&machine, 0x66, 0x600f, 1, 1)
+        irVectorPair(&machine, 0xf2, 0x700f, 1, 1)
+        x64(&machine, 0, 1)
+        irVectorPair(&machine, 0x66, 0x700f, 1, 1)
+        x64(&machine, 0, 1)
+    }
+    const place = irAddressOf(&w, &machine, item)
+    irVectorOperand(&machine, 0x66, 0x740f, 1, place)
+    const target = irTarget(&w, item.target)
+    irVectorPair(&machine, 0x66, 0xd70f, target, 1)
+    irKeep(&w, &machine, item.target, target)
+}
+
+fn irWordOf(&b irBuilder, operation irOperation, left irValue, right irValue) irValue {
+    const held = irMaterialize(&b, left)
+    b.define(irInstruction {
+        operation = operation
+        left = held.register
+        right = right.register
+        literal = right.literal
+    })
+}
+
+/// The same steps as foundation_runtime_hash_word.
+fn irHashWord(&b irBuilder, value irValue, first irValue, second irValue) irValue {
+    const hidden = irWordOf(&b, .Xor, first, value)
+    const factor = irMaterialize(&b, second)
+    b.define(irInstruction {
+        operation = .Bits
+        left = hidden.register
+        right = factor.register
+        condition = 4
+    })
+}
+
+/// Join the halves of the product of two words: MUL leaves them in RAX and RDX.
+fn irWriteFolded(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    irFetch(&w, &machine, item.left, 0)
+    const factor = irSource(&w, &machine, item.right, 1)
+    irRegisters(&machine, true, false, 0xf7, 1, 4, factor)
+    irRegisters(&machine, true, false, 0x31, 1, 2, 0)
+    const target = irTarget(&w, item.target)
+    irMoveRegister(&machine, target, 0)
+    irKeep(&w, &machine, item.target, target)
+}
+
+/// Count zeros or turn the bytes around. BSF and BSR leave their target alone when the word is
+/// zero, and so does TZCNT on a processor that takes it for BSF. The literal says that it is not.
+fn irWriteBitWork(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    if item.condition == 3 {
+        irWriteSameBytes(&w, &machine, item)
+        return
+    }
+    if item.condition == 4 {
+        irWriteFolded(&w, &machine, item)
+        return
+    }
+    if item.condition == 5 {
+        // ROR, with zeros in the upper half.
+        const target = irTarget(&w, item.target)
+        irFetch(&w, &machine, item.left, target)
+        irRegisters(&machine, false, false, 0xc1, 1, 1, target)
+        x64(&machine, item.literal, 1)
+        irKeep(&w, &machine, item.target, target)
+        return
+    }
+    const source = irSource(&w, &machine, item.left, 1)
+    const home = irTarget(&w, item.target)
+    const target u64 = if home == source { 0 } else { home }
+    if item.condition == 2 {
+        irMoveRegister(&machine, target, source)
+        x64(&machine, 0x48 + target / 8, 1)
+        x64(&machine, 0x0f, 1)
+        x64(&machine, 0xc8 + target % 8, 1)
+        irKeep(&w, &machine, item.target, target)
+        return
+    }
+    if item.condition == 0 {
+        if item.literal == 0 { irLoadLiteral(&machine, target, 64, false) }
+        x64(&machine, 0xf3, 1)
+        irRegisters(&machine, true, false, 0xbc0f, 2, target, source)
+    } else {
+        if item.literal == 0 { irLoadLiteral(&machine, target, 127, false) }
+        irRegisters(&machine, true, false, 0xbd0f, 2, target, source)
+        irRegisters(&machine, false, false, 0x83, 1, 6, target)
+        x64(&machine, 63, 1)
+    }
+    irKeep(&w, &machine, item.target, target)
+}
+
+fn armWriteBits(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const target = armTarget(&w, item.target)
+    const source = armSource(&w, &machine, item.left, 16)
+    if item.condition == 4 {
+        const factor = armSource(&w, &machine, item.right, 17)
+        // The high half goes first, because the target can be one of the factors.
+        arm(&machine, armMultiplyHigh(false, 15, source, factor))
+        arm(&machine, armMultiplyAdd(true, false, target, source, factor, 31))
+        arm(&machine, armAlu(.Xor, true, false, target, target, 15))
+        armKeep(&w, &machine, item.target, target)
+        return
+    }
+    if item.condition == 5 {
+        // EXTR of the same half twice.
+        arm(&machine, 0x13800000 | (source << 16) | (item.literal << 10) | (source << 5) | target)
+        armKeep(&w, &machine, item.target, target)
+        return
+    }
+    if item.condition == 2 {
+        // REV.
+        arm(&machine, 0xdac00c00 | (source << 5) | target)
+    } else {
+        // The zeros below are those above once RBIT turned the word around. CLZ counts them.
+        if item.condition == 0 { arm(&machine, 0xdac00000 | (source << 5) | target) }
+        const turned = if item.condition == 0 { target } else { source }
+        arm(&machine, 0xdac01000 | (turned << 5) | target)
+    }
+    armKeep(&w, &machine, item.target, target)
+}

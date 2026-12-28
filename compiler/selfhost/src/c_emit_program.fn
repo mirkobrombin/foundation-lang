@@ -14,6 +14,10 @@ fn emitSelfHostedCImpl(
     var program = firBackendProgram(&source, testEntry, library, 0)
     firHoldTemporaries(&program)
     program.wholeProgram = !libraryBuild
+    firAnswerDrops(&program)
+    firBindFunctions(&program, !libraryBuild)
+    firNoteRanges(&program, !libraryBuild)
+    firNoteQuiet(&program)
     compilerReportTime(phaseStart, "monomorphize")
     phaseStart = compilerTimingStamp(phaseStart != 0)
     var collected = cCollectTypes(&program)

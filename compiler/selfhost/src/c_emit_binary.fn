@@ -232,10 +232,26 @@ fn cArithmeticUnchecked(
     left String,
     right String
 ) String {
+    // C leaves open what a shift does to a negative number, and the rest of a division whose
+    // quotient does not fit.
+    const careful = match operation {
+        ShiftLeft: "_shift_left("
+        ShiftRight: "_shift_right("
+        Remainder: "_remainder("
+        _: ""
+    }
+    const typeName = cTypeName(&valueType)
+    if !text.IsEmpty(careful) && isSignedSemanticInteger(&valueType) {
+        return "fdn_" + cTypeTag(&valueType) + careful + left + ", " + right + ")"
+    }
+    const shifts = match operation { ShiftLeft: true ShiftRight: true _: false }
+    if shifts {
+        const sign = match operation { ShiftLeft: " << " _: " >> " }
+        return "(" + typeName + ")(" + left + sign + right + ")"
+    }
     if !firDirectArithmetic(operation, &valueType) {
         return ""
     }
-    const typeName = cTypeName(&valueType)
     match operation {
         Add: "(" + typeName + ")(" + left + " + " + right + ")"
         Subtract: "(" + typeName + ")(" + left + " - " + right + ")"
@@ -275,7 +291,7 @@ fn cEmitBinaryExpression(
     &valueType semanticType,
     span sourceSpan,
     depth u64,
-    proved bool
+    proof firArithmeticProof
 ) cEmittedExpression {
     if firLogical(binary.operation) {
         return cEmitPredicate(&builder, &program, &function, &state, binary, depth)
@@ -289,12 +305,12 @@ fn cEmitBinaryExpression(
         i -= 1
         const step = prefix.step(i)
         const next = cEmitBinaryStep(&builder, &program, &function, &state,
-            &left, step.binary, &valueType, step.span, depth, false)
+            &left, step.binary, &valueType, step.span, depth, firArithmeticProof {})
         if next.diverges return next
         left = next
     }
     cEmitBinaryStep(&builder, &program, &function, &state,
-        &left, binary, &valueType, span, depth, proved)
+        &left, binary, &valueType, span, depth, proof)
 }
 
 fn cEmitBinaryStep(
@@ -307,7 +323,7 @@ fn cEmitBinaryStep(
     &valueType semanticType,
     span sourceSpan,
     depth u64,
-    proved bool
+    proof firArithmeticProof
 ) cEmittedExpression {
 
     const mark = state.construction.mark()
@@ -334,13 +350,13 @@ fn cEmitBinaryStep(
     const temporary = cNextTemporary(&state)
     if firBinaryArithmetic(binary.operation) {
         const signed = isSignedSemanticInteger(&valueType)
-        const arithmetic = match firLiteralDivision(&function, binary, signed) {
+        const arithmetic = match firLiteralDivision(&function, binary, signed, proof) {
             Some(step): cLiteralDivision(step, &valueType, left.value, right.value)
             None: {
                 if cArithmeticCalls(binary.operation, &valueType) {
                     cEmitLocation(&builder, &state, span, depth)
                 }
-                const direct = if proved {
+                const direct = if proof.fits {
                     cArithmeticUnchecked(binary.operation, &valueType, left.value, right.value)
                 } else { "" }
                 if text.IsEmpty(direct) {

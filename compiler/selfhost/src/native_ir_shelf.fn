@@ -1,0 +1,112 @@
+package foundation.compiler
+
+/// Whether this code keeps the released blocks of the thread by itself. The slow ways, and code
+/// that rarely runs, leave that to the runtime.
+fn irShelves(&b irBuilder) bool {
+    b.unit.alone && !b.unit.library && !b.cold && b.unit.instructions.len() < 1500
+}
+
+/// The shelf of a class in the cache of this thread: its last block, the place behind the stack
+/// of the others, and the end of that. The cache starts with the shelves of all 64 classes, and
+/// the numbers of blocks taken and released follow.
+fn irShelfOf(cache irValue, class u64) irMemory {
+    irMemory { base = cache displacement = class * 24 }
+}
+
+fn irTakenCount(cache irValue) irMemory { irMemory { base = cache displacement = 1536 } }
+
+fn irReleasedCount(cache irValue) irMemory { irMemory { base = cache displacement = 1544 } }
+
+fn irThreadCache(&b irBuilder) irValue {
+    const symbol = irNameSymbol(&b, nativeBlockCache()) - 1
+    b.define(irInstruction { operation = .Name condition = 4 literal = symbol signed = true })
+}
+
+/// Change a word in memory that a register holds.
+fn irMoveWord(&b irBuilder, place irMemory, held irValue, operation irOperation, by u64) void {
+    const moved = b.define(irInstruction {
+        operation = operation
+        left = held.register
+        literal = by
+    })
+    irStore(&b, place, 8, moved)
+}
+
+/// Take a released block of the class and go on, or fail.
+fn irTakeBlock(&b irBuilder, block u64, size u64, failed u64, done u64) void {
+    const class = irMemoryClass(size)
+    if !irShelves(&b) {
+        var words = irValues {}
+        discard words.add(irValue { literal = class })
+        b.move(block, irRuntimeCall(&b, "foundation_runtime_memory_take", &words, true))
+        irBranch(&b, irNothing(block), failed, done)
+        return
+    }
+    const cache = irThreadCache(&b)
+    b.move(block, irLoad(&b, irShelfOf(cache, class), .U64))
+    const taken = b.reserve(b.weight, false)
+    irBranch(&b, irNothing(block), failed, taken)
+    b.begin(taken)
+    const place = irShifted(irShelfOf(cache, class), 8)
+    const top = irLoad(&b, place, .U64)
+    // Under the first block lies a zero.
+    const next = irLoad(&b, irMemory { base = top displacement = irOpposite(8) }, .U64)
+    irStore(&b, irShelfOf(cache, class), 8, next)
+    irMoveWord(&b, place, top, .Subtract, 8)
+    const count = irLoad(&b, irTakenCount(cache), .U64)
+    irMoveWord(&b, irTakenCount(cache), count, .Add, 1)
+    // The mark of a released block, where the program does not write over it.
+    if size <= 8 {
+        irStore(&b, irMemory { base = irValue { register = block } displacement = 8 }, 8, irValue {})
+    }
+    b.jump(done)
+}
+
+/// Put a block back on the shelf of its class. The runtime takes over where the shelf is full
+/// and where something is wrong with the block.
+fn irShelveBlock(&b irBuilder, pointer irValue, class u64) void {
+    const block = irMaterialize(&b, pointer)
+    const weight = b.weight
+    const slow = b.reserve(weight / 64, true)
+    const roomy = b.reserve(weight, false)
+    const counted = b.reserve(weight, false)
+    const fast = b.reserve(weight, false)
+    const done = b.reserve(weight, false)
+    const cache = irThreadCache(&b)
+    const mark = b.define(irInstruction { operation = .Not left = block.register })
+    const second = irMemory { base = block displacement = 8 }
+    const held = irLoad(&b, second, .U64)
+    irBranch(&b, irEqualWords(held, mark), slow, roomy)
+    b.begin(roomy)
+    const place = irShifted(irShelfOf(cache, class), 8)
+    const top = irLoad(&b, place, .U64)
+    const end = irLoad(&b, irShifted(irShelfOf(cache, class), 16), .U64)
+    irBranch(&b, irEqualWords(top, end), slow, counted)
+    b.begin(counted)
+    const released = irLoad(&b, irReleasedCount(cache), .U64)
+    const taken = irLoad(&b, irTakenCount(cache), .U64)
+    irBranch(&b, irEqualWords(released, taken), slow, fast)
+    b.begin(fast)
+    irMoveWord(&b, irReleasedCount(cache), released, .Add, 1)
+    irStore(&b, second, 8, mark)
+    const last = irLoad(&b, irShelfOf(cache, class), .U64)
+    irStore(&b, irBehind(top), 8, last)
+    irStore(&b, irShelfOf(cache, class), 8, block)
+    irMoveWord(&b, place, top, .Add, 8)
+    b.jump(done)
+    b.begin(slow)
+    var words = irValues {}
+    discard words.add(block)
+    discard words.add(irValue { literal = class })
+    discard irRuntimeCall(&b, "foundation_runtime_memory_give", &words, false)
+    b.jump(done)
+    b.begin(done)
+}
+
+fn irNothing(register u64) irComparison {
+    irEqualWords(irValue { register = register }, irValue {})
+}
+
+fn irEqualWords(left irValue, right irValue) irComparison {
+    irComparison { condition = 0x84 wide = true left = left right = right }
+}

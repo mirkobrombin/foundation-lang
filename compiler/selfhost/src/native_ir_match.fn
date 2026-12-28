@@ -434,6 +434,26 @@ fn irMatch(
     irSettleOwed(&b, &machine, mark)
 }
 
+/// An option or a result has two tags. One that a pointer stands for is always right.
+fn irCheckTag(
+    &b irBuilder,
+    &machine nativeMachine,
+    declaration u64,
+    tag irValue,
+    span sourceSpan
+) void {
+    if nativeBareTag(&machine, declaration) != 0 return
+    const site = b.site(span, "invalid enum tag")
+    b.emit(irInstruction {
+        operation = .Check
+        wide = false
+        left = tag.register
+        literal = 1
+        trap = 0x87
+        site = site
+    })
+}
+
 /// Reserve the block of every arm before the search that leads to them.
 fn irReserveArms(
     &b irBuilder,
@@ -787,15 +807,7 @@ fn irUnwrap(
         const storage = irStorageOf(&b, &machine, &program, &function, local) else { return false }
         output = storage
     }
-    const site = b.site(span, "invalid enum tag")
-    b.emit(irInstruction {
-        operation = .Check
-        wide = false
-        left = subject.tag.register
-        literal = 1
-        trap = 0x87
-        site = site
-    })
+    irCheckTag(&b, &machine, type.declaration, subject.tag, span)
     const weight = b.weight
     const cold = irDeparting(irDepartureOf(&function, item.elseBlock), true)
     const good = b.reserve(weight, false)
@@ -1067,7 +1079,8 @@ fn irFor(
             // Nothing can read an index that the source does not name.
             if nativeSourceName(cLocalAt(&function, loop.index).name) {
                 const next = irBinary(
-                    &b, .Add, .Usize, position, irValue { literal = 1 }, false, span) else {
+                    &b, .Add, .Usize, position, irValue { literal = 1 },
+                    firArithmeticProof {}, span) else {
                     return false
                 }
                 b.move(index, next)
@@ -1129,15 +1142,7 @@ fn irForRound(
                 place = .Memory(slot)
             }
             var subject = irSubjectAt(&b, &machine, place, type.declaration, true)
-            const site = b.site(span, "invalid enum tag")
-            b.emit(irInstruction {
-                operation = .Check
-                wide = false
-                left = subject.tag.register
-                literal = 1
-                trap = 0x87
-                site = site
-            })
+            irCheckTag(&b, &machine, type.declaration, subject.tag, span)
             const round = b.reserve(b.weight, false)
             irBranch(&b, irComparison {
                 condition = 0x84

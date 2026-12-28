@@ -7,7 +7,28 @@ fn irReuses(instruction irInstruction) bool {
     if instruction.memory || instruction.real return false
     match instruction.operation {
         Check: instruction.left != 0
+        Load: irLoads(instruction) && instruction.target != 0
         _: irComputes(instruction)
+    }
+}
+
+/// Whether an instruction reads memory that only this program writes.
+fn irLoads(instruction irInstruction) bool {
+    match instruction.operation { Load: instruction.condition == 0 _: false }
+}
+
+/// Whether memory holds the same behind an instruction as before it.
+fn irLeavesMemory(instruction irInstruction) bool {
+    match instruction.operation {
+        Store: false
+        Fill: false
+        Transfer: false
+        Clear: false
+        Call: false
+        Enter: false
+        Leave: false
+        Load: instruction.condition == 0
+        _: true
     }
 }
 
@@ -16,7 +37,18 @@ fn irSameWork(first irInstruction, second irInstruction) bool {
         first.right == second.right && first.index == second.index &&
         first.literal == second.literal && first.width == second.width &&
         first.trap == second.trap && first.frame == second.frame &&
+        first.condition == second.condition && first.scale == second.scale &&
+        first.displacement == second.displacement &&
         irOperationCode(first.operation) == irOperationCode(second.operation)
+}
+
+/// The instruction with the first registers that hold what it reads.
+fn irNameOrigins(&copies irCopies, instruction irInstruction) irInstruction {
+    var named = instruction
+    named.left = irOriginOf(&copies, instruction.left)
+    named.right = irOriginOf(&copies, instruction.right)
+    named.index = irOriginOf(&copies, instruction.index)
+    named
 }
 
 /// The instruction that did the same work and whose operands and result did not
@@ -25,21 +57,59 @@ fn irFindResult(
     &unit irUnit,
     &copies irCopies,
     &rows wordTable,
-    instruction irInstruction
+    instruction irInstruction,
+    writes u64
 ) u64 {
+    const wanted = irNameOrigins(&copies, instruction)
     const count = rows.len() / 5
     var i = count
     while i > 0 && count - i < irResultLimit() {
         i -= 1
         const at = rows.at(i * 5)
         const earlier = irReadInstruction(&unit, at)
-        if irSameWork(earlier, instruction) &&
+        if irSameWork(irNameOrigins(&copies, earlier), wanted) &&
             rows.at(i * 5 + 1) == copies.changes.at(earlier.target) &&
             rows.at(i * 5 + 2) == copies.changes.at(earlier.left) &&
-            rows.at(i * 5 + 3) == copies.changes.at(earlier.right) &&
+            rows.at(i * 5 + 3) == irSecondMark(&copies, earlier, writes) &&
             rows.at(i * 5 + 4) == copies.changes.at(earlier.index) return at + 1
     }
     0
+}
+
+/// Whether an instruction shifts a register to the right by a literal and brings zeros in.
+fn irShiftsDown(item irInstruction) bool {
+    match item.operation { ShiftRight: true _: false } && item.wide && !item.signed &&
+        !item.real && item.trap == 0 && item.left != 0 && item.right == 0 && item.literal < 64
+}
+
+/// Shift what an earlier shift of the block started from, so that the two need not follow each
+/// other.
+fn irJoinShifts(
+    &unit irUnit,
+    &copies irCopies,
+    &rows wordTable,
+    item irInstruction
+) irInstruction {
+    var i = rows.len() / 5
+    while i > 0 {
+        i -= 1
+        const earlier = irReadInstruction(&unit, rows.at(i * 5))
+        if earlier.target != item.left continue
+        if !irShiftsDown(earlier) || earlier.literal + item.literal > 63 ||
+            rows.at(i * 5 + 1) != copies.changes.at(earlier.target) ||
+            rows.at(i * 5 + 2) != copies.changes.at(earlier.left) return item
+        var joined = item
+        joined.left = earlier.left
+        joined.literal += earlier.literal
+        return joined
+    }
+    item
+}
+
+/// What tells whether the second operand of an instruction is still the same: how often its register
+/// has changed, or how often the block has written to memory if it reads from there.
+fn irSecondMark(&copies irCopies, instruction irInstruction, writes u64) u64 {
+    if irLoads(instruction) { writes } else { copies.changes.at(instruction.right) }
 }
 
 /// Remember a result, five words each: the instruction, and how often its target,
@@ -48,7 +118,8 @@ fn irNoteResult(
     &copies irCopies,
     &rows wordTable,
     at u64,
-    instruction irInstruction
+    instruction irInstruction,
+    writes u64
 ) void {
     // An instruction that overwrites its own operand cannot be repeated.
     const target = instruction.target
@@ -57,7 +128,7 @@ fn irNoteResult(
     discard rows.add(at)
     discard rows.add(copies.changes.at(target) + if target == 0 { 0 } else { 1 })
     discard rows.add(copies.changes.at(instruction.left))
-    discard rows.add(copies.changes.at(instruction.right))
+    discard rows.add(irSecondMark(&copies, instruction, writes))
     discard rows.add(copies.changes.at(instruction.index))
 }
 
@@ -67,22 +138,46 @@ fn irReuse(&unit irUnit) void {
     var copies = irNewCopies(&unit)
     var touched = newWordTable()
     var rows = newWordTable()
+    var ways = irOnlyWays(&unit)
+    // How often anything has written to memory.
+    var writes u64 = 0
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
+        var before = irBlocksBefore(&unit, &ways, id)
+        var k = before.len()
+        while k > 0 {
+            k -= 1
+            const earlier = irReadBlock(&unit, before.at(k))
+            var step = earlier.start
+            while step < earlier.end {
+                const done = irReadInstruction(&unit, step)
+                if irReuses(done) { irNoteResult(&copies, &rows, step, done, writes) }
+                if !irLeavesMemory(done) { writes += 1 }
+                irNoteCopy(&unit, &copies, &touched, done)
+                step += 1
+            }
+        }
         var at = block.start
         while at < block.end {
             var instruction = irReadSources(&unit, &copies, at)
+            if irShiftsDown(instruction) {
+                instruction = irJoinShifts(&unit, &copies, &rows, instruction)
+                unit.instructions.set(at, instruction)
+            }
             const repeats = irReuses(instruction)
-            const found = if repeats { irFindResult(&unit, &copies, &rows, instruction) } else { 0 }
+            const found = if repeats {
+                irFindResult(&unit, &copies, &rows, instruction, writes)
+            } else { 0 }
             if found != 0 {
                 instruction = irRepeat(&unit, instruction, found - 1)
                 unit.instructions.set(at, instruction)
             }
             // The operands are read before the target changes.
-            if repeats && found == 0 { irNoteResult(&copies, &rows, at, instruction) }
+            if repeats && found == 0 { irNoteResult(&copies, &rows, at, instruction, writes) }
+            if !irLeavesMemory(instruction) { writes += 1 }
             irNoteCopy(&unit, &copies, &touched, instruction)
             at += 1
         }

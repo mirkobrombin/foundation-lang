@@ -508,6 +508,116 @@ fn llvmVariadicCallType(
     callType + "...)"
 }
 
+/// Where a function that writes the line of its caller puts it, and the line.
+fn llvmCallerPlace(&state llvmFunctionEmission) String {
+    if state.frameLocation == "" || state.locationLine == 0 {
+        const nowhere = llvmNextTemporary(&state)
+        llvmStackSlot(&state, nowhere, "<2 x i32>")
+        return "ptr " + nowhere + ", <2 x i32> zeroinitializer"
+    }
+    "ptr " + state.frameLocation + ", <2 x i32> <i32 " + format.U64(state.locationLine) +
+        ", i32 " + format.U64(state.locationColumn) + ">"
+}
+
+/// Do the work of a function of the standard library in place.
+fn llvmEmitKnownWork(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &call firCallExpression,
+    &values arena<String>,
+    work firKnownWork
+) String {
+    discard program
+    const value = llvmOrderedArgument(&call, &values, 0)
+    const counts = match work {
+        TrailingZeros: "cttz"
+        LeadingZeros: "ctlz"
+        _: ""
+    }
+    if counts != "" {
+        const name = "llvm." + counts + ".i64"
+        llvmRequireExternal(&module, name, "i64 @" + name + "(i64, i1)")
+        const count = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state,
+            count + " = call i64 @" + name + "(i64 " + value + ", i1 false)")
+        return count
+    }
+    if match work { Swap: true _: false } {
+        llvmRequireExternal(&module, "llvm.bswap.i64", "i64 @llvm.bswap.i64(i64)")
+        const swapped = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state,
+            swapped + " = call i64 @llvm.bswap.i64(i64 " + value + ")")
+        return swapped
+    }
+    if match work { SameBytes: true _: false } {
+        const byte = llvmOrderedArgument(&call, &values, 1)
+        return llvmEmitSameBytes(&builder, &state, value, byte)
+    }
+    // The same steps as foundation_runtime_hash_word.
+    const first = llvmOrderedArgument(&call, &values, 1)
+    const hidden = llvmWordStep(&builder, &state, "xor", value, first)
+    const left = llvmWiden(&builder, &state, hidden)
+    const right = llvmWiden(&builder, &state, llvmOrderedArgument(&call, &values, 2))
+    const product = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, product + " = mul i128 " + left + ", " + right)
+    const upper = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, upper + " = lshr i128 " + product + ", 64")
+    const joined = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, joined + " = xor i128 " + product + ", " + upper)
+    const hash = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, hash + " = trunc i128 " + joined + " to i64")
+    hash
+}
+
+fn llvmWiden(&builder text.Builder, &state llvmFunctionEmission, word String) String {
+    const wide = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, wide + " = zext i64 " + word + " to i128")
+    wide
+}
+
+/// A bit for each of sixteen bytes that is the same as the lowest one of a word.
+fn llvmEmitSameBytes(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    address String,
+    word String
+) String {
+    const group = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, group + " = load <16 x i8>, ptr " + address + ", align 16")
+    const half = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, half + " = trunc i64 " + word + " to i32")
+    const first = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state,
+        first + " = insertelement <4 x i32> poison, i32 " + half + ", i64 0")
+    const bytes = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, bytes + " = bitcast <4 x i32> " + first + " to <16 x i8>")
+    const all = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, all + " = shufflevector <16 x i8> " + bytes +
+        ", <16 x i8> poison, <16 x i32> zeroinitializer")
+    const same = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, same + " = icmp eq <16 x i8> " + group + ", " + all)
+    const bits = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, bits + " = bitcast <16 x i1> " + same + " to i16")
+    const mask = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, mask + " = zext i16 " + bits + " to i64")
+    mask
+}
+
+fn llvmWordStep(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    operation String,
+    left String,
+    right String
+) String {
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state,
+        result + " = " + operation + " i64 " + left + ", " + right)
+    result
+}
+
 fn llvmEmitDirectCall(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -536,11 +646,20 @@ fn llvmEmitDirectCall(
         return llvmEmitLocalCall(&builder, &module, &program, &state, &call,
             &types, &values, &valueType, localOperation)
     }
+    const work = firKnownWorkOf(&program, call.function)
+    if firKnown(work) {
+        const known = llvmEmitKnownWork(&builder, &module, &program, &state, &call, &values, work)
+        return llvmEmitted(known, copySemanticType(&valueType), false, false)
+    }
     const structResult = llvmCImportResult(&program, &target, true)
     const indirect = llvmUsesExternalResultPointer(&target) || structResult.indirect
     const diverges = target.diverges
     const name = llvmCallTargetSymbol(program.main, call.function, &target)
-    const symbol = if ownerSlot == "" { text.Copy(name) } else { name + ".owner_slot" }
+    const placed = ownerSlot == "" && target.hasBody &&
+        llvmPlaced(&module, &program, call.function)
+    const symbol = if placed { name + llvmPlacedSuffix() } else {
+        if ownerSlot == "" { text.Copy(name) } else { name + ".owner_slot" }
+    }
     var invocation = text.NewBuilder()
     var resultAddress = ""
     if indirect {
@@ -573,13 +692,20 @@ fn llvmEmitDirectCall(
             llvmWrite(&invocation, ", ")
         }
     }
+    if placed {
+        llvmWrite(&invocation, llvmCallerPlace(&state))
+        if values.len() != 0 {
+            llvmWrite(&invocation, ", ")
+        }
+    }
     if target.variadic {
         llvmAppendVariadicArguments(&program, &builder, &invocation, &state, &call, &types, &values,
             target.parameters.len())
     } else {
         llvmAppendArguments(&program, &invocation, &call, &types, &values, !target.hasBody)
     }
-    llvmWrite(&invocation, ")")
+    const rare = match state.rareCallee { Some(id): id == call.function None: false }
+    llvmWrite(&invocation, if rare { ") cold noinline" } else { ")" })
     const callText = llvmFinish(&invocation)
     var frame = ""
     var previous = ""
@@ -592,12 +718,16 @@ fn llvmEmitDirectCall(
             symbolName, sourceName, target.sourceSpan, true)
     }
     var result = ""
+    state.placing = placed || firQuiet(&program, call.function)
     if diverges || indirect || valueType.kind == .Void {
         llvmInstruction(&builder, &state, callText)
     } else {
         result = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, result + " = " + callText)
     }
+    state.placing = false
+    // Nobody knows which way the call went, and so which line is there now.
+    if placed { state.storedLine = 0 }
     if diverges {
         llvmInstruction(&builder, &state, "unreachable")
         state.terminated = true

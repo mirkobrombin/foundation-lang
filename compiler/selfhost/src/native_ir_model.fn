@@ -58,6 +58,12 @@ enum irOperation {
     // Write zeros to as many bytes as its width.
     Clear
     Set
+    // The left word where the word of the index compares with zero as the condition asks, and
+    // the right one or the literal otherwise.
+    Choose
+    // Count the zeros below the lowest bit that is one, or with the condition 1 those above the
+    // highest. The condition 2 turns the order of the bytes around.
+    Bits
     Check
     Call
     Enter
@@ -91,6 +97,9 @@ struct irInstruction {
     size u64 = 0
     condition u64 = 0
     trap u64 = 0
+    // Which overflow cannot happen, where a proof made the check of it needless: that of
+    // unsigned numbers is one, that of signed ones two.
+    kept u64 = 0
     site u64 = 0
     taken u64 = 0
     other u64 = 0
@@ -190,6 +199,8 @@ struct irCall {
     settles bool = false
     // The code belongs to a function value or a contract, so this program wrote it.
     valued bool = false
+    // The function calls itself.
+    recurs bool = false
 }
 
 enum irPurpose {
@@ -417,6 +428,8 @@ struct irBuilder {
     latched bool = false
     // The register that holds the environment of the closure, or zero.
     environment u64 = 0
+    // The numbers of the code in place are known to be so small that nothing overflows.
+    unchecked bool = false
     // Whether a call needs the frames of inlined bodies.
     frames bool = false
 

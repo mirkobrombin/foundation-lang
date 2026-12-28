@@ -2,6 +2,15 @@ package foundation.compiler
 
 import std.text
 
+/// Whether an expression is a function that captured nothing, which leaves nothing to release.
+fn irHoldsNothing(&function firFunction, id u64) bool {
+    match nativeOperand(&function, id) {
+        FunctionValue(item): { discard item true }
+        Closure(item): item.captures.len() == 0
+        _: false
+    }
+}
+
 /// A new place for the value of an expression that nothing names. Its owner is
 /// the operation that borrows it.
 fn irOwedValue(
@@ -22,7 +31,9 @@ fn irOwedValue(
     const slot = b.claimAligned(size, storage.alignment)
     if !irConstruct(&b, &machine, &program, &function, id, slot) return .None
     match irCarrierOf(&machine, &program, &type) {
-        Memory(found): irOwe(&b, &machine, slot, found)
+        Memory(found): {
+            if !irHoldsNothing(&function, id) { irOwe(&b, &machine, slot, found) }
+        }
         _: {}
     }
     .Some(slot)

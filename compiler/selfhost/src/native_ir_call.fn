@@ -61,7 +61,8 @@ fn irCallWord(
     &call firCallExpression,
     &type semanticType,
     kind semanticTypeKind,
-    span sourceSpan
+    span sourceSpan,
+    positive bool
 ) Option<irValue> {
     if cCallKindFunction(call.kind) {
         match irMathOperation(&program, call.function) {
@@ -78,6 +79,14 @@ fn irCallWord(
                 }))
             }
             None: {}
+        }
+    }
+    if cCallKindFunction(call.kind) {
+        const work = firKnownWorkOf(&program, call.function)
+        // The runtime compares the bytes on ARM.
+        const plain = machine.arm && match work { SameBytes: true _: false }
+        if firKnown(work) && !plain {
+            return irKnownCall(&b, &machine, &program, &function, &call, work, positive)
         }
     }
     if cCallKindFunction(call.kind) || cCallKindFunctionValue(call.kind) ||
@@ -158,7 +167,9 @@ fn irCallInto(
         Nothing: irSink.Nothing
         Word(kind): {
             const value = irCallWord(
-                &b, &machine, &program, &function, &call, &type, kind, span) else { return false }
+                &b, &machine, &program, &function, &call, &type, kind, span, false) else {
+                return false
+            }
             match sink {
                 Nothing: {}
                 Word(register): { b.move(register, value) }
@@ -480,6 +491,59 @@ fn irRefuseInline(&b irBuilder, id u64) void {
     }
 }
 
+/// Whether an argument lends a function that captured nothing.
+fn irLendsNothing(&function firFunction, id u64) bool {
+    var type = cExpressionTypeAt(&function, id)
+    if type.kind != .View return false
+    const source = irPeel(&function, id)
+    irHoldsNothing(&function, source)
+}
+
+/// Whether the body of a function never looks at a parameter. A call that knows which function it
+/// enters has no use for the place that held it.
+fn irIgnores(&program firProgram, id u64, parameter u64) bool {
+    const selected = program.functions.take(id) else { return false }
+    var callee = selected
+    var ignores = callee.hasBody && irOrdinaryFunction(&callee) && parameter < callee.parameters.len()
+    if ignores {
+        const local = cU64At(&callee.parameters, parameter)
+        ignores = !cLocalAt(&callee, local).captured
+        var i u64 = 0
+        while ignores && i < callee.expressions.len() {
+            const glance = firGlanceAt(&callee, i)
+            i += 1
+            match glance.local { Some(found): { ignores = found != local } None: {} }
+            match glance.called { Some(found): { ignores = ignores && found != local } None: {} }
+            if glance.closure && irCaptures(&callee, i - 1, local) { ignores = false }
+        }
+    }
+    program.functions.restore(id, $callee)
+    ignores
+}
+
+/// Whether a closure takes a local along.
+fn irCaptures(&function firFunction, id u64, local u64) bool {
+    match nativeOperand(&function, id) {
+        Closure(item): {
+            var closure = item
+            var i u64 = 0
+            while i < closure.captures.len() {
+                const along = closure.captures.take(i) else { panic("missing capture") }
+                closure.captures.restore(i, along)
+                if along.local == local return true
+                i += 1
+            }
+            false
+        }
+        _: false
+    }
+}
+
+/// What a call passes for a loan that nothing looks at.
+fn irNoPlace() irPassed {
+    irPassed { argument = .Loan(.Memory(irMemory { base = irValue {} })) }
+}
+
 /// Evaluate the arguments in source order, call, and end the temporaries that nobody
 /// needs. The expression around the call ends the others.
 fn irInvoke(
@@ -515,10 +579,14 @@ fn irInvoke(
         if parameter >= count return .None
         // Later operands with an effect end at position quiet - 1.
         const last = i + 1 >= quiet
+        const unused = cCallKindFunction(call.kind) && irLendsNothing(&function, id) &&
+            irIgnores(&program, call.function, parameter)
         const lowered = if parameter == 0 && cCallKindContract(call.kind) {
             irReceiver(&b, &machine, &program, &function, &call, id)
         } else {
-            irLowerArgument(&b, &machine, &program, &function, id, last)
+            if unused { Option.Some(irNoPlace()) } else {
+                irLowerArgument(&b, &machine, &program, &function, id, last)
+            }
         }
         const found = lowered else { return .None }
         setArenaValue<irPassed>(&values, parameter, found)
@@ -611,6 +679,7 @@ fn irCallBody(
             const found = irUnfold(&b, &machine, &program, id, &values, &type, sink, span)
             if irValuePresent(found) return found
         }
+        entry.recurs = true
         return irDirectCall(&b, &machine, &program, entry, &values, &extra, &type, sink, span)
     }
     var callee = selected

@@ -148,8 +148,33 @@ fn irFoldIndex(&constants irConstants, &item irInstruction) bool {
     true
 }
 
+/// Take the word that a choice on a literal leads to. Its index is what it tests and no part of an
+/// address.
+fn irFoldChoice(&constants irConstants, &item irInstruction) bool {
+    if !constants.has(item.index) return false
+    const tested = constants.values.at(item.index)
+    // The sign of a word decides an order, not whether it is zero.
+    if tested > 0x7fffffff && item.condition != 0x84 && item.condition != 0x85 return false
+    const holds = irCompares(item.condition, tested, 0) else { return false }
+    const source = if holds { item.left } else { item.right }
+    if source == 0 || constants.has(source) {
+        const value = if source == 0 { item.literal } else { constants.values.at(source) }
+        irHoldLiteral(&item, value)
+        return true
+    }
+    item = irInstruction {
+        operation = .Copy
+        target = item.target
+        left = source
+        spot = item.spot
+        site = item.site
+    }
+    true
+}
+
 /// Fold the operands of an instruction. Return whether it changed.
 fn irFoldLiteral(&constants irConstants, &item irInstruction) bool {
+    if match item.operation { Choose: true _: false } return irFoldChoice(&constants, &item)
     var changed = irFoldIndex(&constants, &item)
     match item.operation {
         Copy: {
@@ -180,6 +205,12 @@ fn irFoldLiteral(&constants irConstants, &item irInstruction) bool {
             }
             return changed
         }
+        Return: {
+            if item.real || item.size != 0 || !constants.has(item.left) return changed
+            item.literal = constants.values.at(item.left)
+            item.left = 0
+            return true
+        }
         Add: {}
         Subtract: {}
         Multiply: {}
@@ -206,12 +237,27 @@ fn irFoldLiteral(&constants irConstants, &item irInstruction) bool {
         }
         return changed
     }
+    if irFoldBelow(&constants, &item) return true
     if !constants.has(item.left) || !irCommutes(item.operation) return changed
     const value = constants.values.at(item.left)
     if !irTakesLiteral(&item, value) return changed
     item.left = item.right
     item.right = 0
     item.literal = value
+    true
+}
+
+/// A check that a number lies below a register compares the register with the number.
+fn irFoldBelow(&constants irConstants, &item irInstruction) bool {
+    const checks = match item.operation { Check: true _: false }
+    if !checks || item.trap != 0x83 || item.memory || item.index != 0 ||
+        !constants.has(item.left) return false
+    const value = constants.values.at(item.left)
+    if !irFitsImmediate(value, item.wide) return false
+    item.left = item.right
+    item.right = 0
+    item.literal = value
+    item.trap = 0x86
     true
 }
 

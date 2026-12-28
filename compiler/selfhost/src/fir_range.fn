@@ -1,0 +1,850 @@
+package foundation.compiler
+
+/// What is known at one point of a function: the range of every slot, or that nothing gets here.
+struct firRangeState {
+    words wordTable = newWordTable()
+    reachable bool = true
+
+    fn at(&self, slot u64) firInterval { firReadInterval(&self.words, slot * 4) }
+
+    fn set(&self, slot u64, value firInterval) void {
+        firWriteInterval(&self.words, slot * 4, value)
+    }
+
+    fn copy(&self) firRangeState {
+        firRangeState { words = self.words.copy() reachable = self.reachable }
+    }
+
+    /// Take over what can hold on another way to the same point.
+    fn join(&self, &other firRangeState) void {
+        if !other.reachable return
+        if !self.reachable {
+            self.words = other.words.copy()
+            self.reachable = true
+            return
+        }
+        var slot u64 = 0
+        while slot * 4 < self.words.len() {
+            self.set(slot, firIntervalJoin(self.at(slot), other.at(slot)))
+            slot += 1
+        }
+    }
+}
+
+fn firReadInterval(&words wordTable, row u64) firInterval {
+    firInterval {
+        low = firBound { negative = words.at(row) != 0 magnitude = words.at(row + 1) }
+        high = firBound { negative = words.at(row + 2) != 0 magnitude = words.at(row + 3) }
+    }
+}
+
+fn firWriteInterval(&words wordTable, row u64, value firInterval) void {
+    words.set(row, if value.low.negative { 1 } else { 0 })
+    words.set(row + 1, value.low.magnitude)
+    words.set(row + 2, if value.high.negative { 1 } else { 0 })
+    words.set(row + 3, value.high.magnitude)
+}
+
+/// Add a value to those that a row knows.
+fn firNoteResult(&words wordTable, row u64, value firInterval) void {
+    const held = if words.at(row) == 0 { value } else {
+        firIntervalJoin(firReadInterval(&words, row + 1), value)
+    }
+    words.set(row, 1)
+    firWriteInterval(&words, row + 1, held)
+}
+
+/// The analysis of one function. Loops run until nothing changes, and the last round notes what
+/// it proves.
+struct firRanges {
+    code firRangeCode
+    state firRangeState = firRangeState {}
+    breaks firRangeState = firRangeState { reachable = false }
+    continues firRangeState = firRangeState { reachable = false }
+    // What the current round of the innermost loop adds to the slots.
+    steps firRangeSteps = firRangeSteps {}
+    // What holds at the heads of short loops: the statement, and four words for every slot.
+    heads wordTable = newWordTable()
+    proved flagTable = newFlagTable()
+    // One more than the bits of the operands of a division that are not negative.
+    natural wordTable = newWordTable()
+    // Whether loops can be copied: two for whole loops, one for the bodies. For each loop follow
+    // the statement and four words for every slot in front of it and at its head.
+    splits u64 = 0
+    loops wordTable = newWordTable()
+    // The shortest length that has the element that an expression reads, or zero if any could be
+    // too short.
+    reaches wordTable = newWordTable()
+    // The slots whose definition is taken for a number of 32 bits.
+    guesses flagTable = newFlagTable()
+    // The ranges of the arguments of every call, in the order of the parts.
+    arguments wordTable = newWordTable()
+    called flagTable = newFlagTable()
+    // What the function gives back, like a result of a call.
+    returned wordTable = zeroWords(5)
+    depth u64 = 0
+}
+
+fn firRangeSwap(&ranges firRanges, $state firRangeState) firRangeState {
+    replace ranges.state with state
+}
+
+fn firRangeActionAt(&ranges firRanges, id u64) firRangeAction {
+    const act = ranges.code.actions.take(id) else { panic("range action is missing") }
+    ranges.code.actions.restore(id, act)
+    act
+}
+
+struct firRangeResult {
+    value firInterval
+    proved bool
+}
+
+/// The result of an operation on whole numbers. Whatever does not fit the type stops the program.
+fn firRangeOperate(
+    operation firBinaryOperator,
+    left firInterval,
+    right firInterval,
+    type u64
+) firRangeResult {
+    const limits = firRangeLimits(type)
+    const bits = if type > 64 { type - 64 } else { type }
+    const positive = !right.low.negative && right.low.magnitude != 0
+    var result = limits
+    var proved = false
+    match operation {
+        Add: { result = firIntervalAdd(left, right) }
+        Subtract: { result = firIntervalAdd(left, firIntervalNegate(right)) }
+        Multiply: { result = firIntervalMultiply(left, right) }
+        Divide: {
+            if !positive return firRangeResult { value = limits proved = false }
+            result = firIntervalDivide(left, right)
+        }
+        Remainder: {
+            if !positive return firRangeResult { value = limits proved = false }
+            result = firIntervalRemainder(left, right)
+        }
+        ShiftLeft: {
+            if right.low.negative || firBoundBelow(firBoundOf(bits - 1), right.high) {
+                return firRangeResult { value = limits proved = false }
+            }
+            result = firIntervalMultiply(left, firShiftPowers(right))
+        }
+        ShiftRight: {
+            if right.low.negative || firBoundBelow(firBoundOf(bits - 1), right.high) {
+                return firRangeResult { value = limits proved = false }
+            }
+            result = if left.low.negative { left } else {
+                firIntervalDivide(left, firShiftPowers(right))
+            }
+        }
+        _: { result = firIntervalBits(operation, left, right, limits) }
+    }
+    proved = firIntervalWithin(result, limits)
+    firRangeResult { value = firIntervalMeet(result, limits) proved = proved }
+}
+
+fn firRangeArithmetic(
+    &ranges firRanges,
+    id u64,
+    operation firBinaryOperator,
+    left firInterval,
+    right firInterval,
+    type u64
+) firInterval {
+    const result = firRangeOperate(operation, left, right, type)
+    ranges.proved.set(id, result.proved)
+    const division = match operation { Divide: true Remainder: true _: false }
+    if division {
+        const natural = result.proved && !left.low.negative
+        const largest = firUpperBound(left.high, right.high)
+        ranges.natural.set(id, if natural { firBoundBits(largest) + 1 } else { 0 })
+    }
+    if match operation { BitwiseAnd: true _: false } {
+        const kept = firRangeKept(&ranges, id, left, right)
+        ranges.natural.set(id, kept)
+    }
+    // A result that never fits always stops the program.
+    if firIntervalEmpty(result.value) {
+        ranges.state.reachable = false
+        return firRangeLimits(type)
+    }
+    result.value
+}
+
+/// What a mask does to a number, for the emitters: 65 if it takes nothing away, and 66 if it cuts a
+/// number of 32 bits that a pair of shifts turns to the right.
+fn firRangeKept(&ranges firRanges, id u64, left firInterval, right firInterval) u64 {
+    if firBoundBelow(right.low, right.high) || right.low.negative || left.low.negative return 0
+    const mask = right.low.magnitude
+    if firPowerOfTwo(mask + 1) && left.high.magnitude <= mask return 65
+    if mask != 4294967295 || ranges.code.types.at(id) % 64 != 0 return 0
+    const cut = match firRangeStepAt(&ranges.code, id) { Arithmetic(pair): pair _: { return 0 } }
+    const joined = match firRangeStepAt(&ranges.code, cut.left) {
+        Arithmetic(pair): pair
+        _: { return 0 }
+    }
+    if !match joined.operation { BitwiseOr: true _: false } return 0
+    const down = match firRangeStepAt(&ranges.code, joined.left) {
+        Arithmetic(pair): pair
+        _: { return 0 }
+    }
+    const up = match firRangeStepAt(&ranges.code, joined.right) {
+        Arithmetic(pair): pair
+        _: { return 0 }
+    }
+    if !match down.operation { ShiftRight: true _: false } ||
+        !match up.operation { ShiftLeft: true _: false } return 0
+    const slot = firRangeNamed(&ranges.code, down.left)
+    if slot == 0 || slot != firRangeNamed(&ranges.code, up.left) return 0
+    const value = ranges.state.at(slot - 1)
+    if value.low.negative || value.high.magnitude > mask ||
+        !firRangeRest(&ranges, down.right, up.right) return 0
+    66
+}
+
+/// Whether two counts add up to 32.
+fn firRangeRest(&ranges firRanges, count u64, rest u64) bool {
+    const places = match firRangeStepAt(&ranges.code, count) {
+        Literal(found): found.magnitude
+        _: 0
+    }
+    match firRangeStepAt(&ranges.code, rest) {
+        Literal(found): places != 0 && found.magnitude != 0 && found.magnitude < 32 &&
+            places == 32 - found.magnitude
+        Arithmetic(pair): {
+            const whole = match firRangeStepAt(&ranges.code, pair.left) {
+                Literal(found): found.magnitude
+                _: 0
+            }
+            const slot = firRangeNamed(&ranges.code, count)
+            const less = match pair.operation { Subtract: true _: false }
+            if !less || whole != 32 || slot == 0 ||
+                slot != firRangeNamed(&ranges.code, pair.right) return false
+            firIntervalWithin(ranges.state.at(slot - 1), firIntervalUpTo(firBoundOf(32)))
+        }
+        _: false
+    }
+}
+
+/// Evaluate an expression. A value that is no whole number has the range of zero.
+fn firRangeValue(&ranges firRanges, id u64) firInterval {
+    const value = firRangeStepValue(&ranges, id)
+    if ranges.code.stops.at(id) { ranges.state.reachable = false }
+    value
+}
+
+fn firRangeStepValue(&ranges firRanges, id u64) firInterval {
+    const type = ranges.code.types.at(id)
+    const any = if type == 0 { firIntervalOf(firBoundOf(0)) } else { firRangeLimits(type) }
+    if !ranges.state.reachable return any
+    match firRangeStepAt(&ranges.code, id) {
+        Literal(value): firIntervalOf(value)
+        Local(local): {
+            const slot = ranges.code.slots.at(local)
+            if slot == 0 { any } else { ranges.state.at(slot - 1) }
+        }
+        Arithmetic(pair): {
+            const left = firRangeValue(&ranges, pair.left)
+            const right = firRangeValue(&ranges, pair.right)
+            if !ranges.state.reachable return any
+            firRangeArithmetic(&ranges, id, pair.operation, left, right, type)
+        }
+        Compare(pair): {
+            discard firRangeValue(&ranges, pair.left)
+            discard firRangeValue(&ranges, pair.right)
+            any
+        }
+        Both(pair): firRangeEither(&ranges, pair, true)
+        Either(pair): firRangeEither(&ranges, pair, false)
+        Not(operand): {
+            discard firRangeValue(&ranges, operand)
+            any
+        }
+        Negate(operand): {
+            const value = firIntervalNegate(firRangeValue(&ranges, operand))
+            ranges.proved.set(id, firIntervalWithin(value, any))
+            const met = firIntervalMeet(value, any)
+            if firIntervalEmpty(met) { any } else { met }
+        }
+        Convert(operand): {
+            const value = firRangeValue(&ranges, operand)
+            if type == 0 || ranges.code.types.at(operand) == 0 { return any }
+            ranges.proved.set(id, firIntervalWithin(value, any))
+            const met = firIntervalMeet(value, any)
+            if firIntervalEmpty(met) { any } else { met }
+        }
+        Call(call): {
+            const positive = firRangeCallArguments(&ranges, call)
+            // The count of zeros is short when some bit is one.
+            ranges.proved.set(id, positive)
+            if type == 0 || ranges.code.results.at(call.result) == 0 { return any }
+            const met = firIntervalMeet(
+                firReadInterval(&ranges.code.results, call.result + 1), any)
+            if firIntervalEmpty(met) { any } else { met }
+        }
+        Element(item): {
+            discard firRangeValue(&ranges, item.sequence)
+            const index = firRangeValue(&ranges, item.index)
+            const known = ranges.code.types.at(item.index) != 0 && !index.low.negative &&
+                index.high.magnitude < 4294967296
+            if ranges.reaches.len() != 0 {
+                ranges.reaches.set(id, if known { index.high.magnitude + 1 } else { 0 })
+            }
+            any
+        }
+        Group(span): {
+            var i u64 = 0
+            while i < span.count {
+                const part = ranges.code.parts.at(span.first + i)
+                discard firRangeValue(&ranges, part)
+                i += 1
+            }
+            any
+        }
+        Conditional(item): {
+            discard firRangeValue(&ranges, item.condition)
+            var other = ranges.state.copy()
+            firRangeAssume(&ranges, item.condition, true)
+            firRangeBlock(&ranges, item.thenBlock)
+            const first = firRangeValue(&ranges, item.thenValue)
+            const reached = ranges.state.reachable
+            other = firRangeSwap(&ranges, $other)
+            firRangeAssume(&ranges, item.condition, false)
+            firRangeBlock(&ranges, item.elseBlock)
+            const second = firRangeValue(&ranges, item.elseValue)
+            const also = ranges.state.reachable
+            ranges.state.join(&other)
+            if type == 0 return any
+            if !reached return second
+            if !also return first
+            firIntervalJoin(first, second)
+        }
+        Match(span): firRangeMatch(&ranges, span, any, type)
+    }
+}
+
+/// The second operand runs only where the first one does not decide.
+fn firRangeEither(&ranges firRanges, pair firRangePair, both bool) firInterval {
+    discard firRangeValue(&ranges, pair.left)
+    var skipped = ranges.state.copy()
+    firRangeAssume(&ranges, pair.left, both)
+    discard firRangeValue(&ranges, pair.right)
+    ranges.state.join(&skipped)
+    firIntervalOf(firBoundOf(0))
+}
+
+fn firRangeMatch(
+    &ranges firRanges,
+    span firRangeSpan,
+    any firInterval,
+    type u64
+) firInterval {
+    const inspected = ranges.code.parts.at(span.first)
+    discard firRangeValue(&ranges, inspected)
+    var start = ranges.state.copy()
+    var end = firRangeState { reachable = false }
+    var result = any
+    var found = false
+    var arm u64 = 0
+    while arm < span.count {
+        const row = span.first + 1 + arm * firRangeArmSize()
+        ranges.state = start.copy()
+        const pattern = ranges.code.parts.at(row)
+        if pattern != 0 { discard firRangeValue(&ranges, pattern - 1) }
+        const guard = ranges.code.parts.at(row + 1)
+        if guard != 0 {
+            discard firRangeValue(&ranges, guard - 1)
+            // What a guard changes stays when it fails.
+            start.join(&ranges.state)
+            firRangeAssume(&ranges, guard - 1, true)
+        }
+        const block = ranges.code.parts.at(row + 2)
+        firRangeBlock(&ranges, block)
+        const value = ranges.code.parts.at(row + 3)
+        if value != 0 {
+            const held = firRangeValue(&ranges, value - 1)
+            if ranges.state.reachable && type != 0 && ranges.code.types.at(value - 1) == type {
+                result = if found { firIntervalJoin(result, held) } else { held }
+                found = true
+            }
+        }
+        end.join(&ranges.state)
+        arm += 1
+    }
+    ranges.state = end
+    result
+}
+
+/// Follow the arguments of a call. Return whether the first one is a number above zero.
+fn firRangeCallArguments(&ranges firRanges, call firRangeCall) bool {
+    var positive = false
+    var i u64 = 0
+    while i < call.parts.count {
+        const part = ranges.code.parts.at(call.parts.first + i)
+        const value = firRangeValue(&ranges, part)
+        // A loan of a number and a number that is part of something else can be anything.
+        const known = ranges.code.types.at(part) != 0
+        firWriteInterval(&ranges.arguments, (call.record + i) * 4,
+            if known { value } else { firWidestInterval() })
+        ranges.called.set(call.record + i, ranges.state.reachable)
+        if i == 0 { positive = known && !value.low.negative && value.low.magnitude != 0 }
+        i += 1
+    }
+    positive
+}
+
+/// Whether evaluating an expression again changes nothing.
+fn firRangePlain(&ranges firRanges, id u64, depth u64) bool {
+    if depth == 0 || ranges.code.types.at(id) == 0 return false
+    match firRangeStepAt(&ranges.code, id) {
+        Literal(value): { discard value true }
+        Local(local): { discard local true }
+        Arithmetic(pair): firRangePlain(&ranges, pair.left, depth - 1) &&
+            firRangePlain(&ranges, pair.right, depth - 1)
+        _: false
+    }
+}
+
+/// Take over what a condition says when it came out one way.
+fn firRangeAssume(&ranges firRanges, id u64, truth bool) void {
+    if !ranges.state.reachable return
+    match firRangeStepAt(&ranges.code, id) {
+        Not(operand): firRangeAssume(&ranges, operand, !truth)
+        Both(pair): {
+            if truth {
+                firRangeAssume(&ranges, pair.left, true)
+                firRangeAssume(&ranges, pair.right, true)
+            }
+        }
+        Either(pair): {
+            if !truth {
+                firRangeAssume(&ranges, pair.left, false)
+                firRangeAssume(&ranges, pair.right, false)
+            }
+        }
+        Compare(pair): {
+            if !firRangePlain(&ranges, pair.left, 12) || !firRangePlain(&ranges, pair.right, 12) {
+                return
+            }
+            const operation = if truth { pair.operation } else { firRangeOpposite(pair.operation) }
+            const left = firRangeValue(&ranges, pair.left)
+            const right = firRangeValue(&ranges, pair.right)
+            firRangeNarrow(&ranges, pair.left, operation, right)
+            firRangeNarrow(&ranges, pair.right, firRangeMirrored(operation), left)
+        }
+        _: {}
+    }
+}
+
+fn firRangeOpposite(operation firBinaryOperator) firBinaryOperator {
+    match operation {
+        Equal: .NotEqual
+        NotEqual: .Equal
+        Less: .GreaterEqual
+        LessEqual: .Greater
+        Greater: .LessEqual
+        GreaterEqual: .Less
+        _: operation
+    }
+}
+
+fn firRangeMirrored(operation firBinaryOperator) firBinaryOperator {
+    match operation {
+        Less: .Greater
+        LessEqual: .GreaterEqual
+        Greater: .Less
+        GreaterEqual: .LessEqual
+        _: operation
+    }
+}
+
+/// The numbers that compare with some number of a range as asked.
+fn firRangeCompared(
+    value firInterval,
+    operation firBinaryOperator,
+    other firInterval
+) firInterval {
+    const one = firBoundOf(1)
+    const less = firBound { negative = true magnitude = 1 }
+    var result = value
+    match operation {
+        Equal: { result = firIntervalMeet(value, other) }
+        NotEqual: {
+            const single = !firBoundBelow(other.low, other.high)
+            if single && !firBoundBelow(value.low, other.low) && !firBoundBelow(other.low, value.low) {
+                result.low = firBoundAdd(value.low, one)
+            }
+            if single && !firBoundBelow(value.high, other.high) &&
+                !firBoundBelow(other.high, value.high) {
+                result.high = firBoundAdd(value.high, less)
+            }
+        }
+        Less: { result.high = firLowerBound(value.high, firBoundAdd(other.high, less)) }
+        LessEqual: { result.high = firLowerBound(value.high, other.high) }
+        Greater: { result.low = firUpperBound(value.low, firBoundAdd(other.low, one)) }
+        GreaterEqual: { result.low = firUpperBound(value.low, other.low) }
+        _: {}
+    }
+    result
+}
+
+fn firRangeNarrow(
+    &ranges firRanges,
+    id u64,
+    operation firBinaryOperator,
+    other firInterval
+) void {
+    if !ranges.state.reachable return
+    const slot = firRangeNamed(&ranges.code, id)
+    if slot == 0 {
+        firRangeNarrowSquare(&ranges, id, operation, other)
+        firRangeNarrowUnion(&ranges, id, operation, other)
+        return
+    }
+    const result = firRangeCompared(ranges.state.at(slot - 1), operation, other)
+    if firIntervalEmpty(result) {
+        ranges.state.reachable = false
+        return
+    }
+    ranges.state.set(slot - 1, result)
+}
+
+/// Numbers whose bits together make no negative number are not negative either, and then none of
+/// them is larger than all the bits together.
+fn firRangeNarrowUnion(
+    &ranges firRanges,
+    id u64,
+    operation firBinaryOperator,
+    other firInterval
+) void {
+    const pair = match firRangeStepAt(&ranges.code, id) {
+        Arithmetic(found): found
+        _: { return }
+    }
+    if !match pair.operation { BitwiseOr: true _: false } return
+    const above = match operation { Greater: true GreaterEqual: true Equal: true _: false }
+    const below = match operation { Less: true LessEqual: true Equal: true _: false }
+    if above && !other.low.negative {
+        const zero = firIntervalOf(firBoundOf(0))
+        firRangeNarrow(&ranges, pair.left, .GreaterEqual, zero)
+        firRangeNarrow(&ranges, pair.right, .GreaterEqual, zero)
+    }
+    if !ranges.state.reachable return
+    const first = firRangeValue(&ranges, pair.left)
+    const second = firRangeValue(&ranges, pair.right)
+    if below && !first.low.negative && !second.low.negative {
+        const order firBinaryOperator = if operation == .Less {.Less } else {.LessEqual }
+        firRangeNarrow(&ranges, pair.left, order, other)
+        firRangeNarrow(&ranges, pair.right, order, other)
+    }
+}
+
+/// A square below a limit limits its root.
+fn firRangeNarrowSquare(
+    &ranges firRanges,
+    id u64,
+    operation firBinaryOperator,
+    other firInterval
+) void {
+    const pair = match firRangeStepAt(&ranges.code, id) {
+        Arithmetic(found): found
+        _: { return }
+    }
+    if !match pair.operation { Multiply: true _: false } return
+    if !match operation { Less: true LessEqual: true Equal: true _: false } return
+    const slot = firRangeNamed(&ranges.code, pair.left)
+    if slot == 0 || slot != firRangeNamed(&ranges.code, pair.right) return
+    const value = ranges.state.at(slot - 1)
+    if value.low.negative || other.high.negative return
+    const root = firBoundOf(firSquareRoot(other.high.magnitude))
+    const result = firInterval { low = value.low high = firLowerBound(value.high, root) }
+    if !firIntervalEmpty(result) { ranges.state.set(slot - 1, result) }
+}
+
+fn firRangeStore(&ranges firRanges, local u64, value u64) void {
+    const held = firRangeValue(&ranges, value)
+    const slot = ranges.code.slots.at(local)
+    if slot == 0 || !ranges.state.reachable return
+    ranges.steps.spoil(slot - 1)
+    const type = ranges.code.slotTypes.at(slot - 1)
+    // A loan of a number stands for any number of its type.
+    var next = if ranges.code.types.at(value) == type { held } else { firRangeLimits(type) }
+    if ranges.guesses.len() != 0 && ranges.guesses.at(slot - 1) {
+        const met = firIntervalMeet(next, firIntervalUpTo(firBoundOf(4294967295)))
+        if !firIntervalEmpty(met) { next = met }
+    }
+    ranges.state.set(slot - 1, next)
+}
+
+fn firRangeBlock(&ranges firRanges, block u64) void {
+    const list = ranges.code.blocks.at(block)
+    const count = ranges.code.lists.at(list)
+    var i u64 = 0
+    while i < count && ranges.state.reachable {
+        i += 1
+        const statement = ranges.code.lists.at(list + i)
+        firRangeAct(&ranges, statement)
+    }
+}
+
+fn firRangeAct(&ranges firRanges, id u64) void {
+    match firRangeActionAt(&ranges, id) {
+        Define(item): firRangeStore(&ranges, item.local, item.initializer)
+        Unwrap(item): firRangeUnwrap(&ranges, item)
+        Otherwise(item): {
+            discard firRangeValue(&ranges, item.expression)
+            var after = ranges.state.copy()
+            firRangeBlock(&ranges, item.elseBlock)
+            ranges.state.join(&after)
+        }
+        Update(item): firRangeUpdate(&ranges, item)
+        Evaluate(expression): { discard firRangeValue(&ranges, expression) }
+        Leave(expression): {
+            if expression != 0 {
+                const value = firRangeValue(&ranges, expression - 1)
+                if ranges.state.reachable { firNoteResult(&ranges.returned, 0, value) }
+            }
+            ranges.state.reachable = false
+        }
+        Branch(item): {
+            discard firRangeValue(&ranges, item.condition)
+            var other = ranges.state.copy()
+            firRangeAssume(&ranges, item.condition, true)
+            firRangeBlock(&ranges, item.thenBlock)
+            other = firRangeSwap(&ranges, $other)
+            firRangeAssume(&ranges, item.condition, false)
+            match item.elseBlock {
+                Some(block): firRangeBlock(&ranges, block)
+                None: {}
+            }
+            ranges.state.join(&other)
+        }
+        Loop(item): {
+            var entry = ranges.state.copy()
+            var head = firRangeLoop(&ranges, .Some(item.condition), .None, item.body)
+            firRangeKeepHead(&ranges, id, item.body, &head)
+            firRangeKeepEntry(&ranges, id, item.body, &entry, &head)
+        }
+        Iterate(item): {
+            discard firRangeValue(&ranges, item.sequence)
+            discard firRangeLoop(&ranges, .None, item.next, item.body)
+        }
+        Break: {
+            var here = ranges.state.copy()
+            ranges.breaks.join(&here)
+            ranges.state.reachable = false
+        }
+        Continue: {
+            var here = ranges.state.copy()
+            ranges.continues.join(&here)
+            ranges.state.reachable = false
+        }
+        Enter(block): firRangeBlock(&ranges, block)
+    }
+}
+
+fn firRangeUnwrap(&ranges firRanges, item firLetElseStatement) void {
+    discard firRangeValue(&ranges, item.initializer)
+    const slot = ranges.code.slots.at(item.local)
+    var held = firIntervalOf(firBoundOf(0))
+    if slot != 0 {
+        ranges.steps.spoil(slot - 1)
+        held = firRangeLimits(ranges.code.slotTypes.at(slot - 1))
+        match firRangeStepAt(&ranges.code, item.initializer) {
+            Convert(operand): {
+                if ranges.code.types.at(operand) != 0 {
+                    const value = firRangeValue(&ranges, operand)
+                    ranges.proved.set(item.initializer, firIntervalWithin(value, held))
+                    const met = firIntervalMeet(value, held)
+                    if !firIntervalEmpty(met) { held = met }
+                }
+            }
+            _: {}
+        }
+    }
+    var after = ranges.state.copy()
+    if slot != 0 && after.reachable { after.set(slot - 1, held) }
+    firRangeBlock(&ranges, item.elseBlock)
+    match item.fallback {
+        Some(value): firRangeStore(&ranges, item.local, value)
+        None: {}
+    }
+    ranges.state.join(&after)
+}
+
+fn firRangeUpdate(&ranges firRanges, item firAssignmentStatement) void {
+    const target = firRangeStepAt(&ranges.code, item.target)
+    match target {
+        Local(local): {
+            if firPlainStore(item.operation) {
+                firRangeStore(&ranges, local, item.value)
+                return
+            }
+            const type = ranges.code.types.at(item.target)
+            const value = firRangeValue(&ranges, item.value)
+            const current = firRangeValue(&ranges, item.target)
+            if type == 0 || !ranges.state.reachable return
+            const operation = firUpdateOperator(item.operation)
+            const result = firRangeArithmetic(&ranges, item.target, operation, current, value,
+                type)
+            const slot = ranges.code.slots.at(local)
+            if slot != 0 { firRangeNoteStep(&ranges, slot - 1, operation, value) }
+            if slot != 0 && ranges.state.reachable { ranges.state.set(slot - 1, result) }
+        }
+        _: {
+            discard firRangeValue(&ranges, item.target)
+            discard firRangeValue(&ranges, item.value)
+        }
+    }
+}
+
+/// Run a loop once from what holds at its head. What holds behind the loop stays in the state,
+/// and what comes back to the head is the result.
+fn firRangeRound(
+    &ranges firRanges,
+    condition Option<u64>,
+    next Option<u64>,
+    body u64
+) firRangeState {
+    ranges.breaks = firRangeState { reachable = false }
+    ranges.continues = firRangeState { reachable = false }
+    ranges.steps = firRangeSteps { words = zeroWords(ranges.code.slotTypes.len() * 6) }
+    match next { Some(id): { discard firRangeValue(&ranges, id) } None: {} }
+    var behind = firRangeState {}
+    match condition {
+        Some(id): {
+            discard firRangeValue(&ranges, id)
+            behind = ranges.state.copy()
+            firRangeAssume(&ranges, id, true)
+            behind = firRangeSwap(&ranges, $behind)
+            firRangeAssume(&ranges, id, false)
+            behind = firRangeSwap(&ranges, $behind)
+        }
+        None: { behind = ranges.state.copy() }
+    }
+    firRangeBlock(&ranges, body)
+    var continued = ranges.continues.copy()
+    ranges.state.join(&continued)
+    behind.join(&ranges.breaks)
+    firRangeSwap(&ranges, $behind)
+}
+
+/// Loops inside of this many others count every changed slot as unknown.
+fn firRangeDepth() u64 { 3 }
+
+fn firRangeLoop(
+    &ranges firRanges,
+    condition Option<u64>,
+    next Option<u64>,
+    body u64
+) firRangeState {
+    if !ranges.state.reachable return firRangeState { reachable = false }
+    ranges.depth += 1
+    const breaks = replace ranges.breaks with firRangeState { reachable = false }
+    const continues = replace ranges.continues with firRangeState { reachable = false }
+    const steps = replace ranges.steps with firRangeSteps {}
+    var entry = ranges.state.copy()
+    var head = ranges.state.copy()
+    var rounds u64 = if ranges.depth > firRangeDepth() { 2 } else { 0 }
+    var stable = false
+    while !stable {
+        // Nothing is left to grow after a few rounds.
+        if rounds > 1 { firRangeForget(&ranges, &head) }
+        ranges.state = head.copy()
+        var back = firRangeRound(&ranges, condition, next, body)
+        back.join(&entry)
+        stable = !firRangeGrow(&ranges, &head, &back)
+        if stable && rounds != 0 {
+            // What came back is a smaller answer. It counts only if another round agrees.
+            ranges.state = back.copy()
+            var again = firRangeRound(&ranges, condition, next, body)
+            again.join(&entry)
+            if firRangeGrow(&ranges, &back, &again) {
+                firRangeForgetAll(&ranges, &head)
+                ranges.state = head.copy()
+                discard firRangeRound(&ranges, condition, next, body)
+            } else { head = back }
+        }
+        rounds += 1
+    }
+    if firRangeLimitSums(&ranges, condition, &entry, &head, body) {
+        ranges.state = head.copy()
+        discard firRangeRound(&ranges, condition, next, body)
+    }
+    const inner = replace ranges.steps with steps
+    var within = inner
+    ranges.steps.enclose(&within)
+    ranges.breaks = breaks
+    ranges.continues = continues
+    ranges.depth -= 1
+    head
+}
+
+/// Remember what holds at the head of a loop that does nothing but change a few numbers.
+fn firRangeKeepHead(
+    &ranges firRanges,
+    id u64,
+    body u64,
+    &head firRangeState
+) void {
+    const list = ranges.code.blocks.at(body)
+    const count = ranges.code.lists.at(list)
+    if !head.reachable || count < 2 || count > 5 return
+    var i u64 = 0
+    while i < count {
+        i += 1
+        const statement = ranges.code.lists.at(list + i)
+        if !match firRangeActionAt(&ranges, statement) { Update(_): true _: false } return
+    }
+    const size = head.words.len()
+    var row u64 = 0
+    while row < ranges.heads.len() && ranges.heads.at(row) != id { row += size + 1 }
+    if row == ranges.heads.len() { discard ranges.heads.extend(size + 1) }
+    ranges.heads.set(row, id)
+    i = 0
+    while i < size {
+        const word = head.words.at(i)
+        ranges.heads.set(row + 1 + i, word)
+        i += 1
+    }
+}
+
+fn firRangeForgetAll(&ranges firRanges, &state firRangeState) void {
+    var slot u64 = 0
+    while slot < ranges.code.slotTypes.len() {
+        state.set(slot, firRangeLimits(ranges.code.slotTypes.at(slot)))
+        slot += 1
+    }
+}
+
+/// Every slot that changes can hold everything.
+fn firRangeForget(&ranges firRanges, &state firRangeState) void {
+    var slot u64 = 0
+    while slot < ranges.code.slotTypes.len() {
+        if ranges.code.changes.at(slot) {
+            state.set(slot, firRangeLimits(ranges.code.slotTypes.at(slot)))
+        }
+        slot += 1
+    }
+}
+
+/// Move the bounds that a round passed to the ends of their types. Return whether one moved.
+fn firRangeGrow(&ranges firRanges, &head firRangeState, &back firRangeState) bool {
+    var moved = false
+    var slot u64 = 0
+    while slot < ranges.code.slotTypes.len() {
+        const known = head.at(slot)
+        const found = back.at(slot)
+        const limits = firRangeLimits(ranges.code.slotTypes.at(slot))
+        var result = known
+        if firBoundBelow(found.low, known.low) { result.low = limits.low }
+        if firBoundBelow(known.high, found.high) { result.high = limits.high }
+        if !firIntervalWithin(result, known) {
+            head.set(slot, result)
+            moved = true
+        }
+        slot += 1
+    }
+    moved
+}

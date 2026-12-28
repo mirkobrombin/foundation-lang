@@ -176,26 +176,30 @@ fn nativePlanData(&machine nativeMachine, &program firProgram) bool {
 /// The runtime defines this thread-local pointer to the innermost frame.
 fn nativeFrameSlot() String { "fdn_frame_current_slot" }
 
-fn nativePlanFrameSlot(&machine nativeMachine) void {
+/// The runtime defines this cache of released blocks for every thread.
+fn nativeBlockCache() String { "fdn_cached_memory" }
+
+/// Declare what the code uses of the values that the runtime keeps for a thread.
+fn nativePlanThreadValues(&machine nativeMachine) void {
     var i u64 = 0
     while i < machine.sites.calls.names.len() {
-        if nativeSymbolName(&machine.sites.calls.names, i) == nativeFrameSlot() {
+        const name = nativeSymbolName(&machine.sites.calls.names, i)
+        if name == nativeFrameSlot() || name == nativeBlockCache() {
             discard machine.globals.add(nativeGlobal {
-                name = nativeFrameSlot()
+                name = name
                 tls = true
                 alignment = 8
                 section = ""
                 flags = 1027
                 size = 8
             })
-            return
         }
         i += 1
     }
 }
 
 fn nativeFinishData(&machine nativeMachine, &program firProgram) bool {
-    nativePlanFrameSlot(&machine)
+    nativePlanThreadValues(&machine)
     var i u64 = 0
     while i < machine.globals.len() {
         const selected = machine.globals.take(i) else { return false }

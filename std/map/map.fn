@@ -1,5 +1,6 @@
 package std.map
 
+import std.bits
 import std.concurrent
 import std.memory
 
@@ -32,11 +33,25 @@ struct Map<K, V> {
     // The word of each key, null when the rule gives none.
     @concurrent.TransferableHandle()
     words *u64
+    // The slot of each entry in the upper half, and half of the hash of its key in the lower.
     @concurrent.TransferableHandle()
-    slots *u64
+    homes *u64
+    // Sixteen slots of the table are a group. Every slot has a tag, which is zero for an empty one
+    // or seven bits of the hash with a one, and a spot, the position it stands for.
+    @concurrent.TransferableHandle()
+    tags *u8
+    @concurrent.TransferableHandle()
+    spots *u32
+    // How many keys went past each group because it was full. A search ends at the first group that
+    // nobody went past.
+    @concurrent.TransferableHandle()
+    pasts *u8
     count usize
     room usize
     width usize
+    // The first slot of the last group. These bits of a hash give the first slot of the group where
+    // the key belongs.
+    last u32
     seed Seed
     rule Keys<K>
 
@@ -54,51 +69,40 @@ struct Map<K, V> {
 
     // The position of a key. It stays valid until a removal.
     fn Find(self, key K) Option<usize> {
-        if self.count == 0 return .None
-        const slot = self.look(key, self.mark(key), self.word(key))
-        const entry = self.entryAt(slot)
-        if entry == 0 return .None
-        .Some(position(entry))
+        if isNull(self.tags) return .None
+        const slot = self.look(key, self.mark(key), self.word(key)) else { return .None }
+        .Some(self.spot(slot))
     }
 
     // The position of a key, which is added with the value when it is missing. The value of a key
     // that is already there does not change.
     fn Place(&self, $key K, $value V) usize {
-        if self.count == self.room { self.grow(self.count + 1) }
         const mark = self.mark(key)
-        const word = self.word(key)
-        const slot = self.look(key, mark, word)
-        const entry = self.entryAt(slot)
-        if entry != 0 return position(entry)
-        const at = self.count
-        // SAFETY: bounds: every block has room past the count, and the slot is empty.
-        unsafe {
-            moveInto(self.keys + at, $key)
-            moveInto(self.values + at, $value)
-            if !isNull(self.words) { *(self.words + at) = word }
-            *(self.slots + slot) = mark | u64.From(at + 1)
+        if self.count != 0 {
+            match self.look(key, mark, self.word(key)) {
+                Some(slot): { return self.spot(slot) }
+                None: {}
+            }
         }
-        self.count = at + 1
-        at
+        if self.count == self.room { self.grow(self.count + 1) }
+        self.add($key, $value, mark)
     }
 
     // Sets the value of a key and returns the one it had.
     fn Set(&self, $key K, $value V) Option<V> {
-        const known = self.Find(key)
-        match known {
-            None: {
-                discard self.Place($key, $value)
-                .None
-            }
-            Some(at): {
-                // SAFETY: bounds: the position is alive, and its value moves out before the new
-                // one moves in.
-                unsafe {
-                    const previous = moveFrom(self.values + at)
-                    moveInto(self.values + at, $value)
-                    return .Some(previous)
-                }
-            }
+        const mark = self.mark(key)
+        const slot = self.seek(key, mark) else {
+            if self.count == self.room { self.grow(self.count + 1) }
+            discard self.add($key, $value, mark)
+            return .None
+        }
+        const at = self.spot(slot)
+        // SAFETY: bounds: the position is alive, and its value moves out before the new one moves
+        // in.
+        unsafe {
+            const previous = moveFrom(self.values + at)
+            moveInto(self.values + at, $value)
+            return .Some(previous)
         }
     }
 
@@ -111,26 +115,28 @@ struct Map<K, V> {
 
     // Takes the value of a key out. The last entry takes the position of the one that leaves.
     fn Remove(&self, key K) Option<V> {
-        if self.count == 0 return .None
-        const slot = self.look(key, self.mark(key), self.word(key))
-        const entry = self.entryAt(slot)
-        if entry == 0 return .None
-        const at = position(entry)
-        const last = self.count - 1
+        const count = self.count
+        if count == 0 return .None
+        const mark = self.mark(key)
+        const slot = self.look(key, mark, self.word(key)) else { return .None }
+        const last = count - 1
         // SAFETY: bounds: both positions are alive, and the last one is empty afterwards.
         unsafe {
+            const spot = *(self.spots + slot)
+            const at = usize.From(spot)
             if at != last {
-                const moved = self.slotOf(last)
-                *(self.slots + moved) = (*(self.slots + moved) & hashBits()) | u64.From(at + 1)
+                const home = *(self.homes + last)
+                *(self.homes + at) = home
+                *(self.spots + usize.From(home >> 32)) = spot
             }
-            self.empty(slot)
+            self.empty(slot, mark)
             self.count = last
             discard moveFrom(self.keys + at)
             const removed = moveFrom(self.values + at)
             if at != last {
                 moveInto(self.keys + at, moveFrom(self.keys + last))
                 moveInto(self.values + at, moveFrom(self.values + last))
-                if !isNull(self.words) { *(self.words + at) = *(self.words + last) }
+                if self.rule.words { *(self.words + at) = *(self.words + last) }
             }
             return .Some(removed)
         }
@@ -163,8 +169,11 @@ struct Map<K, V> {
         // SAFETY: bounds: each alive entry moves out once, and the whole table is cleared.
         unsafe {
             if self.width != 0 {
-                setMemory(pointerCast<*void>(self.slots), 0, self.width * sizeOf<u64>())
+                setMemory(pointerCast<*void>(self.tags), 0, self.width)
+                setMemory(pointerCast<*void>(self.pasts), 0, self.width / 16)
             }
+            // Keys and values that hold nothing end without being looked at.
+            if !needsDrop<K>() && !needsDrop<V>() { self.count = 0 }
             while self.count > 0 {
                 const last = self.count - 1
                 self.count = last
@@ -175,7 +184,7 @@ struct Map<K, V> {
     }
 
     fn mark(self, key K) u64 {
-        hashWith<K>(self.rule.hash, key, self.seed) & hashBits()
+        hashWith<K>(self.rule.hash, key, self.seed) >> 32
     }
 
     fn word(self, key K) u64 {
@@ -183,101 +192,137 @@ struct Map<K, V> {
         wordWith<K>(self.rule.word, key)
     }
 
-    fn entryAt(self, slot usize) u64 {
-        // SAFETY: bounds: callers pass a slot inside the table.
-        unsafe { return *(self.slots + slot) }
+    // The position that a slot with a tag stands for.
+    fn spot(self, slot usize) usize {
+        // SAFETY: bounds: the slot lies inside the table.
+        unsafe { return usize.From(*(self.spots + slot)) }
     }
 
-    // The slot that holds a key, or the empty slot where it belongs.
-    fn look(self, key K, mark u64, word u64) usize {
-        const mask = self.width - 1
-        var slot = home(mark, mask)
-        // SAFETY: bounds: the mask keeps the slot inside the table, which always has an empty
-        // slot, and an entry names an alive position.
+    // The slot of a key in a map that can be empty.
+    fn seek(self, key K, mark u64) Option<usize> {
+        if isNull(self.tags) return .None
+        self.look(key, mark, self.word(key))
+    }
+
+    // The slot of a key.
+    fn look(self, key K, mark u64, word u64) Option<usize> {
+        const last = usize.From(self.last)
+        const tag = tagOf(mark)
+        var group = usize.From(mark) & last
+        var steps usize = 0
+        // SAFETY: bounds: the mask keeps the group inside the table, and a spot with a tag names an
+        // alive position.
         unsafe {
             while true {
-                const entry = *(self.slots + slot)
-                if entry == 0 return slot
-                if (entry & hashBits()) == mark {
-                    const at = position(entry)
-                    if word != noWord() {
-                        if *(self.words + at) == word return slot
-                    } else {
-                        if sameWith<K>(self.rule.same, *(self.keys + at), key) return slot
+                var same = sameTags(self.tags + group, tag)
+                while same != 0 {
+                    const slot = group + firstOf(same)
+                    const at = usize.From(*(self.spots + slot))
+                    const equal = if word != noWord() { *(self.words + at) == word } else {
+                        sameWith<K>(self.rule.same, *(self.keys + at), key)
                     }
+                    if equal return .Some(slot)
+                    same = same & (same - 1)
                 }
-                slot = (slot + 1) & mask
+                if *(self.pasts + group / 16) == 0 || steps >= last return .None
+                steps += 16
+                group = (group + 16) & last
             }
         }
-        slot
+        .None
     }
 
-    // The slot of the entry at a position.
-    fn slotOf(self, at usize) usize {
-        const mask = self.width - 1
-        // SAFETY: bounds: the position is alive, so one slot names it.
+    // Adds a key that is missing where there is room for it.
+    fn add(&self, $key K, $value V, mark u64) usize {
+        const at = self.count
+        const spot = halfOf(u64.From(at))
+        // SAFETY: bounds: every block has room past the count.
         unsafe {
-            var slot = home(self.mark(*(self.keys + at)), mask)
-            while position(*(self.slots + slot)) != at { slot = (slot + 1) & mask }
-            return slot
+            if self.rule.words { *(self.words + at) = self.word(key) }
+            moveInto(self.keys + at, $key)
+            moveInto(self.values + at, $value)
+        }
+        self.tie(mark, spot)
+        self.count = usize.From(spot) + 1
+        at
+    }
+
+    // Gives a position the first empty slot from the group where its hash belongs.
+    fn tie(&self, mark u64, at u32) void {
+        const last = usize.From(self.last)
+        var group = usize.From(mark) & last
+        // SAFETY: bounds: the mask keeps the group inside the table, which has an empty slot.
+        unsafe {
+            var free = sameTags(self.tags + group, 0)
+            while free == 0 {
+                self.pass(group)
+                group = (group + 16) & last
+                free = sameTags(self.tags + group, 0)
+            }
+            const slot = group + firstOf(free)
+            *(self.tags + slot) = byteOf(tagOf(mark))
+            *(self.spots + slot) = at
+            *(self.homes + usize.From(at)) = homeOf(slot, mark)
         }
     }
 
-    // Empties a slot and moves back the entries that had stepped over it.
-    fn empty(&self, start usize) void {
-        const mask = self.width - 1
-        var hole = start
-        var slot = (start + 1) & mask
-        // SAFETY: bounds: the mask keeps every slot inside the table.
+    // Counts a key that goes past a full group. A count that reaches the end of its byte stays.
+    fn pass(&self, group usize) void {
+        // SAFETY: bounds: the group lies inside the table.
         unsafe {
-            while *(self.slots + slot) != 0 {
-                const entry = *(self.slots + slot)
-                const from = home(entry, mask)
-                if ((slot + self.width - from) & mask) >= ((slot + self.width - hole) & mask) {
-                    *(self.slots + hole) = entry
-                    hole = slot
-                }
-                slot = (slot + 1) & mask
+            const past = *(self.pasts + group / 16)
+            if past < 255 { *(self.pasts + group / 16) = past + 1 }
+        }
+    }
+
+    // Empties the slot of a key with this half of the hash.
+    fn empty(&self, slot usize, mark u64) void {
+        const last = usize.From(self.last)
+        var group = usize.From(mark) & last
+        // SAFETY: bounds: the slot and the groups before it lie inside the table.
+        unsafe {
+            *(self.tags + slot) = 0
+            while group != (slot & last) {
+                const past = *(self.pasts + group / 16)
+                if past > 0 && past < 255 { *(self.pasts + group / 16) = past - 1 }
+                group = (group + 16) & last
             }
-            *(self.slots + hole) = 0
         }
     }
 
     fn grow(&self, wanted usize) void {
-        // One slot in four stays empty, so that searches end after a few steps.
-        var width usize = if self.width == 0 { 8 } else { self.width }
-        while width / 4 * 3 < wanted {
+        // At least half of the slots stay empty, so that a search rarely leaves its first group.
+        var width usize = if self.width == 0 { 16 } else { self.width }
+        while roomOf(width) < wanted {
             if u64.From(width) > 2147483648 { panic("map is full") }
             width *= 2
         }
-        const room = width / 4 * 3
+        const room = roomOf(width)
         self.keys = resized<K>(self.keys, self.room, room)
         self.values = resized<V>(self.values, self.room, room)
+        self.homes = resized<u64>(self.homes, self.room, room)
         if self.rule.words { self.words = resized<u64>(self.words, self.room, room) }
-        const size = width * sizeOf<u64>()
-        // SAFETY: allocation: the new table is cleared before use, every old entry moves to it,
-        // and the old one is released with the size it was given.
+        // SAFETY: allocation: the tags of the new table are cleared before use, and the old one is
+        // released with the size it was given.
         unsafe {
-            const block = memory.Allocate(size)
+            const block = memory.Allocate(tableBytes(width))
             if isNull(block) { panic("out of memory") }
-            setMemory(block, 0, size)
-            const slots = pointerCast<*u64>(block)
-            const mask = width - 1
-            var old usize = 0
-            while old < self.width {
-                const entry = *(self.slots + old)
-                if entry != 0 {
-                    var slot = home(entry, mask)
-                    while *(slots + slot) != 0 { slot = (slot + 1) & mask }
-                    *(slots + slot) = entry
-                }
-                old += 1
-            }
-            memory.Release(pointerCast<*void>(self.slots), self.width * sizeOf<u64>())
-            self.slots = slots
+            setMemory(block, 0, width)
+            memory.Release(pointerCast<*void>(self.tags), tableBytes(self.width))
+            self.tags = pointerCast<*u8>(block)
+            self.spots = pointerCast<*u32>(self.tags + width)
+            self.pasts = self.tags + width * 5
+            setMemory(pointerCast<*void>(self.pasts), 0, width / 16)
         }
         self.room = room
         self.width = width
+        self.last = halfOf(u64.From(width - 16))
+        var at usize = 0
+        while at < self.count {
+            // SAFETY: bounds: every position below the count is alive.
+            unsafe { self.tie(*(self.homes + at) & 4294967295, halfOf(u64.From(at))) }
+            at += 1
+        }
     }
 
     fn drop(&self) void {
@@ -287,7 +332,8 @@ struct Map<K, V> {
             memory.Release(pointerCast<*void>(self.keys), self.room * sizeOf<K>())
             memory.Release(pointerCast<*void>(self.values), self.room * sizeOf<V>())
             memory.Release(pointerCast<*void>(self.words), self.room * sizeOf<u64>())
-            memory.Release(pointerCast<*void>(self.slots), self.width * sizeOf<u64>())
+            memory.Release(pointerCast<*void>(self.homes), self.room * sizeOf<u64>())
+            memory.Release(pointerCast<*void>(self.tags), tableBytes(self.width))
         }
     }
 }
@@ -309,17 +355,37 @@ fn noWord() u64 {
     18446744073709551615
 }
 
-// The bits of a slot that hold the hash. The others hold the position plus one.
-fn hashBits() u64 {
-    18446744069414584320
+fn halfOf(value u64) u32 {
+    const half = u32.From(value & 4294967295) else { return 0 }
+    half
 }
 
-fn position(entry u64) usize {
-    usize.From((entry & 4294967295) - 1)
+fn homeOf(slot usize, mark u64) u64 {
+    ((u64.From(slot) & 4294967295) << 32) | mark
 }
 
-fn home(entry u64, mask usize) usize {
-    usize.From(entry >> 32) & mask
+fn byteOf(value u64) u8 {
+    const byte = u8.From(value & 255) else { return 0 }
+    byte
+}
+
+// The tag of a slot whose key has this half of the hash. The lower bits give the group.
+fn tagOf(mark u64) u64 {
+    (mark >> 24) | 1
+}
+
+// The slot in a group that the lowest of these bits stands for.
+fn firstOf(slots u64) usize {
+    usize.From(bits.TrailingZeros(slots))
+}
+
+// A tag and a spot for each slot, and a count for each group.
+fn tableBytes(width usize) usize {
+    width * 5 + width / 16
+}
+
+fn roomOf(width usize) usize {
+    if width == 16 { 14 } else { width / 2 }
 }
 
 fn resized<T>(items *T, previous usize, room usize) *T {
@@ -341,10 +407,14 @@ fn New<K, V>($rule Keys<K>) Map<K, V> {
             keys = null<*K>()
             values = null<*V>()
             words = null<*u64>()
-            slots = null<*u64>()
+            homes = null<*u64>()
+            tags = null<*u8>()
+            spots = null<*u32>()
+            pasts = null<*u8>()
             count = 0
             room = 0
             width = 0
+            last = 0
             seed = newSeed()
             rule = rule
         }

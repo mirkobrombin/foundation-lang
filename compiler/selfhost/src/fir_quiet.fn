@@ -1,0 +1,266 @@
+package foundation.compiler
+
+/// Which functions can fail nowhere, themselves or through a call. No trace ever shows such a
+/// function, so it links no frame and its callers note no line for it.
+struct firQuieting {
+    noisy flagTable = newFlagTable()
+    // Pairs of a function and one that it calls.
+    calls wordTable = newWordTable()
+}
+
+fn firQuietArithmetic(&function firFunction, id u64, &operand semanticType) bool {
+    if operand.kind == .Raw || operand.kind == .RawConst || firFrameFreeFloating(&operand) {
+        return true
+    }
+    isSemanticInteger(&operand) && firExpressionProved(&function, id)
+}
+
+fn firQuietBinary(&function firFunction, id u64, item firBinaryExpression) bool {
+    var operand = cExpressionTypeAt(&function, item.left)
+    match item.operation {
+        Add: firQuietArithmetic(&function, id, &operand)
+        Subtract: firQuietArithmetic(&function, id, &operand)
+        Multiply: firQuietArithmetic(&function, id, &operand)
+        Divide: firQuietArithmetic(&function, id, &operand)
+        Remainder: firQuietArithmetic(&function, id, &operand)
+        ShiftLeft: firExpressionProved(&function, id)
+        ShiftRight: firExpressionProved(&function, id)
+        Equal: operand.kind == .StringValue || firFrameFreeComparison(&operand)
+        NotEqual: operand.kind == .StringValue || firFrameFreeComparison(&operand)
+        _: firFrameFreeComparison(&operand)
+    }
+}
+
+fn firQuietCall(
+    &program firProgram,
+    &function firFunction,
+    &found firQuieting,
+    from u64,
+    &call firCallExpression
+) bool {
+    var i u64 = 0
+    while i < call.argumentDrops.len() {
+        if firBoolAt(&call.argumentDrops, i) return false
+        i += 1
+    }
+    match call.kind {
+        Function: {
+            const target = call.function
+            if target == from || target >= program.functions.len() return false
+            if firFrameRuntimeLeaf(&program, target, "" + function.packageName) return true
+            discard found.calls.add(from)
+            discard found.calls.add(target)
+            true
+        }
+        Null: true
+        IsNull: true
+        SizeOf: true
+        AlignOf: true
+        NeedsDrop: true
+        OffsetOf: true
+        PointerCast: true
+        PointerAddress: true
+        PointerFromAddress: true
+        NumericConversion: true
+        _: firRawMemoryCall(call.kind)
+    }
+}
+
+/// A value that needs a drop stays where it is, or leaves for good.
+fn firQuietOwner(&function firFunction, value firExpressionValue) bool {
+    match value {
+        StringValue(_): true
+        Local(_): true
+        Read(_): true
+        Move(_): true
+        Field(_): true
+        FunctionValue(_): true
+        Closure(item): item.captures.len() == 0
+        Ownership(loan): firFramePlaceLoan(&function, loan)
+        Unary(item): match item.operation {
+            Dereference: firFrameLoanRead(&function, item.operand)
+            _: false
+        }
+        _: false
+    }
+}
+
+fn firQuietExpression(
+    &program firProgram,
+    &function firFunction,
+    &found firQuieting,
+    from u64,
+    id u64
+) bool {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard span
+    var held = type
+    if held.kind == .Never return false
+    if cTypeRequiresDrop(&program, &held) return firQuietOwner(&function, value)
+    match value {
+        Integer(_): true
+        Floating(_): true
+        Boolean(_): true
+        StringValue(_): true
+        Local(_): true
+        Read(_): true
+        Move(_): true
+        Field(_): true
+        RawPointer(_): true
+        Conditional(_): true
+        EnumValue(_): true
+        StructValue(_): true
+        ReplaceValue(_): true
+        FunctionValue(_): true
+        Closure(item): item.captures.len() == 0
+        Ownership(item): !firOwnershipOwn(item.operation)
+        Unary(item): match item.operation {
+            Not: true
+            BitwiseNot: true
+            Dereference: true
+            Negate: firFrameFreeFloating(&held) || firExpressionProved(&function, id)
+            _: false
+        }
+        Binary(item): firQuietBinary(&function, id, item)
+        Call(item): {
+            var call = item
+            firQuietCall(&program, &function, &found, from, &call)
+        }
+        _: false
+    }
+}
+
+fn firQuietStatement(&program firProgram, &function firFunction, id u64) bool {
+    match nativeStatementAt(&function, id) {
+        Variable(_): true
+        LetElse(_): true
+        Expression(_): true
+        Discard(_): true
+        IfValue(_): true
+        WhileValue(_): true
+        ScopedBlock(_): true
+        UnsafeValue(_): true
+        Assignment(item): {
+            var target = cExpressionTypeAt(&function, item.target)
+            match item.operation {
+                Assign: true
+                _: firFrameFreeFloating(&target) || firExpressionProved(&function, item.target)
+            }
+        }
+        ReturnValue(item): {
+            var end = item
+            firDropsNothing(&program, &function, &end.drops)
+        }
+        BreakValue(item): {
+            var end = item
+            firDropsNothing(&program, &function, &end.drops)
+        }
+        ContinueValue(item): {
+            var end = item
+            firDropsNothing(&program, &function, &end.drops)
+        }
+        _: false
+    }
+}
+
+fn firQuietBody(
+    &program firProgram,
+    &function firFunction,
+    &found firQuieting,
+    from u64
+) bool {
+    if from == program.main || !function.hasBody || function.typeParameterCount != 0 ||
+        function.taskFunction || function.blocking || function.callback || function.closure ||
+        function.diverges || function.variadic || function.actionFunction ||
+        function.sharedExport || function.sessionDefinition ||
+        firSynthetic(&function) || !firHasEntryBlock(&function) return false
+    if optionStringPresent(copyFirStringOption(function.testName)) ||
+        optionStringPresent(copyFirStringOption(function.cSymbol)) return false
+    var i u64 = 0
+    while i < function.locals.len() {
+        if cLocalAt(&function, i).captured return false
+        i += 1
+    }
+    i = 0
+    while i < function.blocks.len() {
+        var block = cBlockAt(&function, i)
+        if !firDropsNothing(&program, &function, &block.drops) return false
+        i += 1
+    }
+    i = 0
+    while i < function.statements.len() {
+        if !firQuietStatement(&program, &function, i) return false
+        i += 1
+    }
+    i = 0
+    while i < function.expressions.len() {
+        if !firQuietExpression(&program, &function, &found, from, i) return false
+        i += 1
+    }
+    true
+}
+
+/// Note the functions that cannot fail. A function that calls itself, also through others, can
+/// run out of stack, so it is not one of them.
+fn firNoteQuiet(&program firProgram) void {
+    var found = firQuieting {}
+    const count = program.functions.len()
+    var i u64 = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        const quiet = firQuietBody(&program, &function, &found, i)
+        discard found.noisy.add(!quiet)
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    // A function is quiet once all that it calls is known to be.
+    var waiting = zeroWords(count)
+    i = 0
+    while i < found.calls.len() {
+        const from = found.calls.at(i)
+        waiting.set(from, waiting.at(from) + 1)
+        i += 2
+    }
+    var quiet = flagTable { words = zeroWords(count) }
+    var changed = true
+    while changed {
+        changed = false
+        i = 0
+        while i < count {
+            if !quiet.at(i) && !found.noisy.at(i) && waiting.at(i) == 0 {
+                quiet.set(i, true)
+                changed = true
+            }
+            i += 1
+        }
+        i = 0
+        while i < count {
+            waiting.set(i, 0)
+            i += 1
+        }
+        i = 0
+        while i < found.calls.len() {
+            const from = found.calls.at(i)
+            if !quiet.at(found.calls.at(i + 1)) { waiting.set(from, waiting.at(from) + 1) }
+            i += 2
+        }
+    }
+    i = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        function.quiet = quiet.at(i)
+        program.functions.restore(i, $function)
+        i += 1
+    }
+}
+
+fn firQuiet(&program firProgram, id u64) bool {
+    if id >= program.functions.len() return false
+    const taken = program.functions.take(id) else { return false }
+    var function = taken
+    const quiet = function.quiet
+    program.functions.restore(id, $function)
+    quiet
+}

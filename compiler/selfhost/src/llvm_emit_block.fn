@@ -1,0 +1,121 @@
+package foundation.compiler
+
+import std.text
+
+/// Whether a module takes blocks from the cache of the thread by itself. The runtime of the program
+/// has to be the one that this compiler knows, inside the same image.
+fn llvmKeepsBlocks(
+    &program firProgram,
+    target llvmEmissionTarget,
+    library bool,
+    incremental bool
+) bool {
+    target.shortByteOperations && !target.sharedRuntime && !target.externalFrameCalls &&
+        !target.freestanding && !library && !incremental && program.pointerBits == 64
+}
+
+/// The bytes of the largest block that the cache keeps. Its shelves hold 24 bytes, and 16 more each.
+fn llvmLargestBlock() String { "1032" }
+
+/// Declare the start of the cache: 64 shelves with their last block, the place behind the stack of
+/// the others and the end of that, and the numbers of blocks taken and released.
+fn llvmEmitBlockCache(&builder text.Builder) void {
+    llvmWrite(&builder, "%fdn.block.shelf = type { ptr, ptr, ptr }\n" +
+        "%fdn.block.cache = type { [64 x %fdn.block.shelf], i64, i64 }\n" +
+        "@fdn_cached_memory = external hidden thread_local(localexec) global %fdn.block.cache\n\n")
+}
+
+/// The code that finds the shelf for a size, after a test that there is one.
+fn llvmBlockShelf() String {
+    "  %fits = icmp ule i64 %size, " + llvmLargestBlock() + "\n" +
+        "  br i1 %fits, label %small, label %large\n" +
+        "small:\n" +
+        "  %least = icmp ult i64 %size, 25\n" +
+        "  %more = sub i64 %size, 9\n" +
+        "  %step = lshr i64 %more, 4\n" +
+        "  %class = select i1 %least, i64 0, i64 %step\n" +
+        "  %shelf = getelementptr inbounds [64 x %fdn.block.shelf], ptr @fdn_cached_memory, " +
+        "i64 0, i64 %class\n" +
+        "  %place = getelementptr inbounds i8, ptr %shelf, i64 8\n"
+}
+
+/// Take a released block of the size, or ask the runtime for one.
+fn llvmEmitBlockTake(&module llvmModuleEmission) void {
+    llvmRequireExternal(&module, "llvm.expect.i1", "i1 @llvm.expect.i1(i1, i1)")
+    llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(i64)")
+    llvmWrite(&module.functions, "define internal ptr @fdn.block.take(i64 %size) inlinehint {\n" +
+        "entry:\n" + llvmBlockShelf() +
+        "  %block = load ptr, ptr %shelf, align 8\n" +
+        "  %none = icmp eq ptr %block, null\n" +
+        "  %rare = call i1 @llvm.expect.i1(i1 %none, i1 false)\n" +
+        "  br i1 %rare, label %large, label %found\n" +
+        "found:\n" +
+        "  %top = load ptr, ptr %place, align 8\n" +
+        "  %below = getelementptr inbounds i8, ptr %top, i64 -8\n" +
+        "  %last = load ptr, ptr %below, align 8\n" +
+        "  store ptr %last, ptr %shelf, align 8\n" +
+        "  store ptr %below, ptr %place, align 8\n" +
+        "  %count = getelementptr inbounds %fdn.block.cache, ptr @fdn_cached_memory, " +
+        "i64 0, i32 1\n" +
+        "  %taken = load atomic i64, ptr %count monotonic, align 8\n" +
+        "  %next = add i64 %taken, 1\n" +
+        "  store atomic i64 %next, ptr %count monotonic, align 8\n" +
+        "  %mark = getelementptr inbounds i8, ptr %block, i64 8\n" +
+        "  store i64 0, ptr %mark, align 8\n" +
+        "  ret ptr %block\n" +
+        "large:\n" +
+        "  %fresh = call ptr @fdn_alloc(i64 %size)\n" +
+        "  ret ptr %fresh\n" +
+        "}\n\n")
+}
+
+/// Put a block back on its shelf. The runtime takes over where the shelf is full and where something
+/// is wrong with the block.
+fn llvmEmitBlockGive(&module llvmModuleEmission) void {
+    llvmRequireExternal(&module, "llvm.expect.i1", "i1 @llvm.expect.i1(i1, i1)")
+    llvmRequireExternal(&module, "foundation_runtime_memory_release",
+        "void @foundation_runtime_memory_release(ptr, i64)")
+    llvmWrite(&module.functions, "define internal void @fdn.block.give(ptr %block, i64 %size) " +
+        "inlinehint {\n" +
+        "entry:\n" + llvmBlockShelf() +
+        "  %address = ptrtoint ptr %block to i64\n" +
+        "  %mark = xor i64 %address, -1\n" +
+        "  %second = getelementptr inbounds i8, ptr %block, i64 8\n" +
+        "  %held = load i64, ptr %second, align 8\n" +
+        "  %twice = icmp eq i64 %held, %mark\n" +
+        "  %top = load ptr, ptr %place, align 8\n" +
+        "  %behind = getelementptr inbounds i8, ptr %shelf, i64 16\n" +
+        "  %end = load ptr, ptr %behind, align 8\n" +
+        "  %full = icmp eq ptr %top, %end\n" +
+        "  %count = getelementptr inbounds %fdn.block.cache, ptr @fdn_cached_memory, " +
+        "i64 0, i32 2\n" +
+        "  %released = load atomic i64, ptr %count monotonic, align 8\n" +
+        "  %other = getelementptr inbounds %fdn.block.cache, ptr @fdn_cached_memory, " +
+        "i64 0, i32 1\n" +
+        "  %taken = load atomic i64, ptr %other monotonic, align 8\n" +
+        "  %equal = icmp eq i64 %released, %taken\n" +
+        "  %either = or i1 %twice, %full\n" +
+        "  %any = or i1 %either, %equal\n" +
+        "  %rare = call i1 @llvm.expect.i1(i1 %any, i1 false)\n" +
+        "  br i1 %rare, label %large, label %free\n" +
+        "free:\n" +
+        "  %next = add i64 %released, 1\n" +
+        "  store atomic i64 %next, ptr %count release, align 8\n" +
+        "  store i64 %mark, ptr %second, align 8\n" +
+        "  %last = load ptr, ptr %shelf, align 8\n" +
+        "  store ptr %last, ptr %top, align 8\n" +
+        "  store ptr %block, ptr %shelf, align 8\n" +
+        "  %above = getelementptr inbounds i8, ptr %top, i64 8\n" +
+        "  store ptr %above, ptr %place, align 8\n" +
+        "  ret void\n" +
+        "large:\n" +
+        "  call void @foundation_runtime_memory_release(ptr %block, i64 %size)\n" +
+        "  ret void\n" +
+        "}\n\n")
+}
+
+/// Write the functions of the cache that the module calls.
+fn llvmEmitBlockFunctions(&module llvmModuleEmission) void {
+    if module.takesBlocks { llvmEmitBlockTake(&module) }
+    if module.givesBlocks { llvmEmitBlockGive(&module) }
+}

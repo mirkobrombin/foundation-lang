@@ -1,0 +1,691 @@
+package foundation.compiler
+
+/// A loop around a short one in which every round waits for the one before, like a sum of floats
+/// that takes its last result up again. A processor runs such a loop far below what it could do,
+/// so two rounds of the outer loop fit where one did. They run at the same time, a round of the
+/// inner loop for one after a round for the other. When one of them ends the other goes on alone,
+/// and what the outer loop does with the results keeps its order.
+struct irPairing {
+    outer u64
+    inner u64
+    latch u64
+    // The blocks in front of the inner loop, its own, and those behind it.
+    before wordTable = newWordTable()
+    inside wordTable = newWordTable()
+    behind wordTable = newWordTable()
+    // Where the inner loop leads to.
+    exits wordTable = newWordTable()
+    // One for a register that a round sets in front of the inner loop or in it.
+    made wordTable
+    // One for a register that the next round starts with, and the instructions that set them.
+    next wordTable
+    steps wordTable = newWordTable()
+}
+
+fn irHolds(&table wordTable, value u64) bool {
+    var i u64 = 0
+    while i < table.len() {
+        if table.at(i) == value return true
+        i += 1
+    }
+    false
+}
+
+/// Whether an instruction only puts something into a register, so that a round can run early.
+fn irOnlyComputes(instruction irInstruction) bool {
+    if instruction.trap != 0 || instruction.memory || instruction.frame return false
+    match instruction.operation {
+        Empty: true
+        Copy: true
+        Extend: true
+        Add: true
+        Subtract: true
+        Multiply: true
+        And: true
+        Or: true
+        Xor: true
+        ShiftLeft: true
+        ShiftRight: true
+        Negate: true
+        Not: true
+        Divide: instruction.real
+        Least: true
+        Most: true
+        Convert: true
+        Resize: true
+        Root: true
+        Magnitude: true
+        Floor: true
+        Ceiling: true
+        Truncate: true
+        Set: true
+        Choose: true
+        Bits: instruction.condition != 3
+        _: false
+    }
+}
+
+/// How long a processor takes for the result, in steps.
+fn irDelay(instruction irInstruction) u64 {
+    match instruction.operation {
+        Empty: 0
+        Copy: 0
+        Multiply: if instruction.real { 4 } else { 3 }
+        Divide: 13
+        Root: 18
+        Convert: 4
+        Floor: 8
+        Ceiling: 8
+        Truncate: 8
+        _: if instruction.real { 3 } else { 1 }
+    }
+}
+
+/// Whether the rounds of the inner loop wait for each other much longer than they work: three
+/// times as long as a processor takes for the instructions, six of them in a step.
+fn irRoundsWait(&unit irUnit, &pairing irPairing) bool {
+    var ready = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var size u64 = 0
+    var first u64 = 0
+    var last u64 = 0
+    var round u64 = 0
+    while round < 3 {
+        first = last
+        size = 0
+        var i u64 = 0
+        while i < pairing.inside.len() {
+            const block = irReadBlock(&unit, pairing.inside.at(i))
+            i += 1
+            var at = block.start
+            while at < block.end {
+                const item = irReadInstruction(&unit, at)
+                irOperandsAt(&unit, at, &operands)
+                at += 1
+                if match item.operation { Empty: true Jump: true _: false } continue
+                size += 1
+                var start u64 = 0
+                var k u64 = 0
+                while k < operands.len() {
+                    const other = ready.at(operands.at(k))
+                    if other > start { start = other }
+                    k += 1
+                }
+                if item.target == 0 continue
+                const done = start + irDelay(item)
+                ready.set(item.target, done)
+                if done > last { last = done }
+            }
+        }
+        round += 1
+    }
+    size <= 24 && (last - first) * 2 >= size
+}
+
+/// Sort the blocks of both loops, and check that each part is entered at its start only.
+fn irFindPairParts(&unit irUnit, &pairing irPairing) bool {
+    const head = unit.heads.at(pairing.outer - 1)
+    const start = unit.heads.at(pairing.inner - 1)
+    var id = head
+    while true {
+        const block = irReadBlock(&unit, id)
+        if block.loop != pairing.outer || block.cold || pairing.before.len() == 4 return false
+        discard pairing.before.add(id)
+        const taken = irSuccessor(&unit, block, 0) else { return false }
+        const other = irSuccessor(&unit, block, 1) else { taken }
+        if taken == start || other == start break
+        if taken != other || irHolds(&pairing.before, taken) return false
+        id = taken
+    }
+    var i u64 = 0
+    while i < unit.order.len() {
+        const found = unit.order.at(i)
+        const block = irReadBlock(&unit, found)
+        i += 1
+        if block.loop == pairing.inner {
+            if block.cold return false
+            discard pairing.inside.add(found)
+        }
+        if block.loop == pairing.outer && !irHolds(&pairing.before, found) {
+            discard pairing.behind.add(found)
+        }
+    }
+    if pairing.inside.len() > 8 || pairing.behind.len() > 8 return false
+    const entry = irLoopAt(&unit, pairing.outer).before
+    pairing.latch = unit.blocks.len()
+    i = 0
+    while i < unit.order.len() {
+        const from = unit.order.at(i)
+        const block = irReadBlock(&unit, from)
+        i += 1
+        const loop = block.loop
+        const early = irHolds(&pairing.before, from)
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            const goal = irReadBlock(&unit, next).loop
+            if next == head {
+                if from == entry continue
+                if loop != pairing.outer || early || pairing.latch < unit.blocks.len() {
+                    return false
+                }
+                pairing.latch = from
+                continue
+            }
+            if next == start {
+                if loop != pairing.inner && !early return false
+                continue
+            }
+            if goal == pairing.inner && loop != pairing.inner return false
+            if irHolds(&pairing.before, next) && !early return false
+            if irHolds(&pairing.behind, next) && loop != pairing.outer && loop != pairing.inner {
+                return false
+            }
+            if loop != pairing.inner || goal == pairing.inner continue
+            if !irHolds(&pairing.behind, next) return false
+            if !irHolds(&pairing.exits, next) { discard pairing.exits.add(next) }
+        }
+    }
+    const behind = irLoopAt(&unit, pairing.inner).after
+    pairing.latch < unit.blocks.len() && irHolds(&pairing.behind, behind) &&
+        pairing.exits.len() != 0 && pairing.exits.len() <= 2
+}
+
+/// Whether the parts in front of the inner loop and in it only compute, and those behind it can
+/// stand there again. Note what the first ones set.
+fn irFindPairWork(&unit irUnit, &pairing irPairing) bool {
+    var part u64 = 0
+    var size u64 = 0
+    while part < 3 {
+        const count = if part == 0 { pairing.before.len() } else {
+            if part == 1 { pairing.inside.len() } else { pairing.behind.len() }
+        }
+        var i u64 = 0
+        while i < count {
+            const id = if part == 0 { pairing.before.at(i) } else {
+                if part == 1 { pairing.inside.at(i) } else { pairing.behind.at(i) }
+            }
+            const block = irReadBlock(&unit, id)
+            i += 1
+            var at = block.start
+            while at < block.end {
+                const item = irReadInstruction(&unit, at)
+                at += 1
+                const leads = match item.operation {
+                    Jump: true
+                    Branch: !item.memory
+                    _: false
+                }
+                if part == 2 {
+                    if !irRepeats(item) return false
+                    size += 1
+                    continue
+                }
+                if !leads && !irOnlyComputes(item) return false
+                if item.target != 0 { pairing.made.set(item.target, 1) }
+            }
+        }
+        part += 1
+    }
+    size <= 24
+}
+
+/// Find how the outer loop gets from one round to the next without the results of the inner one.
+fn irFindPairSteps(&unit irUnit, &pairing irPairing) bool {
+    var writes = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < pairing.behind.len() {
+        const block = irReadBlock(&unit, pairing.behind.at(i))
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const target = unit.instructions.target(at)
+            at += 1
+            if target != 0 { writes.set(target, writes.at(target) + 1) }
+        }
+    }
+    const last = irReadBlock(&unit, pairing.latch)
+    const test = irReadInstruction(&unit, last.end - 1)
+    if !match test.operation { Branch: true _: false } || test.memory ||
+        test.taken == test.other return false
+    var part u64 = 0
+    while part < 3 {
+        const count = if part == 0 { pairing.before.len() } else {
+            if part == 1 { pairing.inside.len() } else { 1 }
+        }
+        i = 0
+        while i < count {
+            const id = if part == 0 { pairing.before.at(i) } else {
+                if part == 1 { pairing.inside.at(i) } else { pairing.latch }
+            }
+            const block = irReadBlock(&unit, id)
+            i += 1
+            var at = if part == 2 { block.end - 1 } else { block.start }
+            while at < block.end {
+                irOperandsAt(&unit, at, &operands)
+                at += 1
+                var k u64 = 0
+                while k < operands.len() {
+                    const register = operands.at(k)
+                    k += 1
+                    if writes.at(register) != 0 { pairing.next.set(register, 1) }
+                    if part == 2 && pairing.made.at(register) != 0 return false
+                }
+            }
+        }
+        part += 1
+    }
+    var found u64 = 0
+    var at = last.end - 1
+    while at > last.start {
+        at -= 1
+        const item = irReadInstruction(&unit, at)
+        if item.target == 0 || pairing.next.at(item.target) == 0 continue
+        if !irOnlyComputes(item) || pairing.made.at(item.target) != 0 return false
+        found += 1
+        discard pairing.steps.add(at)
+        irOperandsAt(&unit, at, &operands)
+        var k u64 = 0
+        while k < operands.len() {
+            const register = operands.at(k)
+            k += 1
+            if pairing.made.at(register) != 0 return false
+            if writes.at(register) != 0 { pairing.next.set(register, 1) }
+        }
+    }
+    // Each of them has one new value, and that comes from the last block.
+    var wanted u64 = 0
+    i = 1
+    while i < pairing.next.len() {
+        if pairing.next.at(i) != 0 {
+            wanted += 1
+            if writes.at(i) != 1 return false
+        }
+        i += 1
+    }
+    wanted == found && found <= 6
+}
+
+/// Whether nothing that a round sets for itself is wanted by another one or behind the loops, and
+/// the registers of two rounds fit.
+fn irPairFits(&unit irUnit, &pairing irPairing) bool {
+    var live = irComputeLiveness(&unit)
+    var registers = newWordTable()
+    irListLive(&live, unit.heads.at(pairing.outer - 1), true, &registers)
+    var i u64 = 0
+    while i < registers.len() {
+        if pairing.made.at(registers.at(i)) != 0 return false
+        i += 1
+    }
+    i = 0
+    while i < pairing.behind.len() {
+        const block = irReadBlock(&unit, pairing.behind.at(i))
+        i += 1
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            if irReadBlock(&unit, next).loop == pairing.outer continue
+            irListLive(&live, next, true, &registers)
+            var k u64 = 0
+            while k < registers.len() {
+                if pairing.made.at(registers.at(k)) != 0 return false
+                k += 1
+            }
+        }
+    }
+    irListLive(&live, unit.heads.at(pairing.inner - 1), true, &registers)
+    var floats u64 = 0
+    var words u64 = 0
+    i = 0
+    while i < registers.len() {
+        const register = registers.at(i)
+        i += 1
+        const twice = pairing.made.at(register) != 0 || pairing.next.at(register) != 0
+        const count u64 = if twice { 2 } else { 1 }
+        if unit.isReal(register) { floats += count } else { words += count }
+    }
+    floats <= 11 && words <= 10
+}
+
+fn irFindPairing(&unit irUnit, inner u64) Option<irPairing> {
+    const outer = irLoopAt(&unit, inner).parent
+    if outer == 0 || !irHasEntry(&unit, inner) || irHasInner(&unit, inner) ||
+        !irHasEntry(&unit, outer) return .None
+    var i u64 = 1
+    while i <= unit.loops.len() {
+        if i != inner && irLoopAt(&unit, i).parent == outer return .None
+        i += 1
+    }
+    var pairing = irPairing {
+        outer = outer
+        inner = inner
+        latch = 0
+        made = zeroWords(unit.registers + 1)
+        next = zeroWords(unit.registers + 1)
+    }
+    if !irFindPairParts(&unit, &pairing) || !irFindPairWork(&unit, &pairing) ||
+        !irRoundsWait(&unit, &pairing) || !irFindPairSteps(&unit, &pairing) ||
+        !irPairFits(&unit, &pairing) return .None
+    .Some($pairing)
+}
+
+/// Give the registers of a round new names, those that the next one starts with too if asked.
+fn irNamePair(&unit irUnit, &pairing irPairing, &named wordTable, next bool) wordTable {
+    var names = zeroWords(pairing.made.len())
+    var i u64 = 1
+    while i < pairing.made.len() {
+        if pairing.made.at(i) != 0 || next && pairing.next.at(i) != 0 {
+            const renewed = irCloneRegister(&unit, i, &named)
+            names.set(i, renewed + 1)
+        }
+        i += 1
+    }
+    names
+}
+
+/// Make place for copies of blocks, which run as often as the share says.
+fn irReserveCopies(
+    &unit irUnit,
+    &source wordTable,
+    loop u64,
+    share u64,
+    &added wordTable
+) wordTable {
+    var copies = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < source.len() {
+        const id = source.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        block.loop = loop
+        const weight = block.weight / share
+        block.weight = if weight == 0 { 1 } else { weight }
+        const copy = unit.blocks.add(block)
+        copies.set(id, copy + 1)
+        discard added.add(copy)
+    }
+    copies
+}
+
+/// Write the copies of blocks with other registers and other ways.
+fn irWriteCopies(
+    &unit irUnit,
+    &source wordTable,
+    &copies wordTable,
+    &names wordTable,
+    &ways wordTable
+) void {
+    var i u64 = 0
+    while i < source.len() {
+        const id = source.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        const copy = irRenewed(&copies, id)
+        var renewed = irReadBlock(&unit, copy)
+        renewed.start = unit.instructions.len()
+        var at = block.start
+        while at < block.end {
+            var item = irReadInstruction(&unit, at)
+            at += 1
+            item.left = irRenewed(&names, item.left)
+            item.right = irRenewed(&names, item.right)
+            item.index = irRenewed(&names, item.index)
+            item.target = irRenewed(&names, item.target)
+            item.taken = irRenewed(&ways, item.taken)
+            item.other = irRenewed(&ways, item.other)
+            discard unit.instructions.add(item)
+        }
+        renewed.end = unit.instructions.len()
+        unit.blocks.set(copy, renewed)
+    }
+}
+
+/// Add a block that puts the values of the second round where the loop has them, and goes on there.
+fn irAddReturn(
+    &unit irUnit,
+    &pairing irPairing,
+    &names wordTable,
+    &wanted wordTable,
+    goal u64,
+    model irBlock,
+    &added wordTable
+) u64 {
+    const start = unit.instructions.len()
+    var i u64 = 0
+    while i < wanted.len() {
+        const register = wanted.at(i)
+        i += 1
+        if pairing.made.at(register) == 0 continue
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = register
+            left = irRenewed(&names, register)
+        })
+    }
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = goal })
+    const id = irAddBlock(&unit, start, model, false)
+    discard added.add(id)
+    id
+}
+
+/// Add a block that only leads somewhere else, where a loop keeps what it needs once.
+fn irAddWay(&unit irUnit, goal u64, model irBlock, &added wordTable) u64 {
+    var kept = model
+    kept.kept = true
+    const start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = goal })
+    const id = irAddBlock(&unit, start, kept, false)
+    discard added.add(id)
+    id
+}
+
+/// Let what a block does at its end lead to other places.
+fn irTurnWays(&unit irUnit, id u64, &ways wordTable) void {
+    const block = irReadBlock(&unit, id)
+    if block.end == block.start return
+    var last = irReadInstruction(&unit, block.end - 1)
+    if !match last.operation { Jump: true Branch: true _: false } return
+    last.taken = irRenewed(&ways, last.taken)
+    if match last.operation { Branch: true _: false } { last.other = irRenewed(&ways, last.other) }
+    unit.instructions.set(block.end - 1, last)
+}
+
+fn irWritePair(&unit irUnit, &pairing irPairing) void {
+    var live = irComputeLiveness(&unit)
+    const around = pairing.outer
+    const outer = irLoopAt(&unit, around)
+    const edges = irLoopAt(&unit, pairing.inner)
+    const head = unit.heads.at(pairing.outer - 1)
+    const start = unit.heads.at(pairing.inner - 1)
+    var model = irReadBlock(&unit, head)
+    model.kept = false
+    model.aside = false
+    var named = irFindNamed(&unit)
+    var one = irNamePair(&unit, &pairing, &named, false)
+    var two = irNamePair(&unit, &pairing, &named, true)
+    var added = newWordTable()
+    // Whether there is another round, with what it starts with.
+    const first = unit.instructions.len()
+    var i = pairing.steps.len()
+    var stepped = zeroWords(pairing.made.len())
+    while i > 0 {
+        i -= 1
+        var item = irReadInstruction(&unit, pairing.steps.at(i))
+        item.left = irRenewed(&stepped, item.left)
+        item.right = irRenewed(&stepped, item.right)
+        item.index = irRenewed(&stepped, item.index)
+        const target = item.target
+        const renewed = irRenewed(&two, target)
+        item.target = renewed
+        stepped.set(target, renewed + 1)
+        discard unit.instructions.add(item)
+    }
+    const latch = irReadBlock(&unit, pairing.latch)
+    var test = irReadInstruction(&unit, latch.end - 1)
+    test.left = irRenewed(&stepped, test.left)
+    test.right = irRenewed(&stepped, test.right)
+    const choice = unit.instructions.add(test)
+    const choose = irAddBlock(&unit, first, model, false)
+    discard added.add(choose)
+    // The way into the pair, for the first round and for the second one.
+    var early = irReserveCopies(&unit, &pairing.before, around, 1, &added)
+    var late = irReserveCopies(&unit, &pairing.before, around, 1, &added)
+    const pair = unit.loops.add(irLoopEdges { parent = pairing.outer before = 0 after = 0 }) + 1
+    var left = irReserveCopies(&unit, &pairing.inside, pair, 2, &added)
+    var right = irReserveCopies(&unit, &pairing.inside, pair, 2, &added)
+    discard unit.heads.add(irRenewed(&left, start))
+    const enter = irAddWay(&unit, irRenewed(&left, start), model, &added)
+    var ways = zeroWords(unit.blocks.len())
+    i = 0
+    while i < pairing.before.len() {
+        const block = irReadBlock(&unit, pairing.before.at(i))
+        i += 1
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            // Whatever does not lead to the inner loop is left to the round alone.
+            ways.set(next, head + 1)
+        }
+    }
+    i = 1
+    while i < pairing.before.len() {
+        const id = pairing.before.at(i)
+        ways.set(id, early.at(id))
+        i += 1
+    }
+    ways.set(start, irRenewed(&late, head) + 1)
+    irWriteCopies(&unit, &pairing.before, &early, &one, &ways)
+    i = 1
+    while i < pairing.before.len() {
+        const id = pairing.before.at(i)
+        ways.set(id, late.at(id))
+        i += 1
+    }
+    ways.set(start, enter + 1)
+    irWriteCopies(&unit, &pairing.before, &late, &two, &ways)
+    irLinkTest(&unit, choice, if test.taken == head { irRenewed(&early, head) } else { head },
+        if test.taken == head { head } else { irRenewed(&early, head) })
+    // The inner loop as it was gets one way in and ways out of its own.
+    const plain = irAddWay(&unit, start, model, &added)
+    var wanted = newWordTable()
+    irListLive(&live, start, true, &wanted)
+    const back = irAddReturn(&unit, &pairing, &two, &wanted, plain, model, &added)
+    var ends = irReserveCopies(&unit, &pairing.behind, around, 2, &added)
+    var turns = irWaysOf(&unit, &pairing.behind, &ends)
+    turns.set(head, back + 1)
+    irWriteCopies(&unit, &pairing.behind, &ends, &one, &turns)
+    var here = irWaysOf(&unit, &pairing.inside, &left)
+    var there = irWaysOf(&unit, &pairing.inside, &right)
+    here.set(start, irRenewed(&right, start) + 1)
+    there.set(start, irRenewed(&left, start) + 1)
+    var leave = zeroWords(unit.blocks.len())
+    var exits = newWordTable()
+    i = 0
+    while i < pairing.exits.len() {
+        const exit = pairing.exits.at(i)
+        i += 1
+        here.set(exit, ends.at(exit))
+        // The second round has ended. The first one goes on alone, and then its results come first.
+        const alone = unit.loops.add(irLoopEdges { parent = pairing.outer before = 0 after = 0 }) +
+            1
+        var rest = irReserveCopies(&unit, &pairing.inside, alone, 8, &added)
+        const again = irRenewed(&rest, start)
+        discard unit.heads.add(again)
+        const entry = irAddWay(&unit, again, model, &added)
+        there.set(exit, entry + 1)
+        var last = irReserveCopies(&unit, &pairing.behind, around, 4, &added)
+        unit.loops.set(alone - 1, irLoopEdges {
+            parent = pairing.outer
+            before = entry
+            after = irRenewed(&last, edges.after)
+        })
+        irListLive(&live, exit, true, &wanted)
+        const ended = irAddReturn(&unit, &pairing, &two, &wanted, exit, model, &added)
+        var final = irWaysOf(&unit, &pairing.behind, &last)
+        final.set(head, ended + 1)
+        irWriteCopies(&unit, &pairing.behind, &last, &one, &final)
+        var going = irWaysOf(&unit, &pairing.inside, &rest)
+        var k u64 = 0
+        while k < pairing.exits.len() {
+            const other = pairing.exits.at(k)
+            going.set(other, last.at(other))
+            k += 1
+        }
+        irWriteCopies(&unit, &pairing.inside, &rest, &one, &going)
+        const apart = irAddWay(&unit, exit, model, &exits)
+        leave.set(exit, apart + 1)
+    }
+    irWriteCopies(&unit, &pairing.inside, &left, &one, &here)
+    irWriteCopies(&unit, &pairing.inside, &right, &two, &there)
+    unit.loops.set(pair - 1, irLoopEdges {
+        parent = pairing.outer
+        before = enter
+        after = irRenewed(&ends, edges.after)
+    })
+    irLeavePair(&unit, &pairing, plain, &leave)
+    var way = zeroWords(unit.blocks.len())
+    way.set(head, choose + 1)
+    irTurnWays(&unit, outer.before, &way)
+    irTurnWays(&unit, pairing.latch, &way)
+    unit.heads.set(pairing.outer - 1, choose)
+    unit.loops.set(pairing.inner - 1, irLoopEdges {
+        parent = edges.parent
+        before = plain
+        after = irRenewed(&leave, edges.after)
+    })
+    irInsertBlocks(&unit, outer.before, &added)
+    irInsertBlocks(&unit, pairing.inside.at(pairing.inside.len() - 1), &exits)
+}
+
+/// The ways between blocks that have copies.
+fn irWaysOf(&unit irUnit, &source wordTable, &copies wordTable) wordTable {
+    var ways = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < source.len() {
+        const id = source.at(i)
+        ways.set(id, copies.at(id))
+        i += 1
+    }
+    ways
+}
+
+/// The loop as it was only runs for what is left. Let it start and end in blocks of its own.
+fn irLeavePair(&unit irUnit, &pairing irPairing, plain u64, &leave wordTable) void {
+    const start = unit.heads.at(pairing.inner - 1)
+    var enter = zeroWords(unit.blocks.len())
+    enter.set(start, plain + 1)
+    irTurnWays(&unit, pairing.before.at(pairing.before.len() - 1), &enter)
+    var i u64 = 0
+    while i < pairing.inside.len() {
+        const id = pairing.inside.at(i)
+        i += 1
+        irTurnWays(&unit, id, &leave)
+        var block = irReadBlock(&unit, id)
+        const weight = block.weight / 8
+        block.weight = if weight == 0 { 1 } else { weight }
+        unit.blocks.set(id, block)
+    }
+}
+
+/// Run two rounds of a loop at the same time where the rounds of the loop in it wait for each other.
+/// Return whether there was one.
+fn irPairRounds(&unit irUnit) bool {
+    // The parts of a task continue in the middle of a loop.
+    if unit.resident || unit.resumes.len() != 0 || unit.registers > 4000 return false
+    var changed = false
+    const count = unit.loops.len()
+    var loop u64 = 1
+    while loop <= count {
+        const id = loop
+        loop += 1
+        const taken = irFindPairing(&unit, id) else { continue }
+        var found = $taken
+        irWritePair(&unit, &found)
+        changed = true
+    }
+    changed
+}

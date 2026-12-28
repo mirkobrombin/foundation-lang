@@ -301,6 +301,17 @@ fn irNoteSteady(&unit irUnit, from u64) void {
 
 /// Another register for the same kind of value.
 fn irRenewRegister(&unit irUnit, register u64, &named wordTable, round u64) u64 {
+    const renewed = irCloneRegister(&unit, register, &named)
+    if named.at(register) != 0 {
+        discard unit.steady.add(renewed)
+        discard unit.steady.add(0)
+        discard unit.steady.add(round)
+    }
+    renewed
+}
+
+/// Another register for the same kind of value, which a debugger shows under the same name.
+fn irCloneRegister(&unit irUnit, register u64, &named wordTable) u64 {
     const renewed = irNewRegister(&unit)
     if unit.isReal(register) { unit.markReal(renewed) }
     if unit.isPack(register) { unit.markPack(renewed) }
@@ -310,9 +321,6 @@ fn irRenewRegister(&unit irUnit, register u64, &named wordTable, round u64) u64 
     if name != 0 {
         discard unit.splits.add(renewed)
         discard unit.splits.add(name)
-        discard unit.steady.add(renewed)
-        discard unit.steady.add(0)
-        discard unit.steady.add(round)
     }
     renewed
 }

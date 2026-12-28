@@ -425,6 +425,12 @@ fn llvmAllocateBytes(
 ) String {
     const word = llvmSizeType(&program)
     const result = llvmNextTemporary(&state)
+    if alignment == 0 && module.keepsBlocks {
+        module.takesBlocks = true
+        llvmInstruction(&builder, &state, result + " = call ptr @fdn.block.take(" + word + " " +
+            size + ")")
+        return result
+    }
     if alignment == 0 {
         llvmRequireExternal(&module, "fdn_alloc", "ptr @fdn_alloc(" + word + ")")
         llvmInstruction(&builder, &state, result + " = call ptr @fdn_alloc(" + word + " " +

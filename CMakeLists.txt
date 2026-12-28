@@ -3582,6 +3582,15 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-loop-steps.cmake
         )
         add_test(
+            NAME compiler.run.copied-loops
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/panic/copied-loops.fn
+                -DBACKENDS=c,llvm,forge
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/copied-loops-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-copied-loops.cmake
+        )
+        add_test(
             NAME compiler.run.slow-calls
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
@@ -9096,7 +9105,7 @@ if(BUILD_TESTING)
             accept/sequence-temporaries accept/text-parts
             accept/function-options accept/raw-nodes accept/unicode
             accept/loop-jumps accept/float-loops accept/index-checks
-            accept/large-divisors accept/short-if-tail accept/wide-loops accept/word-loops accept/array-limits accept/counted-loops accept/text-lengths accept/falling-index accept/float-pairs accept/float-operands accept/own-options accept/frame-calls accept/compound-self
+            accept/large-divisors accept/short-if-tail accept/wide-loops accept/word-loops accept/narrow-loops accept/short-rounds accept/shared-values accept/paired-rounds accept/known-choices accept/array-limits accept/counted-loops accept/text-lengths accept/falling-index accept/float-pairs accept/float-operands accept/own-options accept/frame-calls accept/compound-self
             accept/captured-payload accept/captured-names accept/select-without-delay accept/range selfhost/once-closure selfhost/temporary-places
             selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable

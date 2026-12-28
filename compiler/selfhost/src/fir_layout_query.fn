@@ -42,3 +42,37 @@ fn firLayoutQuery(&program firProgram, &call firCallExpression) Option<u64> {
     const member = firPhysicalMember(&program, &type)
     .Some(member.alignment if alignment else member.size)
 }
+
+/// Whether releasing a value of a type does anything. The answer takes the place of the question
+/// before the backends read the program, so what depends on it costs nothing.
+fn firAnswerDrops(&program firProgram) void {
+    var i u64 = 0
+    while i < program.functions.len() {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        if function.hasBody && function.typeParameterCount == 0 {
+            var id u64 = 0
+            while id < function.expressions.len() {
+                firAnswerDrop(&program, &function, id)
+                id += 1
+            }
+        }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+}
+
+fn firAnswerDrop(&program firProgram, &function firFunction, id u64) void {
+    if !firGlanceAt(&function, id).layoutQuery return
+    var call = match nativeOperand(&function, id) {
+        Call(found): found
+        _: { return }
+    }
+    if !match call.kind { NeedsDrop: true _: false } return
+    var type = semanticTypeArenaAt(&call.typeArguments, 0)
+    const answer = firTypeRequiresDrop(&program, &type)
+    const found = function.expressions.take(id) else { panic("FIR expression slot is empty") }
+    var expression = found
+    expression.value = .Boolean(firBooleanExpression { value = answer })
+    function.expressions.restore(id, $expression)
+}

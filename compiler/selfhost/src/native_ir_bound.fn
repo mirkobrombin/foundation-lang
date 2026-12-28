@@ -13,6 +13,14 @@ struct irBounds {
     state wordTable = newWordTable()
     saved wordTable = newWordTable()
     entry wordTable = newWordTable()
+    // Numbers that registers are compared with. They come behind the registers, as if each had one
+    // of its own that nothing writes.
+    registers u64 = 0
+    numbers wordTable = newWordTable()
+    // The name of zero, if a check needs it.
+    nothing u64 = 0
+    // Which registers hold a number all their life.
+    constants irNumbers = irNumbers { known = newWordTable() values = newWordTable() }
 
     fn len(&self) u64 { self.facts.len() / 3 }
 
@@ -53,6 +61,40 @@ struct irBounds {
         self.heads.set(second, id + 1)
     }
 
+    /// The name of a number among the registers, or zero when there are too many.
+    fn numbered(&self, value u64) u64 {
+        var i u64 = 0
+        while i < self.numbers.len() {
+            if self.numbers.at(i) == value return self.registers + 1 + i
+            i += 1
+        }
+        if i == 64 return 0
+        discard self.numbers.add(value)
+        discard self.heads.add(0)
+        if value == 0 { self.nothing = self.registers + self.numbers.len() }
+        self.registers + self.numbers.len()
+    }
+
+    /// What lies below the limit of an instruction, by name.
+    fn lower(&self, item irInstruction) u64 {
+        if irChecksAbove(item) { self.numbered(item.literal) } else { item.left }
+    }
+
+    /// What an instruction compares its left register with, by name.
+    fn limit(&self, item irInstruction) u64 {
+        if irChecksAbove(item) return item.left
+        if item.right == 0 return self.numbered(item.literal)
+        if self.constants.known.at(item.right) == 0 return item.right
+        self.numbered(self.constants.values.at(item.right))
+    }
+
+    /// Whether everything below one limit lies below another.
+    fn reaches(&self, limit u64, other u64) bool {
+        if limit == other return true
+        if limit <= self.registers || other <= self.registers return false
+        self.numbers.at(limit - self.registers - 1) <= self.numbers.at(other - self.registers - 1)
+    }
+
     fn proven(&self, first u64, second u64, same bool) bool {
         if first == second return same
         if first == 0 || second == 0 return false
@@ -68,15 +110,25 @@ fn irBoundLimit() u64 { 512 }
 fn irChecksBelow(item irInstruction) bool {
     match item.operation {
         Check: item.trap == 0x83 && item.wide && !item.memory && !item.real && item.left != 0 &&
-            item.right != 0 && item.target == 0
+            (item.right != 0 || item.literal != 0) && item.target == 0
         _: false
     }
 }
 
-/// Whether a branch compares two whole registers in unsigned order.
+/// Whether a check only passes when a number lies below its register.
+fn irChecksAbove(item irInstruction) bool {
+    match item.operation {
+        Check: item.trap == 0x86 && item.wide && !item.memory && !item.real && item.left != 0 &&
+            item.right == 0 && item.target == 0
+        _: false
+    }
+}
+
+/// Whether a branch compares a whole register with another one or a number in unsigned order.
 fn irBranchesBelow(item irInstruction) bool {
     match item.operation {
-        Branch: item.wide && !item.memory && !item.real && item.left != 0 && item.right != 0 &&
+        Branch: item.wide && !item.memory && !item.real && item.left != 0 &&
+            (item.right != 0 || item.literal != 0) &&
             (item.condition == 0x82 || item.condition == 0x83 || item.condition == 0x86 ||
             item.condition == 0x87)
         _: false
@@ -116,17 +168,22 @@ struct irPartners {
 /// Number the facts that checks need, and those that prove them behind a copy or a branch.
 fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
     bounds.heads = zeroWords(unit.registers + 1)
+    bounds.registers = unit.registers
+    bounds.constants = irFindNumbers(&unit)
     var sources = irPartners { heads = zeroWords(unit.registers + 1) }
     var rivals = irPartners { heads = zeroWords(unit.registers + 1) }
     var i u64 = 0
     while i < unit.instructions.len() {
         const item = irReadInstruction(&unit, i)
         i += 1
-        if irChecksBelow(item) || irBranchesAside(&unit, item) {
-            bounds.add(item.left, item.right, false)
+        if irChecksBelow(item) || irChecksAbove(item) || irBranchesAside(&unit, item) {
+            const lower = bounds.lower(item)
+            const limit = bounds.limit(item)
+            bounds.add(lower, limit, false)
         }
         if irCopiesWhole(item) { sources.add(item.target, item.left) }
-        if irChecksBelow(item) || irBranchesBelow(item) {
+        const compares = irChecksBelow(item) || irBranchesBelow(item)
+        if compares && bounds.limit(item) <= unit.registers {
             rivals.add(item.left, item.right)
             rivals.add(item.right, item.left)
         }
@@ -137,18 +194,18 @@ fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
         const second = bounds.second(next)
         const same = bounds.same(next)
         next += 1
-        var at = sources.heads.at(first)
+        var at u64 = if first > unit.registers { 0 } else { sources.heads.at(first) }
         while at != 0 {
             bounds.add(sources.partner(at), second, same)
             at = sources.before(at)
         }
-        at = sources.heads.at(second)
+        at = if second > unit.registers { 0 } else { sources.heads.at(second) }
         while at != 0 {
             bounds.add(first, sources.partner(at), same)
             at = sources.before(at)
         }
         if same continue
-        at = rivals.heads.at(first)
+        at = if first > unit.registers { 0 } else { rivals.heads.at(first) }
         while at != 0 {
             bounds.add(rivals.partner(at), second, true)
             at = rivals.before(at)
@@ -164,13 +221,27 @@ fn irLearnBelow(&bounds irBounds, first u64, second u64) void {
         at = bounds.next(id, first)
         if bounds.same(id) || bounds.first(id) != first continue
         const limit = bounds.second(id)
+        if bounds.reaches(second, limit) || bounds.proven(second, limit, true) { irSetBit(&bounds.state, 0, id) }
+    }
+    // Nothing lies below zero, so zero lies below every limit that something else does.
+    const zero = bounds.nothing
+    if zero == 0 || zero == first return
+    at = bounds.heads.at(zero)
+    while at != 0 {
+        const id = at - 1
+        at = bounds.next(id, zero)
+        const limit = bounds.second(id)
         if limit == second || bounds.proven(second, limit, true) { irSetBit(&bounds.state, 0, id) }
     }
 }
 
 /// Follow what an instruction does to the facts.
 fn irFollowBounds(&bounds irBounds, item irInstruction) void {
-    if irChecksBelow(item) { irLearnBelow(&bounds, item.left, item.right) }
+    if irChecksBelow(item) || irChecksAbove(item) {
+        const lower = bounds.lower(item)
+        const limit = bounds.limit(item)
+        irLearnBelow(&bounds, lower, limit)
+    }
     const target = item.target
     if target == 0 || bounds.heads.at(target) == 0 return
     const source = if irCopiesWhole(item) { item.left } else { 0 }
@@ -186,13 +257,29 @@ fn irFollowBounds(&bounds irBounds, item irInstruction) void {
             irSetBit(&bounds.state, 0, id)
         } else { irForgetBit(&bounds.state, id) }
     }
+    const sets = match item.operation { Copy: item.left == 0 && item.wide && !item.real _: false }
+    if sets && bounds.numbers.len() != 0 { irLearnNumber(&bounds, target, item.literal) }
+}
+
+/// Record the numbers that a register lies below once it holds one itself.
+fn irLearnNumber(&bounds irBounds, register u64, value u64) void {
+    var at = bounds.heads.at(register)
+    while at != 0 {
+        const id = at - 1
+        at = bounds.next(id, register)
+        if bounds.same(id) || bounds.first(id) != register ||
+            bounds.second(id) <= bounds.registers continue
+        const number = bounds.numbers.at(bounds.second(id) - bounds.registers - 1)
+        if value < number { irSetBit(&bounds.state, 0, id) }
+    }
 }
 
 /// What a branch with this condition says about its registers on the way it leads.
 fn irLearnBranch(&bounds irBounds, item irInstruction, condition u64) void {
     if !irBranchesBelow(item) return
-    if condition == 0x82 { irLearnBelow(&bounds, item.left, item.right) }
-    if condition == 0x87 { irLearnBelow(&bounds, item.right, item.left) }
+    const limit = bounds.limit(item)
+    if condition == 0x82 { irLearnBelow(&bounds, item.left, limit) }
+    if condition == 0x87 && item.right != 0 { irLearnBelow(&bounds, item.right, item.left) }
 }
 
 fn irPassBounds(&bounds irBounds, target u64) bool {
@@ -287,11 +374,16 @@ fn irDropBounds(&unit irUnit) bool {
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)
-            if irChecksBelow(item) && bounds.proven(item.left, item.right, false) {
+            const checks = irChecksBelow(item) || irChecksAbove(item)
+            const below = checks || irBranchesAside(&unit, item)
+            const limit = if below { bounds.limit(item) } else { 0 }
+            const lower = if below { bounds.lower(item) } else { 0 }
+            const proven = below && bounds.proven(lower, limit, false)
+            if proven && checks {
                 unit.instructions.set(at, irInstruction { operation = .Empty })
                 dropped = true
             }
-            if irBranchesAside(&unit, item) && bounds.proven(item.left, item.right, false) {
+            if proven && !checks {
                 unit.instructions.set(at, irInstruction {
                     operation = .Jump
                     taken = irLeadsBelow(item)

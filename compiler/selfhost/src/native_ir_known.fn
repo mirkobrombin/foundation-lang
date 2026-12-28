@@ -93,8 +93,9 @@ fn irMoveHeads(&unit irUnit) void {
     }
 }
 
-/// Lead the blocks that write a number past the test of it.
-fn irSkipTests(&unit irUnit) void {
+/// Lead the blocks that write a number past the test of it. Return whether one was.
+fn irSkipTests(&unit irUnit) bool {
+    var skipped = false
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -103,9 +104,13 @@ fn irSkipTests(&unit irUnit) void {
         if block.end == block.start continue
         var last = irReadInstruction(&unit, block.end - 1)
         if !match last.operation { Jump: true _: false } continue
-        last.taken = irBehindTest(&unit, block, last.taken)
+        const behind = irBehindTest(&unit, block, last.taken)
+        if behind == last.taken continue
+        last.taken = behind
         unit.instructions.set(block.end - 1, last)
+        skipped = true
     }
+    skipped
 }
 
 /// Whether an instruction leaves the upper half of its register zero, as every
@@ -127,6 +132,7 @@ fn irClearsUpper(instruction irInstruction) bool {
         Xor: !instruction.wide
         Negate: !instruction.wide
         Not: !instruction.wide
+        Bits: instruction.condition != 2
         ShiftLeft: !instruction.wide && instruction.right == 0
         ShiftRight: !instruction.wide && instruction.right == 0
         _: false

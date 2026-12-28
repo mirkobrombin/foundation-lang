@@ -1,0 +1,53 @@
+package main
+
+import std.format
+
+// A branch that only sets a word is a choice, and its condition can be known before the program
+// runs: the inner loop never starts for some of the calls.
+fn skips(rounds i64, limit i64, start f64) f64 {
+    var sum f64 = 0.0
+    var a = start
+    var i i64 = 0
+    while i < rounds {
+        var x = a
+        var n i64 = 1
+        while n < limit {
+            x = x * 0.625 + 0.125
+            n += 1
+        }
+        sum = sum * 0.5 + x
+        if n == 3 { i += 1 }
+        a = a * 0.75
+        i += 1
+    }
+    sum
+}
+
+fn counts(rounds i64, limit i64) i64 {
+    var hits i64 = 0
+    var last i64 = 5
+    var i i64 = 0
+    while i < rounds {
+        var n i64 = 0
+        while n < limit { n += 2 }
+        if n != 0 { hits += n } else { hits += 100 }
+        if n > 3 { last = i }
+        if n <= 0 { last = last + 1 }
+        i += 1
+    }
+    hits * 1000 + last
+}
+
+fn main() i32 {
+    var r i64 = 0
+    while r < 7 {
+        print(format.F64(skips(r, 9, 0.25)))
+        print(format.F64(skips(r, 0, 0.5)))
+        print(format.F64(skips(r, 3, 1.5)))
+        print(format.I64(counts(r, 0)))
+        print(format.I64(counts(r, 1)))
+        print(format.I64(counts(r, 6)))
+        r += 1
+    }
+    0
+}

@@ -12,7 +12,7 @@ fn llvmEmitArithmetic(
     &type semanticType,
     left String,
     right String,
-    proved bool
+    proof firArithmeticProof
 ) String {
     if type.kind == .Raw || type.kind == .RawConst {
         if type.arguments.len() != 1 {
@@ -74,13 +74,14 @@ fn llvmEmitArithmetic(
             llvmTypeName(&program, &type) + " " + left + ", " + right)
         return result
     }
-    if proved && firDirectArithmetic(operation, &type) {
-        const signed = isSignedSemanticInteger(&type)
+    if proof.fits && firDirectArithmetic(operation, &type) {
+        const signed = isSignedSemanticInteger(&type) && proof.natural == 0
+        const exact = if isSignedSemanticInteger(&type) { " nsw" } else { " nuw" }
         var opcode = ""
         match operation {
-            Add: { opcode = "add" }
-            Subtract: { opcode = "sub" }
-            Multiply: { opcode = "mul" }
+            Add: { opcode = "add" + exact }
+            Subtract: { opcode = "sub" + exact }
+            Multiply: { opcode = "mul" + exact }
             Divide: {
                 opcode = "sdiv" if signed else "udiv"
             }
@@ -89,6 +90,9 @@ fn llvmEmitArithmetic(
             }
             _: {}
         }
+        const division = match operation { Divide: true Remainder: true _: false }
+        if division return llvmEmitDivision(&program, &builder, &state, opcode, &type,
+            left, right, proof)
         if !text.IsEmpty(opcode) {
             llvmInstruction(&builder, &state, result + " = " + opcode + " " +
                 llvmTypeName(&program, &type) + " " + left + ", " + right)
@@ -238,6 +242,31 @@ fn llvmEmitPredicateBlocks(
     incoming
 }
 
+/// Divide in half of the width where both numbers are known to fit.
+fn llvmEmitDivision(
+    &program firProgram,
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    opcode String,
+    &type semanticType,
+    left String,
+    right String,
+    proof firArithmeticProof
+) String {
+    if !firShortDivision(proof) || llvmTypeName(&program, &type) != "i64" {
+        return llvmEmitIntegerInstruction(&program, &builder, &state, opcode, &type, left, right)
+    }
+    const first = llvmNextTemporary(&state)
+    const second = llvmNextTemporary(&state)
+    const half = llvmNextTemporary(&state)
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, first + " = trunc i64 " + left + " to i32")
+    llvmInstruction(&builder, &state, second + " = trunc i64 " + right + " to i32")
+    llvmInstruction(&builder, &state, half + " = " + opcode + " i32 " + first + ", " + second)
+    llvmInstruction(&builder, &state, result + " = zext i32 " + half + " to i64")
+    result
+}
+
 fn llvmEmitBinaryArithmetic(
     &program firProgram,
     &builder text.Builder,
@@ -248,7 +277,7 @@ fn llvmEmitBinaryArithmetic(
     &valueType semanticType,
     leftValue String,
     rightValue String,
-    proved bool
+    proof firArithmeticProof
 ) String {
     match firLiteralShift(&function, binary, valueType.kind, program.pointerBits) {
         Some(plan): {
@@ -263,11 +292,12 @@ fn llvmEmitBinaryArithmetic(
         None: {}
     }
     const signed = isSignedSemanticInteger(&valueType)
-    match firLiteralDivision(&function, binary, signed) {
+    match firLiteralDivision(&function, binary, signed, proof) {
         None: llvmEmitArithmetic(&program, &builder, &module, &state,
-            binary.operation, &valueType, leftValue, rightValue, proved)
+            binary.operation, &valueType, leftValue, rightValue, proof)
         Some(step): {
             var operand = "" + rightValue
+            const divides = match step.operation { LogicalShift: false Mask: false _: true }
             const opcode = match step.operation {
                 LogicalShift: { operand = format.U64(step.operand) "lshr" }
                 Mask: { operand = format.U64(step.operand) "and" }
@@ -275,6 +305,10 @@ fn llvmEmitBinaryArithmetic(
                 SignedRemainder: "srem"
                 UnsignedDivide: "udiv"
                 UnsignedRemainder: "urem"
+            }
+            if divides {
+                return llvmEmitDivision(&program, &builder, &state, opcode, &valueType,
+                    leftValue, operand, proof)
             }
             llvmEmitIntegerInstruction(&program, &builder, &state,
                 opcode, &valueType, leftValue, operand)
@@ -291,11 +325,20 @@ fn llvmEmitBinaryExpression(
     binary firBinaryExpression,
     &valueType semanticType,
     span sourceSpan,
-    proved bool
+    proof firArithmeticProof
 ) llvmEmittedValue {
     if firLogical(binary.operation) {
         return llvmEmitLogical(&builder, &module, &program, &function,
             &state, binary)
+    }
+    if firMasksNothing(binary, proof) {
+        return llvmEmitExpression(&builder, &module, &program, &function, &state, binary.left)
+    }
+    match firTurnOf(&function, binary, proof) {
+        Some(turn): {
+            return llvmEmitTurn(&builder, &module, &program, &function, &state, turn, &valueType)
+        }
+        None: {}
     }
     var prefix = firTextPrefixFor(&function, binary, valueType.kind)
     var left = llvmEmitExpression(
@@ -307,13 +350,40 @@ fn llvmEmitBinaryExpression(
         const step = prefix.step(i)
         llvmSetLocation(&state, step.span)
         const next = llvmEmitBinaryStep(&builder, &module, &program, &function, &state,
-            &left, step.binary, &valueType, false)
+            &left, step.binary, &valueType, firArithmeticProof {})
         if next.diverges return next
         left = next
     }
     llvmSetLocation(&state, span)
     llvmEmitBinaryStep(&builder, &module, &program, &function, &state,
-        &left, binary, &valueType, proved)
+        &left, binary, &valueType, proof)
+}
+
+/// Turn the lower half of a word to the right.
+fn llvmEmitTurn(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    turn firTurn,
+    &valueType semanticType
+) llvmEmittedValue {
+    var found = llvmEmitExpression(&builder, &module, &program, &function, &state, turn.value)
+    const value = llvmEnsureValue(&program, &builder, &state, &found)
+    const half = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, half + " = trunc i64 " + value + " to i32")
+    var count = llvmEmitExpression(&builder, &module, &program, &function, &state, turn.places)
+    const places = llvmEnsureValue(&program, &builder, &state, &count)
+    const by = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, by + " = trunc i64 " + places + " to i32")
+    llvmRequireExternal(&module, "llvm.fshr.i32", "i32 @llvm.fshr.i32(i32, i32, i32)")
+    const turned = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, turned + " = call i32 @llvm.fshr.i32(i32 " + half +
+        ", i32 " + half + ", i32 " + by + ")")
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, result + " = zext i32 " + turned + " to i64")
+    llvmEmitted(result, copySemanticType(&valueType), false, false)
 }
 
 fn llvmEmitBinaryStep(
@@ -325,7 +395,7 @@ fn llvmEmitBinaryStep(
     &left llvmEmittedValue,
     binary firBinaryExpression,
     &valueType semanticType,
-    proved bool
+    proof firArithmeticProof
 ) llvmEmittedValue {
     const leftValue = llvmEnsureValue(&program, &builder, &state, &left)
     const mark = state.construction.mark()
@@ -341,7 +411,7 @@ fn llvmEmitBinaryStep(
     const rightValue = llvmEnsureValue(&program, &builder, &state, &right)
     if firBinaryArithmetic(binary.operation) {
         const result = llvmEmitBinaryArithmetic(&program, &builder, &module, &function,
-            &state, binary, &valueType, leftValue, rightValue, proved)
+            &state, binary, &valueType, leftValue, rightValue, proof)
         llvmEmitDropInspectedTemporary(&builder, &module, &program,
             &function, &state, binary.left, &left)
         llvmEmitDropInspectedTemporary(&builder, &module, &program,

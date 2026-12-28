@@ -53,6 +53,8 @@ struct firGlance {
     choice bool = false
     // The local that holds the function of a call.
     called Option<u64> = .None
+    // A function that can take locals along.
+    closure bool = false
 }
 
 fn firGlanceValue(&value firExpressionValue) firGlance {
@@ -81,6 +83,7 @@ fn firGlanceValue(&value firExpressionValue) firGlance {
         }
         Conditional(item): { discard item firGlance { choice = true } }
         MatchValue(item): { discard item firGlance { choice = true } }
+        Closure(item): { discard item firGlance { closure = true } }
         _: firGlance {}
     }
 }
@@ -89,6 +92,7 @@ fn firLayoutKind(kind firCallKind) bool {
     match kind {
         SizeOf: true
         AlignOf: true
+        NeedsDrop: true
         OffsetOf: true
         _: false
     }

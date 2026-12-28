@@ -1,0 +1,149 @@
+package foundation.compiler
+
+/// What one round of a loop does to every slot, six words each: how often it adds to it, whether
+/// anything else changes it, and the range of one step.
+struct firRangeSteps {
+    words wordTable = newWordTable()
+
+    fn count(&self, slot u64) u64 { self.words.at(slot * 6) }
+
+    fn only(&self, slot u64) bool { self.count(slot) != 0 && self.words.at(slot * 6 + 1) == 0 }
+
+    fn step(&self, slot u64) firInterval { firReadInterval(&self.words, slot * 6 + 2) }
+
+    fn add(&self, slot u64, value firInterval) void {
+        const row = slot * 6
+        if row >= self.words.len() return
+        const held = if self.words.at(row) == 0 { value } else {
+            firIntervalJoin(self.step(slot), value)
+        }
+        self.words.set(row, self.words.at(row) + 1)
+        firWriteInterval(&self.words, row + 2, held)
+    }
+
+    fn spoil(&self, slot u64) void {
+        if slot * 6 < self.words.len() { self.words.set(slot * 6 + 1, 1) }
+    }
+
+    /// What a loop inside of this one changes, it changes any number of times.
+    fn enclose(&self, &inner firRangeSteps) void {
+        var row u64 = 0
+        while row < self.words.len() {
+            if inner.words.at(row) != 0 || inner.words.at(row + 1) != 0 {
+                self.words.set(row + 1, 1)
+            }
+            row += 6
+        }
+    }
+}
+
+/// Note that a statement adds to a slot or takes away from it.
+fn firRangeNoteStep(
+    &ranges firRanges,
+    slot u64,
+    operation firBinaryOperator,
+    value firInterval
+) void {
+    match operation {
+        Add: ranges.steps.add(slot, value)
+        Subtract: ranges.steps.add(slot, firIntervalNegate(value))
+        _: ranges.steps.spoil(slot)
+    }
+}
+
+/// Whether every whole round of a loop runs an update of a slot.
+fn firRangeAlwaysSteps(&ranges firRanges, body u64, slot u64) bool {
+    const list = ranges.code.blocks.at(body)
+    const count = ranges.code.lists.at(list)
+    var i u64 = 0
+    while i < count {
+        i += 1
+        const statement = ranges.code.lists.at(list + i)
+        const updated = match firRangeActionAt(&ranges, statement) {
+            Update(item): item.target
+            _: { continue }
+        }
+        if firRangeNamed(&ranges.code, updated) == slot + 1 return true
+    }
+    false
+}
+
+/// The most rounds of a loop whose condition holds a counter below a limit, or past the end.
+fn firRangeTrips(
+    &ranges firRanges,
+    condition u64,
+    &entry firRangeState,
+    body u64
+) firBound {
+    const none = firPastEnd(false)
+    const pair = match firRangeStepAt(&ranges.code, condition) {
+        Both(sides): {
+            const first = firRangeTrips(&ranges, sides.left, &entry, body)
+            const second = firRangeTrips(&ranges, sides.right, &entry, body)
+            return firLowerBound(first, second)
+        }
+        Compare(found): found
+        _: { return none }
+    }
+    const left = firRangeNamed(&ranges.code, pair.left)
+    const mirrored = left == 0
+    const place = if mirrored { firRangeNamed(&ranges.code, pair.right) } else { left }
+    if place == 0 return none
+    const slot = place - 1
+    if !ranges.steps.only(slot) return none
+    const step = ranges.steps.step(slot)
+    if step.low.negative || step.low.magnitude == 0 ||
+        !firRangeAlwaysSteps(&ranges, body, slot) return none
+    const operation = if mirrored { firRangeMirrored(pair.operation) } else { pair.operation }
+    const other = if mirrored { pair.left } else { pair.right }
+    if !firRangePlain(&ranges, other, 4) return none
+    var last = firRangeValue(&ranges, other).high
+    match operation {
+        Less: { last = firBoundAdd(last, firBound { negative = true magnitude = 1 }) }
+        LessEqual: {}
+        _: { return none }
+    }
+    const distance = firBoundAdd(last, firBoundNegate(entry.at(slot).low))
+    if distance.beyond return none
+    if distance.negative return firBoundOf(0)
+    firBoundAdd(firBoundDivide(distance, step.low), firBoundOf(1))
+}
+
+/// A slot that a loop only adds to moves by one step for each round at most. That says more than
+/// the rounds of the analysis can find out. Return whether it does for some slot.
+fn firRangeLimitSums(
+    &ranges firRanges,
+    condition Option<u64>,
+    &entry firRangeState,
+    &head firRangeState,
+    body u64
+) bool {
+    const test = condition else { return false }
+    if ranges.continues.reachable return false
+    var wanted = false
+    var slot u64 = 0
+    while slot < ranges.code.slotTypes.len() && !wanted {
+        wanted = ranges.steps.only(slot)
+        slot += 1
+    }
+    if !wanted return false
+    const behind = replace ranges.state with head.copy()
+    const trips = firRangeTrips(&ranges, test, &entry, body)
+    ranges.state = behind
+    if trips.beyond return false
+    var found = false
+    slot = 0
+    while slot < ranges.code.slotTypes.len() {
+        const place = slot
+        slot += 1
+        if !ranges.steps.only(place) continue
+        const most = firBoundMultiply(trips, firBoundOf(ranges.steps.count(place)))
+        const moved = firIntervalMultiply(firIntervalUpTo(most), ranges.steps.step(place))
+        const known = head.at(place)
+        const limited = firIntervalMeet(known, firIntervalAdd(entry.at(place), moved))
+        if firIntervalEmpty(limited) || firIntervalWithin(known, limited) continue
+        head.set(place, limited)
+        found = true
+    }
+    found
+}

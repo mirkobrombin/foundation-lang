@@ -19,7 +19,8 @@ enum firDivisionOpcode {
 fn firLiteralDivision(
     &function firFunction,
     binary firBinaryExpression,
-    signed bool
+    signed bool,
+    proof firArithmeticProof
 ) Option<firDivisionStep> {
     const remainder = match binary.operation {
         Divide: false
@@ -33,7 +34,7 @@ fn firLiteralDivision(
     const literal = match value { Integer(found): found _: { return .None } }
     if literal.negative || literal.magnitude == 0 return .None
     const divisor = literal.magnitude
-    if signed {
+    if signed && proof.natural == 0 {
         if remainder {
             return .Some(firDivisionStep { operation = .SignedRemainder operand = divisor })
         }

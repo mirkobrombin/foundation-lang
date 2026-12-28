@@ -1018,7 +1018,8 @@ fn cEmitExpressionValue(
     const expression = cExpressionAt(&function, id)
     const firExpression { value type span } = expression
     if span.line != 0 { state.place = span }
-    const proved = firExpressionProved(&function, id)
+    const proof = firProofOf(&function, id)
+    const proved = proof.fits
     var valueType = type
     match value {
         Integer(integer): cEmitted(cIntegerConstant(integer, &valueType), false)
@@ -1071,7 +1072,7 @@ fn cEmitExpressionValue(
                 &function, &state, &selected, &valueType, span, depth)
         }
         Binary(binary): cEmitBinaryExpression(&builder, &program, &function,
-            &state, binary, &valueType, span, depth, proved)
+            &state, binary, &valueType, span, depth, proof)
         Call(call): {
             var selected = call
             cEmitCallExpression(&builder, &program, &function,

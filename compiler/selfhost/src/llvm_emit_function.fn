@@ -160,6 +160,10 @@ fn llvmEmitDeferredFrame(
     &state llvmFunctionEmission
 ) String {
     if state.deferredFrame.address == "" return ""
+    if state.placed {
+        llvmInstruction(&builder, &state,
+            "store <2 x i32> %fdn_caller_line, ptr %fdn_caller_place, align 4")
+    }
     const frame = "" + state.deferredFrame.address
     const packageName = "" + state.deferredFrame.packageName
     const functionName = "" + state.deferredFrame.functionName
@@ -257,15 +261,43 @@ fn llvmFastTail(
         }
         Variable(_): {}
         Assignment(_): {}
+        // Putting a value into raw storage is a store.
+        Expression(found): {
+            const stores = match llvmCountExpression(&function, found.expression) {
+                Call(call): match call.kind { MoveInto: true _: false }
+                _: false
+            }
+            if !stores return false
+        }
         _: { return false }
     }
     count += 1
     count <= 4
 }
 
+/// Whether a function asks for raw storage, as the one that makes a block grow does.
+fn llvmMovesStorage(&program firProgram, &function firFunction, depth u64) bool {
+    var index u64 = 0
+    while index < function.expressions.len() {
+        const firExpression { value type span } = llvmExpressionAt(&function, index)
+        discard type
+        discard span
+        index += 1
+        const call = match value { Call(found): found _: { continue } }
+        if !cCallKindFunction(call.kind) continue
+        const called = call.function
+        if firFrameMemoryCall(&program, called) return true
+        if depth == 0 || called >= program.functions.len() continue
+        var callee = cFunctionAt(&program, called)
+        if callee.hasBody && llvmMovesStorage(&program, &callee, depth - 1) return true
+    }
+    false
+}
+
 fn llvmGuardTarget(&program firProgram, &callee firFunction) bool {
     if callee.sessionImport || callee.sharedImport return false
     if !callee.hasBody return true
+    if llvmMovesStorage(&program, &callee, 1) return true
     if callee.returnType.kind != .Void ||
         callee.statements.len() > 24 || callee.expressions.len() > 128 {
         return false
@@ -321,8 +353,7 @@ fn llvmInlineGuarded(
     &function firFunction,
     policy firFramePolicy
 ) bool {
-    if function.returnType.kind != .Void || function.exported ||
-        function.sharedExport || function.parameters.len() > 3 ||
+    if function.returnType.kind != .Void || function.sharedExport || function.parameters.len() > 3 ||
         function.statements.len() > 24 || function.expressions.len() > 128 {
         return false
     }
@@ -337,15 +368,28 @@ fn llvmInlineGuarded(
         }
         block = cBlockAt(&function, body)
     }
-    if block.statements.len() < 2 || block.statements.len() > 5 return false
-    const key = cU64At(&block.statements, 0)
+    // The values that the guard reads may have names.
+    var guard u64 = 0
+    while guard < block.statements.len() {
+        const key = cU64At(&block.statements, guard)
+        const names = match llvmCountStatement(&function, key) {
+            Variable(_): true
+            _: false
+        }
+        if !names break
+        guard += 1
+    }
+    if guard > 2 || block.statements.len() < guard + 2 || block.statements.len() > guard + 5 {
+        return false
+    }
+    const key = cU64At(&block.statements, guard)
     match llvmCountStatement(&function, key) {
         IfValue(found): {
             if monomorphU64Present(found.elseBlock) return false
         }
         _: { return false }
     }
-    var index u64 = 1
+    var index = guard + 1
     var count u64 = 0
     while index < block.statements.len() {
         const child = cU64At(&block.statements, index)
@@ -358,11 +402,9 @@ fn llvmInlineGuarded(
         OnCheckFailure: { return llvmGuardedStorage(&program, &function) }
         _: { return false }
     }
-    const selected = program.functions.take(target) else { return false }
-    var callee = selected
-    const eligible = llvmGuardTarget(&program, &callee)
-    program.functions.restore(target, $callee)
-    eligible
+    // The target stays in its slot: what it calls can be the target again.
+    var callee = cFunctionAt(&program, target)
+    llvmGuardTarget(&program, &callee)
 }
 
 fn llvmInlineArrayTransform(&function firFunction) bool {
@@ -401,14 +443,19 @@ fn llvmEmitFunctionDefinitionSignature(
     ownerSlot bool,
     nameSuffix String
 ) void {
-    llvmWrite(&builder, if ownerSlot { "define internal " } else { "define " })
+    const local = ownerSlot || nameSuffix == llvmPlacedSuffix()
+    llvmWrite(&builder, if local { "define internal " } else { "define " })
     llvmWrite(&builder,
         if function.diverges { "void" } else {
         llvmTypeName(&program, &function.returnType)
     } + " @" + llvmFunctionName(&program, id) + nameSuffix + "(")
-    var wrote = ownerSlot
+    const placed = nameSuffix == llvmPlacedSuffix()
+    var wrote = ownerSlot || placed
     if ownerSlot {
         llvmWrite(&builder, "ptr nonnull %fdn_owner_slot")
+    }
+    if placed {
+        llvmWrite(&builder, "ptr %fdn_caller_place, <2 x i32> %fdn_caller_line")
     }
     if function.closure {
         llvmWrite(&builder, "ptr %fdn_env")
@@ -688,6 +735,70 @@ fn llvmEmitSha256Wrapper(
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
 }
 
+/// The function that makes a block grow, which stays out of the loops of its callers.
+fn llvmRareCallee(&program firProgram, policy firFramePolicy) Option<u64> {
+    const id = match policy { OnGuardedCall(found): found _: { return .None } }
+    var callee = cFunctionAt(&program, id)
+    if !callee.hasBody || !llvmMovesStorage(&program, &callee, 1) return .None
+    .Some(id)
+}
+
+fn llvmPlacedSuffix() String { ".placed" }
+
+/// Whether the body of a function writes the line of its caller itself. Only its rare way can
+/// need that line, so a caller that calls it in a loop writes nothing.
+fn llvmPlaced(&module llvmModuleEmission, &program firProgram, id u64) bool {
+    if module.freestanding || module.externalFrameCalls || module.incremental return false
+    while module.placedFunctions.len() <= id { discard module.placedFunctions.add(0) }
+    const known = module.placedFunctions.at(id)
+    if known != 0 return known == 2
+    var function = cFunctionAt(&program, id)
+    const small = function.hasBody && !function.sharedExport &&
+        function.parameters.len() <= 4 && function.statements.len() <= 24 &&
+        function.expressions.len() <= 128
+    const placed = small && match firFunctionFramePolicy(&program, id, true, true) {
+        OnGuardedCall(callee): { discard callee true }
+        OnCheckFailure: true
+        _: false
+    }
+    module.placedFunctions.set(id, if placed { 2 } else { 1 })
+    placed
+}
+
+/// The function itself, for those who only have its name.
+fn llvmEmitPlacedWrapper(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) void {
+    var builder = text.NewBuilder()
+    var state = newLlvmFunctionEmission(id, 0)
+    llvmEmitFunctionDefinitionSignature(&builder, &program, &function, id, " alwaysinline",
+        false, "")
+    llvmBlock(&builder, &state, "entry")
+    llvmStackSlot(&state, "%place", "<2 x i32>")
+    var arguments = ""
+    var parameter u64 = 0
+    while parameter < function.parameters.len() {
+        const local = cU64At(&function.parameters, parameter)
+        var valueType = llvmLocalTypeAt(&function, local)
+        arguments += ", " + llvmTypeName(&program, &valueType) + " %fdn_arg_" +
+            format.U64(parameter)
+        parameter += 1
+    }
+    const typeName = llvmTypeName(&program, &function.returnType)
+    const empty = function.returnType.kind == .Void
+    const target = "call " + typeName + " @" + llvmFunctionName(&program, id) +
+        llvmPlacedSuffix() + "(ptr %place, <2 x i32> zeroinitializer" + arguments + ")"
+    llvmInstruction(&builder, &state, if empty { text.Copy(target) } else {
+        "%result = " + target
+    })
+    llvmInstruction(&builder, &state, "ret " + typeName + if empty { "" } else { " %result" })
+    llvmWrite(&builder, "}\n\n")
+    llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+}
+
 fn llvmEmitFunctionBody(
     &module llvmModuleEmission,
     &program firProgram,
@@ -730,13 +841,20 @@ fn llvmEmitFunctionBody(
     const guarded = !ownerSlot && !module.freestanding &&
         llvmInlineGuarded(&program, &function, policy)
     state.rareGuard = guarded
+    if guarded { state.rareCallee = llvmRareCallee(&program, policy) }
+    state.placed = !ownerSlot && llvmPlaced(&module, &program, id)
+    if state.placed { llvmEmitPlacedWrapper(&module, &program, &function, id) }
     const attributes = if shortDecodeFallback || fastSha { " noinline" } else {
         if llvmInlineArrayTransform(&function) || guarded {
             " alwaysinline"
         } else { "" }
     }
     const nameSuffix = if shortDecodeFallback { ".owner_slot.normal" } else {
-        if ownerSlot { ".owner_slot" } else { if fastSha { ".normal" } else { "" } }
+        if ownerSlot { ".owner_slot" } else {
+            if fastSha { ".normal" } else {
+                if state.placed { llvmPlacedSuffix() } else { "" }
+            }
+        }
     }
     const partition = if module.incremental && !text.IsEmpty(function.sourcePath) {
         " !fdn.source !{!" + llvmDebugString(
@@ -792,6 +910,8 @@ fn llvmEmitFunctionBody(
     }
     if !synthetic {
         llvmPrepareOwnerReplacement(&program, &function, &state)
+        state.meets = !ownerSlot && llvmMeets(&program, &function)
+        state.sharesFailure = state.placed && !state.checkedShellCell
         const body = function.body
         const exits = llvmEmitBlock(&builder, &module, &program,
             &function, &state, body)
@@ -804,6 +924,8 @@ fn llvmEmitFunctionBody(
                 panic("LLVM function completed without returning a value")
             }
         }
+        llvmEmitMeeting(&builder, &program, &function, &state)
+        llvmEmitSharedFailure(&builder, &module, &function, &state)
     }
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))

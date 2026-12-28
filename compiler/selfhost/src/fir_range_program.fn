@@ -1,0 +1,464 @@
+package foundation.compiler
+
+/// The calls of a program, and what they say about the parameters of the functions they reach.
+struct firRangeCalls {
+    // Functions that something else than a plain call can enter.
+    open flagTable = newFlagTable()
+    // How many calls lead to a function from others that are not analysed yet.
+    waiting wordTable = newWordTable()
+    // Functions that call themselves.
+    selves flagTable = newFlagTable()
+    done flagTable = newFlagTable()
+    ready wordTable = newWordTable()
+    // The function of every call, in the order of the callers.
+    targets wordTable = newWordTable()
+    starts wordTable = newWordTable()
+    // Where the parameters of a function begin. A parameter takes five words: whether a call
+    // reached it, and its range.
+    first wordTable = newWordTable()
+    parameters wordTable = newWordTable()
+    // What small functions give back, five words each like the parameters.
+    returns wordTable = newWordTable()
+    // Whether that is known by now.
+    returned flagTable = newFlagTable()
+
+    fn enter(&self, function u64) void {
+        if function < self.open.len() { self.open.set(function, true) }
+    }
+
+    fn row(&self, function u64, parameter u64) u64 {
+        (self.first.at(function) + parameter) * 5
+    }
+
+    fn pass(&self, row u64, value firInterval) void {
+        firNoteResult(&self.parameters, row, value)
+    }
+}
+
+fn firRangeOutside(&function firFunction) bool {
+    !function.hasBody || function.typeParameterCount != 0 || function.closure ||
+        function.taskFunction || function.blocking || function.callback || function.variadic ||
+        function.actionFunction || function.sessionDefinition || function.sessionImport ||
+        function.sharedImport || function.sharedExport || firSynthetic(&function) ||
+        optionStringPresent(copyFirStringOption(function.cSymbol)) ||
+        optionStringPresent(copyFirStringOption(function.testName))
+}
+
+fn firRangeOpenMethods(&calls firRangeCalls, &targets arena<firContractMethodTarget>) void {
+    var i u64 = 0
+    while i < targets.len() {
+        const method = targets.take(i) else { panic("FIR contract method slot is empty") }
+        calls.enter(method.function)
+        targets.restore(i, $method)
+        i += 1
+    }
+}
+
+fn firRangeOpenSteps(&calls firRangeCalls, &steps arena<firWorkflowStep>) void {
+    var i u64 = 0
+    while i < steps.len() {
+        const step = steps.take(i) else { panic("FIR workflow step slot is empty") }
+        calls.enter(step.function)
+        match step.compensation { Some(found): calls.enter(found) None: {} }
+        steps.restore(i, $step)
+        i += 1
+    }
+}
+
+/// Note the functions that an expression names.
+fn firRangeReferences(
+    &calls firRangeCalls,
+    $value firExpressionValue
+) firExpressionValue {
+    match value {
+        FunctionValue(item): {
+            calls.enter(item.function)
+            .FunctionValue(item)
+        }
+        Closure(item): {
+            calls.enter(item.function)
+            .Closure(item)
+        }
+        ContractValue(item): {
+            var converted = item
+            firRangeOpenMethods(&calls, &converted.methodTargets)
+            .ContractValue(converted)
+        }
+        BlockingCall(item): {
+            calls.enter(item.function)
+            .BlockingCall(item)
+        }
+        CallbackCall(item): {
+            calls.enter(item.function)
+            .CallbackCall(item)
+        }
+        Call(item): {
+            if cCallKindFunction(item.kind) { discard calls.targets.add(item.function) } else {
+                match item.kind { CCallback: calls.enter(item.function) _: {} }
+            }
+            .Call(item)
+        }
+        Integer(item): .Integer(item)
+        Floating(item): .Floating(item)
+        Boolean(item): .Boolean(item)
+        StringValue(item): .StringValue(item)
+        Array(item): .Array(item)
+        Local(item): .Local(item)
+        Read(item): .Read(item)
+        Move(item): .Move(item)
+        Unary(item): .Unary(item)
+        Ownership(item): .Ownership(item)
+        Binary(item): .Binary(item)
+        StructValue(item): .StructValue(item)
+        Field(item): .Field(item)
+        Index(item): .Index(item)
+        RawPointer(item): .RawPointer(item)
+        ReplaceValue(item): .ReplaceValue(item)
+        Spawn(item): .Spawn(item)
+        TaskWait(item): .TaskWait(item)
+        ChannelValue(item): .ChannelValue(item)
+        ChannelSenderClone(item): .ChannelSenderClone(item)
+        ChannelSend(item): .ChannelSend(item)
+        ChannelReceive(item): .ChannelReceive(item)
+        EnumValue(item): .EnumValue(item)
+        MatchValue(item): .MatchValue(item)
+        Conditional(item): .Conditional(item)
+    }
+}
+
+fn firRangeReadFunction(&calls firRangeCalls, &function firFunction, id u64, single bool) void {
+    if !single || firRangeOutside(&function) { calls.enter(id) }
+    match replace function.workflow with .None {
+        Some(found): {
+            var workflow = found
+            firRangeOpenSteps(&calls, &workflow.steps)
+            function.workflow = .Some(workflow)
+        }
+        None: {}
+    }
+    discard calls.starts.add(calls.targets.len())
+    var i u64 = 0
+    while i < function.expressions.len() {
+        const taken = function.expressions.take(i) else { panic("FIR expression slot is empty") }
+        var item = taken
+        const placeholder firExpressionValue = .Boolean(firBooleanExpression { value = false })
+        const value = replace item.value with placeholder
+        item.value = firRangeReferences(&calls, $value)
+        function.expressions.restore(i, $item)
+        i += 1
+    }
+}
+
+/// Whether a function is worth a look before those that call it.
+fn firRangeSmall(&function firFunction) bool {
+    isSemanticInteger(&function.returnType) && function.hasBody &&
+        function.typeParameterCount == 0 && function.statements.len() <= 12 &&
+        function.expressions.len() <= 48 && !firSynthetic(&function) && !function.taskFunction &&
+        firHasEntryBlock(&function)
+}
+
+/// Find what a small function gives back, whatever its arguments are.
+fn firRangeReturn(&program firProgram, &calls firRangeCalls, id u64, depth u64) void {
+    if id >= program.functions.len() || depth == 0 || calls.returned.at(id) return
+    calls.returned.set(id, true)
+    const counts = match firKnownWorkOf(&program, id) {
+        TrailingZeros: true
+        LeadingZeros: true
+        _: false
+    }
+    if counts {
+        firNoteResult(&calls.returns, id * 5, firIntervalUpTo(firBoundOf(64)))
+        return
+    }
+    const taken = program.functions.take(id) else { return }
+    var function = taken
+    const small = firRangeSmall(&function)
+    program.functions.restore(id, $function)
+    if !small return
+    var at = calls.starts.at(id)
+    while at < calls.starts.at(id + 1) {
+        const target = calls.targets.at(at)
+        firRangeReturn(&program, &calls, target, depth - 1)
+        at += 1
+    }
+    const again = program.functions.take(id) else { return }
+    var body = again
+    var slow = newWordTable()
+    discard firRangeFunction(&program, &calls, &body, id, false, 0, &slow)
+    program.functions.restore(id, $body)
+}
+
+/// Follow one function once with what is known about its parameters.
+fn firRangeFollow(
+    &program firProgram,
+    &calls firRangeCalls,
+    &function firFunction,
+    id u64,
+    splits u64
+) firRanges {
+    var ranges = firRanges {
+        code = firRangeCodeOf(&function, program.pointerBits)
+        splits = splits
+    }
+    if !ranges.code.supported { return ranges }
+    firRangeResults(&calls, &ranges.code)
+    var i u64 = 0
+    while i < ranges.code.slotTypes.len() {
+        const row = ranges.state.words.extend(4)
+        const type = ranges.code.slotTypes.at(i)
+        firWriteInterval(&ranges.state.words, row, firRangeLimits(type))
+        i += 1
+    }
+    i = 0
+    while i < function.parameters.len() {
+        const slot = ranges.code.slots.at(function.parameters.at(i))
+        const row = calls.row(id, i)
+        if slot != 0 && !calls.open.at(id) && calls.parameters.at(row) != 0 {
+            const met = firIntervalMeet(
+                firReadInterval(&calls.parameters, row + 1), ranges.state.at(slot - 1))
+            if !firIntervalEmpty(met) { ranges.state.set(slot - 1, met) }
+        }
+        i += 1
+    }
+    ranges.proved = flagTable { words = zeroWords(ranges.code.types.len()) }
+    ranges.natural = zeroWords(ranges.code.types.len())
+    ranges.arguments = zeroWords(ranges.code.records * 4)
+    ranges.called = flagTable { words = zeroWords(ranges.code.records) }
+    const body = function.body
+    firRangeBlock(&ranges, body)
+    ranges
+}
+
+/// Find the parameters of a function that calls itself, from the calls of others on. Every round
+/// adds what the function passes to itself, until nothing is new. What still grows after some
+/// rounds can be anything.
+fn firRangeSelf(
+    &program firProgram,
+    &calls firRangeCalls,
+    &function firFunction,
+    id u64
+) void {
+    const start = calls.row(id, 0)
+    const size = function.parameters.len() * 5
+    var round u64 = 0
+    var grows = true
+    while grows && !calls.open.at(id) {
+        var before = newWordTable()
+        var i u64 = 0
+        while i < size {
+            discard before.add(calls.parameters.at(start + i))
+            i += 1
+        }
+        var ranges = firRangeFollow(&program, &calls, &function, id, 0)
+        if !ranges.code.supported || round > 8 {
+            calls.enter(id)
+            return
+        }
+        firRangePassAll(&calls, &ranges, .Some(id))
+        grows = false
+        i = 0
+        while i < size {
+            var changed = false
+            var word u64 = 0
+            while word < 5 {
+                if calls.parameters.at(start + i + word) != before.at(i + word) { changed = true }
+                word += 1
+            }
+            const slot = ranges.code.slots.at(function.parameters.at(i / 5))
+            if changed && round >= 3 && slot != 0 {
+                const limits = firRangeLimits(ranges.code.slotTypes.at(slot - 1))
+                firWriteInterval(&calls.parameters, start + i + 1, limits)
+            }
+            grows = grows || changed && slot != 0
+            i += 5
+        }
+        round += 1
+    }
+}
+
+/// Analyse one function and note its proofs, or only what it gives back. Return whether the
+/// analysis understands it. Loops can be copied for narrow numbers, which changes the function.
+fn firRangeFunction(
+    &program firProgram,
+    &calls firRangeCalls,
+    &function firFunction,
+    id u64,
+    whole bool,
+    splits u64,
+    &slow wordTable
+) bool {
+    var ranges = firRangeFollow(&program, &calls, &function, id, splits)
+    if !ranges.code.supported return false
+    var i u64 = 0
+    if !whole {
+        while i < 5 {
+            calls.returns.set(id * 5 + i, ranges.returned.at(i))
+            i += 1
+        }
+        return true
+    }
+    if splits != 0 && ranges.loops.len() != 0 {
+        if firNarrowLoops(&program, &function, &ranges, &slow) {
+            return firRangeFunction(&program, &calls, &function, id, true, splits - 1, &slow)
+        }
+        ranges.splits -= 1
+        if ranges.splits != 0 && firNarrowLoops(&program, &function, &ranges, &slow) {
+            return firRangeFunction(&program, &calls, &function, id, true, 0, &slow)
+        }
+    }
+    var natural = false
+    i = 0
+    while i < ranges.proved.len() {
+        if ranges.proved.at(i) { setFirExpressionProved(&function, i, true) }
+        natural = natural || ranges.natural.at(i) != 0
+        i += 1
+    }
+    firComposeLoops(&function, &ranges)
+    if natural { function.naturalBits = ranges.natural.copy() }
+    firRangePassAll(&calls, &ranges, .None)
+    true
+}
+
+/// Note what the calls of a function pass on, or only those of one function.
+fn firRangePassAll(&calls firRangeCalls, &ranges firRanges, only Option<u64>) void {
+    var i u64 = 0
+    while i < ranges.code.steps.len() {
+        match firRangeStepAt(&ranges.code, i) {
+            Call(call): {
+                const wanted = match only { Some(id): call.function == id None: true }
+                if wanted { firRangePassArguments(&calls, &ranges, call) }
+            }
+            _: {}
+        }
+        i += 1
+    }
+}
+
+/// Take over what the functions give back that a function calls.
+fn firRangeResults(&calls firRangeCalls, &code firRangeCode) void {
+    var i u64 = 0
+    while i < code.steps.len() && code.results.len() != 0 {
+        match firRangeStepAt(&code, i) {
+            Call(call): {
+                var k u64 = 0
+                while k < 5 && call.function * 5 < calls.returns.len() {
+                    code.results.set(call.result + k, calls.returns.at(call.function * 5 + k))
+                    k += 1
+                }
+            }
+            _: {}
+        }
+        i += 1
+    }
+}
+
+fn firRangePassArguments(&calls firRangeCalls, &ranges firRanges, call firRangeCall) void {
+    if call.function >= calls.open.len() || calls.open.at(call.function) return
+    var i u64 = 0
+    while i < call.parts.count {
+        if ranges.called.at(call.record + i) {
+            const parameter = firRangeParameter(&ranges.code, call, i)
+            const value = firReadInterval(&ranges.arguments, (call.record + i) * 4)
+            calls.pass(calls.row(call.function, parameter), value)
+        }
+        i += 1
+    }
+}
+
+/// Find the arithmetic that cannot leave its type. The checks of the rest stay. A program that
+/// others extend, as a library, says nothing about the parameters of its functions.
+fn firNoteRanges(&program firProgram, single bool) void {
+    var calls = firRangeCalls {}
+    const count = program.functions.len()
+    calls.waiting = zeroWords(count)
+    calls.open = flagTable { words = zeroWords(count) }
+    calls.done = flagTable { words = zeroWords(count) }
+    calls.selves = flagTable { words = zeroWords(count) }
+    var parameters u64 = 0
+    var i u64 = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        firRangeReadFunction(&calls, &function, i, single)
+        discard calls.first.add(parameters)
+        parameters += function.parameters.len()
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    discard calls.starts.add(calls.targets.len())
+    calls.parameters = zeroWords(parameters * 5)
+    calls.enter(program.main)
+    calls.returns = zeroWords(count * 5)
+    calls.returned = flagTable { words = zeroWords(count) }
+    i = 0
+    while i < count {
+        firRangeReturn(&program, &calls, i, 8)
+        i += 1
+    }
+    i = 0
+    while i < count {
+        var at = calls.starts.at(i)
+        while at < calls.starts.at(i + 1) {
+            const target = calls.targets.at(at)
+            if target == i { calls.selves.set(i, true) } else {
+                if target < count { calls.waiting.set(target, calls.waiting.at(target) + 1) }
+            }
+            at += 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < count {
+        if calls.waiting.at(i) == 0 { discard calls.ready.add(i) }
+        i += 1
+    }
+    var next u64 = 0
+    var rest u64 = 0
+    var left = count
+    while left != 0 {
+        var id u64 = 0
+        if next < calls.ready.len() {
+            id = calls.ready.at(next)
+            next += 1
+        } else {
+            // Functions that call each other in a circle know nothing about their parameters.
+            while calls.done.at(rest) { rest += 1 }
+            id = rest
+            calls.enter(id)
+        }
+        if calls.done.at(id) continue
+        calls.done.set(id, true)
+        left -= 1
+        firRangeVisit(&program, &calls, id)
+    }
+}
+
+fn firRangeVisit(&program firProgram, &calls firRangeCalls, id u64) void {
+    const taken = program.functions.take(id) else { panic("FIR function slot is empty") }
+    var function = taken
+    var slow = newWordTable()
+    const readable = function.typeParameterCount == 0 && !firSynthetic(&function) &&
+        firHasEntryBlock(&function)
+    if calls.selves.at(id) {
+        if readable { firRangeSelf(&program, &calls, &function, id) } else { calls.enter(id) }
+    }
+    if !readable || !firRangeFunction(&program, &calls, &function, id, true, 2, &slow) {
+        // Nothing is known about what this function passes on.
+        var at = calls.starts.at(id)
+        while at < calls.starts.at(id + 1) {
+            calls.enter(calls.targets.at(at))
+            at += 1
+        }
+    }
+    program.functions.restore(id, $function)
+    var at = calls.starts.at(id)
+    while at < calls.starts.at(id + 1) {
+        const target = calls.targets.at(at)
+        if target != id && target < calls.waiting.len() {
+            const waiting = calls.waiting.at(target) - 1
+            calls.waiting.set(target, waiting)
+            if waiting == 0 { discard calls.ready.add(target) }
+        }
+        at += 1
+    }
+}

@@ -1,0 +1,488 @@
+package foundation.compiler
+
+/// What an expression means for the ranges of whole numbers. A group evaluates
+/// its parts and says nothing about its own value.
+enum firRangeStep {
+    Literal(firBound)
+    Local(u64)
+    Arithmetic(firRangePair)
+    Compare(firRangePair)
+    Both(firRangePair)
+    Either(firRangePair)
+    Not(u64)
+    Negate(u64)
+    Convert(u64)
+    Call(firRangeCall)
+    Group(firRangeSpan)
+    // A sequence and the place of the element.
+    Element(firRangeElement)
+    Conditional(firConditionalExpression)
+    Match(firRangeSpan)
+}
+
+struct firRangePair {
+    operation firBinaryOperator
+    left u64
+    right u64
+}
+
+struct firRangeElement {
+    sequence u64
+    index u64
+}
+
+/// Some words of the table of parts.
+struct firRangeSpan {
+    first u64
+    count u64
+}
+
+struct firRangeCall {
+    function u64
+    parts firRangeSpan
+    // Where the ranges of the arguments go.
+    record u64
+    // Whether the parameters of the arguments follow them in the table of parts.
+    named bool
+    // Where the range of the result is.
+    result u64
+}
+
+/// An arm of a match lists its pattern, its guard, its block and its value.
+fn firRangeArmSize() u64 { 4 }
+
+/// What a statement means for the ranges of whole numbers.
+enum firRangeAction {
+    Define(firVariableStatement)
+    Unwrap(firLetElseStatement)
+    Otherwise(firResultElseStatement)
+    Update(firAssignmentStatement)
+    Evaluate(u64)
+    Leave(u64)
+    Branch(firIfStatement)
+    Loop(firWhileStatement)
+    Iterate(firForStatement)
+    Break
+    Continue
+    Enter(u64)
+}
+
+/// A function in the form that the analysis of ranges reads. Numbers of absent
+/// expressions and blocks are zero, and the others count from one.
+struct firRangeCode {
+    steps own arena<firRangeStep> = newArena<firRangeStep>()
+    actions own arena<firRangeAction> = newArena<firRangeAction>()
+    // The statements of every block, each list behind its length.
+    blocks wordTable = newWordTable()
+    lists wordTable = newWordTable()
+    // The bits of an integer type, plus 64 if it has a sign. Zero is any other type.
+    types wordTable = newWordTable()
+    // The expressions that never give a value, because they stop the program.
+    stops flagTable = newFlagTable()
+    parts wordTable = newWordTable()
+    records u64 = 0
+    // The range of the result of every call, behind a word that says whether it is known.
+    results wordTable = newWordTable()
+    // The slot of a local that nothing but plain assignments can change, plus one.
+    slots wordTable = newWordTable()
+    slotTypes wordTable = newWordTable()
+    // Whether a slot changes after its definition.
+    changes flagTable = newFlagTable()
+    // The places that something can change or keep the address of.
+    lent wordTable = newWordTable()
+    supported bool = true
+}
+
+fn firRangeType(&type semanticType, pointerBits u64) u64 {
+    if !isSemanticInteger(&type) { return 0 }
+    const bits = firIntegerBits(type.kind, pointerBits)
+    if isSignedSemanticInteger(&type) { bits + 64 } else { bits }
+}
+
+fn firRangeLimits(type u64) firInterval {
+    if type > 64 return firTypeInterval(type - 64, true)
+    firTypeInterval(type, false)
+}
+
+fn firRangeOptional(value Option<u64>) u64 {
+    match value { Some(found): found + 1 None: 0 }
+}
+
+/// List some operands as one group.
+fn firRangeGroup(&code firRangeCode, first u64) firRangeStep {
+    .Group(firRangeSpan { first = first count = code.parts.len() - first })
+}
+
+fn firRangeSingle(&code firRangeCode, part u64) firRangeStep {
+    const first = code.parts.add(part)
+    firRangeGroup(&code, first)
+}
+
+fn firRangeList(&code firRangeCode, &values wordTable) firRangeSpan {
+    const first = code.parts.len()
+    var i u64 = 0
+    while i < values.len() {
+        discard code.parts.add(values.at(i))
+        i += 1
+    }
+    firRangeSpan { first = first count = values.len() }
+}
+
+fn firRangeBinary(&code firRangeCode, item firBinaryExpression, type u64) firRangeStep {
+    const pair = firRangePair {
+        operation = item.operation
+        left = item.left
+        right = item.right
+    }
+    match item.operation {
+        And: { return .Both(pair) }
+        Or: { return .Either(pair) }
+        Equal: { return .Compare(pair) }
+        NotEqual: { return .Compare(pair) }
+        Less: { return .Compare(pair) }
+        LessEqual: { return .Compare(pair) }
+        Greater: { return .Compare(pair) }
+        GreaterEqual: { return .Compare(pair) }
+        _: {}
+    }
+    if type != 0 return .Arithmetic(pair)
+    const first = code.parts.add(item.left)
+    discard code.parts.add(item.right)
+    firRangeGroup(&code, first)
+}
+
+fn firRangeReadCall(&code firRangeCode, &item firCallExpression) firRangeStep {
+    const span = firRangeList(&code, &item.arguments)
+    match item.kind {
+        Function: {
+            const record = code.records
+            code.records += span.count
+            // Named arguments say which parameters they are for.
+            const named = firRangeList(&code, &item.argumentParameters)
+            const step = firRangeCall {
+                function = item.function parts = span record = record named = named.count != 0
+                result = code.results.extend(5)
+            }
+            .Call(step)
+        }
+        NumericConversion: {
+            if span.count == 1 {.Convert(code.parts.at(span.first)) } else {.Group(span) }
+        }
+        AddressOf: {
+            if span.count != 0 { discard code.lent.add(item.arguments.at(0)) }
+            .Group(span)
+        }
+        _: .Group(span)
+    }
+}
+
+fn firRangeReadArms(&code firRangeCode, &item firMatchExpression) firRangeStep {
+    const first = code.parts.add(item.value)
+    var i u64 = 0
+    while i < item.arms.len() {
+        const arm = item.arms.take(i) else { panic("FIR match arm slot is empty") }
+        discard code.parts.add(firRangeOptional(arm.pattern))
+        discard code.parts.add(firRangeOptional(arm.guard))
+        discard code.parts.add(arm.block)
+        discard code.parts.add(firRangeOptional(arm.expression))
+        item.arms.restore(i, $arm)
+        i += 1
+    }
+    .Match(firRangeSpan { first = first count = item.arms.len() })
+}
+
+fn firRangeReadFields(&code firRangeCode, &fields arena<firStructFieldValue>) firRangeStep {
+    const first = code.parts.len()
+    var i u64 = 0
+    while i < fields.len() {
+        const field = fields.take(i) else { panic("FIR struct field slot is empty") }
+        discard code.parts.add(field.value)
+        fields.restore(i, field)
+        i += 1
+    }
+    firRangeGroup(&code, first)
+}
+
+/// Bring an expression into its compact form and give it back.
+fn firRangeRead(
+    &code firRangeCode,
+    type u64,
+    $value firExpressionValue
+) firExpressionValue {
+    const none = firRangeSpan { first = 0 count = 0 }
+    var step firRangeStep = .Group(none)
+    const kept firExpressionValue = match value {
+        Integer(item): {
+            step = .Literal(firBound {
+                negative = item.negative && item.magnitude != 0
+                magnitude = item.magnitude
+            })
+            .Integer(item)
+        }
+        Floating(item): .Floating(item)
+        Boolean(item): .Boolean(item)
+        StringValue(item): .StringValue(item)
+        Array(item): {
+            var list = item
+            step = .Group(firRangeList(&code, &list.elements))
+            .Array(list)
+        }
+        Local(item): {
+            step = .Local(item.local)
+            .Local(item)
+        }
+        Read(item): {
+            step = .Local(item.local)
+            .Read(item)
+        }
+        Move(item): {
+            step = .Local(item.local)
+            .Move(item)
+        }
+        Unary(item): {
+            step = match item.operation {
+                Not: .Not(item.operand)
+                Negate: if type == 0 { firRangeSingle(&code, item.operand) } else {
+                    .Negate(item.operand)
+                }
+                _: firRangeSingle(&code, item.operand)
+            }
+            .Unary(item)
+        }
+        Ownership(item): {
+            if match item.operation { View: false _: true } {
+                discard code.lent.add(item.operand)
+            }
+            step = firRangeSingle(&code, item.operand)
+            .Ownership(item)
+        }
+        Binary(item): {
+            step = firRangeBinary(&code, item, type)
+            .Binary(item)
+        }
+        Call(item): {
+            var call = item
+            step = firRangeReadCall(&code, &call)
+            .Call(call)
+        }
+        StructValue(item): {
+            var built = item
+            step = firRangeReadFields(&code, &built.fields)
+            .StructValue(built)
+        }
+        Field(item): {
+            step = firRangeSingle(&code, item.base)
+            .Field(item)
+        }
+        Index(item): {
+            step = .Element(firRangeElement { sequence = item.base index = item.index })
+            .Index(item)
+        }
+        RawPointer(item): {
+            discard code.lent.add(item.base)
+            step = firRangeSingle(&code, item.base)
+            .RawPointer(item)
+        }
+        ReplaceValue(item): {
+            discard code.lent.add(item.target)
+            const first = code.parts.add(item.target)
+            discard code.parts.add(item.value)
+            step = firRangeGroup(&code, first)
+            .ReplaceValue(item)
+        }
+        EnumValue(item): {
+            match item.payload {
+                Some(payload): { step = firRangeSingle(&code, payload) }
+                None: {}
+            }
+            .EnumValue(item)
+        }
+        MatchValue(item): {
+            var choice = item
+            step = firRangeReadArms(&code, &choice)
+            .MatchValue(choice)
+        }
+        Conditional(item): {
+            step = .Conditional(item)
+            .Conditional(item)
+        }
+        FunctionValue(item): .FunctionValue(item)
+        // Tasks, channels and closures move values in ways that this form does not show.
+        Closure(item): {
+            code.supported = false
+            .Closure(item)
+        }
+        Spawn(item): {
+            code.supported = false
+            .Spawn(item)
+        }
+        TaskWait(item): {
+            code.supported = false
+            .TaskWait(item)
+        }
+        BlockingCall(item): {
+            code.supported = false
+            .BlockingCall(item)
+        }
+        CallbackCall(item): {
+            code.supported = false
+            .CallbackCall(item)
+        }
+        ChannelValue(item): {
+            code.supported = false
+            .ChannelValue(item)
+        }
+        ChannelSenderClone(item): {
+            code.supported = false
+            .ChannelSenderClone(item)
+        }
+        ChannelSend(item): {
+            code.supported = false
+            .ChannelSend(item)
+        }
+        ChannelReceive(item): {
+            code.supported = false
+            .ChannelReceive(item)
+        }
+        ContractValue(item): {
+            step = firRangeSingle(&code, item.value)
+            .ContractValue(item)
+        }
+    }
+    discard code.steps.add(step)
+    discard code.types.add(type)
+    kept
+}
+
+fn firRangeReadStatement(&code firRangeCode, &value firStatementValue) firRangeAction {
+    match value {
+        Variable(item): .Define(item)
+        LetElse(item): .Unwrap(item)
+        ResultElse(item): .Otherwise(item)
+        StructDestructure(item): .Evaluate(item.initializer)
+        Assignment(item): .Update(item)
+        Expression(item): .Evaluate(item.expression)
+        Discard(item): .Evaluate(item.expression)
+        ReturnValue(item): .Leave(firRangeOptional(item.value))
+        IfValue(item): .Branch(item)
+        WhileValue(item): .Loop(item)
+        ForValue(item): .Iterate(item)
+        BreakValue(item): {
+            discard item
+            firRangeAction.Break
+        }
+        ContinueValue(item): {
+            discard item
+            firRangeAction.Continue
+        }
+        ScopedBlock(body): .Enter(body)
+        UnsafeValue(item): .Enter(item.body)
+        SelectValue(item): {
+            discard item
+            code.supported = false
+            .Break
+        }
+    }
+}
+
+/// Give a slot to the local of a definition. Everything else that can change a local or keep its
+/// address takes the slot away again.
+fn firRangeSlot(&code firRangeCode, &function firFunction, local u64, pointerBits u64) void {
+    if code.slots.at(local) != 0 return
+    const taken = function.locals.take(local) else { panic("FIR local slot is empty") }
+    var item = taken
+    const type = firRangeType(&item.type, pointerBits)
+    const plain = type != 0 && !item.captured && item.sessionSlot == ""
+    function.locals.restore(local, $item)
+    if !plain return
+    code.slots.set(local, code.slotTypes.add(type) + 1)
+    discard code.changes.add(false)
+}
+
+fn firRangeStepAt(&code firRangeCode, id u64) firRangeStep {
+    const step = code.steps.take(id) else { panic("range step is missing") }
+    code.steps.restore(id, step)
+    step
+}
+
+/// The slot of an expression that names a local, plus one.
+fn firRangeNamed(&code firRangeCode, id u64) u64 {
+    match firRangeStepAt(&code, id) {
+        Local(local): code.slots.at(local)
+        _: 0
+    }
+}
+
+fn firRangeCodeOf(&function firFunction, pointerBits u64) firRangeCode {
+    var code = firRangeCode {}
+    code.slots = zeroWords(function.locals.len())
+    var i u64 = 0
+    while i < function.expressions.len() && code.supported {
+        const taken = function.expressions.take(i) else { panic("FIR expression slot is empty") }
+        var item = taken
+        const type = firRangeType(&item.type, pointerBits)
+        discard code.stops.add(item.type.kind == .Never)
+        const placeholder firExpressionValue = .Boolean(firBooleanExpression { value = false })
+        const value = replace item.value with placeholder
+        item.value = firRangeRead(&code, type, $value)
+        function.expressions.restore(i, $item)
+        i += 1
+    }
+    i = 0
+    while i < function.statements.len() && code.supported {
+        const taken = function.statements.take(i) else { panic("FIR statement slot is empty") }
+        var item = taken
+        const act = firRangeReadStatement(&code, &item.value)
+        function.statements.restore(i, $item)
+        match act {
+            Define(found): firRangeSlot(&code, &function, found.local, pointerBits)
+            Unwrap(found): firRangeSlot(&code, &function, found.local, pointerBits)
+            _: {}
+        }
+        discard code.actions.add(act)
+        i += 1
+    }
+    if !code.supported return code
+    i = 0
+    while i < function.parameters.len() {
+        const local = function.parameters.at(i)
+        firRangeSlot(&code, &function, local, pointerBits)
+        i += 1
+    }
+    i = 0
+    while i < code.lent.len() {
+        const place = code.lent.at(i)
+        match firRangeStepAt(&code, place) {
+            Local(local): code.slots.set(local, 0)
+            _: {}
+        }
+        i += 1
+    }
+    i = 0
+    while i < code.actions.len() {
+        const act = code.actions.take(i) else { panic("range action is missing") }
+        code.actions.restore(i, act)
+        match act {
+            Update(found): {
+                const slot = firRangeNamed(&code, found.target)
+                if slot != 0 { code.changes.set(slot - 1, true) }
+            }
+            _: {}
+        }
+        i += 1
+    }
+    i = 0
+    while i < function.blocks.len() {
+        const taken = function.blocks.take(i) else { panic("FIR block slot is empty") }
+        var block = taken
+        discard code.blocks.add(code.lists.add(block.statements.len()))
+        var k u64 = 0
+        while k < block.statements.len() {
+            discard code.lists.add(block.statements.at(k))
+            k += 1
+        }
+        function.blocks.restore(i, $block)
+        i += 1
+    }
+    code
+}

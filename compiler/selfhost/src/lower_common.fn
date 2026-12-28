@@ -258,6 +258,25 @@ fn firExpressionProved(&function firFunction, id u64) bool {
     value
 }
 
+/// What is known about an operation on whole numbers before it runs.
+struct firArithmeticProof {
+    // The result fits, and a divisor is not zero.
+    fits bool = false
+    // How many bits the operands of a division need, plus one, or zero if they can be negative.
+    natural u64 = 0
+}
+
+fn firShortDivision(proof firArithmeticProof) bool {
+    proof.natural != 0 && proof.natural <= 33
+}
+
+fn firProofOf(&function firFunction, id u64) firArithmeticProof {
+    firArithmeticProof {
+        fits = firExpressionProved(&function, id)
+        natural = if id >= function.naturalBits.len() { 0 } else { function.naturalBits.at(id) }
+    }
+}
+
 fn setFirExpressionProved(
     &function firFunction,
     id u64,

@@ -617,6 +617,7 @@ fn irClobbersData(instruction irInstruction) bool {
     match instruction.operation {
         Divide: true
         Multiply: !instruction.signed && instruction.trap != 0
+        Bits: instruction.condition == 4
         _: false
     }
 }
@@ -652,18 +653,20 @@ fn irClobbersCounter(instruction irInstruction) bool {
 /// Whether an index or a stored value in the frame passes through RCX.
 fn irLoadsCounter(&allocation irAllocation, instruction irInstruction) bool {
     const index = instruction.index != 0 && allocation.homes.at(instruction.index) == 0
+    const second = instruction.right != 0 && allocation.homes.at(instruction.right) == 0
     match instruction.operation {
         Load: index
         Address: index
-        Branch: index && instruction.memory
+        Branch: (index || second) && instruction.memory
+        Check: (index || second) && instruction.memory
         Vector: index && instruction.memory
         Add: index && instruction.memory
         Subtract: index && instruction.memory
         Multiply: index && instruction.memory
         Divide: index && instruction.memory
-        Store: index ||
-            instruction.right != 0 && allocation.homes.at(instruction.right) == 0
-        Transfer: instruction.right != 0 && allocation.homes.at(instruction.right) == 0
+        Store: index || second
+        Transfer: second
+        Bits: index || second || allocation.homes.at(instruction.left) == 0
         _: false
     }
 }
@@ -860,11 +863,45 @@ fn irWaitsForLeft(item irInstruction) bool {
     }
 }
 
+/// Where the values of a block come from. A round that turns a value into its next one with a
+/// product, a quotient or a load makes every later round wait for that, and the way through the
+/// frame would add to it.
+struct irChains {
+    // By register: the block that set it last, plus one, the register that the block found the
+    // first part of it in, and whether such work is in between.
+    blocks wordTable
+    origins wordTable
+    slow flagTable
+}
+
+/// Follow one instruction. Return whether it ends such a chain in the register where it began.
+fn irFollowChain(&chains irChains, item irInstruction, block u64) bool {
+    const source = if item.index != 0 { item.index } else { item.left }
+    if item.target == 0 || item.real return false
+    const known = source != 0 && chains.blocks.at(source) == block
+    const origin = if known { chains.origins.at(source) } else { source }
+    const slow = known && chains.slow.at(source) || match item.operation {
+        Multiply: true
+        Divide: true
+        Load: !item.frame
+        _: false
+    }
+    chains.blocks.set(item.target, block)
+    chains.origins.set(item.target, origin)
+    chains.slow.set(item.target, slow)
+    slow && origin == item.target
+}
+
 fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand {
     var demand = irDemand {
         weights = zeroWords(unit.registers + 1)
         heads = zeroWords(unit.registers + 1)
         shuns = zeroWords(unit.registers + 1)
+    }
+    var chains = irChains {
+        blocks = zeroWords(unit.registers + 1)
+        origins = zeroWords(unit.registers + 1)
+        slow = flagTable { words = zeroWords(unit.registers + 1) }
     }
     var operands = newWordTable()
     var i u64 = 0
@@ -899,6 +936,9 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
                 // loop only reads is part of the instruction that uses it.
                 const copies u64 = if unit.isReal(instruction.target) { 2 } else { 1 }
                 demand.weigh(instruction.target, weight * copies)
+                if block.loop != 0 && !block.cold && irFollowChain(&chains, instruction, i) {
+                    demand.weigh(instruction.target, weight * 2)
+                }
                 match instruction.operation {
                     Copy: demand.pair(instruction.target, instruction.left, weight)
                     Load: {}

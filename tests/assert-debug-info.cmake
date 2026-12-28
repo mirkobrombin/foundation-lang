@@ -23,7 +23,7 @@ file(WRITE "${WORK}/commands.gdb" [=[
 set pagination off
 set confirm off
 break main.area
-break debug.fn:14
+break debug.fn:15
 run
 backtrace
 continue
@@ -47,7 +47,7 @@ execute_process(
 )
 foreach(expected IN ITEMS
         "#0  main.area \\(origin="
-        "#1  [^\n]*main.main \\(\\) at [^\n]*debug.fn:26"
+        "#1  [^\n]*main.main \\(\\) at [^\n]*debug.fn:27"
         "scale = 21"
         "shifted = 9"
         "= {x = 4, y = 5}"

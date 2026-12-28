@@ -1,0 +1,1141 @@
+package foundation.compiler
+
+/// Loops that go on with narrow numbers. A hash or a random generator cuts its numbers down to a
+/// few bits in every round, but it often starts from numbers that could be anything. Where the
+/// first ones are narrow too, all of them are, and most of the arithmetic cannot leave its type.
+/// The same goes for the elements that a loop reads: a sequence that is long enough for the last
+/// round is long enough for all of them. So such a loop is there twice. A test in front of it
+/// chooses between a copy that has less to check and the loop as it is written.
+struct firNarrowLoop {
+    // What holds at the head of the copy, and the slots that have to be narrow in front of it.
+    head firRangeState = firRangeState {}
+    guards wordTable = newWordTable()
+    // The expressions that read elements, and for each sequence of them three words: the
+    // expression that names it, its local, and the length that it needs.
+    places wordTable = newWordTable()
+    lengths wordTable = newWordTable()
+    // The local that holds the limit of the loop, plus one, where the counter stays below it in
+    // the whole body.
+    limit u64 = 0
+    counter u64 = 0
+    // The expressions that have nothing to check in the copy, and the calls of functions that have
+    // nothing to check for these arguments.
+    sure flagTable = newFlagTable()
+    calls flagTable = newFlagTable()
+}
+
+/// A part of a function that is copied, with locals of its own.
+struct firPartCopy {
+    // The new number of every local, plus one.
+    locals wordTable
+    sure flagTable
+    calls flagTable
+
+    fn local(&self, id u64) u64 {
+        const found = if id < self.locals.len() { self.locals.at(id) } else { 0 }
+        if found == 0 { id } else { found - 1 }
+    }
+}
+
+/// The largest loop that is worth a copy, in statements.
+fn firNarrowSize() u64 { 64 }
+
+/// How many statements a block has, or too many if something in it cannot be copied.
+fn firNarrowStatements(&ranges firRanges, block u64) u64 {
+    const list = ranges.code.blocks.at(block)
+    const count = ranges.code.lists.at(list)
+    var total = count
+    var i u64 = 0
+    while i < count && total <= firNarrowSize() {
+        i += 1
+        const statement = ranges.code.lists.at(list + i)
+        match firRangeActionAt(&ranges, statement) {
+            Define(_): {}
+            Update(_): {}
+            Evaluate(_): {}
+            Break: {}
+            Continue: {}
+            Enter(inner): { total += firNarrowStatements(&ranges, inner) }
+            Branch(item): {
+                total += firNarrowStatements(&ranges, item.thenBlock)
+                match item.elseBlock {
+                    Some(inner): { total += firNarrowStatements(&ranges, inner) }
+                    None: {}
+                }
+            }
+            _: { total += firNarrowSize() + 1 }
+        }
+    }
+    total
+}
+
+/// Remember what holds in front of a loop and at its head, for each loop that could be copied.
+fn firRangeKeepEntry(
+    &ranges firRanges,
+    id u64,
+    body u64,
+    &entry firRangeState,
+    &head firRangeState
+) void {
+    if ranges.splits == 0 || !head.reachable return
+    const size = head.words.len()
+    const row = size * 2 + 1
+    var at u64 = 0
+    while at < ranges.loops.len() && ranges.loops.at(at) != id { at += row }
+    if at == ranges.loops.len() {
+        if firNarrowStatements(&ranges, body) > firNarrowSize() return
+        discard ranges.loops.extend(row)
+    }
+    ranges.loops.set(at, id)
+    var i u64 = 0
+    while i < size {
+        const first = entry.words.at(i)
+        const second = head.words.at(i)
+        ranges.loops.set(at + 1 + i, first)
+        ranges.loops.set(at + 1 + size + i, second)
+        i += 1
+    }
+}
+
+fn firStateFrom(&words wordTable, first u64, count u64) firRangeState {
+    var state = firRangeState {}
+    var i u64 = 0
+    while i < count {
+        discard state.words.add(words.at(first + i))
+        i += 1
+    }
+    state
+}
+
+/// Whether a range says little about a number: arithmetic on it may leave the type.
+fn firRangeLoose(value firInterval, type u64) bool {
+    const limits = firRangeLimits(type)
+    const most = firBoundOf(limits.high.magnitude / 4)
+    firBoundBelow(most, value.high) || firBoundBelow(value.low, firBoundNegate(most))
+}
+
+/// Mark the slots that a block writes, or those that it defines.
+fn firNarrowWritten(
+    &ranges firRanges,
+    block u64,
+    &written flagTable,
+    &defined flagTable
+) void {
+    const list = ranges.code.blocks.at(block)
+    const count = ranges.code.lists.at(list)
+    var i u64 = 0
+    while i < count {
+        i += 1
+        const statement = ranges.code.lists.at(list + i)
+        match firRangeActionAt(&ranges, statement) {
+            Define(item): {
+                const slot = ranges.code.slots.at(item.local)
+                if slot != 0 { defined.set(slot - 1, true) }
+            }
+            Update(item): {
+                const slot = firRangeNamed(&ranges.code, item.target)
+                if slot != 0 { written.set(slot - 1, true) }
+            }
+            Enter(inner): firNarrowWritten(&ranges, inner, &written, &defined)
+            Branch(item): {
+                firNarrowWritten(&ranges, item.thenBlock, &written, &defined)
+                match item.elseBlock {
+                    Some(inner): firNarrowWritten(&ranges, inner, &written, &defined)
+                    None: {}
+                }
+            }
+            _: {}
+        }
+    }
+}
+
+/// Follow a loop whose numbers are narrow once they come back to its head. The last round leaves
+/// its proofs in the ranges. Return whether that says anything new.
+fn firNarrowRounds(
+    &ranges firRanges,
+    loop firWhileStatement,
+    &entry firRangeState,
+    &found firNarrowLoop
+) bool {
+    const slots = ranges.code.slotTypes.len()
+    var written = flagTable { words = zeroWords(slots) }
+    var defined = flagTable { words = zeroWords(slots) }
+    firNarrowWritten(&ranges, loop.body, &written, &defined)
+    var changed = true
+    while changed {
+        changed = false
+        ranges.state = found.head.copy()
+        ranges.called = flagTable { words = zeroWords(ranges.code.records) }
+        var back = firRangeRound(&ranges, .Some(loop.condition), .None, loop.body)
+        if !back.reachable return false
+        var slot u64 = 0
+        while slot < slots {
+            const at = slot
+            slot += 1
+            if !written.at(at) || defined.at(at) continue
+            const type = ranges.code.slotTypes.at(at)
+            const held = found.head.at(at)
+            const first = entry.at(at)
+            const open = firRangeLoose(first, type)
+            const next = if open { back.at(at) } else { firIntervalJoin(back.at(at), first) }
+            if !firRangeLoose(held, type) {
+                if !firIntervalWithin(next, held) return false
+                continue
+            }
+            if firRangeLoose(next, type) || !firIntervalWithin(next, held) continue
+            found.head.set(at, next)
+            if open { discard found.guards.add(at) }
+            changed = true
+        }
+    }
+    found.guards.len() <= 12
+}
+
+/// The expression that is all a function does.
+fn firOnlyResult(&function firFunction) Option<u64> {
+    if !function.hasBody || function.closure || function.diverges ||
+        function.typeParameterCount != 0 || !isSemanticInteger(&function.returnType) return .None
+    const entered = function.body
+    var body = cBlockAt(&function, entered)
+    if body.statements.len() != 1 || body.drops.len() != 0 return .None
+    const statement = cU64At(&body.statements, 0)
+    const firStatement { value span } = cStatementAt(&function, statement)
+    discard span
+    match value {
+        ReturnValue(item): {
+            var leaving = item
+            if leaving.drops.len() != 0 {.None } else { leaving.value }
+        }
+        _: .None
+    }
+}
+
+/// The parameter that an argument is for.
+fn firRangeParameter(&code firRangeCode, call firRangeCall, argument u64) u64 {
+    if call.named { code.parts.at(call.parts.first + call.parts.count + argument) } else {
+        argument
+    }
+}
+
+/// Read a called function with the ranges of its arguments.
+fn firNarrowTrial(
+    &ranges firRanges,
+    &callee firFunction,
+    call firRangeCall,
+    pointerBits u64
+) firWayTrial {
+    var trial = firWayTrial { pointerBits = pointerBits }
+    var i u64 = 0
+    while i < call.parts.count {
+        const local = callee.parameters.at(firRangeParameter(&ranges.code, call, i))
+        trial.write(local, firReadInterval(&ranges.arguments, (call.record + i) * 4))
+        i += 1
+    }
+    trial
+}
+
+/// Whether the function of a call is one expression that these arguments cannot stop. Every
+/// argument is a local or a number, so it can be read more than once.
+fn firNarrowCall(&program firProgram, &ranges firRanges, call firRangeCall) bool {
+    if call.parts.count == 0 || call.function >= program.functions.len() return false
+    var i u64 = 0
+    while i < call.parts.count {
+        const part = ranges.code.parts.at(call.parts.first + i)
+        if !ranges.called.at(call.record + i) || ranges.code.types.at(part) == 0 return false
+        const simple = match firRangeStepAt(&ranges.code, part) {
+            Literal(_): true
+            Local(local): ranges.code.slots.at(local) != 0
+            _: false
+        }
+        if !simple return false
+        i += 1
+    }
+    const taken = program.functions.take(call.function) else { return false }
+    var callee = taken
+    var fits = false
+    if callee.parameters.len() == call.parts.count {
+        match firOnlyResult(&callee) {
+            Some(result): {
+                var trial = firNarrowTrial(&ranges, &callee, call, program.pointerBits)
+                discard firWayValue(&callee, &trial, result, 12)
+                fits = trial.plain && trial.fits && trial.inputs.len() == 0
+            }
+            None: {}
+        }
+    }
+    program.functions.restore(call.function, $callee)
+    fits
+}
+
+/// How many checks a copy of the loop does without.
+fn firNarrowGain(
+    &program firProgram,
+    &ranges firRanges,
+    &found firNarrowLoop,
+    &before flagTable
+) u64 {
+    found.calls = flagTable { words = zeroWords(ranges.code.steps.len()) }
+    var gain u64 = 0
+    var i u64 = 0
+    while i < ranges.code.steps.len() {
+        if ranges.proved.at(i) && !before.at(i) { gain += 1 }
+        match firRangeStepAt(&ranges.code, i) {
+            Call(call): {
+                if firNarrowCall(&program, &ranges, call) {
+                    found.calls.set(i, true)
+                    gain += 2
+                }
+            }
+            _: {}
+        }
+        i += 1
+    }
+    gain
+}
+
+fn firCopiesList(
+    &function firFunction,
+    &values wordTable,
+    &places wordTable,
+    depth u64
+) bool {
+    var i u64 = 0
+    while i < values.len() {
+        if !firCopiesTree(&function, values.at(i), &places, depth) return false
+        i += 1
+    }
+    true
+}
+
+/// Whether an expression can be copied: it reads places, computes and calls functions. The reads
+/// of elements go to the places.
+fn firCopiesTree(&function firFunction, id u64, &places wordTable, depth u64) bool {
+    if depth == 0 return false
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Integer(_): true
+        Floating(_): true
+        Boolean(_): true
+        Local(_): true
+        Read(_): true
+        Unary(item): firCopiesTree(&function, item.operand, &places, depth - 1)
+        Ownership(item): firCopiesTree(&function, item.operand, &places, depth - 1)
+        Field(item): firCopiesTree(&function, item.base, &places, depth - 1)
+        Binary(item): firCopiesTree(&function, item.left, &places, depth - 1) &&
+            firCopiesTree(&function, item.right, &places, depth - 1)
+        Index(item): {
+            discard places.add(id)
+            firCopiesTree(&function, item.base, &places, depth - 1) &&
+                firCopiesTree(&function, item.index, &places, depth - 1)
+        }
+        Call(item): {
+            var call = item
+            const known = cCallKindFunction(call.kind) || cCallKindNumericConversion(call.kind) ||
+                match call.kind { Len: true _: false }
+            known && firCopiesList(&function, &call.arguments, &places, depth - 1)
+        }
+        _: false
+    }
+}
+
+fn firCopiesBlock(&function firFunction, id u64, &places wordTable) bool {
+    var block = cBlockAt(&function, id)
+    if block.drops.len() != 0 return false
+    var i u64 = 0
+    while i < block.statements.len() {
+        const statement = cU64At(&block.statements, i)
+        if !firCopiesStatement(&function, statement, &places) return false
+        i += 1
+    }
+    true
+}
+
+fn firCopiesStatement(&function firFunction, id u64, &places wordTable) bool {
+    const firStatement { value span } = cStatementAt(&function, id)
+    discard span
+    match value {
+        Variable(item): firCopiesTree(&function, item.initializer, &places, 16)
+        Assignment(item): firCopiesTree(&function, item.target, &places, 16) &&
+            firCopiesTree(&function, item.value, &places, 16)
+        Expression(item): firCopiesTree(&function, item.expression, &places, 16)
+        Discard(item): firCopiesTree(&function, item.expression, &places, 16)
+        ScopedBlock(block): firCopiesBlock(&function, block, &places)
+        BreakValue(item): {
+            var leaving = item
+            leaving.drops.len() == 0
+        }
+        ContinueValue(item): {
+            var leaving = item
+            leaving.drops.len() == 0
+        }
+        IfValue(item): firCopiesTree(&function, item.condition, &places, 16) &&
+            firCopiesBlock(&function, item.thenBlock, &places) &&
+            match item.elseBlock {
+            Some(block): firCopiesBlock(&function, block, &places)
+            None: true
+        }
+        _: false
+    }
+}
+
+/// Copy an expression that some function computes from its parameters, with the arguments in their
+/// place. It has nothing to check.
+fn firCopyResult(
+    &function firFunction,
+    &callee firFunction,
+    &trial firWayTrial,
+    &arguments wordTable,
+    id u64,
+    span sourceSpan
+) u64 {
+    const firExpression { value type span as place } = firExpressionAt(&callee, id)
+    discard place
+    const range = firWayValue(&callee, &trial, id, 12)
+    const fixed = !firBoundBelow(range.low, range.high)
+    const next firExpressionValue = if fixed {
+        .Integer(firIntegerExpression {
+            magnitude = range.low.magnitude
+            negative = range.low.negative
+        })
+    } else {
+        match value {
+            Local(item): {
+                var at u64 = 0
+                while callee.parameters.at(at) != item.local { at += 1 }
+                const firExpression {
+                    value as argument
+                    type as held
+                    span as origin
+                } = firExpressionAt(&function, arguments.at(at))
+                discard held
+                discard origin
+                argument
+            }
+            Binary(item): {
+                const left = firCopyResult(&function, &callee, &trial, &arguments, item.left, span)
+                const right = firCopyResult(&function, &callee, &trial, &arguments, item.right,
+                    span)
+                .Binary(firBinaryExpression {
+                    left = left
+                    operation = item.operation
+                    right = right
+                })
+            }
+            _: { panic("the result of a small function has another form") }
+        }
+    }
+    const added = addFirExpression(&function, $next, $type, span)
+    setFirExpressionProved(&function, added, true)
+    added
+}
+
+fn firCopyCall(
+    &program firProgram,
+    &function firFunction,
+    &ranges firRanges,
+    &copy firPartCopy,
+    id u64
+) u64 {
+    const call = match firRangeStepAt(&ranges.code, id) {
+        Call(item): item
+        _: { panic("the step of a call is missing") }
+    }
+    var arguments = zeroWords(call.parts.count)
+    var i u64 = 0
+    while i < call.parts.count {
+        const part = ranges.code.parts.at(call.parts.first + i)
+        const added = firCopyTree(&program, &function, &ranges, &copy, part)
+        arguments.set(firRangeParameter(&ranges.code, call, i), added)
+        i += 1
+    }
+    const taken = program.functions.take(call.function) else { panic("FIR function is missing") }
+    var callee = taken
+    var trial = firNarrowTrial(&ranges, &callee, call, program.pointerBits)
+    const result = firOnlyResult(&callee) else { panic("the result of a function is missing") }
+    const span = firExpressionSpan(&function, id)
+    const added = firCopyResult(&function, &callee, &trial, &arguments, result, span)
+    program.functions.restore(call.function, $callee)
+    added
+}
+
+fn firCopyTree(
+    &program firProgram,
+    &function firFunction,
+    &ranges firRanges,
+    &copy firPartCopy,
+    id u64
+) u64 {
+    if copy.calls.at(id) return firCopyCall(&program, &function, &ranges, &copy, id)
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    const next firExpressionValue = match value {
+        Local(item): .Local(firLocalExpression { local = copy.local(item.local) })
+        Read(item): .Read(firReadExpression { local = copy.local(item.local) })
+        Unary(item): {
+            var operation = item
+            operation.operand = firCopyTree(&program, &function, &ranges, &copy, item.operand)
+            .Unary(operation)
+        }
+        Ownership(item): {
+            var operation = item
+            operation.operand = firCopyTree(&program, &function, &ranges, &copy, item.operand)
+            .Ownership(operation)
+        }
+        Field(item): {
+            var place = item
+            place.base = firCopyTree(&program, &function, &ranges, &copy, item.base)
+            .Field(place)
+        }
+        Binary(item): {
+            const left = firCopyTree(&program, &function, &ranges, &copy, item.left)
+            const right = firCopyTree(&program, &function, &ranges, &copy, item.right)
+            .Binary(firBinaryExpression {
+                left = left
+                operation = item.operation
+                right = right
+            })
+        }
+        Index(item): {
+            const base = firCopyTree(&program, &function, &ranges, &copy, item.base)
+            const index = firCopyTree(&program, &function, &ranges, &copy, item.index)
+            .Index(firIndexExpression { base = base index = index })
+        }
+        Call(item): {
+            var call = item
+            var i u64 = 0
+            while i < call.arguments.len() {
+                const argument = call.arguments.at(i)
+                const added = firCopyTree(&program, &function, &ranges, &copy, argument)
+                call.arguments.set(i, added)
+                i += 1
+            }
+            .Call(call)
+        }
+        Integer(item): .Integer(item)
+        Floating(item): .Floating(item)
+        Boolean(item): .Boolean(item)
+        _: { panic("an expression of a loop has another form") }
+    }
+    const proved = copy.sure.at(id) || firExpressionProved(&function, id)
+    const added = addFirExpression(&function, $next, $type, span)
+    setFirExpressionProved(&function, added, proved)
+    added
+}
+
+fn firCopyPart(
+    &program firProgram,
+    &function firFunction,
+    &ranges firRanges,
+    &copy firPartCopy,
+    id u64
+) u64 {
+    var block = cBlockAt(&function, id)
+    var statements = newWordTable()
+    var i u64 = 0
+    while i < block.statements.len() {
+        const statement = cU64At(&block.statements, i)
+        discard statements.add(firCopyAction(&program, &function, &ranges, &copy, statement))
+        i += 1
+    }
+    function.blocks.add(firBlock { statements = statements drops = newWordTable() })
+}
+
+fn firCopyAction(
+    &program firProgram,
+    &function firFunction,
+    &ranges firRanges,
+    &copy firPartCopy,
+    id u64
+) u64 {
+    const firStatement { value span } = cStatementAt(&function, id)
+    const next firStatementValue = match value {
+        Variable(item): {
+            const initializer = firCopyTree(&program, &function, &ranges, &copy, item.initializer)
+            const local = function.locals.add(cLocalAt(&function, item.local))
+            copy.locals.set(item.local, local + 1)
+            .Variable(firVariableStatement { local = local initializer = initializer })
+        }
+        Assignment(item): {
+            const target = firCopyTree(&program, &function, &ranges, &copy, item.target)
+            const result = firCopyTree(&program, &function, &ranges, &copy, item.value)
+            .Assignment(firAssignmentStatement {
+                target = target
+                operation = item.operation
+                value = result
+            })
+        }
+        Expression(item): {
+            var evaluated = item
+            evaluated.expression = firCopyTree(
+                &program, &function, &ranges, &copy, item.expression)
+            .Expression(evaluated)
+        }
+        Discard(item): {
+            const expression = firCopyTree(&program, &function, &ranges, &copy, item.expression)
+            .Discard(firDiscardStatement { expression = expression })
+        }
+        IfValue(item): {
+            const condition = firCopyTree(&program, &function, &ranges, &copy, item.condition)
+            const first = firCopyPart(&program, &function, &ranges, &copy, item.thenBlock)
+            var second Option<u64> = .None
+            match item.elseBlock {
+                Some(block): {
+                    second = .Some(firCopyPart(&program, &function, &ranges, &copy, block))
+                }
+                None: {}
+            }
+            .IfValue(firIfStatement {
+                condition = condition
+                thenBlock = first
+                elseBlock = second
+            })
+        }
+        ScopedBlock(block): {
+            .ScopedBlock(firCopyPart(&program, &function, &ranges, &copy, block))
+        }
+        BreakValue(item): .BreakValue(item)
+        ContinueValue(item): .ContinueValue(item)
+        _: { panic("a statement of a loop has another form") }
+    }
+    addFirStatement(&function, $next, span)
+}
+
+fn firAddGuard(
+    &function firFunction,
+    left u64,
+    operation firBinaryOperator,
+    right u64,
+    truth bool,
+    span sourceSpan
+) u64 {
+    const type = if truth { newSemanticType(.Bool) } else { cExpressionTypeAt(&function, left) }
+    addFirExpression(&function, .Binary(firBinaryExpression {
+        left = left
+        operation = operation
+        right = right
+    }), $type, span)
+}
+
+fn firAddBound(&function firFunction, value firBound, like u64, span sourceSpan) u64 {
+    const type = cExpressionTypeAt(&function, like)
+    addFirExpression(&function, .Integer(firIntegerExpression {
+        magnitude = value.magnitude
+        negative = value.negative
+    }), $type, span)
+}
+
+/// The numbers of a group in one word, if a test of all their bits together says as much as a test
+/// of each. Every other number is a group of its own.
+fn firGuardGroup(
+    &function firFunction,
+    &ranges firRanges,
+    &found firNarrowLoop,
+    from u64,
+    &done flagTable,
+    span sourceSpan
+) u64 {
+    const slot = found.guards.at(from)
+    const range = found.head.at(slot)
+    const type = ranges.code.slotTypes.at(slot)
+    const joins = !range.low.negative && range.low.magnitude == 0 &&
+        firPowerOfTwo(range.high.magnitude + 1)
+    var word = firAddSlot(&function, &ranges, slot, span)
+    var i = from + 1
+    while joins && i < found.guards.len() {
+        const other = found.guards.at(i)
+        const same = found.head.at(other)
+        if ranges.code.slotTypes.at(other) == type && firIntervalWithin(same, range) &&
+            firIntervalWithin(range, same) {
+            const read = firAddSlot(&function, &ranges, other, span)
+            word = firAddGuard(&function, word, .BitwiseOr, read, false, span)
+            done.set(i, true)
+        }
+        i += 1
+    }
+    word
+}
+
+fn firAddSlot(&function firFunction, &ranges firRanges, slot u64, span sourceSpan) u64 {
+    var local u64 = 0
+    while ranges.code.slots.at(local) != slot + 1 { local += 1 }
+    const type = cLocalTypeAt(&function, local)
+    addFirExpression(&function, .Local(firLocalExpression { local = local }), $type, span)
+}
+
+/// The condition that every number is narrow which has to be.
+fn firNarrowGuard(
+    &function firFunction,
+    &ranges firRanges,
+    &found firNarrowLoop,
+    span sourceSpan
+) u64 {
+    var done = flagTable { words = zeroWords(found.guards.len()) }
+    var whole Option<u64> = .None
+    var i u64 = 0
+    while i < found.guards.len() {
+        const from = i
+        i += 1
+        if done.at(from) continue
+        const slot = found.guards.at(from)
+        const range = found.head.at(slot)
+        const limits = firRangeLimits(ranges.code.slotTypes.at(slot))
+        if firBoundBelow(limits.low, range.low) {
+            var seen = flagTable { words = zeroWords(found.guards.len()) }
+            const word = firGuardGroup(&function, &ranges, &found, from, &seen, span)
+            const low = firAddBound(&function, range.low, word, span)
+            const above = firAddGuard(&function, word, .GreaterEqual, low, true, span)
+            whole = .Some(firJoinGuard(&function, whole, above, span))
+        }
+        const word = firGuardGroup(&function, &ranges, &found, from, &done, span)
+        const high = firAddBound(&function, range.high, word, span)
+        const below = firAddGuard(&function, word, .LessEqual, high, true, span)
+        whole = .Some(firJoinGuard(&function, whole, below, span))
+    }
+    i = 0
+    while i < found.lengths.len() {
+        const sequence = found.lengths.at(i)
+        const needed = found.lengths.at(i + 2)
+        const enough = firLengthGuard(&function, &found, sequence, needed, span)
+        whole = .Some(firJoinGuard(&function, whole, enough, span))
+        i += 3
+    }
+    match whole { Some(condition): condition None: { panic("a copied loop has no condition") } }
+}
+
+/// The condition that a sequence has all the elements that the loop reads. A length of zero stands
+/// for the limit of the loop.
+fn firLengthGuard(
+    &function firFunction,
+    &found firNarrowLoop,
+    sequence u64,
+    needed u64,
+    span sourceSpan
+) u64 {
+    const firExpression { value type as held span as place } = firExpressionAt(&function, sequence)
+    discard place
+    const named = addFirExpression(&function, $value, $held, span)
+    var arguments = newWordTable()
+    discard arguments.add(named)
+    var parameters = newWordTable()
+    discard parameters.add(0)
+    var drops = newFlagTable()
+    discard drops.add(false)
+    const length = addFirExpression(&function, .Call(firCallExpression {
+        kind = .Len
+        function = 0
+        typeArguments = emptyArena<semanticType>()
+        arguments = arguments
+        argumentDrops = drops
+        contractID = 0
+        method = 0
+        local = 0
+        argumentParameters = parameters
+        constrainedType = newSemanticType(.Void)
+    }), newSemanticType(.Usize), span)
+    const least = if needed != 0 {
+        firAddBound(&function, firBoundOf(needed), length, span)
+    } else {
+        const local = found.limit - 1
+        const type = cLocalTypeAt(&function, local)
+        addFirExpression(&function, .Local(firLocalExpression { local = local }), $type, span)
+    }
+    firAddGuard(&function, length, .GreaterEqual, least, true, span)
+}
+
+/// The local of a slice that an expression names.
+fn firSliceLocal(&function firFunction, id u64) Option<u64> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard span
+    const local = match value {
+        Local(item): item.local
+        Read(item): item.local
+        _: { return .None }
+    }
+    const declaration = cLocalAt(&function, local)
+    var held = type
+    const lent = (held.kind == .View || held.kind == .Edit) && held.arguments.len() == 1
+    if lent { held = semanticTypeArgument(&held, 0) }
+    if held.kind != .Slice || declaration.captured || declaration.sessionSlot != "" return .None
+    .Some(local)
+}
+
+/// Whether a block gives a local another value or lends it to something that could.
+fn firKeepsLocal(&function firFunction, &ranges firRanges, block u64, local u64) bool {
+    var body = cBlockAt(&function, block)
+    var i u64 = 0
+    while i < body.statements.len() {
+        const statement = cU64At(&body.statements, i)
+        i += 1
+        match firRangeActionAt(&ranges, statement) {
+            Update(item): {
+                if match firRangeStepAt(&ranges.code, item.target) {
+                    Local(found): found == local
+                    _: false
+                } return false
+            }
+            Branch(item): {
+                if !firKeepsLocal(&function, &ranges, item.thenBlock, local) return false
+                match item.elseBlock {
+                    Some(other): { if !firKeepsLocal(&function, &ranges, other, local) return false }
+                    None: {}
+                }
+            }
+            Enter(inner): { if !firKeepsLocal(&function, &ranges, inner, local) return false }
+            _: {}
+        }
+    }
+    i = 0
+    while i < ranges.code.lent.len() {
+        const place = ranges.code.lent.at(i)
+        if match firRangeStepAt(&ranges.code, place) {
+            Local(found): found == local
+            _: false
+        } return false
+        i += 1
+    }
+    true
+}
+
+/// Find the limit of a loop whose last statement alone moves the counter.
+fn firFindLimit(
+    &function firFunction,
+    &ranges firRanges,
+    loop firWhileStatement,
+    &found firNarrowLoop
+) void {
+    const test = firComparisonOf(&function, loop.condition) else { return }
+    if !match test.operation { Less: true _: false } return
+    const counter = firPlainLocal(&function, test.left) else { return }
+    const limit = firPlainLocal(&function, test.right) else { return }
+    if firExpressionTypeKind(&function, test.right) != .Usize ||
+        !firKeepsLocal(&function, &ranges, loop.body, limit) return
+    var body = cBlockAt(&function, loop.body)
+    if body.statements.len() < 2 return
+    var i u64 = 0
+    while i < body.statements.len() {
+        const statement = cU64At(&body.statements, i)
+        i += 1
+        const moves = match firRangeActionAt(&ranges, statement) {
+            Update(item): match firRangeStepAt(&ranges.code, item.target) {
+                Local(local): local == counter
+                _: false
+            }
+            Branch(item): !firKeepsLocal(&function, &ranges, item.thenBlock, counter) ||
+                match item.elseBlock {
+                Some(other): !firKeepsLocal(&function, &ranges, other, counter)
+                None: false
+            }
+            Enter(inner): !firKeepsLocal(&function, &ranges, inner, counter)
+            _: false
+        }
+        if moves && i != body.statements.len() return
+    }
+    found.counter = counter
+    found.limit = limit + 1
+}
+
+/// Find the elements that one test of the length in front of the loop makes sure of. Return how
+/// many there are.
+fn firNarrowPlaces(
+    &function firFunction,
+    &ranges firRanges,
+    loop firWhileStatement,
+    &found firNarrowLoop
+) u64 {
+    found.sure = flagTable { words = zeroWords(ranges.code.steps.len()) }
+    firFindLimit(&function, &ranges, loop, &found)
+    var count u64 = 0
+    var i u64 = 0
+    while i < found.places.len() {
+        const id = found.places.at(i)
+        i += 1
+        if firExpressionProved(&function, id) continue
+        const place = match firRangeStepAt(&ranges.code, id) { Element(item): item _: { continue } }
+        const local = firSliceLocal(&function, place.sequence) else { continue }
+        var needed = ranges.reaches.at(id)
+        if needed == 0 {
+            if found.limit == 0 || !firNamesLocal(&function, place.index, found.counter) continue
+        }
+        if !firKeepsLocal(&function, &ranges, loop.body, local) continue
+        found.sure.set(id, true)
+        count += 1
+        var row u64 = 0
+        while row < found.lengths.len() && (found.lengths.at(row + 1) != local ||
+            (found.lengths.at(row + 2) == 0) != (needed == 0)) { row += 3 }
+        if row < found.lengths.len() {
+            const least = found.lengths.at(row + 2)
+            if least < needed { found.lengths.set(row + 2, needed) }
+            continue
+        }
+        discard found.lengths.add(place.sequence)
+        discard found.lengths.add(local)
+        discard found.lengths.add(needed)
+    }
+    count
+}
+
+fn firJoinGuard(
+    &function firFunction,
+    whole Option<u64>,
+    next u64,
+    span sourceSpan
+) u64 {
+    match whole {
+        Some(first): firAddGuard(&function, first, .And, next, true, span)
+        None: next
+    }
+}
+
+/// Put a copy for narrow numbers in front of a loop. Return the statement of the other one.
+fn firSplitLoop(
+    &program firProgram,
+    &function firFunction,
+    &ranges firRanges,
+    &found firNarrowLoop,
+    id u64,
+    loop firWhileStatement
+) u64 {
+    const firStatement { value span } = cStatementAt(&function, id)
+    discard value
+    var copy = firPartCopy {
+        locals = zeroWords(function.locals.len())
+        sure = found.sure.copy()
+        calls = found.calls.copy()
+    }
+    const condition = firCopyTree(&program, &function, &ranges, &copy, loop.condition)
+    const body = firCopyPart(&program, &function, &ranges, &copy, loop.body)
+    const guard = firNarrowGuard(&function, &ranges, &found, span)
+    var first = newWordTable()
+    discard first.add(addFirStatement(&function, .WhileValue(firWhileStatement {
+        condition = condition
+        body = body
+    }), span))
+    var second = newWordTable()
+    const written = addFirStatement(&function, .WhileValue(loop), span)
+    discard second.add(written)
+    const narrow = function.blocks.add(firBlock { statements = first drops = newWordTable() })
+    const other = function.blocks.add(firBlock { statements = second drops = newWordTable() })
+    const taken = function.statements.take(id) else { panic("FIR statement slot is empty") }
+    var statement = taken
+    statement.value = .IfValue(firIfStatement {
+        condition = guard
+        thenBlock = narrow
+        elseBlock = .Some(other)
+    })
+    function.statements.restore(id, $statement)
+    written
+}
+
+/// The elements that a round of a loop reads into locals of its own, where shifts could lose bits
+/// of them. The result is the place behind the last one in the body, or zero.
+fn firGuessSlots(
+    &function firFunction,
+    &ranges firRanges,
+    body u64,
+    &slots wordTable
+) u64 {
+    const list = ranges.code.blocks.at(body)
+    const count = ranges.code.lists.at(list)
+    var behind u64 = 0
+    var i u64 = 0
+    while i < count {
+        i += 1
+        const statement = ranges.code.lists.at(list + i)
+        const item = match firRangeActionAt(&ranges, statement) {
+            Define(found): found
+            _: { continue }
+        }
+        const slot = ranges.code.slots.at(item.local)
+        const reads = match firRangeStepAt(&ranges.code, item.initializer) {
+            Element(_): true
+            _: false
+        }
+        if !reads || slot == 0 || ranges.code.changes.at(slot - 1) ||
+            ranges.code.slotTypes.at(slot - 1) % 64 != 0 continue
+        discard slots.add(slot - 1)
+        behind = i
+    }
+    behind
+}
+
+/// What a round of a loop saves where its elements have at most 32 bits. A shift that could lose
+/// bits costs four instructions, and other checks one.
+fn firGuessGain(
+    &program firProgram,
+    &ranges firRanges,
+    &found firNarrowLoop,
+    &before flagTable
+) u64 {
+    var gain = firNarrowGain(&program, &ranges, &found, &before)
+    var i u64 = 0
+    while i < ranges.code.steps.len() {
+        const shifts = match firRangeStepAt(&ranges.code, i) {
+            Arithmetic(pair): pair.operation == .ShiftLeft
+            _: false
+        }
+        if shifts && ranges.proved.at(i) && !before.at(i) { gain += 3 }
+        if found.calls.at(i) { gain += 2 }
+        i += 1
+    }
+    gain
+}
+
+/// Put the rest of a body behind a test that the elements it starts from have at most 32 bits,
+/// next to a copy that has less to check.
+fn firGuessLoop(
+    &program firProgram,
+    &function firFunction,
+    &ranges firRanges,
+    &entry firRangeState,
+    loop firWhileStatement
+) bool {
+    var slots = newWordTable()
+    const behind = firGuessSlots(&function, &ranges, loop.body, &slots)
+    if slots.len() == 0 || slots.len() > 3 return false
+    var before = ranges.proved.copy()
+    ranges.guesses = flagTable { words = zeroWords(ranges.code.slotTypes.len()) }
+    var i u64 = 0
+    while i < slots.len() {
+        ranges.guesses.set(slots.at(i), true)
+        i += 1
+    }
+    ranges.state = entry.copy()
+    ranges.called = flagTable { words = zeroWords(ranges.code.records) }
+    discard firRangeRound(&ranges, .Some(loop.condition), .None, loop.body)
+    ranges.guesses = newFlagTable()
+    var found = firNarrowLoop { head = entry.copy() }
+    if firGuessGain(&program, &ranges, &found, &before) < 6 + slots.len() * 2 return false
+    i = 0
+    while i < slots.len() {
+        const slot = slots.at(i)
+        found.head.set(slot, firIntervalUpTo(firBoundOf(4294967295)))
+        discard found.guards.add(slot)
+        i += 1
+    }
+    var body = cBlockAt(&function, loop.body)
+    var last = body.statements.len()
+    // The step of the counter stays outside.
+    match firPlainUpdate(&function, cU64At(&body.statements, last - 1)) {
+        Some(item): { if firPlainStep(&function, item) { last -= 1 } }
+        None: {}
+    }
+    if last <= behind return false
+    var copy = firPartCopy {
+        locals = zeroWords(function.locals.len())
+        sure = flagTable { words = zeroWords(ranges.code.steps.len()) }
+        calls = found.calls.copy()
+    }
+    var statements = newWordTable()
+    var first = newWordTable()
+    var second = newWordTable()
+    i = 0
+    while i < last {
+        const statement = body.statements.at(i)
+        if i < behind { discard statements.add(statement) } else {
+            discard second.add(statement)
+            discard first.add(firCopyAction(&program, &function, &ranges, &copy, statement))
+        }
+        i += 1
+    }
+    const firStatement { value span } = cStatementAt(&function, second.at(0))
+    discard value
+    const guard = firNarrowGuard(&function, &ranges, &found, span)
+    const narrow = function.blocks.add(firBlock { statements = first drops = newWordTable() })
+    const other = function.blocks.add(firBlock { statements = second drops = newWordTable() })
+    discard statements.add(addFirStatement(&function, .IfValue(firIfStatement {
+        condition = guard
+        thenBlock = narrow
+        elseBlock = .Some(other)
+    }), span))
+    if last < body.statements.len() { discard statements.add(body.statements.at(last)) }
+    const taken = function.blocks.take(loop.body) else { panic("FIR block slot is empty") }
+    var block = taken
+    block.statements = statements
+    function.blocks.restore(loop.body, $block)
+    true
+}
+
+/// Whether an update adds a number to a local.
+fn firPlainStep(&function firFunction, item firAssignmentStatement) bool {
+    const adds = match item.operation { Add: true _: false }
+    adds && monomorphU64Present(firPlainLocal(&function, item.target)) &&
+        monomorphU64Present(firLiteralOf(&function, item.value))
+}
+
+/// Copy the loops that gain from it. Return whether there was one, so that the ranges have to be
+/// found again.
+fn firNarrowLoops(
+    &program firProgram,
+    &function firFunction,
+    &ranges firRanges,
+    &slow wordTable
+) bool {
+    const size = ranges.code.slotTypes.len() * 4
+    const guesses = ranges.splits == 1
+    var split = false
+    var at u64 = 0
+    while at < ranges.loops.len() {
+        const first = at + 1
+        const id = ranges.loops.at(at)
+        at += size * 2 + 1
+        const loop = match firRangeActionAt(&ranges, id) { Loop(item): item _: { continue } }
+        if firWordsHold(&slow, id) continue
+        var entry = firStateFrom(&ranges.loops, first, size)
+        var found = firNarrowLoop { head = firStateFrom(&ranges.loops, first + size, size) }
+        if !firCopiesTree(&function, loop.condition, &found.places, 16) ||
+            !firCopiesBlock(&function, loop.body, &found.places) ||
+            firSumsBlock(&function, loop) continue
+        var before = ranges.proved.copy()
+        var natural = ranges.natural.copy()
+        var arguments = ranges.arguments.copy()
+        var called = ranges.called.copy()
+        ranges.reaches = zeroWords(ranges.code.steps.len())
+        if guesses {
+            if firGuessLoop(&program, &function, &ranges, &found.head, loop) { split = true }
+        }
+        if !guesses && firNarrowRounds(&ranges, loop, &entry, &found) {
+            const gain = firNarrowGain(&program, &ranges, &found, &before) +
+                firNarrowPlaces(&function, &ranges, loop, &found)
+            const tests = found.guards.len() + found.lengths.len() / 3
+            if tests != 0 && gain * 2 > tests {
+                discard slow.add(firSplitLoop(&program, &function, &ranges, &found, id, loop))
+                split = true
+            }
+        }
+        ranges.reaches = newWordTable()
+        ranges.proved = before
+        ranges.natural = natural
+        ranges.arguments = arguments
+        ranges.called = called
+    }
+    split
+}
+
+fn firSumsBlock(&function firFunction, loop firWhileStatement) bool {
+    match firBlockSumOf(&function, loop) { Some(_): true None: false }
+}
+
+/// A number of 32 bits that a mask and a pair of shifts turn to the right by some places. Both
+/// are locals or literals.
+struct firTurn {
+    value u64
+    places u64
+}
+
+fn firTurnOf(
+    &function firFunction,
+    cut firBinaryExpression,
+    proof firArithmeticProof
+) Option<firTurn> {
+    const masks = match cut.operation { BitwiseAnd: true _: false }
+    if !masks || proof.natural != 66 return .None
+    const joined = firComparisonOf(&function, cut.left) else { return .None }
+    const down = firComparisonOf(&function, joined.left) else { return .None }
+    .Some(firTurn { value = down.left places = down.right })
+}
+
+/// Whether a mask takes nothing away.
+fn firMasksNothing(cut firBinaryExpression, proof firArithmeticProof) bool {
+    match cut.operation { BitwiseAnd: proof.natural == 65 _: false }
+}

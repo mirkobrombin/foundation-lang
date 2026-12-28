@@ -1,0 +1,140 @@
+package foundation.compiler
+
+/// A loop that adds the numbers of a sequence to a local, one after the other. The runtime adds
+/// most of them in blocks, and the loop does the rest with a check for each.
+struct firBlockSum {
+    total u64
+    index u64
+    // The sequence, and the limit that the condition compares the index with.
+    sequence u64
+    limit u64
+    kind semanticTypeKind
+}
+
+/// The routine of the runtime for numbers of this kind, or nothing.
+fn firBlockSumRoutine(kind semanticTypeKind) String {
+    match kind {
+        I64: "fdn_abi_sum_i64"
+        Isize: "fdn_abi_sum_i64"
+        U64: "fdn_abi_sum_u64"
+        Usize: "fdn_abi_sum_u64"
+        _: ""
+    }
+}
+
+/// Shorter loops do not pay for a call.
+fn firBlockSumLeast() u64 { 48 }
+
+fn firPlainLocal(&function firFunction, id u64) Option<u64> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    const local = match value { Local(found): found.local _: { return .None } }
+    const declaration = cLocalAt(&function, local)
+    if declaration.captured || declaration.sessionSlot != "" {.None } else {.Some(local) }
+}
+
+/// The value that a statement adds to a local, and that local.
+fn firAddition(&function firFunction, statement u64) Option<firAssignmentStatement> {
+    const firStatement { value span } = cStatementAt(&function, statement)
+    discard span
+    match value {
+        Assignment(item): {
+            if !match item.operation { Add: true _: false } return .None
+            .Some(item)
+        }
+        _: .None
+    }
+}
+
+/// Whether reading a place gives the same value on every round. Such a place starts at a local
+/// that the loop leaves alone.
+fn firSteadyPlace(&function firFunction, id u64, total u64, index u64, depth u64) bool {
+    if depth == 0 return false
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Integer(item): { discard item true }
+        Local(item): item.local != total && item.local != index
+        Read(item): item.local != total && item.local != index
+        Field(item): firSteadyPlace(&function, item.base, total, index, depth - 1)
+        Unary(item): match item.operation {
+            Sequence: firSteadyPlace(&function, item.operand, total, index, depth - 1)
+            Dereference: firSteadyPlace(&function, item.operand, total, index, depth - 1)
+            _: false
+        }
+        Ownership(item): match item.operation {
+            View: firSteadyPlace(&function, item.operand, total, index, depth - 1)
+            _: false
+        }
+        Call(item): {
+            var call = item
+            match call.kind {
+                Len: call.arguments.len() == 1 &&
+                    firSteadyPlace(&function, cU64At(&call.arguments, 0), total, index, depth - 1)
+                _: false
+            }
+        }
+        _: false
+    }
+}
+
+fn firIndexOf(&function firFunction, id u64) Option<firIndexExpression> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value { Index(item): .Some(item) _: .None }
+}
+
+fn firComparisonOf(&function firFunction, id u64) Option<firBinaryExpression> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value { Binary(item): .Some(item) _: .None }
+}
+
+/// Find the parts of such a loop: `while index < limit { total += sequence[index] index += 1 }`.
+fn firBlockSumOf(&function firFunction, loop firWhileStatement) Option<firBlockSum> {
+    var body = cBlockAt(&function, loop.body)
+    if body.statements.len() != 2 return .None
+    const first = cU64At(&body.statements, 0)
+    const second = cU64At(&body.statements, 1)
+    const addition = firAddition(&function, first) else { return .None }
+    const step = firAddition(&function, second) else { return .None }
+    const total = firPlainLocal(&function, addition.target) else { return .None }
+    const index = firPlainLocal(&function, step.target) else { return .None }
+    if total == index || !firIsLiteral(&function, step.value, 1) return .None
+    const kind = firExpressionTypeKind(&function, addition.target)
+    const width = firExpressionTypeKind(&function, step.target)
+    if firBlockSumRoutine(kind) == "" || firBlockSumRoutine(width) == "" return .None
+    if firExpressionTypeKind(&function, addition.value) != kind return .None
+    const place = firIndexOf(&function, addition.value) else { return .None }
+    if !firNamesLocal(&function, place.index, index) return .None
+    const test = firComparisonOf(&function, loop.condition) else { return .None }
+    if !match test.operation { Less: true _: false } return .None
+    if !firNamesLocal(&function, test.left, index) return .None
+    if !firSteadyPlace(&function, test.right, total, index, 8) ||
+        !firSteadyPlace(&function, place.base, total, index, 8) return .None
+    .Some(firBlockSum {
+        total = total
+        index = index
+        sequence = place.base
+        limit = test.right
+        kind = kind
+    })
+}
+
+fn firNamesLocal(&function firFunction, id u64, local u64) bool {
+    match firPlainLocal(&function, id) { Some(found): found == local None: false }
+}
+
+fn firIsLiteral(&function firFunction, id u64, number u64) bool {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Integer(item): !item.negative && item.magnitude == number
+        _: false
+    }
+}

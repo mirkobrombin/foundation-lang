@@ -147,3 +147,61 @@ fn irWriteQuotient(&w irWriter, &machine nativeMachine, item irInstruction) void
     irRegisters(&machine, item.wide, false, 0x29, 1, 0, 1)
     irKeep(&w, &machine, item.target, 1)
 }
+
+/// The inverse of a divisor for numbers of few bits: the product fits in a register, so its
+/// upper bits are the quotient. The shift is zero when no such inverse fits in an instruction.
+fn irShortInverse(divisor u64, natural u64) irInverse {
+    const none = irInverse { factor = 0 shift = 0 }
+    if natural == 0 || natural > 33 || divisor > 0x7fffffff return none
+    const bits = natural - 1
+    var shift = bits
+    while shift < 63 {
+        const power = irBit() << shift
+        const factor = (power - 1) / divisor + 1
+        if factor > 0x7fffffff return none
+        // What the rounding adds stays below one step of the quotient.
+        if factor * divisor - power <= irBit() << (shift - bits) {
+            return irInverse { factor = factor shift = shift }
+        }
+        shift += 1
+    }
+    none
+}
+
+/// Divide a short number by a literal with a product and a shift.
+fn irScaleDown(
+    &b irBuilder,
+    wide bool,
+    remainder bool,
+    left irValue,
+    divisor u64,
+    inverse irInverse
+) irValue {
+    // The upper half of a register can hold anything next to a number of 32 bits.
+    const number = if wide { left } else {
+        b.define(irInstruction { operation = .Extend width = 4 left = left.register })
+    }
+    const product = b.define(irInstruction {
+        operation = .Multiply
+        left = number.register
+        literal = inverse.factor
+    })
+    const quotient = b.define(irInstruction {
+        operation = .ShiftRight
+        left = product.register
+        literal = inverse.shift
+    })
+    if !remainder return quotient
+    const taken = b.define(irInstruction {
+        operation = .Multiply
+        wide = false
+        left = quotient.register
+        literal = divisor
+    })
+    b.define(irInstruction {
+        operation = .Subtract
+        wide = false
+        left = number.register
+        right = taken.register
+    })
+}

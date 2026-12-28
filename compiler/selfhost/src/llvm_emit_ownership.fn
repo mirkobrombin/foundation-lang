@@ -219,14 +219,22 @@ fn llvmEmitOwnerToSlot(
     llvmEmitted(address, unarySemanticType(.Own, copySemanticType(&value.type)), false, false)
 }
 
+/// Release a block. The size is empty where nobody knows it.
 fn llvmEmitDeallocate(
     &builder text.Builder,
     &module llvmModuleEmission,
     &program firProgram,
     &state llvmFunctionEmission,
     address String,
+    size String,
     alignment u64
 ) void {
+    if alignment == 0 && module.keepsBlocks && size != "" {
+        module.givesBlocks = true
+        llvmInstruction(&builder, &state, "call void @fdn.block.give(ptr " + address + ", " +
+            llvmSizeType(&program) + " " + size + ")")
+        return
+    }
     if alignment == 0 {
         llvmRequireExternal(&module, "fdn_dealloc", "void @fdn_dealloc(ptr)")
         llvmInstruction(&builder, &state, "call void @fdn_dealloc(ptr " + address + ")")
@@ -292,7 +300,8 @@ fn llvmEmitDropAddress(
                 &builder, &module, &program, &state, &target, owned)
         }
         const alignment = firBlockAlignment(&program, &target)
-        llvmEmitDeallocate(&builder, &module, &program, &state, owned, alignment)
+        const size = llvmSizeOf(&program, &builder, &state, &target)
+        llvmEmitDeallocate(&builder, &module, &program, &state, owned, size, alignment)
         llvmBranch(&builder, &state, endBlock)
         llvmBlock(&builder, &state, endBlock)
         llvmStore(&program, &builder, &state, &valueType, "null", address)

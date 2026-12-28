@@ -347,7 +347,11 @@ fn irCountNames(
         const id = holder.function
         unit.scopes.restore(scope - 1, $holder)
         if id == 0 continue
-        const selected = program.functions.take(id - 1) else { continue }
+        // The slot of the function being compiled is empty. Its own body can lie in it once more.
+        const selected = program.functions.take(id - 1) else {
+            unit.names.set(place, irNameSize(&machine, &program, &function, local, form))
+            continue
+        }
         var body = selected
         unit.names.set(place, irNameSize(&machine, &program, &body, local, form))
         program.functions.restore(id - 1, $body)

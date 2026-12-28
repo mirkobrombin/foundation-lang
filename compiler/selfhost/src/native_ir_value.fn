@@ -103,6 +103,17 @@ fn irBinaryReal(
     const swapped = commutes && first.register == 0
     const left = irMaterializeReal(&b, if swapped { second } else { first })
     const right = if swapped { first } else { second }
+    // A sum is ready before a product, and twice a number is the same either way.
+    const two u64 = if kind == .F32 { 0x40000000 } else { 0x4000000000000000 }
+    if match op { Multiply: true _: false } && right.register == 0 && right.literal == two {
+        return .Some(b.defineReal(irInstruction {
+            operation = .Add
+            real = true
+            width = irWidth(kind)
+            left = left.register
+            right = left.register
+        }))
+    }
     .Some(b.defineReal(irInstruction {
         operation = operation
         real = true
@@ -248,7 +259,7 @@ fn irBinary(
     kind semanticTypeKind,
     first irValue,
     second irValue,
-    proved bool,
+    proof firArithmeticProof,
     span sourceSpan
 ) Option<irValue> {
     if firFloatingKind(kind) return irBinaryReal(&b, kind, op, first, second)
@@ -269,14 +280,23 @@ fn irBinary(
         BitwiseAnd: .And
         BitwiseOr: .Or
         BitwiseXor: .Xor
-        ShiftLeft: { return irShift(&b, kind, true, first, second, span) }
-        ShiftRight: { return irShift(&b, kind, false, first, second, span) }
-        Divide: { return irDivide(&b, kind, false, first, second, proved, span) }
-        Remainder: { return irDivide(&b, kind, true, first, second, proved, span) }
+        ShiftLeft: { return irShift(&b, kind, true, first, second, proof, span) }
+        ShiftRight: { return irShift(&b, kind, false, first, second, proof, span) }
+        Divide: { return irDivide(&b, kind, false, first, second, proof, span) }
+        Remainder: { return irDivide(&b, kind, true, first, second, proof, span) }
         _: { return .None }
     }
+    // The lower half of a word needs no mask.
+    if operation == .And && wide && first.register != 0 && second.register == 0 &&
+        second.literal == 4294967295 {
+        return .Some(b.define(irInstruction {
+            operation = .Extend
+            width = 4
+            left = first.register
+        }))
+    }
     // A result that the verifier proved fits its type.
-    const checked = !proved && match op { Add: true Subtract: true Multiply: true _: false }
+    const checked = !proof.fits && match op { Add: true Subtract: true Multiply: true _: false }
     const ordered = match op { Subtract: true _: false }
     var left = first
     var right = second
@@ -293,6 +313,7 @@ fn irBinary(
     }
     const narrow = nativeExtendOpcode(kind) != 0
     const trap u64 = if !checked || narrow { 0 } else { if signed { 0x80 } else { 0x82 } }
+    const kept u64 = if !proof.fits || b.unchecked || narrow { 0 } else { if signed { 2 } else { 1 } }
     const site u64 = if trap == 0 { 0 } else { b.site(span, firIntegerOverflow(kind)) }
     const double = match op { Multiply: true _: false } && right.register == 0 && right.literal == 2
     const scaled = match op { Multiply: true _: false } && right.register == 0 && !signed &&
@@ -308,6 +329,7 @@ fn irBinary(
         right = if double { left.register } else { right.register }
         literal = right.literal
         trap = trap
+        kept = kept
         site = site
     })
     if !checked return .Some(value)
@@ -344,6 +366,7 @@ fn irShift(
     up bool,
     value irValue,
     count irValue,
+    proof firArithmeticProof,
     span sourceSpan
 ) Option<irValue> {
     const wide = irWide(kind)
@@ -358,7 +381,8 @@ fn irShift(
             return .Some(irValue {})
         }
         if count.literal == 0 return .Some(left)
-    } else {
+    }
+    if count.register != 0 && !proof.fits {
         const site = b.site(span, "arithmetic error: shift count out of range")
         b.emit(irInstruction {
             operation = .Check
@@ -377,7 +401,7 @@ fn irShift(
         right = count.register
         literal = count.literal
     })
-    if !up return .Some(shifted)
+    if !up || proof.fits return .Some(shifted)
     // A single bit stays inside every unsigned word.
     if !signed && value.register == 0 && value.literal <= 1 return .Some(shifted)
     // Shifting back must reproduce the original operand.
@@ -401,22 +425,33 @@ fn irShift(
     .Some(irCheckNarrow(&b, kind, shifted, span))
 }
 
+/// What is known about an operation where it stands.
+fn irProofOf(&b irBuilder, &function firFunction, id u64) firArithmeticProof {
+    var proof = firProofOf(&function, id)
+    if b.unchecked { proof.fits = true }
+    proof
+}
+
 fn irDivide(
     &b irBuilder,
     kind semanticTypeKind,
     remainder bool,
     value irValue,
     divisor irValue,
-    proved bool,
+    proof firArithmeticProof,
     span sourceSpan
 ) Option<irValue> {
-    const wide = irWide(kind)
-    const signed = semanticSignedKind(kind)
+    const wide = irWide(kind) && !firShortDivision(proof)
+    const signed = semanticSignedKind(kind) && proof.natural == 0
     const left = irMaterialize(&b, value)
     const amount = divisor.literal
     if divisor.register == 0 && amount != 0 && (!signed || amount <= 0x7fffffff) {
         if signed || (amount & (amount - 1)) != 0 {
-            return .Some(irQuotient(&b, kind, remainder, left, divisor))
+            const factor = irShortInverse(amount, proof.natural)
+            if factor.shift != 0 {
+                return .Some(irScaleDown(&b, irWide(kind), remainder, left, amount, factor))
+            }
+            return .Some(irQuotient(&b, kind, wide, signed, remainder, left, divisor))
         }
         if remainder {
             // Only a short mask fits into the instruction.
@@ -442,7 +477,7 @@ fn irDivide(
         }))
     }
     const right = irMaterialize(&b, divisor)
-    if !proved {
+    if !proof.fits {
         const site = b.site(span, firZeroDivisor(remainder))
         b.emit(irInstruction {
             operation = .Check
@@ -452,7 +487,7 @@ fn irDivide(
             site = site
         })
     }
-    if !signed return .Some(irQuotient(&b, kind, remainder, left, right))
+    if !signed return .Some(irQuotient(&b, kind, wide, signed, remainder, left, right))
     // The minimum has no quotient by minus one, and the processor would stop there.
     const weight = b.weight
     const negated = b.reserve(weight / 64, true)
@@ -482,7 +517,7 @@ fn irDivide(
     }
     b.jump(done)
     b.begin(usual)
-    const quotient = irQuotient(&b, kind, remainder, left, right)
+    const quotient = irQuotient(&b, kind, wide, signed, remainder, left, right)
     b.move(result, quotient)
     b.jump(done)
     b.begin(done)
@@ -492,14 +527,16 @@ fn irDivide(
 fn irQuotient(
     &b irBuilder,
     kind semanticTypeKind,
+    wide bool,
+    signed bool,
     remainder bool,
     left irValue,
     right irValue
 ) irValue {
     const result = b.define(irInstruction {
         operation = .Divide
-        wide = irWide(kind)
-        signed = semanticSignedKind(kind)
+        wide = wide
+        signed = signed
         remainder = remainder
         left = left.register
         right = right.register
@@ -888,6 +925,30 @@ fn irWord(
             if type.kind == .Raw || type.kind == .RawConst {
                 return irPointerSum(&b, &machine, &program, &function, id, item)
             }
+            const proof = irProofOf(&b, &function, id)
+            match firTurnOf(&function, item, proof) {
+                Some(turn): {
+                    const word = irWord(&b, &machine, &program, &function, turn.value) else {
+                        return .None
+                    }
+                    const places = irWord(&b, &machine, &program, &function, turn.places) else {
+                        return .None
+                    }
+                    if places.register == 0 {
+                        const held = irMaterialize(&b, word)
+                        return .Some(b.define(irInstruction {
+                            operation = .Bits
+                            left = held.register
+                            literal = places.literal % 32
+                            condition = 5
+                        }))
+                    }
+                }
+                None: {}
+            }
+            if firMasksNothing(item, proof) {
+                return irWord(&b, &machine, &program, &function, item.left)
+            }
             const mark = b.pending.len()
             const first = irWord(&b, &machine, &program, &function, item.left) else {
                 return .None
@@ -897,8 +958,7 @@ fn irWord(
             const right = irWord(&b, &machine, &program, &function, item.right) else {
                 return .None
             }
-            const proved = firExpressionProved(&function, id)
-            const result = irBinary(&b, item.operation, type.kind, left, right, proved, span) else {
+            const result = irBinary(&b, item.operation, type.kind, left, right, proof, span) else {
                 return .None
             }
             if irShowsDrops(&b, &machine, mark) &&
@@ -907,7 +967,8 @@ fn irWord(
         }
         Call(item): {
             var call = item
-            irCallWord(&b, &machine, &program, &function, &call, &type, kind, span)
+            const positive = firExpressionProved(&function, id)
+            irCallWord(&b, &machine, &program, &function, &call, &type, kind, span, positive)
         }
         _: .None
     }

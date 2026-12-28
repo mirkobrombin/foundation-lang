@@ -59,14 +59,21 @@ fn irCountReaders(&unit irUnit) wordTable {
     var readers = zeroWords(unit.registers + 1)
     var operands = newWordTable()
     var i u64 = 0
-    while i < unit.instructions.len() {
-        irOperandsAt(&unit, i, &operands)
+    // Blocks that moved leave instructions behind that nothing runs.
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
         i += 1
-        var k u64 = 0
-        while k < operands.len() {
-            const operand = operands.at(k)
-            readers.set(operand, readers.at(operand) + 1)
-            k += 1
+        var at = block.start
+        while at < block.end {
+            irOperandsAt(&unit, at, &operands)
+            at += 1
+            var k u64 = 0
+            while k < operands.len() {
+                const operand = operands.at(k)
+                readers.set(operand, readers.at(operand) + 1)
+                k += 1
+            }
         }
     }
     readers

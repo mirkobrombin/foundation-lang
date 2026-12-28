@@ -1,0 +1,145 @@
+package main
+
+import std.format
+
+// Loops that run in a faster form where it is known beforehand that nothing can fail. Here
+// something does, in one of their rounds.
+
+fn turn(value u64, count u64) u64 {
+    ((value >> count) | (value << (32 - count))) & 4294967295
+}
+
+fn mix(first u64, second u64, rounds u64) u64 {
+    var a = first
+    var b = second
+    var i u64 = 0
+    while i < rounds {
+        const next = turn(a, 7) ^ turn(b, 13)
+        b = (a + i) & 4294967295
+        a = (next * 5 + 1) & 4294967295
+        i += 1
+    }
+    a ^ b
+}
+
+fn schedule(&words [u64]) u64 {
+    var t usize = 3
+    while t < 24 {
+        const x = words[t - 3]
+        const y = words[t - 1]
+        const left = turn(x, 7) ^ turn(x, 18) ^ (x >> 3)
+        const right = turn(y, 17) ^ turn(y, 19) ^ (y >> 10)
+        words[t] = (left + right + words[t - 2]) & 4294967295
+        t += 1
+    }
+    words[23]
+}
+
+fn window(&table [u64], limit usize) u64 {
+    var sum u64 = 0
+    var i usize = 1
+    while i < limit {
+        sum += table[i] + table[i - 1]
+        i += 1
+    }
+    sum
+}
+
+fn fixed(&table [u64]) u64 {
+    var sum u64 = 0
+    var i usize = 1
+    while i < 9 {
+        sum += table[i] * 2 + table[i - 1]
+        i += 1
+    }
+    sum
+}
+
+fn total(&table [u64], limit usize) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < limit {
+        if table[i] != 7 { sum += table[i] }
+        i += 1
+    }
+    sum
+}
+
+fn quotients(&table [u64], limit usize) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < limit {
+        sum = sum ^ 1000 / table[i]
+        i += 1
+    }
+    sum
+}
+
+fn halves(&table [u64]) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < len(table) {
+        const half = u8.From(table[i]) else { panic("too large") }
+        sum += u64.From(half)
+        i += 1
+    }
+    sum
+}
+
+fn run(name String) u64 {
+    const top u64 = 18446744073709551615
+    if name == "mix" return mix(1, 2, 9)
+    if name == "mix-first" return mix(top, 2, 9)
+    if name == "mix-second" return mix(1, 1152921504606846976, 9)
+    if name == "mix-sum" return mix(1099511627775, 1099511627775, 9)
+    if name == "mix-none" return mix(top, top, 0)
+    var words [24]u64 = [0; 24]
+    var short [23]u64 = [0; 23]
+    var few [9]u64 = [0; 9]
+    var least [8]u64 = [0; 8]
+    var one [1]u64 = [9]
+    const first [3]u64 = [9, 8, 7]
+    var i usize = 0
+    while i < 3 {
+        words[i] = first[i]
+        short[i] = words[i]
+        few[i] = words[i]
+        least[i] = words[i]
+        i += 1
+    }
+    if name == "schedule" return schedule(&words)
+    if name == "schedule-first" {
+        words[0] = top
+        return schedule(&words)
+    }
+    if name == "schedule-third" {
+        words[2] = 1152921504606846976
+        return schedule(&words)
+    }
+    if name == "schedule-short" return schedule(&short)
+    if name == "schedule-shorter" return schedule(&few)
+    if name == "window" return window(&words, 24)
+    if name == "window-past" return window(&words, 25)
+    if name == "window-one" return window(&one, 2)
+    if name == "window-none" return window(&one, 1)
+    if name == "fixed" return fixed(&words)
+    if name == "fixed-equal" return fixed(&few)
+    if name == "fixed-short" return fixed(&least)
+    words[21] = 18446744073709551600
+    if name == "total" return total(&words, 21)
+    if name == "total-over" {
+        words[22] = 3
+        return total(&words, 24)
+    }
+    if name == "total-past" return total(&short, 27)
+    if name == "quotients" return quotients(&words, 3)
+    if name == "quotients-zero" return quotients(&words, 4)
+    if name == "halves" return halves(&short)
+    if name == "halves-large" return halves(&words)
+    0
+}
+
+fn main(args [String]) i32 {
+    print(format.U64(run(args[0])))
+    0
+}

@@ -173,6 +173,11 @@ fn armBranchZero(wide bool, zero bool, register u64, distance u64) u64 {
 fn armCallRegister(register u64) u64 { 0xd63f0000 | (register << 5) }
 
 /// One if the condition holds, else zero.
+/// CSEL of whole registers.
+fn armSelect(target u64, left u64, right u64, condition u64) u64 {
+    0x9a800000 | (right << 16) | (condition << 12) | (left << 5) | target
+}
+
 fn armSet(target u64, condition u64) u64 { 0x1a9f07e0 | ((condition ^ 1) << 12) | target }
 
 fn armRealAlu(operation irOperation, target u64, left u64, right u64) u64 {

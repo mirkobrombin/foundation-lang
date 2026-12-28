@@ -579,6 +579,8 @@ fn irDropReloads(&unit irUnit, &retreat irRetreat) bool {
         }
     }
     irHoldNames(&unit, &reloads)
+    // Taking places back later knows only the blocks that there are now.
+    var sunk = if wary { irSunk {} } else { irFindSunk(&unit, &reloads, &known) }
     var output = irInstructions {}
     var i u64 = 0
     while i < unit.order.len() {
@@ -646,7 +648,9 @@ fn irDropReloads(&unit irUnit, &retreat irRetreat) bool {
                 })
                 continue
             }
-            discard output.add(instruction)
+            const bit = reloads.places.bit(use - 1)
+            const waits = sunk.any && bit != 0 && irWaitsFor(&unit, &sunk, block.loop, bit - 1)
+            if !waits { discard output.add(instruction) }
             const extent = extents.at(instruction.right)
             const narrow = instruction.right != 0 && instruction.width < 8 &&
                 (extent == 0 || extent > instruction.width)
@@ -664,5 +668,6 @@ fn irDropReloads(&unit irUnit, &retreat irRetreat) bool {
     }
     const before = replace unit.instructions with output
     if wary { retreat.instructions = before }
+    if sunk.any { irLeaveSunk(&unit, &reloads, &sunk) }
     true
 }

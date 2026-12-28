@@ -1,6 +1,10 @@
 function(check_inline expected)
     foreach(name IN LISTS ARGN)
-        string(REGEX MATCH "define [^\n]*@fdn_fn_${name}_[0-9]+[(][^\n]*" header "${module}")
+        # A function that writes the line of its caller has its body in a version of its own.
+        string(REGEX MATCH "define [^\n]*@fdn_fn_${name}_[0-9]+[.]placed[(][^\n]*" header "${module}")
+        if(header STREQUAL "")
+            string(REGEX MATCH "define [^\n]*@fdn_fn_${name}_[0-9]+[(][^\n]*" header "${module}")
+        endif()
         if(header STREQUAL "")
             message(FATAL_ERROR "missing LLVM definition for ${name}")
         endif()

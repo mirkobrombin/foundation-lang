@@ -1,0 +1,164 @@
+package main
+
+import std.format
+
+// Loops around a short one whose rounds wait for each other. Two rounds of the outer loop can run
+// at once, and the results have to come in the order of the loop.
+
+fn steps(cx f64, cy f64, limit i64) i64 {
+    var x f64 = 0.0
+    var y f64 = 0.0
+    var n i64 = 0
+    while n < limit {
+        const xx = x * x
+        const yy = y * y
+        if xx + yy > 4.0 { return n }
+        y = 2.0 * x * y + cy
+        x = xx - yy + cx
+        n += 1
+    }
+    n
+}
+
+fn counts(size i64, limit i64) i64 {
+    var hash i64 = 7
+    var row i64 = 0
+    var cy f64 = -1.25
+    while row < size {
+        var column i64 = 0
+        var cx f64 = -2.0
+        while column < size {
+            hash = (hash * 31 + steps(cx, cy, limit)) % 1000003
+            cx += 0.0625
+            column += 1
+        }
+        cy += 0.0625
+        row += 1
+    }
+    hash
+}
+
+// A round that ends at once, one that ends by the limit, and one that ends in the middle.
+fn roots(first i64, last i64, limit i64) f64 {
+    var sum f64 = 0.0
+    var value f64 = 1.0
+    var i = first
+    while i < last {
+        var guess = value
+        var rounds f64 = 0.0
+        var round i64 = 0
+        while round < limit {
+            const next = (guess + value / guess) / 2.0
+            if next >= guess { break }
+            guess = next
+            rounds += 1.0
+            round += 1
+        }
+        sum = sum * 0.5 + guess + rounds
+        value += 1.0
+        i += 1
+    }
+    sum
+}
+
+// The inner loop may not run, and the last value of one round is all that the next one needs.
+fn decay(rounds i64, start f64, least f64) f64 {
+    var total f64 = 0.0
+    var value = start
+    var i i64 = 0
+    while i < rounds {
+        var left = value
+        var product f64 = 1.0
+        while left > least {
+            product = product * left * 0.75
+            left = left * 0.5 - 0.125
+        }
+        total = total * 0.25 + product
+        value = value + 0.375
+        i += 1
+    }
+    total
+}
+
+// Two values of the loop change places, so a round starts with what the one before left.
+fn turns(rounds i64) f64 {
+    var a f64 = 0.5
+    var b f64 = 0.25
+    var sum f64 = 0.0
+    var i i64 = 0
+    while i < rounds {
+        var x = a
+        var n i64 = 0
+        while n < 9 {
+            x = x * 0.875 + b * x
+            n += 1
+        }
+        sum = sum * 0.5 + x
+        const kept = a
+        a = b + 0.125
+        b = kept * 0.5
+        i += 1
+    }
+    sum
+}
+
+// The result of one round is where the next one starts, so they cannot run at once.
+fn chained(rounds i64) f64 {
+    var x f64 = 0.5
+    var i i64 = 0
+    while i < rounds {
+        var n i64 = 0
+        while n < 7 {
+            x = x * 0.75 + 0.5
+            n += 1
+        }
+        x = x - 0.25
+        i += 1
+    }
+    x
+}
+
+// Words that wait for each other like floats do.
+fn words(first u64, last u64) u64 {
+    var sum u64 = 0
+    var seed = first
+    while seed < last {
+        var value = seed
+        var n u64 = 0
+        while (value & 1023) != 0 {
+            value = ((value & 65535) * 40503 + 1) & 16777215
+            n += 1
+            if n == 40 { break }
+        }
+        sum = (sum * 7 + value + n) % 1000003
+        seed += 1
+    }
+    sum
+}
+
+fn main() i32 {
+    var size i64 = 0
+    while size < 6 {
+        print(format.I64(counts(size, 50)))
+        size += 1
+    }
+    print(format.I64(counts(41, 100)))
+    print(format.I64(counts(40, 1)))
+    print(format.I64(counts(40, 0)))
+    print(format.F64(roots(1, 1, 20)))
+    print(format.F64(roots(1, 2, 20)))
+    print(format.F64(roots(1, 100, 20)))
+    print(format.F64(roots(1, 100, 1)))
+    print(format.F64(roots(1, 100, 0)))
+    print(format.F64(decay(1, 2.0, 0.5)))
+    print(format.F64(decay(16, 0.0, 1.5)))
+    print(format.F64(decay(17, -8.0, 0.0)))
+    print(format.F64(turns(1)))
+    print(format.F64(turns(14)))
+    print(format.F64(turns(15)))
+    print(format.F64(chained(12)))
+    print(format.U64(words(0, 1)))
+    print(format.U64(words(0, 1000)))
+    print(format.U64(words(5, 1006)))
+    0
+}

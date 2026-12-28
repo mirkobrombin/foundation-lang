@@ -97,3 +97,164 @@ fn irFoldFloats(&unit irUnit) void {
         }
     }
 }
+
+/// Where a word is loaded that only the check at a place reads, if the same bytes are still there
+/// when the check runs. A base has to live up to there, so the check follows right behind.
+fn irLoadedForCheck(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    register u64
+) Option<u64> {
+    if register == 0 || readers.at(register) != 1 return .None
+    const from = irWrittenBefore(&unit, block, at, register) else { return .None }
+    const load = irReadInstruction(&unit, from)
+    if !irLoads(load) || load.real || load.trap != 0 || load.width != 8 || load.index != 0 ||
+        (load.left == 0) != load.frame return .None
+    var next = from + 1
+    while next < at {
+        const item = irReadInstruction(&unit, next)
+        next += 1
+        const empty = match item.operation { Empty: true _: false }
+        if load.left != 0 && !empty || !irLeavesMemory(item) return .None
+    }
+    .Some(from)
+}
+
+/// A word that is loaded only for one check needs no register. The address takes the place of the
+/// first operand, and the second one is what the word is compared with.
+fn irFoldChecks(&unit irUnit) void {
+    var readers = irCountReaders(&unit)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            var item = irReadInstruction(&unit, at)
+            at += 1
+            if !match item.operation { Check: true _: false } || !item.wide || item.memory ||
+                item.real || item.left == item.right ||
+                (item.right == 0 && !irFitsImmediate(item.literal, true)) continue
+            var other = item.right
+            var found = irLoadedForCheck(&unit, &readers, block, at - 1, item.left)
+            if found.IsNone() {
+                found = irLoadedForCheck(&unit, &readers, block, at - 1, item.right)
+                other = item.left
+                item.trap = irSwapCondition(item.trap)
+            }
+            const from = found else { continue }
+            const load = irReadInstruction(&unit, from)
+            item.memory = true
+            item.width = 8
+            item.right = other
+            item.left = load.left
+            item.frame = load.frame
+            item.displacement = load.displacement
+            unit.instructions.set(at - 1, item)
+            unit.instructions.set(from, irInstruction { operation = .Empty })
+        }
+    }
+}
+
+/// The instruction of a block that writes a register for only one reader, if what it reads itself
+/// is still the same there.
+fn irWriterFor(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    register u64
+) Option<u64> {
+    if register == 0 || unit.isReal(register) || readers.at(register) != 1 return .None
+    const from = irWrittenBefore(&unit, block, at, register) else { return .None }
+    const item = irReadInstruction(&unit, from)
+    if item.trap != 0 return .None
+    var next = from
+    while next < at {
+        const target = unit.instructions.target(next)
+        next += 1
+        if target != 0 && (target == item.left || target == item.right || target == item.index) {
+            return .None
+        }
+    }
+    .Some(from)
+}
+
+/// The bits of a register that an instruction looks at as its operand on the right, or on the
+/// left if it is a shift or a mask, or zero if that is not known.
+fn irBitsRead(item irInstruction) u64 {
+    if item.real || !item.wide || item.trap != 0 return 0
+    match item.operation {
+        Store: if item.width < 8 { irLowBytes(18446744073709551615, item.width) } else { 0 }
+        ShiftLeft: if item.right == 0 && item.literal != 0 && item.literal < 64 {
+            18446744073709551615 >> item.literal
+        } else { 0 }
+        And: if item.right == 0 { item.literal } else { 0 }
+        _: 0
+    }
+}
+
+/// Leave out a mask that only takes bits which the reader does not look at.
+fn irDropMasks(&unit irUnit) void {
+    var readers = irCountReaders(&unit)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            var item = irReadInstruction(&unit, at)
+            at += 1
+            const bits = irBitsRead(item)
+            if bits == 0 continue
+            const stores = match item.operation { Store: true _: false }
+            const register = if stores { item.right } else { item.left }
+            // An address that reads the same register keeps the mask.
+            if stores && (register == item.left || register == item.index) continue
+            const from = irWriterFor(&unit, &readers, block, at - 1, register) else { continue }
+            const mask = irReadInstruction(&unit, from)
+            const kept = match mask.operation {
+                And: if mask.right == 0 && mask.wide { mask.literal } else { 0 }
+                Extend: if mask.signed { 0 } else { irLowBytes(18446744073709551615, mask.width) }
+                _: 0
+            }
+            if mask.left == 0 || (kept & bits) != bits continue
+            if stores { item.right = mask.left } else { item.left = mask.left }
+            unit.instructions.set(at - 1, item)
+            unit.instructions.set(from, irInstruction { operation = .Empty })
+        }
+    }
+}
+
+/// Read the sixteen bytes of a group where their address says, without a register for it.
+fn irFoldGroups(&unit irUnit) void {
+    var readers = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            var item = irReadInstruction(&unit, at)
+            at += 1
+            if !match item.operation { Bits: item.condition == 3 _: false } continue
+            if readers.len() == 0 { readers = irCountReaders(&unit) }
+            const from = irWriterFor(&unit, &readers, block, at - 1, item.left) else { continue }
+            const address = irReadInstruction(&unit, from)
+            if !match address.operation { Address: !address.frame && address.left != 0 _: false } {
+                continue
+            }
+            item.left = address.left
+            item.index = address.index
+            item.scale = address.scale
+            item.displacement = address.displacement
+            unit.instructions.set(at - 1, item)
+            unit.instructions.set(from, irInstruction { operation = .Empty })
+        }
+    }
+}

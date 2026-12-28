@@ -83,9 +83,20 @@ fn irFactAt(&proof irProof, index u64) irFact {
     }
 }
 
+/// The overflow that an instruction leaves impossible, by a check or by a proof.
+fn irKeptWithin(instruction irInstruction) u64 {
+    if instruction.trap != 0 || instruction.kept == 0 { return instruction.trap }
+    if instruction.kept == 1 { 0x82 } else { 0x80 }
+}
+
 /// The fact that makes the overflow check of a step by one redundant.
 fn irNeededFact(instruction irInstruction) Option<irFact> {
-    if instruction.trap != 0x80 && instruction.trap != 0x82 return .None
+    irStepFact(instruction, instruction.trap)
+}
+
+/// What a step by one says about its operand if this overflow does not happen.
+fn irStepFact(instruction irInstruction, overflow u64) Option<irFact> {
+    if overflow != 0x80 && overflow != 0x82 return .None
     if instruction.left == 0 || instruction.right != 0 || instruction.literal != 1 return .None
     const above = match instruction.operation {
         Add: false
@@ -95,7 +106,7 @@ fn irNeededFact(instruction irInstruction) Option<irFact> {
     .Some(irFact {
         register = instruction.left
         wide = instruction.wide
-        signed = instruction.trap == 0x80
+        signed = overflow == 0x80
         above = above
     })
 }
@@ -363,7 +374,7 @@ fn irSizeReason(instruction irInstruction, fact irFact) irReason {
             return irReason { holds = fits }
         }
         Add: { return irSumReason(instruction, bits) }
-        Subtract: { return irReason { left = instruction.trap == 0x82 } }
+        Subtract: { return irReason { left = irKeptWithin(instruction) == 0x82 } }
         And: { return irReason { holds = fits left = true right = !literal } }
         Multiply: {
             const factor = irBitCount(instruction.literal)
@@ -398,7 +409,7 @@ fn irLimitReason(instruction irInstruction, fact irFact) irReason {
     }
     match instruction.operation {
         Copy: irReason { holds = fits && instruction.left == 0 left = instruction.left != 0 }
-        Subtract: irReason { left = instruction.trap == 0x82 }
+        Subtract: irReason { left = irKeptWithin(instruction) == 0x82 }
         And: irReason { holds = fits left = true right = !literal }
         ShiftRight: irReason { left = !instruction.signed }
         _: irReason {}
@@ -420,7 +431,7 @@ fn irNaturalReason(instruction irInstruction, wide bool) irReason {
     const same = instruction.wide == wide
     const bytes u64 = if wide { 8 } else { 4 }
     // Without overflow, such numbers have such a sum and such a product.
-    const checked = same && instruction.trap == 0x80
+    const checked = same && irKeptWithin(instruction) == 0x80
     match instruction.operation {
         Copy: {
             if instruction.left != 0 return irReason { left = same || !wide }
@@ -436,6 +447,7 @@ fn irNaturalReason(instruction irInstruction, wide bool) irReason {
             }
         }
         Set: { return irReason { holds = true } }
+        Bits: { return irReason { holds = instruction.condition != 2 } }
         Extend: { return irReason { holds = !instruction.signed && instruction.width < bytes } }
         Load: { return irReason { holds = !instruction.signed && instruction.width < bytes } }
         _: {}
@@ -454,7 +466,8 @@ fn irReasonFor(instruction irInstruction, fact irFact) irReason {
     if fact.limit != 0 return irLimitReason(instruction, fact)
     if fact.bits != 0 return irSizeReason(instruction, fact)
     const literal = instruction.right == 0
-    const checked = instruction.trap == 0x82 && !fact.signed && instruction.wide == fact.wide
+    const checked = irKeptWithin(instruction) == 0x82 && !fact.signed &&
+        instruction.wide == fact.wide
     match instruction.operation {
         Copy: {
             if fact.wide && !instruction.wide return irReason {}
@@ -569,7 +582,7 @@ fn irAdvance(&proof irProof, instruction irInstruction) void {
         Check: irLearn(&proof, instruction, instruction.trap ^ 1)
         _: {
             // So does the fact that a step by one needed.
-            match irNeededFact(instruction) {
+            match irStepFact(instruction, irKeptWithin(instruction)) {
                 Some(fact): irProve(&proof, fact.register, fact.wide, fact.signed, fact.above)
                 None: {}
             }
@@ -649,8 +662,8 @@ fn irInforms(&proof irProof, instruction irInstruction) bool {
         Check: proof.heads.at(instruction.left) != 0 || proof.heads.at(instruction.right) != 0
         _: {
             if irNeedsHalves(instruction) return true
-            match irNeededFact(instruction) {
-                Some(fact): { discard fact true }
+            match irStepFact(instruction, irKeptWithin(instruction)) {
+                Some(fact): { proof.heads.at(fact.register) != 0 }
                 None: false
             }
         }

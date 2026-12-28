@@ -1,0 +1,35 @@
+package main
+
+import std.array
+import std.format
+
+struct dot {
+    x i32
+    y u8
+}
+
+test "an array starts with a value in every place" {
+    const counts [6]usize = [0, 1, 2, 7, 64, 5000]
+    for count in counts {
+        const words = array.Filled<i64>(count, -3)
+        const bytes = array.Filled<u8>(count, 200)
+        const dots = array.Filled<dot>(count, dot { x = 70000 y = 9 })
+        const zeros = array.Filled<u32>(count, 0)
+        expect(len(words) == count && len(bytes) == count && len(dots) == count)
+        var at usize = 0
+        while at < count {
+            expect(words[at] == -3 && bytes[at] == 200 && zeros[at] == 0)
+            expect(dots[at].x == 70000 && dots[at].y == 9)
+            at += 1
+        }
+    }
+}
+
+test "a filled array grows and shrinks" {
+    var words = array.Filled<i64>(3, 5)
+    words.Push(6)
+    words[0] = 4
+    expect(len(words) == 4 && words[0] == 4 && words[2] == 5 && words[3] == 6)
+    const last = words.Pop() else { 0 }
+    expect(last == 6 && len(words) == 3)
+}

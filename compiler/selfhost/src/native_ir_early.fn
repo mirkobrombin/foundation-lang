@@ -11,8 +11,8 @@ fn irStaysFree(&w irWriter, register u64) bool {
     home > 16 || ((w.allocation.saved >> home) & 1) == 0
 }
 
-/// Whether an instruction works before the frame is open.
-fn irNeedsNothing(&w irWriter, item irInstruction) bool {
+/// Whether an instruction works before the frame is open, if its registers do.
+fn irNeedsNoFrame(item irInstruction) bool {
     const plain = match item.operation {
         Empty: true
         Copy: true
@@ -26,6 +26,7 @@ fn irNeedsNothing(&w irWriter, item irInstruction) bool {
         ShiftRight: true
         Negate: true
         Not: true
+        Bits: true
         Load: true
         Set: true
         Branch: true
@@ -33,7 +34,11 @@ fn irNeedsNothing(&w irWriter, item irInstruction) bool {
         Return: item.size == 0
         _: false
     }
-    plain && !item.frame && irStaysFree(&w, item.target) && irStaysFree(&w, item.left) &&
+    plain && !item.frame
+}
+
+fn irNeedsNothing(&w irWriter, item irInstruction) bool {
+    irNeedsNoFrame(item) && irStaysFree(&w, item.target) && irStaysFree(&w, item.left) &&
         irStaysFree(&w, item.right) && irStaysFree(&w, item.index)
 }
 
@@ -56,13 +61,6 @@ fn irEarlyBlocks(&w irWriter, &unit irUnit) u64 {
         irFrameBytes(&w) >= 4096 || irPassesOnStack(&unit) ||
         !irArrivesFree(&w, &unit) return 0
     const count = unit.order.len()
-    var places = zeroWords(unit.blocks.len())
-    var i u64 = 0
-    while i < count {
-        const id = unit.order.at(i)
-        places.set(id, i)
-        i += 1
-    }
     // The first block that needs the frame ends the search.
     var limit u64 = 0
     var returning u64 = 0
@@ -76,7 +74,21 @@ fn irEarlyBlocks(&w irWriter, &unit irUnit) u64 {
         const last = irReadInstruction(&unit, block.end - 1)
         if returning == 0 && match last.operation { Return: true _: false } { returning = limit }
     }
+    irEarlyEnd(&unit, limit, returning)
+}
+
+/// The last place up to a limit, and behind the first return, where the frame can open.
+fn irEarlyEnd(&unit irUnit, furthest u64, returning u64) u64 {
     if returning == 0 return 0
+    const count = unit.order.len()
+    var limit = furthest
+    var places = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < count {
+        const id = unit.order.at(i)
+        places.set(id, i)
+        i += 1
+    }
     while limit >= returning {
         if limit < count && irSeparates(&unit, &places, limit) return limit
         limit -= 1
@@ -106,4 +118,303 @@ fn irSeparates(&unit irUnit, &places wordTable, limit u64) bool {
         }
     }
     true
+}
+
+/// Where the frame could open if the first blocks had registers of their own.
+fn irPlainStart(&unit irUnit) u64 {
+    var limit u64 = 0
+    var returning u64 = 0
+    while limit < unit.order.len() && limit < irEarlyLimit() {
+        const id = unit.order.at(limit)
+        const block = irReadBlock(&unit, id)
+        var at = block.start
+        while at < block.end && irNeedsNoFrame(irReadInstruction(&unit, at)) { at += 1 }
+        if at < block.end || block.end == block.start break
+        limit += 1
+        const last = irReadInstruction(&unit, block.end - 1)
+        if returning == 0 && match last.operation { Return: true _: false } { returning = limit }
+    }
+    irEarlyEnd(&unit, limit, returning)
+}
+
+/// The registers that some blocks read, from one place of the order to another.
+fn irReadBetween(&unit irUnit, from u64, to u64) wordTable {
+    var read = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var i = from
+    while i < to {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            irOperandsAt(&unit, at, &operands)
+            at += 1
+            var k u64 = 0
+            while k < operands.len() {
+                const operand = operands.at(k)
+                read.set(operand, 1)
+                k += 1
+            }
+        }
+    }
+    read
+}
+
+/// Give the blocks in front of the frame registers of their own. What lives on behind them can
+/// then stay in a register of the caller, which only the frame can keep. Return whether any does.
+fn irPartEarly(&unit irUnit) bool {
+    if unit.arm || unit.resident || unit.library return false
+    const limit = irPlainStart(&unit)
+    if limit == 0 return false
+    const count = unit.order.len()
+    var later = irReadBetween(&unit, limit, count)
+    var parted = zeroWords(unit.registers + 1)
+    var copies = newWordTable()
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        var value = unit.parameters.at(i)
+        if value.wide || value.stacked return false
+        i += 1
+    }
+    i = 0
+    while i < unit.parameters.len() {
+        var value = unit.parameters.at(i)
+        value.register = irPart(&unit, &later, &parted, &copies, value.register)
+        unit.parameters.set(i, value)
+        i += 1
+    }
+    const environment = unit.environment
+    unit.environment = irPart(&unit, &later, &parted, &copies, environment)
+    i = 0
+    while i < limit {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            var item = irReadInstruction(&unit, at)
+            item.target = irPart(&unit, &later, &parted, &copies, item.target)
+            item.left = irPart(&unit, &later, &parted, &copies, item.left)
+            item.right = irPart(&unit, &later, &parted, &copies, item.right)
+            item.index = irPart(&unit, &later, &parted, &copies, item.index)
+            unit.instructions.set(at, item)
+            at += 1
+        }
+    }
+    if copies.len() == 0 return false
+    // Only the blocks in front lead to this one.
+    const id = unit.order.at(limit)
+    var block = irReadBlock(&unit, id)
+    const start = unit.instructions.len()
+    i = 0
+    while i < copies.len() {
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = copies.at(i)
+            left = copies.at(i + 1)
+        })
+        i += 2
+    }
+    var at = block.start
+    while at < block.end {
+        const item = irReadInstruction(&unit, at)
+        discard unit.instructions.add(item)
+        at += 1
+    }
+    block.start = start
+    block.end = unit.instructions.len()
+    unit.blocks.set(id, block)
+    true
+}
+
+/// The register of the first blocks for a value that other blocks read too.
+fn irPart(
+    &unit irUnit,
+    &later wordTable,
+    &parted wordTable,
+    &copies wordTable,
+    register u64
+) u64 {
+    if register == 0 || register >= later.len() || later.at(register) == 0 ||
+        unit.isReal(register) return register
+    const known = parted.at(register)
+    if known != 0 return known
+    const part = irNewRegister(&unit)
+    parted.set(register, part)
+    discard copies.add(register)
+    discard copies.add(part)
+    part
+}
+
+/// Return a number itself where a block writes it down only to return it.
+fn irFoldReturns(&unit irUnit) bool {
+    var folded = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.end == block.start continue
+        var item = irReadInstruction(&unit, block.end - 1)
+        if !match item.operation { Return: true _: false } || item.real || item.size != 0 ||
+            item.left == 0 continue
+        const written = irLastWrite(&unit, block, item.left)
+        if !irWritesNumber(written) continue
+        item.left = 0
+        item.literal = written.literal
+        unit.instructions.set(block.end - 1, item)
+        folded = true
+    }
+    folded
+}
+
+/// A test of an argument with which a function begins, and the number that it returns at once
+/// on one side of it.
+struct irOpening {
+    argument u64 = 0
+    test irInstruction = irInstruction { operation = .Empty }
+    // Whether the branch is taken to return.
+    taken bool = false
+    result u64 = 0
+    present bool = false
+}
+
+/// The number that a block returns without doing anything else.
+fn irReturnedNumber(&unit irUnit, id u64) Option<irInstruction> {
+    const block = irReadBlock(&unit, id)
+    var at = block.start
+    while at + 1 < block.end && irVacant(&unit, at) { at += 1 }
+    if at + 1 != block.end return .None
+    const item = irReadInstruction(&unit, at)
+    const plain = match item.operation { Return: true _: false } && item.left == 0 &&
+        item.right == 0 && item.size == 0 && !item.real
+    if plain {.Some(item) } else {.None }
+}
+
+fn irOpeningOf(&unit irUnit) Option<irOpening> {
+    if unit.order.len() == 0 return .None
+    const first = unit.order.at(0)
+    const block = irReadBlock(&unit, first)
+    if block.end == block.start return .None
+    const test = irReadInstruction(&unit, block.end - 1)
+    // The tested register can be a copy of the argument.
+    var tested = test.left
+    var at = block.end - 1
+    while at > block.start {
+        at -= 1
+        const item = irReadInstruction(&unit, at)
+        const copies = match item.operation { Copy: item.wide && item.left != 0 _: false }
+        if !copies && !irVacant(&unit, at) return .None
+        if copies && item.target == tested { tested = item.left }
+    }
+    if !match test.operation { Branch: true _: false } || test.memory || test.real ||
+        test.right != 0 return .None
+    var opening = irOpening { test = test }
+    var i u64 = 0
+    var found = false
+    while i < unit.parameters.len() {
+        const value = unit.parameters.at(i)
+        if value.wide || value.stacked || value.stored return .None
+        if value.register == tested {
+            opening.argument = i
+            found = true
+        }
+        i += 1
+    }
+    if !found return .None
+    var returned = irReturnedNumber(&unit, test.taken)
+    opening.taken = match returned { Some(item): { discard item true } None: false }
+    if !opening.taken { returned = irReturnedNumber(&unit, test.other) }
+    const item = returned else { return .None }
+    opening.result = item.literal
+    opening.present = item.other != 0
+    .Some(opening)
+}
+
+/// Make the test with which a function begins before it calls itself. Half of the calls that
+/// walk a tree lead to nothing.
+fn irPeekCalls(&unit irUnit) bool {
+    if unit.resident || unit.library return false
+    var calls = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold continue
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            const itself = match item.operation { Call: true _: false } &&
+                irReadCall(&unit, item.call).recurs
+            if itself {
+                discard calls.add(id)
+                discard calls.add(at)
+            }
+            at += 1
+        }
+    }
+    if calls.len() == 0 || calls.len() > 32 return false
+    const opening = irOpeningOf(&unit) else { return false }
+    // The last call of a block comes first, so that the others keep their places.
+    i = calls.len()
+    while i > 0 {
+        i -= 2
+        irPeekCall(&unit, opening, calls.at(i), calls.at(i + 1))
+    }
+    true
+}
+
+fn irPeekCall(&unit irUnit, opening irOpening, id u64, at u64) void {
+    const item = irReadInstruction(&unit, at)
+    const call = irReadCall(&unit, item.call)
+    if opening.argument >= call.count || (item.target != 0 && !opening.present) || item.size != 0 ||
+        item.frame return
+    const value = irReadArgument(&unit, call.first + opening.argument)
+    if value.register == 0 || value.stored || value.wide || value.stacked return
+    var block = irReadBlock(&unit, id)
+    const end = block.end
+    var half = block
+    half.weight = (block.weight + 1) / 2
+    half.referenced = true
+    var added = newWordTable()
+    // What follows the call.
+    var start = unit.instructions.len()
+    var next = at + 1
+    while next < end {
+        const moved = irReadInstruction(&unit, next)
+        discard unit.instructions.add(moved)
+        next += 1
+    }
+    var whole = block
+    whole.referenced = true
+    const rest = irAddBlock(&unit, start, whole, block.aside)
+    start = unit.instructions.len()
+    discard unit.instructions.add(item)
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = rest })
+    const entering = irAddBlock(&unit, start, half, block.aside)
+    start = unit.instructions.len()
+    if item.target != 0 {
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = item.target
+            literal = opening.result
+            spot = item.spot
+        })
+    }
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = rest })
+    const skipping = irAddBlock(&unit, start, half, block.aside)
+    var test = opening.test
+    test.left = value.register
+    test.spot = item.spot
+    test.taken = if opening.taken { skipping } else { entering }
+    test.other = if opening.taken { entering } else { skipping }
+    unit.instructions.set(at, test)
+    block.end = at + 1
+    unit.blocks.set(id, block)
+    discard added.add(entering)
+    discard added.add(skipping)
+    discard added.add(rest)
+    irInsertBlocks(&unit, id, &added)
 }

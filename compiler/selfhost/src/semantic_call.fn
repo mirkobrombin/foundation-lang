@@ -623,7 +623,8 @@ fn analyzeSemanticCallInner(
         }
     }
     var declaredHere = false
-    if call.callee == "alignOf" || call.callee == "offsetOf" || call.callee == "syscall" ||
+    if call.callee == "alignOf" || call.callee == "needsDrop" ||
+        call.callee == "offsetOf" || call.callee == "syscall" ||
         isSemanticRawMemoryBuiltin(call.callee) {
         match semanticCallFunction(&analyzer, &source, call.callee) {
             None: {}
@@ -634,7 +635,8 @@ fn analyzeSemanticCallInner(
         }
     }
     const layoutOrKernelBuiltin = !declaredHere &&
-        (call.callee == "alignOf" || call.callee == "offsetOf" || call.callee == "syscall" ||
+        (call.callee == "alignOf" || call.callee == "needsDrop" ||
+        call.callee == "offsetOf" || call.callee == "syscall" ||
         isSemanticRawMemoryBuiltin(call.callee))
     if call.callee == "print" || call.callee == "panic" ||
         call.callee == "len" || call.callee == "channel" ||
@@ -1374,7 +1376,7 @@ fn analyzeSemanticBuiltinCall(
         var byte = newSemanticType(.U8)
         return unarySemanticType(.RawConst, $byte)
     }
-    if callee == "sizeOf" || callee == "alignOf" {
+    if callee == "sizeOf" || callee == "alignOf" || callee == "needsDrop" {
         if explicitTypes.len() != 1 {
             analyzer.diagnostics.reportError(
                 "FDN2043", callee + " expects one type argument", span)
@@ -1392,9 +1394,13 @@ fn analyzeSemanticBuiltinCall(
             analyzer.diagnostics.reportError(
                 "FDN2047", callee + " requires a value type", span)
         }
-        var target = newCallTarget(.SizeOf if callee == "sizeOf" else .AlignOf)
+        const asks = callee == "needsDrop"
+        var target = newCallTarget(if asks {.NeedsDrop } else {
+            .SizeOf if callee == "sizeOf" else .AlignOf
+        })
         target.typeArguments = copySemanticTypeArena(&explicitTypes)
         setSemanticCallTarget(&analyzer, expression, $target)
+        if asks return boolSemanticType()
         return usizeSemanticType()
     }
     if callee == "offsetOf" {

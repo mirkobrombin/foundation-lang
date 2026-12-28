@@ -29,7 +29,13 @@ struct llvmModuleEmission {
     globals own text.Builder
     functions own text.Builder
     ownerSlotFunctions wordTable = newWordTable()
+    // One more than whether a function writes the line of its caller itself, or zero.
+    placedFunctions wordTable = newWordTable()
     frameSlot bool = false
+    // Whether the code takes blocks from the cache of the thread, and which ways it uses.
+    keepsBlocks bool = false
+    takesBlocks bool = false
+    givesBlocks bool = false
     externalFrameCalls bool = false
     checkedShellEntry String = ""
     freestanding bool = false
@@ -69,7 +75,23 @@ struct llvmFunctionEmission {
     stackSlots own arena<String> = newArena<String>()
     deferredFrame llvmDeferredFrame = llvmDeferredFrame {}
     frameLocation String = ""
+    // All ways out of this body meet in one block, where the result lies.
+    meets bool = false
+    met bool = false
+    // The block that the failed checks of a small body share, with the block, the line and the
+    // message of each.
+    sharesFailure bool = false
+    failure String = ""
+    failedLines String = ""
+    failedMessages String = ""
+    // This body gets the place for the line of its caller, and the line.
+    placed bool = false
+    // The next call writes the line itself, on the rare way where a trace can need it.
+    placing bool = false
     rareGuard bool = false
+    rareCallee Option<u64> = .None
+    // The numbers of the code in place are known to be so small that nothing overflows.
+    unchecked bool = false
     narrowAccumulation Option<u64> = .None
     locationLine u64 = 0
     locationColumn u64 = 0
@@ -182,7 +204,7 @@ fn llvmInstruction(
     if state.terminated {
         panic("LLVM instruction emitted after terminator")
     }
-    if state.frameLocation != "" && state.locationLine != 0 &&
+    if !state.placing && state.frameLocation != "" && state.locationLine != 0 &&
         llvmInstructionCalls(instruction) &&
         (state.storedLine != state.locationLine ||
         state.storedColumn != state.locationColumn) {

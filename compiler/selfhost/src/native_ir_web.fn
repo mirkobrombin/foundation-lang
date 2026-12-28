@@ -1,0 +1,128 @@
+package foundation.compiler
+
+/// The registers whose values can part, and the names that they have in one block.
+struct irParts {
+    // One for a register with more than one value that nothing else refers to.
+    parted wordTable
+    // The first write in the block, plus one.
+    first wordTable
+    // The name of the value that the code further down reads, or zero.
+    names wordTable
+    touched wordTable = newWordTable()
+}
+
+/// Mark the registers with more than one value, except those that a debugger shows and those that
+/// stand for each other around loops.
+fn irFindParted(&unit irUnit) wordTable {
+    var parted = irCountDefinitions(&unit)
+    var copies = irNewCopies(&unit)
+    var i u64 = 0
+    while i < unit.splits.len() {
+        parted.set(unit.splits.at(i), 0)
+        i += 1
+    }
+    i = 0
+    while i < parted.len() {
+        const free = copies.pinned.at(i) == 0 && copies.fixed.at(i) == 0 && !unit.isReal(i)
+        parted.set(i, if i != 0 && free && parted.at(i) > 1 { 1 } else { 0 })
+        i += 1
+    }
+    parted
+}
+
+fn irNamePart(&parts irParts, register u64, name u64) void {
+    parts.names.set(register, name)
+    discard parts.touched.add(register)
+}
+
+/// The name of a value that an instruction reads. A value that the block itself wrote before gets
+/// a new register.
+fn irPartOf(&unit irUnit, &parts irParts, register u64, at u64) u64 {
+    if register == 0 || parts.parted.at(register) == 0 return register
+    const known = parts.names.at(register)
+    if known != 0 return known
+    const first = parts.first.at(register)
+    if first == 0 || first > at {
+        irNamePart(&parts, register, register)
+        return register
+    }
+    unit.registers += 1
+    const added = unit.registers
+    irNamePart(&parts, register, added)
+    added
+}
+
+/// Name the values of one block from its end to its start.
+fn irPartBlock(&unit irUnit, &parts irParts, block irBlock) void {
+    var at = block.end
+    while at > block.start {
+        at -= 1
+        var item = irReadInstruction(&unit, at)
+        const target = item.target
+        if target != 0 && parts.parted.at(target) != 0 {
+            const name = parts.names.at(target)
+            if name != 0 { item.target = name }
+            irNamePart(&parts, target, 0)
+        }
+        item.left = irPartOf(&unit, &parts, item.left, at)
+        item.right = irPartOf(&unit, &parts, item.right, at)
+        item.index = irPartOf(&unit, &parts, item.index, at)
+        unit.instructions.set(at, item)
+        if !match item.operation { Call: true _: false } continue
+        const call = irReadCall(&unit, item.call)
+        var k u64 = 0
+        while k < irCallWords(call) {
+            var value = irReadArgument(&unit, call.first + k)
+            value.register = irPartOf(&unit, &parts, value.register, at)
+            unit.arguments.set(call.first + k, value)
+            k += 1
+        }
+    }
+}
+
+/// Give a value that one block writes and reads to the end a register of its own, although other
+/// blocks put other values into the same register. Return whether there was one.
+fn irPartValues(&unit irUnit) bool {
+    var parts = irParts {
+        parted = irFindParted(&unit)
+        first = zeroWords(unit.registers + 1)
+        names = zeroWords(unit.registers + 1)
+    }
+    const count = unit.registers
+    var live = irComputeLiveness(&unit)
+    var beyond = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var written = false
+        var at = block.start
+        while at < block.end {
+            const target = unit.instructions.target(at)
+            at += 1
+            if target == 0 || parts.parted.at(target) == 0 || parts.first.at(target) != 0 continue
+            parts.first.set(target, at)
+            discard parts.touched.add(target)
+            written = true
+        }
+        if !written continue
+        irListLive(&live, id, false, &beyond)
+        var k u64 = 0
+        while k < beyond.len() {
+            const register = beyond.at(k)
+            irNamePart(&parts, register, register)
+            k += 1
+        }
+        irPartBlock(&unit, &parts, block)
+        k = 0
+        while k < parts.touched.len() {
+            const register = parts.touched.at(k)
+            parts.first.set(register, 0)
+            parts.names.set(register, 0)
+            k += 1
+        }
+        parts.touched.clear()
+    }
+    unit.registers != count
+}

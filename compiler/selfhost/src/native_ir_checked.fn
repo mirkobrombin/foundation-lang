@@ -83,18 +83,19 @@ fn irErrorLocal(&function firFunction, local u64) bool {
     false
 }
 
-/// Leave for the failing block unless the target can hold the integer.
+/// Leave for the failing block unless the target can hold the integer, which is known when `fits`.
 fn irFitInteger(
     &b irBuilder,
     value irValue,
     source semanticTypeKind,
     target semanticTypeKind,
+    fits bool,
     bad u64
 ) irValue {
     var from = newSemanticType(source)
     var to = newSemanticType(target)
     const range = firConversionRange(&from, &to, 64)
-    if range.lower || range.upper {
+    if !fits && (range.lower || range.upper) {
         const good = b.reserve(b.weight, false)
         const outside = irOutOfRange(&b, source, target, value)
         irBranch(&b, outside, bad, good)
@@ -142,7 +143,7 @@ fn irFitRounded(&b irBuilder, value irValue, bad u64) irValue {
     }, good, lowest)
     b.begin(lowest)
     const long = b.define(irInstruction { operation = .Integer real = true left = value.register })
-    discard irFitInteger(&b, long, .I64, .I32, bad)
+    discard irFitInteger(&b, long, .I64, .I32, false, bad)
     b.jump(good)
     b.begin(good)
     whole
@@ -164,7 +165,7 @@ fn irFitReal(&b irBuilder, value irValue, target semanticTypeKind, bad u64) irVa
         whole = !irWide(target)
     }, good, bad)
     b.begin(good)
-    irFitInteger(&b, whole, .I64, target, bad)
+    irFitInteger(&b, whole, .I64, target, false, bad)
 }
 
 fn irLetElse(
@@ -187,7 +188,8 @@ fn irLetElse(
         irFitReal(&b, real, checked.target, bad)
     } else {
         const word = irMaterialize(&b, found)
-        irFitInteger(&b, word, checked.source, checked.target, bad)
+        const fits = firExpressionProved(&function, item.initializer)
+        irFitInteger(&b, word, checked.source, checked.target, fits, bad)
     }
     b.move(result, value)
     b.jump(done)

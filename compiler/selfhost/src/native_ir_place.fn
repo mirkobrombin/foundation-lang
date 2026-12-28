@@ -35,11 +35,10 @@ fn irHasLoops(&unit irUnit) bool {
     false
 }
 
-/// The loop that a block ends with a test and a jump back, or zero when
-/// another common loop runs inside it.
-fn irLatchOf(&unit irUnit, id u64, &nested wordTable) u64 {
+/// The loop that a block ends with a test and a jump back, or zero.
+fn irLatchOf(&unit irUnit, id u64) u64 {
     const block = irReadBlock(&unit, id)
-    if block.loop == 0 || block.cold || block.aside || nested.at(block.loop) != 0 return 0
+    if block.loop == 0 || block.cold || block.aside return 0
     const head = unit.heads.at(block.loop - 1)
     if head == id return 0
     const taken = irSuccessor(&unit, block, 0) else { return 0 }
@@ -71,7 +70,7 @@ fn irBlockJumps(&unit irUnit) wordTable {
 /// Where the end of a round starts: the first place of the blocks that lead
 /// straight to the latch and that other blocks of the loop jump to. Return the
 /// place of the latch plus one when there is none.
-fn irTailStart(&unit irUnit, latch u64, &jumps wordTable) u64 {
+fn irTailStart(&unit irUnit, latch u64, &jumps wordTable, limit u64) u64 {
     const last = unit.order.at(latch)
     const loop = irReadBlock(&unit, last).loop
     var place = latch
@@ -80,7 +79,7 @@ fn irTailStart(&unit irUnit, latch u64, &jumps wordTable) u64 {
         const id = unit.order.at(place)
         const block = irReadBlock(&unit, id)
         size += block.end - block.start
-        if block.loop != loop || size > irTailLimit() || unit.heads.at(loop - 1) == id {
+        if block.loop != loop || size > limit || unit.heads.at(loop - 1) == id {
             return latch + 1
         }
         if jumps.at(id) != 0 return place
@@ -94,8 +93,11 @@ fn irTailStart(&unit irUnit, latch u64, &jumps wordTable) u64 {
     latch + 1
 }
 
-/// The end of a round that is short enough to exist more than once.
-fn irTailLimit() u64 { 8 }
+/// The end of a round that is short enough to exist more than once. A round with a common loop
+/// inside runs less often.
+fn irTailLimit(nested bool) u64 {
+    if nested { 4 } else { 8 }
+}
 
 /// A later pass can change the arguments of one copy and not of the other.
 fn irCopyCall(&unit irUnit, id u64) u64 {
@@ -215,8 +217,10 @@ fn irCopyTails(&unit irUnit) bool {
     i = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        if irLatchOf(&unit, id, &nested) != 0 {
-            const start = irTailStart(&unit, i, &jumps)
+        const loop = irLatchOf(&unit, id)
+        if loop != 0 {
+            const limit = irTailLimit(nested.at(loop) != 0)
+            const start = irTailStart(&unit, i, &jumps, limit)
             if start <= i {
                 const first = unit.order.at(start)
                 tails.set(first, start + 1)
@@ -241,6 +245,9 @@ fn irCopyTails(&unit irUnit) bool {
         const other = irTailAt(&unit, &tails, block, 1, next)
         if (taken == 0) == (other == 0) continue
         const target = if taken != 0 { last.taken } else { last.other }
+        // A copy would stand between this block and a loop that starts behind it.
+        const start = irSuccessor(&unit, block, if taken != 0 { 1 } else { 0 }) else { target }
+        if irReadBlock(&unit, start).weight > irReadBlock(&unit, target).weight continue
         const copy = irCopyTail(&unit, taken + other - 1, ends.at(target) - 1)
         if taken != 0 { last.taken = copy } else { last.other = copy }
         unit.instructions.set(block.end - 1, last)
@@ -377,6 +384,8 @@ fn irPlaceCost(&unit irUnit, &placement irPlacement, first u64, start u64) u64 {
         if size != 0 {
             const inside = position % 64
             cost += (inside + size - 1) / 64 * weight
+            // A block at the start of a line follows one on the line before.
+            if inside == 0 && i != first { cost += weight }
             // A jump to a few instructions should find them on one line.
             const landing = placement.landings.at(i)
             if landing != 0 && inside + irShortRun(&placement, i) > 64 { cost += landing * 6 }
@@ -397,8 +406,9 @@ fn irPlacePadding(&unit irUnit, &placement irPlacement, first u64, at u64) u64 {
     }
     var count u64 = 0
     while count < 64 {
-        // One step fills eight bytes, and a fetch reads thirty-two.
-        const steps = (count + 7) / 8
+        // The processor reads thirty-two bytes at once.
+        const longest = irLongestPad()
+        const steps = (count + longest - 1) / longest
         const cost = irPlaceCost(&unit, &placement, first, at + count) * 4 + entered * steps
         if cost < lowest {
             lowest = cost

@@ -54,6 +54,7 @@ fn firFrameTrivialValue(&program firProgram, &value semanticType) bool {
     if firFrameFreeType(&value) return true
     match value.kind {
         EnumValue: !cTypeRequiresDrop(&program, &value)
+        StructValue: !cTypeRequiresDrop(&program, &value)
         _: false
     }
 }
@@ -65,7 +66,8 @@ fn firFrameMemoryCall(&program firProgram, id u64) bool {
     if function.hasBody || function.packageName != "std.memory" return false
     match copyFirStringOption(function.cSymbol) {
         Some(symbol): symbol == "foundation_runtime_memory_allocate" ||
-            symbol == "foundation_runtime_memory_resize"
+            symbol == "foundation_runtime_memory_resize" ||
+            symbol == "foundation_runtime_memory_fill"
         None: false
     }
 }
@@ -85,6 +87,7 @@ fn firFrameHashCall(&program firProgram, id u64) bool {
 // These SDK ABI calls never panic or call back, so a trace never needs their frame.
 fn firFrameRuntimeLeaf(&program firProgram, id u64, callerPackage String) bool {
     if firFrameMemoryCall(&program, id) return true
+    if firKnown(firKnownWorkOf(&program, id)) || firQuiet(&program, id) return true
     if firFrameHashCall(&program, id) return true
     if callerPackage != "std.text" || id >= program.functions.len() return false
     const function = cFunctionAt(&program, id)
@@ -114,6 +117,12 @@ fn firFrameRawRead(&function firFunction, operandId u64) bool {
     operand.kind == .Raw || operand.kind == .RawConst
 }
 
+// The value behind a loan, whose fields can be read without taking anything out of it.
+fn firFrameLoanRead(&function firFunction, operandId u64) bool {
+    const operand = cExpressionTypeAt(&function, operandId)
+    operand.kind == .View || operand.kind == .Edit
+}
+
 fn firFrameFreeExpression(
     &program firProgram,
     &function firFunction,
@@ -132,6 +141,7 @@ fn firFrameFreeExpression(
             StringValue(payload): { discard payload true }
             Local(payload): { discard payload true }
             Read(payload): { discard payload true }
+            Move(payload): { discard payload true }
             Ownership(loan): firFramePlaceLoan(&function, loan)
             _: false
         }
@@ -143,18 +153,21 @@ fn firFrameFreeExpression(
             _: false
         }
     }
+    // A value that leaves its local for good needs no cleanup here.
     if !firFrameTrivialValue(&program, &valueType) {
-        if valueType.kind != .StructValue return false
         return match value {
+            Move(payload): { discard payload true }
+            Local(payload): { discard payload true }
+            Read(payload): { discard payload true }
             Unary(payload): match payload.operation {
-                Dereference: firFrameRawRead(&function, payload.operand) &&
-                    !cTypeRequiresDrop(&program, &valueType)
+                Dereference: firFrameLoanRead(&function, payload.operand)
                 _: false
             }
             _: false
         }
     }
     match value {
+        Move(payload): { discard payload true }
         Integer(payload): { discard payload true }
         Floating(payload): { discard payload true }
         Boolean(payload): { discard payload true }
@@ -163,16 +176,25 @@ fn firFrameFreeExpression(
         Field(payload): { discard payload true }
         Conditional(payload): { discard payload true }
         EnumValue(payload): { discard payload true }
+        StructValue(payload): { discard payload true }
+        FunctionValue(payload): { discard payload true }
+        Index(payload): {
+            const base = cExpressionTypeAt(&function, payload.base).kind
+            checked = true
+            allowGuarded && (base == .Slice || base == .Array || base == .View || base == .Edit)
+        }
         Ownership(loan): firFramePlaceLoan(&function, loan)
         Unary(payload): match payload.operation {
             Not: true
             BitwiseNot: true
             Negate: firFrameFreeFloating(&valueType)
-            Dereference: firFrameRawRead(&function, payload.operand)
+            Dereference: firFrameRawRead(&function, payload.operand) ||
+                firFrameLoanRead(&function, payload.operand)
             _: false
         }
         Binary(payload): {
             var operand = cExpressionTypeAt(&function, payload.left)
+            if firExpressionProved(&function, id) return true
             match payload.operation {
                 Add: operand.kind == .Raw || operand.kind == .RawConst ||
                     firFrameArithmetic(&operand, &checked)
@@ -181,14 +203,18 @@ fn firFrameFreeExpression(
                 Multiply: firFrameArithmetic(&operand, &checked)
                 Divide: firFrameArithmetic(&operand, &checked)
                 Remainder: firFrameArithmetic(&operand, &checked)
-                ShiftLeft: false
-                ShiftRight: false
+                ShiftLeft: firFrameArithmetic(&operand, &checked)
+                ShiftRight: firFrameArithmetic(&operand, &checked)
                 _: firFrameFreeComparison(&operand)
             }
         }
         Call(payload): match payload.kind {
+            Null: true
+            MoveInto: true
+            MoveFrom: true
             SizeOf: true
             AlignOf: true
+            NeedsDrop: true
             OffsetOf: true
             NumericConversion: true
             PointerAddress: true
@@ -235,7 +261,19 @@ fn firFrameFreeExpression(
     }
 }
 
+/// Whether the end of a block or of a function drops nothing.
+fn firDropsNothing(&program firProgram, &function firFunction, &drops wordTable) bool {
+    var i u64 = 0
+    while i < drops.len() {
+        var type = cLocalTypeAt(&function, drops.at(i))
+        if cTypeRequiresDrop(&program, &type) return false
+        i += 1
+    }
+    true
+}
+
 fn firFrameFreeStatement(
+    &program firProgram,
     &function firFunction,
     id u64,
     &guardedOnly bool,
@@ -250,6 +288,9 @@ fn firFrameFreeStatement(
         Expression(payload): { discard payload true }
         IfValue(payload): { discard payload true }
         WhileValue(payload): { discard payload true }
+        LetElse(payload): { discard payload allowGuarded }
+        Discard(payload): { discard payload allowGuarded }
+        ScopedBlock(payload): { discard payload allowGuarded }
         UnsafeValue(payload): {
             discard payload
             if !allowGuarded { guardedOnly = true }
@@ -260,15 +301,25 @@ fn firFrameFreeStatement(
             match payload.operation {
                 Assign: firFrameFreeType(&target)
                 Add: {
+                    if firExpressionProved(&function, payload.target) return true
                     if !allowGuarded { guardedOnly = true }
                     firFrameArithmetic(&target, &checked)
                 }
-                _: false
+                _: firExpressionProved(&function, payload.target)
             }
         }
-        ReturnValue(payload): payload.drops.len() == 0
-        BreakValue(payload): payload.drops.len() == 0
-        ContinueValue(payload): payload.drops.len() == 0
+        ReturnValue(payload): {
+            var item = payload
+            firDropsNothing(&program, &function, &item.drops)
+        }
+        BreakValue(payload): {
+            var item = payload
+            firDropsNothing(&program, &function, &item.drops)
+        }
+        ContinueValue(payload): {
+            var item = payload
+            firDropsNothing(&program, &function, &item.drops)
+        }
         _: false
     }
 }
@@ -297,8 +348,12 @@ fn firFrameGuardedCall(
             }
             UnsafeValue(found): firFrameGuardedCall(
                 &function, found.body, call, branch)
+            ScopedBlock(found): firFrameGuardedCall(&function, found, call, branch)
+            LetElse(found): (branch && found.initializer == call) ||
+                firFrameGuardedCall(&function, found.elseBlock, call, true)
             Variable(found): branch && found.initializer == call
             Expression(found): branch && found.expression == call
+            Discard(found): branch && found.expression == call
             Assignment(found): branch && found.value == call
             _: false
         }
@@ -329,8 +384,9 @@ fn firFunctionFramePolicy(
     inspectCallees bool
 ) firFramePolicy {
     if id >= program.functions.len() || id == program.main return .Eager
+    if firQuiet(&program, id) return .Omitted
     var function = cFunctionAt(&program, id)
-    if !function.hasBody || function.generic || function.taskFunction ||
+    if !function.hasBody || function.typeParameterCount != 0 || function.taskFunction ||
         function.blocking || function.callback || function.closure ||
         function.diverges || function.variadic {
         return .Eager
@@ -353,8 +409,8 @@ fn firFunctionFramePolicy(
     }
     var block u64 = 0
     while block < function.blocks.len() {
-        const value = cBlockAt(&function, block)
-        if value.drops.len() != 0 return .Eager
+        var value = cBlockAt(&function, block)
+        if !firDropsNothing(&program, &function, &value.drops) return .Eager
         block += 1
     }
     var guardedOnly = false
@@ -362,7 +418,7 @@ fn firFunctionFramePolicy(
     var statement u64 = 0
     while statement < function.statements.len() {
         if !firFrameFreeStatement(
-            &function, statement, &guardedOnly, &checked, allowGuarded
+            &program, &function, statement, &guardedOnly, &checked, allowGuarded
         ) {
             return .Eager
         }

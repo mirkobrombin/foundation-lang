@@ -30,6 +30,24 @@ fn llvmEmitFailureCheck(
     const expected = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, expected +
         " = call i1 @llvm.expect.i1(i1 " + failed + ", i1 false)")
+    if state.sharesFailure {
+        const from = "" + state.currentBlock
+        const shared = if state.failure == "" { llvmNextBlock(&state, "check.failed") } else {
+            "" + state.failure
+        }
+        const comma = if state.failure == "" { "" } else { ", " }
+        const next = llvmNextBlock(&state, "check.passed")
+        llvmConditionalBranch(&builder, &state, expected, shared, next)
+        state.failure = shared
+        const at = state.locationLine
+        const column = state.locationColumn
+        const said = llvmStringConstantName(&module, message)
+        state.failedLines += comma + "[ <i32 " + format.U64(at) + ", i32 " +
+            format.U64(column) + ">, %" + from + " ]"
+        state.failedMessages += comma + "[ " + said + ", %" + from + " ]"
+        llvmBlock(&builder, &state, next)
+        return
+    }
     const failure = llvmNextBlock(&state, "check.failed")
     const passed = llvmNextBlock(&state, "check.passed")
     llvmConditionalBranch(&builder, &state, expected, failure, passed)
@@ -54,6 +72,36 @@ fn llvmEmitFailureCheck(
     }
     state.terminated = true
     llvmBlock(&builder, &state, passed)
+}
+
+/// The way that all failed checks of a small body take.
+fn llvmEmitSharedFailure(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &function firFunction,
+    &state llvmFunctionEmission
+) void {
+    if state.failure == "" return
+    const block = "" + state.failure
+    const lines = "" + state.failedLines
+    const messages = "" + state.failedMessages
+    const frame = "" + state.deferredFrame.address
+    llvmSetLocation(&state, function.sourceSpan)
+    llvmBlock(&builder, &state, block)
+    const line = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, line + " = phi <2 x i32> " + lines)
+    const message = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, message + " = phi ptr " + messages)
+    discard llvmEmitDeferredFrame(&builder, &module, &state)
+    const place = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, place + " = getelementptr inbounds %fdn.frame, ptr " +
+        frame + ", i32 0, i32 4")
+    llvmInstruction(&builder, &state,
+        "store <2 x i32> " + line + ", ptr " + place + ", align 4")
+    llvmRequireExternal(&module, "fdn_panic_cstr", "void @fdn_panic_cstr(ptr)")
+    llvmInstruction(&builder, &state, "call void @fdn_panic_cstr(ptr " + message + ")")
+    llvmInstruction(&builder, &state, "unreachable")
+    state.terminated = true
 }
 
 fn llvmEmitOverflowIntrinsic(

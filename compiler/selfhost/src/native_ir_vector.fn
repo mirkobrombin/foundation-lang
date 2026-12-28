@@ -577,13 +577,13 @@ fn irReadsRow(item irInstruction, load irInstruction) bool {
     load.width == (if lane { 8 } else { 32 })
 }
 
-/// Whether an address serves only to move a vector from or to it.
+/// Whether an address serves only to move a value from or to it.
 fn irUsesAddress(item irInstruction, address irInstruction) bool {
     const names = match address.operation { Address: true _: false }
     const moves = match item.operation { Load: true Store: true _: false }
     const placed = address.left != 0 || address.frame
-    names && moves && placed && item.width == 32 && item.left == address.target &&
-        item.index == 0 && item.displacement == 0
+    names && moves && placed && !item.frame && item.left == address.target &&
+        item.right != address.target && item.index == 0 && item.displacement == 0
 }
 
 /// An instruction that reads or writes itself where the one before it points or loads.
@@ -602,11 +602,37 @@ fn irAtPlace(item irInstruction, last irInstruction) irInstruction {
     folded
 }
 
-/// An address, or a value that is loaded, needs no register if only the next instruction
-/// on vectors reads it.
+/// Whether an instruction can read or write itself where the one before it points or loads.
+fn irFollowsRow(item irInstruction, last irInstruction) bool {
+    irReadsRow(item, last) || irUsesAddress(item, last)
+}
+
+/// How often each register is only read by the instruction behind the one that sets it.
+fn irCountRows(&unit irUnit) wordTable {
+    var rows = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var last = irInstruction { operation = .Empty }
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            if match item.operation { Empty: true _: false } continue
+            if irFollowsRow(item, last) { rows.set(last.target, rows.at(last.target) + 1) }
+            last = item
+        }
+    }
+    rows
+}
+
+/// An address, or a vector that is loaded, needs no register if only the next instruction
+/// reads it, in each of the places that set it.
 fn irFoldRows(&unit irUnit) void {
-    if unit.vectors.len() == 0 return
     var readers = irCountReaders(&unit)
+    var rows = irCountRows(&unit)
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -619,8 +645,8 @@ fn irFoldRows(&unit irUnit) void {
             var item = irReadInstruction(&unit, at)
             at += 1
             if match item.operation { Empty: true _: false } continue
-            const folds = irReadsRow(item, last) || irUsesAddress(item, last)
-            if folds && readers.at(last.target) == 1 {
+            if irFollowsRow(item, last) &&
+                readers.at(last.target) == rows.at(last.target) {
                 item = irAtPlace(item, last)
                 unit.instructions.set(at - 1, item)
                 unit.instructions.set(from, irInstruction { operation = .Empty })

@@ -1,0 +1,424 @@
+package foundation.compiler
+
+/// What the places of a program can hold: the locals that are functions, and the fields that are
+/// functions or that stand beside one and are true or false. A place that can only hold one
+/// function lets a call enter it directly.
+struct firBinding {
+    // One more than the slot of the first field of each struct, or zero if none has a slot.
+    fields wordTable = newWordTable()
+    // The place of the first local of each function in the table below, and the slot of each.
+    locals wordTable = newWordTable()
+    slots wordTable = newWordTable()
+    // The place of the first parameter of each function in the table below, and its local.
+    starts wordTable = newWordTable()
+    parameters wordTable = newWordTable()
+    // Zero for a slot that holds nothing yet, one for a slot that holds several things, two for
+    // false, three for true, or a function plus four.
+    held wordTable = newWordTable()
+    // Pairs of a slot and another one that its value reaches.
+    flows wordTable = newWordTable()
+    // The locals of a kind that this analysis follows, see firBindStatement.
+    bound flagTable = newFlagTable()
+    // Closures that capture nothing and that a call enters directly now.
+    lifted flagTable = newFlagTable()
+
+    fn join(&self, slot u64, value u64) bool {
+        const known = self.held.at(slot)
+        if value == 0 || known == 1 || known == value return false
+        self.held.set(slot, if known == 0 { value } else { 1 })
+        true
+    }
+
+    fn spoil(&self, slot u64) void { discard self.join(slot, 1) }
+
+    /// One more than the slot of a local, or zero.
+    fn local(&self, function u64, id u64) u64 { self.slots.at(self.locals.at(function) + id) }
+}
+
+/// Where a value comes from: a slot plus one, or what it is.
+struct firBindSource {
+    slot u64 = 0
+    value u64 = 1
+}
+
+/// Whether a place of this type holds a function, or a loan of one.
+fn firBindFollows(&type semanticType) bool {
+    if type.kind == .View {
+        var lent = semanticTypeArgument(&type, 0)
+        return lent.kind != .View && firBindFollows(&lent)
+    }
+    type.kind == .Function && !isCSemanticFunction(&type) && !isOnceSemanticFunction(&type)
+}
+
+/// Give slots to the fields of the structs that hold a function. Nothing else fills such a struct
+/// than a literal, because no function is all zeros.
+fn firBindFields(&binding firBinding, &program firProgram) void {
+    var i u64 = 0
+    while i < program.structs.len() {
+        const taken = program.structs.take(i) else { panic("FIR struct slot is empty") }
+        var item = taken
+        i += 1
+        var follows = false
+        var k u64 = 0
+        while k < item.fields.len() && item.typeParameterCount == 0 {
+            const found = item.fields.take(k) else { panic("FIR field slot is empty") }
+            var field = found
+            var type = copySemanticType(&field.type)
+            item.fields.restore(k, $field)
+            follows = follows || firBindFollows(&type)
+            k += 1
+        }
+        discard binding.fields.add(if follows { binding.held.len() + 1 } else { 0 })
+        k = 0
+        while k < item.fields.len() && follows {
+            const found = item.fields.take(k) else { panic("FIR field slot is empty") }
+            var field = found
+            var type = copySemanticType(&field.type)
+            item.fields.restore(k, $field)
+            const kept = firBindFollows(&type) || type.kind == .Bool
+            discard binding.held.add(if kept { 0 } else { 1 })
+            k += 1
+        }
+        program.structs.restore(i - 1, $item)
+    }
+}
+
+/// Give slots to the locals of a function that hold one.
+fn firBindLocals(&binding firBinding, &function firFunction) void {
+    discard binding.locals.add(binding.slots.len())
+    discard binding.starts.add(binding.parameters.len())
+    var i u64 = 0
+    while i < function.locals.len() {
+        const taken = function.locals.take(i) else { panic("FIR local slot is empty") }
+        var item = taken
+        const follows = firBindFollows(&item.type)
+        discard binding.slots.add(if follows { binding.held.len() + 1 } else { 0 })
+        if follows { discard binding.held.add(if item.captured { 1 } else { 0 }) }
+        function.locals.restore(i, $item)
+        i += 1
+    }
+    i = 0
+    while i < function.parameters.len() {
+        discard binding.parameters.add(cU64At(&function.parameters, i))
+        i += 1
+    }
+}
+
+/// One more than the slot of a field, behind any loan of its struct.
+fn firBindField(&binding firBinding, &function firFunction, base u64, field u64) u64 {
+    var record = cExpressionTypeAt(&function, base)
+    while record.kind == .View || record.kind == .Edit || record.kind == .Own {
+        record = semanticTypeArgument(&record, 0)
+    }
+    if record.kind != .StructValue || record.declaration >= binding.fields.len() { return 0 }
+    const first = binding.fields.at(record.declaration)
+    if first == 0 { 0 } else { first + field }
+}
+
+fn firBindSourceOf(
+    &binding firBinding,
+    &function firFunction,
+    id u64,
+    expression u64
+) firBindSource {
+    match nativeOperand(&function, expression) {
+        FunctionValue(item): {
+            if item.typeArguments.len() != 0 return firBindSource {}
+            firBindSource { value = item.function + 4 }
+        }
+        Closure(item): {
+            if item.captures.len() != 0 return firBindSource {}
+            firBindSource { value = item.function + 4 }
+        }
+        Boolean(item): firBindSource { value = if item.value { 3 } else { 2 } }
+        Local(item): firBindSource { slot = binding.local(id, item.local) }
+        Read(item): firBindSource { slot = binding.local(id, item.local) }
+        Move(item): firBindSource { slot = binding.local(id, item.local) }
+        Field(item): firBindSource {
+            slot = firBindField(&binding, &function, item.base, item.field)
+        }
+        Ownership(item): {
+            if !firOwnershipView(item.operation) return firBindSource {}
+            firBindSourceOf(&binding, &function, id, item.operand)
+        }
+        _: firBindSource {}
+    }
+}
+
+/// The value of an expression reaches a slot, which is given plus one.
+fn firBindFlow(
+    &binding firBinding,
+    &function firFunction,
+    id u64,
+    expression u64,
+    slot u64
+) void {
+    if slot == 0 return
+    const source = firBindSourceOf(&binding, &function, id, expression)
+    if source.slot == 0 {
+        discard binding.join(slot - 1, source.value)
+        return
+    }
+    discard binding.flows.add(source.slot - 1)
+    discard binding.flows.add(slot - 1)
+}
+
+/// Something else than a plain read reaches a place.
+fn firBindSpoil(&binding firBinding, &function firFunction, id u64, expression u64) void {
+    const source = firBindSourceOf(&binding, &function, id, expression)
+    if source.slot != 0 { binding.spoil(source.slot - 1) }
+}
+
+fn firBindExpression(&binding firBinding, &function firFunction, id u64, expression u64) void {
+    const glance = firGlanceAt(&function, expression)
+    if glance.local.IsSome() || glance.field || glance.dereference return
+    match nativeOperand(&function, expression) {
+        Call(found): {
+            var call = found
+            if match call.kind { AddressOf: true _: false } {
+                firBindSpoil(&binding, &function, id, cU64At(&call.arguments, 0))
+            }
+            if !cCallKindFunction(call.kind) || call.function + 1 > binding.starts.len() return
+            const first = binding.starts.at(call.function)
+            var i u64 = 0
+            while i < call.arguments.len() {
+                const argument = cU64At(&call.arguments, i)
+                const parameter = firArgumentParameter(&call, i)
+                i += 1
+                // A variadic call has more arguments than parameters.
+                if first + parameter >= binding.parameters.len() continue
+                const local = binding.parameters.at(first + parameter)
+                const at = binding.locals.at(call.function) + local
+                if at >= binding.slots.len() continue
+                const slot = binding.slots.at(at)
+                firBindFlow(&binding, &function, id, argument, slot)
+            }
+        }
+        StructValue(found): {
+            var literal = found
+            if literal.type.kind != .StructValue ||
+                literal.type.declaration >= binding.fields.len() return
+            const slot = binding.fields.at(literal.type.declaration)
+            if slot == 0 return
+            var i u64 = 0
+            while i < literal.fields.len() {
+                const field = literal.fields.take(i) else { panic("FIR field slot is empty") }
+                literal.fields.restore(i, field)
+                firBindFlow(&binding, &function, id, field.value, slot + field.field)
+                i += 1
+            }
+        }
+        Ownership(item): {
+            if !firOwnershipView(item.operation) {
+                firBindSpoil(&binding, &function, id, item.operand)
+            } else {
+                // A loan of a flag needs the place that holds it.
+                if cExpressionTypeAt(&function, item.operand).kind == .Bool {
+                    firBindSpoil(&binding, &function, id, item.operand)
+                }
+            }
+        }
+        ReplaceValue(item): firBindSpoil(&binding, &function, id, item.target)
+        _: {}
+    }
+}
+
+fn firBindStatement(&binding firBinding, &function firFunction, id u64, statement u64) void {
+    match nativeStatementAt(&function, statement) {
+        Variable(item): {
+            const slot = binding.local(id, item.local)
+            if slot == 0 return
+            binding.bound.set(slot - 1, true)
+            firBindFlow(&binding, &function, id, item.initializer, slot)
+        }
+        Assignment(item): firBindSpoil(&binding, &function, id, item.target)
+        _: {}
+    }
+}
+
+fn firBindRead(&binding firBinding, &calls firRangeCalls, &function firFunction, id u64) void {
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const slot = binding.local(id, cU64At(&function.parameters, i))
+        if slot != 0 {
+            binding.bound.set(slot - 1, true)
+            if calls.open.at(id) { binding.spoil(slot - 1) }
+        }
+        i += 1
+    }
+    i = 0
+    while i < function.statements.len() {
+        firBindStatement(&binding, &function, id, i)
+        i += 1
+    }
+    i = 0
+    while i < function.expressions.len() {
+        firBindExpression(&binding, &function, id, i)
+        i += 1
+    }
+    i = 0
+    // A pattern, a loop or a select gave the others their value.
+    while i < function.locals.len() {
+        const slot = binding.local(id, i)
+        if slot != 0 && !binding.bound.at(slot - 1) { binding.spoil(slot - 1) }
+        i += 1
+    }
+}
+
+fn firBindSettle(&binding firBinding) void {
+    var changed = true
+    while changed {
+        changed = false
+        var i u64 = 0
+        while i < binding.flows.len() {
+            const value = binding.held.at(binding.flows.at(i))
+            if binding.join(binding.flows.at(i + 1), value) { changed = true }
+            i += 2
+        }
+    }
+}
+
+/// Enter the only function that a local can hold, and answer the flags that never change.
+fn firBindWrite(&binding firBinding, &function firFunction, id u64, expression u64) void {
+    const glance = firGlanceAt(&function, expression)
+    match glance.called {
+        Some(local): {
+            const slot = binding.local(id, local)
+            if slot == 0 return
+            const target = binding.held.at(slot - 1)
+            if target < 4 return
+            var call = match nativeOperand(&function, expression) {
+                Call(found): found
+                _: { return }
+            }
+            call.kind = .Function
+            call.function = target - 4
+            call.local = 0
+            firBindReplace(&function, expression, .Call(call))
+            binding.lifted.set(target - 4, true)
+        }
+        None: {}
+    }
+    if !glance.field || function.taskFunction return
+    if cExpressionTypeAt(&function, expression).kind != .Bool return
+    const source = firBindSourceOf(&binding, &function, id, expression)
+    if source.slot == 0 return
+    const value = binding.held.at(source.slot - 1)
+    if value != 2 && value != 3 return
+    if !firIsPlaceExpression(&function, expression) return
+    firBindReplace(&function, expression, .Boolean(firBooleanExpression { value = value == 3 }))
+}
+
+fn firBindReplace(&function firFunction, id u64, $value firExpressionValue) void {
+    const taken = function.expressions.take(id) else { panic("FIR expression slot is empty") }
+    var expression = taken
+    expression.value = value
+    function.expressions.restore(id, $expression)
+}
+
+/// A function that captured nothing leaves nothing to release after a call. Return whether an
+/// argument is one.
+fn firBindKeep(&function firFunction, &call firCallExpression) bool {
+    var changed = false
+    var i u64 = 0
+    while i < call.arguments.len() && i < call.argumentDrops.len() {
+        const drops = firBoolAt(&call.argumentDrops, i)
+        const source = cU64At(&call.arguments, i)
+        i += 1
+        if !drops continue
+        const plain = match nativeOperand(&function, source) {
+            FunctionValue(item): { discard item true }
+            Closure(item): item.captures.len() == 0
+            _: false
+        }
+        if !plain continue
+        call.argumentDrops.set(i - 1, false)
+        changed = true
+    }
+    changed
+}
+
+/// A closure without captures is a function like any other.
+fn firBindLift(&binding firBinding, &function firFunction, expression u64) void {
+    const target = match nativeOperand(&function, expression) {
+        Closure(item): item.function
+        Call(found): {
+            var call = found
+            if firBindKeep(&function, &call) { firBindReplace(&function, expression, .Call(call)) }
+            return
+        }
+        _: { return }
+    }
+    if !binding.lifted.at(target) return
+    firBindReplace(&function, expression, .FunctionValue(firFunctionValueExpression {
+        function = target
+        typeArguments = emptyArena<semanticType>()
+    }))
+}
+
+/// Find the places that can hold only one function, in a program that nothing extends.
+fn firBindFunctions(&program firProgram, single bool) void {
+    if !single return
+    const count = program.functions.len()
+    var binding = firBinding {}
+    firBindFields(&binding, &program)
+    var calls = firRangeCalls {}
+    calls.open = flagTable { words = zeroWords(count) }
+    var i u64 = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        firRangeReadFunction(&calls, &function, i, single)
+        firBindLocals(&binding, &function)
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    calls.enter(program.main)
+    const slots = binding.held.len()
+    if slots == 0 return
+    binding.bound = flagTable { words = zeroWords(slots) }
+    binding.lifted = flagTable { words = zeroWords(count) }
+    i = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        if function.typeParameterCount == 0 { firBindRead(&binding, &calls, &function, i) }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    firBindSettle(&binding)
+    i = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        var k u64 = 0
+        while k < function.expressions.len() && function.typeParameterCount == 0 {
+            firBindWrite(&binding, &function, i, k)
+            k += 1
+        }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    i = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        if binding.lifted.at(i) && function.closure { function.closure = false } else {
+            binding.lifted.set(i, false)
+        }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    i = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        var k u64 = 0
+        while k < function.expressions.len() {
+            firBindLift(&binding, &function, k)
+            k += 1
+        }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+}

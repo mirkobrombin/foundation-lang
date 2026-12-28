@@ -1013,9 +1013,9 @@ check_evaluation(floatpressure "ok\n")
 # movss and movsd into the frame
 check_count(floatpressure 40 "f[23](44)?0f11[4-9ab][5d]")
 check_evaluation(copyjoin "ok\n")
-# movaps between registers, and fmov
-check_count(copyjoin 58 "0f28[c-f]")
-check_count(copyjoin 24 "4[0-3]601e" --triple aarch64-unknown-linux-gnu)
+# movaps between registers, some of them in rounds that stand there twice, and fmov
+check_count(copyjoin 72 "0f28[c-f]")
+check_count(copyjoin 44 "4[0-3]601e" --triple aarch64-unknown-linux-gnu)
 check_evaluation(namedloan "")
 check_place(namedloan from)
 function(check_native_inputs)

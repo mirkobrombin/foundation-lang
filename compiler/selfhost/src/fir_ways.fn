@@ -1,0 +1,242 @@
+package foundation.compiler
+
+/// A branch whose two ways are so short that computing both costs less than guessing one wrong.
+/// That is only right where no way can stop the program, so the numbers that it starts from have
+/// to lie below a limit. Where they do not, the branch runs as it is written.
+struct firTwoWays {
+    // The locals that the ways read and those that they write.
+    inputs wordTable
+    outputs wordTable
+    // How many bits every input may need.
+    bits u64
+}
+
+/// What the ways of a branch do with ranges of the locals.
+struct firWayTrial {
+    locals wordTable = newWordTable()
+    ranges wordTable = newWordTable()
+    inputs wordTable = newWordTable()
+    outputs wordTable = newWordTable()
+    bits u64 = 62
+    pointerBits u64 = 64
+    cost u64 = 0
+    // Every operation fits, and at least one would be checked.
+    fits bool = true
+    checked bool = false
+    // Something in a way can only run where it is written.
+    plain bool = true
+
+    fn slot(&self, local u64) Option<u64> {
+        var i u64 = 0
+        while i < self.locals.len() {
+            if self.locals.at(i) == local return .Some(i)
+            i += 1
+        }
+        .None
+    }
+
+    fn write(&self, local u64, value firInterval) void {
+        const found = self.slot(local)
+        const at = match found {
+            Some(place): place
+            None: {
+                discard self.ranges.extend(4)
+                self.locals.add(local)
+            }
+        }
+        firWriteInterval(&self.ranges, at * 4, value)
+    }
+
+    fn read(&self, local u64) firInterval {
+        const at = self.slot(local) else {
+            discard self.inputs.add(local)
+            const value = firIntervalUpTo(firBoundOf((irBit() << self.bits) - 1))
+            self.write(local, value)
+            return value
+        }
+        firReadInterval(&self.ranges, at * 4)
+    }
+}
+
+/// The most operations in one way.
+fn firWayCost() u64 { 4 }
+
+fn firWayValue(&function firFunction, &trial firWayTrial, id u64, depth u64) firInterval {
+    const none = firIntervalOf(firBoundOf(0))
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard span
+    var held = type
+    const bits = firRangeType(&held, trial.pointerBits)
+    if bits == 0 || depth == 0 { trial.plain = false }
+    if !trial.plain return none
+    match value {
+        Integer(item): firIntervalOf(firBound {
+            negative = item.negative && item.magnitude != 0
+            magnitude = item.magnitude
+        })
+        Local(item): {
+            match firPlainLocal(&function, id) {
+                Some(local): trial.read(local)
+                None: {
+                    discard item
+                    trial.plain = false
+                    none
+                }
+            }
+        }
+        Binary(item): {
+            const left = firWayValue(&function, &trial, item.left, depth - 1)
+            const right = firWayValue(&function, &trial, item.right, depth - 1)
+            firWayOperation(&trial, item.operation, left, right, bits,
+                firExpressionProved(&function, id))
+        }
+        _: {
+            trial.plain = false
+            none
+        }
+    }
+}
+
+fn firWayOperation(
+    &trial firWayTrial,
+    operation firBinaryOperator,
+    left firInterval,
+    right firInterval,
+    type u64,
+    proved bool
+) firInterval {
+    const none = firIntervalOf(firBoundOf(0))
+    const arithmetic = match operation { Add: true Subtract: true Multiply: true _: false }
+    const divides = match operation { Divide: true Remainder: true _: false }
+    const shifts = match operation { ShiftLeft: true ShiftRight: true _: false }
+    if !firBinaryArithmetic(operation) { trial.plain = false }
+    // Only a literal divisor or count is cheap and never stops the program.
+    if (divides || shifts) && firBoundBelow(right.low, right.high) { trial.plain = false }
+    if divides && (right.low.negative || !firPowerOfTwo(right.low.magnitude)) {
+        trial.plain = false
+    }
+    if !trial.plain return none
+    trial.cost += 1
+    if arithmetic && !proved { trial.checked = true }
+    const result = firRangeOperate(operation, left, right, type)
+    if !result.proved { trial.fits = false }
+    result.value
+}
+
+fn firPowerOfTwo(value u64) bool { value != 0 && (value & (value - 1)) == 0 }
+
+fn firWayBlock(&function firFunction, &trial firWayTrial, id u64) void {
+    var block = cBlockAt(&function, id)
+    trial.cost = 0
+    if block.statements.len() == 0 || block.statements.len() > 2 { trial.plain = false }
+    var i u64 = 0
+    while i < block.statements.len() && trial.plain {
+        const statement = cU64At(&block.statements, i)
+        i += 1
+        const item = firPlainUpdate(&function, statement) else {
+            trial.plain = false
+            return
+        }
+        const local = firPlainLocal(&function, item.target) else {
+            trial.plain = false
+            return
+        }
+        const value = firWayValue(&function, &trial, item.value, 4)
+        var type = cExpressionTypeAt(&function, item.target)
+        const bits = firRangeType(&type, trial.pointerBits)
+        if bits == 0 || firRangeTypeOf(&function, item.value, trial.pointerBits) != bits {
+            trial.plain = false
+        }
+        if !trial.plain return
+        var result = value
+        if !firPlainStore(item.operation) {
+            const held = trial.read(local)
+            result = firWayOperation(&trial, firUpdateOperator(item.operation),
+                held, value, bits, firExpressionProved(&function, item.target))
+        }
+        if !firWordsHold(&trial.outputs, local) { discard trial.outputs.add(local) }
+        trial.write(local, result)
+    }
+    if trial.cost > firWayCost() { trial.plain = false }
+}
+
+fn firRangeTypeOf(&function firFunction, id u64, pointerBits u64) u64 {
+    var type = cExpressionTypeAt(&function, id)
+    firRangeType(&type, pointerBits)
+}
+
+fn firWordsHold(&words wordTable, value u64) bool {
+    var i u64 = 0
+    while i < words.len() {
+        if words.at(i) == value return true
+        i += 1
+    }
+    false
+}
+
+fn firPlainUpdate(&function firFunction, statement u64) Option<firAssignmentStatement> {
+    const firStatement { value span } = cStatementAt(&function, statement)
+    discard span
+    match value { Assignment(item): .Some(item) _: .None }
+}
+
+/// Try both ways with inputs of some bits. The second way starts where the first one did.
+fn firTryWays(
+    &function firFunction,
+    branch firIfStatement,
+    bits u64,
+    pointerBits u64
+) firWayTrial {
+    var first = firWayTrial { bits = bits pointerBits = pointerBits }
+    firWayBlock(&function, &first, branch.thenBlock)
+    // The other way changes nothing.
+    const other = branch.elseBlock else { return first }
+    if !first.plain return first
+    var second = firWayTrial { bits = bits pointerBits = pointerBits }
+    firWayBlock(&function, &second, other)
+    second.fits = second.fits && first.fits
+    second.checked = second.checked || first.checked
+    var i u64 = 0
+    while i < first.inputs.len() {
+        const local = first.inputs.at(i)
+        if !firWordsHold(&second.inputs, local) { discard second.inputs.add(local) }
+        i += 1
+    }
+    i = 0
+    while i < first.outputs.len() {
+        const local = first.outputs.at(i)
+        if !firWordsHold(&second.outputs, local) { discard second.outputs.add(local) }
+        i += 1
+    }
+    second
+}
+
+/// Find a branch with two short ways. One without a second way is worth it only alone, where
+/// nothing in the first way needs a check.
+fn firTwoWaysOf(
+    &function firFunction,
+    branch firIfStatement,
+    pointerBits u64,
+    alone bool
+) Option<firTwoWays> {
+    const single = !monomorphU64Present(branch.elseBlock)
+    if single && !alone return .None
+    var bits u64 = 62
+    while bits >= 14 {
+        var trial = firTryWays(&function, branch, bits, pointerBits)
+        // Every input that can be too large costs a test.
+        const most u64 = if trial.checked { 2 } else { 4 }
+        if !trial.plain || trial.inputs.len() == 0 || trial.inputs.len() > most ||
+            trial.outputs.len() > 2 || single && trial.checked return .None
+        if trial.fits {
+            if !trial.checked { bits = 64 }
+            return .Some(firTwoWays {
+                inputs = trial.inputs.copy()
+                outputs = trial.outputs.copy()
+                bits = bits
+            })
+        }
+        bits -= 1
+    }
+    .None
+}

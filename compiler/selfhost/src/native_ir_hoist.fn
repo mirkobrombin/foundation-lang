@@ -85,7 +85,9 @@ fn irMeasureLoop(&unit irUnit, loop u64) irLoopUse {
             const target = instruction.target
             if target != 0 { use.written.set(target, use.written.at(target) + 1) }
             if block.cold continue
-            if match instruction.operation { Call: true _: false } { use.calls = true }
+            // What is kept goes to the frame around the calls of a branch.
+            const calls = match instruction.operation { Call: true _: false }
+            if calls && !block.aside { use.calls = true }
             irOperands(&unit, instruction, &operands)
             var k u64 = 0
             while k < operands.len() {
@@ -116,6 +118,7 @@ fn irComputes(instruction irInstruction) bool {
         ShiftRight: true
         Negate: true
         Not: true
+        Bits: instruction.condition != 3
         Extend: true
         _: false
     }
@@ -135,19 +138,28 @@ fn irKeepsOrder(instruction irInstruction) bool {
     }
 }
 
+/// Whether the block before a loop does nothing but lead into it, so that its end is the place for
+/// what the loop needs once.
+fn irHasEntry(&unit irUnit, loop u64) bool {
+    const before = irLoopAt(&unit, loop).before
+    const entry = irReadBlock(&unit, before)
+    if entry.cold || entry.end == entry.start return false
+    const last = irReadInstruction(&unit, entry.end - 1)
+    match last.operation { Jump: true _: false } && last.taken == unit.heads.at(loop - 1)
+}
+
 /// Move what a loop computes from words that it never changes to the block
 /// before it. That block runs only when the loop does, so a check may move with
 /// it as long as nothing else of a round comes first.
 fn irHoistLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) void {
     const before = irLoopAt(&unit, loop).before
     const head = unit.heads.at(loop - 1)
-    const entry = irReadBlock(&unit, before)
-    if entry.cold || entry.end == entry.start return
-    const last = irReadInstruction(&unit, entry.end - 1)
-    if !match last.operation { Jump: true _: false } || last.taken != head return
+    if !irHasEntry(&unit, loop) return
     var use = irMeasureLoop(&unit, loop)
     if use.calls return
     var moved = irInstructions {}
+    // The registers that hold the same as an earlier one of them.
+    var joined = newWordTable()
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -164,15 +176,33 @@ fn irHoistLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) void {
                 (instruction.right == 0 || use.written.at(instruction.right) == 0) &&
                 use.count < room
             if free {
-                discard moved.add(instruction)
                 unit.instructions.set(at, irInstruction { operation = .Empty })
                 use.written.set(instruction.target, 0)
-                use.count += 1
+                const same = irFindMoved(&moved, instruction)
+                if same == 0 {
+                    discard moved.add(instruction)
+                    use.count += 1
+                } else {
+                    if joined.len() == 0 { joined = zeroWords(unit.registers + 1) }
+                    joined.set(instruction.target, same)
+                }
             } else { if !irKeepsOrder(instruction) { first = false } }
             at += 1
         }
     }
     irAppendMoved(&unit, before, &moved)
+    if joined.len() != 0 { irJoin(&unit, &joined) }
+}
+
+/// The register that holds the result of the same work before the loop already, or zero.
+fn irFindMoved(&moved irInstructions, instruction irInstruction) u64 {
+    var i u64 = 0
+    while i < moved.len() {
+        const earlier = moved.at(i)
+        if irSameWork(earlier, instruction) return earlier.target
+        i += 1
+    }
+    0
 }
 
 /// Put instructions at the end of a block, before its jump.
@@ -200,9 +230,8 @@ fn irAppendMoved(&unit irUnit, before u64, &moved irInstructions) void {
     unit.blocks.set(before, renewed)
 }
 
-/// Take the constant work out of every loop, the inner ones first.
-fn irHoist(&unit irUnit) void {
-    if unit.loops.len() == 0 return
+/// How often each register gets a value, the ones of the caller included.
+fn irCountDefinitions(&unit irUnit) wordTable {
     var definitions = zeroWords(unit.registers + 1)
     var i u64 = 0
     while i < unit.instructions.len() {
@@ -216,6 +245,13 @@ fn irHoist(&unit irUnit) void {
         if register != 0 { definitions.set(register, definitions.at(register) + 1) }
         i += 1
     }
+    definitions
+}
+
+/// Take the constant work out of every loop, the inner ones first.
+fn irHoist(&unit irUnit) void {
+    if unit.loops.len() == 0 return
+    var definitions = irCountDefinitions(&unit)
     const room = irCandidates(unit.arm)
     var loop = unit.loops.len()
     while loop > 0 {

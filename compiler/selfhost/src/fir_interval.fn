@@ -1,0 +1,254 @@
+package foundation.compiler
+
+/// A whole number from the smallest i64 to the largest u64, or one past either end.
+struct firBound {
+    negative bool = false
+    magnitude u64 = 0
+    beyond bool = false
+}
+
+/// Every number from the low bound to the high one.
+struct firInterval {
+    low firBound
+    high firBound
+}
+
+fn firLargestMagnitude() u64 { 18446744073709551615 }
+
+fn firBoundOf(value u64) firBound { firBound { magnitude = value } }
+
+fn firPastEnd(negative bool) firBound { firBound { negative = negative beyond = true } }
+
+fn firBoundBelow(left firBound, right firBound) bool {
+    if left.negative != right.negative return left.negative
+    if left.beyond && right.beyond return false
+    const smaller = if left.beyond || right.beyond { right.beyond } else {
+        left.magnitude < right.magnitude
+    }
+    const same = !left.beyond && !right.beyond && left.magnitude == right.magnitude
+    if left.negative { !smaller && !same } else { smaller }
+}
+
+fn firLowerBound(left firBound, right firBound) firBound {
+    if firBoundBelow(left, right) { left } else { right }
+}
+
+fn firUpperBound(left firBound, right firBound) firBound {
+    if firBoundBelow(left, right) { right } else { left }
+}
+
+fn firBoundNegate(value firBound) firBound {
+    if value.magnitude == 0 && !value.beyond return value
+    firBound {
+        negative = !value.negative
+        magnitude = value.magnitude
+        beyond = value.beyond
+    }
+}
+
+fn firBoundAdd(left firBound, right firBound) firBound {
+    if left.beyond return left
+    if right.beyond return right
+    if left.negative == right.negative {
+        if left.magnitude > firLargestMagnitude() - right.magnitude {
+            return firPastEnd(left.negative)
+        }
+        return firBound {
+            negative = left.negative
+            magnitude = left.magnitude + right.magnitude
+        }
+    }
+    if left.magnitude == right.magnitude return firBoundOf(0)
+    if left.magnitude > right.magnitude {
+        return firBound {
+            negative = left.negative
+            magnitude = left.magnitude - right.magnitude
+        }
+    }
+    firBound {
+        negative = right.negative
+        magnitude = right.magnitude - left.magnitude
+    }
+}
+
+fn firBoundMultiply(left firBound, right firBound) firBound {
+    const negative = left.negative != right.negative
+    const zero = (!left.beyond && left.magnitude == 0) || (!right.beyond && right.magnitude == 0)
+    if zero return firBoundOf(0)
+    if left.beyond || right.beyond || left.magnitude > firLargestMagnitude() / right.magnitude {
+        return firPastEnd(negative)
+    }
+    firBound {
+        negative = negative
+        magnitude = left.magnitude * right.magnitude
+    }
+}
+
+/// Divide by a positive number and drop the fraction.
+fn firBoundDivide(value firBound, divisor firBound) firBound {
+    if value.beyond return value
+    if divisor.beyond return firBoundOf(0)
+    const quotient = value.magnitude / divisor.magnitude
+    firBound {
+        negative = value.negative && quotient != 0
+        magnitude = quotient
+    }
+}
+
+fn firIntervalOf(value firBound) firInterval {
+    firInterval { low = value high = value }
+}
+
+fn firIntervalUpTo(largest firBound) firInterval {
+    firInterval { low = firBoundOf(0) high = largest }
+}
+
+/// The numbers that a type holds.
+fn firTypeInterval(bits u64, signed bool) firInterval {
+    if signed {
+        const half = firBoundOf(1).magnitude << (bits - 1)
+        return firInterval {
+            low = firBound { negative = true magnitude = half }
+            high = firBoundOf(half - 1)
+        }
+    }
+    if bits == 64 return firIntervalUpTo(firBoundOf(firLargestMagnitude()))
+    firIntervalUpTo(firBoundOf((firBoundOf(1).magnitude << bits) - 1))
+}
+
+/// Every number that some type holds.
+fn firWidestInterval() firInterval {
+    firInterval {
+        low = firTypeInterval(64, true).low
+        high = firTypeInterval(64, false).high
+    }
+}
+
+fn firIntervalEmpty(value firInterval) bool { firBoundBelow(value.high, value.low) }
+
+fn firIntervalWithin(value firInterval, limits firInterval) bool {
+    !firBoundBelow(value.low, limits.low) && !firBoundBelow(limits.high, value.high)
+}
+
+fn firIntervalJoin(left firInterval, right firInterval) firInterval {
+    firInterval {
+        low = firLowerBound(left.low, right.low)
+        high = firUpperBound(left.high, right.high)
+    }
+}
+
+fn firIntervalMeet(left firInterval, right firInterval) firInterval {
+    firInterval {
+        low = firUpperBound(left.low, right.low)
+        high = firLowerBound(left.high, right.high)
+    }
+}
+
+fn firIntervalNegate(value firInterval) firInterval {
+    firInterval { low = firBoundNegate(value.high) high = firBoundNegate(value.low) }
+}
+
+fn firIntervalAdd(left firInterval, right firInterval) firInterval {
+    firInterval {
+        low = firBoundAdd(left.low, right.low)
+        high = firBoundAdd(left.high, right.high)
+    }
+}
+
+fn firIntervalMultiply(left firInterval, right firInterval) firInterval {
+    const first = firBoundMultiply(left.low, right.low)
+    const second = firBoundMultiply(left.low, right.high)
+    const third = firBoundMultiply(left.high, right.low)
+    const fourth = firBoundMultiply(left.high, right.high)
+    firInterval {
+        low = firLowerBound(firLowerBound(first, second), firLowerBound(third, fourth))
+        high = firUpperBound(firUpperBound(first, second), firUpperBound(third, fourth))
+    }
+}
+
+/// The quotients by a positive divisor.
+fn firIntervalDivide(left firInterval, right firInterval) firInterval {
+    firInterval {
+        low = firBoundDivide(left.low, if left.low.negative { right.low } else { right.high })
+        high = firBoundDivide(left.high, if left.high.negative { right.high } else { right.low })
+    }
+}
+
+/// The remainders by a positive divisor. They have the sign of the dividend.
+fn firIntervalRemainder(left firInterval, right firInterval) firInterval {
+    if !left.low.negative && firBoundBelow(left.high, right.low) return left
+    const largest = firBoundAdd(right.high, firBound { negative = true magnitude = 1 })
+    firInterval {
+        low = if left.low.negative {
+            firUpperBound(left.low, firBoundNegate(largest))
+        } else { firBoundOf(0) }
+        high = if left.high.negative { firBoundOf(0) } else { firLowerBound(left.high, largest) }
+    }
+}
+
+/// All bits up to the highest one of a number.
+fn firFilledBits(value u64) u64 {
+    var filled = value
+    var step u64 = 1
+    while step < 64 {
+        filled = filled | (filled >> step)
+        step = step * 2
+    }
+    filled
+}
+
+/// The results of a bitwise operation, where the operands say anything about them.
+fn firIntervalBits(
+    operation firBinaryOperator,
+    left firInterval,
+    right firInterval,
+    limits firInterval
+) firInterval {
+    const natural = !left.low.negative
+    const other = !right.low.negative
+    match operation {
+        BitwiseAnd: {
+            if natural && other return firIntervalUpTo(firLowerBound(left.high, right.high))
+            if natural return firIntervalUpTo(left.high)
+            if other return firIntervalUpTo(right.high)
+        }
+        _: {
+            if natural && other {
+                const largest = firUpperBound(left.high, right.high)
+                var result = firIntervalUpTo(firBoundOf(firFilledBits(largest.magnitude)))
+                // Bits that one side sets stay set.
+                if operation == .BitwiseOr { result.low = firUpperBound(left.low, right.low) }
+                return result
+            }
+        }
+    }
+    limits
+}
+
+/// The powers of two that a shift multiplies or divides by.
+fn firShiftPowers(count firInterval) firInterval {
+    const one u64 = 1
+    firInterval {
+        low = firBoundOf(one << count.low.magnitude)
+        high = firBoundOf(one << count.high.magnitude)
+    }
+}
+
+/// The largest number whose square lies at or below a limit.
+fn firSquareRoot(limit u64) u64 {
+    var root u64 = 0
+    var bit u64 = 2147483648
+    while bit != 0 {
+        const candidate = root + bit
+        if candidate <= limit / candidate { root = candidate }
+        bit = bit / 2
+    }
+    root
+}
+
+/// How many bits the magnitude of a bound needs.
+fn firBoundBits(value firBound) u64 {
+    var bits u64 = 0
+    while bits < 64 && (value.magnitude >> bits) != 0 { bits += 1 }
+    bits
+}

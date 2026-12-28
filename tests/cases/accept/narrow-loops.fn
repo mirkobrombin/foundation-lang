@@ -1,0 +1,140 @@
+package main
+
+import std.format
+
+// Loops that cut their numbers down to 32 bits in every round. Some start from numbers that are
+// too wide for that, and some read numbers that are.
+
+fn turn(value u64, count u64) u64 {
+    ((value >> count) | (value << (32 - count))) & 4294967295
+}
+
+fn mix(first u64, second u64, rounds u64) u64 {
+    var a = first
+    var b = second
+    var i u64 = 0
+    while i < rounds {
+        const next = (turn(a, 7) ^ turn(b, 13)) & 4294967295
+        b = (a + i) & 4294967295
+        a = (next * 5 + 1) & 4294967295
+        i += 1
+    }
+    a * 65536 + (b & 65535)
+}
+
+fn turnBy(first u64, step u64, rounds u64) u64 {
+    var a = first & 4294967295
+    var count u64 = 0
+    var sum u64 = 0
+    var i u64 = 0
+    while i < rounds {
+        a = turn(a, count)
+        sum = (sum + (a ^ i)) & 1099511627775
+        count = (count + step) % 33
+        i += 1
+    }
+    sum
+}
+
+fn signedMix(first i64, rounds i64) i64 {
+    var a = first
+    var i i64 = 0
+    while i < rounds {
+        a = (a * 3 + 11) % 100003
+        i += 1
+    }
+    a
+}
+
+fn masks(first u64, rounds u64) u64 {
+    var a = first
+    var b u64 = 1
+    var i u64 = 0
+    while i < rounds {
+        a = (a & 255) + 3
+        b = ((b << 1) & 1023) | (a & 1023)
+        a = a & 1023
+        i += 1
+    }
+    a * 1024 + b
+}
+
+/// Fill a table from its first three numbers, as the schedule of a hash does.
+fn schedule(first u64, second u64, third u64) u64 {
+    var words [48]u64 = [0; 48]
+    words[0] = first
+    words[1] = second
+    words[2] = third
+    var t usize = 3
+    while t < 48 {
+        const x = words[t - 3]
+        const y = words[t - 1]
+        const left = turn(x, 7) ^ turn(x, 18) ^ (x >> 3)
+        const right = turn(y, 17) ^ turn(y, 19) ^ (y >> 10)
+        words[t] = (left + right + words[t - 2]) & 4294967295
+        t += 1
+    }
+    var sum u64 = 0
+    t = 0
+    while t < 48 {
+        sum = (sum * 31 + words[t]) & 281474976710655
+        t += 1
+    }
+    sum
+}
+
+/// Read a table that is as long as the loop needs, or longer.
+fn window(&table [u64], from usize) u64 {
+    var sum u64 = 0
+    var i usize = 2
+    while i < 12 {
+        sum += table[from + i] * 3 + table[i - 2] + table[i]
+        i += 1
+    }
+    sum
+}
+
+fn upTo(&table [u64], count usize) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < count {
+        sum = (sum + table[i]) & 4294967295
+        i += 1
+    }
+    sum
+}
+
+fn main() i32 {
+    print(format.U64(mix(1, 2, 40)))
+    print(format.U64(mix(4294967295, 0, 3)))
+    print(format.U64(mix(4294967296, 7, 9)))
+    print(format.U64(mix(9, 68719476735, 9)))
+    print(format.U64(mix(9, 68719476735, 0)))
+    print(format.U64(mix(9, 8, 1)))
+    print(format.U64(turnBy(2863311530, 1, 100)))
+    print(format.U64(turnBy(305419896, 32, 70)))
+    print(format.U64(turnBy(1, 0, 5)))
+    print(format.I64(signedMix(5, 30)))
+    print(format.I64(signedMix(-5, 30)))
+    print(format.I64(signedMix(3000000000000000000, 1)))
+    print(format.I64(signedMix(-3000000000000000000, 5)))
+    print(format.U64(masks(77, 20)))
+    print(format.U64(masks(18446744073709551615, 20)))
+    print(format.U64(schedule(1, 2, 3)))
+    print(format.U64(schedule(4294967295, 4294967295, 4294967295)))
+    print(format.U64(schedule(4294967296, 2, 3)))
+    print(format.U64(schedule(1, 274877906943, 3)))
+    print(format.U64(schedule(1, 2, 68719476736)))
+    var table [20]u64 = [0; 20]
+    var i usize = 0
+    while i < 20 {
+        table[i] = u64.From(i) * 1000003 + 17
+        i += 1
+    }
+    print(format.U64(window(&table, 0)))
+    print(format.U64(window(&table, 8)))
+    print(format.U64(upTo(&table, 20)))
+    print(format.U64(upTo(&table, 7)))
+    print(format.U64(upTo(&table, 0)))
+    0
+}

@@ -46,6 +46,11 @@ struct irWriter {
     // The register whose sign the flags show, or zero, and how much of it.
     shown u64 = 0
     shownWide bool = false
+    // The register that the last code put in its slot, where it came from, and the end of that
+    // code. The value is still there as long as nothing follows.
+    kept u64 = 0
+    keptFrom u64 = 0
+    keptAt u64 = 0
 }
 
 struct irTransfer {
@@ -72,9 +77,13 @@ fn irFetch(&w irWriter, &machine nativeMachine, register u64, target u64) void {
     }
     if home < 16 {
         irMoveRegister(&machine, target, home)
-    } else {
-        irMemoryOperand(&machine, true, false, 0x8b, 1, target, irSlot(&w, register))
+        return
     }
+    if register == w.kept && machine.stream.len() == w.keptAt {
+        irMoveRegister(&machine, target, w.keptFrom)
+        return
+    }
+    irMemoryOperand(&machine, true, false, 0x8b, 1, target, irSlot(&w, register))
 }
 
 /// Return the register that holds an operand, loading a slot into scratch.
@@ -97,6 +106,9 @@ fn irKeep(&w irWriter, &machine nativeMachine, register u64, source u64) void {
     }
     if w.allocation.slots.at(register) == 0 return
     irMemoryOperand(&machine, true, false, 0x89, 1, source, irSlot(&w, register))
+    w.kept = register
+    w.keptFrom = source
+    w.keptAt = machine.stream.len()
 }
 
 fn irTarget(&w irWriter, register u64) u64 {
@@ -205,6 +217,18 @@ fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
             return
         }
     }
+    // An address can add two registers as well.
+    const adds = match item.operation { Add: true _: false }
+    if adds && item.trap == 0 && right != 0 {
+        const base = irHome(&w, left)
+        const index = irHome(&w, right)
+        if base < 16 && index < 16 && base != target && index != target {
+            irMemoryOperand(&machine, item.wide, false, 0x8d, 1, target,
+                irLocation { base = base index = index })
+            irKeep(&w, &machine, item.target, target)
+            return
+        }
+    }
     irFetch(&w, &machine, left, target)
     irAlu(&w, &machine, code, item.wide, target, right, item.literal)
     irTrap(&w, &machine, item)
@@ -224,6 +248,7 @@ fn irSpares(&w irWriter, item irInstruction) bool {
         Empty: true
         Copy: item.left != 0 && item.target != w.shown
         Branch: true
+        Choose: true
         _: false
     }
 }
@@ -236,6 +261,12 @@ fn irShownCondition(&w irWriter, item irInstruction) Option<u64> {
     if item.condition == 0x84 || item.condition == 0x85 return .Some(item.condition)
     if item.condition == 0x8c || item.condition == 0x8d return .Some(item.condition - 4)
     .None
+}
+
+/// How far a shift goes that multiplies by a literal, or zero if none does.
+fn irPowerOf(literal u64) u64 {
+    if literal < 2 || (literal & (literal - 1)) != 0 return 0
+    irHalvings(literal)
 }
 
 fn irWriteMultiply(&w irWriter, &machine nativeMachine, item irInstruction) void {
@@ -252,6 +283,14 @@ fn irWriteMultiply(&w irWriter, &machine nativeMachine, item irInstruction) void
         return
     }
     const target = irTarget(&w, item.target)
+    const steps = if item.right == 0 && item.trap == 0 { irPowerOf(item.literal) } else { 0 }
+    if steps != 0 {
+        irFetch(&w, &machine, item.left, target)
+        irRegisters(&machine, item.wide, false, 0xc1, 1, 4, target)
+        x64(&machine, steps, 1)
+        irKeep(&w, &machine, item.target, target)
+        return
+    }
     if item.right == 0 && irFitsImmediate(item.literal, item.wide) {
         const left = irSource(&w, &machine, item.left, 0)
         irRegisters(&machine, item.wide, false, 0x69, 1, target, left)
@@ -404,6 +443,33 @@ fn irWriteCompare(&w irWriter, &machine nativeMachine, item irInstruction) void 
         return
     }
     irAlu(&w, &machine, 0x39, item.wide, operand, item.right, item.literal)
+}
+
+/// Load the second word, test and let CMOVcc replace it. Neither MOV changes the flags, so the
+/// choices behind one test share it.
+fn irWriteChoice(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    const target = irTarget(&w, item.target)
+    const left = irHome(&w, item.left)
+    const test = irHome(&w, item.index)
+    const shown = w.shown == item.index && w.shownWide && item.right != 0
+    // What the choice still reads must not be the register that it writes.
+    const chosen u64 = if target == left || target == test && !shown { 0 } else { target }
+    if item.right != 0 { irFetch(&w, &machine, item.right, chosen) } else {
+        irLoadLiteral(&machine, chosen, item.literal, true)
+    }
+    if !shown {
+        if test < 16 { irRegisters(&machine, true, false, 0x85, 1, test, test) } else {
+            irMemoryOperand(&machine, true, false, 0x83, 1, 7, irSlot(&w, item.index))
+            x64(&machine, 0, 1)
+        }
+    }
+    const opcode u64 = 0x0f + (item.condition - 0x40) * 256
+    if left < 16 { irRegisters(&machine, true, false, opcode, 2, chosen, left) } else {
+        irMemoryOperand(&machine, true, false, opcode, 2, chosen, irSlot(&w, item.left))
+    }
+    irKeep(&w, &machine, item.target, chosen)
+    w.shown = if item.target == item.index { 0 } else { item.index }
+    w.shownWide = true
 }
 
 fn irWriteExtend(&w irWriter, &machine nativeMachine, item irInstruction) void {
@@ -1122,7 +1188,20 @@ fn irWriteJump(&w irWriter, &machine nativeMachine, opcode u64, block u64) void 
 }
 
 fn irWriteMemoryCompare(&w irWriter, &machine nativeMachine, item irInstruction) void {
-    const address = irAddressOf(&w, &machine, item)
+    var address = irAddressOf(&w, &machine, item)
+    if item.right != 0 {
+        var source = irHome(&w, item.right)
+        if source == 16 {
+            if address.index == 1 {
+                irMemoryOperand(&machine, true, false, 0x8d, 1, 0, address)
+                address = irLocation { base = 0 }
+            }
+            irFetch(&w, &machine, item.right, 1)
+            source = 1
+        }
+        irMemoryOperand(&machine, item.wide, false, 0x39, 1, source, address)
+        return
+    }
     if item.width == 1 {
         irMemoryOperand(&machine, false, false, 0x80, 1, 7, address)
         x64(&machine, item.literal, 1)
@@ -1321,6 +1400,7 @@ fn irWriteInstruction(
         Divide: irWriteDivide(&w, &machine, item)
         Negate: irWriteUnary(&w, &machine, item, 3)
         Not: irWriteUnary(&w, &machine, item, 2)
+        Bits: irWriteBitWork(&w, &machine, item)
         Load: irWriteLoad(&w, &machine, item)
         Store: irWriteStore(&w, &machine, item)
         Fill: irWriteFill(&w, &machine, item)
@@ -1341,8 +1421,11 @@ fn irWriteInstruction(
             irRegisters(&machine, false, true, 0xb60f, 2, target, target)
             irKeep(&w, &machine, item.target, target)
         }
+        Choose: irWriteChoice(&w, &machine, item)
         Check: {
-            irWriteCompare(&w, &machine, item)
+            if item.memory { irWriteMemoryCompare(&w, &machine, item) } else {
+                irWriteCompare(&w, &machine, item)
+            }
             irTrap(&w, &machine, item)
         }
         Call: irWriteCall(&w, &machine, &unit, item, position)
@@ -1498,6 +1581,9 @@ fn irWriteIncoming(&w irWriter, &machine nativeMachine, &unit irUnit) void {
     }
 }
 
+/// The longest step that does nothing. Prefixes make one of eight bytes longer.
+fn irLongestPad() u64 { 15 }
+
 fn irPad(&machine nativeMachine, count u64) void {
     var left = count
     if machine.arm {
@@ -1508,8 +1594,15 @@ fn irPad(&machine nativeMachine, count u64) void {
         return
     }
     while left >= 8 {
+        const step = if left > irLongestPad() { irLongestPad() } else { left }
+        var more = step - 8
+        while more > 1 {
+            x64(&machine, 0x66, 1)
+            more -= 1
+        }
+        if more == 1 { x64(&machine, 0x2e, 1) }
         x64(&machine, 0x841f0f, 8)
-        left -= 8
+        left -= step
     }
     if left >= 7 {
         x64(&machine, 0x801f0f, 7)
@@ -1606,6 +1699,7 @@ fn irWriteBody(
             w.opening = machine.stream.len()
         }
         w.shown = 0
+        w.kept = 0
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)

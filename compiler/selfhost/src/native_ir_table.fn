@@ -49,11 +49,13 @@ fn irOperationCode(operation irOperation) u64 {
         Join: 42
         Upper: 43
         Vector: 44
+        Choose: 45
+        Bits: 46
     }
 }
 
 /// The operations in the order of their codes.
-fn irOperationNames() [45]irOperation {
+fn irOperationNames() [47]irOperation {
     [
         .Empty, .Copy, .Extend, .Add, .Subtract, .Multiply, .And,
         .Or, .Xor, .ShiftLeft, .ShiftRight, .Negate, .Not, .Divide,
@@ -61,7 +63,7 @@ fn irOperationNames() [45]irOperation {
         .Enter, .Leave, .Branch, .Jump, .Return, .Panic,
         .Convert, .Root, .Floor, .Truncate, .Integer, .Name, .Transfer,
         .Clear, .Resize, .Least, .Most, .Magnitude, .Ceiling,
-        .Spread, .Narrow, .Join, .Upper, .Vector
+        .Spread, .Narrow, .Join, .Upper, .Vector, .Choose, .Bits
     ]
 }
 
@@ -84,7 +86,7 @@ fn irSmall(value u64, bit u64) u64 {
 
 struct irInstructions {
     words wordTable = newWordTable()
-    names [45]irOperation = irOperationNames()
+    names [47]irOperation = irOperationNames()
 
     fn len(self) u64 { self.words.length / 8 }
 
@@ -124,6 +126,7 @@ struct irInstructions {
                 frame = (shape & 2048) != 0
                 memory = (shape & 4096) != 0
                 real = (shape & 8192) != 0
+                kept = (shape >> 14) & 3
                 target = irLow(first)
                 left = first >> 32
                 right = irLow(second)
@@ -148,7 +151,7 @@ struct irInstructions {
         const row = self.words.row(id * 8, 8)
         const shape = irOperationCode(item.operation) | irFlag(item.wide, 8) | irFlag(item.signed, 9) |
             irFlag(item.remainder, 10) | irFlag(item.frame, 11) | irFlag(item.memory, 12) |
-            irFlag(item.real, 13) |
+            irFlag(item.real, 13) | ((item.kept & 3) << 14) |
             irSmall(item.width, 16) | irSmall(item.condition, 24) | irSmall(item.trap, 32) |
             irSmall(item.scale, 40) | (item.size << 48)
         // SAFETY: The table holds eight words from here on.
@@ -313,7 +316,8 @@ struct irCalls {
                 shared = (flags & 16) != 0
                 settles = (flags & 32) != 0
                 valued = (flags & 64) != 0
-                entry = irEntryOf(flags >> 7)
+                recurs = (flags & 128) != 0
+                entry = irEntryOf(flags >> 8)
             }
         }
     }
@@ -331,7 +335,8 @@ struct irCalls {
             *(row + 5) = irFlag(call.indirect, 0) | irFlag(call.leaf, 1) |
                 irFlag(call.variadic, 2) | irFlag(call.foreign, 3) |
                 irFlag(call.shared, 4) | irFlag(call.settles, 5) |
-                irFlag(call.valued, 6) | (irEntryCode(call.entry) << 7)
+                irFlag(call.valued, 6) | irFlag(call.recurs, 7) |
+                (irEntryCode(call.entry) << 8)
         }
         at / 6
     }

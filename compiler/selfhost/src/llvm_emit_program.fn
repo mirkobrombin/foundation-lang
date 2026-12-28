@@ -288,6 +288,12 @@ fn emitSelfHostedLlvmImpl(
     program.pointerBits = target.pointerBits
     compilerReportTime(phaseStart, "monomorphize")
     phaseStart = compilerTimingStamp(phaseStart != 0)
+    firAnswerDrops(&program)
+    firBindFunctions(&program, !libraryBuild && tests.len() == 0)
+    firNoteRanges(&program, !libraryBuild && tests.len() == 0)
+    firNoteQuiet(&program)
+    compilerReportTime(phaseStart, "ranges")
+    phaseStart = compilerTimingStamp(phaseStart != 0)
     var collected = cCollectTypes(&program)
     compilerReportTime(phaseStart, "types")
     phaseStart = compilerTimingStamp(phaseStart != 0)
@@ -306,6 +312,7 @@ fn emitSelfHostedLlvmImpl(
     module.debugMetadata = target.debugMetadata
     module.debugSources = copyFirStringArena(&source.debugSources)
     module.shortByteOperations = target.shortByteOperations && !libraryBuild
+    module.keepsBlocks = llvmKeepsBlocks(&program, target, libraryBuild, module.incremental)
     llvmEmitFunctionDeclarations(&module, &program)
     llvmEmitDataSymbols(&module, &program)
     llvmEmitOwnershipFunctions(&module, &program, &collected)
@@ -345,6 +352,7 @@ fn emitSelfHostedLlvmImpl(
         }
     }
 
+    llvmEmitBlockFunctions(&module)
     var builder = text.NewBuilder()
     compilerReportTime(phaseStart, "LLVM bodies")
     phaseStart = compilerTimingStamp(phaseStart != 0)
@@ -354,6 +362,7 @@ fn emitSelfHostedLlvmImpl(
     if module.frameSlot {
         llvmEmitFrameSlot(&builder, &program, libraryBuild, target.sharedRuntime)
     }
+    if module.takesBlocks || module.givesBlocks { llvmEmitBlockCache(&builder) }
     llvmEmitWideTransfers(&module.functions, &program)
     const windows = program.targetWindows
     discard program

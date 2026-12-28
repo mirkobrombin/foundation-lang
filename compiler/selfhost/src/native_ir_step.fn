@@ -1,0 +1,163 @@
+package foundation.compiler
+
+/// The only step of a register that each round of a loop takes: where it is, or nothing.
+fn irFindStep(
+    &unit irUnit,
+    loop u64,
+    &written wordTable,
+    register u64,
+    wide bool
+) Option<u64> {
+    if register == 0 || written.at(register) != 1 || unit.isReal(register) return .None
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var at = block.start
+        while at < block.end {
+            if unit.instructions.target(at) == register {
+                const item = irReadInstruction(&unit, at)
+                const steps = match item.operation { Add: true _: false }
+                if !steps || item.left != register || item.right != 0 || item.wide != wide ||
+                    item.memory || block.loop != loop || block.cold return .None
+                return .Some(at)
+            }
+            at += 1
+        }
+    }
+    .None
+}
+
+/// Whether a loop multiplies by a number that a shift cannot stand for.
+fn irScales(item irInstruction) bool {
+    match item.operation { Multiply: true _: false } && item.right == 0 && item.left != 0 &&
+        item.left != item.target && item.trap == 0 && !item.real && !item.memory &&
+        (item.literal & (item.literal - 1)) != 0
+}
+
+/// Follow the multiple of a counter with a sum of its own. A processor multiplies once in each
+/// cycle and adds up to five times. Both sides drop the same bits when they are too long.
+fn irStepLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) bool {
+    const before = irLoopAt(&unit, loop).before
+    if !irHasEntry(&unit, loop) return false
+    var use = irMeasureLoop(&unit, loop)
+    if use.calls return false
+    var moved = irInstructions {}
+    // Three words each: the step of the counter, the sum that follows it and what it adds.
+    var steps = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold || block.loop != loop continue
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            const place = at
+            at += 1
+            if use.count >= room || !irScales(item) ||
+                definitions.at(item.target) != 1 continue
+            const step = irFindStep(&unit, loop, &use.written, item.left, item.wide) else {
+                continue
+            }
+            const amount = irMultiple(item.literal, irReadInstruction(&unit, step).literal, item.wide)
+            if !irFitsImmediate(item.literal, item.wide) ||
+                !irFitsImmediate(amount, item.wide) continue
+            const sum = irNewRegister(&unit)
+            discard use.written.add(1)
+            discard definitions.add(2)
+            discard moved.add(irInstruction {
+                operation = .Multiply
+                wide = item.wide
+                target = sum
+                left = item.left
+                literal = item.literal
+            })
+            unit.instructions.set(place, irInstruction {
+                operation = .Copy
+                target = item.target
+                left = sum
+            })
+            discard steps.add(step)
+            discard steps.add(sum)
+            discard steps.add(amount)
+            use.count += 1
+        }
+    }
+    if steps.len() == 0 return false
+    irAppendMoved(&unit, before, &moved)
+    irFollowSteps(&unit, &steps)
+    true
+}
+
+/// The product of two numbers without the bits that a register has no room for.
+fn irMultiple(left u64, right u64, wide bool) u64 {
+    var sum u64 = 0
+    var part = left
+    var rest = right
+    const top = irBit() << 63
+    while rest != 0 {
+        if (rest & 1) != 0 { sum = irWrap(sum, part) }
+        part = (part & (top - 1)) << 1
+        rest = rest >> 1
+    }
+    if wide { sum } else { sum & 0xffffffff }
+}
+
+/// The sum of two words without the bit that a register has no room for.
+fn irWrap(left u64, right u64) u64 {
+    const top = irBit() << 63
+    ((left & (top - 1)) + (right & (top - 1))) ^ ((left ^ right) & top)
+}
+
+/// Write every sum right behind the step it follows.
+fn irFollowSteps(&unit irUnit, &steps wordTable) void {
+    var output = irInstructions {}
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        const start = output.len()
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            discard output.add(item)
+            var k u64 = 0
+            while k < steps.len() {
+                if steps.at(k) == at {
+                    const sum = steps.at(k + 1)
+                    discard output.add(irInstruction {
+                        operation = .Add
+                        wide = item.wide
+                        target = sum
+                        left = sum
+                        literal = steps.at(k + 2)
+                    })
+                }
+                k += 3
+            }
+            at += 1
+        }
+        block.start = start
+        block.end = output.len()
+        unit.blocks.set(id, block)
+    }
+    unit.instructions = output
+}
+
+fn irStepProducts(&unit irUnit) bool {
+    if unit.loops.len() == 0 return false
+    var definitions = irCountDefinitions(&unit)
+    const room = irCandidates(unit.arm)
+    var found = false
+    var loop = unit.loops.len()
+    while loop > 0 {
+        if irStepLoop(&unit, loop, &definitions, room) { found = true }
+        loop -= 1
+    }
+    found
+}

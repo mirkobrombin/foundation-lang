@@ -208,11 +208,25 @@ fn irQueue(&b irBuilder, call irCall, &words irValues, span Option<sourceSpan>) 
     irInstruction { operation = .Call call = index site = site }
 }
 
+/// The functions of the runtime that use the addresses they get until they return, and no longer.
+fn irOnlyBorrows(symbol String) bool {
+    symbol == "fdn_abi_println" || symbol == "fdn_abi_panic" || symbol == "fdn_panic_cstr" ||
+        symbol == "fdn_abi_string_concat" || symbol == "fdn_abi_sum_i64" ||
+        symbol == "fdn_abi_sum_u64" || symbol == "memcmp" || symbol == "memcpy" ||
+        symbol == "memset"
+}
+
 /// Call a runtime function that needs no frame.
 fn irRuntimeCall(&b irBuilder, symbol String, &words irValues, result bool) irValue {
     const name = irNameSymbol(&b, symbol)
     const count = words.len()
-    const call = irCall { symbol = name count = count declared = count leaf = true }
+    const call = irCall {
+        symbol = name
+        count = count
+        declared = count
+        leaf = true
+        settles = irOnlyBorrows(symbol)
+    }
     const invoke = irQueue(&b, call, &words, .None)
     if result return b.define(invoke)
     b.emit(invoke)
@@ -231,7 +245,12 @@ fn irTracedCall(
     if !irTraced(&b) return .None
     const name = irNameSymbol(&b, symbol)
     const count = words.len()
-    const call = irCall { symbol = name count = count declared = count }
+    const call = irCall {
+        symbol = name
+        count = count
+        declared = count
+        settles = irOnlyBorrows(symbol)
+    }
     const invoke = irQueue(&b, call, &words, .Some(span))
     if result return .Some(b.define(invoke))
     b.emit(invoke)
@@ -256,22 +275,15 @@ fn irAllocateBytes(
     discard words.add(irValue { literal = size })
     if alignment <= 16 {
         const block = b.registerFor(.U64)
-        if size <= irLargestClass() {
-            var classed = irValues {}
-            discard classed.add(irValue { literal = irMemoryClass(size) })
-            b.move(block, irRuntimeCall(&b, "foundation_runtime_memory_take", &classed, true))
-        } else {
-            b.move(block, irRuntimeCall(&b, "foundation_runtime_memory_allocate", &words, true))
-        }
         const weight = b.weight
         const failed = b.reserve(weight / 64, true)
         const done = b.reserve(weight, false)
-        irBranch(&b, irComparison {
-            condition = 0x84
-            wide = true
-            left = irValue { register = block }
-            right = irValue {}
-        }, failed, done)
+        if size <= irLargestClass() {
+            irTakeBlock(&b, block, size, failed, done)
+        } else {
+            b.move(block, irRuntimeCall(&b, "foundation_runtime_memory_allocate", &words, true))
+            irBranch(&b, irNothing(block), failed, done)
+        }
         b.begin(failed)
         const found = irTracedCall(&b, "fdn_alloc", &words, true, span) else { return .None }
         b.move(block, found)
@@ -289,6 +301,10 @@ fn irReleaseBlock(&b irBuilder, pointer irValue, size u64, alignment u64) void {
     discard words.add(pointer)
     if alignment <= 16 {
         if size != 0 && size <= irLargestClass() {
+            if irShelves(&b) {
+                irShelveBlock(&b, pointer, irMemoryClass(size))
+                return
+            }
             discard words.add(irValue { literal = irMemoryClass(size) })
             discard irRuntimeCall(&b, "foundation_runtime_memory_give", &words, false)
             return

@@ -303,7 +303,8 @@ fn llvmEmitStructDestructure(
     }
     if movedOwner {
         const alignment = firBlockAlignment(&program, &structureType)
-        llvmEmitDeallocate(&builder, &module, &program, &state, source, alignment)
+        const size = llvmSizeOf(&program, &builder, &state, &structureType)
+        llvmEmitDeallocate(&builder, &module, &program, &state, source, size, alignment)
         llvmEmitCleanups(&builder, &module, &program, &state, &initializer)
         return false
     }
@@ -394,7 +395,8 @@ fn llvmEmitBitfieldAssignment(
         const current = llvmEmitBitfieldLoad(
             &program, &builder, &state, &valueType, &target.bitfield, fieldAddress)
         result = llvmEmitArithmetic(&program, &builder, &module, &state,
-            firUpdateOperator(assignment.operation), &valueType, current, emitted, false)
+            firUpdateOperator(assignment.operation), &valueType, current, emitted,
+            firArithmeticProof {})
     }
     llvmEmitBitfieldStore(&program, &builder, &module, &state, &valueType, &target.bitfield,
         result, fieldAddress)
@@ -477,9 +479,10 @@ fn llvmEmitAssignment(
         llvmInstruction(&builder, &state, extended + " = zext i32 " + sum + " to i64")
         extended
     } else {
+        var proof = firProofOf(&function, assignment.target)
+        if state.unchecked { proof.fits = true }
         llvmEmitArithmetic(&program, &builder, &module, &state,
-            update.operation, &targetType, current, emitted,
-            firExpressionProved(&function, assignment.target))
+            update.operation, &targetType, current, emitted, proof)
     }
     if update.releaseCurrent {
         llvmEmitDropAddress(&builder, &module, &program,
@@ -570,12 +573,55 @@ fn llvmEmitReturn(
                 &function, &state, &dropValues)
             llvmEmitFrameLeave(&builder, &module, &state)
             var resultType = llvmExpressionTypeAt(&function, expression)
-            llvmInstruction(&builder, &state, "ret " +
-                llvmTypeName(&program, &resultType) + " " + result)
+            const typeName = llvmTypeName(&program, &resultType)
+            if state.meets {
+                llvmInstruction(&builder, &state,
+                    "store " + typeName + " " + result + ", ptr %fdn_met")
+                llvmBranch(&builder, &state, "fdn.met")
+                state.met = true
+                return true
+            }
+            llvmInstruction(&builder, &state, "ret " + typeName + " " + result)
         }
     }
     state.terminated = true
     true
+}
+
+/// Whether the ways out of a function should meet. LLVM takes a result with several parts apart
+/// where one block returns it, so a caller with this body in place knows which way it came.
+fn llvmMeets(&program firProgram, &function firFunction) bool {
+    if function.returnType.kind != .EnumValue || function.taskFunction || !function.hasBody {
+        return false
+    }
+    var ways u64 = 0
+    var i u64 = 0
+    while i < function.statements.len() {
+        const returned = match llvmCountStatement(&function, i) {
+            ReturnValue(_): true
+            _: false
+        }
+        if returned { ways += 1 }
+        i += 1
+    }
+    ways > 1 && firMemberSize(&program, &function.returnType) <= 64
+}
+
+/// The block where the ways out meet.
+fn llvmEmitMeeting(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission
+) void {
+    if !state.met return
+    const typeName = llvmTypeName(&program, &function.returnType)
+    llvmStackSlot(&state, "%fdn_met", typeName)
+    llvmBlock(&builder, &state, "fdn.met")
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, result + " = load " + typeName + ", ptr %fdn_met")
+    llvmInstruction(&builder, &state, "ret " + typeName + " " + result)
+    state.terminated = true
 }
 
 fn llvmRareWeights(taken u64, other u64) String {
@@ -599,6 +645,153 @@ fn llvmEmitIf(
             return llvmEmitBlock(&builder, &module, &program, &function, &state, id)
         }
     }
+    const written = firIfStatement {
+        condition = condition thenBlock = thenBlock elseBlock = elseBlock
+    }
+    if state.loops.len() == 0 || state.unchecked {
+        return llvmEmitTest(&builder, &module, &program, &function, &state, written, testBranch)
+    }
+    const found = firTwoWaysOf(&function, written, program.pointerBits, false) else {
+        return llvmEmitTest(&builder, &module, &program, &function, &state, written, testBranch)
+    }
+    if found.bits < 64 {
+        var ways = found
+        return llvmEmitShortWays(&builder, &module, &program, &function, &state, written,
+            testBranch, &ways)
+    }
+    var ways = found
+    llvmEmitBothWays(&builder, &module, &program, &function, &state, written, testBranch, &ways)
+}
+
+/// Write a branch twice: without checks for small numbers, where both ways can run at once, and
+/// as it is for the others.
+fn llvmEmitShortWays(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    branch firIfStatement,
+    test firPrimitiveBranch,
+    &ways firTwoWays
+) bool {
+    const limit = format.U64((irBit() << ways.bits) - 1)
+    var small = ""
+    var i u64 = 0
+    while i < ways.inputs.len() {
+        const local = ways.inputs.at(i)
+        var type = llvmLocalTypeAt(&function, local)
+        const address = llvmLocal(&state, local)
+        const value = llvmLoad(&program, &builder, &state, &type, address)
+        const fits = llvmEmitCompare(&program, &builder, &state, "ule", &type, value, limit)
+        if i == 0 { small = fits } else {
+            const all = llvmNextTemporary(&state)
+            llvmInstruction(&builder, &state, all + " = and i1 " + small + ", " + fits)
+            small = all
+        }
+        i += 1
+    }
+    const quick = llvmNextBlock(&state, "ways.quick")
+    const checked = llvmNextBlock(&state, "ways.checked")
+    const end = llvmNextBlock(&state, "ways.end")
+    llvmWeightedBranch(&builder, &state, small, quick, checked, llvmRareWeights(64, 1))
+    llvmBlock(&builder, &state, quick)
+    state.unchecked = true
+    const left = llvmEmitBothWays(&builder, &module, &program, &function, &state, branch, test, &ways)
+    state.unchecked = false
+    if left return true
+    llvmBranch(&builder, &state, end)
+    llvmBlock(&builder, &state, checked)
+    discard llvmEmitTest(&builder, &module, &program, &function, &state, branch, test)
+    llvmBranch(&builder, &state, end)
+    llvmBlock(&builder, &state, end)
+    false
+}
+
+/// Compute both ways of a branch, one after the other from the same start, and take the results
+/// of the one that the condition asks for.
+fn llvmEmitBothWays(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    branch firIfStatement,
+    test firPrimitiveBranch,
+    &ways firTwoWays
+) bool {
+    const other = branch.elseBlock else { return false }
+    // The condition keeps its checks.
+    const unchecked = replace state.unchecked with false
+    var emitted = llvmEmitExpression(&builder, &module, &program,
+        &function, &state, firValueCondition(test))
+    if emitted.diverges return true
+    const condition = llvmEnsureValue(&program, &builder, &state, &emitted)
+    llvmEmitCleanups(&builder, &module, &program, &state, &emitted)
+    state.unchecked = unchecked
+    var before = newArena<String>()
+    var first = newArena<String>()
+    llvmLoadLocals(&program, &builder, &function, &state, &ways.outputs, &before)
+    const direct = test.positive.target == 1
+    discard llvmEmitBlock(&builder, &module, &program, &function, &state,
+        if direct { branch.thenBlock } else { other })
+    llvmLoadLocals(&program, &builder, &function, &state, &ways.outputs, &first)
+    var i u64 = 0
+    while i < ways.outputs.len() {
+        const local = ways.outputs.at(i)
+        var type = llvmLocalTypeAt(&function, local)
+        const address = llvmLocal(&state, local)
+        const value = cStringAt(&before, i)
+        llvmStore(&program, &builder, &state, &type, value, address)
+        i += 1
+    }
+    discard llvmEmitBlock(&builder, &module, &program, &function, &state,
+        if direct { other } else { branch.thenBlock })
+    i = 0
+    while i < ways.outputs.len() {
+        const local = ways.outputs.at(i)
+        var type = llvmLocalTypeAt(&function, local)
+        const address = llvmLocal(&state, local)
+        const second = llvmLoad(&program, &builder, &state, &type, address)
+        const written = llvmTypeName(&program, &type)
+        const chosen = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, chosen + " = select i1 " + condition + ", " + written +
+            " " + cStringAt(&first, i) + ", " + written + " " + second + ", !unpredictable !{}")
+        llvmStore(&program, &builder, &state, &type, chosen, address)
+        i += 1
+    }
+    false
+}
+
+fn llvmLoadLocals(
+    &program firProgram,
+    &builder text.Builder,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    &locals wordTable,
+    &values arena<String>
+) void {
+    var i u64 = 0
+    while i < locals.len() {
+        const local = locals.at(i)
+        var type = llvmLocalTypeAt(&function, local)
+        const address = llvmLocal(&state, local)
+        discard values.add(llvmLoad(&program, &builder, &state, &type, address))
+        i += 1
+    }
+}
+
+fn llvmEmitTest(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    branch firIfStatement,
+    testBranch firPrimitiveBranch
+) bool {
+    const firIfStatement { condition thenBlock elseBlock } = branch
+    discard condition
     var emitted = llvmEmitExpression(&builder, &module, &program,
         &function, &state, firValueCondition(testBranch))
     if emitted.diverges return true
@@ -642,6 +835,52 @@ fn llvmEmitIf(
     false
 }
 
+/// Let the runtime add the numbers that it can take in blocks before a loop adds the rest.
+fn llvmEmitBlockSum(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    sum firBlockSum
+) void {
+    if module.freestanding || program.pointerBits != 64 return
+    var numberType = llvmLocalTypeAt(&function, sum.total)
+    const indexAddress = llvmLocal(&state, sum.index)
+    const totalAddress = llvmLocal(&state, sum.total)
+    const start = llvmLoad(&program, &builder, &state, &numberType, indexAddress)
+    var emitted = llvmEmitExpression(&builder, &module, &program, &function, &state, sum.limit)
+    const limit = llvmEnsureValue(&program, &builder, &state, &emitted)
+    const distance = llvmNextTemporary(&state)
+    const long = llvmNextTemporary(&state)
+    const blocks = llvmNextBlock(&state, "sum.blocks")
+    const rest = llvmNextBlock(&state, "sum.rest")
+    llvmInstruction(&builder, &state, distance + " = sub i64 " + limit + ", " + start)
+    llvmInstruction(&builder, &state, long + " = icmp uge i64 " + distance + ", " +
+        format.U64(firBlockSumLeast()))
+    llvmConditionalBranch(&builder, &state, long, blocks, rest)
+    llvmBlock(&builder, &state, blocks)
+    var base = llvmEmitExpression(&builder, &module, &program, &function, &state, sum.sequence)
+    var sequence = llvmExpressionTypeAt(&function, sum.sequence)
+    const llvmSequenceParts { data length } =
+        llvmEmitSequenceParts(&program, &builder, &state, &base, &sequence)
+    const routine = firBlockSumRoutine(sum.kind)
+    llvmRequireExternal(&module, routine, "i64 @" + routine + "(ptr, i64, i64, i64, ptr)")
+    // The sum of the loop stays a value: only a copy of it has an address.
+    const slot = llvmNextTemporary(&state)
+    llvmStackSlot(&state, slot, "i64")
+    const before = llvmLoad(&program, &builder, &state, &numberType, totalAddress)
+    llvmStore(&program, &builder, &state, &numberType, before, slot)
+    const next = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, next + " = call i64 @" + routine + "(ptr " + data +
+        ", i64 " + length + ", i64 " + start + ", i64 " + limit + ", ptr " + slot + ")")
+    const after = llvmLoad(&program, &builder, &state, &numberType, slot)
+    llvmStore(&program, &builder, &state, &numberType, after, totalAddress)
+    llvmStore(&program, &builder, &state, &numberType, next, indexAddress)
+    llvmBranch(&builder, &state, rest)
+    llvmBlock(&builder, &state, rest)
+}
+
 fn llvmEmitWhile(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -654,6 +893,10 @@ fn llvmEmitWhile(
 ) bool {
     var region = lowerLoopTest(&function, loop.condition)
     if firLoopSkipped(&region) return false
+    match firBlockSumOf(&function, loop) {
+        Some(sum): llvmEmitBlockSum(&builder, &module, &program, &function, &state, sum)
+        None: {}
+    }
     const conditionBlock = llvmNextBlock(&state, "while.test")
     const prefix = conditionBlock + "."
     const bodyBlock = prefix + "0"

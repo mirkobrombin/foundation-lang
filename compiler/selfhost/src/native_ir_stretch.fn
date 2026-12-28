@@ -1,0 +1,300 @@
+package foundation.compiler
+
+/// A loop that counts up to a limit. A processor takes two jumps in a cycle at most, and a short
+/// round spends one of them on the counter. Several rounds in a row need a single test: that the
+/// last one of them is below the limit. The loop as it was does the rest.
+struct irStretch {
+    loop u64
+    head u64
+    latch u64
+    // The test at the end of a round, which leads back to the head where it holds.
+    test irInstruction
+    step u64
+    rounds u64
+    inside wordTable
+}
+
+/// How many rounds stand in a row, by the instructions of one.
+fn irStretchRounds(size u64) u64 {
+    if size <= 12 { return 4 }
+    if size <= 24 { 2 } else { 0 }
+}
+
+fn irFindStretch(&unit irUnit, loop u64) Option<irStretch> {
+    if !irHasEntry(&unit, loop) || irHasInner(&unit, loop) return .None
+    const head = unit.heads.at(loop - 1)
+    const before = irLoopAt(&unit, loop).before
+    var latch = unit.blocks.len()
+    var inside = newWordTable()
+    var size u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        const within = block.loop == loop
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            if !within {
+                if next == head && id != before return .None
+                continue
+            }
+            if next != head continue
+            if latch != unit.blocks.len() && latch != id return .None
+            latch = id
+        }
+        if !within continue
+        discard inside.add(id)
+        if inside.len() > 8 return .None
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            if !irRepeats(item) return .None
+            const counts = match item.operation { Empty: false Jump: false _: !block.cold }
+            if counts { size += 1 }
+        }
+    }
+    const rounds = irStretchRounds(size)
+    if rounds == 0 || latch == unit.blocks.len() return .None
+    const last = irReadBlock(&unit, latch)
+    var test = irReadInstruction(&unit, last.end - 1)
+    if !match test.operation { Branch: true _: false } || test.taken == test.other return .None
+    if test.other == head {
+        test.other = test.taken
+        test.taken = head
+        test.condition = test.condition ^ 1
+    }
+    if test.memory || test.real || !test.wide || test.left == 0 || last.cold ||
+        (test.condition != 0x82 && test.condition != 0x8c) return .None
+    const step = irLastWrite(&unit, last, test.left)
+    const steps = match step.operation { Add: true _: false } && step.target == test.left &&
+        step.left == test.left && step.right == 0 && step.wide && !step.real &&
+        step.literal != 0 && step.literal <= 64 && irCountWrites(&unit, loop, test.left) == 1
+    if !steps || (test.right != 0 && irCountWrites(&unit, loop, test.right) != 0) return .None
+    if test.right == 0 && (test.literal <= step.literal * rounds || test.literal > 0x3fffffff) {
+        return .None
+    }
+    // Only the test leads out.
+    i = 0
+    while i < inside.len() {
+        const id = inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            if irReadBlock(&unit, next).loop != loop && id != latch return .None
+        }
+    }
+    .Some(irStretch {
+        loop = loop
+        head = head
+        latch = latch
+        test = test
+        step = step.literal
+        rounds = rounds
+        inside = inside
+    })
+}
+
+/// Write one of the rounds. Its last block goes on with the next one.
+fn irStretchRound(
+    &unit irUnit,
+    &stretch irStretch,
+    &homes wordTable,
+    &named wordTable,
+    &blocks wordTable,
+    end irInstruction
+) void {
+    var registers = zeroWords(homes.len())
+    var i u64 = 0
+    while i < stretch.inside.len() {
+        const id = stretch.inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        const copy = irRenewed(&blocks, id)
+        var renewed = irReadBlock(&unit, copy)
+        renewed.start = unit.instructions.len()
+        var at = block.start
+        while at < block.end {
+            var item = irReadInstruction(&unit, at)
+            at += 1
+            item.left = irRenewed(&registers, item.left)
+            item.right = irRenewed(&registers, item.right)
+            item.index = irRenewed(&registers, item.index)
+            if item.target != 0 && homes.at(item.target) == id + 1 {
+                if registers.at(item.target) == 0 {
+                    const register = irCloneRegister(&unit, item.target, &named)
+                    registers.set(item.target, register + 1)
+                }
+                item.target = irRenewed(&registers, item.target)
+            }
+            if id == stretch.latch && at == block.end {
+                item = end
+            } else {
+                item.taken = irRenewed(&blocks, item.taken)
+                item.other = irRenewed(&blocks, item.other)
+            }
+            discard unit.instructions.add(item)
+        }
+        renewed.end = unit.instructions.len()
+        unit.blocks.set(copy, renewed)
+    }
+}
+
+fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
+    const edges = irLoopAt(&unit, stretch.loop)
+    const entry = irReadBlock(&unit, edges.before)
+    const often = irReadBlock(&unit, stretch.head).weight
+    const test = stretch.test
+    const signed = test.condition == 0x8c
+    var model = entry
+    model.aside = false
+    // The way to the loop as it was, and the one out of it.
+    var start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = stretch.head })
+    model.kept = true
+    const plain = irAddBlock(&unit, start, model, false)
+    start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = test.other })
+    const behind = irAddBlock(&unit, start, model, false)
+    model.kept = false
+    // The first value of the counter for which not all of the rounds are left.
+    const last = stretch.step * (stretch.rounds - 1)
+    var most u64 = 0
+    var added = newWordTable()
+    var first u64 = 0
+    var guard u64 = 0
+    if test.right != 0 {
+        most = irNewRegister(&unit)
+        start = unit.instructions.len()
+        guard = unit.instructions.add(irInstruction {
+            operation = .Branch
+            condition = if signed { 0x8e } else { 0x86 }
+            left = test.right
+            literal = last
+        })
+        first = irAddBlock(&unit, start, model, false)
+        discard added.add(first)
+    }
+    start = unit.instructions.len()
+    if test.right != 0 {
+        discard unit.instructions.add(irInstruction {
+            operation = .Subtract
+            target = most
+            left = test.right
+            literal = last
+        })
+    }
+    var many = test
+    many.right = most
+    many.literal = if most == 0 { test.literal - last } else { 0 }
+    const choice = unit.instructions.add(many)
+    const choose = irAddBlock(&unit, start, model, false)
+    discard added.add(choose)
+    if test.right != 0 { irLinkTest(&unit, guard, plain, choose) } else { first = choose }
+    start = unit.instructions.len()
+    var rest = test
+    rest.taken = plain
+    discard unit.instructions.add(rest)
+    const after = irAddBlock(&unit, start, model, false)
+    const loop = unit.loops.add(irLoopEdges {
+        parent = edges.parent
+        before = choose
+        after = after
+    }) + 1
+    // The copies, the last one first, so that each knows where the next one starts.
+    var homes = irFindShort(&unit)
+    var named = irFindNamed(&unit)
+    var copies = newWordTable()
+    var round = stretch.rounds
+    var next = after
+    var again u64 = 0
+    while round > 0 {
+        round -= 1
+        var blocks = zeroWords(unit.blocks.len())
+        var i u64 = 0
+        while i < stretch.inside.len() {
+            const id = stretch.inside.at(i)
+            var block = irReadBlock(&unit, id)
+            i += 1
+            block.loop = loop
+            const share = block.weight / stretch.rounds
+            block.weight = if share == 0 { 1 } else { share }
+            const copy = unit.blocks.add(block)
+            blocks.set(id, copy + 1)
+        }
+        var end = irInstruction { operation = .Jump taken = next spot = test.spot }
+        if round + 1 == stretch.rounds {
+            end = many
+            end.other = after
+        }
+        irStretchRound(&unit, &stretch, &homes, &named, &blocks, end)
+        if round + 1 == stretch.rounds {
+            const copy = irRenewed(&blocks, stretch.latch)
+            again = irReadBlock(&unit, copy).end - 1
+        }
+        next = irRenewed(&blocks, stretch.head)
+        i = stretch.inside.len()
+        while i > 0 {
+            i -= 1
+            discard copies.add(irRenewed(&blocks, stretch.inside.at(i)))
+        }
+    }
+    discard unit.heads.add(next)
+    irLinkTest(&unit, choice, next, plain)
+    irLinkTest(&unit, again, next, after)
+    var at = copies.len()
+    while at > 0 {
+        at -= 1
+        discard added.add(copies.at(at))
+    }
+    discard added.add(after)
+    discard added.add(plain)
+    irInsertBlocks(&unit, edges.before, &added)
+    unit.instructions.set(entry.end - 1, irInstruction { operation = .Jump taken = first })
+    // Few rounds are left for the loop as it was, and it has a way out of its own.
+    at = 0
+    while at < stretch.inside.len() {
+        const id = stretch.inside.at(at)
+        var block = irReadBlock(&unit, id)
+        at += 1
+        const share = block.weight * entry.weight / often
+        block.weight = if share == 0 { 1 } else { share }
+        unit.blocks.set(id, block)
+    }
+    const latch = irReadBlock(&unit, stretch.latch)
+    irLinkTest(&unit, latch.end - 1, stretch.head, behind)
+    var leave = irReadInstruction(&unit, latch.end - 1)
+    leave.condition = test.condition
+    unit.instructions.set(latch.end - 1, leave)
+    var way = newWordTable()
+    discard way.add(behind)
+    irInsertBlocks(&unit, stretch.inside.at(stretch.inside.len() - 1), &way)
+    var moved = edges
+    moved.before = plain
+    moved.after = behind
+    unit.loops.set(stretch.loop - 1, moved)
+}
+
+/// Run several rounds in a row in short loops. Return whether there was one.
+fn irStretchLoops(&unit irUnit) bool {
+    // The parts of a task continue in the middle of a loop.
+    if unit.resident || unit.resumes.len() != 0 || unit.registers > 4000 return false
+    var changed = false
+    const count = unit.loops.len()
+    var loop u64 = 1
+    while loop <= count {
+        const id = loop
+        loop += 1
+        const taken = irFindStretch(&unit, id) else { continue }
+        var found = $taken
+        irStretchLoop(&unit, &found)
+        changed = true
+    }
+    changed
+}

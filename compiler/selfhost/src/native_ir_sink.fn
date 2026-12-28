@@ -1,0 +1,305 @@
+package foundation.compiler
+
+/// The places that a loop writes only once it is over, because a register holds what is in them
+/// all the time and nothing in the loop looks at the frame itself.
+struct irSunk {
+    // One bit for every loop and place.
+    bits wordTable = newWordTable()
+    words u64 = 0
+    any bool = false
+
+    fn has(&self, loop u64, bit u64) bool {
+        const row = loop * self.words
+        irHasBit(&self.bits, row, bit)
+    }
+}
+
+/// More work than this is not worth a store less in every round.
+fn irSinkLimit() u64 { 4000000 }
+
+/// Whether two parts of the frame share bytes.
+fn irSharesBytes(first u64, width u64, second u64, size u64) bool {
+    // Distances are signed, so move them to where their order is that of words.
+    const one = first ^ 9223372036854775808
+    const two = second ^ 9223372036854775808
+    if one >= two { one - two < size } else { two - one < width }
+}
+
+/// Forget the places of the frame that an instruction reads there, apart from the whole reads
+/// that come from the register.
+fn irLookPlaces(&reloads irReloads, &known wordTable, item irInstruction, at u64) void {
+    const moves = match item.operation { Transfer: true _: false }
+    const loads = match item.operation {
+        Load: item.frame
+        Branch: item.memory && item.frame
+        Transfer: item.frame
+        _: false
+    }
+    if !loads return
+    const width = if moves { item.size } else { item.width }
+    const use = reloads.uses.at(at)
+    var i u64 = 0
+    while i < reloads.places.len() {
+        const id = i
+        const bit = reloads.places.bit(id)
+        i += 1
+        if bit == 0 || !irHasBit(&reloads.state, 0, bit - 1) continue
+        const sample = reloads.places.samples.at(id)
+        if !sample.frame || (use == i && known.at(at) != 0) continue
+        if item.index != 0 ||
+            irSharesBytes(sample.displacement, sample.width, item.displacement, width) {
+            irForgetBit(&reloads.state, bit - 1)
+        }
+    }
+}
+
+/// What the writes of every place in a loop weigh.
+fn irWeighStores(&unit irUnit, &reloads irReloads, loop u64) wordTable {
+    var weights = zeroWords(reloads.bits)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var at = block.start
+        while at < block.end {
+            const use = reloads.uses.at(at)
+            const stores = match unit.instructions.operation(at) { Store: true _: false }
+            at += 1
+            if use == 0 || !stores continue
+            const bit = reloads.places.bit(use - 1)
+            if bit != 0 { weights.set(bit - 1, weights.at(bit - 1) + block.weight) }
+        }
+    }
+    weights
+}
+
+/// How often control leaves a loop.
+fn irWeighExits(&unit irUnit, loop u64) u64 {
+    var weight u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var side u64 = 0
+        while side < 2 {
+            match irSuccessor(&unit, block, side) {
+                Some(target): {
+                    const next = irReadBlock(&unit, target)
+                    if !irInsideLoop(&unit, next.loop, loop) {
+                        weight += if next.weight < block.weight { next.weight } else {
+                            block.weight
+                        }
+                    }
+                }
+                None: {}
+            }
+            side += 1
+        }
+    }
+    weight
+}
+
+/// Find the places of every loop that it can write when it is over.
+fn irFindSunk(&unit irUnit, &reloads irReloads, &known wordTable) irSunk {
+    var sunk = irSunk { words = reloads.words }
+    const loops = unit.loops.len()
+    sunk.bits = zeroWords((loops + 1) * reloads.words)
+    if loops * unit.instructions.len() > irSinkLimit() return sunk
+    var loop u64 = 1
+    while loop <= loops {
+        irSinkLoop(&unit, &reloads, &known, &sunk, loop)
+        loop += 1
+    }
+    sunk
+}
+
+fn irSinkLoop(
+    &unit irUnit,
+    &reloads irReloads,
+    &known wordTable,
+    &sunk irSunk,
+    loop u64
+) void {
+    const head = unit.heads.at(loop - 1)
+    if irReadBlock(&unit, head).cold return
+    var weights = irWeighStores(&unit, &reloads, loop)
+    irOpenReloads(&reloads, head)
+    const leaving = irWeighExits(&unit, loop)
+    var left = irKeepSinkable(&reloads, &weights, leaving)
+    var before = zeroWords(reloads.words)
+    var i u64 = 0
+    while i < unit.order.len() && left {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            irLookPlaces(&reloads, &known, item, at)
+            // Nothing that is gone comes back with the use of a place.
+            var k u64 = 0
+            while k < reloads.words {
+                before.set(k, reloads.state.at(k))
+                k += 1
+            }
+            irFollow(&reloads, item, at)
+            k = 0
+            while k < reloads.words {
+                reloads.state.set(k, reloads.state.at(k) & before.at(k))
+                k += 1
+            }
+            at += 1
+        }
+        left = irAnyWord(&reloads.state)
+    }
+    if !left return
+    sunk.any = true
+    i = 0
+    while i < reloads.words {
+        sunk.bits.set(loop * reloads.words + i, reloads.state.at(i))
+        i += 1
+    }
+}
+
+/// Leave only the places in the state that have a register and that the loop writes more often
+/// than it ends. Return whether there are any.
+fn irKeepSinkable(&reloads irReloads, &weights wordTable, leaving u64) bool {
+    var i u64 = 0
+    while i < reloads.places.len() {
+        const kept = reloads.places.at(i)
+        i += 1
+        if kept.bit == 0 continue
+        const sample = kept.sample
+        const fits = kept.holder != 0 && sample.frame && sample.index == 0 &&
+            sample.width <= 8 && !reloads.reach.coversPlace(sample) &&
+            weights.at(kept.bit - 1) > leaving
+        if !fits { irForgetBit(&reloads.state, kept.bit - 1) }
+    }
+    irAnyWord(&reloads.state)
+}
+
+fn irAnyWord(&words wordTable) bool {
+    var i u64 = 0
+    while i < words.len() {
+        if words.at(i) != 0 return true
+        i += 1
+    }
+    false
+}
+
+/// Whether a loop around a block writes a place when it is over.
+fn irWaitsFor(&unit irUnit, &sunk irSunk, loop u64, bit u64) bool {
+    var at = loop
+    while at != 0 {
+        if sunk.has(at, bit) return true
+        at = irLoopAt(&unit, at).parent
+    }
+    false
+}
+
+/// Write the places that the loops between two blocks put off.
+fn irWriteSunk(
+    &unit irUnit,
+    &reloads irReloads,
+    &sunk irSunk,
+    &output irInstructions,
+    from u64,
+    to u64
+) void {
+    const goal = irReadBlock(&unit, to).loop
+    if irInsideLoop(&unit, goal, from) return
+    var i u64 = 0
+    while i < reloads.places.len() {
+        const kept = reloads.places.at(i)
+        i += 1
+        if kept.bit == 0 || kept.holder == 0 ||
+            !irWaitsFor(&unit, &sunk, from, kept.bit - 1) ||
+            irWaitsFor(&unit, &sunk, goal, kept.bit - 1) continue
+        discard output.add(irInstruction {
+            operation = .Store
+            real = kept.sample.real
+            width = kept.sample.width
+            frame = true
+            displacement = kept.sample.displacement
+            right = kept.holder
+        })
+    }
+}
+
+/// The block that writes them on one way out of a branch, or the target where there are none.
+fn irSunkBlock(
+    &unit irUnit,
+    &reloads irReloads,
+    &sunk irSunk,
+    &added wordTable,
+    from u64,
+    to u64
+) u64 {
+    var unused = irInstructions {}
+    irWriteSunk(&unit, &reloads, &sunk, &unused, from, to)
+    if unused.len() == 0 return to
+    var block = irReadBlock(&unit, to)
+    block.kept = false
+    const id = unit.blocks.add(block)
+    discard added.add(id)
+    discard added.add(to)
+    id
+}
+
+/// Put the writes on every way out of the loops, in blocks behind the ones that leave.
+fn irLeaveSunk(&unit irUnit, &reloads irReloads, &sunk irSunk) void {
+    var output = irInstructions {}
+    var order = newWordTable()
+    var added = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        discard order.add(id)
+        var block = irReadBlock(&unit, id)
+        const start = output.len()
+        added.clear()
+        var at = block.start
+        while at < block.end {
+            var item = irReadInstruction(&unit, at)
+            at += 1
+            if at == block.end && block.loop != 0 {
+                match item.operation {
+                    Jump: irWriteSunk(&unit, &reloads, &sunk, &output, block.loop, item.taken)
+                    Branch: {
+                        item.taken = irSunkBlock(&unit, &reloads, &sunk, &added, block.loop,
+                            item.taken)
+                        item.other = irSunkBlock(&unit, &reloads, &sunk, &added, block.loop,
+                            item.other)
+                    }
+                    _: {}
+                }
+            }
+            discard output.add(item)
+        }
+        block.start = start
+        block.end = output.len()
+        unit.blocks.set(id, block)
+        var k u64 = 0
+        while k < added.len() {
+            const between = added.at(k)
+            const target = added.at(k + 1)
+            k += 2
+            discard order.add(between)
+            var part = irReadBlock(&unit, between)
+            part.start = output.len()
+            irWriteSunk(&unit, &reloads, &sunk, &output, block.loop, target)
+            discard output.add(irInstruction { operation = .Jump taken = target })
+            part.end = output.len()
+            unit.blocks.set(between, part)
+        }
+    }
+    unit.order = order
+    unit.instructions = output
+    irArrange(&unit, false)
+}

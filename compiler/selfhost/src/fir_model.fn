@@ -63,6 +63,7 @@ enum firCallKind {
     CString
     SizeOf
     AlignOf
+    NeedsDrop
     OffsetOf
     PointerCast
     Syscall
@@ -569,8 +570,13 @@ struct firFunction {
     stableSymbol String = ""
     specializationHash u64 = 0
     provedChecks flagTable = newFlagTable()
+    // For a division whose operands are not negative, one more than the bits that they need.
+    // The table is empty where no division is known to have such operands.
+    naturalBits wordTable = newWordTable()
     // Whether no address that a caller lends stays behind after the call.
     settles bool = false
+    // Whether nothing in here can fail, so that no trace shows this function.
+    quiet bool = false
     // Pairs of an expression and the local that keeps its value across suspensions.
     heldTemporaries wordTable = newWordTable()
 }

@@ -985,8 +985,9 @@ static void *fdn_block_alloc(size_t size) {
     return malloc(size == 0 ? 1 : size);
 }
 
-/* realloc keeps the place in the line only while the block stays where it is. */
-static void *fdn_block_resize(void *value, size_t size) {
+/* realloc keeps the place in the line only while the block stays where it is. The way of the small
+   blocks has no use for what this keeps on the stack. */
+FDN_COLD_PATH static void *fdn_block_resize(void *value, size_t size) {
     void *moved = realloc(value, size);
 #if defined(__linux__)
     if (moved != NULL && size >= FDN_LARGE_BLOCK && (uintptr_t)moved % FDN_CACHE_LINE != 0) {
@@ -1273,43 +1274,73 @@ static inline size_t fdn_memory_capacity(size_t bin) {
 }
 
 #if defined(FDN_MEMORY_THREAD_CACHE)
+/* A released block says so in its second word. No value that a program stores there is the
+   complement of its own address, and if one is, the block is only looked up in the cache. */
 typedef struct fdn_memory_block {
-    struct fdn_memory_block *next;
-    const void *owner;
+    void *data;
+    uintptr_t mark;
 } fdn_memory_block;
 
-/* The room is zero until the thread has registered its cache. Blocks that found no room are
-   refused. When the thread asks for new ones after that, it could have used them, and the cache
-   grows by as much. */
+/* The released blocks of one class: the last one, which the next request takes without a detour,
+   and a stack of the others that grows towards its end. The lowest place of a stack in use holds
+   a null pointer, and a shelf without blocks has no last one. */
+typedef struct fdn_memory_shelf {
+    void *last;
+    void **top;
+    void **end;
+} fdn_memory_shelf;
+
+/* The room is what the shelves of the thread may still add to their length, in bytes of blocks,
+   and zero until the thread has registered its cache. Blocks that found no room are refused.
+   When the thread asks for new ones after that, it could have used them, and the cache grows by
+   as much. The code of a program reaches the shelves and the first two counts by their place. */
 typedef struct fdn_memory_cache {
+    fdn_memory_shelf shelves[FDN_MEMORY_CLASSES];
     fdn_memory_counts counts;
     size_t room;
     size_t limit;
     size_t refused;
     bool registered;
-    fdn_memory_block *bins[FDN_MEMORY_CLASSES];
+    /* The first place of each shelf, and how many it has memory for. */
+    void **bases[FDN_MEMORY_CLASSES];
+    size_t places[FDN_MEMORY_CLASSES];
 } fdn_memory_cache;
 
+_Static_assert(sizeof(fdn_memory_shelf) == 3U * sizeof(void *) &&
+                   offsetof(fdn_memory_cache, counts) ==
+                       FDN_MEMORY_CLASSES * sizeof(fdn_memory_shelf) &&
+                   offsetof(fdn_memory_counts, released) == sizeof(void *),
+               "the compiler knows the layout of the cache");
+
 /* Every cached block came from malloc, so another runtime or thread may free it. */
-static _Thread_local FDN_RUNTIME_TLS_MODEL fdn_memory_cache fdn_cached_memory;
+extern FDN_FRAME_SLOT_VISIBILITY _Thread_local FDN_RUNTIME_TLS_MODEL
+    fdn_memory_cache fdn_cached_memory;
+_Thread_local FDN_RUNTIME_TLS_MODEL fdn_memory_cache fdn_cached_memory;
 static pthread_once_t fdn_memory_cache_once = PTHREAD_ONCE_INIT;
 static pthread_key_t fdn_memory_cache_key;
 static bool fdn_memory_cache_available;
+
+static inline uintptr_t fdn_memory_mark(const void *value) { return ~(uintptr_t)value; }
 
 static void fdn_memory_cache_destroy(void *context) {
     fdn_memory_cache *cache = context;
     fdn_memory_counts_leave(&cache->counts);
     cache->registered = false;
     cache->room = 0;
-    for (size_t index = 0; index < FDN_MEMORY_CLASSES; ++index) {
-        fdn_memory_block *block = cache->bins[index];
-        cache->bins[index] = NULL;
+    for (size_t bin = 0; bin < FDN_MEMORY_CLASSES; ++bin) {
+        void **base = cache->bases[bin];
+        void **top = cache->shelves[bin].top;
+        fdn_memory_block *block = cache->shelves[bin].last;
+        cache->shelves[bin] = (fdn_memory_shelf){0};
+        cache->bases[bin] = NULL;
+        cache->places[bin] = 0;
         while (block != NULL) {
-            fdn_memory_block *next = block->next;
-            block->owner = NULL;
+            fdn_memory_block *next = *--top;
+            block->mark = 0;
             free(block);
             block = next;
         }
+        free(base);
     }
 }
 
@@ -1334,54 +1365,89 @@ FDN_COLD_PATH static bool fdn_memory_cache_register(void) {
     return true;
 }
 
-static inline void fdn_memory_cache_block(fdn_memory_cache *cache, size_t bin,
-                                          fdn_memory_block *block) {
-    block->next = cache->bins[bin];
-    block->owner = cache;
-    cache->bins[bin] = block;
-    cache->room -= fdn_memory_capacity(bin);
+/* Make a full shelf up to twice as long, as far as there is room. */
+FDN_COLD_PATH static bool fdn_memory_shelf_grow(fdn_memory_cache *cache, size_t bin) {
+    enum { FDN_FIRST_PLACES = 16 };
+    fdn_memory_shelf *shelf = &cache->shelves[bin];
+    void **base = cache->bases[bin];
+    const size_t held = base == NULL ? 0 : (size_t)(shelf->top - base);
+    const size_t most = cache->room / fdn_memory_capacity(bin);
+    size_t more = held < FDN_FIRST_PLACES ? (size_t)FDN_FIRST_PLACES : held;
+    if (more > most) more = most;
+    if (more == 0) return false;
+    if (held + more > cache->places[bin]) {
+        void **moved = realloc(base, (held + more) * sizeof(*moved));
+        if (moved == NULL) return false;
+        base = moved;
+        cache->bases[bin] = base;
+        cache->places[bin] = held + more;
+        shelf->top = base + held;
+    }
+    shelf->end = base + held + more;
+    cache->room -= more * fdn_memory_capacity(bin);
+    return true;
 }
 
-static inline void fdn_memory_take_block(fdn_memory_cache *cache, size_t bin,
-                                         fdn_memory_block *block) {
-    fdn_memory_block *next = block->next;
-    /* The next allocation has to read this block, which can be far away. */
-    __builtin_prefetch(next, 1);
-    cache->bins[bin] = next;
-    cache->room += fdn_memory_capacity(bin);
-    block->owner = NULL;
+/* Take the empty places of the other shelves back, and return what they stood for. */
+static size_t fdn_memory_shelves_trim(fdn_memory_cache *cache, size_t wanted) {
+    size_t bytes = 0;
+    for (size_t bin = 0; bin < FDN_MEMORY_CLASSES; ++bin) {
+        fdn_memory_shelf *shelf = &cache->shelves[bin];
+        if (bin == wanted) continue;
+        bytes += (size_t)(shelf->end - shelf->top) * fdn_memory_capacity(bin);
+        shelf->end = shelf->top;
+    }
+    cache->room += bytes;
+    return bytes;
+}
+
+/* Put a block on a shelf that has a place for it. */
+static inline void fdn_memory_shelve(fdn_memory_shelf *shelf, fdn_memory_block *block) {
+    void **top = shelf->top;
+    block->mark = fdn_memory_mark(block);
+    *top = shelf->last;
+    shelf->last = block;
+    shelf->top = top + 1;
+}
+
+/* Let the last block of a shelf go to the program. */
+static inline void fdn_memory_unshelve(fdn_memory_shelf *shelf, fdn_memory_block *block) {
+    void **top = shelf->top - 1;
+    shelf->last = *top;
+    shelf->top = top;
+    block->mark = 0;
 }
 
 /* A block of the cache, or null. */
 static FDN_ALWAYS_INLINE void *fdn_memory_take(size_t bin) {
     fdn_memory_cache *cache = &fdn_cached_memory;
-    fdn_memory_block *block = cache->bins[bin];
+    fdn_memory_block *block = cache->shelves[bin].last;
     if (!FDN_LIKELY(block != NULL)) return NULL;
     const size_t allocated = atomic_load_explicit(&cache->counts.allocated, memory_order_relaxed);
     atomic_store_explicit(&cache->counts.allocated, allocated + 1, memory_order_relaxed);
-    fdn_memory_take_block(cache, bin, block);
+    fdn_memory_unshelve(&cache->shelves[bin], block);
     return block;
 }
 
 FDN_COLD_PATH static bool fdn_memory_cached(size_t bin, const void *value) {
-    const fdn_memory_block *block = fdn_cached_memory.bins[bin];
-    for (; block != NULL; block = block->next) {
-        if (block == value) return true;
-    }
-    return false;
+    void **place = fdn_cached_memory.shelves[bin].top;
+    const void *block = fdn_cached_memory.shelves[bin].last;
+    while (block != NULL && block != value) block = *--place;
+    return block != NULL;
 }
 
-/* Double releases, a full cache, blocks that the thread did not take from its cache and the first
+/* Double releases, a full shelf, blocks that the thread did not take from its cache and the first
    release of a thread. */
 FDN_COLD_PATH static void fdn_memory_put_slow(void *value, size_t bin) {
     fdn_memory_block *block = value;
-    if (block->owner == &fdn_cached_memory && fdn_memory_cached(bin, value)) {
+    fdn_memory_shelf *shelf = &fdn_cached_memory.shelves[bin];
+    if (block->mark == fdn_memory_mark(value) && fdn_memory_cached(bin, value)) {
         fdn_panic_cstr("memory released twice");
     }
     if (fdn_memory_cache_register()) {
-        if (fdn_cached_memory.room >= fdn_memory_capacity(bin)) {
+        if (shelf->top != shelf->end || fdn_memory_shelf_grow(&fdn_cached_memory, bin)) {
             if (!fdn_record_deallocation()) fdn_panic_cstr("allocation counter underflow");
-            fdn_memory_cache_block(&fdn_cached_memory, bin, block);
+            fdn_memory_shelve(shelf, block);
             return;
         }
         if (fdn_cached_memory.refused < FDN_MEMORY_ROOM_LIMIT) {
@@ -1394,27 +1460,39 @@ FDN_COLD_PATH static void fdn_memory_put_slow(void *value, size_t bin) {
 static FDN_ALWAYS_INLINE void fdn_memory_put(void *value, size_t bin) {
     fdn_memory_block *block = value;
     fdn_memory_cache *cache = &fdn_cached_memory;
+    fdn_memory_shelf *shelf = &cache->shelves[bin];
     const size_t released = atomic_load_explicit(&cache->counts.released, memory_order_relaxed);
-    if (FDN_LIKELY(block->owner != cache && cache->room >= fdn_memory_capacity(bin) &&
+    if (FDN_LIKELY(block->mark != fdn_memory_mark(value) && shelf->top != shelf->end &&
                    released !=
                        atomic_load_explicit(&cache->counts.allocated, memory_order_relaxed))) {
         /* Whoever reads this count has to see the allocation too. */
         atomic_store_explicit(&cache->counts.released, released + 1, memory_order_release);
-        fdn_memory_cache_block(cache, bin, block);
+        fdn_memory_shelve(shelf, block);
         return;
     }
     fdn_memory_put_slow(value, bin);
 }
+#elif !defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
+/* The code of a program looks here first, and finds nothing. */
+struct fdn_memory_shelves {
+    void *places[3 * FDN_MEMORY_CLASSES];
+    size_t counts[2];
+};
+extern FDN_FRAME_SLOT_VISIBILITY _Thread_local FDN_RUNTIME_TLS_MODEL
+    struct fdn_memory_shelves fdn_cached_memory;
+_Thread_local FDN_RUNTIME_TLS_MODEL struct fdn_memory_shelves fdn_cached_memory;
 #endif
 
 FDN_COLD_PATH static int32_t fdn_memory_allocate_slow(size_t size, void **result) {
     if (size <= FDN_MEMORY_LARGEST) {
-        size = fdn_memory_capacity(fdn_memory_class(size));
+        const size_t bin = fdn_memory_class(size);
+        size = fdn_memory_capacity(bin);
 #if defined(FDN_MEMORY_THREAD_CACHE)
         if (fdn_cached_memory.refused != 0) {
+            const size_t found = fdn_memory_shelves_trim(&fdn_cached_memory, bin);
             const size_t left = FDN_MEMORY_ROOM_LIMIT - fdn_cached_memory.limit;
-            const size_t more =
-                fdn_cached_memory.refused < left ? fdn_cached_memory.refused : left;
+            size_t more = fdn_cached_memory.refused > found ? fdn_cached_memory.refused - found : 0;
+            if (more > left) more = left;
             fdn_cached_memory.limit += more;
             fdn_cached_memory.room += more;
             fdn_cached_memory.refused = 0;
@@ -1518,20 +1596,31 @@ void foundation_runtime_memory_give(void *value, size_t bin) {
 /* Trade a small block for a cached one. Like realloc, this neither adds nor
  * removes an allocation, so the counters stay as they are. */
 static FDN_ALWAYS_INLINE void *fdn_memory_exchange(void *value, size_t previous, size_t size) {
-    const size_t source = fdn_memory_class(size);
-    const size_t target = fdn_memory_class(previous);
-    fdn_memory_block *replacement = fdn_cached_memory.bins[source];
+    fdn_memory_shelf *source = &fdn_cached_memory.shelves[fdn_memory_class(size)];
+    fdn_memory_shelf *target = &fdn_cached_memory.shelves[fdn_memory_class(previous)];
+    fdn_memory_block *replacement = source->last;
     fdn_memory_block *block = value;
-    if (replacement == NULL || block->owner == &fdn_cached_memory ||
-        fdn_cached_memory.room < fdn_memory_capacity(target)) {
+    if (replacement == NULL || block->mark == fdn_memory_mark(value) ||
+        target->top == target->end) {
         return NULL;
     }
-    fdn_memory_take_block(&fdn_cached_memory, source, replacement);
+    fdn_memory_unshelve(source, replacement);
     size_t length = previous < size ? previous : size;
+    if (FDN_LIKELY(length <= FDN_MEMORY_SMALLEST + FDN_MEMORY_STEP)) {
+        /* Both blocks have at least the bytes of the class of the length, and copying them all
+           takes less than a call. */
+        memcpy(replacement, value, FDN_MEMORY_SMALLEST);
+        if (length > FDN_MEMORY_SMALLEST) {
+            memcpy((uint8_t *)replacement + FDN_MEMORY_SMALLEST,
+                   (const uint8_t *)value + FDN_MEMORY_SMALLEST, FDN_MEMORY_STEP);
+        }
+        fdn_memory_shelve(target, block);
+        return replacement;
+    }
     /* A known upper bound makes GCC copy with REP MOVS, which starts slowly. */
     __asm__("" : "+r"(length));
     memcpy(replacement, value, length);
-    fdn_memory_cache_block(&fdn_cached_memory, target, block);
+    fdn_memory_shelve(target, block);
     return replacement;
 }
 #endif
@@ -1559,6 +1648,149 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
     fdn_memory_release(value, previous);
     return replacement;
 }
+
+/* The system hands out new pages with zeros in them. Blocks from this size on often consist of
+   such pages, and copies of this size stay in the closest cache. */
+enum { FDN_ZEROED_BLOCK = 65536, FDN_FILL_STEP = 16384 };
+
+/* The reads are volatile because bytes between two fields hold no value. */
+static bool fdn_memory_zero(const void *value, size_t size) {
+    const volatile uint8_t *bytes = value;
+    for (size_t index = 0; index < size; ++index) {
+        if (bytes[index] != 0) return false;
+    }
+    return true;
+}
+
+void *foundation_runtime_memory_fill(const void *value, size_t size, size_t count) {
+    if (size != 0 && count > SIZE_MAX / size) return NULL;
+    const size_t length = size * count;
+    const bool zero = fdn_memory_zero(value, size);
+#if !defined(FOUNDATION_FREESTANDING)
+    if (zero && length >= FDN_ZEROED_BLOCK) {
+        void *zeroed = calloc(1, length);
+        return zeroed != NULL && fdn_record_allocation() ? zeroed : NULL;
+    }
+#endif
+    uint8_t *block = foundation_runtime_memory_allocate(length);
+    if (block == NULL || length == 0) return block;
+    if (zero || size == 1) {
+        memset(block, *(const uint8_t *)value, length);
+        return block;
+    }
+    memcpy(block, value, size);
+    size_t filled = size;
+    while (filled < length) {
+        size_t more = filled < length - filled ? filled : length - filled;
+        /* The copies start at the first value, so only whole values can limit a step. */
+        if (size <= FDN_FILL_STEP && more > FDN_FILL_STEP) more = FDN_FILL_STEP / size * size;
+        memcpy(block + filled, block, more);
+        filled += more;
+    }
+    return block;
+}
+
+#if !defined(FOUNDATION_FREESTANDING)
+/* A block adds up without a check for each number: none of them needs more than 53 bits, so the
+   sum of a block stays far from the end of the type. */
+enum { FDN_SUM_BLOCK = 512, FDN_SUM_STEP = 16, FDN_SUM_BITS = 53 };
+
+typedef struct fdn_sum_part {
+    uint64_t total;
+    uint64_t seen;
+} fdn_sum_part;
+
+/* The bias moves the numbers that fit with a sign to those that fit without one. */
+static FDN_ALWAYS_INLINE fdn_sum_part fdn_sum_plain(const uint64_t *items, size_t count,
+                                                    uint64_t bias) {
+    fdn_sum_part part = {0, 0};
+    for (size_t index = 0; index < count; index += 1U) {
+        part.total += items[index];
+        part.seen |= items[index] + bias;
+    }
+    return part;
+}
+
+#if defined(FDN_UTF8_AVX2)
+__attribute__((target("avx2")))
+static fdn_sum_part fdn_sum_wide(const uint64_t *items, size_t count, uint64_t bias) {
+    const __m256i offset = _mm256_set1_epi64x((long long)bias);
+    __m256i total[4] = {_mm256_setzero_si256(), _mm256_setzero_si256(), _mm256_setzero_si256(),
+                        _mm256_setzero_si256()};
+    __m256i seen = _mm256_setzero_si256();
+    for (size_t index = 0; index < count; index += FDN_SUM_STEP) {
+        const __m256i *place = (const __m256i *)(const void *)(items + index);
+        const __m256i first = _mm256_loadu_si256(place);
+        const __m256i second = _mm256_loadu_si256(place + 1);
+        const __m256i third = _mm256_loadu_si256(place + 2);
+        const __m256i fourth = _mm256_loadu_si256(place + 3);
+        total[0] = _mm256_add_epi64(total[0], first);
+        total[1] = _mm256_add_epi64(total[1], second);
+        total[2] = _mm256_add_epi64(total[2], third);
+        total[3] = _mm256_add_epi64(total[3], fourth);
+        const __m256i lower = _mm256_or_si256(_mm256_add_epi64(first, offset),
+                                              _mm256_add_epi64(second, offset));
+        const __m256i upper = _mm256_or_si256(_mm256_add_epi64(third, offset),
+                                              _mm256_add_epi64(fourth, offset));
+        seen = _mm256_or_si256(seen, _mm256_or_si256(lower, upper));
+    }
+    uint64_t lanes[4];
+    fdn_sum_part part = {0, 0};
+    const __m256i sum = _mm256_add_epi64(_mm256_add_epi64(total[0], total[1]),
+                                         _mm256_add_epi64(total[2], total[3]));
+    _mm256_storeu_si256((__m256i *)(void *)lanes, sum);
+    for (size_t lane = 0; lane < 4U; lane += 1U) part.total += lanes[lane];
+    _mm256_storeu_si256((__m256i *)(void *)lanes, seen);
+    for (size_t lane = 0; lane < 4U; lane += 1U) part.seen |= lanes[lane];
+    return part;
+}
+#endif
+
+/* Add the numbers from one position on to a sum, as long as no step can overflow. The limit is
+   signed: one below zero adds nothing. Return the position of the first number that is left. */
+static FDN_ALWAYS_INLINE size_t fdn_sum_items(const uint64_t *items, size_t count, size_t from,
+                                              size_t limit, uint64_t *sum, bool is_signed) {
+    const size_t end = limit < count ? limit : count;
+    const uint64_t bias = is_signed ? UINT64_C(1) << (FDN_SUM_BITS - 1) : 0;
+    /* What the sum has to keep free at both ends for one block. */
+    const uint64_t margin = UINT64_C(1) << 62U;
+    if ((int64_t)limit < 0) return from;
+#if defined(FDN_UTF8_AVX2)
+    const bool wide = fdn_utf8_has_avx2();
+#endif
+    while (from < end && end - from >= FDN_SUM_STEP) {
+        const size_t left = end - from;
+        const size_t size =
+            left < FDN_SUM_BLOCK ? left & ~(size_t)(FDN_SUM_STEP - 1) : (size_t)FDN_SUM_BLOCK;
+        const uint64_t held = is_signed ? *sum + margin : *sum;
+        if (held >= margin * 2U) break;
+#if defined(FDN_UTF8_AVX2)
+        const fdn_sum_part part = wide ? fdn_sum_wide(items + from, size, bias)
+                                       : fdn_sum_plain(items + from, size, bias);
+#else
+        const fdn_sum_part part = fdn_sum_plain(items + from, size, bias);
+#endif
+        if (part.seen >> FDN_SUM_BITS != 0) break;
+        *sum += part.total;
+        from += size;
+    }
+    return from;
+}
+
+size_t fdn_abi_sum_i64(const int64_t *items, size_t count, size_t from, size_t limit,
+                       int64_t *sum) {
+    uint64_t total = (uint64_t)*sum;
+    const size_t next =
+        fdn_sum_items((const uint64_t *)(const void *)items, count, from, limit, &total, true);
+    *sum = (int64_t)total;
+    return next;
+}
+
+size_t fdn_abi_sum_u64(const uint64_t *items, size_t count, size_t from, size_t limit,
+                       uint64_t *sum) {
+    return fdn_sum_items(items, count, from, limit, sum, false);
+}
+#endif
 
 /* SipHash with one round for each word and three to finish. */
 typedef struct fdn_hash_state {
@@ -1665,10 +1897,55 @@ void foundation_runtime_hash_seed(uint64_t *first, uint64_t *second) {
 }
 #endif
 
+/* Hide the number with a secret word, multiply it by an odd factor and join both halves of the
+   product. Which numbers meet depends on the secret. The upper half of the result is the better
+   one. The compiler does the same steps in place. */
 uint64_t foundation_runtime_hash_word(uint64_t value, uint64_t first, uint64_t second) {
-    fdn_hash_state state = fdn_hash_open(first, second);
-    fdn_hash_take(&state, value);
-    return fdn_hash_close(&state);
+    const uint64_t hidden = value ^ first;
+#if defined(__SIZEOF_INT128__)
+    __extension__ typedef unsigned __int128 fdn_wide_word;
+    const fdn_wide_word product = (fdn_wide_word)hidden * second;
+    return (uint64_t)product ^ (uint64_t)(product >> 64U);
+#else
+    const uint64_t half = UINT32_MAX;
+    const uint64_t low = (hidden & half) * (second & half);
+    const uint64_t left = (hidden >> 32U) * (second & half) + (low >> 32U);
+    const uint64_t right = (hidden & half) * (second >> 32U) + (left & half);
+    const uint64_t high = (hidden >> 32U) * (second >> 32U) + (left >> 32U) + (right >> 32U);
+    return ((right << 32U) | (low & half)) ^ high;
+#endif
+}
+
+uint64_t foundation_runtime_hash_number(int64_t value, uint64_t first, uint64_t second) {
+    return foundation_runtime_hash_word((uint64_t)value, first, second);
+}
+
+/* A bit for each of sixteen bytes that is the same as the lowest one of the word. They start at a
+   multiple of sixteen. The compiler does the same in place. */
+uint64_t foundation_runtime_same_bytes(const void *bytes, uint64_t byte) {
+#if !defined(FOUNDATION_FREESTANDING) && \
+    (defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC)))
+    const __m128i group = _mm_load_si128((const __m128i *)bytes);
+    const __m128i same = _mm_cmpeq_epi8(group, _mm_set1_epi8((char)(unsigned char)byte));
+    return (uint64_t)(unsigned)_mm_movemask_epi8(same);
+#else
+    const uint64_t low = UINT64_C(0x0101010101010101);
+    const uint64_t high = UINT64_C(0x8080808080808080);
+    const uint64_t spread = (byte & 255U) * low;
+    uint64_t mask = 0;
+    for (unsigned half = 0; half < 2U; half += 1U) {
+        uint64_t word = 0;
+        for (unsigned at = 0; at < 8U; at += 1U) {
+            word |= (uint64_t)((const unsigned char *)bytes)[half * 8U + at] << (8U * at);
+        }
+        /* The highest bit of a byte stays zero only where the byte is the same. */
+        const uint64_t other = word ^ spread;
+        const uint64_t differs = ((other & ~high) + ~high) | other;
+        const uint64_t same = (~differs & high) >> 7U;
+        mask |= ((same * UINT64_C(0x0102040810204080)) >> 56U) << (8U * half);
+    }
+    return mask;
+#endif
 }
 
 size_t fdn_total_allocations(void) {

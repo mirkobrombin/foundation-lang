@@ -196,8 +196,8 @@ fn irStoreValue(
     }
     const current = irLoad(&b, place, kind)
     const op = firUpdateOperator(item.operation)
-    const proved = firExpressionProved(&function, item.target)
-    const updated = irBinary(&b, op, kind, current, value, proved, span) else { return false }
+    const proof = irProofOf(&b, &function, item.target)
+    const updated = irBinary(&b, op, kind, current, value, proof, span) else { return false }
     irStore(&b, place, irWidth(kind), updated)
     true
 }
@@ -262,8 +262,8 @@ fn irAssign(
             }
             const op = firUpdateOperator(item.operation)
             const current = irValue { register = register }
-            const proved = firExpressionProved(&function, item.target)
-            const updated = irBinary(&b, op, kind, current, value, proved, span) else {
+            const proof = irProofOf(&b, &function, item.target)
+            const updated = irBinary(&b, op, kind, current, value, proof, span) else {
                 return false
             }
             b.move(register, updated)
@@ -717,6 +717,228 @@ fn irKeepBlock(&b irBuilder, id u64) void {
     b.unit.blocks.set(id, block)
 }
 
+/// Write a branch between two short ways inside of a loop without a jump where its numbers are
+/// small, and with its checks where they are not.
+fn irBranchOnce(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    branch firIfStatement
+) bool {
+    if b.loop == 0 || b.guarded || b.unchecked {
+        return irChoose(&b, &machine, &program, &function, branch, .None, .None)
+    }
+    const found = firTwoWaysOf(&function, branch, 64, true) else {
+        return irChoose(&b, &machine, &program, &function, branch, .None, .None)
+    }
+    var ways = found
+    if !irInRegisters(&b, &ways.inputs) || !irInRegisters(&b, &ways.outputs) {
+        return irChoose(&b, &machine, &program, &function, branch, .None, .None)
+    }
+    if ways.bits == 64 return irBothWays(&b, &machine, &program, &function, branch, &ways)
+    const weight = b.weight
+    const checked = b.reserve(weight / 64, true)
+    const done = b.reserve(weight, false)
+    var i u64 = 0
+    while i < ways.inputs.len() {
+        const next = b.reserve(weight, false)
+        const register = irNamedRegister(&b, ways.inputs.at(i))
+        irBranch(&b, irComparison {
+            condition = 0x86
+            wide = true
+            left = irValue { register = register }
+            right = irValue { literal = (irBit() << ways.bits) - 1 }
+        }, next, checked)
+        b.begin(next)
+        i += 1
+    }
+    b.unchecked = true
+    const written = irBothWays(&b, &machine, &program, &function, branch, &ways)
+    b.unchecked = false
+    if !written return false
+    b.jump(done)
+    b.begin(checked)
+    if !irChoose(&b, &machine, &program, &function, branch, .None, .None) return false
+    b.jump(done)
+    b.begin(done)
+    true
+}
+
+/// The register of a local, or zero if it lives somewhere else.
+fn irNamedRegister(&b irBuilder, local u64) u64 {
+    match b.binding(local) { Word(found): found.register _: 0 }
+}
+
+fn irInRegisters(&b irBuilder, &locals wordTable) bool {
+    var i u64 = 0
+    while i < locals.len() {
+        const register = irNamedRegister(&b, locals.at(i))
+        if register == 0 || b.unit.isReal(register) return false
+        i += 1
+    }
+    true
+}
+
+/// Compute both ways of a branch, one after the other from the same start, and take the results
+/// of the one that the condition asks for.
+fn irBothWays(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    branch firIfStatement,
+    &ways firTwoWays
+) bool {
+    // The condition keeps its checks.
+    const unchecked = replace b.unchecked with false
+    const test = irZeroTest(&b, &machine, &program, &function, branch.condition) else {
+        return false
+    }
+    b.unchecked = unchecked
+    // The first way works on copies, and the second one where the locals are.
+    var homes = irValues {}
+    var first = irValues {}
+    var i u64 = 0
+    while i < ways.outputs.len() {
+        const home = irValue { register = irNamedRegister(&b, ways.outputs.at(i)) }
+        const copy = b.define(irInstruction { operation = .Copy left = home.register })
+        discard homes.add(home)
+        discard first.add(irValue { register = copy.register })
+        i += 1
+    }
+    irRebind(&b, &ways.outputs, &first)
+    const written = irBlockBody(&b, &machine, &program, &function, branch.thenBlock, .None, .Nothing)
+    irRebind(&b, &ways.outputs, &homes)
+    if !written return false
+    match branch.elseBlock {
+        Some(other): {
+            if !irBlockBody(&b, &machine, &program, &function, other, .None, .Nothing) {
+                return false
+            }
+        }
+        None: {}
+    }
+    i = 0
+    while i < ways.outputs.len() {
+        const register = homes.at(i).register
+        b.emit(irInstruction {
+            operation = .Choose
+            condition = test.condition
+            target = register
+            left = first.at(i).register
+            right = register
+            index = test.left.register
+        })
+        i += 1
+    }
+    true
+}
+
+/// Let locals live in other registers for a while. Their names stay with the first ones.
+fn irRebind(&b irBuilder, &locals wordTable, &homes irValues) void {
+    var i u64 = 0
+    while i < locals.len() {
+        const at = b.base + locals.at(i)
+        const home = homes.at(i)
+        setArenaValue<irBinding>(&b.bindings, at, .Word(home))
+        i += 1
+    }
+}
+
+/// A condition as a word that is zero, or that is not.
+fn irZeroTest(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<irComparison> {
+    match firComparisonOf(&function, id) {
+        Some(item): {
+            const equal = match item.operation { Equal: true _: false }
+            const differs = match item.operation { NotEqual: true _: false }
+            const zero = firIsLiteral(&function, item.right, 0)
+            const kind = firExpressionTypeKind(&function, item.left)
+            if zero && (equal || differs) {
+                const found = irWord(&b, &machine, &program, &function, item.left) else {
+                    return .None
+                }
+                var word = found
+                if !irWide(kind) {
+                    // The upper half can hold anything.
+                    const short = irMaterialize(&b, word)
+                    word = b.define(irInstruction {
+                        operation = .Extend
+                        width = 4
+                        left = short.register
+                    })
+                }
+                return .Some(irComparison {
+                    condition = if equal { 0x84 } else { 0x85 }
+                    wide = true
+                    left = irMaterialize(&b, word)
+                    right = irValue {}
+                })
+            }
+        }
+        None: {}
+    }
+    const word = irWord(&b, &machine, &program, &function, id) else { return .None }
+    .Some(irComparison {
+        condition = 0x85
+        wide = true
+        left = irMaterialize(&b, word)
+        right = irValue {}
+    })
+}
+
+/// Let the runtime add the numbers that it can take in blocks before a loop adds the rest.
+fn irBlockSum(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    sum firBlockSum
+) bool {
+    const index = match b.binding(sum.index) { Word(found): found _: { return true } }
+    const total = match b.binding(sum.total) { Word(found): found _: { return true } }
+    if index.register == 0 || total.register == 0 return true
+    const found = irWord(&b, &machine, &program, &function, sum.limit) else { return false }
+    const limit = irMaterialize(&b, found)
+    const blocks = b.reserve(b.weight, false)
+    const rest = b.reserve(b.weight, false)
+    const distance = b.define(irInstruction {
+        operation = .Subtract
+        left = limit.register
+        right = index.register
+    })
+    irBranch(&b, irComparison {
+        condition = 0x83
+        wide = true
+        left = distance
+        right = irValue { literal = firBlockSumLeast() }
+    }, blocks, rest)
+    b.begin(blocks)
+    const sequence = irSequenceAt(&b, &machine, &program, &function, sum.sequence) else {
+        return false
+    }
+    const slot = b.claim(8)
+    irStore(&b, slot, 8, total)
+    var words = irValues {}
+    discard words.add(irAddress(&b, sequence.first))
+    discard words.add(sequence.count)
+    discard words.add(index)
+    discard words.add(limit)
+    discard words.add(irAddress(&b, slot))
+    const next = irRuntimeCall(&b, firBlockSumRoutine(sum.kind), &words, true)
+    b.move(total.register, irLoad(&b, slot, sum.kind))
+    b.move(index.register, next)
+    b.jump(rest)
+    b.begin(rest)
+    true
+}
+
 /// Test once before the loop and once at the end of every iteration.
 fn irLoop(
     &b irBuilder,
@@ -725,6 +947,10 @@ fn irLoop(
     &function firFunction,
     loop firWhileStatement
 ) bool {
+    match firBlockSumOf(&function, loop) {
+        Some(sum): { if !irBlockSum(&b, &machine, &program, &function, sum) return false }
+        None: {}
+    }
     const weight = b.weight
     const inner = if weight >= 16777216 { weight } else { weight * 8 }
     const before = b.reserve(weight, false)
@@ -957,7 +1183,7 @@ fn irStatement(
             var choice = item
             irWaitForOne(&b, &machine, &program, &function, &choice, span)
         }
-        IfValue(item): irChoose(&b, &machine, &program, &function, item, .None, .None)
+        IfValue(item): irBranchOnce(&b, &machine, &program, &function, item)
         WhileValue(item): irLoop(&b, &machine, &program, &function, item)
         ForValue(item): irFor(&b, &machine, &program, &function, item, span)
         BreakValue(item): {

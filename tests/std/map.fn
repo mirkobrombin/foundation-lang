@@ -1,0 +1,146 @@
+package main
+
+import std.array
+import std.format
+import std.map
+
+// Hashes that tell few keys apart, so that groups of the table fill up and searches go past them.
+fn everything(value i64, _ map.Seed) u64 { if value == value { 18446744069414584320 } else { 0 } }
+
+fn sixteenth(value i64, _ map.Seed) u64 {
+    const low = u64.From(value & 15) else { return 0 }
+    low << 32
+}
+
+fn same(left i64, right i64) bool { left == right }
+
+/// Compare a map with lists that answer by looking at all their entries.
+fn compare(&places map.Map<i64, i64>, span i64, rounds i64) void {
+    var keys = array.New<i64>()
+    var values = array.New<i64>()
+    var state i64 = 42
+    var i i64 = 0
+    while i < rounds {
+        state = (state * 1103515245 + 12345) & 2147483647
+        const key = (state >> 8) % span - span / 2
+        const turn = (state >> 4) % 7
+        var at usize = 0
+        while at < len(keys) && keys[at] != key { at += 1 }
+        const has = at < len(keys)
+        if turn < 3 {
+            const old = places.Set(key, i) else { -1 }
+            expect(old == if has { values[at] } else { -1 })
+            if has { values[at] = i } else {
+                keys.Push(key)
+                values.Push(i)
+            }
+        }
+        if turn >= 3 && turn < 5 {
+            const old = places.Remove(key) else { -1 }
+            expect(old == if has { values[at] } else { -1 })
+            if has {
+                // The last entry takes the place of the one that leaves.
+                const end = len(keys) - 1
+                const last = keys[end]
+                const value = values[end]
+                keys[at] = last
+                values[at] = value
+                discard keys.Pop()
+                discard values.Pop()
+            }
+        }
+        const found = places.Get(key, fn(value i64) i64 { value }) else { -1 }
+        const wanted = if turn < 3 { i } else {
+            if has && turn >= 5 { values[at] } else { -1 }
+        }
+        expect(found == wanted && places.Len() == len(keys))
+        i += 1
+    }
+    var at usize = 0
+    while at < len(keys) {
+        expect(places.Find(keys[at]).IsSome() && places[at] == values[at])
+        at += 1
+    }
+    places.Clear()
+    expect(places.IsEmpty() && !places.Has(1))
+    discard places.Set(1, 2)
+    expect(places.Has(1) && places.Len() == 1)
+}
+
+test "a map agrees with a list whatever the hash" {
+    var good = map.New<i64, i64>(map.Numbers())
+    compare(&good, 300, 4000)
+    var narrow = map.New<i64, i64>(map.Rule<i64>(sixteenth, same))
+    compare(&narrow, 200, 3000)
+    var none = map.New<i64, i64>(map.Rule<i64>(everything, same))
+    compare(&none, 60, 3000)
+}
+
+test "more keys than a group counts share one hash" {
+    var places = map.New<i64, i64>(map.Rule<i64>(everything, same))
+    var i i64 = 0
+    while i < 700 {
+        discard places.Set(i, i * 2)
+        i += 1
+    }
+    i = 0
+    while i < 700 {
+        if i % 3 != 0 {
+            const value = places.Remove(i) else { -1 }
+            expect(value == i * 2)
+        }
+        i += 1
+    }
+    i = 0
+    while i < 700 {
+        expect(places.Has(i) == (i % 3 == 0))
+        i += 1
+    }
+    expect(places.Len() == 234 && !places.Has(700))
+}
+
+test "numbers that follow each other in any step" {
+    for step in [i64.From(1), 8, 1000, 4096, 1099511627776, -7] {
+        var places = map.New<i64, i64>(map.Numbers())
+        var i i64 = 0
+        while i < 2000 {
+            discard places.Place(i * step, i)
+            i += 1
+        }
+        expect(places.Len() == 2000)
+        i = 0
+        while i < 2000 {
+            const at = places.Find(i * step) else { 5000 }
+            expect(places[at] == i)
+            i += 1
+        }
+        expect(!places.Has(2000 * step))
+    }
+}
+
+test "texts of every length are keys and values" {
+    var places = map.NewText<String>()
+    var text = ""
+    var i i64 = 0
+    while i < 40 {
+        discard places.Set("" + text, format.I64(i))
+        text += "k"
+        i += 1
+    }
+    expect(places.Len() == 40)
+    text = ""
+    i = 0
+    while i < 40 {
+        if i % 2 == 1 {
+            const value = places.Remove(text) else { "none" }
+            expect(value == format.I64(i))
+        }
+        text += "k"
+        i += 1
+    }
+    expect(places.Len() == 20 && places.Has("") && !places.Has("k") && places.Has("kk"))
+    const again = places.Set("kk", "other") else { "none" }
+    expect(again == "2")
+    const other = places.Get("kk", fn(value String) String { "" + value }) else { "none" }
+    expect(other == "other")
+}

@@ -1,0 +1,384 @@
+package foundation.compiler
+
+/// How many rounds of a loop one round of its composed form stands for.
+fn firComposedRounds() u64 { 64 }
+
+/// What a round does to a number: multiply, add and keep the rest by the modulus.
+struct firAffineStep {
+    factor u64
+    term u64
+    modulus u64
+}
+
+/// A loop that only counts and computes numbers of a chain, each from the one before.
+struct firChain {
+    counter u64
+    condition firBinaryExpression
+    // The assignments of the chain, and three words of the composed step for each.
+    updates wordTable
+    steps wordTable
+    // The statement that counts.
+    count u64 = 0
+    counted bool = false
+}
+
+/// Both factors and the modulus need at most 32 bits.
+fn firComposeSteps(first firAffineStep, second firAffineStep) firAffineStep {
+    firAffineStep {
+        factor = first.factor * second.factor % first.modulus
+        term = (first.term * second.factor % first.modulus + second.term) % first.modulus
+        modulus = first.modulus
+    }
+}
+
+/// Read an expression as a multiple of a local plus a number. Nothing in it may stop the program.
+fn firAffineOf(
+    &function firFunction,
+    &ranges firRanges,
+    id u64,
+    local u64,
+    modulus u64,
+    depth u64
+) Option<firAffineStep> {
+    if depth == 0 return .None
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    const item = match value {
+        Integer(number): {
+            if number.negative return .None
+            return .Some(firAffineStep {
+                factor = 0
+                term = number.magnitude % modulus
+                modulus = modulus
+            })
+        }
+        Local(found): {
+            if found.local != local || !monomorphU64Present(firPlainLocal(&function, id)) {
+                return .None
+            }
+            return .Some(firAffineStep { factor = 1 % modulus term = 0 modulus = modulus })
+        }
+        Binary(found): found
+        _: { return .None }
+    }
+    if !ranges.proved.at(id) return .None
+    const left = firAffineOf(&function, &ranges, item.left, local, modulus, depth - 1) else {
+        return .None
+    }
+    const right = firAffineOf(&function, &ranges, item.right, local, modulus, depth - 1) else {
+        return .None
+    }
+    match item.operation {
+        Add: .Some(firAffineStep {
+            factor = (left.factor + right.factor) % modulus
+            term = (left.term + right.term) % modulus
+            modulus = modulus
+        })
+        Subtract: .Some(firAffineStep {
+            factor = (left.factor + (modulus - right.factor)) % modulus
+            term = (left.term + (modulus - right.term)) % modulus
+            modulus = modulus
+        })
+        Multiply: {
+            if left.factor != 0 && right.factor != 0 return .None
+            .Some(firAffineStep {
+                factor = (left.factor * right.term % modulus +
+                    left.term * right.factor % modulus) % modulus
+                term = left.term * right.term % modulus
+                modulus = modulus
+            })
+        }
+        _: .None
+    }
+}
+
+fn firLiteralOf(&function firFunction, id u64) Option<u64> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Integer(item): if item.negative {.None } else {.Some(item.magnitude) }
+        _: .None
+    }
+}
+
+/// The step of `number = (number * factor + term) & mask`, or with a remainder in place of the
+/// mask, where the number lies below the modulus at the head of the loop.
+fn firChainStep(
+    &function firFunction,
+    &ranges firRanges,
+    &head firRangeState,
+    item firAssignmentStatement,
+    local u64
+) Option<firAffineStep> {
+    const largest u64 = 4294967296
+    const rest = firComparisonOf(&function, item.value) else { return .None }
+    const masks = match rest.operation { BitwiseAnd: true _: false }
+    if !masks && !match rest.operation { Remainder: true _: false } return .None
+    const literal = firLiteralOf(&function, rest.right) else { return .None }
+    if literal == 0 || literal >= largest return .None
+    const modulus = if masks { literal + 1 } else { literal }
+    if masks && !firPowerOfTwo(modulus) return .None
+    // The remainder of a negative number is no remainder of the sum.
+    if !masks && ranges.natural.at(item.value) == 0 return .None
+    const slot = ranges.code.slots.at(local)
+    if slot == 0 return .None
+    const held = head.at(slot - 1)
+    if held.low.negative || !firBoundBelow(held.high, firBoundOf(modulus)) return .None
+    const once = firAffineOf(&function, &ranges, rest.left, local, modulus, 6) else {
+        return .None
+    }
+    if once.factor < 2 return .None
+    var step = once
+    var rounds u64 = 1
+    while rounds < firComposedRounds() {
+        step = firComposeSteps(step, step)
+        rounds = rounds * 2
+    }
+    const sum = firBoundAdd(
+        firBoundMultiply(firBoundOf(modulus - 1), firBoundOf(step.factor)),
+        firBoundOf(step.term))
+    const limits = firRangeLimits(ranges.code.slotTypes.at(slot - 1))
+    if firBoundBelow(limits.high, sum) return .None
+    .Some(step)
+}
+
+fn firChainOf(
+    &function firFunction,
+    &ranges firRanges,
+    &head firRangeState,
+    loop firWhileStatement
+) Option<firChain> {
+    const condition = firComparisonOf(&function, loop.condition) else { return .None }
+    const counter = firPlainLocal(&function, condition.left) else { return .None }
+    var chain = firChain {
+        counter = counter
+        condition = condition
+        updates = newWordTable()
+        steps = newWordTable()
+    }
+    var written = newWordTable()
+    var body = cBlockAt(&function, loop.body)
+    if body.statements.len() < 2 || body.statements.len() > 5 || body.drops.len() != 0 {
+        return .None
+    }
+    var i u64 = 0
+    while i < body.statements.len() {
+        const statement = cU64At(&body.statements, i)
+        i += 1
+        const item = firPlainUpdate(&function, statement) else { return .None }
+        const local = firPlainLocal(&function, item.target) else { return .None }
+        if firWordsHold(&written, local) return .None
+        discard written.add(local)
+        if local == counter {
+            const amount = firLiteralOf(&function, item.value) else { return .None }
+            if amount == 0 || amount > 65536 || !ranges.proved.at(item.target) return .None
+            chain.count = statement
+            chain.counted = true
+            continue
+        }
+        if !firPlainStore(item.operation) return .None
+        const step = firChainStep(&function, &ranges, &head, item, local) else { return .None }
+        discard chain.updates.add(statement)
+        discard chain.steps.add(step.factor)
+        discard chain.steps.add(step.term)
+    }
+    if !chain.counted || chain.updates.len() == 0 return .None
+    match firPlainLocal(&function, condition.right) {
+        Some(limit): { if firWordsHold(&written, limit) return .None }
+        None: { if !monomorphU64Present(firLiteralOf(&function, condition.right)) return .None }
+    }
+    .Some(chain)
+}
+
+/// Add an expression whose operations cannot stop the program.
+fn firAddProved(
+    &function firFunction,
+    &ranges firRanges,
+    $value firExpressionValue,
+    like u64,
+    natural u64
+) u64 {
+    const span = firExpressionSpan(&function, like)
+    const type = cExpressionTypeAt(&function, like)
+    const id = addFirExpression(&function, $value, $type, span)
+    setFirExpressionProved(&function, id, true)
+    while ranges.natural.len() <= id { discard ranges.natural.add(0) }
+    ranges.natural.set(id, natural)
+    id
+}
+
+fn firAddNumber(&function firFunction, &ranges firRanges, value u64, like u64) u64 {
+    firAddProved(&function, &ranges, .Integer(firIntegerExpression {
+        magnitude = value
+        negative = false
+    }), like, 0)
+}
+
+fn firAddPair(
+    &function firFunction,
+    &ranges firRanges,
+    left u64,
+    operation firBinaryOperator,
+    right u64,
+    natural u64
+) u64 {
+    firAddProved(&function, &ranges, .Binary(firBinaryExpression {
+        left = left
+        operation = operation
+        right = right
+    }), left, natural)
+}
+
+fn firAddLocal(&function firFunction, &ranges firRanges, local u64, like u64) u64 {
+    firAddProved(&function, &ranges, .Local(firLocalExpression { local = local }), like, 0)
+}
+
+/// The condition that enough rounds are left, or nothing where the types cannot say it.
+fn firManyLeft(
+    &function firFunction,
+    &ranges firRanges,
+    &head firRangeState,
+    &chain firChain,
+    condition u64
+) Option<u64> {
+    const update = firPlainUpdate(&function, chain.count) else { return .None }
+    const amount = firLiteralOf(&function, update.value) else { return .None }
+    const distance = amount * (firComposedRounds() - 1)
+    const grows = match firUpdateOperator(update.operation) {
+        Add: true
+        Subtract: false
+        _: { return .None }
+    }
+    const operation = chain.condition.operation
+    const fitting = match operation {
+        Less: grows
+        LessEqual: grows
+        Greater: !grows
+        GreaterEqual: !grows
+        _: false
+    }
+    const slot = ranges.code.slots.at(chain.counter)
+    if !fitting || slot == 0 return .None
+    const limits = firRangeLimits(ranges.code.slotTypes.at(slot - 1))
+    const place = chain.condition.left
+    var left = place
+    var right = chain.condition.right
+    match firLiteralOf(&function, right) {
+        Some(value): {
+            // The number moves, so the counter stays as it is.
+            if grows {
+                if value <= distance return .None
+                right = firAddNumber(&function, &ranges, value - distance, place)
+            } else {
+                if firBoundBelow(limits.high, firBoundAdd(firBoundOf(value), firBoundOf(distance))) {
+                    return .None
+                }
+                right = firAddNumber(&function, &ranges, value + distance, place)
+            }
+            left = firAddLocal(&function, &ranges, chain.counter, place)
+        }
+        None: {
+            const held = head.at(slot - 1)
+            const far = if grows { firBoundAdd(held.high, firBoundOf(distance)) } else {
+                firBoundAdd(held.low, firBoundNegate(firBoundOf(distance)))
+            }
+            if firBoundBelow(limits.high, far) || firBoundBelow(far, limits.low) return .None
+            const limit = firPlainLocal(&function, right) else { return .None }
+            const counter = firAddLocal(&function, &ranges, chain.counter, place)
+            const ahead = firAddNumber(&function, &ranges, distance, place)
+            left = firAddPair(&function, &ranges, counter,
+                firUpdateOperator(update.operation), ahead, 0)
+            right = firAddLocal(&function, &ranges, limit, chain.condition.right)
+        }
+    }
+    .Some(firAddProved(&function, &ranges, .Binary(firBinaryExpression {
+        left = left
+        operation = operation
+        right = right
+    }), condition, 0))
+}
+
+/// Put a loop in front of another that does the work of many rounds in one. The numbers of such
+/// a chain wait for each other, so this is the only way to compute them faster.
+fn firComposeLoop(
+    &function firFunction,
+    &ranges firRanges,
+    &head firRangeState,
+    id u64
+) void {
+    const firStatement { value span } = cStatementAt(&function, id)
+    const loop = match value { WhileValue(item): item _: { return } }
+    const found = firChainOf(&function, &ranges, &head, loop) else { return }
+    var chain = found
+    const condition = firManyLeft(&function, &ranges, &head, &chain, loop.condition) else {
+        return
+    }
+    var statements = newWordTable()
+    var i u64 = 0
+    while i < chain.updates.len() {
+        const item = firPlainUpdate(&function, chain.updates.at(i)) else { return }
+        const rest = firComparisonOf(&function, item.value) else { return }
+        const local = firPlainLocal(&function, item.target) else { return }
+        const literal = firLiteralOf(&function, rest.right) else { return }
+        const target = firAddLocal(&function, &ranges, local, item.target)
+        const read = firAddLocal(&function, &ranges, local, item.target)
+        const factor = firAddNumber(&function, &ranges, chain.steps.at(i * 2), item.target)
+        const product = firAddPair(&function, &ranges, read, .Multiply, factor, 0)
+        const term = firAddNumber(&function, &ranges, chain.steps.at(i * 2 + 1), item.target)
+        const sum = firAddPair(&function, &ranges, product, .Add, term, 0)
+        const divisor = firAddNumber(&function, &ranges, literal, item.target)
+        const result = firAddPair(&function, &ranges, sum, rest.operation, divisor, 65)
+        discard statements.add(addFirStatement(&function, .Assignment(firAssignmentStatement {
+            target = target
+            operation = item.operation
+            value = result
+        }), span))
+        i += 1
+    }
+    const update = firPlainUpdate(&function, chain.count) else { return }
+    const amount = firLiteralOf(&function, update.value) else { return }
+    const target = firAddLocal(&function, &ranges, chain.counter, update.target)
+    const step = firAddNumber(&function, &ranges, amount * firComposedRounds(), update.value)
+    discard statements.add(addFirStatement(&function, .Assignment(firAssignmentStatement {
+        target = target
+        operation = update.operation
+        value = step
+    }), span))
+    const body = function.blocks.add(firBlock {
+        statements = statements
+        drops = newWordTable()
+    })
+    var both = newWordTable()
+    discard both.add(addFirStatement(&function, .WhileValue(firWhileStatement {
+        condition = condition
+        body = body
+    }), span))
+    discard both.add(addFirStatement(&function, .WhileValue(loop), span))
+    const block = function.blocks.add(firBlock {
+        statements = both
+        drops = newWordTable()
+    })
+    const taken = function.statements.take(id) else { panic("FIR statement slot is empty") }
+    var statement = taken
+    statement.value = .ScopedBlock(block)
+    function.statements.restore(id, $statement)
+}
+
+/// Compose the loops that the analysis has followed to their end.
+fn firComposeLoops(&function firFunction, &ranges firRanges) void {
+    var i u64 = 0
+    while i < ranges.heads.len() {
+        const id = ranges.heads.at(i)
+        const size = ranges.code.slotTypes.len() * 4
+        var head = firRangeState {}
+        var k u64 = 0
+        while k < size {
+            discard head.words.add(ranges.heads.at(i + 1 + k))
+            k += 1
+        }
+        i += size + 1
+        firComposeLoop(&function, &ranges, &head, id)
+    }
+}

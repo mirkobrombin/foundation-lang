@@ -4,6 +4,9 @@ extern c fn seedNative(&first u64, &second u64) void as foundation_runtime_hash_
 extern c fn hashTextNative(value String, first u64, second u64) u64 as foundation_runtime_hash_text
 extern c fn wordNative(value String) u64 as foundation_runtime_text_word
 extern c fn hashWordNative(value u64, first u64, second u64) u64 as foundation_runtime_hash_word
+extern c fn hashNumberNative(value i64, first u64, second u64) u64 as foundation_runtime_hash_number
+
+extern c fn sameBytesNative(bytes *const void, byte u64) u64 as foundation_runtime_same_bytes
 
 fn newSeed() Seed {
     var first u64 = 0
@@ -11,6 +14,13 @@ fn newSeed() Seed {
     // SAFETY: lifetime: the runtime writes both words before it returns.
     unsafe { seedNative(&first, &second) }
     Seed { first = first second = second }
+}
+
+// What the hash of a number multiplies by. Of many millions of odd numbers it gives the fewest
+// equal tags in a group of the table, for keys that follow each other in any step that programs
+// often use. The secret word of the seed hides the number before.
+fn spread() u64 {
+    10498075355594880537
 }
 
 // The hash of a text. Use it to write the rule of a key that holds one.
@@ -22,14 +32,13 @@ fn HashText(value String, seed Seed) u64 {
 // The hash of a number. For a key with more parts, hash the hash of one part mixed with the next.
 fn HashWord(value u64, seed Seed) u64 {
     // SAFETY: abi: the runtime takes three plain words.
-    unsafe { return hashWordNative(value, seed.first, seed.second) }
+    unsafe { return hashWordNative(value, seed.first, spread()) }
 }
 
 // The hash of a number with a sign.
 fn HashNumber(value i64, seed Seed) u64 {
-    const below = value < 0
-    const word = u64.From(if below { -(value + 1) } else { value }) else { return 0 }
-    HashWord(if below { word | 9223372036854775808 } else { word }, seed)
+    // SAFETY: abi: the runtime takes three plain words.
+    unsafe { return hashNumberNative(value, seed.first, spread()) }
 }
 
 // A rule from the hash of a key and the test for equal keys.
@@ -59,6 +68,13 @@ fn Numbers() Keys<i64> {
 fn textWord(value String) u64 {
     // SAFETY: lifetime: the runtime reads the text during the call only.
     unsafe { return wordNative(value) }
+}
+
+// The slots of a group that hold a tag, a bit for each. A block starts at a multiple of sixteen
+// bytes, and so does every group.
+fn sameTags(tags *u8, tag u64) u64 {
+    // SAFETY: abi: the runtime reads the sixteen bytes of the group during the call only.
+    unsafe { return sameBytesNative(pointerCast<*const void>(tags), tag) }
 }
 
 fn sameText(left String, right String) bool {

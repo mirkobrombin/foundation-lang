@@ -1,0 +1,114 @@
+package main
+
+import std.array
+import std.bits
+import std.format
+
+// Values that several names stand for, bits that a reader does not look at, and lengths that only
+// a check reads.
+
+fn ends(value u64) u64 {
+    const low = u64.From(bits.TrailingZeros(value))
+    const high = u64.From(bits.LeadingZeros(value))
+    low * 100 + high
+}
+
+fn endsAgain(value u64, times u64) u64 {
+    var sum u64 = 0
+    var left = times
+    while left > 0 {
+        const high = u64.From(bits.LeadingZeros(value + left))
+        const low = u64.From(bits.TrailingZeros(value + left))
+        const again = u64.From(bits.LeadingZeros(value + left))
+        sum += high * 10000 + low * 100 + again
+        left -= 1
+    }
+    sum
+}
+
+fn byteOf(value u64) u8 {
+    const byte = u8.From(value) else { return 0 }
+    byte
+}
+
+fn masked(&cells [8]u8, value u64) u64 {
+    cells[0] = byteOf(value & 255)
+    cells[1] = byteOf(value & 127)
+    cells[2] = byteOf(value & 4095 & 255)
+    cells[3] = byteOf((value >> 8) & 254)
+    const wide = (value & 4294967295) << 32
+    const narrow = (value & 65535) << 32
+    wide ^ narrow ^ ((value & 1023) & 255)
+}
+
+fn parted(numbers [u64], limit u64) u64 {
+    var held u64 = 7
+    var sum u64 = 0
+    var i usize = 0
+    while i < len(numbers) {
+        const before = held
+        held = numbers[i]
+        if held > limit {
+            held = held - limit
+            sum = sum * 3 % 1000003 + held
+        } else {
+            held = held + before % 11
+            sum = sum * 5 % 1000003 + held
+        }
+        const after = held
+        held = after ^ before
+        sum = (sum + after * 2 + held) % 1000003
+        i += 1
+    }
+    sum * 100 + held % 100
+}
+
+struct Shelf {
+    first array.Array<u64>
+    second array.Array<u64>
+}
+
+fn swapped(&shelf Shelf, at usize, other usize) u64 {
+    const kept = shelf.first[at]
+    shelf.first[at] = shelf.second[other]
+    shelf.second[other] = kept
+    if at < len(shelf.second) && other < len(shelf.first) { shelf.second[at] = shelf.first[other] + 1 }
+    if at < len(shelf.second) { return shelf.first[at] + shelf.second[at] }
+    shelf.first[at]
+}
+
+fn filled(count u64, step u64) array.Array<u64> {
+    var values = array.New<u64>()
+    var i u64 = 0
+    while i < count {
+        i += 1
+        values.Push(i * step)
+    }
+    values
+}
+
+fn main() i32 {
+    print(format.U64(ends(1)))
+    print(format.U64(ends(40)))
+    print(format.U64(ends(9223372036854775808)))
+    print(format.U64(endsAgain(96, 9)))
+    var cells [8]u8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    print(format.U64(masked(&cells, 1311768467463790335)))
+    var i usize = 0
+    while i < 4 {
+        print(format.U64(u64.From(cells[i])))
+        i += 1
+    }
+    var numbers = array.New<u64>()
+    var next u64 = 5
+    while len(numbers) < 200 {
+        numbers.Push(next)
+        next = (next * 1103515245 + 12345) % 2147483648
+    }
+    print(format.U64(parted(numbers, 1000000000)))
+    var shelf = Shelf { first = filled(5, 1) second = filled(3, 10) }
+    print(format.U64(swapped(&shelf, 1, 2)))
+    print(format.U64(swapped(&shelf, 4, 0)))
+    print(format.U64(swapped(&shelf, 0, 1)))
+    0
+}

@@ -24,13 +24,20 @@ struct Array<T> {
     // Makes room for more values, so that adding them does not move the block again.
     fn Reserve(&self, more usize) void {
         const wanted = self.count + more
-        if wanted > self.room { self.resize(wanted) }
+        if wanted > self.room {
+            self.items = move(self.items, self.room, wanted)
+            self.room = wanted
+        }
     }
 
     // Adds a value at the end.
     fn Push(&self, $value T) void {
         const slot = self.count
-        if slot == self.room { self.resize(slot * 2 + 4) }
+        if slot == self.room {
+            const larger = grow(self.items, slot)
+            self.items = larger.items
+            self.room = larger.room
+        }
         // SAFETY: bounds: the block has room past the count.
         unsafe { moveInto(self.items + slot, $value) }
         self.count = slot + 1
@@ -107,6 +114,12 @@ struct Array<T> {
 
     // Drops the values past a length. A longer length changes nothing.
     fn Truncate(&self, length usize) void {
+        if self.count <= length return
+        // Values that hold nothing end without being looked at.
+        if !needsDrop<T>() {
+            self.count = length
+            return
+        }
         while self.count > length { discard self.Pop() }
     }
 
@@ -120,15 +133,7 @@ struct Array<T> {
     }
 
     fn resize(&self, room usize) void {
-        const width = sizeOf<T>()
-        // SAFETY: allocation: the block was last given this size, and the bytes of every value
-        // move with it.
-        unsafe {
-            const block = memory.Resize(
-                pointerCast<*void>(self.items), self.room * width, room * width)
-            if isNull(block) { panic("out of memory") }
-            self.items = pointerCast<*T>(block)
-        }
+        self.items = move(self.items, self.room, room)
         self.room = room
     }
 
@@ -139,7 +144,50 @@ struct Array<T> {
     }
 }
 
+// A block and how many values it has room for.
+struct block<T> {
+    items *T
+    room usize
+}
+
+// Moves a full block of values to one with more room. The array itself stays with its owner, so
+// adding a value never sends it away.
+fn grow<T>(items *T, had usize) block<T> {
+    const room = had * 2 + 4
+    block<T> { items = move(items, had, room) room = room }
+}
+
+// Moves a block of values to one with another room.
+fn move<T>(items *T, had usize, room usize) *T {
+    const width = sizeOf<T>()
+    // SAFETY: allocation: the block was last given room for the values it had, and the bytes of
+    // every value move with it.
+    unsafe {
+        const moved = memory.Resize(pointerCast<*void>(items), had * width, room * width)
+        if isNull(moved) { panic("out of memory") }
+        return pointerCast<*T>(moved)
+    }
+}
+
 fn New<T>() Array<T> {
     // SAFETY: initialization: a null block has no room and is never read.
     unsafe { return Array<T> { items = null<*T>() count = 0 room = 0 } }
+}
+
+// An array with as many copies of a value as asked, as the numbers of a table before anything is
+// counted. The value has to be one that copies: a number, a bool or a struct of them.
+fn Filled<T>(count usize, $value T) Array<T> {
+    if needsDrop<T>() { panic("an array repeats only values that copy") }
+    if count == 0 return New<T>()
+    const width = sizeOf<T>()
+    // SAFETY: initialization: the block holds the bytes of the value in every slot, and a value
+    // that copies is nothing more than its bytes.
+    unsafe {
+        const first = move<T>(null<*T>(), 0, 1)
+        moveInto(first, $value)
+        const items = memory.Fill(pointerCast<*const void>(first), width, count)
+        memory.Release(pointerCast<*void>(first), width)
+        if isNull(items) { panic("out of memory") }
+        return Array<T> { items = pointerCast<*T>(items) count = count room = count }
+    }
 }

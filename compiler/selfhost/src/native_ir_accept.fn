@@ -137,6 +137,7 @@ fn irAcceptedCall(
     if level == 0 || irRuntimeLeaf(&program, call.function, callerPackage) return true
     if level == irMovedLevels() + 1 && machine.unfolds == call.function + 1 return true
     if irOperationPresent(irMathOperation(&program, call.function)) return true
+    if firKnown(firKnownWorkOf(&program, call.function)) return true
     const work = irVectorWorkOf(&machine, &program, call.function)
     if work.opcode != 0 && !work.partial return true
     const selected = program.functions.take(call.function) else { return false }
@@ -154,7 +155,9 @@ fn irAcceptedCall(
 
 enum irForm {
     Plain
-    // Something that needs the frame of its function, such as an allocation.
+    // An allocation, which needs a frame only where it finds no memory.
+    Allocated
+    // Something that needs the frame of its function.
     Framed
     Call
     Refused
@@ -164,7 +167,7 @@ fn irAcceptedForm(&value firExpressionValue) irForm {
     match value {
         Closure(item): if item.captures.len() == 0 { irForm.Plain } else { irForm.Framed }
         ContractValue(item): { discard item irForm.Framed }
-        Ownership(item): if firOwnershipOwn(item.operation) { irForm.Framed } else { irForm.Plain }
+        Ownership(item): if firOwnershipOwn(item.operation) { irForm.Allocated } else { irForm.Plain }
         Call(item): { discard item irForm.Call }
         Spawn(item): { discard item irForm.Framed }
         TaskWait(item): { discard item irForm.Framed }
@@ -198,6 +201,7 @@ fn irAcceptedExpressions(
         function.expressions.restore(i, $expression)
         const accepted = match form {
             Plain: level == 0 || kind != .StringValue || !irJoins(&function, i)
+            Allocated: level == 0 || !machine.library
             Framed: level == 0
             Refused: false
             Call: {
@@ -353,14 +357,23 @@ fn irInlinable(
 /// Whether a function is short and calls itself. Its body can then lie once inside
 /// itself, which leaves less than half of the calls. Those calls lie in an inlined
 /// body, so a trace has to find them by their return address.
-fn irUnfolds(&machine nativeMachine, &function firFunction, id u64) bool {
+fn irUnfolds(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) bool {
     if machine.arm || !machine.alone || !function.hasBody || function.taskFunction ||
         function.expressions.len() > 64 return false
     // Larger values stay in the frame, and the outer body would move them there and back.
     var i u64 = 0
     while i < function.locals.len() {
-        if !irWordKind(cLocalTypeAt(&function, i).kind) return false
+        var type = cLocalTypeAt(&function, i)
         i += 1
+        if irWordKind(type.kind) continue
+        // An owned value is a pointer, and so is an option of one.
+        const storage = nativeStorageFor(&machine, &program, &type, 0) else { return false }
+        if storage.stride != 8 || type.kind != .Own && type.kind != .EnumValue return false
     }
     var calls u64 = 0
     i = 0

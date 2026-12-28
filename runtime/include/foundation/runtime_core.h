@@ -164,6 +164,12 @@ void fdn_abi_string_concat(fdn_string *result, const fdn_string *left,
 int fdn_abi_string_equal(const fdn_string *left, const fdn_string *right);
 void fdn_abi_println(const fdn_string *value);
 #if !defined(FOUNDATION_FREESTANDING)
+/* Add the numbers from a position to a limit in blocks, as long as no step of the sum can
+   overflow. Return the position of the first number that is left for a checked loop. */
+size_t fdn_abi_sum_i64(const int64_t *items, size_t count, size_t from, size_t limit,
+                       int64_t *sum);
+size_t fdn_abi_sum_u64(const uint64_t *items, size_t count, size_t from, size_t limit,
+                       uint64_t *sum);
 fdn_string *fdn_program_arguments(int32_t argc, char **argv, size_t *count);
 #endif
 void fdn_abi_panic(const fdn_string *message);
@@ -180,6 +186,8 @@ void fdn_dealloc_aligned(void *value, size_t alignment);
 void *foundation_runtime_memory_allocate(size_t size);
 void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size);
 void foundation_runtime_memory_release(void *value, size_t size);
+/* A block that holds the bytes of a value count times, one after the other. */
+void *foundation_runtime_memory_fill(const void *value, size_t size, size_t count);
 /* The same for blocks of 24 + 16 * bin bytes, with a bin below 64. */
 void *foundation_runtime_memory_take(size_t bin);
 void foundation_runtime_memory_give(void *value, size_t bin);
@@ -191,6 +199,8 @@ uint64_t foundation_runtime_hash_text(const fdn_string *value, uint64_t first, u
 /* A text of up to seven bytes as a number that no other text has, or UINT64_MAX. */
 uint64_t foundation_runtime_text_word(const fdn_string *value);
 uint64_t foundation_runtime_hash_word(uint64_t value, uint64_t first, uint64_t second);
+uint64_t foundation_runtime_hash_number(int64_t value, uint64_t first, uint64_t second);
+uint64_t foundation_runtime_same_bytes(const void *bytes, uint64_t byte);
 size_t fdn_total_allocations(void);
 size_t fdn_total_deallocations(void);
 size_t fdn_live_allocations(void);

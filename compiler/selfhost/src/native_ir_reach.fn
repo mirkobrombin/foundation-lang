@@ -70,7 +70,8 @@ fn irListLoose(&unit irUnit) wordTable {
         if !match item.operation { Call: true _: false } continue
         const call = irReadCall(&unit, item.call)
         if call.settles continue
-        var j u64 = 0
+        // Nothing keeps the address where it writes its result.
+        var j u64 = if call.indirect { 1 } else { 0 }
         while j < irCallWords(call) {
             loose.set(irReadArgument(&unit, call.first + j).register, 1)
             j += 1

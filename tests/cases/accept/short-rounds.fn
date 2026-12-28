@@ -1,0 +1,169 @@
+package main
+
+import std.format
+
+// Short loops with every number of rounds around the ones that run in a row, and tables whose
+// rows a loop reads or writes.
+
+fn count(first u64, last u64) u64 {
+    var sum u64 = 0
+    var i = first
+    while i < last {
+        sum = sum * 3 + i & 1048575
+        i += 1
+    }
+    sum * 1000 + i
+}
+
+fn signed(first i64, last i64) i64 {
+    var sum i64 = 0
+    var i = first
+    while i < last {
+        sum += i * i - 5
+        i += 1
+    }
+    sum * 100 + i
+}
+
+fn steps(first i64, last i64) i64 {
+    var sum i64 = 0
+    var i = first
+    while i < last {
+        sum = sum * 2 + i & 65535
+        i += 3
+    }
+    sum * 1000 + i
+}
+
+fn fixed(seed i64) i64 {
+    var sum = seed
+    var i i64 = 0
+    while i < 1001 {
+        if (sum & 1) == 0 { sum += i } else { sum = sum * 3 & 16777215 }
+        i += 1
+    }
+    sum
+}
+
+fn stops(last i64, end i64) i64 {
+    var sum i64 = 0
+    var i i64 = 0
+    while i < last {
+        if i == end { break }
+        sum += i
+        i += 1
+    }
+    sum * 1000 + i
+}
+
+fn leaves(last i64, end i64) i64 {
+    var sum i64 = 0
+    var i i64 = 0
+    while i < last {
+        if i == end { return -sum }
+        sum += i + 1
+        i += 1
+    }
+    sum
+}
+
+fn skips(last i64) i64 {
+    var sum i64 = 0
+    var i i64 = 0
+    while i < last {
+        i += 1
+        if i % 3 == 0 { continue }
+        sum += i
+    }
+    sum
+}
+
+/// The shortest ways between six places.
+fn ways(&table [i64]) void {
+    var k usize = 0
+    while k < 6 {
+        var i usize = 0
+        while i < 6 {
+            const first = table[i * 6 + k]
+            var j usize = 0
+            while j < 6 {
+                const way = first + table[k * 6 + j]
+                if way < table[i * 6 + j] {
+                    table[i * 6 + j] = way
+                }
+                j += 1
+            }
+            i += 1
+        }
+        k += 1
+    }
+}
+
+fn row(&table [i64], at usize, size usize) i64 {
+    var most i64 = -1
+    var place i64 = 0
+    var here i64 = 0
+    var i usize = 0
+    while i < size {
+        const value = table[at * size + i]
+        if value > most {
+            most = value
+            place = here
+        }
+        here += 1
+        i += 1
+    }
+    most * 100 + place
+}
+
+fn main() i32 {
+    var i u64 = 0
+    var all u64 = 0
+    while i < 14 {
+        all = (all * 31 + count(0, i)) & 1099511627775
+        all = (all * 31 + count(5, i)) & 1099511627775
+        i += 1
+    }
+    print(format.U64(all))
+    print(format.U64(count(18446744073709551600, 18446744073709551600)))
+    print(format.U64(count(9, 4)))
+    var n i64 = -9
+    var sums i64 = 0
+    while n < 9 {
+        sums = (sums * 31 + signed(-9, n) + steps(-7, n)) % 1000000007
+        sums = (sums * 31 + signed(n, 7) + steps(n, 11)) % 1000000007
+        n += 1
+    }
+    print(format.I64(sums))
+    print(format.I64(signed(-9223372036854775807, -9223372036854775807 - 1)))
+    print(format.I64(fixed(1)))
+    print(format.I64(fixed(8)))
+    n = 0
+    sums = 0
+    while n < 12 {
+        sums = (sums * 31 + stops(9, n) + leaves(10, n) + skips(n)) % 1000000007
+        n += 1
+    }
+    print(format.I64(sums))
+    var table [36]i64 = [1000; 36]
+    var at usize = 0
+    n = 0
+    while at < 36 {
+        if n % 7 == 0 { table[at] = 0 }
+        if n % 5 == 2 { table[at] = n * 7 % 23 + 1 }
+        n += 1
+        at += 1
+    }
+    ways(&table)
+    at = 0
+    sums = 0
+    while at < 36 {
+        sums = (sums * 1009 + table[at]) % 1000000007
+        at += 1
+    }
+    print(format.I64(sums))
+    print(format.I64(row(&table, 0, 6)))
+    print(format.I64(row(&table, 3, 7)))
+    print(format.I64(row(&table, 5, 7 - 1)))
+    0
+}

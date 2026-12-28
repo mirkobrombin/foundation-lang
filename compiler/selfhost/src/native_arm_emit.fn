@@ -1617,6 +1617,7 @@ fn armWriteInstruction(
             arm(&machine, armTriple(0x2a200000 | armWide(item.wide), target, 31, source))
             armKeep(&w, &machine, item.target, target)
         }
+        Bits: armWriteBits(&w, &machine, item)
         Load: armWriteLoad(&w, &machine, item)
         Store: armWriteStore(&w, &machine, item)
         Fill: armWriteFill(&w, &machine, item)
@@ -1645,6 +1646,16 @@ fn armWriteInstruction(
             armWriteCompare(&w, &machine, item)
             const target = armTarget(&w, item.target)
             arm(&machine, armSet(target, armCondition(item.condition, item.real)))
+            armKeep(&w, &machine, item.target, target)
+        }
+        Choose: {
+            const test = armSource(&w, &machine, item.index, 16)
+            // CMP with zero.
+            arm(&machine, 0xf100001f | (test << 5))
+            const left = armSource(&w, &machine, item.left, 16)
+            const right = armOperand(&w, &machine, item, 17)
+            const target = armTarget(&w, item.target)
+            arm(&machine, armSelect(target, left, right, armCondition(item.condition, false)))
             armKeep(&w, &machine, item.target, target)
         }
         Check: {
