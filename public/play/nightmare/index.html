@@ -28,27 +28,27 @@ h1{font-weight:400;letter-spacing:.32em;margin:0 0 0 .32em;font-size:clamp(26px,
 #dot{left:50%;top:50%;right:auto;bottom:auto;width:4px;height:4px;margin:-2px;border-radius:50%;background:#e8dfcc;opacity:.35}
 #arm{left:auto;top:auto;right:calc(24px + env(safe-area-inset-right));bottom:20px;text-align:right;font-size:24px;text-shadow:0 1px 3px #000;opacity:.85}#arm small{font-size:15px;opacity:.65}
 #note{pointer-events:auto;display:grid;place-content:center;justify-items:center;gap:18px;background:#000b;padding:20px}#paper{white-space:pre-line;background:#d9ccab;color:#2a1c18;font:italic clamp(16px,2.7vmin,22px)/1.5 'Segoe Print','Bradley Hand','Comic Sans MS',cursive;padding:30px 34px;max-width:min(520px,86vw);max-height:66vh;overflow:auto;transform:rotate(-1.1deg);box-shadow:0 10px 60px #000;touch-action:pan-y}
-.pad{position:fixed;display:none;border-radius:50%;width:66px;height:66px;padding:0;font:14px Georgia,serif;color:#d8cdb8;background:#0004;border:1px solid #d8cdb855}.pad.on{background:#d8cdb833}
-.thumbs.play .pad{display:block}.thumbs #arm{bottom:auto;top:16px}#fire{width:88px;height:88px;right:calc(26px + env(safe-area-inset-right));bottom:64px}#use{right:calc(128px + env(safe-area-inset-right));bottom:44px}#load2{right:calc(30px + env(safe-area-inset-right));bottom:166px}#swap{right:calc(108px + env(safe-area-inset-right));bottom:136px}#torch{left:calc(20px + env(safe-area-inset-left));top:70px;width:56px;height:56px}
-.unarmed #fire,.unarmed #load2,.unarmed #arm,.one #swap{display:none!important}
+.thumbs #arm{bottom:auto;top:18px;right:calc(88px + env(safe-area-inset-right))}
+.unarmed #arm{display:none!important}
+html.turned #paper{font-size:14px;line-height:1.3;padding:16px 26px;max-height:78vw}html.turned #say{bottom:9vw}
 @media(max-height:480px){#note{gap:10px;padding:8px}#paper{font-size:14px;line-height:1.3;padding:16px 26px;max-height:78vh}}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas><div id="pain" class="full"></div><div id="dot" class="full"></div><div id="goal" class="full"></div><div id="arm" class="full"></div><div id="act" class="full"></div><div id="dark" class="full"></div><div id="say" class="full" role="status"></div>
-<button class="pad" id="torch"></button><button class="pad" id="swap"></button><button class="pad" id="load2"></button><button class="pad" id="use"></button><button class="pad" id="fire"></button>
 <div id="note" class="full" hidden><div id="paper"></div><button id="shut"></button></div>
 <div id="page" class="full"><p id="roman"></p><h1 id="title">NIGHTMARE</h1><p id="state"></p><div id="bar"><i></i></div><button id="go" hidden></button><button id="other" hidden></button><p id="keys"></p><a id="who" href="credits.txt" target="_blank" rel="noopener">credits</a></div>
 <script type="module">
 import shaders from './shaders.js'
 import { browser } from './strata.js'
+import { fill, icons, size, touch } from './touch.js'
 import { maker, pour, dress, painter } from './make.js'
 import { cards, goals, acts, says, notes, page } from './words.js'
 const $ = id => document.getElementById(id), canvas = $('c'), query = new URLSearchParams(location.search), tongue = (query.get('lang') || navigator.language).startsWith('it') ? 0 : 1, t = w => w ? w[tongue] : ''
 document.documentElement.lang = tongue ? 'en' : 'it'
 const thumbs = matchMedia('(pointer:coarse)').matches && !matchMedia('(pointer:fine)').matches || query.has('touch')
 if (thumbs) document.body.classList.add('thumbs')
-for (const id of ['use', 'fire', 'load2', 'swap', 'torch']) $(id).textContent = t(page[id]); $('shut').textContent = t(page.shut)
+$('shut').textContent = t(page.shut)
 const store = { get: () => { try { return JSON.parse(localStorage.nightmare || '{}') } catch (e) { return {} } }, set: v => { try { localStorage.nightmare = JSON.stringify(v) } catch (e) {} } }
 /* Sound */
 const pcm = [], clips = [], loops = {}; let audio, out, wet
@@ -70,13 +70,13 @@ function word(slot, n) {
   (window.told ||= []).push([slot, n])
   if (slot === 0 && says[n]) { queue.length = Math.min(queue.length, 1); queue.push(t(says[n])); if (!speaking) next() }
   if (slot === 1) { $('goal').textContent = t(goals[n]); $('goal').style.opacity = n ? .9 : 0 }
-  if (slot === 2) { $('act').innerHTML = n > 0 ? (thumbs ? '' : '<b>E</b>') + t(acts[n]) : ''; $('act').style.opacity = n > 0 ? 1 : 0; $('use').classList.toggle('on', n > 0) }
+  if (slot === 2) { $('act').innerHTML = n > 0 ? (thumbs ? '' : '<b>E</b>') + t(acts[n]) : ''; $('act').style.opacity = n > 0 ? 1 : 0 }
   if (slot === 4 && notes[n]) { $('paper').textContent = t(notes[n]); mode = 'note'; $('note').hidden = false; free(); if (document.pointerLockElement) document.exitPointerLock(); $('shut').focus() }
 }
 $('shut').onclick = () => { if (mode !== 'note') return; $('note').hidden = true; mode = 'play'; last = performance.now(); if (!thumbs) lock() }
 /* Hands */
-const keys = {}, hand = { x: 0, y: 0, turn: 0, look: 0, run: 0 }, taps = {}, held = {}, fingers = new Map(); let locked = 0
-const free = () => { for (const k in keys) keys[k] = 0; for (const k in held) held[k] = 0; hand.x = hand.y = hand.run = 0; fingers.clear() }
+const keys = {}, hand = { x: 0, y: 0, turn: 0, look: 0, run: 0 }, taps = {}, held = {}; let locked = 0, late
+const free = () => { for (const k in keys) keys[k] = 0; for (const k in held) held[k] = 0; hand.x = hand.y = hand.run = 0; pad?.free() }
 const lock = () => { try { const p = canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}) } catch (e) {} }
 const map = { KeyF: 'torch', KeyE: 'use', Enter: 'use', KeyR: 'load2', KeyQ: 'swap' }
 addEventListener('keydown', e => { if (mode === 'note' && ['KeyE', 'Escape', 'Space'].includes(e.code)) { $('shut').click(); e.preventDefault(); return } if (mode !== 'play') return; if (!e.repeat && map[e.code]) taps[map[e.code]] = 2; keys[e.code] = 1; if (e.code === 'KeyP' || e.code === 'Escape') pause(); if (!/^F\d/.test(e.code)) e.preventDefault() })
@@ -85,14 +85,19 @@ addEventListener('mousemove', e => { if (!document.pointerLockElement || mode !=
 document.addEventListener('pointerlockchange', () => { locked = 0; if (!document.pointerLockElement && mode === 'play' && !thumbs) pause() })
 canvas.addEventListener('mousedown', e => { if (mode !== 'play' || thumbs) return; if (!document.pointerLockElement) { lock(); return } if (e.button === 0) { held.fire = 1; taps.fire = 2 } if (e.button === 2) taps.swap = 2 })
 addEventListener('mouseup', () => { if (!thumbs) held.fire = 0 }); addEventListener('contextmenu', e => e.preventDefault()); addEventListener('wheel', () => { if (mode === 'play') taps.swap = 2 }, { passive: true })
-addEventListener('pointerdown', e => { if (!thumbs || mode !== 'play') return; const id = e.target.classList?.contains('pad') ? e.target.id : ''; if (id) { taps[id] = 2; held[id] = 1; e.target.classList.add('on') } fingers.set(e.pointerId, { id, move: !id && e.clientX < innerWidth * .45, x: e.clientX, y: e.clientY }) })
-addEventListener('pointermove', e => { const f = fingers.get(e.pointerId); if (!f) return; const dx = e.clientX - f.x, dy = e.clientY - f.y; if (f.move) { hand.x = Math.max(-1, Math.min(1, dx / 50)); hand.y = Math.max(-1, Math.min(1, -dy / 50)); hand.run = Math.hypot(dx, dy) > 85 ? 1 : 0 } else { hand.turn += dx * .0052; hand.look -= dy * .0042; f.x = e.clientX; f.y = e.clientY } })
-const lift = e => { const f = fingers.get(e.pointerId); if (!f) return; fingers.delete(e.pointerId); if (f.move) hand.x = hand.y = hand.run = 0; if (f.id) { held[f.id] = 0; $(f.id).classList.remove('on') } }; addEventListener('pointerup', lift); addEventListener('pointercancel', lift)
+/* The touch controls of Strata: the stick walks and runs, the buttons lie around the right thumb. */
+const pad = thumbs ? touch(canvas, {
+  actions: [['fire', icons.fire], ['use', icons.use], ['load2', icons.reload], ['swap', icons.swap]].map(([key, icon]) => ({ key, icon, name: t(page[key]) })),
+  shapes: [{ key: 'torch', icon: icons.light, name: t(page.torch) }], skin: { accent: '#8f2a22' }, runs: true,
+  press: key => { if (mode === 'play') { taps[key] = 2; held[key] = 1 } }, release: key => held[key] = 0,
+  look: (x, y) => { hand.turn += x * .0052; hand.look -= y * .0042 }, resized: () => { clearTimeout(late); late = setTimeout(() => game && mode !== 'load' && fit(), 150) },
+}) : null
+pad?.quiet(true)
 /* Pages */
 const buttons = (a, b) => { $('go').hidden = !a; $('other').hidden = !b; if (a) { $('go').textContent = t(page[a[0]]); $('go').onclick = a[1]; $('go').focus() } if (b) { $('other').textContent = t(page[b[0]]); $('other').onclick = b[1] } }
 function sheet(roman, title, state, bar) { $('page').hidden = false; $('roman').textContent = roman; $('title').textContent = title; $('state').textContent = state; $('bar').hidden = !bar; $('bar').style.visibility = bar ? '' : 'hidden'; $('keys').textContent = ''; $('bar').firstElementChild.style.width = 0; document.body.classList.remove('play') }
 const progress = v => $('bar').firstElementChild.style.width = v + '%', rest = () => new Promise(r => setTimeout(r, 0))
-function play() { wake(); $('page').hidden = true; mode = 'play'; document.body.classList.add('play'); last = performance.now(); if (!thumbs) lock(); else if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().then(() => screen.orientation?.lock?.('landscape').catch(() => {})).catch(() => {}) }
+function play() { wake(); $('page').hidden = true; mode = 'play'; document.body.classList.add('play'); last = performance.now(); if (!thumbs) lock(); else fill() }
 function pause() { if (mode !== 'play') return; if (editing) { back(); return } mode = 'paused'; free(); quiet(); if (document.pointerLockElement) document.exitPointerLock(); sheet('', t(page.paused), $('goal').textContent, false); $('dark').style.opacity = .6; buttons(['back', play]) }
 const makes = maker({ fine: thumbs ? 1 : 2 }), { ask, prepare, built } = makes
 /* Strata Studio shows this page over itself and sends what somebody changed: a list of numbers for each thing, see studio_row. */
@@ -119,19 +124,20 @@ function dead() { mode = 'dead'; free(); quiet(); if (document.pointerLockElemen
 function ending() { mode = 'ended'; free(); if (document.pointerLockElement) document.exitPointerLock(); $('dark').style.opacity = 1; const c = cards[7]; sheet('', c[tongue + 1], t(page.gone), false); setTimeout(quiet, 4000); buttons(['again', () => open(1, 0)]) }
 /* Picture */
 let share = query.has('share') ? +query.get('share') : thumbs ? .5 : .7, top = 1, slow = 0, easy = 0, last = 0, spent = 0, ticks = 0
-const fit = () => { const d = Math.min(devicePixelRatio || 1, 2), k = Math.min(1, (thumbs ? 1600 : 2560) / (Math.max(innerWidth, innerHeight) * d)); canvas.width = innerWidth * d * k & ~1; canvas.height = innerHeight * d * k & ~1; game.size(canvas.width, canvas.height, share) }
-let late; addEventListener('resize', () => { clearTimeout(late); late = setTimeout(() => game && mode !== 'load' && fit(), 150) })
-const press = () => { let b = hand.run || keys.ShiftLeft || keys.ShiftRight ? 1 : 0; for (const [n, bit] of [['torch', 2], ['fire', 4], ['use', 8], ['load2', 16], ['swap', 32]]) { if (taps[n] > 0 || n === 'fire' && held.fire) b |= bit; if (taps[n] > 0) taps[n]-- } return b }
+const fit = () => { const [wide, high] = size(), d = Math.min(devicePixelRatio || 1, 2), k = Math.min(1, (thumbs ? 1600 : 2560) / (Math.max(wide, high) * d)); canvas.width = wide * d * k & ~1; canvas.height = high * d * k & ~1; game.size(canvas.width, canvas.height, share) }
+addEventListener('resize', () => { clearTimeout(late); late = setTimeout(() => game && mode !== 'load' && fit(), 150) })
+const press = () => { let b = hand.run || pad?.stick[2] || keys.ShiftLeft || keys.ShiftRight ? 1 : 0; for (const [n, bit] of [['torch', 2], ['fire', 4], ['use', 8], ['load2', 16], ['swap', 32]]) { if (taps[n] > 0 || n === 'fire' && held.fire) b |= bit; if (taps[n] > 0) taps[n]-- } return b }
 const show = () => {
   const p = panel(); $('pain').style.opacity = Math.min(1, p[6] * .8 + (1 - p[1] / 100) * .85); $('dark').style.opacity = p[13]
   const arm = p[5] === 1 ? `${p[2]} <small>/ ${p[3]}</small>` : p[5] === 2 ? `${p[4]}` : ''; if ($('arm').innerHTML !== arm) $('arm').innerHTML = arm
-  document.body.classList.toggle('unarmed', !p[5]); document.body.classList.toggle('one', p[14] < 3 || !p[4] && p[5] === 1); $('dot').style.opacity = p[5] ? .5 : .22
+  document.body.classList.toggle('unarmed', !p[5]); $('dot').style.opacity = p[5] ? .5 : .22
+  if (pad) { for (const key of ['fire', 'load2']) pad.set(key, { hidden: !p[5] || key === 'load2' && p[5] !== 1 }); pad.set('swap', { hidden: !p[5] || p[14] < 3 || !p[4] && p[5] === 1 }); pad.set('use', { on: +$('act').style.opacity > 0, dim: !(+$('act').style.opacity > 0) }) }
   if (audio) { level(0, p[8] * .5); level(20, p[9] * .8); level(30, p[10]); level(17, p[11], p[12]) }
   if (p[0] === 1 && p[13] >= 1) dead(); if (p[0] === 2 && p[13] >= 1) editing ? back() : open(p[7]); if (p[0] === 3) ending()
 }
 function frame(now) {
-  requestAnimationFrame(frame); const raw = Math.max(0, now - last) / 1000; last = now; if (mode !== 'play') return
-  const k = c => keys[c] ? 1 : 0, x = hand.x + (k('KeyD') || k('ArrowRight')) - (k('KeyA') || k('ArrowLeft')), y = hand.y + (k('KeyW') || k('ArrowUp')) - (k('KeyS') || k('ArrowDown'))
+  requestAnimationFrame(frame); pad?.quiet(mode !== 'play'); const raw = Math.max(0, now - last) / 1000; last = now; if (mode !== 'play') return
+  const k = c => keys[c] ? 1 : 0, x = hand.x + (pad?.stick[0] ?? 0) + (k('KeyD') || k('ArrowRight')) - (k('KeyA') || k('ArrowLeft')), y = hand.y + (pad?.stick[1] ?? 0) + (k('KeyW') || k('ArrowUp')) - (k('KeyS') || k('ArrowDown'))
   game.walk(Math.min(.05, raw), x, y, hand.turn, hand.look, press()); hand.turn = hand.look = 0; show()
   if (query.has('share')) return; spent += raw; if (++ticks < 45) return
   const ms = spent / 45 * 1000; (window.log ||= []).push([Math.round(ms * 10) / 10, +share.toFixed(2), chapter])

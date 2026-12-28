@@ -60,6 +60,6 @@ export const notes = [0,
 export const page = {
   load: ['Preparo la notte', 'Preparing the night'], start: ['Comincia', 'Start'], more: ['Continua', 'Continue'], fresh: ['Nuova storia', 'New story'], back: ['Riprendi', 'Resume'], retry: ['Riprova', 'Try again'], shut: ['Chiudi', 'Close'],
   keys: ['WASD cammina · Maiusc corre · E usa · F torcia\nClic spara · R ricarica · Q cambia arma', 'WASD walk · Shift run · E use · F torch\nClick shoots · R reloads · Q changes weapon'],
-  thumbs: ['A sinistra cammini, a destra guardi.\nMetti le cuffie e gira il telefono.', 'Left side walks, right side looks.\nUse headphones and turn the phone.'],
+  thumbs: ['A sinistra cammini, a destra guardi.\nMetti le cuffie.', 'Left side walks, right side looks.\nUse headphones.'],
   dead: ['Non è ancora mattina', 'It is not morning yet'], paused: ['Pausa', 'Paused'], gone: ['Nessun Natale è gratis.', 'No Christmas is free.'], again: ['Ricomincia', 'Play again'],
   use: ['Usa', 'Use'], fire: ['Fuoco', 'Fire'], load2: ['Carica', 'Load'], swap: ['Arma', 'Swap'], torch: ['Torcia', 'Torch'] }
