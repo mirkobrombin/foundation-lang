@@ -1,0 +1,58 @@
+---
+import Document from '../layouts/Document.astro';
+
+const { name, path, title, kind, facts, about, picture, alt, play, edit, parts, partsTitle, partsNote, keys, thumbs, made } = Astro.props;
+---
+<Document title={title} path={path} bodyClass="strata-body">
+<Fragment slot="head">
+<link rel="icon" href="/strata/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/strata/blocks.css">
+<link rel="stylesheet" href="/strata/series.css?v=2">
+<link rel="preload" as="image" href={picture}>
+</Fragment>
+<main class="series game">
+    <section class="cover">
+        <img src={picture} width="1920" height="1080" alt={alt}>
+        <div class="words">
+            <p class="kind">{kind}</p>
+            <h1>{name}</h1>
+            <p class="facts">{facts.map((fact) => <span>{fact}</span>)}</p>
+            <p>{about}</p>
+            <div class="actions">
+                <a class="block button bright" href={play}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3l15 9-15 9z"/></svg>Play now</a>
+                {edit && <a class="block button" href={edit}>Change it in the editor</a>}
+                <a class="block button" href="#keys">Controls</a>
+            </div>
+        </div>
+    </section>
+    <section class="parts" aria-labelledby="parts">
+        <h2 id="parts">{partsTitle}</h2>
+        <ol style={parts.length === 5 ? '--least: 14.5rem' : undefined}>
+            {parts.map((part) => (
+            <li>
+                <img src={part.picture} width="960" height="540" loading="lazy" alt="">
+                <div><h3>{part.name}</h3><p>{part.about}</p></div>
+            </li>
+            ))}
+        </ol>
+        {partsNote && <p>{partsNote}</p>}
+    </section>
+    <section class="keys" id="keys" aria-labelledby="controls">
+        <h2 id="controls">Controls</h2>
+        <dl>{keys.map(([key, act]) => <div><dt>{key}</dt><dd>{act}</dd></div>)}</dl>
+        <p>{thumbs}</p>
+    </section>
+    <section class="code" aria-labelledby="made">
+        <div class="block card">
+            <h2 id="made">How I made it</h2>
+            {made.map((line) => <p>{line}</p>)}
+            <p>I wrote it in Foundation, a programming language I made, with <a href="/strata/">Strata</a>, my toolkit for 3D games.</p>
+            <div class="actions">
+                <a class="block button bright" href={play}>{'Play ' + name}</a>
+                <a class="block button" href="/strata/made/">More games and films</a>
+            </div>
+        </div>
+    </section>
+</main>
+</Document>

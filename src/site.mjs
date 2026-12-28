@@ -66,6 +66,8 @@ export const pages = {
   '/strata/': { description: 'Strata is a toolkit for making 3D games by writing code in Foundation. The games run on Linux, Windows and in the browser. You can play one here.' },
   '/strata/start/': { description: 'Make your first 3D game with Strata: put it together in an editor in your browser, or write it in code for a web page or for Linux.', kind: 'TechArticle' },
   '/strata/made/': { description: 'Games to play and films to watch in your browser, most of them made with Strata, a toolkit for making 3D games by writing code.', kind: 'CollectionPage' },
+  '/strata/one/': { description: 'One is an adventure in a world made of cubes. Cross eight lands, turn into a golem, a falcon, a serpent and a wolf. Play it free in your browser.' },
+  '/strata/nightmare/': { description: 'Nightmare is a horror game in five chapters that you play in first person as Santa. Play it free in your browser, on a computer or a phone.' },
   '/strata/hold-on/': { description: 'Hold On is an animated series without words. Every picture, movement and sound in it comes from code. Watch the first episode.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
   [speedPost.path]: { description: speedPost.description, kind: 'BlogPosting', date: speedPost.date },
