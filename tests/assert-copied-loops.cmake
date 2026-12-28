@@ -35,6 +35,21 @@ set(cases
     "quotients-zero|arithmetic error: division by zero|72"
     "halves|24"
     "halves-large|too large|82"
+    "limit-first|24"
+    "limit-short|index out of bounds|92"
+    "limit-reached|outside|91"
+    "limit-none|outside|91"
+    "beyond|24"
+    "beyond-short|index out of bounds|121"
+    "row|45"
+    "row-part|21"
+    "row-past|past the row|147"
+    "row-through|past the row|147"
+    "row-none|0"
+    "row-empty|past the row|147"
+    "shares|70"
+    "shares-even|60"
+    "shares-short|index out of bounds|134"
 )
 foreach(case IN LISTS cases)
     string(REPLACE "|" ";" fields "${case}")

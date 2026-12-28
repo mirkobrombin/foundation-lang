@@ -53,6 +53,8 @@ fn irFindStretch(&unit irUnit, loop u64) Option<irStretch> {
             const item = irReadInstruction(&unit, at)
             at += 1
             if !irRepeats(item) return .None
+            // Beside a quotient or a root the test costs nothing.
+            if irTakesLong(item) return .None
             const counts = match item.operation { Empty: false Jump: false _: !block.cold }
             if counts { size += 1 }
         }

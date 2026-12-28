@@ -86,6 +86,106 @@ fn halves(&table [u64]) u64 {
     sum
 }
 
+/// The caller's check stands with the limit first.
+fn within(&table [u64], limit usize, i usize) u64 {
+    if limit <= i { panic("outside") }
+    table[i]
+}
+
+fn upTo(&table [u64], limit usize) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < limit {
+        sum += within(&table, limit, i)
+        i += 1
+    }
+    sum
+}
+
+/// The last round has the limit itself.
+fn through(&table [u64], limit usize) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i <= limit {
+        sum += within(&table, limit, i)
+        i += 1
+    }
+    sum
+}
+
+fn beyond(&table [u64], limit usize) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i <= limit {
+        if limit < i { panic("beyond") }
+        sum += table[i]
+        i += 1
+    }
+    sum
+}
+
+/// Two quotients of neighbours can be worked out at once.
+fn shares(&table [f64], limit usize) f64 {
+    var under f64 = 1.0
+    var sum f64 = 0.0
+    var i usize = 0
+    while i < limit {
+        if limit <= i { panic("outside") }
+        sum += table[i] / under
+        under += 1.0
+        i += 1
+    }
+    sum
+}
+
+/// A row that knows how many of its places are in use.
+struct row {
+    places [9]u64
+    count usize
+
+    fn At(self, index usize) u64 {
+        if index >= self.count { panic("past the row") }
+        self.places[index]
+    }
+}
+
+fn rowTotal(&from row) u64 {
+    const limit = from.count
+    var sum u64 = 0
+    var i usize = 0
+    while i < limit {
+        sum += from.At(i)
+        i += 1
+    }
+    sum
+}
+
+fn rowPast(&from row, limit usize) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < limit {
+        sum += from.At(i)
+        i += 1
+    }
+    sum
+}
+
+fn rowThrough(&from row) u64 {
+    const limit = from.count
+    var sum u64 = 0
+    var i usize = 0
+    while i <= limit {
+        sum += from.At(i)
+        i += 1
+    }
+    sum
+}
+
+fn whole(value f64) u64 {
+    const number = u64.From(value) else { panic("not whole") }
+    number
+}
+
 fn run(name String) u64 {
     const top u64 = 18446744073709551615
     if name == "mix" return mix(1, 2, 9)
@@ -136,6 +236,25 @@ fn run(name String) u64 {
     if name == "quotients-zero" return quotients(&words, 4)
     if name == "halves" return halves(&short)
     if name == "halves-large" return halves(&words)
+    if name == "limit-first" return upTo(&few, 9)
+    if name == "limit-short" return upTo(&few, 10)
+    if name == "limit-reached" return through(&few, 3)
+    if name == "limit-none" return through(&few, 0)
+    if name == "beyond" return beyond(&few, 8)
+    if name == "beyond-short" return beyond(&few, 9)
+    var line = row { places = [1, 2, 3, 4, 5, 6, 7, 8, 9] count = 9 }
+    if name == "row" return rowTotal(&line)
+    line.count = 6
+    if name == "row-part" return rowTotal(&line)
+    if name == "row-past" return rowPast(&line, 7)
+    if name == "row-through" return rowThrough(&line)
+    line.count = 0
+    if name == "row-none" return rowTotal(&line)
+    if name == "row-empty" return rowThrough(&line)
+    var parts [7]f64 = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0]
+    if name == "shares" return whole(shares(&parts, 7))
+    if name == "shares-even" return whole(shares(&parts, 6))
+    if name == "shares-short" return whole(shares(&parts, 8))
     0
 }
 

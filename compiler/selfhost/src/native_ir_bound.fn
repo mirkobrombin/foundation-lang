@@ -144,6 +144,11 @@ fn irBranchesAside(&unit irUnit, item irInstruction) bool {
     taken.cold != other.cold
 }
 
+/// Whether a branch asks the other way around: does the right register lie below the left one.
+fn irBranchesOver(item irInstruction) bool {
+    irBranchesBelow(item) && item.right != 0 && (item.condition == 0x86 || item.condition == 0x87)
+}
+
 fn irCopiesWhole(item irInstruction) bool {
     match item.operation { Copy: item.left != 0 && item.wide && !item.real _: false }
 }
@@ -180,6 +185,7 @@ fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
             const lower = bounds.lower(item)
             const limit = bounds.limit(item)
             bounds.add(lower, limit, false)
+            if irBranchesOver(item) { bounds.add(item.right, item.left, false) }
         }
         if irCopiesWhole(item) { sources.add(item.target, item.left) }
         const compares = irChecksBelow(item) || irBranchesBelow(item)
@@ -387,6 +393,15 @@ fn irDropBounds(&unit irUnit) bool {
                 unit.instructions.set(at, irInstruction {
                     operation = .Jump
                     taken = irLeadsBelow(item)
+                })
+                dropped = true
+            }
+            const over = !proven && below && irBranchesOver(item) &&
+                bounds.proven(item.right, item.left, false)
+            if over {
+                unit.instructions.set(at, irInstruction {
+                    operation = .Jump
+                    taken = if item.condition == 0x87 { item.taken } else { item.other }
                 })
                 dropped = true
             }
