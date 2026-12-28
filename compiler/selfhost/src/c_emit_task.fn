@@ -1326,6 +1326,8 @@ fn cEmitTaskPoll(
     } else {
         cWrite(&builder, "    bool fdn_previous_cancellation = " +
             "fdn_task_cancellation_enter(fdn_cancellation_requested);\n")
+        // Nothing else reads it in a task that never gets to an exit.
+        if suspensions != 0 { cWrite(&builder, "    (void)fdn_previous_cancellation;\n") }
     }
     if suspensions == 0 {
         cWrite(&builder, "    fdn_frame->fdn_arguments_active = false;\n")

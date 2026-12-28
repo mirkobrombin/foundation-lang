@@ -1,0 +1,156 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn text(self) String { self.name + "!" }
+
+    fn size(self) i32 { 3 }
+}
+
+struct Pair { first i32 second i32 }
+
+struct Named { first Guard second Guard }
+
+contract Taker {
+    fn take(self, $given Guard, n i32) i32
+}
+
+struct Hand implements Taker {
+    mark Guard
+
+    fn take(self, $given Guard, n i32) i32 { given.size() + n }
+}
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn three() i32 { 3 }
+
+fn numbers() own [2]i32 { own [1, 2] }
+
+fn takes($given Guard, read String, n i32) i32 { given.size() + n }
+
+fn found(stop bool) Option<i32> { if stop {.Some(40) } else {.None } }
+
+task sum(left i32, right i32) i32 { left + right }
+
+// What comes before the operand that leaves is read by nothing.
+fn leave(stop bool, way i32) i32 {
+    if way == 0 {
+        return takes(guard("call"), guard("read").text(), panic(if stop {
+            if stop return 50
+            "one"
+        } else { "two" }))
+    }
+    if way == 1 {
+        const hand = Hand { mark = guard("hand") }
+        return hand.take(guard("contract"), panic(if stop {
+            if stop return 51
+            "one"
+        } else { "two" }))
+    }
+    if way == 2 {
+        const pair = Pair { first = three() second = match found(stop) {
+                Some(n): { return n }
+                None: { return 52 }
+            } }
+        return pair.first
+    }
+    if way == 3 {
+        const list = [three(), three(), match found(stop) {
+            Some(n): { return n }
+            None: { return 53 }
+        }]
+        return list[0]
+    }
+    if way == 4 {
+        const job = spawn sum(three(), match found(stop) {
+            Some(n): { return n }
+            None: { return 54 }
+        })
+        const answer = $job.wait()
+        return answer
+    }
+    if way == 5 {
+        return numbers()[match found(stop) {
+            Some(n): { return n }
+            None: { return 55 }
+        }]
+    }
+    if way == 6 {
+        var list = [1, 2]
+        const old = replace list[match found(stop) {
+            Some(n): { return n }
+            None: { return 56 }
+        }] with three()
+        return old
+    }
+    three() + match found(stop) {
+        Some(n): { return n }
+        None: { return 57 }
+    }
+}
+
+fn both(stop bool) bool {
+    stop && match found(stop) {
+        Some(n): { return n == 40 }
+        None: { return false }
+    }
+}
+
+// Nothing comes here, but it has to compile.
+fn never(n i32) i32 {
+    if n > 0 { return n }
+    takes(guard("never"), "", panic("a call without its last argument"))
+}
+
+task stuck() i32 {
+    const job = spawn sum(three(), panic("a task without its last argument"))
+    const answer = $job.wait()
+    answer
+}
+
+fn looped() i32 {
+    var turn = 0
+    while turn < 3 {
+        turn += 1
+        const named = Named { first = guard("turn") second = match found(turn == 1) {
+                Some(n): { continue }
+                None: { break }
+            } }
+        print(named.first.name)
+    }
+    turn
+}
+
+task waits(stop bool) i32 {
+    takes(guard("task"), guard("task read").text(), panic(if stop {
+        if stop return 58
+        "one"
+    } else { "two" }))
+}
+
+fn main() i32 {
+    print(format.I32(leave(true, 0)))
+    print(format.I32(leave(true, 1)))
+    var way = 2
+    while way < 8 {
+        print(format.I32(leave(true, way)))
+        print(format.I32(leave(false, way)))
+        way += 1
+    }
+    if both(true) && !both(false) { print("both") }
+    print(format.I32(never(1)))
+    if way == 0 {
+        const job = spawn stuck()
+        const answer = $job.wait()
+        return answer
+    }
+    print(format.I32(looped()))
+    const job = spawn waits(true)
+    const answer = $job.wait()
+    print(format.I32(answer))
+    0
+}
