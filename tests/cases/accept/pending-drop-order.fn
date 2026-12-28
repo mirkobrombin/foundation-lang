@@ -1,0 +1,75 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn size(self) i32 { 5 }
+
+    fn next(self) Guard { Guard { name = "after " + self.name } }
+
+    fn both(self) own [2]Guard { own [self.next(), Guard { name = "beside " + self.name }] }
+}
+
+struct Pair { first Guard second Guard }
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn take($given Guard, n i32) i32 {
+    print("take " + given.name)
+    n
+}
+
+task leaf($given Guard, n i32) i32 {
+    print("leaf " + given.name)
+    n
+}
+
+// The value is newer than the temporary it was made from, so it drops first.
+fn leave(stop bool, way i32) i32 {
+    if way == 0 {
+        return take(guard("call").next(), if stop {
+            if stop return 40
+            0
+        } else { 1 })
+    }
+    if way == 1 {
+        const job = spawn leaf(guard("spawn").next(), if stop {
+            if stop return 41
+            0
+        } else { 2 })
+        const answer = $job.wait()
+        return answer
+    }
+    if way == 2 {
+        const pair = Pair { first = guard("field").next() second = if stop {
+                if stop return 42
+                guard("never")
+            } else { guard("second") } }
+        print(pair.first.name)
+        return 3
+    }
+    if way == 3 {
+        const list = [guard("item").next(), if stop {
+            if stop return 43
+            guard("never")
+        } else { guard("second") }]
+        print(list[0].name)
+        return 4
+    }
+    guard("base").both()[if stop {
+        if stop return 44
+        0
+    } else { 1 }].size()
+}
+
+fn main() i32 {
+    var way = 0
+    while way < 5 {
+        print(format.I32(leave(true, way)))
+        print(format.I32(leave(false, way)))
+        way += 1
+    }
+    0
+}

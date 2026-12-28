@@ -960,13 +960,13 @@ fn llvmEmitSpawnExpression(
             state.construction.complete(mark)
             return emitted
         }
+        state.construction.argument(
+            &emitted.cleanups, call.arguments.len() - index - 1, false)
         if index < lastEdge && firPendingTransfer(&program, &function, &call, index) {
             const address = llvmEnsureAddress(&program, &builder, &state, &emitted)
             state.construction.initialized(argument, address, 1)
         }
         discard values.add(llvmEnsureValue(&program, &builder, &state, &emitted))
-        state.construction.argument(
-            &emitted.cleanups, call.arguments.len() - index - 1, false)
         llvmMoveCleanups(&temporaries, &emitted)
         index += 1
     }

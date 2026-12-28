@@ -569,11 +569,11 @@ fn llvmEmitIndexExpression(
         &function, &state, indexValue.base)
     if base.diverges return base
     const mark = state.construction.mark()
+    state.construction.argument(&base.cleanups, 1, false)
     if firPendingSequence(&program, &function, indexValue) {
         const address = llvmEnsureAddress(&program, &builder, &state, &base)
         state.construction.initialized(indexValue.base, address, 1)
     }
-    state.construction.argument(&base.cleanups, 1, false)
     var emittedIndex = llvmEmitExpression(&builder, &module, &program,
         &function, &state, indexValue.index)
     state.construction.complete(mark)
