@@ -1,0 +1,73 @@
+---
+// The logos are masks of one ink, so they take the colour of the theme.
+const backers = [
+    { file: 'sinty', name: 'Sinty', text: '', url: 'https://sinty.dev/', width: 136, height: 30 },
+    { file: 'fabricators', name: 'Fabricators', text: '', url: 'https://fabricators.ltd/', width: 159, height: 27 },
+    { file: 'bottles', name: 'Bottles', text: '', url: 'https://usebottles.com/', width: 145, height: 36 },
+    { file: 'vanilla-os', name: 'Vanilla OS', text: '', url: 'https://vanillaos.org/', width: 115, height: 34 },
+    { file: 'cpak', name: 'cpak', text: '', url: 'https://cpak.it/', width: 90, height: 40 },
+    { file: 'tidbi', name: 'Tidbi', text: 'Tidbi', url: 'https://tidbi.app/', width: 27, height: 27 },
+    { file: 'linuxhub', name: 'LinuxHub', text: 'LinuxHub', url: 'https://linuxhub.it/', width: 28, height: 34 },
+    { file: 'raven', name: 'Raven', text: '', url: 'https://useraven.org/', width: 83, height: 36 },
+    { file: 'fvs', name: 'FVS', text: 'FVS', url: 'https://github.com/fvs-lab', width: 27, height: 24 },
+    { file: 'goup', name: 'GoUp!', text: '', url: 'https://github.com/tryGoUp', width: 90, height: 34 },
+    { file: 'unified-ban', name: 'unified/ban', text: '', url: 'https://github.com/unified-ban', width: 164, height: 28 },
+    { file: 'rfw', name: 'rfw', text: '', url: 'https://github.com/rfwlab', width: 60, height: 34 },
+];
+---
+<section class="backers" aria-labelledby="backers-title">
+    <div class="page-width backers-head">
+        <h2 id="backers-title">Sponsors and projects that use Foundation</h2>
+        <button type="button" aria-pressed="false" aria-label="Pause the logos" hidden><svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"><path class="pause" d="M3 2h3v10H3zM8 2h3v10H8z"/><path class="play" d="M3 1.5 12 7l-9 5.5z"/></svg></button>
+    </div>
+    <div class="belt">
+        <div class="strip">
+            {[false, true].map(copy => (
+                <ul class:list={{ again: copy }} aria-hidden={copy ? 'true' : undefined}>
+                    {backers.map(item => (
+                        <li><a href={item.url} aria-label={item.name} tabindex={copy ? -1 : undefined}>
+                            <i style={`width:${item.width}px;height:${item.height}px;--logo:url(/assets/backers/${item.file}.webp)`}></i>{item.text && <span>{item.text}</span>}
+                        </a></li>
+                    ))}
+                </ul>
+            ))}
+        </div>
+    </div>
+</section>
+<script>
+for (const section of document.querySelectorAll<HTMLElement>('.backers')) {
+    const button = section.querySelector('button')!;
+    button.hidden = false;
+    button.onclick = () => {
+        const paused = section.classList.toggle('paused');
+        button.setAttribute('aria-pressed', String(paused));
+    };
+}
+</script>
+<style>
+.backers.backers.backers { margin:0; padding:1.5rem 0 1.6rem; border-block:1px solid var(--rule); overflow:hidden; }
+.backers-head { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
+.backers.backers .backers-head h2 { margin:0; max-width:none; line-height:1.4; font-size:.95rem; font-weight:500; letter-spacing:0; color:var(--muted); }
+button { display:grid; place-items:center; width:1.75rem; height:1.75rem; padding:0; border:0; border-radius:.35rem; background:none; color:var(--muted); cursor:pointer; }
+button[hidden] { display:none; }
+button:hover { color:var(--heading); }
+.play, .paused .pause { display:none; }
+.paused .play { display:inline; }
+.belt { margin-top:1.1rem; overflow:hidden; -webkit-mask:linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask:linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
+.strip { display:flex; width:max-content; animation:backers 55s linear infinite; }
+.belt:hover .strip, .belt:focus-within .strip, .paused .strip { animation-play-state:paused; }
+ul { display:flex; align-items:center; gap:3.75rem; margin:0; padding:0 3.75rem 0 0; list-style:none; }
+li { margin:0; }
+a { display:flex; align-items:center; gap:.6rem; height:3rem; color:var(--muted); text-decoration:none; transition:color .15s; }
+a:hover, a:focus-visible { color:var(--heading); }
+i { display:block; background:currentColor; -webkit-mask:var(--logo) center/contain no-repeat; mask:var(--logo) center/contain no-repeat; }
+span { font-size:1.3rem; font-weight:600; letter-spacing:-.01em; white-space:nowrap; }
+@keyframes backers { to { transform:translateX(-50%); } }
+@media (max-width:640px) { ul { gap:2.6rem; padding-right:2.6rem; } .strip { animation-duration:42s; } }
+@media (prefers-reduced-motion:reduce) {
+    .strip { width:auto; animation:none; }
+    .again, .backers-head button { display:none; }
+    .belt { -webkit-mask:none; mask:none; }
+    ul { flex-wrap:wrap; justify-content:center; gap:.6rem 2.6rem; padding:0 1.25rem; }
+}
+</style>
