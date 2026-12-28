@@ -849,28 +849,30 @@ fn cEmitIndexExpression(
             cLocationArguments(&state, span) + ");\n")
     }
     access = access + "[" + place + "]"
-    cMoveCleanups(&base, &index)
     if match operation { Address: true _: false } {
+        cMoveCleanups(&base, &index)
         base.value = access
         return base
     }
-    cReadProjection(&builder, &program, &state, &base, &baseType, &valueType,
-        operation, access, depth)
+    const result = cReadProjection(&builder, &program, &state, &valueType, operation, access, depth)
+    // The temporaries of the index are newer than the base.
+    cEmitCleanups(&builder, &program, &state, &index, depth)
+    cEmitFunctionDrop(&builder, &program, &state, &baseType, base.value, depth)
+    cEmitCleanups(&builder, &program, &state, &base, depth)
+    result
 }
 
-/// Read a member of a temporary into its own storage, then release the temporary.
+/// Read a member of a temporary into its own storage, before the temporary ends.
 fn cReadProjection(
     &builder text.Builder,
     &program firProgram,
     &state cFunctionEmissionState,
-    &base cEmittedExpression,
-    &baseType semanticType,
     &valueType semanticType,
     operation firProjectionOp,
     access String,
     depth u64
 ) cEmittedExpression {
-    const result = match operation {
+    match operation {
         Address: panic("cannot load an address as a projection")
         Take: cEmitMoveValue(&builder, &program, &state, &valueType, access, depth)
         Load: {
@@ -880,9 +882,6 @@ fn cReadProjection(
             cEmitted($temporary, false)
         }
     }
-    cEmitFunctionDrop(&builder, &program, &state, &baseType, base.value, depth)
-    cEmitCleanups(&builder, &program, &state, &base, depth)
-    result
 }
 
 fn cEmitReplaceExpression(
@@ -944,8 +943,11 @@ fn cEmitFieldExpression(
         base.value = access
         return base
     }
-    cReadProjection(&builder, &program, &state, &base, &baseType, &valueType,
-        plan.operation, access, depth)
+    const result = cReadProjection(
+        &builder, &program, &state, &valueType, plan.operation, access, depth)
+    cEmitFunctionDrop(&builder, &program, &state, &baseType, base.value, depth)
+    cEmitCleanups(&builder, &program, &state, &base, depth)
+    result
 }
 
 fn cStringStorage(

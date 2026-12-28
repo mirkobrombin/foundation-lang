@@ -3069,7 +3069,7 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
     foreach(backend IN ITEMS llvm c)
-        foreach(drop_case IN ITEMS owned-value-kinds)
+        foreach(drop_case IN ITEMS owned-value-kinds index-temporary-order)
             add_test(
                 NAME compiler.run.${drop_case}.${backend}
                 COMMAND ${CMAKE_COMMAND}
