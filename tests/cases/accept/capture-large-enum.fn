@@ -1,0 +1,68 @@
+import std.format
+
+/// An enum takes a byte for every variant without a payload, so this one is larger than two words.
+enum layout {
+    m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16
+    m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 m32
+}
+
+struct pixels { memory u64 width i32 height i32 }
+
+struct state { all [3]u64 taken u64 = 0 }
+
+fn wide(&s state, index u64, form layout) Option<u64> {
+    s.taken += 1
+    if index > 100 { return .Some(index) }
+    .None
+}
+
+fn lend<R>(&s state, index u64, $fallback R, visitor fn(&pixels) R) R {
+    if index > 50 return fallback
+    var p = pixels { memory = s.all[1] width = 3 height = 4 }
+    const result = visitor(&p)
+    s.taken += index
+    result
+}
+
+fn read(&p pixels, form layout) u64 {
+    const more u64 = value(form)
+    p.memory + more
+}
+
+fn change<R>(&s state, act fn(&state) R) R { act(&s) }
+
+fn download(&s state, id u64, form layout) u64 {
+    change<u64>(&s, fn(&s state) u64 capture(id, form) {
+        const w = wide(&s, id, form) else {
+            return lend<u64>(&s, id, 7, fn(&p pixels) u64 capture(form) { read(&p, form) })
+        }
+        w
+    })
+}
+
+fn value(form layout) u64 { match form { m0: 1 m9: 10 m32: 33 _: 5 } }
+
+fn later(form layout, more u64) fn(u64) u64 {
+    fn(x u64) u64 capture(form, more) { value(form) * 1000 + more + x }
+}
+
+fn both(first layout, second layout, more u64) fn() u64 {
+    fn() u64 capture(first, second, more) { value(first) * 100 + value(second) + more }
+}
+
+fn main() i32 {
+    var s = state { all = [1, 2, 3] }
+    var i u64 = 0
+    var sum u64 = 0
+    while i < 200 {
+        sum += download(&s, i, if i % 2 == 0 { .m9 } else { .m32 })
+        const a = later(.m32, i)
+        const b = later(.m9, i + 1)
+        const c = both(.m32, .m9, i)
+        sum += c() + a(1) + c() + b(2) + c()
+        i += 1
+    }
+    print(format.U64(sum))
+    print(format.U64(s.taken))
+    0
+}

@@ -500,6 +500,8 @@ struct irRetreat {
     instructions irInstructions = irInstructions {}
     blocks wordTable = newWordTable()
     names wordTable = newWordTable()
+    // What the calls get, which lies apart from the instructions.
+    arguments wordTable = newWordTable()
     // The register of every place, and one for each place that has to stay in memory.
     holders wordTable = newWordTable()
     refused wordTable = newWordTable()
@@ -527,6 +529,7 @@ fn irLeavePlaces(&unit irUnit, &retreat irRetreat) bool {
     if !found return false
     unit.instructions = replace retreat.instructions with irInstructions {}
     unit.names = replace retreat.names with newWordTable()
+    unit.arguments.words = replace retreat.arguments with newWordTable()
     i = 0
     while i < unit.blocks.len() {
         var block = irReadBlock(&unit, i)
@@ -562,6 +565,7 @@ fn irDropReloads(&unit irUnit, &retreat irRetreat) bool {
     const wary = floats >= irManyHolders()
     if wary {
         retreat.names = unit.names.copy()
+        retreat.arguments = unit.arguments.words.copy()
         retreat.holders = newWordTable()
         place = 0
         while place < reloads.places.len() {

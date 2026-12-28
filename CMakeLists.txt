@@ -9105,7 +9105,7 @@ if(BUILD_TESTING)
             accept/sequence-temporaries accept/text-parts
             accept/function-options accept/raw-nodes accept/unicode
             accept/loop-jumps accept/float-loops accept/index-checks
-            accept/large-divisors accept/short-if-tail accept/wide-loops accept/word-loops accept/narrow-loops accept/short-rounds accept/shared-values accept/paired-rounds accept/known-choices accept/zero-factor accept/array-limits accept/counted-loops accept/text-lengths accept/falling-index accept/float-pairs accept/float-operands accept/own-options accept/frame-calls accept/compound-self
+            accept/large-divisors accept/call-words-floats accept/capture-large-enum accept/short-if-tail accept/wide-loops accept/word-loops accept/narrow-loops accept/short-rounds accept/shared-values accept/paired-rounds accept/known-choices accept/zero-factor accept/array-limits accept/counted-loops accept/text-lengths accept/falling-index accept/float-pairs accept/float-operands accept/own-options accept/frame-calls accept/compound-self
             accept/captured-payload accept/captured-names accept/select-without-delay accept/range selfhost/once-closure selfhost/temporary-places
             selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable
