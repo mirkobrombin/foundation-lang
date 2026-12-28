@@ -18,6 +18,9 @@ export const verificationPost = {
   description: 'Foundation 1.6 can prove function contracts at compile time. Foundation 1.7 adds Forge, an experimental backend that generates machine code directly.',
 };
 export const sdkVersion = latestSdkNews.version;
+const strataSource = 'https://github.com/mirkobrombin/strata';
+const strataVersion = '0.5.1';
+export const strata = { version: strataVersion, day: '28 December 2026', source: strataSource, release: strataSource + '/releases/tag/v' + strataVersion };
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
 
 export const javascriptLaunchPost = {
@@ -55,6 +58,7 @@ export const pages = {
   '/benchmark/': { description: 'Foundation benchmark results with source code, timings, and comparisons against other toolchains.' },
   '/snowfight/': { description: 'Happy holidays from Foundation. Play Snowfight, a first-person snowball game written in Foundation, then flip it over and read the code.' },
   '/strata/': { description: 'Strata is a toolkit for making 3D games by writing code in Foundation. The games run on Linux, Windows and in the browser. You can play one here.' },
+  '/strata/start/': { description: 'Make your first 3D game with Strata: put it together in an editor in your browser, or write it in code for a web page or for Linux.', kind: 'TechArticle' },
   '/strata/made/': { description: 'Games to play and films to watch in your browser, most of them made with Strata, a toolkit for making 3D games by writing code.', kind: 'CollectionPage' },
   '/strata/hold-on/': { description: 'Hold On is an animated series without words. Every picture, movement and sound in it comes from code. Watch the first episode.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
