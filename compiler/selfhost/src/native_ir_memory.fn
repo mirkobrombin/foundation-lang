@@ -177,12 +177,28 @@ fn irClearBytes(&b irBuilder, target irMemory, size u64) void {
     }
 }
 
+/// How many inlined bodies are open in a scope.
+fn irBodiesAround(&unit irUnit, inner u64) u64 {
+    var bodies u64 = 0
+    var scope = inner
+    while scope != 0 {
+        const found = unit.scopes.take(scope - 1) else { panic("register scope is missing") }
+        const caller = found.caller
+        unit.scopes.restore(scope - 1, $found)
+        scope = irSiteAt(&unit, caller).scope
+        bodies += 1
+    }
+    bodies
+}
+
 /// Prepare for a call that can show a trace. Inlined bodies open frames for it.
 fn irTraced(&b irBuilder) bool {
     if b.bare return true
     if b.scope != 0 {
         if b.unit.library return false
-        b.frames = true
+        const scope = b.scope
+        const bodies = irBodiesAround(&b.unit, scope)
+        if bodies > b.frames { b.frames = bodies }
     }
     b.unit.traced = true
     if b.unit.library { b.emit(irInstruction { operation = .Enter signed = true }) }

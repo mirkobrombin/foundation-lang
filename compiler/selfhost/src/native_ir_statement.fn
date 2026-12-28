@@ -1417,9 +1417,11 @@ fn irLowerWhole(
     if function.taskFunction && !irCloseTask(&b, &machine, &function, result, dispatch) {
         return false
     }
-    if b.frames {
-        b.unit.storage += irFrameSize() * 5
+    if b.frames != 0 {
+        const bodies = if b.unit.arm && b.frames > 5 { b.frames } else { 5 }
+        b.unit.storage += irFrameSize() * bodies
         b.unit.frames = b.unit.storage
+        b.unit.bodies = bodies
     }
     if b.unit.library && b.unit.traced {
         b.unit.storage += 8

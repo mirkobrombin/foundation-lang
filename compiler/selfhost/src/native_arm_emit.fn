@@ -683,6 +683,7 @@ fn armOpenFrames(
     const caller = irSiteAt(&unit, found.caller)
     const outer = armOpenFrames(&w, &machine, &unit, caller)
     const count = outer + 1
+    if count > unit.bodies { panic("register frame has no room for a trace") }
     armPlaceAddress(&machine, 16, armFrameField(&w, &unit, outer, 0))
     armTouch(&machine, armWordAccess(false), 8, 16, armFrameField(&w, &unit, count, 0))
     const module = if found.module == "" { "main" } else { text.Copy(found.module) }
