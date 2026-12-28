@@ -156,7 +156,7 @@ export async function studio({ browser, shaders, program, picture, font, get, sc
       return
     }
     if (event.code === 'Escape') app.key(2)
-    if (looking && event.code in flying) { app.fly(flying[event.code], 1); return }
+    if ((looking || event.code.startsWith('Arrow')) && event.code in flying) { event.preventDefault(); app.fly(flying[event.code], 1); return }
     if (acts[event.code] && !event.repeat) { event.preventDefault(); app.key(acts[event.code]) }
   })
   addEventListener('keyup', event => { keys(event); if (event.code in flying) { down.delete(event.code); app.fly(flying[event.code], 0); if (playing()) steer() } })
