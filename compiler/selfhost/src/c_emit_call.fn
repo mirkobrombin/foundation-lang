@@ -629,6 +629,7 @@ fn cEmitCallExpression(
             const result = cEmitExpression(
                 &builder, &program, &function, &state, argument, depth)
             state.construction.complete(mark)
+            cEmitDiscardOperands(&builder, &arguments, depth)
             cEmitArgumentCleanups(
                 &builder, &program, &state, &emittedArguments, depth)
             return result
@@ -637,6 +638,7 @@ fn cEmitCallExpression(
             &builder, &program, &function, &state, argument, depth)
         if emitted.diverges {
             state.construction.complete(mark)
+            cEmitDiscardOperands(&builder, &arguments, depth)
             return emitted
         }
         if index + 1 < call.arguments.len() {

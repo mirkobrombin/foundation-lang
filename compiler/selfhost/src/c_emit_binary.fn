@@ -17,7 +17,10 @@ fn cEmitPredicate(
     const indent = cIndent(depth)
     cWrite(&builder, indent + "bool " + result + ";\n")
     cEmitPredicateBlocks(&builder, &program, &function, &state, &region, result, depth)
-    if !firBoolAt(&region.reachable, 0) return cEmitted("", true)
+    if !firBoolAt(&region.reachable, 0) {
+        cWrite(&builder, indent + "(void)" + result + ";\n")
+        return cEmitted("", true)
+    }
     cWrite(&builder, indent + prefix + "0: ;\n")
     cEmitted($result, false)
 }
@@ -324,7 +327,10 @@ fn cEmitBinaryStep(
     var right = cEmitExpression(
         &builder, &program, &function, &state, binary.right, depth)
     state.construction.complete(mark)
-    if right.diverges return right
+    if right.diverges {
+        cEmitDiscardValue(&builder, &left, depth)
+        return right
+    }
     const temporary = cNextTemporary(&state)
     if firBinaryArithmetic(binary.operation) {
         const signed = isSignedSemanticInteger(&valueType)

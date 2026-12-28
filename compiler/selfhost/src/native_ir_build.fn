@@ -12,6 +12,11 @@ fn irOwedValue(
     id u64
 ) Option<irMemory> {
     var type = cExpressionTypeAt(&function, id)
+    if type.kind == .Never {
+        // The value never arrives, so nothing after it is written.
+        if !irEffect(&b, &machine, &program, &function, id) || b.open return .None
+        return .Some(irMemory {})
+    }
     const storage = nativeStorageFor(&machine, &program, &type, 0) else { return .None }
     const size = storage.stride * storage.count
     const slot = b.claimAligned(size, storage.alignment)
@@ -857,8 +862,6 @@ fn irDiscard(
     if irNamesPlace(&function, id) return irQuiet(&function, id, 0)
     const slot = b.claimFor(storage)
     if !irConstruct(&b, &machine, &program, &function, id, slot) return false
-    var type = cExpressionTypeAt(&function, id)
-    if type.kind == .Channel return irDropEnds(&b, slot)
     irDropAt(&b, &machine, slot, storage)
 }
 

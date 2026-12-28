@@ -311,6 +311,16 @@ fn cEmitDiscardValue(
     }
 }
 
+/// Read the operands in front of one that always leaves, which nothing else does.
+fn cEmitDiscardOperands(&builder text.Builder, &values arena<String>, depth u64) void {
+    var i u64 = 0
+    while i < values.len() {
+        const value = cStringAt(&values, i)
+        if value != "" { cWrite(&builder, cIndent(depth) + "(void)" + value + ";\n") }
+        i += 1
+    }
+}
+
 fn cEmitDropInspectedTemporary(
     &builder text.Builder,
     &program firProgram,
@@ -386,6 +396,7 @@ fn cEmitArrayExpression(
         array.elements.restore(index, element)
         if emitted.diverges {
             state.construction.complete(mark)
+            cEmitDiscardOperands(&builder, &values, depth)
             return emitted
         }
         if index + 1 < array.elements.len() {
@@ -692,6 +703,7 @@ fn cEmitStructExpression(
         literal.fields.restore(index, field)
         if emitted.diverges {
             state.construction.complete(mark)
+            cEmitDiscardOperands(&builder, &values, depth)
             return emitted
         }
         if index + 1 < literal.fields.len() {
@@ -813,7 +825,10 @@ fn cEmitIndexExpression(
     var index = cEmitExpression(
         &builder, &program, &function, &state, indexValue.index, depth)
     state.construction.complete(mark)
-    if index.diverges return index
+    if index.diverges {
+        cEmitDiscardValue(&builder, &base, depth)
+        return index
+    }
     var sequence = cExpressionTypeAt(&function, indexValue.base)
     var baseType = copySemanticType(&sequence)
     const operation = firIndexAccess(&program, &function, indexValue, &baseType, &valueType)
@@ -908,7 +923,10 @@ fn cEmitReplaceExpression(
     var target = cEmitExpression(
         &builder, &program, &function, &state, replaceValue.target, depth)
     state.construction.complete(mark)
-    if target.diverges return target
+    if target.diverges {
+        cEmitDiscardValue(&builder, &value, depth)
+        return target
+    }
     const previous = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + previous +
         ";\n")

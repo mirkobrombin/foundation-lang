@@ -1,0 +1,144 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+}
+
+struct Holder {
+    ends Channel<Guard>
+    n i32
+}
+
+struct Outer { mark Guard holder Holder }
+
+struct Box<T> { value T n i32 }
+
+enum Held { Ends(Channel<Guard>) Count(i32) }
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn close($ends Channel<Guard>) i32 {
+    const Channel { sender receiver } = ends
+    discard receiver
+    discard sender
+    1
+}
+
+fn take($ends Channel<Guard>, n i32) i32 {
+    discard ends
+    n
+}
+
+fn forget<T>($value T, n i32) i32 {
+    discard value
+    n
+}
+
+fn leave(stop bool, way i32) i32 {
+    if way == 0 {
+        return take(channel<Guard>(1), if stop {
+            if stop return 40
+            0
+        } else { 1 })
+    }
+    if way == 1 {
+        const holder = Holder { ends = channel<Guard>(1) n = if stop {
+                if stop return 41
+                0
+            } else { 2 } }
+        return holder.n
+    }
+    const list = [channel<Guard>(1), if stop {
+        if stop return 42
+        channel<Guard>(2)
+    } else { channel<Guard>(3) }]
+    3
+}
+
+fn looped() i32 {
+    var turn = 0
+    while turn < 3 {
+        turn += 1
+        const holder = Holder { ends = channel<Guard>(1) n = turn }
+        if turn == 2 continue
+        print(format.I32(holder.n))
+    }
+    turn
+}
+
+fn moved(way i32) i32 {
+    var holder = Holder { ends = channel<Guard>(1) n = way }
+    if way == 0 {
+        const old = replace holder.ends with channel<Guard>(2)
+        return close($old)
+    }
+    if way == 1 {
+        holder.ends = channel<Guard>(2)
+        return holder.n
+    }
+    if way == 2 {
+        const Holder { ends n } = holder
+        return close($ends) + n
+    }
+    const outer = own Outer { mark = guard("outer") holder = $holder }
+    outer.holder.n
+}
+
+fn chosen(way i32) i32 {
+    const held = if way == 0 { Held.Ends(channel<Guard>(1)) } else { Held.Count(way) }
+    const other Option<Channel<Guard>> = if way == 0 {.None } else {.Some(channel<Guard>(1)) }
+    match held { Ends(ends): close($ends) Count(n): n }
+}
+
+fn captured(call bool) i32 {
+    const ends = channel<Guard>(1)
+    const work once fn() i32 = fn() i32 capture($ends) { close($ends) }
+    if call { return work() }
+    0
+}
+
+task keep($holder Holder, stop bool) i32 {
+    const box = Box<Channel<Guard>> { value = channel<Guard>(1) n = if stop {
+            if stop return 43
+            0
+        } else { 4 } }
+    holder.n + box.n
+}
+
+task made(n i32) Holder {
+    const holder = Holder { ends = channel<Guard>(1) n = n }
+    holder
+}
+
+fn main() i32 {
+    var way = 0
+    while way < 3 {
+        print(format.I32(leave(true, way)))
+        print(format.I32(leave(false, way)))
+        way += 1
+    }
+    print(format.I32(looped()))
+    way = 0
+    while way < 4 {
+        print(format.I32(moved(way)))
+        way += 1
+    }
+    print(format.I32(chosen(0)))
+    print(format.I32(chosen(5)))
+    print(format.I32(captured(true)))
+    print(format.I32(captured(false)))
+    print(format.I32(forget(channel<Guard>(1), 6)))
+    print(format.I32(forget(Holder { ends = channel<Guard>(1) n = 1 }, 7)))
+    const job1 = spawn keep(Holder { ends = channel<Guard>(1) n = 1 }, true)
+    const answer1 = $job1.wait()
+    print(format.I32(answer1))
+    const job2 = spawn keep(Holder { ends = channel<Guard>(1) n = 1 }, false)
+    const answer2 = $job2.wait()
+    print(format.I32(answer2))
+    const job3 = spawn made(8)
+    const holder = $job3.wait()
+    print(format.I32(holder.n))
+    0
+}

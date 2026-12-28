@@ -1,0 +1,113 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn size(self) i32 { 3 }
+}
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn found(stop bool) Option<i32> { if stop {.Some(40) } else {.None } }
+
+// The time limit leaves on every path, so the select never waits.
+task limit(open bool, stop bool) i32 {
+    const Channel { sender receiver } = channel<Guard>(1)
+    if open {
+        select {
+            sender.send(guard("message")): print("sent")
+            timeout match found(stop) { Some(n): { return n } None: { return 41 } }: {
+                print("late")
+            }
+            else error: {
+                discard error
+                return 1
+            }
+        }
+    }
+    discard receiver
+    0
+}
+
+task receives(stop bool) i32 {
+    const Channel { sender receiver } = channel<Guard>(1)
+    if !stop || guard("test").size() == 3 {
+        select {
+            const message = receiver.receive(): discard message
+            timeout match found(stop) { Some(n): { return n + 2 } None: { return 43 } }: {
+                print("late")
+            }
+            else error: {
+                discard error
+                return 1
+            }
+        }
+    }
+    discard sender
+    0
+}
+
+task turns() i32 {
+    const Channel { sender receiver } = channel<Guard>(1)
+    var turn = 0
+    while turn < 3 {
+        turn += 1
+        select {
+            sender.send(guard("turn")): print("sent")
+            timeout match found(turn == 1) { Some(n): { continue } None: { break } }: {
+                print("late")
+            }
+            else error: {
+                discard error
+                return 1
+            }
+        }
+    }
+    discard receiver
+    turn
+}
+
+task fails(open bool) i32 {
+    const Channel { sender receiver } = channel<Guard>(1)
+    if open {
+        select {
+            sender.send(guard("lost")): print("sent")
+            timeout panic("no limit"): {
+                print("late")
+            }
+            else error: {
+                discard error
+                return 1
+            }
+        }
+    }
+    discard receiver
+    5
+}
+
+fn main() i32 {
+    const job1 = spawn limit(true, true)
+    const answer1 = $job1.wait()
+    print(format.I32(answer1))
+    const job2 = spawn limit(true, false)
+    const answer2 = $job2.wait()
+    print(format.I32(answer2))
+    const job3 = spawn limit(false, true)
+    const answer3 = $job3.wait()
+    print(format.I32(answer3))
+    const job4 = spawn receives(true)
+    const answer4 = $job4.wait()
+    print(format.I32(answer4))
+    const job5 = spawn receives(false)
+    const answer5 = $job5.wait()
+    print(format.I32(answer5))
+    const job6 = spawn turns()
+    const answer6 = $job6.wait()
+    print(format.I32(answer6))
+    const job7 = spawn fails(false)
+    const answer7 = $job7.wait()
+    print(format.I32(answer7))
+    0
+}

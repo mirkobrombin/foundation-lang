@@ -1,0 +1,98 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn text(self) String { self.name + "!" }
+}
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn found(stop bool) Option<i32> { if stop {.Some(40) } else {.None } }
+
+fn fail(reason String) never { panic(reason) }
+
+// The text that these operations wait for never arrives.
+fn leave<T>(stop bool, way i32, $kept T) i32 {
+    if way == 0 {
+        print(guard("left").text() + match found(stop) {
+            Some(n): { return n }
+            None: { return 50 }
+        })
+    }
+    if way == 1 {
+        print("a " + guard("chain").text() + match found(stop) {
+            Some(n): { return n }
+            None: { return 51 }
+        } + guard("never").text())
+    }
+    if way == 2 {
+        var text = guard("longer").text()
+        text += match found(stop) {
+            Some(n): { return n }
+            None: { return 52 }
+        }
+        print(text)
+    }
+    if way == 3 {
+        if guard("compared").text() == match found(stop) {
+            Some(n): { return n }
+            None: { return 53 }
+        } { print("same") }
+    }
+    if way == 4 {
+        print(match found(stop) {
+            Some(n): { return n }
+            None: { return 54 }
+        })
+    }
+    print(guard("failing").text() + fail(if stop {
+        if stop return 55
+        "one"
+    } else { "two" }))
+    0
+}
+
+fn never(n i32) i32 {
+    if n > 0 { return n }
+    print(guard("never").text() + panic("a text without its end"))
+    0
+}
+
+fn looped() i32 {
+    var turn = 0
+    while turn < 3 {
+        turn += 1
+        print(guard("turn").text() + match found(turn == 1) {
+            Some(n): { continue }
+            None: { break }
+        })
+    }
+    turn
+}
+
+task waits(stop bool) i32 {
+    print(guard("task").text() + match found(stop) {
+        Some(n): { return n }
+        None: { return 56 }
+    })
+    0
+}
+
+fn main() i32 {
+    var way = 0
+    while way < 5 {
+        print(format.I32(leave(true, way, guard("kept"))))
+        print(format.I32(leave(false, way, way)))
+        way += 1
+    }
+    print(format.I32(leave(true, way, "kept")))
+    print(format.I32(never(1)))
+    print(format.I32(looped()))
+    const job = spawn waits(true)
+    const answer = $job.wait()
+    print(format.I32(answer))
+    0
+}

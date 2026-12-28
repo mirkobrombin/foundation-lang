@@ -276,7 +276,7 @@ function(check_acceptance_cases)
             channel-else channel-else-fallback channel-select channel-select-match match-exits
             aggregate-transfer function-values generic-copy-callback-option enum-equality named-enum-payloads field-borrows sequences match-read-parameter supervisor task-group
             worker-pool worker-pool-channel task-function-value secrets-concurrent call-next-line raw-pointer-c-record
-            pending-drop-order)
+            pending-drop-order unread-operand-leave select-limit-leave text-operand-never whole-channels)
         file(READ "${cases}/${sample}.out" expected)
         check_evaluation("${sample}" "${expected}")
     endforeach()
