@@ -1,0 +1,55 @@
+package main
+
+import std.array
+import std.format
+
+fn quick(&a [i64], low0 usize, high0 usize) void {
+    var low = low0
+    var high = high0
+    while low < high {
+        const pivot = a[low + ((high - low) >> 1)]
+        var i = low
+        var j = high
+        while i <= j {
+            while a[i] < pivot { i += 1 }
+            while a[j] > pivot { j -= 1 }
+            if i <= j {
+                const held = a[i]
+                const other = a[j]
+                a[i] = other
+                a[j] = held
+                i += 1
+                if j == 0 break
+                j -= 1
+            }
+        }
+        if j < low + (high - i) {
+            if low < j { quick(&a, low, j) }
+            low = i
+        } else {
+            if i < high { quick(&a, i, high) }
+            high = j
+        }
+    }
+}
+
+fn main() i32 {
+    const n usize = 2000000
+    var a = array.New<i64>()
+    a.Reserve(n)
+    var state i64 = 42
+    while len(a) < n {
+        state = (state * 1103515245 + 12345) & 2147483647
+        a.Push(state)
+    }
+    quick(&a, 0, n - 1)
+    var checksum i64 = 0
+    var i usize = 0
+    while i < len(a) {
+        if i > 0 && a[i - 1] > a[i] { return 2 }
+        checksum = (checksum * 31 + a[i]) & 2147483647
+        i += 1
+    }
+    print(format.I64(checksum))
+    0
+}

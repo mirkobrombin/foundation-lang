@@ -1,0 +1,134 @@
+---
+import { readFileSync } from 'node:fs';
+import CodeFileMark from '../components/CodeFileMark.astro';
+import CodeFrame from '../components/CodeFrame.astro';
+import RunTimes from '../components/RunTimes.astro';
+import Document from '../layouts/Document.astro';
+import { speedPost } from '../site.mjs';
+
+const { programs, nine } = JSON.parse(readFileSync('src/news/race-1-7-5.json', 'utf8'));
+const gains = programs.filter((item: any) => item.old);
+// The program in the middle, so that one extreme gain does not count more than the others.
+const times = gains.map((item: any) => item.old / item.new).sort((a: number, b: number) => a - b)[Math.floor(gains.length / 2)].toFixed(1);
+const racers = [
+    { key: 'new', name: 'Foundation', icon: '/assets/foundation.svg' },
+    { key: 'rust', name: 'Rust', icon: '/assets/languages/rust.svg' },
+    { key: 'blood', name: 'Blood', icon: '/assets/languages/blood.svg' }
+];
+const versions = [
+    { key: 'new', name: '1.7.5' },
+    { key: 'old', name: '1.7.4' }
+];
+const crash = `struct Point { x i32 y i32 }
+
+fn x(slot Option<own Point>) i32 { match slot { Some(p): p.x None: 0 } }
+
+fn moved() i32 {
+    const a [2]Option<own Point> = [.Some(own Point { x = 7 y = 8 }), .None]
+    const b = $a
+    x(b[0])
+}`;
+const filled = `import std.array
+
+fn main() i32 {
+    var totals = array.Filled<i64>(1000, 0)
+    totals[3] += 5
+    0
+}`;
+---
+<Document title={`${speedPost.title} | Foundation Lang`} path={speedPost.path} bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
+            <div class="news-meta"><time datetime={speedPost.date}>28 December 2026</time><span>Mirko Brombin</span></div>
+            <h1>{speedPost.title}</h1>
+            <p class="news-deck">Foundation is a compiled language with its own backend, Forge, which writes the machine code by itself. With 1.7.5 most of the programs I measure got faster. This version also fixes two memory bugs, so please update.</p>
+            <div class="pair"><img src="/assets/foundation.svg" alt="Foundation" width="70" height="70"><span>next to</span><img src="/assets/languages/rust.svg" alt="Rust" class="mono" width="60" height="60"><span>and</span><img src="/assets/languages/blood.svg" alt="Blood" width="211" height="60"></div>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#faster">1.7.5 is {times}x faster than 1.7.4</a></li>
+                    <li><a href="#others">Next to Rust and Blood</a></li>
+                    <li><a href="#bugs">Two memory bugs</a></li>
+                    <li><a href="#fixes">Other fixes</a></li>
+                    <li><a href="#language">New in the language</a></li>
+                    <li><a href="#try">Updating</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <h2 id="faster">1.7.5 is {times}x faster than 1.7.4</h2>
+                <p>That is the median of these nine programs: four gain more and four gain less. This is the same source, built with Forge from 1.7.4 and from 1.7.5. Shorter is better, and each program has its own scale:</p>
+                <RunTimes programs={gains} lanes={versions} />
+                <p>The loop at the top is a special case: it does one small calculation 50 million times, and Forge now does several steps at once. The others are closer to real code.</p>
+                <p>Lists and trees gain because memory that a program frees and asks for again no longer goes through a function call each time. The compiler also removes the checks for overflow and array bounds where it can prove that they never fail. Where it can't prove it, the check stays.</p>
+
+                <h2 id="others">Next to Rust and Blood</h2>
+                <p><a href="https://github.com/anomalyco/blood">Blood</a> is another new language that checks who owns each value, and I already compared it with Foundation and Rust <a href="/forge-1-7-4/">for 1.7.4</a>. These are twelve other programs, with overflow checks on in all three languages. Each program has its own scale:</p>
+                <RunTimes programs={programs} lanes={racers} />
+                <p>Foundation is faster than Blood in eleven of them and level in queens. Some are close: lists, the prime sieve and SHA-256 are between 2 and 4% apart.</p>
+                <p>It is faster than Rust in nine, but only by 1 or 2% in SHA-256 and the prime sieve. Rust is faster in queens, quicksort and the loop, by 6 to 15%.</p>
+                <p>I also measured the nine programs of the last article again. There Foundation is ahead of Blood in seven, and behind in recursion and sorting by 4%. Rust is ahead in spectral norm, sorting and planets, by 4 to 8%.</p>
+                <details>
+                    <summary>The nine programs of the last article</summary>
+                    <div class="times"><table>
+                        <thead><tr><th scope="col">Median, ms</th><th scope="col">Forge</th><th scope="col">LLVM</th><th scope="col">Rust</th><th scope="col">Blood</th></tr></thead>
+                        <tbody>{nine.map((item: any) => <tr><th scope="row">{item.title}</th><td>{item.forge.toFixed(0)}</td><td>{item.llvm.toFixed(0)}</td><td>{item.rust.toFixed(0)}</td><td>{item.blood.toFixed(0)}</td></tr>)}</tbody>
+                    </table></div>
+                    <p>Forge and LLVM are the two backends of Foundation. For Foundation I count the faster of the two.</p>
+                </details>
+                <details>
+                    <summary>How I measured</summary>
+                    <p>Linux on a laptop with an Intel i7-13700H, on one core. Each time is the median of 7 to 11 runs, with the languages taking turns in a different order. All of them print the same results.</p>
+                    <p>In the chart, Foundation uses Forge and Blood 0.0.25 uses <code>--release</code>. Rust 1.93 uses <code>opt-level=3</code>, full LTO and overflow checks, and I took the faster of a build for any x86-64 processor and one for AVX2. Rust and Blood take the memory of the trees from the C library of the system, so with another version of it their time for trees can change a lot.</p>
+                    <p>You can repeat it: the <a href="https://github.com/mirkobrombin/foundation-lang/tree/website/benchmarks/foundation-1-7-5">sources</a> are in the repository of this site.</p>
+                    <p>These are small programs. They show how good the generated code is, not how fast your application will be.</p>
+                </details>
+
+                <h2 id="bugs">Two memory bugs</h2>
+                <p><a href="https://github.com/pietrodicaprio">Pietro di Caprio</a> found two bugs in 1.7.4 that let a program touch memory it should not touch. Both are fixed in 1.7.5.</p>
+                <p>The first one is in Forge. If you moved an array of optional owners, only half of the first pointer was copied. This function should return 7, but it could crash:</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="slots.fn" /> slots.fn</div><pre><code data-foundation>{crash}</code></pre></CodeFrame>
+                <p>If you build with <code>--backend forge</code> on 1.7.4, update and build again. LLVM, which is the default, and C don't have this bug. The details are in <a href="https://github.com/mirkobrombin/foundation-lang/security/advisories/GHSA-87gm-5933-9wgm">GHSA-87gm-5933-9wgm</a>.</p>
+                <p>The second one is in LLVM and C. When an expression stopped halfway, for example because of a <code>return</code>, a value could be freed after the one it was made from. Its <code>drop</code> then read freed memory. I only saw it happen in programs that keep a raw pointer with <code>unsafe</code>. The details are in <a href="https://github.com/mirkobrombin/foundation-lang/security/advisories/GHSA-7w9j-rg92-7jrq">GHSA-7w9j-rg92-7jrq</a>.</p>
+
+                <h2 id="fixes">Other fixes</h2>
+                <ul>
+                    <li>With C, a channel, a task or a closure that you owned was freed, but what it held was not. Now it is.</li>
+                    <li>In <code>names()[pick()]</code>, where both the list and the index are made on the spot, all backends now free them in the same order.</li>
+                    <li>Some valid programs did not build with Forge or with C, for example one that keeps a whole channel in a struct. Now they do.</li>
+                </ul>
+                <p>Most of these come from Pietro too. Thank you!</p>
+
+                <h2 id="language">New in the language</h2>
+                <p>You can now make an array that starts full, without a loop:</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="totals.fn" /> totals.fn</div><pre><code data-foundation>{filled}</code></pre></CodeFrame>
+                <p>It works with numbers, <code>bool</code> and structs made of them. If you write your own containers, <code>needsDrop&lt;T&gt;()</code> tells you whether a type has something to free, so you can skip that work when it doesn't.</p>
+
+                <h2 id="try">Updating</h2>
+                <p><a href="/#download">Download Foundation 1.7.5</a> for Linux, macOS or Windows. Forge works on Linux, and you turn it on with one option:</p>
+                <figure class="snippet"><pre><code>foundationc build app.fn --backend forge -o app</code></pre></figure>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+</Document>
+<style>
+summary { color:var(--accent); cursor:pointer; }
+.times { overflow-x:auto; }
+.times table { width:100%; border-collapse:collapse; font-size:.88rem; font-variant-numeric:tabular-nums; }
+.times th, .times td { padding:.35rem .4rem .35rem 0; border-bottom:1px solid var(--rule); text-align:right; }
+.times th:first-child { text-align:left; font-weight:400; }
+.article-copy { min-width:0; }
+.article-copy p > code, .article-copy li > code { overflow-wrap:anywhere; }
+@media (prefers-color-scheme:dark) { .mono { filter:invert(1); } }
+.pair { display:flex; flex-wrap:wrap; align-items:center; gap:1rem 1.5rem; margin-top:1.5rem; color:var(--muted); }
+.pair img { height:52px; width:auto; }
+@media (max-width:640px) { .pair img { height:36px; } }
+</style>

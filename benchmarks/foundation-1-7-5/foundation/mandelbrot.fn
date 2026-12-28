@@ -1,0 +1,38 @@
+package main
+
+import std.format
+
+fn steps(cx f64, cy f64, limit i64) i64 {
+    var x f64 = 0.0
+    var y f64 = 0.0
+    var n i64 = 0
+    while n < limit {
+        const xx = x * x
+        const yy = y * y
+        if xx + yy > 4.0 { return n }
+        y = 2.0 * x * y + cy
+        x = xx - yy + cx
+        n += 1
+    }
+    n
+}
+
+fn main() i32 {
+    const size i64 = 1200
+    var total i64 = 0
+    var row i64 = 0
+    var cy f64 = -1.5
+    while row < size {
+        var column i64 = 0
+        var cx f64 = -2.0
+        while column < size {
+            total += steps(cx, cy, 400)
+            cx += 0.0025
+            column += 1
+        }
+        cy += 0.0025
+        row += 1
+    }
+    print(format.I64(total))
+    0
+}

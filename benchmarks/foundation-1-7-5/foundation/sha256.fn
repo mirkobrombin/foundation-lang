@@ -1,0 +1,149 @@
+package main
+
+import std.array
+import std.format
+
+fn turned(x i64, n i64) i64 { ((x >> n) | (x << (32 - n))) & 4294967295 }
+
+fn digest(message [u8], k [i64], &h [i64], &w [i64]) void {
+    var at usize = 0
+    while at + 64 <= len(message) {
+        var t usize = 0
+        while t < 16 {
+            const p = at + t * 4
+            w[t] = (i64.From(message[p]) << 24) | (i64.From(message[p + 1]) << 16) |
+                (i64.From(message[p + 2]) << 8) | i64.From(message[p + 3])
+            t += 1
+        }
+        while t < 64 {
+            const x = w[t - 15]
+            const y = w[t - 2]
+            const s0 = turned(x, 7) ^ turned(x, 18) ^ (x >> 3)
+            const s1 = turned(y, 17) ^ turned(y, 19) ^ (y >> 10)
+            w[t] = (w[t - 16] + s0 + w[t - 7] + s1) & 4294967295
+            t += 1
+        }
+        var a = h[0]
+        var b = h[1]
+        var c = h[2]
+        var d = h[3]
+        var e = h[4]
+        var f = h[5]
+        var g = h[6]
+        var l = h[7]
+        t = 0
+        while t < 64 {
+            const s1 = turned(e, 6) ^ turned(e, 11) ^ turned(e, 25)
+            const ch = (e & f) ^ (~e & g)
+            const t1 = l + s1 + (ch & 4294967295) + k[t] + w[t]
+            const s0 = turned(a, 2) ^ turned(a, 13) ^ turned(a, 22)
+            const t2 = s0 + ((a & b) ^ (a & c) ^ (b & c))
+            l = g
+            g = f
+            f = e
+            e = (d + t1) & 4294967295
+            d = c
+            c = b
+            b = a
+            a = (t1 + t2) & 4294967295
+            t += 1
+        }
+        h[0] = (h[0] + a) & 4294967295
+        h[1] = (h[1] + b) & 4294967295
+        h[2] = (h[2] + c) & 4294967295
+        h[3] = (h[3] + d) & 4294967295
+        h[4] = (h[4] + e) & 4294967295
+        h[5] = (h[5] + f) & 4294967295
+        h[6] = (h[6] + g) & 4294967295
+        h[7] = (h[7] + l) & 4294967295
+        at += 64
+    }
+}
+
+fn main() i32 {
+    const n usize = 33554432
+    var message = array.Filled<u8>(n, 0)
+    var i usize = 0
+    while i < n {
+        message[i] = 97
+        i += 4099
+    }
+    var k = array.New<i64>()
+    k.Push(1116352408)
+    k.Push(1899447441)
+    k.Push(3049323471)
+    k.Push(3921009573)
+    k.Push(961987163)
+    k.Push(1508970993)
+    k.Push(2453635748)
+    k.Push(2870763221)
+    k.Push(3624381080)
+    k.Push(310598401)
+    k.Push(607225278)
+    k.Push(1426881987)
+    k.Push(1925078388)
+    k.Push(2162078206)
+    k.Push(2614888103)
+    k.Push(3248222580)
+    k.Push(3835390401)
+    k.Push(4022224774)
+    k.Push(264347078)
+    k.Push(604807628)
+    k.Push(770255983)
+    k.Push(1249150122)
+    k.Push(1555081692)
+    k.Push(1996064986)
+    k.Push(2554220882)
+    k.Push(2821834349)
+    k.Push(2952996808)
+    k.Push(3210313671)
+    k.Push(3336571891)
+    k.Push(3584528711)
+    k.Push(113926993)
+    k.Push(338241895)
+    k.Push(666307205)
+    k.Push(773529912)
+    k.Push(1294757372)
+    k.Push(1396182291)
+    k.Push(1695183700)
+    k.Push(1986661051)
+    k.Push(2177026350)
+    k.Push(2456956037)
+    k.Push(2730485921)
+    k.Push(2820302411)
+    k.Push(3259730800)
+    k.Push(3345764771)
+    k.Push(3516065817)
+    k.Push(3600352804)
+    k.Push(4094571909)
+    k.Push(275423344)
+    k.Push(430227734)
+    k.Push(506948616)
+    k.Push(659060556)
+    k.Push(883997877)
+    k.Push(958139571)
+    k.Push(1322822218)
+    k.Push(1537002063)
+    k.Push(1747873779)
+    k.Push(1955562222)
+    k.Push(2024104815)
+    k.Push(2227730452)
+    k.Push(2361852424)
+    k.Push(2428436474)
+    k.Push(2756734187)
+    k.Push(3204031479)
+    k.Push(3329325298)
+    var h = array.New<i64>()
+    h.Push(1779033703)
+    h.Push(3144134277)
+    h.Push(1013904242)
+    h.Push(2773480762)
+    h.Push(1359893119)
+    h.Push(2600822924)
+    h.Push(528734635)
+    h.Push(1541459225)
+    var w = array.Filled<i64>(64, 0)
+    digest(message, k, &h, &w)
+    print(format.I64(h[0] * 1000003 + h[7]))
+    0
+}

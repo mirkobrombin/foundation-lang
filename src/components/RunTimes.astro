@@ -1,0 +1,40 @@
+---
+// Run times of several programs. Every program has its own scale: its longest bar fills the row. The first lane is the highlighted one.
+const { programs, lanes } = Astro.props;
+const ms = (value: number) => (value < 10 ? value.toFixed(1) : value.toFixed(0)) + ' ms';
+const rows = programs.map((item: any) => {
+    const present = lanes.filter((lane: any) => item[lane.key]);
+    const longest = Math.max(...present.map((lane: any) => item[lane.key]));
+    return { title: item.title, present: present.map((lane: any) => ({ ...lane, time: item[lane.key], share: item[lane.key] / longest * 100 + '%' })) };
+});
+---
+<div class="runs">
+    {rows.map((row: any) => (
+        <section>
+            <h3>{row.title}</h3>
+            {row.present.map((lane: any) => (
+                <div class:list={['lane', { ours: lane.key === lanes[0].key }]}>
+                    {lane.icon ? <img src={lane.icon} alt={lane.name} class:list={{ mono: lane.name === 'Rust' }} /> : <span>{lane.name}</span>}
+                    <div class="track"><i style={{ width: lane.share }}></i></div>
+                    <b>{ms(lane.time)}</b>
+                </div>
+            ))}
+        </section>
+    ))}
+</div>
+<style>
+.runs { margin:1.5rem 0; }
+.runs section { margin-top:1.15rem; }
+.runs h3 { display:flex; align-items:center; gap:.8rem; margin:0 0 .4rem; font-size:.95rem; font-weight:600; letter-spacing:0; }
+.runs h3::after { content:""; flex:1; border-top:1px solid var(--rule); }
+.lane { display:grid; grid-template-columns:3.6rem 1fr 4.2rem; align-items:center; gap:.6rem; padding:.12rem 0; font-size:.93rem; color:var(--muted); }
+.lane img { display:block; height:1rem; width:auto; max-width:100%; margin:0; }
+.lane b { font-weight:400; text-align:right; font-variant-numeric:tabular-nums; }
+.ours span { color:var(--heading); }
+.ours b { color:var(--accent); font-weight:600; }
+.track { height:.7rem; border-radius:.25rem; background:var(--rule); overflow:hidden; }
+.track i { display:block; height:100%; background:var(--muted); }
+.ours .track i { background:var(--accent); }
+@media (prefers-color-scheme:dark) { .mono { filter:invert(1); } }
+@media (max-width:640px) { .lane { grid-template-columns:3.4rem 1fr 3.8rem; } }
+</style>

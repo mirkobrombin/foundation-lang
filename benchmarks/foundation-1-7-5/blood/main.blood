@@ -1,0 +1,303 @@
+namespace heavy.mandelbrot
+
+pub fn steps(cx: f64, cy: f64, limit: i64) -> i64 {
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let n: i64 = 0
+    while n < limit {
+        let xx: f64 = x * x
+        let yy: f64 = y * y
+        if xx + yy > 4.0 {
+            return n
+        }
+        y = 2.0 * x * y + cy
+        x = xx - yy + cx
+        n += 1
+    }
+    n
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let size: i64 = 1200
+    let total: i64 = 0
+    let row: i64 = 0
+    let cy: f64 = -1.5
+    while row < size {
+        let column: i64 = 0
+        let cx: f64 = -2.0
+        while column < size {
+            total += steps(cx, cy, 400)
+            cx += 0.0025
+            column += 1
+        }
+        cy += 0.0025
+        row += 1
+    }
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace heavy.queens
+
+pub fn place(full: i64, columns: i64, left: i64, right: i64) -> i64 {
+    if columns == full {
+        return 1
+    }
+    let free: i64 = full & ~(columns | left | right)
+    let found: i64 = 0
+    while free != 0 {
+        let bit: i64 = free & (0 - free)
+        free = free ^ bit
+        found += place(full, columns | bit, ((left | bit) << 1) & full, (right | bit) >> 1)
+    }
+    found
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let total: i64 = place(8191, 0, 0, 0)
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace heavy.sha256
+
+pub fn turned(x: i64, n: i64) -> i64 {
+    ((x >> n) | (x << (32 - n))) & 4294967295
+}
+
+pub fn digest(message: [u8], k: [i64], mut h: [i64], mut w: [i64]) {
+    let at: u64 = 0
+    while at + 64 <= message.len() {
+        let t: u64 = 0
+        while t < 16 {
+            let p: u64 = at + t * 4
+            w[t] = (message[p].to_i64() << 24) | (message[p + 1].to_i64() << 16) | (message[p + 2].to_i64() << 8) | message[p + 3].to_i64()
+            t += 1
+        }
+        while t < 64 {
+            let x: i64 = w[t - 15]
+            let y: i64 = w[t - 2]
+            let s0: i64 = turned(x, 7) ^ turned(x, 18) ^ (x >> 3)
+            let s1: i64 = turned(y, 17) ^ turned(y, 19) ^ (y >> 10)
+            w[t] = (w[t - 16] + s0 + w[t - 7] + s1) & 4294967295
+            t += 1
+        }
+        let a: i64 = h[0]
+        let b: i64 = h[1]
+        let c: i64 = h[2]
+        let d: i64 = h[3]
+        let e: i64 = h[4]
+        let f: i64 = h[5]
+        let g: i64 = h[6]
+        let l: i64 = h[7]
+        t = 0
+        while t < 64 {
+            let s1: i64 = turned(e, 6) ^ turned(e, 11) ^ turned(e, 25)
+            let ch: i64 = (e & f) ^ (~e & g)
+            let t1: i64 = l + s1 + (ch & 4294967295) + k[t] + w[t]
+            let s0: i64 = turned(a, 2) ^ turned(a, 13) ^ turned(a, 22)
+            let t2: i64 = s0 + ((a & b) ^ (a & c) ^ (b & c))
+            l = g
+            g = f
+            f = e
+            e = (d + t1) & 4294967295
+            d = c
+            c = b
+            b = a
+            a = (t1 + t2) & 4294967295
+            t += 1
+        }
+        h[0] = (h[0] + a) & 4294967295
+        h[1] = (h[1] + b) & 4294967295
+        h[2] = (h[2] + c) & 4294967295
+        h[3] = (h[3] + d) & 4294967295
+        h[4] = (h[4] + e) & 4294967295
+        h[5] = (h[5] + f) & 4294967295
+        h[6] = (h[6] + g) & 4294967295
+        h[7] = (h[7] + l) & 4294967295
+        at += 64
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 33554432
+    let message: Vec<u8> = Vec.zeroed_u8(n)
+    let i: u64 = 0
+    while i < n {
+        message[i] = 97u8
+        i += 4099
+    }
+    let k: Vec<i64> = Vec.with_capacity<i64>(64)
+    k.push(1116352408)
+    k.push(1899447441)
+    k.push(3049323471)
+    k.push(3921009573)
+    k.push(961987163)
+    k.push(1508970993)
+    k.push(2453635748)
+    k.push(2870763221)
+    k.push(3624381080)
+    k.push(310598401)
+    k.push(607225278)
+    k.push(1426881987)
+    k.push(1925078388)
+    k.push(2162078206)
+    k.push(2614888103)
+    k.push(3248222580)
+    k.push(3835390401)
+    k.push(4022224774)
+    k.push(264347078)
+    k.push(604807628)
+    k.push(770255983)
+    k.push(1249150122)
+    k.push(1555081692)
+    k.push(1996064986)
+    k.push(2554220882)
+    k.push(2821834349)
+    k.push(2952996808)
+    k.push(3210313671)
+    k.push(3336571891)
+    k.push(3584528711)
+    k.push(113926993)
+    k.push(338241895)
+    k.push(666307205)
+    k.push(773529912)
+    k.push(1294757372)
+    k.push(1396182291)
+    k.push(1695183700)
+    k.push(1986661051)
+    k.push(2177026350)
+    k.push(2456956037)
+    k.push(2730485921)
+    k.push(2820302411)
+    k.push(3259730800)
+    k.push(3345764771)
+    k.push(3516065817)
+    k.push(3600352804)
+    k.push(4094571909)
+    k.push(275423344)
+    k.push(430227734)
+    k.push(506948616)
+    k.push(659060556)
+    k.push(883997877)
+    k.push(958139571)
+    k.push(1322822218)
+    k.push(1537002063)
+    k.push(1747873779)
+    k.push(1955562222)
+    k.push(2024104815)
+    k.push(2227730452)
+    k.push(2361852424)
+    k.push(2428436474)
+    k.push(2756734187)
+    k.push(3204031479)
+    k.push(3329325298)
+    let h: Vec<i64> = Vec.with_capacity<i64>(8)
+    h.push(1779033703)
+    h.push(3144134277)
+    h.push(1013904242)
+    h.push(2773480762)
+    h.push(1359893119)
+    h.push(2600822924)
+    h.push(528734635)
+    h.push(1541459225)
+    let w: Vec<i64> = Vec.filled<i64>(64, 0)
+    digest(message, k, mut h, mut w)
+    let total: i64 = h[0] * 1000003 + h[7]
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace heavy.floyd
+
+pub fn shorten(mut d: [i64], n: u64) {
+    for k in 0u64..n {
+        for i in 0u64..n {
+            let first: i64 = d[i * n + k]
+            for j in 0u64..n {
+                let through: i64 = first + d[k * n + j]
+                let known: i64 = d[i * n + j]
+                if through < known {
+                    d[i * n + j] = through
+                }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 700
+    let d: Vec<i64> = Vec.with_capacity<i64>(n * n)
+    let state: i64 = 42
+    for i in 0u64..n * n {
+        state = (state * 1103515245 + 12345) & 2147483647
+        d.push(state % 10000 + 1)
+    }
+    for i in 0u64..n {
+        d[i * n + i] = 0
+    }
+    shorten(mut d, n)
+    let total: i64 = 0
+    for i in 0u64..d.len() {
+        total += d[i]
+    }
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace heavy.lru
+
+pub fn unlink(mut next: [i64], mut before: [i64], at: u64) {
+    let a: i64 = before[at]
+    let b: i64 = next[at]
+    next[a.to_u64()] = b
+    before[b.to_u64()] = a
+}
+
+pub fn first(mut next: [i64], mut before: [i64], at: u64) {
+    let b: i64 = next[0]
+    next[0] = at.to_i64()
+    before[at] = 0
+    next[at] = b
+    before[b.to_u64()] = at.to_i64()
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let room: i64 = 10000
+    let next: Vec<i64> = Vec.filled<i64>(10001, 0)
+    let before: Vec<i64> = Vec.filled<i64>(10001, 0)
+    let keys: Vec<i64> = Vec.filled<i64>(10001, 0)
+    let values: Vec<i64> = Vec.filled<i64>(10001, 0)
+    let places: std.Map<i64, i64> = std.Map.with_capacity<i64, i64>(10000u64)
+    let used: i64 = 0
+    let hits: i64 = 0
+    let sum: i64 = 0
+    let state: i64 = 42
+    for i in 0i64..5_000_000i64 {
+        state = (state * 1103515245 + 12345) & 2147483647
+        let key: i64 = (state >> 8) % 15000
+        let found: i64 = places.lookup(key) ?? -1
+        if found >= 0 {
+            hits += 1
+            sum += values[found.to_u64()]
+            unlink(mut next, mut before, found.to_u64())
+            first(mut next, mut before, found.to_u64())
+        } else {
+            let at: i64 = used + 1
+            if used < room {
+                used += 1
+            } else {
+                at = before[0]
+                unlink(mut next, mut before, at.to_u64())
+                let _ = places.remove(keys[at.to_u64()])
+            }
+            keys[at.to_u64()] = key
+            values[at.to_u64()] = i & 1023
+            places.insert(key, at)
+            first(mut next, mut before, at.to_u64())
+        }
+    }
+    let total: i64 = hits * 1000003 + sum
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}

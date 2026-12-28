@@ -1,0 +1,60 @@
+package main
+
+import std.array
+import std.format
+import std.map
+
+fn unlink(&next [usize], &before [usize], at usize) void {
+    const a = before[at]
+    const b = next[at]
+    next[a] = b
+    before[b] = a
+}
+
+fn first(&next [usize], &before [usize], at usize) void {
+    const b = next[0]
+    next[0] = at
+    before[at] = 0
+    next[at] = b
+    before[b] = at
+}
+
+fn main() i32 {
+    const room usize = 10000
+    var next = array.Filled<usize>(10001, 0)
+    var before = array.Filled<usize>(10001, 0)
+    var keys = array.Filled<i64>(10001, 0)
+    var values = array.Filled<i64>(10001, 0)
+    var places = map.New<i64, usize>(map.Numbers())
+    places.Reserve(room)
+    var used usize = 0
+    var hits i64 = 0
+    var sum i64 = 0
+    var state i64 = 42
+    var i i64 = 0
+    while i < 5000000 {
+        state = (state * 1103515245 + 12345) & 2147483647
+        const key = (state >> 8) % 15000
+        const found = places.Get(key, fn(value usize) usize { value }) else { 0 }
+        if found != 0 {
+            hits += 1
+            sum += values[found]
+            unlink(&next, &before, found)
+            first(&next, &before, found)
+        } else {
+            var at = used + 1
+            if used < room { used += 1 } else {
+                at = before[0]
+                unlink(&next, &before, at)
+                discard places.Remove(keys[at])
+            }
+            keys[at] = key
+            values[at] = i & 1023
+            discard places.Set(key, at)
+            first(&next, &before, at)
+        }
+        i += 1
+    }
+    print(format.I64(hits * 1000003 + sum))
+    0
+}

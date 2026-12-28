@@ -5,6 +5,12 @@ const latestSdkNews = {
   date: '2026-12-28',
   description: 'Loops, arrays, maps and trees run faster, most of all with Forge. It also fixes programs that could read freed memory, so please update.',
 };
+export const speedPost = {
+  path: '/foundation-1-7-5/',
+  title: 'Foundation 1.7.5 has faster loops, lists and trees',
+  date: '2026-12-28',
+  description: 'What got faster since 1.7.4, how it does next to Rust and Blood, and two memory bugs that are now fixed.',
+};
 export const forgePost = {
   path: '/forge-1-7-4/',
   title: 'Foundation 1.7.4 rebuilds a small program in 10 ms',
@@ -62,6 +68,7 @@ export const pages = {
   '/strata/made/': { description: 'Games to play and films to watch in your browser, most of them made with Strata, a toolkit for making 3D games by writing code.', kind: 'CollectionPage' },
   '/strata/hold-on/': { description: 'Hold On is an animated series without words. Every picture, movement and sound in it comes from code. Watch the first episode.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
+  [speedPost.path]: { description: speedPost.description, kind: 'BlogPosting', date: speedPost.date },
   [forgePost.path]: { description: forgePost.description, kind: 'BlogPosting', date: forgePost.date },
   [verificationPost.path]: { description: verificationPost.description, kind: 'BlogPosting', date: verificationPost.date },
   [javascriptLaunchPost.path]: { description: javascriptLaunchPost.description, kind: 'BlogPosting', date: javascriptLaunchPost.date },
@@ -101,7 +108,7 @@ export function bookAlternates(path) {
 
 export function coverFor(path) {
   if (path === javascriptLaunchPost.path) return absolute('/covers/javascript.png');
-  if (path === verificationPost.path || path === forgePost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
+  if (path === verificationPost.path || path === forgePost.path || path === speedPost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
 }
@@ -148,6 +155,7 @@ export const sdkReleases = [
 ];
 
 export const news = [
+  { ...speedPost, url: absolute(speedPost.path) },
   { ...forgePost, url: absolute(forgePost.path) },
   { ...verificationPost, url: absolute(verificationPost.path) },
   { ...javascriptLaunchPost, url: absolute(javascriptLaunchPost.path) },

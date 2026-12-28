@@ -1,0 +1,45 @@
+package main
+
+import std.format
+
+struct Node {
+    left Option<own Node>
+    right Option<own Node>
+}
+
+fn makeTree(depth i64) Option<own Node> {
+    if depth <= 0 { return .None }
+    const left = makeTree(depth - 1)
+    const right = makeTree(depth - 1)
+    .Some(own Node { left = left right = right })
+}
+
+fn checkTree($tree Option<own Node>) i64 {
+    const node = tree else { return 1 }
+    const Node { left right } = node
+    1 + checkTree($left) + checkTree($right)
+}
+
+fn main() i32 {
+    const least i64 = 4
+    const most i64 = 18
+    var total = checkTree(makeTree(most + 1))
+    const kept = makeTree(most)
+    var depth = least
+    while depth <= most {
+        var rounds i64 = 1
+        var k = most - depth + least
+        while k > 0 {
+            rounds = rounds * 2
+            k -= 1
+        }
+        while rounds > 0 {
+            total += checkTree(makeTree(depth))
+            rounds -= 1
+        }
+        depth += 2
+    }
+    total += checkTree($kept)
+    print(format.I64(total))
+    0
+}
