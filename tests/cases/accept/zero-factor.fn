@@ -1,0 +1,38 @@
+import std.format
+
+struct pair {
+    first i64
+    second i64
+}
+
+/// The factor of the counter is zero, which only the compiler can see.
+fn unscaled(rounds i64) i64 {
+    var row = pair { first = 3 second = 0 }
+    var sum i64 = 0
+    var i i64 = 0
+    while i < rounds {
+        const factor = row.second
+        sum = sum + i * factor + (i ^ (i * factor))
+        i = i + 1
+    }
+    sum + row.first
+}
+
+fn natural(rounds u64) u64 {
+    const none u64 = 0
+    var sum u64 = 1
+    var i u64 = 0
+    while i < rounds {
+        sum = sum + i * none
+        sum = sum + (i & 3)
+        i = i + 1
+    }
+    sum
+}
+
+fn main() i32 {
+    print(format.I64(unscaled(9)))
+    print(format.I64(unscaled(0)))
+    print(format.U64(natural(11)))
+    0
+}
