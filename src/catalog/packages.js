@@ -35,10 +35,39 @@ function releaseDetails(release, versionCount = 0, onPackagePage = false) {
     return details;
 }
 
+// The registry writes `std.map` for a module and `Name` for code.
+function richText(source) {
+    return source.split('`').map((part, index) => index % 2 ? element('code', part) : part);
+}
+
+function replacementLinks(source) {
+    return source.split(/\b(std\.[a-z0-9]+)/).map((part, index) =>
+        index % 2 ? link(part, '/docs/stdlib/' + part.slice(4) + '/') : part);
+}
+
+function deprecationNotice({ reason, replacement }) {
+    const notice = document.createElement('aside');
+    notice.className = 'package-deprecated';
+    notice.append(element('h2', 'This package is deprecated'));
+    if (replacement) {
+        const use = element('p', 'Use ');
+        use.className = 'package-replacement';
+        use.append(...replacementLinks(replacement), ' instead.');
+        notice.append(use);
+    }
+    const text = document.createElement('p');
+    text.append(...richText(reason));
+    notice.append(text, element('p', 'The published versions stay available, so projects that use them still build.'));
+    return notice;
+}
+
 function catalogRelease(release) {
     const fields = ['name', 'version', 'repository', 'commit', 'directory', 'description', 'license'];
     if (release?.schema !== 'foundation.github.catalog-release/v1' ||
         !fields.every(key => typeof release[key] === 'string')) return false;
+    const { deprecated } = release;
+    if (deprecated !== undefined && (typeof deprecated?.reason !== 'string' ||
+        !['string', 'undefined'].includes(typeof deprecated.replacement))) return false;
     return ValidRelease(release.name, release.version, release.repository, release.commit, release.directory);
 }
 
@@ -56,7 +85,14 @@ function packageRow(versions) {
     for (const [key, name] of Object.entries({ linux: 'Linux', macos: 'macOS', windows: 'Windows' })) {
         if (latest.targets?.includes(key)) platforms.append(element('span', name));
     }
-    row.append(title, element('p', latest.description), platforms, details);
+    row.append(title, element('p', latest.description));
+    if (latest.deprecated) {
+        const note = element('p', 'Deprecated');
+        note.className = 'package-replaced';
+        if (latest.deprecated.replacement) note.append(': use ', ...replacementLinks(latest.deprecated.replacement));
+        row.append(note);
+    }
+    row.append(platforms, details);
     return row;
 }
 
@@ -184,6 +220,7 @@ function showPackage(releases) {
         return option;
     }));
     description.hidden = false;
+    if (versions[0].deprecated) description.after(deprecationNotice(versions[0].deprecated));
     document.querySelector('#package-version-controls').hidden = false;
 
     async function showVersion() {
