@@ -824,9 +824,10 @@ fn cEmitSelect(
                 Some(expression): {
                     var emitted = cEmitExpression(&builder, &program,
                         &function, &state, expression, depth)
+                    const nanoseconds = if emitted.diverges { "0" } else { "" + emitted.value }
                     timeoutDuration = cNextTemporary(&state)
                     cWrite(&builder, cIndent(depth) + "uint64_t " + timeoutDuration +
-                        " = " + emitted.value + ";\n")
+                        " = " + nanoseconds + ";\n")
                     cEmitCleanups(&builder, &program, &state, &emitted, depth)
                 }
             }
