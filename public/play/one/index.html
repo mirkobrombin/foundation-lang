@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="app.json">
+<title>One</title>
+<meta name="description" content="A small cube crosses eight lands to find the four pieces of the heart of the world. An adventure for the browser, on a computer or a phone.">
+<meta property="og:title" content="One">
+<meta property="og:description" content="A small cube crosses eight lands to find the four pieces of the heart of the world. An adventure for the browser, on a computer or a phone.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://lang.foundation/play/one/">
+<meta property="og:image" content="https://lang.foundation/covers/one.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://lang.foundation/covers/one.png">
+<link rel="canonical" href="https://lang.foundation/play/one/">
+<link rel="icon" href="/strata/icon.svg" type="image/svg+xml">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #ddd; font: 16px system-ui; overflow: hidden }
+  canvas { width: 100%; height: 100%; display: block; touch-action: none }
+  p { position: fixed; left: 20px; right: 20px; top: 120px; margin: 0; text-shadow: 0 1px 2px #000 }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="A world made of cubes"></canvas>
+<p id="note">Building the world</p>
+<script type="module">
+import shaders from './shaders.js'
+import { browser } from './strata.js'
+import { sound } from './sound.js'
+import { coarse, gate, size, squares, touch } from './touch.js'
+
+const view = document.getElementById('view'), note = document.getElementById('note'), keys = new Set()
+const place = 'one.journey'
+/* Every icon is made of cubes, like the world. */
+const strike = squares('.......XX', '......XXX', '.....XXX.', 'X...XXX..', 'XX.XXX...', '.XXXX....', '..XX.....', '.X.XX....', 'X...XX...'), talk = squares('XXXXXXX', 'XXXXXXX', 'X.X.X.X', 'XXXXXXX', 'XXXXXXX', '.XX....', '.X.....')
+const actions = [
+  { key: 0, name: 'Strike', icon: strike },
+  { key: 1, name: 'Jump', icon: squares('...X...', '..XXX..', '.XXXXX.', 'XX.X.XX', '...X...', '...o...', '...o...') },
+  { key: 5, name: 'Vortex', bit: 2, icon: squares('XXXXXXXXX', '........X', 'XXXXXXX.X', 'X.....X.X', 'X.XXX.X.X', 'X.X...X.X', 'X.XXXXX.X', 'X.......X', 'XXXXXXXXX') },
+]
+const shapes = [
+  { key: 11, name: 'Golem', bit: 1, shape: 1, icon: squares('..XXX..', '..o.o..', 'XXXXXXX', 'XXXXXXX', 'XX.X.XX', '..X.X..', '.XX.XX.') },
+  { key: 12, name: 'Falcon', bit: 4, shape: 2, icon: squares('X.....X', 'XX...XX', 'XXX.XXX', '.XXXXX.', '..XXX..', '...X...', '..o.o..') },
+  { key: 13, name: 'Serpent', bit: 8, shape: 3, icon: squares('...XXXXX.', '..XXX.XXo', '..XXXXX.o', '..XX.....', '...XXXX..', '.....XXX.', 'X.....XX.', 'XX...XXX.', '.XXXXXX..') },
+  { key: 14, name: 'Wolf', bit: 16, shape: 4, icon: squares('X.....X', 'XX...XX', 'XXXXXXX', 'X.XXX.X', 'XXXXXXX', '.XXXXX.', '..XoX..') },
+]
+let ears = null
+/* A page may only make sounds after a touch or a key. */
+for (const name of ['pointerdown', 'keydown']) addEventListener(name, () => { ears ??= sound(); ears.wake() })
+document.addEventListener('visibilitychange', () => ears?.hush(document.hidden))
+let game, lastMood = -1, kept = 0, turn = 0, look = 0, last = 0, pad = null, begun = false, scale = 1
+
+try {
+  const gl = view.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' })
+  if (!gl) throw new Error('This page needs WebGL 2')
+  const memory = () => game.memory
+  const env = { ...browser(gl, shaders, memory, [], ['600 FONT system-ui, sans-serif', '800 FONT system-ui, sans-serif']) }
+  for (const name of ['sin', 'cos', 'tan', 'exp', 'atan2']) env[name] = Math[name]
+  game = (await WebAssembly.instantiate(await (await fetch('game.wasm')).arrayBuffer(), { env })).instance.exports
+  game.start()
+  /* The world is large, so it is built in pieces and the page stays awake. */
+  for (let done = 0, seen = 0; done < 1;) {
+    done = game.load()
+    if (performance.now() - seen > 40) { note.textContent = `Building the world ${Math.floor(done * 100)}%`; await new Promise(go => setTimeout(go)); seen = performance.now() }
+  }
+  const small = coarse()
+  const fit = () => { const [wide, high] = size(); scale = Math.min(devicePixelRatio, 2); view.width = Math.round(wide * scale); view.height = Math.round(high * scale); game.fit(view.width, view.height, small ? 0.6 : 0.9) }
+  if (small) {
+    fingersPlay(fit)
+    note.hidden = true
+    pad.quiet(true)
+    fit()
+    requestAnimationFrame(frame)
+    await gate('One')
+  }
+  /* A journey goes on where it stopped. Without one the opening plays. */
+  let old = null
+  try { old = JSON.parse(localStorage.getItem(place)) } catch {}
+  if (old?.deeds?.length === 40 && old.at?.every(Number.isFinite) && old.deeds[16] > 0) { old.deeds.forEach((value, i) => game.recall(i, Number(value) || 0)); game.bring(...old.at) } else game.press(7)
+  addEventListener('resize', fit)
+  fit()
+  note.textContent = 'W A S D walks, the mouse looks, click strikes, Space jumps'
+  setTimeout(() => note.remove(), 9000)
+  window.one = game
+  begun = true
+  if (!small) requestAnimationFrame(frame)
+} catch (error) {
+  note.textContent = error.message
+}
+
+function keep() {
+  if (game.where(15) > 0) return
+  try { localStorage.setItem(place, JSON.stringify({ deeds: Array.from({ length: 40 }, (_, i) => game.tell(i)), at: [0, 1, 2, 3].map(i => game.where(i)) })) } catch {}
+}
+
+function frame(now) {
+  const held = (a, b) => keys.has(a) - keys.has(b)
+  game.frame(Math.min(0.05, (now - last) / 1000), held('KeyD', 'KeyA') + (pad?.stick[0] ?? 0), held('KeyW', 'KeyS') + (pad?.stick[1] ?? 0), turn, look, view.width, view.height, scale)
+  const around = game.around(), heard = game.listen()
+  ears?.play(around & 7, (around & 8) > 0, heard)
+  const mood = game.mood()
+  lastMood = mood
+  if (pad) show(mood)
+  if (begun && now - kept > 3000) { kept = now; keep() }
+  last = now
+  turn = look = 0
+  requestAnimationFrame(frame)
+}
+
+addEventListener('keydown', event => {
+  if (event.repeat) return
+  keys.add(event.code)
+  if (event.code === 'Space') { game?.press(1); event.preventDefault() }
+  if (/^Digit[1-4]$/.test(event.code)) game?.press(10 + Number(event.code[5]))
+  if (event.code === 'KeyE' || event.code === 'Enter') game?.press(6)
+  if (event.code === 'KeyR') game?.press(5)
+})
+addEventListener('keyup', event => keys.delete(event.code))
+addEventListener('blur', () => keys.clear())
+
+/* A mouse looks around while the page holds it. */
+view.addEventListener('mousedown', event => {
+  if (pad) return
+  if (document.pointerLockElement === view) game?.press(0)
+  else view.requestPointerLock()?.catch?.(() => {})
+})
+addEventListener('mousemove', event => {
+  if (document.pointerLockElement !== view) return
+  turn += event.movementX * 0.0026
+  look -= event.movementY * 0.0026
+})
+
+function fingersPlay(resized) {
+  document.body.classList.add('touch')
+  game.press(3)
+  pad = touch(view, {
+    actions, shapes, resized, skin: { round: '26%' },
+    press: key => game.press(key === 0 && lastMood & 32 ? 6 : key),
+    look: (x, y) => { turn += x * 0.006; look -= y * 0.006 },
+    /* During a talk a finger goes on. */
+    tap: () => (lastMood & 64) > 0 && (game.press(6), true),
+  })
+}
+
+/* Shows what the hero can do now. Next to somebody the main button talks. */
+function show(mood) {
+  const force = game.where(3), shape = game.where(16)
+  pad.quiet(!begun || (mood & 64) > 0)
+  pad.icon(0, mood & 32 ? talk : strike, mood & 32 ? 'Talk' : 'Strike')
+  pad.set(5, { hidden: (mood & 2) === 0, dim: force < 0.2 || game.where(7) >= 0 })
+  for (const s of shapes) pad.set(s.key, { hidden: (mood & s.bit) === 0, on: shape === s.shape && game.where(15) > 0, dim: force < 0.2 && shape !== s.shape })
+}
+</script>
+</html>
