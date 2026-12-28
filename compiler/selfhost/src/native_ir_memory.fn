@@ -460,6 +460,7 @@ fn irDropOne(
         Trivial: { return true }
         Sender: { return irDropHandle(&b, "fdn_channel_drop_sender", address) }
         Receiver: { return irDropHandle(&b, "fdn_channel_drop_receiver", address) }
+        Channel: { return irDropEnds(&b, address) }
         Task: { return irDropHandle(&b, "fdn_task_drop", address) }
         Variant(id): {
             const custom = nativeDropsCode(&machine, cleanup)
@@ -571,14 +572,6 @@ fn irDrops(
             Memory(found): found
             Refused: { return false }
             _: { continue }
-        }
-        if type.kind == .Channel {
-            const ends = irBoundPlace(&b, local) else { return false }
-            match ends {
-                Memory(address): { if !irDropEnds(&b, address) return false }
-                Register(first): { discard first return false }
-            }
-            continue
         }
         if !nativeManaged(&machine, storage.cleanup) || irExchanged(&b, local) continue
         match b.binding(local) {

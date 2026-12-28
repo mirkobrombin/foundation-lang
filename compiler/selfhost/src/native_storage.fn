@@ -7,6 +7,8 @@ enum nativeCleanup {
     Task
     Sender
     Receiver
+    // Both ends one after the other.
+    Channel
     StringValue
     Variant(u64)
     Pointer(u64)
@@ -77,6 +79,7 @@ fn nativeStagingStorage(
         Task: nativeStorage { stride = 8 cleanup = .Task }
         Sender: nativeStorage { stride = 8 cleanup = .Sender }
         Receiver: nativeStorage { stride = 8 cleanup = .Receiver }
+        Channel: nativeStorage { stride = 16 cleanup = .Channel }
         StringValue: nativeStorage { stride = 24 cleanup = .StringValue }
         Own: {
             const id = nativeRecordOwner(&type) else {
@@ -164,6 +167,7 @@ fn nativeMemberWidth(&type semanticType) Option<u64> {
 
 fn nativePayloadWidth(&program firProgram, &type semanticType) Option<u64> {
     if nativeEndpoint(type.kind) || type.kind == .Task return .Some(8)
+    if type.kind == .Channel return .Some(16)
     if type.kind == .StringValue || nativeCodeType(&type) return .Some(24)
     if type.kind == .Own return .Some(8)
     if type.kind == .EnumValue {
@@ -262,7 +266,7 @@ fn nativeComputeVariant(
         }
         if width > nativeStorageLimit() - 8 return .None
         if width > layout.width { layout.width = width }
-        if nativeEndpoint(type.kind) || type.kind == .Task ||
+        if nativeEndpoint(type.kind) || type.kind == .Task || type.kind == .Channel ||
             type.kind == .Own || type.kind == .StringValue ||
             nativeCodeType(&type) {
             layout.pair = false
@@ -428,7 +432,7 @@ fn nativeElementStorage(
             cleanup = .Variant(element.declaration)
         })
     }
-    if nativeEndpoint(element.kind) || element.kind == .Task {
+    if nativeEndpoint(element.kind) || element.kind == .Task || element.kind == .Channel {
         const found = nativeStagingStorage(&machine, &element) else { return .None }
         var handle = found
         handle.count = count
