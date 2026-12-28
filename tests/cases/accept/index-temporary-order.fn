@@ -1,0 +1,71 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn size(self) i32 { 5 }
+
+    fn next(self) Guard { Guard { name = "after " + self.name } }
+
+    fn both(self) own [2]Guard { own [self.next(), Guard { name = "beside " + self.name }] }
+
+    fn sizes(self) own [2]i32 { own [self.size(), 7] }
+}
+
+struct Row { cells [2]Guard }
+
+struct Grid { rows [2]Row }
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn at(given Guard, index usize) usize {
+    print("at " + given.name)
+    index
+}
+
+fn both() own [2]Guard { own [guard("one"), guard("two")] }
+
+fn words() own [2]String { own ["first", "second"] }
+
+fn row(name String) Row { Row { cells = [guard(name + " left"), guard(name + " right")] } }
+
+fn grid() Grid { Grid { rows = [row("top"), row("bottom")] } }
+
+fn add(a Guard, b Guard) i32 { a.size() + b.size() }
+
+fn loop() i32 {
+    var turn = 0
+    var sum = 0
+    while turn < 2 {
+        turn += 1
+        sum += guard("loop").both()[at(guard("index"), 1)].size()
+    }
+    sum
+}
+
+task inside() i32 { both()[at(guard("task"), 1)].size() }
+
+fn main() i32 {
+    print("owner")
+    print(format.I32(both()[at(guard("index"), 0)].size()))
+    print("two")
+    print(format.I32(both()[at(guard("left"), 0) + at(guard("right").next(), 1)].size()))
+    print("number")
+    print(format.I32(guard("base").sizes()[at(guard("index"), 1)]))
+    print("text")
+    print(words()[at(guard("index"), 1)])
+    print("index of an index")
+    print(format.I32(both()[at(guard("outer"), 0) + at(both()[at(guard("inner"), 1)], 1)].size()))
+    print("field")
+    print(format.I32(grid().rows[at(guard("row"), 0)].cells[at(guard("cell"), 1)].size()))
+    print("arguments")
+    print(format.I32(add(both()[at(guard("a"), 0)], both()[at(guard("b"), 1)])))
+    print("loop")
+    print(format.I32(loop()))
+    const job = spawn inside()
+    const size = $job.wait()
+    print(format.I32(size))
+    0
+}

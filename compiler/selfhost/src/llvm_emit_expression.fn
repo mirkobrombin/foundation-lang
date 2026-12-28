@@ -632,14 +632,16 @@ fn llvmEmitIndexExpression(
             &program,
             &builder, &state, data, &element, index)
     }
-    llvmMoveCleanups(&base, &emittedIndex)
     if match operation { Address: true _: false } {
+        llvmMoveCleanups(&base, &emittedIndex)
         base.value = result
         base.type = copySemanticType(&valueType)
         base.address = true
         return base
     }
     const value = llvmReadProjection(&builder, &program, &state, &valueType, result, operation)
+    // The temporaries of the index are newer than the base.
+    llvmEmitCleanups(&builder, &module, &program, &state, &emittedIndex)
     const owner = llvmEnsureAddress(&program, &builder, &state, &base)
     llvmEmitDropAddress(&builder, &module, &program, &state, &baseType, owner)
     llvmEmitCleanups(&builder, &module, &program, &state, &base)

@@ -3059,7 +3059,27 @@ if(BUILD_TESTING)
             "-DPROGRAM_ARGS=$<TARGET_FILE:foundation_runtime_process_test>"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
+    add_test(
+        NAME compiler.run.owned-channel.c
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/owned-channel.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/owned-channel.out
+            -DBACKEND=c
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
     foreach(backend IN ITEMS llvm c)
+        foreach(drop_case IN ITEMS owned-value-kinds index-temporary-order)
+            add_test(
+                NAME compiler.run.${drop_case}.${backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/${drop_case}.fn
+                    -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/${drop_case}.out
+                    -DBACKEND=${backend}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+            )
+        endforeach()
         add_test(
             NAME compiler.run.process-command-line.${backend}
             COMMAND ${CMAKE_COMMAND}

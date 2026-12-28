@@ -1,0 +1,126 @@
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn size(self) i32 { 3 }
+}
+
+struct Ends {
+    sender own Sender<Guard>
+    receiver own Receiver<Guard>
+}
+
+enum Slot {
+    Filled(own Receiver<Guard>)
+    Empty
+}
+
+fn guard(name String) Guard { Guard { name = name + " guard" } }
+
+fn box<T>($value T) own T { own $value }
+
+fn end<T>($value T) void { discard value }
+
+task push($sender Sender<Guard>, $value Guard) void { discard sender.send($value) }
+
+task leaf($given Guard) i32 { given.size() }
+
+/// The value in the queue shows when the channel ends.
+fn filled(name String) Receiver<Guard> {
+    const Channel { sender receiver } = channel<Guard>(1)
+    const pushing = spawn push($sender, guard(name))
+    $pushing.wait()
+    receiver
+}
+
+fn ends(name String) Ends {
+    const Channel { sender receiver } = channel<Guard>(1)
+    const pushing = spawn push(sender.clone(), guard(name))
+    $pushing.wait()
+    Ends { sender = own $sender receiver = own $receiver }
+}
+
+fn moved(name String, away bool) void {
+    const receiver = own filled(name)
+    if away { end($receiver) }
+    print("after " + name)
+}
+
+fn loop() i32 {
+    var turn = 0
+    while turn < 4 {
+        turn += 1
+        const receiver = own filled("turn " + format.I32(turn))
+        if turn == 2 continue
+        if turn == 3 return turn
+        print("end of turn")
+    }
+    0
+}
+
+task waiting() i32 {
+    const receiver = own filled("task")
+    const job = spawn leaf(guard("job"))
+    const size = $job.wait()
+    size
+}
+
+fn main() i32 {
+    print("local")
+    if true {
+        const receiver = own filled("local")
+        print("end")
+    }
+    print("record")
+    if true {
+        const kept = ends("record")
+        print("end")
+    }
+    print("array")
+    if true {
+        const kept = [own filled("first"), own filled("second")]
+        print("end")
+    }
+    print("enum")
+    if true {
+        const slot = Slot.Filled(own filled("slot"))
+        print("end")
+    }
+    print("owner")
+    if true {
+        const kept = box(own guard("inner"))
+        print("end")
+    }
+    print("closure")
+    if true {
+        const held = guard("held")
+        const kept = own (fn() i32 capture($held) { held.size() })
+        print("end")
+    }
+    print("task")
+    if true {
+        const kept = own (spawn leaf(guard("given")))
+        print("end")
+    }
+    print("generic")
+    end(own filled("generic"))
+    print("move")
+    moved("away", true)
+    moved("kept", false)
+    print("replace")
+    if true {
+        var receiver = own filled("old")
+        const old = replace receiver with own filled("new")
+        discard old
+        print("end")
+    }
+    print("loop")
+    print(format.I32(loop()))
+    const job = spawn waiting()
+    const size = $job.wait()
+    print(format.I32(size))
+    0
+}

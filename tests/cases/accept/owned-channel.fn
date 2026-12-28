@@ -1,0 +1,15 @@
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+}
+
+task push($sender Sender<Guard>, $value Guard) void { discard sender.send($value) }
+
+fn main() i32 {
+    const kept = own channel<Guard>(1)
+    const pushing = spawn push(kept.sender.clone(), Guard { name = "queued" })
+    $pushing.wait()
+    print("end")
+    0
+}
