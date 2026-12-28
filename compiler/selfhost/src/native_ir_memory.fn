@@ -131,15 +131,17 @@ fn irCopyBytes(&b irBuilder, source irMemory, target irMemory, size u64) void {
 }
 
 /// Copy a value as its parts were written. A read that spans two recent writes waits until both
-/// have left the store buffer, so the tag of a choice moves apart from what follows it.
+/// have left the store buffer, so the tag of a choice moves apart from what follows it. An array
+/// of choices moves as a whole, because the first one can fill its bytes without a tag.
 fn irCopyWhole(&b irBuilder, source irMemory, target irMemory, storage nativeStorage) void {
     const tagged = match storage.cleanup {
         Variant(id): { discard id true }
         _: false
     }
     const lead = if storage.alignment > 4 { storage.alignment } else { 4 }
-    if !tagged || storage.count != 1 || storage.stride <= 8 || storage.stride <= lead ||
-        storage.stride > irInlineBytes() || irSameMemory(source, target) {
+    if !tagged || storage.count != 1 || storage.leaves != 1 || storage.stride <= 8 ||
+        storage.stride <= lead || storage.stride > irInlineBytes() ||
+        irSameMemory(source, target) {
         irCopyBytes(&b, source, target, storage.stride)
         return
     }

@@ -1,0 +1,151 @@
+package main
+
+import std.format
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+
+    fn text(self) String { self.name + "!" }
+}
+
+contract Shape {
+    fn area(self) i32
+}
+
+struct Square implements Shape {
+    side i32
+
+    fn area(self) i32 { self.side * self.side }
+}
+
+enum Cell {
+    Full(own Guard)
+    Empty
+}
+
+struct Slots { all [2]Option<own Guard> }
+
+struct Grid { rows [2] [2]Option<own Guard> }
+
+fn some(name String) Option<own Guard> {.Some(own Guard { name = name + " guard" }) }
+
+fn left() [2]Option<own Guard> { [some("left"), .None] }
+
+fn right() [2]Option<own Guard> { [.None, some("right")] }
+
+fn show(slot Option<own Guard>) void {
+    match slot {
+        Some(guard): print(guard.text())
+        None: print("none")
+    }
+}
+
+fn tell(cell Cell) void {
+    match cell {
+        Full(guard): print(guard.text())
+        Empty: print("empty")
+    }
+}
+
+fn measure(slot Option<own Shape>) void {
+    match slot {
+        Some(shape): print(format.I32(shape.area()))
+        None: print("none")
+    }
+}
+
+fn count(slot Option<own i32>) void {
+    match slot {
+        Some(number): {
+            discard number
+            print("some")
+        }
+        None: print("none")
+    }
+}
+
+fn both(list [2]Option<own Guard>) void {
+    show(list[0])
+    show(list[1])
+}
+
+fn takes($list [2]Option<own Guard>) void { both(list) }
+
+fn same<T>($value T) T { value }
+
+/// Leave words in the frame that are not zero in either half.
+fn fill(value i64) i64 {
+    var words [24]i64 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var i usize = 0
+    while i < 24 {
+        words[i] = value
+        i += 1
+    }
+    words[7]
+}
+
+fn temporaries() void {
+    print("temporaries")
+    show(Slots { all = left() }.all[0])
+    show(Slots { all = right() }.all[0])
+    show(Grid { rows = [right(), left()] }.rows[1][0])
+}
+
+fn moves() void {
+    print("moves")
+    const list = left()
+    const moved = $list
+    both(moved)
+    takes($moved)
+    const slots = Slots { all = same(right()) }
+    const Slots { all } = slots
+    both(all)
+}
+
+fn changes() void {
+    print("changes")
+    var slots = Slots { all = right() }
+    slots.all = left()
+    both(slots.all)
+    const old = replace slots.all with right()
+    both(old)
+    both(slots.all)
+}
+
+fn cells() void {
+    print("cells")
+    const list [3]Cell = [Cell.Full(own Guard { name = "cell" }), Cell.Empty, Cell.Empty]
+    const moved = $list
+    var i usize = 0
+    while i < 3 {
+        tell(moved[i])
+        i += 1
+    }
+}
+
+fn shapes() void {
+    print("shapes")
+    const list [2]Option<own Shape> = [.Some(own Square { side = 3 }), .None]
+    const moved = $list
+    measure(moved[0])
+    const numbers [2]Option<own i32> = [.None, .Some(own 4)]
+    const kept = $numbers
+    count(kept[0])
+    count(kept[1])
+}
+
+fn main() i32 {
+    print(format.I64(fill(21474836475)))
+    temporaries()
+    print(format.I64(fill(21474836476)))
+    moves()
+    print(format.I64(fill(21474836477)))
+    changes()
+    print(format.I64(fill(21474836478)))
+    cells()
+    print(format.I64(fill(21474836479)))
+    shapes()
+    0
+}
