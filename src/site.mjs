@@ -1,9 +1,9 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.7.4',
+  version: '1.7.5',
   date: '2026-12-28',
-  description: 'Programs built with Forge run faster, and arrays, maps, dates and SHA-2 come with the compiler. It also fixes programs that could read freed memory, so please update.',
+  description: 'Loops, arrays, maps and trees run faster, most of all with Forge. It also fixes programs that could read freed memory, so please update.',
 };
 export const forgePost = {
   path: '/forge-1-7-4/',
@@ -114,6 +114,7 @@ export const latestSdkRelease = {
 
 export const sdkReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.7.4', url: repository + '/releases/tag/v1.7.4', date: '2026-12-28', description: 'Programs built with Forge run faster, and arrays, maps, dates and SHA-2 come with the compiler. It also fixes programs that could read freed memory.' },
   { title: 'Foundation SDK 1.7.3', url: repository + '/releases/tag/v1.7.3', date: '2026-12-26', description: 'Libraries on Linux build in a fraction of a second with Forge and the C backend, because build-library no longer compiles the C runtime again.' },
   { title: 'Foundation SDK 1.7.2', url: repository + '/releases/tag/v1.7.2', date: '2026-12-26', description: 'The Linux SDKs include the C runtime already compiled, so small programs build with Forge in milliseconds instead of about ten seconds.' },
   { title: 'Foundation SDK 1.7.1', url: repository + '/releases/tag/v1.7.1', date: '2026-12-25', description: 'Shared package libraries load one runtime. The compiler refuses more programs that could read or write freed memory, and Forge is no longer experimental on Linux x86-64.' },
