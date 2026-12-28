@@ -2,17 +2,11 @@
 export function film(section, wish) {
     const find = (name) => section.querySelector(name);
     const finder = find('.finder'), line = find('.line'), clock = find('time'), play = find('.play');
-    const caption = find('.caption');
-    /* What the waves in the jump leave of the picture, and when. */
-    const parts = [[9.4, 'Without light'], [10.8, 'Without color'], [12.2, 'Only the direction of each face'], [13.6, 'Only the edges'], [15, '']];
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     let playing = !still, held = false, pulled = null, shown;
 
     const stamp = (time) => {
         clock.textContent = `00:${String(Math.floor(time)).padStart(2, '0')}:${String(Math.floor(time % 1 * 24)).padStart(2, '0')}`;
-        const words = parts.findLast(([start]) => start <= time)?.[1] ?? '';
-        if (words) caption.textContent = words;
-        caption.classList.toggle('told', words !== '');
     };
     const run = (on) => {
         playing = on;
