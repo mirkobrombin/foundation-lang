@@ -1,0 +1,153 @@
+package main
+
+/// A way that is not taken must not stop the program, whatever it would do to the number.
+fn i8Walk(start i8, turns u64) i8 {
+    var x = start
+    var kept i8 = 0
+    var i u64 = 0
+    while i < turns {
+        if x < 9 { x = x << 3 } else { x = x >> 2 }
+        kept = kept ^ x
+        i += 1
+    }
+    kept
+}
+
+fn i16Walk(start i16, turns u64) i16 {
+    var x = start
+    var kept i16 = 0
+    var i u64 = 0
+    while i < turns {
+        if x < 9 { x = x << 3 } else { x = x >> 2 }
+        kept = kept ^ x
+        i += 1
+    }
+    kept
+}
+
+fn i32Walk(start i32, turns u64) i32 {
+    var x = start
+    var kept i32 = 0
+    var i u64 = 0
+    while i < turns {
+        if x < 9 { x = x << 3 } else { x = x >> 2 }
+        kept = kept ^ x
+        i += 1
+    }
+    kept
+}
+
+fn i64Walk(start i64, turns u64) i64 {
+    var x = start
+    var kept i64 = 0
+    var i u64 = 0
+    while i < turns {
+        if x < 9 { x = x << 3 } else { x = x >> 2 }
+        kept = kept ^ x
+        i += 1
+    }
+    kept
+}
+
+fn u8Walk(start u8, turns u64) u8 {
+    var x = start
+    var kept u8 = 0
+    var i u64 = 0
+    while i < turns {
+        if x < 9 { x = x << 3 } else { x = x >> 2 }
+        kept = kept ^ x
+        i += 1
+    }
+    kept
+}
+
+fn u16Walk(start u16, turns u64) u16 {
+    var x = start
+    var kept u16 = 0
+    var i u64 = 0
+    while i < turns {
+        if x < 9 { x = x << 3 } else { x = x >> 2 }
+        kept = kept ^ x
+        i += 1
+    }
+    kept
+}
+
+fn u32Walk(start u32, turns u64) u32 {
+    var x = start
+    var kept u32 = 0
+    var i u64 = 0
+    while i < turns {
+        if x < 9 { x = x << 3 } else { x = x >> 2 }
+        kept = kept ^ x
+        i += 1
+    }
+    kept
+}
+
+fn u64Walk(start u64, turns u64) u64 {
+    var x = start
+    var kept u64 = 0
+    var i u64 = 0
+    while i < turns {
+        if x < 9 { x = x << 3 } else { x = x >> 2 }
+        kept = kept ^ x
+        i += 1
+    }
+    kept
+}
+
+/// Nothing is known about the number in the first way.
+fn odd(start u64, turns u64) u64 {
+    var x = start
+    var kept u64 = 0
+    var i u64 = 0
+    while i < turns {
+        if (x & 1) == 0 { x = x << 1 } else { x = x >> 3 }
+        kept = kept ^ x
+        i += 1
+    }
+    kept
+}
+
+/// Only one way, and an update in place.
+fn once(start i64, turns u64) i64 {
+    var x = start
+    var kept i64 = 0
+    var i u64 = 0
+    while i < turns {
+        if x < 100 { x <<= 2 } else { x >>= 1 }
+        if x < 50 { kept = x << 4 }
+        i += 1
+    }
+    kept ^ x
+}
+
+/// The way that is taken loses bits, so the program stops.
+fn lost(start u64, turns u64) u64 {
+    var x = start
+    var i u64 = 0
+    while i < turns {
+        if x != 3 { x = x << 1 } else { x = x >> 1 }
+        i += 1
+    }
+    x
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 0 {
+        if lost(9223372036854775809, 2) != 0 { return 90 }
+        return 91
+    }
+    if i8Walk(127, 40) != 12 { return 1 }
+    if i16Walk(32767, 40) != 6581 { return 2 }
+    if i32Walk(2147483647, 40) != 429496707 { return 3 }
+    if i64Walk(9223372036854775807, 40) != 1844674407370955154 { return 4 }
+    if u8Walk(255, 40) != 12 { return 5 }
+    if u16Walk(65535, 40) != 13085 { return 6 }
+    if u32Walk(4294967295, 40) != 858993426 { return 7 }
+    if u64Walk(18446744073709551615, 40) != 3689348814741910320 { return 8 }
+    if odd(9223372036854775809, 4) != 17293822569102704640 { return 9 }
+    if once(9223372036854775807, 70) != 252 { return 10 }
+    0
+}

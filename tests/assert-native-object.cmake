@@ -913,6 +913,13 @@ foreach(backend IN LISTS program_backends)
     if(NOT status STREQUAL "1" OR NOT trace MATCHES "index out of bounds.*argvbounds.fn:2:15")
         message(FATAL_ERROR "argv bounds (${backend}): ${status}, ${trace}")
     endif()
+    check_status(0 ${driver} build "${cases}/shiftways.fn" --backend "${backend}" -o program)
+    check_status(0 "${WORK}/program")
+    execute_process(COMMAND "${WORK}/program" "lost" RESULT_VARIABLE status
+        ERROR_VARIABLE trace TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR NOT trace MATCHES "u64 overflow.*shiftways.fn:")
+        message(FATAL_ERROR "lost bits (${backend}): ${status}, ${trace}")
+    endif()
     check_status(0 ${driver} build "${cases}/dividendpanic.fn" --backend "${backend}" -o program)
     execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
         ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)

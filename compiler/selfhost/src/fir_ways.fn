@@ -106,7 +106,14 @@ fn firWayOperation(
     proved bool
 ) firInterval {
     const none = firIntervalOf(firBoundOf(0))
-    const arithmetic = match operation { Add: true Subtract: true Multiply: true _: false }
+    // A shift to the left that loses bits stops the program too.
+    const arithmetic = match operation {
+        Add: true
+        Subtract: true
+        Multiply: true
+        ShiftLeft: true
+        _: false
+    }
     const divides = match operation { Divide: true Remainder: true _: false }
     const shifts = match operation { ShiftLeft: true ShiftRight: true _: false }
     if !firBinaryArithmetic(operation) { trial.plain = false }

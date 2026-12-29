@@ -99,6 +99,19 @@ fn llvmEmitArithmetic(
             return result
         }
     }
+    // A shift that is known to fit neither has a count out of range nor loses bits.
+    if proof.fits && isSemanticInteger(&type) {
+        const signed = isSignedSemanticInteger(&type)
+        const opcode = match operation {
+            ShiftLeft: if signed { "shl nsw" } else { "shl nuw" }
+            ShiftRight: if signed { "ashr" } else { "lshr" }
+            _: ""
+        }
+        if !text.IsEmpty(opcode) {
+            return llvmEmitIntegerInstruction(&program, &builder, &state, opcode, &type,
+                left, right)
+        }
+    }
     llvmEmitCheckedInteger(
         &program, &builder, &module, &state, operation, &type, left, right)
 }
@@ -282,12 +295,14 @@ fn llvmEmitBinaryArithmetic(
     match firLiteralShift(&function, binary, valueType.kind, program.pointerBits) {
         Some(plan): {
             if plan.count == 0 return "" + leftValue
-            if plan.restore {
+            if plan.restore && !proof.fits {
                 return llvmEmitRestoredShift(&program, &builder, &module, &state,
                     &valueType, plan.signed, leftValue, rightValue)
             }
-            return llvmEmitIntegerInstruction(&program, &builder, &state,
-                if plan.signed { "ashr" } else { "lshr" }, &valueType, leftValue, rightValue)
+            if !plan.restore {
+                return llvmEmitIntegerInstruction(&program, &builder, &state,
+                    if plan.signed { "ashr" } else { "lshr" }, &valueType, leftValue, rightValue)
+            }
         }
         None: {}
     }
