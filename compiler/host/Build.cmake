@@ -69,8 +69,18 @@ else()
     message(FATAL_ERROR "Provide FOUNDATION_BOOTSTRAP_COMPILER or a host-profile FOUNDATION_BOOTSTRAP_SOURCE")
 endif()
 
-add_executable(foundationc "${generated}" compiler/src/shell_cache.c)
+add_executable(foundationc "${generated}"
+    compiler/src/companion_process.c
+    compiler/src/object_file.c
+    compiler/src/process_memory.c
+    compiler/src/shell_cache.c
+)
 target_link_libraries(foundationc PRIVATE foundation_runtime m)
+include(GNUInstallDirs)
+include(cmake/NativeRuntime.cmake)
+add_dependencies(foundationc foundation_native_runtime)
+install(TARGETS foundationc RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+include(cmake/InstallLibrary.cmake)
 include(CTest)
 if(BUILD_TESTING)
     add_test(NAME compiler.host.native
