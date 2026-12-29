@@ -1,0 +1,46 @@
+// The numbers come through a function of C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+/// A count and a divisor that are fine only for small numbers, in the way that is not taken.
+fn counted(turn i64, value i64, places i64, rounds i64) i64 {
+    var result i64 = 0
+    var i i64 = 0
+    while i < rounds {
+        if (turn & 127) == 0 { result = value >> (places >> 63) } else { result = value }
+        i += 1
+    }
+    result
+}
+
+fn divided(turn u64, value u64, places u64, rounds u64) u64 {
+    var result u64 = 0
+    var i u64 = 0
+    while i < rounds {
+        if (turn & 127) == 0 { result = value / (1 >> (places >> 62)) } else { result = value }
+        i += 1
+    }
+    result
+}
+
+/// The condition proves the divisor, but only for its own way.
+fn dividedSmall(value u64, places u64, rounds u64) u64 {
+    var result u64 = 0
+    var i u64 = 0
+    while i < rounds {
+        if places < 1000 { result = value / (1 >> (places >> 62)) } else { result = value }
+        i += 1
+    }
+    result
+}
+
+fn main() i32 {
+    const one = u64.From(absolute(-1)) else { return 9 }
+    const sign = i64.From(absolute(-1))
+    if counted(sign, sign * 77, 0 - sign, sign + 2) != 77 return 1
+    if counted(sign * 128, sign * 77, sign, sign + 2) != 77 return 2
+    if divided(one, one * 77, one << 63, one + 2) != 77 return 3
+    if divided(one * 128, one * 77, one, one + 2) != 77 return 4
+    if dividedSmall(one * 77, one << 63, one + 2) != 77 return 5
+    if dividedSmall(one * 77, one, one + 2) != 77 return 6
+    0
+}

@@ -90,8 +90,9 @@ fn firWayValue(&function firFunction, &trial firWayTrial, id u64, depth u64) fir
         Binary(item): {
             const left = firWayValue(&function, &trial, item.left, depth - 1)
             const right = firWayValue(&function, &trial, item.right, depth - 1)
-            firWayOperation(&trial, item.operation, left, right, bits,
-                firExpressionProved(&function, id))
+            const proved = firExpressionProved(&function, id)
+            if firWayFails(&function, item.operation, item.right, proved) { trial.checked = true }
+            firWayOperation(&trial, item.operation, left, right, bits)
         }
         _: {
             trial.plain = false
@@ -100,34 +101,49 @@ fn firWayValue(&function firFunction, &trial firWayTrial, id u64, depth u64) fir
     }
 }
 
+/// Whether an operation in a way that is not taken could stop the program. What is proved holds
+/// only in its own way: a lost result does not matter there, but a division by zero does.
+fn firWayFails(
+    &function firFunction,
+    operation firBinaryOperator,
+    right u64,
+    proved bool
+) bool {
+    const firExpression { value type span } = firExpressionAt(&function, right)
+    discard type
+    discard span
+    const literal = match value { Integer(_): true _: false }
+    match operation {
+        Add: !proved
+        Subtract: !proved
+        Multiply: !proved
+        // A shift to the left that loses bits stops the program too.
+        ShiftLeft: !proved
+        ShiftRight: !proved && !literal
+        Divide: !literal
+        Remainder: !literal
+        _: false
+    }
+}
+
 fn firWayOperation(
     &trial firWayTrial,
     operation firBinaryOperator,
     left firInterval,
     right firInterval,
-    type u64,
-    proved bool
+    type u64
 ) firInterval {
     const none = firIntervalOf(firBoundOf(0))
-    // A shift to the left that loses bits stops the program too.
-    const arithmetic = match operation {
-        Add: true
-        Subtract: true
-        Multiply: true
-        ShiftLeft: true
-        _: false
-    }
     const divides = match operation { Divide: true Remainder: true _: false }
     const shifts = match operation { ShiftLeft: true ShiftRight: true _: false }
     if !firBinaryArithmetic(operation) { trial.plain = false }
-    // Only a literal divisor or count is cheap and never stops the program.
+    // Only one divisor or count is cheap.
     if (divides || shifts) && firBoundBelow(right.low, right.high) { trial.plain = false }
     if divides && (right.low.negative || !firPowerOfTwo(right.low.magnitude)) {
         trial.plain = false
     }
     if !trial.plain return none
     trial.cost += 1
-    if arithmetic && !proved { trial.checked = true }
     const result = firRangeOperate(operation, left, right, type)
     if !result.proved { trial.fits = false }
     result.value
@@ -161,8 +177,10 @@ fn firWayBlock(&function firFunction, &trial firWayTrial, id u64) void {
         var result = value
         if !firPlainStore(item.operation) {
             const held = trial.read(local, bits)
-            result = firWayOperation(&trial, firUpdateOperator(item.operation),
-                held, value, bits, firExpressionProved(&function, item.target))
+            const operation = firUpdateOperator(item.operation)
+            const proved = firExpressionProved(&function, item.target)
+            if firWayFails(&function, operation, item.value, proved) { trial.checked = true }
+            result = firWayOperation(&trial, operation, held, value, bits)
         }
         if !firWordsHold(&trial.outputs, local) { discard trial.outputs.add(local) }
         trial.write(local, result)
