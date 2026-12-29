@@ -2297,10 +2297,13 @@ fn receiverKindCode(kind receiverKind) i32 {
     }
 }
 
+/// From the start of one span to the end of another. Empty when the second one ends before the first one starts, as it does
+/// where a value is missing.
 fn spanBetween(start sourceSpan, end sourceSpan) sourceSpan {
+    const last = spanEnd(end)
     sourceSpan {
         offset = start.offset
-        length = spanEnd(end) - start.offset
+        length = last - start.offset if last > start.offset else 0
         line = start.line
         column = start.column
         source = start.source
