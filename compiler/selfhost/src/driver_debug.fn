@@ -1,0 +1,160 @@
+package foundation.compiler
+
+import std.path
+import std.process
+import std.text
+
+/// A debugger of the system, and the script with which it shows Foundation values.
+struct systemDebugger {
+    program String
+    script String
+    lldb bool
+}
+
+fn debuggerPresent(program String) bool {
+    const opened = process.Open("sh", process.DefaultOptions()) else error {
+        discard error
+        return false
+    }
+    var command = opened
+    for argument in ["-c", "command -v \"$1\"", "sh", text.Copy(program)] {
+        if !compilerAddArgument(&command, argument) return false
+    }
+    const found = command.Capture() else error {
+        discard error
+        return false
+    }
+    found.ExitCode == 0
+}
+
+/// The debugger that `FOUNDATION_DEBUGGER` names, or the first one that this system has.
+fn selectDebuggerProgram() Option<String> {
+    const chosen = compilerConfiguredProgram("FOUNDATION_DEBUGGER", "")
+    if !text.IsEmpty(chosen) {
+        if debuggerPresent(chosen) return .Some(chosen)
+        compilerProcessFailure("cannot find the debugger " + chosen)
+        return .None
+    }
+    const usual = if sameTarget(hostTargetPlatform(), .MacOS) { ["lldb", "gdb"] } else {
+        ["gdb", "lldb"]
+    }
+    for program in usual {
+        if debuggerPresent(program) return .Some(text.Copy(program))
+    }
+    compilerProcessFailure("cannot find gdb or lldb; install one or set FOUNDATION_DEBUGGER")
+    .None
+}
+
+fn selectDebugger(input String) Option<systemDebugger> {
+    if sameTarget(hostTargetPlatform(), .Windows) {
+        compilerProcessFailure("debug requires Linux or macOS")
+        return .None
+    }
+    const program = selectDebuggerProgram() else { return .None }
+    const lldb = text.Contains(path.FileName(program), "lldb")
+    const root = compilerSDKRoot(input) else { return .None }
+    const name = if lldb { "foundation_lldb.py" } else { "foundation_gdb.py" }
+    for folder in ["share/foundation/debugger", "tools/debugger"] {
+        const script = path.Join(path.Join(root, folder), name)
+        if isRegularFile(script) {
+            return .Some(systemDebugger {
+                program = program
+                script = script
+                lldb = lldb
+            })
+        }
+    }
+    compilerProcessFailure("cannot find " + name + " in the SDK")
+    .None
+}
+
+/// The command with which a debugger loads its script.
+fn debuggerLoads(debugger systemDebugger) String {
+    if debugger.lldb {
+        const escaped = text.Replace(debugger.script, "\\", "\\\\")
+        return "command script import \"" + text.Replace(escaped, "\"", "\\\"") + "\""
+    }
+    "source " + debugger.script
+}
+
+/// Becomes the program, so that the terminal and its signals belong to it alone.
+fn becomeProgram(program String, &arguments arena<String>) i32 {
+    const opened = process.Open(program, process.DefaultOptions()) else error {
+        discard error
+        compilerProcessFailure("cannot prepare " + program)
+        return 1
+    }
+    var command = opened
+    if !compilerAddArenaArguments(&command, &arguments) return 1
+    command.Replace() else error {
+        discard error
+        compilerProcessFailure("cannot start " + program)
+        return 1
+    }
+    0
+}
+
+/// Builds a program and opens it in a debugger, which waits for commands.
+fn runCompilerDebug(
+    input String,
+    &options compilerNativeOptions,
+    &programArguments arena<String>
+) i32 {
+    const described = match options.backend { C: false _: true }
+    if !described {
+        compilerProcessFailure("debug requires LLVM or Forge; C output has no debug info")
+        return 2
+    }
+    if !runsOnHost("debug", input, &options) return 1
+    const debugger = selectDebugger(input) else { return 1 }
+    var temporary = ""
+    const status = buildTemporaryProgram(input, &options, &temporary)
+    if status != 0 return status
+    var arguments = newArena<String>()
+    // The shell outlives the debugger to remove the program. Ctrl-C is for the debugger.
+    discard arguments.add("-c")
+    discard arguments.add("trap : INT QUIT HUP; directory=$1; shift; \"$@\"; status=$?; " +
+        "rm -rf -- \"$directory\"; exit $status")
+    discard arguments.add("sh")
+    discard arguments.add(text.Copy(temporary))
+    discard arguments.add(text.Copy(debugger.program))
+    if !debugger.lldb { discard arguments.add("-q") }
+    discard arguments.add(if debugger.lldb { "-o" } else { "-ex" })
+    discard arguments.add(debuggerLoads(debugger))
+    discard arguments.add(if debugger.lldb { "--" } else { "--args" })
+    discard arguments.add(compilerExecutablePath(temporary, "program"))
+    var i u64 = 0
+    while i < programArguments.len() {
+        discard arguments.add(cStringAt(&programArguments, i))
+        i += 1
+    }
+    const failed = becomeProgram("sh", &arguments)
+    removeCompilerTempDirectory(temporary)
+    failed
+}
+
+/// Lets an editor drive the debugger over standard input and output, with the Debug Adapter
+/// Protocol. The editor names the program.
+fn runDebugAdapter() i32 {
+    const debugger = selectDebugger(".") else { return 1 }
+    var arguments = newArena<String>()
+    if !debugger.lldb {
+        discard arguments.add("-q")
+        discard arguments.add("--interpreter=dap")
+        discard arguments.add("-ex")
+        discard arguments.add(debuggerLoads(debugger))
+        return becomeProgram(debugger.program, &arguments)
+    }
+    const name = path.FileName(debugger.program)
+    const adapter = if text.Contains(name, "lldb-dap") { text.Copy(name) } else {
+        text.Replace(name, "lldb", "lldb-dap")
+    }
+    const place = path.Parent(debugger.program)
+    const program = if name == debugger.program { adapter } else { path.Join(place, adapter) }
+    // Xcode keeps the adapter where only xcrun finds it.
+    const inXcode = sameTarget(hostTargetPlatform(), .MacOS) && !debuggerPresent(program)
+    if inXcode { discard arguments.add("lldb-dap") }
+    discard arguments.add("--pre-init-command")
+    discard arguments.add(debuggerLoads(debugger))
+    becomeProgram(if inXcode { "xcrun" } else { program }, &arguments)
+}

@@ -1,6 +1,7 @@
 """Show Foundation values in gdb. Load it with: source foundation_gdb.py"""
 
 import codecs
+import pathlib
 import re
 
 import gdb
@@ -13,6 +14,14 @@ MOST = 1 << 20
 TEXT = ["data", "length", "state"]
 LOST = "<optimized out>"
 BROKEN = "<invalid>"
+
+
+def sdk():
+    """The folder with the sources of the standard library, which debug info names without it."""
+    for folder in pathlib.Path(__file__).resolve().parents:
+        if (folder / "std").is_dir() and (folder / "foundation").is_dir():
+            return folder
+    return None
 
 
 def word(value):
@@ -288,3 +297,6 @@ def printer_for(value):
 printer_for.name = "foundation"
 printer_for.enabled = True
 gdb.printing.register_pretty_printer(gdb.current_objfile(), printer_for, replace=True)
+if sdk():
+    folder = str(sdk()).replace("\\", "\\\\").replace('"', '\\"')
+    gdb.execute('directory "%s"' % folder, to_string=True)
