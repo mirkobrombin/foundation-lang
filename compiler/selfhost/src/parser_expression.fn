@@ -552,6 +552,8 @@ methods parser {
     /// Join the parts of a text and the values between them.
     fn finishText(&self, opening tokenSnapshot) u64 {
         const structLiterals = self.structLiteralsAllowed
+        const shortFields = self.shortFieldsAllowed
+        self.shortFieldsAllowed = true
         const ranges = self.rangesAllowed
         self.structLiteralsAllowed = true
         self.rangesAllowed = false
@@ -601,6 +603,7 @@ methods parser {
             }
         }
         self.structLiteralsAllowed = structLiterals
+        self.shortFieldsAllowed = shortFields
         self.rangesAllowed = ranges
         result
     }
@@ -753,6 +756,8 @@ methods parser {
         $message String
     ) parsedArguments {
         const structLiteralsAllowed = self.structLiteralsAllowed
+        const shortFieldsAllowed = self.shortFieldsAllowed
+        self.shortFieldsAllowed = true
         const rangesAllowed = self.rangesAllowed
         self.structLiteralsAllowed = true
         self.rangesAllowed = false
@@ -791,6 +796,7 @@ methods parser {
         }
         discard self.expectToken(closing, $code, $message)
         self.structLiteralsAllowed = structLiteralsAllowed
+        self.shortFieldsAllowed = shortFieldsAllowed
         self.rangesAllowed = rangesAllowed
         parsedArguments {
             values = reverseList($values)
@@ -1380,13 +1386,23 @@ methods parser {
             sameTokenKind(second.kind, .Greater))
     }
 
+    /// The expression of a clause that stands right before a body in braces.
+    fn parseClause(&self) u64 {
+        const allowed = self.shortFieldsAllowed
+        self.shortFieldsAllowed = false
+        const value = self.parseExpression()
+        self.shortFieldsAllowed = allowed
+        value
+    }
+
     fn isStructLiteralStart(&self) bool {
         if !self.structLiteralsAllowed || !self.check(.LeftBrace) return false
         const first = self.peekToken(1)
         sameTokenKind(first.kind, .RightBrace) ||
             sameTokenKind(first.kind, .Identifier) &&
-            (self.peekIs(2, .Equal) || self.peekIs(2, .Identifier) ||
-            self.peekIs(2, .RightBrace) || self.peekIs(2, .Colon) && self.namesRecord())
+            (self.peekIs(2, .Equal) || self.shortFieldsAllowed &&
+            (self.peekIs(2, .Identifier) || self.peekIs(2, .RightBrace)) ||
+            self.peekIs(2, .Colon) && self.namesRecord())
     }
 }
 

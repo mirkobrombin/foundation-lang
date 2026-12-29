@@ -177,15 +177,17 @@ void foundation_shell_invalid_arithmetic(const char *message) {
 }
 
 void foundation_shell_show_value(int32_t kind, uint64_t bits,
-                                             const fdn_string *text, int32_t failed) {
+                                             const fdn_text *text, int32_t failed) {
     FILE *stream = failed != 0 ? stderr : stdout;
     if (failed != 0) {
         fputs("error: ", stream);
     }
     switch (kind) {
-    case 0:
-        fwrite(text->data, 1, text->length, stream);
+    case 0: {
+        const fdn_string shown = fdn_text_lend(text);
+        fwrite(shown.data, 1, shown.length, stream);
         break;
+    }
     case 1: {
         int64_t value;
         memcpy(&value, &bits, sizeof(value));

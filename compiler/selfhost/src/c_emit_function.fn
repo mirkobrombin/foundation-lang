@@ -346,10 +346,11 @@ fn cEmitExportedWrapper(
         cEmitCallArguments(&builder, &function, true)
         cWrite(&builder, ");\n")
         cEmitExportedEdits(&builder, &function, "give")
+        // Handing a short String to C allocates, and a failure there needs a place.
+        const texts = function.returnType.kind == .StringValue
+        if texts { cWrite(&builder, "    const fdn_string fdn_given = fdn_text_give(fdn_result);\n") }
         cWrite(&builder, "    fdn_frame_pop(&fdn_frame_current);\n")
-        cWrite(&builder, if function.returnType.kind == .StringValue {
-            "    return fdn_text_give(fdn_result);\n"
-        } else { "    return fdn_result;\n" })
+        cWrite(&builder, if texts { "    return fdn_given;\n" } else { "    return fdn_result;\n" })
     }
     cWrite(&builder, "}\n")
 }

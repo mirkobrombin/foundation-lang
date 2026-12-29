@@ -1017,13 +1017,16 @@ fn llvmEmitExportedWrapper(
             llvmInstruction(&builder, &state,
                 value + " = call " + text.Copy(internal) + " " + target)
             llvmGiveExported(&builder, &module, &state, &function)
-            llvmEmitFramePop(&builder, &module, &state, frame, "")
             if structResult.indirect {
                 llvmInstruction(&builder, &state, "store " + text.Copy(internal) + " " + value +
                     ", ptr %fdn_result")
+                // Handing a short String to C allocates, and a failure there needs a place.
                 if function.returnType.kind == .StringValue {
                     llvmTurnText(&builder, &module, &state, "%fdn_result", "give")
                 }
+            }
+            llvmEmitFramePop(&builder, &module, &state, frame, "")
+            if structResult.indirect {
                 llvmInstruction(&builder, &state, "ret void")
             } else {
                 if structResult.direct == "" {

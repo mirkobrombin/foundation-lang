@@ -54,11 +54,11 @@ fn cEmitCallbackThunk(
     if once {
         cWrite(&builder, "    foundation_runtime_callback_box_destroy(fdn_box);\n")
     }
+    const texts = !returnsVoid && result.kind == .StringValue
+    if texts { cWrite(&builder, "    const fdn_string fdn_given = fdn_text_give(fdn_result);\n") }
     cWrite(&builder, "    fdn_frame_pop(&fdn_boundary);\n")
     if !returnsVoid {
-        cWrite(&builder, if result.kind == .StringValue {
-            "    return fdn_text_give(fdn_result);\n"
-        } else { "    return fdn_result;\n" })
+        cWrite(&builder, if texts { "    return fdn_given;\n" } else { "    return fdn_result;\n" })
     }
     cWrite(&builder, "}\n\n")
 }

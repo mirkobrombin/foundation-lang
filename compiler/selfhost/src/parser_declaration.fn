@@ -518,17 +518,17 @@ methods parser {
             const clause = self.currentToken()
             if clause.text == "requires" {
                 self.skip()
-                requiresList.PushFront(self.parseExpression())
+                requiresList.PushFront(self.parseClause())
                 continue
             }
             if clause.text == "ensures" {
                 self.skip()
-                ensuresList.PushFront(self.parseExpression())
+                ensuresList.PushFront(self.parseClause())
                 continue
             }
             if clause.text == "decreases" {
                 self.skip()
-                const measure = self.parseExpression()
+                const measure = self.parseClause()
                 match decreasesExpression {
                     None: { decreasesExpression = .Some(measure) }
                     Some(_): self.diagnostics.reportError(
@@ -847,17 +847,17 @@ methods parser {
             const clause = self.currentToken()
             if clause.text == "requires" {
                 self.skip()
-                requiresList.PushFront(self.parseExpression())
+                requiresList.PushFront(self.parseClause())
                 continue
             }
             if clause.text == "ensures" {
                 self.skip()
-                ensuresList.PushFront(self.parseExpression())
+                ensuresList.PushFront(self.parseClause())
                 continue
             }
             if clause.text == "decreases" {
                 self.skip()
-                const measure = self.parseExpression()
+                const measure = self.parseClause()
                 match decreasesExpression {
                     None: { decreasesExpression = .Some(measure) }
                     Some(_): self.diagnostics.reportError(
@@ -1274,7 +1274,7 @@ methods parser {
         while self.check(.Identifier) && self.currentTextIs("invariant") {
             const clause = self.currentToken()
             self.skip()
-            const invariantExpression = self.parseExpression()
+            const invariantExpression = self.parseClause()
             match stateInvariant {
                 None: { stateInvariant = .Some(invariantExpression) }
                 Some(_): self.diagnostics.reportError(
