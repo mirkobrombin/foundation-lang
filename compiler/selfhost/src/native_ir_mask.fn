@@ -1,0 +1,194 @@
+package foundation.compiler
+
+/// A mask whose operands are both registers, and the place that writes it. There is none without
+/// operands.
+struct irMask {
+    at u64 = 0
+    left u64 = 0
+    right u64 = 0
+}
+
+/// The mask that a register holds, if nothing else reads it.
+fn irMaskFor(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    register u64,
+    wide bool
+) irMask {
+    const from = irWriterFor(&unit, &readers, block, at, register) else { return irMask {} }
+    const item = irReadInstruction(&unit, from)
+    if !match item.operation { And: true _: false } || item.real || item.memory ||
+        item.wide != wide || item.right == 0 return irMask {}
+    irMask { at = from left = item.left right = item.right }
+}
+
+/// Whether nothing from one place up to another writes a register.
+fn irUnwritten(&unit irUnit, from u64, end u64, register u64) bool {
+    var at = from
+    while at < end {
+        if unit.instructions.target(at) == register return false
+        at += 1
+    }
+    !unit.isReal(register)
+}
+
+/// Give an instruction other work, whose result stays where it was.
+fn irRework(&unit irUnit, at u64, operation irOperation, left u64, right u64) u64 {
+    var item = irReadInstruction(&unit, at)
+    item.operation = operation
+    item.left = left
+    item.right = right
+    unit.instructions.set(at, item)
+    item.target
+}
+
+/// The word whose bits a register holds the other way around, if only a mask reads them.
+fn irTurnedFor(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    mask irMask,
+    register u64,
+    wide bool
+) u64 {
+    const from = irWriterFor(&unit, &readers, block, mask.at, register) else { return 0 }
+    const item = irReadInstruction(&unit, from)
+    const turns = match item.operation { Not: true _: false }
+    if turns && !item.real && item.wide == wide { item.left } else { 0 }
+}
+
+/// Join bits of a word where another one is set with bits of a third where it is not:
+/// `(x & a) ^ (~x & b)` is `((a ^ b) & x) ^ b`.
+fn irPickBits(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    taken irMask,
+    other irMask
+) bool {
+    const wide = irReadInstruction(&unit, at).wide
+    var rest = other.right
+    var word = irTurnedFor(&unit, &readers, block, other, other.left, wide)
+    if word == 0 {
+        rest = other.left
+        word = irTurnedFor(&unit, &readers, block, other, other.right, wide)
+    }
+    if word == 0 || taken.left != word && taken.right != word return false
+    const picked = if taken.left == word { taken.right } else { taken.left }
+    const first = if taken.at < other.at { taken.at } else { other.at }
+    const second = if taken.at < other.at { other.at } else { taken.at }
+    if !irUnwritten(&unit, first, at, word) || !irUnwritten(&unit, first, at, picked) ||
+        !irUnwritten(&unit, first, at, rest) return false
+    const apart = irRework(&unit, first, .Xor, picked, rest)
+    const kept = irRework(&unit, second, .And, apart, word)
+    discard irRework(&unit, at, .Xor, kept, rest)
+    readers.set(rest, readers.at(rest) + 1)
+    true
+}
+
+/// The register that two masks share, or zero.
+fn irSharedWord(first irMask, second irMask) u64 {
+    if first.left == second.left || first.left == second.right { first.left } else {
+        if first.right == second.left || first.right == second.right { first.right } else { 0 }
+    }
+}
+
+/// Join two masks with the same word before that word masks them:
+/// `(a & x) ^ (b & x)` is `(a ^ b) & x`.
+fn irShareMask(&unit irUnit, at u64, first irMask, second irMask) bool {
+    const shared = irSharedWord(first, second)
+    const start = if first.at < second.at { first.at } else { second.at }
+    const last = if first.at < second.at { second.at } else { first.at }
+    const one = if first.left == shared { first.right } else { first.left }
+    const two = if second.left == shared { second.right } else { second.left }
+    if shared == 0 || !irUnwritten(&unit, start, at, shared) ||
+        !irUnwritten(&unit, start, at, one) || !irUnwritten(&unit, start, at, two) return false
+    const joins = irReadInstruction(&unit, at).operation
+    const joined = irRework(&unit, last, joins, one, two)
+    discard irRework(&unit, at, .And, joined, shared)
+    true
+}
+
+/// The same where a third word joins the first mask before the second one does.
+fn irShareNested(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    inner u64,
+    mask irMask
+) bool {
+    const item = irReadInstruction(&unit, at)
+    const from = irWriterFor(&unit, &readers, block, at, inner) else { return false }
+    const join = irReadInstruction(&unit, from)
+    if irOperationCode(join.operation) != irOperationCode(item.operation) || join.real ||
+        join.memory || join.wide != item.wide || join.right == 0 return false
+    var side u64 = 0
+    while side < 2 {
+        const register = if side == 0 { join.right } else { join.left }
+        const other = if side == 0 { join.left } else { join.right }
+        side += 1
+        const earlier = irMaskFor(&unit, &readers, block, from, register, item.wide)
+        if earlier.left == 0 continue
+        const shared = irSharedWord(earlier, mask)
+        const one = if earlier.left == shared { earlier.right } else { earlier.left }
+        const two = if mask.left == shared { mask.right } else { mask.left }
+        const start = if earlier.at < mask.at { earlier.at } else { mask.at }
+        if shared == 0 || !irUnwritten(&unit, start, at, shared) ||
+            !irUnwritten(&unit, start, at, one) || !irUnwritten(&unit, start, at, two) ||
+            !irUnwritten(&unit, from, at, other) continue
+        const first = if from < mask.at { from } else { mask.at }
+        const second = if from < mask.at { mask.at } else { from }
+        const joined = irRework(&unit, first, item.operation, one, two)
+        const kept = irRework(&unit, second, .And, joined, shared)
+        discard irRework(&unit, at, item.operation, kept, other)
+        return true
+    }
+    false
+}
+
+/// Write the bits that masks of registers join with fewer instructions.
+fn irFoldBit(&unit irUnit, &readers wordTable, block irBlock, at u64) bool {
+    const item = irReadInstruction(&unit, at)
+    const joins = match item.operation { Xor: true Or: true _: false }
+    if !joins || item.real || item.memory || item.right == 0 || item.left == item.right {
+        return false
+    }
+    const left = irMaskFor(&unit, &readers, block, at, item.left, item.wide)
+    const right = irMaskFor(&unit, &readers, block, at, item.right, item.wide)
+    if left.left != 0 && right.left != 0 {
+        return irPickBits(&unit, &readers, block, at, left, right) ||
+            irPickBits(&unit, &readers, block, at, right, left) ||
+            irShareMask(&unit, at, left, right)
+    }
+    if right.left != 0 return irShareNested(&unit, &readers, block, at, item.left, right)
+    left.left != 0 && irShareNested(&unit, &readers, block, at, item.right, left)
+}
+
+/// Do so everywhere. Return whether anything changed.
+fn irFoldBits(&unit irUnit) bool {
+    var readers = irCountReaders(&unit)
+    // A debugger reads what has a name.
+    var named = irFindNamed(&unit)
+    var i u64 = 0
+    while i < named.len() {
+        if named.at(i) != 0 { readers.set(i, readers.at(i) + 1) }
+        i += 1
+    }
+    var found = false
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            if irFoldBit(&unit, &readers, block, at) { found = true }
+            at += 1
+        }
+    }
+    found
+}
