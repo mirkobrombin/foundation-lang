@@ -926,7 +926,8 @@ foreach(backend IN LISTS program_backends)
     check_status(0 ${driver} build "${cases}/waypanics.fn" --backend "${backend}" -o program)
     check_status(0 "${WORK}/program")
     set(inputs "")
-    foreach(expected IN ITEMS "i32 overflow.*main.low " "u64 overflow.*main.later ")
+    foreach(expected IN ITEMS "i32 overflow.*main.low " "u64 overflow.*main.later "
+            "u64 overflow.*main.raised ")
         list(APPEND inputs more)
         execute_process(COMMAND "${WORK}/program" ${inputs} RESULT_VARIABLE status
             ERROR_VARIABLE trace TIMEOUT 10)

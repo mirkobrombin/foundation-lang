@@ -243,6 +243,38 @@ fn firTryWays(
     second
 }
 
+/// Whether a condition only reads. The inputs are tested before it runs, so it must not change them.
+fn firLeavesLocals(&function firFunction, id u64, depth u64) bool {
+    if depth == 0 return false
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Integer(_): true
+        Floating(_): true
+        Boolean(_): true
+        Local(_): true
+        Read(_): true
+        Field(item): firLeavesLocals(&function, item.base, depth - 1)
+        Index(item): firLeavesLocals(&function, item.base, depth - 1) &&
+            firLeavesLocals(&function, item.index, depth - 1)
+        Unary(item): firLeavesLocals(&function, item.operand, depth - 1)
+        Ownership(item): firOwnershipView(item.operation) &&
+            firLeavesLocals(&function, item.operand, depth - 1)
+        Binary(item): firLeavesLocals(&function, item.left, depth - 1) &&
+            firLeavesLocals(&function, item.right, depth - 1)
+        Call(item): {
+            var call = item
+            match call.kind {
+                Len: call.arguments.len() == 1 &&
+                    firLeavesLocals(&function, cU64At(&call.arguments, 0), depth - 1)
+                _: false
+            }
+        }
+        _: false
+    }
+}
+
 /// Find a branch with two short ways. One without a second way is worth it only alone, where
 /// nothing in the first way needs a check.
 fn firTwoWaysOf(
@@ -261,6 +293,7 @@ fn firTwoWaysOf(
         if !trial.plain || trial.inputs.len() == 0 || trial.inputs.len() > most ||
             trial.outputs.len() > 2 || single && trial.checked return .None
         if trial.fits && !(trial.checked && trial.loose) {
+            if trial.checked && !firLeavesLocals(&function, branch.condition, 8) return .None
             if !trial.checked { bits = 64 }
             return .Some(firTwoWays {
                 inputs = trial.inputs.copy()
