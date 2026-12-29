@@ -2272,6 +2272,15 @@ uint64_t foundation_runtime_same_bytes(const void *bytes, uint64_t byte) {
     const __m128i group = _mm_load_si128((const __m128i *)bytes);
     const __m128i same = _mm_cmpeq_epi8(group, _mm_set1_epi8((char)(unsigned char)byte));
     return (uint64_t)(unsigned)_mm_movemask_epi8(same);
+#elif defined(FDN_NEON)
+    static const uint8_t places[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    const uint8x16_t same = vceqq_u8(vld1q_u8(bytes), vdupq_n_u8((uint8_t)byte));
+    /* Three sums of neighbors gather the bits of each half in one byte. */
+    uint8x16_t bits = vandq_u8(same, vld1q_u8(places));
+    bits = vpaddq_u8(bits, bits);
+    bits = vpaddq_u8(bits, bits);
+    bits = vpaddq_u8(bits, bits);
+    return vgetq_lane_u16(vreinterpretq_u16_u8(bits), 0);
 #else
     const uint64_t low = UINT64_C(0x0101010101010101);
     const uint64_t high = UINT64_C(0x8080808080808080);
