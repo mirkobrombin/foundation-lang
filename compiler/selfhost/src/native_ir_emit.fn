@@ -695,7 +695,7 @@ fn irWriteCall(
         discard places.add(passing.place(&unit, source))
         i += 1
     }
-    const outgoing = firAlignUp(passing.stack * 8, 16)
+    const outgoing = firAlignUp(passing.stack, 16)
     if outgoing != 0 {
         irAluLiteral(&machine, 0x29, true, 4, outgoing)
         if w.resident { nativeNoteMove(&machine, outgoing) }
@@ -707,7 +707,7 @@ fn irWriteCall(
         i += 1
         if place < 16 { discard moves.add(irTransfer { target = place source = source }) }
         if place < irStackPlace() continue
-        const offset = (place - irStackPlace()) * 8
+        const offset = place - irStackPlace()
         const outgoingWord = irLocation { base = 4 displacement = offset }
         if source.stored {
             const origin = irLocation { base = 5 displacement = source.literal }
@@ -1563,7 +1563,7 @@ fn irWriteIncoming(&w irWriter, &machine nativeMachine, &unit irUnit) void {
         if home == source || w.allocation.heads.at(register) == 0 continue
         if source >= irStackPlace() {
             discard stacked.add(register)
-            discard stacked.add(16 + (source - irStackPlace()) * 8)
+            discard stacked.add(16 + source - irStackPlace())
             continue
         }
         if source > 16 {

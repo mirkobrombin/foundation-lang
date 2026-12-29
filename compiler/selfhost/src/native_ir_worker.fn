@@ -58,7 +58,11 @@ fn irTakeContext(&b irBuilder, &body irUnit, &words irValues, context irValue) i
         const real = word.register != 0 && body.isReal(word.register)
         const value = irLoad(&b, irShifted(irBehind(context), i * 8),
             if real { semanticTypeKind.F64 } else { semanticTypeKind.U64 })
-        discard taken.add(irValue { register = value.register stacked = word.stacked })
+        discard taken.add(irValue {
+            register = value.register
+            stacked = word.stacked
+            bytes = word.bytes
+        })
     }
     taken
 }
@@ -147,7 +151,7 @@ fn irAwait(
         _: { return .None }
     }
     var words = irValues {}
-    var passing = irPassing { arm = machine.arm }
+    var passing = irPassing { arm = machine.arm packs = machine.apple }
     if indirect {
         discard passing.next(false, false)
         discard words.add(irValue {})

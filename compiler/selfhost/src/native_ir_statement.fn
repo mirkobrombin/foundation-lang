@@ -1270,8 +1270,9 @@ fn irReceive(
             }
             Word(kind): {
                 const register = b.registerFor(kind)
-                irReceiveWord(&b, irValue { register = register })
-                discard passing.next(firFloatingKind(kind), false)
+                const bytes = passing.bytes(kind)
+                irReceiveWord(&b, irValue { register = register bytes = bytes })
+                discard passing.seat(firFloatingKind(kind), false, bytes)
                 const received = irValue { register = register }
                 const value = if kind == .Bool && function.closure {
                     b.define(irInstruction { operation = .And left = register literal = 1 })
@@ -1301,7 +1302,7 @@ fn irOnStack(storage nativeStorage, string bool, &passing irPassing) bool {
 
 /// Whether a word of the stack stays unused in front of an argument.
 fn irLeavesGap(alignment u64, &passing irPassing) bool {
-    if alignment != 16 || passing.stack % 2 == 0 return false
+    if alignment != 16 || passing.stack % 16 == 0 return false
     discard passing.next(false, true)
     true
 }
@@ -1311,7 +1312,7 @@ fn irArrival(&b irBuilder, &passing irPassing) irMemory {
     if b.holder != 0 {
         irShifted(irBehind(irValue { register = b.holder }), b.unit.header)
     } else {
-        irMemory { frame = true displacement = 16 + passing.stack * 8 }
+        irMemory { frame = true displacement = 16 + passing.stack }
     }
 }
 

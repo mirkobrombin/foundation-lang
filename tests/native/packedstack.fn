@@ -1,0 +1,67 @@
+// More arguments than registers, of every width: C on macOS packs them on the stack, and finds
+// those without a parameter there in any case.
+extern c fn take(
+    a i64, b i64, c i64, d i64, e i64, f i64, g i64, h i64,
+    i i8, j i16, k bool, l i32, m u8, n i64, o u16, p u32
+) i32 as packed_take
+extern c fn loose(first i32, ...) i32 as packed_loose
+extern c fn drive() i32 as packed_drive
+extern c fn enter(
+    callback extern c fn(
+        i64, i64, i64, i64, i64, i64, i64, *void, i32, i32, i8, bool, f32, u16
+    ) i64,
+    data *void
+) i32 as packed_enter
+
+extern c fn Give(
+    a i64, b i64, c i64, d i64, e i64, f i64, g i64, h i64,
+    i i8, j i16, k bool, l i32, m u8, n i64, o u16, p u32
+) i32 as packed_give {
+    if a + b + c + d + e + f + g + h != 36 return 1
+    if i != -9 || j != -1000 || !k || l != -70000 return 2
+    if m != 250 || n != -5000000000 || o != 65000 || p != 4000000000 return 3
+    0
+}
+
+extern c fn Floats(
+    a f64, b f64, c f64, d f64, e f64, f f64, g f64, h f64,
+    i f32, j f64, k f32, l f32, m u8
+) f64 as packed_floats {
+    if i != 9.5 || k != 11.5 || l != 12.5 || m != 13 return 0.0
+    a + b + c + d + e + f + g + h + j + 47.5
+}
+
+fn main() i32 {
+    const small i8 = -9
+    const short i16 = -1000
+    const byte u8 = 250
+    const wide u16 = 65000
+    const natural u32 = 4000000000
+    const first i32 = -1
+    const second i16 = -2
+    const half f32 = 0.5
+    const large i64 = -5000000000
+    const yes = true
+    const kept i64 = 0
+    const callback = cCallback<extern c fn(
+        i64, i64, i64, i64, i64, i64, i64, *void, i32, i32, i8, bool, f32, u16
+    ) i64>(
+        fn(a, b, c, d, e, f, g, h, i, j, k, l, m) capture(kept) {
+            if h != -8 || i != 9 || j != -10 || !k || l != 1.5 return kept
+            a + b + c + d + e + f + g + i64.From(m) - 1 + kept
+        },
+        userData = 8
+    )
+    const target = $callback.IntoNativeOnce()
+    // SAFETY: C reads what each function gets, and invokes the callback exactly once.
+    unsafe {
+        const taken = take(
+            1, 2, 3, 4, 5, 6, 7, 8, small, short, yes, -70000, byte, large, wide, natural
+        )
+        if taken != 0 return 1
+        if loose(first, second, half, large, yes) != 0 return 2
+        if drive() != 0 return 3
+        if enter(target.Function, target.Data) != 0 return 4
+    }
+    0
+}

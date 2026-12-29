@@ -110,17 +110,18 @@ fn irPromote(&b irBuilder, &values arena<irPassed>, fixed u64) void {
     var i = fixed
     while i < values.len() {
         var passed = irReadPassed(&values, i)
-        const index = i
+        passed.extra = true
+        match passed.argument {
+            Word(found): {
+                if passed.kind == .F32 {
+                    const word = irMaterializeReal(&b, found)
+                    passed.argument = .Word(irResize(&b, word, 8))
+                }
+            }
+            _: {}
+        }
+        setArenaValue<irPassed>(&values, i, passed)
         i += 1
-        const value = match passed.argument {
-            Word(found): found
-            _: { continue }
-        }
-        if passed.kind == .F32 {
-            const word = irMaterializeReal(&b, value)
-            passed.argument = .Word(irResize(&b, word, 8))
-            setArenaValue<irPassed>(&values, index, passed)
-        }
     }
 }
 
@@ -145,19 +146,22 @@ fn irCallbackThunk(
         returned = irPartParameter(&w)
     }
     var box = irValue {}
+    const passing = irPassing { arm = machine.arm packs = machine.apple }
     var i u64 = 0
     while i < plan.fixed {
         var type = semanticTypeArgument(&plan.signature, i + 1)
         const kind = type.kind
         const word = irValue {
             register = w.registerFor(if firFloatingKind(kind) { semanticTypeKind.F64 } else { semanticTypeKind.U64 })
+            bytes = passing.bytes(kind)
         }
         discard w.unit.parameters.add(word)
         if i == data { box = word } else {
             if monomorphU64Present(irLentTarget(&type)) {
                 discard values.add(irPassed { argument = .Loan(.Memory(irBehind(word))) })
             } else {
-                const value = irNormalize(&w, kind, word)
+                // Only C packs the value, so what goes on has no width of its own.
+                const value = irNormalize(&w, kind, irValue { register = word.register })
                 discard values.add(irPassed { argument = .Word(value) kind = kind })
             }
             discard types.add($type)

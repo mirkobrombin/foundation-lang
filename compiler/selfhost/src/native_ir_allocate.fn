@@ -778,22 +778,41 @@ fn irStackPlace() u64 { 65 }
 /// ARM64, eight vector registers and then the stack.
 struct irPassing {
     arm bool = false
+    // Whether the values are for C on macOS, which packs them on the stack.
+    packs bool = false
     words u64 = 0
     reals u64 = 0
+    // The bytes on the stack.
     stack u64 = 0
 
     /// Where a value of a unit goes.
     fn place(&self, &unit irUnit, value irValue) u64 {
         const real = value.wide || value.register != 0 && unit.isReal(value.register)
-        self.next(real, value.stacked)
+        self.seat(real, value.stacked, value.bytes)
+    }
+
+    /// What a value of a kind takes on the stack, or zero for a word.
+    fn bytes(self, kind semanticTypeKind) u64 {
+        if !self.packs return 0
+        match firScalarBytes(kind, 64) {
+            Some(width): width
+            None: 0
+        }
+    }
+
+    /// The next place on the stack, which counts in bytes from the first one.
+    fn room(&self, bytes u64) u64 {
+        const size u64 = if bytes == 0 { 8 } else { bytes }
+        const start = firAlignUp(self.stack, size)
+        self.stack = start + size
+        irStackPlace() + start
     }
 
     /// The row of the physical register, or a place on the stack.
-    fn next(&self, real bool, stacked bool) u64 {
-        if stacked {
-            self.stack += 1
-            return irStackPlace() + self.stack - 1
-        }
+    fn next(&self, real bool, stacked bool) u64 { self.seat(real, stacked, 0) }
+
+    fn seat(&self, real bool, stacked bool, bytes u64) u64 {
+        if stacked return self.room(bytes)
         if real && self.reals < 8 {
             self.reals += 1
             return irVectorRow(self.arm) + self.reals - 1
@@ -802,8 +821,7 @@ struct irPassing {
             self.words += 1
             return if self.arm { self.words - 1 } else { nativeArgumentRegister(self.words - 1) }
         }
-        self.stack += 1
-        irStackPlace() + self.stack - 1
+        self.room(bytes)
     }
 }
 
