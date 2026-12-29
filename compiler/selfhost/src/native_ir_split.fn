@@ -933,8 +933,9 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
             irClean(&unit)
         }
         irPairFloats(&unit)
-        irFoldFloats(&unit)
     }
+    if !unit.arm && irFoldSteps(&unit) { irClean(&unit) }
+    if !unit.arm && unit.vectors.len() == 0 { irFoldFloats(&unit) }
     if irFoldReturns(&unit) { irClean(&unit) }
     irDelayFrame(&unit)
     if irPeekCalls(&unit) { irArrange(&unit, false) }
@@ -945,6 +946,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if !unit.arm {
         irFoldChecks(&unit)
         irFoldGroups(&unit)
+        irFoldWords(&unit)
     }
     var allocation = irAllocate(&unit)
     if irRejoin(&unit, &allocation) { allocation = irAllocate(&unit) }

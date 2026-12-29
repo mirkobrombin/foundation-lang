@@ -32,20 +32,22 @@ fn irPlacesApart(one irInstruction, two irInstruction) bool {
     ahead != 0 && above
 }
 
-/// Return where a float is loaded that only the instruction at a place reads, if the same bytes
-/// are still there when that instruction runs.
+/// Return where a float or a word of some width is loaded that only the instruction at a place
+/// reads, if the same bytes are still there when that instruction runs.
 fn irLoadedFor(
     &unit irUnit,
     &readers wordTable,
     block irBlock,
     at u64,
-    register u64
+    register u64,
+    width u64,
+    real bool
 ) Option<u64> {
     if register == 0 || readers.at(register) != 1 return .None
     const from = irWrittenBefore(&unit, block, at, register) else { return .None }
     const load = irReadInstruction(&unit, from)
-    if !match load.operation { Load: true _: false } || !load.real || load.trap != 0 ||
-        load.condition != 0 || load.width != irReadInstruction(&unit, at).width ||
+    if !match load.operation { Load: true _: false } || load.real != real || load.trap != 0 ||
+        load.condition != 0 || load.width != width ||
         load.left == 0 && !load.frame return .None
     var next = from + 1
     while next < at {
@@ -79,19 +81,13 @@ fn irFoldFloats(&unit irUnit) void {
             var item = irReadInstruction(&unit, at)
             at += 1
             if !irComputesFloat(item) continue
-            var found = irLoadedFor(&unit, &readers, block, at - 1, item.right)
+            var found = irLoadedFor(&unit, &readers, block, at - 1, item.right, item.width, true)
             if found.IsNone() && irSwapsFloats(item) {
-                found = irLoadedFor(&unit, &readers, block, at - 1, item.left)
+                found = irLoadedFor(&unit, &readers, block, at - 1, item.left, item.width, true)
                 if found.IsSome() { item.left = item.right }
             }
             const from = found else { continue }
-            const load = irReadInstruction(&unit, from)
-            item.memory = true
-            item.right = load.left
-            item.index = load.index
-            item.size = load.scale
-            item.frame = load.frame
-            item.displacement = load.displacement
+            irReadInMemory(&item, irReadInstruction(&unit, from))
             unit.instructions.set(at - 1, item)
             unit.instructions.set(from, irInstruction { operation = .Empty })
         }

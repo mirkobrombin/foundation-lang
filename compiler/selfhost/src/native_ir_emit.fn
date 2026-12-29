@@ -188,9 +188,36 @@ fn irWriteMask(&w irWriter, &machine nativeMachine, item irInstruction) void {
     x64(&machine, item.literal % 4294967296, if byte { 1 } else { 4 })
 }
 
+/// Compute a word from a register and a word in memory, whose address is that of a float operand.
+fn irWriteAluMemory(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    const code = irAluCode(item.operation)
+    var place = item
+    place.left = item.right
+    place.scale = item.size
+    const address = irAddressOf(&w, &machine, place)
+    var target u64 = 0
+    if irReadsDirect(&w.allocation, item) {
+        if irSparesAddress(&w.allocation, item) { target = irTarget(&w, item.target) }
+        irFetch(&w, &machine, item.left, target)
+        irMemoryOperand(&machine, item.wide, false, code + 2, 1, target, address)
+    } else {
+        // The address can take both scratch registers, and gives them back with the word.
+        irMemoryOperand(&machine, item.wide, false, 0x8b, 1, 1, address)
+        irFetch(&w, &machine, item.left, target)
+        irRegisters(&machine, item.wide, false, code, 1, 1, target)
+    }
+    irTrap(&w, &machine, item)
+    irKeep(&w, &machine, item.target, target)
+    irShow(&w, item)
+}
+
 fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
     if item.target == 0 && match item.operation { And: true _: false } {
         irWriteMask(&w, &machine, item)
+        return
+    }
+    if item.memory {
+        irWriteAluMemory(&w, &machine, item)
         return
     }
     const code = irAluCode(item.operation)

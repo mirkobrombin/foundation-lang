@@ -1,0 +1,165 @@
+package foundation.compiler
+
+/// Whether an instruction is a plain read or write of memory.
+fn irAccesses(item irInstruction) bool {
+    match item.operation {
+        Load: item.condition == 0
+        Store: item.condition == 0
+        _: false
+    }
+}
+
+/// How far a register lies from another one, with its sign, or zero if that is not all there is.
+fn irStepFrom(item irInstruction) u64 {
+    if item.real || !item.wide || item.memory || item.trap != 0 || item.left == 0 ||
+        item.right != 0 || item.literal > 1048576 return 0
+    match item.operation {
+        Add: item.literal
+        Subtract: irOpposite(item.literal)
+        _: 0
+    }
+}
+
+/// The instruction that moves a register a distance away from another one for an address, if that
+/// one is still the same there.
+fn irStepBefore(&unit irUnit, block irBlock, at u64, register u64) Option<u64> {
+    if register == 0 return .None
+    const from = irWrittenBefore(&unit, block, at, register) else { return .None }
+    const step = irReadInstruction(&unit, from)
+    if irStepFrom(step) == 0 return .None
+    var next = from
+    while next < at {
+        if unit.instructions.target(next) == step.left return .None
+        next += 1
+    }
+    .Some(from)
+}
+
+/// Whether an address counts with an index. The place where an index starts to count in the frame
+/// has a name, so that one stays.
+fn irCountsIndex(item irInstruction) bool {
+    irAccesses(item) && !item.frame && item.left != 0 && item.index != 0 && item.index != item.left
+}
+
+/// Put the distance between two registers into the addresses that count with the second one, where
+/// nothing else needs it. Return whether there was one.
+fn irFoldSteps(&unit irUnit) bool {
+    var steps = newWordTable()
+    // How many addresses read what every one of those instructions writes.
+    var uses = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            const index = unit.instructions.index(place)
+            if index == 0 || !irCountsIndex(irReadInstruction(&unit, place)) continue
+            const from = irStepBefore(&unit, block, place, index) else { continue }
+            discard steps.add(place)
+            discard steps.add(from)
+            uses.set(index, uses.at(index) + 1)
+        }
+    }
+    if steps.len() == 0 return false
+    var changed = false
+    var readers = irCountReaders(&unit)
+    i = 0
+    while i < steps.len() {
+        const place = steps.at(i)
+        const step = irReadInstruction(&unit, steps.at(i + 1))
+        i += 2
+        var item = irReadInstruction(&unit, place)
+        if uses.at(item.index) != readers.at(item.index) continue
+        var distance = irStepFrom(step)
+        // An index counts by one, two, four or eight bytes.
+        var scale = item.scale
+        while scale > 1 {
+            distance = irDisplace(distance, distance)
+            scale /= 2
+        }
+        distance = irDisplace(item.displacement, distance)
+        if !irFitsImmediate(distance, true) continue
+        item.index = step.left
+        item.displacement = distance
+        unit.instructions.set(place, item)
+        changed = true
+    }
+    changed
+}
+
+/// Whether an instruction computes a word from two and can read the second one in memory.
+fn irComputesWord(item irInstruction) bool {
+    if item.real || item.memory || item.target == 0 || item.left == 0 || item.right == 0 ||
+        item.left == item.right return false
+    match item.operation {
+        Add: true
+        Subtract: true
+        And: true
+        Or: true
+        Xor: true
+        _: false
+    }
+}
+
+/// A word that is loaded for one computation needs no register. The operands are those of a float
+/// in memory.
+fn irFoldWords(&unit irUnit) void {
+    var readers = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            if !irCommutes(unit.instructions.operation(place)) &&
+                !match unit.instructions.operation(place) { Subtract: true _: false } continue
+            var item = irReadInstruction(&unit, place)
+            if !irComputesWord(item) continue
+            if readers.len() == 0 { readers = irCountReaders(&unit) }
+            const width u64 = if item.wide { 8 } else { 4 }
+            var found = irLoadedFor(&unit, &readers, block, place, item.right, width, false)
+            if found.IsNone() && irCommutes(item.operation) {
+                found = irLoadedFor(&unit, &readers, block, place, item.left, width, false)
+                if found.IsSome() { item.left = item.right }
+            }
+            const from = found else { continue }
+            irReadInMemory(&item, irReadInstruction(&unit, from))
+            unit.instructions.set(place, item)
+            unit.instructions.set(from, irInstruction { operation = .Empty })
+        }
+    }
+}
+
+/// The base takes the place of the second operand, and the size keeps the scale of the index.
+fn irReadInMemory(&item irInstruction, load irInstruction) void {
+    item.memory = true
+    item.right = load.left
+    item.index = load.index
+    item.size = load.scale
+    item.frame = load.frame
+    item.displacement = load.displacement
+}
+
+/// Whether the address of the operand in memory needs no scratch register.
+fn irReadsDirect(&allocation irAllocation, item irInstruction) bool {
+    const base = allocation.homes.at(item.right)
+    const index = allocation.homes.at(item.index)
+    !(item.right != 0 && (base == 0 || base > 16)) &&
+        !(item.index != 0 && (index == 0 || index > 16))
+}
+
+/// Whether the register of the result takes the first operand before the address is read.
+fn irSparesAddress(&allocation irAllocation, item irInstruction) bool {
+    const target = allocation.homes.at(item.target)
+    if target == 0 || target > 16 return false
+    allocation.homes.at(item.left) == target ||
+        !(item.right != 0 && allocation.homes.at(item.right) == target) &&
+        !(item.index != 0 && allocation.homes.at(item.index) == target)
+}

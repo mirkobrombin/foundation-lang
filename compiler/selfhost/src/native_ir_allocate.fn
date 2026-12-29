@@ -651,6 +651,11 @@ fn irClobbersCounter(instruction irInstruction) bool {
     }
 }
 
+/// Whether a sum or a difference with an operand in memory needs RCX.
+fn irAluCounter(&allocation irAllocation, item irInstruction, index bool) bool {
+    if item.real { index } else { !irReadsDirect(&allocation, item) }
+}
+
 /// Whether an index or a stored value in the frame passes through RCX.
 fn irLoadsCounter(&allocation irAllocation, instruction irInstruction) bool {
     const index = instruction.index != 0 && allocation.homes.at(instruction.index) == 0
@@ -661,10 +666,13 @@ fn irLoadsCounter(&allocation irAllocation, instruction irInstruction) bool {
         Branch: (index || second) && instruction.memory
         Check: (index || second) && instruction.memory
         Vector: index && instruction.memory
-        Add: index && instruction.memory
-        Subtract: index && instruction.memory
+        Add: instruction.memory && irAluCounter(&allocation, instruction, index)
+        Subtract: instruction.memory && irAluCounter(&allocation, instruction, index)
         Multiply: index && instruction.memory
         Divide: index && instruction.memory
+        And: instruction.memory && !irReadsDirect(&allocation, instruction)
+        Or: instruction.memory && !irReadsDirect(&allocation, instruction)
+        Xor: instruction.memory && !irReadsDirect(&allocation, instruction)
         Store: index || second
         Transfer: second
         Bits: index || second || allocation.homes.at(instruction.left) == 0
