@@ -94,13 +94,14 @@ fn irCompareBetween(
     const found = irFindBetween(&function, item) else { return .None }
     const wide = irWide(firExpressionTypeKind(&function, found.number))
     const word = irWord(&b, &machine, &program, &function, found.number) else { return .None }
-    const number = irMaterialize(&b, word)
+    // The compiler can answer two tests of a literal by itself.
+    if word.register == 0 return .None
     const lowest = found.lowest.magnitude
-    const moved = if lowest == 0 { number } else {
+    const moved = if lowest == 0 { word } else {
         b.define(irInstruction {
             operation = if found.lowest.negative { irOperation.Add } else { irOperation.Subtract }
             wide = wide
-            left = number.register
+            left = word.register
             literal = lowest
         })
     }
