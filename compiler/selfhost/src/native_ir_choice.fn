@@ -1,0 +1,77 @@
+package foundation.compiler
+
+/// How many choices in a row test the word of the first one.
+fn irChoicesAt(&unit irUnit, block irBlock, first u64) u64 {
+    const word = unit.instructions.index(first)
+    var at = first
+    while at < block.end {
+        const item = irReadInstruction(&unit, at)
+        const chooses = match item.operation { Choose: true _: false }
+        if !chooses || item.index != word || item.condition != 0x84 && item.condition != 0x85 {
+            return at - first
+        }
+        at += 1
+        // The next one would see what this one wrote.
+        if item.target == word return at - first
+    }
+    at - first
+}
+
+/// Where the comparison stands whose answer a choice tests, if nothing in between changes what it
+/// compares.
+fn irComparedBefore(&unit irUnit, block irBlock, first u64) Option<u64> {
+    const word = unit.instructions.index(first)
+    var at = first
+    while at > block.start {
+        at -= 1
+        if unit.instructions.target(at) != word continue
+        const test = irReadInstruction(&unit, at)
+        if !match test.operation { Set: true _: false } || test.real return .None
+        var next = at + 1
+        while next < first {
+            const target = unit.instructions.target(next)
+            if target != 0 && (target == test.left || target == test.right) return .None
+            next += 1
+        }
+        return .Some(at)
+    }
+    .None
+}
+
+/// Let choices take the flags of the comparison that they ask about, where nothing else reads its
+/// answer. The comparison then stands right before them and leaves no word behind.
+fn irFoldAnswers(&unit irUnit) void {
+    var readers = irCountReaders(&unit)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const first = at
+            at += 1
+            const count = irChoicesAt(&unit, block, first)
+            if count == 0 || readers.at(unit.instructions.index(first)) != count continue
+            const from = irComparedBefore(&unit, block, first) else { continue }
+            var test = irReadInstruction(&unit, from)
+            var place = from
+            while place + 1 < first {
+                unit.instructions.set(place, irReadInstruction(&unit, place + 1))
+                place += 1
+            }
+            test.target = 0
+            unit.instructions.set(first - 1, test)
+            at = first
+            while at < first + count {
+                var item = irReadInstruction(&unit, at)
+                item.index = 0
+                item.condition = if item.condition == 0x85 { test.condition } else {
+                    test.condition ^ 1
+                }
+                unit.instructions.set(at, item)
+                at += 1
+            }
+        }
+    }
+}

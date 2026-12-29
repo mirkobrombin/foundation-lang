@@ -1655,14 +1655,17 @@ fn armWriteInstruction(
         }
         Set: {
             armWriteCompare(&w, &machine, item)
+            if item.target == 0 return
             const target = armTarget(&w, item.target)
             arm(&machine, armSet(target, armCondition(item.condition, item.real)))
             armKeep(&w, &machine, item.target, target)
         }
         Choose: {
-            const test = armSource(&w, &machine, item.index, 16)
-            // CMP with zero.
-            arm(&machine, 0xf100001f | (test << 5))
+            if item.index != 0 {
+                const test = armSource(&w, &machine, item.index, 16)
+                // CMP with zero.
+                arm(&machine, 0xf100001f | (test << 5))
+            }
             const left = armSource(&w, &machine, item.left, 16)
             const right = armOperand(&w, &machine, item, 17)
             const target = armTarget(&w, item.target)

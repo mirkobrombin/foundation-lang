@@ -1,0 +1,65 @@
+// Updates and choices that take the flags of a comparison. The numbers come through a function of
+// C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+fn sameLong(value i32) i64 { i64.From(absolute(value)) }
+
+/// The largest number, how often it was passed on, and what is left of a limit.
+fn follow(first i64, rounds i64) i64 {
+    var number = first
+    var most i64 = 0
+    var least i64 = 1000000
+    var steps i64 = 0
+    var zero i64 = 5
+    var round i64 = 0
+    while round < rounds {
+        number = (number * 1103 + 12345) & 65535
+        if number > most { most = number }
+        if number < least { least = number }
+        if number == 77 { zero = 0 }
+        if number >= 32768 { steps = steps + 3 } else { steps = steps ^ 1 }
+        round += 1
+    }
+    most * 1000000 + least * 1000 + steps + zero
+}
+
+/// Two locals change with one comparison, and the second way reads what it writes.
+fn pair(first i64, rounds i64) i64 {
+    var a = first
+    var b = first + 7
+    var round i64 = 0
+    while round < rounds {
+        if a < b {
+            a = a + 5
+            b = b - 1
+        } else {
+            a = a - b
+            b = b + a
+        }
+        round += 1
+    }
+    a * 1000 + b
+}
+
+/// The comparison is read again after the choice.
+fn again(first i64, rounds i64) i64 {
+    var a = first
+    var held i64 = 0
+    var count i64 = 0
+    var round i64 = 0
+    while round < rounds {
+        const larger = a > 50
+        if larger { held = a }
+        if larger { count += 1 }
+        a = (a * 7 + 3) & 127
+        round += 1
+    }
+    held * 1000 + count
+}
+
+fn main() i32 {
+    if follow(sameLong(-3), 200) != 65491083295 return 1
+    if pair(sameLong(-3), 9) != 1014 return 2
+    if again(sameLong(-3), 40) != 96023 return 3
+    0
+}
