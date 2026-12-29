@@ -157,6 +157,14 @@ static const char *fdn_trace_value(const char *value) {
 }
 #endif
 
+#if defined(FDN_NEON)
+/* Four bits for each of sixteen bytes, all of them set where the byte of the flags is. */
+static FDN_ALWAYS_INLINE uint64_t fdn_neon_mask(uint8x16_t flags) {
+    return vget_lane_u64(
+        vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(flags), 4)), 0);
+}
+#endif
+
 static unsigned fdn_utf8_common_three(const unsigned char *value) {
     return (value[0] >= 0xe1) & (value[0] <= 0xec) &
            ((((value[1] ^ 0x80) | (value[2] ^ 0x80)) & 0xc0) == 0);
@@ -2452,6 +2460,18 @@ uint64_t foundation_runtime_string_next_json_byte(const fdn_string *value, uint6
     return UINT64_C(256);
 }
 
+#if defined(FDN_NEON)
+/* The highest bit of each byte that ends a run of plain characters in a JSON string. Only the
+   lowest one that is set is sure. */
+static FDN_ALWAYS_INLINE uint64_t fdn_json_string_stops(uint64_t word) {
+    const uint64_t low = UINT64_C(0x0101010101010101);
+    const uint64_t quote = word ^ (low * '"');
+    const uint64_t slash = word ^ (low * '\\');
+    return (((quote - low) & ~quote) | ((slash - low) & ~slash) | ((word - low * 32U) & ~word)) &
+           (low << 7U);
+}
+#endif
+
 uint64_t foundation_runtime_string_next_json_string_byte(const fdn_string *value,
                                                           uint64_t *offset) {
     if (value == NULL || offset == NULL) {
@@ -2479,6 +2499,43 @@ uint64_t foundation_runtime_string_next_json_string_byte(const fdn_string *value
             return (unsigned char)value->data[index];
         }
         index += 16;
+    }
+#elif defined(FDN_NEON)
+    /* Most strings end within a few bytes. A word tells the place sooner than a vector does, so
+       two words come before the blocks. */
+    if (value->length - index >= 40) {
+        const size_t bytes_end = index + 8;
+        const size_t words_end = index + 24;
+        for (; index < bytes_end; ++index) {
+            const unsigned char byte = (unsigned char)value->data[index];
+            if (byte == '"' || byte == '\\' || byte < 32) {
+                *offset = (uint64_t)index;
+                return byte;
+            }
+        }
+        for (; index < words_end; index += 8) {
+            uint64_t word;
+            memcpy(&word, value->data + index, sizeof(word));
+            const uint64_t stops = fdn_json_string_stops(word);
+            if (stops != 0) {
+                index += (unsigned)__builtin_ctzll(stops) / 8U;
+                *offset = (uint64_t)index;
+                return (unsigned char)value->data[index];
+            }
+        }
+        while (value->length - index >= 16) {
+            const uint8x16_t bytes = vld1q_u8((const uint8_t *)value->data + index);
+            const uint8x16_t delimiters = vorrq_u8(vceqq_u8(bytes, vdupq_n_u8('"')),
+                                                   vceqq_u8(bytes, vdupq_n_u8('\\')));
+            const uint64_t mask =
+                fdn_neon_mask(vorrq_u8(delimiters, vcltq_u8(bytes, vdupq_n_u8(32))));
+            if (mask != 0) {
+                index += (unsigned)__builtin_ctzll(mask) / 4U;
+                *offset = (uint64_t)index;
+                return (unsigned char)value->data[index];
+            }
+            index += 16;
+        }
     }
 #endif
     while (index < value->length) {
