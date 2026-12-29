@@ -91,6 +91,8 @@ struct irBounds {
     /// Whether everything below one limit lies below another.
     fn reaches(&self, limit u64, other u64) bool {
         if limit == other return true
+        // What lies below anything is not the highest number.
+        if other > self.registers && ~self.numbers.at(other - self.registers - 1) == 0 return true
         if limit <= self.registers || other <= self.registers return false
         self.numbers.at(limit - self.registers - 1) <= self.numbers.at(other - self.registers - 1)
     }
@@ -149,6 +151,30 @@ fn irBranchesOver(item irInstruction) bool {
     irBranchesBelow(item) && item.right != 0 && (item.condition == 0x86 || item.condition == 0x87)
 }
 
+/// Whether an instruction adds a number to a register, or takes one away, and stops the program
+/// when the unsigned result does not fit.
+fn irCarries(item irInstruction) bool {
+    const sums = match item.operation {
+        Add: true
+        Subtract: true
+        _: false
+    }
+    sums && item.trap == 0x82 && item.wide && !item.memory && !item.real && item.left != 0 &&
+        item.right == 0 && item.literal != 0
+}
+
+/// Whether such a result always fits: the register lies below what the number leaves up to the
+/// end of a word, or above what the number takes.
+fn irCarriesNever(&bounds irBounds, item irInstruction) bool {
+    const adds = match item.operation { Add: true _: false }
+    if adds {
+        const limit = bounds.numbered(irOpposite(item.literal))
+        return bounds.proven(item.left, limit, false)
+    }
+    const lower = bounds.numbered(item.literal - 1)
+    bounds.proven(lower, item.left, false)
+}
+
 fn irCopiesWhole(item irInstruction) bool {
     match item.operation { Copy: item.left != 0 && item.wide && !item.real _: false }
 }
@@ -177,10 +203,22 @@ fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
     bounds.constants = irFindNumbers(&unit)
     var sources = irPartners { heads = zeroWords(unit.registers + 1) }
     var rivals = irPartners { heads = zeroWords(unit.registers + 1) }
+    // One bit for every register that something could say about: it is compared or copied to.
+    var known = zeroWords(unit.registers / 64 + 1)
     var i u64 = 0
     while i < unit.instructions.len() {
         const item = irReadInstruction(&unit, i)
         i += 1
+        const compares = match item.operation {
+            Check: true
+            Branch: true
+            _: false
+        }
+        if compares {
+            irSetBit(&known, 0, item.left)
+            irSetBit(&known, 0, item.right)
+        }
+        if match item.operation { Copy: true _: false } { irSetBit(&known, 0, item.target) }
         if irChecksBelow(item) || irChecksAbove(item) || irBranchesAside(&unit, item) {
             const lower = bounds.lower(item)
             const limit = bounds.limit(item)
@@ -188,13 +226,39 @@ fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
             if irBranchesOver(item) { bounds.add(item.right, item.left, false) }
         }
         if irCopiesWhole(item) { sources.add(item.target, item.left) }
-        const compares = irChecksBelow(item) || irBranchesBelow(item)
-        if compares && bounds.limit(item) <= unit.registers {
+        const orders = irChecksBelow(item) || irBranchesBelow(item)
+        if orders && bounds.limit(item) <= unit.registers {
             rivals.add(item.left, item.right)
             rivals.add(item.right, item.left)
         }
     }
-    var next u64 = 0
+    const checked = irSpreadBounds(&unit, &bounds, &sources, &rivals, 0)
+    // The facts of the checks come first, because their number has an end.
+    i = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        if !irCarries(item) || !irHasBit(&known, 0, item.left) continue
+        if match item.operation { Add: true _: false } {
+            const limit = bounds.numbered(irOpposite(item.literal))
+            bounds.add(item.left, limit, false)
+        } else {
+            const lower = bounds.numbered(item.literal - 1)
+            bounds.add(lower, item.left, false)
+        }
+    }
+    discard irSpreadBounds(&unit, &bounds, &sources, &rivals, checked)
+}
+
+/// Number the facts that prove those from a place on, and return how many there are then.
+fn irSpreadBounds(
+    &unit irUnit,
+    &bounds irBounds,
+    &sources irPartners,
+    &rivals irPartners,
+    from u64
+) u64 {
+    var next = from
     while next < bounds.len() {
         const first = bounds.first(next)
         const second = bounds.second(next)
@@ -217,6 +281,7 @@ fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
             at = rivals.before(at)
         }
     }
+    next
 }
 
 /// Record that one register lies below another, for every fact that this proves.
@@ -378,8 +443,8 @@ fn irLeadsBelow(item irInstruction) u64 {
 }
 
 /// Drop a check of an index against a length where every path has compared them already, also
-/// through copies of either. The same goes for a branch that stands for a check. Return whether
-/// one went.
+/// through copies of either. The same goes for a branch that stands for a check, and for a sum
+/// that always fits. Return whether a check or a branch went.
 fn irDropBounds(&unit irUnit) bool {
     var bounds = irBounds {}
     irGatherBounds(&unit, &bounds)
@@ -414,6 +479,12 @@ fn irDropBounds(&unit irUnit) bool {
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)
+            if irCarries(item) && irCarriesNever(&bounds, item) {
+                var plain = item
+                plain.trap = 0
+                plain.site = 0
+                unit.instructions.set(at, plain)
+            }
             const checks = irChecksBelow(item) || irChecksAbove(item)
             const below = checks || irBranchesAside(&unit, item)
             const limit = if below { bounds.limit(item) } else { 0 }
