@@ -174,6 +174,25 @@ fn firIntervalDivide(left firInterval, right firInterval) firInterval {
     }
 }
 
+/// A shift to the right rounds down, so a negative number that loses bits ends one further from zero.
+fn firBoundShiftDown(value firBound, power firBound) firBound {
+    if value.beyond || !value.negative return firBoundDivide(value, power)
+    const quotient = value.magnitude / power.magnitude
+    const lost = value.magnitude % power.magnitude != 0
+    firBound {
+        negative = true
+        magnitude = if lost { quotient + 1 } else { quotient }
+    }
+}
+
+/// The results of a shift to the right, from the powers of two that it divides by.
+fn firIntervalShiftDown(left firInterval, powers firInterval) firInterval {
+    firInterval {
+        low = firBoundShiftDown(left.low, if left.low.negative { powers.low } else { powers.high })
+        high = firBoundShiftDown(left.high, if left.high.negative { powers.high } else { powers.low })
+    }
+}
+
 /// The remainders by a positive divisor. They have the sign of the dividend.
 fn firIntervalRemainder(left firInterval, right firInterval) firInterval {
     if !left.low.negative && firBoundBelow(left.high, right.low) return left
