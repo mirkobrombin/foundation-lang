@@ -1,0 +1,20 @@
+// The numbers come through a function of C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+/// The bits of `m` stay the same, so each round takes one mask and one join.
+fn fixed(m u64, k u64, rounds u64) u64 {
+    var sum u64 = 0
+    var i u64 = 0
+    while i < rounds {
+        sum = (sum >> 1) + ((m & k) ^ (~m & i))
+        i += 1
+    }
+    sum
+}
+
+fn main() i32 {
+    const one = u64.From(absolute(-1)) else { return 9 }
+    const m = one * 1085102592571150095
+    if fixed(m, one * 1311768467463790320, one * 40) != 290495439161267251 return 1
+    0
+}

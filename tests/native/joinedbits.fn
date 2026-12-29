@@ -1,0 +1,78 @@
+// The numbers come through a function of C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+fn picked(x u64, a u64, b u64) u64 { (x & a) ^ (~x & b) }
+
+fn chosen(x u32, a u32, b u32) u32 { (b & ~x) | (a & x) }
+
+fn most(a u64, b u64, c u64) u64 { (a & b) ^ (a & c) ^ (b & c) }
+
+fn majority(a u32, b u32, c u32) u32 { (b & c) | ((a & b) | (c & a)) }
+
+fn shared(a u64, b u64, x u64) u64 { (a & x) | (x & b) }
+
+/// The third word is no mask and joins one of the two before the other one does.
+fn before(y u64, a u64, b u64, x u64) u64 { (y ^ (a & x)) ^ (b & x) }
+
+fn behind(y u64, a u64, b u64, x u64) u64 { (b & x) | ((x & a) | y) }
+
+/// An operand changes behind the earlier mask, which stays as it is because it has a name.
+fn late(start u64, a u64, c u64, rounds u64) u64 {
+    var b = start
+    var x = start
+    var sum u64 = 0
+    var i u64 = 0
+    while i < rounds {
+        const kept = x & a
+        b = c ^ i
+        sum = (sum >> 1) ^ (kept ^ (~x & b))
+        const other = x & c
+        b = a ^ i
+        sum = (sum >> 1) ^ (other | (b & x))
+        const third = i ^ (x & a)
+        b = c + i
+        sum = (sum >> 1) ^ (third ^ (b & x))
+        x = (x >> 1) ^ i
+        i += 1
+    }
+    sum
+}
+
+/// The words change between the masks and their sum.
+fn moved(start u64, rounds u64) u64 {
+    var x = start
+    var a = start * 3
+    var b = start * 5
+    var c = start * 7
+    var i u64 = 0
+    while i < rounds {
+        const first = x & a
+        a = (b >> 1) + i
+        const second = ~x & b
+        b = c ^ i
+        const third = first ^ second
+        x = (x << 1) & 1099511627775
+        c = (third & x) ^ (x & a) ^ (a & third)
+        i += 1
+    }
+    x ^ a ^ b ^ c
+}
+
+fn main() i32 {
+    const one = u64.From(absolute(-1)) else { return 9 }
+    const short = u32.From(absolute(-1)) else { return 9 }
+    const x = one * 1085102592571150095
+    const a = one * 1311768467463790320
+    const b = one * 81985529216486895
+    const c = one * 71777214294589695
+    if picked(x, a, b) != ((a & x) | (b - (b & x))) return 1
+    if chosen(short * 252645135, short * 305419896, short * 19088743) != 35931752 return 2
+    if most(a, b, c) != ((a & (b | c)) | (b & c)) return 3
+    if majority(short * 252645135, short * 305419896, short * 19088743) != 52905839 return 4
+    if shared(a, b, x) != ((a | b) & x) return 5
+    if moved(one * 987654321, 40) != 35 return 6
+    if before(c, a, b, x) != (((a ^ b) & x) ^ c) return 7
+    if behind(c, a, b, x) != (((a | b) & x) | c) return 8
+    if late(b, a, c, 24) != 16003761109502181 return 10
+    0
+}
