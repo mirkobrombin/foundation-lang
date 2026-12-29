@@ -111,8 +111,7 @@ On macOS Forge does not support shared Foundation packages or `@section`, and ll
 of a program only while its object exists: write it with `emit-native` and link it by hand to keep
 it. `dsymutil` does not find them yet, so crash reports show no lines.
 A function whose locals need a gigabyte of stack or more is rejected with the
-line that reaches the limit. CPU options such as `--cpu` and `--features` need
-LLVM. The original `--backend native` spelling
+line that reaches the limit. The original `--backend native` spelling
 selects Forge and shares the same incremental cache.
 
 On x86-64, `--cpu x86-64-v3` lets Forge use the instructions of that level, AVX2 among them. The
