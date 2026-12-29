@@ -17,6 +17,17 @@ fn irChoicesAt(&unit irUnit, block irBlock, first u64) u64 {
     at - first
 }
 
+/// Whether the flags behind an instruction show the answer that it writes.
+fn irShowsAnswer(&unit irUnit, test irInstruction) bool {
+    if test.real return false
+    match test.operation {
+        Set: true
+        // ARM64 has no such mask here.
+        And: !unit.arm && (test.right != 0 || irFitsImmediate(test.literal, test.wide))
+        _: false
+    }
+}
+
 /// Where the comparison stands whose answer a choice tests, if nothing in between changes what it
 /// compares.
 fn irComparedBefore(&unit irUnit, block irBlock, first u64) Option<u64> {
@@ -26,7 +37,7 @@ fn irComparedBefore(&unit irUnit, block irBlock, first u64) Option<u64> {
         at -= 1
         if unit.instructions.target(at) != word continue
         const test = irReadInstruction(&unit, at)
-        if !match test.operation { Set: true _: false } || test.real return .None
+        if !irShowsAnswer(&unit, test) return .None
         var next = at + 1
         while next < first {
             const target = unit.instructions.target(next)
@@ -38,9 +49,75 @@ fn irComparedBefore(&unit irUnit, block irBlock, first u64) Option<u64> {
     .None
 }
 
-/// Let choices take the flags of the comparison that they ask about, where nothing else reads its
-/// answer. The comparison then stands right before them and leaves no word behind.
+/// The only place behind a comparison that writes one of its operands, if nothing but a choice
+/// reads what it leaves there and the choice replaces it.
+fn irReplacedBefore(&unit irUnit, block irBlock, first u64) Option<u64> {
+    const choice = irReadInstruction(&unit, first)
+    const word = choice.target
+    if choice.left == choice.right || choice.left != word && choice.right != word ||
+        choice.index == word return .None
+    var place u64 = 0
+    var at = first
+    var operands = newWordTable()
+    while at > block.start {
+        at -= 1
+        const target = unit.instructions.target(at)
+        if target == choice.index {
+            const test = irReadInstruction(&unit, at)
+            if place == 0 || !irShowsAnswer(&unit, test) ||
+                test.left != word && test.right != word return .None
+            return .Some(place)
+        }
+        if place == 0 {
+            if target == word { place = at } else {
+                irOperandsAt(&unit, at, &operands)
+                if irLists(&operands, word) return .None
+            }
+        } else { if target == word return .None }
+    }
+    .None
+}
+
+fn irLists(&registers wordTable, register u64) bool {
+    var i u64 = 0
+    while i < registers.len() {
+        if registers.at(i) == register return true
+        i += 1
+    }
+    false
+}
+
+/// Give such a word a register of its own, so that the comparison can wait for the choice.
+fn irPartChoices(&unit irUnit) void {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const first = at
+            at += 1
+            if irChoicesAt(&unit, block, first) != 1 continue
+            const place = irReplacedBefore(&unit, block, first) else { continue }
+            var choice = irReadInstruction(&unit, first)
+            var item = irReadInstruction(&unit, place)
+            if unit.isReal(item.target) continue
+            unit.registers += 1
+            item.target = unit.registers
+            if choice.left == choice.target { choice.left = item.target } else {
+                choice.right = item.target
+            }
+            unit.instructions.set(place, item)
+            unit.instructions.set(first, choice)
+        }
+    }
+}
+
+/// Let choices take the flags of the comparison or the mask that they ask about, where nothing else
+/// reads its answer. It then stands right before them and leaves no word behind.
 fn irFoldAnswers(&unit irUnit) void {
+    irPartChoices(&unit)
     var readers = irCountReaders(&unit)
     var i u64 = 0
     while i < unit.order.len() {
@@ -60,14 +137,17 @@ fn irFoldAnswers(&unit irUnit) void {
                 unit.instructions.set(place, irReadInstruction(&unit, place + 1))
                 place += 1
             }
+            const masks = match test.operation { And: true _: false }
             test.target = 0
             unit.instructions.set(first - 1, test)
             at = first
             while at < first + count {
                 var item = irReadInstruction(&unit, at)
                 item.index = 0
-                item.condition = if item.condition == 0x85 { test.condition } else {
-                    test.condition ^ 1
+                if !masks {
+                    item.condition = if item.condition == 0x85 { test.condition } else {
+                        test.condition ^ 1
+                    }
                 }
                 unit.instructions.set(at, item)
                 at += 1
