@@ -190,6 +190,281 @@ fn local(seed u8) u64 {
     total
 }
 
+fn areasUp(a [u16], b [u16], start u64) u64 {
+    var total = start
+    var i usize = 0
+    while i < len(a) {
+        total += u64.From(a[i]) * u64.From(b[i])
+        i += 1
+    }
+    total
+}
+
+fn areasDown(a [u16], b [u16], start u64) u64 {
+    var total = start
+    var i usize = len(a)
+    while i > 0 {
+        i -= 1
+        total += u64.From(a[i]) * u64.From(b[i])
+    }
+    total
+}
+
+fn pixelsUp(a [u8], b [u8], start u32) u32 {
+    var total = start
+    var i usize = 0
+    while i < len(a) {
+        total += u32.From(a[i]) * u32.From(b[i])
+        i += 1
+    }
+    total
+}
+
+fn pixelsDown(a [u8], b [u8], start u32) u32 {
+    var total = start
+    var i usize = len(a)
+    while i > 0 {
+        i -= 1
+        total += u32.From(a[i]) * u32.From(b[i])
+    }
+    total
+}
+
+fn longUp(a [i8], b [i8], start i64) i64 {
+    var total = start
+    var i usize = 0
+    while i < len(a) {
+        total += i64.From(a[i]) * i64.From(b[i])
+        i += 1
+    }
+    total
+}
+
+fn longDown(a [i8], b [i8], start i64) i64 {
+    var total = start
+    var i usize = len(a)
+    while i > 0 {
+        i -= 1
+        total += i64.From(a[i]) * i64.From(b[i])
+    }
+    total
+}
+
+// Loops that start at a parameter.
+fn partUp(values [i8], from usize, end usize, start i64) i64 {
+    var total = start
+    var i usize = from
+    while i < end {
+        total += i64.From(values[i])
+        i += 1
+    }
+    total
+}
+
+fn partDown(values [i8], from usize, end usize, start i64) i64 {
+    var total = start
+    var i usize = end
+    while i > from {
+        i -= 1
+        total += i64.From(values[i])
+    }
+    total
+}
+
+fn tailUp(values [u8], end usize) u64 {
+    var total u64 = 0
+    var i usize = 3
+    while i < end {
+        total += u64.From(values[i])
+        i += 1
+    }
+    total
+}
+
+fn headUp(values [u8], end usize) u64 {
+    var total u64 = 0
+    var i usize = 0
+    while i < end {
+        total += u64.From(values[i])
+        i += 1
+    }
+    total
+}
+
+// The first round runs before any test of the index.
+fn onceUp(values [i8], from usize, end usize) i64 {
+    var total i64 = 0
+    var i = from
+    while true {
+        total += i64.From(values[i])
+        i += 1
+        if i < end continue
+        break
+    }
+    total
+}
+
+fn nextUp(values [i16], end usize) i32 {
+    var total i32 = 0
+    var i usize = 0
+    while i < end {
+        total += i32.From(values[i + 1])
+        i += 1
+    }
+    total
+}
+
+fn pastUp(values [i8]) i64 {
+    var total i64 = 0
+    var i usize = 0
+    while i < len(values) {
+        total += i64.From(values[i + 1])
+        i += 1
+    }
+    total
+}
+
+fn fromUp(values [i8], from usize) i64 {
+    var total i64 = 0
+    var i usize = 0
+    while i < len(values) {
+        total += i64.From(values[from + i])
+        i += 1
+    }
+    total
+}
+
+// So few rounds that no sum can overflow.
+fn fewUp(values [u8], end usize) u32 {
+    if end > 100 return 0
+    var total u32 = 0
+    var i usize = 0
+    while i < end {
+        total += u32.From(values[i])
+        i += 1
+    }
+    total
+}
+
+// Totals that start with a literal close to the end of their range.
+fn highUp(values [u8]) i32 {
+    var total i32 = 2147483000
+    for value in values { total += i32.From(value) }
+    total
+}
+
+fn aboveUp(values [u8]) u32 {
+    var total u32 = 2147483648
+    for value in values { total += u32.From(value) }
+    total
+}
+
+fn topUp(values [u8]) u32 {
+    var total u32 = 4294967000
+    for value in values { total += u32.From(value) }
+    total
+}
+
+fn lowUp(values [i8]) i32 {
+    var total i32 = -2147483000
+    for value in values { total += i32.From(value) }
+    total
+}
+
+fn deepUp(values [i8]) i64 {
+    var total i64 = -9223372036854775000
+    for value in values { total += i64.From(value) }
+    total
+}
+
+// The highest start for which no test is needed, and the one after it.
+fn innerUp(a [i8], b [i8]) i32 {
+    var total i32 = 1073741823
+    var i usize = 0
+    while i < len(a) {
+        total += i32.From(a[i]) * i32.From(b[i])
+        i += 1
+    }
+    total
+}
+
+fn edgeUp(a [i8], b [i8]) i32 {
+    var total i32 = 1073741824
+    var i usize = 0
+    while i < len(a) {
+        total += i32.From(a[i]) * i32.From(b[i])
+        i += 1
+    }
+    total
+}
+
+// From here on, the loops do more than add up one number.
+fn twoUp(values [i8]) i64 {
+    var total i64 = 0
+    var squares i64 = 0
+    for value in values {
+        total += i64.From(value)
+        squares += i64.From(value) * i64.From(value)
+    }
+    total * 1000000 + squares
+}
+
+fn walkUp(steps [u8], values [u8]) u64 {
+    var at usize = 0
+    var total u64 = 0
+    var i usize = 0
+    while i < len(steps) {
+        at += usize.From(steps[i])
+        total += u64.From(values[at])
+        i += 1
+    }
+    total
+}
+
+fn boundedUp(values [i8], steps [u8]) usize {
+    var at usize = 0
+    var i usize = 0
+    while i < len(steps) {
+        at += usize.From(steps[i])
+        if values[at] == 1 return at
+        i += 1
+    }
+    at
+}
+
+fn runningUp(values [i8], &sums [i32]) i32 {
+    var total i32 = 0
+    var i usize = 0
+    while i < len(values) {
+        total += i32.From(values[i])
+        sums[i] = total
+        i += 1
+    }
+    total
+}
+
+fn slidingUp(values [u8], count usize) u64 {
+    var total u64 = 0
+    var from usize = 0
+    var i usize = 0
+    while i < count {
+        total += u64.From(values[from + i])
+        from += 1
+        i += 1
+    }
+    total
+}
+
+fn everySecond(values [u8], count usize) u64 {
+    var total u64 = 0
+    var i = count
+    while i > 0 {
+        i -= 1
+        total += u64.From(values[i * 2])
+    }
+    total
+}
+
 fn lengths() i32 {
     var a = array.New<i8>()
     var b = array.New<i8>()
@@ -207,6 +482,23 @@ fn lengths() i32 {
         if dotUp(a, b, 5) != dotDown(a, b, 5) return 5
         if mixedUp(a, c, 5) != mixedDown(a, c, 5) return 6
         if squaresUp(d, e, 5) != squaresDown(d, e, 5) return 7
+        if areasUp(e, e, 5) != areasDown(e, e, 5) return 30
+        if pixelsUp(c, c, 5) != pixelsDown(c, c, 5) return 31
+        if longUp(a, b, -5) != longDown(a, b, -5) return 32
+        const size = len(a)
+        if partUp(a, 0, size, 5) != partDown(a, 0, size, 5) return 33
+        if partUp(a, size / 3, size, 5) != partDown(a, size / 3, size, 5) return 34
+        if headUp(c, size) != bytesDown(c, 0) return 35
+        if size > 3 {
+            const front = u64.From(c[0]) + u64.From(c[1]) + u64.From(c[2])
+            if tailUp(c, size) + front != bytesDown(c, 0) return 36
+        }
+        if size > 0 {
+            if onceUp(a, 0, size) != partDown(a, 0, size, 0) return 37
+            if nextUp(d, size - 1) + i32.From(d[0]) != shortsDown(d, 0) return 38
+        }
+        if size <= 100 && u64.From(fewUp(c, size)) != bytesDown(c, 0) return 39
+        if slidingUp(c, size / 2) != everySecond(c, size / 2) return 40
         const odd = n % 3 == 1
         a.Push(if odd { 127 } else { -128 })
         b.Push(if n % 5 == 1 { 127 } else { -128 })
@@ -256,6 +548,63 @@ fn starts() i32 {
     0
 }
 
+fn repeated(value u8, count i32) array.Array<u8> {
+    var values = array.New<u8>()
+    var i i32 = 0
+    while i < count {
+        values.Push(value)
+        i += 1
+    }
+    values
+}
+
+// Where a loop starts, and totals of 64 bits on both sides of their bounds.
+fn places() i32 {
+    const values = lowest(100)
+    if partUp(values, 50, 20, 7) != 7 return 50
+    if partUp(values, 40, 100, 7) != -7673 return 51
+    const nines = repeated(9, 100)
+    if tailUp(nines, 2) != 0 return 52
+    // One round, though the index starts behind the limit.
+    if onceUp(values, 50, 20) != -128 return 53
+    if onceUp(values, 99, 0) != -128 return 54
+    if longUp(values, values, 4611686018427387903) != 4611686018429026303 return 55
+    if longUp(values, values, 4611686018427387904) != 4611686018429026304 return 56
+    if longUp(values, values, -4611686018427387904) != -4611686018425749504 return 57
+    if longUp(values, values, -4611686018427387905) != -4611686018425749505 return 58
+    if longUp(values, values, 9223372036853137407) != 9223372036854775807 return 59
+    if partUp(values, 0, 100, -9223372036854763008) != -9223372036854775808 return 60
+    const fives = repeated(5, 100)
+    if highUp(fives) != 2147483500 return 61
+    const most = repeated(255, 100)
+    if aboveUp(most) != 2147509148 return 62
+    if fromUp(values, 0) != -12800 return 63
+    const many = lowest(65536)
+    if innerUp(many, many) != 2147483647 return 64
+    0
+}
+
+// Loops that also do something else with what they add up.
+fn others() i32 {
+    const values = lowest(100)
+    const steps = repeated(1, 90)
+    var bytes = array.New<u8>()
+    var i i32 = 0
+    while i < 100 {
+        bytes.Push(if i % 2 == 0 { 7 } else { 250 })
+        i += 1
+    }
+    if twoUp(values) != -12798361600 return 70
+    // The first step already leads to the second number.
+    if walkUp(steps, bytes) != 11565 return 71
+    if boundedUp(values, steps) != 90 return 72
+    var sums = array.New<i32>()
+    while len(sums) < 100 { sums.Push(0) }
+    if runningUp(values, &sums) != -12800 return 73
+    if sums[0] != -128 || sums[40] != -5248 || sums[99] != -12800 return 74
+    0
+}
+
 // The last numbers would bring the total back into its range.
 fn returning() i32 {
     var up = array.New<i16>()
@@ -273,6 +622,26 @@ fn rising() u64 {
     bytesUp(bytes, 18446744073709526116)
 }
 
+// Loops whose tests before the first round must stay. There is one argument.
+fn guarded(mode String, one usize) i32 {
+    // No round is left for the loop as it was, which would fail by itself.
+    const even = lowest(128)
+    if mode == "past" { return if pastUp(even) == 0 { 1 } else { 2 } }
+    if mode == "from" { return if fromUp(even, one) == 0 { 1 } else { 2 } }
+    if mode == "late" {
+        // As in the mode wrapped, but the start is not a literal.
+        return if onceUp(even, 18446744073709551599 + one, 16) == 0 { 1 } else { 2 }
+    }
+    if mode == "low" { return lowUp(even) }
+    if mode == "deep" { return if deepUp(even) == 0 { 1 } else { 2 } }
+    if mode == "top" {
+        const bytes = repeated(255, 128)
+        return if topUp(bytes) == 0 { 1 } else { 2 }
+    }
+    const many = lowest(65536)
+    edgeUp(many, many)
+}
+
 fn main(args [String]) i32 {
     if len(args) == 1 {
         if args[0] == "returning" { return returning() }
@@ -281,11 +650,39 @@ fn main(args [String]) i32 {
             const many = lowest(70000)
             return dotUp(many, many, 1073741823)
         }
-        const long = lowest(120)
-        const short = lowest(100)
-        return dotUp(long, short, 0)
+        if args[0] == "limit" {
+            const values = lowest(100)
+            return if partUp(values, 1, 18446744073709551615, 0) == 0 { 1 } else { 2 }
+        }
+        if args[0] == "head" {
+            const bytes = repeated(1, 100)
+            return if headUp(bytes, 18446744073709551615) == 0 { 1 } else { 2 }
+        }
+        if args[0] == "wrapped" {
+            // Counted from here to the limit, there are 32 rounds.
+            const values = lowest(100)
+            return if onceUp(values, 18446744073709551600, 16) == 0 { 1 } else { 2 }
+        }
+        if args[0] == "unsigned" {
+            const bytes = repeated(255, 100)
+            return if pixelsUp(bytes, bytes, 4294960000) == 0 { 1 } else { 2 }
+        }
+        if args[0] == "high" {
+            const bytes = repeated(7, 100)
+            return highUp(bytes)
+        }
+        if args[0] == "short" {
+            const long = lowest(120)
+            const short = lowest(100)
+            return dotUp(long, short, 0)
+        }
+        return guarded(args[0], len(args))
     }
     const failed = lengths()
     if failed != 0 return failed
-    starts()
+    const started = starts()
+    if started != 0 return started
+    const placed = places()
+    if placed != 0 return placed
+    others()
 }

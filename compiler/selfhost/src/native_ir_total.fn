@@ -9,7 +9,8 @@ struct irTerm {
     // Whether each of them has a sign.
     signed bool
     second bool = false
-    // The number is below two to this power, with a sign or without.
+    // The number without its sign is at most two to this power, which only -128 and the like
+    // and their products reach.
     bits u64
     // Whether the register holds it in 64 bits. A negative number of 32 bits is another one there.
     full bool
@@ -65,33 +66,30 @@ fn irTotalOf(&unit irUnit, block irBlock) u64 {
     0
 }
 
-/// The index that a loop starts with, if one of the blocks before it sets it to a literal.
-fn irFirstIndex(&unit irUnit, &packing irPacking) Option<u64> {
-    var ways = irOnlyWays(&unit)
-    var id = irLoopAt(&unit, packing.loop).before
-    var steps u64 = 0
-    while steps < irFollowedBlocks() {
-        const block = irReadBlock(&unit, id)
-        var at = block.end
-        while at > block.start {
-            at -= 1
-            const item = irReadInstruction(&unit, at)
-            if item.target != packing.index continue
-            const literal = match item.operation { Copy: item.left == 0 _: false }
-            return if literal { .Some(item.literal) } else { .None }
-        }
-        const way = ways.at(id)
-        if way == 0 return .None
-        id = way - 1
-        steps += 1
-    }
-    .None
+/// Whether the only way to a loop is the test that also ends its rounds, so that the index is
+/// below the limit in the first round too.
+fn irEntersBelow(&unit irUnit, loop u64, test irInstruction) bool {
+    if unit.resident || unit.resumes.len() != 0 return false
+    const before = irLoopAt(&unit, loop).before
+    const block = irReadBlock(&unit, before)
+    // The block between the test and the loop must leave both sides alone.
+    if irLastWrite(&unit, block, test.left).target == test.left return false
+    if test.right != 0 && irLastWrite(&unit, block, test.right).target == test.right return false
+    irOnlyWay(&unit, before).IsSome() && irTestsFirst(&unit, loop, test)
+}
+
+/// The literal that a register holds when the loop starts.
+fn irLiteralAtStart(&unit irUnit, &total irTotal, register u64) Option<u64> {
+    const before = irLoopAt(&unit, total.packing.loop).before
+    irLiteralBefore(&unit, before, register)
 }
 
 /// Find out how many rounds the loop does, or write a test for enough of them.
 fn irCountTotal(&unit irUnit, &total irTotal, test irInstruction) void {
-    const start = irFirstIndex(&unit, &total.packing) else {
-        irTestRounds(&unit, &total.packing)
+    const loop = total.packing.loop
+    const start = irLiteralAtStart(&unit, &total, test.left) else {
+        const below = irEntersBelow(&unit, loop, test)
+        irTestRounds(&unit, &total.packing, below)
         return
     }
     if test.right == 0 && test.literal > start {
@@ -99,7 +97,8 @@ fn irCountTotal(&unit irUnit, &total irTotal, test irInstruction) void {
         return
     }
     if start != 0 {
-        irTestRounds(&unit, &total.packing)
+        const below = irEntersBelow(&unit, loop, test)
+        irTestRounds(&unit, &total.packing, below)
         return
     }
     total.packing.count = total.packing.limit
@@ -186,10 +185,11 @@ fn irTotalStep(&unit irUnit, &total irTotal, item irInstruction) bool {
 }
 
 /// How many rounds keep every partial sum in range when the total starts in the middle half of
-/// its range: what they add fits in a quarter of it.
+/// its range: what they add fits in a quarter of it. A total that nothing checks takes any
+/// number of them, because the lanes wrap around as it does.
 fn irTotalRounds(&total irTotal) u64 {
     const term = total.read(total.term)
-    if total.sum.trap == 0 return irBit() << 30
+    if total.sum.trap == 0 return 18446744073709551615
     const room u64 = if total.sum.wide { 62 } else { 30 }
     if term.bits >= room return 1
     const spare = room - term.bits
@@ -206,14 +206,27 @@ fn irTotalFits(&total irTotal) bool {
     trap == 0 || trap == 0x80 || trap == 0x82 && !term.negative()
 }
 
+/// Whether the total starts with a literal from which no partial sum leaves its range.
+fn irStartsInside(&unit irUnit, &total irTotal) bool {
+    const register = total.packing.total
+    const start = irLiteralAtStart(&unit, &total, register) else { return false }
+    const top u64 = if total.sum.wide { 63 } else { 31 }
+    const highest = (start >> top) % 2
+    if total.sum.trap == 0x82 return highest == 0
+    highest == (start >> (top - 1)) % 2
+}
+
 /// Test that no partial sum of the loop leaves the range of the total.
 fn irGuardTotal(&unit irUnit, &total irTotal) void {
     const wide = total.sum.wide
     const register = total.packing.total
-    if total.known == 0 {
-        total.packing.leave(0x87, total.packing.count, 0, irTotalRounds(&total))
-    }
     if total.sum.trap == 0 return
+    if total.known == 0 {
+        const most = irTotalRounds(&total)
+        const count = total.packing.count
+        total.packing.leave(0x87, count, 0, most)
+    }
+    if irStartsInside(&unit, &total) return
     var tested = register
     if total.sum.trap == 0x80 {
         // The two highest bits are the same in the middle half.

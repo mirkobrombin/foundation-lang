@@ -253,6 +253,8 @@ fn irPackCheck(&unit irUnit, &packing irPacking, item irInstruction) bool {
     const base u64 = if plain { 0 } else { packing.bases.at(item.left) }
     const offset u64 = if plain { 0 } else { packing.offsets.at(item.left) }
     const end = irSpanEnd(&unit, &packing, base, offset)
+    // The limit of the loop can be the length that the check asks for.
+    if end == right return true
     packing.leave(0x87, end, right, item.literal)
     true
 }
@@ -647,6 +649,11 @@ fn irOpenPacking(&unit irUnit, loop u64, total u64) Option<irPacking> {
     if !irPackPrivate(&unit, &packing, body) return .None
     if packing.written.at(packing.index) != 1 ||
         (test.right != 0 && packing.written.at(test.right) != 0) return .None
+    // A total has no other use for a copy.
+    if total != 0 && test.right != 0 {
+        packing.limit = test.right
+        return .Some(packing)
+    }
     packing.limit = irNewRegister(&unit)
     packing.emit(irInstruction {
         operation = .Copy
@@ -657,9 +664,10 @@ fn irOpenPacking(&unit irUnit, loop u64, total u64) Option<irPacking> {
     .Some(packing)
 }
 
-/// Count the rounds, and test that there are enough. How many is still open.
-fn irTestRounds(&unit irUnit, &packing irPacking) void {
-    packing.leave(0x83, packing.index, packing.limit, 0)
+/// Count the rounds, and test that there are enough. How many is still open. An index that may
+/// start behind the limit needs a test of its own.
+fn irTestRounds(&unit irUnit, &packing irPacking, below bool) void {
+    if !below { packing.leave(0x83, packing.index, packing.limit, 0) }
     packing.count = irNewRegister(&unit)
     packing.emit(irInstruction {
         operation = .Subtract
@@ -697,7 +705,7 @@ fn irPackLoop(&unit irUnit, loop u64) bool {
         body.end - body.start > 40 || !irStoresLane(&unit, body) return false
     const opened = irOpenPacking(&unit, loop, 0) else { return false }
     var packing = $opened
-    irTestRounds(&unit, &packing)
+    irTestRounds(&unit, &packing, false)
     var at = body.start
     while at + 1 < body.end {
         const item = irReadInstruction(&unit, at)
