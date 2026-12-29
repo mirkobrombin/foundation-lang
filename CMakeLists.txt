@@ -5995,7 +5995,7 @@ if(BUILD_TESTING)
                     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tests/window-page
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-page.cmake
             )
-            list(APPEND FOUNDATION_FREESTANDING_TESTS providers.window.page)
+            set_tests_properties(providers.window.page PROPERTIES TIMEOUT 180)
         endif()
         set(FOUNDATION_FREESTANDING_MODES deterministic cli-reject cpu-reject)
         # The Arm and RISC-V builds need a Clang with those targets, not just the configured one.
