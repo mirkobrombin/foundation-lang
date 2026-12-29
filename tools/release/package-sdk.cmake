@@ -40,6 +40,8 @@ foreach(path IN ITEMS
         "bin/foundation-ls${EXECUTABLE_SUFFIX}"
         "bin/foundation-mcp${EXECUTABLE_SUFFIX}"
         "share/foundation/bootstrap/foundationc.c"
+        "share/foundation/debugger/foundation_gdb.py"
+        "share/foundation/debugger/foundation_lldb.py"
         "share/foundation/mcp/reference.txt"
         "share/foundation/mcp/templates/application.fn.in"
         "include/foundation/ui.h"

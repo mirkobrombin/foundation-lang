@@ -1,0 +1,70 @@
+import std.array
+import std.map
+import std.text
+
+struct Item {
+    name String
+    price i64
+}
+
+enum Outcome {
+    Waiting
+    Sold(i64)
+    Missing(String)
+    Found(Item)
+}
+
+struct Node {
+    value i64
+    next Link
+}
+
+enum Link {
+    End
+    Next(own Node)
+}
+
+enum Label {
+    other
+    tag(i64)
+}
+
+fn seen(name String, items [Item]) usize {
+    print(name)
+    len(items)
+}
+
+fn worth(&link Link) i64 {
+    match link {
+        End: 0
+        Next(node): node.value
+    }
+}
+
+fn main() i32 {
+    var items = array.New<Item>()
+    items.Push(Item { name = "lamp" price = 30 })
+    items.Push(Item { name = "a chair with a name of many words" price = 80 })
+    var stock = map.NewText<i32>()
+    const lamp = stock.Place("lamp", 4)
+    const chair = stock.Place("chair", 7)
+    var states = array.New<Outcome>()
+    states.Push(.Waiting)
+    states.Push(.Sold(80))
+    states.Push(.Missing("table"))
+    states.Push(.Found(Item { name = "bed" price = 9 }))
+    var prices = array.New<Option<i64>>()
+    prices.Push(.Some(5))
+    prices.Push(.None)
+    const nothing = array.New<i32>()
+    var last = Link.End
+    var first = Link.Next(own Node { value = 6 next = .End })
+    const label = Label.tag(12)
+    const line = "perché\t" + text.Repeat("0123456789", 30)
+    const count = seen("quoted \"name\"", items)
+    if count + lamp + chair + len(states) + len(prices) + len(nothing) != 9 return 1
+    if len(line) != 308 || worth(&last) + worth(&first) != 6 return 3
+    if match label { tag(number): number other: 0 } != 12 return 4
+    if stock[lamp] + stock[chair] != 11 return 2
+    0
+}

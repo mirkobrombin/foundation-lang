@@ -237,6 +237,17 @@ and pointers. Calls the optimizer inlines keep their own frames in the debugger.
 describes what each call passes in registers, so a debugger can still show a parameter after its
 register has been reused. The C backend emits no debug info of its own.
 
+The SDK has scripts that make gdb and lldb show a `String` as text, `Array`, `Map`, slices and
+`sequence.Part` with their items, and an enum with the variant it holds. Load the one for your
+debugger, from `share/foundation/debugger` in the SDK or from `tools/debugger` in this repository:
+
+```sh
+gdb -ex "source share/foundation/debugger/foundation_gdb.py" ./program
+lldb -o "command script import share/foundation/debugger/foundation_lldb.py" ./program
+```
+
+`print/r` in gdb and `frame variable --raw` in lldb show the fields behind a value.
+
 The [target options](language.md#target-selection) select an LLVM triple, CPU, features, sysroot,
 and Clang. Without them, both compilers keep the host toolchain and produce the same output as
 before. With them, the compiler identifies the selected Clang, compiles the runtime and native C
