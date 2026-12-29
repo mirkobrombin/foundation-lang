@@ -247,6 +247,10 @@ fn irFollowBounds(&bounds irBounds, item irInstruction) void {
         const lower = bounds.lower(item)
         const limit = bounds.limit(item)
         irLearnBelow(&bounds, lower, limit)
+        if irChecksAbove(item) {
+            const least = irLeastBehind(&bounds, item, 0x87)
+            irLearnLeast(&bounds, item.left, least)
+        }
     }
     const target = item.target
     if target == 0 || bounds.heads.at(target) == 0 return
@@ -267,8 +271,22 @@ fn irFollowBounds(&bounds irBounds, item irInstruction) void {
     if sets && bounds.numbers.len() != 0 { irLearnNumber(&bounds, target, item.literal) }
 }
 
-/// Record the numbers that a register lies below once it holds one itself.
+/// Record the numbers that lie below a register once it holds this one or more.
+fn irLearnLeast(&bounds irBounds, register u64, least u64) void {
+    var at = bounds.heads.at(register)
+    while at != 0 {
+        const id = at - 1
+        at = bounds.next(id, register)
+        if bounds.same(id) || bounds.second(id) != register ||
+            bounds.first(id) <= bounds.registers continue
+        const number = bounds.numbers.at(bounds.first(id) - bounds.registers - 1)
+        if number < least { irSetBit(&bounds.state, 0, id) }
+    }
+}
+
+/// Record the numbers that a register lies below, and those below it, once it holds one itself.
 fn irLearnNumber(&bounds irBounds, register u64, value u64) void {
+    irLearnLeast(&bounds, register, value)
     var at = bounds.heads.at(register)
     while at != 0 {
         const id = at - 1
@@ -280,8 +298,24 @@ fn irLearnNumber(&bounds irBounds, register u64, value u64) void {
     }
 }
 
+/// The least that the left register of a branch holds on the way that this condition leads, as far
+/// as a comparison with a number says so, or zero.
+fn irLeastBehind(&bounds irBounds, item irInstruction, condition u64) u64 {
+    if !item.wide || item.memory || item.real || item.left == 0 return 0
+    var value = item.literal
+    if item.right != 0 {
+        if bounds.constants.known.at(item.right) == 0 return 0
+        value = bounds.constants.values.at(item.right)
+    }
+    if condition == 0x83 || condition == 0x84 return value
+    const above = condition == 0x87 && value != 18446744073709551615
+    if above || condition == 0x85 && value == 0 { value + 1 } else { 0 }
+}
+
 /// What a branch with this condition says about its registers on the way it leads.
 fn irLearnBranch(&bounds irBounds, item irInstruction, condition u64) void {
+    const least = irLeastBehind(&bounds, item, condition)
+    if least != 0 { irLearnLeast(&bounds, item.left, least) }
     if !irBranchesBelow(item) return
     const limit = bounds.limit(item)
     if condition == 0x82 { irLearnBelow(&bounds, item.left, limit) }
