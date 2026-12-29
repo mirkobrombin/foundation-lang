@@ -56,7 +56,8 @@ fn irNestRoom() u64 { 2048 }
 /// never stops calling itself still has to run out of it.
 fn irNestRounds() u64 { 4096 }
 
-/// Whether an instruction neither fails nor touches the frame or memory that others write.
+/// Whether an instruction only computes, apart from a check, and leaves the frame and memory that
+/// others write alone.
 fn irNestPlain(&unit irUnit, item irInstruction) bool {
     if item.frame || item.memory || item.real || item.size != 0 ||
         unit.isReal(item.target) || unit.isReal(item.left) return false
@@ -69,7 +70,12 @@ fn irNestPlain(&unit irUnit, item irInstruction) bool {
         Least: true
         Most: true
         Choose: true
-        _: irNeedsNoFrame(item)
+        _: {
+            // The sum may check for overflow. The search counts the checks.
+            var unchecked = item
+            unchecked.trap = 0
+            irNeedsNoFrame(unchecked)
+        }
     }
 }
 
