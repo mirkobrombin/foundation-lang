@@ -95,8 +95,9 @@ fn irSilent(&unit irUnit, instruction irInstruction) bool {
 /// Whether a call lies in code that only passes it on, so that a trace leaves it out.
 fn irPassesThrough(&unit irUnit, call irCall) bool {
     if unit.arm || unit.library || unit.resident || unit.traced || !call.leaf ||
-        call.symbol != 0 || call.foreign return false
-    match call.entry { Function: true Code: true _: false }
+        call.symbol != 0 return false
+    // Code behind an address can be the one of a function value.
+    match call.entry { Function: !call.foreign Code: true _: false }
 }
 
 /// Tell a trace that finds this return address to go on with the caller.

@@ -9177,7 +9177,7 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/callers.fn
-            -DMODES=deep,turns,stack,wide,text,drop,closure,callback
+            -DMODES=deep,turns,stack,wide,text,drop,closure,callback,local
             -DBACKENDS=${agreement_backends}
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/caller-traces-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
