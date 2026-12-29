@@ -310,6 +310,8 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
 void foundation_runtime_memory_release(void *value, size_t size);
 /* A block that holds the bytes of a value count times, one after the other. */
 void *foundation_runtime_memory_fill(const void *value, size_t size, size_t count);
+/* The same for a block that the program goes on to write almost everywhere. */
+void *foundation_runtime_memory_fill_dense(const void *value, size_t size, size_t count);
 /* The same for blocks of 24 + 16 * bin bytes, with a bin below 64. */
 void *foundation_runtime_memory_take(size_t bin);
 void foundation_runtime_memory_give(void *value, size_t bin);

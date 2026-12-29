@@ -181,7 +181,14 @@ fn New<T>() Array<T> {
 
 // An array with as many copies of a value as asked, as the numbers of a table before anything is
 // counted. The value has to be one that copies: a number, a bool or a struct of them.
-fn Filled<T>(count usize, $value T) Array<T> {
+fn Filled<T>(count usize, $value T) Array<T> { repeated<T>(count, $value, false) }
+
+// The same array, for a large table that the program goes on to write almost everywhere. The system
+// may hand out its memory in larger pages: writing it is faster, but one place in use takes the
+// whole page around it.
+fn Dense<T>(count usize, $value T) Array<T> { repeated<T>(count, $value, true) }
+
+fn repeated<T>(count usize, $value T, dense bool) Array<T> {
     if needsDrop<T>() { panic("an array repeats only values that copy") }
     if count == 0 return New<T>()
     const width = sizeOf<T>()
@@ -190,7 +197,10 @@ fn Filled<T>(count usize, $value T) Array<T> {
     unsafe {
         const first = move<T>(null<*T>(), 0, 1)
         moveInto(first, $value)
-        const items = memory.Fill(pointerCast<*const void>(first), width, count)
+        const bytes = pointerCast<*const void>(first)
+        const items = if dense { memory.FillDense(bytes, width, count) } else {
+            memory.Fill(bytes, width, count)
+        }
         memory.Release(pointerCast<*void>(first), width)
         if isNull(items) { panic("out of memory") }
         return Array<T> { items = pointerCast<*T>(items) count = count room = count }
