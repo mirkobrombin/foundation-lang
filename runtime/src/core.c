@@ -764,6 +764,10 @@ FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
         }
     }
     fflush(stderr);
+#if defined(_WIN32)
+    /* _Exit still runs the cleanup of this thread, which would find the values in use and panic. */
+    TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
+#endif
     _Exit(EXIT_FAILURE);
 }
 #endif
