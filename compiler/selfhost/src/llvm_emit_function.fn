@@ -1072,7 +1072,8 @@ fn llvmCStringResult(&function firFunction) llvmCResult {
 fn llvmEmitFunctionValueAdapter(
     &module llvmModuleEmission,
     &program firProgram,
-    id u64
+    id u64,
+    sourcePath String
 ) void {
     var function = cFunctionSignatureAt(&program, id)
     var builder = text.NewBuilder()
@@ -1089,7 +1090,10 @@ fn llvmEmitFunctionValueAdapter(
             " %fdn_arg_" + format.U64(parameter))
         parameter += 1
     }
-    llvmWrite(&builder, ") {\nentry:\n")
+    const node = llvmDebugEntry(&module, &function, sourcePath)
+    const attachment = if node == "" { "" } else { " !dbg " + node }
+    const place = if node == "" { "" } else { ", !dbg !DILocation(line: 0, scope: " + node + ")" }
+    llvmWrite(&builder, ")" + attachment + " {\nentry:\n")
     var invocation = "call " +
         if function.diverges { "void" } else {
         llvmTypeName(&program, &function.returnType)
@@ -1105,20 +1109,19 @@ fn llvmEmitFunctionValueAdapter(
             " %fdn_arg_" + format.U64(parameter)
         parameter += 1
     }
-    invocation = invocation + ")"
+    invocation = invocation + ")" + place
     if function.diverges {
-        llvmWrite(&builder, "  " + invocation + "\n  unreachable\n")
+        llvmWrite(&builder, "  " + invocation + "\n  unreachable" + place + "\n")
     } else {
         if function.returnType.kind == .Void {
-            llvmWrite(&builder, "  " + invocation + "\n  ret void\n")
+            llvmWrite(&builder, "  " + invocation + "\n  ret void" + place + "\n")
         } else {
             llvmWrite(&builder, "  %result = " + invocation + "\n  ret " +
-                llvmTypeName(&program, &function.returnType) + " %result\n")
+                llvmTypeName(&program, &function.returnType) + " %result" + place + "\n")
         }
     }
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinish(&builder))
-    discard module
 }
 
 fn llvmEmitFunctions(
@@ -1134,7 +1137,7 @@ fn llvmEmitFunctions(
         const selected = cU64At(&uses, use)
         const function = cFunctionSignatureAt(&program, selected)
         if !function.sharedImport {
-            llvmEmitFunctionValueAdapter(&module, &program, selected)
+            llvmEmitFunctionValueAdapter(&module, &program, selected, sourcePath)
         }
         use += 1
     }
@@ -1144,7 +1147,7 @@ fn llvmEmitFunctions(
         const needed = function.sharedExport && !function.closure &&
             !cU64ArenaContains(&uses, exported)
         if needed {
-            llvmEmitFunctionValueAdapter(&module, &program, exported)
+            llvmEmitFunctionValueAdapter(&module, &program, exported, sourcePath)
         }
         exported += 1
     }

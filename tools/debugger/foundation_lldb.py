@@ -173,6 +173,20 @@ slice_summary = summary_for(Slice)
 map_summary = summary_for(Map)
 
 
+def code_summary(value, _):
+    """A function value, by the name of its function."""
+    place = word(field(value.GetNonSyntheticValue(), "code"))
+    if not place:
+        return LOST if place is None else "null"
+    target = value.GetTarget()
+    address = target.ResolveLoadAddress(place)
+    if address.GetSymbol().GetStartAddress().GetLoadAddress(target) != place:
+        return "0x%x" % place
+    # LLVM has the name from the source only in the debug info, Forge only in the symbol.
+    name = address.GetFunction().GetName() or address.GetSymbol().GetName()
+    return name.replace(".callable", "")
+
+
 def fields_of(kind):
     kind = kind.GetCanonicalType()
     if kind.GetTypeClass() != lldb.eTypeClassStruct:
@@ -284,6 +298,7 @@ def __lldb_init_module(debugger, _):
                                 ("^std\\.map\\.Map<", "map_summary", "Map")):
         run("summary add -e -F foundation_lldb.%s -x '%s'" % (summary, name))
         run("synthetic add -l foundation_lldb.%s -x '%s'" % (form, name))
+    run("summary add -F foundation_lldb.code_summary -x '^fn\\('")
     run("summary add -e -F foundation_lldb.variant_summary "
         "--recognizer-function foundation_lldb.is_variant")
     run("synthetic add -l foundation_lldb.Variant "

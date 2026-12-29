@@ -332,6 +332,22 @@ fn llvmDebugArgumentNames(&program firProgram, &type semanticType) String {
     names + ">"
 }
 
+/// The type of a function value, whose first argument is what it returns.
+fn llvmDebugSignature(&program firProgram, &type semanticType) String {
+    var names = if isCSemanticFunction(&type) { "extern c fn(" } else { "fn(" }
+    var i u64 = 1
+    while i < type.arguments.len() {
+        var argument = semanticTypeArgument(&type, i)
+        if i != 1 { names = names + ", " }
+        names = names + llvmDebugTypeName(&program, &argument)
+        i += 1
+    }
+    if type.arguments.len() == 0 return names + ")"
+    if isVariadicCSemanticFunction(&type) { names = names + ", ..." }
+    var result = semanticTypeArgument(&type, 0)
+    names + ") " + llvmDebugTypeName(&program, &result)
+}
+
 // Spells a type the way Foundation source spells it.
 fn llvmDebugTypeName(&program firProgram, &type semanticType) String {
     match type.kind {
@@ -364,6 +380,7 @@ fn llvmDebugTypeName(&program firProgram, &type semanticType) String {
         Channel: llvmDebugArgumentName(&program, &type, "Channel<", ">")
         Sender: llvmDebugArgumentName(&program, &type, "Sender<", ">")
         Receiver: llvmDebugArgumentName(&program, &type, "Receiver<", ">")
+        Function: llvmDebugSignature(&program, &type)
         _: semanticTypeName(type.kind)
     }
 }
@@ -557,6 +574,18 @@ fn llvmDebugContractType(&program firProgram, &type semanticType) String {
         llvmDebugMember("methods", opaque, llvmDebugScalar(8), 8))
 }
 
+fn llvmDebugFunctionType(&program firProgram, &type semanticType) String {
+    const name = llvmDebugTypeName(&program, &type)
+    const opaque = "!DIDerivedType(tag: DW_TAG_pointer_type, baseType: null, size: 64)"
+    if isCSemanticFunction(&type) return llvmDebugPointer(name, "null")
+    llvmDebugStructure(name, 0, llvmDebugLayout {
+        size = 24
+        alignment = 8
+    }, llvmDebugMember("captures", opaque, llvmDebugScalar(8), 0) + ", " +
+        llvmDebugMember("code", opaque, llvmDebugScalar(8), 8) + ", " +
+        llvmDebugMember("drop", opaque, llvmDebugScalar(8), 16))
+}
+
 fn llvmDebugUnspecified(&program firProgram, &type semanticType) String {
     "!DIBasicType(tag: DW_TAG_unspecified_type, name: " +
         llvmDebugString(llvmDebugTypeName(&program, &type)) + ")"
@@ -621,6 +650,7 @@ fn llvmDebugType(&module llvmModuleEmission, &program firProgram, &type semantic
             llvmDebugEnumType(&module, &program, type.declaration)
         }
         ContractValue: llvmDebugContractType(&program, &type)
+        Function: llvmDebugFunctionType(&program, &type)
         _: llvmDebugUnspecified(&program, &type)
     }
 }
@@ -672,6 +702,24 @@ fn llvmDebugBeginFunction(
     }
     const name = llvmDebugFunctionName(&function)
     llvmDebugBeginSubprogram(&module, &function, &state, sourcePath, name, types)
+}
+
+/// The entry through which function values reach a function has a name, but no lines, so a
+/// breakpoint in the function stops once.
+fn llvmDebugEntry(
+    &module llvmModuleEmission,
+    &function firFunction,
+    sourcePath String
+) String {
+    if !module.debugMetadata return ""
+    const path = llvmDebugSourcePath(&module, &function, sourcePath)
+    const file = llvmDebugFileNode(&module, path)
+    const node = llvmDebugReserve(&module)
+    llvmDebugNode(&module, node, "distinct !DISubprogram(name: " +
+        llvmDebugString(llvmDebugFunctionName(&function) + ".callable") + ", scope: " + file +
+        ", file: " + file + ", type: !DISubroutineType(types: !{null}), " +
+        "flags: DIFlagArtificial, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0)")
+    node
 }
 
 fn llvmDebugBeginSubprogram(

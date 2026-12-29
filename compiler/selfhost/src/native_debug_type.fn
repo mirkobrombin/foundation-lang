@@ -72,6 +72,16 @@ fn nativeDebugKind(kind semanticTypeKind) u64 {
     }
 }
 
+/// Whether a number stands for this type. Only function values need more than their key.
+fn nativeDebugIs(&debug nativeDebug, id u64, &type semanticType) bool {
+    if type.kind != .Function return true
+    const taken = debug.typeValues.take(id - 1) else { return false }
+    var known = taken
+    const same = sameSemanticType(&known, &type)
+    debug.typeValues.restore(id - 1, $known)
+    same
+}
+
 /// Number a type. Zero stands for no value.
 fn nativeDebugType(&debug nativeDebug, &type semanticType) u64 {
     const kind = nativeDebugKind(type.kind)
@@ -99,7 +109,7 @@ fn nativeDebugType(&debug nativeDebug, &type semanticType) u64 {
     while id != 0 {
         const at = (id - 1) * 4
         if debug.types.at(at) == kind && debug.types.at(at + 1) == declaration &&
-            debug.types.at(at + 2) == child return id
+            debug.types.at(at + 2) == child && nativeDebugIs(&debug, id, &type) return id
         id = debug.types.at(at + 3)
     }
     discard debug.types.add(kind)
@@ -363,6 +373,19 @@ fn nativeDebugDescribe(
             nativeDebugRecord(&output, name, 16)
             nativeDebugMember(&debug, &output, "data", &data, 0)
             nativeDebugMember(&debug, &output, "methods", &data, 8)
+            nativeWord(&output, 0, 1)
+            return
+        }
+        Function: {
+            if isCSemanticFunction(&type) {
+                nativeDebugPointer(&debug, &output, name, 0)
+                return
+            }
+            var data = newSemanticType(.Raw)
+            nativeDebugRecord(&output, name, 24)
+            nativeDebugMember(&debug, &output, "captures", &data, 0)
+            nativeDebugMember(&debug, &output, "code", &data, 8)
+            nativeDebugMember(&debug, &output, "drop", &data, 16)
             nativeWord(&output, 0, 1)
             return
         }
