@@ -33,8 +33,36 @@ fn dividedSmall(value u64, places u64, rounds u64) u64 {
     result
 }
 
+/// The mask takes nothing away in its own way, so nothing writes it. In the other one it is missing.
+fn dividedMasked(value u64, places u64, rounds u64) u64 {
+    var result u64 = 0
+    var small u64 = 0
+    var i u64 = 0
+    while i < rounds {
+        if places < 16 {
+            small = places & 15
+            result = value / (1 >> (small >> 4))
+        } else { result = value }
+        i += 1
+    }
+    result + small
+}
+
+/// The dividend is short, but the divisor is so only in its own way.
+fn dividedShort(value u64, places u64, rounds u64) u64 {
+    var result u64 = 0
+    var i u64 = 0
+    while i < rounds {
+        if places >= 4611686018427387904 {
+            result = (value & 255) / (4294967296 >> (places >> 62))
+        } else { result = value }
+        i += 1
+    }
+    result
+}
+
 fn main() i32 {
-    const one = u64.From(absolute(-1)) else { return 9 }
+    const one = u64.From(absolute(-1)) else { return 90 }
     const sign = i64.From(absolute(-1))
     if counted(sign, sign * 77, 0 - sign, sign + 2) != 77 return 1
     if counted(sign * 128, sign * 77, sign, sign + 2) != 77 return 2
@@ -42,5 +70,9 @@ fn main() i32 {
     if divided(one * 128, one * 77, one, one + 2) != 77 return 4
     if dividedSmall(one * 77, one << 63, one + 2) != 77 return 5
     if dividedSmall(one * 77, one, one + 2) != 77 return 6
+    if dividedMasked(one * 77, one * 100, one + 2) != 77 return 7
+    if dividedMasked(one * 77, one * 3, one + 2) != 80 return 8
+    if dividedShort(one * 77, one * 5, one + 2) != 77 return 9
+    if dividedShort(one * 77, one << 63, one + 2) != 0 return 10
     0
 }
