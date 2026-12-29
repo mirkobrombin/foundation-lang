@@ -1,0 +1,93 @@
+---
+import { readFileSync } from 'node:fs';
+import CodeFileMark from '../components/CodeFileMark.astro';
+import CodeFrame from '../components/CodeFrame.astro';
+import Document from '../layouts/Document.astro';
+import { debuggerPost } from '../site.mjs';
+
+const read = (name: string) => readFileSync('src/news/1-7-7/' + name, 'utf8').trimEnd();
+const code = { shop: read('shop.fn'), closure: read('closure.fn'), before: read('before.txt'), after: read('after.txt') };
+---
+<Document title={`${debuggerPost.title} | Foundation Lang`} path={debuggerPost.path} bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
+            <div class="news-meta"><time datetime={debuggerPost.date}>30 December 2026</time><span>Mirko Brombin</span></div>
+            <h1>{debuggerPost.title}</h1>
+            <p class="news-deck">Foundation is a compiled language where the compiler frees the memory for you, without a garbage collector. With version 1.7.7, debuggers show lists, strings and enums as you write them. It also fixes nine bugs. One made some programs use more and more memory. Another was in Forge, the optional backend that I write for Foundation because it builds programs in much less time than LLVM: a program built with it could give a wrong number without an error. So please update and build your programs again. From this version Forge works on the Mac too.</p>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#update">Before you update</a></li>
+                    <li><a href="#fixes">Fixes</a></li>
+                    <li><a href="#debugger">Values in gdb and lldb</a></li>
+                    <li><a href="#mac">Forge on the Mac</a></li>
+                    <li><a href="#speed">Speed</a></li>
+                    <li><a href="#try">Updating</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <h2 id="update">Before you update</h2>
+                <p>The language is the same as in 1.7.6, so your code needs no changes. Shared libraries written in Foundation and built with 1.7.6 keep working too.</p>
+
+                <h2 id="fixes">Fixes</h2>
+                <p>A function without a name that returns nothing and ends with a call did not free its own variables. In this program it is called a million times. On my machine it used 64 MB with 1.7.6, and it uses less than 2 MB with 1.7.7. The <code>$</code> only says that <code>often</code> takes the function instead of borrowing it:</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="visits.fn" /> visits.fn</div><pre><code data-foundation>{code.closure}</code></pre></CodeFrame>
+                <p>Channels, which send values from one task to another, had two bugs:</p>
+                <ul>
+                    <li><code>const line = channel&lt;u64&gt;(1)</code> followed by <code>line.sender.clone()</code> only compiled with the C backend. Now it compiles with all of them.</li>
+                    <li>A channel that no variable holds, as in <code>channel&lt;u64&gt;(1).sender.clone()</code>, was never freed.</li>
+                </ul>
+                <p>The other bugs are only in programs built with Forge:</p>
+                <ul>
+                    <li>A variable set inside a loop could have the wrong value after the loop. For example, with <code>last = round</code> in an inner loop and <code>round += 1</code> after it, <code>last</code> could be 11 where it had to be 10. It needs a function with many variables in use at once, so it is rare, but the program gives no error. I found it by comparing random programs built with Forge and with LLVM, and 1.7.5 and 1.7.6 both have it.</li>
+                    <li>In 1.7.6 a <code>match</code> on a text with 34 or more cases never ended when no case fitted. I found it while I was writing a browser in Foundation: it stopped at the first HTML tag that was not in the list.</li>
+                    <li>From 1.7.4 on, two checks on x86-64 came too late. The program stopped with the right error, but before that it could read up to eight bytes after the end of a list, or write over the stack of the function that called it. Pietro di Caprio found and fixed both. The details are in <a href="https://github.com/mirkobrombin/foundation-lang/security/advisories/GHSA-7gpj-rw95-m8jm">GHSA-7gpj-rw95-m8jm</a>.</li>
+                </ul>
+                <p>In 1.7.6 the compiler itself stopped with a panic when a file ended with <code>const size =</code> and no value. Now it tells you that the value is missing.</p>
+                <p>The formatter now writes <code>&#123; .Some(x) &#125;</code> where it wrote <code>&#123;.Some(x) &#125;</code>. If your CI runs <code>foundationc format --check</code>, run <code>foundationc format --write</code> once after the update.</p>
+
+                <h2 id="debugger">Values in gdb and lldb</h2>
+                <p>gdb and lldb stop your program and show its variables. This is a program with a few orders:</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="shop.fn" /> shop.fn</div><pre><code data-foundation>{code.shop}</code></pre></CodeFrame>
+                <p>I built it with Forge and stopped it at the last line of <code>main</code>. Until now gdb showed the list as an address and two numbers:</p>
+                <figure class="snippet"><pre><code>{code.before}</code></pre></figure>
+                <p>With the new script it shows what is in the list:</p>
+                <figure class="snippet"><pre><code>{code.after}</code></pre></figure>
+                <p>There is one script for gdb and one for lldb, both in <code>share/foundation/debugger</code> in the SDK. <a href="https://github.com/mirkobrombin/foundation-lang/blob/v1.7.7/docs/compiler.md">The compiler guide</a> shows how to load them. Pietro wrote them.</p>
+
+                <h2 id="mac">Forge on the Mac</h2>
+                <p>The backend is the part of the compiler that writes the machine code. LLVM is the default, and Forge is the one to choose when you build often: thirteen small programs took 0.18 s in all with Forge and 5.08 s with LLVM, on my Linux laptop. Until now it only worked on Linux. In 1.7.7 it also builds programs and libraries for a Mac with Apple Silicon, and this is Pietro's work too:</p>
+                <figure class="snippet"><pre><code>foundationc build app.fn --backend forge -o app</code></pre></figure>
+                <p>With Forge on a Mac, these things don't work yet:</p>
+                <ul>
+                    <li>Shared libraries for other Foundation programs and values with <code>@section</code>. The compiler refuses both with a message.</li>
+                    <li>The lines of your source in lldb and in crash reports.</li>
+                    <li>Macs with an Intel processor.</li>
+                </ul>
+
+                <h2 id="speed">Speed</h2>
+                <ul>
+                    <li>With LLVM, copying a struct that holds an <code>enum</code> with many cases takes much less time. For a struct with two of them, of 25 and 50 cases, it went from about 600 ns to less than 10.</li>
+                    <li>With Forge, reading single bytes of a text is faster. The part of my browser that reads HTML takes about a fifth less time.</li>
+                    <li>With Forge, a function that calls itself and adds up the results can run faster. Counting the solutions of the queens puzzle went from 29.9 to 23.1 ms on the computer of Pietro, who wrote this change.</li>
+                </ul>
+
+                <h2 id="try">Updating</h2>
+                <p><a href="/#download">Download Foundation 1.7.7</a> for Linux, macOS or Windows. The <a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.7.7">release notes</a> have the complete list.</p>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+</Document>
+<style>
+.article-copy { min-width:0; }
+.article-copy p > code, .article-copy li > code { overflow-wrap:anywhere; }
+</style>

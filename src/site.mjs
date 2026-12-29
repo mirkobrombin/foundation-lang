@@ -1,9 +1,15 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.7.6',
-  date: '2026-12-29',
-  description: 'New syntax, short strings that need no memory of their own, and fixes for eleven compiler bugs. Please update and build your programs again.',
+  version: '1.7.7',
+  date: '2026-12-30',
+  description: 'Fixes for a program that could hang and one that used more and more memory, Forge on the Mac, and your values in gdb and lldb. Please update and build your programs again.',
+};
+export const debuggerPost = {
+  path: '/foundation-1-7-7/',
+  title: 'Foundation 1.7.7 shows your values in gdb and lldb',
+  date: '2026-12-30',
+  description: 'Debuggers show lists, maps, texts and enums as you write them, nine bugs are fixed, and the fast backend Forge now builds for the Mac.',
 };
 export const syntaxPost = {
   path: '/foundation-1-7-6/',
@@ -76,6 +82,7 @@ export const pages = {
   '/strata/nightmare/': { description: 'Nightmare is a horror game in five chapters that you play in first person as Santa. Play it free in your browser, on a computer or a phone.' },
   '/strata/hold-on/': { description: 'Hold On is an animated series without words. Every picture, movement and sound in it comes from code. Watch the first three episodes.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
+  [debuggerPost.path]: { description: debuggerPost.description, kind: 'BlogPosting', date: debuggerPost.date },
   [syntaxPost.path]: { description: syntaxPost.description, kind: 'BlogPosting', date: syntaxPost.date },
   [speedPost.path]: { description: speedPost.description, kind: 'BlogPosting', date: speedPost.date },
   [forgePost.path]: { description: forgePost.description, kind: 'BlogPosting', date: forgePost.date },
@@ -117,7 +124,7 @@ export function bookAlternates(path) {
 
 export function coverFor(path) {
   if (path === javascriptLaunchPost.path) return absolute('/covers/javascript.png');
-  if (path === verificationPost.path || path === forgePost.path || path === speedPost.path || path === syntaxPost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
+  if (path === verificationPost.path || path === forgePost.path || path === speedPost.path || path === syntaxPost.path || path === debuggerPost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
 }
@@ -130,6 +137,7 @@ export const latestSdkRelease = {
 
 export const sdkReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.7.6', url: repository + '/releases/tag/v1.7.6', date: '2026-12-29', description: 'New syntax, short strings that need no memory of their own, and fixes for eleven compiler bugs.' },
   { title: 'Foundation SDK 1.7.5', url: repository + '/releases/tag/v1.7.5', date: '2026-12-28', description: 'Loops, arrays, maps and trees run faster, most of all with Forge. It also fixes programs that could read freed memory.' },
   { title: 'Foundation SDK 1.7.4', url: repository + '/releases/tag/v1.7.4', date: '2026-12-28', description: 'Programs built with Forge run faster, and arrays, maps, dates and SHA-2 come with the compiler. It also fixes programs that could read freed memory.' },
   { title: 'Foundation SDK 1.7.3', url: repository + '/releases/tag/v1.7.3', date: '2026-12-26', description: 'Libraries on Linux build in a fraction of a second with Forge and the C backend, because build-library no longer compiles the C runtime again.' },
@@ -165,6 +173,7 @@ export const sdkReleases = [
 ];
 
 export const news = [
+  { ...debuggerPost, url: absolute(debuggerPost.path) },
   { ...syntaxPost, url: absolute(syntaxPost.path) },
   { ...speedPost, url: absolute(speedPost.path) },
   { ...forgePost, url: absolute(forgePost.path) },
