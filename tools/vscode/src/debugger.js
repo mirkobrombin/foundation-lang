@@ -128,7 +128,7 @@ class FoundationDebugger {
 
     async build({ source, program, buildArgs }, token) {
         const compiler = this.compiler();
-        const parameters = ["build", source, "-o", program, ...(buildArgs || [])];
+        const parameters = ["debug", source, "-o", program, ...(buildArgs || [])];
         const isFolder = fs.statSync(source, { throwIfNoEntry: false })?.isDirectory();
         const cwd = isFolder ? source : path.dirname(source);
         this.output.clear();

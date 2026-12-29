@@ -64,6 +64,7 @@ fn compilerUsage() String {
         "[--backend <llvm|forge|native>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
         "[<target-option>]... [-- <argument>...]\n" +
+        "  foundationc debug <source-or-project> -o <executable> [<option of build>]...\n" +
         "  foundationc debug --adapter\n" +
         "  foundationc test <source-or-project> " +
         "[--backend <llvm|c|forge|native>] [--native <input>] " +
@@ -490,6 +491,15 @@ fn parseCompilerCheckArguments(
     .Some(target)
 }
 
+/// Whether an option of the compiler, not of the program that it builds, is `-o`.
+fn namesOutput(args [String]) bool {
+    for argument in args {
+        if argument == "--" return false
+        if argument == "-o" return true
+    }
+    false
+}
+
 fn runBuildArguments(args [String]) Option<i32> {
     var tools = compilerResidentTools {}
     while true {
@@ -796,6 +806,20 @@ fn runCompilerCommand(args [String]) Option<i32> {
     }
     if command == "debug" && len(args) == 2 && compilerArgument(args, 1) == "--adapter" {
         return .Some(runDebugAdapter())
+    }
+    if command == "debug" && namesOutput(args) {
+        var options = newCompilerNativeOptions()
+        var output Option<String> = .None
+        var report Option<String> = .None
+        if !parseCompilerBuildArguments(args, &options, &output, &report) return .None
+        const destination = output else { return .None }
+        if options.resident {
+            compilerProcessFailure("debug does not support --resident")
+            return .Some(2)
+        }
+        if !backendDescribes(&options) return .Some(2)
+        options.debugging = true
+        return .Some(runCompilerBuild(compilerArgument(args, 1), destination, &options))
     }
     if command == "debug" && len(args) >= 2 {
         var options = newCompilerNativeOptions()

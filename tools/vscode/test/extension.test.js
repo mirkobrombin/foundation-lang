@@ -2504,7 +2504,7 @@ test("builds the program before the debugger starts", { skip: process.platform =
         assert.equal(started.env.PATH, process.env.PATH);
         assert.deepEqual(started.args, ["a b"]);
         assert.deepEqual(fs.readFileSync(started.program, "utf8").trim().split("\n"),
-            ["build", source, "-o", started.program]);
+            ["debug", source, "-o", started.program]);
         registered.ended({ configuration: started });
         assert.equal(fs.existsSync(path.dirname(started.program)), false);
         // A restart asks for an adapter again, with the same configuration.

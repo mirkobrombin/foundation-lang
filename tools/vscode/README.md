@@ -45,7 +45,7 @@ The setting `foundation.inlayHints.emptyTests` controls the `is empty` hint show
 ## Debugging
 
 Press F5 in a Foundation file to build its project and debug it, with breakpoints, stepping and
-variables. The extension runs `foundationc build` and then `foundationc debug --adapter`, which
+variables. The extension runs `foundationc debug -o` and then `foundationc debug --adapter`, which
 starts gdb or lldb, so one of them has to be installed: gdb 14 or newer, or lldb 19 or newer.
 
 A `launch.json` can name the `source` to build, `buildArgs` such as `["--backend", "forge"]`, and

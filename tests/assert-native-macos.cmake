@@ -79,6 +79,40 @@ foreach(misses "[1-9][0-9]*" 0)
     file(REMOVE_RECURSE "${WORK}/cache/result-v1")
 endforeach()
 
+# The debugger reads values and sources after the objects are gone.
+find_program(LLDB lldb)
+if(LLDB)
+    run(0 ${driver} debug "${CMAKE_CURRENT_LIST_DIR}/cases/debug/values.fn" --backend forge
+        -o "${WORK}/values")
+    run(0 dwarfdump --verify "${WORK}/values.dSYM")
+    set(scripts "${CMAKE_CURRENT_LIST_DIR}/../tools/debugger/foundation_lldb.py")
+    execute_process(
+        COMMAND "${LLDB}" -b --no-lldbinit -o "command script import \"${scripts}\""
+            -o "breakpoint set -n std.map.Place" -o "breakpoint set -n main.seen" -o run -o up
+            -o "breakpoint delete 1" -o continue -o up -o "frame variable" "${WORK}/values"
+        OUTPUT_VARIABLE shown ERROR_VARIABLE shown TIMEOUT 120)
+    foreach(expected "fn Place\\(" "label = tag\\(12\\)" "\\] = main.double"
+            "prices = length 2 {[^}]*Some\\(5\\)[^}]*None" "main.seen\\(name=\"quoted")
+        if(NOT shown MATCHES "${expected}")
+            message(FATAL_ERROR "lldb does not show ${expected}:\n${shown}")
+        endif()
+    endforeach()
+
+    # dsymutil finds a function by its symbol, so functions of one name need different ones.
+    set(names "${CMAKE_CURRENT_LIST_DIR}/projects/debug-names")
+    run(0 ${driver} debug "${names}" --backend forge -o "${WORK}/names")
+    execute_process(
+        COMMAND "${LLDB}" -b --no-lldbinit -o "breakpoint set -f book.fn -l 9"
+            -o "breakpoint set -f book.fn -l 19" -o run -o "breakpoint delete 1" -o continue
+            "${WORK}/names"
+        OUTPUT_VARIABLE shown ERROR_VARIABLE shown TIMEOUT 120)
+    foreach(line 9 19)
+        if(NOT shown MATCHES "ledger.book.Settle\\([^\n]* at book.fn:${line}")
+            message(FATAL_ERROR "lldb does not stop in line ${line}:\n${shown}")
+        endif()
+    endforeach()
+endif()
+
 set(project "${WORK}/project")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/projects/native-interface/" DESTINATION "${project}")
 run(0 ${driver} package resolve "${project}")

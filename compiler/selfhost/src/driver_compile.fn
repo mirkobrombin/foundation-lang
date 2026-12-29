@@ -954,7 +954,16 @@ fn linkCompilerProgram(
         }
     }
     const compiler = text.Copy(options.tools.compiler)
-    const ltoClang = text.Copy(options.tools.clang)
+    // The linker keeps no object that dsymutil could read when it writes the code itself, and the
+    // cache of LLVM is one of the linker.
+    const collects = collectsDebugInfo(&options, target.platform)
+    if collects {
+        match options.backend {
+            Llvm: { options.incrementalCache = .None }
+            _: {}
+        }
+    }
+    const ltoClang = if collects { "" } else { text.Copy(options.tools.clang) }
     if !optionStringPresent(options.incrementalCache) && !text.IsEmpty(ltoClang) &&
         (sameTarget(target.platform, .Linux) || sameTarget(target.platform, .MacOS)) {
         const cache = compilerConfiguredProgram("FOUNDATION_LLVM_CACHE", "")
@@ -991,8 +1000,9 @@ fn linkCompilerProgram(
         return 1
     }
     const linking = compilerTimingStamp(timings)
-    const status = compileGeneratedProgram(
+    var status = compileGeneratedProgram(
         compiler, ltoClang, &target, generated, outputPath, root, &options, false)
+    if status == 0 && collects { status = collectDebugInfo(outputPath) }
     compilerReportTime(linking, "native inputs/link")
     removeCompilerTempDirectory(temporary)
     status
