@@ -53,6 +53,64 @@ fn small(half f64, narrow f32) i32 {
     0
 }
 
+extern c fn ceilNative(value f64) f64 as ceil
+
+fn long(value f64, missing i64) i64 {
+    const whole = i64.From(truncNative(value)) else { return missing }
+    whole
+}
+
+fn longUnder(value f64, missing i64) i64 {
+    const whole = i64.From(floorNative(value)) else { return missing }
+    whole
+}
+
+fn longOver(value f64, missing i64) i64 {
+    const whole = i64.From(ceilNative(value)) else { return missing }
+    whole
+}
+
+/// The rounded float is still read after its conversion.
+fn both(value f64) f64 {
+    const cut = truncNative(value)
+    const whole = i64.From(cut) else { return cut }
+    const again = f64.From(whole) else { return cut }
+    again + cut
+}
+
+fn byte(value f64, missing u8) u8 {
+    const whole = u8.From(truncNative(value)) else { return missing }
+    whole
+}
+
+fn natural(value f64, missing u32) u32 {
+    const whole = u32.From(truncNative(value)) else { return missing }
+    whole
+}
+
+/// The limit is 2^63: the lowest i64 is a float, and the highest one is not.
+fn longs(limit f64, half f64, zero f64) i32 {
+    const least i64 = -9223372036854775808
+    if long(-limit, 7) != least || long(limit, 7) != 7 return 16
+    if long(-limit - 2048.0, 7) != 7 || long(limit - 1024.0, 7) != 9223372036854774784 return 17
+    if long(1.0 / zero, 7) != 7 || long(-1.0 / zero, 7) != 7 || long(zero / zero, 7) != 7 return 18
+    if long(half, 7) != 0 || long(-half, 7) != 0 || long(-half - 3.0, 7) != -3 return 19
+    if longUnder(-limit, 7) != least || longUnder(limit, 7) != 7 || longUnder(-half, 7) != -1 return 20
+    if longOver(-limit, 7) != least || longOver(limit, 7) != 7 || longOver(half, 7) != 1 return 21
+    if longUnder(zero / zero, 7) != 7 || longOver(zero / zero, 7) != 7 return 22
+    if both(half + 2.0) != 4.0 || both(limit) != limit || both(-limit) != -limit - limit return 23
+    0
+}
+
+fn narrows(limit f64, half f64, zero f64) i32 {
+    if byte(half + 255.0, 7) != 255 || byte(256.0 + zero, 7) != 7 return 24
+    if byte(-half, 7) != 0 || byte(-half - 0.5, 7) != 7 return 25
+    if byte(limit, 7) != 7 || byte(-limit, 7) != 7 || byte(zero / zero, 7) != 7 return 26
+    if natural(half + 4294967295.0, 7) != 4294967295 || natural(4294967296.0 + zero, 7) != 7 return 27
+    if natural(limit * 2.0, 7) != 7 || natural(zero / zero, 7) != 7 || natural(-half, 7) != 0 return 28
+    0
+}
+
 /// The caller passes mutable locals, or these would be known before the program runs.
 fn main() i32 {
     var top = 2147483647.0
@@ -65,5 +123,10 @@ fn main() i32 {
     if first != 0 return first
     const second = beyond(large, zero)
     if second != 0 return second
+    var limit = 9223372036854775808.0
+    const third = longs(limit, half, zero)
+    if third != 0 return third
+    const fourth = narrows(limit, half, zero)
+    if fourth != 0 return fourth
     small(half, narrow)
 }
