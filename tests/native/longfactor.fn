@@ -1,0 +1,23 @@
+// The numbers come through a function of C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+/// Long literals and a division that every round needs.
+fn converted(rounds u64, origin u64) u64 {
+    var checksum u64 = 0
+    var stamp u64 = origin + 1000000
+    var i u64 = 0
+    while i < rounds {
+        checksum = checksum ^ (((stamp - origin) * 48000) / 1000000000)
+        checksum += (stamp / 7) % 1000003 + stamp / 12000000000
+        stamp += 208330000 + (i & 7)
+        i += 1
+    }
+    checksum
+}
+
+fn main() i32 {
+    const one = absolute(-1)
+    const base = u64.From(one) else { return 9 }
+    if converted(1000, base * 1000000000000) != 528696928 return 1
+    0
+}
