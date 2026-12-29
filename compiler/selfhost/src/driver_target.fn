@@ -201,19 +201,17 @@ fn nativeTargetLevel(
     level
 }
 
-/// The architecture of a build for Linux whose target has been resolved.
+/// The architecture of a build whose target has been resolved.
 fn nativeBuildArchitecture(&target compilerBuildTarget) Option<String> {
-    if !sameTarget(target.platform, .Linux) return .None
-    if !target.toolchain return nativeProcessor(hostTargetArchitecture())
-    nativeProcessor(tripleArchitecture(target.selection.triple))
+    const processor = if target.toolchain { tripleArchitecture(target.selection.triple) } else {
+        hostTargetArchitecture()
+    }
+    nativeSystemArchitecture(target.platform, processor)
 }
 
 /// The code Forge writes for that build.
 fn nativeBuildLevel(&target compilerBuildTarget) Option<String> {
-    const processor = if target.toolchain { tripleArchitecture(target.selection.triple) } else {
-        hostTargetArchitecture()
-    }
-    const architecture = nativeSystemArchitecture(target.platform, processor) else { return .None }
+    const architecture = nativeBuildArchitecture(&target) else { return .None }
     nativeProcessorLevel(architecture, target.selection.cpu)
 }
 

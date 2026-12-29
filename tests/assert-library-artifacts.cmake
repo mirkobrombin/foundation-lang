@@ -1,3 +1,10 @@
+# Another backend can write the shared library and one static library in place of LLVM and C.
+if(NOT SHARED_BACKEND)
+    set(SHARED_BACKEND llvm)
+endif()
+if(NOT STATIC_BACKEND)
+    set(STATIC_BACKEND c)
+endif()
 file(REMOVE_RECURSE "${WORK}")
 set(project "${WORK}/project")
 file(MAKE_DIRECTORY "${WORK}")
@@ -19,7 +26,7 @@ set(pic_static_llvm_dist "${WORK}/static-pic-llvm")
 set(pic_static_c_dist "${WORK}/static-pic-c")
 execute_process(
     COMMAND "${COMPILER}" build-library "${project}" -o "${shared_dist}"
-            --kind shared --backend llvm
+            --kind shared --backend ${SHARED_BACKEND}
     RESULT_VARIABLE shared_result
     OUTPUT_VARIABLE shared_output
     ERROR_VARIABLE shared_error
@@ -29,7 +36,7 @@ if(NOT shared_result EQUAL 0)
 endif()
 execute_process(
     COMMAND "${COMPILER}" build-library "${project}" -o "${static_dist}"
-            --kind static --backend c
+            --kind static --backend ${STATIC_BACKEND}
     RESULT_VARIABLE static_result
     OUTPUT_VARIABLE static_output
     ERROR_VARIABLE static_error
@@ -144,7 +151,7 @@ endif()
 set(repeat_dist "${WORK}/shared-repeat")
 execute_process(
     COMMAND "${COMPILER}" build-library "${repeat_project}" -o "${repeat_dist}"
-            --kind shared --backend llvm
+            --kind shared --backend ${SHARED_BACKEND}
             --native "${repeat_project}/native/libfuse/./increment.c"
             --native "${repeat_project}/native/libfuse/increment.c"
     RESULT_VARIABLE repeat_result

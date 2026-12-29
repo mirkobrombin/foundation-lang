@@ -185,8 +185,10 @@ fn nativePhysicalRecord(
         var storage = member
         const offset = cU64At(&layout.fieldOffsets, i)
         if layout.byteAddressed {
-            storage.offset = offset
-            storage.bitOffset = cU64At(&layout.fieldBitOffsets, i) % 8
+            // Bits count from the byte that holds the first one.
+            const place = cU64At(&layout.fieldBitOffsets, i)
+            storage.offset = if storage.bits == 0 { offset } else { place / 8 }
+            storage.bitOffset = place % 8
         } else {
             if member.offset != offset return false
         }

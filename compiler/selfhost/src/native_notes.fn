@@ -8,7 +8,9 @@ struct nativeNotes {
     last u64 = 0
     // Every piece of code with a frame of its own, eight words each: start, end,
     // end of the opening, form, saved registers, distance to the first saved
-    // register, bytes below the caller for the outgoing words, and zero.
+    // register, bytes below the caller for the outgoing words, and zero. On Windows the
+    // distance is the size of the stack that the opening takes, and the last word says how
+    // many bytes of the opening come before that is done.
     parts wordTable = newWordTable()
     // Where the frame changes after the opening: offset and what happens.
     moves wordTable = newWordTable()
@@ -271,7 +273,7 @@ fn nativeNoteCall(
                 way = if known == 1 { nativeWay.Number } else { nativeWay.FrameAddress }
                 value = machine.known.at((source.register - 1) * 5 + 1)
             }
-            if known == 0 && home != 0 && irPreserved(machine.arm, home - 1) && home <= irNowhere(machine.arm) {
+            if known == 0 && home != 0 && irPreserved(machine.arm, machine.windows, home - 1) && home <= irNowhere(machine.arm) {
                 way = .Register
                 value = home - 1
             } else {
@@ -386,7 +388,7 @@ fn irNameSize(
 fn irNumberDefinitions(&unit irUnit) wordTable {
     var definitions = zeroWords(unit.registers + 1)
     var known = zeroWords(unit.registers * 5)
-    var passing = irPassing { arm = unit.arm }
+    var passing = irPassingFor(&unit, false)
     var i u64 = 0
     while i < unit.instructions.len() {
         const target = irReadInstruction(&unit, i).target
@@ -622,6 +624,9 @@ fn nativeReopened() u64 { 0xfffffffe }
 /// The code of a panic starts, and the frame of the function returns behind it.
 fn nativeLeft() u64 { 0xfffffffd }
 
+/// Code behind the function starts, which has no frame and which a call enters.
+fn nativeLinking() u64 { 0xfffffffc }
+
 /// A panic adds up to 255 frames of its own.
 fn nativeNested(count u64) u64 {
     if count > 255 return 0xffff00ff
@@ -679,6 +684,7 @@ fn nativeNoteEarly(&machine nativeMachine, start u64, end u64) void {
 struct nativePlacer {
     storage u64
     arm bool
+    windows bool = false
     // The code of the part.
     start u64
     end u64
@@ -877,7 +883,7 @@ fn nativeNoteRegister(
     const cell = irFrameOffset(placer.storage + slot * 8)
     const inFrame = if behind { nativeWay.BehindFrame } else { nativeWay.Frame }
     const direct = if behind { nativeWay.Behind } else { nativeWay.Register }
-    const lost = home != 0 && slot != 0 && !irPreserved(placer.arm, home - 1)
+    const lost = home != 0 && slot != 0 && !irPreserved(placer.arm, placer.windows, home - 1)
     var next = allocation.heads.at(register)
     while next != 0 {
         const segment = irSegmentAt(&allocation.segments, next - 1)
@@ -913,7 +919,7 @@ fn nativeNoteRegister(
         nativePutPlace(&machine, reached, aside, entry, passed - 1, field, distance)
     }
     // A panic keeps the frame and what the caller may use after it.
-    const kept = if home == 0 { placer.steady } else { irPreserved(placer.arm, home - 1) }
+    const kept = if home == 0 { placer.steady } else { irPreserved(placer.arm, placer.windows, home - 1) }
     if count == 0 return
     var done u64 = 0
     next = if kept { allocation.heads.at(register) } else { 0 }

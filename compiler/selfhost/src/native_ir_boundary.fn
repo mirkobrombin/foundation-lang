@@ -19,7 +19,7 @@ struct irCrossing {
     }
 
     /// Whether sixteen bytes go to the stack, where they start at a multiple of that.
-    fn spills(&self) bool { self.fullReals || self.passing.reals == 8 }
+    fn spills(&self) bool { self.fullReals || !self.passing.fits(0, 1) }
 
     /// Close the registers of a kind when a list of scalars does not fit.
     fn block(&self, real bool, count u64) bool {
@@ -445,6 +445,11 @@ fn irSendBorder(
     var i u64 = 0
     while i < count {
         const scalar = irScalarAt(&border.scalars, i)
+        if irLendsPacked(scalar, &crossing.passing) {
+            irSendPacked(&b, scalar, slot, &words, &crossing)
+            i += 1
+            continue
+        }
         if scalar.width == 16 {
             irSendWide(&b, irShifted(slot, scalar.offset), &words, &crossing)
             i += 1
@@ -483,6 +488,11 @@ fn irTakeBorder(&b irBuilder, &border irBorder, slot irMemory, &crossing irCross
     var i u64 = 0
     while i < count {
         const scalar = irScalarAt(&border.scalars, i)
+        if irLendsPacked(scalar, &crossing.passing) {
+            irTakePacked(&b, scalar, slot, &crossing)
+            i += 1
+            continue
+        }
         if scalar.width == 16 {
             irTakeWide(&b, irShifted(slot, scalar.offset), &crossing)
             i += 1
@@ -702,7 +712,7 @@ fn irOpenGate(
 ) Option<irGate> {
     var gate = irGate {
         border = irBorder { scalars = newArena<irScalar>() }
-        crossing = irCrossing { passing = irPassing { arm = machine.arm } }
+        crossing = irCrossing { passing = irPassingOf(&machine, false) }
     }
     if irCrosses(&machine, &program, &type) {
         const found = irBorderOf(&machine, &program, &type) else { return .None }
@@ -868,7 +878,7 @@ fn irSharedImport(
     var b = irBuilder { place = place bare = true }
     irOpenLocals(&b, &function)
     irOpenUnit(&b)
-    var passing = irPassing { arm = machine.arm }
+    var passing = irPassingOf(&machine, false)
     var pointer = irValue {}
     if nativeIndirectResult(&machine, &function.returnType) {
         pointer = irPartParameter(&b)
@@ -930,7 +940,7 @@ fn irPublicCall(
     var exits = irExits {}
     var hidden = false
     var outer = irMemory {}
-    var crossing = irCrossing { passing = irPassing { arm = machine.arm } }
+    var crossing = irCrossing { passing = irPassingOf(&machine, false) }
     var words = irValues {}
     if whole {
         const found = irBorderOf(&machine, &program, &type) else { return .None }

@@ -139,7 +139,8 @@ fn nativeLinkExternal(
     if fixed > site.count || (!callee.variadic && fixed != site.count) {
         return false
     }
-    if !machine.arm && site.indirect != nativeIndirectResult(&machine, &callee.returnType) {
+    if !machine.arm && !armRecordResult(&machine, true, &callee.returnType) &&
+        site.indirect != nativeIndirectResult(&machine, &callee.returnType) {
         return false
     }
     const name = if callee.sharedImport {

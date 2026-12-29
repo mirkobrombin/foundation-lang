@@ -56,9 +56,9 @@ Use the C source from a verified SDK for the build host. CMake compiles it into 
 The seed emits stage1 from the checkout so changes to the C emitter take effect before the
 stage2 and stage3 comparison.
 
-On Linux, `-DFOUNDATION_COMPILER_BACKEND=forge` lets Forge translate the installed `foundationc`
-in place of the C compiler. Stage2 and stage3 stay C and are still compared. The Linux x86-64
-release is built this way.
+On Linux and Windows, `-DFOUNDATION_COMPILER_BACKEND=forge` lets Forge translate the installed
+`foundationc` in place of the C compiler. Stage2 and stage3 stay C and are still compared. The
+Linux x86-64 release is built this way.
 
 For historical comparisons, check out commit `b23135cfe546eaf4dccec7d375d0582a3bc5e878`
 in a separate directory. Pass its root to CMake as `-DFOUNDATION_STAGE0_SOURCE=<path>`.
@@ -102,11 +102,12 @@ in its own process. The cache stores compiled code, never test results.
 ## Build and output
 
 `build`, `run`, and `test` default to LLVM. Select `--backend c` for C11 or
-`--backend forge` for Forge, the backend for Linux on x86-64 and ARM64 and for macOS on ARM64, which
-is still experimental. Forge emits ELF and Mach-O objects directly from FIR. It uses the host C
-toolchain for the runtime and explicit foreign inputs, not for translating Foundation
-functions. On x86-64 a built-in linker joins ordinary programs with the runtime
-and the C library. Other inputs, and ARM64, use the linker of the C toolchain.
+`--backend forge` for Forge, the backend for Linux and Windows on x86-64 and ARM64 and for macOS on
+ARM64, which is still experimental. Forge writes objects directly from FIR: ELF for Linux, COFF for
+Windows and Mach-O for macOS. It uses the host C toolchain for the runtime and explicit foreign
+inputs, not for translating Foundation functions. On Linux for x86-64 a built-in linker joins
+ordinary programs with the runtime and the C library. Other inputs, ARM64 and the other systems use
+the linker of the C toolchain.
 On macOS Forge does not support shared Foundation packages or `@section`, and lldb finds the lines
 of a program only while its object exists: write it with `emit-native` and link it by hand to keep
 it. `dsymutil` does not find them yet, so crash reports show no lines.
@@ -390,7 +391,7 @@ into the frame only before a call and on the failure path of a checked operation
 arithmetic, shifts, negation, and index checks run inline and call the runtime only to report a
 failure, so traces keep the same locations.
 
-Forge links a frame only around calls into C. A call to Foundation code leaves a marker at its
+On x86-64, Forge links a frame only around calls into C. A call to Foundation code leaves a marker at its
 return address instead, and the runtime reads those markers when a panic walks the stack.
 
 Forge drops an index or overflow check when every path to it has proven the outcome: an earlier
