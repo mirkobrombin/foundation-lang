@@ -137,7 +137,7 @@ fn money(value i32) String { "$" + format.I32(value) }
 fn themeNamed(name String) Theme {
     if name == "night" {
         return Theme {
-            Accent = "#ff5fa2" OnAccent = "#1d0713" Surface = "#1d181f" Text = "#fdf4f8" Line = "#4a3d50"
+            Accent = "#ff5fa2" OnAccent = "#1d0713" Surface = "#2d2632" Text = "#fdf4f8" Line = "#5a4a61"
             Radius = 3 Cut = 12
         }
     }
@@ -414,18 +414,21 @@ fn slide(name String, value String) void {
     showSpecimen()
 }
 
+fn useTheme(chosen String) void {
+    browser.SetAttribute(".ui-ground", 0, "data-theme", chosen)
+    var other i32 = 0
+    while other < browser.Count(".themes .theme-choice") {
+        const same = browser.Attribute(".themes .theme-choice", other, "data-name") == chosen
+        browser.SetAttribute(".themes .theme-choice", other, "aria-pressed", format.Bool(same))
+        other += 1
+    }
+    show()
+}
+
 fn InstallUI() void {
     if browser.Count(".ui-ground") == 0 return
     browser.OnClickEach(".themes .theme-choice", fn(index i32) void {
-        const chosen = browser.Attribute(".themes .theme-choice", index, "data-name")
-        browser.SetAttribute(".ui-ground", 0, "data-theme", chosen)
-        var other i32 = 0
-        while other < browser.Count(".themes .theme-choice") {
-            const same = browser.Attribute(".themes .theme-choice", other, "data-name") == chosen
-            browser.SetAttribute(".themes .theme-choice", other, "aria-pressed", format.Bool(same))
-            other += 1
-        }
-        show()
+        useTheme(browser.Attribute(".themes .theme-choice", index, "data-name"))
     })
     browser.OnClickEach(".fill-choice", fn(index i32) void {
         browser.SetAttribute("#lab", 0, "data-fill", browser.Attribute(".fill-choice", index, "data-name"))
@@ -462,6 +465,8 @@ fn InstallUI() void {
         showOrder()
     })
     installWidgets()
-    show()
+    const dark = "(prefers-color-scheme: dark)"
+    useTheme("night" if browser.MediaMatches(dark) else "day")
+    browser.OnMedia(dark, fn(on bool) void { useTheme("night" if on else "day") })
     installEffects()
 }

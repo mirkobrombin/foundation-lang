@@ -260,26 +260,6 @@ function installCarousel() {
     new IntersectionObserver(([entry]) => { seen = entry.isIntersecting; say({ show: seen }); }).observe(section);
 }
 
-// Only for choosing the colors on this computer. It goes away with the choice.
-function installColorPick() {
-    const names = { white: 'White', pink: 'Pink', dark: 'Dark' };
-    const box = document.createElement('div');
-    box.className = 'color-pick';
-    const set = chosen => {
-        document.body.dataset.color = chosen;
-        localStorage.setItem('ui-color', chosen);
-        for (const button of box.children) button.setAttribute('aria-pressed', String(button.dataset.color === chosen));
-    };
-    for (const [name, text] of Object.entries(names)) {
-        const button = document.createElement('button');
-        button.type = 'button'; button.dataset.color = name; button.textContent = text;
-        button.addEventListener('click', () => set(name));
-        box.append(button);
-    }
-    document.body.append(box);
-    set(new URLSearchParams(location.search).get('color') || localStorage.getItem('ui-color') || 'white');
-}
-
 // The new look spreads from the button that chose it. A second choice starts from the look that is there.
 function installSpread() {
     if (!document.startViewTransition || still.matches) return;
@@ -287,7 +267,7 @@ function installSpread() {
     root.classList.add('can-spread');
     let passing = false, running;
     addEventListener('click', event => {
-        const button = event.target.closest?.('.themes .theme-choice, .color-pick button');
+        const button = event.target.closest?.('.themes .theme-choice');
         if (!button || passing || still.matches) return;
         event.stopImmediatePropagation();
         running?.skipTransition();
@@ -304,7 +284,6 @@ function installSpread() {
 
 export function installEffects() {
     installSpread();
-    installColorPick();
     installCarousel();
     document.querySelectorAll('.ui-fold').forEach(installPaper);
     installScene();
