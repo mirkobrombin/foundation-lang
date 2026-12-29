@@ -63,6 +63,7 @@ export const pages = {
   '/examples/': { description: 'Try small Foundation programs in the browser, read their source and play a 3D game of gravity golf.', kind: 'CollectionPage' },
   '/benchmark/': { description: 'Foundation benchmark results with source code, timings, and comparisons against other toolchains.' },
   '/snowfight/': { description: 'Happy holidays from Foundation. Play Snowfight, a first-person snowball game written in Foundation, then flip it over and read the code.' },
+  '/ui/': { description: 'Foundation UI is a package for making the windows and controls of an app. The same code makes a desktop program or a web page.' },
   '/strata/': { description: 'Strata is a toolkit for making 3D games by writing code in Foundation. The games run on Linux, Windows and in the browser. You can play one here.' },
   '/strata/start/': { description: 'Make your first 3D game with Strata: put it together in an editor in your browser, or write it in code for a web page or for Linux.', kind: 'TechArticle' },
   '/strata/made/': { description: 'Games to play and films to watch in your browser, most of them made with Strata, a toolkit for making 3D games by writing code.', kind: 'CollectionPage' },

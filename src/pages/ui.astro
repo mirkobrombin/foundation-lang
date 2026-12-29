@@ -1,0 +1,107 @@
+---
+import Document from '../layouts/Document.astro';
+import UiOrder from '../components/UiOrder.astro';
+import UiThemes from '../components/UiThemes.astro';
+---
+<Document title="Foundation UI, windows and controls for your app | Foundation Lang" path="/ui/" bodyClass="ui-body">
+<Fragment slot="head">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/ui/ui.css">
+</Fragment>
+<main class="ui-page ui-ground" data-theme="day">
+    <section class="ui-opening">
+        <div class="ui-words">
+            <h1>Foundation UI</h1>
+            <p>Foundation UI is a package for making the windows and the controls of an app. You write them in Foundation, and the same code makes a program for Linux, Windows or macOS, or a web page.</p>
+            <p>The order form here is made with it. Pick a theme and use it.</p>
+            <UiThemes />
+        </div>
+        <UiOrder />
+    </section>
+
+    <section class="ui-lab" id="lab" data-radius="10" data-height="72" data-pad="40" data-fill="accent">
+        <h2>Change a button right where you use it</h2>
+        <p>The values that decide how a button looks are called tokens. The theme sets them all, and you write only the ones you want different.</p>
+        <div class="bench">
+            <div class="plate"><button type="button" class="ui-button" id="specimen">Send</button></div>
+            <div class="controls">
+                <label for="lab-radius">Radius</label><input type="range" id="lab-radius" min="0" max="60" value="10">
+                <label for="lab-height">Height</label><input type="range" id="lab-height" min="44" max="120" value="72">
+                <label for="lab-pad">Pad</label><input type="range" id="lab-pad" min="16" max="90" value="40">
+                <span id="fill-label">Fill</span>
+                <div class="choices" role="group" aria-labelledby="fill-label">
+                    <button type="button" class="fill-choice choice" data-name="accent" aria-pressed="true">Accent</button>
+                    <button type="button" class="fill-choice choice" data-name="plain" aria-pressed="false">Plain</button>
+                    <button type="button" class="fill-choice choice" data-name="own" aria-pressed="false">Own color</button>
+                </div>
+            </div>
+        </div>
+        <pre tabindex="0"><code><b>Button</b> &#123;
+    Text = <i>"Send"</i>
+    Tokens = <b>ButtonTokens</b> &#123;
+        Fill = <mark id="code-fill">.Accent</mark>
+        Radius = .Some(<mark id="code-radius">10</mark>)
+        Height = <mark id="code-height">72</mark>
+        Pad = <mark id="code-pad">40</mark>
+    &#125;
+&#125;</code></pre>
+    </section>
+
+    <section class="ui-heir">
+        <div>
+            <h2>Make your own button from it</h2>
+            <p>A shop needs the same button in many places. So make a <code>BuyButton</code> once: it can do all that <code>Button</code> does, and it has styles of its own. Whoever uses it picks a style and doesn't think about colors.</p>
+            <div class="pair">
+                <figure><button type="button" class="ui-button" id="calm">Buy for $20</button><figcaption><code>Buy(20, .Calm)</code></figcaption></figure>
+                <figure><button type="button" class="ui-button" id="loud">Buy for $20</button><figcaption><code>Buy(20, .Loud)</code></figcaption></figure>
+            </div>
+        </div>
+        <pre tabindex="0"><code><u>enum</u> <b>BuyStyle</b> &#123;
+    Calm
+    Loud
+&#125;
+
+<u>fn</u> buyTokens(style <b>BuyStyle</b>) <b>ButtonTokens</b> &#123;
+    <u>match</u> style &#123;
+        Calm: <b>ButtonTokens</b> &#123; Height = 48 &#125;
+        Loud: <b>ButtonTokens</b> &#123;
+            Fill = .Own(0xFF7A3D)
+            Radius = .Some(32)
+            Height = 64
+            Pad = 32
+        &#125;
+    &#125;
+&#125;
+
+<u>struct</u> <b>BuyButton</b> <u>implements</u> <b>Component</b> &#123;
+    base <b>Button</b>
+    <u>delegate</u> base <u>as</u> <b>Component</b>
+&#125;</code></pre>
+    </section>
+
+    <section class="ui-web">
+        <div>
+            <h2>In a web page it becomes HTML and CSS</h2>
+            <p>With Vite, a button in Foundation becomes a real <code>&lt;button&gt;</code> and its tokens become CSS variables. So search engines and screen readers can read the page, and you can change it with your own CSS.</p>
+            <p>You can put one component in an app you already have in JavaScript. This is the HTML of the button you changed above.</p>
+        </div>
+        <pre tabindex="0"><code id="made">&lt;button class="ui-button"&gt;Send&lt;/button&gt;</code></pre>
+    </section>
+
+    <section class="ui-games">
+        <div class="strata-ui">
+            <button type="button">Continue</button>
+            <button type="button">Load game</button>
+            <button type="button">Leave</button>
+        </div>
+        <div>
+            <h2>Games have a look of their own</h2>
+            <p><a href="/strata/">Strata</a>, my toolkit for 3D games, has a package called Strata UI. It takes these components and gives them the blocks of Strata. For your game you start from there and change what you want, in the same way as above.</p>
+        </div>
+    </section>
+</main>
+<script>
+    import { InstallUI } from '../ui/ui.fn';
+    InstallUI();
+</script>
+</Document>
