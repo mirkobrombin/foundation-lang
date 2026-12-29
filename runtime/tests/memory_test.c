@@ -2,10 +2,15 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if !defined(_WIN32)
 #include <pthread.h>
+#include <unistd.h>
+#endif
+#if defined(__linux__)
+#include <malloc.h>
 #endif
 
 #define REQUIRE(condition) \
@@ -73,6 +78,80 @@ static int large_blocks(void) {
     for (size_t index = 0; index < 16; ++index) {
         foundation_runtime_memory_release(blocks[index], size + index * 24);
     }
+    return 0;
+}
+#endif
+
+#if defined(__linux__)
+/* Whether the system knows that a whole block wants huge pages: 1, 0, or -1 if it does not tell.
+   A block in two ranges of memory does not count, because it could not move. */
+static int huge_pages(void *block) {
+    const uintptr_t place = (uintptr_t)block, last = place + malloc_usable_size(block) - 1;
+    if (access("/sys/kernel/mm/transparent_hugepage/enabled", F_OK) != 0) return -1;
+    FILE *maps = fopen("/proc/self/smaps", "r");
+    if (maps == NULL) return -1;
+    char line[4096];
+    int inside = 0, found = -1;
+    while (found < 0 && fgets(line, sizeof(line), maps) != NULL) {
+        unsigned long long start, end;
+        if (sscanf(line, "%llx-%llx ", &start, &end) == 2) {
+            inside = place >= start && place < end;
+            if (inside && last >= end) found = 0;
+        } else if (inside && strncmp(line, "VmFlags:", 8) == 0) {
+            found = strstr(line, " hg") != NULL;
+        }
+    }
+    fclose(maps);
+    return found;
+}
+
+/* Blocks of many megabytes ask for huge pages, also when they grow, and zeroed ones up to a
+   limit. */
+static int huge_blocks(void) {
+    const size_t size = (size_t)64 << 20, small = (size_t)1 << 20, table = (size_t)512 << 20;
+    const uint64_t zero = 0;
+    /* The C library can ask for huge pages itself. */
+    const int asks = getenv("GLIBC_TUNABLES") != NULL;
+#if defined(__GLIBC__)
+    /* After the release of a large block, the next ones could come from the heap. */
+    (void)mallopt(M_MMAP_THRESHOLD, 1 << 20);
+#endif
+    unsigned char *block = foundation_runtime_memory_allocate(small);
+    REQUIRE(block != NULL && (asks || huge_pages(block) != 1));
+    memset(block, 0x5a, small);
+    block = foundation_runtime_memory_resize(block, small, size);
+    REQUIRE(block != NULL && (uintptr_t)block % 64 == 0 && huge_pages(block) != 0);
+    REQUIRE(block[0] == 0x5a && block[small - 1] == 0x5a);
+    block[size - 1] = 0xa5;
+    block = foundation_runtime_memory_resize(block, size, size * 2);
+    REQUIRE(block != NULL && huge_pages(block) != 0);
+    REQUIRE(block[0] == 0x5a && block[small - 1] == 0x5a && block[size - 1] == 0xa5);
+    foundation_runtime_memory_release(block, size * 2);
+    block = foundation_runtime_memory_allocate(size);
+    REQUIRE(block != NULL && huge_pages(block) != 0);
+    foundation_runtime_memory_release(block, size);
+    /* The rooms of a list with elements of 16 bytes, which end just before a page does. */
+    for (size_t room = ((size_t)4 << 20) - 64; room < size / 4; room = room * 2 + 64) {
+        const size_t next = room * 2 + 64;
+        block = foundation_runtime_memory_allocate(next);
+        REQUIRE(block != NULL && huge_pages(block) != 0);
+        block = foundation_runtime_memory_resize(block, next, next * 2 + 64);
+        REQUIRE(block != NULL && huge_pages(block) != 0);
+        foundation_runtime_memory_release(block, next * 2 + 64);
+        block = foundation_runtime_memory_fill(&zero, sizeof(zero), (next + 48) / sizeof(zero));
+        REQUIRE(block != NULL && huge_pages(block) != 0);
+        foundation_runtime_memory_release(block, next + 48);
+    }
+    block = foundation_runtime_memory_fill(&zero, sizeof(zero), size / sizeof(zero));
+    REQUIRE(block != NULL && huge_pages(block) != 0);
+    for (size_t index = 0; index < size; index += 4096) REQUIRE(block[index] == 0);
+    REQUIRE(block[size - 1] == 0);
+    foundation_runtime_memory_release(block, size);
+    block = foundation_runtime_memory_fill(&zero, sizeof(zero), table / sizeof(zero));
+    /* A system may refuse so much. */
+    if (block == NULL) return 0;
+    REQUIRE((asks || huge_pages(block) != 1) && block[table / 2] == 0);
+    foundation_runtime_memory_release(block, table);
     return 0;
 }
 #endif
@@ -165,6 +244,7 @@ int main(int argc, char **argv) {
     REQUIRE(take_and_give() == 0);
 #if defined(__linux__)
     REQUIRE(large_blocks() == 0);
+    REQUIRE(huge_blocks() == 0);
 #endif
 #if !defined(_WIN32)
     REQUIRE(cross_threads() == 0);

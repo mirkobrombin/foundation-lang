@@ -51,6 +51,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__linux__)
+#include <errno.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 #if defined(__GLIBC__)
 #if __GLIBC_PREREQ(2, 34)
 #include <dlfcn.h>
@@ -1087,15 +1093,51 @@ static bool fdn_record_deallocation(void) {
 }
 
 #if !defined(FOUNDATION_FREESTANDING)
-enum { FDN_CACHE_LINE = 64, FDN_LARGE_BLOCK = 4096 };
+enum { FDN_CACHE_LINE = 64, FDN_LARGE_BLOCK = 4096, FDN_HUGE_BLOCK = 4194304,
+       FDN_PAGE_STEP = 65536 };
+
+/* The size to ask the C library for. A large block of whole pages has a part of itself on the last
+   page of its mapping, whatever the library adds in front of it. The step holds whole pages of
+   every size. A sanitizer needs the exact end. */
+static size_t fdn_block_room(size_t size) {
+#if defined(__linux__) && !defined(FDN_MEMORY_SANITIZED)
+    if (size >= FDN_HUGE_BLOCK && size <= SIZE_MAX - FDN_PAGE_STEP) {
+        return (size + FDN_PAGE_STEP - 1) / FDN_PAGE_STEP * FDN_PAGE_STEP;
+    }
+#endif
+    return size;
+}
+
+/* Many systems hand out huge pages only on request. A new block then costs one fault for each 2 MB
+   instead of one for each 4 KB. A system without them refuses, and nothing changes. The request
+   covers every page with a part of the block: a mapping with two kinds of pages cannot move, and
+   realloc would copy it.
+   The price is that a large block of which a program uses few places takes more memory and time. */
+static void *fdn_block_advise(void *value, size_t size) {
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    if (value != NULL && size >= FDN_HUGE_BLOCK) {
+        const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+        const uintptr_t start = (uintptr_t)value / page * page;
+        const uintptr_t end = ((uintptr_t)value + size + page - 1) / page * page;
+        const int error = errno;
+        (void)madvise((void *)start, end - start, MADV_HUGEPAGE);
+        errno = error;
+    }
+#else
+    (void)size;
+#endif
+    return value;
+}
 
 /* malloc starts a large block 16 bytes into a line, and then half of the vectors in it lie on two
    lines. free takes both kinds of blocks. */
 static void *fdn_block_alloc(size_t size) {
+    size = fdn_block_room(size);
 #if defined(__linux__)
     if (size >= FDN_LARGE_BLOCK) {
         void *value;
-        return posix_memalign(&value, FDN_CACHE_LINE, size) == 0 ? value : NULL;
+        if (posix_memalign(&value, FDN_CACHE_LINE, size) != 0) return NULL;
+        return fdn_block_advise(value, size);
     }
 #endif
     return malloc(size == 0 ? 1 : size);
@@ -1103,7 +1145,9 @@ static void *fdn_block_alloc(size_t size) {
 
 /* realloc keeps the place in the line only while the block stays where it is. The way of the small
    blocks has no use for what this keeps on the stack. */
-FDN_COLD_PATH static void *fdn_block_resize(void *value, size_t size) {
+FDN_COLD_PATH static void *fdn_block_resize(void *value, size_t previous, size_t size) {
+    const bool same = fdn_block_room(previous) == fdn_block_room(size);
+    size = fdn_block_room(size);
     void *moved = realloc(value, size);
 #if defined(__linux__)
     if (moved != NULL && size >= FDN_LARGE_BLOCK && (uintptr_t)moved % FDN_CACHE_LINE != 0) {
@@ -1115,7 +1159,8 @@ FDN_COLD_PATH static void *fdn_block_resize(void *value, size_t size) {
         }
     }
 #endif
-    return moved;
+    /* The pages of a block that stays as large have asked already. */
+    return same ? moved : fdn_block_advise(moved, size);
 }
 #endif
 
@@ -1759,7 +1804,7 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
     }
 #if !defined(FOUNDATION_FREESTANDING)
     if (previous > FDN_MEMORY_LARGEST && size > FDN_MEMORY_LARGEST) {
-        return fdn_block_resize(value, size);
+        return fdn_block_resize(value, previous, size);
     }
 #endif
 #if defined(FDN_MEMORY_THREAD_CACHE)
@@ -1777,7 +1822,7 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
 
 /* The system hands out new pages with zeros in them. Blocks from this size on often consist of
    such pages, and copies of this size stay in the closest cache. */
-enum { FDN_ZEROED_BLOCK = 65536, FDN_FILL_STEP = 16384 };
+enum { FDN_ZEROED_BLOCK = 65536, FDN_FILL_STEP = 16384, FDN_HUGE_ZEROED_BLOCK = 268435456 };
 
 /* The reads are volatile because bytes between two fields hold no value. */
 static bool fdn_memory_zero(const void *value, size_t size) {
@@ -1794,7 +1839,10 @@ void *foundation_runtime_memory_fill(const void *value, size_t size, size_t coun
     const bool zero = fdn_memory_zero(value, size);
 #if !defined(FOUNDATION_FREESTANDING)
     if (zero && length >= FDN_ZEROED_BLOCK) {
-        void *zeroed = calloc(1, length);
+        const size_t room = fdn_block_room(length);
+        void *zeroed = calloc(1, room);
+        /* Programs may use few places of a large table, and huge pages would fill it whole. */
+        if (length <= FDN_HUGE_ZEROED_BLOCK) (void)fdn_block_advise(zeroed, room);
         return zeroed != NULL && fdn_record_allocation() ? zeroed : NULL;
     }
 #endif
