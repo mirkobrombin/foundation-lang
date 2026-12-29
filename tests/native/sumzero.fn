@@ -1,0 +1,26 @@
+// Sums with a zero that is known only after the bodies are in place, with and without checks.
+extern c fn absolute(value i32) i32 as abs
+
+fn above(value usize, more usize) usize { value + more }
+
+fn below(value usize, less usize) usize { value - less }
+
+fn signedAbove(value i64, more i64) i64 { value + more }
+
+fn signedBelow(value i64, less i64) i64 { value - less }
+
+fn wrapped(value u64, more u64) u64 { (value & 255) + more }
+
+fn main() i32 {
+    const one = absolute(-1)
+    const small usize = if one == 1 { 0 } else { 5 }
+    const large usize = if one == 1 { 18446744073709551615 } else { 5 }
+    const lowest i64 = if one == 1 { -9223372036854775807 - 1 } else { 5 }
+    const highest i64 = if one == 1 { 9223372036854775807 } else { 5 }
+    if above(large, 0) != large || below(small, 0) != small return 1
+    if above(small, 0) != small || below(large, 0) != large return 2
+    if signedAbove(lowest, 0) != lowest || signedBelow(lowest, 0) != lowest return 3
+    if signedAbove(highest, 0) != highest || signedBelow(highest, 0) != highest return 4
+    if wrapped(511, 0) != 255 return 5
+    0
+}
