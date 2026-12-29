@@ -115,7 +115,28 @@ fn jsEditReference(
         Index(value): {
             const base = jsExpression(&state, &program, &function, value.base)
             const position = jsExpression(&state, &program, &function, value.index)
+            if jsIndexFirst(&function, value) {
+                const held = jsNextTemporary(&state)
+                const reference = "fdnPointerItem(" + base + ", " + held + ")"
+                state.usesMemory = true
+                return "(" + held + " = " + position + ", " + reference + ")"
+            }
+            var list = cExpressionTypeAt(&function, value.base)
+            list = jsValueType(&list)
+            if list.kind == .Slice {
+                state.usesMemory = true
+                return "fdnPointerItem(" + base + ", " + position + ")"
+            }
             "fdnIndexRef(" + base + ", " + position + ")"
+        }
+        Unary(value): {
+            if match value.operation { Sequence: true _: false } {
+                return "({ value: " + jsExpression(&state, &program, &function, id) + " })"
+            }
+            if !cUnaryDereference(value.operation) {
+                return jsFail(&state, "unsupported editing borrow", span)
+            }
+            jsExpression(&state, &program, &function, value.operand)
         }
         _: jsFail(&state, "unsupported editing borrow", span)
     }

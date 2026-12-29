@@ -120,6 +120,12 @@ try {
             'for-sequences', 'for-iterators', 'shift-operators', 'nested-call-temporary', 'option-let-else',
             'enum-equality', 'edit-scalar-read', 'collection-at', 'else-fallback', 'channel-else-fallback',
             'numeric-literal-context', 'shared-owner',
+            'aggregate-call-temporary', 'array', 'array-limits', 'call-words-floats',
+            'compound-self', 'counted-loops', 'errors', 'float-loops', 'float-operands',
+            'float-pairs', 'frame-calls', 'index-opens-late', 'known-choices', 'loan-choice',
+            'loop-stack-slots', 'map', 'paired-rounds', 'process-command-line',
+            'raw-pointer-field', 'shared-values', 'text-builder-format', 'text-lengths',
+            'text-parts', 'text-path', 'wide-loops', 'word-loops',
         ].map(name => [
             name,
             readFileSync(new URL('../cases/accept/' + name + '.out', import.meta.url), 'utf8').trimEnd().split('\n'),
@@ -137,7 +143,7 @@ try {
         const captured = [];
         try {
             console.log = value => captured.push(String(value));
-            assert.equal(await fixture.main(), 0, name);
+            assert.equal(await fixture.main([]), 0, name);
         } finally {
             console.log = log;
         }
@@ -170,6 +176,39 @@ try {
     assert.deepEqual(Adjust(3, 5), { tag: 'Ok', value: 8 });
     assert.deepEqual(Adjust(3, -1), { tag: 'Err', value: 'extra' });
     assert.throws(() => Adjust(0, 1), /Invalid Foundation enum tag/);
+
+    const listsOutput = join(work, 'lists.mjs');
+    const listsTypes = join(work, 'lists.d.mts');
+    const listsResult = emit('lists', listsOutput, '--declarations', listsTypes);
+    assert.equal(listsResult.status, 0, listsResult.stderr || String(listsResult.error));
+    assert.match(readFileSync(listsTypes, 'utf8'),
+        /function CountWords\(v\d+: ReadonlyArray<string>\): ReadonlyArray<\{ "Name": string; "Count": number; \}>;/);
+    const lists = await import(pathToFileURL(listsOutput));
+    assert.deepEqual(lists.Sorted([5, -3, 9, 0]), [-3, 0, 5, 9]);
+    assert.deepEqual(lists.Sorted(Array.from({ length: 200 }, (_, i) => (i * 73) % 200)),
+        Array.from({ length: 200 }, (_, i) => i));
+    assert.deepEqual(lists.Sorted([]), []);
+    assert.throws(() => lists.Sorted([1.5]), RangeError);
+    assert.throws(() => lists.Sorted('text'), /Expected a Foundation list/);
+    assert.deepEqual(lists.CountWords(['to', 'be', 'or', 'not', 'to', 'be']), [
+        { Name: 'to', Count: 2 }, { Name: 'be', Count: 2 }, { Name: 'or', Count: 1 }, { Name: 'not', Count: 1 },
+    ]);
+    const many = lists.CountWords(Array.from({ length: 5000 }, (_, i) => 'w' + (i % 1250)));
+    assert.equal(many.length, 1250);
+    assert.ok(many.every(({ Name, Count }, i) => Name === 'w' + i && Count === 4));
+    assert.equal(lists.Total([0.1, 0.2, 2.345]), '2.65');
+    assert.deepEqual(lists.Longest(['a', 'été', 'four']), { tag: 'Some', value: 'été' });
+    assert.deepEqual(lists.Longest([]), { tag: 'None' });
+    assert.deepEqual(lists.Half('0.3'), { tag: 'Ok', value: '0.15' });
+    assert.deepEqual(lists.Half('4x'), { tag: 'Err', value: 'not a number: 4x' });
+    lines.length = 0;
+    try {
+        console.log = value => lines.push(value);
+        assert.equal(lists.Greet('Mia'), 'cat Mia!');
+        assert.deepEqual(lines, ['bye Mia']);
+    } finally {
+        console.log = log;
+    }
 
     const rejectedOutput = join(work, 'unsupported.mjs');
     const rejected = emit('unsupported', rejectedOutput);
@@ -247,17 +286,17 @@ try {
     assert.equal(isolated, 1);
     assert.equal(await locals.Bump(), 3);
 
-    const listsOutput = join(work, 'constant-lists.mjs');
-    const listsResult = emit('constant-lists', listsOutput);
-    assert.equal(listsResult.status, 0, listsResult.stderr || String(listsResult.error));
-    assert.equal(readFileSync(listsOutput, 'utf8').match(/^const fdnList\d+ = Object\.freeze/gm).length, 3);
-    const lists = await import(pathToFileURL(listsOutput));
-    assert.equal(lists.Changed(), 'Gennaio January');
-    assert.equal(lists.Changed(), 'Gennaio January');
-    assert.equal(lists.Code('euro'), 8364);
-    assert.equal(lists.Code('lt'), 0);
-    assert.equal(lists.Size(2n), 3n);
-    assert.throws(() => lists.Size(3n), RangeError);
+    const constantsOutput = join(work, 'constant-lists.mjs');
+    const constantsResult = emit('constant-lists', constantsOutput);
+    assert.equal(constantsResult.status, 0, constantsResult.stderr || String(constantsResult.error));
+    assert.equal(readFileSync(constantsOutput, 'utf8').match(/^const fdnList\d+ = Object\.freeze/gm).length, 3);
+    const constants = await import(pathToFileURL(constantsOutput));
+    assert.equal(constants.Changed(), 'Gennaio January');
+    assert.equal(constants.Changed(), 'Gennaio January');
+    assert.equal(constants.Code('euro'), 8364);
+    assert.equal(constants.Code('lt'), 0);
+    assert.equal(constants.Size(2n), 3n);
+    assert.throws(() => constants.Size(3n), RangeError);
 } finally {
     rmSync(work, { recursive: true, force: true });
 }

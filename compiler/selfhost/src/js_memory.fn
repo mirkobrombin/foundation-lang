@@ -1,0 +1,220 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+// The function that works on memory like the native one with this symbol.
+fn jsMemoryNative(symbol String) String {
+    if symbol == "foundation_runtime_memory_allocate" return "fdnMemoryAllocate"
+    if symbol == "foundation_runtime_memory_resize" return "fdnMemoryResize"
+    if symbol == "foundation_runtime_memory_fill" return "fdnMemoryFill"
+    if symbol == "foundation_runtime_memory_release" return "fdnMemoryRelease"
+    if symbol == "foundation_runtime_hash_seed" return "fdnHashSeed"
+    if symbol == "foundation_runtime_hash_text" return "fdnHashText"
+    if symbol == "foundation_runtime_text_word" return "fdnTextWord"
+    if symbol == "foundation_runtime_hash_word" return "fdnHashWord"
+    if symbol == "foundation_runtime_hash_number" return "fdnHashWord"
+    if symbol == "foundation_runtime_same_bytes" return "fdnSameBytes"
+    ""
+}
+
+fn jsMemoryRuntime() String {
+    "// A place among the cells of a block, of an array or of the fields of a struct. A cell\n" +
+        "// holds one value of any type, so the library counts memory in values and not in bytes.\n" +
+        "class FdnPointer {\n" +
+        "    constructor(cells, at) { this.cells = cells; this.at = at; }\n" +
+        "    get value() { return this.cells[this.at]; }\n" +
+        "    set value(next) { this.cells[this.at] = next; }\n" +
+        "}\n" +
+        "// Values in order that belong to a block. The length counts one more, as an array does\n" +
+        "// with the layout in its first place.\n" +
+        "class FdnSlice {\n" +
+        "    constructor(pointer, count) { this.pointer = pointer; this.length = Number(count) + 1; }\n" +
+        "}\n" +
+        "function fdnSequence(owner, items, count) { return new FdnSlice(owner[items], owner[count]); }\n" +
+        "function fdnItem(list, index) {\n" +
+        "    const at = fdnIndex(list, index);\n" +
+        "    if (list instanceof FdnSlice) return list.pointer.cells[list.pointer.at + at - 1];\n" +
+        "    return list[at];\n" +
+        "}\n" +
+        "function fdnPointerItem(list, index) {\n" +
+        "    const at = fdnIndex(list, index);\n" +
+        "    if (list instanceof FdnSlice) return new FdnPointer(list.pointer.cells, list.pointer.at + at - 1);\n" +
+        "    return new FdnPointer(list, at);\n" +
+        "}\n" +
+        "function fdnListPointer(list) { return list instanceof FdnSlice ? list.pointer : new FdnPointer(list, 1); }\n" +
+        "function fdnOffset(pointer, count) {\n" +
+        "    const steps = Number(count);\n" +
+        "    if (steps === 0) return pointer;\n" +
+        "    if (!(pointer instanceof FdnPointer)) throw new RangeError('Foundation pointer out of bounds');\n" +
+        "    return new FdnPointer(pointer.cells, pointer.at + steps);\n" +
+        "}\n" +
+        "function fdnSamePointer(left, right) {\n" +
+        "    if (left === right) return true;\n" +
+        "    return left instanceof FdnPointer && right instanceof FdnPointer &&\n" +
+        "        left.cells === right.cells && left.at === right.at;\n" +
+        "}\n" +
+        "function fdnIsNull(pointer) { return pointer === null; }\n" +
+        "function fdnMoveInto(pointer, value) { pointer.value = value; }\n" +
+        "function fdnMoveFrom(pointer) {\n" +
+        "    const value = pointer.value;\n" +
+        "    pointer.value = undefined;\n" +
+        "    return value;\n" +
+        "}\n" +
+        "function fdnCopyMemory(to, from, count) {\n" +
+        "    for (let i = 0; i < count; ++i) to.cells[to.at + i] = from.cells[from.at + i];\n" +
+        "}\n" +
+        "function fdnSetMemory(pointer, value, count) {\n" +
+        "    if (value != 0) throw new Error('Foundation memory is only set to zero');\n" +
+        "    for (let i = 0; i < count; ++i) pointer.cells[pointer.at + i] = undefined;\n" +
+        "}\n" +
+        "function fdnMemoryAllocate(size) { return new FdnPointer([], 0); }\n" +
+        "function fdnMemoryResize(block, previous, size) {\n" +
+        "    if (block === null) return new FdnPointer([], 0);\n" +
+        "    if (size < previous) block.cells.length = block.at + Number(size);\n" +
+        "    return block;\n" +
+        "}\n" +
+        "function fdnMemoryFill(value, size, count) {\n" +
+        "    const cells = [];\n" +
+        "    for (let i = 0; i < count; ++i) {\n" +
+        "        cells.push(Array.isArray(value.value) ? fdnClone(value.value) : value.value);\n" +
+        "    }\n" +
+        "    return new FdnPointer(cells, 0);\n" +
+        "}\n" +
+        "function fdnMemoryRelease(block, size) { if (block !== null) block.cells.length = 0; }\n" +
+        "function fdnHashSeed(first, second) {\n" +
+        "    const words = globalThis.crypto.getRandomValues(new BigUint64Array(2));\n" +
+        "    first.value = words[0];\n" +
+        "    second.value = words[1];\n" +
+        "}\n" +
+        "function fdnHashFinish(first, second) {\n" +
+        "    first = Math.imul(first ^ (first >>> 16), 0x85ebca6b) ^ Math.imul(second ^ (second >>> 13), 0xc2b2ae35);\n" +
+        "    second = Math.imul(second ^ (second >>> 16), 0x85ebca6b) ^ Math.imul(first ^ (first >>> 13), 0xc2b2ae35);\n" +
+        "    return (BigInt((first ^ (first >>> 16)) >>> 0) << 32n) | BigInt(second >>> 0);\n" +
+        "}\n" +
+        "function fdnHashText(value, first, second) {\n" +
+        "    let high = Number(first & 0xffffffffn) ^ value.length, low = Number(second & 0xffffffffn);\n" +
+        "    for (let i = 0; i < value.length; ++i) {\n" +
+        "        const unit = value.charCodeAt(i);\n" +
+        "        high = Math.imul(high ^ unit, 0x9e3779b1);\n" +
+        "        low = Math.imul(low ^ unit, 0x5f356495);\n" +
+        "    }\n" +
+        "    return fdnHashFinish(high, low);\n" +
+        "}\n" +
+        "function fdnHashWord(value, first, second) {\n" +
+        "    const hidden = BigInt.asUintN(64, value) ^ first;\n" +
+        "    const product = hidden * second;\n" +
+        "    return BigInt.asUintN(64, product) ^ (product >> 64n);\n" +
+        "}\n" +
+        "function fdnTextWord(value) { return 0xffffffffffffffffn; }\n" +
+        "function fdnSameBytes(bytes, byte) {\n" +
+        "    const wanted = Number(byte);\n" +
+        "    let mask = 0;\n" +
+        "    for (let i = 0; i < 16; ++i) {\n" +
+        "        if ((bytes.cells[bytes.at + i] ?? 0) === wanted) mask |= 1 << i;\n" +
+        "    }\n" +
+        "    return BigInt(mask);\n" +
+        "}\n"
+}
+
+// The library is written so that a value can take one cell. Other code can depend on bytes.
+fn jsCellMemory(&function firFunction) bool {
+    text.StartsWith(function.packageName, "std.")
+}
+
+fn jsPointer(&value semanticType) bool {
+    value.kind == .Raw || value.kind == .RawConst
+}
+
+fn jsMemoryCall(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    span sourceSpan
+) String {
+    state.usesMemory = true
+    state.usesStorage = true
+    var callee = ""
+    match call.kind {
+        Null: { return "null" }
+        NeedsDrop: {
+            var target = semanticTypeArenaAt(&call.typeArguments, 0)
+            return applicationJSONBool(cTypeRequiresDrop(&program, &target))
+        }
+        AddressOf: { return jsAddress(&state, &program, &function, goU64At(&call.arguments, 0)) }
+        IsNull: { callee = "fdnIsNull" }
+        MoveInto: { callee = "fdnMoveInto" }
+        MoveFrom: { callee = "fdnMoveFrom" }
+        _: {
+            if !jsCellMemory(&function) {
+                return jsFail(&state, "unsupported call " + goCallKindName(call.kind), span)
+            }
+            match call.kind {
+                SizeOf: { return "1n" }
+                PointerCast: {}
+                CopyMemory: { callee = "fdnCopyMemory" }
+                SetMemory: { callee = "fdnSetMemory" }
+                _: { return jsFail(&state, "unsupported call " + goCallKindName(call.kind), span) }
+            }
+        }
+    }
+    jsInvoke(&state, &program, &function, &call, callee, "", false)
+}
+
+// The address of a place that keeps its value where it is.
+fn jsAddress(&state jsEmitter, &program firProgram, &function firFunction, id u64) String {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    match value {
+        Local(value): jsLocalReference(&function, value.local)
+        Read(value): jsLocalReference(&function, value.local)
+        Ownership(value): jsAddress(&state, &program, &function, value.operand)
+        Field(value): {
+            const base = jsExpression(&state, &program, &function, value.base)
+            "new FdnPointer(" + base + ", " + format.U64(value.field + 1) + ")"
+        }
+        Index(value): {
+            const base = jsExpression(&state, &program, &function, value.base)
+            const position = jsExpression(&state, &program, &function, value.index)
+            "fdnPointerItem(" + base + ", " + position + ")"
+        }
+        Unary(value): {
+            if !cUnaryDereference(value.operation) {
+                return jsFail(&state, "unsupported address", span)
+            }
+            jsExpression(&state, &program, &function, value.operand)
+        }
+        _: jsFail(&state, "unsupported address", span)
+    }
+}
+
+// What a cell gives before a value was written there, as memory that is set to zero does.
+fn jsCellValue(&kind semanticType, access String) String {
+    if jsPointer(&kind) return "(" + access + " ?? null)"
+    if kind.kind == .Bool return "(" + access + " ?? false)"
+    if !isSemanticNumeric(&kind) return text.Copy(access)
+    "(" + access + " ?? " + ("0n" if jsWideInteger(&kind) else "0") + ")"
+}
+
+// Arithmetic and comparisons of pointers, and nothing for other values.
+fn jsPointerArithmetic(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    value firBinaryExpression,
+    span sourceSpan
+) Option<String> {
+    var type = cExpressionTypeAt(&function, value.left)
+    if !jsPointer(&type) return .None
+    state.usesMemory = true
+    const left = jsExpression(&state, &program, &function, value.left)
+    const right = jsExpression(&state, &program, &function, value.right)
+    .Some(match value.operation {
+        Add: "fdnOffset(" + left + ", " + right + ")"
+        Subtract: "fdnOffset(" + left + ", -" + right + ")"
+        Equal: "fdnSamePointer(" + left + ", " + right + ")"
+        NotEqual: "(!fdnSamePointer(" + left + ", " + right + "))"
+        _: jsFail(&state, "unsupported pointer operator", span)
+    })
+}

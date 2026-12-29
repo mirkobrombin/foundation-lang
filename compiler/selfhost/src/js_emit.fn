@@ -31,6 +31,9 @@ struct jsEmitter {
     callCleanups own arena<String>
     inCallArguments bool = false
     usesStorage bool = false
+    usesNumbers bool = false
+    usesTexts bool = false
+    usesMemory bool = false
     browser bool = false
     hostAggregates bool = false
     sourceMap bool
@@ -93,7 +96,7 @@ fn jsTypeScriptType(&value semanticType) String {
 fn jsValueSupported(&value semanticType) bool {
     var selected = jsValueType(&value)
     jsScalarType(&selected) || jsAggregate(&selected) ||
-        selected.kind == .Slice || selected.kind == .Function ||
+        selected.kind == .Slice || jsPointer(&selected) || selected.kind == .Function ||
         selected.kind == .ContractValue || jsResource(&selected)
 }
 
@@ -259,7 +262,40 @@ fn jsArithmetic(
     jsFloatValue(&kind, "(" + left + " " + symbol + " " + right + ")")
 }
 
+// The part of the output that stands for a native function of the library.
+fn jsNativeFunction(&state jsEmitter, symbol String) String {
+    const number = jsNumberNative(symbol)
+    if number != "" {
+        state.usesNumbers = true
+        return number
+    }
+    const words = jsTextNative(symbol)
+    if words != "" {
+        state.usesTexts = true
+        return words
+    }
+    const memory = jsMemoryNative(symbol)
+    if memory != "" { state.usesMemory = true }
+    memory
+}
+
 fn jsLibraryFunction(&state jsEmitter, &value firFunction) String {
+    if text.StartsWith(value.packageName, "std.") {
+        match copyFirStringOption(value.cSymbol) {
+            None: {}
+            Some(symbol): {
+                const native = jsNativeFunction(&state, symbol)
+                if native != "" return native
+            }
+        }
+    }
+    if value.packageName == "std.math" {
+        const name = metadataShortName(value.name)
+        if name == "Bits" || name == "FromBits" {
+            state.usesNumbers = true
+            return "fdnFloatBits" if name == "Bits" else "fdnFloatFromBits"
+        }
+    }
     if value.packageName == "std.shared" {
         match sharedRuntimeOperation(value) {
             None: {}
@@ -405,7 +441,7 @@ fn jsCall(
                 passesContext = true
             }
         }
-        _: { return jsFail(&state, "unsupported call " + goCallKindName(value.kind), span) }
+        _: { return jsMemoryCall(&state, &program, &function, &value, span) }
     }
     const waits = match value.kind {
         Function: firBoolAt(&state.suspends, value.function)
@@ -503,7 +539,17 @@ fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id
             format.U64(value.field + 1), false, &kind)
         Index(value): {
             const index = jsExpression(&state, &program, &function, value.index)
+            if jsIndexFirst(&function, value) {
+                const held = jsNextTemporary(&state)
+                const found = jsProjection(
+                    &state, &program, &function, value.base, held, true, &kind)
+                return "(" + held + " = " + index + ", " + found + ")"
+            }
             jsProjection(&state, &program, &function, value.base, index, true, &kind)
+        }
+        RawPointer(value): {
+            state.usesMemory = true
+            "fdnListPointer(" + jsExpression(&state, &program, &function, value.base) + ")"
         }
         ReplaceValue(value): jsReplace(&state, &program, &function, value)
         EnumValue(value): {
@@ -525,6 +571,10 @@ fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id
                 const rightTag = jsProjection(&state, &program, &function, value.right, "1", false, &kind)
                 return jsArithmetic(&kind, value.operation, leftTag, rightTag)
             }
+            match jsPointerArithmetic(&state, &program, &function, value, span) {
+                Some(result): { return result }
+                None: {}
+            }
             const left = jsExpression(&state, &program, &function, value.left)
             const right = jsExpression(&state, &program, &function, value.right)
             jsArithmetic(&kind, value.operation, left, right)
@@ -540,7 +590,15 @@ fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id
                     "fdnChecked(" + applicationJSONString(kind.kind.Name()) +
                         ", -(" + operand + "))"
                 }
-                _: jsFail(&state, "unsupported unary operator", span)
+                Dereference: {
+                    state.usesMemory = true
+                    jsCellValue(&kind, "(" + operand + ").value")
+                }
+                Sequence: {
+                    state.usesMemory = true
+                    "fdnSequence(" + operand + ", " + format.U64(value.items + 1) + ", " +
+                        format.U64(value.count + 1) + ")"
+                }
             }
         }
         Ownership(value): {
@@ -548,7 +606,13 @@ fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id
                 View: {
                     var type = cExpressionTypeAt(&function, value.operand)
                     if !firIsPlaceExpression(&function, value.operand) && jsDropsValue(&program, &type) {
-                        return jsFail(&state, "temporary borrow requires a call argument", span)
+                        if !state.inCallArguments {
+                            return jsFail(&state, "temporary borrow requires a call argument", span)
+                        }
+                        const lent = jsExpression(&state, &program, &function, value.operand)
+                        const temporary = jsNextTemporary(&state)
+                        discard state.callCleanups.add(text.Copy(temporary))
+                        return "(" + temporary + " = " + lent + ")"
                     }
                     jsExpression(&state, &program, &function, value.operand)
                 }
@@ -689,6 +753,7 @@ fn jsStatement(
             jsWrite(&state, indent + "}\n")
         }
         ScopedBlock(body): jsBlock(&state, &program, &function, body, depth, false)
+        UnsafeValue(value): jsBlock(&state, &program, &function, value.body, depth, false)
         ForValue(value): jsFor(&state, &program, &function, $value, depth)
         SelectValue(value): {
             var selection = value
@@ -917,7 +982,7 @@ fn runCompilerEmitJS(input String, outputPath String, options jsOutputOptions) i
     }
     jsRenderConstantLists(&state, &compiled.program)
     const jsEmitter { output imports declarations found root reachable layouts lists contracts contractTables contractViews contractViewTables suspends inAsync hasRetry inTask inlineDepth escapedReturn escapedLoop loopInlineDepth concurrent temporaries callCleanups inCallArguments usesStorage
-        browser hostAggregates sourceMap repl mappings line } = state
+        usesNumbers usesTexts usesMemory browser hostAggregates sourceMap repl mappings line } = state
     discard reachable
     discard lists
     discard contracts
@@ -932,7 +997,7 @@ fn runCompilerEmitJS(input String, outputPath String, options jsOutputOptions) i
     discard temporaries
     discard callCleanups
     discard inCallArguments
-    const hasStorage = usesStorage || concurrent || layouts.len() != 0
+    const hasStorage = usesStorage || usesMemory || concurrent || layouts.len() != 0
     discard layouts
     discard root
     discard sourceMap
@@ -953,7 +1018,10 @@ fn runCompilerEmitJS(input String, outputPath String, options jsOutputOptions) i
     const retry = jsRetryRuntime() if hasRetry else ""
     const tasks = jsTaskRuntime() if concurrent else ""
     const boundary = jsBoundaryRuntime() if hostAggregates else ""
-    const prelude = goFinish(&hostImports) + browserImport + jsRuntime() + storage + retry + tasks + boundary +
+    const numbers = jsNumberRuntime() if usesNumbers else ""
+    const texts = jsTextRuntime() if usesTexts else ""
+    const memory = jsMemoryRuntime() if usesMemory else ""
+    const prelude = goFinish(&hostImports) + browserImport + jsRuntime() + numbers + texts + memory + storage + retry + tasks + boundary +
         goFinish(&tables) + goFinish(&views)
     var suffix = ""
     if options.sourceMap {

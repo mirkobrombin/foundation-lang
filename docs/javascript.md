@@ -121,6 +121,22 @@ JavaScript arrays, and enum values as objects with a `tag` and an optional
 `value`. For example, `Result<i32, String>` maps to
 `{ tag: "Ok"; value: number } | { tag: "Err"; value: string }`.
 
+A list crosses as a JavaScript array: a `[T]` parameter, and a `std.array`
+array as a parameter or a result.
+
+```foundation
+fn Sorted(values [i32]) array.Array<i32> {
+    var result = array.New<i32>()
+    for value in values { result.Push(value) }
+    result.Sort()
+    result
+}
+```
+
+```ts
+Sorted([5, -3, 9]); // [-3, 5, 9]
+```
+
 The bridge checks values received from JavaScript and copies aggregate data
 across the boundary. Foundation manages ownership and deterministic cleanup
 inside the compiled module. The JavaScript engine manages its own heap and host
@@ -129,8 +145,20 @@ objects. Edit borrows and task or channel handles stay inside the module.
 Contract dispatch, workflow steps, and task and channel operations use the
 same Foundation intermediate representation as the native backends. A
 Foundation export that can suspend returns a JavaScript `Promise`. Tasks
-and channels use the host event loop. Native C imports, raw memory operations
-and native parallel worker pools require a native target.
+and channels use the host event loop. Native C imports and native parallel
+worker pools require a native target.
+
+## Use the standard library
+
+`std.array`, `std.map`, `std.text`, `std.format` and `std.parse` work in the
+emitted module. Numbers are written and read with the same rules as in a native
+program, so `format.F64`, `format.Fixed` and `parse.F64` give the same text and
+the same value. The functions of `std.math` that come from the C library use
+the ones of the JavaScript engine, whose last digit can differ.
+
+Your own `unsafe` code can use pointers to values, `moveInto` and `moveFrom`.
+`sizeOf`, `pointerCast`, `copyMemory` and `setMemory` count bytes, which a
+JavaScript value does not have, so the compiler reports `FDN4150` for them.
 
 ## Thread-local and task-local state
 

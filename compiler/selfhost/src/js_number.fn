@@ -1,0 +1,231 @@
+package foundation.compiler
+
+// The function that writes, reads or computes a number like the native one with this symbol.
+fn jsNumberNative(symbol String) String {
+    if symbol == "foundation_runtime_format_f32" return "fdnFormatF32"
+    if symbol == "foundation_runtime_format_f64" return "fdnFormatF64"
+    if symbol == "foundation_runtime_format_u64_base" return "fdnBase"
+    if symbol == "foundation_runtime_format_f64_fixed" return "fdnFixed"
+    if symbol == "foundation_runtime_format_f64_general" return "fdnGeneral"
+    if symbol == "foundation_runtime_format_f64_shortest" return "fdnShortest"
+    if symbol == "foundation_runtime_parse_u64" return "fdnParseU64"
+    if symbol == "foundation_runtime_parse_i64" return "fdnParseI64"
+    if symbol == "foundation_runtime_parse_f32" return "fdnParseF32"
+    if symbol == "foundation_runtime_parse_f64" return "fdnParseF64"
+    if symbol == "foundation_runtime_parse_f64_prefix" return "fdnParsePrefix"
+    if symbol == "foundation_runtime_f64_to_i64" return "fdnFloatToI64"
+    if symbol == "foundation_runtime_f64_from_i64" return "Number"
+    if symbol == "foundation_runtime_f64_from_u64" return "Number"
+    if symbol == "sin" return "Math.sin"
+    if symbol == "cos" return "Math.cos"
+    if symbol == "tan" return "Math.tan"
+    if symbol == "asin" return "Math.asin"
+    if symbol == "acos" return "Math.acos"
+    if symbol == "atan" return "Math.atan"
+    if symbol == "sinh" return "Math.sinh"
+    if symbol == "cosh" return "Math.cosh"
+    if symbol == "tanh" return "Math.tanh"
+    if symbol == "asinh" return "Math.asinh"
+    if symbol == "acosh" return "Math.acosh"
+    if symbol == "atanh" return "Math.atanh"
+    if symbol == "expm1" return "Math.expm1"
+    if symbol == "log2" return "Math.log2"
+    if symbol == "log10" return "Math.log10"
+    if symbol == "log1p" return "Math.log1p"
+    if symbol == "cbrt" return "Math.cbrt"
+    if symbol == "sqrt" return "Math.sqrt"
+    if symbol == "floor" return "Math.floor"
+    if symbol == "ceil" return "Math.ceil"
+    if symbol == "trunc" return "Math.trunc"
+    if symbol == "exp" return "Math.exp"
+    if symbol == "log" return "Math.log"
+    if symbol == "atan2" return "Math.atan2"
+    if symbol == "pow" return "Math.pow"
+    if symbol == "hypot" return "Math.hypot"
+    if symbol == "fabs" return "Math.abs"
+    if symbol == "round" return "fdnRound"
+    if symbol == "fmod" return "fdnRemainder"
+    if symbol == "nextafter" return "fdnNextAfter"
+    ""
+}
+
+fn jsNumberRuntime() String {
+    "// The exact decimal value of a positive number, as an integer and the digits after the point.\n" +
+        "function fdnExact(value) {\n" +
+        "    const view = new DataView(new ArrayBuffer(8));\n" +
+        "    view.setFloat64(0, value);\n" +
+        "    const bits = view.getBigUint64(0);\n" +
+        "    const field = Number(bits >> 52n) & 2047;\n" +
+        "    const mantissa = (bits & 0xfffffffffffffn) | (field ? 0x10000000000000n : 0n);\n" +
+        "    const power = (field || 1) - 1075;\n" +
+        "    return power >= 0 ? [mantissa << BigInt(power), 0] : [mantissa * 5n ** BigInt(-power), -power];\n" +
+        "}\n" +
+        "function fdnRoundedQuotient(value, divisor) {\n" +
+        "    const quotient = value / divisor, twice = value % divisor * 2n;\n" +
+        "    return twice > divisor || (twice === divisor && quotient & 1n) ? quotient + 1n : quotient;\n" +
+        "}\n" +
+        "function fdnSpecialNumber(value) {\n" +
+        "    return Number.isFinite(value) ? undefined : String(value);\n" +
+        "}\n" +
+        "function fdnSign(value) { return value < 0 || Object.is(value, -0) ? '-' : ''; }\n" +
+        "function fdnFixed(value, decimals) {\n" +
+        "    const special = fdnSpecialNumber(value);\n" +
+        "    if (special) return special;\n" +
+        "    const places = Math.min(decimals, 100);\n" +
+        "    const [exact, scale] = fdnExact(Math.abs(value));\n" +
+        "    const digits = (scale > places ? fdnRoundedQuotient(exact, 10n ** BigInt(scale - places))\n" +
+        "        : exact * 10n ** BigInt(places - scale)).toString().padStart(places + 1, '0');\n" +
+        "    const point = digits.length - places;\n" +
+        "    return fdnSign(value) + digits.slice(0, point) + (places ? '.' + digits.slice(point) : '');\n" +
+        "}\n" +
+        "function fdnGeneral(value, precision) {\n" +
+        "    const special = fdnSpecialNumber(value);\n" +
+        "    if (special) return special;\n" +
+        "    const count = Math.max(1, Math.min(precision, 17));\n" +
+        "    let digits = '0', exponent = 0;\n" +
+        "    if (value !== 0) {\n" +
+        "        const [exact, scale] = fdnExact(Math.abs(value));\n" +
+        "        digits = exact.toString();\n" +
+        "        exponent = digits.length - 1 - scale;\n" +
+        "        if (digits.length > count) {\n" +
+        "            digits = fdnRoundedQuotient(exact, 10n ** BigInt(digits.length - count)).toString();\n" +
+        "            if (digits.length > count) ++exponent;\n" +
+        "        }\n" +
+        "        digits = digits.replace(/0+$/, '');\n" +
+        "    }\n" +
+        "    if (exponent < -4 || exponent >= count) {\n" +
+        "        return fdnSign(value) + digits[0] + (digits.length > 1 ? '.' + digits.slice(1) : '') +\n" +
+        "            (exponent < 0 ? 'e-' : 'e+') + String(Math.abs(exponent)).padStart(2, '0');\n" +
+        "    }\n" +
+        "    if (exponent < 0) return fdnSign(value) + '0.' + '0'.repeat(-exponent - 1) + digits;\n" +
+        "    const whole = digits.slice(0, exponent + 1).padEnd(exponent + 1, '0');\n" +
+        "    const rest = digits.slice(exponent + 1);\n" +
+        "    return fdnSign(value) + whole + (rest ? '.' + rest : '');\n" +
+        "}\n" +
+        "function fdnFormatF32(value) { return fdnGeneral(value, 9); }\n" +
+        "function fdnFormatF64(value) { return fdnGeneral(value, 17); }\n" +
+        "function fdnShortest(value) {\n" +
+        "    if (Object.is(value, -0)) return '-0';\n" +
+        "    return String(value).replace(/([+-])(\\d)$/, (text, sign, digit) =>\n" +
+        "        String(value).includes('e') ? sign + '0' + digit : text);\n" +
+        "}\n" +
+        "function fdnBase(value, base) {\n" +
+        "    if (base < 2 || base > 36) fdnPanic('number base must be from 2 to 36');\n" +
+        "    return value.toString(base);\n" +
+        "}\n" +
+        "function fdnParseInteger(value, result, signed) {\n" +
+        "    if (!value.length) return 1;\n" +
+        "    const negative = signed && value[0] === '-';\n" +
+        "    const text = negative ? value.slice(1) : value;\n" +
+        "    const digits = /^[0-9]*/.exec(text)[0];\n" +
+        "    if (!digits) return 2;\n" +
+        "    const number = BigInt(digits);\n" +
+        "    const limit = signed ? 9223372036854775807n + (negative ? 1n : 0n) : 18446744073709551615n;\n" +
+        "    if (number > limit) return 3;\n" +
+        "    if (digits.length !== text.length) return 2;\n" +
+        "    result.value = negative ? -number : number;\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "function fdnParseI64(value, result) { return fdnParseInteger(value, result, true); }\n" +
+        "function fdnParseU64(value, result) { return fdnParseInteger(value, result, false); }\n" +
+        "const fdnDecimalText = /^[+-]?(?=\\.?\\d)(?:\\d+(?:_\\d+)*)?(?:\\.(?:\\d+(?:_\\d+)*)?)?(?:[eE][+-]?\\d+(?:_\\d+)*)?$/;\n" +
+        "const fdnHexText = /^[+-]?0[xX](?=[_.]?[0-9a-fA-F])(?:_?[0-9a-fA-F]+(?:_[0-9a-fA-F]+)*)?(?:\\.(?:[0-9a-fA-F]+(?:_[0-9a-fA-F]+)*)?)?[pP][+-]?\\d+(?:_\\d+)*$/;\n" +
+        "function fdnHexNumber(text, precision, lowest) {\n" +
+        "    const [, sign, whole, rest = '', power = '0'] =\n" +
+        "        /^([+-]?)0x([0-9a-f]*)(?:\\.([0-9a-f]*))?(?:p([+-]?\\d+))?$/i.exec(text);\n" +
+        "    let mantissa = BigInt('0x0' + whole + rest);\n" +
+        "    if (!mantissa) return sign === '-' ? -0 : 0;\n" +
+        "    let exponent = Math.max(-1e15, Math.min(1e15, Number(power))) - rest.length * 4;\n" +
+        "    const width = mantissa.toString(2).length;\n" +
+        "    const drop = Math.max(width - precision, lowest - exponent);\n" +
+        "    if (drop > width + 1) return sign === '-' ? -0 : 0;\n" +
+        "    if (drop > 0) {\n" +
+        "        mantissa = fdnRoundedQuotient(mantissa, 1n << BigInt(drop));\n" +
+        "        exponent += drop;\n" +
+        "    }\n" +
+        "    if (exponent > 1023) {\n" +
+        "        const shift = exponent - 1023;\n" +
+        "        mantissa = shift > 1023 ? 1n << 1100n : mantissa << BigInt(shift);\n" +
+        "        exponent = 1023;\n" +
+        "    }\n" +
+        "    const number = Number(mantissa) * 2 ** exponent;\n" +
+        "    return sign === '-' ? -number : number;\n" +
+        "}\n" +
+        "// The nearest F32 of a decimal text. Rounding twice goes wrong only where the first\n" +
+        "// result lies exactly between two values.\n" +
+        "function fdnDecimalF32(text) {\n" +
+        "    const wide = Number(text), near = Math.fround(wide);\n" +
+        "    if (near === wide || !Number.isFinite(wide)) return near;\n" +
+        "    const view = new DataView(new ArrayBuffer(4));\n" +
+        "    view.setFloat32(0, near);\n" +
+        "    const step = Math.abs(near) > Math.abs(wide) ? -1 : 1;\n" +
+        "    view.setInt32(0, view.getInt32(0) + step);\n" +
+        "    let other = view.getFloat32(0);\n" +
+        "    let bound = near;\n" +
+        "    if (!Number.isFinite(other)) other = Math.sign(near) * 2 ** 128;\n" +
+        "    if (!Number.isFinite(bound)) bound = Math.sign(near) * 2 ** 128;\n" +
+        "    if (bound / 2 + other / 2 !== wide) return near;\n" +
+        "    const [, whole, rest = '', power = '0'] = /^[+-]?(\\d*)(?:\\.(\\d*))?(?:e([+-]?\\d+))?$/i.exec(text);\n" +
+        "    const [exact, scale] = fdnExact(Math.abs(wide));\n" +
+        "    const shift = Number(power) - rest.length + scale;\n" +
+        "    const digits = BigInt(whole + rest);\n" +
+        "    const left = shift < 0 ? digits : digits * 10n ** BigInt(shift);\n" +
+        "    const right = shift < 0 ? exact * 10n ** BigInt(-shift) : exact;\n" +
+        "    if (left === right) return near;\n" +
+        "    const larger = left > right;\n" +
+        "    return larger === (Math.abs(bound) > Math.abs(other)) ? near : Math.fround(other);\n" +
+        "}\n" +
+        "function fdnParseFloat(value, result, narrow) {\n" +
+        "    if (!value.length) return 1;\n" +
+        "    const special = /^(?:(nan)|([+-]?)inf(?:inity)?)$/i.exec(value);\n" +
+        "    if (special) {\n" +
+        "        result.value = special[1] ? NaN : special[2] === '-' ? -Infinity : Infinity;\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "    const hexadecimal = fdnHexText.test(value);\n" +
+        "    if (!hexadecimal && !fdnDecimalText.test(value)) return 2;\n" +
+        "    const text = value.replaceAll('_', '');\n" +
+        "    const number = hexadecimal ? fdnHexNumber(text, narrow ? 24 : 53, narrow ? -149 : -1074)\n" +
+        "        : narrow ? fdnDecimalF32(text) : Number(text);\n" +
+        "    if (!Number.isFinite(narrow ? Math.fround(number) : number)) return 3;\n" +
+        "    result.value = number;\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "function fdnParseF32(value, result) { return fdnParseFloat(value, result, true); }\n" +
+        "function fdnParseF64(value, result) { return fdnParseFloat(value, result, false); }\n" +
+        "function fdnParsePrefix(value, result) {\n" +
+        "    const text = value.replaceAll('_', '');\n" +
+        "    const found = /^[ \\t\\n\\v\\f\\r]*([+-]?)(?:(0x(?:[0-9a-f]+(?:\\.[0-9a-f]*)?|\\.[0-9a-f]+)(?:p[+-]?\\d+)?)|(inf(?:inity)?)|(nan(?:\\([0-9a-z]*\\))?)|((?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[+-]?\\d+)?))/i.exec(text);\n" +
+        "    if (!found) return 0n;\n" +
+        "    const number = found[2] ? fdnHexNumber(found[2], 53, -1074)\n" +
+        "        : found[3] ? Infinity : found[4] ? NaN : Number(found[5]);\n" +
+        "    result.value = found[1] === '-' ? -number : number;\n" +
+        "    return BigInt(found[0].length);\n" +
+        "}\n" +
+        "function fdnRound(value) {\n" +
+        "    const whole = Math.trunc(value);\n" +
+        "    return Math.abs(value - whole) >= 0.5 ? whole + Math.sign(value) : whole;\n" +
+        "}\n" +
+        "function fdnRemainder(value, by) { return value % by; }\n" +
+        "function fdnFloatToI64(value) {\n" +
+        "    if (Number.isNaN(value)) return 0n;\n" +
+        "    if (value >= 2 ** 63) return 9223372036854775807n;\n" +
+        "    return value < -(2 ** 63) ? -9223372036854775808n : BigInt(Math.trunc(value));\n" +
+        "}\n" +
+        "const fdnFloatView = new DataView(new ArrayBuffer(8));\n" +
+        "function fdnFloatBits(value) {\n" +
+        "    fdnFloatView.setFloat64(0, value);\n" +
+        "    return fdnFloatView.getBigUint64(0);\n" +
+        "}\n" +
+        "function fdnFloatFromBits(bits) {\n" +
+        "    fdnFloatView.setBigUint64(0, bits);\n" +
+        "    return fdnFloatView.getFloat64(0);\n" +
+        "}\n" +
+        "function fdnNextAfter(value, towards) {\n" +
+        "    if (Number.isNaN(value) || Number.isNaN(towards)) return NaN;\n" +
+        "    if (value === towards) return towards;\n" +
+        "    if (value === 0) return towards > 0 ? Number.MIN_VALUE : -Number.MIN_VALUE;\n" +
+        "    const step = (towards > value) === (value > 0) ? 1n : -1n;\n" +
+        "    return fdnFloatFromBits(fdnFloatBits(value) + step);\n" +
+        "}\n"
+}

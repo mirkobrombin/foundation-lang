@@ -1,0 +1,75 @@
+package lists
+
+import std.array
+import std.format
+import std.map
+import std.parse
+import std.text
+
+struct Word {
+    Name String
+    Count i32
+}
+
+fn Sorted(values [i32]) array.Array<i32> {
+    var result = array.New<i32>()
+    for value in values { result.Push(value) }
+    result.Sort()
+    result
+}
+
+fn CountWords(words [String]) array.Array<Word> {
+    var places = map.New<String, usize>(map.Text())
+    var result = array.New<Word>()
+    for word in words {
+        match places.Find(word) {
+            Some(at): { result[places[at]].Count += 1 }
+            None: {
+                discard places.Set("" + word, result.Len())
+                result.Push(Word { Name = "" + word Count = 1 })
+            }
+        }
+    }
+    result
+}
+
+fn Total($values array.Array<f64>) String {
+    var sum = 0.0
+    for value in values { sum += value }
+    format.Fixed(sum, 2)
+}
+
+fn Longest(words [String]) Option<String> {
+    if len(words) == 0 return .None
+    var best usize = 0
+    for i in 0..len(words) {
+        if text.ByteLen(words[i]) > text.ByteLen(words[best]) { best = i }
+    }
+    .Some("" + words[best])
+}
+
+fn Half(value String) Result<String, String> {
+    const number = parse.F64(value) else { return .Err("not a number: " + value) }
+    .Ok(format.Shortest(number / 2.0))
+}
+
+contract Named {
+    fn Name(self) String
+}
+
+struct Cat implements Named {
+    name String
+
+    fn Name(self) String { "cat " + self.name }
+
+    fn drop(&self) void { print("bye " + self.name) }
+}
+
+fn call(item Named, suffix String) String {
+    item.Name() + suffix
+}
+
+// The cat is made inside the call that lends it.
+fn Greet(name String) String {
+    call(Cat { name = "" + name }, "!")
+}

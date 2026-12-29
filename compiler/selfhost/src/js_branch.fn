@@ -253,7 +253,13 @@ fn jsFor(
             jsWrite(&state, indent + "for (; " + indexName + " < " + storage +
                 ".length - 1; ++" + indexName + ") {\n")
             var type = cLocalTypeAt(&function, value)
-            const item = "fdnIndexRef(" + storage + ", " + indexName + ")" if type.kind == .Edit
+            var list = cExpressionTypeAt(&function, itemSource)
+            list = jsValueType(&list)
+            const cells = list.kind == .Slice
+            if cells { state.usesMemory = true }
+            const reference = "fdnPointerItem(" if cells else "fdnIndexRef("
+            const item = reference + storage + ", " + indexName + ")" if type.kind == .Edit
+            else "fdnItem(" + storage + ", " + indexName + ")" if cells
             else storage + "[Number(" + indexName + ") + 1]"
             jsWrite(&state, inner + local + " = " + item + ";\n")
         }

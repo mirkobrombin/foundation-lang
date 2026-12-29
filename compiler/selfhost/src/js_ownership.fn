@@ -416,12 +416,39 @@ fn jsPlaceExpression(
             const base = jsExpression(&state, &program, &function, value.base)
             const position = jsExpression(&state, &program, &function, value.index)
             const item = jsNextTemporary(&state)
+            if jsIndexFirst(&function, value) {
+                const held = jsNextTemporary(&state)
+                state.usesMemory = true
+                return jsPlace {
+                    prefix = held + " = " + position + ", " + item + " = fdnPointerItem(" +
+                        base + ", " + held + "), "
+                    access = item + ".value"
+                }
+            }
+            var list = cExpressionTypeAt(&function, value.base)
+            list = jsValueType(&list)
+            if list.kind == .Slice {
+                state.usesMemory = true
+                return jsPlace {
+                    prefix = item + " = fdnPointerItem(" + base + ", " + position + "), "
+                    access = item + ".value"
+                }
+            }
             const index = jsNextTemporary(&state)
             jsPlace {
                 prefix = item + " = " + base + ", " + index + " = fdnIndex(" +
                     item + ", " + position + "), "
                 access = item + "[" + index + "]"
             }
+        }
+        Unary(value): {
+            if !cUnaryDereference(value.operation) {
+                const error = jsFail(&state, "unsupported assignment place", span)
+                return jsPlace { prefix = "" access = error }
+            }
+            const pointer = jsExpression(&state, &program, &function, value.operand)
+            const item = jsNextTemporary(&state)
+            jsPlace { prefix = item + " = " + pointer + ", " access = item + ".value" }
         }
         _: {
             const error = jsFail(&state, "unsupported assignment place", span)
@@ -477,6 +504,39 @@ fn jsArrayLiteral(
     code + result + ")"
 }
 
+/// An index that does more than read a value can change the owner of the list. It is computed
+/// before the list is looked up.
+fn jsIndexFirst(&function firFunction, value firIndexExpression) bool {
+    const firExpression { value as index type span } = cExpressionAt(&function, value.index)
+    discard type
+    discard span
+    const plain = match index {
+        Integer(item): { discard item true }
+        Local(item): { discard item true }
+        Read(item): { discard item true }
+        _: false
+    }
+    !plain && jsStillPlace(&function, value.base)
+}
+
+fn jsStillPlace(&function firFunction, id u64) bool {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Local(item): { discard item true }
+        Read(item): { discard item true }
+        Field(item): jsStillPlace(&function, item.base)
+        Ownership(item): jsStillPlace(&function, item.operand)
+        Unary(item): match item.operation {
+            Sequence: jsStillPlace(&function, item.operand)
+            Dereference: jsStillPlace(&function, item.operand)
+            _: false
+        }
+        _: false
+    }
+}
+
 fn jsProjection(
     &state jsEmitter,
     &program firProgram,
@@ -488,6 +548,11 @@ fn jsProjection(
 ) String {
     const rendered = jsExpression(&state, &program, &function, base)
     var type = cExpressionTypeAt(&function, base)
+    var list = jsValueType(&type)
+    if indexed && list.kind == .Slice {
+        state.usesMemory = true
+        return "fdnItem(" + rendered + ", " + field + ")"
+    }
     if !indexed && (firIsPlaceExpression(&function, base) || !jsDropsValue(&program, &type)) {
         return "(" + rendered + ")[" + field + "]"
     }
@@ -526,7 +591,10 @@ fn jsEmitAssignment(
         code += target.access + " = " + temporary
     } else {
         const operation = firUpdateOperator(assignment.operation)
-        const arithmetic = jsArithmetic(&type, operation, target.access, temporary)
+        const held = jsCellValue(&type, target.access) if text.EndsWith(target.access, ".value") else
+        text.Copy(target.access)
+        const arithmetic = jsArithmetic(&type, operation, held, temporary) if !jsPointer(&type) else
+        "fdnOffset(" + target.access + ", " + ("-" if operation == .Subtract else "") + temporary + ")"
         code += target.prefix + temporary + " = " + source + ", " + target.access + " = " + arithmetic
     }
     jsWrite(&state, code + ");\n")

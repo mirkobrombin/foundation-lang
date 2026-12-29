@@ -1,0 +1,41 @@
+package foundation.compiler
+
+// The function that works on texts like the native one with this symbol.
+fn jsTextNative(symbol String) String {
+    if symbol == "foundation_runtime_string_find" return "fdnTextFind"
+    if symbol == "foundation_runtime_string_find_from" return "fdnTextFindFrom"
+    if symbol == "foundation_runtime_string_change_case" return "fdnTextChangeCase"
+    if symbol == "foundation_runtime_string_builder_open" return "fdnBuilderOpen"
+    if symbol == "foundation_runtime_string_builder_append" return "fdnBuilderAppend"
+    if symbol == "foundation_runtime_string_builder_append_code_point" return "fdnBuilderAppendCodePoint"
+    if symbol == "foundation_runtime_string_builder_finish" return "fdnBuilderFinish"
+    if symbol == "foundation_runtime_string_builder_close" return "fdnBuilderClose"
+    ""
+}
+
+fn jsTextRuntime() String {
+    "function fdnTextChangeCase(value, upper) {\n" +
+        "    return upper ? value.replace(/[a-z]+/g, part => part.toUpperCase())\n" +
+        "        : value.replace(/[A-Z]+/g, part => part.toLowerCase());\n" +
+        "}\n" +
+        "function fdnTextFindFrom(value, part, start, result) {\n" +
+        "    const bytes = fdnTextBytes(value), wanted = fdnTextEncoder.encode(part);\n" +
+        "    if (start > bytes.length) return false;\n" +
+        "    search: for (let at = Number(start); at + wanted.length <= bytes.length; ++at) {\n" +
+        "        for (let i = 0; i < wanted.length; ++i) if (bytes[at + i] !== wanted[i]) continue search;\n" +
+        "        result.value = BigInt(at);\n" +
+        "        return true;\n" +
+        "    }\n" +
+        "    return false;\n" +
+        "}\n" +
+        "function fdnTextFind(value, part, result) { return fdnTextFindFrom(value, part, 0n, result); }\n" +
+        "function fdnBuilderOpen() { return { text: '' }; }\n" +
+        "function fdnBuilderAppend(builder, value) { builder.text += value; }\n" +
+        "function fdnBuilderAppendCodePoint(builder, value) {\n" +
+        "    if (value > 0x10ffffn || (value >= 0xd800n && value <= 0xdfffn)) return false;\n" +
+        "    builder.text += String.fromCodePoint(Number(value));\n" +
+        "    return true;\n" +
+        "}\n" +
+        "function fdnBuilderFinish(builder) { return builder.text; }\n" +
+        "function fdnBuilderClose(builder) {}\n"
+}
