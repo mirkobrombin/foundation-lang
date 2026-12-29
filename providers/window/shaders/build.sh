@@ -19,6 +19,8 @@ for stage in vert frag; do
     spirv-cross "$work/$stage.spv" --msl --msl-version 20100 --output "$work/$stage.msl"
     bytes "shape_${stage}_spv" "$work/$stage.spv"
     bytes "shape_${stage}_msl" "$work/$stage.msl"
+    spirv-cross "$work/$stage.spv" --hlsl --shader-model 51 --output "$work/$stage.hlsl"
+    bytes "shape_${stage}_hlsl" "$work/$stage.hlsl"
     spirv-cross "$work/$stage.spv" --es --version 300 --output "$work/$stage.glsl"
     { printf 'export const %s = `' "$stage"; cat "$work/$stage.glsl"; printf '`;\n'; } >> "$web"
 done

@@ -15,8 +15,11 @@ typedef struct paint_shape {
     float a[4];
     /* Radius, round, cut and lean of a box, the other corners of a quad, or the atlas area. */
     float b[4];
-    /* The kind, and for a glyph its lean and the middle of its line. */
+    /* The kind, and for a glyph its lean and the middle of its line. For a box, the direction and the
+       distance from its middle of the line where its sheen begins. */
     float c[4];
+    /* The place and the radius of the light on a box, and how thick a ring is. */
+    float d[4];
     uint8_t color[4];
     uint8_t fold[4];
     uint8_t sheen[4];
@@ -53,7 +56,9 @@ typedef struct paint_text {
 bool paint_open(paint* out);
 void paint_close(paint* out);
 void paint_begin(paint* out, float scale);
-bool paint_box(paint* out, const float place[8], uint32_t color, uint32_t fold, uint32_t sheen);
+/* The place is x, y, width, height, radius, round, cut, lean, the line of the sheen, the light and the
+   ring, as in the parts a to d of a shape. */
+bool paint_box(paint* out, const float place[15], uint32_t color, uint32_t fold, uint32_t sheen);
 bool paint_quad(paint* out, const float corners[8], uint32_t color);
 bool paint_words(paint* out, const paint_text* style, const char* text, size_t length,
                  uint32_t color);

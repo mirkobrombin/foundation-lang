@@ -29,6 +29,9 @@ fn draw(&order Order, &screen ui.Screen) void {
     discard screen.Field("Name", "Your name", &order.name)
     screen.Status("Hello " + order.name)
     screen.Progress("Packed", order.many * 10)
+    if screen.Add(ui.Button { Label = "Hold to clear" Tokens = ui.ButtonTokens { Effect = .Hold } }) {
+        order.many = 0
+    }
     screen.End()
     screen.Column()
     discard screen.Tabs("Pages", ["One", "Two"], &order.page)
@@ -39,6 +42,7 @@ fn draw(&order Order, &screen ui.Screen) void {
             Fill = .Own(ui.Rgb(0xCF420B))
             Radius = .Some(32)
             Cut = .Some(0)
+            Effect = .Light
         }
     })
     discard screen.Bars("Sales", ["M", "T"], [3, 6], &order.bar)
@@ -69,7 +73,8 @@ extern c fn Page() void as foundation_page {
     window.Page<Order>(order(), draw)
 }
 
-// Shows the window, or writes its picture to the file of the first argument.
+// Shows the window. With two files as arguments it writes a picture of the program to the first one,
+// and to the second one a picture with the pointer on a button and another button held.
 @target(hosted)
 fn main(args [String]) i32 {
     if len(args) == 0 {
@@ -82,12 +87,21 @@ fn main(args [String]) i32 {
         }
         return 0
     }
-    const session = ui.NewSession<Order>(order(), false, draw)
-    match window.Picture<Order>(session, 720, 760, 1, args[0]) {
-        Ok: { return 0 }
-        Err(error): {
-            print(error.Words)
-            return 77
-        }
+    var session = ui.NewSession<Order>(order(), false, draw)
+    if !save(session, args[0]) return 77
+    const frame = session.Arrange(720.0, 760.0, window.Measure)
+    session.PointerDown(frame, 180.0, 510.0)
+    discard session.PointerMove(frame, 440.0, 120.0)
+    discard session.Advance(400)
+    if !save(session, args[1]) return 77
+    0
+}
+
+@target(hosted)
+fn save(session ui.Session<Order>, path String) bool {
+    window.Picture<Order>(session, 720, 760, 1, path) else error {
+        print(error.Words)
+        return false
     }
+    true
 }

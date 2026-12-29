@@ -16,6 +16,18 @@ struct hand {
     pressed i32
     // How long it has been pressed, in milliseconds.
     pressedFor i32
+    // The component under the pointer, or 0, and the place of the pointer.
+    over i32
+    x f32
+    y f32
+    // Whether there is a pointer that can be over something without pressing it.
+    near bool
+    // Whether components move, and whether something moves now.
+    moves bool
+    moving bool
+    // The look that the colors go on from, and for how long they have done so.
+    lookBefore Look
+    lookPassed i32
     // The field that receives the text, or 0.
     writes i32
     // How far down the content is, in pixels.
@@ -24,7 +36,21 @@ struct hand {
 }
 
 fn newHand() hand {
-    hand { pressed = 0 pressedFor = 0 writes = 0 down = 0.0 clocks = array.New<clock>() }
+    hand {
+        pressed = 0
+        pressedFor = 0
+        over = 0
+        x = 0.0
+        y = 0.0
+        near = false
+        moves = true
+        moving = false
+        lookBefore = LightLook()
+        lookPassed = flowTime()
+        writes = 0
+        down = 0.0
+        clocks = array.New<clock>()
+    }
 }
 
 // How long a button with the hold effect has to be pressed.
@@ -42,21 +68,55 @@ methods Session<S> {
         const at = frame.placeAt(x, y) else { return }
         const element = frame.Places[at].Element
         self.hand.pressed = element
+        self.settle(false)
         if frame.Places[at].slides { self.slide(frame, x) }
         for item in self.screen.shown {
             if item.element == element && item.role == .Field { self.hand.writes = element }
         }
     }
 
-    // The pointer moves. Returns true when something follows it.
-    fn PointerMove(&self, frame Frame, x f32) bool {
+    // The pointer moves. Returns true when something on the screen follows it or answers it.
+    fn PointerMove(&self, frame Frame, x f32, y f32) bool {
+        self.hand.near = true
+        const lit = self.lights(self.hand.over)
+        const moved = self.hand.x != x || self.hand.y != y
+        self.hand.x = x
+        self.hand.y = y
+        const changed = self.Follow(frame)
+        self.Drag(frame, x) || changed || lit && moved
+    }
+
+    // A finger moves, which is never over something without pressing it. Returns true when a slider
+    // follows it.
+    fn Drag(&self, frame Frame, x f32) bool {
         if self.hand.pressed == 0 return false
         self.slide(frame, x)
+    }
+
+    // The pointer leaves the window. Returns true when a component was under it.
+    fn PointerLeave(&self) bool {
+        self.hand.near = false
+        if self.hand.over == 0 return false
+        self.hand.over = 0
+        self.settle(false)
+        true
+    }
+
+    // Finds what is under the pointer in a new frame, where something else can have come to its
+    // place. Returns true when it is not the same component.
+    fn Follow(&self, frame Frame) bool {
+        const under = frame.At(self.hand.x, self.hand.y) else { 0 }
+        const over = under if self.hand.near else 0
+        if over == self.hand.over return false
+        self.hand.over = over
+        self.settle(false)
+        true
     }
 
     // The pointer goes up. A component acts when the pointer went down on it too.
     fn PointerUp(&self, frame Frame, x f32, y f32) bool {
         const element = replace self.hand.pressed with 0
+        self.settle(false)
         const at = frame.placeAt(x, y) else { return false }
         if element == 0 || frame.Places[at].Element != element return false
         if frame.Places[at].slides || self.holds(element) return false
@@ -97,9 +157,11 @@ methods Session<S> {
     // Lets time pass: timers come to their end, and a button with the hold effect acts when it was
     // pressed long enough. Returns true when something happened.
     fn Advance(&self, milliseconds i32) bool {
-        var happened = false
+        var happened = self.move(milliseconds)
         if self.hand.pressed != 0 && self.holds(self.hand.pressed) {
             self.hand.pressedFor += milliseconds
+            self.settle(false)
+            happened = happened || self.hand.moves
             if self.hand.pressedFor >= holdTime() {
                 const element = replace self.hand.pressed with 0
                 discard self.update(event { kind = .Press element = element value = "" })
@@ -118,12 +180,15 @@ methods Session<S> {
 
     // The milliseconds until Advance has something to do, or -1 when it has nothing to wait for.
     fn Pause(self) i32 {
+        // While something moves, the next picture is wanted as soon as the screen can show it.
+        if self.hand.moving return 0
         var least i32 = -1
         for item in self.hand.clocks {
             const left = item.left if item.left > 0 else 0
             if least < 0 || left < least { least = left }
         }
         if self.hand.pressed != 0 && self.holds(self.hand.pressed) {
+            if self.hand.moves return 0
             const left = holdTime() - self.hand.pressedFor
             if least < 0 || left < least { least = left }
         }
@@ -132,7 +197,8 @@ methods Session<S> {
 
     // The color behind the program.
     fn Paper(self) Color {
-        self.screen.shownLook.Surface
+        const look = self.look()
+        look.Surface
     }
 
     // Says whether the system asks for dark colors.
@@ -158,10 +224,17 @@ methods Session<S> {
     }
 
     fn holds(self, element i32) bool {
-        for item in self.screen.shown {
-            if item.element == element return item.effect == "hold"
-        }
-        false
+        self.effectOf(element) == "hold"
+    }
+
+    fn lights(self, element i32) bool {
+        self.effectOf(element) == "light"
+    }
+
+    fn effectOf(self, element i32) String {
+        if element == 0 return ""
+        for item in self.screen.shown { if item.element == element return "" + item.effect }
+        ""
     }
 
     fn written(self) Option<String> {

@@ -4,9 +4,10 @@ layout(location = 0) in vec2 at;
 layout(location = 1) flat in vec4 a;
 layout(location = 2) flat in vec4 b;
 layout(location = 3) flat in vec4 c;
-layout(location = 4) flat in vec4 color;
-layout(location = 5) flat in vec4 fold;
-layout(location = 6) flat in vec4 sheen;
+layout(location = 4) flat in vec4 d;
+layout(location = 5) flat in vec4 color;
+layout(location = 6) flat in vec4 fold;
+layout(location = 7) flat in vec4 sheen;
 layout(location = 0) out vec4 result;
 
 // How far a point is from the line between two others.
@@ -48,12 +49,11 @@ vec4 box() {
     }
     vec2 corner = vec2(a.x + a.z - b.z, a.y);
     if (b.z > 0.0) far = max(far, (q.x - corner.x - (q.y - corner.y)) * 0.70710678);
+    // A ring keeps only the part of the box that is near its sides.
+    if (d.w > 0.0) far = max(far, -far - d.w);
     vec3 shade = color.rgb;
-    if (sheen.a > 0.0) {
-        const vec2 toward = vec2(0.88294759, 0.46947156);
-        float reach = (a.z * toward.x + a.w * toward.y) * 0.5;
-        shade = mix(shade, sheen.rgb, sheen.a * clamp(dot(q - middle, toward) - 0.24 * reach + 0.5, 0.0, 1.0));
-    }
+    if (sheen.a > 0.0) shade = mix(shade, sheen.rgb, sheen.a * clamp(dot(q - middle, c.yz) - c.w + 0.5, 0.0, 1.0));
+    if (d.z > 0.0) shade = mix(shade, vec3(1.0), 0.34 * clamp(1.0 - distance(at, d.xy) / d.z, 0.0, 1.0));
     if (b.z > 0.0 && fold.a > 0.0) {
         float under = clamp(q.x - corner.x + 0.5, 0.0, 1.0) * clamp(corner.y + b.z - q.y + 0.5, 0.0, 1.0);
         shade = mix(shade, fold.rgb, fold.a * under);

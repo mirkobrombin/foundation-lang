@@ -154,7 +154,7 @@ static struct {
     paint paint;
     int32_t width, height, pause;
     float scale;
-    bool dark, ready;
+    bool dark, still, ready;
     uint32_t color, drawings;
     double clock;
     void (*answer)(int32_t kind, float x, float y, void* data);
@@ -165,6 +165,10 @@ static struct {
 
 bool foundation_window_dark(void) {
     return page.dark;
+}
+
+bool foundation_window_still(void) {
+    return page.still;
 }
 
 uint64_t foundation_window_clock(void) {
@@ -198,9 +202,12 @@ void foundation_window_begin(uint64_t handle, float scale) {
 }
 
 void foundation_window_box(uint64_t handle, float x, float y, float width, float height,
-                           float radius, float round, float cut, float lean, uint32_t color,
-                           uint32_t fold, uint32_t sheen) {
-    const float place[8] = {x, y, width, height, radius, round, cut, lean};
+                           float radius, float round, float cut, float lean, float sheen_x,
+                           float sheen_y, float sheen_at, float light_x, float light_y,
+                           float light, float ring, uint32_t color, uint32_t fold,
+                           uint32_t sheen) {
+    const float place[15] = {x,       y,        width,   height,  radius, round, cut, lean,
+                             sheen_x, sheen_y, sheen_at, light_x, light_y, light, ring};
     (void)handle;
     paint_box(&page.paint, place, color, fold, sheen);
 }
@@ -243,11 +250,13 @@ void foundation_window_keep(void (*answer)(int32_t, float, float, void*), void* 
 /* The program: its package declares this function and calls window.Page in it. */
 void foundation_page(void);
 
-EXPORT("start") bool page_start(int32_t width, int32_t height, float scale, bool dark) {
+EXPORT("start") bool page_start(int32_t width, int32_t height, float scale, bool dark,
+                                bool still) {
     page.width = width;
     page.height = height;
     page.scale = scale;
     page.dark = dark;
+    page.still = still;
     page.pause = -1;
     page.ready = paint_open(&page.paint);
     if (page.ready)
@@ -272,6 +281,10 @@ EXPORT("resize") void page_resize(int32_t width, int32_t height, float scale) {
 
 EXPORT("dark") void page_dark(bool dark) {
     page.dark = dark;
+}
+
+EXPORT("still") void page_still(bool still) {
+    page.still = still;
 }
 
 EXPORT("text") char* page_text(void) {

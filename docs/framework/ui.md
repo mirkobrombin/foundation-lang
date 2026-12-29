@@ -120,7 +120,7 @@ inside the `if` of the component that asks for it.
 ### Components in a window
 
 The package `foundation.ui.window` shows the same program in a native window. It uses SDL 3.4 or
-newer and its GPU interface: Vulkan on Linux and Windows, and Metal on macOS.
+newer and its GPU interface: Vulkan on Linux, Metal on macOS, and Direct3D 12 or Vulkan on Windows.
 
 ```text
 dependency foundation.ui.window 1.0.0 sdk providers/window
@@ -203,9 +203,23 @@ const frame = session.Arrange(720.0, 640.0, measure)
 for shape in frame.Shapes { paint(shape) }
 ```
 
-`PointerDown`, `PointerMove`, `PointerUp`, `Scroll`, `Write`, `Erase` and `PressKey` tell the
-session what somebody does. `Advance` lets time pass, and `Pause` says how long nothing will
-happen.
+`PointerDown`, `PointerMove`, `PointerUp`, `PointerLeave`, `Scroll`, `Write`, `Erase` and
+`PressKey` tell the session what somebody does. `Drag` is for a finger, which is never over a
+component without pressing it. `Follow` finds what is under the pointer after something else has
+come to its place. `Advance` lets time pass, and `Pause` says how long nothing will happen: zero
+while something moves, and -1 when the program waits for somebody.
+
+### What moves
+
+A window and a canvas move what the style sheet of the HTML components moves, with the same times
+and curves: a button rises under the pointer and goes down when it is pressed, the knob of a switch
+and the mark of a check go to their place, a message comes in, and the colors of another look come
+in slowly. The effects `.Light` and `.Hold` of a button work there too. When nothing moves, the
+program does no work.
+
+Nothing moves for somebody who has asked the system for less movement, and every change is there at
+once. `SetMotion` says the same for your own window and for tests. The system is asked on Windows,
+on macOS, in browsers, and on Linux with the setting `enable-animations` of GNOME.
 
 ## Windows and frames
 

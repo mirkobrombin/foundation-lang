@@ -78,10 +78,13 @@ struct Session<S> {
         const content = place(self.screen.shown, &areas, 0, 0.0, top, width, measure)
         placeOver(self.screen.shown, &areas, width, height, measure)
         var out = painter {
-            look = self.screen.shownLook
+            look = self.look()
             shapes = array.New<Shape>()
             places = array.New<Place>()
             writes = self.hand.writes
+            light = self.hand.over
+            x = self.hand.x
+            y = self.hand.y
         }
         paintAll(&out, self.screen.shown, areas, measure)
         const shapes = replace out.shapes with array.New<Shape>()
@@ -154,8 +157,10 @@ struct Session<S> {
             self.screen.nodes,
             self.screen.Look
         )
+        self.carry()
         self.screen.shownLook = self.screen.Look
         self.screen.shown = replace self.screen.nodes with array.New<node>()
+        self.settle(true)
         self.startClocks()
         changes
     }

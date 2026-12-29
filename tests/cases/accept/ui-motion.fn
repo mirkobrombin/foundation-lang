@@ -1,0 +1,146 @@
+package main
+
+import foundation.ui
+import std.array
+import std.format
+
+struct App {
+    gift bool
+    paid bool
+    saved String
+    deleted i32
+    dark bool
+}
+
+
+fn draw(&app App, &screen ui.Screen) void {
+    if app.dark { screen.Look = ui.DarkLook() } else { screen.Look = ui.LightLook() }
+    if screen.Add(ui.Button { Label = "Save" Tokens = ui.ButtonTokens { Effect = .Light } }) {
+        app.saved = "Saved"
+    }
+    if screen.Add(ui.Button { Label = "Delete" Tokens = ui.ButtonTokens { Effect = .Hold } }) {
+        app.deleted += 1
+    }
+    discard screen.Switch("Gift", &app.gift)
+    discard screen.Check("Paid", &app.paid)
+    discard screen.Item("Open", "O")
+    screen.Message(app.saved)
+}
+
+fn measure(value String, style ui.TextStyle) f32 {
+    discard value
+    style.Size * 2.0
+}
+
+fn number(value f32) String {
+    format.Fixed(f64.From(value), 1)
+}
+
+fn color(value ui.Color) String {
+    format.U8(value.Red) + "/" + format.U8(value.Green) + "/" + format.U8(value.Blue) + "/" +
+        format.U8(value.Alpha)
+}
+
+fn boxesOf(frame ui.Frame) array.Array<ui.Box> {
+    var boxes = array.New<ui.Box>()
+    for shape in frame.Shapes {
+        match shape {
+            Box(box): boxes.Push(box)
+            _: {}
+        }
+    }
+    boxes
+}
+
+fn arrange(session ui.Session<App>) ui.Frame {
+    session.Arrange(300.0, 400.0, measure)
+}
+
+fn boxAt(session ui.Session<App>, at usize) ui.Box {
+    const boxes = boxesOf(arrange(session))
+    boxes[at]
+}
+
+fn main() i32 {
+    const app = App { gift = false paid = false saved = "" deleted = 0 dark = false }
+    var session = ui.NewSession<App>($app, false, draw)
+    print("still " + format.I32(session.Pause()))
+
+    // The pointer comes over the first button, and its light follows it.
+    print(format.Bool(session.PointerMove(arrange(session), 20.0, 20.0)))
+    print("over " + format.I32(session.Pause()))
+    for time in [0, 40, 40, 40, 40] {
+        discard session.Advance(time)
+        const box = boxAt(session, 1)
+        print("lift " + number(box.Y) + " light " + number(box.LightX) + " " + number(box.Light))
+    }
+    print("there " + format.I32(session.Pause()))
+    print(format.Bool(session.PointerMove(arrange(session), 21.0, 20.0)))
+    print(format.Bool(session.PointerMove(arrange(session), 21.0, 20.0)))
+    session.PointerDown(arrange(session), 21.0, 20.0)
+    discard session.Advance(160)
+    print("pressed " + number(boxAt(session, 1).Y))
+    print(format.Bool(session.PointerUp(arrange(session), 21.0, 20.0)))
+    // The message comes in from the left.
+    for time in [50, 50, 100, 100] {
+        discard session.Advance(time)
+        const boxes = boxesOf(arrange(session))
+        const box = boxes[len(boxes) - 1]
+        print("message " + number(box.X) + " " + format.U8(box.Color.Alpha))
+    }
+    print(format.Bool(session.PointerLeave()) + " " + format.Bool(session.PointerLeave()))
+    discard session.Advance(200)
+    print("still " + format.I32(session.Pause()))
+
+    // The red part of the second button grows while it is held, and goes back after it.
+    const frame = arrange(session)
+    const held = frame.Places[2]
+    session.PointerDown(arrange(session), held.X + 5.0, held.Y + 5.0)
+    for time in [250, 500] {
+        discard session.Advance(time)
+        const box = boxAt(session, 3)
+        print("red " + number(box.SheenAt / box.Width * 100.0) + " " + color(box.Sheen))
+    }
+    discard session.PointerUp(arrange(session), held.X + 5.0, held.Y + 5.0)
+    for time in [0, 125, 125] {
+        discard session.Advance(time)
+        const box = boxAt(session, 3)
+        print("back " + number(box.SheenAt / box.Width * 100.0))
+    }
+    session.PointerDown(arrange(session), held.X + 5.0, held.Y + 5.0)
+    discard session.Advance(1000)
+    discard session.PointerUp(arrange(session), held.X + 5.0, held.Y + 5.0)
+    print("deleted " + format.I32(session.State.deleted))
+    discard session.Advance(300)
+
+    // The knob goes too far and comes back, and a press on the way starts from where it is.
+    discard session.Press("Gift")
+    discard session.Press("Paid")
+    for time in [0, 60, 60, 60, 60] {
+        discard session.Advance(time)
+        const boxes = boxesOf(arrange(session))
+        print("knob " + number(boxes[5].X) + " " + color(boxes[4].Color) + " mark " +
+            format.Usize(len(arrange(session).Shapes)))
+    }
+    discard session.Press("Gift")
+    discard session.Advance(60)
+    const away = boxAt(session, 5).X
+    discard session.Press("Gift")
+    print(format.Bool(boxAt(session, 5).X == away))
+    discard session.Advance(300)
+
+    // The colors of another look come in slowly.
+    session.State.dark = true
+    session.PressKey("d")
+    for time in [0, 100, 100, 400] {
+        discard session.Advance(time)
+        print("paper " + color(session.Paper()) + " " + color(boxAt(session, 1).Color))
+    }
+    print("still " + format.I32(session.Pause()))
+
+    // Nothing moves for somebody who does not want it.
+    session.SetMotion(false)
+    discard session.Press("Gift")
+    print("knob " + number(boxAt(session, 5).X) + " " + format.I32(session.Pause()))
+    0
+}

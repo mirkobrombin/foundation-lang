@@ -13,12 +13,14 @@ out vec2 at;
 flat out vec4 a;
 flat out vec4 b;
 flat out vec4 c;
+flat out vec4 d;
+layout(location = 3) in vec4 inD;
 flat out vec4 color;
-layout(location = 3) in vec4 inColor;
+layout(location = 4) in vec4 inColor;
 flat out vec4 fold;
-layout(location = 4) in vec4 inFold;
+layout(location = 5) in vec4 inFold;
 flat out vec4 sheen;
-layout(location = 5) in vec4 inSheen;
+layout(location = 6) in vec4 inSheen;
 
 void main()
 {
@@ -45,6 +47,7 @@ void main()
     a = inA;
     b = inB;
     c = inC;
+    d = inD;
     color = inColor;
     fold = inFold;
     sheen = inSheen;
@@ -63,6 +66,7 @@ flat in highp vec4 a;
 flat in highp vec4 b;
 flat in highp vec4 color;
 flat in highp vec4 c;
+flat in highp vec4 d;
 flat in highp vec4 sheen;
 flat in highp vec4 fold;
 layout(location = 0) out highp vec4 result;
@@ -169,23 +173,30 @@ highp vec4 box()
     {
         far = max(far, ((q.x - corner.x) - (q.y - corner.y)) * 0.707106769084930419921875);
     }
+    if (d.w > 0.0)
+    {
+        far = max(far, (-far) - d.w);
+    }
     highp vec3 shade = color.xyz;
     if (sheen.w > 0.0)
     {
-        highp float reach = ((a.z * 0.88294756412506103515625) + (a.w * 0.46947157382965087890625)) * 0.5;
-        shade = mix(shade, sheen.xyz, vec3(sheen.w * clamp((dot(q - middle, vec2(0.88294756412506103515625, 0.46947157382965087890625)) - (0.23999999463558197021484375 * reach)) + 0.5, 0.0, 1.0)));
+        shade = mix(shade, sheen.xyz, vec3(sheen.w * clamp((dot(q - middle, c.yz) - c.w) + 0.5, 0.0, 1.0)));
     }
-    bool _393 = b.z > 0.0;
-    bool _400;
-    if (_393)
+    if (d.z > 0.0)
     {
-        _400 = fold.w > 0.0;
+        shade = mix(shade, vec3(1.0), vec3(0.3400000035762786865234375 * clamp(1.0 - (distance(at, d.xy) / d.z), 0.0, 1.0)));
+    }
+    bool _415 = b.z > 0.0;
+    bool _422;
+    if (_415)
+    {
+        _422 = fold.w > 0.0;
     }
     else
     {
-        _400 = _393;
+        _422 = _415;
     }
-    if (_400)
+    if (_422)
     {
         highp float under = clamp((q.x - corner.x) + 0.5, 0.0, 1.0) * clamp(((corner.y + b.z) - q.y) + 0.5, 0.0, 1.0);
         shade = mix(shade, fold.xyz, vec3(fold.w * under));
@@ -195,25 +206,25 @@ highp vec4 box()
 
 void main()
 {
-    highp vec4 _450;
+    highp vec4 _472;
     if (c.x > 1.5)
     {
-        _450 = glyph();
+        _472 = glyph();
     }
     else
     {
-        highp vec4 _458;
+        highp vec4 _480;
         if (c.x > 0.5)
         {
-            _458 = quad();
+            _480 = quad();
         }
         else
         {
-            _458 = box();
+            _480 = box();
         }
-        _450 = _458;
+        _472 = _480;
     }
-    highp vec4 shown = _450;
+    highp vec4 shown = _472;
     result = vec4(shown.xyz * shown.w, shown.w);
 }
 

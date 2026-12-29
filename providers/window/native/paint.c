@@ -132,7 +132,7 @@ static void put_color(uint8_t bytes[4], uint32_t color) {
         bytes[i] = (uint8_t)(color >> (8 * i));
 }
 
-bool paint_box(paint* out, const float place[8], uint32_t color, uint32_t fold, uint32_t sheen) {
+bool paint_box(paint* out, const float place[15], uint32_t color, uint32_t fold, uint32_t sheen) {
     paint_shape* shape = add_shape(out);
     if (shape == NULL)
         return false;
@@ -144,6 +144,11 @@ bool paint_box(paint* out, const float place[8], uint32_t color, uint32_t fold, 
     shape->b[2] = fminf(place[6] * out->scale, most * 2);
     shape->b[3] = place[7];
     shape->c[0] = PAINT_BOX;
+    shape->c[1] = place[8];
+    shape->c[2] = place[9];
+    shape->c[3] = place[10] * out->scale;
+    for (int i = 0; i < 4; i++)
+        shape->d[i] = place[11 + i] * out->scale;
     put_color(shape->color, color);
     put_color(shape->fold, fold);
     put_color(shape->sheen, sheen);

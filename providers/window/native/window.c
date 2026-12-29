@@ -1,4 +1,5 @@
-/* Windows of Foundation UI on SDL 3 and its GPU interface: Vulkan on Linux and Windows, Metal on macOS. */
+/* Windows of Foundation UI on SDL 3 and its GPU interface: Vulkan on Linux, Metal on macOS, and
+   Direct3D 12 or Vulkan on Windows. */
 #include <SDL3/SDL.h>
 #include <foundation/runtime.h>
 
@@ -16,6 +17,8 @@ enum window_event {
     WINDOW_KEY = 7,
     WINDOW_CHANGED = 8,
     WINDOW_THEME = 9,
+    WINDOW_LEAVE = 10,
+    WINDOW_DRAG = 11,
 };
 
 typedef struct window {
@@ -57,6 +60,58 @@ static void window_free(window* self) {
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
+#if defined(_WIN32)
+/* What the compiler of shaders of Windows returns: the start of ID3DBlob. */
+typedef struct blob {
+    const struct {
+        void* query;
+        void* add;
+        unsigned long(__stdcall* release)(struct blob* self);
+        void*(__stdcall* pointer)(struct blob* self);
+        size_t(__stdcall* size)(struct blob* self);
+    }* calls;
+} blob;
+
+typedef long(__stdcall* shader_compiler)(const void* source, size_t size, const char* name,
+                                         const void* defines, void* include, const char* entry,
+                                         const char* profile, unsigned int flags,
+                                         unsigned int effects, blob** code, blob** errors);
+
+/* Direct3D 12 takes compiled shaders, and every Windows has the compiler for them. */
+static SDL_GPUShader* window_compiled_shader(SDL_GPUDevice* device, SDL_GPUShaderCreateInfo info,
+                                             bool fragment) {
+    SDL_GPUShader* shader = NULL;
+    SDL_SharedObject* library = SDL_LoadObject("d3dcompiler_47.dll");
+    shader_compiler compile =
+        library == NULL ? NULL : (shader_compiler)SDL_LoadFunction(library, "D3DCompile");
+    if (compile != NULL) {
+        const unsigned int best = 1u << 15;
+        blob *code = NULL, *errors = NULL;
+        const long result = compile(fragment ? shape_frag_hlsl : shape_vert_hlsl,
+                                    fragment ? sizeof shape_frag_hlsl : sizeof shape_vert_hlsl,
+                                    NULL, NULL, NULL, "main", fragment ? "ps_5_1" : "vs_5_1", best,
+                                    0, &code, &errors);
+        if (result >= 0 && code != NULL) {
+            info.format = SDL_GPU_SHADERFORMAT_DXBC;
+            info.entrypoint = "main";
+            info.code = code->calls->pointer(code);
+            info.code_size = code->calls->size(code);
+            shader = SDL_CreateGPUShader(device, &info);
+        } else {
+            SDL_SetError("Windows did not compile a shader: %.*s",
+                         errors == NULL ? 0 : (int)errors->calls->size(errors),
+                         errors == NULL ? "" : (const char*)errors->calls->pointer(errors));
+        }
+        if (code != NULL)
+            code->calls->release(code);
+        if (errors != NULL)
+            errors->calls->release(errors);
+    }
+    SDL_UnloadObject(library);
+    return shader;
+}
+#endif
+
 static SDL_GPUShader* window_shader(SDL_GPUDevice* device, bool fragment) {
     SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device);
     SDL_GPUShaderCreateInfo info = {
@@ -75,7 +130,11 @@ static SDL_GPUShader* window_shader(SDL_GPUDevice* device, bool fragment) {
         info.code = fragment ? shape_frag_msl : shape_vert_msl;
         info.code_size = fragment ? sizeof shape_frag_msl : sizeof shape_vert_msl;
     } else {
+#if defined(_WIN32)
+        return window_compiled_shader(device, info, fragment);
+#else
         return NULL;
+#endif
     }
     return SDL_CreateGPUShader(device, &info);
 }
@@ -90,14 +149,14 @@ static SDL_GPUGraphicsPipeline* window_pipeline(SDL_GPUDevice* device,
         .pitch = sizeof(paint_shape),
         .input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE,
     };
-    SDL_GPUVertexAttribute attributes[6];
-    for (Uint32 i = 0; i < 6; i++)
+    SDL_GPUVertexAttribute attributes[7];
+    for (Uint32 i = 0; i < 7; i++)
         attributes[i] = (SDL_GPUVertexAttribute){
             .location = i,
             .buffer_slot = 0,
-            .format = i < 3 ? SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4
+            .format = i < 4 ? SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4
                             : SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM,
-            .offset = i < 3 ? i * 16 : 48 + (i - 3) * 4,
+            .offset = i < 4 ? i * 16 : 64 + (i - 4) * 4,
         };
     /* The shaders give colors that are multiplied by their alpha. */
     const SDL_GPUColorTargetDescription target = {
@@ -118,7 +177,7 @@ static SDL_GPUGraphicsPipeline* window_pipeline(SDL_GPUDevice* device,
             device, &(SDL_GPUGraphicsPipelineCreateInfo){
                         .vertex_shader = vertex,
                         .fragment_shader = fragment,
-                        .vertex_input_state = {&buffer, 1, attributes, 6},
+                        .vertex_input_state = {&buffer, 1, attributes, 7},
                         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
                         .target_info = {.color_target_descriptions = &target,
                                         .num_color_targets = 1},
@@ -129,8 +188,12 @@ static SDL_GPUGraphicsPipeline* window_pipeline(SDL_GPUDevice* device,
 }
 
 static bool window_prepare(window* self, const char* title, int width, int height, bool hidden) {
-    self->device =
-        SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, false, NULL);
+#if defined(_WIN32)
+    const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_DXBC | SDL_GPU_SHADERFORMAT_SPIRV;
+#else
+    const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_SPIRV;
+#endif
+    self->device = SDL_CreateGPUDevice(formats, false, NULL);
     if (self->device == NULL)
         return false;
     self->format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -168,9 +231,11 @@ static bool window_prepare(window* self, const char* title, int width, int heigh
 int32_t foundation_window_open(const fdn_string* title, int32_t width, int32_t height, bool hidden,
                                uint64_t* handle) {
     *handle = 0;
+#if !defined(_WIN32) && !defined(__APPLE__)
     /* A picture needs no screen, so it works where there is none. */
     if (hidden && !SDL_WasInit(SDL_INIT_VIDEO) && SDL_GetHint(SDL_HINT_VIDEO_DRIVER) == NULL)
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+#endif
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
         return -1;
     window* self = SDL_calloc(1, sizeof *self);
@@ -270,7 +335,9 @@ int32_t foundation_window_next(uint64_t handle, int32_t milliseconds, float* x, 
     case SDL_EVENT_MOUSE_MOTION:
         *x = event.motion.x;
         *y = event.motion.y;
-        return WINDOW_MOVE;
+        return event.motion.which == SDL_TOUCH_MOUSEID ? WINDOW_DRAG : WINDOW_MOVE;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        return WINDOW_LEAVE;
     case SDL_EVENT_MOUSE_WHEEL:
         *x = event.wheel.x;
         *y = event.wheel.y;
@@ -313,9 +380,12 @@ void foundation_window_begin(uint64_t handle, float scale) {
 }
 
 void foundation_window_box(uint64_t handle, float x, float y, float width, float height,
-                           float radius, float round, float cut, float lean, uint32_t color,
-                           uint32_t fold, uint32_t sheen) {
-    const float place[8] = {x, y, width, height, radius, round, cut, lean};
+                           float radius, float round, float cut, float lean, float sheen_x,
+                           float sheen_y, float sheen_at, float light_x, float light_y,
+                           float light, float ring, uint32_t color, uint32_t fold,
+                           uint32_t sheen) {
+    const float place[15] = {x,       y,        width,   height,  radius, round, cut, lean,
+                             sheen_x, sheen_y, sheen_at, light_x, light_y, light, ring};
     paint_box(&window_from(handle)->paint, place, color, fold, sheen);
 }
 
@@ -426,7 +496,9 @@ int32_t foundation_window_show(uint64_t handle, uint32_t color, bool last) {
         SDL_CancelGPUCommandBuffer(commands);
         return -1;
     }
-    /* A minimized window has nothing to draw on. */
+    /* A minimized window has nothing to draw on, and nothing to wait for either. */
+    if (target == NULL)
+        SDL_Delay(16);
     bool ready = target == NULL || window_send(self, commands);
     if (target != NULL && ready)
         window_draw(self, commands, target, width, height, color);

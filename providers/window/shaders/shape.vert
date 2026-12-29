@@ -3,17 +3,19 @@
 layout(location = 0) in vec4 inA;
 layout(location = 1) in vec4 inB;
 layout(location = 2) in vec4 inC;
-layout(location = 3) in vec4 inColor;
-layout(location = 4) in vec4 inFold;
-layout(location = 5) in vec4 inSheen;
+layout(location = 3) in vec4 inD;
+layout(location = 4) in vec4 inColor;
+layout(location = 5) in vec4 inFold;
+layout(location = 6) in vec4 inSheen;
 layout(set = 1, binding = 0, std140) uniform Target { vec4 size; } target;
 layout(location = 0) out vec2 at;
 layout(location = 1) flat out vec4 a;
 layout(location = 2) flat out vec4 b;
 layout(location = 3) flat out vec4 c;
-layout(location = 4) flat out vec4 color;
-layout(location = 5) flat out vec4 fold;
-layout(location = 6) flat out vec4 sheen;
+layout(location = 4) flat out vec4 d;
+layout(location = 5) flat out vec4 color;
+layout(location = 6) flat out vec4 fold;
+layout(location = 7) flat out vec4 sheen;
 
 void main() {
     int corner = gl_VertexIndex;
@@ -33,6 +35,7 @@ void main() {
     a = inA;
     b = inB;
     c = inC;
+    d = inD;
     color = inColor;
     fold = inFold;
     sheen = inSheen;

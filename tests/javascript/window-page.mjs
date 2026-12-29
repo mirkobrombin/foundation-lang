@@ -6,8 +6,8 @@ import { readFile } from 'node:fs/promises';
 const module = await WebAssembly.compile(await readFile(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), [], 'the program needs nothing from the page');
 const page = (await WebAssembly.instantiate(module)).exports;
-const [down, move, up, wheel, write, key, theme] = [2, 3, 4, 5, 6, 7, 9];
-const stride = 60;
+const [down, move, up, wheel, write, key, theme, leave] = [2, 3, 4, 5, 6, 7, 9, 10];
+const stride = 76;
 let clock = 0;
 
 function tell(kind, x = 0, y = 0, words = '') {
@@ -34,7 +34,7 @@ function click(x, y) {
     tell(up, x, y);
 }
 
-assert.equal(page.start(720, 760, 1, false), 1);
+assert.equal(page.start(720, 760, 1, false, true), 1);
 tell(0);
 assert.ok(page.count() > 100, 'the first drawing has shapes');
 assert.ok(page.letters() !== 0, 'the first drawing brings its letters');
@@ -57,6 +57,26 @@ tell(down, 204, 264);
 tell(move, 60, 264);
 tell(up, 60, 264);
 assert.notEqual(shapes(), ada, 'the slider follows the pointer');
+
+// Nothing moves for a page that says so, and otherwise a button rises under the pointer.
+assert.equal(page.pause(), -1);
+page.still(false);
+tell(theme);
+const lying = shapes();
+tell(move, 440, 120);
+assert.equal(page.pause(), 0, 'the page draws again as soon as it can');
+for (let i = 0; i < 11; i++) {
+    clock += 16;
+    tell(0);
+}
+assert.equal(page.pause(), -1);
+assert.notEqual(shapes(), lying);
+tell(leave);
+clock += 200;
+tell(0);
+assert.equal(shapes(), lying);
+page.still(true);
+tell(theme);
 
 const light = page.color();
 page.dark(true);

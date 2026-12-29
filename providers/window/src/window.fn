@@ -15,6 +15,7 @@ extern c fn closeNative(&handle u64) void as foundation_window_close
 @target(hosted)
 extern c fn failureNative() String as foundation_window_failure
 extern c fn darkNative() bool as foundation_window_dark
+extern c fn stillNative() bool as foundation_window_still
 extern c fn clockNative() u64 as foundation_window_clock
 extern c fn sizeNative(handle u64, &width i32, &height i32) void as foundation_window_size
 @target(hosted)
@@ -43,6 +44,13 @@ extern c fn boxNative(
     round f32,
     cut f32,
     lean f32,
+    sheenX f32,
+    sheenY f32,
+    sheenAt f32,
+    lightX f32,
+    lightY f32,
+    light f32,
+    ring f32,
     color u32,
     fold u32,
     sheen u32
@@ -110,7 +118,8 @@ struct pane {
 }
 
 // The kinds of event of foundation_window_next: 0 nothing, 1 close, 2 pointer down, 3 pointer moved,
-// 4 pointer up, 5 wheel, 6 text, 7 key, 8 the size changed, 9 the system turned light or dark.
+// 4 pointer up, 5 wheel, 6 text, 7 key, 8 the size changed, 9 the system turned light or dark,
+// 10 the pointer left, 11 a finger moved.
 
 // Shows a program in a window until somebody closes it, and returns it with its last values
 // in State.
@@ -126,6 +135,7 @@ fn Run<S>(
     if openNative(title, width, height, false, &handle) != 0 return .Err(failure())
     const pane = own pane { handle = handle }
     var session = ui.NewSession<S>($state, darkNative(), $draw)
+    session.SetMotion(!stillNative())
     var before = clockNative()
     var stale = true
     var frame = arrange<S>(pane.handle, session)
@@ -134,7 +144,8 @@ fn Run<S>(
         if stale {
             frame = arrange<S>(pane.handle, session)
             // The content can be shorter now, so it may have to come down.
-            discard session.Scroll(frame, 0.0)
+            const higher = session.Scroll(frame, 0.0)
+            if session.Follow(frame) || higher { frame = arrange<S>(pane.handle, session) }
             if !show(pane.handle, frame, session.Paper()) return .Err(failure())
             stale = false
         }
@@ -157,6 +168,7 @@ fn Run<S>(
 @target(freestanding)
 fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
     var session = ui.NewSession<S>($state, darkNative(), $draw)
+    session.SetMotion(!stillNative())
     var before = clockNative()
     var first = true
     const step = cCallback<extern c fn(i32, f32, f32, *void) void>(
@@ -170,8 +182,10 @@ fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
             const frame = arrange<S>(0, session)
             if kind != 0 && answer<S>(&session, frame, 0, kind, x, y) { stale = true }
             if stale {
-                discard session.Scroll(arrange<S>(0, session), 0.0)
-                discard show(0, arrange<S>(0, session), session.Paper())
+                var fresh = arrange<S>(0, session)
+                const higher = session.Scroll(fresh, 0.0)
+                if session.Follow(fresh) || higher { fresh = arrange<S>(0, session) }
+                discard show(0, fresh, session.Paper())
             }
             pauseNative(session.Pause())
         }
@@ -194,7 +208,9 @@ fn answer<S>(
         session.PointerDown(frame, x, y)
         return true
     }
-    if kind == 3 return session.PointerMove(frame, x)
+    if kind == 3 return session.PointerMove(frame, x, y)
+    if kind == 10 return session.PointerLeave()
+    if kind == 11 return session.Drag(frame, x)
     if kind == 4 return session.PointerUp(frame, x, y)
     if kind == 5 return session.Scroll(frame, y * -48.0)
     if kind == 6 return session.Write(wordsNative(handle))
@@ -203,7 +219,10 @@ fn answer<S>(
         if key == "Backspace" { discard session.Erase() }
         session.PressKey(key)
     }
-    if kind == 9 { session.SetDark(darkNative()) }
+    if kind == 9 {
+        session.SetMotion(!stillNative())
+        session.SetDark(darkNative())
+    }
     true
 }
 
@@ -273,6 +292,13 @@ fn draw(handle u64, frame ui.Frame, scale f32) void {
                 box.Round,
                 box.Cut,
                 box.Lean,
+                box.SheenX,
+                box.SheenY,
+                box.SheenAt,
+                box.LightX,
+                box.LightY,
+                box.Light,
+                box.Ring,
                 packed(box.Color),
                 packed(box.Fold),
                 packed(box.Sheen)

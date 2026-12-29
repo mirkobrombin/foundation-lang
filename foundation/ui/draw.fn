@@ -19,6 +19,10 @@ struct painter {
     places array.Array<Place>
     // The field that receives the text, or 0.
     writes i32
+    // The component under the pointer, or 0, and the place of the pointer.
+    light i32
+    x f32
+    y f32
 }
 
 fn plainBox(where area, color Color) Box {
@@ -36,6 +40,23 @@ fn plainBox(where area, color Color) Box {
 methods painter {
     fn box(&self, box Box) void {
         if box.Width > 0.0 && box.Height > 0.0 { self.shapes.Push(Shape.Box(box)) }
+    }
+
+    // What a button shows while somebody uses it.
+    fn effect(&self, &box Box, item node) void {
+        if item.effect == "light" && item.element == self.light {
+            box.LightX = self.x
+            box.LightY = self.y
+            box.Light = 144.0
+        }
+        if item.effect == "hold" {
+            // The red comes from the left, behind a line that leans by 15 degrees.
+            box.Fold = clear()
+            box.Sheen = Rgb(0xE53950)
+            box.SheenX = -0.96592583
+            box.SheenY = -0.25881905
+            box.SheenAt = 0.96592583 * box.Width * (0.55 - 1.1 * item.two.value())
+        }
     }
 
     fn place(&self, item node, where area) void {
@@ -203,8 +224,10 @@ fn paintNode(
     const line = lineHeight(nodes[at], style)
     const pad = sideOf(nodes[at])
     out.place(nodes[at], where)
+    const lit = (nodes[at].role == .Item || nodes[at].role == .MenuItem) &&
+        nodes[at].one.value() > 0.0
     match nodes[at].role {
-        Card: { paintCard(&out, nodes[at], where) }
+        Card: { paintCard(&out, paintOf(nodes[at]), where) }
         Button: { paintButton(&out, nodes[at], where, measure) }
         Switch: { paintSwitch(&out, nodes[at], where) }
         Check: {
@@ -241,10 +264,14 @@ fn paintNode(
         }
         Field: { paintField(&out, nodes[at], where, measure) }
         Message: {
-            if nodes[at].on {
-                out.box(shaped(where, look.Text, look.Radius, look.Cut))
-                const room = inner(where, 16.0, 25.6)
-                out.words(nodes[at].text, style, line, room, look.Surface, 0, 0.0, measure)
+            const shown = nearest(nodes[at].one.value() * 100.0, 100)
+            if shown > 0 {
+                var place = where
+                place.x -= 22.4 * (1.0 - nodes[at].two.value())
+                out.box(shaped(place, faded(look.Text, shown), look.Radius, look.Cut))
+                const color = faded(look.Surface, shown)
+                const room = inner(place, 16.0, 25.6)
+                out.words(nodes[at].text, style, line, room, color, 0, 0.0, measure)
             }
         }
         Head: { paintUnder(&out, where) }
@@ -266,25 +293,38 @@ fn paintNode(
             var pillar = where
             pillar.height = (where.height - 27.2) * pixels(nodes[at].share) / 100.0
             pillar.y = where.y + where.height - 27.2 - pillar.height
-            out.box(cutTab(pillar, colorIf(nodes[at].on, look.Accent, look.Line), look, 16.0))
+            const over = nearest(nodes[at].one.value() * 55.0, 100)
+            const on = nearest(nodes[at].two.value() * 100.0, 100)
+            const color = mixColor(mixColor(look.Line, look.Accent, over), look.Accent, on)
+            out.box(cutTab(pillar, color, look, 16.0))
             var foot = where
             foot.y = where.y + where.height - 22.4
             foot.height = 22.4
             out.words(nodes[at].text, style, line, foot, ink, 1, 0.0, measure)
         }
         Day: {
-            if nodes[at].on { out.box(cutTab(where, look.Accent, look, 12.8)) }
+            if nodes[at].on { out.box(cutTab(where, look.Accent, look, 12.8)) } else {
+                const round = look.Radius if look.Cut == 0 else 0
+                const over = nearest(nodes[at].one.value() * 18.0, 100)
+                if over > 0 { out.box(shaped(where, faded(ink, over), round, 0)) }
+            }
             const color = colorIf(nodes[at].on, look.OnAccent, ink)
             out.words(nodes[at].text, style, line, where, color, 1, 0.0, measure)
         }
         DayName: { out.words(nodes[at].text, style, line, where, ink, 1, 0.0, measure) }
-        _: { out.words(nodes[at].text, style, line, inner(where, pad, pad), ink, 0, 0.0, measure) }
+        _: {
+            if lit { out.box(plainBox(where, look.Accent)) }
+            const room = inner(where, pad, pad)
+            const color = colorIf(lit, look.OnAccent, ink)
+            out.words(nodes[at].text, style, line, room, color, 0, 0.0, measure)
+        }
     }
     if nodes[at].role == .TableRow {
         paintCells(&out, nodes, areas, at, ink, measure)
         return
     }
-    const color = if nodes[at].role == .Card { nodes[at].paint.Ink } else { ink }
+    var color = if nodes[at].role == .Card { nodes[at].paint.Ink } else { ink }
+    if lit { color = look.OnAccent }
     paintChildren(&out, nodes, areas, at, color, side, measure)
 }
 
@@ -314,22 +354,29 @@ fn paintUnder(&out painter, where area) void {
     out.box(plainBox(under, line))
 }
 
-fn paintCard(&out painter, item node, where area) void {
-    var box = shaped(where, item.paint.Fill, item.paint.Radius, item.paint.Cut)
-    if item.paint.Cut > 0 { box.Fold = mixColor(item.paint.Fill, out.look.Accent, 55) }
+fn paintCard(&out painter, paint Paint, where area) void {
+    var box = shaped(where, paint.Fill, paint.Radius, paint.Cut)
+    if paint.Cut > 0 { box.Fold = mixColor(paint.Fill, out.look.Accent, 55) }
     out.box(box)
 }
 
 fn paintButton(
     &out painter,
     item node,
-    where area,
+    place area,
     measure fn(String, TextStyle) f32
 ) void {
-    const paint = item.paint
+    const paint = paintOf(item)
+    // Above zero it is pressed, and below zero the pointer is over it.
+    const lift = item.one.value()
+    var where = place
+    where.y += lift
     if paint.Deep > 0 {
+        where.x -= lift
         paintSides(&out, paint, where)
-        out.box(plainBox(where, paint.Fill))
+        var face = plainBox(where, paint.Fill)
+        out.effect(&face, item)
+        out.box(face)
     } else {
         out.box(shaped(where, paint.Edge, paint.Radius, paint.Cut))
         var face = inner(where, 1.5, 1.5)
@@ -338,6 +385,8 @@ fn paintButton(
         var box = shaped(face, paint.Fill, paint.Radius, paint.Cut)
         if paint.Cut > 0 { box.Fold = mixColor(paint.Fill, paint.Ink, 26) }
         box.Sheen = faded(paint.Ink, 9)
+        box.SheenAt = 0.12 * (box.Width * box.SheenX + box.Height * box.SheenY)
+        out.effect(&box, item)
         out.box(box)
     }
     const style = styleFor(item, false)
@@ -377,19 +426,20 @@ fn paintSides(&out painter, paint Paint, where area) void {
 
 fn paintSwitch(&out painter, item node, where area) void {
     const look = out.look
-    var track = plainBox(where, item.paint.Fill if item.on else look.Line)
+    const on = nearest(item.one.value() * 100.0, 100)
+    var track = plainBox(where, mixColor(look.Line, item.paint.Fill, on))
     if look.Slant { track.Lean = leanOf(.Switch) } else {
         track.Radius = 16.0
         track.Round = 16.0
     }
     out.box(track)
     var knob = track
-    knob.X = where.x + (31.2 if item.on else 4.0)
+    knob.X = where.x + 4.0 + 27.2 * item.two.value()
     // The knob leans around the middle of the track, as the track does.
     knob.Y = where.y + 4.0
     knob.Width = 27.2
     knob.Height = where.height - 8.0
-    knob.Color = item.paint.Ink if item.on else look.Text
+    knob.Color = mixColor(look.Text, item.paint.Ink, on)
     if !look.Slant {
         knob.Radius = 12.0
         knob.Round = 12.0
@@ -403,14 +453,21 @@ fn paintCheck(&out painter, item node, where area) void {
     mark.width = 25.6
     mark.height = 25.6
     mark.y = where.y + (where.height - 25.6) / 2.0
-    var box = plainBox(mark, item.paint.Fill if item.on else look.Line)
+    const on = nearest(item.one.value() * 100.0, 100)
+    var box = plainBox(mark, mixColor(look.Line, item.paint.Fill, on))
     box.Cut = smaller(pixels(item.paint.Cut), 8.8)
     if item.paint.Cut == 0 {
         box.Radius = smaller(pixels(item.paint.Radius), 8.0)
         box.Round = box.Radius
     }
     out.box(box)
-    if item.on {
+    // The mark grows from the middle of its box.
+    const size = item.two.value()
+    if size > 0.0 {
+        mark.x += mark.width * (1.0 - size) / 2.0
+        mark.y += mark.height * (1.0 - size) / 2.0
+        mark.width = mark.width * size
+        mark.height = mark.height * size
         out.shapes.Push(Shape.Quad(tick(
             mark,
             0.20,

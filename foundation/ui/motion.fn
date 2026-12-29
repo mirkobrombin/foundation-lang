@@ -1,0 +1,257 @@
+package foundation.ui
+
+import std.array
+
+// How a value goes from one end to the other. They are the curves of the CSS of a page.
+enum curve {
+    Ease
+    // The knob of a switch goes a little too far and comes back.
+    Knob
+    // The mark of a check, in the same way.
+    Mark
+    // A message that comes in.
+    Slide
+    // The colors of a look.
+    Flow
+}
+
+// A value that goes to another one in some milliseconds.
+struct motion {
+    from f32
+    to f32
+    passed i32
+    lasts i32
+    curve curve
+}
+
+fn rest(value f32) motion {
+    motion { from = value to = value passed = 0 lasts = 0 curve = .Ease }
+}
+
+// The value after a share of the way, both from 0 to 1, on a cubic curve between two handles.
+fn bend(share f32, x1 f32, y1 f32, x2 f32, y2 f32) f32 {
+    var low f32 = 0.0
+    var high f32 = 1.0
+    var turn i32 = 0
+    while turn < 16 {
+        const middle = (low + high) / 2.0
+        if along(middle, x1, x2) < share { low = middle } else { high = middle }
+        turn += 1
+    }
+    along(low, y1, y2)
+}
+
+fn along(at f32, first f32, second f32) f32 {
+    const left f32 = 1.0 - at
+    left * left * at * 3.0 * first + left * at * at * 3.0 * second + at * at * at
+}
+
+fn eased(share f32, curve curve) f32 {
+    if share <= 0.0 return 0.0
+    if share >= 1.0 return 1.0
+    match curve {
+        Ease: bend(share, 0.25, 0.1, 0.25, 1.0)
+        Knob: bend(share, 0.3, 1.6, 0.5, 1.0)
+        Mark: bend(share, 0.3, 1.8, 0.5, 1.0)
+        Slide: bend(share, 0.2, 1.4, 0.5, 1.0)
+        Flow: bend(share, 0.22, 0.9, 0.3, 1.0)
+    }
+}
+
+methods motion {
+    fn value(self) f32 {
+        if self.passed >= self.lasts return self.to
+        const share = pixels(self.passed) / pixels(self.lasts)
+        self.from + (self.to - self.from) * eased(share, self.curve)
+    }
+
+    // Goes to a value from where it is now. Returns true when it is not there yet.
+    fn aim(&self, to f32, lasts i32, curve curve) bool {
+        if self.to != to {
+            self.from = self.value()
+            self.to = to
+            self.passed = 0
+            self.lasts = lasts
+            self.curve = curve
+        }
+        self.passed < self.lasts
+    }
+
+    fn advance(&self, milliseconds i32) bool {
+        if self.passed >= self.lasts return false
+        self.passed += milliseconds
+        true
+    }
+}
+
+// How long the colors of a look take to become those of another one.
+fn flowTime() i32 {
+    550
+}
+
+fn flowShare(passed i32) i32 {
+    if passed >= flowTime() return 100
+    nearest(eased(pixels(passed) / pixels(flowTime()), .Flow) * 100.0, 100)
+}
+
+fn mixNumber(first i32, second i32, share i32) i32 {
+    (first * (100 - share) + second * share + 50) / 100
+}
+
+fn mixPaint(first Paint, second Paint, share i32) Paint {
+    if share >= 100 return second
+    Paint {
+        Fill = mixColor(first.Fill, second.Fill, share)
+        Ink = mixColor(first.Ink, second.Ink, share)
+        Edge = mixColor(first.Edge, second.Edge, share)
+        Radius = mixNumber(first.Radius, second.Radius, share)
+        Cut = mixNumber(first.Cut, second.Cut, share)
+        Pad = second.Pad
+        Height = second.Height
+        Deep = second.Deep
+        Gap = second.Gap
+        Effect = second.Effect
+    }
+}
+
+fn mixLook(first Look, second Look, share i32) Look {
+    if share >= 100 return second
+    Look {
+        Accent = mixColor(first.Accent, second.Accent, share)
+        OnAccent = mixColor(first.OnAccent, second.OnAccent, share)
+        Surface = mixColor(first.Surface, second.Surface, share)
+        Text = mixColor(first.Text, second.Text, share)
+        Line = mixColor(first.Line, second.Line, share)
+        Radius = mixNumber(first.Radius, second.Radius, share)
+        Cut = mixNumber(first.Cut, second.Cut, share)
+        Slant = second.Slant
+    }
+}
+
+// The paint of a component while it goes from one to another.
+fn paintOf(item node) Paint {
+    if item.flowed >= flowTime() return item.paint
+    mixPaint(item.before, item.paint, flowShare(item.flowed))
+}
+
+methods Session<S> {
+    // Says whether components move and colors flow, which some people ask their system not to do.
+    // Without it every change is there at once.
+    fn SetMotion(&self, moves bool) void {
+        self.hand.moves = moves
+    }
+
+    // The new drawing goes on from what every component looks like now.
+    fn carry(&self) void {
+        var at usize = 0
+        while at < len(self.screen.nodes) {
+            const was = self.screen.nodes[at].was
+            if was == missing() { self.screen.nodes[at].flowed = flowTime() } else {
+                const old = self.screen.shown[was].paint
+                const paint = self.screen.nodes[at].paint
+                self.screen.nodes[at].one = self.screen.shown[was].one
+                self.screen.nodes[at].two = self.screen.shown[was].two
+                if samePaint(old, paint) || !self.hand.moves {
+                    self.screen.nodes[at].before = self.screen.shown[was].before
+                    self.screen.nodes[at].flowed = self.screen.shown[was].flowed
+                } else {
+                    self.screen.nodes[at].before = paintOf(self.screen.shown[was])
+                    self.screen.nodes[at].flowed = 0
+                }
+                if !self.hand.moves { self.screen.nodes[at].flowed = flowTime() }
+            }
+            at += 1
+        }
+        if !sameLook(self.screen.Look, self.screen.shownLook) {
+            self.hand.lookBefore = self.look()
+            self.hand.lookPassed = if self.hand.moves { 0 } else { flowTime() }
+        }
+    }
+
+    // The colors of this moment.
+    fn look(self) Look {
+        mixLook(self.hand.lookBefore, self.screen.shownLook, flowShare(self.hand.lookPassed))
+    }
+
+    // Sends every component to where the pointer and its values want it. After a drawing, those that
+    // have just come are there at once.
+    fn settle(&self, drawn bool) void {
+        var moving = self.hand.lookPassed < flowTime()
+        var at usize = 0
+        while at < len(self.screen.shown) {
+            if self.screen.shown[at].flowed < flowTime() { moving = true }
+            const fresh = drawn && self.screen.shown[at].was == missing()
+            if self.settleOne(at, fresh || !self.hand.moves) { moving = true }
+            at += 1
+        }
+        self.hand.moving = moving
+    }
+
+    fn settleOne(&self, at usize, fresh bool) bool {
+        const role = self.screen.shown[at].role
+        const element = self.screen.shown[at].element
+        const over = self.hand.over == element
+        const on = sizeIf(self.screen.shown[at].on, 1.0, 0.0)
+        var first = replace self.screen.shown[at].one with rest(0.0)
+        var second = replace self.screen.shown[at].two with rest(0.0)
+        match role {
+            Button: {
+                const held = self.hand.pressed == element
+                const deep = self.screen.shown[at].paint.Deep > 0
+                var lift f32 = 0.0
+                if over { lift -= sizeIf(deep, 4.0, 2.0) }
+                if held { lift = sizeIf(deep, 3.0, 2.0) }
+                discard first.aim(lift, 160, .Ease)
+                if held && self.screen.shown[at].effect == "hold" {
+                    const share = pixels(self.hand.pressedFor) / pixels(holdTime())
+                    second = rest(sizeIf(self.hand.moves, smaller(1.0, share), 1.0))
+                } else { discard second.aim(0.0, 250, .Ease) }
+            }
+            Switch: {
+                discard first.aim(on, 200, .Ease)
+                discard second.aim(on, 220, .Knob)
+            }
+            Check: {
+                discard first.aim(on, 150, .Ease)
+                discard second.aim(on, 200, .Mark)
+            }
+            Message: {
+                discard first.aim(on, 200, .Ease)
+                discard second.aim(on, 300, .Slide)
+            }
+            Bar: {
+                discard first.aim(sizeIf(over, 1.0, 0.0), 200, .Ease)
+                discard second.aim(on, 200, .Ease)
+            }
+            Day: { first = rest(sizeIf(over, 1.0, 0.0)) }
+            Item: { first = rest(sizeIf(over, 1.0, 0.0)) }
+            MenuItem: { first = rest(sizeIf(over, 1.0, 0.0)) }
+            _: {}
+        }
+        if fresh {
+            first = rest(first.to)
+            second = rest(second.to)
+        }
+        const moving = first.passed < first.lasts || second.passed < second.lasts
+        self.screen.shown[at].one = first
+        self.screen.shown[at].two = second
+        moving
+    }
+
+    // Moves everything on. Returns true when the screen is different.
+    fn move(&self, milliseconds i32) bool {
+        if !self.hand.moving return false
+        if self.hand.lookPassed < flowTime() { self.hand.lookPassed += milliseconds }
+        var at usize = 0
+        while at < len(self.screen.shown) {
+            discard self.screen.shown[at].one.advance(milliseconds)
+            discard self.screen.shown[at].two.advance(milliseconds)
+            if self.screen.shown[at].flowed < flowTime() {
+                self.screen.shown[at].flowed += milliseconds
+            }
+            at += 1
+        }
+        self.settle(false)
+        true
+    }
+}

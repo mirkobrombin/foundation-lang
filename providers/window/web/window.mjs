@@ -1,8 +1,8 @@
 // Shows a Foundation UI program that was compiled to WebAssembly on a canvas, with WebGL 2.
 import { frag, vert } from './shaders.mjs';
 
-const kinds = { down: 2, move: 3, up: 4, wheel: 5, text: 6, key: 7, changed: 8, theme: 9 };
-const atlas = 1024, room = 256, stride = 60;
+const kinds = { down: 2, move: 3, up: 4, wheel: 5, text: 6, key: 7, changed: 8, theme: 9, leave: 10, drag: 11 };
+const atlas = 1024, room = 256, stride = 76;
 
 function program(gl) {
     const linked = gl.createProgram();
@@ -26,10 +26,10 @@ function painter(canvas) {
     gl.bindVertexArray(gl.createVertexArray());
     const shapes = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, shapes);
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 7; i++) {
         gl.enableVertexAttribArray(i);
-        if (i < 3) gl.vertexAttribPointer(i, 4, gl.FLOAT, false, stride, i * 16);
-        else gl.vertexAttribPointer(i, 4, gl.UNSIGNED_BYTE, true, stride, 48 + (i - 3) * 4);
+        if (i < 4) gl.vertexAttribPointer(i, 4, gl.FLOAT, false, stride, i * 16);
+        else gl.vertexAttribPointer(i, 4, gl.UNSIGNED_BYTE, true, stride, 64 + (i - 4) * 4);
         gl.vertexAttribDivisor(i, 1);
     }
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
@@ -58,8 +58,8 @@ function painter(canvas) {
 export async function show(canvas, source) {
     const { instance } = await WebAssembly.instantiateStreaming(fetch(source), {});
     const page = instance.exports, paint = painter(canvas);
-    const theme = matchMedia('(prefers-color-scheme: dark)');
-    let shown = -1, timer, stopped = false;
+    const theme = matchMedia('(prefers-color-scheme: dark)'), still = matchMedia('(prefers-reduced-motion: reduce)');
+    let shown = -1, timer, frame, stopped = false;
 
     const fit = () => {
         const { clientWidth: width, clientHeight: height } = canvas, scale = devicePixelRatio;
@@ -86,7 +86,10 @@ export async function show(canvas, source) {
             paint(page);
         }
         clearTimeout(timer);
-        if (page.pause() >= 0) timer = setTimeout(tell, page.pause(), 0);
+        cancelAnimationFrame(frame);
+        // While something moves, the program draws once for every picture of the screen.
+        if (page.pause() === 0) frame = requestAnimationFrame(() => tell(0));
+        else if (page.pause() > 0) timer = setTimeout(tell, page.pause(), 0);
     });
 
     // A program can ask for a text that is longer than the room for one event.
@@ -103,7 +106,7 @@ export async function show(canvas, source) {
     };
 
     guard(() => {
-        if (!page.start(...fit(), theme.matches)) throw new Error('The program shows no page.');
+        if (!page.start(...fit(), theme.matches, still.matches)) throw new Error('The program shows no page.');
     });
     tell(0);
     canvas.tabIndex = 0;
@@ -115,7 +118,11 @@ export async function show(canvas, source) {
         canvas.setPointerCapture(event.pointerId);
         tell(kinds.down, ...at(event));
     });
-    canvas.addEventListener('pointermove', (event) => { if (event.buttons) tell(kinds.move, ...at(event)); });
+    canvas.addEventListener('pointermove', (event) => {
+        if (event.pointerType !== 'touch') tell(kinds.move, ...at(event));
+        else if (event.buttons) tell(kinds.drag, ...at(event));
+    });
+    canvas.addEventListener('pointerleave', () => tell(kinds.leave));
     canvas.addEventListener('pointerup', (event) => { if (event.button === 0) tell(kinds.up, ...at(event)); });
     canvas.addEventListener('pointercancel', () => tell(kinds.up, -1, -1));
     canvas.addEventListener('wheel', (event) => {
@@ -131,8 +138,9 @@ export async function show(canvas, source) {
         if (['Backspace', ' ', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(event.key)) event.preventDefault();
     });
     canvas.addEventListener('paste', (event) => write(event.clipboardData.getData('text/plain')));
-    theme.addEventListener('change', () => {
+    for (const asked of [theme, still]) asked.addEventListener('change', () => {
         page.dark(theme.matches);
+        page.still(still.matches);
         tell(kinds.theme);
     });
     new ResizeObserver(() => {
