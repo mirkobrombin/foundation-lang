@@ -1,8 +1,12 @@
 package website.ui
 
 import foundation.browser
+import foundation.javascript
 import std.format
 import std.text
+
+@javascript.Import(module = "./effects.mjs", name = "installEffects")
+fn installEffects() void { panic("installEffects requires the browser") }
 
 struct Theme {
     Accent String
@@ -10,7 +14,18 @@ struct Theme {
     Surface String
     Text String
     Line String
-    Radius i32 = 10
+    Radius i32 = 8
+    Cut i32 = 18
+    Slant i32 = 1
+}
+
+enum Effect {
+    None
+    Light
+    Wave
+    Burst
+    Fold
+    Hold
 }
 
 enum Fill {
@@ -22,6 +37,8 @@ enum Fill {
 struct ButtonTokens {
     Fill Fill = .Accent
     Radius Option<i32> = .None
+    Cut Option<i32> = .None
+    Effect Effect = .Light
     Pad i32 = 20
     Height i32 = 44
 }
@@ -29,6 +46,7 @@ struct ButtonTokens {
 contract Component {
     fn Label(self) String
     fn Style(self, theme Theme) String
+    fn EffectName(self) String
 }
 
 struct Button implements Component {
@@ -37,17 +55,32 @@ struct Button implements Component {
 
     fn Label(self) String { "" + self.Text }
 
+    fn EffectName(self) String {
+        match self.Tokens.Effect {
+            None: "none"
+            Light: "light"
+            Wave: "wave"
+            Burst: "burst"
+            Fold: "fold"
+            Hold: "hold"
+        }
+    }
+
     fn Style(self, theme Theme) String {
         const fill = match self.Tokens.Fill {
             Accent: "--fill:" + theme.Accent + ";--ink:" + theme.OnAccent + ";--edge:" + theme.Accent
             Plain: "--fill:" + theme.Surface + ";--ink:" + theme.Text + ";--edge:" + theme.Line
-            Own(color): "--fill:" + css(color) + ";--ink:#1c0d02;--edge:" + css(color)
+            Own(color): "--fill:" + css(color) + ";--ink:#fff;--edge:" + css(color)
         }
         const radius = match self.Tokens.Radius {
             None: theme.Radius
             Some(value): value
         }
-        fill + ";--radius:" + format.I32(radius) + "px;--pad:" + format.I32(self.Tokens.Pad) +
+        const cut = match self.Tokens.Cut {
+            None: theme.Cut
+            Some(value): value
+        }
+        fill + corner(radius, cut) + ";--pad:" + format.I32(self.Tokens.Pad) +
             "px;--height:" + format.I32(self.Tokens.Height) + "px"
     }
 }
@@ -60,7 +93,14 @@ enum BuyStyle {
 fn buyTokens(style BuyStyle) ButtonTokens {
     match style {
         Calm: ButtonTokens { Height = 48 }
-        Loud: ButtonTokens { Fill = .Own(0xFF7A3D) Radius = .Some(32) Pad = 32 Height = 64 }
+        Loud: ButtonTokens {
+            Fill = .Own(0xCF430C)
+            Radius = .Some(32)
+            Cut = .Some(0)
+            Effect = .Burst
+            Pad = 32
+            Height = 64
+        }
     }
 }
 
@@ -82,6 +122,12 @@ struct StrataButton implements Component {
     }
 }
 
+/// The four corners. The cut takes the place of the last one.
+fn corner(radius i32, cut i32) String {
+    if cut == 0 return ";--radius:" + format.I32(radius) + "px;--round:" + format.I32(radius) + "px;--cut:0px"
+    ";--radius:" + format.I32(radius) + "px;--round:0px;--cut:" + format.I32(cut) + "px"
+}
+
 fn css(color i32) String {
     "rgb(" + format.I32(color / 65536) + "," + format.I32(color / 256 % 256) + "," + format.I32(color % 256) + ")"
 }
@@ -91,26 +137,30 @@ fn money(value i32) String { "$" + format.I32(value) }
 fn themeNamed(name String) Theme {
     if name == "night" {
         return Theme {
-            Accent = "#4be3a5" OnAccent = "#02140d" Surface = "#10241d" Text = "#e8f7f0" Line = "#2f5546"
+            Accent = "#ff5fa2" OnAccent = "#1d0713" Surface = "#1d181f" Text = "#fdf4f8" Line = "#4a3d50"
+            Radius = 3 Cut = 12
         }
     }
     if name == "ink" {
         return Theme {
             Accent = "#16181d" OnAccent = "#ffffff" Surface = "#ffffff" Text = "#16181d" Line = "#c9ccd3"
-            Radius = 0
+            Radius = 0 Cut = 0
         }
     }
-    if name == "berry" {
+    if name == "amber" {
         return Theme {
-            Accent = "#c2185b" OnAccent = "#ffffff" Surface = "#fff7fa" Text = "#3a0a1e" Line = "#e9b9cb"
-            Radius = 22
+            Accent = "#b84300" OnAccent = "#ffffff" Surface = "#fffaf6" Text = "#331503" Line = "#ecd2c0"
+            Radius = 22 Cut = 0 Slant = 0
         }
     }
-    Theme { Accent = "#087a53" OnAccent = "#ffffff" Surface = "#ffffff" Text = "#0a2119" Line = "#bcd3c9" }
+    Theme { Accent = "#c10052" OnAccent = "#ffffff" Surface = "#ffffff" Text = "#241e25" Line = "#e6d8e0" }
 }
 
-fn number(selector String, name String, fallback i32) i32 {
-    const digits = browser.Attribute(selector, 0, name)
+fn numberAt(selector String, index i32, name String) i32 { digitsOf(browser.Attribute(selector, index, name), 0) }
+
+fn number(selector String, name String, fallback i32) i32 { digitsOf(browser.Attribute(selector, 0, name), fallback) }
+
+fn digitsOf(digits String, fallback i32) i32 {
     var value i32 = 0
     var index u64 = 0
     while index < text.ByteLen(digits) {
@@ -125,6 +175,7 @@ fn number(selector String, name String, fallback i32) i32 {
 fn placeAt(selector String, index i32, item Component, theme Theme) void {
     if browser.Count(selector) <= index return
     browser.SetAttribute(selector, index, "style", item.Style(theme))
+    browser.SetAttribute(selector, index, "data-effect", item.EffectName())
     browser.SetText(selector, index, item.Label())
 }
 
@@ -141,15 +192,15 @@ fn showOrder() void {
     const total = many * 12 + (3 if wrapped else 0)
     browser.SetText("#many", 0, format.I32(many))
     browser.SetText("#order-total", 0, money(total))
-    const less = Button { Text = "-" Tokens = ButtonTokens { Fill = .Plain Pad = 0 Height = 40 } }
-    const more = Button { Text = "+" Tokens = ButtonTokens { Fill = .Plain Pad = 0 Height = 40 } }
+    const less = Button { Text = "-" Tokens = ButtonTokens { Fill = .Plain Cut = .Some(0) Pad = 0 Height = 40 } }
+    const more = Button { Text = "+" Tokens = ButtonTokens { Fill = .Plain Cut = .Some(0) Pad = 0 Height = 40 } }
     place("#less", less, theme)
     place("#more", more, theme)
     if done {
         const again = Button { Text = "Ordered. Order again?" Tokens = ButtonTokens { Fill = .Plain Height = 48 } }
         place("#buy", again, theme)
     } else {
-        const buy = Buy(total, .Calm)
+        const buy = BuyButton { base = Button { Text = "Buy for " + money(total) Tokens = ButtonTokens { Height = 52 Effect = .Burst } } }
         place("#buy", buy, theme)
     }
 }
@@ -160,32 +211,35 @@ fn showSpecimen() void {
     const radius = number("#lab", "data-radius", 10)
     const height = number("#lab", "data-height", 72)
     const pad = number("#lab", "data-pad", 40)
+    const cut = number("#lab", "data-cut", 18)
     const fill = browser.Attribute("#lab", 0, "data-fill")
-    const chosen Fill = if fill == "plain" {.Plain } else { if fill == "own" {.Own(0xFF7A3D) } else {.Accent } }
+    const chosen Fill = if fill == "plain" {.Plain } else { if fill == "own" {.Own(0xCF430C) } else {.Accent } }
     const button = Button {
         Text = "Send"
-        Tokens = ButtonTokens { Fill = chosen Radius = .Some(radius) Pad = pad Height = height }
+        Tokens = ButtonTokens { Fill = chosen Radius = .Some(radius) Cut = .Some(cut) Pad = pad Height = height }
     }
     place("#specimen", button, theme)
     browser.SetText("#code-radius", 0, format.I32(radius))
     browser.SetText("#code-height", 0, format.I32(height))
+    browser.SetText("#code-cut", 0, format.I32(cut))
     browser.SetText("#code-pad", 0, format.I32(pad))
     browser.SetText("#code-fill", 0,
-        ".Plain" if fill == "plain" else (".Own(0xFF7A3D)" if fill == "own" else ".Accent"))
+        ".Plain" if fill == "plain" else (".Own(0xCF430C)" if fill == "own" else ".Accent"))
     browser.SetText("#made", 0, "<button class=\"ui-button\"\n  style=\"" + button.Style(theme) + "\">Send</button>")
 }
 
 fn showRest() void {
     const theme = currentTheme()
     browser.SetAttribute(".ui-ground", 0, "style", "--accent:" + theme.Accent + ";--on-accent:" + theme.OnAccent +
-        ";--surface:" + theme.Surface + ";--text:" + theme.Text + ";--line:" + theme.Line +
-        ";--theme-radius:" + format.I32(theme.Radius) + "px")
+        ";--surface:" + theme.Surface + ";--text:" + theme.Text + ";--line:" + theme.Line + corner(theme.Radius, theme.Cut) + ";--theme-cut:" + format.I32(theme.Cut) + "px;--slant:" + format.I32(theme.Slant))
+    showEffects(theme)
+    showWidgets(theme)
     const calm = Buy(20, .Calm)
     const loud = Buy(20, .Loud)
     place("#calm", calm, theme)
     place("#loud", loud, theme)
     const names = ["Continue", "Load game", "Leave"]
-    const strata = Theme { Accent = "#f3ece6" OnAccent = "#1c0d02" Surface = "#2b2e35" Text = "#ffffff" Line = "#2b2e35" Radius = 0 }
+    const strata = Theme { Accent = "#f3ece6" OnAccent = "#1c0d02" Surface = "#2b2e35" Text = "#ffffff" Line = "#2b2e35" Radius = 0 Cut = 0 }
     var index i32 = 0
     for name in names {
         const tokens = if index == 0 { ButtonTokens { Height = 52 } } else { ButtonTokens { Fill = .Plain Height = 52 } }
@@ -193,6 +247,160 @@ fn showRest() void {
         placeAt(".strata-ui button", index, item, strata)
         index += 1
     }
+}
+
+fn showEffects(theme Theme) void {
+    if browser.Count(".effect-button") == 0 return
+    const wave = Button { Text = "Save" Tokens = ButtonTokens { Effect = .Wave Height = 60 Pad = 32 } }
+    const burst = Button { Text = "Celebrate" Tokens = ButtonTokens { Effect = .Burst Fill = .Own(0xCF430C) Height = 60 Pad = 32 } }
+    const fold = Button { Text = "Send" Tokens = ButtonTokens { Effect = .Fold Height = 60 Pad = 32 } }
+    const hold = Button { Text = "Hold to delete" Tokens = ButtonTokens { Effect = .Hold Fill = .Plain Height = 60 Pad = 32 } }
+    placeAt(".effect-button", 0, wave, theme)
+    placeAt(".effect-button", 1, burst, theme)
+    placeAt(".effect-button", 2, fold, theme)
+    placeAt(".effect-button", 3, hold, theme)
+}
+
+fn showWidgets(theme Theme) void {
+    const save = Button { Text = "Save" }
+    const cancel = Button { Text = "Cancel" Tokens = ButtonTokens { Fill = .Plain } }
+    const remove = Button { Text = "Delete" Tokens = ButtonTokens { Fill = .Own(0xB3261E) } }
+    placeAt(".kind-button", 0, save, theme)
+    placeAt(".kind-button", 1, cancel, theme)
+    placeAt(".kind-button", 2, remove, theme)
+    const copy = Button { Text = "Copy link" }
+    place("#toast-button", copy, theme)
+    if browser.Count("#menu-button") == 0 return
+    const sort = Button { Text = browser.Text("#menu-button", 0) Tokens = ButtonTokens { Fill = .Plain } }
+    place("#menu-button", sort, theme)
+}
+
+/// Presses one of a group and lets the others go.
+fn only(selector String, index i32, name String) void {
+    var other i32 = 0
+    while other < browser.Count(selector) {
+        browser.SetAttribute(selector, other, name, format.Bool(other == index))
+        other += 1
+    }
+}
+
+fn findCommand(wanted String) void {
+    const part = browser.Lower(browser.Trim(wanted))
+    var left i32 = 0
+    var index i32 = 0
+    while index < browser.Count(".found") {
+        const name = browser.Lower(browser.Text(".found-name", index))
+        const has = text.Contains(name, part)
+        if has { left += 1 }
+        browser.SetHidden(".found", index, !has)
+        index += 1
+    }
+    browser.SetHidden("#find-none", 0, left > 0)
+}
+
+fn checkMail(value String) void {
+    const good = text.Contains(value, "@") && text.Contains(value, ".")
+    const empty = text.ByteLen(value) == 0
+    browser.SetAttribute("#mail", 0, "aria-invalid", format.Bool(!good && !empty))
+    browser.SetText("#mail-says", 0, "Write an address" if empty else ("This address looks right" if good else "It needs an @ and a dot"))
+}
+
+fn showTasks() void {
+    const all = browser.Count(".task")
+    var done i32 = 0
+    var index i32 = 0
+    while index < all {
+        if browser.Attribute(".task", index, "aria-checked") == "true" { done += 1 }
+        index += 1
+    }
+    browser.SetText("#task-says", 0, format.I32(done) + " of " + format.I32(all))
+    browser.SetStyle("#task-bar", 0, "--share", format.I32(done * 100 / all))
+}
+
+fn flip(selector String, index i32) void {
+    const on = browser.Attribute(selector, index, "aria-checked") == "true"
+    browser.SetAttribute(selector, index, "aria-checked", format.Bool(!on))
+}
+
+/// Puts the rows of the table in order, the least one first.
+fn sortGoods(name String) void {
+    const many = browser.Count(".good")
+    var last i32 = 0 - 1
+    var placed i32 = 0
+    while placed < many {
+        var best i32 = 0 - 1
+        var least i32 = 100000
+        var row i32 = 0
+        while row < many {
+            const value = numberAt(".good", row, name)
+            if value > last && value < least {
+                least = value
+                best = numberAt(".good", row, "data-at")
+            }
+            row += 1
+        }
+        if best < 0 return
+        browser.MoveRelative(".good[data-at=\"" + format.I32(best) + "\"]", "#goods", "beforeend")
+        last = least
+        placed += 1
+    }
+}
+
+fn openMenu(open bool) void {
+    browser.SetHidden("#menu-list", 0, !open)
+    browser.SetAttribute("#menu-button", 0, "aria-expanded", format.Bool(open))
+}
+
+fn installWidgets() void {
+    browser.OnClickEach(".segment", fn(index i32) void { only(".segment", index, "aria-pressed") })
+    browser.OnClickEach(".tab", fn(index i32) void {
+        only(".tab", index, "aria-selected")
+        var page i32 = 0
+        while page < browser.Count(".tab-page") {
+            browser.SetHidden(".tab-page", page, page != index)
+            page += 1
+        }
+    })
+    browser.OnClickEach(".date", fn(index i32) void {
+        only(".date", index, "aria-pressed")
+        browser.SetText("#day-says", 0, "Day " + format.I32(index + 1))
+    })
+    browser.OnClickEach(".bar-key", fn(index i32) void {
+        only(".bar-key", index, "aria-pressed")
+        const names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+        var at i32 = 0
+        for name in names {
+            if at == index { browser.SetText("#bar-says", 0, browser.Attribute(".bar-key", index, "data-many") + " on " + name) }
+            at += 1
+        }
+    })
+    browser.OnClickEach(".sort", fn(index i32) void {
+        only(".sort", index, "aria-pressed")
+        sortGoods("data-at" if index == 0 else ("data-price" if index == 1 else "data-left"))
+    })
+    browser.OnClickEach(".set-switch", fn(index i32) void { flip(".set-switch", index) })
+    browser.OnClickEach(".task", fn(index i32) void {
+        flip(".task", index)
+        showTasks()
+    })
+    browser.OnClickEach("#toast-button", fn(index i32) void {
+        discard index
+        browser.SetText("#toast", 0, "Link copied")
+        browser.SetAttribute("#toast", 0, "data-on", "true")
+        browser.ScheduleTimeout("toast", 2200, fn() void { browser.SetAttribute("#toast", 0, "data-on", "false") })
+    })
+    browser.OnClickEach("#menu-button", fn(index i32) void { openMenu(browser.Attribute("#menu-button", index, "aria-expanded") != "true") })
+    browser.OnClickEach(".menu-item", fn(index i32) void {
+        browser.SetText("#menu-button", 0, "Sort by " + browser.Attribute(".menu-item", index, "data-text"))
+        openMenu(false)
+        browser.Focus("#menu-button")
+    })
+    if browser.Count("#menu-button") != 0 {
+        browser.OnKey(fn(key String) void { if key == "Escape" { openMenu(false) } })
+    }
+    if browser.Count("#find") != 0 { browser.OnInput("#find", fn(value String) void { findCommand(value) }) }
+    if browser.Count("#mail") != 0 { browser.OnInput("#mail", fn(value String) void { checkMail(value) }) }
+    if browser.Count("#volume") != 0 { browser.OnInput("#volume", fn(value String) void { browser.SetText("#volume-says", 0, value) }) }
 }
 
 fn show() void {
@@ -208,11 +416,13 @@ fn slide(name String, value String) void {
 
 fn InstallUI() void {
     if browser.Count(".ui-ground") == 0 return
-    browser.OnClickEach(".theme-choice", fn(index i32) void {
-        browser.SetAttribute(".ui-ground", 0, "data-theme", browser.Attribute(".theme-choice", index, "data-name"))
+    browser.OnClickEach(".themes .theme-choice", fn(index i32) void {
+        const chosen = browser.Attribute(".themes .theme-choice", index, "data-name")
+        browser.SetAttribute(".ui-ground", 0, "data-theme", chosen)
         var other i32 = 0
-        while other < browser.Count(".theme-choice") {
-            browser.SetAttribute(".theme-choice", other, "aria-pressed", format.Bool(other == index))
+        while other < browser.Count(".themes .theme-choice") {
+            const same = browser.Attribute(".themes .theme-choice", other, "data-name") == chosen
+            browser.SetAttribute(".themes .theme-choice", other, "aria-pressed", format.Bool(same))
             other += 1
         }
         show()
@@ -228,6 +438,7 @@ fn InstallUI() void {
     })
     if browser.Count("#lab") != 0 {
         browser.OnInput("#lab-radius", fn(value String) void { slide("radius", value) })
+        browser.OnInput("#lab-cut", fn(value String) void { slide("cut", value) })
         browser.OnInput("#lab-height", fn(value String) void { slide("height", value) })
         browser.OnInput("#lab-pad", fn(value String) void { slide("pad", value) })
     }
@@ -250,5 +461,7 @@ fn InstallUI() void {
         browser.SetAttribute(".order", 0, "data-done", format.Bool(!done))
         showOrder()
     })
+    installWidgets()
     show()
+    installEffects()
 }

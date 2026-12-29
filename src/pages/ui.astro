@@ -1,6 +1,10 @@
 ---
 import Document from '../layouts/Document.astro';
+import UiScene from '../components/UiScene.astro';
 import UiOrder from '../components/UiOrder.astro';
+import UiCarousel from '../components/UiCarousel.astro';
+import UiWidget from '../components/UiWidget.astro';
+const wall = [['search', 'Command search'], ['chart', 'Chart'], ['switch', 'Switch'], ['slider', 'Slider'], ['tabs', 'Tabs'], ['field', 'Field'], ['check', 'Checklist'], ['calendar', 'Calendar'], ['button', 'Button'], ['table', 'Table'], ['segments', 'Choice'], ['menu', 'Menu'], ['toast', 'Message']];
 ---
 <Document title="Foundation UI, windows and controls for your app | Foundation Lang" path="/ui/" bodyClass="ui-body">
 <Fragment slot="head">
@@ -8,22 +12,40 @@ import UiOrder from '../components/UiOrder.astro';
 <link rel="stylesheet" href="/ui/ui.css">
 </Fragment>
 <main class="ui-page ui-ground" data-theme="day">
-    <section class="ui-opening">
+    <section class="ui-opening ui-fold">
         <div class="ui-words">
             <h1>Foundation UI</h1>
             <p>Foundation UI is a package for making the windows and the controls of an app. You write them in Foundation, and the same code makes a program for Linux, Windows or macOS, or a web page.</p>
             <p>The order form here is made with it. Pick a theme and use it.</p>
+            <div class="ui-ways"><a class="ui-button" href="#carousel">Try the 3D cards</a><a class="ui-button plain" href="/ui/docs/">Documentation</a></div>
         </div>
         <UiOrder />
     </section>
 
-    <section class="ui-lab" id="lab" data-radius="10" data-height="72" data-pad="40" data-fill="accent">
+    <UiCarousel />
+
+    <section class="ui-wall">
+        <h2>The controls that an app needs</h2>
+        <p>All of these work, so use them. The dots change the theme of the whole page.</p>
+        <div class="themes wall-themes" role="group" aria-label="Theme of the page">
+            {[['day', 'Foundation'], ['night', 'Night'], ['ink', 'Ink'], ['amber', 'Amber']].map(([name, label], index) =>
+                <button type="button" class={'theme-choice page-theme ' + name} data-name={name} aria-label={label} title={label} aria-pressed={index === 0 ? 'true' : 'false'}></button>)}
+        </div>
+        <div class="wall">
+            {wall.map(([name, label]) => <article class={'tile tile-' + name}><h3><a href={'/ui/docs/' + name + '/'}>{label}</a></h3><UiWidget name={name} /></article>)}
+        </div>
+    </section>
+
+    <UiScene />
+
+    <section class="ui-lab" id="lab" data-radius="8" data-cut="18" data-height="72" data-pad="40" data-fill="accent">
         <h2>Change a button right where you use it</h2>
         <p>The values that decide how a button looks are called tokens. The theme sets them all, and you write only the ones you want different.</p>
         <div class="bench">
             <div class="plate"><button type="button" class="ui-button" id="specimen">Send</button></div>
             <div class="controls">
-                <label for="lab-radius">Radius</label><input type="range" id="lab-radius" min="0" max="60" value="10">
+                <label for="lab-radius">Radius</label><input type="range" id="lab-radius" min="0" max="60" value="8">
+                <label for="lab-cut">Cut</label><input type="range" id="lab-cut" min="0" max="60" value="18">
                 <label for="lab-height">Height</label><input type="range" id="lab-height" min="44" max="120" value="72">
                 <label for="lab-pad">Pad</label><input type="range" id="lab-pad" min="16" max="90" value="40">
                 <span id="fill-label">Fill</span>
@@ -38,11 +60,23 @@ import UiOrder from '../components/UiOrder.astro';
     Text = <i>"Send"</i>
     Tokens = <b>ButtonTokens</b> &#123;
         Fill = <mark id="code-fill">.Accent</mark>
-        Radius = .Some(<mark id="code-radius">10</mark>)
+        Radius = .Some(<mark id="code-radius">8</mark>)
+        Cut = .Some(<mark id="code-cut">18</mark>)
         Height = <mark id="code-height">72</mark>
         Pad = <mark id="code-pad">40</mark>
     &#125;
 &#125;</code></pre>
+    </section>
+
+    <section class="ui-effects">
+        <h2>Effects are tokens too</h2>
+        <p>You choose what a control does when somebody uses it, in the same place where you choose its color. Try these.</p>
+        <div class="effects">
+            <figure><button type="button" class="ui-button effect-button">Save</button><figcaption><code>Effect = .Wave</code></figcaption></figure>
+            <figure><button type="button" class="ui-button effect-button">Celebrate</button><figcaption><code>Effect = .Burst</code></figcaption></figure>
+            <figure><button type="button" class="ui-button effect-button" data-back="Sent">Send</button><figcaption><code>Effect = .Fold</code></figcaption></figure>
+            <figure><button type="button" class="ui-button effect-button" data-back="Deleted">Hold to delete</button><figcaption><code>Effect = .Hold</code></figcaption></figure>
+        </div>
     </section>
 
     <section class="ui-heir">
@@ -63,8 +97,10 @@ import UiOrder from '../components/UiOrder.astro';
     <u>match</u> style &#123;
         Calm: <b>ButtonTokens</b> &#123; Height = 48 &#125;
         Loud: <b>ButtonTokens</b> &#123;
-            Fill = .Own(0xFF7A3D)
+            Fill = .Own(0xCF430C)
             Radius = .Some(32)
+            Cut = .Some(0)
+            Effect = .Burst
             Height = 64
             Pad = 32
         &#125;
@@ -96,6 +132,12 @@ import UiOrder from '../components/UiOrder.astro';
             <h2>Games have a look of their own</h2>
             <p><a href="/strata/">Strata</a>, my toolkit for 3D games, has a package called Strata UI. It takes these components and gives them the blocks of Strata. For your game you start from there and change what you want, in the same way as above.</p>
         </div>
+    </section>
+
+    <section class="ui-end ui-fold">
+        <h2>Read how to use each one</h2>
+        <p>The documentation has a page for every control, with its code and its tokens.</p>
+        <a class="ui-button" href="/ui/docs/">Open the documentation</a>
     </section>
 </main>
 <script>

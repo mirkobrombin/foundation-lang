@@ -1,0 +1,71 @@
+---
+const { name } = Astro.props;
+const month = Array.from({ length: 35 }, (_, at) => at - 0);
+const goods = [['Coffee beans', 12, 48], ['Tea', 9, 20], ['Mug', 15, 7], ['Filter', 4, 130]];
+const week = [['M', 42], ['T', 68], ['W', 51], ['T', 96], ['F', 78], ['S', 34], ['S', 22]];
+---
+{name === 'button' && <div class="w-row">
+    <button type="button" class="ui-button kind-button">Save</button>
+    <button type="button" class="ui-button kind-button">Cancel</button>
+    <button type="button" class="ui-button kind-button">Delete</button>
+</div>}
+{name === 'field' && <div class="w-field">
+    <label for="mail">Email</label>
+    <input class="ui-field" id="mail" type="email" autocomplete="off" placeholder="you@example.com" aria-describedby="mail-says">
+    <p class="says" id="mail-says" role="status">Write an address</p>
+</div>}
+{name === 'search' && <div class="w-search">
+    <input class="ui-field" id="find" type="text" autocomplete="off" placeholder="Search a command" aria-label="Search a command">
+    <ul class="ui-list" aria-label="Commands">
+        {[['Open a file', 'Ctrl O'], ['Save all', 'Ctrl S'], ['Change theme', 'Ctrl T'], ['Split window', 'Ctrl D'], ['Close', 'Ctrl W']].map(([text, keys]) => <li class="found"><span class="found-name">{text}</span><kbd>{keys}</kbd></li>)}
+    </ul>
+    <p class="says" id="find-none" hidden>Nothing has this name</p>
+</div>}
+{name === 'calendar' && <div class="w-calendar">
+    <div class="w-line"><strong>January 2027</strong><output id="day-says">Day 14</output></div>
+    <div class="days" role="group" aria-label="January 2027">
+        {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(day => <span aria-hidden="true">{day}</span>)}
+        {month.map(at => { const day = at - 3; return day < 1 || day > 31 ? <i></i> : <button type="button" class="date" data-day={day} aria-pressed={day === 14 ? 'true' : 'false'}>{day}</button>; })}
+    </div>
+</div>}
+{name === 'table' && <div class="w-table"><table>
+    <thead><tr>{['Item', 'Price', 'Left'].map((head, at) => <th scope="col"><button type="button" class="sort" aria-pressed={at === 0 ? 'true' : 'false'}>{head}</button></th>)}</tr></thead>
+    <tbody id="goods">{goods.map(([item, price, left], at) => <tr class="good" data-at={at} data-price={price} data-left={left}><td>{item}</td><td>${price}</td><td>{left}</td></tr>)}</tbody>
+</table></div>}
+{name === 'chart' && <div class="w-chart">
+    <div class="w-line"><strong>Orders</strong><output id="bar-says">96 on Thursday</output></div>
+    <div class="bars" role="group" aria-label="Orders this week">
+        {week.map(([day, many], at) => <button type="button" class="bar-key" data-many={many} aria-label={'Day ' + (at + 1) + ', ' + many + ' orders'} aria-pressed={at === 3 ? 'true' : 'false'}><i style={'--share:' + many}></i><span aria-hidden="true">{day}</span></button>)}
+    </div>
+</div>}
+{name === 'tabs' && <div class="w-tabs">
+    <div class="tab-row" role="tablist" aria-label="Account">
+        {['Profile', 'Team', 'Billing'].map((text, at) => <button type="button" class="tab" role="tab" id={'tab-' + at} aria-controls={'tab-page-' + at} aria-selected={at === 0 ? 'true' : 'false'}>{text}</button>)}
+    </div>
+    {['Anna Rossi, designer in Rome.', 'Four people share these files.', 'The next payment is on 14 January.'].map((text, at) => <p class="tab-page" role="tabpanel" id={'tab-page-' + at} aria-labelledby={'tab-' + at} hidden={at > 0}>{text}</p>)}
+</div>}
+{name === 'slider' && <div class="w-slider">
+    <div class="w-line"><label for="volume">Volume</label><output id="volume-says">60</output></div>
+    <input class="ui-range" type="range" id="volume" min="0" max="100" value="60">
+</div>}
+{name === 'switch' && <div class="w-switches">
+    {[['Wi-Fi', 'true'], ['Bluetooth', 'false'], ['Do not disturb', 'false']].map(([text, on], at) => <div class="w-line"><span id={'set-' + at}>{text}</span><button type="button" class="ui-switch set-switch" role="switch" aria-checked={on} aria-labelledby={'set-' + at}></button></div>)}
+</div>}
+{name === 'check' && <div class="w-tasks">
+    <div class="w-line"><strong>Before the trip</strong><output id="task-says">1 of 4</output></div>
+    <div class="ui-progress" id="task-bar" style="--share:25" aria-hidden="true"></div>
+    {['Passport', 'Tickets', 'Charger', 'Water the plants'].map((text, at) => <button type="button" class="ui-check task" role="checkbox" aria-checked={at === 0 ? 'true' : 'false'}><i aria-hidden="true"></i>{text}</button>)}
+</div>}
+{name === 'menu' && <div class="w-menu">
+    <button type="button" class="ui-button" id="menu-button" aria-haspopup="true" aria-expanded="false">Sort by name</button>
+    <div class="ui-menu" id="menu-list" role="menu" aria-labelledby="menu-button" hidden>
+        {['name', 'date', 'size'].map(text => <button type="button" class="menu-item" role="menuitem" data-text={text}>{'Sort by ' + text}</button>)}
+    </div>
+</div>}
+{name === 'toast' && <div class="w-toast">
+    <button type="button" class="ui-button" id="toast-button">Copy link</button>
+    <div class="ui-toast" id="toast" role="status" data-on="false"></div>
+</div>}
+{name === 'segments' && <div class="segments" role="group" aria-label="Period">
+    {['Day', 'Week', 'Month', 'Year'].map((text, at) => <button type="button" class="segment" aria-pressed={at === 1 ? 'true' : 'false'}>{text}</button>)}
+</div>}

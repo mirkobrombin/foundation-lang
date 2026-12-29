@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carousel</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #2b1a2c; color: #fff; font: 16px system-ui; overflow: hidden }
+  canvas { width: 100%; height: 100%; display: block; touch-action: pan-y; cursor: grab }
+  canvas:focus-visible { outline: 3px solid #fff; outline-offset: -6px }
+  p { position: fixed; inset: auto 20px 20px; margin: 0; text-align: center }
+</style>
+<canvas id="view" tabindex="0" role="application" aria-label="Seven cards with controls. The left and right keys change the card and Enter uses the effect on it."></canvas>
+<p id="note">Loading</p>
+<script type="module">
+import shaders from './shaders.js'
+import { browser } from './strata.js'
+
+const view = document.getElementById('view'), note = document.getElementById('note')
+let game, last = 0, seen = true, finger = null
+const small = matchMedia('(pointer: coarse)').matches
+
+try {
+  const gl = view.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' })
+  if (!gl) throw new Error('This page needs WebGL 2')
+  const env = { ...browser(gl, shaders, () => game.memory, [], []) }
+  for (const name of ['sin', 'cos', 'tan', 'exp', 'atan2']) env[name] = Math[name]
+  game = (await WebAssembly.instantiate(await (await fetch('game.wasm')).arrayBuffer(), { env })).instance.exports
+  game.start()
+  const fit = () => {
+    const scale = Math.min(devicePixelRatio, small ? 1.5 : 2)
+    view.width = Math.max(1, Math.round(innerWidth * scale)); view.height = Math.max(1, Math.round(innerHeight * scale))
+    game.fit(view.width, view.height, small ? 0.75 : 0.95)
+  }
+  addEventListener('resize', fit)
+  fit()
+  note.remove()
+  window.carousel = game
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) game.choose(0)
+  requestAnimationFrame(frame)
+  parent !== window && parent.postMessage({ carousel: 'ready' }, location.origin)
+} catch (error) {
+  note.textContent = error.message
+}
+
+function frame(now) {
+  if (seen && !document.hidden) game.frame(Math.min(0.05, (now - last) / 1000), view.width, view.height)
+  last = now
+  requestAnimationFrame(frame)
+}
+
+const at = event => [event.clientX / innerWidth * 2 - 1, 1 - event.clientY / innerHeight * 2]
+view.addEventListener('pointerdown', event => { finger = { id: event.pointerId, x: event.clientX, y: event.clientY, far: 0, last: event.clientX }; view.setPointerCapture(event.pointerId) })
+view.addEventListener('pointermove', event => {
+  if (!game) return
+  if (event.pointerType !== 'touch') game.point(...at(event))
+  if (finger?.id !== event.pointerId) return
+  finger.far = Math.max(finger.far, Math.hypot(event.clientX - finger.x, event.clientY - finger.y))
+  if (finger.far > 8) { game.turn((finger.last - event.clientX) / Math.min(innerWidth, 900) * 1.8, 1); view.style.cursor = 'grabbing' }
+  finger.last = event.clientX
+})
+for (const name of ['pointerup', 'pointercancel']) view.addEventListener(name, event => {
+  if (finger?.id !== event.pointerId) return
+  if (finger.far > 8) game.turn(0, 0)
+  else if (name === 'pointerup') game.tap(...at(event))
+  finger = null
+  view.style.cursor = ''
+})
+view.addEventListener('pointerleave', () => game?.point(0, 0))
+view.addEventListener('keydown', event => {
+  if (event.key === 'ArrowRight') game?.turn(1, 0)
+  if (event.key === 'ArrowLeft') game?.turn(-1, 0)
+  if (event.key === 'Enter' || event.key === ' ') { game?.tap(0, 0.05); event.preventDefault() }
+})
+/* The page around it chooses the effect and the theme, and says when nobody sees the cards. */
+addEventListener('message', event => {
+  if (event.origin !== location.origin || !game) return
+  const { choose, dress, turn, show, play } = event.data ?? {}
+  if (Number.isInteger(choose)) game.choose(choose)
+  if (Number.isInteger(dress)) game.dress(dress)
+  if (Number.isInteger(turn)) game.turn(turn, 0)
+  if (play) game.play()
+  if (typeof show === 'boolean') seen = show
+})
+</script>
+</html>
