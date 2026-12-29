@@ -525,6 +525,7 @@ fn parseHexUnsigned(value String) parsedUnsigned {
     const length = text.ByteLen(value)
     var result u64 = 0
     var index u64 = 2
+    var digits = false
     if length == index {
         return parsedUnsigned { value = 0 valid = false malformedHex = true }
     }
@@ -532,6 +533,11 @@ fn parseHexUnsigned(value String) parsedUnsigned {
         const byte = text.ByteAt(value, index) else error {
             discard error
             panic("integer literal byte offset is invalid")
+        }
+        if byte == 95 && digits && index + 1 < length {
+            digits = false
+            index += 1
+            continue
         }
         var digit u64 = 16
         if byte >= 48 && byte <= 57 { digit = byte - 48 }
@@ -544,16 +550,23 @@ fn parseHexUnsigned(value String) parsedUnsigned {
             return parsedUnsigned { value = 0 valid = false }
         }
         result = result * 16 + digit
+        digits = true
         index += 1
     }
     parsedUnsigned { value = result valid = true }
+}
+
+/// The digits of a decimal number without the marks between them.
+fn plainDigits(value String) String {
+    if !text.Contains(value, "_") return text.Copy(value)
+    text.Replace(value, "_", "")
 }
 
 fn parseUnsigned($value String) parsedUnsigned {
     if text.StartsWith(value, "0x") || text.StartsWith(value, "0X") {
         return parseHexUnsigned(value)
     }
-    const parsed = parse.U64(value) else error {
+    const parsed = parse.U64(plainDigits(value)) else error {
         discard error
         return parsedUnsigned { value = 0 valid = false }
     }

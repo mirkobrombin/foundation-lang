@@ -76,13 +76,28 @@ methods parser {
         self.replaceForm(1, "FDN1184", "there is no mut. Use var for a binding that changes")
     }
 
-    /// Whether else leads to another if, which is reported.
+    /// Whether else leads to another if. Each step of the chain counts as one level of nesting.
     fn chainsConditions(&self) bool {
         if !self.check(.If) return false
+        if self.blockDepth < 128 return true
         self.diagnostics.reportError(
-            "FDN1008", "else takes a block. Write else { if ... } or use match",
-            self.currentSpan())
-        true
+            "FDN1030", "block nesting exceeds 128 levels", self.currentSpan())
+        self.skipChain()
+        false
+    }
+
+    /// Leaves the parser at the last block of a chain that is too long.
+    fn skipChain(&self) void {
+        while self.check(.If) {
+            while !self.check(.LeftBrace) && !self.check(.RightBrace) && !self.atEnd() {
+                self.skip()
+            }
+            const block = self.scanTailBlock(self.current)
+            if !block.matched || !self.tokens.kindIs(block.next, .Else) return
+            while self.current <= block.next && !self.atEnd() {
+                self.skip()
+            }
+        }
     }
 
     /// What to say where no expression starts.

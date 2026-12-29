@@ -211,20 +211,19 @@ methods parser {
                 self.diagnostics.reportError(
                     "FDN1067", "var binding cannot use else", start.span)
             }
-            if self.check(.Identifier) {
+            if self.check(.Identifier) && self.peekIs(1, .LeftBrace) {
                 const binding = self.advance()
                 elseBinding = .Some(text.Copy(binding.text))
             }
-            if !self.check(.Identifier) && !self.check(.LeftBrace) {
-                self.diagnostics.reportError(
-                    "FDN1066",
-                    "expected error binding or { after else",
-                    self.currentSpan()
-                )
+            if self.check(.LeftBrace) {
+                const branch = self.parseMatchArmBlock()
+                elseBlock = .Some(branch.block)
+                fallback = branch.value
+            } else {
+                const value = self.parseExpression()
+                elseBlock = .Some(self.addBlock(collections.NewList<u64>(), start.span))
+                fallback = .Some(value)
             }
-            const branch = self.parseMatchArmBlock()
-            elseBlock = .Some(branch.block)
-            fallback = branch.value
         }
         self.addStatement(.Variable(variableStatement {
             mutableBinding = mutableBinding
@@ -309,7 +308,9 @@ methods parser {
         if self.matchToken(.Else) {
             if self.chainsConditions() {
                 var chained = collections.NewList<u64>()
+                self.blockDepth += 1
                 chained.PushFront(self.parseIfStatement(self.advance()))
+                self.blockDepth -= 1
                 elseBlock = .Some(self.addBlock($chained, start.span))
             } else { elseBlock = .Some(self.parseBlock(false)) }
         }
@@ -689,7 +690,19 @@ methods parser {
 
     fn startsTailIfExpression(&self) bool {
         if !self.check(.If) return false
-        var position = self.current + 1
+        var position = self.current
+        while self.tokens.kindIs(position, .If) {
+            const thenBlock = self.scanTailBlock(self.scanCondition(position + 1))
+            if !thenBlock.matched || !self.tokens.kindIs(thenBlock.next, .Else) return false
+            position = thenBlock.next + 1
+        }
+        const elseBlock = self.scanTailBlock(position)
+        elseBlock.matched && self.tokens.kindIs(elseBlock.next, .RightBrace)
+    }
+
+    /// Where the condition from this position ends: its block, or the jump of a short if.
+    fn scanCondition(&self, from u64) u64 {
+        var position = from
         var delimiters u64 = 0
         while position < self.tokens.len() && !self.tokens.kindIs(position, .Eof) {
             if delimiters == 0 && self.tokens.kindIs(position, .LeftBrace) {
@@ -699,7 +712,7 @@ methods parser {
             if delimiters == 0 && (self.tokens.kindIs(position, .Return) ||
                 self.tokens.kindIs(position, .Break) ||
                 self.tokens.kindIs(position, .Continue)) {
-                return false
+                return position
             }
             if self.tokens.kindIs(position, .LeftParen) ||
                 self.tokens.kindIs(position, .LeftBracket) {
@@ -711,16 +724,7 @@ methods parser {
             }
             position += 1
         }
-        const thenBlock = self.scanTailBlock(position)
-        if !thenBlock.matched ||
-            thenBlock.next >= self.tokens.len() ||
-            !self.tokens.kindIs(thenBlock.next, .Else) {
-            return false
-        }
-        const elseBlock = self.scanTailBlock(thenBlock.next + 1)
-        elseBlock.matched &&
-            elseBlock.next < self.tokens.len() &&
-            self.tokens.kindIs(elseBlock.next, .RightBrace)
+        position
     }
 
     fn scanTailBlock(&self, position u64) tailBlockLookahead {

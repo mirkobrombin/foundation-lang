@@ -293,6 +293,13 @@ fn identifier(
     }
 }
 
+/// Reads digits, with single underscores allowed between them.
+fn skipDigits(&state scanner) void {
+    while isDigit(peek(state, 0)) || (peek(state, 0) == 95 && isDigit(peek(state, 1))) {
+        discard advance(&state)
+    }
+}
+
 fn number(
     &state scanner,
     start tokenStart,
@@ -310,16 +317,12 @@ fn number(
             leadingSafetyProof = start.leadingSafetyProof
         }
     }
-    while isDigit(peek(state, 0)) {
-        discard advance(&state)
-    }
+    skipDigits(&state)
     var kind tokenKind = .Integer
     if peek(state, 0) == 46 && isDigit(peek(state, 1)) {
         kind = .Floating
         discard advance(&state)
-        while isDigit(peek(state, 0)) {
-            discard advance(&state)
-        }
+        skipDigits(&state)
     }
     if (peek(state, 0) == 101 || peek(state, 0) == 69) &&
         (isDigit(peek(state, 1)) ||
@@ -330,7 +333,13 @@ fn number(
         if peek(state, 0) == 43 || peek(state, 0) == 45 {
             discard advance(&state)
         }
-        while isDigit(peek(state, 0)) {
+        skipDigits(&state)
+    }
+    if peek(state, 0) == 95 {
+        state.diagnostics.reportError(
+            "FDN0007", "an underscore in a number goes between two digits",
+            spanFrom(state, start.offset, start.line, start.column))
+        while isIdentifierPart(peek(state, 0)) {
             discard advance(&state)
         }
     }

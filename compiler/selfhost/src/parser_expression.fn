@@ -286,7 +286,8 @@ methods parser {
         }
         if !found && self.matchToken(.Floating) {
             const value = self.previousToken()
-            if !validFloating(text.Copy(value.text)) {
+            const digits = plainDigits(value.text)
+            if !validFloating(text.Copy(digits)) {
                 self.diagnostics.reportError(
                     "FDN1016",
                     "floating-point literal is outside the supported range",
@@ -294,7 +295,7 @@ methods parser {
                 )
             }
             result = self.addExpression(.Floating(floatingExpression {
-                text = text.Copy(value.text)
+                text = digits
             }), value.span)
             found = true
         }
@@ -539,6 +540,18 @@ methods parser {
                 self.skip()
             } else {
                 const field = self.advance()
+                if self.check(.Identifier) || self.check(.RightBrace) {
+                    const value = self.addExpression(.Name(nameExpression {
+                        name = text.Copy(field.text)
+                        typeArguments = collections.NewList<typeSyntax>()
+                    }), field.span)
+                    fields.PushFront($structFieldInitializer {
+                        name = text.Copy(field.text)
+                        value = value
+                        span = field.span
+                    })
+                    continue
+                }
                 if !self.skipValueMark() {
                     discard self.expectToken(
                         .Equal,
@@ -813,7 +826,9 @@ methods parser {
         self.structLiteralsAllowed = previous
         const yes = self.parseMatchArmBlock()
         discard self.expectToken(.Else, "FDN1175", "expected else after conditional branch")
-        const no = self.parseMatchArmBlock()
+        const no = if self.chainsConditions() {
+            self.parseChainedTail(self.advance())
+        } else { self.parseMatchArmBlock() }
         match yes.value {
             None: {}
             Some(thenValue): {
@@ -841,6 +856,20 @@ methods parser {
             thenBlock = yes.block
             elseBlock = .Some(no.block)
         }), start.span)
+    }
+
+    /// The rest of a chain of conditions, as the block that else would hold.
+    fn parseChainedTail(&self, start tokenSnapshot) parsedOptionalValueBlock {
+        self.blockDepth += 1
+        const statement = self.parseTailConditional(start)
+        self.blockDepth -= 1
+        const value = self.takeExpressionStatement(statement)
+        var statements = collections.NewList<u64>()
+        if value.IsNone() { statements.PushFront(statement) }
+        parsedOptionalValueBlock {
+            block = self.addBlock($statements, start.span)
+            value = value
+        }
     }
 
     fn restoreOptionalBlockTail(&self, id u64, value Option<u64>) void {
@@ -876,7 +905,9 @@ methods parser {
             "expected else after conditional expression branch"
         )
         const elseValue = if self.chainsConditions() {
+            self.blockDepth += 1
             const value = self.parseIfExpression(self.advance())
+            self.blockDepth -= 1
             parsedValueBlock {
                 block = self.addBlock(collections.NewList<u64>(), start.span)
                 value = value
@@ -1101,7 +1132,8 @@ methods parser {
         const first = self.peekToken(1)
         sameTokenKind(first.kind, .RightBrace) ||
             sameTokenKind(first.kind, .Identifier) &&
-            (self.peekIs(2, .Equal) || self.peekIs(2, .Colon) && self.namesRecord())
+            (self.peekIs(2, .Equal) || self.peekIs(2, .Identifier) ||
+                self.peekIs(2, .RightBrace) || self.peekIs(2, .Colon) && self.namesRecord())
     }
 }
 
