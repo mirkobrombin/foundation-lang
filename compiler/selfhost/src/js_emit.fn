@@ -118,6 +118,15 @@ fn jsRuntime() String {
         "    Isize: [-9223372036854775808n, 9223372036854775807n],\n" +
         "    Usize: [0n, 18446744073709551615n]\n" +
         "};\n" +
+        "function fdnWhole32(value) {\n" +
+        "    const whole = value | 0;\n" +
+        "    if (whole !== value) throw new RangeError('Foundation integer overflow');\n" +
+        "    return whole;\n" +
+        "}\n" +
+        "function fdnWholeU64(value) {\n" +
+        "    if (value < 0n || value > 18446744073709551615n) throw new RangeError('Foundation integer overflow');\n" +
+        "    return value;\n" +
+        "}\n" +
         "function fdnChecked(kind, value) {\n" +
         "    const [min, max] = fdnRanges[kind];\n" +
         "    if ((typeof value === 'number' && !Number.isInteger(value)) || value < min || value > max) {\n" +
@@ -138,6 +147,7 @@ fn jsRuntime() String {
         "    if (typeof value !== kind) throw new TypeError('Expected a Foundation ' + kind);\n" +
         "    return value;\n" +
         "}\n" +
+        "function fdnNoCase() { throw new Error('Invalid Foundation enum tag'); }\n" +
         "function fdnPanic(message) { throw new Error(message); }\n" +
         "function fdnTextContains(value, part) { return value.includes(part); }\n" +
         "function fdnTextIsEmpty(value) { return value.length === 0; }\n" +
@@ -235,6 +245,14 @@ fn jsFloatValue(&kind semanticType, value String) String {
     text.Copy(value)
 }
 
+// Checks that a result fits in its type. The two types that programs count with have a check of
+// their own, which costs less.
+fn jsChecked(&kind semanticType, value String) String {
+    if kind.kind == .I32 return "fdnWhole32(" + value + ")"
+    if kind.kind == .U64 || kind.kind == .Usize return "fdnWholeU64(" + value + ")"
+    "fdnChecked(" + applicationJSONString(kind.kind.Name()) + ", " + value + ")"
+}
+
 fn jsArithmetic(
     &kind semanticType,
     operation firBinaryOperator,
@@ -251,12 +269,11 @@ fn jsArithmetic(
             ", " + jsIntegerWidth(&kind) + ", " + applicationJSONBool(operator == "<<") + ")"
     }
     if isSemanticInteger(&kind) && goCheckedArithmetic(operationName) {
-        const tag = applicationJSONString(kind.kind.Name())
         const arithmetic = "(" + left + " " + operator + " " + right + ")"
         if !jsWideInteger(&kind) && operator == "/" {
-            return "fdnChecked(" + tag + ", Math.trunc" + arithmetic + ")"
+            return jsChecked(&kind, "Math.trunc" + arithmetic)
         }
-        return "fdnChecked(" + tag + ", " + arithmetic + ")"
+        return jsChecked(&kind, arithmetic)
     }
     const symbol = "===" if operator == "==" else "!==" if operator == "!=" else operator
     jsFloatValue(&kind, "(" + left + " " + symbol + " " + right + ")")
@@ -553,8 +570,8 @@ fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id
         Binary(value): {
             const leftType = cExpressionTypeAt(&function, value.left)
             if leftType.kind == .EnumValue {
-                const leftTag = jsProjection(&state, &program, &function, value.left, "1", false, &kind)
-                const rightTag = jsProjection(&state, &program, &function, value.right, "1", false, &kind)
+                const leftTag = jsEnumTag(&state, &program, &function, value.left, &kind)
+                const rightTag = jsEnumTag(&state, &program, &function, value.right, &kind)
                 return jsArithmetic(&kind, value.operation, leftTag, rightTag)
             }
             match jsPointerArithmetic(&state, &program, &function, value, span) {
@@ -573,8 +590,7 @@ fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id
                 BitwiseNot: jsBitwiseResult(&kind, "~BigInt(" + operand + ")")
                 Negate: {
                     if isSemanticFloating(&kind) return jsFloatValue(&kind, "-(" + operand + ")")
-                    "fdnChecked(" + applicationJSONString(kind.kind.Name()) +
-                        ", -(" + operand + "))"
+                    jsChecked(&kind, "-(" + operand + ")")
                 }
                 Dereference: {
                     state.usesMemory = true
@@ -661,8 +677,7 @@ fn jsStatement(
     jsMark(&state, span, depth)
     match value {
         Variable(value): {
-            const initial = jsTransferExpression(&state, &program, &function, value.initializer)
-            jsWrite(&state, indent + jsLocal(value.local) + " = " + initial + ";\n")
+            jsBranchResult(&state, &program, &function, value.initializer, jsLocal(value.local), depth)
         }
         LetElse(value): {
             jsResultElse(&state, &program, &function, value.initializer, value.errorLocal,
@@ -678,6 +693,7 @@ fn jsStatement(
             jsDestructure(&state, &program, &function, &bindings, depth)
         }
         Expression(value): {
+            if jsBranchStatement(&state, &program, &function, value.expression, "", depth) return
             const source = jsExpression(&state, &program, &function, value.expression)
             jsWrite(&state, indent + source + ";\n")
         }
@@ -707,13 +723,14 @@ fn jsStatement(
                     jsWrite(&state, indent + prefix + "undefined" + suffix)
                 }
                 Some(expression): {
-                    const source = jsTransferExpression(&state, &program, &function, expression)
-                    if cleanups.len() != 0 {
+                    const branches = jsIsBranch(&function, expression)
+                    if cleanups.len() != 0 || branches {
                         const result = jsNextTemporary(&state)
-                        jsWrite(&state, indent + result + " = " + source + ";\n")
+                        jsBranchResult(&state, &program, &function, expression, result, depth)
                         jsDropLocals(&state, &program, &function, &cleanups, depth)
                         jsWrite(&state, indent + prefix + result + suffix)
                     } else {
+                        const source = jsTransferExpression(&state, &program, &function, expression)
                         jsWrite(&state, indent + prefix + source + suffix)
                     }
                 }

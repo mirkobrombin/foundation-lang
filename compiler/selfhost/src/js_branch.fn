@@ -18,6 +18,40 @@ fn jsEnumLiteral(
     "fdnEnum(" + layout + ", " + format.U64(literal.variant) + ", " + payload + ")"
 }
 
+// The number of the case that an enum has. For a case without a value it is known here.
+fn jsEnumTag(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    &resultType semanticType
+) String {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        EnumValue(value): {
+            var literal = value
+            const empty = match copyFirU64Option(literal.payload) { None: true Some(_): false }
+            if empty return format.U64(literal.variant)
+        }
+        _: {}
+    }
+    jsProjection(&state, &program, &function, id, "1", false, &resultType)
+}
+
+// Where the value of a branch goes. A branch inside an expression is a function that returns it.
+// One that is a whole statement leaves it in a variable, and goes to the end of its label.
+struct jsBranchEnd {
+    returns bool
+    target String
+    label String
+}
+
+fn jsReturningBranch() jsBranchEnd {
+    jsBranchEnd { returns = true target = "" label = "" }
+}
+
 fn jsBranchValue(
     &state jsEmitter,
     &program firProgram,
@@ -26,24 +60,126 @@ fn jsBranchValue(
     expression Option<u64>,
     &drops wordTable,
     depth u64,
-    cleanup String
+    cleanup String,
+    end jsBranchEnd
 ) void {
     var statements = cBlockAt(&function, block)
-    state.inlineDepth += 1
+    if end.returns { state.inlineDepth += 1 }
     jsBlockStatements(&state, &program, &function, &statements.statements, depth, false)
-    state.inlineDepth -= 1
-    const value = match expression {
-        None: "undefined"
-        Some(id): jsTransferExpression(&state, &program, &function, id)
-    }
-    const result = jsNextTemporary(&state)
+    if end.returns { state.inlineDepth -= 1 }
     const indent = goIndent(depth)
-    jsWrite(&state, indent + result + " = " + value + ";\n")
+    var result = text.Copy(end.target)
+    match expression {
+        None: {
+            if end.returns {
+                result = jsNextTemporary(&state)
+                jsWrite(&state, indent + result + " = undefined;\n")
+            }
+        }
+        Some(id): {
+            if end.returns { result = jsNextTemporary(&state) }
+            jsBranchResult(&state, &program, &function, id, result, depth)
+        }
+    }
     jsDropLocals(&state, &program, &function, &drops, depth)
     if cleanup != "" {
         jsWrite(&state, indent + cleanup + ";\n")
     }
-    jsWrite(&state, indent + "return " + result + ";\n")
+    if end.returns { jsWrite(&state, indent + "return " + result + ";\n") }
+    if end.label != "" { jsWrite(&state, indent + "break " + end.label + ";\n") }
+}
+
+// Writes the statements that leave the value of an expression in a variable, or that only run it
+// when the name of the variable is empty.
+fn jsBranchResult(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    target String,
+    depth u64
+) void {
+    if jsIsBranch(&function, id) &&
+        jsBranchStatement(&state, &program, &function, id, target, depth) { return }
+    const value = jsTransferExpression(&state, &program, &function, id)
+    const place = "" if target == "" else target + " = "
+    jsWrite(&state, goIndent(depth) + place + value + ";\n")
+}
+
+// A match that is not one expression. A short one stays where it is.
+fn jsIsBranch(&function firFunction, id u64) bool {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        MatchValue(value): {
+            var cases = value
+            !jsMatchIsShort(&function, &cases)
+        }
+        Conditional(value): {
+            var yes = cBlockAt(&function, value.thenBlock)
+            var no = cBlockAt(&function, value.elseBlock)
+            yes.statements.len() != 0 || no.statements.len() != 0 || yes.drops.len() != 0 ||
+                no.drops.len() != 0 || jsIsBranch(&function, value.thenValue) ||
+                jsIsBranch(&function, value.elseValue)
+        }
+        Ownership(value): {
+            match value.operation {
+                Own: jsIsBranch(&function, value.operand)
+                _: false
+            }
+        }
+        _: false
+    }
+}
+
+// Writes a match or a conditional as statements. Returns false for any other expression.
+fn jsBranchStatement(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    target String,
+    depth u64
+) bool {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    const indent = goIndent(depth)
+    match value {
+        MatchValue(value): {
+            var cases = value
+            const label = "m" + jsNextTemporary(&state)
+            const end = jsBranchEnd { returns = false target = text.Copy(target) label = text.Copy(label) }
+            jsWrite(&state, indent + label + ": {\n")
+            jsMatchArms(&state, &program, &function, &cases, depth + 1, end)
+            jsWrite(&state, indent + "}\n")
+        }
+        Conditional(value): {
+            const end = jsBranchEnd { returns = false target = text.Copy(target) label = "" }
+            var yes = cBlockAt(&function, value.thenBlock)
+            var no = cBlockAt(&function, value.elseBlock)
+            const condition = jsExpression(&state, &program, &function, value.condition)
+            jsWrite(&state, indent + "if (" + condition + ") {\n")
+            jsBranchValue(&state, &program, &function, value.thenBlock,
+                .Some(value.thenValue), &yes.drops, depth + 1, "", end)
+            jsWrite(&state, indent + "} else {\n")
+            jsBranchValue(&state, &program, &function, value.elseBlock,
+                .Some(value.elseValue), &no.drops, depth + 1, "", end)
+            jsWrite(&state, indent + "}\n")
+        }
+        Ownership(value): {
+            match value.operation {
+                Own: {
+                    return jsBranchStatement(
+                        &state, &program, &function, value.operand, target, depth)
+                }
+                _: { return false }
+            }
+        }
+        _: { return false }
+    }
+    true
 }
 
 fn jsInlineCode(&output text.Builder) String {
@@ -85,10 +221,10 @@ fn jsConditional(
     const opening = "(await (async () => {" if state.inAsync else "(() => {"
     jsWrite(&state, opening + " if (" + condition + ") {\n")
     jsBranchValue(&state, &program, &function, branch.thenBlock,
-        .Some(branch.thenValue), &yes.drops, 1, "")
+        .Some(branch.thenValue), &yes.drops, 1, "", jsReturningBranch())
     jsWrite(&state, "} else {\n")
     jsBranchValue(&state, &program, &function, branch.elseBlock,
-        .Some(branch.elseValue), &no.drops, 1, "")
+        .Some(branch.elseValue), &no.drops, 1, "", jsReturningBranch())
     const closing = "} })())" if state.inAsync else "} })()"
     jsWrite(&state, closing)
     var inner = replace state.output with saved
@@ -96,14 +232,13 @@ fn jsConditional(
     jsInlineCode(&inner)
 }
 
-fn jsMatchArm(
+fn jsArmCondition(
     &state jsEmitter,
     &program firProgram,
     &function firFunction,
     &arm firMatchArm,
-    inspected String,
-    owned bool
-) void {
+    inspected String
+) String {
     var condition = "true"
     if !arm.wildcard {
         condition = inspected + "[1] === " + format.U64(arm.variant)
@@ -115,11 +250,60 @@ fn jsMatchArm(
             condition += " && " + inspected + "[2] === " + pattern
         }
     }
-    jsWrite(&state, "if (" + condition + ") {\n")
+    condition
+}
+
+// The variable that holds what is inside the case, with its value, or nothing.
+fn jsArmBinding(
+    &program firProgram,
+    &function firFunction,
+    &arm firMatchArm,
+    inspected String,
+    owned bool
+) String {
+    match copyFirU64Option(arm.binding) {
+        None: ""
+        Some(id): {
+            var type = cLocalTypeAt(&function, id)
+            var assigned = inspected + "[2]"
+            if owned && !jsBorrowed(&type) {
+                assigned = "fdnPayload(" + inspected + ")"
+            } else { assigned = jsCopied(&program, &type, assigned) }
+            jsLocal(id) + " = " + assigned
+        }
+    }
+}
+
+// The variable that holds the whole value that the match looked at.
+fn jsArmWhole(
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    inspected String,
+    owned bool
+) String {
+    var type = cLocalTypeAt(&function, id)
+    const value = text.Copy(inspected) if owned else jsCopied(&program, &type, inspected)
+    jsLocal(id) + " = " + value
+}
+
+fn jsMatchArm(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &arm firMatchArm,
+    inspected String,
+    owned bool,
+    depth u64,
+    end jsBranchEnd
+) void {
+    const indent = goIndent(depth)
+    const condition = jsArmCondition(&state, &program, &function, &arm, inspected)
+    jsWrite(&state, indent + "if (" + condition + ") {\n")
     match copyFirU64Option(arm.guardBinding) {
         None: {}
         Some(id): {
-            jsWrite(&state, jsLocal(id) + " = " + inspected + "[2];\n")
+            jsWrite(&state, indent + "\t" + jsLocal(id) + " = " + inspected + "[2];\n")
         }
     }
     var guard = false
@@ -127,33 +311,142 @@ fn jsMatchArm(
         None: {}
         Some(id): {
             const condition = jsExpression(&state, &program, &function, id)
-            jsWrite(&state, "if (" + condition + ") {\n")
+            jsWrite(&state, indent + "\tif (" + condition + ") {\n")
             guard = true
         }
     }
-    match copyFirU64Option(arm.binding) {
-        None: {}
-        Some(id): {
-            var type = cLocalTypeAt(&function, id)
-            var assigned = inspected + "[2]"
-            if owned && !jsBorrowed(&type) {
-                assigned = "fdnPayload(" + inspected + ")"
-            }
-            jsWrite(&state, jsLocal(id) + " = " + assigned + ";\n")
-        }
-    }
+    const binding = jsArmBinding(&program, &function, &arm, inspected, owned)
+    if binding != "" { jsWrite(&state, indent + "\t" + binding + ";\n") }
     var cleanup = "fdnDrop(" + inspected + ")" if owned else ""
     match copyFirU64Option(arm.valueStorage) {
         None: {}
         Some(id): {
-            jsWrite(&state, jsLocal(id) + " = " + inspected + ";\n")
+            const whole = jsArmWhole(&program, &function, id, inspected, owned)
+            jsWrite(&state, indent + "\t" + whole + ";\n")
             cleanup = ""
         }
     }
     jsBranchValue(&state, &program, &function, arm.block,
-        copyFirU64Option(arm.expression), &arm.drops, 1, cleanup)
-    if guard { jsWrite(&state, "}\n") }
-    jsWrite(&state, "}\n")
+        copyFirU64Option(arm.expression), &arm.drops, depth + 1, cleanup, end)
+    if guard { jsWrite(&state, indent + "\t}\n") }
+    jsWrite(&state, indent + "}\n")
+}
+
+fn jsMatchOwns(
+    &program firProgram,
+    &function firFunction,
+    &matchValue firMatchExpression
+) bool {
+    var type = cExpressionTypeAt(&function, matchValue.value)
+    var inside = jsValueType(&type)
+    if jsPlainEnum(&program, &inside) return false
+    !jsBorrowed(&type) && !firIsPlaceExpression(&function, matchValue.value) ||
+        jsDropsValue(&program, &type)
+}
+
+// What the match looks at. A match that does not own it only reads it, so nothing is copied here.
+fn jsMatchSubject(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &matchValue firMatchExpression,
+    owned bool
+) String {
+    if owned return jsTransferExpression(&state, &program, &function, matchValue.value)
+    jsExpression(&state, &program, &function, matchValue.value)
+}
+
+// A part of a value that the match only reads, for a variable that can change it.
+fn jsCopied(&program firProgram, &type semanticType, value String) String {
+    if jsAggregate(&type) && !jsDropsValue(&program, &type) && !jsPlainEnum(&program, &type) {
+        return "fdnClone(" + value + ")"
+    }
+    text.Copy(value)
+}
+
+// An arm that is taken whatever the value is.
+fn jsArmAlways(&arm firMatchArm) bool {
+    arm.wildcard && !monomorphU64Present(copyFirU64Option(arm.pattern)) &&
+        !monomorphU64Present(copyFirU64Option(arm.guard))
+}
+
+fn jsMatchArms(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &matchValue firMatchExpression,
+    depth u64,
+    end jsBranchEnd
+) void {
+    const owned = jsMatchOwns(&program, &function, &matchValue)
+    const source = jsMatchSubject(&state, &program, &function, &matchValue, owned)
+    const inspected = jsNextTemporary(&state)
+    jsWrite(&state, goIndent(depth) + inspected + " = " + source + ";\n")
+    var index u64 = 0
+    while index < matchValue.arms.len() {
+        var arm = firMatchArmAt(&matchValue.arms, index)
+        jsMatchArm(&state, &program, &function, &arm, inspected, owned, depth, end)
+        index += 1
+    }
+    jsWrite(&state, goIndent(depth) + "fdnNoCase();\n")
+}
+
+// Whether every arm is one expression, so that the match can be one too.
+fn jsMatchIsShort(&function firFunction, &matchValue firMatchExpression) bool {
+    var index u64 = 0
+    while index < matchValue.arms.len() {
+        var arm = firMatchArmAt(&matchValue.arms, index)
+        var block = cBlockAt(&function, arm.block)
+        if block.statements.len() != 0 || arm.drops.len() != 0 ||
+            monomorphU64Present(copyFirU64Option(arm.guard)) ||
+            !monomorphU64Present(copyFirU64Option(arm.expression)) { return false }
+        index += 1
+    }
+    true
+}
+
+fn jsShortMatch(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    &matchValue firMatchExpression
+) String {
+    const owned = jsMatchOwns(&program, &function, &matchValue)
+    const source = jsMatchSubject(&state, &program, &function, &matchValue, owned)
+    const inspected = jsNextTemporary(&state)
+    var code = "(" + inspected + " = " + source + ", "
+    var index u64 = 0
+    var always = false
+    while index < matchValue.arms.len() && !always {
+        var arm = firMatchArmAt(&matchValue.arms, index)
+        always = jsArmAlways(&arm)
+        if !always {
+            code += jsArmCondition(&state, &program, &function, &arm, inspected) + " ? "
+        }
+        const binding = jsArmBinding(&program, &function, &arm, inspected, owned)
+        var before = "" if binding == "" else binding + ", "
+        var cleanup = owned
+        match copyFirU64Option(arm.valueStorage) {
+            None: {}
+            Some(id): {
+                before += jsArmWhole(&program, &function, id, inspected, owned) + ", "
+                cleanup = false
+            }
+        }
+        const value = match copyFirU64Option(arm.expression) {
+            None: "undefined"
+            Some(id): jsTransferExpression(&state, &program, &function, id)
+        }
+        if cleanup {
+            const result = jsNextTemporary(&state)
+            code += "(" + before + result + " = " + value + ", fdnDrop(" + inspected + "), " +
+                result + ")"
+        } else { code += "(" + before + value + ")" }
+        if !always { code += " : " }
+        index += 1
+    }
+    if !always { code += "fdnNoCase()" }
+    code + ")"
 }
 
 fn jsMatch(
@@ -162,24 +455,17 @@ fn jsMatch(
     &function firFunction,
     &matchValue firMatchExpression
 ) String {
-    const source = jsTransferExpression(&state, &program, &function, matchValue.value)
-    var type = cExpressionTypeAt(&function, matchValue.value)
-    const owned = !jsBorrowed(&type) && !firIsPlaceExpression(&function, matchValue.value) ||
-        jsDropsValue(&program, &type)
-    const inspected = jsNextTemporary(&state)
+    if jsMatchIsShort(&function, &matchValue) {
+        return jsShortMatch(&state, &program, &function, &matchValue)
+    }
     const saved = replace state.output with text.NewBuilder()
     const sourceMap = state.sourceMap
     state.sourceMap = false
     const opening = "(await (async () => {" if state.inAsync else "(() => {"
-    jsWrite(&state, opening + " " + inspected + " = " + source + ";\n")
-    var index u64 = 0
-    while index < matchValue.arms.len() {
-        var arm = firMatchArmAt(&matchValue.arms, index)
-        jsMatchArm(&state, &program, &function, &arm, inspected, owned)
-        index += 1
-    }
+    jsWrite(&state, opening + "\n")
+    jsMatchArms(&state, &program, &function, &matchValue, 1, jsReturningBranch())
     const closing = "})())" if state.inAsync else "})()"
-    jsWrite(&state, "throw new Error('Invalid Foundation enum tag'); " + closing)
+    jsWrite(&state, closing)
     var inner = replace state.output with saved
     state.sourceMap = sourceMap
     jsInlineCode(&inner)
@@ -264,7 +550,7 @@ fn jsFor(
             jsWrite(&state, inner + local + " = " + item + ";\n")
         }
         Some(expression): {
-            jsWrite(&state, indent + "for (;; " + indexName + " = fdnChecked('Usize', " + indexName + " + 1n)) {\n")
+            jsWrite(&state, indent + "for (;; " + indexName + " = fdnWholeU64(" + indexName + " + 1n)) {\n")
             const rendered = jsExpression(&state, &program, &function, expression)
             const option = jsNextTemporary(&state)
             jsWrite(&state, inner + option + " = " + rendered + ";\n")

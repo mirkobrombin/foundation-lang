@@ -23,7 +23,7 @@ try {
     assert.match(types, /export function Greeting\(v\d+: string, v\d+: number\): string;/);
     assert.match(types, /export function Twice\(v\d+: bigint\): bigint;/);
     const generated = readFileSync(output, 'utf8').split('\n');
-    const mapped = generated.findIndex(line => line.includes('return fdnChecked("I32"'));
+    const mapped = generated.findIndex(line => line.includes('return fdnWhole32('));
     const payload = JSON.parse(readFileSync(output + '.map', 'utf8'));
     const position = new SourceMap(payload).findEntry(mapped, 1);
     assert.ok(position.originalSource.endsWith('module.fn'));
@@ -120,7 +120,7 @@ try {
             'for-sequences', 'for-iterators', 'shift-operators', 'nested-call-temporary', 'option-let-else',
             'enum-equality', 'edit-scalar-read', 'collection-at', 'else-fallback', 'channel-else-fallback',
             'numeric-literal-context', 'shared-owner',
-            'aggregate-call-temporary', 'array', 'array-limits', 'call-words-floats',
+            'aggregate-call-temporary', 'array', 'array-limits', 'branch-values', 'call-words-floats',
             'compound-self', 'counted-loops', 'errors', 'float-loops', 'float-operands',
             'float-pairs', 'frame-calls', 'index-opens-late', 'known-choices', 'loan-choice',
             'loop-stack-slots', 'map', 'paired-rounds', 'process-command-line',

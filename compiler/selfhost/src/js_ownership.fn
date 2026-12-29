@@ -12,6 +12,19 @@ fn jsAggregate(&value semanticType) bool {
     value.kind == .StructValue || value.kind == .Array || value.kind == .EnumValue
 }
 
+// An enum in which no case holds a value. Each of its cases is one value for the whole module, which
+// nothing changes, so it is never copied and never dropped.
+fn jsPlainEnum(&program firProgram, &value semanticType) bool {
+    if value.kind != .EnumValue return false
+    var index u64 = 0
+    while index < firEnumVariantCount(&program, value.declaration) {
+        var payload = firEnumPayloadType(&program, value.declaration, index)
+        if payload.kind != .Invalid return false
+        index += 1
+    }
+    true
+}
+
 fn jsBorrowed(&value semanticType) bool {
     value.kind == .View || value.kind == .Edit || value.kind == .Slice
 }
@@ -204,44 +217,37 @@ fn jsStorageRuntime() String {
         "        return;\n" +
         "    }\n" +
         "    const descriptor = fdnLayouts[value[0]];\n" +
-        "    if (!descriptor) return;\n" +
+        "    if (!descriptor || descriptor.plain) return;\n" +
         "    value[0] = undefined;\n" +
         "    if (descriptor.drop) {\n" +
         "        const receiver = fdnReceivers.pop() ?? { value: undefined };\n" +
         "        receiver.value = value;\n" +
         "        const done = descriptor.drop.call(this, receiver);\n" +
-        "        const finish = () => {\n" +
-        "            const replacement = receiver.value;\n" +
-        "            receiver.value = undefined;\n" +
-        "            if (fdnReceivers.length < 32) fdnReceivers.push(receiver);\n" +
-        "            return fdnReleaseStorage.call(this, replacement, replacement === value ? descriptor : fdnLayouts[replacement[0]]);\n" +
-        "        };\n" +
-        "        return done?.then ? done.then(finish) : finish();\n" +
+        "        if (done?.then) return done.then(() => fdnReleaseReceiver.call(this, receiver, value, descriptor));\n" +
+        "        return fdnReleaseReceiver.call(this, receiver, value, descriptor);\n" +
         "    }\n" +
         "    return fdnReleaseStorage.call(this, value, descriptor);\n" +
         "}\n" +
-        "function fdnReleaseStorage(value, descriptor) {\n" +
+        "function fdnReleaseReceiver(receiver, value, descriptor) {\n" +
+        "    const replacement = receiver.value;\n" +
+        "    receiver.value = undefined;\n" +
+        "    if (fdnReceivers.length < 32) fdnReceivers.push(receiver);\n" +
+        "    return fdnReleaseStorage.call(this, replacement, replacement === value ? descriptor : fdnLayouts[replacement[0]]);\n" +
+        "}\n" +
+        "function fdnReleaseStorage(value, descriptor, from = 0) {\n" +
         "    value[0] = undefined;\n" +
-        "    let pending;\n" +
-        "    const drop = index => {\n" +
-        "        if (pending) pending = pending.then(() => fdnDrop.call(this, value[index]));\n" +
-        "        else pending = fdnDrop.call(this, value[index]);\n" +
-        "    };\n" +
-        "    if (descriptor.variants) {\n" +
-        "        if (descriptor.variants[value[1]]) drop(2);\n" +
-        "    } else if (descriptor.arrayItems) {\n" +
-        "        for (let i = value.length - 1; i > 0; --i) drop(i);\n" +
-        "    } else {\n" +
-        "        for (const field of descriptor.fields) drop(field);\n" +
+        "    const { variants, arrayItems, fields } = descriptor;\n" +
+        "    const count = variants ? (variants[value[1]] ? 1 : 0) : arrayItems ? value.length - 1 : fields.length;\n" +
+        "    for (let i = from; i < count; ++i) {\n" +
+        "        const pending = fdnDrop.call(this, value[variants ? 2 : arrayItems ? count - i : fields[i]]);\n" +
+        "        if (pending) return pending.then(() => fdnReleaseStorage.call(this, value, descriptor, i + 1));\n" +
         "    }\n" +
-        "    const release = () => {\n" +
-        "        value.fill(undefined);\n" +
-        "        if (descriptor.pool.length < 32) descriptor.pool.push(value);\n" +
-        "    };\n" +
-        "    if (pending) return pending.then(release);\n" +
-        "    release();\n" +
+        "    value.fill(undefined);\n" +
+        "    if (descriptor.pool.length < 32) descriptor.pool.push(value);\n" +
         "}\n" +
         "function fdnEnum(layout, tag, payload) {\n" +
+        "    const plain = fdnLayouts[layout].plain;\n" +
+        "    if (plain) return plain[tag] ??= [layout, tag, undefined];\n" +
         "    const value = fdnAcquire(layout);\n" +
         "    value[1] = tag;\n" +
         "    value[2] = payload;\n" +
@@ -262,6 +268,7 @@ fn jsStorageRuntime() String {
         "    return payload;\n" +
         "}\n" +
         "function fdnClone(value) {\n" +
+        "    if (fdnLayouts[value[0]].plain) return value;\n" +
         "    const copy = fdnAcquire(value[0]);\n" +
         "    for (let i = 1; i < value.length; ++i) {\n" +
         "        const field = value[i];\n" +
@@ -273,9 +280,18 @@ fn jsStorageRuntime() String {
         "    const first = value[1];\n" +
         "    for (let i = 2; i <= count; ++i) value[i] = Array.isArray(first) ? fdnClone(first) : first;\n" +
         "}\n" +
-        "function fdnFieldRef(value, index) {\n" +
-        "    return { get value() { return value[index]; }, set value(next) { value[index] = next; } };\n" +
+        "// A variable that another function changes. A class keeps one shape for all of them.\n" +
+        "class FdnReference {\n" +
+        "    constructor(read, write) { this.read = read; this.write = write; }\n" +
+        "    get value() { return this.read(); }\n" +
+        "    set value(next) { this.write(next); }\n" +
         "}\n" +
+        "class FdnField {\n" +
+        "    constructor(owner, index) { this.owner = owner; this.index = index; }\n" +
+        "    get value() { return this.owner[this.index]; }\n" +
+        "    set value(next) { this.owner[this.index] = next; }\n" +
+        "}\n" +
+        "function fdnFieldRef(value, index) { return new FdnField(value, index); }\n" +
         "function fdnIndexRef(value, index) { return fdnFieldRef(value, fdnIndex(value, index)); }\n" +
         "function fdnIndex(value, index) {\n" +
         "    if (index < 0 || index >= value.length - 1) throw new RangeError('Foundation index out of bounds');\n" +
@@ -295,6 +311,7 @@ fn jsRenderLayout(&program firProgram, &type semanticType) String {
     var fields = ""
     var arrayItems = false
     var variants = "null"
+    const plain = "[]" if jsPlainEnum(&program, &type) else "null"
     if type.kind == .StructValue {
         var declaration = cStructAt(&program, type.declaration)
         size = declaration.fields.len()
@@ -309,7 +326,7 @@ fn jsRenderLayout(&program firProgram, &type semanticType) String {
                 None: panic("FIR field slot is empty")
                 Some(found): found
             }
-            if jsStorageField(&field.type) {
+            if jsDropsValue(&program, &field.type) {
                 fields += format.U64(index + 1) + ", "
             }
             declaration.fields.restore(index, $field)
@@ -321,18 +338,18 @@ fn jsRenderLayout(&program firProgram, &type semanticType) String {
         var index u64 = 0
         while index < firEnumVariantCount(&program, type.declaration) {
             var payload = firEnumPayloadType(&program, type.declaration, index)
-            variants += applicationJSONBool(jsStorageField(&payload)) + ", "
+            variants += applicationJSONBool(jsDropsValue(&program, &payload)) + ", "
             index += 1
         }
         variants += "]"
     }
     if type.kind == .Array {
         var element = semanticTypeArgument(&type, 0)
-        arrayItems = jsStorageField(&element)
+        arrayItems = jsDropsValue(&program, &element)
     }
     "    { size: " + format.U64(size) + ", drop: " + drop + ", fields: [" +
         fields + "], arrayItems: " + applicationJSONBool(arrayItems) +
-        ", variants: " + variants + ", pool: [] },\n"
+        ", variants: " + variants + ", plain: " + plain + ", pool: [] },\n"
 }
 
 fn jsRenderLayouts(&state jsEmitter, &program firProgram) void {
@@ -387,7 +404,8 @@ fn jsTransferExpression(
     if !firIsPlaceExpression(&function, id) return rendered
     var type = cExpressionTypeAt(&function, id)
     var concrete = jsValueType(&type)
-    if jsAggregate(&concrete) && !jsBorrowed(&type) && !jsDropsValue(&program, &type) {
+    if jsAggregate(&concrete) && !jsBorrowed(&type) && !jsDropsValue(&program, &type) &&
+        !jsPlainEnum(&program, &concrete) {
         return "fdnClone(" + rendered + ")"
     }
     rendered
@@ -537,6 +555,38 @@ fn jsStillPlace(&function firFunction, id u64) bool {
     }
 }
 
+// The list that an index looks into, with the places of its items and of its length, when the
+// expression is a list of the library. One item of it is read without making a slice first.
+fn jsListOwner(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) String {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Unary(value): {
+            match value.operation {
+                Sequence: {
+                    state.usesMemory = true
+                    jsExpression(&state, &program, &function, value.operand) + ", " +
+                        format.U64(value.items + 1) + ", " + format.U64(value.count + 1)
+                }
+                _: ""
+            }
+        }
+        Ownership(value): {
+            match value.operation {
+                View: jsListOwner(&state, &program, &function, value.operand)
+                _: ""
+            }
+        }
+        _: ""
+    }
+}
+
 fn jsProjection(
     &state jsEmitter,
     &program firProgram,
@@ -546,6 +596,10 @@ fn jsProjection(
     indexed bool,
     &resultType semanticType
 ) String {
+    if indexed {
+        const owner = jsListOwner(&state, &program, &function, base)
+        if owner != "" return "fdnListItem(" + owner + ", " + field + ")"
+    }
     const rendered = jsExpression(&state, &program, &function, base)
     var type = cExpressionTypeAt(&function, base)
     var list = jsValueType(&type)

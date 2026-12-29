@@ -26,6 +26,17 @@ A temporary value that a call borrows is dropped when the outermost call ends.
 An index is computed before the list is looked up when it can change the owner of the list, as in
 `shelf.rows[shelf.next()]`. This is what native targets do.
 
+A `match` or an `if` with statements in its arms becomes statements in JavaScript too, so a `return`,
+`break` or `continue` inside of it is the one of JavaScript. One that is part of a larger expression
+and has only values in its arms becomes a conditional expression.
+
+A case of an enum in which no case holds a value is one object for the whole module. It is not
+copied, and a comparison with a case without a value compares two numbers. Dropping a value visits
+only the fields that have something to release.
+
+A variable that another function changes is reached through an object of one class, so the engine
+sees one shape for all of them.
+
 ## Compatibility
 
 Modules that compiled before keep their exports. The runtime parts for numbers, texts and lists are
@@ -45,6 +56,7 @@ of a native function to the part that stands for it.
 
 The JavaScript test runs 26 more programs of the native test suite and compares their output. A
 module with lists checks sorting, maps with thousands of keys, and values that cross the boundary.
+`branch-values.fn` leaves loops and functions from inside a match, natively and in JavaScript.
 
 ## Alternatives
 

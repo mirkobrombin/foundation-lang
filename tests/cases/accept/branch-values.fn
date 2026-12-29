@@ -1,0 +1,98 @@
+package main
+
+import std.format
+
+enum mood {
+    Calm
+    Loud
+    Gone
+}
+
+struct point {
+    x i32
+    y i32
+}
+
+enum shape {
+    Nothing
+    Dot(point)
+    Named(String)
+}
+
+// Leaves the function from inside a match that is inside a loop.
+fn firstLoud(moods [mood]) i32 {
+    var at i32 = 0
+    for one in moods {
+        match one {
+            Calm: {}
+            Loud: { return at }
+            Gone: { return -1 }
+        }
+        at += 1
+    }
+    100
+}
+
+// Goes on with the loop, and leaves it, from inside a match.
+fn count(moods [mood]) i32 {
+    var many i32 = 0
+    for one in moods {
+        const worth i32 = match one {
+            Calm: { continue }
+            Loud: 10
+            Gone: {
+                many += 1
+                break
+            }
+        }
+        many += worth
+    }
+    many
+}
+
+fn name(mood mood, loud bool) String {
+    const word = match mood {
+        Calm: {
+            const start = "calm" if loud else "still"
+            if loud { start + "!" } else { start + "." }
+        }
+        Loud: "loud"
+        Gone: { return "nobody" }
+    }
+    word + " here"
+}
+
+fn far(shape shape) i32 {
+    match shape {
+        Dot(place) if place.x > 10: place.x * 100
+        Dot(place): {
+            var other = place
+            other.x += 1
+            other.x + other.y
+        }
+        Named(word): { if word == "home" { 0 } else { -1 } }
+        _: -2
+    }
+}
+
+fn main() i32 {
+    const moods = [mood.Calm, mood.Loud, mood.Calm, mood.Loud, mood.Gone, mood.Loud]
+    print(format.I32(firstLoud(moods)))
+    print(format.I32(count(moods)))
+    print(name(.Calm, true))
+    print(name(.Calm, false))
+    print(name(.Loud, false))
+    print(name(.Gone, false))
+    print(format.I32(far(.Dot(point { x = 20 y = 1 }))))
+    const near = shape.Dot(point { x = 3 y = 4 })
+    print(format.I32(far(near)))
+    print(format.I32(far(near)))
+    print(format.I32(far(.Named("home"))))
+    print(format.I32(far(.Named("sea"))))
+    print(format.I32(far(.Nothing)))
+    var now = mood.Calm
+    const before = now
+    now = .Loud
+    print("changed" if now != before && before == .Calm else "same")
+    0
+}
