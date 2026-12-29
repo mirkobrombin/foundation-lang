@@ -1,0 +1,285 @@
+package foundation.compiler
+
+/// Integers in loops that run several rounds at once. A lane has the bytes that the loop loads
+/// and stores, and the words between them are longer, so a lane shows the low bytes of its word
+/// only. The form of a word says what the others are, which a comparison has to know.
+
+/// All other bytes are zero, or copies of the sign, or unknown.
+fn irFormPlain() u64 { 1 }
+
+fn irFormSigned() u64 { 2 }
+
+fn irFormLow() u64 { 3 }
+
+fn irLoadedForm(item irInstruction) u64 {
+    if item.signed && item.width < 8 { irFormSigned() } else { irFormPlain() }
+}
+
+/// The form of a word that shows more than a lane, or all of it.
+fn irLongForm(&packing irPacking, form u64) u64 {
+    if packing.width == 8 { irFormPlain() } else { form }
+}
+
+/// The bits of a literal that a lane has.
+fn irLaneLiteral(&packing irPacking, literal u64) u64 {
+    if packing.width == 0 || packing.width >= 8 { literal } else {
+        literal & ((irBit() << (packing.width * 8)) - 1)
+    }
+}
+
+/// Fill eight bytes with copies of a short literal.
+fn irRepeatLiteral(literal u64, width u64) u64 {
+    if width == 1 return (literal & 255) * 0x0101010101010101
+    if width == 2 return (literal & 65535) * 0x0001000100010001
+    literal
+}
+
+/// Fill a word with copies of the low bytes of another one. Return its register.
+fn irRepeatWord(&unit irUnit, word u64, width u64) u64 {
+    if word == 0 || width >= 4 return word
+    const short = irNewRegister(&unit)
+    const factor = irNewRegister(&unit)
+    const filled = irNewRegister(&unit)
+    discard unit.instructions.add(irInstruction {
+        operation = .And
+        target = short
+        left = word
+        literal = if width == 1 { 255 } else { 65535 }
+    })
+    discard unit.instructions.add(irInstruction {
+        operation = .Copy
+        target = factor
+        literal = irRepeatLiteral(1, width)
+    })
+    discard unit.instructions.add(irInstruction {
+        operation = .Multiply
+        target = filled
+        left = short
+        right = factor
+    })
+    filled
+}
+
+fn irIsNumber(&packing irPacking, register u64) bool {
+    register != 0 && match packing.kind(register) { Number: true _: false }
+}
+
+/// Whether an instruction computes with an integer of the round.
+fn irCountsRound(&packing irPacking, item irInstruction) bool {
+    irIsNumber(&packing, item.left) || irIsNumber(&packing, item.right) ||
+        irIsNumber(&packing, item.index)
+}
+
+/// The form of an operand: a number of the round, a literal, or a word from outside, which gets
+/// a register with copies of it. Zero stands for something else.
+fn irPackOperand(
+    &unit irUnit,
+    &packing irPacking,
+    register u64,
+    literal u64
+) u64 {
+    if register == 0 {
+        const short = irLaneLiteral(&packing, literal)
+        irSpreadFloat(&unit, &packing, 0, short)
+        return if short == literal { irFormPlain() } else { irFormLow() }
+    }
+    if irIsNumber(&packing, register) return packing.bases.at(register)
+    const fixed = irFixedWord(&unit, &packing, register)
+    if fixed == 0 || register == packing.index return 0
+    irSpreadFloat(&unit, &packing, fixed, 0)
+    irLongForm(&packing, irFormLow())
+}
+
+/// How many of the low bits of a plain operand can be ones.
+fn irOperandBits(&packing irPacking, register u64, literal u64) u64 {
+    if register == 0 {
+        var bits u64 = 0
+        while bits < 64 && literal >> bits != 0 { bits += 1 }
+        return bits
+    }
+    if irIsNumber(&packing, register) { packing.offsets.at(register) } else { packing.width * 8 }
+}
+
+/// Leave for the loop as it was if a word from outside is not a plain number of a lane.
+fn irLeaveLong(&unit irUnit, &packing irPacking, register u64) void {
+    const upper = irNewRegister(&unit)
+    packing.emit(irInstruction {
+        operation = .ShiftRight
+        signed = false
+        target = upper
+        left = irFixedWord(&unit, &packing, register)
+        literal = packing.width * 8
+    })
+    packing.leave(0x85, upper, 0, 0)
+}
+
+/// Whether the lanes of two words are equal exactly when the words are.
+fn irPackEqual(&unit irUnit, &packing irPacking, item irInstruction) bool {
+    if item.condition != 0x84 && item.condition != 0x85 return false
+    const left = irPackOperand(&unit, &packing, item.left, 0)
+    const right = irPackOperand(&unit, &packing, item.right, item.literal)
+    if left == 0 || right == 0 return false
+    const compared u64 = if item.wide { 8 } else { 4 }
+    if compared == packing.width return true
+    if left == right && left != irFormLow() return true
+    // A word from outside can turn out to be a plain one.
+    const first = irIsNumber(&packing, item.left)
+    const second = irIsNumber(&packing, item.right)
+    if first == second || item.right == 0 return false
+    if first && left == irFormPlain() {
+        irLeaveLong(&unit, &packing, item.right)
+        return true
+    }
+    if second && right == irFormPlain() {
+        irLeaveLong(&unit, &packing, item.left)
+        return true
+    }
+    false
+}
+
+/// Study an instruction that computes with an integer of the round.
+fn irPackNumber(&unit irUnit, &packing irPacking, item irInstruction) bool {
+    if item.trap != 0 || item.memory || item.target == packing.index return false
+    var form = irFormLow()
+    var bits = packing.width * 8
+    match item.operation {
+        Copy: {
+            form = packing.bases.at(item.left)
+            bits = packing.offsets.at(item.left)
+            if !item.wide && form == irFormSigned() { form = irFormLow() }
+        }
+        Extend: {
+            if item.width < packing.width return false
+            form = packing.bases.at(item.left)
+            if item.width == packing.width {
+                form = if item.signed { irFormSigned() } else { irFormPlain() }
+            } else { if form == irFormSigned() && !item.signed { form = irFormLow() } }
+        }
+        Set: {
+            if !irPackEqual(&unit, &packing, item) return false
+            irSpreadFloat(&unit, &packing, 0, 1)
+            form = irFormPlain()
+            bits = 1
+        }
+        Not: {
+            const ones = irLaneLiteral(&packing, 0xffffffffffffffff)
+            irSpreadFloat(&unit, &packing, 0, ones)
+        }
+        Add: {}
+        Subtract: {}
+        And: {}
+        Or: {}
+        Xor: {}
+        _: { return false }
+    }
+    if irLaneOpcode(item.operation, packing.width) != 0 {
+        const left = irPackOperand(&unit, &packing, item.left, 0)
+        const right = irPackOperand(&unit, &packing, item.right, item.literal)
+        if left == 0 || right == 0 return false
+        const plain = irFormPlain()
+        const masks = match item.operation { And: true _: false }
+        const joins = masks || match item.operation { Or: true Xor: true _: false }
+        if masks && (left == plain || right == plain) || joins && left == plain && right == plain {
+            form = plain
+            const first = irOperandBits(&packing, item.left, 0)
+            const second = irOperandBits(&packing, item.right, item.literal)
+            bits = if masks {
+                if left != plain { second } else {
+                    if right != plain || first < second { first } else { second }
+                }
+            } else { if first > second { first } else { second } }
+        }
+    }
+    packing.hold(item.target, 4, irLongForm(&packing, form), bits)
+    true
+}
+
+/// PADD, PSUB, PAND, POR and PXOR, or zero.
+fn irLaneOpcode(operation irOperation, width u64) u64 {
+    const size u64 = if width == 8 { 3 } else { width / 2 }
+    match operation {
+        Add: if width == 8 { 0xd4 } else { 0xfc + size }
+        Subtract: 0xf8 + size
+        And: 0xdb
+        Or: 0xeb
+        Xor: 0xef
+        _: 0
+    }
+}
+
+/// The register of the group with an operand of a round.
+fn irLaneOf(&unit irUnit, &packing irPacking, register u64, literal u64) u64 {
+    if register == 0 {
+        const short = irLaneLiteral(&packing, literal)
+        return irPackOf(&packing, 0, short)
+    }
+    if packing.varies(register) || unit.isReal(register) return irPackOf(&packing, register, 0)
+    const fixed = irFixedWord(&unit, &packing, register)
+    irPackOf(&packing, fixed, 0)
+}
+
+fn irNewLanes(&unit irUnit, &packing irPacking) u64 {
+    const pack = irNewRegister(&unit)
+    if packing.size == 32 { unit.markWide(pack) } else { unit.markPack(pack) }
+    pack
+}
+
+fn irLanes(
+    &unit irUnit,
+    &packing irPacking,
+    opcode u64,
+    left u64,
+    right u64
+) irInstruction {
+    irInstruction {
+        operation = .Lanes
+        real = true
+        condition = opcode
+        target = irNewLanes(&unit, &packing)
+        left = left
+        right = right
+        // The width belongs to the opcode, and the scale says that a register is full.
+        width = 8
+        scale = packing.size / 8
+    }
+}
+
+/// The last instruction that gives the integers of a group of rounds. Others go in front of it.
+fn irWriteNumber(&unit irUnit, &packing irPacking, item irInstruction) irInstruction {
+    const left = irLaneOf(&unit, &packing, item.left, 0)
+    const opcode = irLaneOpcode(item.operation, packing.width)
+    if opcode != 0 {
+        const right = irLaneOf(&unit, &packing, item.right, item.literal)
+        return irLanes(&unit, &packing, opcode, left, right)
+    }
+    match item.operation {
+        Set: {
+            const right = irLaneOf(&unit, &packing, item.right, item.literal)
+            const ones = irPackOf(&packing, 0, 1)
+            // PCMPEQ, then PAND or PANDN
+            // SSE2 has no comparison of 64 bits, so both halves have to be equal.
+            const halves u64 = if packing.width == 8 { 4 } else { packing.width }
+            var equal = irLanes(&unit, &packing, 0x74 + halves / 2, left, right)
+            discard unit.instructions.add(equal)
+            if packing.width == 8 {
+                // PSHUFD
+                var turned = irLanes(&unit, &packing, 0x70, equal.target, equal.target)
+                turned.size = 256 + 0xb1
+                discard unit.instructions.add(turned)
+                equal = irLanes(&unit, &packing, 0xdb, equal.target, turned.target)
+                discard unit.instructions.add(equal)
+            }
+            const keeps u64 = if item.condition == 0x84 { 0xdb } else { 0xdf }
+            irLanes(&unit, &packing, keeps, equal.target, ones)
+        }
+        Not: {
+            const all = irLaneOf(&unit, &packing, 0, 0xffffffffffffffff)
+            irLanes(&unit, &packing, 0xef, left, all)
+        }
+        _: irInstruction {
+            operation = .Copy
+            target = irNewLanes(&unit, &packing)
+            left = left
+        }
+    }
+}

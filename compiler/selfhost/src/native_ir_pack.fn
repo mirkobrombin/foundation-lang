@@ -10,10 +10,14 @@ enum irLane {
     Fixed
     // A float for each round, or a word that the body only moves.
     Float
+    // An integer for each round, of which the register of the round shows what the forms say.
+    Number
+    // A sum of integers of all rounds.
+    Total
 }
 
-/// A loop that counts up by one and works on floats in memory, or fills memory with words, or
-/// copies them. Its body is one block, or several in a row that each can leave the loop. It
+/// A loop that counts up by one and works on floats or integers in memory, or fills memory with
+/// words, or copies them. Its body is one block, or several in a row that each can leave the loop. It
 /// runs several rounds at once behind a test which proves that no check of these
 /// rounds fails and that no round reads what another one writes. Every loop
 /// that fails the test, and the last rounds, stay with the loop as it was.
@@ -51,13 +55,28 @@ struct irPacking {
     // Tests of the block before the loop, each a branch to the loop as it was.
     before irInstructions = irInstructions {}
     stepped bool = false
+    // How many rounds there are, and the sums, three words each: the register and those of
+    // sixteen and thirty-two bytes with the parts of the sum.
+    count u64 = 0
+    totals wordTable = newWordTable()
 
     fn kind(&self, register u64) irLane {
         const kind = self.kinds.at(register)
         if kind == 1 return .Index
         if kind == 2 return .Fixed
         if kind == 3 return .Float
+        if kind == 4 return .Number
+        if kind == 5 return .Total
         .Outside
+    }
+
+    /// Whether a register holds something else in each round that is not an index.
+    fn varies(&self, register u64) bool {
+        match self.kind(register) {
+            Float: true
+            Number: true
+            _: false
+        }
     }
 
     fn hold(&self, register u64, kind u64, base u64, offset u64) void {
@@ -262,7 +281,7 @@ fn irPackCheck(&unit irUnit, &packing irPacking, given irInstruction) bool {
 /// The place of an access among those of the loop plus one, or zero.
 fn irFindPlace(&unit irUnit, &packing irPacking, item irInstruction) u64 {
     if item.condition != 0 || item.width != item.scale || item.index == 0 || packing.stepped ||
-        (item.width != 8 && item.width != 4) return 0
+        item.width > 8 return 0
     if packing.width == 0 { packing.width = item.width }
     if packing.width != item.width return 0
     var left u64 = 0
@@ -352,10 +371,11 @@ fn irSpreadAt(&packing irPacking, register u64, literal u64) u64 {
 fn irPackWord(&unit irUnit, &packing irPacking, item irInstruction) bool {
     if item.right != 0 && unit.isReal(item.right) return irPackFloat(&unit, &packing, item.right)
     if item.right == 0 {
-        irSpreadFloat(&unit, &packing, 0, item.literal)
+        const short = irLaneLiteral(&packing, item.literal)
+        irSpreadFloat(&unit, &packing, 0, short)
         return true
     }
-    if match packing.kind(item.right) { Float: true _: false } return true
+    if packing.varies(item.right) return true
     const fixed = irFixedWord(&unit, &packing, item.right)
     if fixed == 0 || item.right == packing.index return false
     irSpreadFloat(&unit, &packing, fixed, 0)
@@ -397,7 +417,9 @@ fn irPackStep(&unit irUnit, &packing irPacking, item irInstruction) bool {
         Check: { return irPackCheck(&unit, &packing, item) }
         Load: {
             if !irPackPlace(&unit, &packing, item) return false
-            packing.hold(item.target, 3, 0, 0)
+            if unit.isReal(item.target) { packing.hold(item.target, 3, 0, 0) } else {
+                packing.hold(item.target, 4, irLoadedForm(item), item.width * 8)
+            }
             return true
         }
         Store: {
@@ -408,11 +430,14 @@ fn irPackStep(&unit irUnit, &packing irPacking, item irInstruction) bool {
     if item.target == 0 return false
     if item.real return irPackReal(&unit, &packing, item)
     if unit.isReal(item.target) {
-        if !match item.operation { Copy: true _: false } ||
-            !match packing.kind(item.left) { Float: true _: false } return false
+        if !match item.operation { Copy: true _: false } || !packing.varies(item.left) return false
         packing.hold(item.target, 3, 0, 0)
         return true
     }
+    if match packing.kind(item.target) { Total: true _: false } {
+        return irPackTotal(&unit, &packing, item)
+    }
+    if irCountsRound(&packing, item) return irPackNumber(&unit, &packing, item)
     if match item.operation { Copy: item.left != 0 && item.wide _: false } {
         return irPackCopy(&unit, &packing, item)
     }
@@ -464,10 +489,13 @@ fn irPackPrivate(&unit irUnit, &packing irPacking, block irBlock) bool {
         const item = irReadInstruction(&unit, at)
         irOperandsAt(&unit, at, &operands)
         at += 1
+        const adds = irIsTotal(&packing, item.target)
         var k u64 = 0
         while k < operands.len() {
             const operand = operands.at(k)
-            if operand != packing.index && packing.written.at(operand) != 0 &&
+            const total = irIsTotal(&packing, operand)
+            if total && (!adds || operand != item.target) return false
+            if operand != packing.index && !total && packing.written.at(operand) != 0 &&
                 seen.at(operand) == 0 return false
             k += 1
         }
@@ -489,7 +517,8 @@ fn irPackPrivate(&unit irUnit, &packing irPacking, block irBlock) bool {
             var k u64 = 0
             while k < operands.len() {
                 const operand = operands.at(k)
-                if operand != packing.index && packing.written.at(operand) != 0 return false
+                if operand != packing.index && packing.written.at(operand) != 0 &&
+                    !irIsTotal(&packing, operand) return false
                 k += 1
             }
         }
@@ -534,7 +563,10 @@ fn irPackApart(&unit irUnit, &packing irPacking) void {
 
 /// The register that stands for a float of the body in the group being written.
 fn irPackOf(&packing irPacking, register u64, literal u64) u64 {
-    if register != 0 && packing.packs.at(register) != 0 return packing.packs.at(register)
+    // Registers from outside the body can be newer than the table.
+    if register != 0 && register < packing.packs.len() && packing.packs.at(register) != 0 {
+        return packing.packs.at(register)
+    }
     irSpreadAt(&packing, register, literal)
 }
 
@@ -557,15 +589,19 @@ fn irWriteGroup(&unit irUnit, &packing irPacking, block irBlock, group u64) void
             item.displacement = group * packing.size
             item.width = packing.size
             item.real = true
-            if stores {
-                const fixed = irFixedWord(&unit, &packing, item.right)
-                item.right = if item.right == 0 { irPackOf(&packing, 0, item.literal) } else {
-                    irPackOf(&packing, if fixed == 0 { item.right } else { fixed }, 0)
-                }
-            }
+            if stores { item.right = irLaneOf(&unit, &packing, item.right, item.literal) }
         } else {
-            if item.target == 0 ||
-                !match packing.kind(item.target) { Float: true _: false } continue
+            if irIsTotal(&packing, item.target) {
+                irWriteTotal(&unit, &packing, item)
+                continue
+            }
+            if item.target == 0 || !packing.varies(item.target) continue
+            if match packing.kind(item.target) { Number: true _: false } {
+                item = irWriteNumber(&unit, &packing, item)
+                packing.packs.set(irReadInstruction(&unit, at - 1).target, item.target)
+                discard unit.instructions.add(item)
+                continue
+            }
             item.left = irPackOf(&packing, source, 0)
             if item.real {
                 item.scale = packing.size / packing.width
@@ -589,34 +625,48 @@ fn irWriteGroup(&unit irUnit, &packing irPacking, block irBlock, group u64) void
     }
 }
 
-/// Fill registers of the new loop with the floats from outside.
+/// Fill registers of the new loop with the numbers from outside. The older instructions that
+/// bring a word into a vector register come first, because they take hundreds of cycles once
+/// the upper half of any of these registers is in use.
 fn irWriteSpread(&unit irUnit, &packing irPacking) void {
+    var sources = newWordTable()
     var i u64 = 0
     while i < packing.spread.len() {
-        var source = packing.spread.at(i)
-        const literal = packing.spread.at(i + 1)
-        const pack = packing.spread.at(if packing.size == 32 { i + 3 } else { i + 2 })
+        discard sources.add(irBringNumber(&unit, &packing, i))
         i += 4
-        if !unit.isReal(source) {
-            const word = source
-            source = irNewRegister(&unit)
-            unit.markReal(source)
-            discard unit.instructions.add(irInstruction {
-                operation = .Copy
-                wide = true
-                target = source
-                left = word
-                literal = literal
-            })
-        }
+    }
+    i = 0
+    while i < packing.spread.len() {
+        // Short integers fill a word already.
+        const words = !unit.isReal(packing.spread.at(i)) && packing.width < 4
         discard unit.instructions.add(irInstruction {
             operation = .Spread
             real = true
-            target = pack
-            left = source
-            width = packing.width
+            target = packing.spread.at(if packing.size == 32 { i + 3 } else { i + 2 })
+            left = sources.at(i / 4)
+            width = if words { 8 } else { packing.width }
         })
+        i += 4
     }
+}
+
+/// The register for floats with one number from outside.
+fn irBringNumber(&unit irUnit, &packing irPacking, at u64) u64 {
+    const source = packing.spread.at(at)
+    if unit.isReal(source) return source
+    const literal = packing.spread.at(at + 1)
+    const width = packing.width
+    const word = irRepeatWord(&unit, source, width)
+    const target = irNewRegister(&unit)
+    unit.markReal(target)
+    discard unit.instructions.add(irInstruction {
+        operation = .Copy
+        wide = true
+        target = target
+        left = word
+        literal = irRepeatLiteral(literal, width)
+    })
+    target
 }
 
 /// The most blocks that a body can have.
@@ -627,11 +677,24 @@ fn irMostParts() u64 { 8 }
 fn irListRound(&unit irUnit, &ways wordTable, loop u64, &inside wordTable) bool {
     const head = unit.heads.at(loop - 1)
     var id = head
+    var entries u64 = 1
     while true {
         const block = irReadBlock(&unit, id)
         if block.loop != loop || block.cold || inside.len() == irMostParts() ||
-            block.end == block.start || id != head && ways.at(id) != 1 return false
+            block.end == block.start || id != head && ways.at(id) != entries return false
+        entries = 1
         discard inside.add(id)
+        const added = irAddsBetween(&unit, &ways, block)
+        if added != 0 {
+            // The way past the block that adds, and the way through it.
+            const adds = irReadBlock(&unit, added - 1)
+            if adds.loop != loop return false
+            discard inside.add(added - 1)
+            const past = irSuccessor(&unit, adds, 0) else { return false }
+            id = past
+            entries = 2
+            continue
+        }
         const taken = irSuccessor(&unit, block, 0) else { return false }
         const other = irSuccessor(&unit, block, 1) else { taken }
         if taken == head || other == head return true
@@ -658,6 +721,11 @@ fn irJoinRound(&unit irUnit, loop u64, &inside wordTable) irBlock {
             at += 1
             if at == block.end && i < inside.len() {
                 if match item.operation { Jump: true _: false } continue
+                if irAddsBefore(&unit, item, inside.at(i)) {
+                    irJoinSum(&unit, item, inside.at(i))
+                    i += 1
+                    continue
+                }
                 const stays = irReadBlock(&unit, item.taken).loop == loop
                 item.operation = .Check
                 item.trap = if stays { item.condition ^ 1 } else { item.condition }
@@ -678,7 +746,9 @@ fn irPackLoop(&unit irUnit, &ways wordTable, loop u64) bool {
     const body = irJoinRound(&unit, loop, &inside)
     const edges = irLoopAt(&unit, loop)
     if body.loop != loop || body.cold || body.end - body.start < 3 ||
-        body.end - body.start > 40 || !irStoresLane(&unit, body) return false
+        body.end - body.start > 40 || !irStoresLane(&unit, body) && !irAddsLane(&unit, body) {
+        return false
+    }
     const entry = irReadBlock(&unit, edges.before)
     if entry.cold || entry.end == entry.start return false
     const enter = irReadInstruction(&unit, entry.end - 1)
@@ -700,11 +770,13 @@ fn irPackLoop(&unit irUnit, &ways wordTable, loop u64) bool {
         offsets = zeroWords(unit.registers + 1)
         packs = zeroWords(unit.registers + 1)
     }
+    irFindTotals(&unit, &packing, body)
     if !irPackPrivate(&unit, &packing, body) return false
     if packing.written.at(packing.index) != 1 ||
         (test.right != 0 && packing.written.at(test.right) != 0) return false
     packing.limit = irNewRegister(&unit)
     const count = irNewRegister(&unit)
+    packing.count = count
     const most = irNewRegister(&unit)
     const furthest = irNewRegister(&unit)
     packing.emit(irInstruction {
@@ -800,6 +872,7 @@ fn irWriteGroups(
 fn irWriteEntry(&unit irUnit, &packing irPacking, model irBlock) u64 {
     const start = unit.instructions.len()
     irWriteSpread(&unit, &packing)
+    irClearTotals(&unit, &packing)
     // The jump into the loop comes here.
     discard unit.instructions.add(irInstruction { operation = .Empty })
     var kept = model
@@ -875,10 +948,19 @@ fn irWritePacked(
     discard unit.instructions.add(rest)
     const after = irAddBlock(&unit, start, model, false)
     const entry = irWriteEntry(&unit, &packing, model)
-    const packed = irWriteGroups(&unit, &packing, entry, after, most)
+    var settled = after
+    if packing.totals.len() != 0 {
+        start = unit.instructions.len()
+        irSettleTotals(&unit, &packing)
+        discard unit.instructions.add(irInstruction { operation = .Jump taken = after })
+        settled = irAddBlock(&unit, start, model, false)
+    }
+    const packed = irWriteGroups(&unit, &packing, entry, settled, most)
     packing.size = 32
     start = unit.instructions.len()
-    discard unit.instructions.add(irInstruction { operation = .Narrow })
+    if packing.totals.len() != 0 { irSettleTotals(&unit, &packing) } else {
+        discard unit.instructions.add(irInstruction { operation = .Narrow })
+    }
     discard unit.instructions.add(irInstruction {
         operation = .Branch
         condition = 0x82
@@ -896,6 +978,7 @@ fn irWritePacked(
     discard added.add(narrow)
     discard added.add(entry)
     discard added.add(packed)
+    if settled != after { discard added.add(settled) }
     discard added.add(after)
     discard added.add(plain)
     irInsertBlocks(&unit, edges.before, &added)
@@ -937,7 +1020,7 @@ fn irStoresLane(&unit irUnit, block irBlock) bool {
     while at < block.end {
         const item = irReadInstruction(&unit, at)
         at += 1
-        if match item.operation { Store: item.width == 8 || item.width == 4 _: false } return true
+        if match item.operation { Store: item.width <= 8 _: false } return true
     }
     false
 }

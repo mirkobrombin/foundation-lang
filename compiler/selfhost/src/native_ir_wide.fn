@@ -131,10 +131,14 @@ fn irWriteWide(&w irWriter, &machine nativeMachine, item irInstruction) void {
         Least: 0x5d
         Divide: 0x5e
         Most: 0x5f
+        Lanes: item.condition
         _: panic("this operation has no form of thirty-two bytes")
     }
-    const left = irSourceReal(&w, &machine, item.left, 0)
+    var left = irSourceReal(&w, &machine, item.left, 0)
     const right = irSourceReal(&w, &machine, item.right, 1)
+    // VPSHUFD has one operand.
+    if opcode == 0x70 { left = 0 }
     irWideRegisters(&machine, 1, prefix, opcode, target, left, right)
+    if item.size >= 256 { x64(&machine, item.size % 256, 1) }
     irKeepWide(&w, &machine, item.target, target)
 }
