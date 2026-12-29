@@ -148,6 +148,44 @@ fn irStretchRound(
     }
 }
 
+/// Whether a block leaves for the loop as it was when a packed one has too few rounds.
+fn irAsksRounds(&unit irUnit, block irBlock, entry u64, guard irInstruction) bool {
+    if block.end == block.start return false
+    const test = irReadInstruction(&unit, block.end - 1)
+    if !match test.operation { Branch: true _: false } || test.taken != entry return false
+    if test.memory || test.real || !test.wide || test.condition != 0x82 return false
+    test.left == guard.left && test.right == 0 && test.literal > guard.literal
+}
+
+/// Before a packed loop of a total, ask first whether there are enough rounds for some in a row.
+/// Without them, the loop as it was runs after one test, as it did without the packed one.
+fn irAskFewFirst(&unit irUnit, entry u64, guard u64, choose u64) void {
+    const few = irReadInstruction(&unit, guard)
+    const way = irReadBlock(&unit, entry)
+    if few.condition != 0x86 || way.end - way.start != 1 return
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irAsksRounds(&unit, block, entry, few) continue
+        const at = block.end - 1
+        const start = unit.instructions.len()
+        const test = irReadInstruction(&unit, at)
+        const many = unit.instructions.add(test)
+        irLinkTest(&unit, many, choose, test.other)
+        var model = block
+        model.kept = false
+        const next = irAddBlock(&unit, start, model, false)
+        unit.instructions.set(at, few)
+        irLinkTest(&unit, at, few.taken, next)
+        var added = newWordTable()
+        discard added.add(next)
+        irInsertBlocks(&unit, id, &added)
+        return
+    }
+}
+
 fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
     const edges = irLoopAt(&unit, stretch.loop)
     const entry = irReadBlock(&unit, edges.before)
@@ -281,6 +319,8 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
     moved.before = plain
     moved.after = behind
     unit.loops.set(stretch.loop - 1, moved)
+    const total = irHolds(&unit.totals, stretch.loop)
+    if total && test.right != 0 { irAskFewFirst(&unit, edges.before, guard, choose) }
 }
 
 /// Run several rounds in a row in short loops. Return whether there was one.

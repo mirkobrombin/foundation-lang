@@ -286,16 +286,20 @@ fn irFindPlace(&unit irUnit, &packing irPacking, item irInstruction) u64 {
         i += 6
     }
     if i / 6 >= irStreamLimit() return 0
-    const start = irNewRegister(&unit)
-    packing.emit(irInstruction {
-        operation = .Address
-        target = start
-        frame = item.frame
-        left = left
-        index = base
-        scale = if base == 0 { 1 } else { item.scale }
-        displacement = place
-    })
+    // A total reads a row from where it starts without a copy of the address.
+    const bare = packing.total != 0 && !item.frame && base == 0 && place == 0
+    const start = if bare { left } else { irNewRegister(&unit) }
+    if !bare {
+        packing.emit(irInstruction {
+            operation = .Address
+            target = start
+            frame = item.frame
+            left = left
+            index = base
+            scale = if base == 0 { 1 } else { item.scale }
+            displacement = place
+        })
+    }
     discard packing.streams.add(left)
     discard packing.streams.add(base)
     discard packing.streams.add(frame)
