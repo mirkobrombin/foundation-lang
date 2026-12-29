@@ -9076,7 +9076,21 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/deferred-calls.fn
+            -DLATE=push,reserve,increment,check,both,scaled
+            -DGUARDED=reserve
+            -DMODES=after,overflow,callee,capacity,allocation,increment,check,first,second,between,scaled
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/deferred-frames-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-deferred-frames.cmake
+    )
+    add_test(
+        NAME compiler.emit.early-returns
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/early-returns.fn
+            -DLATE=build,count,doubled,listed,emptied,shaped,passed,named
+            -DEAGER=asked,held
+            -DMODES=built,counted,doubled,listed,past,shaped,emptied,asked,held,passed,ended,named
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/early-returns-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-deferred-frames.cmake
     )
     set(agreement_backends c,llvm)

@@ -1,0 +1,203 @@
+package foundation.compiler
+
+/// What the leading statements of a function do before it links its frame.
+struct firFrameEntry {
+    returns bool = false
+    // Owners that a leading statement took out of their local for good.
+    moved wordTable = newWordTable()
+}
+
+/// Whether nothing that a value needs shows in a trace, apart from checks that fail.
+fn firEntryValue(&program firProgram, &function firFunction, id u64) bool {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    if !firEntryKnown(&function, value) {
+        var checked = false
+        var calls = firFrameCalls {}
+        const free = firFrameFreeExpression(
+            &program, &function, id, &checked, &calls, true, true)
+        if !free || calls.count != 0 return false
+    }
+    match value {
+        Integer(_): true
+        Floating(_): true
+        Boolean(_): true
+        StringValue(_): true
+        Local(_): true
+        Read(_): true
+        Move(_): true
+        Field(item): firEntryValue(&program, &function, item.base)
+        Ownership(item): firEntryValue(&program, &function, item.operand)
+        Unary(item): firEntryValue(&program, &function, item.operand)
+        Index(item): firEntryValue(&program, &function, item.base) &&
+            firEntryValue(&program, &function, item.index)
+        Binary(item): firEntryValue(&program, &function, item.left) &&
+            firEntryValue(&program, &function, item.right)
+        EnumValue(item): match item.payload {
+            None: true
+            Some(payload): firEntryValue(&program, &function, payload)
+        }
+        Call(item): {
+            var call = item
+            var i u64 = 0
+            while i < call.arguments.len() {
+                const argument = call.arguments.at(i)
+                if !firEntryValue(&program, &function, argument) return false
+                i += 1
+            }
+            true
+        }
+        _: false
+    }
+}
+
+/// Making an enum and comparing two texts cannot fail.
+fn firEntryKnown(&function firFunction, value firExpressionValue) bool {
+    match value {
+        EnumValue(_): true
+        Binary(item): {
+            const compares = match item.operation { Equal: true NotEqual: true _: false }
+            compares && cExpressionTypeAt(&function, item.left).kind == .StringValue
+        }
+        _: false
+    }
+}
+
+/// The local whose owner a value takes, itself or inside an enum.
+fn firMovedLocal(&function firFunction, id u64) Option<u64> {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Move(item): .Some(item.local)
+        EnumValue(item): match item.payload {
+            None: .None
+            Some(payload): firMovedLocal(&function, payload)
+        }
+        _: .None
+    }
+}
+
+/// Whether all owners among these locals are gone, so that nothing is dropped.
+fn firEntryDrops(
+    &program firProgram,
+    &function firFunction,
+    &entry firFrameEntry,
+    &drops wordTable,
+    returned Option<u64>
+) bool {
+    var i u64 = 0
+    while i < drops.len() {
+        const local = drops.at(i)
+        i += 1
+        var type = cLocalTypeAt(&function, local)
+        if !cTypeRequiresDrop(&program, &type) continue
+        var gone = match returned { None: false Some(found): found == local }
+        var at u64 = 0
+        while !gone && at < entry.moved.len() {
+            gone = entry.moved.at(at) == local
+            at += 1
+        }
+        if !gone return false
+    }
+    true
+}
+
+fn firEntryBlock(
+    &program firProgram,
+    &function firFunction,
+    &entry firFrameEntry,
+    id u64
+) bool {
+    var block = cBlockAt(&function, id)
+    var i u64 = 0
+    while i < block.statements.len() {
+        const statement = block.statements.at(i)
+        if !firEntryStatement(&program, &function, &entry, statement, false) return false
+        i += 1
+    }
+    firEntryDrops(&program, &function, &entry, &block.drops, .None)
+}
+
+fn firEntryReturn(
+    &program firProgram,
+    &function firFunction,
+    &entry firFrameEntry,
+    &item firReturnStatement
+) bool {
+    entry.returns = true
+    var moved Option<u64> = .None
+    match item.value {
+        None: {}
+        Some(value): {
+            if !firEntryValue(&program, &function, value) return false
+            moved = firMovedLocal(&function, value)
+        }
+    }
+    firEntryDrops(&program, &function, &entry, &item.drops, moved)
+}
+
+fn firEntryStatement(
+    &program firProgram,
+    &function firFunction,
+    &entry firFrameEntry,
+    id u64,
+    outer bool
+) bool {
+    match nativeStatementAt(&function, id) {
+        Variable(item): firEntryValue(&program, &function, item.initializer)
+        Expression(item): {
+            // A value that nobody takes is dropped here.
+            var type = cExpressionTypeAt(&function, item.expression)
+            !item.display && !cTypeRequiresDrop(&program, &type) &&
+                firEntryValue(&program, &function, item.expression)
+        }
+        LetElse(item): {
+            if monomorphU64Present(item.fallback) ||
+                !firEntryValue(&program, &function, item.initializer) return false
+            match firMovedLocal(&function, item.initializer) {
+                None: {}
+                Some(local): { if outer { discard entry.moved.add(local) } }
+            }
+            firEntryBlock(&program, &function, &entry, item.elseBlock)
+        }
+        IfValue(item): {
+            if !firEntryValue(&program, &function, item.condition) ||
+                !firEntryBlock(&program, &function, &entry, item.thenBlock) return false
+            match item.elseBlock {
+                None: true
+                Some(other): firEntryBlock(&program, &function, &entry, other)
+            }
+        }
+        ReturnValue(item): {
+            var end = item
+            firEntryReturn(&program, &function, &entry, &end)
+        }
+        UnsafeValue(item): firEntryBlock(&program, &function, &entry, item.body)
+        ScopedBlock(item): firEntryBlock(&program, &function, &entry, item)
+        _: false
+    }
+}
+
+/// How many leading statements of a function come before its frame, which it links on entry
+/// otherwise. A call that returns in them links nothing.
+fn firFrameEntryAfter(&program firProgram, &function firFunction, id u64) u64 {
+    if id == program.main || !function.hasBody || function.typeParameterCount != 0 ||
+        function.taskFunction || function.blocking || function.callback || function.closure ||
+        function.diverges || function.variadic || function.sessionDefinition ||
+        firSynthetic(&function) return 0
+    var entry = firFrameEntry {}
+    const root = function.body
+    var body = cBlockAt(&function, root)
+    var after u64 = 0
+    var i u64 = 0
+    while i < body.statements.len() {
+        entry.returns = false
+        const statement = body.statements.at(i)
+        if !firEntryStatement(&program, &function, &entry, statement, true) return after
+        i += 1
+        if entry.returns { after = i }
+    }
+    after
+}
