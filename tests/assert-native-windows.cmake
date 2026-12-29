@@ -43,6 +43,20 @@ check_object(x86_64-pc-windows-msvc 6486 "${CMAKE_CURRENT_LIST_DIR}/projects/vec
 if(NOT object MATCHES "c5f829b5" OR object MATCHES "c5c829b5")
     message(FATAL_ERROR "AVX code does not save XMM6")
 endif()
+# Debuggers see the parts of a function value and the name of its entry.
+foreach(machine IN ITEMS x86_64:6486 aarch64:64aa)
+    string(REPLACE ":" ";" machine "${machine}")
+    list(GET machine 0 processor)
+    list(GET machine 1 number)
+    check_object("${processor}-pc-windows-msvc" "${number}"
+        "${CMAKE_CURRENT_LIST_DIR}/cases/debug/values.fn")
+    foreach(name IN ITEMS captures main.double.callable)
+        string(HEX "${name}" name)
+        if(NOT object MATCHES "${name}00")
+            message(FATAL_ERROR "function values are not described for ${processor}")
+        endif()
+    endforeach()
+endforeach()
 # The system of the target and that of the triple have to agree.
 foreach(system IN ITEMS linux freestanding)
     run(2 "${COMPILER}" emit-native "${cases}/answer.fn" -o windows.obj

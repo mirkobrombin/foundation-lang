@@ -677,6 +677,8 @@ fn nativeDebugSymbol(&debug nativeDebug, name String, start u64, end u64) void {
     nativeTerminatedText(&debug.names, name)
 }
 
+fn nativeGateName(&function firFunction) String { llvmDebugFunctionName(&function) + ".callable" }
+
 /// Name the entries for function values.
 fn nativeDebugGates(&debug nativeDebug, &machine nativeMachine, &program firProgram) void {
     var i u64 = 0
@@ -684,7 +686,7 @@ fn nativeDebugGates(&debug nativeDebug, &machine nativeMachine, &program firProg
         const id = machine.sites.notes.gates.at(i)
         const taken = program.functions.take(id) else { return }
         var function = taken
-        nativeDebugSymbol(&debug, llvmDebugFunctionName(&function) + ".callable",
+        nativeDebugSymbol(&debug, nativeGateName(&function),
             machine.sites.notes.gates.at(i + 1), machine.sites.notes.gates.at(i + 2))
         program.functions.restore(id, $function)
         i += 3

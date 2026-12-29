@@ -20,6 +20,8 @@ struct coffObject {
     // object defines under the same name.
     names wordTable = newWordTable()
     functions own arena<String> = newArena<String>()
+    // The entries for function values, by their names.
+    gates own arena<String> = newArena<String>()
     // Places that ARM64 code names from: a section and an offset in it.
     marks wordTable = newWordTable()
     failed bool = false
@@ -481,6 +483,13 @@ fn coffSymbols(&machine nativeMachine, &object coffObject, &output nativeBuffer)
         coffRecord(&object, &output, "$place", place, section, false, true)
         i += 2
     }
+    // No link names these, so they come last.
+    i = 0
+    while i < object.gates.len() {
+        const name = cStringAt(&object.gates, i)
+        coffRecord(&object, &output, name, machine.sites.notes.gates.at(i * 3 + 1), 1, true, true)
+        i += 1
+    }
     !output.failed
 }
 
@@ -592,6 +601,7 @@ fn coffWrite(&machine nativeMachine, &object coffObject) Option<own bytes.Bytes>
 fn coffAddNotes(&object coffObject, $notes coffNotes) void {
     var made = notes
     object.functions = replace made.names with newArena<String>()
+    object.gates = replace made.gates with newArena<String>()
     discard coffSectionFor(&object, ".debug$S", coffDebugFlags(), 4)
     const first = object.sections.len()
     discard coffTake(&object, first)

@@ -23,6 +23,8 @@ struct coffNotes {
     marked wordTable = newWordTable()
     // The names of the functions with code. The current one and where it starts.
     names own arena<String> = newArena<String>()
+    // The names of the entries for function values.
+    gates own arena<String> = newArena<String>()
     current u64 = 0
     origin u64 = 0
 }
@@ -206,6 +208,7 @@ fn coffTypeOf(
     if found == 0 && nativeDebugPoints(type.kind) {
         found = coffTypePointer(&notes, &debug, &machine, &program, child, false)
     }
+    if isCSemanticFunction(&type) { found = 0x603 }
     if found == 0 && type.kind == .Array && child != 0 {
         const element = coffValueType(&notes, &debug, &machine, &program, child)
         const inner = debug.typeValues.take(child - 1) else { return 3 }
@@ -236,8 +239,7 @@ fn coffValueType(
     number u64
 ) u64 {
     if number == 0 return 3
-    const kind = debug.types.at((number - 1) * 4)
-    if !coffIsRecord(kind) return coffTypeOf(&notes, &debug, &machine, &program, number)
+    if !coffIsRecord(&debug, number) return coffTypeOf(&notes, &debug, &machine, &program, number)
     while notes.full.len() <= number { discard notes.full.add(0) }
     if notes.full.at(number) == 0 {
         notes.full.set(number, 1)
@@ -247,9 +249,15 @@ fn coffValueType(
     if found > 1 { found } else { coffTypeOf(&notes, &debug, &machine, &program, number) }
 }
 
-/// Whether the number of a kind stands for a type with fields.
-fn coffIsRecord(kind u64) bool {
-    kind == 14 || kind == 18 || kind >= 22 && kind <= 24
+/// Whether a number stands for a type with fields. A function of C is only an address.
+fn coffIsRecord(&debug nativeDebug, number u64) bool {
+    const kind = debug.types.at((number - 1) * 4)
+    if kind != 29 return kind == 14 || kind == 18 || kind >= 22 && kind <= 24
+    const taken = debug.typeValues.take(number - 1) else { return false }
+    var type = taken
+    const record = !isCSemanticFunction(&type)
+    debug.typeValues.restore(number - 1, $type)
+    record
 }
 
 fn coffTypePointer(
@@ -346,6 +354,12 @@ fn coffComplete(
             size = 16
             coffField(&fields, "data", 0x603, 0)
             coffField(&fields, "methods", 0x603, 8)
+        }
+        Function: {
+            size = 24
+            coffField(&fields, "captures", 0x603, 0)
+            coffField(&fields, "code", 0x603, 8)
+            coffField(&fields, "drop", 0x603, 16)
         }
         StructValue: {
             const plan = nativeRecordLayout(&machine, &program, type.declaration, 0) else { return }
@@ -1086,8 +1100,7 @@ fn coffClosing(
     var number u64 = 1
     var part u64 = 0
     while number <= debug.typeValues.len() {
-        const kind = debug.types.at((number - 1) * 4)
-        if coffIsRecord(kind) {
+        if coffIsRecord(&debug, number) {
             const found = coffValueType(&notes, &debug, &machine, &program, number)
             const taken = debug.typeValues.take(number - 1) else { return }
             var type = taken
@@ -1119,6 +1132,19 @@ fn coffClosing(
     coffPartEnd(&notes.symbols, part)
 }
 
+/// Name the entries for function values.
+fn coffGates(&notes coffNotes, &machine nativeMachine, &program firProgram) void {
+    var i u64 = 0
+    while i < machine.sites.notes.gates.len() {
+        const id = machine.sites.notes.gates.at(i)
+        const taken = program.functions.take(id) else { return }
+        var function = taken
+        discard notes.gates.add(nativeGateName(&function))
+        program.functions.restore(id, $function)
+        i += 3
+    }
+}
+
 /// Describe the code for debuggers in two sections: the types, and all that names code.
 fn coffDescribeCode(&machine nativeMachine, &program firProgram, input String) coffNotes {
     var notes = coffNotes { types = nativeDebugBuffer() symbols = nativeDebugBuffer() }
@@ -1141,6 +1167,7 @@ fn coffDescribeCode(&machine nativeMachine, &program firProgram, input String) c
         coffDescribeFunction(&notes, &debug, &machine, &program, unit, &move, size)
         unit += 9
     }
+    coffGates(&notes, &machine, &program)
     coffInlinees(&notes, &debug, &program)
     coffFiles(&notes, &debug)
     coffClosing(&notes, &debug, &machine, &program, input)
