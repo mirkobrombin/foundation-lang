@@ -276,7 +276,7 @@ fn irPairAll(&unit irUnit, operation irOperation) void {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
-        if block.cold continue
+        if block.cold || irHoldsVectors(&unit, block) continue
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)
@@ -465,7 +465,7 @@ fn irLoadTwins(&unit irUnit) void {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
-        if block.cold continue
+        if block.cold || irHoldsVectors(&unit, block) continue
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)
@@ -636,7 +636,8 @@ fn irEnterElsewhere(&unit irUnit, head u64, first u64) void {
 fn irTwinLoop(&unit irUnit, place u64) bool {
     const head = unit.order.at(place)
     const body = irReadBlock(&unit, head)
-    if place == 0 || body.cold || body.end - body.start < 3 || body.end - body.start > 40 {
+    if place == 0 || body.cold || body.end - body.start < 3 || body.end - body.start > 40 ||
+        irHoldsVectors(&unit, body) {
         return false
     }
     var test = irReadInstruction(&unit, body.end - 1)

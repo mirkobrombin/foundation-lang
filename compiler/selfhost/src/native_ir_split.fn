@@ -926,8 +926,8 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irClean(&unit)
     }
     irFoldRows(&unit)
-    // These two know single floats only.
-    if !unit.arm && unit.vectors.len() == 0 {
+    // These two know single floats only and leave out the blocks with vectors.
+    if !unit.arm {
         if irTwinLoops(&unit) {
             irArrange(&unit, false)
             irClean(&unit)
@@ -935,7 +935,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irPairFloats(&unit)
     }
     if !unit.arm && irFoldSteps(&unit) { irClean(&unit) }
-    if !unit.arm && unit.vectors.len() == 0 { irFoldFloats(&unit) }
+    if !unit.arm { irFoldFloats(&unit) }
     if irFoldReturns(&unit) { irClean(&unit) }
     irDelayFrame(&unit)
     if irPeekCalls(&unit) { irArrange(&unit, false) }
