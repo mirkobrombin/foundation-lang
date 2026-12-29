@@ -23,7 +23,8 @@ struct firWayTrial {
     // Every operation fits, and at least one would be checked.
     fits bool = true
     checked bool = false
-    // The test of the inputs lets a negative one of a short type through.
+    // The test of the inputs is not enough: it lets a negative one of a short type through, or
+    // the way that is not taken could divide by zero.
     loose bool = false
     // Something in a way can only run where it is written.
     plain bool = true
@@ -91,7 +92,7 @@ fn firWayValue(&function firFunction, &trial firWayTrial, id u64, depth u64) fir
             const left = firWayValue(&function, &trial, item.left, depth - 1)
             const right = firWayValue(&function, &trial, item.right, depth - 1)
             const proved = firExpressionProved(&function, id)
-            if firWayFails(&function, item.operation, item.right, proved) { trial.checked = true }
+            firWayNotes(&function, &trial, item.operation, item.right, proved)
             firWayOperation(&trial, item.operation, left, right, bits)
         }
         _: {
@@ -101,29 +102,31 @@ fn firWayValue(&function firFunction, &trial firWayTrial, id u64, depth u64) fir
     }
 }
 
-/// Whether an operation in a way that is not taken could stop the program. What is proved holds
-/// only in its own way: a lost result does not matter there, but a division by zero does.
-fn firWayFails(
+/// Note whether an operation in a way that is not taken could stop the program. What is proved
+/// holds only in its own way: a lost result does not matter there, but a division by zero does.
+fn firWayNotes(
     &function firFunction,
+    &trial firWayTrial,
     operation firBinaryOperator,
     right u64,
     proved bool
-) bool {
+) void {
     const firExpression { value type span } = firExpressionAt(&function, right)
     discard type
     discard span
     const literal = match value { Integer(_): true _: false }
-    match operation {
+    const divides = match operation { Divide: true Remainder: true _: false }
+    if divides && !literal { trial.loose = true }
+    const fails = match operation {
         Add: !proved
         Subtract: !proved
         Multiply: !proved
         // A shift to the left that loses bits stops the program too.
         ShiftLeft: !proved
         ShiftRight: !proved && !literal
-        Divide: !literal
-        Remainder: !literal
-        _: false
+        _: divides && !literal
     }
+    if fails { trial.checked = true }
 }
 
 fn firWayOperation(
@@ -179,7 +182,7 @@ fn firWayBlock(&function firFunction, &trial firWayTrial, id u64) void {
             const held = trial.read(local, bits)
             const operation = firUpdateOperator(item.operation)
             const proved = firExpressionProved(&function, item.target)
-            if firWayFails(&function, operation, item.value, proved) { trial.checked = true }
+            firWayNotes(&function, &trial, operation, item.value, proved)
             result = firWayOperation(&trial, operation, held, value, bits)
         }
         if !firWordsHold(&trial.outputs, local) { discard trial.outputs.add(local) }
