@@ -50,6 +50,7 @@ const metadata = { description: control ? `${title} in Foundation UI: how to wri
         {guide && guide.parts.map(([head, text, code]) => <>
             {head && <h2>{head}</h2>}
             <p set:html={text} />
+            {slug === 'window' && !head && <canvas id="window-program" class="window-program" aria-label="An order form drawn on a canvas"></canvas>}
             {code && <pre tabindex="0"><code set:html={color(code)} /></pre>}
         </>)}
         {slug === '' && <><h2>Controls</h2><div class="manual-cards">{Object.entries(controls).map(([name, page]) => <a href={link(name)}>{page.title}</a>)}</div></>}
@@ -60,5 +61,11 @@ const metadata = { description: control ? `${title} in Foundation UI: how to wri
     import { installEffects } from '../../../ui/effects.mjs';
     InstallUI();
     installEffects();
+    const canvas = document.querySelector('#window-program');
+    if (canvas) {
+        const page = '/ui/window/window.mjs';
+        import(/* @vite-ignore */ page).then(({ show }) => show(canvas, '/ui/window/program.wasm'))
+            .catch(error => canvas.replaceWith('The program did not start: ' + error.message));
+    }
 </script>
 </Document>
