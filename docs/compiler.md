@@ -235,9 +235,10 @@ The LLVM and Forge backends always emit debug info: DWARF 5 on Linux and macOS a
 Windows. It describes source files and lines, functions under their Foundation names such as `main.area`,
 parameters and local variables with the line that declares them, and Foundation types: integers,
 floats, `bool`, `String`, arrays, slices, structs, enums with their variant payloads, contracts,
-and pointers. Calls the optimizer inlines keep their own frames in the debugger. Forge also
-describes what each call passes in registers, so a debugger can still show a parameter after its
-register has been reused. The C backend emits no debug info of its own.
+function values, and pointers. Calls the optimizer inlines keep their own frames in the debugger.
+Forge also describes what each call passes in registers, so a debugger can still show a parameter
+after its register has been reused, and names its functions in the symbol table, where profilers
+look too. The C backend emits no debug info of its own.
 
 The SDK has scripts that make gdb and lldb show a `String` as text, `Array`, `Map`, slices and
 `sequence.Part` with their items, and an enum with the variant it holds. Load the one for your

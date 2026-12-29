@@ -57,6 +57,7 @@ Found = {value = {name = \"bed\", price = 9}}}"
         [[prices = length 2 = {Some\(5\), None}]]
         "nothing = length 0\n"
         "last = End\n"
+        "steps = length 2 = {main\\.[^ ]+, main\\.double}\n"
         "label = tag\\(12\\)\n"
         "= tag\\(12\\)\n"
         "= Next\\(0x[0-9a-f]+\\)\n"

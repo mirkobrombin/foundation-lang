@@ -169,6 +169,21 @@ class Map:
         return "map"
 
 
+class Code:
+    """A function value, by the name of its function."""
+
+    def __init__(self, value):
+        self.value = value["code"]
+
+    def to_string(self):
+        place = word(self.value)
+        if not place:
+            return missing(self.value) if place is None else "null"
+        shown = self.value.format_string(raw=True, symbols=True)
+        name = re.search(r"<(.+?)(\.callable|\[callable\])?>$", shown)
+        return name.group(1) if name else shown
+
+
 def is_plain(kind):
     """Whether a payload fits on the line of its variant."""
     kind = kind.strip_typedefs()
@@ -261,6 +276,8 @@ def printer_for(value):
         return List(value, "items", "count")
     if generic == "std.map.Map":
         return Map(value)
+    if kind.tag.startswith("fn(") and fields[0].name == "captures":
+        return Code(value)
     if has_tag(fields):
         return variant_of(value, fields)
     if len(fields) == 2 and [is_empty(field) for field in fields].count(True) == 1:
