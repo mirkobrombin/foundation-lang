@@ -1197,31 +1197,39 @@ fn analyzeSemanticExpression(
         Member(payload): {
             var current = payload
             const variable = semanticLocalVariableName(&analyzer, &source, &current)
-            if text.IsEmpty(variable) {
-                type = analyzeSemanticMember(
-                    &analyzer,
-                    &source,
-                    expression,
-                    &current,
-                    &expected,
-                    use,
-                    span
-                )
-                expressionValue.Member(current)
+            const sequenceCall = semanticSequenceCall(&analyzer, &source, &current, span)
+            if !text.IsEmpty(sequenceCall) {
+                var call = lowerSemanticSequenceCall(&source, $current, sequenceCall, span)
+                extendSemanticModel(&analyzer.model, &source)
+                type = analyzeSemanticCall(&analyzer, &source, expression, &call, span)
+                expressionValue.Call(call)
             } else {
-                if current.invoked && (current.member == "With" || current.member == "Edit") {
-                    var call = lowerSemanticLocalAccess(
-                        &analyzer, &source, $current, variable, span)
-                    type = analyzeSemanticCall(&analyzer, &source, expression, &call, span)
-                    expressionValue.Call(call)
-                } else {
-                    analyzer.diagnostics.reportError(
-                        "FDN2571",
-                        semanticLocalVariableSourceName(variable) +
-                        " is reached only through With or Edit",
+                if text.IsEmpty(variable) {
+                    type = analyzeSemanticMember(
+                        &analyzer,
+                        &source,
+                        expression,
+                        &current,
+                        &expected,
+                        use,
                         span
                     )
                     expressionValue.Member(current)
+                } else {
+                    if current.invoked && (current.member == "With" || current.member == "Edit") {
+                        var call = lowerSemanticLocalAccess(
+                            &analyzer, &source, $current, variable, span)
+                        type = analyzeSemanticCall(&analyzer, &source, expression, &call, span)
+                        expressionValue.Call(call)
+                    } else {
+                        analyzer.diagnostics.reportError(
+                            "FDN2571",
+                            semanticLocalVariableSourceName(variable) +
+                            " is reached only through With or Edit",
+                            span
+                        )
+                        expressionValue.Member(current)
+                    }
                 }
             }
         }
@@ -1459,7 +1467,8 @@ fn analyzeSemanticIndex(
         return invalidSemanticType()
     }
     var element = semanticTypeArgument(&base, 0)
-    if use == .Consume && requiresSemanticDrop(&analyzer, &source, &element) {
+    if use == .Consume && requiresSemanticDrop(&analyzer, &source, &element) &&
+        !semanticValueAllows(&analyzer, &source, &element, "Copy") {
         analyzer.diagnostics.reportError(
             "FDN2083", "owned array element cannot move independently" +
             if element.kind == .StringValue { ". Use std.text.Copy to keep a copy" } else {
@@ -1630,7 +1639,7 @@ fn analyzeSemanticComparison(
     &right semanticType,
     span sourceSpan
 ) semanticType {
-    if !isSemanticNumeric(&left) {
+    if !isSemanticNumeric(&left) && !semanticValueAllows(&analyzer, &source, &left, "Number") {
         analyzer.diagnostics.reportError(
             "FDN2011", "comparison operand requires a numeric type", span)
     }
@@ -1646,7 +1655,9 @@ fn analyzeSemanticEquality(
     &right semanticType,
     span sourceSpan
 ) semanticType {
-    if left.kind == .Parameter || right.kind == .Parameter ||
+    if (left.kind == .Parameter &&
+        !semanticValueAllows(&analyzer, &source, &left, "Equal")) ||
+        (right.kind == .Parameter && left.kind != .Parameter) ||
         left.kind == .StructValue || right.kind == .StructValue ||
         (left.kind == .EnumValue && !semanticPayloadlessEnum(&analyzer, left.declaration)) ||
         (right.kind == .EnumValue && !semanticPayloadlessEnum(&analyzer, right.declaration)) ||

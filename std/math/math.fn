@@ -1,5 +1,7 @@
 package std.math
 
+import std.generic
+
 extern c fn sinNative(value f64) f64 as sin
 extern c fn cosNative(value f64) f64 as cos
 extern c fn tanNative(value f64) f64 as tan
@@ -95,21 +97,21 @@ fn Abs(value f64) f64 {
     fabsNative(value)
 }
 
-// Returns the smaller of two numbers.
-fn Min(left f64, right f64) f64 {
+// Returns the smallest of two or more numbers of the same type.
+fn Min < T generic.Number > ($left T, $right T) T {
     if right < left return right
     left
 }
 
-// Returns the larger of two numbers.
-fn Max(left f64, right f64) f64 {
+// Returns the largest of two or more numbers of the same type.
+fn Max < T generic.Number > ($left T, $right T) T {
     if right > left return right
     left
 }
 
 // Returns a number kept between two bounds.
-fn Clamp(value f64, low f64, high f64) f64 {
-    Max(low, Min(high, value))
+fn Clamp < T generic.Number > ($value T, $low T, $high T) T {
+    Max($low, $Min($high, $value))
 }
 
 // Returns the nearest whole number. A half goes away from zero.

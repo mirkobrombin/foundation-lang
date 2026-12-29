@@ -305,7 +305,9 @@ fn verifySemanticContractTypeArguments(
                     var required = substituteCheckedSemanticType(&analyzer, &source,
                         &pattern, &arguments)
                     var argument = semanticTypeArenaAt(&arguments, index)
-                    var satisfied = false
+                    const wanted = semanticValueContract(&source, required.declaration)
+                    var satisfied = !text.IsEmpty(wanted) &&
+                        semanticValueFits(&analyzer, &source, &argument, wanted)
                     if argument.kind == .Parameter {
                         const currentFunction = analyzer.state.currentFunction
                         match semanticFunctionConstraintAt(
@@ -321,24 +323,25 @@ fn verifySemanticContractTypeArguments(
                             }
                         }
                     } else {
-                        match implementedSemanticContract(
-                            &analyzer, &argument, required.declaration) {
-                            None: {}
-                            Some(implementation): {
-                                var current = implementation
-                                satisfied = !current.ambiguous &&
-                                    sameSemanticType(
-                                    &current.contractType, &required)
-                            }
-                        }
+                        if !satisfied { match implementedSemanticContract(
+                                &analyzer, &argument, required.declaration) {
+                                None: {}
+                                Some(implementation): {
+                                    var current = implementation
+                                    satisfied = !current.ambiguous &&
+                                        sameSemanticType(
+                                        &current.contractType, &required)
+                                }
+                            } }
                     }
                     if !satisfied {
                         analyzer.diagnostics.reportError(
                             "FDN2251",
                             "type argument " + displaySemanticType(
                                 &analyzer, &source, &argument) +
-                            " does not implement " + displaySemanticType(
-                                &analyzer, &source, &required),
+                            (" does not implement " + displaySemanticType(
+                                    &analyzer, &source, &required) if text.IsEmpty(wanted)
+                                else semanticValueProblem(wanted)),
                             span
                         )
                     }

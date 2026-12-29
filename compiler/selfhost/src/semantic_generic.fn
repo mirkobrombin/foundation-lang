@@ -1,0 +1,195 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+// The contracts of std.generic, which say what a generic function may do with its values, and the
+// calls on a list that std.array answers.
+
+/// The name of a contract of std.generic, or an empty text for any other contract.
+fn semanticValueContract(&source program, contractID u64) String {
+    if contractID >= source.contracts.len() return ""
+    const declaration = source.contracts.take(contractID) else {
+        panic("contract slot is empty")
+    }
+    const name = semanticConstraintName(declaration.name)
+    source.contracts.restore(contractID, $declaration)
+    name
+}
+
+fn semanticConstraintName(name String) String {
+    if name == "std.generic.Equal" return "Equal"
+    if name == "std.generic.Copy" return "Copy"
+    if name == "std.generic.Number" return "Number"
+    ""
+}
+
+/// Whether the constraint of a type parameter allows what one of the contracts promises.
+fn semanticValueAllows(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &type semanticType,
+    wanted String
+) bool {
+    if type.kind != .Parameter return false
+    const function = analyzer.state.currentFunction
+    const constraint = semanticFunctionConstraintAt(&analyzer, function, type.declaration) else {
+        return false
+    }
+    if constraint.kind != .ContractValue return false
+    const provided = semanticValueContract(&source, constraint.declaration)
+    provided == wanted || provided == "Number"
+}
+
+/// Whether the values of a type do what one of the contracts promises.
+fn semanticValueFits(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &type semanticType,
+    wanted String
+) bool {
+    if wanted == "Number" return isSemanticNumeric(&type)
+    if wanted == "Copy" {
+        return type.kind != .Parameter && isCopySemanticParameterType(&analyzer, &source, &type)
+    }
+    isSemanticNumeric(&type) || type.kind == .Bool || type.kind == .StringValue ||
+        (type.kind == .EnumValue && semanticPayloadlessEnum(&analyzer, type.declaration))
+}
+
+/// What to say about a type that one of the contracts refuses.
+fn semanticValueProblem(wanted String) String {
+    if wanted == "Number" return " is not a number"
+    if wanted == "Equal" return " cannot be compared with =="
+    " has a single owner, so it cannot be copied out of a list. Read it in place with an index"
+}
+
+/// The functions of std.array that a call on a list may need.
+fn sequenceFunctionNames() String {
+    "SortNumbers SortTexts ContainsValue FirstValue FirstText LastValue LastText"
+}
+
+/// Whether a call with this name may be one on a list.
+fn sequenceCallName(name String, arguments u64) bool {
+    if name == "Contains" return arguments == 1
+    arguments == 0 && (name == "Sort" || name == "First" || name == "Last")
+}
+
+/// The function of std.array that answers a call on a list, or an empty text for other calls.
+fn semanticSequenceCall(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &member memberExpression,
+    span sourceSpan
+) String {
+    const given = listLength(&member.arguments)
+    if !member.invoked || !sequenceCallName(member.member, given) return ""
+    const base = member.base else { return "" }
+    const probe = semanticNameAt(&source, base)
+    if probe.matched && lookupSemanticLocal(&analyzer.state, probe.name).IsNone() return ""
+    const moveCount = analyzer.state.moveStates.len()
+    var moves = semanticMovePrefix(&analyzer.state.moveStates, moveCount)
+    const loanCount = analyzer.state.loanStates.len()
+    var loans = semanticLoanPrefix(&analyzer.state.loanStates, loanCount)
+    var type = semanticUnwrapPlaceType($analyzeSemanticExpression(
+            &analyzer, &source, base, $absentSemanticType(), .Inspect))
+    restoreSemanticMoves(&analyzer.state.moveStates, &moves)
+    restoreSemanticLoans(&analyzer.state.loanStates, &loans)
+    if type.kind == .StructValue {
+        if semanticSequenceAt(&analyzer, &type).IsNone() return ""
+        const own_ = semanticStructName(&source, type.declaration) + "." + member.member
+        if findSemanticTableSymbol(&analyzer.state.functions, own_).IsSome() return ""
+        type = semanticSequenceElements(&analyzer, &type)
+    }
+    if (type.kind != .Array && type.kind != .Slice) || type.arguments.len() != 1 return ""
+    const element = semanticTypeArgument(&type, 0)
+    const written = element.kind == .StringValue
+    if member.member == "Contains" return "std.array.ContainsValue"
+    if member.member == "Sort" {
+        return "std.array.SortTexts" if written else "std.array.SortNumbers"
+    }
+    "std.array." + member.member + ("Text" if written else "Value")
+}
+
+/// Turns a call on a list into a call of the function that answers it, with the list in front.
+fn lowerSemanticSequenceCall(
+    &source program,
+    $member memberExpression,
+    callee String,
+    span sourceSpan
+) callExpression {
+    var updated = member
+    const base = updated.base else { panic("a call on a list has no list") }
+    var list = base
+    if updated.member == "Sort" {
+        list = source.expressions.add($own expressionNode {
+            value = .Ownership(ownershipExpression { operation = .Edit operand = list })
+            span = span
+        })
+    }
+    var arguments = replace updated.arguments with collections.NewList<u64>()
+    var names = replace updated.argumentNames with collections.NewList<Option<String>>()
+    var nameSpans = replace updated.argumentNameSpans with
+    collections.NewList<Option<sourceSpan>>()
+    arguments.PushFront(list)
+    names.PushFront(.None)
+    nameSpans.PushFront(.None)
+    callExpression {
+        callee = text.Copy(callee)
+        typeArguments = collections.NewList<typeSyntax>()
+        arguments = arguments
+        argumentNames = names
+        argumentNameSpans = nameSpans
+    }
+}
+
+/// Whether an expression is a number that is written out, with or without a sign.
+fn semanticNumberLiteral(&source program, expression u64) bool {
+    const tag = semanticExpressionTag(&source, expression)
+    tag == "Integer" || tag == "Floating"
+}
+
+/// Folds math.Min and math.Max of more than two numbers into calls with two, and reads the type
+/// of a call from the argument that is not written out.
+fn prepareSemanticExtremes(&analyzer semanticAnalyzer, &source program, &call callExpression, span sourceSpan) void {
+    if call.callee != "std.math.Min" && call.callee != "std.math.Max" return
+    var arguments = semanticCallArgumentIDs(&call.arguments)
+    var names = semanticCallArgumentNames(&call.argumentNames)
+    var index u64 = 0
+    while index < names.len() {
+        if semanticNamedArgumentAt(&names, index).present return
+        index += 1
+    }
+    if arguments.len() < 2 return
+    var first = arguments.at(0)
+    index = 1
+    while index + 1 < arguments.len() {
+        const joined = semanticExtremeCall(&source, call.callee, first, arguments.at(index))
+        first = source.expressions.add($own expressionNode { value = .Call(joined) span = span })
+        index += 1
+    }
+    if arguments.len() > 2 { extendSemanticModel(&analyzer.model, &source) }
+    call = semanticExtremeCall(&source, text.Copy(call.callee), first, arguments.at(index))
+}
+
+fn semanticExtremeCall(&source program, callee String, left u64, right u64) callExpression {
+    var arguments = collections.NewList<u64>()
+    var names = collections.NewList<Option<String>>()
+    var nameSpans = collections.NewList<Option<sourceSpan>>()
+    // The type comes from the first argument, so a number that is written out goes second.
+    const turned = semanticNumberLiteral(&source, left) &&
+        (!semanticNumberLiteral(&source, right) ||
+        semanticExpressionTag(&source, right) == "Floating")
+    arguments.PushFront(left if turned else right)
+    arguments.PushFront(right if turned else left)
+    names.PushFront(.Some("left") if turned else .None)
+    names.PushFront(.Some("right") if turned else .None)
+    nameSpans.PushFront(.None)
+    nameSpans.PushFront(.None)
+    callExpression {
+        callee = text.Copy(callee)
+        typeArguments = collections.NewList<typeSyntax>()
+        arguments = arguments
+        argumentNames = names
+        argumentNameSpans = nameSpans
+    }
+}

@@ -1,0 +1,56 @@
+package std.array
+
+import std.text
+import std.generic
+
+// The compiler calls these for items.Sort(), items.Contains(value), items.First() and items.Last()
+// on an array, a fixed array or a slice.
+
+fn SortNumbers < T generic.Number > (&values [T]) void {
+    Sort(&values, orderNumbers<T>)
+}
+
+fn SortTexts(&values [String]) void {
+    Sort(&values, orderTexts)
+}
+
+fn ContainsValue < T generic.Equal > (values [T], wanted T) bool {
+    for item in values {
+        if item == wanted return true
+    }
+    false
+}
+
+fn FirstValue < T generic.Copy > (values [T]) Option<T> {
+    if len(values) == 0 return .None
+    .Some(values[0])
+}
+
+fn LastValue < T generic.Copy > (values [T]) Option<T> {
+    if len(values) == 0 return .None
+    .Some(values[len(values) - 1])
+}
+
+fn FirstText(values [String]) Option<String> {
+    if len(values) == 0 return .None
+    .Some(text.Copy(values[0]))
+}
+
+fn LastText(values [String]) Option<String> {
+    if len(values) == 0 return .None
+    .Some(text.Copy(values[len(values) - 1]))
+}
+
+// A value that is not a number comes after all the others.
+fn orderNumbers < T generic.Number > (left T, right T) i32 {
+    if left < right return -1
+    if left > right return 1
+    if left == right return 0
+    if left == left return -1
+    if right == right return 1
+    0
+}
+
+fn orderTexts(left String, right String) i32 {
+    text.Compare(left, right)
+}

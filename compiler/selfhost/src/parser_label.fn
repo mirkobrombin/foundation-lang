@@ -1,0 +1,172 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+// A label names a loop, so break and continue inside of the loops it holds can leave them all.
+// The parser writes what a program without labels would write: two flags in front of the loop, and
+// after each inner loop a test of the flags. The rules about moves and drops stay the ones of an
+// ordinary break.
+
+/// A loop around the place that is being read.
+struct openLoop {
+    label String
+    leaves bool
+    repeats bool
+}
+
+/// What a loop with a label needs around it.
+struct loopSurroundings {
+    before own collections.List<u64>
+    after own collections.List<u64>
+}
+
+fn loopLeaveFlag(label String) String { "$leave:" + label }
+
+fn loopRepeatFlag(label String) String { "$repeat:" + label }
+
+methods parser {
+    fn startsLoopLabel(&self) bool {
+        self.check(.Identifier) && self.peekIs(1, .Colon) &&
+            (self.peekIs(2, .For) || self.peekIs(2, .While))
+    }
+
+    /// Reads a label and the loop that it names.
+    fn parseLabelledLoop(&self) u64 {
+        const label = self.advance()
+        self.skip()
+        if self.loopWithLabel(label.text) != self.openLoops.len() {
+            self.diagnostics.reportError(
+                "FDN1072", "a loop around this one is already called " + label.text, label.span)
+        }
+        self.nextLabel = text.Copy(label.text)
+        self.parseStatement()
+    }
+
+    /// The place of the loop with this label among the open ones, or their number.
+    fn loopWithLabel(&self, label String) u64 {
+        var index u64 = 0
+        while index < self.openLoops.len() {
+            const loop = self.openLoops.take(index) else { panic("open loop slot is empty") }
+            const same = loop.label == label
+            self.openLoops.restore(index, $loop)
+            if same return index
+            index += 1
+        }
+        index
+    }
+
+    fn openLoop(&self) void {
+        const label = replace self.nextLabel with ""
+        discard self.openLoops.add(openLoop { label = label leaves = false repeats = false })
+    }
+
+    /// Ends a loop, and prepares the statements that go before and after it.
+    fn closeLoop(&self, span sourceSpan) void {
+        const last = self.openLoops.len() - 1
+        const closed = self.openLoops.take(last) else { panic("open loop slot is empty") }
+        self.openLoops.truncate(last)
+        const openLoop { label leaves repeats } = closed
+        if leaves { self.beforeStatement.PushFront(self.flagVariable(loopLeaveFlag(label), span)) }
+        if repeats {
+            self.beforeStatement.PushFront(self.flagVariable(loopRepeatFlag(label), span))
+        }
+        var index u64 = 0
+        while index < self.openLoops.len() {
+            const loop = self.openLoops.take(index) else { panic("open loop slot is empty") }
+            const name = "" + loop.label
+            const mayLeave = loop.leaves
+            const mayRepeat = loop.repeats
+            self.openLoops.restore(index, $loop)
+            if mayLeave {
+                self.afterStatement.PushFront(
+                    self.flagTest(loopLeaveFlag(name), false, false, span))
+            }
+            if mayRepeat {
+                self.afterStatement.PushFront(
+                    self.flagTest(loopRepeatFlag(name), true, index + 1 == last, span))
+            }
+            index += 1
+        }
+    }
+
+    /// Adds a statement to a list that is written backwards, with what a label put around it.
+    fn pushStatement(&self, &statements collections.List<u64>, statement u64) void {
+        while !self.beforeStatement.IsEmpty() {
+            const next = self.beforeStatement.PopFront() else { panic("statement is missing") }
+            statements.PushFront(next)
+        }
+        statements.PushFront(statement)
+        var tests = reverseList($replace self.afterStatement with collections.NewList<u64>())
+        while !tests.IsEmpty() {
+            const next = tests.PopFront() else { panic("statement is missing") }
+            statements.PushFront(next)
+        }
+    }
+
+    /// break or continue with the label of a loop further out.
+    fn parseOuterJump(&self, start tokenSnapshot, continues bool) u64 {
+        const label = self.advance()
+        const index = self.loopWithLabel(label.text)
+        if index == self.openLoops.len() {
+            self.diagnostics.reportError(
+                "FDN1073", "no loop around this one is called " + label.text, label.span)
+            return self.addStatement(.BreakValue, start.span)
+        }
+        if index + 1 == self.openLoops.len() {
+            return self.addStatement(if continues {.ContinueValue } else {.BreakValue }, start.span)
+        }
+        const found = self.openLoops.take(index) else { panic("open loop slot is empty") }
+        var loop = found
+        if continues { loop.repeats = true } else { loop.leaves = true }
+        self.openLoops.restore(index, $loop)
+        const flag = loopRepeatFlag(label.text) if continues else loopLeaveFlag(label.text)
+        self.beforeStatement.PushFront(self.flagChange($flag, true, start.span))
+        self.addStatement(.BreakValue, start.span)
+    }
+
+    fn flagName(&self, $name String, span sourceSpan) u64 {
+        self.addExpression(.Name(nameExpression {
+            name = name
+            typeArguments = collections.NewList<typeSyntax>()
+        }), span)
+    }
+
+    fn flagChange(&self, $name String, value bool, span sourceSpan) u64 {
+        const target = self.flagName($name, span)
+        const result = self.addExpression(.Boolean(booleanExpression { value = value }), span)
+        self.addStatement(.Assignment(assignmentStatement {
+            target = target operation = .Assign value = result
+        }), span)
+    }
+
+    fn flagVariable(&self, $name String, span sourceSpan) u64 {
+        const initializer = self.addExpression(.Boolean(booleanExpression { value = false }), span)
+        self.addStatement(.Variable(variableStatement {
+            mutableBinding = true
+            name = name
+            type = .None
+            initializer = initializer
+            elseBinding = .None
+            elseBlock = .None
+            fallback = .None
+        }), span)
+    }
+
+    /// Leaves the loop around when the flag is set. A continue ends at the loop with the label.
+    fn flagTest(&self, name String, repeats bool, arrived bool, span sourceSpan) u64 {
+        const condition = self.flagName("" + name, span)
+        var statements = collections.NewList<u64>()
+        if repeats && arrived {
+            const reset = self.flagChange("" + name, false, span)
+            statements.PushFront(self.addStatement(.ContinueValue, span))
+            statements.PushFront(reset)
+        } else {
+            statements.PushFront(self.addStatement(.BreakValue, span))
+        }
+        const block = self.addBlock($statements, span)
+        self.addStatement(.IfValue(ifStatement {
+            condition = condition thenBlock = block elseBlock = .None
+        }), span)
+    }
+}

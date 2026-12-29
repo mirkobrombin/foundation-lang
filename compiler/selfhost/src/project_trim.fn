@@ -25,6 +25,7 @@ struct postponedFiles {
     enabled bool = false
     places wordTable = newWordTable()
     writesValues bool = false
+    asksLists bool = false
 }
 
 /// The words of some texts by their hashes. Two words that share a hash only keep more code.
@@ -305,8 +306,9 @@ fn parsePostponedFiles(
         discard texts.add($contents)
         source += 1
     }
-    if postponed.writesValues {
-        var names = byteTableOf(bytes.FromText(textFunctionNames()))
+    if postponed.writesValues || postponed.asksLists {
+        var names = byteTableOf(bytes.FromText(
+                textFunctionNames() + " " + sequenceFunctionNames()))
         const length = names.length
         words.read(&names, 0, length)
     }

@@ -455,6 +455,12 @@ methods parser {
                 }), start.span)
                 qualifiedBase = .None
                 qualifiedType = .None
+                continue
+            }
+            if self.continuesLine() && self.matchToken(.Question) {
+                result = self.finishQuestion(result, self.previousSpan())
+                qualifiedBase = .None
+                qualifiedType = .None
             } else {
                 suffix = false
             }
@@ -678,12 +684,17 @@ methods parser {
             names
             nameSpans
         } = arguments
+        var given = values
+        const count = listLength(&given)
+        if invoked && sequenceCallName(member.text, count) {
+            self.program.asksLists = true
+        }
         const expression = self.addExpression(.Member(memberExpression {
             base = base
             member = text.Copy(member.text)
             typeArguments = typeArguments
             invoked = invoked
-            arguments = values
+            arguments = given
             argumentNames = names
             argumentNameSpans = nameSpans
         }), member.span)
@@ -787,11 +798,18 @@ methods parser {
         discard self.expectToken(.LeftBrace, "FDN1053", "expected { after match value")
         var arms = collections.NewList<matchArm>()
         while !self.check(.RightBrace) && !self.atEnd() {
-            const variant = self.expectToken(
-                .Identifier, "FDN1056", "expected pattern variant")
             var binding Option<String> = .None
             var pattern Option<u64> = .None
-            if self.matchToken(.LeftParen) {
+            var others = collections.NewList<u64>()
+            const literal = self.startsLiteralArm()
+            var variant = self.currentToken()
+            if literal {
+                pattern = .Some(self.parseUnary())
+                while self.matchToken(.Pipe) { others.PushFront(self.parseUnary()) }
+            } else {
+                variant = self.expectToken(.Identifier, "FDN1056", "expected pattern variant")
+            }
+            if !literal && self.matchToken(.LeftParen) {
                 if self.check(.Identifier) &&
                     self.peekIs(1, .RightParen) {
                     const name = self.advance()
@@ -815,10 +833,11 @@ methods parser {
             }
             const parsed = self.parseMatchArm()
             arms.PushFront($matchArm {
-                wildcard = variant.text == "_"
-                variant = text.Copy(variant.text)
+                wildcard = !literal && variant.text == "_"
+                variant = if literal { literalArmVariant() } else { text.Copy(variant.text) }
                 binding = binding
                 pattern = pattern
+                others = others
                 guard = guard
                 block = parsed.block
                 expression = parsed.value
@@ -833,6 +852,92 @@ methods parser {
         }), start.span)
     }
 
+    fn startsLiteralArm(&self) bool {
+        self.check(.Integer) || self.check(.Floating) || self.check(.StringLiteral) ||
+            self.check(.TextOpen) || self.check(.True) || self.check(.False) || self.check(.Minus)
+    }
+
+    /// The value of an Option or a Result, or a return to the caller with None or the error.
+    fn finishQuestion(&self, opened u64, span sourceSpan) u64 {
+        const value = self.addExpression(.Name(nameExpression {
+            name = openedValueVariant()
+            typeArguments = collections.NewList<typeSyntax>()
+        }), span)
+        var arms = collections.NewList<matchArm>()
+        arms.PushFront($self.openedArm(openedFailureVariant(), $ .None, .None, span))
+        arms.PushFront($self.openedArm(
+                openedValueVariant(), $ .Some(openedValueVariant()), .Some(value), span))
+        self.addExpression(.MatchValue(matchExpression { value = opened arms = arms }), span)
+    }
+
+    fn openedArm(
+        &self,
+        $variant String,
+        $binding Option<String>,
+        value Option<u64>,
+        span sourceSpan
+    ) matchArm {
+        matchArm {
+            wildcard = false
+            variant = variant
+            binding = binding
+            pattern = .None
+            guard = .None
+            block = self.addBlock(collections.NewList<u64>(), span)
+            expression = value
+            span = span
+        }
+    }
+
+    /// What follows if: a condition, or const with a name and the Option or Result to open.
+    fn parseIfHead(&self) ifHead {
+        const allowed = self.structLiteralsAllowed
+        self.structLiteralsAllowed = false
+        var name Option<String> = .None
+        if self.matchToken(.Const) {
+            const binding = self.expectToken(
+                .Identifier, "FDN1070", "expected a name after if const")
+            discard self.expectToken(.Equal, "FDN1071", "expected = after the name of if const")
+            name = .Some(text.Copy(binding.text))
+        }
+        const condition = self.parseExpression()
+        self.structLiteralsAllowed = allowed
+        ifHead { name = name condition = condition }
+    }
+
+    /// The match that if const stands for.
+    fn openedBranches(
+        &self,
+        opened u64,
+        $name String,
+        $yes parsedOptionalValueBlock,
+        $no parsedOptionalValueBlock,
+        span sourceSpan
+    ) u64 {
+        var arms = collections.NewList<matchArm>()
+        arms.PushFront($matchArm {
+            wildcard = true
+            variant = "_"
+            binding = .None
+            pattern = .None
+            guard = .None
+            block = no.block
+            expression = no.value
+            span = span
+        })
+        arms.PushFront($matchArm {
+            wildcard = false
+            variant = openedValueVariant()
+            binding = .Some(name)
+            pattern = .None
+            guard = .None
+            block = yes.block
+            expression = yes.value
+            span = span
+        })
+        self.addExpression(.MatchValue(matchExpression { value = opened arms = arms }), span)
+    }
+
     fn parseMatchArm(&self) parsedOptionalValueBlock {
         if self.check(.LeftBrace) return self.parseMatchArmBlock()
         const span = self.currentSpan()
@@ -840,7 +945,8 @@ methods parser {
         if self.check(.Return) || self.check(.Discard) {
             self.diagnostics.reportError(
                 "FDN1056", "wrap match arm statements in braces", span)
-            statements.PushFront($self.parseStatement())
+            const statement = self.parseStatement()
+            self.pushStatement(&statements, statement)
             return parsedOptionalValueBlock {
                 block = self.addBlock($statements, span)
                 value = .None
@@ -887,14 +993,20 @@ methods parser {
     }
 
     fn parseTailConditional(&self, start tokenSnapshot) u64 {
-        const previous = replace self.structLiteralsAllowed with false
-        const condition = self.parseExpression()
-        self.structLiteralsAllowed = previous
+        const ifHead { name condition } = self.parseIfHead()
         const yes = self.parseMatchArmBlock()
         discard self.expectToken(.Else, "FDN1175", "expected else after conditional branch")
         const no = if self.chainsConditions() {
             self.parseChainedTail(self.advance())
         } else { self.parseMatchArmBlock() }
+        match name {
+            None: {}
+            Some(binding): {
+                const opened = self.openedBranches(condition, $binding, $yes, $no, start.span)
+                return self.addStatement(.Expression(
+                        expressionStatement { expression = opened }), start.span)
+            }
+        }
         match yes.value {
             None: {}
             Some(thenValue): {
@@ -960,10 +1072,7 @@ methods parser {
     }
 
     fn parseIfExpression(&self, $start tokenSnapshot) u64 {
-        const allowed = self.structLiteralsAllowed
-        self.structLiteralsAllowed = false
-        const condition = self.parseExpression()
-        self.structLiteralsAllowed = allowed
+        const ifHead { name condition } = self.parseIfHead()
         const thenValue = self.parseExpressionBlock()
         discard self.expectToken(
             .Else,
@@ -979,6 +1088,22 @@ methods parser {
                 value = value
             }
         } else { self.parseExpressionBlock() }
+        match name {
+            None: {}
+            Some(binding): {
+                return self.openedBranches(
+                    condition,
+                    $binding,
+                    $parsedOptionalValueBlock {
+                    block = thenValue.block value = .Some(thenValue.value)
+                },
+                    $parsedOptionalValueBlock {
+                    block = elseValue.block value = .Some(elseValue.value)
+                },
+                    start.span
+                )
+            }
+        }
         self.addExpression(.Conditional(conditionalExpression {
             condition = condition
             thenBlock = thenValue.block
@@ -1091,7 +1216,9 @@ methods parser {
             discard self.expectToken(
                 .RightParen, "FDN1129", "expected ) after capture list")
         }
+        const around = replace self.openLoops with newArena<openLoop>()
         const body = self.parseBlock(inferredReturn || returnType.name != "void")
+        self.openLoops = around
         const id = self.program.functions.len()
         discard self.program.functions.add($own functionDeclaration {
             name = "$closure_" + decimalText(id)
@@ -1199,7 +1326,7 @@ methods parser {
         sameTokenKind(first.kind, .RightBrace) ||
             sameTokenKind(first.kind, .Identifier) &&
             (self.peekIs(2, .Equal) || self.peekIs(2, .Identifier) ||
-                self.peekIs(2, .RightBrace) || self.peekIs(2, .Colon) && self.namesRecord())
+            self.peekIs(2, .RightBrace) || self.peekIs(2, .Colon) && self.namesRecord())
     }
 }
 

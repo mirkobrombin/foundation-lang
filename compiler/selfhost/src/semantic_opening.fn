@@ -1,0 +1,487 @@
+package foundation.compiler
+
+import std.collections
+import std.format
+import std.text
+
+// The forms that the parser writes as a match before it knows the types: if const, the question
+// mark, and a match on numbers, bool and texts. Here they become a match on Option or Result, so
+// every rule about moves and drops is the one that a match already has.
+
+/// The variant that holds the value: Some or Ok.
+fn openedValueVariant() String { "$value" }
+
+/// The variant that goes back to the caller: None or Err.
+fn openedFailureVariant() String { "$failure" }
+
+/// An arm that starts with a number, true, false or a text.
+fn literalArmVariant() String { "$literal" }
+
+fn semanticNewExpression(&source program, $value expressionValue, span sourceSpan) u64 {
+    source.expressions.add($own expressionNode { value = value span = span })
+}
+
+fn semanticNewVariant(&source program, name String, argument Option<u64>, span sourceSpan) u64 {
+    var arguments = collections.NewList<u64>()
+    var names = collections.NewList<Option<String>>()
+    var nameSpans = collections.NewList<Option<sourceSpan>>()
+    var invoked = false
+    match argument {
+        None: {}
+        Some(id): {
+            invoked = true
+            arguments.PushFront(id)
+            names.PushFront(.None)
+            nameSpans.PushFront(.None)
+        }
+    }
+    semanticNewExpression(&source, .Member(memberExpression {
+        base = .None
+        member = text.Copy(name)
+        typeArguments = collections.NewList<typeSyntax>()
+        invoked = invoked
+        arguments = arguments
+        argumentNames = names
+        argumentNameSpans = nameSpans
+    }), span)
+}
+
+fn semanticNewName(&source program, name String, span sourceSpan) u64 {
+    semanticNewExpression(&source, .Name(nameExpression {
+        name = text.Copy(name)
+        typeArguments = collections.NewList<typeSyntax>()
+    }), span)
+}
+
+fn semanticNewBlock(&source program, statement Option<u64>, span sourceSpan) u64 {
+    var statements = collections.NewList<u64>()
+    match statement {
+        None: {}
+        Some(id): statements.PushFront(id)
+    }
+    source.blocks.add($blockNode { statements = statements span = span })
+}
+
+/// Gives the arms of if const and of the question mark the variants of the type they opened.
+/// The answer is false after an error.
+fn openSemanticMatch(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &matchValue matchExpression,
+    &matched semanticType,
+    span sourceSpan
+) bool {
+    const option = isSemanticOption(&source, &matched)
+    const result = isSemanticResult(&source, &matched)
+    var kept = collections.NewList<matchArm>()
+    var valid = true
+    var added = false
+    while !matchValue.arms.IsEmpty() {
+        const selected = matchValue.arms.PopFront() else {
+            panic("match arm list invariant failed")
+        }
+        var arm = selected
+        const opens = arm.variant == openedValueVariant()
+        const fails = arm.variant == openedFailureVariant()
+        if (opens || fails) && !option && !result {
+            if valid {
+                analyzer.diagnostics.reportError(
+                    "FDN2254",
+                    "if const and ? open an Option or a Result, not " +
+                    displaySemanticType(&analyzer, &source, &matched),
+                    span
+                )
+            }
+            valid = false
+        }
+        if valid && opens {
+            arm.variant = "Some" if option else "Ok"
+            if result && semanticTypeArgument(&matched, 0).kind == .Void {
+                arm.binding = .None
+                arm.expression = .None
+            }
+        }
+        if valid && fails {
+            valid = openSemanticFailure(&analyzer, &source, &arm, &matched, option, span)
+            added = true
+        }
+        kept.PushFront($arm)
+    }
+    while !kept.IsEmpty() {
+        const arm = kept.PopFront() else { panic("match arm restore invariant failed") }
+        matchValue.arms.PushFront($arm)
+    }
+    if added { extendSemanticModel(&analyzer.model, &source) }
+    valid
+}
+
+/// The arm of the question mark that returns None or the error to the caller.
+fn openSemanticFailure(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &arm matchArm,
+    &matched semanticType,
+    option bool,
+    span sourceSpan
+) bool {
+    var returned = semanticCurrentReturnType(&analyzer)
+    const fits = if option {
+        isSemanticOption(&source, &returned)
+    } else {
+        isSemanticResult(&source, &returned) && semanticSameError(&returned, &matched)
+    }
+    if !fits {
+        const wanted = if option { "an Option" } else {
+            "a Result with the error " + semanticErrorName(&analyzer, &source, &matched)
+        }
+        analyzer.diagnostics.reportError(
+            "FDN2255",
+            "? needs a function that returns " + wanted + ", and this one returns " +
+            displaySemanticType(&analyzer, &source, &returned),
+            span
+        )
+        return false
+    }
+    var held Option<u64> = .None
+    if !option && semanticTypeArgument(&matched, 1).kind != .Void {
+        arm.binding = .Some(openedFailureVariant())
+        held = .Some(semanticNewName(&source, openedFailureVariant(), span))
+    }
+    arm.variant = "None" if option else "Err"
+    const value = semanticNewVariant(&source, arm.variant, held, span)
+    const statement = source.statements.add($own statementNode {
+        value = .ReturnValue(returnStatement { value = .Some(value) tail = false })
+        span = span
+    })
+    arm.block = semanticNewBlock(&source, .Some(statement), span)
+    true
+}
+
+fn semanticSameError(&left semanticType, &right semanticType) bool {
+    var first = semanticTypeArgument(&left, 1)
+    var second = semanticTypeArgument(&right, 1)
+    sameSemanticType(&first, &second)
+}
+
+fn semanticErrorName(&analyzer semanticAnalyzer, &source program, &type semanticType) String {
+    var error = semanticTypeArgument(&type, 1)
+    displaySemanticType(&analyzer, &source, &error)
+}
+
+/// Whether an arm of a match starts with a number, true, false or a text.
+fn semanticMatchTakesValues(&matchValue matchExpression) bool {
+    var kept = collections.NewList<matchArm>()
+    var found = false
+    while !matchValue.arms.IsEmpty() {
+        const arm = matchValue.arms.PopFront() else { panic("match arm list invariant failed") }
+        if arm.variant == literalArmVariant() { found = true }
+        kept.PushFront($arm)
+    }
+    while !kept.IsEmpty() {
+        const arm = kept.PopFront() else { panic("match arm restore invariant failed") }
+        matchValue.arms.PushFront($arm)
+    }
+    found
+}
+
+/// A second reading of a place, such as a name, a field or an element. Nothing for the rest.
+fn semanticPlaceAgain(&source program, expression u64) Option<u64> {
+    const tag = semanticExpressionTag(&source, expression)
+    if tag != "Name" && tag != "Member" && tag != "Index" && tag != "Integer" return .None
+    const node = source.expressions.take(expression) else { panic("expression slot is empty") }
+    const expressionNode { value span } = node
+    var first Option<u64> = .None
+    var second Option<u64> = .None
+    var name = ""
+    var number u64 = 0
+    var plain = true
+    const restored = match value {
+        Name(payload): {
+            name = text.Copy(payload.name)
+            expressionValue.Name(payload)
+        }
+        Member(payload): {
+            name = text.Copy(payload.member)
+            first = payload.base
+            plain = !payload.invoked && payload.base.IsSome()
+            expressionValue.Member(payload)
+        }
+        Index(payload): {
+            first = .Some(payload.base)
+            second = .Some(payload.index)
+            expressionValue.Index(payload)
+        }
+        Integer(payload): {
+            number = payload.magnitude
+            plain = !payload.negative
+            expressionValue.Integer(payload)
+        }
+        _: panic("expected a place")
+    }
+    source.expressions.restore(expression, $own expressionNode { value = restored span = span })
+    if !plain return .None
+    if tag == "Name" return .Some(semanticNewName(&source, name, span))
+    if tag == "Integer" {
+        return .Some(semanticNewExpression(
+                &source, .Integer(integerExpression { magnitude = number negative = false }), span))
+    }
+    const base = first else { return .None }
+    const baseAgain = semanticPlaceAgain(&source, base) else { return .None }
+    if tag == "Index" {
+        const index = second else { return .None }
+        const indexAgain = semanticPlaceAgain(&source, index) else { return .None }
+        return .Some(semanticNewExpression(
+                &source, .Index(indexExpression { base = baseAgain index = indexAgain }), span))
+    }
+    .Some(semanticNewExpression(&source, .Member(memberExpression {
+        base = .Some(baseAgain)
+        member = name
+        typeArguments = collections.NewList<typeSyntax>()
+        invoked = false
+        arguments = collections.NewList<u64>()
+        argumentNames = collections.NewList<Option<String>>()
+        argumentNameSpans = collections.NewList<Option<sourceSpan>>()
+    }), span))
+}
+
+fn semanticNewEquality(&source program, left u64, right u64, span sourceSpan) u64 {
+    semanticNewExpression(&source, .Binary(binaryExpression {
+        left = left operation = .Equal right = right
+    }), span)
+}
+
+/// The place in the list of a text already seen, or the length of the list.
+fn semanticTextPosition(&seen arena<String>, wanted String) u64 {
+    var index u64 = 0
+    while index < seen.len() {
+        const found = seen.take(index) else { panic("literal slot is empty") }
+        const same = found == wanted
+        seen.restore(index, $found)
+        if same return index
+        index += 1
+    }
+    index
+}
+
+/// Turns a match on a number, bool or text into one on an Option that holds it. A text that has an
+/// owner elsewhere is only read: what is matched is the position of the literal equal to it.
+fn openSemanticValueMatch(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &matchValue matchExpression,
+    &subject Option<semanticType>,
+    span sourceSpan
+) bool {
+    const moveCount = analyzer.state.moveStates.len()
+    var moves = semanticMovePrefix(&analyzer.state.moveStates, moveCount)
+    const loanCount = analyzer.state.loanStates.len()
+    var loans = semanticLoanPrefix(&analyzer.state.loanStates, loanCount)
+    var type = semanticUnwrapPlaceType($analyzeSemanticExpression(
+            &analyzer, &source, matchValue.value, $absentSemanticType(), .Inspect))
+    restoreSemanticMoves(&analyzer.state.moveStates, &moves)
+    restoreSemanticLoans(&analyzer.state.loanStates, &loans)
+    if type.kind == .Invalid return false
+    if !isSemanticInteger(&type) && type.kind != .Bool && type.kind != .StringValue {
+        analyzer.diagnostics.reportError(
+            "FDN2037",
+            "match compares integers, bool and String with values, not " +
+            displaySemanticType(&analyzer, &source, &type),
+            span
+        )
+        return false
+    }
+    const tag = semanticExpressionTag(&source, matchValue.value)
+    const placed = type.kind == .StringValue &&
+        (tag == "Name" || tag == "Member" || tag == "Index") &&
+        isSemanticPlaceExpression(&analyzer, &source, matchValue.value)
+    var valid = true
+    var wildcard = false
+    var keys = newArena<String>()
+    var taken = newArena<String>()
+    var literals = newWordTable()
+    var opened = collections.NewList<matchArm>()
+    while !matchValue.arms.IsEmpty() {
+        const selected = matchValue.arms.PopFront() else {
+            panic("match arm list invariant failed")
+        }
+        var arm = selected
+        if arm.wildcard {
+            if arm.guard.IsNone() { wildcard = true }
+            opened.PushFront($arm)
+            continue
+        }
+        const first = arm.pattern else {
+            analyzer.diagnostics.reportError(
+                "FDN2210",
+                "expected an integer, true, false or a text before :, got " + arm.variant,
+                arm.span
+            )
+            valid = false
+            opened.PushFront($arm)
+            continue
+        }
+        var values = replace arm.others with collections.NewList<u64>()
+        const several = !values.IsEmpty()
+        values.PushFront(first)
+        var condition Option<u64> = .None
+        while !values.IsEmpty() {
+            const literal = values.PopFront() else { panic("literal list invariant failed") }
+            const probe = semanticMatchLiteralAt(&source, literal)
+            const literalSpan = semanticExpressionSpan(&source, literal)
+            if !probe.valid {
+                analyzer.diagnostics.reportError(
+                    "FDN2210", "an arm takes an integer, true, false or a plain text", literalSpan)
+                valid = false
+            }
+            if arm.guard.IsNone() {
+                if semanticStringContains(&taken, probe.key) {
+                    analyzer.diagnostics.reportError(
+                        "FDN2039", "an arm above already takes this value", literalSpan)
+                    valid = false
+                }
+                discard taken.add(text.Copy(probe.key))
+            }
+            const position = semanticTextPosition(&keys, probe.key)
+            if position == keys.len() {
+                discard keys.add(text.Copy(probe.key))
+                discard literals.add(literal)
+            }
+            var compared = literal
+            if placed {
+                compared = semanticNewExpression(&source, .Integer(integerExpression {
+                    magnitude = position negative = false
+                }), literalSpan)
+            }
+            if !several {
+                arm.pattern = .Some(compared)
+                continue
+            }
+            const held = semanticNewName(&source, literalArmVariant(), literalSpan)
+            const equal = semanticNewEquality(&source, held, compared, literalSpan)
+            condition = match condition {
+                None: .Some(equal)
+                Some(left): .Some(semanticNewExpression(&source, .Binary(binaryExpression {
+                    left = left operation = .Or right = equal
+                }), literalSpan))
+            }
+        }
+        arm.variant = "Some"
+        if several {
+            arm.pattern = .None
+            arm.binding = .Some(literalArmVariant())
+            const equal = condition else { panic("an arm without values") }
+            arm.guard = match arm.guard {
+                None: .Some(equal)
+                Some(asked): .Some(semanticNewExpression(&source, .Binary(binaryExpression {
+                    left = equal operation = .And right = asked
+                }), arm.span))
+            }
+        }
+        opened.PushFront($arm)
+    }
+    const full = type.kind == .Bool && semanticStringContains(&taken, "bool:true") &&
+        semanticStringContains(&taken, "bool:false")
+    if !wildcard && !full {
+        analyzer.diagnostics.reportError(
+            "FDN2040", "a match on values needs a last arm _: for all the others", span)
+        valid = false
+    }
+    while !opened.IsEmpty() {
+        const arm = opened.PopFront() else { panic("match arm restore invariant failed") }
+        matchValue.arms.PushFront($arm)
+    }
+    if valid {
+        matchValue.arms.PushFront($semanticImpossibleArm(&source, span))
+        var chosen = matchValue.value
+        if placed {
+            match semanticTextLookup(&source, chosen, &literals, span) {
+                Some(found): { chosen = found }
+                None: {
+                    analyzer.diagnostics.reportError(
+                        "FDN2256", "read this text into a const before the match", span)
+                    valid = false
+                }
+            }
+        }
+        matchValue.value = semanticNewVariant(&source, "Some", .Some(chosen), span)
+        var payload = if placed { i32SemanticType() } else { type }
+        var whole = semanticOptionOf(&source, $payload)
+        subject = expectedSemanticType(&whole)
+    }
+    extendSemanticModel(&analyzer.model, &source)
+    valid
+}
+
+/// The type Option of a type.
+fn semanticOptionOf(&source program, $held semanticType) semanticType {
+    var result = newSemanticType(.EnumValue)
+    var index u64 = 0
+    while index < source.enums.len() {
+        const declaration = source.enums.take(index) else { panic("enum slot is empty") }
+        const found = declaration.builtin == .Option
+        source.enums.restore(index, $declaration)
+        if found { break }
+        index += 1
+    }
+    result.declaration = index
+    discard result.arguments.add($held)
+    result
+}
+
+/// The arm for the case that never happens, because the value is always there.
+fn semanticImpossibleArm(&source program, span sourceSpan) matchArm {
+    var arguments = collections.NewList<u64>()
+    var names = collections.NewList<Option<String>>()
+    var nameSpans = collections.NewList<Option<sourceSpan>>()
+    arguments.PushFront(semanticNewExpression(
+            &source, .StringValue(stringExpression { value = "match has no value" }), span))
+    names.PushFront(.None)
+    nameSpans.PushFront(.None)
+    const stop = semanticNewExpression(&source, .Call(callExpression {
+        callee = "panic"
+        typeArguments = collections.NewList<typeSyntax>()
+        arguments = arguments
+        argumentNames = names
+        argumentNameSpans = nameSpans
+    }), span)
+    matchArm {
+        wildcard = false
+        variant = "None"
+        binding = .None
+        pattern = .None
+        guard = .None
+        block = semanticNewBlock(&source, .None, span)
+        expression = .Some(stop)
+        span = span
+    }
+}
+
+/// Which of the literals a text is equal to, as a chain of conditions.
+fn semanticTextLookup(
+    &source program,
+    subject u64,
+    &literals wordTable,
+    span sourceSpan
+) Option<u64> {
+    var index = literals.len()
+    var result = semanticNewExpression(
+        &source, .Integer(integerExpression { magnitude = index negative = false }), span)
+    while index != 0 {
+        index -= 1
+        const read = semanticPlaceAgain(&source, subject) else { return .None }
+        const equal = semanticNewEquality(&source, read, literals.at(index), span)
+        const position = semanticNewExpression(
+            &source, .Integer(integerExpression { magnitude = index negative = false }), span)
+        const thenBlock = semanticNewBlock(&source, .None, span)
+        const elseBlock = semanticNewBlock(&source, .None, span)
+        result = semanticNewExpression(&source, .Conditional(conditionalExpression {
+            condition = equal
+            thenBlock = thenBlock
+            thenValue = position
+            elseBlock = elseBlock
+            elseValue = result
+            postfix = false
+        }), span)
+    }
+    .Some(result)
+}

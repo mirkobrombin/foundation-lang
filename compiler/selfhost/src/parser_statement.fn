@@ -8,6 +8,12 @@ struct inspectedStatement {
     expression Option<u64>
 }
 
+/// What an if asks. With a name it opens an Option or a Result.
+struct ifHead {
+    name Option<String>
+    condition u64
+}
+
 struct tailBlockLookahead {
     matched bool
     next u64
@@ -52,12 +58,14 @@ methods parser {
                 statements.PushFront($self.parseTailConditional(conditionalStart))
                 continue
             }
-            statements.PushFront($self.parseStatement())
+            const statement = self.parseStatement()
+            self.pushStatement(&statements, statement)
         }
         statements
     }
 
     fn parseStatement(&self) u64 {
+        if self.startsLoopLabel() return self.parseLabelledLoop()
         if self.check(.Let) || self.check(.Const) {
             const declaration = self.advance()
             if sameTokenKind(declaration.kind, .Let) {
@@ -274,11 +282,38 @@ methods parser {
         }
     }
 
+    /// An if whose condition was read, as a match when it opens an Option or a Result.
+    fn finishIf(
+        &self,
+        $head ifHead,
+        thenBlock u64,
+        elseBlock Option<u64>,
+        span sourceSpan
+    ) u64 {
+        const ifHead { name condition } = head
+        const binding = name else {
+            return self.addStatement(.IfValue(ifStatement {
+                condition = condition
+                thenBlock = thenBlock
+                elseBlock = elseBlock
+            }), span)
+        }
+        const otherwise = match elseBlock {
+            None: self.addBlock(collections.NewList<u64>(), span)
+            Some(block): block
+        }
+        const opened = self.openedBranches(
+            condition,
+            $binding,
+            $parsedOptionalValueBlock { block = thenBlock value = .None },
+            $parsedOptionalValueBlock { block = otherwise value = .None },
+            span
+        )
+        self.addStatement(.Expression(expressionStatement { expression = opened }), span)
+    }
+
     fn parseIfStatement(&self, start tokenSnapshot) u64 {
-        const allowed = self.structLiteralsAllowed
-        self.structLiteralsAllowed = false
-        const condition = self.parseExpression()
-        self.structLiteralsAllowed = allowed
+        const head = self.parseIfHead()
         if !self.check(.LeftBrace) {
             const sameLine = self.currentSpan().line == self.previousSpan().line
             var statements = collections.NewList<u64>()
@@ -294,14 +329,10 @@ methods parser {
                 } else {
                     self.parseLoopJump(jump, sameTokenKind(jump.kind, .Continue))
                 }
-                statements.PushFront($guarded)
+                self.pushStatement(&statements, guarded)
             }
-            const body = self.addBlock($statements, start.span)
-            return self.addStatement(.IfValue(ifStatement {
-                condition = condition
-                thenBlock = body
-                elseBlock = .None
-            }), start.span)
+            const body = self.addBlock(reverseList($statements), start.span)
+            return self.finishIf($head, body, .None, start.span)
         }
         const thenBlock = self.parseBlock(false)
         var elseBlock Option<u64> = .None
@@ -314,11 +345,7 @@ methods parser {
                 elseBlock = .Some(self.addBlock($chained, start.span))
             } else { elseBlock = .Some(self.parseBlock(false)) }
         }
-        self.addStatement(.IfValue(ifStatement {
-            condition = condition
-            thenBlock = thenBlock
-            elseBlock = elseBlock
-        }), start.span)
+        self.finishIf($head, thenBlock, elseBlock, start.span)
     }
 
     fn parseWhileStatement(&self, start tokenSnapshot) u64 {
@@ -348,9 +375,12 @@ methods parser {
             }
             break
         }
+        self.openLoop()
+        const body = self.parseBlock(false)
+        self.closeLoop(start.span)
         self.addStatement(.WhileValue(whileStatement {
             condition = condition
-            body = self.parseBlock(false)
+            body = body
             invariants = invariants
             decreases = decreasesMeasurement
         }), start.span)
@@ -390,13 +420,16 @@ methods parser {
             until = .Some(self.parseExpression())
         }
         self.structLiteralsAllowed = allowed
+        self.openLoop()
+        const body = self.parseBlock(false)
+        self.closeLoop(start.span)
         self.addStatement(.ForValue(forStatement {
             indexBinding = indexBinding
             valueBinding = valueBinding
             editable = editable
             sequence = sequence
             until = until
-            body = self.parseBlock(false)
+            body = body
         }), start.span)
     }
 
@@ -405,8 +438,11 @@ methods parser {
         start tokenSnapshot,
         continues bool
     ) u64 {
-        if !self.check(.RightBrace) && !self.atEnd() &&
-            self.currentSpan().line == start.span.line {
+        const sameLine = self.currentSpan().line == start.span.line
+        if sameLine && self.check(.Identifier) {
+            return self.parseOuterJump(start, continues)
+        }
+        if !self.check(.RightBrace) && !self.atEnd() && sameLine {
             self.diagnostics.reportError(
                 "FDN1179",
                 "continue does not accept a value" if continues else
@@ -424,8 +460,9 @@ methods parser {
         if self.check(.LeftBrace) return self.parseBlock(false)
         const span = self.currentSpan()
         var statements = collections.NewList<u64>()
-        statements.PushFront($self.parseStatement())
-        self.addBlock($statements, span)
+        const statement = self.parseStatement()
+        self.pushStatement(&statements, statement)
+        self.addBlock(reverseList($statements), span)
     }
 
     fn parseSelectStatement(&self, start tokenSnapshot) u64 {

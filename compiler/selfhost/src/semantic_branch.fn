@@ -482,13 +482,22 @@ fn analyzeSemanticMatch(
     &expected semanticExpected,
     span sourceSpan
 ) semanticType {
-    var value = analyzeSemanticExpressionWithoutExpected(
-        &analyzer, &source, matchValue.value, .Consume)
+    var subject = absentSemanticType()
+    if semanticMatchTakesValues(&matchValue) &&
+        !openSemanticValueMatch(&analyzer, &source, &matchValue, &subject, span) {
+        return invalidSemanticType()
+    }
+    var value = analyzeSemanticExpression(
+        &analyzer, &source, matchValue.value, $subject, .Consume)
     var matchedType = copySemanticType(&value)
     const borrowed = (value.kind == .View || value.kind == .Edit) &&
         value.arguments.len() == 1
     if borrowed { matchedType = semanticTypeArgument(&value, 0) }
     const heldCount = analyzer.state.heldPlaces.len()
+    if matchedType.kind == .Invalid ||
+        !openSemanticMatch(&analyzer, &source, &matchValue, &matchedType, span) {
+        return invalidSemanticType()
+    }
     if matchedType.kind != .EnumValue ||
         matchedType.declaration >= source.enums.len() {
         analyzer.diagnostics.reportError(

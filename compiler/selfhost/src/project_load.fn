@@ -533,11 +533,16 @@ fn appendProjectSdkImports(
     &imports arena<importDeclaration>,
     declaresLocals bool,
     writesValues bool,
+    asksLists bool,
     &diagnostics diagnostics
 ) bool {
     if text.IsEmpty(sdkRoot) return true
     if writesValues && !sameTarget(target, .Freestanding) &&
         !appendProjectSdkPackage(&inputs, &seen, sdkRoot, "std.format", &diagnostics) {
+        return false
+    }
+    if asksLists && !sameTarget(target, .Freestanding) &&
+        !appendProjectSdkPackage(&inputs, &seen, sdkRoot, "std.array", &diagnostics) {
         return false
     }
     if declaresLocals && !sameTarget(target, .Freestanding) {
@@ -909,6 +914,8 @@ fn parseProjectInputs(
         const declaresLocals = programDeclaresLocalVariables(&source)
         const writesValues = source.writesValues
         if writesValues { postponed.writesValues = true }
+        const asksLists = source.asksLists
+        if asksLists { postponed.asksLists = true }
         if !appendProjectSdkImports(
             &inputs,
             &seen,
@@ -917,6 +924,7 @@ fn parseProjectInputs(
             &source.imports,
             declaresLocals,
             writesValues,
+            asksLists,
             &diagnostics
         ) {
             return
