@@ -262,8 +262,9 @@ fn irHoist(&unit irUnit) void {
 
 /// Whether an instruction reads a literal that is too long for it and can come from a register.
 fn irReadsLongLiteral(item irInstruction) bool {
+    const factor = irLongFactor(item)
     if item.real || item.memory || item.right != 0 || !item.wide ||
-        irFitsImmediate(item.literal, true) return false
+        irFitsImmediate(if factor == 0 { item.literal } else { factor }, true) return false
     match item.operation {
         Check: true
         Branch: item.left != 0 && !irTestsLowest(item)
@@ -272,6 +273,7 @@ fn irReadsLongLiteral(item irInstruction) bool {
         And: true
         Or: true
         Xor: true
+        Divide: factor != 0
         _: false
     }
 }
@@ -310,10 +312,12 @@ fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
         const at = places.at(i)
         i += 1
         var item = irReadInstruction(&unit, at)
+        const factor = irLongFactor(item)
+        const literal = if factor == 0 { item.literal } else { factor }
         var register u64 = 0
         var k u64 = 0
         while k < moved.len() {
-            if moved.at(k).literal == item.literal { register = moved.at(k).target }
+            if moved.at(k).literal == literal { register = moved.at(k).target }
             k += 1
         }
         if register == 0 {
@@ -323,11 +327,15 @@ fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
             discard moved.add(irInstruction {
                 operation = .Copy
                 target = register
-                literal = item.literal
+                literal = literal
             })
         }
-        item.right = register
-        item.literal = 0
+        if factor == 0 {
+            item.right = register
+            item.literal = 0
+        } else {
+            item.index = register
+        }
         unit.instructions.set(at, item)
     }
     const before = irLoopAt(&unit, loop).before

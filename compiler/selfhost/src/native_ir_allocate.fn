@@ -876,7 +876,9 @@ struct irChains {
 
 /// Follow one instruction. Return whether it ends such a chain in the register where it began.
 fn irFollowChain(&chains irChains, item irInstruction, block u64) bool {
-    const source = if item.index != 0 { item.index } else { item.left }
+    // The index of a division holds its factor, which stays the same.
+    const divides = match item.operation { Divide: true _: false }
+    const source = if item.index != 0 && !divides { item.index } else { item.left }
     if item.target == 0 || item.real return false
     const known = source != 0 && chains.blocks.at(source) == block
     const origin = if known { chains.origins.at(source) } else { source }

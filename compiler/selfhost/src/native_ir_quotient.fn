@@ -7,6 +7,8 @@ struct irInverse {
     shift u64
     // The factor has a 65th bit that the register does not hold.
     carried bool = false
+    // How far the number moves down before the product.
+    halvings u64 = 0
 }
 
 /// Whether a literal divisor of signed numbers is positive. The upper half of a short one says
@@ -80,8 +82,34 @@ fn irDivideSigned(&machine nativeMachine, wide bool, divisor u64) void {
     irRegisters(&machine, wide, false, 0x01, 1, 0, 2)
 }
 
-/// Leave the quotient of RCX in RDX.
-fn irDivideNatural(&machine nativeMachine, wide bool, divisor u64) void {
+/// The inverse for whole unsigned words.
+fn irNaturalInverse(divisor u64) irInverse {
+    const inverse = irInverseOf(divisor, 1)
+    const halvings = irHalvings(divisor)
+    if !inverse.carried || halvings == 0 return inverse
+    // Halving an even divisor and the number first leaves room for the factor.
+    var halved = irInverseOf(divisor >> halvings, irBit() << halvings)
+    halved.halvings = halvings
+    halved
+}
+
+/// The long factor of a division, which a loop can keep in a register, or zero.
+fn irLongFactor(item irInstruction) u64 {
+    const divides = match item.operation { Divide: true _: false }
+    if !divides || item.signed || !item.wide || item.index != 0 ||
+        !irDividesByLiteral(item) return 0
+    const inverse = irNaturalInverse(item.literal)
+    if inverse.carried { 0 } else { inverse.factor }
+}
+
+/// Leave the quotient of RCX or RAX in RDX. The factor is in another register, or in none.
+fn irDivideNatural(
+    &machine nativeMachine,
+    wide bool,
+    divisor u64,
+    held u64,
+    number u64
+) void {
     if !wide {
         // The product of 32 bits and the inverse is exact without a shift.
         irRegisters(&machine, false, false, 0x8b, 1, 1, 1)
@@ -89,17 +117,11 @@ fn irDivideNatural(&machine nativeMachine, wide bool, divisor u64) void {
         irRegisters(&machine, true, false, 0xf7, 1, 4, 1)
         return
     }
-    var inverse = irInverseOf(divisor, 1)
-    var halvings u64 = 0
-    if inverse.carried {
-        // Halving an even divisor and the number first leaves room for the factor.
-        halvings = irHalvings(divisor)
-        if halvings != 0 { inverse = irInverseOf(divisor >> halvings, irBit() << halvings) }
-    }
-    irMoveRegister(&machine, 0, 1)
-    irShiftBy(&machine, true, 5, 0, halvings)
-    irLoadLiteral(&machine, 2, inverse.factor, true)
-    irRegisters(&machine, true, false, 0xf7, 1, 4, 2)
+    const inverse = irNaturalInverse(divisor)
+    irMoveRegister(&machine, 0, number)
+    irShiftBy(&machine, true, 5, 0, inverse.halvings)
+    if held == 0 { irLoadLiteral(&machine, 2, inverse.factor, true) }
+    irRegisters(&machine, true, false, 0xf7, 1, 4, if held == 0 { 2 } else { held })
     if inverse.carried {
         // The lost bit adds the number itself: half of the difference cannot overflow.
         irMoveRegister(&machine, 0, 1)
@@ -124,7 +146,11 @@ fn irDividesByLiteral(item irInstruction) bool {
 fn irWriteQuotient(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const divisor = item.literal
     const halves = (divisor & (divisor - 1)) == 0
-    irFetch(&w, &machine, item.left, 1)
+    // Only the product needs the number then.
+    const once = !item.signed && item.wide && !item.remainder && !halves &&
+        !irNaturalInverse(divisor).carried
+    const number u64 = if once { 0 } else { 1 }
+    irFetch(&w, &machine, item.left, number)
     const quotient u64 = if halves { 0 } else { 2 }
     if halves {
         irHalveSigned(&machine, item.wide, irHalvings(divisor))
@@ -132,7 +158,10 @@ fn irWriteQuotient(&w irWriter, &machine nativeMachine, item irInstruction) void
         if item.signed {
             irDivideSigned(&machine, item.wide, divisor)
         } else {
-            irDivideNatural(&machine, item.wide, divisor)
+            const home u64 = if item.index == 0 { 0 } else { irHome(&w, item.index) }
+            // The division writes the first three registers itself.
+            const held u64 = if home > 2 && home < 16 { home } else { 0 }
+            irDivideNatural(&machine, item.wide, divisor, held, number)
         }
     }
     if !item.remainder {
