@@ -256,7 +256,14 @@ fn nativeReachTarget(
     if external && site.taskFactory return false
     if external return nativeLinkExternal(&machine, &program, &callee, site)
     if site.callable {
-        return nativeDefineCallable(&machine, &program, &callee, &target, site.function)
+        const start = machine.stream.len()
+        const ok = nativeDefineCallable(&machine, &program, &callee, &target, site.function)
+        if ok && machine.stream.len() != start {
+            discard machine.sites.notes.gates.add(site.function)
+            discard machine.sites.notes.gates.add(start)
+            discard machine.sites.notes.gates.add(machine.stream.len())
+        }
+        return ok
     }
     if bridge return nativeImportBridge(&machine, &program, &callee, &target)
     nativeDefineTarget(&machine, &program, &callee, &target, site.function, input)

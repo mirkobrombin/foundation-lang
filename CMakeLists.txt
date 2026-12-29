@@ -3522,6 +3522,7 @@ if(BUILD_TESTING)
                 -DCOMPILER=$<TARGET_FILE:foundationc>
                 -DLLVM_COMPILER=$<TARGET_FILE:foundationc>
                 -DCC=${CMAKE_C_COMPILER}
+                -DREADELF=${CMAKE_READELF}
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/forge-library-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-forge-library.cmake
         )

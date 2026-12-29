@@ -150,6 +150,12 @@ fn nativePlaceCode(
     const where = notes.places.at(at + 3)
     const displacement = notes.places.at(at + 5)
     const frame u64 = if arm { 29 } else { 6 }
+    if way == 0 && size != 0 && size <= 8 {
+        nativeWord(&output, 0x10, 1)
+        nativeUnsigned(&output, where & (0xffffffffffffffff >> (64 - size * 8)))
+        nativeWord(&output, 0x9f, 1)
+        return
+    }
     if way == 0 {
         nativeWord(&output, 0x9e, 1)
         nativeUnsigned(&output, size)
@@ -663,6 +669,28 @@ fn nativeDebugResult(&debug nativeDebug, &function firFunction) u64 {
     nativeDebugType(&debug, &function.returnType)
 }
 
+/// Give some code a name in the table of symbols.
+fn nativeDebugSymbol(&debug nativeDebug, name String, start u64, end u64) void {
+    discard debug.named.add(debug.names.len())
+    discard debug.named.add(start)
+    discard debug.named.add(end)
+    nativeTerminatedText(&debug.names, name)
+}
+
+/// Name the entries for function values.
+fn nativeDebugGates(&debug nativeDebug, &machine nativeMachine, &program firProgram) void {
+    var i u64 = 0
+    while i < machine.sites.notes.gates.len() {
+        const id = machine.sites.notes.gates.at(i)
+        const taken = program.functions.take(id) else { return }
+        var function = taken
+        nativeDebugSymbol(&debug, llvmDebugFunctionName(&function) + ".callable",
+            machine.sites.notes.gates.at(i + 1), machine.sites.notes.gates.at(i + 2))
+        program.functions.restore(id, $function)
+        i += 3
+    }
+}
+
 fn nativeDebugFunction(
     &debug nativeDebug,
     &information nativeInformation,
@@ -690,7 +718,9 @@ fn nativeDebugFunction(
     nativeEntryStart(&information.output, if result == 0 { nativeEntry.FunctionOfNothing } else {
         nativeEntry.Function
     })
-    nativeTerminatedText(&information.output, llvmDebugFunctionName(&function))
+    const name = llvmDebugFunctionName(&function)
+    nativeDebugSymbol(&debug, name, start, end)
+    nativeTerminatedText(&information.output, name)
     nativeUnsigned(&information.output, if file == 0 { 0 } else { file - 1 })
     nativeUnsigned(&information.output, function.sourceSpan.line)
     information.link(8, 0, start)
