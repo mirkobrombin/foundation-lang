@@ -19,6 +19,12 @@ struct irReloads {
     // The first place plus one by base and by index. Row zero is the frame.
     bases wordTable = newWordTable()
     indexes wordTable = newWordTable()
+    // Three words for every place that tell it from the others, and a table of the places plus
+    // one that starts looking where those words say.
+    keys wordTable = newWordTable()
+    slots wordTable = newWordTable()
+    // The place of every bit.
+    owners wordTable = newWordTable()
     // The place plus one that every instruction reads or writes as a whole.
     uses wordTable = newWordTable()
     // What a pointer can reach in the frame.
@@ -67,6 +73,11 @@ struct irPlaces {
         }
     }
 
+    fn count(&self, id u64, reads u64) void {
+        self.words.set(id * 6, self.words.at(id * 6) + 1)
+        self.words.set(id * 6 + 1, self.words.at(id * 6 + 1) + reads)
+    }
+
     fn bit(&self, id u64) u64 { self.words.at(id * 6 + 2) }
 
     fn next(&self, id u64) u64 { self.words.at(id * 6 + 3) }
@@ -76,10 +87,24 @@ struct irPlaces {
     fn holder(&self, id u64) u64 { self.words.at(id * 6 + 5) }
 }
 
-fn irSamePlace(a irInstruction, b irInstruction) bool {
-    a.frame == b.frame && a.left == b.left && a.index == b.index &&
-        a.displacement == b.displacement && (a.index == 0 || a.scale == b.scale) &&
-        (a.left != 0 || a.frame || a.literal == b.literal)
+/// Two accesses with the same key are of the same place and get the same value from it.
+struct irPlaceKey {
+    left u64
+    displacement u64
+    // The index, its scale, the width, how the word grows, and where the place lies.
+    form u64
+}
+
+fn irKeyPlace(item irInstruction) irPlaceKey {
+    const scale u64 = if item.index == 0 { 0 } else { item.scale }
+    const grows u64 = if item.width >= 8 { 0 } else { irExtends(item) }
+    const base u64 = if item.frame { 1 } else { 0 }
+    const real u64 = if item.real { 2 } else { 0 }
+    irPlaceKey {
+        left = item.left
+        displacement = item.displacement
+        form = (item.index << 32) | (scale << 16) | (item.width << 8) | (grows << 2) | base | real
+    }
 }
 
 /// Whether an access can go through a register instead. A write counts when a
@@ -106,11 +131,6 @@ fn irKeepableSize(&unit irUnit, instruction irInstruction, value u64) bool {
     instruction.width <= 8 || (instruction.width == 32 && unit.isVector(value))
 }
 
-fn irSameValue(kept irInstruction, instruction irInstruction) bool {
-    if kept.width != instruction.width || kept.real != instruction.real return false
-    instruction.width >= 8 || irExtends(kept) == irExtends(instruction)
-}
-
 /// How an access extends a narrow word: with zeros, or with its sign to a half
 /// or to a whole register. What a store leaves behind reads back with zeros.
 fn irExtends(item irInstruction) u64 {
@@ -119,8 +139,31 @@ fn irExtends(item irInstruction) u64 {
     if item.wide { 2 } else { 1 }
 }
 
+/// More places than this are not worth the time.
+fn irManyPlaces() u64 { 1024 }
+
+/// The slot of a key: that of its place, or the free one where it goes.
+fn irSeekPlace(&reloads irReloads, key irPlaceKey) u64 {
+    const last = reloads.slots.len() - 1
+    const mixed = (key.left * 31 ^ key.displacement ^ key.form ^ key.form >> 27) & 4294967295
+    var slot = (mixed * 2654435769 >> 32) & last
+    while true {
+        const id = reloads.slots.at(slot)
+        if id == 0 return slot
+        const at = (id - 1) * 3
+        if reloads.keys.at(at) == key.left && reloads.keys.at(at + 1) == key.displacement &&
+            reloads.keys.at(at + 2) == key.form return slot
+        slot = (slot + 1) & last
+    }
+    0
+}
+
 /// Give a number to every place that is read and used more than once.
 fn irGatherReloads(&unit irUnit, &reloads irReloads) void {
+    // At least half of the slots stay free.
+    var slots u64 = 16
+    while slots < irManyPlaces() * 2 && slots < unit.instructions.len() * 2 { slots *= 2 }
+    reloads.slots = zeroWords(slots)
     reloads.bases = zeroWords(unit.registers + 1)
     reloads.indexes = zeroWords(unit.registers + 1)
     reloads.uses = zeroWords(unit.instructions.len())
@@ -131,15 +174,11 @@ fn irGatherReloads(&unit irUnit, &reloads irReloads) void {
         i += 1
         if !irKeepable(&unit, instruction) continue
         const reads u64 = match instruction.operation { Store: 0 _: 1 }
-        var id = reloads.bases.at(instruction.left)
-        while id != 0 {
-            const known = reloads.places.at(id - 1)
-            if irSamePlace(known.sample, instruction) &&
-                irSameValue(known.sample, instruction) break
-            id = known.next
-        }
+        const key = irKeyPlace(instruction)
+        const slot = irSeekPlace(&reloads, key)
+        var id = reloads.slots.at(slot)
         if id == 0 {
-            if reloads.places.len() >= 1024 continue
+            if reloads.places.len() >= irManyPlaces() continue
             const next = reloads.bases.at(instruction.left)
             const beside = reloads.indexes.at(instruction.index)
             id = reloads.places.add(irKept {
@@ -147,13 +186,14 @@ fn irGatherReloads(&unit irUnit, &reloads irReloads) void {
                 next = next
                 beside = beside
             }) + 1
+            discard reloads.keys.add(key.left)
+            discard reloads.keys.add(key.displacement)
+            discard reloads.keys.add(key.form)
+            reloads.slots.set(slot, id)
             reloads.bases.set(instruction.left, id)
             if instruction.index != 0 { reloads.indexes.set(instruction.index, id) }
         }
-        var kept = reloads.places.at(id - 1)
-        kept.count += 1
-        kept.reads += reads
-        reloads.places.set(id - 1, kept)
+        reloads.places.count(id - 1, reads)
         reloads.uses.set(at, id)
     }
     i = 0
@@ -161,6 +201,7 @@ fn irGatherReloads(&unit irUnit, &reloads irReloads) void {
         var kept = reloads.places.at(i)
         if kept.count > 1 && kept.reads != 0 && reloads.bits < 256 {
             reloads.bits += 1
+            discard reloads.owners.add(i)
             kept.bit = reloads.bits
             reloads.places.set(i, kept)
         }
@@ -211,13 +252,15 @@ fn irWritesPlaces(&reloads irReloads, write irInstruction) void {
         return
     }
     var i u64 = 0
-    while i < reloads.places.len() {
-        const id = i
-        const bit = reloads.places.bit(id)
+    while i < reloads.words {
+        var known = reloads.state.at(i)
+        while known != 0 {
+            const bit = i * 64 + irLowest(known)
+            known = known & (known - 1)
+            const sample = reloads.places.samples.at(reloads.owners.at(bit))
+            if !irApart(&reloads, sample, write) { irForgetBit(&reloads.state, bit) }
+        }
         i += 1
-        if bit == 0 || !irHasBit(&reloads.state, 0, bit - 1) continue
-        const sample = reloads.places.samples.at(id)
-        if !irApart(&reloads, sample, write) { irForgetBit(&reloads.state, bit - 1) }
     }
 }
 
@@ -265,15 +308,17 @@ fn irCallPlaces(&reloads irReloads, at u64) void {
         return
     }
     var i u64 = 0
-    while i < reloads.places.len() {
-        const bit = reloads.places.bit(i)
-        const id = i
-        i += 1
-        if bit == 0 || !irHasBit(&reloads.state, 0, bit - 1) continue
-        const sample = reloads.places.samples.at(id)
-        if !sample.frame || reloads.reach.coversPlace(sample) {
-            irForgetBit(&reloads.state, bit - 1)
+    while i < reloads.words {
+        var known = reloads.state.at(i)
+        while known != 0 {
+            const bit = i * 64 + irLowest(known)
+            known = known & (known - 1)
+            const sample = reloads.places.samples.at(reloads.owners.at(bit))
+            if !sample.frame || reloads.reach.coversPlace(sample) {
+                irForgetBit(&reloads.state, bit)
+            }
         }
+        i += 1
     }
 }
 
@@ -344,10 +389,15 @@ fn irSolveReloads(&unit irUnit, &reloads irReloads) void {
     reloads.state = zeroWords(reloads.words)
     reloads.entry = zeroWords(reloads.words * unit.blocks.len())
     const first = reloads.words * unit.order.at(0)
+    // Every bit of a place, and none past them.
+    const rest = reloads.bits % 64
+    const tail u64 = if rest == 0 { 18446744073709551615 } else { (irBit() << rest) - 1 }
     var i u64 = 0
     while i < reloads.entry.len() {
         if i < first || i >= first + reloads.words {
-            reloads.entry.set(i, 18446744073709551615)
+            const ends = i % reloads.words == reloads.words - 1
+            const known u64 = if ends { tail } else { 18446744073709551615 }
+            reloads.entry.set(i, known)
         }
         i += 1
     }
@@ -483,11 +533,12 @@ fn irHoldNames(&unit irUnit, &reloads irReloads) void {
         const size = irLow(unit.names.at(at + 5))
         var id = reloads.bases.at(0)
         while id != 0 {
-            const known = reloads.places.at(id - 1)
-            id = known.next
+            const candidate = id - 1
+            id = reloads.places.next(candidate)
+            if reloads.places.holder(candidate) == 0 continue
+            const known = reloads.places.at(candidate)
             if !known.sample.frame || known.sample.index != 0 || known.sample.real ||
-                known.sample.displacement != place || known.sample.width != size ||
-                known.holder == 0 continue
+                known.sample.displacement != place || known.sample.width != size continue
             unit.names.set(at + 5, size | (known.holder << 32))
             break
         }
