@@ -1,0 +1,71 @@
+import std.array
+import std.text
+
+/// Every sum here has a comparison before it that leaves it room.
+fn countUp(limit u64) u64 {
+    var index u64 = 0
+    var steps u64 = 0
+    while index < limit {
+        steps = steps ^ index
+        index += 1
+    }
+    steps
+}
+
+/// The length of the list is what the comparison is about.
+fn fill(count usize) usize {
+    var list = array.New<u8>()
+    list.Reserve(count)
+    while len(list) < count { list.Push(7) }
+    len(list) + usize.From(list[count - 1])
+}
+
+/// The number lies below the highest one by more than this adds.
+fn addBelow(value u64) u64 {
+    if value >= 18446744073709551608 return 0
+    value + 8
+}
+
+/// The number is larger than what this takes away.
+fn takeAbove(value u64) u64 {
+    if value <= 6 return 0
+    value - 7
+}
+
+/// One more than the comparison leaves room for.
+fn addPast(value u64) u64 {
+    if value >= 18446744073709551608 return 0
+    value + 9
+}
+
+/// One more than the comparison says is there.
+fn takePast(value u64) u64 {
+    if value <= 6 return 0
+    value - 8
+}
+
+/// The comparison is about the number before it changed.
+fn addTwice(value u64) u64 {
+    var sum = value
+    if sum >= 18446744073709551608 return 0
+    sum += 8
+    sum += 8
+    sum
+}
+
+fn main(args [String]) i32 {
+    const mode = if len(args) == 0 { "" } else { text.Copy(args[0]) }
+    // Zero, but only known when the program runs.
+    const none = u64.From(len(mode)) / 100
+    if mode == "add" { print(addPast(none ^ 18446744073709551607)) }
+    if mode == "take" { print(takePast(none ^ 7)) }
+    if mode == "twice" { print(addTwice(none ^ 18446744073709551600)) }
+    print(countUp(none ^ 1000))
+    print(fill(usize.From(none ^ 1000)))
+    print(addBelow(none ^ 18446744073709551607))
+    print(takeAbove(none ^ 7))
+    print(addPast(none ^ 18446744073709551606))
+    print(takePast(none ^ 8))
+    print(addTwice(none ^ 18446744073709551599))
+    0
+}
