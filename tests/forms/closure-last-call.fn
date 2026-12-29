@@ -1,0 +1,48 @@
+package main
+
+import std.text
+
+struct Ticket {
+    name String
+
+    fn drop(&self) void {
+        print("closed " + self.name)
+    }
+}
+
+fn open(name String) Ticket {
+    Ticket { name = text.Copy(name) }
+}
+
+fn note(ticket Ticket) void {
+    print("using " + ticket.name)
+}
+
+fn twice($step fn(String) void) void {
+    step("one")
+    step("two")
+}
+
+// A function that returns nothing releases what it owns, also when its last statement is a call.
+fn main() i32 {
+    var count = 0
+    twice(fn(name) {
+        const ticket = open("plain " + name)
+        note(ticket)
+    })
+    twice(fn(name) capture(var count) {
+        count += 1
+        const ticket = open("counting " + name)
+        note(ticket)
+    })
+    twice(fn(name) {
+        const ticket = open("branch " + name)
+        if name == "one" {
+            const inner = open("inner " + name)
+            note(inner)
+        } else {
+            note(ticket)
+        }
+    })
+    0
+}

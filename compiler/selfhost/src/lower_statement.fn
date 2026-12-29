@@ -204,10 +204,24 @@ fn lowerSemanticStatement(
                             &statementMap, &blockMap, value))
                 }
             }
-            loweredValue = .ReturnValue(firReturnStatement {
-                value = result
-                drops = lowerDropsAt(&model.statementDrops, statement)
-            })
+            // The last call of a function without a result is a statement like the others, and the end
+            // of the block releases what the function owns.
+            const last Option<u64> = result if payload.tail && function.returnType.kind == .Void else
+                .None
+            match last {
+                Some(expression): {
+                    loweredValue = .Expression(firExpressionStatement {
+                        display = false
+                        expression = expression
+                    })
+                }
+                None: {
+                    loweredValue = .ReturnValue(firReturnStatement {
+                        value = result
+                        drops = lowerDropsAt(&model.statementDrops, statement)
+                    })
+                }
+            }
             statementValue.ReturnValue(payload)
         }
         DiscardValue(payload): {
