@@ -67,6 +67,12 @@
 #include <stdatomic.h>
 #define FDN_UTF8_AVX2 1
 #endif
+#if defined(__aarch64__) && defined(__ARM_NEON) && \
+    (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && \
+    defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#include <arm_neon.h>
+#define FDN_NEON 1
+#endif
 
 #if defined(__linux__) && defined(__clang__)
 #if __has_feature(address_sanitizer)
@@ -194,9 +200,55 @@ static size_t fdn_ascii_prefix_avx2(const char *value, size_t length) {
 }
 #endif
 
+#if defined(FDN_NEON)
+static size_t fdn_ascii_prefix_neon(const char *value, size_t length) {
+    const uint8_t *bytes = (const uint8_t *)value;
+    size_t offset = 0;
+    while (length - offset >= 128) {
+        const uint8x16_t first = vorrq_u8(vld1q_u8(bytes + offset), vld1q_u8(bytes + offset + 16));
+        const uint8x16_t second =
+            vorrq_u8(vld1q_u8(bytes + offset + 32), vld1q_u8(bytes + offset + 48));
+        const uint8x16_t third =
+            vorrq_u8(vld1q_u8(bytes + offset + 64), vld1q_u8(bytes + offset + 80));
+        const uint8x16_t fourth =
+            vorrq_u8(vld1q_u8(bytes + offset + 96), vld1q_u8(bytes + offset + 112));
+        const uint8x16_t combined = vorrq_u8(vorrq_u8(first, second), vorrq_u8(third, fourth));
+        if (vmaxvq_u8(combined) > 0x7f) {
+            break;
+        }
+        offset += 128;
+    }
+    return offset;
+}
+
+static size_t fdn_utf8_three_byte_prefix_neon(const char *value, size_t length) {
+    const uint8x16_t top = vdupq_n_u8(0x80);
+    size_t offset = 0;
+    while (length - offset >= 48) {
+        const uint8x16x3_t lanes = vld3q_u8((const uint8_t *)value + offset);
+        const uint8x16_t lead = veorq_u8(lanes.val[0], vdupq_n_u8(0xe0));
+        const uint8x16_t second = veorq_u8(lanes.val[1], top);
+        const uint8x16_t third = veorq_u8(lanes.val[2], top);
+        /* The second byte starts at a0 behind e0 and ends at 9f behind ed. */
+        const uint8x16_t low = vandq_u8(vceqzq_u8(lead), vcltq_u8(second, vdupq_n_u8(0x20)));
+        const uint8x16_t surrogate =
+            vandq_u8(vceqq_u8(lead, vdupq_n_u8(0x0d)), vcgtq_u8(second, vdupq_n_u8(0x1f)));
+        const uint8x16_t range = vorrq_u8(vcgtq_u8(lead, vdupq_n_u8(0x0f)),
+                                          vcgtq_u8(vorrq_u8(second, third), vdupq_n_u8(0x3f)));
+        if (vmaxvq_u8(vorrq_u8(range, vorrq_u8(low, surrogate))) != 0) {
+            break;
+        }
+        offset += 48;
+    }
+    return offset;
+}
+#endif
+
 #if defined(FDN_UTF8_AVX2)
 __attribute__((noinline))
 static bool fdn_utf8_valid_tail(const char *value, size_t length) {
+#elif defined(FDN_NEON)
+static FDN_ALWAYS_INLINE bool fdn_utf8_valid_tail(const char *value, size_t length) {
 #else
 bool fdn_utf8_valid(const char *value, size_t length) {
 #endif
@@ -385,6 +437,32 @@ bool fdn_utf8_valid(const char *value, size_t length) {
         }
     }
     return fdn_utf8_valid_tail(value, length);
+}
+#elif defined(FDN_NEON)
+__attribute__((noinline))
+static bool fdn_utf8_valid_wide(const char *value, size_t length) {
+    size_t offset = fdn_ascii_prefix_neon(value, length);
+    /* Runs of three-byte characters with a few ASCII bytes between them. Short runs do not pay,
+       so the rest goes to the plain loop once some of them came in a row. */
+    unsigned misses = 0;
+    while (misses < 4 && length - offset >= 48 && ((unsigned char)value[offset] & 0xf0) == 0xe0) {
+        const size_t run = fdn_utf8_three_byte_prefix_neon(value + offset, length - offset);
+        misses = run == 0 ? misses + 1U : 0U;
+        offset += run;
+        while (length - offset >= 3 &&
+               fdn_utf8_common_three((const unsigned char *)value + offset)) {
+            offset += 3;
+        }
+        for (unsigned count = 0; count < 4 && offset < length && (value[offset] & 0x80) == 0;
+             ++count) {
+            ++offset;
+        }
+    }
+    return fdn_utf8_valid_tail(value + offset, length - offset);
+}
+
+bool fdn_utf8_valid(const char *value, size_t length) {
+    return length < 128 ? fdn_utf8_valid_tail(value, length) : fdn_utf8_valid_wide(value, length);
 }
 #endif
 

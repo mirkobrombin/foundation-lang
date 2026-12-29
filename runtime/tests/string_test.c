@@ -1,6 +1,15 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "foundation/runtime.h"
 
+#include <stdlib.h>
 #include <string.h>
+
+#if !defined(_WIN32)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 static int check_arguments(void) {
     char *args[] = {"program", "", "two words", NULL};
@@ -76,6 +85,116 @@ static int check_numbers(void) {
         number_is(foundation_text_i32(-10000000), "-10000000") &&
         number_is(foundation_text_i8(-1), "-1") && number_is(foundation_text_bool(true), "true") &&
         number_is(foundation_text_bool(false), "false");
+}
+
+/* The rules for one character after the other. */
+static bool plain_utf8(const unsigned char *text, size_t length) {
+    size_t at = 0;
+    while (at < length) {
+        const unsigned char lead = text[at];
+        const size_t more = lead < 0x80 ? 0U : lead < 0xe0 ? 1U : lead < 0xf0 ? 2U : 3U;
+        if ((lead >= 0x80 && lead < 0xc2) || lead > 0xf4 || length - at <= more) return false;
+        for (size_t next = 1; next <= more; ++next) {
+            if ((text[at + next] & 0xc0) != 0x80) return false;
+        }
+        const unsigned char second = more == 0 ? 0 : text[at + 1];
+        if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second > 0x9f) ||
+            (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second > 0x8f)) return false;
+        at += more + 1U;
+    }
+    return true;
+}
+
+/* Text of one page that ends where no more reads are allowed, as far as the system can do that. */
+static unsigned char *open_page(size_t *size) {
+#if defined(_WIN32)
+    *size = 4096;
+    return malloc(*size);
+#else
+    *size = (size_t)sysconf(_SC_PAGESIZE);
+    void *pages = mmap(NULL, 2U * *size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (pages == MAP_FAILED) return NULL;
+    return mprotect((char *)pages + *size, *size, PROT_NONE) == 0 ? pages : NULL;
+#endif
+}
+
+static void close_page(unsigned char *page, size_t size) {
+#if defined(_WIN32)
+    (void)size;
+    free(page);
+#else
+    (void)munmap(page, 2U * size);
+#endif
+}
+
+/* Texts of every length up to some blocks, either one run of characters or runs of several
+   lengths with a space behind each. */
+static bool check_utf8_lengths(void) {
+    static const char *const runs[] = {"a", "\xe6\xbc\xa2", "\xed\x9f\xbf"};
+    size_t size;
+    unsigned char *page = open_page(&size);
+    if (page == NULL) return false;
+    bool same = true;
+    for (size_t kind = 0; kind < 3U * 30U && same; ++kind) {
+        const char *run = runs[kind % 3U];
+        const size_t width = strlen(run);
+        for (size_t length = 0; length <= 400 && same; ++length) {
+            unsigned char *text = page + size - length;
+            size_t characters = kind / 3U;
+            size_t place = 0;
+            for (size_t at = 0; at < length; ++at) {
+                if (characters != 0 && place == characters * width) {
+                    text[at] = ' ';
+                    characters = (characters + 11U) % 30U + 1U;
+                    place = 0;
+                } else {
+                    text[at] = (unsigned char)run[place % width];
+                    ++place;
+                }
+            }
+            same = fdn_utf8_valid((const char *)text, length) == plain_utf8(text, length);
+            if (length != 0 && same) {
+                text[length - 1U] = 0xff;
+                same = !fdn_utf8_valid((const char *)text, length);
+            }
+        }
+    }
+    close_page(page, size);
+    return same;
+}
+
+/* Runs of one kind of character with a foreign one at every place, each in a block of its size. */
+static bool check_utf8_places(void) {
+    static const char *const runs[] = {"", "a", "\xc3\xa9", "\xe6\xbc\xa2", "\xe0\xa0\x80",
+                                       "\xed\x9f\xbf", "\xef\xbf\xbf", "\xe6\xbc\xa2z"};
+    static const char *const others[] = {"", "\x80", "\xff", "\xc3", "a", "\xe0\x9f\xbf",
+                                         "\xed\xa0\x80", "\xe6\xbc", "\xe6\xc0\x80",
+                                         "\xe6\x80\xc0", "\xf0\x9f\x99\x82"};
+    for (size_t run = 0; run < sizeof(runs) / sizeof(*runs); ++run) {
+        /* The first run is of zero bytes, which leave only the highest bit of a wrong one. */
+        const size_t width = run == 0 ? 1U : strlen(runs[run]);
+        for (size_t length = 0; length <= 300; length += length < 70 ? 1U : 23U) {
+            for (size_t other = 0; other < sizeof(others) / sizeof(*others); ++other) {
+                const size_t extra = strlen(others[other]);
+                for (size_t place = 0; place + extra <= length; ++place) {
+                    const size_t shift = place % 16U;
+                    unsigned char *block = malloc(shift + length + (length == 0));
+                    if (block == NULL) return false;
+                    unsigned char *text = block + shift;
+                    for (size_t at = 0; at < length; ++at) {
+                        text[at] = (unsigned char)runs[run][at % width];
+                    }
+                    if (extra != 0) memcpy(text + place, others[other], extra);
+                    const bool same = fdn_utf8_valid((const char *)text, length) ==
+                                      plain_utf8(text, length);
+                    free(block);
+                    if (!same) return false;
+                    if (extra == 0) break;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 int main(void) {
@@ -355,6 +474,9 @@ int main(void) {
     memcpy(text + 256, "\x80", 1);
     if (fdn_utf8_valid(text, sizeof(text))) {
         return 27;
+    }
+    if (!check_utf8_places() || !check_utf8_lengths()) {
+        return 41;
     }
     if (!check_arguments() || fdn_live_allocations() != 0) {
         return 40;
