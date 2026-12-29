@@ -66,7 +66,7 @@ fn draw(&order Order, &screen ui.Screen) void {
 ```
 
 `Card`, `Column`, `Row`, `Line`, `Grid`, `Tabs`, `Table`, `TableRow` and `Dialog` hold other
-components until `End`. `Button`, `Switch`, `Check`, `Slider`, `Field`, `Choice`, `Menu`, `Bars`,
+components until `End`. `Button`, `Switch`, `Check`, `Slider`, `Field`, `TextArea`, `Choice`, `Menu`, `Bars`,
 `Calendar`, `Item` and `Head` can be used. `Title`, `Text`, `Note`, `Status`, `Message`, `Progress`
 and `Cell` show something.
 
@@ -110,7 +110,7 @@ var session = ui.NewSession<Order>(newOrder(), false, draw)
 discard session.Press("Gift wrap")
 ```
 
-`Type` writes in a field or moves a slider, `PressKey` presses a key, and `Elapse` ends a time that
+`Type` changes the text of a field or moves a slider, `PressKey` presses a key, and `Elapse` ends a time that
 the program asked for with `Start`.
 
 A drawing after an event runs twice: once so that the program can answer the event, and once to
@@ -148,9 +148,32 @@ window moves with the wheel.
 `Picture` writes what a program shows to a PNG file. It opens no window and works on a computer
 with no screen, so a test can compare the picture with one that it keeps.
 
-A window shows Latin letters with the Inter font, and code with DejaVu Sans Mono. The keyboard
-writes at the end of a field. Moving between components with the keyboard, selecting text, the
-`.Light` effect and the movement of components are not there yet.
+### Text
+
+A window shows Latin letters with the Inter font, and code with DejaVu Sans Mono. The letters of other
+scripts and the emoji come from the fonts of the system: through Fontconfig on Linux, Core Text on
+macOS and the folder of the fonts on Windows. The variable `FOUNDATION_FONTS` names a folder that is
+used before them, so a program can bring its own fonts. On a canvas the browser draws these letters
+with the `font-family` of the canvas.
+
+A text with Arabic or Hebrew goes to the left and starts on the right side, also with numbers and Latin
+words in it. Lines end where Unicode allows it. Thai, Lao, Khmer and Burmese have no spaces between
+words, so a line of them ends at a space, or between two characters when nothing else fits.
+
+`Field` has one line and `TextArea` more of them:
+
+```foundation
+if screen.TextArea("Note", "Write here", 4, &order.Note) { save(order) }
+```
+
+In both, the keyboard and the pointer put the caret and choose text as in the other programs of the
+system: with Shift, by word with Control or Option, to the ends of a line, with two or three clicks, and
+with the clipboard. Control+Z takes back a change and Control+Y does it again. Input methods show what
+they are going to write under the caret.
+
+`KeyPressed` gets the names of the keys that are held first, in this order: `"Control+Shift+z"`,
+`"Alt+Enter"`, `"Shift+ArrowLeft"`. A key that writes a letter gives the letter itself, as `"a"` or
+`"?"`. While somebody writes in a field, these letters are not keys of the program.
 
 ### Components on a canvas
 
@@ -187,8 +210,8 @@ leaves alone when there is one. A page of your own calls `show(canvas, 'program.
 `window.mjs`. The browser needs WebGL 2, and the server has to send the file with the type
 `application/wasm`.
 
-A canvas has no HTML inside, so screen readers and search engines find no text in it, and a phone
-does not open its keyboard. For a web page use the components as HTML, with `ui.Mount`. The canvas is
+A field of the canvas opens the keyboard of a phone, and input methods and the clipboard work in it. A
+canvas has no HTML inside, so screen readers and search engines find no text in it. For a web page use the components as HTML, with `ui.Mount`. The canvas is
 for a program that has to look the same as its window.
 
 ### Your own window
@@ -203,10 +226,15 @@ const frame = session.Arrange(720.0, 640.0, measure)
 for shape in frame.Shapes { paint(shape) }
 ```
 
-`PointerDown`, `PointerMove`, `PointerUp`, `PointerLeave`, `Scroll`, `Write`, `Erase` and
-`PressKey` tell the session what somebody does. `Drag` is for a finger, which is never over a
-component without pressing it. `Follow` finds what is under the pointer after something else has
-come to its place. `Advance` lets time pass, and `Pause` says how long nothing will happen: zero
+`PointerDown`, `PointerExtend`, `PointerMove`, `PointerUp`, `PointerLeave`, `Scroll`, `Write` and
+`KeyDown` tell the session what somebody does. `PointerExtend` is a press with the key Shift. `Drag` is
+for a finger, which is never over a component without pressing it. After a new frame, `Follow` finds
+what is under the pointer and brings the caret in sight, and says whether the frame has to be made
+again.
+
+`Caret` gives the place of the caret, for an input method. `Compose` shows its draft, `Selected` gives
+the text to copy, `Cursor` what the pointer looks like, and `SetActive` says whether the window has the
+keyboard. `Advance` lets time pass, and `Pause` says how long nothing will happen: zero
 while something moves, and -1 when the program waits for somebody.
 
 ### What moves

@@ -625,7 +625,7 @@ fn buildCompilerLibraryIn(
             return 1
         }
         const linked = linkCompilerSharedLibrary(
-            compiler, &target, artifactPath, &objects, &described, control, importLibrary,
+            compiler, sdkRoot, &target, artifactPath, &objects, &described, control, importLibrary,
             msvc, &options)
         if linked != 0 return 1
     } else {
@@ -693,6 +693,7 @@ fn publishCompilerSharedRuntime(
 
 fn linkCompilerFnSharedLibrary(
     compiler String,
+    sdkRoot String,
     &target compilerBuildTarget,
     output String,
     &objects arena<String>,
@@ -729,7 +730,8 @@ fn linkCompilerFnSharedLibrary(
         const name = text.Copy(link)
         options.links.restore(index, $link)
         if !arenaContainsString(&linked, name) {
-            if !compilerAddArgument(&command, "-l" + name) return 1
+            if !compilerAddArgument(
+                &command, compilerLibraryArgument(sdkRoot, &target, name)) return 1
             discard linked.add($name)
         }
         index += 1
@@ -788,7 +790,8 @@ fn buildCompilerFnLibraryIn(
         return 1
     }
     const linked = linkCompilerFnSharedLibrary(
-        compiler, &target, artifactPath, &objects, control, importLibrary, msvc, &options)
+        compiler, build.sdkRoot, &target, artifactPath, &objects, control, importLibrary, msvc,
+        &options)
     if linked != 0 return 1
     if target.sharedRuntime &&
         !publishCompilerSharedRuntime(&build, &target, outputDirectory) {

@@ -14,7 +14,7 @@ const directory = mkdtempSync(join(tmpdir(), 'foundation-ui-'));
 class Element extends EventTarget {
     constructor(tag) {
         super();
-        this.tag = tag;
+        this.tag = this.localName = tag;
         this.attributes = new Map();
         this.childNodes = [];
         this.words = '';
@@ -53,7 +53,8 @@ class Element extends EventTarget {
         const style = [...this.style.properties].map(([name, value]) => name + ':' + value).join(';');
         const attributes = [...this.attributes].concat(style ? [['style', style]] : []).sort(([left], [right]) => left < right ? -1 : 1);
         const open = '<' + this.tag + attributes.map(([name, value]) => ` ${name}="${escaped(value)}"`).join('') + '>';
-        return this.tag === 'input' ? open : open + escaped(this.words) + this.childNodes.map(child => child.html()).join('') + '</' + this.tag + '>';
+        const words = this.tag === 'textarea' ? '\n' + this.value : this.words;
+        return this.tag === 'input' ? open : open + escaped(words) + this.childNodes.map(child => child.html()).join('') + '</' + this.tag + '>';
     }
 }
 
@@ -118,6 +119,17 @@ try {
     send(order, field, 'input');
     assert.ok(labelled(order, 'Hello A'));
     assert.equal(labelled(order, 'Name'), field);
+
+    // A field with more lines keeps its text between its tags, and a key has the names of those held with it.
+    const card = labelled(order, 'Card');
+    assert.equal(card.value, 'one\ntwo');
+    card.value = 'three\nfour';
+    send(order, card, 'input');
+    send(document, card, 'keydown', { key: 'x' });
+    send(document, card, 'keydown', { key: 'x', ctrlKey: true });
+    assert.equal(card.value, 'three\nfour');
+    send(document, card, 'keydown', { key: 'X', ctrlKey: true, shiftKey: true });
+    assert.equal(card.value, '');
 
     // Something that the page puts on an element stays there.
     const buy = labelled(order, 'Buy for $24');

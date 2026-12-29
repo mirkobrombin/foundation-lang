@@ -1,0 +1,120 @@
+package main
+
+import std.array
+import std.format
+import std.fs
+import std.parse
+import std.split
+import std.text
+import std.unicode
+
+// The text of code points in base 16 with a sign after each of them.
+fn textOf(codes [String]) String {
+    var out = text.NewBuilder()
+    for code in codes {
+        const value = parse.U64Base(code, 16) else { panic("no code point: " + code) }
+        const written = out.WriteCodePoint(value) else { panic("no character: " + code) }
+        discard written
+    }
+    const made = out.Finish() else { panic("no text") }
+    made
+}
+
+// Writes the code points of a text again, with a / where something ends and a . elsewhere.
+fn written(value String, ends [u64]) String {
+    var out = ""
+    var at u64 = 0
+    var next usize = 0
+    while at < text.ByteLen(value) {
+        const rune = unicode.At(value, at)
+        const code = format.U64Base(rune.Code, 16)
+        const size = text.ByteLen(code)
+        if size < 4 { out += text.Repeat("0", 4 - size) }
+        out += code
+        at += rune.Width
+        if at < text.ByteLen(value) {
+            const here = next < len(ends) && ends[next] == at
+            out += "/" if here else "."
+        }
+        if next < len(ends) && ends[next] <= at { next += 1 }
+    }
+    out
+}
+
+fn lineOffsets(value String) array.Array<u64> {
+    var ends = array.New<u64>()
+    for end in unicode.LineEnds(value) { ends.Push(end.At) }
+    ends
+}
+
+fn directions(case [String]) void {
+    const codes = split.Split(case[1], ".")
+    const value = textOf(codes)
+    const base unicode.Direction = if case[2] == "2" {.FromText } else {
+        if case[2] == "1" {.RightToLeft } else {.LeftToRight }
+    }
+    const found = unicode.ReadDirections(value, base)
+    const levels = split.Split(case[3], ".")
+    // The place of the code point of every offset.
+    var places = array.Filled<usize>(4096, 0)
+    var at u64 = 0
+    var place usize = 0
+    while at < text.ByteLen(value) {
+        const offset = usize.From(at)
+        places[offset] = place
+        place += 1
+        at += unicode.At(value, at).Width
+    }
+    var order = array.New<String>()
+    for span in found.Line(0, text.ByteLen(value)) {
+        var inside = array.New<String>()
+        at = span.Start
+        while at < span.End {
+            const offset = usize.From(at)
+            const index = places[offset]
+            if levels[index] != "x" {
+                inside.Push(format.Usize(index))
+                const odd = levels[index] == "1" || levels[index] == "3" || levels[index] == "5" ||
+                    levels[index] == "7" || levels[index] == "9"
+                const small = text.ByteLen(levels[index]) == 1
+                if small && odd != span.RightToLeft {
+                    panic("the direction of " + case[1] + " is wrong at " + format.Usize(index))
+                }
+            }
+            at += unicode.At(value, at).Width
+        }
+        var next usize = 0
+        while next < len(inside) {
+            const from = if span.RightToLeft { len(inside) - 1 - next } else { next }
+            order.Push("" + inside[from])
+            next += 1
+        }
+    }
+    const shown = if len(order) == 0 { "-" } else { split.Join(order, ".") }
+    if shown != case[4] {
+        panic("the order of " + case[1] + " from " + case[2] + " is " + shown + " and not " + case[4])
+    }
+}
+
+test "characters, words, lines and directions are those of Unicode" {
+    const all = fs.ReadTextSync("unicode/cases.txt", 67108864) else { panic("no cases") }
+    var seen = 0
+    for line in split.Lines(all) {
+        const case = split.Split(line, " ")
+        if len(case) > 1 {
+            seen += 1
+            if case[0] == "way" { directions(case) } else {
+                const plain = text.Replace(case[1], "/", ".")
+                const value = textOf(split.Split(plain, "."))
+                const ends = if case[0] == "line" { lineOffsets(value) } else {
+                    if case[0] == "word" { unicode.WordEnds(value) } else {
+                        unicode.CharacterEnds(value)
+                    }
+                }
+                const got = written(value, ends)
+                if got != case[1] { panic(case[0] + " " + got + " and not " + case[1]) }
+            }
+        }
+    }
+    expect(seen > 1000)
+}

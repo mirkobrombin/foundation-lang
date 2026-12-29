@@ -2230,6 +2230,8 @@ small public ABI support header. Library compilation does not synthesize an exec
 The manifest directive `native_link <library> [target <platform>]` declares transitive native
 libraries without accepting raw linker flags. Executables and shared builds apply entries active
 for the selected target. Static consumers must apply the same requirements from the emitted PII.
+A library that the SDK holds for the target, in `runtime/native/<processor>-<system>/`, is linked from
+there, and the linker looks for the others.
 
 `foundation/library.h` publishes Foundation library ABI 1. A stable toolchain keeps that ABI
 available so a compatible precompiled library can link with future toolchains on the same platform

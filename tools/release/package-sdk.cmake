@@ -53,6 +53,8 @@ foreach(path IN ITEMS
         "providers/openssl/foundation_openssl_bindings.c"
         "providers/openssl/foundation_openssl_quic.c"
         "providers/sdl"
+        "providers/window/letters/LICENSE-HARFBUZZ.txt"
+        "std/unicode/LICENSE-UNICODE.txt"
         "docs"
         "README.md"
         "CONTRIBUTING.md"
@@ -73,6 +75,14 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     if(NOT native_runtime)
         message(FATAL_ERROR "installed SDK is missing its native runtime")
     endif()
+endif()
+
+file(GLOB window_letters
+    "${staging}/runtime/native/*/libfoundation_letters.a"
+    "${staging}/runtime/native/*/foundation_letters.lib")
+if(NOT window_letters)
+    message(FATAL_ERROR
+        "installed SDK is missing its window letters; set FOUNDATION_BUILD_WINDOW_LETTERS=ON")
 endif()
 
 execute_process(

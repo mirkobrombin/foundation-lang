@@ -327,8 +327,12 @@ export function PageRemove(number, element) {
 export function PageAttribute(number, element, name, value) {
     const target = views[number].elements.get(element);
     if (name === 'style') return setStyle(target, value);
+    if (name === 'value' && target.value !== undefined) {
+        // Writing the same text again would move the caret.
+        if (target.value !== value) target.value = value;
+        if (target.localName === 'textarea') return;
+    }
     target.setAttribute(name, value);
-    if (name === 'value' && target.value !== value) target.value = value;
 }
 
 // Writes one property at a time, so that what a page adds on the same element stays.
@@ -382,6 +386,19 @@ function listenHold(root, act, signal) {
     return release;
 }
 
+// The name of a key as a program knows it, such as "Control+Shift+z" or "Shift+ArrowLeft".
+function keyName(event) {
+    const { ctrlKey: control, altKey: alt, shiftKey: shift, metaKey: meta } = event;
+    let { key } = event;
+    const letter = [...key].length === 1, held = control || alt || meta;
+    // The key AltGr writes letters, and Windows says that it is Control and Alt.
+    if (letter && control && alt && event.getModifierState?.('AltGraph')) return key;
+    // With another alphabet, a shortcut has the letter that is on the same key.
+    if (letter && held) key = key > '~' && /^Key[A-Z]$/.test(event.code) ? event.code.slice(3).toLowerCase() : key.toLowerCase();
+    const names = [['Control', control], ['Alt', alt], ['Shift', shift && (!letter || held)], ['Meta', meta]];
+    return names.filter(([name, on]) => on && name !== key).map(([name]) => name + '+').join('') + key;
+}
+
 // A program can ask for this while it draws, so the pages draw again when it is done.
 let redrawing = false;
 
@@ -419,7 +436,11 @@ export function PageListen(number, handler) {
     }, { signal, passive: true });
     root.addEventListener('input', event => handler(numberOf(event.target), 'input', event.target.value), { signal });
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape' || root.contains(event.target)) handler(numberOf(event.target), 'key', event.key);
+        if (event.isComposing || event.key === undefined) return;
+        const name = keyName(event);
+        // The letters that somebody writes in a field are no shortcuts.
+        if ([...name].length === 1 && /^(input|textarea)$/.test(event.target.localName)) return;
+        if (event.key === 'Escape' || root.contains(event.target)) handler(numberOf(event.target), 'key', name);
     }, { signal });
     window.matchMedia('(prefers-color-scheme: dark)')
         .addEventListener('change', event => handler(0, 'dark', String(event.matches)), { signal });

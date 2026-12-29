@@ -34,6 +34,7 @@ fn styleFor(item node, inTable bool) TextStyle {
         Tab: TextStyle { Weight = 650 }
         MenuItem: TextStyle { Weight = 600 }
         Field: TextStyle { Size = 16.8 }
+        Writing: TextStyle { Size = 16.8 }
         Cell: TextStyle { Size = 16.8 }
         Link: TextStyle { Size = 16.8 if inTable else 16.0 Weight = 650 }
         Bar: TextStyle { Size = 15.2 Weight = 600 }
@@ -79,6 +80,7 @@ fn sideOf(item node) f32 {
         Menu: 4.8
         MenuItem: 16.0
         Field: 14.4
+        Writing: 14.4
         Item: 14.4
         Link: 3.2
         Cell: 4.8
@@ -93,6 +95,7 @@ fn leastHeight(item node) f32 {
         Button: wanted
         Check: wanted if wanted > 0.0 else 44.0
         Field: wanted if wanted > 0.0 else 48.0
+        Writing: larger(wanted, 23.52 * pixels(item.low) + 25.4)
         Option: wanted if wanted > 0.0 else 48.0
         Tab: 46.4
         MenuItem: 44.0
@@ -148,6 +151,7 @@ fn naturalWidth(
         Check: letters + 38.4
         Slider: 129.0
         Field: 200.0
+        Writing: 200.0
         Message: letters + 41.6
         Progress: 0.0
         Row: sum + gaps
@@ -275,8 +279,8 @@ fn textHeight(item node, width f32, measure fn(String, TextStyle) f32) f32 {
     const line = lineHeight(item, style)
     const inside = textRoom(item, width)
     var many f32 = 1.0
-    if item.text != "" && item.role != .Field {
-        many = countOf(len(linesOf(item.text, inside, style, measure)))
+    if item.text != "" && !writable(item.role) {
+        many = countOf(len(linesOf(item.text, inside, style, false, measure)))
     }
     const lines = line * many
     match item.role {
@@ -327,7 +331,7 @@ fn placeWrapped(
     while child != missing() {
         if !floats(nodes[child]) {
             var wanted = naturalWidth(nodes, &areas, child, measure)
-            const whole = nodes[child].role == .Field || nodes[child].role == .Slider ||
+            const whole = writable(nodes[child].role) || nodes[child].role == .Slider ||
                 nodes[child].role == .Check
             if whole || wanted > room { wanted = room }
             if x > left && x + wanted > left + room + 0.01 {

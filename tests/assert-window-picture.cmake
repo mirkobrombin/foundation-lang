@@ -1,14 +1,16 @@
 if(NOT DEFINED COMPILER OR NOT DEFINED ROOT OR NOT DEFINED SOURCE OR NOT DEFINED COMPARE OR
-   NOT DEFINED OUTPUT_DIRECTORY OR NOT DEFINED TARGET OR NOT DEFINED EXECUTABLE_SUFFIX)
+   NOT DEFINED OUTPUT_DIRECTORY OR NOT DEFINED TARGET OR NOT DEFINED EXECUTABLE_SUFFIX OR
+   NOT DEFINED PICTURES)
     message(FATAL_ERROR
         "window picture assertion requires COMPILER, ROOT, SOURCE, COMPARE, OUTPUT_DIRECTORY, "
-        "TARGET, and EXECUTABLE_SUFFIX"
+        "TARGET, EXECUTABLE_SUFFIX, and PICTURES"
     )
 endif()
 
 function(run_checked label)
     execute_process(
-        COMMAND ${CMAKE_COMMAND} -E env "FOUNDATION_SDK_ROOT=${ROOT}" ${ARGN}
+        COMMAND ${CMAKE_COMMAND} -E env "FOUNDATION_SDK_ROOT=${ROOT}"
+            "FOUNDATION_FONTS=${ROOT}/providers/window/tests/fonts" ${ARGN}
         RESULT_VARIABLE status
         OUTPUT_VARIABLE output
         ERROR_VARIABLE error
@@ -30,10 +32,10 @@ file(REMOVE_RECURSE "${OUTPUT_DIRECTORY}")
 file(COPY "${SOURCE}/" DESTINATION "${project}")
 run_checked("resolve" "${COMPILER}" package resolve "${project}" --target "${TARGET}")
 run_checked("build" "${COMPILER}" build "${project}" -o "${program}")
-run_checked("picture" "${program}" "${OUTPUT_DIRECTORY}/expected.png"
-    "${OUTPUT_DIRECTORY}/used.png")
+list(TRANSFORM PICTURES REPLACE "(.+)" "${OUTPUT_DIRECTORY}/\\1.png" OUTPUT_VARIABLE files)
+run_checked("picture" "${program}" ${files})
 if(status EQUAL 0)
-    foreach(picture IN ITEMS expected used)
+    foreach(picture IN LISTS PICTURES)
         run_checked("compare ${picture}" "${COMPARE}" "${SOURCE}/${picture}.png"
             "${OUTPUT_DIRECTORY}/${picture}.png")
     endforeach()

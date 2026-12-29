@@ -28,8 +28,16 @@ struct hand {
     // The look that the colors go on from, and for how long they have done so.
     lookBefore Look
     lookPassed i32
-    // The field that receives the text, or 0.
-    writes i32
+    // The component that the keyboard uses, or 0, and whether a line around it shows that.
+    focus i32
+    ring bool
+    // Whether that component has to come in sight.
+    seeks bool
+    // Whether another window has the keyboard, and whether Tab goes out after the last component.
+    away bool
+    out bool
+    // The caret in a field, and what somebody wrote.
+    pen pen
     // How far down the content is, in pixels.
     down f32
     clocks array.Array<clock>
@@ -47,10 +55,22 @@ fn newHand() hand {
         moving = false
         lookBefore = LightLook()
         lookPassed = flowTime()
-        writes = 0
+        focus = 0
+        ring = false
+        seeks = false
+        away = false
+        out = false
+        pen = newPen()
         down = 0.0
         clocks = array.New<clock>()
     }
+}
+
+// What the pointer looks like: an arrow, a hand on what can be pressed, or the line of a text.
+enum Cursor {
+    Arrow
+    Hand
+    Text
 }
 
 // How long a button with the hold effect has to be pressed.
@@ -60,19 +80,31 @@ fn holdTime() i32 {
 
 methods Session<S> {
     // The pointer goes down at a point of a frame. A slider follows it from now on, and a field
-    // receives the text.
+    // receives the text and puts its caret there.
     fn PointerDown(&self, frame Frame, x f32, y f32) void {
+        self.down(frame, x, y, false)
+    }
+
+    // The same with the key Shift, which chooses the text of a field as far as the point.
+    fn PointerExtend(&self, frame Frame, x f32, y f32) void {
+        self.down(frame, x, y, true)
+    }
+
+    fn down(&self, frame Frame, x f32, y f32, extend bool) void {
         self.hand.pressed = 0
         self.hand.pressedFor = 0
-        self.hand.writes = 0
-        const at = frame.placeAt(x, y) else { return }
+        self.hand.x = x
+        self.hand.y = y
+        const at = frame.placeAt(x, y) else {
+            self.focus(0, false)
+            return
+        }
         const element = frame.Places[at].Element
+        self.focus(element, false)
         self.hand.pressed = element
         self.settle(false)
         if frame.Places[at].slides { self.slide(frame, x) }
-        for item in self.screen.shown {
-            if item.element == element && item.role == .Field { self.hand.writes = element }
-        }
+        if self.hand.pen.field == element { self.penDown(frame, at, x, y, extend) }
     }
 
     // The pointer moves. Returns true when something on the screen follows it or answers it.
@@ -82,14 +114,15 @@ methods Session<S> {
         const moved = self.hand.x != x || self.hand.y != y
         self.hand.x = x
         self.hand.y = y
-        const changed = self.Follow(frame)
-        self.Drag(frame, x) || changed || lit && moved
+        const changed = self.hover(frame)
+        self.Drag(frame, x, y) || changed || lit && moved
     }
 
     // A finger moves, which is never over something without pressing it. Returns true when a slider
-    // follows it.
-    fn Drag(&self, frame Frame, x f32) bool {
+    // or the selection of a field follows it.
+    fn Drag(&self, frame Frame, x f32, y f32) bool {
         if self.hand.pressed == 0 return false
+        if self.hand.pressed == self.hand.pen.field return self.penDrag(frame, x, y)
         self.slide(frame, x)
     }
 
@@ -103,8 +136,36 @@ methods Session<S> {
     }
 
     // Finds what is under the pointer in a new frame, where something else can have come to its
-    // place. Returns true when it is not the same component.
+    // place, and brings the caret and what has the focus in sight. Returns true when the frame has
+    // to be made again.
     fn Follow(&self, frame Frame) bool {
+        const wrote = self.penFollow(frame)
+        const sought = self.seek(frame)
+        self.hover(frame) || wrote || sought
+    }
+
+    // What the pointer looks like where it is.
+    fn Cursor(self) Cursor {
+        const node = self.nodeOf(self.hand.over) else { return .Arrow }
+        .Text if writable(self.screen.shown[node].role) else .Hand
+    }
+
+    // Moves the content so that the component with the focus is in sight.
+    fn seek(&self, frame Frame) bool {
+        if !self.hand.seeks return false
+        self.hand.seeks = false
+        for place in frame.Places {
+            if place.Element == self.hand.focus && place.Active {
+                const below = place.Y + place.Height + 16.0 - frame.Height
+                const above = place.Y - 16.0
+                if above < 0.0 return self.moveContent(frame, above)
+                if below > 0.0 return self.moveContent(frame, smaller(below, above))
+            }
+        }
+        false
+    }
+
+    fn hover(&self, frame Frame) bool {
         const under = frame.At(self.hand.x, self.hand.y) else { 0 }
         const over = under if self.hand.near else 0
         if over == self.hand.over return false
@@ -126,38 +187,29 @@ methods Session<S> {
 
     // Moves the content of a window up by some pixels. Returns false when it is already at its end.
     fn Scroll(&self, frame Frame, pixels f32) bool {
+        if pixels != 0.0 && self.penScroll(frame, pixels) return true
+        self.moveContent(frame, pixels)
+    }
+
+    fn moveContent(&self, frame Frame, pixels f32) bool {
         const most = larger(0.0, frame.Content - frame.Height)
         const before = self.hand.down
         self.hand.down = larger(0.0, smaller(most, before + pixels))
         self.hand.down != before
     }
 
-    // Adds a text to the field that was pressed. Returns false when there is none.
-    fn Write(&self, words String) bool {
-        const now = self.written() else { return false }
-        const element = self.hand.writes
-        discard self.update(event { kind = .Input element = element value = now + words })
-        true
-    }
-
-    // Removes the last letter of the field that was pressed.
-    fn Erase(&self) bool {
-        const now = self.written() else { return false }
-        const size = text.ByteLen(now)
-        if size == 0 return false
-        var end = size - 1
-        // A letter can have more bytes, and all but its first one start with the bits 10.
-        while end > 0 && (byteOf(now, end) & 192) == 128 { end -= 1 }
-        const kept = text.Slice(now, 0, end) else { "" }
-        const element = self.hand.writes
-        discard self.update(event { kind = .Input element = element value = kept })
-        true
-    }
-
     // Lets time pass: timers come to their end, and a button with the hold effect acts when it was
     // pressed long enough. Returns true when something happened.
     fn Advance(&self, milliseconds i32) bool {
         var happened = self.move(milliseconds)
+        if self.hand.pen.since < doubleTime() { self.hand.pen.since += milliseconds }
+        if self.blinks() {
+            const before = self.hand.pen.still
+            self.hand.pen.still = before + milliseconds
+            if before / blinkTime() != self.hand.pen.still / blinkTime() {
+                happened = true
+            }
+        }
         if self.hand.pressed != 0 && self.holds(self.hand.pressed) {
             self.hand.pressedFor += milliseconds
             self.settle(false)
@@ -183,6 +235,9 @@ methods Session<S> {
         // While something moves, the next picture is wanted as soon as the screen can show it.
         if self.hand.moving return 0
         var least i32 = -1
+        if self.blinks() {
+            least = blinkTime() - self.hand.pen.still % blinkTime()
+        }
         for item in self.hand.clocks {
             const left = item.left if item.left > 0 else 0
             if least < 0 || left < least { least = left }
@@ -223,6 +278,11 @@ methods Session<S> {
         false
     }
 
+    fn blinks(self) bool {
+        self.hand.pen.field != 0 && self.hand.moves && !self.hand.away &&
+            self.hand.pen.still < blinksFor()
+    }
+
     fn holds(self, element i32) bool {
         self.effectOf(element) == "hold"
     }
@@ -235,14 +295,6 @@ methods Session<S> {
         if element == 0 return ""
         for item in self.screen.shown { if item.element == element return "" + item.effect }
         ""
-    }
-
-    fn written(self) Option<String> {
-        if self.hand.writes == 0 return .None
-        for item in self.screen.shown {
-            if item.element == self.hand.writes && item.role == .Field return .Some("" + item.value)
-        }
-        .None
     }
 
     // Takes a timer that has come to its end.

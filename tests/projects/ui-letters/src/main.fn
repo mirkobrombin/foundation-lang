@@ -1,0 +1,42 @@
+package ui.letters.example
+
+import foundation.ui
+import foundation.ui.window
+
+struct Texts {
+    Name String
+    Note String
+}
+
+// Texts in scripts that the fonts of the package do not have.
+fn draw(&texts Texts, &screen ui.Screen) void {
+    screen.Title("مرحبا بالعالم")
+    screen.Text("النص العربية يبدأ من اليمين، 123 (abc) ٤٥٦ اكتب هنا السلام عليكم لا إله نُقطَةٌ")
+    screen.Title("こんにちは世界")
+    screen.Text("日本語の文章は、単語の間に空白がありません。「改行」日本語の文章は、単語の間に空白がありません。")
+    screen.Text("नमस्ते दुनिया क्षत्रिय हिन्दी में शब्द। שלום עולם (שָׁלוֹם) สวัสดีชาวโลก น้ำ ผู้ใหญ่")
+    screen.Text("Smile 😀 👍🏽 ❤️ 👨‍👩‍👧‍👦 🇮🇹 🎉 1️⃣ é")
+    if screen.Button("こんにちは 🎉") { texts.Name = "" }
+    discard screen.Field("Name", "اكتب هنا", &texts.Name)
+    discard screen.TextArea("Note", "", 3, &texts.Note)
+}
+
+@target(freestanding)
+extern c fn Page() void as foundation_page {
+    window.Page<Texts>(texts(), draw)
+}
+
+fn texts() Texts {
+    Texts { Name = "" Note = "العربية abc 日本語\nשלום 🎉" }
+}
+
+// Writes a picture of the texts to a file.
+@target(hosted)
+fn main(args [String]) i32 {
+    var session = ui.NewSession<Texts>(texts(), false, draw)
+    window.Picture<Texts>(session, 480, 640, 2, args[0]) else error {
+        print(error.Words)
+        return 77
+    }
+    0
+}

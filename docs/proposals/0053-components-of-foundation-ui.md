@@ -36,7 +36,7 @@ window needs one draw call. The provider does not use Nuklear.
 
 On WebAssembly the same provider has `window.Page`. The program keeps its session in a callback that
 the page calls for every event, and the page draws the list of shapes with WebGL 2. The program
-imports nothing from the page. For this, `std.array`, `std.memory`, `std.format`, `std.parse` and
+imports only the functions of [0054](0054-text-of-every-script.md) from the page. For this, `std.array`, `std.memory`, `std.format`, `std.parse` and
 `foundation.ui` are available for the freestanding target, and `cCallback` works there.
 
 Every public function of `foundation.browser` is now a function with the same name in

@@ -25,6 +25,23 @@ extern c fn nextNative(
     &x f32,
     &y f32
 ) i32 as foundation_window_next
+extern c fn writeNative(
+    handle u64,
+    writes bool,
+    lines bool,
+    x f32,
+    y f32,
+    height f32
+) void as foundation_window_write
+extern c fn cursorNative(handle u64, cursor i32) void as foundation_window_cursor
+@target(hosted)
+extern c fn copyNative(text String) void as foundation_window_copy
+@target(hosted)
+extern c fn pasteNative() String as foundation_window_paste
+@target(freestanding)
+extern c fn valueNative(value String, caret u64, anchor u64) void as foundation_window_value
+@target(freestanding)
+extern c fn usedNative(used bool) void as foundation_window_used
 extern c fn wordsNative(handle u64) String as foundation_window_words
 extern c fn measureNative(
     text String,
@@ -81,6 +98,7 @@ extern c fn textNative(
     lean f32,
     shift f32,
     clip bool,
+    left bool,
     color u32
 ) void as foundation_window_text
 extern c fn showNative(handle u64, color u32, last bool) i32 as foundation_window_show
@@ -119,7 +137,10 @@ struct pane {
 
 // The kinds of event of foundation_window_next: 0 nothing, 1 close, 2 pointer down, 3 pointer moved,
 // 4 pointer up, 5 wheel, 6 text, 7 key, 8 the size changed, 9 the system turned light or dark,
-// 10 the pointer left, 11 a finger moved.
+// 10 the pointer left, 11 a finger moved, 12 pointer down with the key Shift, 13 an input method
+// shows what it is going to write, 14 the window has the keyboard, 15 it has lost it. A page also has
+// 16 another text or selection in the field, with the offsets of the caret and of the other end, and
+// 17 the part of it that an input method still writes.
 
 // Shows a program in a window until somebody closes it, and returns it with its last values
 // in State.
@@ -147,6 +168,7 @@ fn Run<S>(
             const higher = session.Scroll(frame, 0.0)
             if session.Follow(frame) || higher { frame = arrange<S>(pane.handle, session) }
             if !show(pane.handle, frame, session.Paper()) return .Err(failure())
+            tell<S>(pane.handle, session, frame)
             stale = false
         }
         var x f32 = 0.0
@@ -157,10 +179,57 @@ fn Run<S>(
         before = now
         if session.Advance(passed) { stale = true }
         if kind == 1 { open = false } else {
-            if kind != 0 && answer<S>(&session, frame, pane.handle, kind, x, y) { stale = true }
+            if kind != 0 && serve<S>(&session, frame, pane.handle, kind, x, y) { stale = true }
         }
     }
     .Ok($session)
+}
+
+// Tells the system where the text goes and what the pointer looks like.
+fn tell<S>(handle u64, session ui.Session<S>, frame ui.Frame) void {
+    var cursor i32 = 0
+    match session.Cursor() {
+        Arrow: {}
+        Hand: { cursor = 1 }
+        Text: { cursor = 2 }
+    }
+    cursorNative(handle, cursor)
+    match session.Caret(frame) {
+        Some(caret): writeNative(
+            handle,
+            true,
+            session.WritesLines(),
+            caret.X,
+            caret.Y,
+            caret.Height
+        )
+        None: writeNative(handle, false, false, 0.0, 0.0, 0.0)
+    }
+}
+
+// Copies and pastes the text of a field, which a page does on its own. Everything else is the same.
+@target(hosted)
+fn serve<S>(
+    &session ui.Session<S>,
+    frame ui.Frame,
+    handle u64,
+    kind i32,
+    x f32,
+    y f32
+) bool {
+    if kind != 7 || !session.Writes() return answer<S>(&session, frame, handle, kind, x, y)
+    const key = wordsNative(handle)
+    const cuts = key == "Control+x" || key == "Meta+x" || key == "Shift+Delete"
+    if cuts || key == "Control+c" || key == "Meta+c" || key == "Control+Insert" {
+        const chosen = session.Selected()
+        if chosen == "" return false
+        copyNative(chosen)
+        return cuts && session.Erase()
+    }
+    if key == "Control+v" || key == "Meta+v" || key == "Shift+Insert" {
+        return session.Write(pasteNative())
+    }
+    answer<S>(&session, frame, handle, kind, x, y)
 }
 
 // Shows a program on the canvas of a web page, when it is compiled to WebAssembly. The program goes on
@@ -169,6 +238,7 @@ fn Run<S>(
 fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
     var session = ui.NewSession<S>($state, darkNative(), $draw)
     session.SetMotion(!stillNative())
+    session.SetWayOut(true)
     var before = clockNative()
     var first = true
     const step = cCallback<extern c fn(i32, f32, f32, *void) void>(
@@ -180,12 +250,19 @@ fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
             var stale = session.Advance(passed) || first
             first = false
             const frame = arrange<S>(0, session)
-            if kind != 0 && answer<S>(&session, frame, 0, kind, x, y) { stale = true }
+            if kind == 7 {
+                usedNative(session.KeyDown(frame, wordsNative(0)))
+                stale = true
+            } else {
+                if kind != 0 && answer<S>(&session, frame, 0, kind, x, y) { stale = true }
+            }
             if stale {
                 var fresh = arrange<S>(0, session)
                 const higher = session.Scroll(fresh, 0.0)
                 if session.Follow(fresh) || higher { fresh = arrange<S>(0, session) }
                 discard show(0, fresh, session.Paper())
+                tell<S>(0, session, fresh)
+                valueNative(session.Written(), session.CaretOffset(), session.AnchorOffset())
             }
             pauseNative(session.Pause())
         }
@@ -208,16 +285,30 @@ fn answer<S>(
         session.PointerDown(frame, x, y)
         return true
     }
+    if kind == 12 {
+        session.PointerExtend(frame, x, y)
+        return true
+    }
     if kind == 3 return session.PointerMove(frame, x, y)
     if kind == 10 return session.PointerLeave()
-    if kind == 11 return session.Drag(frame, x)
+    if kind == 11 return session.Drag(frame, x, y)
     if kind == 4 return session.PointerUp(frame, x, y)
     if kind == 5 return session.Scroll(frame, y * -48.0)
     if kind == 6 return session.Write(wordsNative(handle))
     if kind == 7 {
-        const key = wordsNative(handle)
-        if key == "Backspace" { discard session.Erase() }
-        session.PressKey(key)
+        discard session.KeyDown(frame, wordsNative(handle))
+    }
+    if kind == 13 {
+        const caret = u64.From(x) else { 0 }
+        return session.Compose(wordsNative(handle), caret)
+    }
+    if kind == 14 || kind == 15 { session.SetActive(kind == 14) }
+    if kind == 16 || kind == 17 {
+        const from = u64.From(x) else { 0 }
+        const to = u64.From(y) else { 0 }
+        if kind == 16 { session.Rewrite(wordsNative(handle), from, to) } else {
+            session.Mark(from, to)
+        }
     }
     if kind == 9 {
         session.SetMotion(!stillNative())
@@ -329,6 +420,7 @@ fn draw(handle u64, frame ui.Frame, scale f32) void {
                 words.Lean,
                 words.Shift,
                 words.Clip,
+                words.RightToLeft,
                 packed(words.Color)
             )
         }

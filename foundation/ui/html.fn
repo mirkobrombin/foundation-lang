@@ -3,6 +3,7 @@ package foundation.ui
 import std.array
 import std.format
 import std.text
+import std.unicode
 
 // An attribute that an element of this kind can have.
 struct mark {
@@ -45,6 +46,7 @@ fn tagOf(role role) String {
         Status: "output"
         Slider: "input"
         Field: "input"
+        Writing: "textarea"
         Choice: "div"
         TabRow: "div"
         Panel: "div"
@@ -82,6 +84,7 @@ fn classOf(role role) String {
         Check: "ui-check"
         Slider: "ui-slider"
         Field: "ui-field"
+        Writing: "ui-field ui-writing"
         Choice: "ui-choice"
         Option: "ui-option"
         TabRow: "ui-tabs"
@@ -138,6 +141,16 @@ fn addFilled(&list array.Array<mark>, name String, value String) void {
     list.Push(mark { name = "" + name value = "" + value there = value != "" })
 }
 
+// The side where the text of a component starts, when some of its letters go to the left.
+fn directionOf(item node) String {
+    const shown = if writable(item.role) && item.value != "" { "" + item.value } else {
+        "" + item.text
+    }
+    if !unicode.GoesLeft(shown) return ""
+    const read = unicode.ReadDirections(shown, .FromText)
+    "rtl" if read.RightToLeft else "ltr"
+}
+
 // The attributes of a component. Two components with the same role always have the same names in
 // the same order.
 fn attributesOf(item node, look Look) array.Array<mark> {
@@ -148,6 +161,7 @@ fn attributesOf(item node, look Look) array.Array<mark> {
     addFilled(&list, "style", styleOf(item, look))
     addFilled(&list, "role", ariaRole(item.role))
     addFilled(&list, "aria-label", item.name)
+    addFilled(&list, "dir", directionOf(item))
     if tagOf(item.role) == "button" {
         add(&list, "type", "button")
     }
@@ -188,6 +202,12 @@ fn attributesOf(item node, look Look) array.Array<mark> {
             add(&list, "aria-invalid", format.Bool(item.wrong))
             add(&list, "value", item.value)
         }
+        Writing: {
+            add(&list, "rows", format.I32(item.low))
+            addFilled(&list, "placeholder", item.text)
+            add(&list, "aria-invalid", format.Bool(item.wrong))
+            add(&list, "value", item.value)
+        }
         _: {}
     }
     list.Push(mark { name = "hidden" value = "" there = item.hidden })
@@ -196,7 +216,7 @@ fn attributesOf(item node, look Look) array.Array<mark> {
 
 // The text inside the element.
 fn textOf(item node) String {
-    if item.role == .Field return ""
+    if writable(item.role) return ""
     "" + item.text
 }
 
@@ -211,11 +231,17 @@ fn writeHtml(nodes [node], look Look, at usize, &out text.Builder) void {
     const tag = tagOf(nodes[at].role)
     discard out.Write("<" + tag)
     const attributes = attributesOf(nodes[at], look)
+    const lines = nodes[at].role == .Writing
     for item in attributes {
-        if item.there { discard out.Write(" " + item.name + "=\"" + escaped(item.value) + "\"") }
+        // The text of a field with more lines is between its tags.
+        if item.there && !(lines && item.name == "value") {
+            discard out.Write(" " + item.name + "=\"" + escaped(item.value) + "\"")
+        }
     }
     discard out.Write(">")
     if tag == "input" return
+    // A page leaves out the first line break of such a field.
+    if lines { discard out.Write("\n" + escaped(nodes[at].value)) }
     discard out.Write(escaped(textOf(nodes[at])))
     var child = nodes[at].first
     while child != missing() {

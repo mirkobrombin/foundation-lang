@@ -4,15 +4,17 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const module = await WebAssembly.compile(await readFile(process.argv[2]));
-assert.deepEqual(WebAssembly.Module.imports(module), [], 'the program needs nothing from the page');
-const page = (await WebAssembly.instantiate(module)).exports;
+assert.deepEqual(WebAssembly.Module.imports(module).map((item) => `${item.module}.${item.name}`).sort(),
+    ['page.draw', 'page.measure'], 'the program needs only the letters of the browser');
+const unasked = () => assert.fail('the fonts of the package have all of these letters');
+const page = (await WebAssembly.instantiate(module, { page: { draw: unasked, measure: unasked } })).exports;
 const [down, move, up, wheel, write, key, theme, leave] = [2, 3, 4, 5, 6, 7, 9, 10];
 const stride = 76;
 let clock = 0;
 
 function tell(kind, x = 0, y = 0, words = '') {
     const bytes = new TextEncoder().encode(words);
-    new Uint8Array(page.memory.buffer, page.text(), bytes.length).set(bytes);
+    if (bytes.length) new Uint8Array(page.memory.buffer, page.text(bytes.length), bytes.length).set(bytes);
     page.tell(kind, x, y, clock, bytes.length);
 }
 
@@ -49,8 +51,11 @@ const ada = shapes();
 click(200, 388);
 tell(write, 0, 0, 'm è');
 assert.notEqual(shapes(), ada);
+assert.equal(page.writes(), 1, 'a field with one line has the keyboard');
+assert.equal(new TextDecoder().decode(new Uint8Array(page.memory.buffer, page.value(), page.valueSize())), 'Adam è');
 for (let i = 0; i < 3; i++) tell(key, 0, 0, 'Backspace');
 click(180, 700);
+assert.equal(page.writes(), 0);
 assert.equal(shapes(), ada, 'writing and erasing gives the same drawing');
 
 tell(down, 204, 264);

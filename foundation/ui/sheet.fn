@@ -1,0 +1,410 @@
+package foundation.ui
+
+import std.array
+import std.text
+import std.unicode
+
+// One line of a text, in offsets of bytes.
+struct line {
+    from u64
+    // The end of what the line shows. The spaces and the line break after it are not in it.
+    to u64
+    // Where the following line begins.
+    next u64
+}
+
+// A text with its lines at a place, for drawing it and for finding a letter in it.
+struct sheet {
+    value String
+    style TextStyle
+    // The height of one line.
+    tall f32
+    x f32
+    y f32
+    width f32
+    lines array.Array<line>
+    // Whether some letters go to the left, and which ones.
+    turns bool
+    ways unicode.Directions
+}
+
+// A place where the caret can be. Late says that it is after the letter before it, which is not
+// always at the same point as before the letter that follows.
+struct stop {
+    offset u64
+    late bool
+    x f32
+}
+
+// Puts a text in lines of a width. Written is for a text that somebody writes: it keeps its spaces,
+// and a word that is wider than the line goes on in the following one.
+fn newSheet(
+    value String,
+    style TextStyle,
+    tall f32,
+    where area,
+    written bool,
+    measure fn(String, TextStyle) f32
+) sheet {
+    const turns = unicode.GoesLeft(value)
+    sheet {
+        value = "" + value
+        style = style
+        tall = tall
+        x = where.x
+        y = where.y
+        width = where.width
+        lines = linesOf(value, where.width, style, written, measure)
+        turns = turns
+        ways = unicode.ReadDirections("" + value if turns else "", .FromText)
+    }
+}
+
+methods sheet {
+    fn size(self) u64 {
+        text.ByteLen(self.value)
+    }
+
+    fn part(self, from u64, to u64) String {
+        partOf(self.value, from, to)
+    }
+
+    // The parts of a line, from the left to the right of the screen.
+    fn spans(self, at usize) array.Array<unicode.Span> {
+        const from = self.lines[at].from
+        const to = self.lines[at].to
+        if self.turns return self.ways.Line(from, to)
+        var one = array.New<unicode.Span>()
+        if from < to { one.Push(unicode.Span { Start = from End = to RightToLeft = false }) }
+        one
+    }
+
+    fn fromRight(self, at usize) bool {
+        self.turns && self.ways.FromRight(self.lines[at].from)
+    }
+
+    fn lineWidth(self, at usize, measure fn(String, TextStyle) f32) f32 {
+        if !self.turns return self.wide(self.lines[at].from, self.lines[at].to, measure)
+        var sum f32 = 0.0
+        for span in self.spans(at) { sum += self.wide(span.Start, span.End, measure) }
+        sum
+    }
+
+    fn wide(self, from u64, to u64, measure fn(String, TextStyle) f32) f32 {
+        if from >= to return 0.0
+        measure(self.part(from, to), self.style)
+    }
+
+    // The left side of a line. Side is 0 where a text begins, 1 in the middle and 2 on the right.
+    fn left(self, at usize, side i32, measure fn(String, TextStyle) f32) f32 {
+        const free = self.width - self.lineWidth(at, measure)
+        if side == 1 return self.x + free / 2.0
+        if side == 2 || self.fromRight(at) return self.x + free
+        self.x
+    }
+
+    // How far the end of a letter is from the first letter of its part. Letters that are joined
+    // have another form when the text ends, and the sign that joins them keeps it.
+    fn along(self, span unicode.Span, offset u64, measure fn(String, TextStyle) f32) f32 {
+        if offset <= span.Start return 0.0
+        if !span.RightToLeft || offset >= span.End return self.wide(span.Start, offset, measure)
+        measure(self.part(span.Start, offset) + unicode.FromCode(0x200D), self.style)
+    }
+
+    // Every place of the caret in a line, from the left to the right.
+    fn stops(self, at usize, measure fn(String, TextStyle) f32) array.Array<stop> {
+        var found = array.New<stop>()
+        var left f32 = 0.0
+        for span in self.spans(at) {
+            const width = self.wide(span.Start, span.End, measure)
+            const ends = unicode.CharacterEnds(self.part(span.Start, span.End))
+            const many = len(ends)
+            var index usize = 0
+            while index <= many {
+                const place = if span.RightToLeft { many - index } else { index }
+                const offset = if place == 0 { span.Start } else { span.Start + ends[place - 1] }
+                const along = self.along(span, offset, measure)
+                found.Push(stop {
+                    offset = offset
+                    late = place == many
+                    x = left + (width - along if span.RightToLeft else along)
+                })
+                index += 1
+            }
+            left += width
+        }
+        if len(found) == 0 { found.Push(stop { offset = self.lines[at].from late = false x = 0.0 }) }
+        found
+    }
+
+    // How far a place of the caret is from the left side of its line.
+    fn caretIn(self, at usize, offset u64, late bool, measure fn(String, TextStyle) f32) f32 {
+        const from = self.lines[at].from
+        const to = self.lines[at].to
+        if !self.turns return self.wide(from, offset if offset < to else to, measure)
+        // The end of a line is after its last letter, and its start before the first one.
+        const after = late && offset > from || offset >= to
+        var left f32 = 0.0
+        for span in self.spans(at) {
+            const width = self.wide(span.Start, span.End, measure)
+            const inside = offset > span.Start && offset <= span.End if after else
+                offset >= span.Start && offset < span.End
+            if inside || after && offset > to && span.End == to {
+                const along = self.along(span, offset, measure)
+                return left + (width - along if span.RightToLeft else along)
+            }
+            left += width
+        }
+        0.0
+    }
+
+    // The line of an offset. A late caret is at the end of a line, and another one at the start of
+    // the following line.
+    fn lineOf(self, offset u64, late bool) usize {
+        var at usize = 0
+        while at + 1 < len(self.lines) {
+            const next = self.lines[at].next
+            if offset < next || late && offset == next && offset <= self.lines[at].to return at
+            at += 1
+        }
+        at
+    }
+
+    // The place of the caret that is the nearest to a point.
+    fn nearestTo(self, x f32, y f32, measure fn(String, TextStyle) f32) stop {
+        var at usize = 0
+        while at + 1 < len(self.lines) && y >= self.y + self.tall * countOf(at + 1) { at += 1 }
+        self.nearestIn(at, x - self.left(at, 0, measure), measure)
+    }
+
+    fn nearestIn(self, at usize, x f32, measure fn(String, TextStyle) f32) stop {
+        if !self.turns return self.nearestPlain(at, x, measure)
+        var best = stop { offset = 0 late = false x = 0.0 }
+        var least f32 = -1.0
+        for one in self.stops(at, measure) {
+            const far = one.x - x if one.x > x else x - one.x
+            if least < 0.0 || far < least {
+                least = far
+                best = one
+            }
+        }
+        best
+    }
+
+    // The same without letters that go to the left, where a few of the places are enough.
+    fn nearestPlain(self, at usize, x f32, measure fn(String, TextStyle) f32) stop {
+        const from = self.lines[at].from
+        const ends = unicode.CharacterEnds(self.part(from, self.lines[at].to))
+        var low usize = 0
+        var high = len(ends)
+        while low < high {
+            const middle = low + (high - low) / 2
+            if self.wide(from, from + ends[middle], measure) <= x { low = middle + 1 } else {
+                high = middle
+            }
+        }
+        // The point is in the letter after the first ones, or behind the last one.
+        const before = if low == 0 { from } else { from + ends[low - 1] }
+        const left = self.wide(from, before, measure)
+        const last = at + 1 < len(self.lines) && self.lines[at].next == self.lines[at].to
+        if low == len(ends) return stop { offset = before late = last x = left }
+        const right = self.wide(from, from + ends[low], measure)
+        if x - left < right - x return stop { offset = before late = false x = left }
+        stop { offset = from + ends[low] late = last && low + 1 == len(ends) x = right }
+    }
+
+    // The areas of a part of the text, for the color behind it.
+    fn areas(self, from u64, to u64, measure fn(String, TextStyle) f32) array.Array<area> {
+        var found = array.New<area>()
+        var at usize = 0
+        while at < len(self.lines) {
+            const start = self.lines[at].from
+            const end = self.lines[at].to
+            const y = self.y + self.tall * countOf(at)
+            if start < to && self.lines[at].next >= from {
+                var left = self.left(at, 0, measure)
+                for span in self.spans(at) {
+                    const width = self.wide(span.Start, span.End, measure)
+                    const first = self.along(span, from, measure)
+                    const last = self.along(span, to if to < span.End else span.End, measure)
+                    if from < span.End && to > span.Start && last > first {
+                        found.Push(area {
+                            x = left + (width - last if span.RightToLeft else first)
+                            y = y
+                            width = last - first
+                            height = self.tall
+                            natural = 0.0
+                        })
+                    }
+                    left += width
+                }
+                // A line break in the part shows as a small area after the line.
+                if to > end && from <= end && self.lines[at].next > end {
+                    found.Push(area { x = left y = y width = 6.0 height = self.tall natural = 0.0 })
+                }
+            }
+            at += 1
+        }
+        found
+    }
+}
+
+fn partOf(value String, from u64, to u64) String {
+    const part = text.Slice(value, from, to) else { "" }
+    part
+}
+
+// Whether a text has a line break of any kind.
+fn breaksLines(value String) bool {
+    var at u64 = 0
+    const size = text.ByteLen(value)
+    while at < size {
+        const code = byteOf(value, at)
+        if code >= 10 && code <= 13 return true
+        // The other line breaks have more bytes, and begin with one of these.
+        if (code == 194 || code == 226) && breakBefore(value, at + (2 if code == 194 else 3)) > 0 {
+            return true
+        }
+        at += 1
+    }
+    false
+}
+
+// The number of bytes of the line break that ends at an offset, or 0.
+fn breakBefore(value String, end u64) u64 {
+    if end == 0 || end > text.ByteLen(value) return 0
+    const last = byteOf(value, end - 1)
+    if last == 10 && end > 1 && byteOf(value, end - 2) == 13 return 2
+    if last >= 10 && last <= 13 return 1
+    if end > 1 && last == 133 && byteOf(value, end - 2) == 194 return 2
+    const wide = end > 2 && (last == 168 || last == 169) && byteOf(value, end - 2) == 128 &&
+        byteOf(value, end - 3) == 226
+    if wide { 3 } else { 0 }
+}
+
+// The end of what a line shows, without its line break and, unless the text keeps them, without
+// the spaces at its end.
+fn shownEnd(value String, from u64, end u64, written bool) u64 {
+    var to = end - breakBefore(value, end)
+    if to < from return from
+    while !written && to > from && byteOf(value, to - 1) == 32 { to -= 1 }
+    to
+}
+
+// The lines of a text in a width. A word that is wider than the width has a line of its own, and
+// goes over its side when nobody writes the text.
+fn linesOf(
+    value String,
+    width f32,
+    style TextStyle,
+    written bool,
+    measure fn(String, TextStyle) f32
+) array.Array<line> {
+    var lines = array.New<line>()
+    const size = text.ByteLen(value)
+    if !breaksLines(value) && measure(value, style) <= width + 0.01 {
+        lines.Push(line { from = 0 to = shownEnd(value, 0, size, written) next = size })
+        return lines
+    }
+    const ends = unicode.LineEnds(value)
+    var from u64 = 0
+    var at usize = 0
+    while at < len(ends) {
+        // The furthest end that fits, first by longer and longer steps and then by halves.
+        var low = at
+        var high = at
+        var step usize = 1
+        var going = fits(value, from, ends[at].At, width, style, measure)
+        const whole = going
+        while going && !ends[low].Must {
+            var next = low + 1
+            while next < low + step && !ends[next].Must { next += 1 }
+            high = next
+            step *= 2
+            going = fits(value, from, ends[next].At, width, style, measure)
+            if going { low = next }
+        }
+        while low + 1 < high {
+            const middle = low + (high - low) / 2
+            if fits(value, from, ends[middle].At, width, style, measure) { low = middle } else {
+                high = middle
+            }
+        }
+        const end = ends[low].At
+        const to = shownEnd(value, from, end, written)
+        const inside = if whole || !written && !joinsWords(value, from, to) { to } else {
+            from + charactersIn(partOf(value, from, to), width, style, measure)
+        }
+        if inside < to {
+            lines.Push(line { from = from to = inside next = inside })
+            from = inside
+        } else {
+            lines.Push(line { from = from to = to next = end })
+            from = end
+            at = low + 1
+        }
+    }
+    if len(lines) == 0 || written && breakBefore(value, size) > 0 {
+        lines.Push(line { from = size to = size next = size })
+    }
+    lines
+}
+
+fn fits(
+    value String,
+    from u64,
+    end u64,
+    width f32,
+    style TextStyle,
+    measure fn(String, TextStyle) f32
+) bool {
+    measure(partOf(value, from, shownEnd(value, from, end, false)), style) <= width + 0.01
+}
+
+// The size of the first characters of a text that fit in a width. There is at least one.
+fn charactersIn(
+    value String,
+    width f32,
+    style TextStyle,
+    measure fn(String, TextStyle) f32
+) u64 {
+    const ends = unicode.CharacterEnds(value)
+    var low usize = 0
+    var high = len(ends)
+    while low + 1 < high {
+        const middle = low + (high - low) / 2
+        if measure(partOf(value, 0, ends[middle]), style) <= width + 0.01 { low = middle } else {
+            high = middle
+        }
+    }
+    if len(ends) == 0 { 0 } else { ends[low] }
+}
+
+// Whether a part of a text has letters of Thai, Lao, Khmer or Burmese, which put no space between
+// words. A line of them can end between any two characters when it has to.
+fn joinsWords(value String, from u64, to u64) bool {
+    var at = from
+    while at < to {
+        const first = byteOf(value, at)
+        if first == 224 || first == 225 {
+            const code = unicode.At(value, at).Code
+            const thai = code >= 0x0E00 && code <= 0x0EFF
+            const burmese = code >= 0x1000 && code <= 0x109F
+            if thai || burmese || code >= 0x1780 && code <= 0x17FF return true
+        }
+        at += 1
+    }
+    false
+}
+
+// The width of the widest part of a text that stays on one line.
+fn widestWord(value String, style TextStyle, measure fn(String, TextStyle) f32) f32 {
+    var most f32 = 0.0
+    var from u64 = 0
+    for end in unicode.LineEnds(value) {
+        const to = shownEnd(value, from, end.At, false)
+        if to > from { most = larger(most, measure(partOf(value, from, to), style)) }
+        from = end.At
+    }
+    most
+}

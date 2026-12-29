@@ -17,6 +17,9 @@ execute_process(
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "the page did not build (${status}):\n${output}${error}")
 endif()
+if(NOT PAGE_TEST)
+    return()
+endif()
 execute_process(
     COMMAND "${NODE}" "${ROOT}/tests/javascript/window-page.mjs" "${WORK}/page/program.wasm"
     RESULT_VARIABLE status

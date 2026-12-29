@@ -1,0 +1,74 @@
+package std.unicode
+
+import std.array
+import std.text
+
+// The code points of a text with what the rules of Unicode say about each of them.
+struct letters {
+    // Where each one starts, and the end of the text after the last one.
+    starts array.Array<u64>
+    codes array.Array<u64>
+    // The bits of the constants that start with line.
+    lines array.Array<u64>
+    // The bits of the constants that start with cluster, word and way.
+    kinds array.Array<u64>
+}
+
+fn digitsAt(table String, offset u64, count u64) u64 {
+    var value u64 = 0
+    var index = offset
+    while index < offset + count {
+        const code = byteAt(table, index)
+        value = (value << 4) | (code - (87 if code >= 97 else 48))
+        index += 1
+    }
+    value
+}
+
+// The number of the kind of a code point.
+fn kindOf(code u64) u64 {
+    const group = digitsAt(propertyGroups(), code / 2048 * 2, 2)
+    const block = digitsAt(propertyMiddle(), (group * 64 + code / 32 % 64) * 3, 3)
+    digitsAt(propertyBlocks(), (block * 32 + code % 32) * 2, 2)
+}
+
+// The place of a kind in an array. There are few kinds, so the number fits on every system.
+fn placeOf(kind u64) usize {
+    const small = u32.From(kind) else { 0 }
+    usize.From(small)
+}
+
+fn readLetters(value String) letters {
+    var read = letters {
+        starts = array.New<u64>()
+        codes = array.New<u64>()
+        lines = array.New<u64>()
+        kinds = array.New<u64>()
+    }
+    // The bits of the kinds that this text has, which are few. No kind has none.
+    const many = placeOf(text.ByteLen(propertyKinds()) / 32)
+    var lines = array.Filled<u64>(many, 0)
+    var kinds = array.Filled<u64>(many, 0)
+    const size = text.ByteLen(value)
+    var at u64 = 0
+    while at < size {
+        const rune = At(value, at)
+        const kind = kindOf(rune.Code)
+        const place = placeOf(kind)
+        if lines[place] == 0 {
+            lines[place] = digitsAt(propertyKinds(), kind * 32, 16)
+            kinds[place] = digitsAt(propertyKinds(), kind * 32 + 16, 16)
+        }
+        read.starts.Push(at)
+        read.codes.Push(rune.Code)
+        read.lines.Push(lines[place])
+        read.kinds.Push(kinds[place])
+        at += rune.Width
+    }
+    read.starts.Push(size)
+    read
+}
+
+fn has(bits u64, wanted u64) bool {
+    (bits & wanted) != 0
+}

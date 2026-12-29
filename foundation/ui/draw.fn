@@ -3,6 +3,20 @@ package foundation.ui
 import std.array
 import std.format
 
+// What the field that somebody writes in shows: its text, the caret, what is chosen, and what an
+// input method still writes.
+struct penView {
+    field i32
+    text String
+    caret u64
+    late bool
+    visible bool
+    from u64
+    to u64
+    markFrom u64
+    markTo u64
+}
+
 // How far a side of 18, 15 and 14 degrees leans for each pixel of height.
 fn leanOf(role role) f32 {
     match role {
@@ -17,8 +31,10 @@ struct painter {
     look Look
     shapes array.Array<Shape>
     places array.Array<Place>
-    // The field that receives the text, or 0.
-    writes i32
+    // The component that shows that the keyboard uses it, or 0.
+    focus i32
+    // What the field that somebody writes in shows.
+    sheet penView
     // The component under the pointer, or 0, and the place of the pointer.
     light i32
     x f32
@@ -60,14 +76,14 @@ methods painter {
     }
 
     fn place(&self, item node, where area) void {
-        const active = tagOf(item.role) == "button" || tagOf(item.role) == "input"
         self.places.Push(Place {
             Element = item.element
             X = where.x
             Y = where.y
             Width = where.width
             Height = where.height
-            Active = active
+            Active = usable(item.role)
+            Covers = false
             slides = item.role == .Slider
             low = item.low
             high = item.high
@@ -87,24 +103,29 @@ methods painter {
         measure fn(String, TextStyle) f32
     ) void {
         if value == "" return
-        const lines = linesOf(value, where.width, style, measure)
-        const tall = line * countOf(len(lines))
+        const sheet = newSheet(value, style, line, where, false, measure)
+        const tall = line * countOf(len(sheet.lines))
         var y = where.y + (where.height - tall) / 2.0
-        for one in lines {
-            const width = measure(one, style)
-            const free = where.width - width
-            const x = where.x + free * pixels(side) / 2.0
-            self.shapes.Push(Shape.Words(Words {
-                X = x
-                Y = y
-                Width = width
-                Height = line
-                Text = "" + one
-                Style = style
-                Color = color
-                Lean = lean
-            }))
+        var at usize = 0
+        while at < len(sheet.lines) {
+            var x = sheet.left(at, side, measure)
+            for span in sheet.spans(at) {
+                const width = sheet.wide(span.Start, span.End, measure)
+                self.shapes.Push(Shape.Words(Words {
+                    X = x
+                    Y = y
+                    Width = width
+                    Height = line
+                    Text = sheet.part(span.Start, span.End)
+                    Style = style
+                    Color = color
+                    Lean = lean
+                    RightToLeft = span.RightToLeft
+                }))
+                x += width
+            }
             y += line
+            at += 1
         }
     }
 }
@@ -139,6 +160,7 @@ fn paintAll(
                 Width = areas[at].width
                 Height = areas[at].height
                 Active = false
+                Covers = true
                 slides = false
                 low = 0
                 high = 0
@@ -184,6 +206,7 @@ fn paintMenu(
         Width = areas[at].width
         Height = areas[at].height
         Active = false
+        Covers = true
         slides = false
         low = 0
         high = 0
@@ -263,6 +286,7 @@ fn paintNode(
             out.words(nodes[at].text, style, line, inner(where, pad, pad), color, 1, 0.0, measure)
         }
         Field: { paintField(&out, nodes[at], where, measure) }
+        Writing: { paintField(&out, nodes[at], where, measure) }
         Message: {
             const shown = nearest(nodes[at].one.value() * 100.0, 100)
             if shown > 0 {
@@ -554,34 +578,86 @@ fn paintField(
     under.y = where.y + where.height - 3.0
     under.height = 3.0
     out.box(plainBox(under, colorIf(item.wrong, Rgb(0xC62828), look.Text)))
-    const empty = item.value == ""
-    const shown = if empty { "" + item.text } else { "" + item.value }
-    const color = colorIf(empty, mixColor(look.Surface, look.Text, 68), look.Text)
+    const writes = item.element == out.sheet.field
+    const value = if writes { "" + out.sheet.text } else { "" + item.value }
+    const empty = value == ""
     const style = styleFor(item, false)
-    var room = inner(where, 14.4, 14.4)
-    room.height = where.height - 3.0
-    const written = textWidth(item.value, style, measure)
-    // The end of a long text is in sight while somebody writes.
-    const writes = item.element == out.writes
-    const shift = sizeIf(writes, larger(0.0, written + 2.0 - room.width), 0.0)
-    if writes {
-        var caret = room
-        caret.x = room.x + written - shift
-        caret.y = room.y + 10.0
-        caret.width = 2.0
-        caret.height = room.height - 20.0
-        out.box(plainBox(caret, look.Accent))
+    const sheet = fieldSheet(item, if empty { "" + item.text } else { "" + value }, where, measure)
+    const room = roomOfField(item, where)
+    const color = colorIf(empty, mixColor(look.Surface, look.Text, 68), look.Text)
+    if writes && !empty {
+        for one in sheet.areas(out.sheet.from, out.sheet.to, measure) {
+            out.box(cutArea(one, item, room, faded(look.Accent, 34)))
+        }
     }
-    // A field has one line, so its text can be wider than it.
-    out.shapes.Push(Shape.Words(Words {
-        X = room.x
-        Y = room.y + (room.height - lineHeight(item, style)) / 2.0
-        Width = room.width
-        Height = lineHeight(item, style)
-        Text = shown
-        Style = style
+    const tall = sheet.tall
+    var at usize = 0
+    while at < len(sheet.lines) {
+        const y = sheet.y + tall * countOf(at) - item.sunk
+        // Only the lines in sight cost something.
+        if y + tall > where.y && y < where.y + where.height {
+            var left = sheet.left(at, 0, measure) - sheet.x
+            for span in sheet.spans(at) {
+                out.shapes.Push(Shape.Words(Words {
+                    X = room.x
+                    Y = y
+                    Width = room.width
+                    Height = tall
+                    Text = sheet.part(span.Start, span.End)
+                    Style = style
+                    Color = color
+                    Shift = item.slid - left
+                    Clip = true
+                    RightToLeft = span.RightToLeft
+                }))
+                left += sheet.wide(span.Start, span.End, measure)
+            }
+        }
+        at += 1
+    }
+    if !writes return
+    if !empty {
+        for one in sheet.areas(out.sheet.markFrom, out.sheet.markTo, measure) {
+            var under = one
+            under.y = one.y + tall - 3.0
+            under.height = 1.5
+            out.box(cutArea(under, item, room, look.Text))
+        }
+    }
+    if out.sheet.visible {
+        var line usize = 0
+        if !empty { line = sheet.lineOf(out.sheet.caret, out.sheet.late) }
+        const along = if empty { sheet.fromRight(0) } else { false }
+        var caret = room
+        caret.x = sheet.left(line, 0, measure) +
+            (sheet.lineWidth(line, measure) if along else 0.0)
+        if !empty { caret.x += sheet.caretIn(line, out.sheet.caret, out.sheet.late, measure) }
+        caret.y = sheet.y + tall * countOf(line)
+        caret.width = 2.0
+        caret.height = tall
+        var box = cutArea(caret, item, room, look.Accent)
+        // The caret at the end of a text that goes to the left is still in the field.
+        box.X = larger(room.x, smaller(box.X, room.x + room.width - 2.0))
+        box.Width = 2.0
+        out.box(box)
+    }
+}
+
+// The part of an area in the text of a field that is in sight.
+fn cutArea(where area, item node, room area, color Color) Box {
+    const left = larger(room.x, where.x - item.slid)
+    const right = smaller(room.x + room.width, where.x - item.slid + where.width)
+    // The first and the last line can show a part of their room above and under the text.
+    const above = sizeIf(item.role == .Writing, 4.0, 0.0)
+    const top = larger(room.y - above, where.y - item.sunk)
+    const bottom = smaller(room.y + room.height + above, where.y - item.sunk + where.height)
+    Box {
+        X = left
+        Y = top
+        Width = right - left
+        Height = bottom - top
         Color = color
-        Shift = shift
-        Clip = true
-    }))
+        Fold = clear()
+        Sheen = clear()
+    }
 }

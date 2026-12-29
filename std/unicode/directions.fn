@@ -1,0 +1,600 @@
+package std.unicode
+
+import std.array
+import std.text
+
+// The side where a text starts.
+enum Direction {
+    // The first letter that has a direction says it, and a text without one starts on the left.
+    FromText
+    LeftToRight
+    RightToLeft
+}
+
+// A part of a line whose letters go the same way.
+struct Span {
+    // The offsets in bytes of its first letter and of what comes after its last one.
+    Start u64
+    End u64
+    RightToLeft bool
+}
+
+// Which way every letter of a text goes, by the Unicode Standard Annex 9.
+struct Directions {
+    // Whether the first paragraph of the text starts on the right.
+    RightToLeft bool
+    starts array.Array<u64>
+    kinds array.Array<u64>
+    // An even level goes to the right and an odd one to the left.
+    levels array.Array<i32>
+    // The level of the paragraph of each code point.
+    bases array.Array<i32>
+
+    // The parts of one line, from the left to the right of the screen. The offsets of the line are
+    // in bytes.
+    fn Line(self, from u64, to u64) array.Array<Span> {
+        var levels = array.New<i32>()
+        const first = self.placeOf(from)
+        const last = self.placeOf(to)
+        var at = first
+        while at < last {
+            levels.Push(self.levels[at])
+            at += 1
+        }
+        // L1: spaces at the end of the line and before a tab go the way of the paragraph.
+        const spaces = wayWS() | wayFSI() | wayLRI() | wayRLI() | wayPDI() | removed()
+        var trailing = true
+        while at > first {
+            at -= 1
+            const kind = self.kinds[at]
+            if has(kind, wayB() | wayS()) { trailing = true }
+            if trailing && has(kind, wayB() | wayS() | spaces) { levels[at - first] = self.bases[at] } else {
+                trailing = false
+            }
+        }
+        var most i32 = 0
+        var least i32 = 1000
+        for level in levels {
+            if level > most { most = level }
+            if level % 2 == 1 && level < least { least = level }
+        }
+        var spans = array.New<Span>()
+        var depths = array.New<i32>()
+        at = 0
+        while at < len(levels) {
+            const start = at
+            const level = levels[at]
+            while at < len(levels) && levels[at] == level { at += 1 }
+            spans.Push(Span {
+                Start = self.starts[first + start]
+                End = self.starts[first + at]
+                RightToLeft = level % 2 == 1
+            })
+            depths.Push(level)
+        }
+        // L2: turns around the parts of every level, from the highest one down.
+        while most >= least {
+            at = 0
+            while at < len(spans) {
+                const start = at
+                while at < len(spans) && depths[at] >= most { at += 1 }
+                turn(&spans, &depths, start, at)
+                at += 1
+            }
+            most -= 1
+        }
+        spans
+    }
+
+    // Whether the paragraph with this offset starts on the right.
+    fn FromRight(self, offset u64) bool {
+        if len(self.bases) == 0 return self.RightToLeft
+        var at = self.placeOf(offset)
+        if at == len(self.bases) { at -= 1 }
+        self.bases[at] == 1
+    }
+
+    // The place of the first code point at an offset or after it.
+    fn placeOf(self, offset u64) usize {
+        var low usize = 0
+        var high = len(self.starts) - 1
+        while low < high {
+            const middle = low + (high - low) / 2
+            if self.starts[middle] < offset { low = middle + 1 } else { high = middle }
+        }
+        low
+    }
+}
+
+fn turn(&spans array.Array<Span>, &depths array.Array<i32>, from usize, to usize) void {
+    if to < from + 2 return
+    var low = from
+    var high = to - 1
+    while low < high {
+        const span = spans[low]
+        const depth = depths[low]
+        spans[low] = spans[high]
+        depths[low] = depths[high]
+        spans[high] = span
+        depths[high] = depth
+        low += 1
+        high -= 1
+    }
+}
+
+// The formatting characters that take no part in the order (X9).
+fn removed() u64 {
+    wayRLE() | wayLRE() | wayRLO() | wayLRO() | wayPDF() | wayBN()
+}
+
+// Finds which way every letter of a text goes. A text with more paragraphs has a side for each of
+// them, unless the base says one for all.
+fn ReadDirections(value String, base Direction) Directions {
+    const read = readLetters(value)
+    const many = len(read.codes)
+    var found = Directions {
+        RightToLeft = false
+        starts = array.New<u64>()
+        kinds = array.New<u64>()
+        levels = array.Filled<i32>(many, 0)
+        bases = array.New<i32>()
+    }
+    for start in read.starts { found.starts.Push(start) }
+    for kind in read.kinds { found.kinds.Push(kind) }
+    var from usize = 0
+    var any = false
+    while from < many {
+        var to = from
+        while to < many && !has(read.kinds[to], wayB()) { to += 1 }
+        if to < many { to += 1 }
+        const level = match base {
+            LeftToRight: 0
+            RightToLeft: 1
+            FromText: levelOf(read.kinds, from, to)
+        }
+        if from == 0 { found.RightToLeft = level == 1 }
+        while len(found.bases) < to { found.bases.Push(level) }
+        if level == 1 || crosses(read.kinds, from, to) {
+            var work = newParagraph(read, from, to, level)
+            work.explicit()
+            work.sequences()
+            var at usize = from
+            while at < to {
+                found.levels[at] = work.levels[at - from]
+                at += 1
+            }
+        }
+        any = true
+        from = to
+    }
+    if !any && base == .RightToLeft { found.RightToLeft = true }
+    found
+}
+
+// Whether a text has letters that go to the left. The lines of a text without any are in the order
+// of its letters.
+fn GoesLeft(value String) bool {
+    const turning = wayR() | wayAL() | wayAN() | wayRLE() | wayRLO() | wayRLI()
+    const size = text.ByteLen(value)
+    var at u64 = 0
+    while at < size {
+        const rune = At(value, at)
+        // The letters before the Hebrew ones all go to the right.
+        if rune.Code >= 1424 {
+            const kind = kindOf(rune.Code)
+            if has(digitsAt(propertyKinds(), kind * 32 + 16, 16), turning) return true
+        }
+        at += rune.Width
+    }
+    false
+}
+
+// Whether something in a paragraph can make a letter go to the left. Most texts have nothing.
+fn crosses(kinds [u64], from usize, to usize) bool {
+    const turning = wayR() | wayAL() | wayAN() | wayRLE() | wayRLO() | wayRLI() | wayLRE() | wayLRO() | wayLRI() |
+        wayFSI()
+    var at = from
+    while at < to {
+        if has(kinds[at], turning) return true
+        at += 1
+    }
+    false
+}
+
+// P2 and P3: the level that the first strong letter gives, without looking into isolates.
+fn levelOf(kinds [u64], from usize, to usize) i32 {
+    var inside i32 = 0
+    var at = from
+    while at < to {
+        const kind = kinds[at]
+        if has(kind, wayLRI() | wayRLI() | wayFSI()) { inside += 1 }
+        if has(kind, wayPDI()) && inside > 0 { inside -= 1 }
+        if inside == 0 {
+            if has(kind, wayL()) return 0
+            if has(kind, wayR() | wayAL()) return 1
+        }
+        at += 1
+    }
+    0
+}
+
+struct status {
+    level i32
+    // The direction that replaces that of the letters, or 0.
+    forced u64
+    isolate bool
+}
+
+struct paragraph {
+    base i32
+    codes array.Array<u64>
+    // What the letters are at first, and what the rules make of them.
+    first array.Array<u64>
+    ways array.Array<u64>
+    levels array.Array<i32>
+    // For what opens an isolate the place of what closes it, and the other way around. The number of
+    // letters stands for none.
+    pairs array.Array<usize>
+
+    // X1 to X8.
+    fn explicit(&self) void {
+        var stack = array.New<status>()
+        stack.Push(status { level = self.base forced = 0 isolate = false })
+        var tooManyIsolates i32 = 0
+        var tooManyEmbeddings i32 = 0
+        var isolates i32 = 0
+        var at usize = 0
+        while at < len(self.ways) {
+            var kind = self.first[at]
+            const now = stack[len(stack) - 1]
+            if has(kind, wayFSI()) {
+                const end = self.pairs[at]
+                kind = if levelOf(self.first, at + 1, end) == 1 { wayRLI() } else { wayLRI() }
+            }
+            const embedding = has(kind, wayRLE() | wayLRE() | wayRLO() | wayLRO())
+            const isolate = has(kind, wayRLI() | wayLRI())
+            if embedding || isolate {
+                self.levels[at] = now.level
+                if isolate && now.forced != 0 { self.ways[at] = now.forced }
+                const left = has(kind, wayRLE() | wayRLO() | wayRLI())
+                var level = now.level + 1
+                if (level % 2 == 1) != left { level += 1 }
+                if level <= 125 && tooManyIsolates == 0 && tooManyEmbeddings == 0 {
+                    var forced u64 = 0
+                    if has(kind, wayRLO()) { forced = wayR() }
+                    if has(kind, wayLRO()) { forced = wayL() }
+                    stack.Push(status { level = level forced = forced isolate = isolate })
+                    if isolate { isolates += 1 }
+                } else {
+                    if isolate { tooManyIsolates += 1 } else {
+                        if tooManyIsolates == 0 { tooManyEmbeddings += 1 }
+                    }
+                }
+            } else { if has(kind, wayPDI()) {
+                if tooManyIsolates > 0 { tooManyIsolates -= 1 } else { if isolates > 0 {
+                    tooManyEmbeddings = 0
+                    while !stack[len(stack) - 1].isolate { discard stack.Pop() }
+                    discard stack.Pop()
+                    isolates -= 1
+                } }
+                const outside = stack[len(stack) - 1]
+                self.levels[at] = outside.level
+                if outside.forced != 0 { self.ways[at] = outside.forced }
+            } else { if has(kind, wayPDF()) {
+                self.levels[at] = now.level
+                if tooManyIsolates == 0 {
+                    if tooManyEmbeddings > 0 { tooManyEmbeddings -= 1 } else {
+                        if !now.isolate && len(stack) > 1 { discard stack.Pop() }
+                    }
+                }
+            } else {
+                self.levels[at] = self.base if has(kind, wayB()) else now.level
+                if now.forced != 0 && !has(kind, wayBN() | wayB()) { self.ways[at] = now.forced }
+            } } }
+            at += 1
+        }
+    }
+
+    // X10: takes the letters of one level that follow each other, over what is isolated between
+    // them, and applies the other rules to them.
+    fn sequences(&self) void {
+        const many = len(self.ways)
+        // The letters that count, and where the ones of the same level end.
+        var kept = array.New<usize>()
+        var at usize = 0
+        while at < many {
+            if !has(self.first[at], removed()) { kept.Push(at) }
+            at += 1
+        }
+        var places = array.Filled<usize>(many + 1, 0)
+        at = 0
+        while at < len(kept) {
+            places[kept[at]] = at
+            at += 1
+        }
+        at = 0
+        while at < len(kept) {
+            const start = at
+            const level = self.levels[kept[start]]
+            at += 1
+            while at < len(kept) && self.levels[kept[at]] == level { at += 1 }
+            const opens = kept[start]
+            if has(self.first[opens], wayPDI()) && self.pairs[opens] != many {
+                continue
+            }
+            var run = array.New<usize>()
+            var from = start
+            var going = true
+            while going {
+                var end = from
+                while end < len(kept) && self.levels[kept[end]] == level {
+                    run.Push(kept[end])
+                    end += 1
+                }
+                const last = run[len(run) - 1]
+                const more = has(self.first[last], wayLRI() | wayRLI() | wayFSI()) && self.pairs[last] != many
+                if more { from = places[self.pairs[last]] } else {
+                    going = false
+                    from = end
+                }
+            }
+            const before = if start == 0 { self.base } else { self.levels[kept[start - 1]] }
+            const last = run[len(run) - 1]
+            var after = self.base
+            if !has(self.first[last], wayLRI() | wayRLI() | wayFSI()) && from < len(kept) {
+                after = self.levels[kept[from]]
+            }
+            const starts = wayOf(if before > level { before } else { level })
+            const ends = wayOf(if after > level { after } else { level })
+            self.weak(run, starts)
+            self.brackets(run, starts, wayOf(level))
+            self.neutral(run, starts, ends, wayOf(level))
+        }
+        // I1 and I2. What was taken out goes with what is before it.
+        at = 0
+        while at < many {
+            const way = self.ways[at]
+            const level = self.levels[at]
+            if !has(self.first[at], removed() | wayB()) {
+                if level % 2 == 0 {
+                    if has(way, wayR()) { self.levels[at] = level + 1 }
+                    if has(way, wayAN() | wayEN()) { self.levels[at] = level + 2 }
+                } else { if has(way, wayL() | wayEN() | wayAN()) { self.levels[at] = level + 1 } }
+            }
+            at += 1
+        }
+        at = 0
+        while at < many {
+            if has(self.first[at], removed()) {
+                self.levels[at] = if at == 0 { self.base } else { self.levels[at - 1] }
+            }
+            at += 1
+        }
+    }
+
+    // W1 to W7.
+    fn weak(&self, run [usize], starts u64) void {
+        var before = starts
+        var strong = starts
+        for place in run {
+            const kind = self.ways[place]
+            if has(kind, wayNSM()) {
+                const isolate = has(before, wayLRI() | wayRLI() | wayFSI() | wayPDI())
+                self.ways[place] = wayON() if isolate else before
+            }
+            const now = self.ways[place]
+            if has(now, wayL() | wayR() | wayAL()) { strong = now }
+            if has(now, wayEN()) && strong == wayAL() { self.ways[place] = wayAN() }
+            before = self.ways[place]
+            if has(self.first[place], wayLRI() | wayRLI() | wayFSI() | wayPDI()) && !has(before, wayL() | wayR()) {
+                before = self.first[place]
+            }
+        }
+        var at usize = 0
+        while at < len(run) {
+            const kind = self.ways[run[at]]
+            if has(kind, wayAL()) { self.ways[run[at]] = wayR() }
+            if at > 0 && at + 1 < len(run) && has(kind, wayES() | wayCS()) {
+                const left = self.ways[run[at - 1]]
+                const right = self.ways[run[at + 1]]
+                if left == wayEN() && right == wayEN() { self.ways[run[at]] = wayEN() }
+                if kind == wayCS() && left == wayAN() && right == wayAN() { self.ways[run[at]] = wayAN() }
+            }
+            at += 1
+        }
+        at = 0
+        while at < len(run) {
+            if self.ways[run[at]] == wayET() {
+                const start = at
+                while at < len(run) && self.ways[run[at]] == wayET() { at += 1 }
+                const number = start > 0 && self.ways[run[start - 1]] == wayEN() ||
+                    at < len(run) && self.ways[run[at]] == wayEN()
+                var one = start
+                while number && one < at {
+                    self.ways[run[one]] = wayEN()
+                    one += 1
+                }
+            } else { at += 1 }
+        }
+        strong = starts
+        for place in run {
+            const kind = self.ways[place]
+            if has(kind, wayES() | wayET() | wayCS()) { self.ways[place] = wayON() }
+            if has(kind, wayL() | wayR()) { strong = kind }
+            if kind == wayEN() && strong == wayL() { self.ways[place] = wayL() }
+        }
+    }
+
+    // N0: both brackets of a pair go the same way.
+    fn brackets(&self, run [usize], starts u64, along u64) void {
+        var opened = array.New<bracket>()
+        var pairs = array.New<bracket>()
+        var at usize = 0
+        while at < len(run) && len(opened) <= 63 {
+            if self.ways[run[at]] == wayON() {
+                const found = bracketOf(self.codes[run[at]])
+                if found.other != 0 && !found.closes {
+                    if len(opened) == 63 { break }
+                    opened.Push(bracket { other = found.other closes = false from = at to = at })
+                }
+                if found.closes {
+                    var depth = len(opened)
+                    while depth > 0 {
+                        depth -= 1
+                        if opened[depth].other == found.other {
+                            pairs.Push(bracket {
+                                other = found.other
+                                closes = true
+                                from = opened[depth].from
+                                to = at
+                            })
+                            while len(opened) > depth { discard opened.Pop() }
+                            depth = 0
+                        }
+                    }
+                }
+            }
+            at += 1
+        }
+        // The pairs count in the order of their opening brackets.
+        at = 0
+        while at < len(run) && len(pairs) > 0 {
+            for pair in pairs {
+                if pair.from == at { self.bracketPair(run, pair.from, pair.to, starts, along) }
+            }
+            at += 1
+        }
+    }
+
+    fn bracketPair(&self, run [usize], from usize, to usize, starts u64, along u64) void {
+        var other = false
+        var same = false
+        var at = from + 1
+        while at < to {
+            const way = strongOf(self.ways[run[at]])
+            if way == along { same = true } else { if way != 0 { other = true } }
+            at += 1
+        }
+        if !same && !other return
+        var way = along
+        if !same {
+            var before = starts
+            at = from
+            while at > 0 {
+                at -= 1
+                const strong = strongOf(self.ways[run[at]])
+                if strong != 0 {
+                    before = strong
+                    at = 0
+                }
+            }
+            if before != along { way = before }
+        }
+        self.setBracket(run, from, way)
+        self.setBracket(run, to, way)
+    }
+
+    // A bracket, and the marks on it.
+    fn setBracket(&self, run [usize], from usize, way u64) void {
+        self.ways[run[from]] = way
+        var at = from + 1
+        while at < len(run) && has(self.first[run[at]], wayNSM()) {
+            self.ways[run[at]] = way
+            at += 1
+        }
+    }
+
+    // N1 and N2: signs and spaces go with the letters around them.
+    fn neutral(&self, run [usize], starts u64, ends u64, along u64) void {
+        const free = wayB() | wayS() | wayWS() | wayON() | wayFSI() | wayLRI() | wayRLI() | wayPDI()
+        var before = starts
+        var at usize = 0
+        while at < len(run) {
+            const kind = self.ways[run[at]]
+            if has(kind, free) {
+                const start = at
+                while at < len(run) && has(self.ways[run[at]], free) { at += 1 }
+                var after = ends
+                if at < len(run) { after = strongOf(self.ways[run[at]]) }
+                var one = start
+                while one < at {
+                    self.ways[run[one]] = before if before == after else along
+                    one += 1
+                }
+            } else {
+                before = strongOf(kind)
+                at += 1
+            }
+        }
+    }
+}
+
+struct bracket {
+    // The opening bracket of the pair, or 0 for what is no bracket.
+    other u64
+    closes bool
+    from usize
+    to usize
+}
+
+fn wayOf(level i32) u64 {
+    if level % 2 == 1 { wayR() } else { wayL() }
+}
+
+// Numbers count as letters that go to the left.
+fn strongOf(way u64) u64 {
+    if way == wayL() return wayL()
+    if has(way, wayR() | wayEN() | wayAN()) return wayR()
+    0
+}
+
+fn bracketOf(code u64) bracket {
+    var low u64 = 0
+    var high u64 = 128
+    while low < high && code < 65536 {
+        const middle = low + (high - low) / 2
+        const found = digitsAt(bracketPairs(), middle * 9, 4)
+        if found == code {
+            const closes = digitsAt(bracketPairs(), middle * 9 + 8, 1) == 1
+            return bracket {
+                other = digitsAt(bracketPairs(), middle * 9 + 4, 4)
+                closes = closes
+                from = 0
+                to = 0
+            }
+        }
+        if found < code { low = middle + 1 } else { high = middle }
+    }
+    bracket { other = 0 closes = false from = 0 to = 0 }
+}
+
+fn newParagraph(read letters, from usize, to usize, base i32) paragraph {
+    const many = to - from
+    var work = paragraph {
+        base = base
+        codes = array.New<u64>()
+        first = array.New<u64>()
+        ways = array.New<u64>()
+        levels = array.Filled<i32>(many, base)
+        pairs = array.Filled<usize>(many, many)
+    }
+    const ways = wayL() | wayR() | wayAL() | wayEN() | wayES() | wayET() | wayAN() | wayCS() | wayNSM() | wayBN() | wayB() |
+        wayS() | wayWS() | wayON() | wayFSI() | wayLRI() | wayRLI() | wayPDI() | removed()
+    var opened = array.New<usize>()
+    var at usize = 0
+    while at < many {
+        const kind = read.kinds[from + at] & ways
+        work.codes.Push(read.codes[from + at])
+        work.first.Push(kind)
+        work.ways.Push(kind)
+        if has(kind, wayLRI() | wayRLI() | wayFSI()) { opened.Push(at) }
+        if has(kind, wayPDI()) && len(opened) > 0 {
+            const open = opened[len(opened) - 1]
+            discard opened.Pop()
+            work.pairs[open] = at
+            work.pairs[at] = open
+        }
+        at += 1
+    }
+    work
+}

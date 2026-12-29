@@ -49,7 +49,7 @@ struct Session<S> {
         const element = self.find(name) else { return .None }
         for item in self.screen.shown {
             if item.element == element {
-                if item.role == .Field || item.role == .Slider || item.role == .Progress {
+                if writable(item.role) || item.role == .Slider || item.role == .Progress {
                     return .Some("" + item.value)
                 }
                 return .Some(format.Bool(item.on))
@@ -67,7 +67,7 @@ struct Session<S> {
     }
 
     // Puts the components in a window of this size. The measure function gives the width of a text.
-    fn Arrange(self, width f32, height f32, measure fn(String, TextStyle) f32) Frame {
+    fn Arrange(self, width f32, height f32, $measure fn(String, TextStyle) f32) Frame {
         var areas = array.New<area>()
         for item in self.screen.shown {
             discard item
@@ -81,7 +81,8 @@ struct Session<S> {
             look = self.look()
             shapes = array.New<Shape>()
             places = array.New<Place>()
-            writes = self.hand.writes
+            focus = self.hand.focus if self.hand.ring else 0
+            sheet = self.shownField()
             light = self.hand.over
             x = self.hand.x
             y = self.hand.y
@@ -89,7 +90,41 @@ struct Session<S> {
         paintAll(&out, self.screen.shown, areas, measure)
         const shapes = replace out.shapes with array.New<Shape>()
         const places = replace out.places with array.New<Place>()
-        Frame { Width = width Height = height Content = content Shapes = shapes Places = places }
+        Frame {
+            Width = width
+            Height = height
+            Content = content
+            Shapes = shapes
+            Places = places
+            measure = measure
+        }
+    }
+
+    // What the field that somebody writes in has to show.
+    fn shownField(self) penView {
+        var shown = penView {
+            field = self.hand.pen.field
+            text = ""
+            caret = self.shownCaret()
+            late = self.hand.pen.late
+            visible = !self.hand.away && (!self.blinks() ||
+                self.hand.pen.still / blinkTime() % 2 == 0)
+            from = 0
+            to = 0
+            markFrom = self.hand.pen.markFrom
+            markTo = self.hand.pen.markTo
+        }
+        const node = self.nodeOf(self.hand.pen.field) else { return shown }
+        shown.text = self.fieldText(node)
+        const part = self.chosen()
+        if self.hand.pen.draft == "" {
+            shown.from = part.Start
+            shown.to = part.End
+        } else {
+            shown.markFrom = part.Start
+            shown.markTo = part.Start + text.ByteLen(self.hand.pen.draft)
+        }
+        shown
     }
 
     // Presses what is at a point of a frame, as a click does. A slider goes to that point. Returns

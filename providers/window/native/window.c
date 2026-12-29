@@ -19,6 +19,10 @@ enum window_event {
     WINDOW_THEME = 9,
     WINDOW_LEAVE = 10,
     WINDOW_DRAG = 11,
+    WINDOW_EXTEND = 12,
+    WINDOW_COMPOSE = 13,
+    WINDOW_ACTIVE = 14,
+    WINDOW_AWAY = 15,
 };
 
 typedef struct window {
@@ -32,7 +36,13 @@ typedef struct window {
     SDL_GPUTransferBuffer* moving;
     Uint32 room;
     paint paint;
-    char text[64];
+    /* The text, the key or the draft of the last event. */
+    char* text;
+    /* Whether a field receives the text, and where its caret is. */
+    bool writes, lines;
+    SDL_Rect caret;
+    SDL_Cursor* cursors[3];
+    int32_t cursor;
 } window;
 
 static window* window_from(uint64_t handle) {
@@ -55,7 +65,11 @@ static void window_free(window* self) {
     }
     if (self->window != NULL)
         SDL_DestroyWindow(self->window);
+    for (size_t at = 0; at < SDL_arraysize(self->cursors); at += 1)
+        if (self->cursors[at] != NULL)
+            SDL_DestroyCursor(self->cursors[at]);
     paint_close(&self->paint);
+    SDL_free(self->text);
     SDL_free(self);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
@@ -203,7 +217,6 @@ static bool window_prepare(window* self, const char* title, int width, int heigh
         if (self->window == NULL || !SDL_ClaimWindowForGPUDevice(self->device, self->window))
             return false;
         self->format = SDL_GetGPUSwapchainTextureFormat(self->device, self->window);
-        SDL_StartTextInput(self->window);
     }
     self->pipeline = window_pipeline(self->device, self->format);
     self->letters = SDL_CreateGPUTexture(self->device, &(SDL_GPUTextureCreateInfo){
@@ -279,9 +292,11 @@ void foundation_window_size(uint64_t handle, int32_t* width, int32_t* height) {
     *height = high;
 }
 
-/* The names that a page gives to the keys. */
+/* The names that a page gives to the keys that write nothing. */
 static const char* window_key(SDL_Keycode key) {
     switch (key) {
+    case SDLK_KP_BACKSPACE:
+        return "Backspace";
     case SDLK_RETURN:
     case SDLK_KP_ENTER:
         return "Enter";
@@ -309,16 +324,81 @@ static const char* window_key(SDL_Keycode key) {
         return "PageUp";
     case SDLK_PAGEDOWN:
         return "PageDown";
+    case SDLK_KP_TAB:
+    case SDLK_LEFT_TAB:
+        return "Tab";
+    case SDLK_LCTRL:
+    case SDLK_RCTRL:
+        return "Control";
+    case SDLK_LSHIFT:
+    case SDLK_RSHIFT:
+        return "Shift";
+    case SDLK_LALT:
+    case SDLK_RALT:
+        return "Alt";
+    case SDLK_LGUI:
+    case SDLK_RGUI:
+        return "Meta";
     default:
         return SDL_GetKeyName(key);
     }
+}
+
+/* A key of the numbers does what is written on it when they are off. */
+static SDL_Keycode window_pad_key(SDL_Keycode key, SDL_Keymod held) {
+    static const SDL_Keycode places[] = {SDLK_END,   SDLK_DOWN, SDLK_PAGEDOWN, SDLK_LEFT, SDLK_CLEAR,
+                                         SDLK_RIGHT, SDLK_HOME, SDLK_UP,       SDLK_PAGEUP};
+    if ((held & SDL_KMOD_NUM) != 0)
+        return key;
+    if (key >= SDLK_KP_1 && key <= SDLK_KP_9)
+        return places[key - SDLK_KP_1];
+    if (key == SDLK_KP_PERIOD)
+        return SDLK_DELETE;
+    return key;
+}
+
+/* Writes a key as "a", "Enter", "Control+z" or "Shift+ArrowLeft". A key that writes a letter gives
+   that letter, so it has the name Shift only together with another one. */
+static void window_name_key(window* self, const SDL_KeyboardEvent* event) {
+    const SDL_Keycode key = window_pad_key(event->key, event->mod);
+    const bool control = (event->mod & SDL_KMOD_CTRL) != 0;
+    const bool alt = (event->mod & SDL_KMOD_LALT) != 0;
+    const bool meta = (event->mod & SDL_KMOD_GUI) != 0;
+    const bool letter = key == event->key && key >= SDLK_SPACE && key != SDLK_DELETE &&
+                        (key & (SDLK_SCANCODE_MASK | SDLK_EXTENDED_MASK)) == 0;
+    const bool held = control || alt || meta;
+    const char* name = window_key(key);
+    char one[8] = {0};
+    if (letter) {
+        SDL_Keycode code = held ? key : SDL_GetKeyFromScancode(event->scancode, event->mod, false);
+        if (code < SDLK_SPACE || (code & (SDLK_SCANCODE_MASK | SDLK_EXTENDED_MASK)) != 0)
+            code = key;
+        *SDL_UCS4ToUTF8(code, one) = 0;
+        name = one;
+    }
+    const bool shift = (event->mod & SDL_KMOD_SHIFT) != 0 && (!letter || held) &&
+                       SDL_strcmp(name, "Shift") != 0;
+    SDL_asprintf(&self->text, "%s%s%s%s%s",
+                 control && SDL_strcmp(name, "Control") != 0 ? "Control+" : "",
+                 alt && SDL_strcmp(name, "Alt") != 0 ? "Alt+" : "", shift ? "Shift+" : "",
+                 meta && SDL_strcmp(name, "Meta") != 0 ? "Meta+" : "", name);
+}
+
+/* The caret in the draft of an input method, which counts letters and not bytes. */
+static float window_draft_caret(const SDL_TextEditingEvent* event) {
+    const char* at = event->text;
+    int left = event->start < 0 ? 0x7fffffff : event->start + SDL_max(event->length, 0);
+    while (left > 0 && SDL_StepUTF8(&at, NULL) != 0)
+        left -= 1;
+    return (float)(at - event->text);
 }
 
 /* Waits for something to happen, at most for some milliseconds, or for ever below zero. */
 int32_t foundation_window_next(uint64_t handle, int32_t milliseconds, float* x, float* y) {
     window* self = window_from(handle);
     SDL_Event event;
-    self->text[0] = 0;
+    SDL_free(self->text);
+    self->text = NULL;
     if (!SDL_WaitEventTimeout(&event, milliseconds))
         return WINDOW_NOTHING;
     switch (event.type) {
@@ -331,7 +411,9 @@ int32_t foundation_window_next(uint64_t handle, int32_t milliseconds, float* x, 
             return WINDOW_NOTHING;
         *x = event.button.x;
         *y = event.button.y;
-        return event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? WINDOW_DOWN : WINDOW_UP;
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_UP)
+            return WINDOW_UP;
+        return (SDL_GetModState() & SDL_KMOD_SHIFT) != 0 ? WINDOW_EXTEND : WINDOW_DOWN;
     case SDL_EVENT_MOUSE_MOTION:
         *x = event.motion.x;
         *y = event.motion.y;
@@ -343,11 +425,19 @@ int32_t foundation_window_next(uint64_t handle, int32_t milliseconds, float* x, 
         *y = event.wheel.y;
         return WINDOW_WHEEL;
     case SDL_EVENT_TEXT_INPUT:
-        SDL_strlcpy(self->text, event.text.text, sizeof self->text);
+        self->text = SDL_strdup(event.text.text);
         return WINDOW_TEXT;
+    case SDL_EVENT_TEXT_EDITING:
+        self->text = SDL_strdup(event.edit.text);
+        *x = window_draft_caret(&event.edit);
+        return WINDOW_COMPOSE;
     case SDL_EVENT_KEY_DOWN:
-        SDL_strlcpy(self->text, window_key(event.key.key), sizeof self->text);
+        window_name_key(self, &event.key);
         return WINDOW_KEY;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        return WINDOW_ACTIVE;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        return WINDOW_AWAY;
     case SDL_EVENT_SYSTEM_THEME_CHANGED:
         return WINDOW_THEME;
     case SDL_EVENT_WINDOW_RESIZED:
@@ -360,11 +450,64 @@ int32_t foundation_window_next(uint64_t handle, int32_t milliseconds, float* x, 
     }
 }
 
+static fdn_string window_string(const char* text) {
+    const char* words = text == NULL ? "" : text;
+    return foundation_runtime_string_copy(&(fdn_string){words, SDL_strlen(words), 0});
+}
+
 /* The text or the name of the key of the last event. */
 fdn_string foundation_window_words(uint64_t handle) {
+    return window_string(window_from(handle)->text);
+}
+
+/* Says whether a field receives the text, whether it has more lines, and where its caret is. The
+   windows of an input method and the keyboard of a phone come next to it. */
+void foundation_window_write(uint64_t handle, bool writes, bool lines, float x, float y,
+                             float height) {
     window* self = window_from(handle);
-    return foundation_runtime_string_copy(
-        &(fdn_string){self->text, SDL_strlen(self->text), 0});
+    const SDL_Rect caret = {(int)x, (int)y, 2, (int)height};
+    if (writes && (!self->writes || SDL_memcmp(&caret, &self->caret, sizeof caret) != 0))
+        SDL_SetTextInputArea(self->window, &caret, 0);
+    self->caret = caret;
+    if (writes == self->writes && (!writes || lines == self->lines))
+        return;
+    self->writes = writes;
+    self->lines = lines;
+    SDL_StopTextInput(self->window);
+    if (!writes)
+        return;
+    const SDL_PropertiesID wishes = SDL_CreateProperties();
+    SDL_SetBooleanProperty(wishes, SDL_PROP_TEXTINPUT_MULTILINE_BOOLEAN, lines);
+    SDL_StartTextInputWithProperties(self->window, wishes);
+    SDL_DestroyProperties(wishes);
+}
+
+/* The arrow is 0, the hand 1 and the line of a text 2. */
+void foundation_window_cursor(uint64_t handle, int32_t cursor) {
+    static const SDL_SystemCursor names[] = {SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER,
+                                             SDL_SYSTEM_CURSOR_TEXT};
+    window* self = window_from(handle);
+    if (cursor == self->cursor || cursor < 0 || cursor > 2)
+        return;
+    self->cursor = cursor;
+    if (self->cursors[cursor] == NULL)
+        self->cursors[cursor] = SDL_CreateSystemCursor(names[cursor]);
+    if (self->cursors[cursor] != NULL)
+        SDL_SetCursor(self->cursors[cursor]);
+}
+
+void foundation_window_copy(const fdn_string* text) {
+    char* words = SDL_strndup(text->data, text->length);
+    if (words != NULL)
+        SDL_SetClipboardText(words);
+    SDL_free(words);
+}
+
+fdn_string foundation_window_paste(void) {
+    char* words = SDL_GetClipboardText();
+    const fdn_string copy = window_string(words);
+    SDL_free(words);
+    return copy;
 }
 
 float foundation_window_measure(const fdn_string* text, float size, int32_t weight, bool mono,
@@ -397,10 +540,10 @@ void foundation_window_quad(uint64_t handle, float x1, float y1, float x2, float
 
 void foundation_window_text(uint64_t handle, const fdn_string* text, float x, float y, float width,
                             float height, float size, int32_t weight, bool mono, float spacing,
-                            float lean, float shift, bool clip, uint32_t color) {
+                            float lean, float shift, bool clip, bool left, uint32_t color) {
     const paint_text style = {.x = x, .y = y, .width = width, .height = height, .size = size,
                               .spacing = spacing, .lean = lean, .shift = shift, .weight = weight,
-                              .mono = mono, .clip = clip};
+                              .mono = mono, .clip = clip, .right_to_left = left};
     paint_words(&window_from(handle)->paint, &style, text->data, text->length, color);
 }
 

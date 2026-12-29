@@ -478,6 +478,7 @@ if(FOUNDATION_LLVM_LINK AND FOUNDATION_RUNTIME_BITCODE_TRIPLE_RESULT EQUAL 0 AND
 endif()
 
 include(cmake/NativeRuntime.cmake)
+include(cmake/WindowLetters.cmake)
 if(MSVC)
     set(FOUNDATION_SELFHOST_C_COMPILER "${FOUNDATION_SELFHOST_CLANG}")
 else()
@@ -1017,7 +1018,7 @@ install(FILES
         providers/openssl/README.md
         DESTINATION providers/openssl)
 install(DIRECTORY providers/sdl/ DESTINATION providers/sdl)
-install(DIRECTORY providers/window/ DESTINATION providers/window)
+install(DIRECTORY providers/window/ DESTINATION providers/window PATTERN "tests" EXCLUDE)
 install(DIRECTORY skills/foundation/ DESTINATION skills/foundation)
 install(DIRECTORY docs/ DESTINATION docs FILES_MATCHING PATTERN "*.md")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mcp-assets/reference.txt"
@@ -1509,22 +1510,33 @@ if(BUILD_TESTING)
         )
         add_executable(foundation_window_picture_test providers/window/tests/picture_test.c)
         target_link_libraries(foundation_window_picture_test PRIVATE SDL3::SDL3)
-        add_test(
-            NAME providers.window.picture
-            COMMAND ${CMAKE_COMMAND}
-                -DCOMPILER=$<TARGET_FILE:foundationc>
-                -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/ui-window
-                -DCOMPARE=$<TARGET_FILE:foundation_window_picture_test>
-                -DOUTPUT_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/tests/ui-window
-                -DTARGET=${FOUNDATION_SELFHOST_TARGET}
-                -DEXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-picture.cmake
-        )
-        set_tests_properties(providers.window.picture PROPERTIES
-            TIMEOUT 180
-            SKIP_REGULAR_EXPRESSION "SKIPPED:"
-        )
+        # The second project has texts that the fonts of the package cannot write.
+        foreach(project IN ITEMS ui-window ui-letters)
+            if(project STREQUAL "ui-window")
+                set(test providers.window.picture)
+                set(pictures expected used)
+            else()
+                set(test providers.window.letters)
+                set(pictures expected)
+            endif()
+            add_test(
+                NAME ${test}
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/${project}
+                    -DCOMPARE=$<TARGET_FILE:foundation_window_picture_test>
+                    -DOUTPUT_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/tests/${project}
+                    -DTARGET=${FOUNDATION_SELFHOST_TARGET}
+                    -DEXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
+                    "-DPICTURES=${pictures}"
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-picture.cmake
+            )
+            set_tests_properties(${test} PROPERTIES
+                TIMEOUT 180
+                SKIP_REGULAR_EXPRESSION "SKIPPED:"
+            )
+        endforeach()
     endif()
     if(TARGET foundation_wamr_provider)
         target_compile_definitions(foundation_wamr_provider PRIVATE FOUNDATION_WAMR_TESTING=1)
@@ -5983,45 +5995,59 @@ if(BUILD_TESTING)
         find_program(FOUNDATION_NODE_EXECUTABLE NAMES node node.exe)
         if(NOT WIN32 AND FOUNDATION_NODE_EXECUTABLE AND FOUNDATION_WASM_CLANG AND
            FOUNDATION_WASM_LINKER AND "WebAssembly" IN_LIST LLVM_TARGETS_TO_BUILD)
-            add_test(
-                NAME providers.window.page
-                COMMAND ${CMAKE_COMMAND}
-                    -DCOMPILER=$<TARGET_FILE:foundationc>
-                    -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
-                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/ui-window
-                    -DCLANG=${FOUNDATION_WASM_CLANG}
-                    -DLINKER=${FOUNDATION_WASM_LINKER}
-                    -DNODE=${FOUNDATION_NODE_EXECUTABLE}
-                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tests/window-page
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-page.cmake
-            )
-            set_tests_properties(providers.window.page PROPERTIES
-                TIMEOUT 180
-                FIXTURES_SETUP foundation_window_page
-            )
             find_program(FOUNDATION_CHROMIUM
                 NAMES google-chrome google-chrome-stable chromium chromium-browser "Google Chrome"
                 PATHS "/Applications/Google Chrome.app/Contents/MacOS"
             )
-            if(FOUNDATION_CHROMIUM AND TARGET foundation_window_picture_test)
+            foreach(project IN ITEMS ui-window ui-letters)
+                if(project STREQUAL "ui-window")
+                    set(test providers.window.page)
+                    set(name window-page)
+                    set(more "-DPICTURES=expected\\;used")
+                else()
+                    set(test providers.window.page-letters)
+                    set(name letters-page)
+                    # The browser rounds the edges of its letters in its own way.
+                    set(more -DPICTURES=expected -DBLOCK=6)
+                endif()
                 add_test(
-                    NAME providers.window.page-picture
+                    NAME ${test}
                     COMMAND ${CMAKE_COMMAND}
+                        -DCOMPILER=$<TARGET_FILE:foundationc>
                         -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
-                        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/ui-window
+                        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/${project}
+                        -DCLANG=${FOUNDATION_WASM_CLANG}
+                        -DLINKER=${FOUNDATION_WASM_LINKER}
                         -DNODE=${FOUNDATION_NODE_EXECUTABLE}
-                        "-DBROWSER=${FOUNDATION_CHROMIUM}"
-                        -DCOMPARE=$<TARGET_FILE:foundation_window_picture_test>
-                        -DPAGE=${CMAKE_CURRENT_BINARY_DIR}/tests/window-page/page
-                        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tests/window-page-picture
-                        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-page-picture.cmake
+                        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tests/${name}
+                        -DPAGE_TEST=$<STREQUAL:${project},ui-window>
+                        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-page.cmake
                 )
-                set_tests_properties(providers.window.page-picture PROPERTIES
+                set_tests_properties(${test} PROPERTIES
                     TIMEOUT 180
-                    FIXTURES_REQUIRED foundation_window_page
-                    SKIP_REGULAR_EXPRESSION "SKIPPED:"
+                    FIXTURES_SETUP foundation_${name}
                 )
-            endif()
+                if(FOUNDATION_CHROMIUM AND TARGET foundation_window_picture_test)
+                    add_test(
+                        NAME ${test}-picture
+                        COMMAND ${CMAKE_COMMAND}
+                            -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+                            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/${project}
+                            -DNODE=${FOUNDATION_NODE_EXECUTABLE}
+                            "-DBROWSER=${FOUNDATION_CHROMIUM}"
+                            -DCOMPARE=$<TARGET_FILE:foundation_window_picture_test>
+                            -DPAGE=${CMAKE_CURRENT_BINARY_DIR}/tests/${name}/page
+                            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tests/${name}-picture
+                            ${more}
+                            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-page-picture.cmake
+                    )
+                    set_tests_properties(${test}-picture PROPERTIES
+                        TIMEOUT 180
+                        FIXTURES_REQUIRED foundation_${name}
+                        SKIP_REGULAR_EXPRESSION "SKIPPED:"
+                    )
+                endif()
+            endforeach()
         endif()
         set(FOUNDATION_FREESTANDING_MODES deterministic cli-reject cpu-reject)
         # The Arm and RISC-V builds need a Clang with those targets, not just the configured one.
@@ -8321,6 +8347,14 @@ if(BUILD_TESTING)
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-motion.fn
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-motion.out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
+        NAME foundation.ui.writing
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-writing.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-writing.out
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
     add_test(

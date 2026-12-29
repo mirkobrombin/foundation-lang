@@ -1,0 +1,202 @@
+package std.unicode
+
+import std.array
+
+// A place where a line of a text can end.
+struct LineEnd {
+    // The offset in bytes of what comes on the next line.
+    At u64
+    // Whether the line has to end there, as after a line break or at the end of the text.
+    Must bool
+}
+
+// Finds where a text can go on a new line, in every script, by the Unicode Standard Annex 14. The
+// last place is the end of the text. Thai, Lao, Khmer and Burmese put no space between words, and
+// finding them needs a dictionary: they get no place inside a run of letters.
+fn LineEnds(value String) array.Array<LineEnd> {
+    const units = readUnits(readLetters(value))
+    var ends = array.New<LineEnd>()
+    const many = len(units.bits)
+    var at usize = 1
+    while at < many {
+        const must = has(units.bits[at - 1], lineBK() | lineLF() | lineNL()) ||
+            has(units.bits[at - 1], lineCR()) && !has(units.bits[at], lineLF())
+        if must || !units.keeps(at) { ends.Push(LineEnd { At = units.starts[at] Must = must }) }
+        at += 1
+    }
+    if many > 0 { ends.Push(LineEnd { At = units.starts[many] Must = true }) }
+    ends
+}
+
+// The code points of a text, each with the marks that belong to it.
+struct units {
+    starts array.Array<u64>
+    bits array.Array<u64>
+    // Whether the last code point of a unit is a zero width joiner.
+    joined array.Array<bool>
+
+    fn at(self, place usize) u64 {
+        if place < len(self.bits) { self.bits[place] } else { 0 }
+    }
+
+    // The place before the spaces that end just before this one. Without anything it is the number
+    // of units.
+    fn beforeSpaces(self, place usize) usize {
+        var at = place
+        while at > 0 && has(self.bits[at - 1], lineSP()) { at -= 1 }
+        if at == 0 return len(self.bits)
+        at - 1
+    }
+
+    // Whether the unit at a place starts the text or comes after one of these.
+    fn opens(self, place usize, wanted u64) bool {
+        place == 0 || has(self.bits[place - 1], wanted)
+    }
+
+    // Whether the units that end before a place are a number, with points and commas in it.
+    fn number(self, place usize) bool {
+        var at = place
+        while at > 0 && has(self.bits[at - 1], lineSY() | lineIS()) { at -= 1 }
+        at > 0 && has(self.bits[at - 1], lineNU())
+    }
+
+    // Says whether the line goes on between a unit and the one before it.
+    fn keeps(self, at usize) bool {
+        const left = self.bits[at - 1]
+        const right = self.bits[at]
+        const ends = lineBK() | lineCR() | lineLF() | lineNL()
+        // LB5 to LB8a
+        if has(right, ends | lineSP() | lineZW()) return true
+        const before = self.at(self.beforeSpaces(at))
+        if has(before, lineZW()) return false
+        if self.joined[at - 1] return true
+        // LB11 to LB13
+        if has(left | right, lineWJ()) || has(left, lineGL()) return true
+        if has(right, lineGL()) && !has(left, lineSP() | lineBA() | lineHY() | lineHH()) return true
+        if has(right, lineCL() | lineCP() | lineEX() | lineSY()) return true
+        // LB14 to LB17
+        if has(before, lineOP()) return true
+        if has(before, lineQU()) && has(before, lineInitial()) {
+            const quote = self.beforeSpaces(at)
+            if self.opens(quote, ends | lineOP() | lineQU() | lineGL() | lineSP() | lineZW()) return true
+        }
+        if has(right, lineQU()) && has(right, lineFinal()) {
+            const closed = ends | lineSP() | lineGL() | lineWJ() | lineCL() | lineQU() | lineCP() | lineEX() |
+                lineIS() | lineSY() | lineZW()
+            if at + 1 == len(self.bits) || has(self.bits[at + 1], closed) return true
+        }
+        if has(left, lineSP()) && has(right, lineIS()) && has(self.at(at + 1), lineNU()) return false
+        if has(right, lineIS()) return true
+        if has(before, lineCL() | lineCP()) && has(right, lineNS()) return true
+        if has(before, lineB2()) && has(right, lineB2()) return true
+        // LB18
+        if has(left, lineSP()) return false
+        self.keepsLetters(at, left, right)
+    }
+
+    // The rules from LB19, where there is no space before the place.
+    fn keepsLetters(self, at usize, left u64, right u64) bool {
+        const ends = lineBK() | lineCR() | lineLF() | lineNL()
+        const older = if at > 1 { self.bits[at - 2] } else { 0 }
+        const next = self.at(at + 1)
+        if has(right, lineQU()) {
+            if !has(right, lineInitial()) || !has(left, lineWide()) return true
+            if next == 0 || !has(next, lineWide()) return true
+        }
+        if has(left, lineQU()) {
+            if !has(left, lineFinal()) || !has(right, lineWide()) return true
+            if at == 1 || !has(older, lineWide()) return true
+        }
+        if has(left | right, lineCB()) {
+            return false
+        }
+        const letter = lineAL() | lineHL()
+        if has(left, lineHY() | lineHH()) && has(right, letter) &&
+            self.opens(at - 1, ends | lineSP() | lineZW() | lineCB() | lineGL()) return true
+        if has(right, lineBA() | lineHH() | lineHY() | lineNS()) || has(left, lineBB()) return true
+        if has(older, lineHL()) && has(left, lineHY() | lineHH()) && !has(right, lineHL()) return true
+        if has(left, lineSY()) && has(right, lineHL()) return true
+        if has(right, lineIN()) return true
+        // LB23 to LB25
+        const big = lineID() | lineEB() | lineEM()
+        if has(left, letter) && has(right, lineNU()) || has(left, lineNU()) && has(right, letter) {
+            return true
+        }
+        if has(left, linePR()) && has(right, big) || has(left, big) && has(right, linePO()) return true
+        const sign = linePR() | linePO()
+        if has(left, sign) && has(right, letter) || has(left, letter) && has(right, sign) {
+            return true
+        }
+        if self.keepsNumber(at, left, right, next) return true
+        // LB26 to LB28a
+        const syllable = lineJL() | lineJV() | lineJT() | lineH2() | lineH3()
+        if has(left, lineJL()) && has(right, lineJL() | lineJV() | lineH2() | lineH3()) return true
+        if has(left, lineJV() | lineH2()) && has(right, lineJV() | lineJT()) return true
+        if has(left, lineJT() | lineH3()) && has(right, lineJT()) return true
+        if has(left, syllable) && has(right, linePO()) || has(left, linePR()) && has(right, syllable) {
+            return true
+        }
+        if has(left, letter) && has(right, letter) return true
+        const base = lineAK() | lineAS() | lineCircle()
+        if has(left, lineAP()) && has(right, base) return true
+        if has(left, base) && has(right, lineVF() | lineVI()) return true
+        if has(older, base) && has(left, lineVI()) && has(right, lineAK() | lineCircle()) return true
+        if has(left, base) && has(right, base) && has(next, lineVF()) return true
+        // LB29 to LB30b
+        if has(left, lineIS()) && has(right, letter) return true
+        if has(left, letter | lineNU()) && has(right, lineOP()) && !has(right, lineWide()) return true
+        if has(left, lineCP()) && !has(left, lineWide()) && has(right, letter | lineNU()) return true
+        if has(left, lineRI()) && has(right, lineRI()) return self.regions(at) % 2 == 1
+        has(right, lineEM()) && has(left, lineEB() | linePictures())
+    }
+
+    // LB25: what belongs to a number.
+    fn keepsNumber(self, at usize, left u64, right u64, next u64) bool {
+        const sign = linePR() | linePO()
+        if has(right, sign) {
+            if has(left, lineCL() | lineCP()) && self.number(at - 1) return true
+            if self.number(at) return true
+        }
+        if has(left, sign) && has(right, lineOP()) {
+            if has(next, lineNU()) || has(next, lineIS()) && has(self.at(at + 2), lineNU()) return true
+        }
+        has(right, lineNU()) && (has(left, sign | lineHY() | lineIS()) || self.number(at))
+    }
+
+    // How many regional indicators end before a place.
+    fn regions(self, place usize) u64 {
+        var count u64 = 0
+        var at = place
+        while at > 0 && has(self.bits[at - 1], lineRI()) {
+            count += 1
+            at -= 1
+        }
+        count
+    }
+}
+
+// LB9 and LB10: a mark goes with what it is on, and one alone counts as a letter.
+fn readUnits(read letters) units {
+    var out = units {
+        starts = array.New<u64>()
+        bits = array.New<u64>()
+        joined = array.New<bool>()
+    }
+    const alone = lineBK() | lineCR() | lineLF() | lineNL() | lineSP() | lineZW()
+    var at usize = 0
+    while at < len(read.codes) {
+        const bits = read.lines[at]
+        const last = len(out.bits)
+        const mark = has(bits, lineCM() | lineZWJ())
+        if mark && last > 0 && !has(out.bits[last - 1], alone) {
+            out.joined[last - 1] = has(bits, lineZWJ())
+        } else {
+            out.starts.Push(read.starts[at])
+            out.bits.Push(lineAL() if mark else bits)
+            out.joined.Push(has(bits, lineZWJ()))
+        }
+        at += 1
+    }
+    out.starts.Push(read.starts[len(read.codes)])
+    out
+}

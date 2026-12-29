@@ -69,6 +69,7 @@ struct Order {
     wrapped bool
     done bool
     name String
+    card String
     volume i32
     period usize
 }
@@ -86,6 +87,8 @@ fn drawOrder(&order Order, &screen ui.Screen) void {
     discard screen.Choice("Period", ["Day", "Week"], &order.period)
     discard screen.Field("Name", "Your name", &order.name)
     if order.name != "" { screen.Note("Hello " + order.name) }
+    discard screen.TextArea("Card", "Some words", 3, &order.card)
+    if screen.KeyPressed("Control+Shift+x") { order.card = "" }
     const total = order.many * 12 + (3 if order.wrapped else 0)
     if screen.Add(Buy(total, .Loud if order.done else .Calm)) {
         order.done = true
@@ -96,7 +99,7 @@ fn drawOrder(&order Order, &screen ui.Screen) void {
 }
 
 fn newOrder() Order {
-    Order { many = 1 wrapped = false done = false name = "" volume = 60 period = 1 }
+    Order { many = 1 wrapped = false done = false name = "" card = "one\ntwo" volume = 60 period = 1 }
 }
 
 fn newItems() Items {

@@ -1,0 +1,122 @@
+package std.unicode
+
+import std.array
+
+// Finds where each character ends that a reader takes for one, as a letter with its accents, a
+// syllable or an emoji made of more code points. The offsets are in bytes, and the last one is the
+// length of the text.
+fn CharacterEnds(value String) array.Array<u64> {
+    const read = readLetters(value)
+    var ends = array.New<u64>()
+    const many = len(read.codes)
+    // How many regional indicators come just before, whether an emoji with its extensions does, and
+    // how much of a conjunct: 1 after its consonant and 2 after its linker too.
+    var regions u64 = 0
+    var picture = false
+    var conjunct i32 = 0
+    var at usize = 0
+    while at < many {
+        const kind = read.kinds[at]
+        if at > 0 {
+            const before = read.kinds[at - 1]
+            const joined = joins(before, kind, regions, picture, conjunct)
+            if !joined { ends.Push(read.starts[at]) }
+        }
+        regions = if has(kind, clusterRegionalIndicator()) { regions + 1 } else { 0 }
+        if has(kind, clusterPicture()) { picture = true } else {
+            if !has(kind, clusterExtend() | clusterZWJ()) { picture = false }
+        }
+        if has(kind, clusterConsonant()) { conjunct = 1 } else {
+            if conjunct > 0 && has(kind, clusterLinker()) { conjunct = 2 } else {
+                if !has(kind, clusterJoiner()) { conjunct = 0 }
+            }
+        }
+        at += 1
+    }
+    if many > 0 { ends.Push(read.starts[many]) }
+    ends
+}
+
+// Says whether two code points are in the same character, by the rules GB3 to GB13 of the Unicode
+// Standard Annex 29.
+fn joins(before u64, after u64, regions u64, picture bool, conjunct i32) bool {
+    if has(before, clusterCR()) return has(after, clusterLF())
+    const control = clusterControl() | clusterCR() | clusterLF()
+    if has(before, control) || has(after, control) return false
+    if has(before, clusterL()) && has(after, clusterL() | clusterV() | clusterLV() | clusterLVT()) return true
+    if has(before, clusterLV() | clusterV()) && has(after, clusterV() | clusterT()) return true
+    if has(before, clusterLVT() | clusterT()) && has(after, clusterT()) return true
+    if has(after, clusterExtend() | clusterZWJ() | clusterSpacingMark()) return true
+    if has(before, clusterPrepend()) return true
+    if conjunct == 2 && has(after, clusterConsonant()) return true
+    if picture && has(before, clusterZWJ()) && has(after, clusterPicture()) return true
+    has(after, clusterRegionalIndicator()) && regions % 2 == 1
+}
+
+// Finds where each word, space or sign ends, as a double click selects them. The offsets are in
+// bytes, and the last one is the length of the text.
+fn WordEnds(value String) array.Array<u64> {
+    const read = readLetters(value)
+    var ends = array.New<u64>()
+    const many = len(read.codes)
+    const skipped = wordExtend() | wordFormat() | wordZWJ()
+    const breaks = wordNewline() | wordCR() | wordLF()
+    // The two code points before, without those that the rule WB4 skips.
+    var last u64 = 0
+    var older u64 = 0
+    var regions u64 = 0
+    var at usize = 0
+    while at < many {
+        const kind = read.kinds[at]
+        var before u64 = 0
+        if at > 0 { before = read.kinds[at - 1] }
+        const skip = at > 0 && has(kind, skipped) && !has(before, breaks)
+        if at > 0 && !skip {
+            var next = at + 1
+            while next < many && has(read.kinds[next], skipped) { next += 1 }
+            var after u64 = 0
+            if next < many { after = read.kinds[next] }
+            if !wordJoins(before, last, older, kind, after, regions) { ends.Push(read.starts[at]) }
+        }
+        if !skip {
+            regions = if has(kind, wordRegionalIndicator()) { regions + 1 } else { 0 }
+            older = last
+            last = kind
+        }
+        at += 1
+    }
+    if many > 0 { ends.Push(read.starts[many]) }
+    ends
+}
+
+// Says whether there is no end of a word between two code points, by the rules WB3 to WB16 of the
+// Unicode Standard Annex 29.
+fn wordJoins(before u64, last u64, older u64, kind u64, after u64, regions u64) bool {
+    const letter = wordALetter() | wordHebrewLetter()
+    const breaks = wordNewline() | wordCR() | wordLF()
+    if has(before, wordCR()) return has(kind, wordLF())
+    if has(before, breaks) || has(kind, breaks) return false
+    if has(before, wordZWJ()) && has(kind, clusterPicture()) return true
+    if has(before, wordWSegSpace()) && has(kind, wordWSegSpace()) return true
+    if has(last, letter) && has(kind, letter) return true
+    const middle = wordMidLetter() | wordMidNumLet() | wordSingleQuote()
+    if has(last, letter) && has(kind, middle) && has(after, letter) return true
+    if has(older, letter) && has(last, middle) && has(kind, letter) return true
+    if has(last, wordHebrewLetter()) && has(kind, wordSingleQuote()) return true
+    if has(last, wordHebrewLetter()) && has(kind, wordDoubleQuote()) && has(after, wordHebrewLetter()) {
+        return true
+    }
+    if has(older, wordHebrewLetter()) && has(last, wordDoubleQuote()) && has(kind, wordHebrewLetter()) {
+        return true
+    }
+    if has(last, letter | wordNumeric()) && has(kind, wordNumeric()) return true
+    if has(last, wordNumeric()) && has(kind, letter) return true
+    const point = wordMidNum() | wordMidNumLet() | wordSingleQuote()
+    if has(older, wordNumeric()) && has(last, point) && has(kind, wordNumeric()) return true
+    if has(last, wordNumeric()) && has(kind, point) && has(after, wordNumeric()) return true
+    if has(last, wordKatakana()) && has(kind, wordKatakana()) return true
+    const plain = letter | wordNumeric() | wordKatakana() | wordExtendNumLet()
+    if has(last, plain) && has(kind, wordExtendNumLet()) return true
+    if has(last, wordExtendNumLet()) && has(kind, letter | wordNumeric() | wordKatakana()) return true
+    has(kind, wordRegionalIndicator()) && regions % 2 == 1
+}

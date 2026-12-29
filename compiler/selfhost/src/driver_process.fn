@@ -481,6 +481,37 @@ fn compilerShippedRuntime(
     }
 }
 
+/// The argument that links a native library. One that the SDK ships for the target comes from there,
+/// and the linker looks for the others.
+fn compilerLibraryArgument(sdkRoot String, &target compilerBuildTarget, name String) String {
+    const file = compilerShippedLibrary(&target, name) else { return "-l" + name }
+    const shipped = path.Normalize(path.Join(sdkRoot, file))
+    if path.IsAbsolute(shipped) && isRegularFile(shipped) return shipped
+    match compilerExecutableRuntime(file) {
+        Some(found): found
+        None: "-l" + name
+    }
+}
+
+/// Where the SDK would keep a native library for a target.
+fn compilerShippedLibrary(&target compilerBuildTarget, name String) Option<String> {
+    if target.cross return .None
+    const architecture = hostTargetArchitecture() if !target.toolchain else
+        tripleArchitecture(target.selection.triple)
+    const processor = nativeProcessor(architecture) else { return .None }
+    const directory = path.Join("runtime/native", processor)
+    if sameTarget(target.platform, .Linux) {
+        return .Some(path.Join(directory + "-linux-gnu", "lib" + name + ".a"))
+    }
+    if sameTarget(target.platform, .MacOS) {
+        return .Some(path.Join(directory + "-macos", "lib" + name + ".a"))
+    }
+    if sameTarget(target.platform, .Windows) {
+        return .Some(path.Join(directory + "-windows", name + ".lib"))
+    }
+    .None
+}
+
 /// Whether this compiler may link by itself: the build adds no library, and
 /// the C compiler is a plain one for the C library of the system.
 fn linkerDirect(
@@ -648,7 +679,8 @@ fn compileGeneratedProgram(
             None: panic("native link slot is empty")
             Some(value): value
         }
-        const added = compilerAddArgument(&command, "-l" + link)
+        const added = compilerAddArgument(
+            &command, compilerLibraryArgument(sdkRoot, &target, link))
         options.links.restore(linkIndex, $link)
         if !added return 1
         linkIndex += 1
@@ -999,7 +1031,8 @@ fn compileGeneratedLlvm(
             None: panic("native link slot is empty")
             Some(value): value
         }
-        const added = compilerAddArgument(&command, "-l" + link)
+        const added = compilerAddArgument(
+            &command, compilerLibraryArgument(sdkRoot, &target, link))
         options.links.restore(linkIndex, $link)
         if !added return 1
         linkIndex += 1

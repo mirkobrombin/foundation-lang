@@ -1,0 +1,954 @@
+package foundation.ui
+
+import std.array
+import std.text
+import std.unicode
+
+// One change of a text: what went away at a place and what came there.
+struct swap {
+    at u64
+    gone String
+    fresh String
+    // The caret and the other end of the selection before it.
+    caret u64
+    anchor u64
+}
+
+// Where somebody writes, and what they did there.
+struct pen {
+    // The field that receives the text, or 0.
+    field i32
+    // The caret and the other end of the selection, in bytes. Late says that the caret stays with
+    // the letter before it, at the end of a line that goes on.
+    caret u64
+    anchor u64
+    late bool
+    // The place that the caret keeps while it goes up and down, or below zero.
+    column f32
+    // What an input method shows before it is written, and the caret in it.
+    draft String
+    draftAt u64
+    // The part of the text that a page writes with an input method.
+    markFrom u64
+    markTo u64
+    // Whether the caret has to come in sight.
+    seeks bool
+    // For how long the caret has been at its place, in milliseconds.
+    still i32
+    // How many times the pointer went down at the same place, for how long it has been since the
+    // last one, and where that was.
+    clicks i32
+    since i32
+    x f32
+    y f32
+    // The word or the line that the pointer chose first.
+    firstFrom u64
+    firstTo u64
+    // The text after the last change, and the changes that can go back and come again.
+    known String
+    past array.Array<swap>
+    future array.Array<swap>
+    // Whether the next letter belongs to the last change.
+    typing bool
+    // Whether the last change is what an input method has written so far.
+    drafted bool
+}
+
+fn newPen() pen {
+    pen {
+        field = 0
+        caret = 0
+        anchor = 0
+        late = false
+        column = -1.0
+        draft = ""
+        draftAt = 0
+        markFrom = 0
+        markTo = 0
+        seeks = false
+        still = 0
+        clicks = 0
+        since = 1000
+        x = -100.0
+        y = -100.0
+        firstFrom = 0
+        firstTo = 0
+        known = ""
+        past = array.New<swap>()
+        future = array.New<swap>()
+        typing = false
+        drafted = false
+    }
+}
+
+// How long the caret shows and hides, and after how much time it stays.
+fn blinkTime() i32 {
+    530
+}
+
+fn blinksFor() i32 {
+    10600
+}
+
+// Two presses at the same place in this time choose a word.
+fn doubleTime() i32 {
+    500
+}
+
+fn offsetPart(from u64, to u64) unicode.Span {
+    unicode.Span { Start = from if from < to else to End = to if from < to else from RightToLeft = false }
+}
+
+// The name of a key without the names of the keys that are held with it.
+struct chord {
+    name String
+    control bool
+    shift bool
+    alt bool
+    meta bool
+}
+
+// Reads a key as "ArrowLeft" or "Control+Shift+z".
+fn readKey(key String) chord {
+    var read = chord { name = "" + key control = false shift = false alt = false meta = false }
+    var going = true
+    while going {
+        going = false
+        const at = text.Find(read.name, "+") else { return read }
+        // The key + itself stays.
+        if at + 1 >= text.ByteLen(read.name) return read
+        const held = partOf(read.name, 0, at)
+        if held == "Control" { read.control = true } else { if held == "Shift" { read.shift = true } else {
+            if held == "Alt" { read.alt = true } else { if held == "Meta" { read.meta = true } else {
+                return read
+            } }
+        } }
+        read.name = partOf(read.name, at + 1, text.ByteLen(read.name))
+        going = true
+    }
+    read
+}
+
+methods Session<S> {
+    // Presses a key in a window, by its name and those of the keys that are held, as "Tab",
+    // "Shift+ArrowLeft" or "Control+z". A field that somebody writes in takes the keys that it
+    // knows, and the program gets the others. Returns false when nothing used the key.
+    fn KeyDown(&self, frame Frame, key String) bool {
+        const chord = readKey(key)
+        if self.hand.pen.field != 0 && self.penKey(frame, chord) return true
+        if chord.name == "Tab" && !chord.control && !chord.alt && !chord.meta {
+            return self.step(frame, chord.shift)
+        }
+        self.screen.answered = false
+        self.PressKey(key)
+        self.screen.answered
+    }
+
+    // Says whether the window has the keyboard. Without it there is no caret.
+    fn SetActive(&self, active bool) void {
+        self.hand.away = !active
+        self.hand.pen.still = 0
+    }
+
+    // Says that Tab goes from the last component to what is around the window, as on a page, and not
+    // to the first one again.
+    fn SetWayOut(&self, out bool) void {
+        self.hand.out = out
+    }
+
+    // The text that somebody chose in a field, which is what a copy takes.
+    fn Selected(self) String {
+        const now = self.written() else { return "" }
+        const part = self.chosen()
+        partOf(now, part.Start, part.End)
+    }
+
+    // The place of the caret of a field in a window, for an input method and for the keyboard of a
+    // phone. Nothing when nobody writes.
+    fn Caret(self, frame Frame) Option<Box> {
+        const at = self.fieldPlace(frame) else { return .None }
+        const sheet = self.sheetAt(frame, at)
+        const node = self.nodeOf(self.hand.pen.field) else { return .None }
+        const shown = self.shownCaret()
+        const line = sheet.lineOf(shown, self.hand.pen.late)
+        const along = sheet.caretIn(line, shown, self.hand.pen.late, frame.measure)
+        var box = plainBox(areaOf(frame.Places[at]), clear())
+        box.X = sheet.left(line, 0, frame.measure) + along - self.screen.shown[node].slid
+        box.Y = sheet.y + sheet.tall * countOf(line) - self.screen.shown[node].sunk
+        box.Width = 2.0
+        box.Height = sheet.tall
+        .Some(box)
+    }
+
+    // Whether somebody writes in a field, and whether it has more lines.
+    fn Writes(self) bool {
+        self.hand.pen.field != 0
+    }
+
+    fn WritesLines(self) bool {
+        const node = self.nodeOf(self.hand.pen.field) else { return false }
+        self.screen.shown[node].role == .Writing
+    }
+
+    // What an input method shows before somebody accepts it, with the caret in it. An empty text ends
+    // it. It is not in the value of the field.
+    fn Compose(&self, draft String, caret u64) bool {
+        if self.hand.pen.field == 0 return false
+        const size = text.ByteLen(draft)
+        const same = self.hand.pen.draft == draft && self.hand.pen.draftAt == caret
+        self.hand.pen.draft = "" + draft
+        self.hand.pen.draftAt = caret if caret < size else size
+        self.wake()
+        !same
+    }
+
+    // The part of the text that an input method still writes on a page, which shows a line under it.
+    fn Mark(&self, from u64, to u64) void {
+        self.hand.pen.markFrom = from
+        self.hand.pen.markTo = to
+    }
+
+    // Takes the whole text of the field from a page that edits it, with the caret and the other end
+    // of the selection.
+    fn Rewrite(&self, words String, caret u64, anchor u64) void {
+        const now = self.written() else { return }
+        self.agree()
+        const value = if self.WritesLines() { "" + words } else { oneLine(words) }
+        const step = differentPart(now, value)
+        const drafted = self.hand.pen.drafted
+        const drafts = self.hand.pen.markFrom < self.hand.pen.markTo
+        if drafted {
+            // An input method writes the same words again and again, which are one change.
+            const before = self.hand.pen.past.Pop() else { differentPart(now, value) }
+            const first = partOf(now, 0, before.at) + before.gone +
+                partOf(now, before.at + text.ByteLen(before.fresh), text.ByteLen(now))
+            var whole = differentPart(first, value)
+            whole.caret = before.caret
+            whole.anchor = before.anchor
+            if whole.gone != whole.fresh { self.hand.pen.past.Push($whole) }
+            self.replaceWith(step.at, step.at + text.ByteLen(step.gone), step.fresh)
+        } else {
+            if step.gone != step.fresh {
+                const end = step.at + text.ByteLen(step.gone)
+                self.change(step.at, end, step.fresh, !drafts)
+            }
+        }
+        self.hand.pen.drafted = drafts
+        const kept = self.written() else { return }
+        const size = text.ByteLen(kept)
+        self.hand.pen.caret = caret if caret < size else size
+        self.hand.pen.anchor = anchor if anchor < size else size
+        self.wake()
+    }
+
+    // The value of the field that somebody writes in, for a page, with the caret and the other end
+    // of the selection.
+    fn Written(self) String {
+        const now = self.written() else { return "" }
+        now
+    }
+
+    fn CaretOffset(self) u64 {
+        self.hand.pen.caret
+    }
+
+    fn AnchorOffset(self) u64 {
+        self.hand.pen.anchor
+    }
+
+    // Adds a text in place of what is chosen. Returns false when nobody writes.
+    fn Write(&self, words String) bool {
+        const node = self.nodeOf(self.hand.pen.field) else { return false }
+        self.agree()
+        const several = self.screen.shown[node].role == .Writing
+        const fresh = if several || !breaksLines(words) { "" + words } else { oneLine(words) }
+        const part = self.chosen()
+        self.hand.pen.draft = ""
+        if fresh == "" && part.Start == part.End return true
+        self.change(part.Start, part.End, fresh, !breaksLines(words))
+        true
+    }
+
+    // Removes what is chosen, or the letter before the caret.
+    fn Erase(&self) bool {
+        const now = self.written() else { return false }
+        self.agree()
+        const part = self.chosen()
+        if part.Start != part.End {
+            self.change(part.Start, part.End, "", false)
+            return true
+        }
+        if part.Start == 0 return false
+        self.change(eraseFrom(now, part.Start), part.Start, "", true)
+        true
+    }
+
+    // Goes to the component with this label or name, as Tab does. Returns false when there is none
+    // that somebody can use.
+    fn Focus(&self, label String) bool {
+        const element = self.find(label) else { return false }
+        const node = self.nodeOf(element) else { return false }
+        if !usable(self.screen.shown[node].role) return false
+        self.focus(element, true)
+        true
+    }
+
+    // The label or the name of the component that has the focus.
+    fn Focused(self) Option<String> {
+        const node = self.nodeOf(self.hand.focus) else { return .None }
+        const named = self.screen.shown[node].name != ""
+        .Some("" + self.screen.shown[node].name if named else "" + self.screen.shown[node].text)
+    }
+
+    fn focus(&self, element i32, byKey bool) void {
+        const same = self.hand.focus == element
+        self.hand.focus = element
+        self.hand.ring = byKey && element != 0
+        if same return
+        self.hand.pen.field = 0
+        self.hand.pen.draft = ""
+        self.hand.pen.markFrom = 0
+        self.hand.pen.markTo = 0
+        const node = self.nodeOf(element) else { return }
+        if !writable(self.screen.shown[node].role) return
+        self.hand.pen.field = element
+        self.hand.pen.known = "" + self.screen.shown[node].value
+        self.hand.pen.past = array.New<swap>()
+        self.hand.pen.future = array.New<swap>()
+        const size = text.ByteLen(self.screen.shown[node].value)
+        self.hand.pen.caret = size
+        // Tab chooses the text of a field with one line, so that the next letter takes its place.
+        self.hand.pen.anchor = 0 if byKey && self.screen.shown[node].role == .Field else size
+        self.hand.pen.typing = false
+        self.wake()
+    }
+
+    // Goes to the next component that somebody can use, or to the one before.
+    fn step(&self, frame Frame, back bool) bool {
+        var order = array.New<i32>()
+        for place in frame.Places {
+            // What is under a dialog or a menu is out of reach.
+            if place.Element == 0 && place.Covers { order.Clear() }
+            if place.Active { order.Push(place.Element) }
+        }
+        const many = len(order)
+        if many == 0 return false
+        var at = many
+        var index usize = 0
+        while index < many {
+            if order[index] == self.hand.focus { at = index }
+            index += 1
+        }
+        const end = self.hand.out && at < many && (at == 0 if back else at + 1 == many)
+        if end {
+            self.focus(0, false)
+            return false
+        }
+        const next = if back { many - 1 if at == 0 || at == many else at - 1 } else {
+            0 if at + 1 >= many else at + 1
+        }
+        self.focus(order[next], true)
+        self.hand.seeks = true
+        true
+    }
+
+    fn nodeOf(self, element i32) Option<usize> {
+        if element == 0 return .None
+        var at usize = 0
+        while at < len(self.screen.shown) {
+            if self.screen.shown[at].element == element return .Some(at)
+            at += 1
+        }
+        .None
+    }
+
+    fn written(self) Option<String> {
+        const node = self.nodeOf(self.hand.pen.field) else { return .None }
+        if !writable(self.screen.shown[node].role) return .None
+        .Some("" + self.screen.shown[node].value)
+    }
+
+    fn chosen(self) unicode.Span {
+        offsetPart(self.hand.pen.caret, self.hand.pen.anchor)
+    }
+
+    // The caret in the text that the field shows, where an input method can have its own part.
+    fn shownCaret(self) u64 {
+        if self.hand.pen.draft == "" return self.hand.pen.caret
+        const part = self.chosen()
+        part.Start + self.hand.pen.draftAt
+    }
+
+    // The caret shows again after everything that somebody does.
+    fn wake(&self) void {
+        self.hand.pen.still = 0
+        self.hand.pen.seeks = true
+        self.hand.pen.column = -1.0
+        self.hand.pen.late = false
+    }
+
+    // The program can have changed the text itself. Then the changes before that cannot go back.
+    fn agree(&self) void {
+        const now = self.written() else { return }
+        const size = text.ByteLen(now)
+        if self.hand.pen.caret > size { self.hand.pen.caret = size }
+        if self.hand.pen.anchor > size { self.hand.pen.anchor = size }
+        while inLetter(now, self.hand.pen.caret) { self.hand.pen.caret -= 1 }
+        while inLetter(now, self.hand.pen.anchor) { self.hand.pen.anchor -= 1 }
+        if now == self.hand.pen.known return
+        self.hand.pen.known = now
+        self.hand.pen.past = array.New<swap>()
+        self.hand.pen.future = array.New<swap>()
+        self.hand.pen.typing = false
+        self.hand.pen.drafted = false
+    }
+
+    // Puts a text in place of a part of the value, and keeps the change so that it can go back.
+    // Letters that somebody types one after the other are one change.
+    fn change(&self, from u64, to u64, fresh String, typing bool) void {
+        const now = self.written() else { return }
+        const gone = partOf(now, from, to)
+        const caret = self.hand.pen.caret
+        const anchor = self.hand.pen.anchor
+        const last = len(self.hand.pen.past)
+        var joined = false
+        if self.hand.pen.typing && typing && last > 0 && caret == anchor {
+            const at = self.hand.pen.past[last - 1].at
+            const before = "" + self.hand.pen.past[last - 1].fresh
+            const removed = "" + self.hand.pen.past[last - 1].gone
+            const size = text.ByteLen(before)
+            if gone == "" && from == at + size && before != "" && !startsWord(before, fresh) {
+                self.hand.pen.past[last - 1].fresh = before + fresh
+                joined = true
+            }
+            if fresh == "" && before == "" && from == at {
+                self.hand.pen.past[last - 1].gone = removed + gone
+                joined = true
+            }
+            if !joined && fresh == "" && before == "" && to == at {
+                self.hand.pen.past[last - 1].at = from
+                self.hand.pen.past[last - 1].gone = gone + removed
+                joined = true
+            }
+        }
+        if !joined {
+            self.hand.pen.past.Push(swap {
+                at = from
+                gone = gone
+                fresh = "" + fresh
+                caret = caret
+                anchor = anchor
+            })
+        }
+        self.hand.pen.future = array.New<swap>()
+        self.hand.pen.drafted = false
+        self.replaceWith(from, to, fresh)
+        self.hand.pen.typing = typing
+    }
+
+    // Sends the new value to the program, which can take it, change it or leave it.
+    fn replaceWith(&self, from u64, to u64, fresh String) void {
+        const now = self.written() else { return }
+        const element = self.hand.pen.field
+        const value = partOf(now, 0, from) + fresh + partOf(now, to, text.ByteLen(now))
+        self.hand.pen.caret = from + text.ByteLen(fresh)
+        self.hand.pen.anchor = self.hand.pen.caret
+        self.hand.pen.known = "" + value
+        discard self.update(event { kind = .Input element = element value = value })
+        self.agree()
+        self.wake()
+    }
+
+    fn undo(&self) void {
+        self.agree()
+        const last = self.hand.pen.past.Pop() else { return }
+        self.replaceWith(last.at, last.at + text.ByteLen(last.fresh), last.gone)
+        const size = text.ByteLen(self.hand.pen.known)
+        self.hand.pen.caret = last.caret if last.caret < size else size
+        self.hand.pen.anchor = last.anchor if last.anchor < size else size
+        self.hand.pen.future.Push($last)
+        self.hand.pen.drafted = false
+        self.hand.pen.typing = false
+    }
+
+    fn redo(&self) void {
+        self.agree()
+        const next = self.hand.pen.future.Pop() else { return }
+        self.replaceWith(next.at, next.at + text.ByteLen(next.gone), next.fresh)
+        self.hand.pen.past.Push($next)
+        self.hand.pen.drafted = false
+        self.hand.pen.typing = false
+    }
+
+    // Puts the caret at a place. Extend keeps the other end of the selection.
+    fn go(&self, offset u64, late bool, extend bool) void {
+        self.hand.pen.caret = offset
+        if !extend { self.hand.pen.anchor = offset }
+        self.hand.pen.typing = false
+        self.wake()
+        self.hand.pen.late = late
+    }
+
+    fn fieldPlace(self, frame Frame) Option<usize> {
+        if self.hand.pen.field == 0 return .None
+        var at usize = 0
+        while at < len(frame.Places) {
+            if frame.Places[at].Element == self.hand.pen.field return .Some(at)
+            at += 1
+        }
+        .None
+    }
+
+    fn sheetAt(self, frame Frame, at usize) sheet {
+        const node = self.nodeOf(frame.Places[at].Element) else { 0 }
+        const value = self.fieldText(node)
+        fieldSheet(self.screen.shown[node], value, areaOf(frame.Places[at]), frame.measure)
+    }
+
+    // What a field shows: its value, with what an input method writes in it.
+    fn fieldText(self, node usize) String {
+        const value = "" + self.screen.shown[node].value
+        if self.hand.pen.draft == "" || self.screen.shown[node].element != self.hand.pen.field {
+            return value
+        }
+        const part = self.chosen()
+        partOf(value, 0, part.Start) + self.hand.pen.draft +
+            partOf(value, part.End, text.ByteLen(value))
+    }
+
+    // Does what a key means in a field. Returns false for a key that it does not know.
+    fn penKey(&self, frame Frame, chord chord) bool {
+        const now = self.written() else { return false }
+        const at = self.fieldPlace(frame) else { return false }
+        const several = self.WritesLines()
+        self.agree()
+        // While an input method writes, the keys are its own.
+        if self.hand.pen.draft != "" return true
+        // The letters that somebody writes come as a text, and are no shortcuts.
+        const held = chord.control || chord.alt || chord.meta
+        if !held && unicode.At(chord.name, 0).Width == text.ByteLen(chord.name) return true
+        const main = (chord.control || chord.meta) && !chord.alt
+        const size = text.ByteLen(now)
+        const name = "" + chord.name
+        if main && name == "a" {
+            self.go(size, false, false)
+            self.hand.pen.anchor = 0
+            return true
+        }
+        if main && (name == "z" || name == "Z") {
+            if chord.shift || name == "Z" { self.redo() } else { self.undo() }
+            return true
+        }
+        if main && name == "y" {
+            self.redo()
+            return true
+        }
+        if name == "Enter" {
+            if !several || main return false
+            return self.Write("\n")
+        }
+        const words = chord.control || chord.alt
+        if name == "Backspace" || name == "Delete" {
+            const part = self.chosen()
+            if part.Start != part.End || name == "Backspace" && !words && !chord.meta {
+                discard self.Erase()
+                return true
+            }
+            var from = part.Start
+            var to = part.End
+            if name == "Backspace" { from = if chord.meta { 0 } else { wordStart(now, from) } } else {
+                to = if words { wordEnd(now, to) } else { nextLetter(now, to) }
+            }
+            if from < to { self.change(from, to, "", !words) }
+            return true
+        }
+        const vertical = name == "ArrowUp" || name == "ArrowDown" || name == "PageUp" ||
+            name == "PageDown"
+        const across = name == "ArrowLeft" || name == "ArrowRight"
+        if !vertical && !across && name != "Home" && name != "End" return false
+        const sheet = self.sheetAt(frame, at)
+        const caret = self.hand.pen.caret
+        const line = sheet.lineOf(caret, self.hand.pen.late)
+        const whole = name == "Home" && main || chord.meta && name == "ArrowUp"
+        const end = name == "End" && main || chord.meta && name == "ArrowDown"
+        if whole || end {
+            self.go(size if end else 0, false, chord.shift)
+            return true
+        }
+        const toLeft = name == "ArrowLeft"
+        // The start of a line is on its right side when its letters go to the left.
+        const first = name == "Home" || chord.meta && across && toLeft != sheet.fromRight(line)
+        if first || name == "End" || chord.meta && across {
+            const to = sheet.lines[line].to
+            const goes = line + 1 < len(sheet.lines) && sheet.lines[line].next == to
+            self.go(sheet.lines[line].from if first else to, !first && goes, chord.shift)
+            return true
+        }
+        if across {
+            self.across(sheet, line, toLeft, words, chord.shift, frame.measure)
+            return true
+        }
+        if !several return false
+        self.vertical(frame, sheet, line, name, chord.shift)
+        true
+    }
+
+    // One letter or one word to a side of the screen.
+    fn across(
+        &self,
+        sheet sheet,
+        line usize,
+        toLeft bool,
+        words bool,
+        extend bool,
+        measure fn(String, TextStyle) f32
+    ) void {
+        const caret = self.hand.pen.caret
+        const part = self.chosen()
+        const back = toLeft != sheet.fromRight(line)
+        if !extend && !words && part.Start != part.End {
+            // Without a longer selection, the caret goes to the end of the one that there is.
+            self.go(part.Start if back else part.End, false, false)
+            return
+        }
+        if words {
+            const next = if back { wordStart(sheet.value, caret) } else { wordEnd(sheet.value, caret) }
+            self.go(next, false, extend)
+            return
+        }
+        if !sheet.turns {
+            const next = if back { letterBefore(sheet.value, caret) } else {
+                nextLetter(sheet.value, caret)
+            }
+            self.go(next, false, extend)
+            return
+        }
+        // Where some letters go to the left, the caret follows the screen and not the text.
+        const now = sheet.caretIn(line, caret, self.hand.pen.late, measure)
+        var best = stop { offset = 0 late = false x = 0.0 }
+        var least f32 = -1.0
+        for one in sheet.stops(line, measure) {
+            const far = now - one.x if toLeft else one.x - now
+            if far > 0.05 && (least < 0.0 || far < least - 0.05) {
+                least = far
+                best = one
+            }
+        }
+        if least >= 0.0 {
+            self.go(best.offset, best.late, extend)
+            return
+        }
+        // After the last place of a line comes the line before it or the one that follows.
+        if back && line > 0 {
+            self.go(sheet.lines[line - 1].to, true, extend)
+            return
+        }
+        if !back && line + 1 < len(sheet.lines) { self.go(sheet.lines[line].next, false, extend) }
+    }
+
+    fn vertical(&self, frame Frame, sheet sheet, line usize, name String, extend bool) void {
+        const up = name == "ArrowUp" || name == "PageUp"
+        var column = self.hand.pen.column
+        if column < 0.0 {
+            column = sheet.left(line, 0, frame.measure) - sheet.x +
+                sheet.caretIn(line, self.hand.pen.caret, self.hand.pen.late, frame.measure)
+        }
+        var lines usize = 1
+        if name == "PageUp" || name == "PageDown" {
+            const node = self.nodeOf(self.hand.pen.field) else { return }
+            const high = self.screen.shown[node].low
+            const shown = usize.From(high if high > 1 else 1) else { 1 }
+            lines = shown
+        }
+        const last = len(sheet.lines) - 1
+        if up && line == 0 { self.go(0, false, extend) } else {
+            if !up && line == last { self.go(sheet.size(), false, extend) } else {
+                var wanted = line + lines
+                if up { wanted = if line > lines { line - lines } else { 0 } }
+                if wanted > last { wanted = last }
+                const left = sheet.left(wanted, 0, frame.measure) - sheet.x
+                const found = sheet.nearestIn(wanted, column - left, frame.measure)
+                self.go(found.offset, found.late, extend)
+            }
+        }
+        self.hand.pen.column = column
+    }
+
+    // The pointer goes down in a field. The second time it chooses a word, and the third a line.
+    fn penDown(&self, frame Frame, at usize, x f32, y f32, extend bool) void {
+        self.agree()
+        const near = nearTo(x, self.hand.pen.x) && nearTo(y, self.hand.pen.y)
+        const again = near && self.hand.pen.since < doubleTime() && self.hand.pen.clicks < 3
+        self.hand.pen.clicks = if again { self.hand.pen.clicks + 1 } else { 1 }
+        self.hand.pen.since = 0
+        self.hand.pen.x = x
+        self.hand.pen.y = y
+        const sheet = self.sheetAt(frame, at)
+        const found = self.stopAt(frame, sheet, x, y)
+        if self.hand.pen.clicks == 1 {
+            self.go(found.offset, found.late, extend)
+            return
+        }
+        const part = self.unitAt(sheet, found.offset)
+        self.hand.pen.firstFrom = part.Start
+        self.hand.pen.firstTo = part.End
+        self.go(part.End, false, false)
+        self.hand.pen.anchor = part.Start
+    }
+
+    // The pointer moves while it is down, and chooses the text from where it went down.
+    fn penDrag(&self, frame Frame, x f32, y f32) bool {
+        const at = self.fieldPlace(frame) else { return false }
+        const sheet = self.sheetAt(frame, at)
+        const found = self.stopAt(frame, sheet, x, y)
+        const before = self.chosen()
+        if self.hand.pen.clicks < 2 {
+            if found.offset == self.hand.pen.caret return false
+            self.go(found.offset, found.late, true)
+            return true
+        }
+        // Whole words or lines, from the first one on.
+        const part = self.unitAt(sheet, found.offset)
+        const first = self.hand.pen.firstFrom
+        const last = self.hand.pen.firstTo
+        const back = part.Start < first
+        self.go(part.Start if back else (part.End if part.End > last else last), false, true)
+        self.hand.pen.anchor = last if back else first
+        const after = self.chosen()
+        before.Start != after.Start || before.End != after.End
+    }
+
+    fn stopAt(self, frame Frame, sheet sheet, x f32, y f32) stop {
+        const node = self.nodeOf(self.hand.pen.field) else {
+            return stop { offset = 0 late = false x = 0.0 }
+        }
+        const slid = self.screen.shown[node].slid
+        const sunk = self.screen.shown[node].sunk
+        sheet.nearestTo(x + slid, y + sunk, frame.measure)
+    }
+
+    // The word or the line around an offset.
+    fn unitAt(self, sheet sheet, offset u64) unicode.Span {
+        if self.hand.pen.clicks < 3 {
+            var from u64 = 0
+            for end in unicode.WordEnds(sheet.value) {
+                if offset < end return offsetPart(from, end)
+                if end < sheet.size() { from = end }
+            }
+            return offsetPart(from, sheet.size())
+        }
+        var from = offset
+        var to = offset
+        while from > 0 && breakBefore(sheet.value, from) == 0 { from -= 1 }
+        while to < sheet.size() && breakBefore(sheet.value, to + 1) == 0 { to += 1 }
+        offsetPart(from, to)
+    }
+
+    // Moves the text of a field so that the caret is in sight. Returns true when it moved.
+    fn penFollow(&self, frame Frame) bool {
+        if !self.hand.pen.seeks return false
+        self.hand.pen.seeks = false
+        const at = self.fieldPlace(frame) else { return false }
+        const node = self.nodeOf(self.hand.pen.field) else { return false }
+        const sheet = self.sheetAt(frame, at)
+        const caret = self.shownCaret()
+        const line = sheet.lineOf(caret, self.hand.pen.late)
+        const left = sheet.left(line, 0, frame.measure) - sheet.x
+        const x = left + sheet.caretIn(line, caret, self.hand.pen.late, frame.measure)
+        var slid = self.screen.shown[node].slid
+        var sunk = self.screen.shown[node].sunk
+        const oldSlid = slid
+        const oldSunk = sunk
+        if self.screen.shown[node].role == .Field {
+            const free = sheet.width - sheet.lineWidth(0, frame.measure) - 2.0
+            // The text does not leave a room behind it that it could fill.
+            const right = sheet.fromRight(0)
+            const least = sizeIf(right, smaller(0.0, free), 0.0)
+            const most = sizeIf(right, 0.0, larger(0.0, 0.0 - free))
+            if x - slid > sheet.width - 2.0 { slid = x - sheet.width + 2.0 }
+            if x - slid < 0.0 { slid = x }
+            slid = larger(least, smaller(most, slid))
+        } else {
+            const room = roomOfField(self.screen.shown[node], areaOf(frame.Places[at]))
+            const y = sheet.tall * countOf(line)
+            if y + sheet.tall - sunk > room.height { sunk = y + sheet.tall - room.height }
+            if y < sunk { sunk = y }
+            const all = sheet.tall * countOf(len(sheet.lines))
+            sunk = larger(0.0, smaller(sunk, all - room.height))
+        }
+        self.screen.shown[node].slid = slid
+        self.screen.shown[node].sunk = sunk
+        slid != oldSlid || sunk != oldSunk
+    }
+
+    // Moves the text of a field with more lines. Returns false when it has no more to show.
+    fn penScroll(&self, frame Frame, pixels f32) bool {
+        const at = frame.placeAt(self.hand.x, self.hand.y) else { return false }
+        const node = self.nodeOf(frame.Places[at].Element) else { return false }
+        if self.screen.shown[node].role != .Writing return false
+        const sheet = self.sheetAt(frame, at)
+        const room = roomOfField(self.screen.shown[node], areaOf(frame.Places[at]))
+        const most = larger(0.0, sheet.tall * countOf(len(sheet.lines)) - room.height)
+        const before = self.screen.shown[node].sunk
+        const after = larger(0.0, smaller(most, before + pixels))
+        self.screen.shown[node].sunk = after
+        before != after
+    }
+}
+
+fn nearTo(left f32, right f32) bool {
+    left - right < 4.0 && right - left < 4.0
+}
+
+fn areaOf(place Place) area {
+    area { x = place.X y = place.Y width = place.Width height = place.Height natural = 0.0 }
+}
+
+fn writable(role role) bool {
+    role == .Field || role == .Writing
+}
+
+fn usable(role role) bool {
+    const tag = tagOf(role)
+    tag == "button" || tag == "input" || tag == "textarea"
+}
+
+// The part of a field where its text is.
+fn roomOfField(item node, where area) area {
+    var room = inner(where, 14.4, 14.4)
+    room.height = where.height - 3.0
+    if item.role == .Writing {
+        room.y = where.y + 11.2
+        room.height = where.height - 3.0 - 22.4
+    }
+    room
+}
+
+// The text of a field with its lines. The parts that do not fit are there too.
+fn fieldSheet(item node, value String, where area, measure fn(String, TextStyle) f32) sheet {
+    const style = styleFor(item, false)
+    const tall = lineHeight(item, style)
+    var room = roomOfField(item, where)
+    if item.role == .Writing return newSheet(value, style, tall, room, true, measure)
+    room.y += (room.height - tall) / 2.0
+    const width = room.width
+    // One line has no end, so nothing goes on under it.
+    room.width = 1000000000.0
+    var sheet = newSheet(value, style, tall, room, true, measure)
+    sheet.width = width
+    sheet
+}
+
+// Whether an offset is inside of the bytes of one letter.
+fn inLetter(value String, offset u64) bool {
+    offset > 0 && offset < text.ByteLen(value) && (byteOf(value, offset) & 192) == 128
+}
+
+// The part of a text that is not the same in another one.
+fn differentPart(now String, value String) swap {
+    var from u64 = 0
+    var end = text.ByteLen(now)
+    var to = text.ByteLen(value)
+    while from < end && from < to && byteOf(now, from) == byteOf(value, from) { from += 1 }
+    while end > from && to > from && byteOf(now, end - 1) == byteOf(value, to - 1) {
+        end -= 1
+        to -= 1
+    }
+    while from > 0 && (inLetter(now, from) || inLetter(value, from)) { from -= 1 }
+    while inLetter(now, end) || inLetter(value, to) {
+        end += 1
+        to += 1
+    }
+    swap {
+        at = from
+        gone = partOf(now, from, end)
+        fresh = partOf(value, from, to)
+        caret = from
+        anchor = from
+    }
+}
+
+fn oneLine(value String) String {
+    var out = ""
+    var from u64 = 0
+    var at u64 = 1
+    const size = text.ByteLen(value)
+    while at <= size {
+        const wide = breakBefore(value, at)
+        const pair = wide == 1 && at < size && breakBefore(value, at + 1) == 2
+        if wide > 0 && !pair {
+            out += partOf(value, from, at - wide)
+            if at < size { out += " " }
+            from = at
+        }
+        at += 1
+    }
+    out + partOf(value, from, size)
+}
+
+// Whether a typed text begins a new word after another one, where a change ends.
+fn startsWord(before String, fresh String) bool {
+    const size = text.ByteLen(before)
+    size > 0 && byteOf(before, size - 1) == 32 && fresh != " " && fresh != ""
+}
+
+fn nextLetter(value String, offset u64) u64 {
+    const size = text.ByteLen(value)
+    if offset >= size return size
+    // A letter with its marks is short, so a part of the text is enough.
+    const ends = unicode.CharacterEnds(partOf(value, offset, size))
+    offset + ends[0]
+}
+
+fn letterBefore(value String, offset u64) u64 {
+    var before u64 = 0
+    for end in unicode.CharacterEnds(partOf(value, 0, offset)) { if end < offset { before = end } }
+    before
+}
+
+// Where the letter begins that one press of the key removes. An emoji goes as a whole, and from
+// another letter the last mark goes first.
+fn eraseFrom(value String, offset u64) u64 {
+    const from = letterBefore(value, offset)
+    var last = offset - 1
+    while last > from && inLetter(value, last) { last -= 1 }
+    const wide = breakBefore(value, offset)
+    if wide > 1 return offset - wide
+    var at = from
+    while at < offset {
+        const rune = unicode.At(value, at)
+        if rune.Code >= 0x1F000 || rune.Code == 0xFE0F || rune.Code == 0x20E3 return from
+        at += rune.Width
+    }
+    last
+}
+
+fn hasWord(value String, from u64, to u64) bool {
+    var at = from
+    while at < to {
+        const rune = unicode.At(value, at)
+        if unicode.IsAlphanumeric(rune.Code) return true
+        at += rune.Width
+    }
+    false
+}
+
+fn wordStart(value String, offset u64) u64 {
+    var from u64 = 0
+    var found u64 = 0
+    for end in unicode.WordEnds(partOf(value, 0, offset)) {
+        if hasWord(value, from, end) { found = from }
+        from = end
+    }
+    found
+}
+
+fn wordEnd(value String, offset u64) u64 {
+    const size = text.ByteLen(value)
+    var from = offset
+    for end in unicode.WordEnds(partOf(value, offset, size)) {
+        if hasWord(value, from, offset + end) return offset + end
+        from = offset + end
+    }
+    size
+}

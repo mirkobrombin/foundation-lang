@@ -17,6 +17,8 @@ struct Screen {
     key String
     timers array.Array<timer>
     elements i32
+    // Whether the program asked for the key that somebody pressed.
+    answered bool
 }
 
 enum role {
@@ -34,6 +36,7 @@ enum role {
     Check
     Slider
     Field
+    Writing
     Choice
     Option
     TabRow
@@ -91,6 +94,9 @@ struct node {
     // The paint that it goes on from, and for how long it has done so.
     before Paint
     flowed i32
+    // How far the text of a field is to the left and up, so that the caret is in sight.
+    slid f32
+    sunk f32
 }
 
 struct level {
@@ -153,6 +159,8 @@ fn newNode(role role) node {
         two = rest(0.0)
         before = noPaint()
         flowed = flowTime()
+        slid = 0.0
+        sunk = 0.0
     }
 }
 
@@ -168,6 +176,7 @@ fn newScreen(dark bool) Screen {
         key = ""
         timers = array.New<timer>()
         elements = 0
+        answered = false
     }
 }
 
@@ -195,8 +204,10 @@ methods Screen {
     }
 
     // Says whether a key was just pressed, by its name, as "Escape".
-    fn KeyPressed(self, name String) bool {
-        self.event.kind == .Key && self.event.value == name
+    fn KeyPressed(&self, name String) bool {
+        const pressed = self.event.kind == .Key && self.event.value == name
+        if pressed { self.answered = true }
+        pressed
     }
 
     fn begin(&self) void {

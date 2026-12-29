@@ -8,7 +8,7 @@
 #define PAINT_ATLAS_SIZE 1024
 
 /* One thing that the shaders draw, in the pixels of the target. The part b depends on the kind. */
-enum paint_kind { PAINT_BOX = 0, PAINT_QUAD = 1, PAINT_GLYPH = 2 };
+enum paint_kind { PAINT_BOX = 0, PAINT_QUAD = 1, PAINT_GLYPH = 2, PAINT_COLORS = 3 };
 
 typedef struct paint_shape {
     /* x, y, width and height, or the first two corners of a quad. */
@@ -16,7 +16,8 @@ typedef struct paint_shape {
     /* Radius, round, cut and lean of a box, the other corners of a quad, or the atlas area. */
     float b[4];
     /* The kind, and for a glyph its lean and the middle of its line. For a box, the direction and the
-       distance from its middle of the line where its sheen begins. */
+       distance from its middle of the line where its sheen begins. A glyph with colors has four areas
+       in the atlas, for red, green, blue and alpha, and the last number is the way between two. */
     float c[4];
     /* The place and the radius of the light on a box, and how thick a ring is. */
     float d[4];
@@ -29,6 +30,7 @@ typedef struct paint_glyph {
     uint64_t key;
     uint16_t x, y, width, height;
     float left, top;
+    bool colors;
 } paint_glyph;
 
 typedef struct paint {
@@ -51,7 +53,33 @@ typedef struct paint_text {
     int32_t weight;
     bool mono;
     bool clip;
+    bool right_to_left;
 } paint_text;
+
+/* A piece of a text that the fonts of the package cannot write by themselves. In a window it is one
+   letter of a font, and on a page a word or a letter that the browser draws. */
+typedef struct paint_piece {
+    uint32_t font, glyph;
+    /* The bytes of the text that it stands for, and whether these are a picture with colors. */
+    uint32_t start, end;
+    bool emoji;
+    /* Its place from the pen, to the right and down, and how far the pen goes. */
+    float x, y, advance;
+} paint_piece;
+
+typedef struct paint_picture {
+    /* One byte for each pixel, or red, green, blue and alpha that are multiplied by alpha. */
+    const uint8_t* bytes;
+    bool colors;
+    int width, height, stride;
+    float left, top;
+} paint_picture;
+
+typedef struct paint_font {
+    float size, spacing;
+    int32_t weight;
+    bool mono;
+} paint_font;
 
 bool paint_open(paint* out);
 void paint_close(paint* out);
@@ -64,5 +92,21 @@ bool paint_words(paint* out, const paint_text* style, const char* text, size_t l
                  uint32_t color);
 float paint_measure(const char* text, size_t length, float size, int32_t weight, bool mono,
                     float spacing);
+/* The file of one of the fonts of the package: normal, heavy and with letters of one width. */
+const uint8_t* paint_font_file(int font, size_t* size);
+int paint_font_for(int32_t weight, bool mono);
+/* Reads one letter of UTF-8. A wrong byte counts as one unknown letter. */
+uint32_t paint_letter(const char* text, size_t length, size_t* at);
+/* Whether a letter belongs to the one before it. */
+bool paint_joins(uint32_t letter, uint32_t before);
+bool paint_emoji(uint32_t letter, uint32_t next);
+
+/* These three come from words.c in a window and from page.c on a page. The pieces are from the left
+   to the right, and stay until the next call. */
+size_t words_split(const paint_font* font, const char* text, size_t length, size_t from, size_t to,
+                   bool right_to_left, const paint_piece** pieces);
+uint64_t words_name(const paint_font* font, const char* text, const paint_piece* piece);
+bool words_picture(const paint_font* font, const char* text, const paint_piece* piece, float move,
+                   paint_picture* picture);
 
 #endif

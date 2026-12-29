@@ -29,12 +29,29 @@ vec4 quad() {
     return vec4(color.rgb, color.a * clamp(0.5 - far, 0.0, 1.0));
 }
 
-vec4 glyph() {
-    vec2 q = vec2(at.x + c.y * (at.y - c.z), at.y);
+// Where a point is in the area of a letter, or below zero outside of it.
+vec2 inside() {
+    vec2 q = vec2(at.x + c.y * (at.y - c.z), at.y) - a.xy;
     // Half a pixel around a leaning letter stays soft, and the others are copied as they are.
-    vec2 inside = q - a.xy;
-    if (inside.x < 0.0 || inside.y < 0.0 || inside.x > a.z || inside.y > a.w) return vec4(0.0);
-    return vec4(color.rgb, color.a * textureLod(letters, (b.xy + inside) / 1024.0, 0.0).r);
+    return q.x < 0.0 || q.y < 0.0 || q.x > a.z || q.y > a.w ? vec2(-1.0) : q;
+}
+
+float letter(vec2 from) {
+    return textureLod(letters, from / 1024.0, 0.0).r;
+}
+
+vec4 glyph() {
+    vec2 q = inside();
+    return q.x < 0.0 ? vec4(0.0) : vec4(color.rgb, color.a * letter(b.xy + q));
+}
+
+// A letter with its own colors, which are in four areas side by side.
+vec4 picture() {
+    vec2 q = inside();
+    if (q.x < 0.0) return vec4(0.0);
+    vec2 way = vec2(c.w, 0.0);
+    vec2 from = b.xy + q;
+    return vec4(letter(from), letter(from + way), letter(from + way * 2.0), letter(from + way * 3.0)) * color.a;
 }
 
 vec4 box() {
@@ -62,6 +79,11 @@ vec4 box() {
 }
 
 void main() {
+    if (c.x > 2.5) {
+        // These colors are multiplied by their alpha already.
+        result = picture();
+        return;
+    }
     vec4 shown = c.x > 1.5 ? glyph() : c.x > 0.5 ? quad() : box();
     result = vec4(shown.rgb * shown.a, shown.a);
 }

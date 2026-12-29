@@ -159,6 +159,32 @@ struct Field {
     }
 }
 
+// A text with more lines.
+struct TextArea {
+    Label String
+    Hint String = ""
+    // How many lines are in sight.
+    Lines i32 = 4
+    // Says that the text cannot stay as it is.
+    Wrong bool = false
+    Tokens ControlTokens = ControlTokens {}
+
+    // Returns true when somebody changed the text.
+    fn Draw(self, &screen Screen, &value String) bool {
+        var item = newNode(.Writing)
+        item.name = "" + self.Label
+        item.text = "" + self.Hint
+        item.low = self.Lines if self.Lines > 1 else 2
+        item.wrong = self.Wrong
+        item.paint = controlPaint(self.Tokens, screen.Look)
+        const at = screen.add($item)
+        const used = screen.typed(at) && screen.event.value != text.Copy(value)
+        if used { value = "" + screen.event.value }
+        screen.nodes[at].value = text.Copy(value)
+        used
+    }
+}
+
 // One of a few, all in view.
 struct Choice {
     Label String
@@ -267,6 +293,12 @@ methods Screen {
     // text changed.
     fn Field(&self, label String, hint String, &value String) bool {
         const item = Field { Label = "" + label Hint = "" + hint }
+        item.Draw(&self, &value)
+    }
+
+    // A text with more lines, of which some are in sight. Returns true when the text changed.
+    fn TextArea(&self, label String, hint String, lines i32, &value String) bool {
+        const item = TextArea { Label = "" + label Hint = "" + hint Lines = lines }
         item.Draw(&self, &value)
     }
 

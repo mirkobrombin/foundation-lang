@@ -1,0 +1,250 @@
+package main
+
+import foundation.ui
+import std.format
+import std.text
+
+struct Letter {
+    Name String
+    Note String
+    Loud bool
+}
+
+fn draw(&letter Letter, &screen ui.Screen) void {
+    discard screen.Field("Name", "Your name", &letter.Name)
+    discard screen.TextArea("Note", "Write here", 3, &letter.Note)
+    if screen.KeyPressed("Escape") { letter.Loud = true }
+    // A program can change what somebody writes.
+    if letter.Loud { letter.Name = text.Upper(letter.Name) }
+    discard screen.Button("Send")
+}
+
+// Every byte is 10 wide, so a place is easy to know. Marks and the second bytes have no width.
+fn measure(value String, style ui.TextStyle) f32 {
+    discard style
+    var sum f32 = 0.0
+    var at u64 = 0
+    while at < text.ByteLen(value) {
+        const part = text.ByteAt(value, at) else { 0 }
+        // The mark is 204, and the sign that joins letters is 226.
+        if part < 128 || part >= 192 && part != 204 && part != 226 { sum += 10.0 }
+        at += 1
+    }
+    sum
+}
+
+fn frame(session ui.Session<Letter>) ui.Frame {
+    session.Arrange(300.0, 400.0, measure)
+}
+
+fn keys(&session ui.Session<Letter>, names String) void {
+    var left = names + " "
+    while left != "" {
+        const end = text.Find(left, " ") else { return }
+        const name = text.Slice(left, 0, end) else { return }
+        discard session.KeyDown(frame(session), name)
+        const rest = text.Slice(left, end + 1, text.ByteLen(left)) else { return }
+        left = "" + rest
+    }
+}
+
+fn show(session ui.Session<Letter>, what String) void {
+    const value = text.Replace(session.Written(), "\n", "/")
+    print(what + ": [" + value + "] " + format.U64(session.AnchorOffset()) + " " +
+        format.U64(session.CaretOffset()) + " [" +
+        text.Replace(session.Selected(), "\n", "/") + "]")
+}
+
+fn caret(session ui.Session<Letter>, what String) void {
+    match session.Caret(frame(session)) {
+        Some(box): print(what + " at " + format.F64(f64.From(box.X)) + " " +
+            format.F64(f64.From(box.Y)))
+        None: print(what + " nowhere")
+    }
+}
+
+fn plain(&session ui.Session<Letter>) void {
+    discard session.KeyDown(frame(session), "Tab")
+    discard session.Write("one two  three")
+    show(session, "write")
+    keys(&session, "Control+ArrowLeft")
+    show(session, "word left")
+    keys(&session, "Shift+Control+ArrowLeft")
+    show(session, "choose a word")
+    discard session.Write("2 ")
+    show(session, "write over it")
+    keys(&session, "Control+z")
+    show(session, "undo")
+    keys(&session, "Control+z")
+    show(session, "undo again")
+    keys(&session, "Control+Shift+z Control+y")
+    show(session, "redo twice")
+    keys(&session, "Home Delete Delete End Backspace")
+    show(session, "delete and erase")
+    keys(&session, "Control+Backspace")
+    show(session, "erase a word")
+    keys(&session, "Control+z Control+z Control+z")
+    show(session, "undo three")
+    keys(&session, "Control+a")
+    show(session, "choose all")
+    keys(&session, "ArrowLeft Shift+ArrowRight Shift+End")
+    show(session, "choose to the end")
+    discard session.Write("two\nlines\r\nhere")
+    show(session, "one line stays one line")
+    keys(&session, "Control+a Delete")
+    for letter in ["h", "i", " ", "y", "o", "u"] { discard session.Write(letter) }
+    keys(&session, "Control+z")
+    show(session, "typing goes back by words")
+    keys(&session, "Control+z")
+    show(session, "and again")
+}
+
+fn marks(&session ui.Session<Letter>) void {
+    keys(&session, "Control+a Delete")
+    discard session.Write("aé")
+    discard session.Write("👍🏽")
+    show(session, "marks and emoji")
+    keys(&session, "ArrowLeft")
+    show(session, "one emoji left")
+    keys(&session, "ArrowLeft")
+    show(session, "one letter left")
+    keys(&session, "End Backspace")
+    show(session, "erase the emoji")
+    keys(&session, "Backspace")
+    show(session, "erase the mark")
+    keys(&session, "Home Delete")
+    show(session, "delete the first one")
+}
+
+fn several(&session ui.Session<Letter>) void {
+    discard session.KeyDown(frame(session), "Tab")
+    show(session, "next field")
+    discard session.Write("the first line is long enough to go on")
+    keys(&session, "Enter")
+    discard session.Write("b")
+    show(session, "two paragraphs")
+    caret(session, "caret")
+    keys(&session, "ArrowUp ArrowUp")
+    caret(session, "two up")
+    keys(&session, "End")
+    caret(session, "end of the line")
+    keys(&session, "ArrowRight")
+    caret(session, "one more")
+    keys(&session, "ArrowLeft ArrowLeft ArrowDown ArrowDown")
+    caret(session, "down to the short line")
+    keys(&session, "ArrowUp")
+    caret(session, "up at the same place")
+    keys(&session, "Control+Home Shift+ArrowDown")
+    show(session, "choose down")
+    keys(&session, "Control+End Enter Enter")
+    discard session.Write("last")
+    discard session.Follow(frame(session))
+    caret(session, "the text went up")
+    discard session.KeyDown(frame(session), "Shift+Tab")
+    show(session, "back to the first field")
+}
+
+fn pointer(&session ui.Session<Letter>) void {
+    keys(&session, "Control+a Delete")
+    discard session.Write("some words here")
+    discard session.Advance(1000)
+    const y f32 = 20.0
+    session.PointerDown(frame(session), 85.4, y)
+    show(session, "press in a word")
+    discard session.PointerUp(frame(session), 85.0, y)
+    session.PointerDown(frame(session), 85.4, y)
+    show(session, "twice")
+    discard session.PointerMove(frame(session), 135.4, y)
+    show(session, "and on to the next word")
+    discard session.PointerMove(frame(session), 25.4, y)
+    show(session, "and back to the first")
+    discard session.PointerUp(frame(session), 25.0, y)
+    session.PointerDown(frame(session), 25.4, y)
+    session.PointerDown(frame(session), 25.4, y)
+    session.PointerDown(frame(session), 25.4, y)
+    show(session, "three times")
+    discard session.PointerUp(frame(session), 25.0, y)
+    discard session.Advance(1000)
+    session.PointerDown(frame(session), 45.4, y)
+    discard session.PointerUp(frame(session), 45.0, y)
+    session.PointerExtend(frame(session), 115.4, y)
+    show(session, "with the key Shift")
+    discard session.PointerUp(frame(session), 115.0, y)
+}
+
+// Hebrew letters have two bytes, and go to the left.
+fn both(&session ui.Session<Letter>) void {
+    keys(&session, "Control+a Delete")
+    discard session.Write("ab אבג cd")
+    caret(session, "end")
+    keys(&session, "Home")
+    caret(session, "start")
+    for step in 0..9 {
+        keys(&session, "ArrowRight")
+        caret(session, format.I32(step) + " " + format.U64(session.CaretOffset()))
+    }
+    keys(&session, "Control+a Delete")
+    discard session.Write("אבג")
+    caret(session, "only Hebrew")
+    keys(&session, "Home")
+    caret(session, "its start")
+    keys(&session, "ArrowLeft")
+    caret(session, "one letter")
+}
+
+fn method(&session ui.Session<Letter>) void {
+    keys(&session, "Control+a Delete")
+    discard session.Write("ab")
+    keys(&session, "ArrowLeft")
+    discard session.Compose("xyz", 2)
+    show(session, "an input method writes")
+    caret(session, "its caret")
+    for shape in frame(session).Shapes {
+        match shape {
+            Words(words): {
+                if words.Text == "axyzb" { print("shown " + words.Text) }
+            }
+            _: {}
+        }
+    }
+    discard session.Compose("", 0)
+    show(session, "it stops")
+    discard session.Compose("xy", 2)
+    discard session.Write("か")
+    show(session, "it ends")
+    session.Mark(2, 6)
+    session.Rewrite("a kana b", 6, 6)
+    show(session, "a page changes the text")
+    keys(&session, "Control+z")
+    show(session, "undo it")
+    // The words of an input method on a page are one change, also when it writes them in steps.
+    session.Mark(4, 7)
+    session.Rewrite("aかにb", 7, 7)
+    session.Mark(4, 10)
+    session.Rewrite("aかにほb", 10, 10)
+    session.Mark(0, 0)
+    session.Rewrite("aか日b", 7, 7)
+    show(session, "words in three steps")
+    keys(&session, "Control+z")
+    show(session, "and back in one")
+    keys(&session, "Control+y")
+    show(session, "and again")
+    keys(&session, "Control+z")
+}
+
+fn main() i32 {
+    const letter = Letter { Name = "" Note = "" Loud = false }
+    var session = ui.NewSession<Letter>($letter, false, draw)
+    plain(&session)
+    marks(&session)
+    several(&session)
+    pointer(&session)
+    both(&session)
+    method(&session)
+    session.PressKey("Escape")
+    discard session.Write("q")
+    show(session, "the program changes it")
+    keys(&session, "Control+z")
+    show(session, "nothing to undo")
+    0
+}

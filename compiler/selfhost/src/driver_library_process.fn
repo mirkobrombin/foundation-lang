@@ -376,6 +376,7 @@ fn addCompilerSharedLinkOptions(
 // declares for its target and those its dependencies declare.
 fn linkCompilerSharedLibrary(
     compiler String,
+    sdkRoot String,
     &target compilerBuildTarget,
     output String,
     &objects arena<String>,
@@ -407,7 +408,8 @@ fn linkCompilerSharedLibrary(
             Some(found): found
         }
         const active = compilerNativeTargetActive(copyTargetOption(link.target), described.target)
-        const added = !active || compilerAddArgument(&command, "-l" + link.name)
+        const added = !active || compilerAddArgument(
+            &command, compilerLibraryArgument(sdkRoot, &target, link.name))
         if active {
             discard linked.add(text.Copy(link.name))
         }
