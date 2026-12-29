@@ -109,7 +109,7 @@ attributes. Worker supervision and pooling are library APIs over tasks and chann
 At a call site, ownership and recoverable failure remain visible instead of being hidden by
 framework behavior. Existing native libraries remain available through the checked C ABI. LLVM
 object output is the default, while C11 output remains available for portable or inspectable
-builds. On Linux you can also try Forge.
+builds. On Linux and on a Mac with Apple Silicon you can also try Forge.
 
 ## Forge
 
@@ -123,8 +123,9 @@ Forge is written in Foundation, and it compiles the compiler that contains it.
 foundationc run examples/hello --backend forge
 ```
 
-It works on Linux, on x86-64 and, still experimental, on ARM64. LLVM is the default, so nothing
-changes until you ask for Forge. More in the [compiler reference](docs/compiler.md#build-and-output).
+It works on Linux on x86-64 and, still experimental, on Linux and macOS on ARM64. LLVM is the
+default, so nothing changes until you ask for Forge. More in the
+[compiler reference](docs/compiler.md#build-and-output).
 
 ## Status
 
@@ -144,7 +145,7 @@ provide it yet.
 | Self-hosted compiler | Implemented | Three-stage bootstrap with a byte-identical stage2/stage3 fixed point |
 | Services, actions, state machines, pipelines, sagas | Implemented | Application-plan, host, compiler, and language-server tests |
 | LLVM and C11 native output | Implemented | Build, run, library, and backend test suites |
-| Forge native output on Linux | Implemented, experimental on ARM64 | Backend agreement, library, debug info, and trace tests |
+| Forge native output on Linux and macOS | Implemented, experimental on ARM64 | Backend agreement, library, debug info, and trace tests |
 | C ABI, Zig, Rust, and Go package export | Implemented | Generated consumer and deterministic-output tests |
 | OpenSSL, SDL3, and WAMR providers | Optional | Disabled by default; CI builds pinned upstream revisions |
 | Default parameter values | Specified | Defined by Language 1; not accepted by the current parser |

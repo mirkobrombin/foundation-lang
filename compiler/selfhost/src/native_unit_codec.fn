@@ -152,8 +152,9 @@ fn nativeUnitWord(code bytes.Bytes, at u64) u64 {
 }
 
 /// The words of an ARM64 operand that is still open: one for a call, and two
-/// for an address, whose page goes through X16, or for a line in W16. Zero
-/// stands for anything else.
+/// for an address, whose page goes through X16, or for a line in W16. The
+/// descriptor of a thread value on macOS goes through X0. Zero stands for
+/// anything else.
 fn nativeUnitWords(code bytes.Bytes, at u64, kind nativeUnitOperand) u64 {
     const first = nativeUnitWord(code, at)
     const second = nativeUnitWord(code, at + 4)
@@ -165,6 +166,9 @@ fn nativeUnitWords(code bytes.Bytes, at u64, kind nativeUnitOperand) u64 {
         }
         Guard: { return 0 }
         _: {}
+    }
+    if first == 0x90000000 && second == 0xf9400000 {
+        return match kind { Global: 2 _: 0 }
     }
     if first != 0x90000010 return 0
     const base u64 = match kind {

@@ -32,6 +32,8 @@ struct nativeMachine {
     compact bool = false
     // Whether the code is for ARM64.
     arm bool = false
+    // Whether it is for macOS.
+    apple bool = false
     // Whether the code being written fills vector registers of 256 bits.
     vex bool = false
     // One more than the declarations in std.simd that fill one such register, or zero.
@@ -252,5 +254,6 @@ fn x64Finish(
     x64RealPool(&machine)
     if machine.failed return .None
     const code = machine.stream.data.bytes() else { return .None }
+    if machine.apple return nativeMachoObject(code, &machine, &debug)
     nativeElfObject(code, mainSize, &machine, &debug)
 }

@@ -125,7 +125,8 @@ fn irAcceptedCall(
         VolatileRead: { return true }
         VolatileWrite: { return true }
         DataAddress: { return true }
-        Syscall: { return level == 0 }
+        // The kernel of macOS promises nothing to a program, only its library does.
+        Syscall: { return level == 0 && !machine.apple }
         CCallback: { return level == 0 }
         NumericConversion: { return true }
         FunctionValue: { return level == 0 }

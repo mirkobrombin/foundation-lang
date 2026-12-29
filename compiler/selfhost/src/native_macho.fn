@@ -1,0 +1,584 @@
+package foundation.compiler
+
+import std.bytes
+import std.text
+
+/// The sections that a Mach-O object can have after its code: data that changes, data that does
+/// not, data that only the loader changes, and what each thread starts with.
+fn machoSectionKinds() u64 { 4 }
+
+/// A section of data. Its values lie in the image of the object where they lie in memory.
+struct machoSection {
+    name String = ""
+    segment String = ""
+    start u64 = 0
+    size u64 = 0
+    alignment u64 = 1
+    flags u64 = 0
+    count u64 = 0
+    // Its number in the object, or zero for an empty one.
+    index u64 = 0
+    links nativeBuffer = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+}
+
+/// What the parts of an object know of each other while it is written.
+struct machoObject {
+    sections own arena<machoSection> = newArena<machoSection>()
+    // The descriptors of the values that every thread has for itself.
+    threads machoSection = machoSection {}
+    // The function that the loader puts in the place of those descriptors.
+    loader u64 = 0
+    symbols nativeBuffer = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    strings nativeBuffer = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    links nativeBuffer = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    // The symbol of every name that the code uses.
+    names wordTable = newWordTable()
+    exports wordTable = newWordTable()
+    count u64 = 0
+    // Where the symbols start that others see, and those that others define.
+    shown u64 = 0
+    missing u64 = 0
+}
+
+/// The section for a value by its name in an ELF object, or as many as there are if it has none.
+fn machoSectionOf(name String) u64 {
+    if name == ".data" return 0
+    if name == ".rodata" return 1
+    if name == ".data.rel.ro" return 2
+    if name == ".tdata" return 3
+    machoSectionKinds()
+}
+
+fn machoSectionFor(kind u64) machoSection {
+    if kind == 0 return machoSection { name = "__data" segment = "__DATA" }
+    if kind == 1 return machoSection { name = "__const" segment = "__TEXT" }
+    if kind == 2 return machoSection { name = "__const" segment = "__DATA" }
+    machoSection { name = "__thread_data" segment = "__DATA" flags = 0x11 }
+}
+
+/// The alignment that the values of a section need, or zero if a value has a section that such an
+/// object cannot have.
+fn machoStrictest(&machine nativeMachine, kind u64) u64 {
+    var alignment u64 = 1
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const item = machine.globals.take(i) else { return 0 }
+        const held = item.section != ""
+        const place = machoSectionOf(item.section)
+        const wanted = item.alignment
+        machine.globals.restore(i, $item)
+        i += 1
+        if held && place == machoSectionKinds() return 0
+        if held && place == kind && wanted > alignment { alignment = wanted }
+    }
+    alignment
+}
+
+/// Give the values of one section their places. Return the end of the last one.
+fn machoFillSection(
+    &machine nativeMachine,
+    &section machoSection,
+    kind u64,
+    index u64
+) Option<u64> {
+    var end = section.start
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const taken = machine.globals.take(i) else { return .None }
+        var item = taken
+        if item.section != "" && machoSectionOf(item.section) == kind {
+            end = firAlignUp(end, item.alignment)
+            item.offset = end
+            item.sectionIndex = index
+            end += item.size
+            section.count += 1
+        }
+        machine.globals.restore(i, $item)
+        if end > nativeCodeLimit() return .None
+        i += 1
+    }
+    .Some(end)
+}
+
+/// Give every value of the program a place behind the code. Return the end of the last one.
+fn machoPlaceData(&machine nativeMachine, &object machoObject, length u64) Option<u64> {
+    var end = length
+    var index u64 = 2
+    var kind u64 = 0
+    while kind < machoSectionKinds() {
+        var section = machoSectionFor(kind)
+        section.alignment = machoStrictest(&machine, kind)
+        if section.alignment == 0 return .None
+        end = firAlignUp(end, section.alignment)
+        section.start = end
+        const filled = machoFillSection(&machine, &section, kind, index) else { return .None }
+        end = filled
+        if kind == 3 { object.threads.count = section.count }
+        if section.count != 0 {
+            section.size = end - section.start
+            section.index = index
+            index += 1
+        }
+        discard object.sections.add($section)
+        kind += 1
+    }
+    if object.threads.count == 0 return .Some(end)
+    const count = object.threads.count
+    object.threads = machoSection {
+        name = "__thread_vars"
+        segment = "__DATA"
+        start = firAlignUp(end, 8)
+        size = count * 24
+        alignment = 8
+        flags = 0x13
+        count = count
+        index = index
+    }
+    .Some(object.threads.start + object.threads.size)
+}
+
+/// Add a symbol. The name that C gives something has an underscore in front here.
+fn machoAddSymbol(&object machoObject, name String, kind u64, section u64, value u64) u64 {
+    const start = object.strings.len()
+    nativeWord(&object.symbols, start, 4)
+    nativeWord(&object.symbols, kind, 1)
+    nativeWord(&object.symbols, section, 1)
+    nativeWord(&object.symbols, 0, 2)
+    nativeWord(&object.symbols, value, 8)
+    nativeTerminatedText(&object.strings, name)
+    object.count += 1
+    object.count - 1
+}
+
+fn machoAddSymbols(&machine nativeMachine, &object machoObject) bool {
+    nativeWord(&object.strings, 0, 1)
+    discard machoAddSymbol(&object, "l_foundation_code", 14, 1, 0)
+    if machine.tables.size != 0 {
+        const last = machine.globals.len() - 1
+        const tables = machine.globals.take(last) else { return false }
+        discard machoAddSymbol(
+            &object, "l_foundation_tables", 14, tables.sectionIndex, tables.offset)
+        machine.globals.restore(last, $tables)
+    }
+    if !machoAddThreads(&machine, &object) return false
+    object.shown = object.count
+    if !machine.library { discard machoAddSymbol(&object, "_main", 15, 1, 0) }
+    var i u64 = 0
+    while i < machine.exports.len() {
+        const item = machine.exports.take(i) else { return false }
+        discard object.exports.add(machoAddSymbol(&object, "_" + item.name, 15, 1, item.offset))
+        machine.exports.restore(i, $item)
+        i += 1
+    }
+    i = 0
+    while i < machine.sites.calls.names.len() {
+        discard object.names.add(machoDefinedName(&machine, &object, i))
+        i += 1
+    }
+    object.missing = object.count
+    if object.threads.count != 0 {
+        object.loader = machoAddSymbol(&object, "__tlv_bootstrap", 1, 0, 0)
+    }
+    i = 0
+    while i < object.names.len() {
+        if object.names.at(i) == 0 {
+            const name = nativeSymbolName(&machine.sites.calls.names, i)
+            object.names.set(i, machoAddSymbol(&object, "_" + name, 1, 0, 0))
+        }
+        i += 1
+    }
+    !object.symbols.failed && !object.strings.failed
+}
+
+/// Name what each thread starts with, and give every such value its descriptor. The place of the
+/// descriptor and the symbol of the content stand where an ELF object keeps other numbers.
+fn machoAddThreads(&machine nativeMachine, &object machoObject) bool {
+    var next = object.threads.start
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const taken = machine.globals.take(i) else { return false }
+        var item = taken
+        if item.tls && item.section != "" {
+            item.relocations = next
+            item.sectionName = machoAddSymbol(
+                &object, "_" + item.name + "$tlv$init", 14, item.sectionIndex, item.offset)
+            next += 24
+        }
+        machine.globals.restore(i, $item)
+        i += 1
+    }
+    true
+}
+
+/// The symbol of a name that this object defines, or zero, which is the start of the code.
+fn machoDefinedName(&machine nativeMachine, &object machoObject, index u64) u64 {
+    const name = nativeSymbolName(&machine.sites.calls.names, index)
+    var i u64 = 0
+    while i < machine.exports.len() {
+        const item = machine.exports.take(i) else { panic("missing native export") }
+        const same = item.name == name
+        machine.exports.restore(i, $item)
+        if same return object.exports.at(i)
+        i += 1
+    }
+    const id = if index < machine.globalIds.len() { machine.globalIds.at(index) } else { 0 }
+    if id == 0 return 0
+    const item = machine.globals.take(id - 1) else { panic("missing native value") }
+    const section = if item.tls { object.threads.index } else { item.sectionIndex }
+    const place = if item.tls { item.relocations } else { item.offset }
+    const symbol u64 = if item.section == "" { 0 } else {
+        machoAddSymbol(&object, "_" + name, 15, section, place)
+    }
+    machine.globals.restore(id - 1, $item)
+    symbol
+}
+
+/// One relocation against a symbol. Its width is the power of two of its bytes.
+fn machoRelocate(
+    &links nativeBuffer,
+    at u64,
+    symbol u64,
+    kind u64,
+    width u64,
+    relative bool
+) void {
+    const distance u64 = if relative { 16777216 } else { 0 }
+    nativeWord(&links, at, 4)
+    nativeWord(&links, symbol | distance | (width << 25) | 134217728 | (kind << 28), 4)
+}
+
+/// The page of an address and the place in it, for two instructions in a row.
+fn machoRelocatePage(&links nativeBuffer, at u64, symbol u64, kind u64, addend u64) void {
+    var part u64 = 0
+    while part < 2 {
+        if addend != 0 {
+            // ARM64_RELOC_ADDEND holds the number where others hold the symbol.
+            nativeWord(&links, at + part * 4, 4)
+            nativeWord(&links, addend | (2 << 25) | (10 << 28), 4)
+        }
+        machoRelocate(&links, at + part * 4, symbol, kind + part, 2, part == 0)
+        part += 1
+    }
+}
+
+fn machoLinkCode(&machine nativeMachine, &object machoObject) bool {
+    var i u64 = 0
+    while i < machine.sites.calls.uses.len() {
+        const site = machine.sites.calls.uses.take(i) else { return false }
+        machine.sites.calls.uses.restore(i, site)
+        i += 1
+        const symbol = object.names.at(site.index)
+        if !site.got {
+            // ARM64_RELOC_BRANCH26
+            machoRelocate(&object.links, site.offset, symbol, 2, 2, true)
+            continue
+        }
+        // ARM64_RELOC_TLVP_LOAD_PAGE21 or ARM64_RELOC_GOT_LOAD_PAGE21
+        const kind u64 = if nativeGlobalTLS(&machine, site.index) { 8 } else { 5 }
+        machoRelocatePage(&object.links, site.offset, symbol, kind, 0)
+    }
+    i = 0
+    while i < machine.sites.tables.len() {
+        const site = machine.sites.tables.take(i) else { return false }
+        machine.sites.tables.restore(i, site)
+        i += 1
+        if site.place >= 8388608 return false
+        // ARM64_RELOC_PAGE21, to the second symbol.
+        machoRelocatePage(&object.links, site.offset, 1, 3, site.place)
+    }
+    !object.links.failed
+}
+
+/// The symbol that a word of the data names.
+fn machoLinkedSymbol(&machine nativeMachine, &object machoObject, name String) Option<u64> {
+    if name == "" return .Some(0)
+    if !machine.library && name == "main" return .Some(object.shown)
+    var i u64 = 0
+    while i < machine.exports.len() {
+        const item = machine.exports.take(i) else { return .None }
+        const same = item.name == name
+        machine.exports.restore(i, $item)
+        if same return .Some(object.exports.at(i))
+        i += 1
+    }
+    const index = findSemanticTableSymbol(&machine.sites.calls.names, name) else { return .None }
+    .Some(object.names.at(index))
+}
+
+fn machoWriteData(
+    &machine nativeMachine,
+    &object machoObject,
+    &output nativeBuffer
+) bool {
+    var kind u64 = 0
+    while kind < machoSectionKinds() {
+        const taken = object.sections.take(kind) else { return false }
+        var section = taken
+        var i u64 = 0
+        while i < machine.globals.len() && section.count != 0 {
+            const selected = machine.globals.take(i) else { return false }
+            var item = selected
+            if item.section != "" && machoSectionOf(item.section) == kind &&
+                !machoWriteValue(&machine, &object, &section, &item, &output) return false
+            machine.globals.restore(i, $item)
+            i += 1
+        }
+        object.sections.restore(kind, $section)
+        kind += 1
+    }
+    machoWriteThreads(&machine, &object, &output)
+}
+
+/// Each descriptor holds a function, a word for the loader and the content to start with.
+fn machoWriteThreads(
+    &machine nativeMachine,
+    &object machoObject,
+    &output nativeBuffer
+) bool {
+    if object.threads.count == 0 return !output.failed
+    machoPad(&output, object.threads.start + object.threads.size)
+    const loader = object.loader
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const item = machine.globals.take(i) else { return false }
+        if item.tls && item.section != "" {
+            const at = item.relocations - object.threads.start
+            machoRelocate(&object.threads.links, at, loader, 0, 3, false)
+            machoRelocate(&object.threads.links, at + 16, item.sectionName, 0, 3, false)
+        }
+        machine.globals.restore(i, $item)
+        i += 1
+    }
+    !output.failed && !object.threads.links.failed
+}
+
+/// Add the sections for debuggers. A place in another section is a plain number here, and only
+/// addresses of code need the linker.
+fn machoWriteDebug(
+    &debug nativeDebug,
+    &held arena<machoSection>,
+    &output nativeBuffer
+) bool {
+    var i u64 = 0
+    while i < debug.sections.len() {
+        const taken = debug.sections.take(i) else { return false }
+        var part = taken
+        i += 1
+        if part.size == 0 continue
+        var section = machoSection {
+            name = "__" + packageSlice(part.name, 1, text.ByteLen(part.name))
+            segment = "__DWARF"
+            start = output.len()
+            size = part.size
+            flags = 0x02000000
+        }
+        nativeAppend(&output, replace part.data with nativeDebugBuffer())
+        if output.failed return false
+        var k u64 = 0
+        while k < part.links.len() {
+            const at = part.links.at(k)
+            const width = part.links.at(k + 1)
+            machoPatch(&output, section.start + at, width, part.links.at(k + 3))
+            if part.links.at(k + 2) == 0 {
+                machoRelocate(&section.links, at, 0, 0, if width == 8 { 3 } else { 2 }, false)
+            }
+            k += 4
+        }
+        if section.links.failed return false
+        discard held.add($section)
+    }
+    true
+}
+
+fn machoWriteValue(
+    &machine nativeMachine,
+    &object machoObject,
+    &section machoSection,
+    &item nativeGlobal,
+    &output nativeBuffer
+) bool {
+    if output.len() > item.offset return false
+    machoPad(&output, item.offset)
+    const image = replace item.image with .None else { return false }
+    output.append(image)
+    if output.failed return false
+    var i u64 = 0
+    while i < item.pointers.len() {
+        const link = item.pointers.take(i) else { return false }
+        const symbol = machoLinkedSymbol(&machine, &object, link.symbol) else { return false }
+        // The word itself holds what comes on top of the symbol.
+        machoPatch(&output, item.offset + link.offset, 8, link.addend)
+        const at = item.offset - section.start + link.offset
+        machoRelocate(&section.links, at, symbol, 0, 3, false)
+        i += 1
+    }
+    !section.links.failed
+}
+
+/// Fill up with zeros to a place that is not behind the end.
+fn machoPad(&output nativeBuffer, place u64) void {
+    const end = output.len()
+    nativeWord(&output, 0, place - end)
+}
+
+fn machoPatch(&output nativeBuffer, at u64, width u64, value u64) void {
+    var rest = value
+    var i u64 = 0
+    while i < width {
+        output.data.setLow(at + i, rest & 255)
+        rest = rest >> 8
+        i += 1
+    }
+}
+
+/// A name in a field of sixteen bytes.
+fn machoName(&output nativeBuffer, name String) void {
+    output.append(bytes.FromText(name))
+    nativeWord(&output, 0, 16 - text.ByteLen(name))
+}
+
+fn machoPower(alignment u64) u64 {
+    var power u64 = 0
+    while alignment >> power > 1 { power += 1 }
+    power
+}
+
+fn machoHeader(
+    &output nativeBuffer,
+    &section machoSection,
+    base u64,
+    &links u64
+) void {
+    machoName(&output, section.name)
+    machoName(&output, section.segment)
+    nativeWord(&output, section.start, 8)
+    nativeWord(&output, section.size, 8)
+    nativeWord(&output, base + section.start, 4)
+    nativeWord(&output, machoPower(section.alignment), 4)
+    const count = section.links.len() / 8
+    const place u64 = if count == 0 { 0 } else { links + 0 }
+    nativeWord(&output, place, 4)
+    links += count * 8
+    nativeWord(&output, count, 4)
+    nativeWord(&output, section.flags, 4)
+    nativeWord(&output, 0, 12)
+}
+
+fn machoAppend(&output nativeBuffer, &part nativeBuffer) bool {
+    if part.len() == 0 return true
+    const content = part.data.bytes() else { return false }
+    output.append(content)
+    !output.failed
+}
+
+/// The segment of an object, which holds all of its sections.
+fn machoSegment(&output nativeBuffer, count u64, base u64, size u64) void {
+    nativeWord(&output, 0x19, 4)
+    nativeWord(&output, 72 + count * 80, 4)
+    nativeWord(&output, 0, 24)
+    nativeWord(&output, size, 8)
+    nativeWord(&output, base, 8)
+    nativeWord(&output, size, 8)
+    nativeWord(&output, 7, 4)
+    nativeWord(&output, 7, 4)
+    nativeWord(&output, count, 4)
+    nativeWord(&output, 0, 4)
+}
+
+/// The commands that name the system and the symbols: macOS 11 is the first one on ARM64.
+fn machoTables(&output nativeBuffer, &object machoObject, symbols u64) void {
+    nativeWord(&output, 0x32, 4)
+    nativeWord(&output, 24, 4)
+    nativeWord(&output, 1, 4)
+    nativeWord(&output, 0x000b0000, 4)
+    nativeWord(&output, 0x000b0000, 4)
+    nativeWord(&output, 0, 4)
+    nativeWord(&output, 2, 4)
+    nativeWord(&output, 24, 4)
+    nativeWord(&output, symbols, 4)
+    nativeWord(&output, object.count, 4)
+    nativeWord(&output, symbols + object.symbols.len(), 4)
+    nativeWord(&output, object.strings.len(), 4)
+    nativeWord(&output, 11, 4)
+    nativeWord(&output, 80, 4)
+    nativeWord(&output, 0, 4)
+    nativeWord(&output, object.shown, 4)
+    nativeWord(&output, object.shown, 4)
+    nativeWord(&output, object.missing - object.shown, 4)
+    nativeWord(&output, object.missing, 4)
+    nativeWord(&output, object.count - object.missing, 4)
+    nativeWord(&output, 0, 48)
+}
+
+/// A relocatable Mach-O object for macOS on ARM64. All code is one section that the linker keeps
+/// in one piece, so what the code names within it needs no relocation.
+fn nativeMachoObject(
+    code bytes.Bytes,
+    &machine nativeMachine,
+    &debug nativeDebug
+) Option<own bytes.Bytes> {
+    const length = code.Len() else error { discard error return .None }
+    var object = machoObject {}
+    const end = machoPlaceData(&machine, &object, length) else { return .None }
+    if !machoAddSymbols(&machine, &object) || !machoLinkCode(&machine, &object) return .None
+    var body = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    body.append(code)
+    if body.failed || !machoWriteData(&machine, &object, &body) return .None
+    machoPad(&body, end)
+    // Addresses in the code count in pages of the section.
+    var main = machoSection {
+        name = "__text"
+        segment = "__TEXT"
+        size = length
+        alignment = 4096
+        flags = 0x80000400
+    }
+    main.links = replace object.links with nativeBuffer { data = newByteTable() limit = 1 }
+    var held = newArena<machoSection>()
+    discard held.add($main)
+    var kind u64 = 0
+    while kind < machoSectionKinds() {
+        const section = object.sections.take(kind) else { return .None }
+        if section.count != 0 { discard held.add($section) }
+        kind += 1
+    }
+    if object.threads.count != 0 {
+        discard held.add(replace object.threads with machoSection {})
+    }
+    if !machoWriteDebug(&debug, &held, &body) return .None
+    const size = body.len()
+    machoPad(&body, firAlignUp(size, 8))
+    const commands u64 = 72 + held.len() * 80 + 24 + 24 + 80
+    const base = firAlignUp(32 + commands, 16)
+    var links = base + body.len()
+    var output = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    nativeWord(&output, 0xfeedfacf, 4)
+    nativeWord(&output, 0x0100000c, 4)
+    nativeWord(&output, 0, 4)
+    nativeWord(&output, 1, 4)
+    nativeWord(&output, 4, 4)
+    nativeWord(&output, commands, 4)
+    nativeWord(&output, 0, 8)
+    machoSegment(&output, held.len(), base, size)
+    var i u64 = 0
+    while i < held.len() {
+        const taken = held.take(i) else { return .None }
+        var section = taken
+        machoHeader(&output, &section, base, &links)
+        held.restore(i, $section)
+        i += 1
+    }
+    machoTables(&output, &object, links)
+    machoPad(&output, base)
+    if !machoAppend(&output, &body) return .None
+    i = 0
+    while i < held.len() {
+        const taken = held.take(i) else { return .None }
+        var section = taken
+        if !machoAppend(&output, &section.links) return .None
+        i += 1
+    }
+    if !machoAppend(&output, &object.symbols) || !machoAppend(&output, &object.strings) return .None
+    if output.failed return .None
+    output.data.bytes()
+}

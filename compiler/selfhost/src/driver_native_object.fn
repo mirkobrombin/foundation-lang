@@ -63,11 +63,13 @@ fn runCompilerEmitNative(
     options compilerTargetOptions
 ) i32 {
     const architecture = nativeTargetArchitecture(options) else {
-        compilerProcessFailure("emit-native requires Linux on x86-64 or ARM64")
+        compilerProcessFailure(nativeRequirement("emit-native"))
         return 2
     }
+    const apple = architecture == nativeAppleTarget()
     const level = nativeTargetLevel(input, architecture, options) else { return 1 }
-    const selected = loadLoweredProgram(input, true, .Production, .Linux) else {
+    const platform = if apple { targetPlatform.MacOS } else { targetPlatform.Linux }
+    const selected = loadLoweredProgram(input, true, .Production, platform) else {
         return 1
     }
     var lowered = selected
@@ -119,6 +121,20 @@ fn writeNativeTestObject(
         .LinkInput, false, &tests)
 }
 
+/// Report a value for macOS in a section that the program names. Forge keeps only its own ones.
+fn nativeRefusesSections(&program firProgram) bool {
+    if program.targetArchitecture != nativeAppleTarget() return false
+    var i u64 = 0
+    while i < program.dataSymbols.len() {
+        const symbol = firDataSymbolAt(&program.dataSymbols, i)
+        i += 1
+        if !optionStringPresent(symbol.section) continue
+        compilerProcessFailure("Forge does not support @section on macOS: " + symbol.cSymbol)
+        return true
+    }
+    false
+}
+
 fn writeNativeProgramObject(
     &program firProgram,
     input String,
@@ -128,6 +144,7 @@ fn writeNativeProgramObject(
     isLibrary bool,
     &tests wordTable
 ) bool {
+    if nativeRefusesSections(&program) return false
     const teardown = firProgramUsesLocals(&program)
     var exports = newWordTable()
     var i u64 = 0
