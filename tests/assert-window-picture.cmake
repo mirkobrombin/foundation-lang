@@ -13,8 +13,9 @@ function(run_checked label)
         OUTPUT_VARIABLE output
         ERROR_VARIABLE error
     )
-    # The program returns 77 on a system that has no graphics card and no driver in its place.
-    if(status EQUAL 77)
+    # The program returns 77 on a system that has no graphics card and no driver in its place. With
+    # FOUNDATION_REQUIRE_PICTURES that is a failure, so a machine that should draw cannot be silent.
+    if(status EQUAL 77 AND NOT "$ENV{FOUNDATION_REQUIRE_PICTURES}" STREQUAL "1")
         message("SKIPPED: ${output}")
         return(PROPAGATE status)
     endif()
@@ -25,12 +26,15 @@ endfunction()
 
 set(project "${OUTPUT_DIRECTORY}/project")
 set(program "${OUTPUT_DIRECTORY}/window${EXECUTABLE_SUFFIX}")
-set(picture "${OUTPUT_DIRECTORY}/picture.png")
 file(REMOVE_RECURSE "${OUTPUT_DIRECTORY}")
 file(COPY "${SOURCE}/" DESTINATION "${project}")
 run_checked("resolve" "${COMPILER}" package resolve "${project}" --target "${TARGET}")
 run_checked("build" "${COMPILER}" build "${project}" -o "${program}")
-run_checked("picture" "${program}" "${picture}")
-if(EXISTS "${picture}")
-    run_checked("compare" "${COMPARE}" "${SOURCE}/expected.png" "${picture}")
+run_checked("picture" "${program}" "${OUTPUT_DIRECTORY}/expected.png"
+    "${OUTPUT_DIRECTORY}/used.png")
+if(status EQUAL 0)
+    foreach(picture IN ITEMS expected used)
+        run_checked("compare ${picture}" "${COMPARE}" "${SOURCE}/${picture}.png"
+            "${OUTPUT_DIRECTORY}/${picture}.png")
+    endforeach()
 endif()

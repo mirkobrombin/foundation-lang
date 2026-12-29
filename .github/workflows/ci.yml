@@ -514,11 +514,22 @@ jobs:
 
       - name: Test providers
         env:
+          FOUNDATION_REQUIRE_PICTURES: 1
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/deps/openssl-3.5.6-prefix/lib64:${{ github.workspace }}/build/deps/sdl-prefix/lib
         run: |
           xvfb-run -a ./build/providers/foundationc test providers/sdl --backend llvm
           xvfb-run -a ./build/providers/foundationc test providers/sdl --backend c
           xvfb-run -a ctest --test-dir build/providers --output-on-failure --parallel 4
+
+      - name: Keep the pictures of a failed test
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: window-pictures-linux
+          path: |
+            build/providers/tests/ui-window/*.png
+            build/providers/tests/window-page-picture/*.png
+          if-no-files-found: ignore
 
       - name: Configure WAMR ASan and UBSan
         env:
@@ -689,8 +700,19 @@ jobs:
 
       - name: Test providers
         env:
+          FOUNDATION_REQUIRE_PICTURES: 1
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/build/deps/openssl-3.5.6-prefix/lib:${{ github.workspace }}/build/deps/openssl-3.5.6-prefix/lib64:${{ github.workspace }}/build/deps/sdl-prefix/lib
         run: ctest --test-dir build/providers --output-on-failure --parallel 4
+
+      - name: Keep the pictures of a failed test
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: window-pictures-macos
+          path: |
+            build/providers/tests/ui-window/*.png
+            build/providers/tests/window-page-picture/*.png
+          if-no-files-found: ignore
 
   windows-providers:
     name: Windows optional providers
@@ -817,8 +839,20 @@ jobs:
 
       - name: Test providers
         shell: cmd
+        env:
+          FOUNDATION_REQUIRE_PICTURES: 1
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS_PATH=%%i
           call "%VS_PATH%\Common7\Tools\VsDevCmd.bat" -arch=x64
           set "PATH=${{ github.workspace }}\build\deps\openssl-3.5.6-prefix\bin;%PATH%"
           ctest --test-dir build/providers -C Release --output-on-failure --parallel 4 || exit /b 1
+
+      - name: Keep the pictures of a failed test
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: window-pictures-windows
+          path: |
+            build/providers/tests/ui-window/*.png
+            build/providers/tests/window-page-picture/*.png
+          if-no-files-found: ignore

@@ -5995,7 +5995,33 @@ if(BUILD_TESTING)
                     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tests/window-page
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-page.cmake
             )
-            set_tests_properties(providers.window.page PROPERTIES TIMEOUT 180)
+            set_tests_properties(providers.window.page PROPERTIES
+                TIMEOUT 180
+                FIXTURES_SETUP foundation_window_page
+            )
+            find_program(FOUNDATION_CHROMIUM
+                NAMES google-chrome google-chrome-stable chromium chromium-browser "Google Chrome"
+                PATHS "/Applications/Google Chrome.app/Contents/MacOS"
+            )
+            if(FOUNDATION_CHROMIUM AND TARGET foundation_window_picture_test)
+                add_test(
+                    NAME providers.window.page-picture
+                    COMMAND ${CMAKE_COMMAND}
+                        -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+                        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/ui-window
+                        -DNODE=${FOUNDATION_NODE_EXECUTABLE}
+                        "-DBROWSER=${FOUNDATION_CHROMIUM}"
+                        -DCOMPARE=$<TARGET_FILE:foundation_window_picture_test>
+                        -DPAGE=${CMAKE_CURRENT_BINARY_DIR}/tests/window-page/page
+                        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tests/window-page-picture
+                        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-page-picture.cmake
+                )
+                set_tests_properties(providers.window.page-picture PROPERTIES
+                    TIMEOUT 180
+                    FIXTURES_REQUIRED foundation_window_page
+                    SKIP_REGULAR_EXPRESSION "SKIPPED:"
+                )
+            endif()
         endif()
         set(FOUNDATION_FREESTANDING_MODES deterministic cli-reject cpu-reject)
         # The Arm and RISC-V builds need a Clang with those targets, not just the configured one.
@@ -8287,6 +8313,14 @@ if(BUILD_TESTING)
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-frame.fn
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-frame.out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
+        NAME foundation.ui.motion
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-motion.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-motion.out
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
     add_test(
