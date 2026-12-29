@@ -18,6 +18,7 @@ struct semanticParameterInfo {
     present bool
     name String
     mode parameterMode
+    defaultFunction Option<u64> = .None
 }
 
 fn takeSemanticExpected($value Option<semanticType>) semanticExpected {
@@ -194,6 +195,7 @@ fn readSemanticParameters(&declaration functionDeclaration) void {
         }
         discard declaration.parameterInfo.add(semanticParameterInfo {
             present = true name = text.Copy(parameter.name) mode = parameter.mode
+            defaultFunction = parameter.defaultFunction
         })
         pending.PushFront($parameter)
     }
@@ -219,6 +221,7 @@ fn semanticFunctionParameterInfoAt(
     }
     const result = semanticParameterInfo {
         present = true name = text.Copy(known.name) mode = known.mode
+        defaultFunction = known.defaultFunction
     }
     declaration.parameterInfo.restore(target, $known)
     source.functions.restore(function, $declaration)

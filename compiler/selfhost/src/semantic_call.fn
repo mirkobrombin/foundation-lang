@@ -390,6 +390,78 @@ fn semanticFunctionParameterNames(
     result
 }
 
+fn appendToList<T>(&values collections.List<T>, $value T) void {
+    var pending = collections.NewList<T>()
+    while !values.IsEmpty() {
+        const first = values.PopFront() else { panic("list invariant failed") }
+        pending.PushFront($first)
+    }
+    values.PushFront($value)
+    while !pending.IsEmpty() {
+        const last = pending.PopFront() else { panic("list invariant failed") }
+        values.PushFront($last)
+    }
+}
+
+struct filledArgument {
+    value u64
+    name String
+}
+
+/// A call of the hidden function for each parameter that has a default and no argument.
+fn missingSemanticArguments(
+    &analyzer semanticAnalyzer,
+    &source program,
+    function u64,
+    start u64,
+    &names collections.List<Option<String>>,
+    span sourceSpan
+) own collections.List<filledArgument> {
+    var filled = collections.NewList<filledArgument>()
+    var given = semanticCallArgumentNames(&names)
+    if !semanticFunctionParameterInfoAt(&source, function, start + given.len()).present return filled
+    var parameterNames = semanticFunctionParameterNames(&source, function, start)
+    const total = parameterNames.len()
+    var supplied = newFlagTable()
+    var index u64 = 0
+    while index < total {
+        discard supplied.add(false)
+        index += 1
+    }
+    index = 0
+    while index < given.len() {
+        const named = semanticNamedArgumentAt(&given, index)
+        if named.present {
+            match semanticParameterNameIndex(&parameterNames, named.name) {
+                None: {}
+                Some(found): setSemanticBool(&supplied, found, true)
+            }
+        } else { setSemanticBool(&supplied, index, true) }
+        index += 1
+    }
+    index = 0
+    while index < total {
+        const missing = !semanticBoolAt(&supplied, index)
+        const info = semanticFunctionParameterInfoAt(&source, function, index + start)
+        index += 1
+        if !missing continue
+        const maker = info.defaultFunction else { continue }
+        const value = source.expressions.add($own expressionNode {
+            value = .Call(callExpression {
+                callee = semanticFunctionSymbolName(&analyzer, maker)
+                typeArguments = collections.NewList<typeSyntax>()
+                arguments = collections.NewList<u64>()
+                argumentNames = collections.NewList<Option<String>>()
+                argumentNameSpans = collections.NewList<Option<sourceSpan>>()
+            })
+            span = span
+        })
+        filled.PushFront(filledArgument { value = value name = text.Copy(info.name) })
+    }
+    if !filled.IsEmpty() { extendSemanticModel(&analyzer.model, &source) }
+    reverseList($filled)
+}
+
 fn semanticEmptyArrayLiteral(&source program, expression u64) bool {
     if semanticExpressionTag(&source, expression) != "Array" return false
     const node = match source.expressions.take(expression) {
@@ -595,7 +667,7 @@ fn analyzeSemanticCallInner(
         &analyzer, &source, &call.typeArguments)
     var arguments = semanticCallArgumentIDs(&call.arguments)
     var argumentNames = semanticCallArgumentNames(&call.argumentNames)
-    const count = arguments.len()
+    var count = arguments.len()
     match lookupSemanticLocal(&analyzer.state, call.callee) {
         None: {}
         Some(local): {
@@ -684,6 +756,19 @@ fn analyzeSemanticCallInner(
             return invalidSemanticType()
         }
         Some(function): function
+    }
+    var missing = missingSemanticArguments(
+        &analyzer, &source, function, 0, &call.argumentNames, span)
+    if !missing.IsEmpty() {
+        while !missing.IsEmpty() {
+            const next = missing.PopFront() else { panic("argument list invariant failed") }
+            appendToList<u64>(&call.arguments, next.value)
+            appendToList<Option<String>>(&call.argumentNames, .Some(text.Copy(next.name)))
+            appendToList<Option<sourceSpan>>(&call.argumentNameSpans, .Some(span))
+        }
+        arguments = semanticCallArgumentIDs(&call.arguments)
+        argumentNames = semanticCallArgumentNames(&call.argumentNames)
+        count = arguments.len()
     }
     var spawned = false
     match analyzer.state.spawnCall {

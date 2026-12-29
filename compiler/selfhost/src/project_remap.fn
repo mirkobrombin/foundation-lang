@@ -338,7 +338,7 @@ fn appendProjectProgram(&target program, $source own program) void {
     moveProjectAttributeDeclarations(
         &target.attributeDeclarations, &input.attributeDeclarations)
     moveProjectFunctions(
-        &target.functions, &input.functions, expressionOffset, blockOffset)
+        &target.functions, &input.functions, expressionOffset, blockOffset, functionOffset)
     moveProjectDataSymbols(&target.dataSymbols, &input.dataSymbols, expressionOffset)
 }
 
@@ -493,7 +493,8 @@ fn moveProjectFunctions(
     &target arena<own functionDeclaration>,
     &source arena<own functionDeclaration>,
     expressionOffset u64,
-    blockOffset u64
+    blockOffset u64,
+    functionOffset u64
 ) void {
     var index u64 = 0
     while index < source.len() {
@@ -514,6 +515,8 @@ fn moveProjectFunctions(
                 Some(value): value
             }
             remapProjectAttributes(&parameter.attributes, expressionOffset)
+            parameter.defaultFunction = remapProjectOptionalID(
+                parameter.defaultFunction, functionOffset)
             parameters.PushFront($parameter)
         }
         declaration.parameters = reverseList($parameters)

@@ -111,49 +111,8 @@ methods parser {
                     self.restoreGenericContext($previousContext)
                     const defaultEnd = self.previousSpan()
                     defaultSpan = .Some(spanBetween(defaultStart, defaultEnd))
-                    const returned = self.addStatement(.ReturnValue(returnStatement {
-                        value = .Some(value)
-                        tail = false
-                    }), field.span)
-                    var statements = collections.NewList<u64>()
-                    statements.PushFront($returned)
-                    const body = self.addBlock($statements, field.span)
-                    const functionID = self.program.functions.len()
-                    const returnType = copyTypeSyntax(&type)
-                    discard self.program.functions.add($own functionDeclaration {
-                        name = "$field_default." + name.text + "." + field.text
-                        typeParameters = copyStringList(&typeParameters.names)
-                        parameters = collections.NewList<parameter>()
-                        returnType = returnType
-                        body = body
-                        exported = false
-                        span = field.span
-                        packageName = ""
-                        sourcePath = ""
-                        receiver = .None
-                        ownerType = ""
-                        cSymbol = .None
-                        hasBody = true
-                        closure = false
-                        captures = collections.NewList<closureCapture>()
-                        attributes = collections.NewList<attributeApplication>()
-                        taskFunction = false
-                        blocking = false
-                        callback = false
-                        testName = .None
-                        testNameSpan = .None
-                        actionFunction = false
-                        stateTransition = .None
-                        workflow = .None
-                        inferredReturn = false
-                        transferableTypeParameters = copyBoolList(
-                            &typeParameters.transferable)
-                        stateTimeout = .None
-                        constructor = false
-                        typeParameterConstraints = copyOptionalTypeList(
-                            &typeParameters.constraints)
-                    })
-                    defaultFunction = .Some(functionID)
+                    defaultFunction = .Some(self.addDefault(
+                            name.text + "." + field.text, &type, value, field.span, &typeParameters))
                 }
                 fields.PushFront($structField {
                     name = text.Copy(field.text)
@@ -520,6 +479,7 @@ methods parser {
         discard self.expectToken(
             .LeftParen, "FDN1004", "expected ( after function name")
         var parameters = collections.NewList<parameter>()
+        self.defaultOwner = if external { "" } else { text.Copy(name.text) }
         var variadic = false
         if !self.check(.RightParen) {
             var more = true
@@ -545,6 +505,7 @@ methods parser {
                 }
             }
         }
+        self.defaultOwner = ""
         discard self.expectToken(
             .RightParen, "FDN1005", "expected ) after function parameters")
         self.skipReturnMark()
@@ -832,6 +793,7 @@ methods parser {
                     owner, &ownerTypeParameters.names, receiver, receiverStart.span))
             parseParameters = self.matchToken(.Comma)
         }
+        self.defaultOwner = owner + "." + name.text
         if parseParameters && !self.check(.RightParen) {
             var more = true
             while more {
@@ -839,6 +801,7 @@ methods parser {
                 more = self.matchToken(.Comma)
             }
         }
+        self.defaultOwner = ""
         discard self.expectToken(
             .RightParen, "FDN1104", "expected ) after method parameters")
         var returnType = namedType(owner, start.span)
@@ -1094,6 +1057,88 @@ methods parser {
         .View
     }
 
+    /// The hidden function that makes a default value again each time one is needed.
+    fn addDefault(
+        &self,
+        label String,
+        &type typeSyntax,
+        value u64,
+        span sourceSpan,
+        &typeParameters parsedTypeParameters
+    ) u64 {
+        const returned = self.addStatement(.ReturnValue(returnStatement {
+            value = .Some(value)
+            tail = false
+        }), span)
+        var statements = collections.NewList<u64>()
+        statements.PushFront($returned)
+        const body = self.addBlock($statements, span)
+        const functionID = self.program.functions.len()
+        discard self.program.functions.add($own functionDeclaration {
+            name = "$field_default." + label
+            typeParameters = copyStringList(&typeParameters.names)
+            parameters = collections.NewList<parameter>()
+            returnType = copyTypeSyntax(&type)
+            body = body
+            exported = false
+            span = span
+            packageName = ""
+            sourcePath = ""
+            receiver = .None
+            ownerType = ""
+            cSymbol = .None
+            hasBody = true
+            closure = false
+            captures = collections.NewList<closureCapture>()
+            attributes = collections.NewList<attributeApplication>()
+            taskFunction = false
+            blocking = false
+            callback = false
+            testName = .None
+            testNameSpan = .None
+            actionFunction = false
+            stateTransition = .None
+            workflow = .None
+            inferredReturn = false
+            transferableTypeParameters = copyBoolList(&typeParameters.transferable)
+            stateTimeout = .None
+            constructor = false
+            typeParameterConstraints = copyOptionalTypeList(&typeParameters.constraints)
+        })
+        functionID
+    }
+
+    /// The default of a parameter, when the declaration gives one.
+    fn parseParameterDefault(
+        &self,
+        name String,
+        &type typeSyntax,
+        mode parameterMode,
+        span sourceSpan
+    ) Option<u64> {
+        if !self.matchToken(.Equal) return .None
+        const owner = replace self.defaultOwner with ""
+        const value = self.parseExpression()
+        self.defaultOwner = text.Copy(owner)
+        if text.IsEmpty(owner) {
+            self.diagnostics.reportError(
+                "FDN1245", "only a function or a method with a body can give a parameter a default", span)
+            return .None
+        }
+        if parameterModeCode(mode) == parameterModeCode(.Edit) {
+            self.diagnostics.reportError(
+                "FDN1246", "a parameter with & changes a value of the caller and cannot have a default",
+                span)
+            return .None
+        }
+        var none = parsedTypeParameters {
+            names = collections.NewList<String>()
+            transferable = collections.NewList<bool>()
+            constraints = collections.NewList<Option<typeSyntax>>()
+        }
+        .Some(self.addDefault(owner + "." + name, &type, value, span, &none))
+    }
+
     fn parseParameter(&self, allowInferredType bool) parameter {
         const parsedAttributes {
             selected
@@ -1148,9 +1193,11 @@ methods parser {
             )
             mode = .TypeEncoded
         }
+        const defaultFunction = self.parseParameterDefault(name.text, &type, mode, name.span)
         parameter {
             name = text.Copy(name.text)
             type = type
+            defaultFunction = defaultFunction
             span = spanBetween(start, name.span)
             attributes = applications
             mode = mode

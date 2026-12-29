@@ -1301,6 +1301,25 @@ fn semanticOptionIDPresent(value Option<u64>) bool {
     }
 }
 
+/// Gives a method call the arguments that its parameters have by default.
+fn fillSemanticMember(
+    &analyzer semanticAnalyzer,
+    &source program,
+    function u64,
+    start u64,
+    &member memberExpression,
+    span sourceSpan
+) void {
+    var missing = missingSemanticArguments(
+        &analyzer, &source, function, start, &member.argumentNames, span)
+    while !missing.IsEmpty() {
+        const next = missing.PopFront() else { panic("argument list invariant failed") }
+        appendToList<u64>(&member.arguments, next.value)
+        appendToList<Option<String>>(&member.argumentNames, .Some(text.Copy(next.name)))
+        appendToList<Option<sourceSpan>>(&member.argumentNameSpans, .Some(span))
+    }
+}
+
 fn analyzeSemanticAssociatedCall(
     &analyzer semanticAnalyzer,
     &source program,
@@ -1311,6 +1330,7 @@ fn analyzeSemanticAssociatedCall(
     span sourceSpan
 ) semanticType {
     const callee = semanticFunctionSymbolName(&analyzer, function)
+    fillSemanticMember(&analyzer, &source, function, 0, &member, span)
     var call = callExpression {
         callee = callee
         typeArguments = semanticNameTypeArguments(&source, baseExpression)
@@ -1480,6 +1500,7 @@ fn analyzeSemanticMethod(
     var previousLoans = semanticLoanPrefix(
         &analyzer.state.loanStates, loanCount)
     analyzer.state.transientBorrowsAllowed = true
+    fillSemanticMember(&analyzer, &source, function, 1, &member, span)
     var signature = semanticFunctionSignatureAt(&analyzer, function)
     var arguments = semanticCallArgumentIDs(&member.arguments)
     var argumentNames = semanticCallArgumentNames(&member.argumentNames)
