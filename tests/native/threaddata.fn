@@ -1,0 +1,43 @@
+extern c fn pthread_create(
+    thread *u64,
+    attributes *const void,
+    start extern c fn(*void) *void,
+    argument *void
+) i32 as pthread_create
+extern c fn pthread_join(thread u64, result **void) i32 as pthread_join
+
+@threadlocal
+export c var small u16 as sample_small = 7
+
+@threadlocal
+export c var wide u64 as sample_wide = 5000000000
+
+export c var shared u64 as sample_shared = 1
+
+/// Every thread starts with the first values and changes only its own.
+extern c fn worker(argument *void) *void as sample_worker {
+    // SAFETY: the first two belong to this thread, and main waits before it reads the third.
+    unsafe {
+        shared = shared + u64.From(small) + wide
+        small = 9
+        wide = 11
+        shared = shared + u64.From(small) + wide
+    }
+    argument
+}
+
+fn main() i32 {
+    var thread u64 = 0
+    // SAFETY: the thread is joined before main reads what it wrote.
+    unsafe {
+        small = 100
+        if pthread_create(addressOf(thread), null<*const void>(), worker, null<*void>()) != 0 {
+            return 1
+        }
+        var result = null<*void>()
+        if pthread_join(thread, addressOf(result)) != 0 return 2
+        if small != 100 || wide != 5000000000 return 3
+        if shared != 5000000028 return 4
+    }
+    0
+}

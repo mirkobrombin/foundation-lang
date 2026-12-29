@@ -1,0 +1,98 @@
+# Forge for macOS on ARM64. Every system can write the objects, and a Mac also runs the programs.
+if(NOT COMPILER OR NOT WORK)
+    message(FATAL_ERROR "native macOS assertion requires COMPILER and WORK")
+endif()
+file(MAKE_DIRECTORY "${WORK}")
+set(cases "${CMAKE_CURRENT_LIST_DIR}/native")
+
+function(run expected)
+    execute_process(COMMAND ${ARGN} WORKING_DIRECTORY "${WORK}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 120)
+    if(NOT "${status}" STREQUAL "${expected}")
+        message(FATAL_ERROR "${ARGN}: expected ${expected}, got ${status}: ${output}${errors}")
+    endif()
+    set(errors "${errors}" PARENT_SCOPE)
+endfunction()
+
+run(0 "${COMPILER}" emit-native "${cases}/packedstack.fn" -o packed.o --triple aarch64-apple-darwin)
+# A relocatable object for ARM64 without subsections.
+file(READ "${WORK}/packed.o" header LIMIT 32 HEX)
+if(NOT header MATCHES "^cffaedfe0c000001000000000100000004000000[0-9a-f]+0000000000000000$")
+    message(FATAL_ERROR "wrong Mach-O header: ${header}")
+endif()
+run(2 "${COMPILER}" emit-native "${cases}/packedstack.fn" -o packed.o --triple x86_64-apple-darwin)
+if(NOT errors MATCHES "emit-native requires Linux on x86-64 or ARM64, or macOS on ARM64")
+    message(FATAL_ERROR "wrong refusal: ${errors}")
+endif()
+# The system of the target and that of the triple have to agree.
+foreach(system IN ITEMS linux freestanding)
+    run(2 "${COMPILER}" emit-native "${cases}/packedstack.fn" -o packed.o
+        --target "${system}" --triple aarch64-apple-darwin)
+endforeach()
+run(2 "${COMPILER}" emit-native "${cases}/packedstack.fn" -o packed.o
+    --target macos --triple aarch64-unknown-linux-gnu)
+run(1 "${COMPILER}" emit-native "${CMAKE_CURRENT_LIST_DIR}/cases/accept/c-data-symbols.fn"
+    -o data.o --triple aarch64-apple-darwin)
+if(NOT errors MATCHES "Forge does not support @section on macOS: sample_registry_first")
+    message(FATAL_ERROR "wrong refusal of a section: ${errors}")
+endif()
+if(NOT RUNTIME)
+    return()
+endif()
+
+set(driver "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+    "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}")
+run(0 ${driver} build "${cases}/packedstack.fn" --backend forge
+    --native "${cases}/packedstack.c" -o program)
+run(0 "${WORK}/program")
+foreach(name stack kinds)
+    run(0 ${driver} build "${cases}/blocking${name}.fn" --backend forge
+        --native "${CMAKE_CURRENT_LIST_DIR}/fixtures/blocking_${name}.c" -o program)
+    run(0 "${WORK}/program")
+endforeach()
+foreach(name alignedtasks bitops closurestore contractdispatch division dynamicfill
+    edgecounter floatround literaldivisor loopbounds realtests recordstride resultflags selfcalls
+    suspendlive tailcalls taskrecord threaddata turnedloops variantalign vectorroom widebits
+    workflowtag)
+    run(0 ${driver} build "${cases}/${name}.fn" --backend forge -o program)
+    run(0 "${WORK}/program")
+endforeach()
+run(0 ${driver} build "${cases}/rawbounds.fn" --backend forge -o program)
+run(1 "${WORK}/program")
+if(NOT errors MATCHES "index out of bounds.*rawbounds.fn:10:22")
+    message(FATAL_ERROR "wrong trace: ${errors}")
+endif()
+
+run(0 ${driver} run "${cases}/threaddata.fn" --backend forge)
+run(0 ${driver} test "${CMAKE_CURRENT_LIST_DIR}/cases/accept/test-declarations.fn" --backend forge)
+
+# Every function finds its code again, also one that reaches a value of its thread.
+file(REMOVE_RECURSE "${WORK}/cache")
+foreach(misses "[1-9][0-9]*" 0)
+    run(0 "${CMAKE_COMMAND}" -E env FOUNDATION_BUILD_TIMINGS=1 ${driver} build
+        "${cases}/threaddata.fn" --backend forge --incremental-cache "${WORK}/cache" -o program)
+    if(NOT errors MATCHES "native cache hits [0-9]+ misses ${misses} writes [0-9]+ skipped 0")
+        message(FATAL_ERROR "wrong reuse: ${errors}")
+    endif()
+    run(0 "${WORK}/program")
+    # The functions are the subject, so no build may reuse a whole result.
+    file(REMOVE_RECURSE "${WORK}/cache/result-v1")
+endforeach()
+
+set(project "${WORK}/project")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/projects/native-interface/" DESTINATION "${project}")
+run(0 ${driver} package resolve "${project}")
+foreach(kind static shared)
+    set(bundle "${WORK}/${kind}")
+    run(0 ${driver} build-library "${project}" --backend forge --kind "${kind}" --abi c
+        -o "${bundle}")
+    run(0 "${CC}" -std=c11 "${project}/consumer.c" "-I${bundle}/include" "-L${bundle}/lib"
+        -lsample_native "-Wl,-rpath,${bundle}/lib" -framework ApplicationServices -lm
+        -o "${bundle}/consumer")
+    run(0 "${bundle}/consumer")
+endforeach()
+run(2 ${driver} build-library "${project}" --backend forge --kind shared --abi fn
+    -o "${WORK}/package")
+if(NOT errors MATCHES "package shared libraries require an ELF target")
+    message(FATAL_ERROR "wrong refusal of a package: ${errors}")
+endif()

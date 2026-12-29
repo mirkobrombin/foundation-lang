@@ -3457,6 +3457,21 @@ if(BUILD_TESTING)
             -DBACKEND=llvm
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
+    if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
+        set(native_macos_runtime "")
+        if(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+            set(native_macos_runtime "-DRUNTIME=$<TARGET_FILE:foundation_runtime>")
+        endif()
+        add_test(
+            NAME compiler.emit.native-macos
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DCC=${CMAKE_C_COMPILER}
+                ${native_macos_runtime}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-macos-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-macos.cmake
+        )
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
        AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         add_test(

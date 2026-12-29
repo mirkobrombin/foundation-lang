@@ -1142,7 +1142,12 @@ foreach(backend IN LISTS program_backends)
         "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/mixedcallback.fn"
         --backend "${backend}" --native "${cases}/mixedcallback.c" -o callback)
     check_status(0 "${WORK}/callback")
+    check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/packedstack.fn"
+        --backend "${backend}" --native "${cases}/packedstack.c" -o packed)
+    check_status(0 "${WORK}/packed")
 endforeach()
+check_evaluation(threaddata "")
 function(check_native_callbacks)
     set(driver "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
         "FOUNDATION_C_COMPILER=${CC}" "${CMAKE_COMMAND}" "-DCOMPILER=${COMPILER}"

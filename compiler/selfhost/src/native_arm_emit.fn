@@ -788,7 +788,7 @@ fn armOutgoing(&unit irUnit) u64 {
         if passing.stack > most { most = passing.stack }
         i += 1
     }
-    firAlignUp(most * 8, 16)
+    firAlignUp(most, 16)
 }
 
 fn armWriteCall(
@@ -820,7 +820,8 @@ fn armWriteCall(
             armPlanMove(&w, &words, &reals, place, source)
             continue
         }
-        const outgoing = armPlace { base = 31 displacement = (place - irStackPlace()) * 8 }
+        const outgoing = armPlace { base = 31 displacement = place - irStackPlace() }
+        const width u64 = if source.bytes == 0 { 8 } else { source.bytes }
         var word u64 = 31
         if source.stored {
             const origin = armFrame(&w, source.literal)
@@ -830,8 +831,8 @@ fn armWriteCall(
             if source.register != 0 {
                 const home = armHome(&w, source.register)
                 if home > 32 {
-                    armTouch(&machine, armAccess(8, false, false, true), 8, armVector(home),
-                        outgoing)
+                    armTouch(&machine, armAccess(width, false, false, true), width,
+                        armVector(home), outgoing)
                     continue
                 }
                 word = armSource(&w, &machine, source.register, 16)
@@ -842,7 +843,7 @@ fn armWriteCall(
                 }
             }
         }
-        armTouch(&machine, armWordAccess(false), 8, word, outgoing)
+        armTouch(&machine, armAccess(width, false, false, false), width, word, outgoing)
     }
     while i < irCallWords(call) {
         const source = irReadArgument(&unit, call.first + i)
@@ -1569,7 +1570,8 @@ fn armWriteIncoming(&w armWriter, &machine nativeMachine, &unit irUnit) void {
         if register == 0 || w.allocation.heads.at(register) == 0 continue
         if source >= irStackPlace() {
             discard stacked.add(register)
-            discard stacked.add(16 + (source - irStackPlace()) * 8)
+            discard stacked.add(16 + source - irStackPlace())
+            discard stacked.add(if value.bytes == 0 { 8 } else { value.bytes })
             continue
         }
         const home = armHome(&w, register)
@@ -1605,10 +1607,11 @@ fn armWriteIncoming(&w armWriter, &machine nativeMachine, &unit irUnit) void {
     while i < stacked.len() {
         const register = stacked.at(i)
         const offset = stacked.at(i + 1)
-        i += 2
+        const width = stacked.at(i + 2)
+        i += 3
         const target = armTarget(&w, register)
         const place = armPlace { base = 29 displacement = offset }
-        armTouch(&machine, armWordAccess(true), 8, target, place)
+        armTouch(&machine, armAccess(width, true, false, false), width, target, place)
         armKeep(&w, &machine, register, target)
     }
 }

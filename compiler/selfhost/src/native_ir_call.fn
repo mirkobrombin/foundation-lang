@@ -25,6 +25,8 @@ struct irPassed {
     string bool = false
     // The block of a contract whose object the call takes.
     block irValue = irValue {}
+    // The value comes behind the declared parameters of a variadic function.
+    extra bool = false
 }
 
 fn irFrameSize() u64 { 48 }
@@ -1116,8 +1118,15 @@ fn irPassWords(
         var slot = irMemory {}
         match passed.argument {
             Word(value): {
-                discard words.add(irValue { register = value.register literal = value.literal })
-                discard passing.next(b.unit.isReal(value.register), false)
+                // C on macOS finds the values without a parameter in words on the stack.
+                const word = irValue {
+                    register = value.register
+                    literal = value.literal
+                    stacked = passed.extra && passing.packs
+                    bytes = if passed.extra { 0 } else { passing.bytes(passed.kind) }
+                }
+                discard words.add(word)
+                discard passing.place(&b.unit, word)
             }
             Fields(first): {
                 if !irPassRecord(&b, &machine, &program, passed.shape, first, &words, &passing) {
@@ -1144,8 +1153,10 @@ fn irPassWords(
                         slot
                     }
                 }
-                discard words.add(irAddress(&b, address))
-                discard passing.next(false, false)
+                var word = irAddress(&b, address)
+                word.stacked = passed.extra && passing.packs
+                discard words.add(word)
+                discard passing.next(false, word.stacked)
             }
         }
         discard spilled.add(slot)
@@ -1198,7 +1209,7 @@ fn irDirectCall(
 ) Option<irValue> {
     const carrier = irCarrierOf(&machine, &program, &type)
     var words = irValues {}
-    var passing = irPassing { arm = machine.arm }
+    var passing = irPassing { arm = machine.arm packs = machine.apple && entry.foreign }
     const record = armRecordResult(&machine, entry.foreign, &type)
     const layout = if record { armResultOf(&program, &type) } else { armResult {} }
     const indirect = if record { layout.count == 0 } else {
