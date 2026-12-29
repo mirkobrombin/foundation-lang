@@ -25,32 +25,119 @@ fn raised(numbers [u64]) u64 {
     mixed
 }
 
-fn inside(value i64) bool { value >= -5 && value < 5 }
-
-fn outside(value i32) bool { value < -2147483647 || 2147483646 < value }
-
-fn far(value u64) bool { value > 9223372036854775807 && value <= 18446744073709551614 }
-
-fn small(value i8) bool { !(value <= -127 || value > 126) }
-
-/// No number is inside, and every number is outside.
-fn empty(value u32) bool { value > 10 && value < 11 }
-
-fn full(value u32) bool { value < 11 || value > 10 }
-
-/// One comparison gives both ends, or neither.
-fn nested(value u16) bool { value >= 3 && value >= 7 && value <= 65535 }
-
-fn tested(numbers [i64]) u64 {
-    var found u64 = 0
+/// A shift by the whole width always stops the program, but no number here gets to it.
+fn unshifted(numbers [u64]) u64 {
+    var mixed u64 = 0
     var i usize = 0
     while i < len(numbers) {
-        found = found * 2
-        if inside(numbers[i]) { found += 1 }
+        const number = numbers[i]
+        mixed = mixed ^ if number > 1000 && number < 2000 { number >> 64 } else { number }
         i += 1
     }
-    found
+    mixed
 }
+
+/// Nothing proves that the product fits, so it keeps its jump.
+fn tripled(numbers [u64]) u64 {
+    var mixed u64 = 0
+    var i usize = 0
+    while i < len(numbers) {
+        const number = numbers[i]
+        mixed = mixed ^ if number < 10 || number > 99 { number } else { number * number }
+        i += 1
+    }
+    mixed
+}
+
+/// Bits of the numbers that are 1, first one first, after a two.
+fn signedBits(numbers [i32]) u64 {
+    var bits u64 = 1
+    var i usize = 0
+    while i < len(numbers) {
+        const value = numbers[i]
+        const near = if value >= -5 && value < 5 { value / 2 } else { 100 }
+        const far = if -2147483647 > value || 2147483646 < value { 7 } else { value & 3 }
+        bits = bits * 2
+        if near < 3 { bits += 1 }
+        bits = bits * 2
+        if far == 7 { bits += 1 }
+        i += 1
+    }
+    bits
+}
+
+fn narrowBits(numbers [i8]) u64 {
+    var bits u64 = 1
+    var i usize = 0
+    while i < len(numbers) {
+        const value = numbers[i]
+        const kept i8 = if value <= -127 || value > 126 { 0 } else { value }
+        bits = bits * 2
+        if kept != 0 { bits += 1 }
+        i += 1
+    }
+    bits
+}
+
+fn wideBits(numbers [i64]) u64 {
+    var bits u64 = 1
+    var i usize = 0
+    while i < len(numbers) {
+        const value = numbers[i]
+        bits = bits * 2
+        if value >= -9223372036854775807 && value <= -6 { bits += 1 }
+        i += 1
+    }
+    bits
+}
+
+/// Whether numbers lie beyond the middle, but are not the largest one.
+fn upperBits(numbers [u64]) u64 {
+    var bits u64 = 1
+    var i usize = 0
+    while i < len(numbers) {
+        const value = numbers[i]
+        bits = bits * 2
+        if value > 9223372036854775807 && value <= 18446744073709551614 { bits += 1 }
+        i += 1
+    }
+    bits
+}
+
+/// No number is inside of the first range, every one is outside of the second, one is in the third,
+/// and one comparison gives both ends of the last.
+fn shortBits(numbers [u16]) u64 {
+    var bits u64 = 1
+    var i usize = 0
+    while i < len(numbers) {
+        const value = numbers[i]
+        bits = bits * 16
+        if value > 10 && value < 11 { bits += 8 }
+        if value < 11 || value > 10 { bits += 4 }
+        if value >= 11 && value <= 11 { bits += 2 }
+        if value >= 3 && value >= 7 && value <= 65535 { bits += 1 }
+        i += 1
+    }
+    bits
+}
+
+/// The upper half of a word must not count for a short number.
+fn halfBits(numbers [u64]) u64 {
+    var bits u64 = 1
+    var i usize = 0
+    while i < len(numbers) {
+        const half = u32.From(numbers[i] & 4294967295) else { return 0 }
+        bits = bits * 2
+        if half >= 4000000000 && half <= 4294967294 { bits += 1 }
+        i += 1
+    }
+    bits
+}
+
+/// Checks of an index use both tests of a length.
+fn fits(size usize) bool { size >= 8 && size <= 500 }
+
+fn digit(value u8) bool { value >= 48 && value <= 57 }
 
 fn main() i32 {
     var text = array.New<u8>()
@@ -66,21 +153,44 @@ fn main() i32 {
     numbers.Push(10)
     numbers.Push(99)
     numbers.Push(100)
-    if raised(numbers) != 18446744073709549611 return 2
-    var signed = array.New<i64>()
-    signed.Push(-9223372036854775808)
+    numbers.Push(9223372036854775807)
+    numbers.Push(9223372036854775808)
+    numbers.Push(18446744073709551614)
+    if raised(numbers) != 18446744073709549610 return 2
+    if unshifted(numbers) != 18446744073709551610 return 3
+    if tripled(numbers) != 18446744073709541822 return 4
+    if upperBits(numbers) != 259 return 5
+    if halfBits(numbers) != 257 return 6
+    var signed = array.New<i32>()
+    signed.Push(-2147483648)
+    signed.Push(-2147483647)
     signed.Push(-6)
     signed.Push(-5)
     signed.Push(4)
     signed.Push(5)
-    signed.Push(9223372036854775807)
-    if tested(signed) != 12 return 3
-    if !outside(-2147483648) || outside(-2147483647) return 4
-    if outside(2147483646) || !outside(2147483647) return 5
-    if far(9223372036854775807) || !far(9223372036854775808) return 6
-    if !far(18446744073709551614) || far(18446744073709551615) || far(0) return 7
-    if small(-128) || small(-127) || !small(-126) || !small(126) || small(127) return 8
-    if empty(10) || empty(11) || !full(10) || !full(11) return 9
-    if nested(6) || !nested(7) || !nested(65535) return 10
+    signed.Push(2147483646)
+    signed.Push(2147483647)
+    if signedBits(signed) != 82561 return 7
+    var narrow = array.New<i8>()
+    narrow.Push(-128)
+    narrow.Push(-127)
+    narrow.Push(-126)
+    narrow.Push(126)
+    narrow.Push(127)
+    if narrowBits(narrow) != 38 return 8
+    var wide = array.New<i64>()
+    wide.Push(-9223372036854775808)
+    wide.Push(-9223372036854775807)
+    wide.Push(-6)
+    wide.Push(-5)
+    wide.Push(9223372036854775807)
+    if wideBits(wide) != 44 return 9
+    var short = array.New<u16>()
+    short.Push(6)
+    short.Push(7)
+    short.Push(11)
+    short.Push(65535)
+    if shortBits(short) != 83317 return 10
+    if fits(len(text)) || digit(10) || !digit(50) return 11
     0
 }
