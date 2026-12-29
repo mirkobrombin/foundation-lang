@@ -335,6 +335,19 @@ it takes the place of the name wherever a program writes it. A calculation needs
 name. A constant that needs its own value is rejected with `FDN2258`. A capital letter exports a
 constant, and another package reads it as `limits.MostUsers`.
 
+A constant may also be a list:
+
+```foundation
+const Months = ["January", "February", "March"]
+const Primes [4]u16 = [2, 3, 5, 7]
+```
+
+Its elements are numbers, `bool` and `String` values, structs without a destructor that hold these,
+and lists of them. The type is a fixed array, so a program reads the constant with an index, `len` and
+`for`, and lends it to a `[T]` parameter. An index outside of the list stops the program. The elements
+are data of the program: it makes no work or allocation to build them. Nothing can change a constant.
+`var mine = Months` makes a copy that the program can change.
+
 An `extern c` function cannot be `main` or generic. Its explicit name after `as` is the C symbol.
 A declaration without a body imports that symbol; a declaration with a body exports its Foundation
 implementation through that symbol. The C ABI form is valid only at package scope.

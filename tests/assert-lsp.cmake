@@ -91,7 +91,8 @@ string(REPLACE "@FORMS@" "${forms_uri}" opened "${opened}")
 string(REPLACE "@TEXT@" "${forms}" opened "${opened}")
 send_message("${opened}")
 foreach(request IN ITEMS "20;hover;9;16" "21;definition;9;16" "22;definition;12;59" "23;hover;10;13"
-        "24;hover;14;17" "25;completion;15;17" "26;documentSymbol;0;0" "27;completion;16;4")
+        "24;hover;14;17" "25;completion;15;17" "26;documentSymbol;0;0" "27;completion;16;4"
+        "28;hover;21;27" "29;definition;21;27")
     list(GET request 0 id)
     list(GET request 1 method)
     list(GET request 2 line)
@@ -114,7 +115,9 @@ foreach(answer IN ITEMS
         "23,[^\n]*fn listen\\(port i32 = 8080\\) i32"
         "24,[^\n]*name String"
         "25,[^\n]*\"label\":\"Contains\"[^\n]*\"label\":\"Last\""
-        "26,[^\n]*\"detail\":\"const Limit i32\"")
+        "26,[^\n]*\"detail\":\"const Limit i32\""
+        "28,[^\n]*const Months \\[2\\]String[^ ]"
+        "29,[^\n]*\"character\":6,\"line\":19}")
     if(NOT output MATCHES "\"id\":${answer}")
         message(FATAL_ERROR "The language server does not answer ${answer}\n${output}\n${diagnostics}")
     endif()

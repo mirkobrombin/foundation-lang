@@ -58,6 +58,7 @@ fn declareConstantList(
         initializer = .Some(constantListValue(
                 &analyzer, &source, value, declaration.packageName, &type))
     }
+    extendSemanticModel(&analyzer.model, &source)
     firDataSymbol {
         name = "" + declaration.name
         packageName = "" + declaration.packageName
@@ -99,6 +100,17 @@ fn constantListValue(
     }
     if probe.kind == "Struct" {
         return constantListStruct(&analyzer, &source, &probe, packageName, &type)
+    }
+    if type.kind == .Array {
+        const name = semanticNameAt(&source, expression)
+        if !name.matched return result
+        const named = semanticConstantNamed(&analyzer, &source, name.name, packageName) else {
+            return result
+        }
+        const constant = semanticConstantSource(&source, named)
+        if semanticExpressionTag(&source, constant.value) != "Array" return result
+        return constantListValue(
+            &analyzer, &source, constant.value, constant.packageName, &type)
     }
     if !isSemanticNumeric(&type) && type.kind != .Bool && type.kind != .StringValue {
         analyzer.diagnostics.reportError(
@@ -151,12 +163,105 @@ fn constantListScalar(
         }
         if known return semanticConstantValue(&analyzer, &source, expression, &type)
     }
+    if isSemanticInteger(&type) {
+        match constantListInteger(&source, expression) {
+            Some(number): {
+                if !semanticIntegerLiteralFits(&type, number.magnitude, number.negative) {
+                    analyzer.diagnostics.reportError(
+                        "FDN2005", "this number does not fit " + semanticTypeName(type.kind), span)
+                }
+                result.kind = .Integer
+                result.magnitude = number.magnitude
+                result.negative = number.negative
+                return result
+            }
+            None: {}
+        }
+    }
     analyzer.diagnostics.reportError(
         "FDN2514",
-        "an element of a constant list is a value, or a sum, a difference or a product of integers",
+        "the compiler cannot calculate this element of a constant list, so write its value",
         span
     )
     result
+}
+
+/// The value of a calculation with integers. A program that did it would get the same or stop.
+fn constantListInteger(&source program, expression u64) Option<integerExpression> {
+    const plain = constantInteger(&source, expression)
+    if plain.IsSome() return plain
+    const parts = constantOperands(&source, expression) else { return .None }
+    const left = constantListInteger(&source, parts.left) else { return .None }
+    const right = constantListInteger(&source, parts.right) else { return .None }
+    const one = semanticNewExpression(&source, .Integer(left), parts.span)
+    const other = semanticNewExpression(&source, .Integer(right), parts.span)
+    const folded = foldedConstant(&source, one, parts.operation, other)
+    if folded.IsSome() return folded
+    if parts.operation == .Divide || parts.operation == .Remainder {
+        if right.magnitude == 0 return .None
+        const divides = parts.operation == .Divide
+        const magnitude = if divides { left.magnitude / right.magnitude } else {
+            left.magnitude % right.magnitude
+        }
+        const negative = if divides { left.negative != right.negative } else { left.negative }
+        return .Some(integerExpression {
+            magnitude = magnitude
+            negative = negative && magnitude != 0
+        })
+    }
+    if left.negative || right.negative return .None
+    const a = left.magnitude
+    const b = right.magnitude
+    const shifts = b < 64
+    const magnitude u64 = match parts.operation {
+        BitwiseAnd: a & b
+        BitwiseOr: a | b
+        BitwiseXor: a ^ b
+        ShiftRight: { if !shifts { return .None } a >> b }
+        ShiftLeft: {
+            if !shifts || (a << b) >> b != a { return .None }
+            a << b
+        }
+        _: { return .None }
+    }
+    .Some(integerExpression { magnitude = magnitude negative = false })
+}
+
+struct constantPair {
+    left u64
+    right u64
+    operation binaryOperator
+    span sourceSpan
+}
+
+/// The operands of a calculation. The negative of a number is its product with minus one.
+fn constantOperands(&source program, expression u64) Option<constantPair> {
+    const tag = semanticExpressionTag(&source, expression)
+    if tag == "Unary" {
+        const probe = semanticConstantProbeAt(&source, expression)
+        if probe.kind != "Negate" return .None
+        const span = semanticExpressionSpan(&source, expression)
+        const minus = semanticNewExpression(
+            &source, .Integer(integerExpression { magnitude = 1 negative = true }), span)
+        return .Some(constantPair {
+            left = probe.operand right = minus operation = .Multiply span = span
+        })
+    }
+    if tag != "Binary" return .None
+    const node = source.expressions.take(expression) else { panic("expression slot is empty") }
+    const expressionNode { value span } = node
+    var found Option<constantPair> = .None
+    const restored = match value {
+        Binary(payload): {
+            found = .Some(constantPair {
+                left = payload.left right = payload.right operation = payload.operation span = span
+            })
+            expressionValue.Binary(payload)
+        }
+        _: panic("expected a calculation")
+    }
+    source.expressions.restore(expression, $own expressionNode { value = restored span = span })
+    found
 }
 
 fn constantListStruct(
@@ -250,4 +355,40 @@ fn semanticConstantListNamed(
     const name = "" + declaration.name
     source.functions.restore(function, $declaration)
     findSemanticDataSymbolKey(&analyzer, name)
+}
+
+/// Say why nothing can change what an expression names: it is a constant, or the given reason.
+fn reportSemanticNoPlace(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    code String,
+    reason String,
+    span sourceSpan
+) void {
+    const name = semanticConstantPlace(&analyzer, &source, expression)
+    analyzer.diagnostics.reportError("" + code, if name == "" { "" + reason } else {
+        name + " is a constant, so nothing can change it"
+    }, span)
+}
+
+/// The constant that an expression names, or a part of, or an empty text.
+fn semanticConstantPlace(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) String {
+    if !source.hasConstants return ""
+    const probe = semanticNameAt(&source, expression)
+    if probe.matched {
+        if lookupSemanticLocal(&analyzer.state, probe.name).IsSome() return ""
+        const packageName = currentSemanticPackage(&analyzer, &source)
+        const found = semanticConstantNamed(&analyzer, &source, probe.name, packageName)
+        return if found.IsSome() { "" + probe.name } else { "" }
+    }
+    const step = semanticPlaceStepAt(&analyzer, &source, expression)
+    match step.base {
+        Some(base): semanticConstantPlace(&analyzer, &source, base)
+        None: ""
+    }
 }

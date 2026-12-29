@@ -1,0 +1,97 @@
+package foundation.compiler
+
+import std.format
+
+/// The constant list that an address of data names, or nothing.
+fn jsConstantList(&program firProgram, &function firFunction, id u64) Option<u64> {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    const symbol = match value {
+        Call(call): if cCallKindDataAddress(call.kind) { Option<u64>.Some(call.function) } else {.None }
+        _: .None
+    }
+    const index = symbol else { return .None }
+    const data = firDataSymbolAt(&program.dataSymbols, index)
+    if data.list {.Some(index) } else {.None }
+}
+
+/// The value of an expression that names a constant list, or takes a copy of one.
+fn jsConstantValue(
+    &state jsEmitter,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<String> {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Unary(item): {
+            if !match item.operation { Dereference: true _: false } return .None
+            const list = jsConstantList(&program, &function, item.operand) else { return .None }
+            .Some(jsUseConstantList(&state, list))
+        }
+        Call(call): {
+            var taken = call
+            if !match taken.kind { MoveFrom: true _: false } return .None
+            const address = cU64At(&taken.arguments, 0)
+            const list = jsConstantList(&program, &function, address) else { return .None }
+            .Some("fdnClone(" + jsUseConstantList(&state, list) + ")")
+        }
+        _: .None
+    }
+}
+
+fn jsUseConstantList(&state jsEmitter, list u64) String {
+    state.usesStorage = true
+    if !cU64ArenaContains(&state.lists, list) { discard state.lists.add(list) }
+    "fdnList" + format.U64(list)
+}
+
+/// Write each list that some function reads once. Nothing can change it.
+fn jsRenderConstantLists(&state jsEmitter, &program firProgram) void {
+    var code = ""
+    var index u64 = 0
+    while index < state.lists.len() {
+        const list = state.lists.at(index)
+        index += 1
+        var symbol = firDataSymbolAt(&program.dataSymbols, list)
+        const initializer = replace symbol.initializer with .None
+        const found = initializer else { continue }
+        var constant = found
+        code += "const fdnList" + format.U64(list) + " = " +
+            jsConstant(&state, &program, &constant) + ";\n"
+    }
+    // The values add their own layouts, which stand before them.
+    jsRenderLayouts(&state, &program)
+    jsWrite(&state, code)
+}
+
+fn jsConstant(&state jsEmitter, &program firProgram, &constant firConstant) String {
+    const written = "" + constant.text
+    match constant.kind {
+        Integer: {
+            const sign = "-" if constant.negative else ""
+            const suffix = "n" if jsWideInteger(&constant.type) else ""
+            sign + format.U64(constant.magnitude) + suffix
+        }
+        Floating: jsFloatValue(&constant.type, written)
+        Boolean: "true" if constant.boolean else "false"
+        Text: applicationJSONString(written)
+        _: {
+            var code = "Object.freeze([" + jsLayout(&state, &program, &constant.type)
+            var index u64 = 0
+            while index < constant.elements.len() {
+                const held = constant.elements.take(index) else {
+                    panic("constant element slot is empty")
+                }
+                var element = held
+                code += ", " + jsConstant(&state, &program, &element)
+                constant.elements.restore(index, $element)
+                index += 1
+            }
+            code + "])"
+        }
+    }
+}

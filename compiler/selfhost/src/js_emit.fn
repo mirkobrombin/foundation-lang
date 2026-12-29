@@ -12,6 +12,8 @@ struct jsEmitter {
     root String
     reachable wordTable
     layouts arena<semanticType>
+    // The constant lists that the code reads.
+    lists wordTable = newWordTable()
     contracts own arena<String>
     suspends flagTable
     inAsync bool = false
@@ -435,6 +437,10 @@ fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id
     if !jsValueSupported(&rawType) {
         return jsFail(&state, "unsupported value type " + kind.kind.Name(),
             span)
+    }
+    match jsConstantValue(&state, &program, &function, id) {
+        Some(found): { return found }
+        None: {}
     }
     match value {
         Integer(value): {
@@ -909,10 +915,11 @@ fn runCompilerEmitJS(input String, outputPath String, options jsOutputOptions) i
         if state.found.hasErrors() break
         index += 1
     }
-    jsRenderLayouts(&state, &compiled.program)
-    const jsEmitter { output imports declarations found root reachable layouts contracts contractTables contractViews contractViewTables suspends inAsync hasRetry inTask inlineDepth escapedReturn escapedLoop loopInlineDepth concurrent temporaries callCleanups inCallArguments usesStorage
+    jsRenderConstantLists(&state, &compiled.program)
+    const jsEmitter { output imports declarations found root reachable layouts lists contracts contractTables contractViews contractViewTables suspends inAsync hasRetry inTask inlineDepth escapedReturn escapedLoop loopInlineDepth concurrent temporaries callCleanups inCallArguments usesStorage
         browser hostAggregates sourceMap repl mappings line } = state
     discard reachable
+    discard lists
     discard contracts
     discard contractViews
     discard suspends
@@ -970,6 +977,7 @@ struct jsCompiledProgram {
 fn jsSpecializedProgram(&source firProgram, packageName String) own jsCompiledProgram {
     var state = newMonomorphizer()
     copyMonomorphSourceAttributes(&state, &source)
+    instantiateMonomorphDataSymbols(&state, &source, false, "")
     var roots = newWordTable()
     var index u64 = 0
     while index < source.functions.len() {

@@ -246,6 +246,18 @@ try {
     });
     assert.equal(isolated, 1);
     assert.equal(await locals.Bump(), 3);
+
+    const listsOutput = join(work, 'constant-lists.mjs');
+    const listsResult = emit('constant-lists', listsOutput);
+    assert.equal(listsResult.status, 0, listsResult.stderr || String(listsResult.error));
+    assert.equal(readFileSync(listsOutput, 'utf8').match(/^const fdnList\d+ = Object\.freeze/gm).length, 3);
+    const lists = await import(pathToFileURL(listsOutput));
+    assert.equal(lists.Changed(), 'Gennaio January');
+    assert.equal(lists.Changed(), 'Gennaio January');
+    assert.equal(lists.Code('euro'), 8364);
+    assert.equal(lists.Code('lt'), 0);
+    assert.equal(lists.Size(2n), 3n);
+    assert.throws(() => lists.Size(3n), RangeError);
 } finally {
     rmSync(work, { recursive: true, force: true });
 }

@@ -1,0 +1,57 @@
+package main
+
+import std.text
+
+struct Symbol {
+    Name String
+    Code u32
+    Wide bool = true
+}
+
+const Width = 7
+const Last u16 = 7
+const Months = ["January", "February", "a text that is longer than twenty-three bytes"]
+const Primes [4]u16 = [2, 3, 5, Last]
+const Symbols = [Symbol { Name = "amp" Code = 38 }, Symbol { Name = "euro" Code = 8364 Wide = false }]
+const Bytes [3]i8 = [-128, 0, 127]
+const Reals = [0.5, -2.25]
+const Flags = [true, false, true]
+const Zeros [6]u64 = [9; 6]
+const Grid = [[1, 2], [Width * 2, 4 - Width]]
+const Unused = ["never", "read"]
+const Size u8 = 40
+const Counted [6]u8 = [Size / 8, Size % 7, 1 << 5, 255 & 0x3c, 3 * 3, 200 + 55]
+const Row = [5, 6]
+const Rows [2][2]i32 = [Row, Row]
+const Edges [2]i64 = [-9223372036854775807 - 1, 9223372036854775807]
+
+fn total(values [u16]) u64 {
+    var sum u64 = 0
+    for value in values { sum += u64.From(value) }
+    sum
+}
+
+fn longest(names [String]) u64 {
+    var most u64 = 0
+    for name in names { if text.ByteLen(name) > most { most = text.ByteLen(name) } }
+    most
+}
+
+fn at(index usize) String { text.Copy(Months[index]) }
+
+fn main() i32 {
+    for month in Months { print(month) }
+    print(Months[0])
+    print(f"${len(Months)} ${len(Primes)} ${total(Primes)} ${longest(Months)}")
+    for symbol in Symbols { print(f"${symbol.Name} ${symbol.Code} ${symbol.Wide}") }
+    print(f"${Bytes[0]} ${Bytes[2]} ${Reals[1]} ${Flags[1]} ${Zeros[5]} ${Grid[1][0]} ${Grid[1][1]}")
+    var mine = Months
+    mine[0] = "Gennaio"
+    print(f"${mine[0]} ${Months[0]} ${mine[2]}")
+    const kept = at(1) + "!"
+    print(kept)
+    print(Symbols[1].Name)
+    for one in Counted { print(one) }
+    print(f"${Rows[1][0]} ${Edges[0]} ${Edges[1]}")
+    0
+}

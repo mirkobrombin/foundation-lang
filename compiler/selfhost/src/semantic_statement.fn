@@ -871,11 +871,9 @@ fn analyzeSemanticAssignment(
             &analyzer, &source, assignment.value, $expected, .Inspect)
         restoreSemanticLoans(&analyzer.state.loanStates, &loansBefore)
         if !editable {
-            analyzer.diagnostics.reportError(
-                "FDN2077",
-                "compound assignment requires a mutable binding or edit borrow",
-                span
-            )
+            reportSemanticNoPlace(
+                &analyzer, &source, assignment.target, "FDN2077",
+                "compound assignment requires a mutable binding or edit borrow", span)
         }
         discard validateSemanticArithmetic(
             &analyzer,
@@ -996,11 +994,9 @@ fn analyzeSemanticAssignment(
     )
     if before == .Available { rejectSemanticMovedRoot(&analyzer, root, span) }
     if !isSemanticEditablePlace(&analyzer, &source, assignment.target) {
-        analyzer.diagnostics.reportError(
-            "FDN2077",
-            "field assignment requires a mutable binding or edit borrow",
-            span
-        )
+        reportSemanticNoPlace(
+            &analyzer, &source, assignment.target, "FDN2077",
+            "field assignment requires a mutable binding or edit borrow", span)
     }
     requireSameSemanticType(
         &analyzer, &source, &target, &value, span, "assignment")

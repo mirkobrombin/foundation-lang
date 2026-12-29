@@ -101,6 +101,13 @@ fn semanticConstantAgain(
 ) Option<u64> {
     if left == 0 return .None
     left -= 1
+    if !constantPart(semanticExpressionTag(&source, expression)) {
+        const place = semanticExpressionSpan(&source, expression)
+        analyzer.diagnostics.reportError(
+            "FDN2259", "a constant calculates with numbers, bools, texts and other constants", place)
+        return .Some(semanticNewExpression(
+                &source, .Integer(integerExpression { magnitude = 0 negative = false }), place))
+    }
     const node = source.expressions.take(expression) else { panic("expression slot is empty") }
     const expressionNode { value span } = node
     var first Option<u64> = .None
@@ -369,6 +376,13 @@ fn openSemanticConstantArms(
     extendSemanticModel(&analyzer.model, &source)
 }
 
+/// Whether a constant may calculate with an expression of this kind. A name that is really the
+/// variant of an enum is none.
+fn constantPart(tag String) bool {
+    tag == "Name" || tag == "Integer" || tag == "Floating" || tag == "Boolean" ||
+        tag == "StringValue" || tag == "Unary" || tag == "Binary"
+}
+
 /// The names that the value of a constant reads.
 fn constantNames(&source program, expression u64, &names arena<String>) void {
     const tag = semanticExpressionTag(&source, expression)
@@ -380,6 +394,8 @@ fn constantNames(&source program, expression u64, &names arena<String>) void {
         }
         return
     }
+    // The value itself is an error then, which its use reports.
+    if !constantPart(tag) return
     const probe = semanticNameAt(&source, expression)
     if probe.matched {
         discard names.add("" + probe.name)

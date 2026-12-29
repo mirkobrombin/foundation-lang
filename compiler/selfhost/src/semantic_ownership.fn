@@ -302,8 +302,8 @@ fn analyzeSemanticOwnership(
     if !isSemanticPlaceExpression(&analyzer, &source, ownership.operand) {
         discard analyzeSemanticExpressionWithoutExpected(
             &analyzer, &source, ownership.operand, .Inspect)
-        analyzer.diagnostics.reportError(
-            "FDN2069", "borrow requires a place", span)
+        reportSemanticNoPlace(
+            &analyzer, &source, ownership.operand, "FDN2069", "borrow requires a place", span)
         return invalidSemanticType()
     }
     var value = analyzeSemanticExpressionWithoutExpected(
@@ -313,8 +313,8 @@ fn analyzeSemanticOwnership(
     var localID u64 = 0
     match local {
         None: {
-            analyzer.diagnostics.reportError(
-                "FDN2069", "borrow requires a place", span)
+            reportSemanticNoPlace(
+                &analyzer, &source, ownership.operand, "FDN2069", "borrow requires a place", span)
         }
         Some(id): {
             hasLocal = true
