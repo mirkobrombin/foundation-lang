@@ -34,8 +34,8 @@ const keep = () => {
 for (const button of document.querySelectorAll('[data-play]')) button.addEventListener('click', () => {
     const number = button.dataset.play, episode = `/strata/hold-on/episode-${number}`;
     if (video.dataset.number !== number) {
-        video.poster = episode + '.jpg?v=2';
-        video.src = episode + '.mp4?v=2';
+        video.poster = episode + '.jpg?v=3';
+        video.src = episode + '.mp4?v=3';
         video.dataset.number = number;
         const from = kept.at[number];
         if (from) video.addEventListener('loadedmetadata', () => { video.currentTime = from; }, { once: true });
