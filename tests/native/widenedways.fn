@@ -1,0 +1,41 @@
+// The numbers come through a function of C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+/// Both ways are short, and the condition only reads.
+fn scrambled(start u64, rounds u32, limit u64) u64 {
+    var state = start
+    var i u32 = 0
+    while i < rounds {
+        if u64.From(i) * 2654435761 % 7 < limit {
+            state = state + 97
+        } else {
+            state = state >> 1
+        }
+        i += 1
+    }
+    state
+}
+
+/// The condition converts the number that both ways change.
+fn walked(start u32, rounds u64, limit u64) u32 {
+    var state = start
+    var i u64 = 0
+    while i < rounds {
+        if u64.From(state) % 1000 < limit { state = state % 1000000 * 3 } else {
+            state = state >> 1
+        }
+        i += 1
+    }
+    state
+}
+
+fn main() i32 {
+    const one = u64.From(absolute(-1)) else { return 9 }
+    const rounds = u32.From(absolute(-1000)) else { return 9 }
+    if scrambled(one * 987654321987, rounds, one * 3) != 38 return 1
+    if scrambled(one * 987654321987, rounds, one * 9) != 987654418987 return 2
+    const start = u32.From(absolute(-987654321)) else { return 9 }
+    if walked(start, one * 50, one * 400) != 340 return 3
+    if walked(start, one * 50, one * 1000) != 2095929 return 4
+    0
+}
