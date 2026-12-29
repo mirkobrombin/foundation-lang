@@ -1,0 +1,34 @@
+import std.array
+
+/// The row is written only where its new sum is smaller.
+fn relaxed(&table [i64], n usize, k usize) i64 {
+    var i usize = 0
+    while i < n {
+        const first = table[i * n + k]
+        var j usize = 0
+        while j < n {
+            const through = first + table[k * n + j]
+            if through < table[i * n + j] { table[i * n + j] = through }
+            j += 1
+        }
+        i += 1
+    }
+    var total i64 = 0
+    i = 0
+    while i < len(table) {
+        total = total * 3 % 1000003 + table[i]
+        i += 1
+    }
+    total
+}
+
+fn main() i32 {
+    var table = array.New<i64>()
+    var state i64 = 42
+    while len(table) < 169 {
+        state = (state * 1103515245 + 12345) & 2147483647
+        table.Push(state % 1000)
+    }
+    if relaxed(&table, 13, 5) != 48648 return 1
+    0
+}

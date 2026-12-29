@@ -33,20 +33,21 @@ fn irAddsRow(item irInstruction, &written wordTable) bool {
         item.right != 0 && (written.at(item.left) == 0) != (written.at(item.right) == 0)
 }
 
-/// Find the accesses of a block whose index is such a sum.
+/// Find the accesses of a block whose index is such a sum, from the block itself or from the only
+/// one that leads to it.
 fn irFindRows(
     &unit irUnit,
     &search irRowSearch,
     &use irLoopUse,
-    &definitions wordTable,
-    block irBlock
+    block irBlock,
+    before irBlock
 ) void {
     var at = block.start
     while at < block.end {
         const item = irReadInstruction(&unit, at)
         if irCountsFrom(item) && use.written.at(item.left) == 0 {
             const sum = search.sums.at(item.index)
-            if sum > block.start && sum <= at {
+            if sum > block.start && sum <= at || sum > before.start && sum <= before.end {
                 const added = irReadInstruction(&unit, sum - 1)
                 const counter = if use.written.at(added.left) == 0 { added.right } else { added.left }
                 if search.states.at(item.index) == search.changes.at(counter) {
@@ -58,7 +59,10 @@ fn irFindRows(
         }
         if item.target != 0 {
             search.changes.set(item.target, search.changes.at(item.target) + 1)
-            if irAddsRow(item, &use.written) && definitions.at(item.target) == 1 {
+            search.sums.set(item.target, 0)
+            // A counter that takes the sum itself is another one from here on.
+            if irAddsRow(item, &use.written) && item.target != item.left &&
+                item.target != item.right {
                 const counter = if use.written.at(item.left) == 0 { item.right } else { item.left }
                 search.sums.set(item.target, at + 1)
                 search.states.set(item.target, search.changes.at(counter))
@@ -99,7 +103,52 @@ fn irRowStart(
     start
 }
 
-fn irRowLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) bool {
+/// Whether a block of a loop runs often enough to look for rows.
+fn irHasRows(block irBlock, loop u64) bool { !block.cold && block.loop == loop }
+
+/// How many ways lead into every block.
+fn irCountWays(&unit irUnit) wordTable {
+    var ways = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        irCountWay(&unit, &ways, block, 0)
+        irCountWay(&unit, &ways, block, 1)
+        i += 1
+    }
+    ways
+}
+
+/// The mark of a block that had its turn, which no number of ways is.
+fn irRowsDone() u64 { 18446744073709551615 }
+
+/// Look through a block, and right behind it through the blocks that only it leads to.
+fn irFollowRows(
+    &unit irUnit,
+    &search irRowSearch,
+    &use irLoopUse,
+    &ways wordTable,
+    loop u64,
+    id u64
+) void {
+    const block = irReadBlock(&unit, id)
+    if !irHasRows(block, loop) || ways.at(id) == irRowsDone() return
+    ways.set(id, irRowsDone())
+    irFindRows(&unit, &search, &use, block, block)
+    var side u64 = 0
+    while side < 2 {
+        const next = irSuccessor(&unit, block, side) else { id }
+        side += 1
+        const inner = irReadBlock(&unit, next)
+        if next != id && ways.at(next) == 1 && irHasRows(inner, loop) {
+            irFindRows(&unit, &search, &use, inner, block)
+            ways.set(next, irRowsDone())
+        }
+    }
+}
+
+fn irRowLoop(&unit irUnit, loop u64, room u64) bool {
     if !irHasEntry(&unit, loop) return false
     var use = irMeasureLoop(&unit, loop)
     if use.calls || use.count >= room return false
@@ -109,13 +158,12 @@ fn irRowLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) bool {
         changes = zeroWords(unit.registers + 1)
         uses = zeroWords(unit.registers + 1)
     }
+    var ways = irCountWays(&unit)
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
+        irFollowRows(&unit, &search, &use, &ways, loop, id)
         i += 1
-        if block.cold || block.loop != loop continue
-        irFindRows(&unit, &search, &use, &definitions, block)
     }
     if search.found.len() == 0 return false
     var readers = irCountReaders(&unit)
@@ -140,19 +188,17 @@ fn irRowLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) bool {
     if moved.len() == 0 return false
     const before = irLoopAt(&unit, loop).before
     irAppendMoved(&unit, before, &moved)
-    while definitions.len() <= unit.registers { discard definitions.add(1) }
     true
 }
 
 /// Count from the start of a row in every loop that stays on one. Return whether there was one.
 fn irStartRows(&unit irUnit) bool {
     if unit.loops.len() == 0 return false
-    var definitions = irCountDefinitions(&unit)
     const room = irCandidates(unit.arm)
     var found = false
     var loop = unit.loops.len()
     while loop > 0 {
-        if irRowLoop(&unit, loop, &definitions, room) { found = true }
+        if irRowLoop(&unit, loop, room) { found = true }
         loop -= 1
     }
     found
