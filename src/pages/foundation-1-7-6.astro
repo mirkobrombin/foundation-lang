@@ -1,0 +1,147 @@
+---
+import { readFileSync } from 'node:fs';
+import CodeFileMark from '../components/CodeFileMark.astro';
+import CodeFrame from '../components/CodeFrame.astro';
+import Document from '../layouts/Document.astro';
+import { syntaxPost } from '../site.mjs';
+
+const read = (name: string) => readFileSync('src/news/1-7-6/' + name + '.fn', 'utf8').trimEnd();
+const code = Object.fromEntries(['before', 'after', 'choices', 'options', 'texts', 'structs', 'lists', 'loops', 'generic'].map((name) => [name, read(name)]));
+---
+<Document title={`${syntaxPost.title} | Foundation Lang`} path={syntaxPost.path} bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
+            <div class="news-meta"><time datetime={syntaxPost.date}>29 December 2026</time><span>Mirko Brombin</span></div>
+            <h1>{syntaxPost.title}</h1>
+            <p class="news-deck">Foundation is a compiled language where the compiler frees the memory for you, without a garbage collector. Version 1.7.6 adds shorter ways to write common code. It also fixes eleven compiler bugs, and some of them could make a program print a wrong number. Please update and build your programs again.</p>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#update">Before you update</a></li>
+                    <li><a href="#short">Shorter forms</a></li>
+                    <li><a href="#texts">Texts</a></li>
+                    <li><a href="#choices">Match and conditions</a></li>
+                    <li><a href="#options">Options and results</a></li>
+                    <li><a href="#structs">Structs, constants and parameters</a></li>
+                    <li><a href="#lists">Lists</a></li>
+                    <li><a href="#loops">Loops with a name</a></li>
+                    <li><a href="#generic">Generic functions</a></li>
+                    <li><a href="#strings">Short strings</a></li>
+                    <li><a href="#forge">Fixes and speed in Forge</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <h2 id="update">Before you update</h2>
+                <p>The programs you already have keep working without changes. If your program loads a shared library written in Foundation, build that library again with 1.7.6. C libraries stay as they are.</p>
+
+                <h2 id="short">Shorter forms</h2>
+                <p>This program prints three lines. In 1.7.5 it needed a counter, a package to turn the number into text, and <code>+</code> to join the parts:</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="before.fn" /> before.fn</div><pre><code data-foundation>{code.before}</code></pre></CodeFrame>
+                <p>In 1.7.6 it can be written like this:</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="after.fn" /> after.fn</div><pre><code data-foundation>{code.after}</code></pre></CodeFrame>
+                <p>These are the other short forms. The old ones still work.</p>
+                <div class="forms pairs"><table>
+                    <thead><tr><th></th><th scope="col">1.7.5</th><th scope="col">1.7.6</th></tr></thead>
+                    <tbody>
+                            <tr><th scope="row">Count over a range</th><td><code>while i &lt; 10 &#123; ... i += 1 &#125;</code></td><td><code>for i in 0..10 &#123; ... &#125;</code></td></tr>
+                            <tr><th scope="row">Another condition</th><td><code>if a &#123; ... &#125; else &#123; if b &#123; ... &#125; &#125;</code></td><td><code>if a &#123; ... &#125; else if b &#123; ... &#125;</code></td></tr>
+                            <tr><th scope="row">A value when there is none</th><td><code>const port = found else &#123; 8080 &#125;</code></td><td><code>const port = found else 8080</code></td></tr>
+                            <tr><th scope="row">Long numbers</th><td><code>50000000</code></td><td><code>50_000_000</code></td></tr>
+                            <tr><th scope="row">Fields with the name of the value</th><td><code>Spot &#123; x = x y = y &#125;</code></td><td><code>Spot &#123; x y &#125;</code></td></tr>
+                            <tr><th scope="row">Print a number</th><td><code>print(format.I64(total))</code></td><td><code>print(total)</code></td></tr>
+                            <tr><th scope="row">Smallest and largest</th><td><code>if a &lt; b &#123; a &#125; else &#123; b &#125;</code></td><td><code>math.Min(a, b)</code></td></tr>
+                            <tr><th scope="row">Name of an enum variant</th><td><code>match color &#123; Red: "Red" ... &#125;</code></td><td><code>f"$&#123;color&#125;"</code></td></tr>
+                    </tbody>
+                </table></div>
+
+                <h2 id="texts">Texts</h2>
+                <p>With an <code>f</code> before the quotes, a text can hold any expression that gives a <code>String</code>, a number, a <code>bool</code> or an enum without values. Without the <code>f</code> a text stays exactly as you write it. Three quotes start a text over several lines. The spaces before the closing quotes are removed from every line.</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="texts.fn" /> texts.fn</div><pre><code data-foundation>{code.texts}</code></pre></CodeFrame>
+
+                <h2 id="choices">Match and conditions</h2>
+                <p><code>match</code> now works on numbers, <code>bool</code> and texts too. Use <code>|</code> to list more values for the same result, and <code>_</code> for all the others.</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="choices.fn" /> choices.fn</div><pre><code data-foundation>{code.choices}</code></pre></CodeFrame>
+
+                <h2 id="options">Options and results</h2>
+                <p>An <code>Option</code> may have a value or not, and a <code>Result</code> has a value or an error. A <code>?</code> after them takes the value, or returns from the function with the error. <code>if const</code> runs its block only when there is a value.</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="options.fn" /> options.fn</div><pre><code data-foundation>{code.options}</code></pre></CodeFrame>
+
+                <h2 id="structs">Structs, constants and parameters</h2>
+                <p>Constants can stand outside functions. Parameters and fields can have a default value. <code>==</code> compares two structs field by field, and <code>with</code> makes a new struct with some fields changed. If a struct owns memory, <code>with</code> moves it into the new one and the old one can't be used any more.</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="structs.fn" /> structs.fn</div><pre><code data-foundation>{code.structs}</code></pre></CodeFrame>
+
+                <h2 id="lists">Lists</h2>
+                <p><code>scores[7..10]</code> gives a part of a list to a function or a loop, without copying it. Lists also have <code>Sort</code>, <code>Contains</code>, <code>First</code> and <code>Last</code>.</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="lists.fn" /> lists.fn</div><pre><code data-foundation>{code.lists}</code></pre></CodeFrame>
+
+                <h2 id="loops">Loops with a name</h2>
+                <p>A loop can have a name, and <code>break</code> and <code>continue</code> can use it to leave more than one loop at once.</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="loops.fn" /> loops.fn</div><pre><code data-foundation>{code.loops}</code></pre></CodeFrame>
+
+                <h2 id="generic">Generic functions</h2>
+                <p>The new package <code>std.generic</code> lets a generic function compare its values, copy them and calculate with them. The <code>$</code> before <code>start</code> was already in the language: the function takes the value instead of borrowing it.</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="generic.fn" /> generic.fn</div><pre><code data-foundation>{code.generic}</code></pre></CodeFrame>
+
+                <h2 id="strings">Short strings</h2>
+                <p>A string of up to 23 bytes now stays inside its variable, so it doesn't need an allocation. You don't have to change anything, and C code receives the same <code>fdn_string</code> as before.</p>
+                <p>I measured it with a program that makes a lot of short strings, built with Forge on my machine:</p>
+                <div class="forms"><table>
+                    <thead><tr><th></th><th scope="col">1.7.5</th><th scope="col">1.7.6</th></tr></thead>
+                    <tbody>
+                        <tr><th scope="row">Allocations</th><td>411,119</td><td>44</td></tr>
+                        <tr><th scope="row">Memory</th><td>25.5 MB</td><td>11.2 MB</td></tr>
+                        <tr><th scope="row">Time</th><td>311 ms</td><td>275 ms</td></tr>
+                    </tbody>
+                </table></div>
+
+                <h2 id="forge">Fixes, and speed in Forge</h2>
+                <p>Version 1.7.5 has all eleven bugs. Four are only in Forge, the optional backend that writes machine code without LLVM:</p>
+                <ul>
+                    <li>A function that works with ten or more decimal numbers at once and also calls other functions could pass wrong values to those calls. This happened in 1.7.4 and 1.7.5.</li>
+                    <li>A closure that captured an <code>enum</code> with more than 20 cases that hold no value wrote past the end of its memory. Versions before 1.7.4 have this bug too.</li>
+                    <li>An <code>if x != 0</code> or <code>if x == 0</code> inside a loop could give a wrong number when one of its two ways changed <code>x</code>.</li>
+                    <li>After an <code>if</code> inside a loop, an overflow could go unnoticed when one of the two ways had the same calculation and it fitted there.</li>
+                </ul>
+                <p>Six are in Forge and in LLVM, the default:</p>
+                <ul>
+                    <li>An <code>if</code> inside a loop could stop the program because of a <code>&lt;&lt;</code> in the way that was not taken.</li>
+                    <li>A shift count or a divisor that the program computes could stop it in the same way.</li>
+                    <li>A <code>&gt;&gt;</code> on a negative number that the compiler already knows could make a later <code>if</code> in the same loop choose the wrong way.</li>
+                    <li>An overflow of a negative <code>i32</code> in an <code>if</code> inside a loop could go unnoticed, so the program went on with a wrong number.</li>
+                    <li>The same could happen when a call in the condition of that <code>if</code> changed the number that its two ways read.</li>
+                    <li>In <code>(x &amp; 15) &amp; f()</code>, the program did not call <code>f</code> when the compiler could see that its result changes nothing.</li>
+                </ul>
+                <p>The last one stopped the compiler itself, with every backend: a mask of all 64 bits, <code>x &amp; 18446744073709551615</code>. Pietro di Caprio found seven of the eleven bugs and fixed six of them.</p>
+                <p>Multiplying by small numbers and checking for overflow inside loops now take less time. A program that counts Collatz steps up to one million went from 207 to 171 ms.</p>
+
+                <h2 id="try">Updating</h2>
+                <p><a href="/#download">Download Foundation 1.7.6</a> for Linux, macOS or Windows. The <a href="/docs/language/">language guide</a> describes all the new forms.</p>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+</Document>
+<style>
+.article-copy { min-width:0; }
+.article-copy p > code, .article-copy li > code { overflow-wrap:anywhere; }
+.forms { overflow-x:auto; margin:1rem 0 1.5rem; }
+.forms table { width:100%; border-collapse:collapse; font-size:.88rem; font-variant-numeric:tabular-nums; }
+.forms th, .forms td { padding:.45rem .8rem .45rem 0; border-bottom:1px solid var(--rule); text-align:left; vertical-align:top; font-weight:400; }
+.forms thead th { color:var(--muted); }
+.forms code { white-space:nowrap; }
+@media (max-width:640px) {
+    .pairs thead { display:none; }
+    .pairs tr { display:block; padding:.6rem 0; border-bottom:1px solid var(--rule); }
+    .pairs tbody th, .pairs td { display:block; padding:.15rem 0; border:0; }
+    .pairs td::before { display:inline-block; width:3rem; color:var(--muted); content:'1.7.5'; }
+    .pairs td:last-child::before { content:'1.7.6'; }
+}
+</style>
