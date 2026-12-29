@@ -609,8 +609,55 @@ fn irRejoin(&unit irUnit, &allocation irAllocation) bool {
         joined.set(split, outside)
         found = true
     }
-    if found { irJoin(&unit, &joined) }
-    found
+    if !found return false
+    while irPartsOne(&unit, &allocation, &joined) {}
+    irJoin(&unit, &joined)
+    true
+}
+
+/// Take one register out of those that become another one, if the two differ somewhere while both
+/// live. Copies can have made a split live longer than its loop, up to where the value outside
+/// changes. Return whether there was one.
+fn irPartsOne(&unit irUnit, &allocation irAllocation, &joined wordTable) bool {
+    // The splits that end up as the same register, by that one.
+    var heads = zeroWords(unit.registers + 1)
+    var nexts = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.splits.len() {
+        const split = unit.splits.at(i)
+        i += 2
+        if joined.at(split) == 0 || nexts.at(split) != 0 continue
+        const whole = irJoined(&joined, split)
+        // The register itself ends the list.
+        nexts.set(split, if heads.at(whole) == 0 { whole } else { heads.at(whole) })
+        heads.set(whole, split)
+    }
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const target = unit.instructions.target(at)
+            at += 1
+            if target == 0 continue
+            const whole = irJoined(&joined, target)
+            if heads.at(whole) == 0 continue
+            const item = irReadInstruction(&unit, at - 1)
+            // A copy between them keeps them the same.
+            if irCopiesWhole(item) && irJoined(&joined, item.left) == whole continue
+            var other = heads.at(whole)
+            while other != 0 {
+                if other != target && irLivesAt(&allocation, other, at * 2 - 1) {
+                    joined.set(if target == whole { other } else { target }, 0)
+                    return true
+                }
+                other = nexts.at(other)
+            }
+        }
+    }
+    false
 }
 
 /// Put another register in the place of each one that has one, and drop the

@@ -1,0 +1,38 @@
+import std.array
+
+fn hard(a u64, b u64) u64 {
+    if a > 1000000 return hard(a / 7, b)
+    a + b
+}
+
+/// The last round is read behind the loop that counts it, where the counter has moved on.
+fn lastRound(p u64, r u64) u64 {
+    var list = array.New<u64>()
+    var mixed u64 = 5
+    var far u64 = p
+    var sum u64 = 1
+    var kept u64 = p
+    var last u64 = r
+    var round u64 = 0
+    while round < 11 {
+        var turn u64 = 0
+        while turn < 2 {
+            last = round
+            list.Push(p)
+            sum = (p & 0xffffffff) + (last & 0xffff)
+            far = hard(far, r)
+            if len(list) > 0 { kept = list[len(list) - 1] }
+            mixed = (sum & 0xffffffff) ^ (far & 0xffff)
+            turn += 1
+        }
+        round += 1
+    }
+    var total = u64.From(len(list))
+    total = (total & 0xffffffffffff) * 5 + (mixed & 0xffffffff)
+    (total & 0xffffffffffff) * 100 + (last & 0xffffffff)
+}
+
+fn main() i32 {
+    print(lastRound(9, 6882200))
+    0
+}
