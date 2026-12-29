@@ -197,6 +197,31 @@ static bool check_utf8_places(void) {
     return true;
 }
 
+/* Every byte at every place of a text, found from every start in front of it. */
+static bool check_json_string_places(void) {
+    for (size_t length = 1; length <= 90; ++length) {
+        char *data = malloc(length);
+        if (data == NULL) return false;
+        memset(data, 0xc3, length);
+        const fdn_string text = fdn_string_static(data, length);
+        bool same = true;
+        for (size_t place = 0; place < length && same; ++place) {
+            for (unsigned byte = 0; byte < 256 && same; ++byte) {
+                const bool stops = byte < 32 || byte == '"' || byte == '\\';
+                data[place] = (char)(unsigned char)byte;
+                uint64_t offset = byte % (place + 1U);
+                same = foundation_runtime_string_next_json_string_byte(&text, &offset) ==
+                           (stops ? byte : 0U) &&
+                       offset == (stops ? place : length);
+            }
+            data[place] = 'x';
+        }
+        free(data);
+        if (!same) return false;
+    }
+    return true;
+}
+
 int main(void) {
     static const char left_data[] = {'A', '\0'};
     static const char expected_data[] = {'A', '\0', 'B'};
@@ -477,6 +502,9 @@ int main(void) {
     }
     if (!check_utf8_places() || !check_utf8_lengths()) {
         return 41;
+    }
+    if (!check_json_string_places()) {
+        return 42;
     }
     if (!check_arguments() || fdn_live_allocations() != 0) {
         return 40;
