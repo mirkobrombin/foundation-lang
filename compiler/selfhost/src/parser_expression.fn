@@ -368,7 +368,7 @@ methods parser {
                         arguments = typeArguments
                         span = name.span
                         arrayLength = 0
-                    })
+                    }, .None)
                 } else {
                     const qualified = typeArguments.IsEmpty()
                     result = self.addExpression(.Name(nameExpression {
@@ -446,13 +446,46 @@ methods parser {
             }
             if self.matchToken(.LeftBracket) {
                 const start = self.previousToken()
+                const ranges = replace self.rangesAllowed with true
                 const index = self.parseExpression()
+                self.rangesAllowed = false
+                const part = self.startsRange()
+                if part {
+                    self.skip()
+                    self.skip()
+                    const end = self.parseExpression()
+                    var values = collections.NewList<u64>()
+                    values.PushFront(end)
+                    values.PushFront(index)
+                    values.PushFront(result)
+                    result = self.addNamedCall(partCallee(), $values, start.span)
+                    self.program.asksLists = true
+                }
+                self.rangesAllowed = ranges
                 discard self.expectToken(
                     .RightBracket, "FDN1084", "expected ] after index")
+                if part {
+                    qualifiedBase = .None
+                    qualifiedType = .None
+                    continue
+                }
                 result = self.addExpression(.Index(indexExpression {
                     base = result
                     index = index
                 }), start.span)
+                qualifiedBase = .None
+                qualifiedType = .None
+                continue
+            }
+            if self.check(.With) && self.peekIs(1, .LeftBrace) {
+                const start = self.advance()
+                self.skip()
+                result = self.finishStruct($typeSyntax {
+                    name = structCopyName()
+                    arguments = collections.NewList<typeSyntax>()
+                    span = start.span
+                    arrayLength = 0
+                }, .Some(result))
                 qualifiedBase = .None
                 qualifiedType = .None
                 continue
@@ -476,7 +509,7 @@ methods parser {
                         arguments = arguments
                         span = span
                         arrayLength = 0
-                    })
+                    }, .None)
                 }
             }
         }
@@ -593,9 +626,15 @@ methods parser {
         }), callee.span)
     }
 
-    fn finishStruct(&self, $type typeSyntax) u64 {
+    fn finishStruct(&self, $type typeSyntax, base Option<u64>) u64 {
         const span = type.span
         var fields = collections.NewList<structFieldInitializer>()
+        match base {
+            None: {}
+            Some(value): fields.PushFront($structFieldInitializer {
+                name = structCopyBase() value = value span = span
+            })
+        }
         while !self.check(.RightBrace) && !self.atEnd() {
             if self.matchToken(.Comma) {
                 self.diagnostics.reportError(
@@ -852,9 +891,30 @@ methods parser {
         }), start.span)
     }
 
+    fn addNamedCall(&self, name String, $values own collections.List<u64>, span sourceSpan) u64 {
+        var names = collections.NewList<Option<String>>()
+        var spans = collections.NewList<Option<sourceSpan>>()
+        var given = values
+        var left = listLength(&given)
+        while left != 0 {
+            names.PushFront($ .None)
+            spans.PushFront($ .None)
+            left -= 1
+        }
+        self.addExpression(.Call(callExpression {
+            callee = "" + name
+            typeArguments = collections.NewList<typeSyntax>()
+            arguments = given
+            argumentNames = names
+            argumentNameSpans = spans
+        }), span)
+    }
+
     fn startsLiteralArm(&self) bool {
         self.check(.Integer) || self.check(.Floating) || self.check(.StringLiteral) ||
-            self.check(.TextOpen) || self.check(.True) || self.check(.False) || self.check(.Minus)
+            self.check(.TextOpen) || self.check(.True) || self.check(.False) ||
+            self.check(.Minus) ||
+            self.check(.Identifier) && (self.peekIs(1, .Dot) || self.peekIs(1, .Pipe))
     }
 
     /// The value of an Option or a Result, or a return to the caller with None or the error.

@@ -663,9 +663,11 @@ fn linkProjectExpression(
         }
         StructValue(payload): {
             var updated = payload
-            linkProjectType(
-                &updated.type, currentPackage, &aliases, &symbols, &typeParameters,
-                &diagnostics)
+            if updated.type.name != structCopyName() {
+                linkProjectType(
+                    &updated.type, currentPackage, &aliases, &symbols, &typeParameters,
+                    &diagnostics)
+            }
             var fields = collections.NewList<structFieldInitializer>()
             while !updated.fields.IsEmpty() {
                 const field = match updated.fields.PopFront() {
@@ -728,6 +730,9 @@ fn linkProjectExpression(
                 }
                 linkProjectOptionalExpression(
                     &source, arm.pattern, currentPackage, &aliases, &symbols,
+                    &typeParameters, &diagnostics)
+                linkProjectExpressionList(
+                    &source, &arm.others, currentPackage, &aliases, &symbols,
                     &typeParameters, &diagnostics)
                 linkProjectOptionalExpression(
                     &source, arm.guard, currentPackage, &aliases, &symbols,

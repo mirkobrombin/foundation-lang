@@ -1057,6 +1057,56 @@ methods parser {
         .View
     }
 
+    /// A value with a name outside of the functions.
+    fn parseConstant(&self) u64 {
+        const start = self.advance()
+        const name = self.expectToken(.Identifier, "FDN1074", "expected a name after const")
+        var type = emptyType(name.span)
+        const typed = !self.check(.Equal)
+        if typed { type = self.parseTypeSyntax("FDN1075", "expected the type of the constant") }
+        discard self.expectToken(.Equal, "FDN1076", "expected = and the value of the constant")
+        const value = self.parseExpression()
+        const kind = self.constantKind(value)
+        if kind == "" {
+            self.diagnostics.reportError(
+                "FDN1077",
+                "a constant outside of the functions is a number, a bool or a text, " +
+                "or a calculation with other constants",
+                self.expressionSpan(value)
+            )
+        }
+        if kind == "?" && !typed {
+            self.diagnostics.reportError(
+                "FDN1075", "write the type of this constant after its name", name.span)
+        }
+        if kind != "" && kind != "?" && !typed { type.name = "" + kind }
+        var none = parsedTypeParameters {
+            names = collections.NewList<String>()
+            transferable = collections.NewList<bool>()
+            constraints = collections.NewList<Option<typeSyntax>>()
+        }
+        const function = self.addDefault(name.text, &type, value, start.span, &none)
+        const taken = self.program.functions.take(function) else { panic("constant is missing") }
+        var declaration = taken
+        declaration.name = "" + name.text
+        declaration.exported = isExportedName(name.text)
+        declaration.constant = kind != ""
+        declaration.span = name.span
+        self.program.functions.restore(function, $declaration)
+        self.program.hasConstants = true
+        function
+    }
+
+    /// The type of a plain value, ? for a calculation, or an empty text for anything else.
+    fn constantKind(&self, expression u64) String {
+        const tag = semanticExpressionTag(&self.program, expression)
+        if tag == "Integer" return "i32"
+        if tag == "Floating" return "f64"
+        if tag == "Boolean" return "bool"
+        if tag == "StringValue" return "String"
+        "?" if constantCalculation(&self.program, expression, 256) else ""
+    }
+
     /// The hidden function that makes a default value again each time one is needed.
     fn addDefault(
         &self,

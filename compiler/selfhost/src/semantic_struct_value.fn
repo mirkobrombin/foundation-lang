@@ -1,0 +1,306 @@
+package foundation.compiler
+
+import std.collections
+import std.format
+import std.text
+
+// Structs that are compared as a whole, copied with some fields changed, and enums written as text.
+
+/// The type name that marks a struct written as value with { field = other }.
+fn structCopyName() String { "$with" }
+
+/// The field of that struct that holds the value to start from.
+fn structCopyBase() String { "$base" }
+
+/// The arm of a match that only gives a name to a value.
+fn heldArmVariant() String { "$held" }
+
+/// A match with one arm, which gives a name to a value while another expression reads it.
+fn semanticNewHeld(
+    &source program,
+    value u64,
+    name String,
+    statement Option<u64>,
+    result u64,
+    span sourceSpan
+) matchExpression {
+    var arms = collections.NewList<matchArm>()
+    arms.PushFront($matchArm {
+        wildcard = false
+        variant = heldArmVariant()
+        binding = .Some("" + name)
+        pattern = .None
+        guard = .None
+        block = semanticNewBlock(&source, statement, span)
+        expression = .Some(result)
+        span = span
+    })
+    matchExpression { value = value arms = arms }
+}
+
+/// Puts the value of such a match in an Option, which is never empty. The answer is false for
+/// any other match.
+fn openSemanticHeldMatch(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &matchValue matchExpression,
+    &subject Option<semanticType>,
+    span sourceSpan
+) bool {
+    const selected = matchValue.arms.PopFront() else { return false }
+    var arm = selected
+    if arm.variant != heldArmVariant() {
+        matchValue.arms.PushFront($arm)
+        return false
+    }
+    arm.variant = "Some"
+    matchValue.arms.PushFront($arm)
+    matchValue.arms.PushFront($semanticImpossibleArm(&source, span))
+    var type = semanticTypeBefore(&analyzer, &source, matchValue.value)
+    var whole = semanticOptionOf(&source, $type)
+    subject = expectedSemanticType(&whole)
+    matchValue.value = semanticNewVariant(&source, "Some", .Some(matchValue.value), span)
+    extendSemanticModel(&analyzer.model, &source)
+    true
+}
+
+/// The type of an expression, read without keeping what it moves or lends.
+fn semanticTypeBefore(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) semanticType {
+    const moveCount = analyzer.state.moveStates.len()
+    var moves = semanticMovePrefix(&analyzer.state.moveStates, moveCount)
+    const loanCount = analyzer.state.loanStates.len()
+    var loans = semanticLoanPrefix(&analyzer.state.loanStates, loanCount)
+    const type = semanticUnwrapPlaceType($analyzeSemanticExpression(
+            &analyzer, &source, expression, $absentSemanticType(), .Inspect))
+    restoreSemanticMoves(&analyzer.state.moveStates, &moves)
+    restoreSemanticLoans(&analyzer.state.loanStates, &loans)
+    type
+}
+
+/// The first field that == cannot compare, with its type, or an empty text.
+fn semanticUnequalField(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &type semanticType,
+    path String
+) String {
+    if type.kind == .StructValue {
+        const count = semanticStructFieldCount(&analyzer, type.declaration)
+        const near = semanticStructPackage(&source, type.declaration) ==
+            currentSemanticPackage(&analyzer, &source)
+        var index u64 = 0
+        while index < count {
+            if !near && !semanticFieldInfoAt(&source, type.declaration, index).exported {
+                const name = semanticStructFieldName(&source, type.declaration, index)
+                const whole = displaySemanticType(&analyzer, &source, &type)
+                if path == "" return name + ", which is private"
+                return path + ", which is " + whole
+            }
+            var field = semanticStructFieldType(
+                &analyzer, type.declaration, index, &type.arguments)
+            const name = semanticStructFieldName(&source, type.declaration, index)
+            const found = semanticUnequalField(
+                &analyzer, &source, &field, name if path == "" else path + "." + name)
+            if found != "" return found
+            index += 1
+        }
+        return ""
+    }
+    if isSemanticNumeric(&type) || type.kind == .Bool || type.kind == .StringValue ||
+        type.kind == .Raw || type.kind == .RawConst ||
+        (type.kind == .EnumValue && semanticPayloadlessEnum(&analyzer, type.declaration)) {
+        return ""
+    }
+    path + ", which is " + displaySemanticType(&analyzer, &source, &type)
+}
+
+/// The comparison of two structs, field by field.
+fn semanticStructEquality(
+    &analyzer semanticAnalyzer,
+    &source program,
+    left u64,
+    right u64,
+    &type semanticType,
+    span sourceSpan
+) u64 {
+    const problem = semanticUnequalField(&analyzer, &source, &type, "")
+    if problem != "" {
+        analyzer.diagnostics.reportError(
+            "FDN2012",
+            "== cannot compare " + displaySemanticType(&analyzer, &source, &type) +
+            " because of the field " + problem,
+            span
+        )
+        return semanticNewExpression(&source, .Boolean(booleanExpression { value = true }), span)
+    }
+    const leftHeld = semanticHoldsName(&source, left)
+    const rightHeld = semanticHoldsName(&source, right)
+    const leftName = "$left" + format.U64(left)
+    const rightName = "$right" + format.U64(right)
+    const first = if leftHeld { semanticNewName(&source, leftName, span) } else { left }
+    const second = if rightHeld { semanticNewName(&source, rightName, span) } else { right }
+    var result = semanticNewExpression(
+        &source, .Boolean(booleanExpression { value = true }), span)
+    var index = semanticStructFieldCount(&analyzer, type.declaration)
+    const last = index
+    while index != 0 {
+        index -= 1
+        const name = semanticStructFieldName(&source, type.declaration, index)
+        const one = semanticFieldOf(&source, first, name, span)
+        const other = semanticFieldOf(&source, second, name, span)
+        const equal = semanticNewEquality(&source, one, other, span)
+        result = if index + 1 == last { equal } else {
+            semanticNewExpression(&source, .Binary(binaryExpression {
+                left = equal operation = .And right = result
+            }), span)
+        }
+    }
+    if rightHeld {
+        const held = semanticNewHeld(&source, right, rightName, .None, result, span)
+        result = semanticNewExpression(&source, .MatchValue(held), span)
+    }
+    if leftHeld {
+        const held = semanticNewHeld(&source, left, leftName, .None, result, span)
+        result = semanticNewExpression(&source, .MatchValue(held), span)
+    }
+    extendSemanticModel(&analyzer.model, &source)
+    result
+}
+
+/// Whether a value needs a name before its fields are read more than once.
+fn semanticHoldsName(&source program, expression u64) bool {
+    semanticPlaceAgain(&source, expression).IsNone()
+}
+
+/// A field of a place that can be read again.
+fn semanticFieldOf(&source program, place u64, name String, span sourceSpan) u64 {
+    const again = semanticPlaceAgain(&source, place) else { panic("expected a place") }
+    semanticNewExpression(&source, .Member(memberExpression {
+        base = .Some(again)
+        member = "" + name
+        typeArguments = collections.NewList<typeSyntax>()
+        invoked = false
+        arguments = collections.NewList<u64>()
+        argumentNames = collections.NewList<Option<String>>()
+        argumentNameSpans = collections.NewList<Option<sourceSpan>>()
+    }), span)
+}
+
+/// Turns value with { field = other } into a struct with every field. The fields of a value that
+/// copies are read from it. Any other value is taken apart, so its fields still have one owner.
+fn lowerSemanticStructCopy(
+    &analyzer semanticAnalyzer,
+    &source program,
+    $literal structExpression,
+    span sourceSpan
+) expressionValue {
+    var updated = literal
+    var given = collections.NewList<structFieldInitializer>()
+    var base u64 = 0
+    while !updated.fields.IsEmpty() {
+        const field = updated.fields.PopFront() else { panic("field list invariant failed") }
+        if field.name == structCopyBase() { base = field.value } else { given.PushFront($field) }
+    }
+    var type = semanticTypeBefore(&analyzer, &source, base)
+    if type.kind != .StructValue {
+        if type.kind != .Invalid {
+            analyzer.diagnostics.reportError(
+                "FDN2257",
+                "with changes fields of a struct, not of " +
+                displaySemanticType(&analyzer, &source, &type),
+                span
+            )
+        }
+        return .Boolean(booleanExpression { value = false })
+    }
+    var names = newArena<String>()
+    while !given.IsEmpty() {
+        const field = given.PopFront() else { panic("field list invariant failed") }
+        discard names.add("" + field.name)
+        updated.fields.PushFront($field)
+    }
+    updated.type.name = semanticStructName(&source, type.declaration)
+    const direct = isCopySemanticParameterType(&analyzer, &source, &type) &&
+        !semanticHoldsName(&source, base)
+    var opened = collections.NewList<structPatternField>()
+    const count = semanticStructFieldCount(&analyzer, type.declaration)
+    var index u64 = 0
+    while index < count {
+        const name = semanticStructFieldName(&source, type.declaration, index)
+        const kept = "$field:" + name
+        if !semanticStringContains(&names, name) {
+            var value u64 = 0
+            if direct { value = semanticFieldOf(&source, base, name, span) } else {
+                const read = semanticNewName(&source, kept, span)
+                value = semanticNewExpression(&source, .Ownership(ownershipExpression {
+                    operation = .Transfer operand = read
+                }), span)
+            }
+            updated.fields.PushFront($structFieldInitializer {
+                name = "" + name value = value span = span
+            })
+        }
+        opened.PushFront($structPatternField { field = name binding = kept span = span })
+        index += 1
+    }
+    if direct {
+        extendSemanticModel(&analyzer.model, &source)
+        return .StructValue(updated)
+    }
+    const pattern = typeSyntax {
+        name = "" + updated.type.name
+        arguments = collections.NewList<typeSyntax>()
+        span = span
+        arrayLength = 0
+    }
+    const held = semanticNewName(&source, "$whole", span)
+    const taken = source.statements.add($own statementNode {
+        value = .StructDestructure(structDestructureStatement {
+            type = pattern fields = opened initializer = held
+        })
+        span = span
+    })
+    const result = semanticNewExpression(&source, .StructValue(updated), span)
+    const whole = semanticNewHeld(&source, base, "$whole", .Some(taken), result, span)
+    extendSemanticModel(&analyzer.model, &source)
+    .MatchValue(whole)
+}
+
+/// The name of the variant that an enum without payloads holds.
+fn semanticVariantText(
+    &analyzer semanticAnalyzer,
+    &source program,
+    value u64,
+    &type semanticType,
+    span sourceSpan
+) u64 {
+    var arms = collections.NewList<matchArm>()
+    var index = semanticEnumVariantCount(&source, type.declaration)
+    while index != 0 {
+        index -= 1
+        const name = semanticEnumVariantName(&source, type.declaration, index)
+        const written = semanticNewExpression(
+            &source, .StringValue(stringExpression { value = "" + name }), span)
+        arms.PushFront($matchArm {
+            wildcard = false
+            variant = name
+            binding = .None
+            pattern = .None
+            guard = .None
+            block = semanticNewBlock(&source, .None, span)
+            expression = .Some(written)
+            span = span
+        })
+    }
+    const result = semanticNewExpression(
+        &source, .MatchValue(matchExpression { value = value arms = arms }), span)
+    extendSemanticModel(&analyzer.model, &source)
+    var expected = stringSemanticType()
+    discard analyzeSemanticExpression(
+        &analyzer, &source, result, expectedSemanticType(&expected), .Consume)
+    result
+}

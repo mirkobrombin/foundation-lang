@@ -231,7 +231,7 @@ fn formatSpaceBetween(
 }
 
 // Finds the closing angle of a generic parameter list after fn, ctor, or
-// task: identifiers and commas only, with nested lists balanced.
+// task: names, their contracts and commas only, with nested lists balanced.
 fn formatParameterListClosing(&tokens arena<formatToken>, index u64) Option<u64> {
     var depth u64 = 1
     var current = index + 1
@@ -244,7 +244,8 @@ fn formatParameterListClosing(&tokens arena<formatToken>, index u64) Option<u64>
                 if depth == 0 return .Some(current)
             } else {
                 if depth == 1 && !formatTokenIs(&tokens, current, .Identifier) &&
-                    !formatTokenIs(&tokens, current, .Comma) {
+                    !formatTokenIs(&tokens, current, .Comma) &&
+                    !formatTokenIs(&tokens, current, .Dot) {
                     return .None
                 }
             }

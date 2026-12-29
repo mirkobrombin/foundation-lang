@@ -4,7 +4,7 @@ import std.collections
 import std.text
 
 // The contracts of std.generic, which say what a generic function may do with its values, and the
-// calls on a list that std.array answers.
+// calls on a list that std.sequence answers.
 
 /// The name of a contract of std.generic, or an empty text for any other contract.
 fn semanticValueContract(&source program, contractID u64) String {
@@ -63,9 +63,10 @@ fn semanticValueProblem(wanted String) String {
     " has a single owner, so it cannot be copied out of a list. Read it in place with an index"
 }
 
-/// The functions of std.array that a call on a list may need.
+/// The functions of std.sequence that a call on a list may need.
 fn sequenceFunctionNames() String {
-    "SortNumbers SortTexts ContainsValue FirstValue FirstText LastValue LastText"
+    "SortNumbers SortTexts ContainsValue FirstValue FirstText LastValue LastText " +
+        partFunctionName()
 }
 
 /// Whether a call with this name may be one on a list.
@@ -74,7 +75,7 @@ fn sequenceCallName(name String, arguments u64) bool {
     arguments == 0 && (name == "Sort" || name == "First" || name == "Last")
 }
 
-/// The function of std.array that answers a call on a list, or an empty text for other calls.
+/// The function of std.sequence that answers a call on a list, or an empty text for other calls.
 fn semanticSequenceCall(
     &analyzer semanticAnalyzer,
     &source program,
@@ -86,14 +87,7 @@ fn semanticSequenceCall(
     const base = member.base else { return "" }
     const probe = semanticNameAt(&source, base)
     if probe.matched && lookupSemanticLocal(&analyzer.state, probe.name).IsNone() return ""
-    const moveCount = analyzer.state.moveStates.len()
-    var moves = semanticMovePrefix(&analyzer.state.moveStates, moveCount)
-    const loanCount = analyzer.state.loanStates.len()
-    var loans = semanticLoanPrefix(&analyzer.state.loanStates, loanCount)
-    var type = semanticUnwrapPlaceType($analyzeSemanticExpression(
-            &analyzer, &source, base, $absentSemanticType(), .Inspect))
-    restoreSemanticMoves(&analyzer.state.moveStates, &moves)
-    restoreSemanticLoans(&analyzer.state.loanStates, &loans)
+    var type = semanticTypeBefore(&analyzer, &source, base)
     if type.kind == .StructValue {
         if semanticSequenceAt(&analyzer, &type).IsNone() return ""
         const own_ = semanticStructName(&source, type.declaration) + "." + member.member
@@ -103,11 +97,11 @@ fn semanticSequenceCall(
     if (type.kind != .Array && type.kind != .Slice) || type.arguments.len() != 1 return ""
     const element = semanticTypeArgument(&type, 0)
     const written = element.kind == .StringValue
-    if member.member == "Contains" return "std.array.ContainsValue"
+    if member.member == "Contains" return "std.sequence.ContainsValue"
     if member.member == "Sort" {
-        return "std.array.SortTexts" if written else "std.array.SortNumbers"
+        return "std.sequence.SortTexts" if written else "std.sequence.SortNumbers"
     }
-    "std.array." + member.member + ("Text" if written else "Value")
+    "std.sequence." + member.member + ("Text" if written else "Value")
 }
 
 /// Turns a call on a list into a call of the function that answers it, with the list in front.

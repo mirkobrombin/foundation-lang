@@ -187,7 +187,9 @@ fn semanticMatchTakesValues(&matchValue matchExpression) bool {
 /// A second reading of a place, such as a name, a field or an element. Nothing for the rest.
 fn semanticPlaceAgain(&source program, expression u64) Option<u64> {
     const tag = semanticExpressionTag(&source, expression)
-    if tag != "Name" && tag != "Member" && tag != "Index" && tag != "Integer" return .None
+    if tag != "Name" && tag != "Member" && tag != "Index" && tag != "Integer" && tag != "Binary" {
+        return .None
+    }
     const node = source.expressions.take(expression) else { panic("expression slot is empty") }
     const expressionNode { value span } = node
     var first Option<u64> = .None
@@ -195,6 +197,7 @@ fn semanticPlaceAgain(&source program, expression u64) Option<u64> {
     var name = ""
     var number u64 = 0
     var plain = true
+    var operation binaryOperator = .Add
     const restored = match value {
         Name(payload): {
             name = text.Copy(payload.name)
@@ -210,6 +213,12 @@ fn semanticPlaceAgain(&source program, expression u64) Option<u64> {
             first = .Some(payload.base)
             second = .Some(payload.index)
             expressionValue.Index(payload)
+        }
+        Binary(payload): {
+            first = .Some(payload.left)
+            second = .Some(payload.right)
+            operation = payload.operation
+            expressionValue.Binary(payload)
         }
         Integer(payload): {
             number = payload.magnitude
@@ -227,9 +236,14 @@ fn semanticPlaceAgain(&source program, expression u64) Option<u64> {
     }
     const base = first else { return .None }
     const baseAgain = semanticPlaceAgain(&source, base) else { return .None }
-    if tag == "Index" {
+    if tag == "Index" || tag == "Binary" {
         const index = second else { return .None }
         const indexAgain = semanticPlaceAgain(&source, index) else { return .None }
+        if tag == "Binary" {
+            return .Some(semanticNewExpression(&source, .Binary(binaryExpression {
+                left = baseAgain operation = operation right = indexAgain
+            }), span))
+        }
         return .Some(semanticNewExpression(
                 &source, .Index(indexExpression { base = baseAgain index = indexAgain }), span))
     }
@@ -272,14 +286,7 @@ fn openSemanticValueMatch(
     &subject Option<semanticType>,
     span sourceSpan
 ) bool {
-    const moveCount = analyzer.state.moveStates.len()
-    var moves = semanticMovePrefix(&analyzer.state.moveStates, moveCount)
-    const loanCount = analyzer.state.loanStates.len()
-    var loans = semanticLoanPrefix(&analyzer.state.loanStates, loanCount)
-    var type = semanticUnwrapPlaceType($analyzeSemanticExpression(
-            &analyzer, &source, matchValue.value, $absentSemanticType(), .Inspect))
-    restoreSemanticMoves(&analyzer.state.moveStates, &moves)
-    restoreSemanticLoans(&analyzer.state.loanStates, &loans)
+    var type = semanticTypeBefore(&analyzer, &source, matchValue.value)
     if type.kind == .Invalid return false
     if !isSemanticInteger(&type) && type.kind != .Bool && type.kind != .StringValue {
         analyzer.diagnostics.reportError(
@@ -326,6 +333,7 @@ fn openSemanticValueMatch(
         var condition Option<u64> = .None
         while !values.IsEmpty() {
             const literal = values.PopFront() else { panic("literal list invariant failed") }
+            discard openSemanticConstant(&analyzer, &source, literal)
             const probe = semanticMatchLiteralAt(&source, literal)
             const literalSpan = semanticExpressionSpan(&source, literal)
             if !probe.valid {

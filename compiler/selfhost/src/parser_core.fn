@@ -240,7 +240,7 @@ methods parser {
 
     fn continuesLine(&self) bool {
         if self.current == 0 return false
-        self.tokens.line(self.current) == self.tokens.line(self.current - 1)
+        self.tokens.line(self.current) == self.tokens.endLine(self.current - 1)
     }
 
     fn parseProgram(&self) void {
@@ -425,6 +425,22 @@ methods parser {
                 } else {
                     discard declarationAttributes
                     discard declaration
+                    self.restoreProgram(
+                        expressionCount, statementCount, blockCount, functionCount)
+                }
+                continue
+            }
+            if self.check(.Const) {
+                const function = self.parseConstant()
+                if declarationSelected {
+                    const taken = self.program.functions.take(function) else {
+                        panic("constant is missing")
+                    }
+                    var declaration = taken
+                    declaration.attributes = declarationAttributes
+                    self.program.functions.restore(function, $declaration)
+                } else {
+                    discard declarationAttributes
                     self.restoreProgram(
                         expressionCount, statementCount, blockCount, functionCount)
                 }

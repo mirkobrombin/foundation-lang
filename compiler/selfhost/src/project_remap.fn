@@ -140,6 +140,7 @@ fn remapProjectExpression(
                     Some(value): value
                 }
                 arm.pattern = remapProjectOptionalID(arm.pattern, expressionOffset)
+                remapProjectIDList(&arm.others, expressionOffset)
                 arm.guard = remapProjectOptionalID(arm.guard, expressionOffset)
                 arm.block += blockOffset
                 arm.expression = remapProjectOptionalID(
@@ -288,6 +289,7 @@ fn appendProjectProgram(&target program, $source own program) void {
     var input = source
     target.linkedAttributes = target.linkedAttributes || input.linkedAttributes
     target.applicationAttributes = target.applicationAttributes || input.applicationAttributes
+    target.hasConstants = target.hasConstants || input.hasConstants
     const expressionOffset = target.expressions.len()
     const statementOffset = target.statements.len()
     const blockOffset = target.blocks.len()

@@ -278,7 +278,9 @@ fn semanticAddressOfType(
             setSemanticExpressionRead(&analyzer, argument, true)
         }
     }
-    if place.kind == .Void || !isSemanticRawPointee(&analyzer, &source, &place) {
+    // The type of a generic function has no layout yet, and a pointer to it is one to its elements.
+    if place.kind == .Void ||
+        place.kind != .Parameter && !isSemanticRawPointee(&analyzer, &source, &place) {
         analyzer.diagnostics.reportError(
             "FDN2506", "addressOf requires a place with a C representation", span)
         return invalidSemanticType()

@@ -602,7 +602,7 @@ fn semanticNameType(
         None: {
             const variable = semanticLocalVariableNamed(&analyzer, &source, name.name)
             if text.IsEmpty(variable) {
-                discard findSemanticLocal(&analyzer, name.name, span)
+                discard findSemanticLocal(&analyzer, &source, name.name, span)
             } else {
                 analyzer.diagnostics.reportError(
                     "FDN2571",
@@ -1088,6 +1088,10 @@ fn analyzeSemanticExpression(
     use expressionUse
 ) semanticType {
     var expected = takeSemanticExpected($expectedValue)
+    match openSemanticConstant(&analyzer, &source, expression) {
+        None: {}
+        Some(type): { expected = takeSemanticExpected(.Some(type)) }
+    }
     const selected = source.expressions.take(expression)
     const node = match selected {
         None: panic("expression slot is empty")
@@ -1178,8 +1182,31 @@ fn analyzeSemanticExpression(
         }
         Binary(payload): {
             var current = payload
+            const equality = current.operation == .Equal || current.operation == .NotEqual
+            const moveCount = analyzer.state.moveStates.len()
+            var moves = semanticMovePrefix(
+                &analyzer.state.moveStates, moveCount if equality else 0)
             type = analyzeSemanticBinary(
                 &analyzer, &source, &current, &expected, span)
+            const compared = replace analyzer.state.comparedStructs with .None
+            match compared {
+                None: {}
+                Some(found): {
+                    var structs = found
+                    restoreSemanticMoves(&analyzer.state.moveStates, &moves)
+                    const same = semanticStructEquality(
+                        &analyzer, &source, current.left, current.right, &structs, span)
+                    const wanted = semanticNewExpression(&source, .Boolean(booleanExpression {
+                        value = current.operation == .Equal
+                    }), span)
+                    extendSemanticModel(&analyzer.model, &source)
+                    current = binaryExpression {
+                        left = same operation = .Equal right = wanted
+                    }
+                    type = analyzeSemanticBinary(
+                        &analyzer, &source, &current, &expected, span)
+                }
+            }
             expressionValue.Binary(current)
         }
         Call(payload): {
@@ -1190,9 +1217,28 @@ fn analyzeSemanticExpression(
         }
         StructValue(payload): {
             var current = payload
-            type = analyzeSemanticStruct(
-                &analyzer, &source, expression, &current, span)
-            expressionValue.StructValue(current)
+            if current.type.name == structCopyName() {
+                const lowered = lowerSemanticStructCopy(&analyzer, &source, $current, span)
+                match lowered {
+                    StructValue(copied): {
+                        var literal = copied
+                        type = analyzeSemanticStruct(
+                            &analyzer, &source, expression, &literal, span)
+                        expressionValue.StructValue(literal)
+                    }
+                    MatchValue(opened): {
+                        var matched = opened
+                        type = analyzeSemanticMatch(
+                            &analyzer, &source, expression, &matched, &expected, span)
+                        expressionValue.MatchValue(matched)
+                    }
+                    _: expressionValue.Boolean(booleanExpression { value = false })
+                }
+            } else {
+                type = analyzeSemanticStruct(
+                    &analyzer, &source, expression, &current, span)
+                expressionValue.StructValue(current)
+            }
         }
         Member(payload): {
             var current = payload
@@ -1655,6 +1701,13 @@ fn analyzeSemanticEquality(
     &right semanticType,
     span sourceSpan
 ) semanticType {
+    var one = semanticUnwrapPlaceType($copySemanticType(&left))
+    var other = semanticUnwrapPlaceType($copySemanticType(&right))
+    if one.kind == .StructValue && other.kind == .StructValue && left.kind != .Own &&
+        right.kind != .Own && sameSemanticType(&one, &other) {
+        analyzer.state.comparedStructs = .Some(one)
+        return boolSemanticType()
+    }
     if (left.kind == .Parameter &&
         !semanticValueAllows(&analyzer, &source, &left, "Equal")) ||
         (right.kind == .Parameter && left.kind != .Parameter) ||

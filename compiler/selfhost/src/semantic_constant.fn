@@ -1,0 +1,455 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+// A constant outside of the functions is a hidden function that returns its value. Where a program
+// names it, the value itself takes the place of the name, so it costs what a number written there
+// costs.
+
+/// How many values and operators the calculation of one constant may have, together with those of
+/// the constants it names.
+fn mostConstantParts() u64 { 4096 }
+
+/// The constant that a name reads, or nothing for a binding, a function or an unknown name.
+fn semanticConstantNamed(
+    &analyzer semanticAnalyzer,
+    &source program,
+    name String,
+    packageName String
+) Option<u64> {
+    var function Option<u64> = .None
+    if !text.Contains(name, ".") && packageName != "" {
+        function = findSemanticTableSymbol(
+            &analyzer.state.functions, packageName + "." + name)
+    }
+    if function.IsNone() {
+        function = findSemanticTableSymbol(&analyzer.state.functions, name)
+    }
+    const found = function else { return .None }
+    if !semanticFunctionIsConstant(&source, found) return .None
+    .Some(found)
+}
+
+fn semanticFunctionIsConstant(&source program, function u64) bool {
+    if function >= source.functions.len() return false
+    const declaration = source.functions.take(function) else {
+        panic("function slot is empty")
+    }
+    const result = declaration.constant
+    source.functions.restore(function, $declaration)
+    result
+}
+
+struct constantValue {
+    type typeSyntax
+    value u64
+    packageName String
+}
+
+/// What the hidden function of a constant returns.
+fn semanticConstantSource(&source program, function u64) constantValue {
+    const held = source.functions.take(function) else {
+        panic("function slot is empty")
+    }
+    var declaration = held
+    const type = copyTypeSyntax(&declaration.returnType)
+    const body = declaration.body
+    const name = "" + declaration.name
+    source.functions.restore(function, $declaration)
+    const taken = source.blocks.take(body) else { panic("block slot is empty") }
+    var block = taken
+    const statement = block.statements.PopFront() else { panic("constant has no value") }
+    block.statements.PushFront(statement)
+    source.blocks.restore(body, $block)
+    const node = source.statements.take(statement) else { panic("statement slot is empty") }
+    const statementNode { value span } = node
+    var result u64 = 0
+    const restored = match value {
+        ReturnValue(payload): {
+            const returned = payload.value else { panic("constant has no value") }
+            result = returned
+            statementValue.ReturnValue(payload)
+        }
+        _: panic("constant does not return")
+    }
+    source.statements.restore(statement, $own statementNode { value = restored span = span })
+    constantValue { type = type value = result packageName = semanticPackageOf(name) }
+}
+
+fn semanticPackageOf(name String) String {
+    var last = text.ByteLen(name)
+    while last != 0 {
+        last -= 1
+        const part = text.Slice(name, last, last + 1) else { continue }
+        if part == "." {
+            const found = text.Slice(name, 0, last) else { return "" }
+            return found
+        }
+    }
+    ""
+}
+
+/// Copies the value of a constant, going through the constants it names. Nothing when the whole
+/// calculation has too many parts.
+fn semanticConstantAgain(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    packageName String,
+    &left u64
+) Option<u64> {
+    if left == 0 return .None
+    left -= 1
+    const node = source.expressions.take(expression) else { panic("expression slot is empty") }
+    const expressionNode { value span } = node
+    var first Option<u64> = .None
+    var second Option<u64> = .None
+    var name = ""
+    var copied Option<expressionValue> = .None
+    var unary Option<unaryOperator> = .None
+    var binary Option<binaryOperator> = .None
+    const restored = match value {
+        Integer(payload): {
+            copied = .Some(.Integer(integerExpression {
+                magnitude = payload.magnitude negative = payload.negative
+            }))
+            expressionValue.Integer(payload)
+        }
+        Floating(payload): {
+            copied = .Some(.Floating(floatingExpression { text = "" + payload.text }))
+            expressionValue.Floating(payload)
+        }
+        Boolean(payload): {
+            copied = .Some(.Boolean(booleanExpression { value = payload.value }))
+            expressionValue.Boolean(payload)
+        }
+        StringValue(payload): {
+            copied = .Some(.StringValue(stringExpression { value = "" + payload.value }))
+            expressionValue.StringValue(payload)
+        }
+        Unary(payload): {
+            first = .Some(payload.operand)
+            unary = .Some(payload.operation)
+            expressionValue.Unary(payload)
+        }
+        Binary(payload): {
+            first = .Some(payload.left)
+            second = .Some(payload.right)
+            binary = .Some(payload.operation)
+            expressionValue.Binary(payload)
+        }
+        Name(payload): {
+            name = "" + payload.name
+            expressionValue.Name(payload)
+        }
+        _: panic("expected the value of a constant")
+    }
+    source.expressions.restore(expression, $own expressionNode { value = restored span = span })
+    match copied {
+        None: {}
+        Some(found): { return .Some(semanticNewExpression(&source, $found, span)) }
+    }
+    if name != "" {
+        const function = semanticConstantNamed(&analyzer, &source, name, packageName) else {
+            analyzer.diagnostics.reportError(
+                "FDN2259", name + " is not a constant, so a constant cannot use it", span)
+            return .Some(semanticNewExpression(
+                    &source, .Integer(integerExpression { magnitude = 0 negative = false }), span))
+        }
+        const constant = semanticConstantSource(&source, function)
+        return semanticConstantAgain(
+            &analyzer, &source, constant.value, constant.packageName, &left)
+    }
+    const from = first else { return .None }
+    const one = semanticConstantAgain(&analyzer, &source, from, packageName, &left) else {
+        return .None
+    }
+    match unary {
+        None: {}
+        Some(operation): {
+            return .Some(semanticNewExpression(&source, .Unary(unaryExpression {
+                operation = operation operand = one
+            }), span))
+        }
+    }
+    const operation = binary else { return .None }
+    const other = second else { return .None }
+    const right = semanticConstantAgain(&analyzer, &source, other, packageName, &left) else {
+        return .None
+    }
+    const folded = foldedConstant(&source, one, operation, right)
+    if folded.IsSome() {
+        const number = folded else { return .None }
+        return .Some(semanticNewExpression(&source, .Integer(number), span))
+    }
+    .Some(semanticNewExpression(&source, .Binary(binaryExpression {
+        left = one operation = operation right = right
+    }), span))
+}
+
+/// Writes the value of a constant over its name. The answer is the type of the constant.
+fn openSemanticConstant(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64
+) Option<semanticType> {
+    if !source.hasConstants return .None
+    const probe = semanticNameAt(&source, expression)
+    if !probe.matched || lookupSemanticLocal(&analyzer.state, probe.name).IsSome() return .None
+    const packageName = currentSemanticPackage(&analyzer, &source)
+    const function = semanticConstantNamed(&analyzer, &source, probe.name, packageName) else {
+        return .None
+    }
+    const span = semanticExpressionSpan(&source, expression)
+    const constant = semanticConstantSource(&source, function)
+    const constantValue { type as written value as origin packageName as home } = constant
+    var type = written
+    const resolved = resolveSemanticType(&analyzer, &source, &type)
+    var parts = mostConstantParts()
+    const copy = semanticConstantAgain(&analyzer, &source, origin, home, &parts) else {
+        analyzer.diagnostics.reportError(
+            "FDN2261", "the calculation of the constant " + probe.name + " is too long", span)
+        return .None
+    }
+    extendSemanticModel(&analyzer.model, &source)
+    const node = source.expressions.take(copy) else { panic("expression slot is empty") }
+    const named = source.expressions.take(expression) else { panic("expression slot is empty") }
+    const expressionNode { value as name span as nameSpan } = named
+    const expressionNode { value as literal span as literalSpan } = node
+    source.expressions.restore(copy, $own expressionNode { value = name span = literalSpan })
+    source.expressions.restore(expression, $own expressionNode { value = literal span = nameSpan })
+    .Some(resolved)
+}
+
+/// Whether an expression only calculates with plain values and names.
+fn constantCalculation(&source program, expression u64, steps u64) bool {
+    if steps == 0 return false
+    const tag = semanticExpressionTag(&source, expression)
+    if tag == "Integer" || tag == "Floating" || tag == "Boolean" || tag == "StringValue" ||
+        tag == "Name" {
+        return true
+    }
+    if tag != "Unary" && tag != "Binary" && tag != "Member" return false
+    const node = source.expressions.take(expression) else { panic("expression slot is empty") }
+    const expressionNode { value span } = node
+    var parts = newWordTable()
+    var plain = true
+    const restored = match value {
+        Unary(payload): {
+            discard parts.add(payload.operand)
+            plain = payload.operation != .Dereference
+            expressionValue.Unary(payload)
+        }
+        Binary(payload): {
+            discard parts.add(payload.left)
+            discard parts.add(payload.right)
+            expressionValue.Binary(payload)
+        }
+        Member(payload): {
+            plain = !payload.invoked
+            match payload.base {
+                None: { plain = false }
+                Some(base): { discard parts.add(base) }
+            }
+            expressionValue.Member(payload)
+        }
+        _: panic("expected a calculation")
+    }
+    source.expressions.restore(expression, $own expressionNode { value = restored span = span })
+    var index u64 = 0
+    while plain && index < parts.len() {
+        const part = parts.at(index)
+        plain = if tag == "Member" { semanticExpressionTag(&source, part) == "Name" } else {
+            constantCalculation(&source, part, steps - 1)
+        }
+        index += 1
+    }
+    plain
+}
+
+/// An integer of a constant, or nothing for any other expression.
+fn constantInteger(&source program, expression u64) Option<integerExpression> {
+    if semanticExpressionTag(&source, expression) != "Integer" return .None
+    const node = source.expressions.take(expression) else { panic("expression slot is empty") }
+    const expressionNode { value span } = node
+    var found Option<integerExpression> = .None
+    const restored = match value {
+        Integer(payload): {
+            found = .Some(integerExpression {
+                magnitude = payload.magnitude negative = payload.negative
+            })
+            expressionValue.Integer(payload)
+        }
+        _: panic("expected an integer")
+    }
+    source.expressions.restore(expression, $own expressionNode { value = restored span = span })
+    found
+}
+
+/// The sum, difference or product of two integers, which is the same for every type of number. The
+/// rest stays a calculation.
+fn foldedConstant(
+    &source program,
+    left u64,
+    operation binaryOperator,
+    right u64
+) Option<integerExpression> {
+    if operation != .Add && operation != .Subtract && operation != .Multiply return .None
+    const one = constantInteger(&source, left) else { return .None }
+    const other = constantInteger(&source, right) else { return .None }
+    const most u64 = 18446744073709551615
+    if operation == .Multiply {
+        if other.magnitude != 0 && one.magnitude > most / other.magnitude return .None
+        const magnitude = one.magnitude * other.magnitude
+        return .Some(integerExpression {
+            magnitude = magnitude
+            negative = magnitude != 0 && one.negative != other.negative
+        })
+    }
+    const flipped = other.negative if operation == .Add else !other.negative
+    if one.negative == flipped {
+        if one.magnitude > most - other.magnitude return .None
+        const magnitude = one.magnitude + other.magnitude
+        return .Some(integerExpression {
+            magnitude = magnitude
+            negative = magnitude != 0 && one.negative
+        })
+    }
+    if one.magnitude >= other.magnitude {
+        const magnitude = one.magnitude - other.magnitude
+        return .Some(integerExpression {
+            magnitude = magnitude
+            negative = magnitude != 0 && one.negative
+        })
+    }
+    .Some(integerExpression { magnitude = other.magnitude - one.magnitude negative = flipped })
+}
+
+/// Turns the arms that name a constant into arms with its value. A variant with the same name
+/// comes first.
+fn openSemanticConstantArms(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &matchValue matchExpression
+) void {
+    if !source.hasConstants return
+    const packageName = currentSemanticPackage(&analyzer, &source)
+    var arms = collections.NewList<matchArm>()
+    var plain = true
+    var checked = false
+    while !matchValue.arms.IsEmpty() {
+        const selected = matchValue.arms.PopFront() else { panic("match arm list invariant failed") }
+        var arm = selected
+        if plain && !arm.wildcard && arm.variant != literalArmVariant() &&
+            arm.binding.IsNone() && arm.pattern.IsNone() &&
+            semanticConstantNamed(&analyzer, &source, arm.variant, packageName).IsSome() {
+            if !checked {
+                var type = semanticTypeBefore(&analyzer, &source, matchValue.value)
+                plain = isSemanticNumeric(&type) || type.kind == .Bool || type.kind == .StringValue
+                checked = true
+            }
+            if plain {
+                arm.pattern = .Some(semanticNewName(&source, arm.variant, arm.span))
+                arm.variant = literalArmVariant()
+            }
+        }
+        arms.PushFront($arm)
+    }
+    matchValue.arms = reverseList($arms)
+    extendSemanticModel(&analyzer.model, &source)
+}
+
+/// The names that the value of a constant reads.
+fn constantNames(&source program, expression u64, &names arena<String>) void {
+    const probe = semanticNameAt(&source, expression)
+    if probe.matched {
+        discard names.add("" + probe.name)
+        return
+    }
+    const node = source.expressions.take(expression) else { panic("expression slot is empty") }
+    const expressionNode { value span } = node
+    var parts = newWordTable()
+    const restored = match value {
+        Unary(payload): {
+            discard parts.add(payload.operand)
+            expressionValue.Unary(payload)
+        }
+        Binary(payload): {
+            discard parts.add(payload.left)
+            discard parts.add(payload.right)
+            expressionValue.Binary(payload)
+        }
+        Integer(payload): expressionValue.Integer(payload)
+        Floating(payload): expressionValue.Floating(payload)
+        Boolean(payload): expressionValue.Boolean(payload)
+        StringValue(payload): expressionValue.StringValue(payload)
+        _: panic("expected the value of a constant")
+    }
+    source.expressions.restore(expression, $own expressionNode { value = restored span = span })
+    var index u64 = 0
+    while index < parts.len() {
+        constantNames(&source, parts.at(index), &names)
+        index += 1
+    }
+}
+
+/// Reports the constants that need their own value, and gives each a plain value, so that what
+/// follows can read every constant.
+fn checkSemanticConstants(&analyzer semanticAnalyzer, &source program) void {
+    if !source.hasConstants return
+    // Nothing yet, being read, or done.
+    var states = newWordTable()
+    while states.len() < source.functions.len() { discard states.add(0) }
+    var function u64 = 0
+    while function < states.len() {
+        if semanticFunctionIsConstant(&source, function) {
+            checkSemanticConstant(&analyzer, &source, function, &states)
+        }
+        function += 1
+    }
+}
+
+fn checkSemanticConstant(
+    &analyzer semanticAnalyzer,
+    &source program,
+    function u64,
+    &states wordTable
+) void {
+    if states.at(function) != 0 return
+    states.set(function, 1)
+    const constant = semanticConstantSource(&source, function)
+    var names = newArena<String>()
+    constantNames(&source, constant.value, &names)
+    var index u64 = 0
+    while index < names.len() {
+        const name = cStringAt(&names, index)
+        index += 1
+        const other = semanticConstantNamed(
+            &analyzer, &source, name, constant.packageName) else { continue }
+        if states.at(other) == 1 {
+            analyzer.diagnostics.reportError(
+                "FDN2258",
+                "a constant cannot use its own value, which it needs here through " + name,
+                semanticExpressionSpan(&source, constant.value)
+            )
+            const plain = if constant.type.name == "String" {
+                expressionValue.StringValue(stringExpression { value = "" })
+            } else {
+                if constant.type.name == "bool" {
+                    expressionValue.Boolean(booleanExpression { value = false })
+                } else {
+                    expressionValue.Integer(integerExpression { magnitude = 0 negative = false })
+                }
+            }
+            const node = source.expressions.take(constant.value) else {
+                panic("expression slot is empty")
+            }
+            source.expressions.restore(
+                constant.value, $own expressionNode { value = plain span = node.span })
+            break
+        }
+        checkSemanticConstant(&analyzer, &source, other, &states)
+    }
+    states.set(function, 2)
+}

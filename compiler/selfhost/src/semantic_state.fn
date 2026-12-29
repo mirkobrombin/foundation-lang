@@ -122,11 +122,14 @@ struct semanticAnalyzerState {
     iterationStorage u64
     loopScopeBases wordTable
     loopJumps u64
+    /// The type of two structs just compared, until the comparison goes field by field.
+    comparedStructs Option<semanticType> = .None
     // The expressions around the current one that hold operands.
     openOperands u64 = 0
     loopFrames own arena<semanticLoopFrame>
     heldPlaces own arena<semanticHeldPlace>
     branchPlaces own arena<semanticBranchPlace>
+    lentParts own arena<lentPart>
     // The owners that the arguments of the open calls are behind.
     lentOwners own arena<String>
     unsafeDepth u64
@@ -193,6 +196,7 @@ fn newSemanticAnalyzerState(&source program) own semanticAnalyzerState {
         loopFrames = newArena<semanticLoopFrame>()
         heldPlaces = newArena<semanticHeldPlace>()
         branchPlaces = newArena<semanticBranchPlace>()
+        lentParts = newArena<lentPart>()
         lentOwners = newArena<String>()
         unsafeDepth = 0
         unionWriteTargets = newWordTable()

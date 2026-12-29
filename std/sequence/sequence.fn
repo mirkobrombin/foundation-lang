@@ -1,0 +1,75 @@
+package std.sequence
+
+import std.array
+import std.generic
+import std.text
+
+// The compiler calls these for items.Sort(), items.Contains(value), items.First() and items.Last()
+// on an array, a fixed array or a slice.
+
+// Where a part of a list starts and how long it is. The compiler makes one for items[2..5] and lets
+// nobody keep it, so the list is still there when the elements are read.
+@sequence(items, count)
+struct Part<T> {
+    items *const T
+    count usize
+}
+
+fn PartOf<T>(values [T], start usize, end usize) Part<T> {
+    if start > end { panic("a part of a list ends before it starts") }
+    if end > len(values) { panic("a part goes past the end of the list") }
+    // SAFETY: bounds: start is before end, which is inside the list, or the part is never read.
+    unsafe {
+        if start == end return Part<T> { items = null<*const T>() count = 0 }
+        return Part<T> { items = addressOf(values[start]) count = end - start }
+    }
+}
+
+fn SortNumbers<T generic.Number>(&values [T]) void {
+    array.Sort(&values, orderNumbers<T>)
+}
+
+fn SortTexts(&values [String]) void {
+    array.Sort(&values, orderTexts)
+}
+
+fn ContainsValue<T generic.Equal>(values [T], wanted T) bool {
+    for item in values {
+        if item == wanted return true
+    }
+    false
+}
+
+fn FirstValue<T generic.Copy>(values [T]) Option<T> {
+    if len(values) == 0 return .None
+    .Some(values[0])
+}
+
+fn LastValue<T generic.Copy>(values [T]) Option<T> {
+    if len(values) == 0 return .None
+    .Some(values[len(values) - 1])
+}
+
+fn FirstText(values [String]) Option<String> {
+    if len(values) == 0 return .None
+    .Some(text.Copy(values[0]))
+}
+
+fn LastText(values [String]) Option<String> {
+    if len(values) == 0 return .None
+    .Some(text.Copy(values[len(values) - 1]))
+}
+
+// A value that is not a number comes after all the others.
+fn orderNumbers<T generic.Number>(left T, right T) i32 {
+    if left < right return -1
+    if left > right return 1
+    if left == right return 0
+    if left == left return -1
+    if right == right return 1
+    0
+}
+
+fn orderTexts(left String, right String) i32 {
+    text.Compare(left, right)
+}

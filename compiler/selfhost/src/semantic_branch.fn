@@ -483,7 +483,9 @@ fn analyzeSemanticMatch(
     span sourceSpan
 ) semanticType {
     var subject = absentSemanticType()
-    if semanticMatchTakesValues(&matchValue) &&
+    const held = openSemanticHeldMatch(&analyzer, &source, &matchValue, &subject, span)
+    if !held { openSemanticConstantArms(&analyzer, &source, &matchValue) }
+    if !held && semanticMatchTakesValues(&matchValue) &&
         !openSemanticValueMatch(&analyzer, &source, &matchValue, &subject, span) {
         return invalidSemanticType()
     }

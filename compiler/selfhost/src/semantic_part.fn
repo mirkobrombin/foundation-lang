@@ -1,0 +1,99 @@
+package foundation.compiler
+
+import std.text
+
+// Part of a list, as in items[2..5]. It is a call of std.sequence that keeps where the part starts
+// and how long it is. The part lends the whole list for as long as the call or the loop that reads
+// it runs, and nothing can keep it for longer.
+
+/// The callee that the parser writes for a part, which no program can write.
+fn partCallee() String { "$part" }
+
+/// The function that checks the bounds of a part.
+fn partFunctionName() String { "PartOf" }
+
+struct lentPart {
+    expression u64
+    span sourceSpan
+}
+
+/// Names the function of a part before the call is checked. The answer is false for a value that
+/// has no parts.
+fn openSemanticPart(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &call callExpression,
+    span sourceSpan
+) bool {
+    if call.callee != partCallee() return true
+    call.callee = "std.sequence." + partFunctionName()
+    const list = call.arguments.PopFront() else { return false }
+    call.arguments.PushFront(list)
+    var type = semanticTypeBefore(&analyzer, &source, list)
+    if type.kind == .Invalid return false
+    if type.kind == .Array || type.kind == .Slice || semanticSequenceAt(&analyzer, &type).IsSome() {
+        return true
+    }
+    const written = displaySemanticType(&analyzer, &source, &type)
+    const hint = ". Use std.text.Slice for a part of a text" if type.kind == .StringValue else ""
+    analyzer.diagnostics.reportError(
+        "FDN2263", "only a list has parts, not " + written + hint, span)
+    false
+}
+
+/// Lets the part stand for the places that its list stands for, and waits for a call or a loop to
+/// read it.
+fn lendSemanticPart(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    &call callExpression,
+    span sourceSpan
+) void {
+    if call.callee != "std.sequence." + partFunctionName() return
+    const list = call.arguments.PopFront() else { return }
+    call.arguments.PushFront(list)
+    if !isSemanticPlaceExpression(&analyzer, &source, list) {
+        analyzer.diagnostics.reportError(
+            "FDN2552", "a part of a list needs a binding that keeps the list", span)
+        return
+    }
+    var paths = semanticPlacePaths(&analyzer, &source, list)
+    var index u64 = 0
+    while index < paths.len() {
+        const place = semanticPlacePathAt(&paths, index)
+        discard analyzer.state.branchPlaces.add(semanticBranchPlace {
+            expression = expression root = place.root rest = text.Copy(place.rest)
+        })
+        index += 1
+    }
+    discard analyzer.state.lentParts.add(lentPart { expression = expression span = span })
+}
+
+/// A call or a loop reads the part, so it does not outlive the list.
+fn readSemanticPart(&analyzer semanticAnalyzer, expression u64) void {
+    if analyzer.state.lentParts.len() == 0 return
+    var kept = newArena<lentPart>()
+    var index u64 = 0
+    while index < analyzer.state.lentParts.len() {
+        const part = analyzer.state.lentParts.take(index) else { panic("part slot is empty") }
+        if part.expression != expression { discard kept.add(part) }
+        index += 1
+    }
+    analyzer.state.lentParts = kept
+}
+
+/// Reports the parts of a function that nothing read in place.
+fn endSemanticParts(&analyzer semanticAnalyzer) void {
+    var index u64 = 0
+    while index < analyzer.state.lentParts.len() {
+        const part = analyzer.state.lentParts.take(index) else { panic("part slot is empty") }
+        analyzer.diagnostics.reportError(
+            "FDN2262",
+            "a part of a list goes straight to a call or a loop, and nothing else can keep it",
+            part.span
+        )
+        index += 1
+    }
+    analyzer.state.lentParts = newArena<lentPart>()
+}

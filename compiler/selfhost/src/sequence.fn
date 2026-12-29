@@ -15,7 +15,7 @@ struct tokenBuffer {
     values own arena<token>
     // The kind of each token, which the parser compares most.
     codes byteTable
-    // Five words per token, the fields of its span.
+    // Six words per token, the fields of its span and the line on which it ends.
     spans wordTable
     length u64
 
@@ -63,7 +63,7 @@ struct tokenBuffer {
     }
 
     fn span(&self, index u64) sourceSpan {
-        const row = self.spans.row(index * 5, 5)
+        const row = self.spans.row(index * 6, 6)
         // SAFETY: The row holds the five fields that add wrote.
         unsafe {
             return sourceSpan {
@@ -77,7 +77,12 @@ struct tokenBuffer {
     }
 
     fn line(&self, index u64) u64 {
-        self.spans.at(index * 5 + 2)
+        self.spans.at(index * 6 + 2)
+    }
+
+    /// The line on which a token ends, which is not where a text over lines starts.
+    fn endLine(&self, index u64) u64 {
+        self.spans.at(index * 6 + 5)
     }
 
     fn kindIs(&self, index u64, kind tokenKind) bool {
@@ -87,7 +92,7 @@ struct tokenBuffer {
         self.codes.at(index) == tokenCode(kind)
     }
 
-    fn add(&self, $value token) void {
+    fn add(&self, $value token, endLine u64) void {
         self.codes.add(tokenCodeByte(value.kind))
         const span = value.span
         discard self.spans.add(span.offset)
@@ -95,6 +100,7 @@ struct tokenBuffer {
         discard self.spans.add(span.line)
         discard self.spans.add(span.column)
         discard self.spans.add(span.source)
+        discard self.spans.add(endLine)
         discard self.values.add($value)
         self.length += 1
     }

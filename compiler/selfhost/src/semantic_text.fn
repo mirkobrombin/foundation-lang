@@ -124,11 +124,15 @@ fn semanticHoleText(
     span sourceSpan
 ) u64 {
     if type.kind == .Invalid || type.kind == .StringValue return value
+    var plain = semanticUnwrapPlaceType($copySemanticType(&type))
+    if plain.kind == .EnumValue && semanticPayloadlessEnum(&analyzer, plain.declaration) {
+        return semanticVariantText(&analyzer, &source, value, &plain, span)
+    }
     match semanticWrittenValue(&analyzer, &source, value, &type, span) {
         None: {
             analyzer.diagnostics.reportError(
                 "FDN2252",
-                "a text can hold a String, a number or a bool, not " +
+                "a text can hold a String, a number, a bool or an enum without values, not " +
                 semanticTypeName(type.kind),
                 semanticExpressionSpan(&source, value))
             value

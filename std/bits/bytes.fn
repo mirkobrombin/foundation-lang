@@ -1,0 +1,71 @@
+package std.bits
+
+// Numbers read from bytes, the lowest byte first, as x86-64 and ARM64 keep them in memory. A read
+// that does not fit in the bytes stops the program, like an index outside of a list.
+
+// A packed field may stand at any address, so the reads do not need an aligned place.
+@packed @layout(c)
+struct looseU16 {
+    value u16
+}
+
+@packed @layout(c)
+struct looseU32 {
+    value u32
+}
+
+@packed @layout(c)
+struct looseU64 {
+    value u64
+}
+
+@packed @layout(c)
+struct looseF32 {
+    value f32
+}
+
+@packed @layout(c)
+struct looseF64 {
+    value f64
+}
+
+/// The number in the two bytes from a place.
+fn ReadU16(data [u8], at usize) u16 {
+    requireBytes(len(data), at, 2)
+    // SAFETY: bounds: the two bytes are inside data, and any bits are a number.
+    unsafe { return (*pointerCast<*looseU16>(addressOf(data[at]))).value }
+}
+
+/// The number in the four bytes from a place.
+fn ReadU32(data [u8], at usize) u32 {
+    requireBytes(len(data), at, 4)
+    // SAFETY: bounds: the four bytes are inside data, and any bits are a number.
+    unsafe { return (*pointerCast<*looseU32>(addressOf(data[at]))).value }
+}
+
+/// The number in the eight bytes from a place.
+fn ReadU64(data [u8], at usize) u64 {
+    requireBytes(len(data), at, 8)
+    // SAFETY: bounds: the eight bytes are inside data, and any bits are a number.
+    unsafe { return (*pointerCast<*looseU64>(addressOf(data[at]))).value }
+}
+
+/// The f32 in the four bytes from a place.
+fn ReadF32(data [u8], at usize) f32 {
+    requireBytes(len(data), at, 4)
+    // SAFETY: bounds: the four bytes are inside data, and any bits are an f32.
+    unsafe { return (*pointerCast<*looseF32>(addressOf(data[at]))).value }
+}
+
+/// The f64 in the eight bytes from a place.
+fn ReadF64(data [u8], at usize) f64 {
+    requireBytes(len(data), at, 8)
+    // SAFETY: bounds: the eight bytes are inside data, and any bits are an f64.
+    unsafe { return (*pointerCast<*looseF64>(addressOf(data[at]))).value }
+}
+
+fn requireBytes(length usize, at usize, count usize) void {
+    if count > length || at > length - count {
+        panic("a read goes past the end of the bytes")
+    }
+}

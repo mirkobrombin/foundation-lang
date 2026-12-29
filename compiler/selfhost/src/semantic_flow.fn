@@ -588,12 +588,16 @@ fn mergeSemanticLoans(
 
 fn findSemanticLocal(
     &analyzer semanticAnalyzer,
+    &source program,
     name String,
     span sourceSpan
 ) Option<u64> {
     match lookupSemanticLocal(&analyzer.state, name) {
         Some(local): .Some(local)
         None: {
+            const packageName = currentSemanticPackage(&analyzer, &source)
+            const constant = source.hasConstants &&
+                semanticConstantNamed(&analyzer, &source, name, packageName).IsSome()
             const closure = semanticStringContains(
                 &analyzer.state.closureOuterNames,
                 name
@@ -604,7 +608,9 @@ fn findSemanticLocal(
                 "binding must be listed after capture " + name +
                     ". Write capture(&" + name + ") to edit it, capture(" + name + ") to read it"
             } else {
-                "unknown binding " + name + unknownNameHint(name)
+                if constant {
+                    name + " is a constant, so nothing can change it"
+                } else { "unknown binding " + name + unknownNameHint(name) }
             },
                 span
             )

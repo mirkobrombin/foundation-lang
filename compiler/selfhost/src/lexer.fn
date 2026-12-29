@@ -26,6 +26,8 @@ struct scanner {
     brackets u64
     // The open braces inside each value that a text holds, the innermost last.
     holes wordTable
+    // How many spaces the lines of a text over lines lose, plus one, for each value that is open.
+    holeMargins wordTable
     holeStart sourceSpan
     safetyCommentLine Option<u64>
     diagnostics own diagnostics
@@ -61,6 +63,7 @@ fn scanTokens($source own bytes.Bytes, sourceID u64) own scannedTokens {
         sourceID = sourceID
         brackets = 0
         holes = newWordTable()
+        holeMargins = newWordTable()
         holeStart = sourceSpan {
             offset = 0
             length = 0
@@ -81,7 +84,7 @@ fn scanTokens($source own bytes.Bytes, sourceID u64) own scannedTokens {
     while !done {
         const token = next(&state)
         done = match token.kind { Eof: true _: false }
-        tokens.add($token)
+        tokens.add($token, state.line)
     }
     const diagnostics = replace state.diagnostics with newDiagnostics()
     own scannedTokens { tokens = tokens diagnostics = diagnostics }
@@ -122,8 +125,10 @@ fn next(&state scanner) token {
             const last = state.holes.len() - 1
             const depth = state.holes.at(last)
             if value == 125 && depth == 0 {
+                const margin = state.holeMargins.at(last)
                 state.holes.shrink(last)
-                return textToken(&state, start, true)
+                state.holeMargins.shrink(last)
+                return textToken(&state, start, true, margin)
             }
             state.holes.set(last, depth + 1 if value == 123 else depth - 1)
         }
@@ -134,7 +139,8 @@ fn next(&state scanner) token {
             return number(&state, start, value)
         }
         if value == 34 {
-            return textToken(&state, start, false)
+            const margin = openTextMargin(&state, start)
+            return textToken(&state, start, false, margin)
         }
         match punctuationToken(state, value, start) {
             None: {}
@@ -379,18 +385,100 @@ fn closeOpenHoles(&state scanner) void {
     state.diagnostics.reportError(
         "FDN0008", "close the value in the text with } on the same line", state.holeStart)
     state.holes.shrink(0)
+    state.holeMargins.shrink(0)
+}
+
+fn quotesAt(state scanner, distance u64) bool {
+    peek(state, distance) == 34 && peek(state, distance + 1) == 34 &&
+        peek(state, distance + 2) == 34
+}
+
+fn isMargin(value u64) bool { value == 32 || value == 9 }
+
+/// Starts a text over lines when three quotes open it. The answer is how many spaces stand in
+/// front of the quotes that close it, plus one, or zero for a text on one line.
+fn openTextMargin(&state scanner, start tokenStart) u64 {
+    if peek(state, 0) != 34 || peek(state, 1) != 34 return 0
+    discard advance(&state)
+    discard advance(&state)
+    while isMargin(peek(state, 0)) || peek(state, 0) == 13 { discard advance(&state) }
+    if peek(state, 0) != 10 {
+        state.diagnostics.reportError(
+            "FDN0009", "start the text on the line after the three quotes",
+            spanFrom(state, start.offset, start.line, start.column))
+        return 0
+    }
+    discard advance(&state)
+    var distance u64 = 0
+    while state.offset + distance < state.length {
+        var margin u64 = 0
+        while isMargin(peek(state, distance)) {
+            distance += 1
+            margin += 1
+        }
+        if quotesAt(state, distance) {
+            skipTextMargin(&state, margin + 1)
+            return margin + 1
+        }
+        while state.offset + distance < state.length && peek(state, distance) != 10 {
+            distance += 1
+        }
+        distance += 1
+    }
+    1
+}
+
+/// Skips the spaces that a line of a text has in front because of where the program writes it.
+fn skipTextMargin(&state scanner, margin u64) void {
+    var left = margin - 1
+    if quotesAt(state, left) && marginOf(state) == left {
+        while left != 0 {
+            discard advance(&state)
+            left -= 1
+        }
+        return
+    }
+    while left != 0 && isMargin(peek(state, 0)) {
+        discard advance(&state)
+        left -= 1
+    }
+    const next = peek(state, 0)
+    if left != 0 && next != 10 && next != 13 && !atEnd(state) {
+        state.diagnostics.reportError(
+            "FDN0010", "this line starts before the quotes that close the text",
+            spanFrom(state, state.offset, state.line, state.column))
+    }
+}
+
+fn marginOf(state scanner) u64 {
+    var margin u64 = 0
+    while isMargin(peek(state, margin)) { margin += 1 }
+    margin
+}
+
+/// Whether a text ends here. One over lines ends with three quotes alone at the start of a line.
+fn textEnds(state scanner, margin u64) bool {
+    if margin == 0 return peek(state, 0) == 34
+    quotesAt(state, 0) && state.column == margin
 }
 
 /// Read a text up to its end or up to the next value it holds.
 fn textToken(
     &state scanner,
     start tokenStart,
-    continued bool
+    continued bool,
+    margin u64
 ) token {
     var builder = newByteBuilder(state.length)
     var opened = false
-    while !atEnd(state) && peek(state, 0) != 34 {
+    while !atEnd(state) && !textEnds(state, margin) {
         const current = advance(&state)
+        if margin != 0 && current == 13 && peek(state, 0) == 10 { continue }
+        if margin != 0 && current == 10 {
+            writeByte(&builder, 10)
+            skipTextMargin(&state, margin)
+            continue
+        }
         if current == 0 {
             state.diagnostics.reportError(
                 "FDN0004",
@@ -461,6 +549,7 @@ fn textToken(
 
     if opened {
         discard state.holes.add(0)
+        discard state.holeMargins.add(margin)
         state.holeStart = spanFrom(
             state, state.offset - 2, state.line, state.column - 2)
     }
@@ -471,7 +560,13 @@ fn textToken(
             spanFrom(state, start.offset, start.line, start.column)
         )
     }
-    if !opened && !atEnd(state) { discard advance(&state) }
+    if !opened && !atEnd(state) {
+        discard advance(&state)
+        if margin != 0 {
+            discard advance(&state)
+            discard advance(&state)
+        }
+    }
     const value = match finishString(&builder) {
         Err(invalid): {
             discard invalid

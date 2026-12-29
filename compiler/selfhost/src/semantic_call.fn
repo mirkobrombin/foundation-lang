@@ -649,8 +649,12 @@ fn analyzeSemanticCall(
     var previousLoans = semanticLoanPrefix(
         &analyzer.state.loanStates, loanCount)
     analyzer.state.transientBorrowsAllowed = true
-    var result = analyzeSemanticCallInner(
-        &analyzer, &source, expression, &call, span)
+    var result = invalidSemanticType()
+    if openSemanticPart(&analyzer, &source, &call, span) {
+        result = analyzeSemanticCallInner(
+            &analyzer, &source, expression, &call, span)
+        lendSemanticPart(&analyzer, &source, expression, &call, span)
+    }
     analyzer.state.transientBorrowsAllowed = previousTransient
     restoreSemanticLoans(&analyzer.state.loanStates, &previousLoans)
     result
@@ -738,6 +742,16 @@ fn analyzeSemanticCallInner(
         return builtinType
     }
     const selected = semanticCallFunction(&analyzer, &source, call.callee)
+    match selected {
+        None: {}
+        Some(found): {
+            if source.hasConstants && semanticFunctionIsConstant(&source, found) {
+                analyzer.diagnostics.reportError(
+                    "FDN2260", call.callee + " is a constant, so write it without ()", span)
+                return invalidSemanticType()
+            }
+        }
+    }
     const function = match selected {
         None: {
             if analyzer.state.shellCommands {
