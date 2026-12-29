@@ -1,0 +1,901 @@
+package foundation.compiler
+
+/// A function that only adds up what its own calls return. A loop can do its work, with a stack
+/// in the frame for the calls that have something left to do.
+struct irNest {
+    // The block with the call, the place of the call, and the first instruction behind the sum.
+    block u64 = 0
+    at u64 = 0
+    rest u64 = 0
+    // The sum, what the call returns, and the register for both together.
+    sum u64 = 0
+    answer u64 = 0
+    joined u64 = 0
+    // The block that starts the sum, and the place there.
+    opening u64 = 0
+    start u64 = 0
+    // One more than the place of the test that decides whether anything is left to do behind the
+    // call, or zero, and whether it is where the test jumps.
+    test u64 = 0
+    taken bool = false
+    // What the whole work adds up to, and how much of the stack is in use.
+    total u64 = 0
+    top u64 = 0
+    // How much deeper the calls may go before they are real, counted up to zero.
+    rounds u64 = 0
+    // The block that opens the function, the one that keeps what waits, and the one behind every
+    // return. The one that looks how deep the calls are, the one that looks whether the stack is
+    // full, and the one with the real call.
+    first u64 = 0
+    read u64 = 0
+    push u64 = 0
+    save u64 = 0
+    near u64 = 0
+    full u64 = 0
+    deep u64 = 0
+    leave u64 = 0
+    begins u64 = 0
+    returns u64 = 0
+    counted u64 = 0
+    pop u64 = 0
+    // Where the caller goes on, and whether the stack grows without a jump.
+    back u64 = 0
+    guessed bool = false
+    // Which way out of the first test returns a number: the first, the second, or none.
+    early u64 = 0
+    // Registers of the function, each with the one that holds its value for the next call.
+    moves wordTable = newWordTable()
+    peek irInstruction = irInstruction { operation = .Empty }
+    saved wordTable = newWordTable()
+}
+
+/// Bytes of the stack. A call that finds it full is a real one, with a stack of its own.
+fn irNestRoom() u64 { 2048 }
+
+/// How deep calls go before they are real. Not all of them use the stack, and a function that
+/// never stops calling itself still has to run out of it.
+fn irNestRounds() u64 { 4096 }
+
+/// Whether an instruction neither fails nor touches the frame or memory that others write.
+fn irNestPlain(&unit irUnit, item irInstruction) bool {
+    if item.frame || item.memory || item.real || item.size != 0 ||
+        unit.isReal(item.target) || unit.isReal(item.left) return false
+    match item.operation {
+        Load: false
+        Bits: item.condition != 3
+        Enter: true
+        Leave: true
+        Multiply: true
+        Least: true
+        Most: true
+        Choose: true
+        _: irNeedsNoFrame(item)
+    }
+}
+
+/// The only call of a unit, if the unit calls itself and does nothing else that can fail.
+fn irFindNest(&unit irUnit, &reached wordTable) Option<irNest> {
+    var nest = irNest {}
+    var calls u64 = 0
+    var traps u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if reached.at(id) == 0 continue
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            if match item.operation { Call: true _: false } {
+                nest.block = id
+                nest.at = at
+                calls += 1
+            } else { if !irNestPlain(&unit, item) return .None }
+            if item.trap != 0 { traps += 1 }
+            at += 1
+        }
+    }
+    if calls != 1 || !irNestSums(&unit, &nest) return .None
+    const behind = irNextWork(&unit, nest.at + 1)
+    const summed = irReadInstruction(&unit, behind)
+    if traps != (if summed.trap != 0 { 1 } else { 0 }) || !irNestPasses(&unit, &nest) return .None
+    if irNestAlone(&unit, &reached, &nest) {.Some(nest) } else {.None }
+}
+
+fn irNestCall(&unit irUnit, at u64) irCall {
+    const item = irReadInstruction(&unit, at)
+    irReadCall(&unit, item.call)
+}
+
+/// The first place from here on with an instruction that does something.
+fn irNextWork(&unit irUnit, from u64) u64 {
+    var at = from
+    while at + 1 < unit.instructions.len() && irVacant(&unit, at) { at += 1 }
+    at
+}
+
+/// Whether the call only adds to a number of 64 bits. Every call adds one at most, so the number
+/// stays below the count of the calls, and no program lives long enough to overflow it.
+fn irNestSums(&unit irUnit, &nest irNest) bool {
+    const call = irReadInstruction(&unit, nest.at)
+    const block = irReadBlock(&unit, nest.block)
+    var at = irNextWork(&unit, nest.at + 1)
+    const item = irReadInstruction(&unit, at)
+    const adds = match item.operation { Add: item.wide && item.right != 0 _: false }
+    if !adds || call.target == 0 || call.size != 0 || at + 1 >= block.end return false
+    nest.answer = call.target
+    if item.left != nest.answer && item.right != nest.answer || item.left == item.right return false
+    nest.sum = if item.left == nest.answer { item.right } else { item.left }
+    nest.joined = item.target
+    if item.target != nest.sum {
+        at = irNextWork(&unit, at + 1)
+        const copy = irReadInstruction(&unit, at)
+        const keeps = match copy.operation { Copy: copy.wide _: false }
+        if !keeps || copy.target != nest.sum || copy.left != item.target return false
+    }
+    nest.rest = at + 1
+    nest.rest < block.end
+}
+
+/// Whether the function calls itself with plain words, and with none that the sum is part of.
+fn irNestPasses(&unit irUnit, &nest irNest) bool {
+    const call = irNestCall(&unit, nest.at)
+    if !call.recurs || call.count != unit.parameters.len() || call.indirect return false
+    var i u64 = 0
+    while i < call.count {
+        const value = irReadArgument(&unit, call.first + i)
+        const taken = unit.parameters.at(i)
+        i += 1
+        if value.stored || value.wide || value.stacked || taken.stored || taken.wide ||
+            taken.stacked || taken.register == 0 || unit.isReal(taken.register) return false
+        const register = value.register
+        if register == nest.sum || register == nest.answer || register == nest.joined return false
+    }
+    true
+}
+
+/// Mark the blocks that control can reach behind a block.
+fn irNestBehind(&unit irUnit, from u64) wordTable {
+    var marks = zeroWords(unit.blocks.len())
+    var waiting = newWordTable()
+    discard waiting.add(from)
+    while waiting.len() != 0 {
+        const id = waiting.at(waiting.len() - 1)
+        waiting.shrink(waiting.len() - 1)
+        const block = irReadBlock(&unit, id)
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { from }
+            if irSuccessorPresent(&unit, block, side) && marks.at(next) == 0 {
+                marks.set(next, 1)
+                discard waiting.add(next)
+            }
+            side += 1
+        }
+    }
+    marks
+}
+
+fn irSuccessorPresent(&unit irUnit, block irBlock, side u64) bool {
+    match irSuccessor(&unit, block, side) {
+        Some(id): { discard id true }
+        None: false
+    }
+}
+
+/// Whether nothing else looks at the sum: it starts once with nothing or one, and a function
+/// returns it, or one of these numbers before it starts.
+fn irNestAlone(&unit irUnit, &reached wordTable, &nest irNest) bool {
+    var registers = newWordTable()
+    var starts u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = if reached.at(id) == 0 { block.end } else { block.start }
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            const inside = id == nest.block && at >= nest.at && at < nest.rest
+            if !inside && item.target == nest.sum {
+                if !match item.operation { Copy: item.left == 0 && item.literal <= 1 _: false } {
+                    return false
+                }
+                starts += 1
+                nest.opening = id
+                nest.start = at
+            }
+            if !inside && !irNestReads(&unit, &nest, item, at, &registers) return false
+            at += 1
+        }
+    }
+    if starts != 1 return false
+    if nest.opening == nest.block && nest.start > nest.at return false
+    irNestReturns(&unit, &reached, &nest)
+}
+
+/// Whether an instruction leaves the registers of the sum alone, or returns it.
+fn irNestReads(
+    &unit irUnit,
+    &nest irNest,
+    item irInstruction,
+    at u64,
+    &registers wordTable
+) bool {
+    const again = item.target == nest.joined && nest.joined != nest.sum
+    if item.target == nest.answer || again return false
+    if match item.operation { Return: item.left == nest.sum _: false } return item.right == 0
+    irOperandsAt(&unit, at, &registers)
+    var i u64 = 0
+    while i < registers.len() {
+        const register = registers.at(i)
+        i += 1
+        if register == nest.sum || register == nest.answer || register == nest.joined return false
+    }
+    true
+}
+
+/// Whether the sum starts once in a call, and every return gives it, or nothing or one before
+/// it starts.
+fn irNestReturns(&unit irUnit, &reached wordTable, &nest irNest) bool {
+    var begun = irNestBehind(&unit, nest.opening)
+    if begun.at(nest.opening) != 0 return false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if reached.at(id) == 0 || block.end == block.start continue
+        const item = irReadInstruction(&unit, block.end - 1)
+        const leaves = match item.operation { Return: true _: false }
+        if !leaves || item.left == nest.sum continue
+        if item.left != 0 || item.right != 0 || item.literal > 1 || item.other == 0 ||
+            begun.at(id) != 0 || id == nest.opening return false
+    }
+    true
+}
+
+/// The block behind jumps that do nothing else.
+fn irNestGoal(&unit irUnit, from u64) u64 {
+    var id = from
+    var steps u64 = 0
+    while steps < 8 {
+        const block = irReadBlock(&unit, id)
+        const at = irNextWork(&unit, block.start)
+        if at + 1 != block.end return id
+        const item = irReadInstruction(&unit, at)
+        if !match item.operation { Jump: true _: false } return id
+        id = item.taken
+        steps += 1
+    }
+    id
+}
+
+/// Whether a block only returns the sum.
+fn irNestEnds(&unit irUnit, &nest irNest, from u64) bool {
+    const goal = irNestGoal(&unit, from)
+    const block = irReadBlock(&unit, goal)
+    var at = irNextWork(&unit, block.start)
+    if match irReadInstruction(&unit, at).operation { Leave: true _: false } {
+        at = irNextWork(&unit, at + 1)
+    }
+    const item = irReadInstruction(&unit, at)
+    at + 1 == block.end && match item.operation { Return: item.left == nest.sum _: false }
+}
+
+/// Find the test right behind the sum that either returns it or goes on.
+fn irNestTest(&unit irUnit, &nest irNest, behind u64) void {
+    const goal = irNestGoal(&unit, behind)
+    const block = irReadBlock(&unit, goal)
+    const at = irNextWork(&unit, block.start)
+    const item = irReadInstruction(&unit, at)
+    if at + 1 != block.end || !match item.operation { Branch: true _: false } return
+    const first = irNestEnds(&unit, &nest, item.taken)
+    const second = irNestEnds(&unit, &nest, item.other)
+    if first == second return
+    nest.test = at + 1
+    nest.taken = second
+}
+
+/// Start a block that runs as often as another one.
+fn irNestBlock(&unit irUnit, start u64, weight u64, cold bool, &added wordTable) u64 {
+    const id = irAddBlock(&unit, start, irBlock {
+        weight = weight
+        cold = cold
+        referenced = true
+        begun = true
+    }, false)
+    discard added.add(id)
+    id
+}
+
+fn irNestJump(&unit irUnit, taken u64) void {
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = taken })
+}
+
+/// Change a number by a literal.
+fn irNestStep(&unit irUnit, register u64, amount u64) void {
+    discard unit.instructions.add(irInstruction {
+        operation = .Add
+        target = register
+        left = register
+        literal = amount
+    })
+}
+
+/// Move what the caller still needs to the top of the stack, or back.
+fn irNestMove(&unit irUnit, &nest irNest, saves bool) void {
+    const base = irFrameOffset(unit.storage)
+    var i u64 = 0
+    while i < nest.saved.len() {
+        const register = nest.saved.at(i)
+        discard unit.instructions.add(irInstruction {
+            operation = if saves { irOperation.Store } else { irOperation.Load }
+            target = if saves { 0 } else { register }
+            right = if saves { register } else { 0 }
+            index = nest.top
+            frame = true
+            displacement = irDisplace(base, i * 8)
+        })
+        i += 1
+    }
+}
+
+/// Whether a parameter is the same in every call.
+fn irNestSteady(&unit irUnit, &writes wordTable, register u64, value irValue) bool {
+    value.register == register && writes.at(register) == 0
+}
+
+fn irNestWrites(&unit irUnit) wordTable {
+    var writes = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        writes.set(unit.instructions.target(i), 1)
+        i += 1
+    }
+    writes
+}
+
+/// Read the arguments of the call, and take the first test of the function with them. A call that
+/// only returns a number needs no place on the stack.
+fn irNestAgain(&unit irUnit, &nest irNest, &writes wordTable) void {
+    const call = irNestCall(&unit, nest.at)
+    var i u64 = 0
+    while i < call.count {
+        const value = irReadArgument(&unit, call.first + i)
+        const register = unit.parameters.at(i).register
+        i += 1
+        if irNestSteady(&unit, &writes, register, value) continue
+        const held = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = held
+            left = value.register
+            literal = value.literal
+        })
+        discard nest.moves.add(register)
+        discard nest.moves.add(held)
+    }
+    if nest.early == 0 return
+    const head = unit.order.at(0)
+    const block = irReadBlock(&unit, head)
+    var at = block.start
+    while at + 1 < block.end {
+        var item = irNestRenamed(&nest, irReadInstruction(&unit, at))
+        at += 1
+        if item.target != 0 {
+            const held = irNewRegister(&unit)
+            discard nest.moves.add(item.target)
+            discard nest.moves.add(held)
+            item.target = held
+        }
+        discard unit.instructions.add(item)
+    }
+}
+
+/// An instruction of the first block with the registers of the next call. The last ones count.
+fn irNestRenamed(&nest irNest, item irInstruction) irInstruction {
+    var renamed = item
+    renamed.left = irNestHeld(&nest, item.left)
+    renamed.right = irNestHeld(&nest, item.right)
+    renamed.index = irNestHeld(&nest, item.index)
+    renamed
+}
+
+fn irNestHeld(&nest irNest, register u64) u64 {
+    var held = register
+    var i u64 = 0
+    while i < nest.moves.len() {
+        if nest.moves.at(i) == register { held = nest.moves.at(i + 1) }
+        i += 2
+    }
+    held
+}
+
+/// Give the function the values for the next call.
+fn irNestStart(&unit irUnit, &nest irNest, goal u64) void {
+    var i u64 = 0
+    while i < nest.moves.len() {
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = nest.moves.at(i)
+            left = nest.moves.at(i + 1)
+        })
+        i += 2
+    }
+    if nest.test != 0 { irNestStep(&unit, nest.rounds, 1) }
+    irNestJump(&unit, goal)
+}
+
+/// What the function does first where its first test returns nothing.
+fn irNestGoes(&unit irUnit, &nest irNest) u64 {
+    const head = unit.order.at(0)
+    if nest.early == 0 return head
+    const block = irReadBlock(&unit, head)
+    const test = irReadInstruction(&unit, block.end - 1)
+    if nest.early == 1 { test.other } else { test.taken }
+}
+
+/// Take the first test for the next call, and count a call that only returns a number.
+fn irNestPeek(&unit irUnit, &nest irNest, behind u64, weight u64, &added wordTable) void {
+    const head = unit.order.at(0)
+    const block = irReadBlock(&unit, head)
+    const first = irReadInstruction(&unit, block.end - 1)
+    var test = irNestRenamed(&nest, first)
+    const out = if nest.early == 1 { first.taken } else { first.other }
+    const leaving = irReadBlock(&unit, out)
+    const number = irReadInstruction(&unit, leaving.end - 1).literal
+    const start = unit.instructions.len()
+    if number != 0 { irNestStep(&unit, nest.total, number) }
+    irNestJump(&unit, behind)
+    nest.counted = irNestBlock(&unit, start, weight, false, &added)
+    if nest.early == 1 { test.taken = nest.counted } else { test.other = nest.counted }
+    if nest.early == 1 { test.other = nest.push } else { test.taken = nest.push }
+    nest.peek = test
+}
+
+/// Open the function in front of its first block, which every further call starts with. The
+/// first call takes its first test there, so that a function which returns at once stays short.
+fn irNestOpen(&unit irUnit, &nest irNest, &added wordTable) void {
+    const head = unit.order.at(0)
+    const block = irReadBlock(&unit, head)
+    const last = irReadInstruction(&unit, block.end - 1)
+    const weight = irWeightUnit()
+    var start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction { operation = .Copy target = nest.total })
+    discard unit.instructions.add(irInstruction { operation = .Copy target = nest.top })
+    if nest.test != 0 {
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = nest.rounds
+            literal = irOpposite(irNestRounds())
+        })
+    }
+    const early = nest.early
+    const goal = irNestGoes(&unit, &nest)
+    irNestJump(&unit, goal)
+    nest.begins = irNestBlock(&unit, start, weight, false, &added)
+    if early != 0 {
+        nest.returns = irNestCopy(&unit, if early == 1 { last.taken } else { last.other }, &added)
+    }
+    start = unit.instructions.len()
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        var value = unit.parameters.at(i)
+        const register = replace value.register with irNewRegister(&unit)
+        unit.parameters.set(i, value)
+        i += 1
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = register
+            left = value.register
+        })
+    }
+    var at = block.start
+    while early != 0 && at + 1 < block.end {
+        const item = irReadInstruction(&unit, at)
+        discard unit.instructions.add(item)
+        at += 1
+    }
+    if early == 0 { irNestJump(&unit, nest.begins) } else {
+        var test = last
+        test.taken = if early == 1 { nest.returns } else { nest.begins }
+        test.other = if early == 1 { nest.begins } else { nest.returns }
+        discard unit.instructions.add(test)
+    }
+    nest.first = irNestBlock(&unit, start, weight, false, &added)
+}
+
+/// Which way out of the first test returns a number: the first, the second, or none.
+fn irNestEarly(&unit irUnit, &nest irNest) u64 {
+    const head = unit.order.at(0)
+    const block = irReadBlock(&unit, head)
+    if head == nest.block || head == nest.opening || block.end > block.start + 8 return 0
+    const test = irReadInstruction(&unit, block.end - 1)
+    if !match test.operation { Branch: true _: false } return 0
+    if irNestNumber(&unit, test.taken) return 1
+    if irNestNumber(&unit, test.other) return 2
+    0
+}
+
+/// Whether a block only returns a number.
+fn irNestNumber(&unit irUnit, id u64) bool {
+    const block = irReadBlock(&unit, id)
+    var at = irNextWork(&unit, block.start)
+    if match irReadInstruction(&unit, at).operation { Leave: true _: false } {
+        at = irNextWork(&unit, at + 1)
+    }
+    const item = irReadInstruction(&unit, at)
+    at + 1 == block.end && match item.operation { Return: item.left == 0 _: false }
+}
+
+fn irNestCopy(&unit irUnit, id u64, &added wordTable) u64 {
+    const block = irReadBlock(&unit, id)
+    const start = unit.instructions.len()
+    var at = block.start
+    while at < block.end {
+        const item = irReadInstruction(&unit, at)
+        discard unit.instructions.add(item)
+        at += 1
+    }
+    irNestBlock(&unit, start, irWeightUnit(), false, &added)
+}
+
+/// Let every return go on with the call that waits on top of the stack.
+fn irNestLeave(&unit irUnit, &nest irNest, &reached wordTable, &added wordTable) void {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if reached.at(id) == 0 || block.end == block.start continue
+        const item = irReadInstruction(&unit, block.end - 1)
+        if !match item.operation { Return: true _: false } continue
+        var goal = nest.leave
+        if item.left == 0 && item.literal != 0 {
+            const start = unit.instructions.len()
+            irNestStep(&unit, nest.total, item.literal)
+            irNestJump(&unit, nest.leave)
+            goal = irNestBlock(&unit, start, block.weight, false, &added)
+        }
+        unit.instructions.set(block.end - 1, irInstruction { operation = .Jump taken = goal })
+    }
+}
+
+/// The condition under which something is left to do, if a word decides it by its bits. Such an
+/// answer is hard to guess, so the stack grows without a jump.
+fn irNestGuess(&unit irUnit, &nest irNest) u64 {
+    if nest.test == 0 return 0
+    const test = irReadInstruction(&unit, nest.test - 1)
+    if test.right != 0 || test.literal != 0 || !test.wide ||
+        test.condition != 0x84 && test.condition != 0x85 return 0
+    const block = irReadBlock(&unit, nest.block)
+    var at = block.start
+    var bits = false
+    while at < nest.at {
+        const item = irReadInstruction(&unit, at)
+        if item.target == test.left {
+            bits = match item.operation { And: true Xor: true ShiftRight: true _: false }
+        }
+        at += 1
+    }
+    if !bits return 0
+    if nest.taken { test.condition } else { 0x84 + 0x85 - test.condition }
+}
+
+/// Make the calls real in front of a block where they are deep. Return where they go now.
+fn irNestCount(&unit irUnit, &nest irNest, goal u64, weight u64, &added wordTable) u64 {
+    const start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction {
+        operation = .Branch
+        left = nest.rounds
+        condition = 0x8d
+        taken = nest.deep
+        other = goal
+    })
+    nest.near = irNestBlock(&unit, start, weight, false, &added)
+    nest.near
+}
+
+/// Write the call for a stack that is full, and go on behind it.
+fn irNestDeep(&unit irUnit, &nest irNest, behind u64, &added wordTable) u64 {
+    const start = unit.instructions.len()
+    const call = irReadInstruction(&unit, nest.at)
+    discard unit.instructions.add(call)
+    discard unit.instructions.add(irInstruction {
+        operation = .Add
+        target = nest.total
+        left = nest.total
+        right = nest.answer
+    })
+    irNestJump(&unit, behind)
+    irNestBlock(&unit, start, 1, true, &added)
+}
+
+/// Keep what the caller needs, where anything is left to do.
+fn irNestSave(&unit irUnit, &nest irNest, size u64, go u64, guess u64) void {
+    irNestMove(&unit, &nest, true)
+    if guess == 0 { irNestStep(&unit, nest.top, size) } else {
+        const grown = irNewRegister(&unit)
+        const test = irReadInstruction(&unit, nest.test - 1)
+        discard unit.instructions.add(irInstruction {
+            operation = .Add
+            target = grown
+            left = nest.top
+            literal = size
+        })
+        discard unit.instructions.add(irInstruction {
+            operation = .Choose
+            target = nest.top
+            left = grown
+            right = nest.top
+            index = test.left
+            condition = guess
+        })
+    }
+    irNestJump(&unit, go)
+}
+
+/// Put what waits on the stack and take it back.
+fn irNestStack(&unit irUnit, &nest irNest, go u64, behind u64, weight u64, &added wordTable) void {
+    const size u64 = if nest.saved.len() == 0 { 8 } else { nest.saved.len() * 8 }
+    const room = irNestRoom() / size * size
+    unit.storage = firAlignUp(unit.storage + room, 16)
+    discard unit.claims.add(unit.storage / 16 << 32)
+    const guess = irNestGuess(&unit, &nest)
+    nest.deep = irNestDeep(&unit, &nest, behind, &added)
+    var start = unit.instructions.len()
+    irNestSave(&unit, &nest, size, go, guess)
+    const save = irNestBlock(&unit, start, weight, false, &added)
+    start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction {
+        operation = .Branch
+        left = nest.top
+        literal = room
+        condition = 0x84
+        taken = nest.deep
+        other = save
+    })
+    nest.push = irNestBlock(&unit, start, weight, false, &added)
+    nest.guessed = guess != 0
+    const full = nest.push
+    nest.full = full
+    if guess != 0 { nest.push = irNestCount(&unit, &nest, full, weight, &added) }
+    start = unit.instructions.len()
+    irNestStep(&unit, nest.top, irOpposite(size))
+    irNestMove(&unit, &nest, false)
+    irNestJump(&unit, nest.back)
+    nest.pop = irNestBlock(&unit, start, weight, false, &added)
+    start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction { operation = .Return left = nest.total other = 1 })
+    const done = irNestBlock(&unit, start, irWeightUnit(), false, &added)
+    start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction {
+        operation = .Branch
+        left = nest.top
+        condition = 0x84
+        taken = done
+        other = nest.pop
+    })
+    nest.leave = irNestBlock(&unit, start, weight, false, &added)
+    nest.save = save
+}
+
+/// List what is live where the caller goes on, without what every call shares.
+fn irNestKeep(&unit irUnit, &nest irNest, &writes wordTable) void {
+    var live = irComputeLiveness(&unit)
+    var registers = newWordTable()
+    const back = nest.back
+    irListLive(&live, back, true, &registers)
+    const call = irNestCall(&unit, nest.at)
+    var i u64 = 0
+    while i < registers.len() {
+        const register = registers.at(i)
+        i += 1
+        var steady = register == nest.sum
+        var k u64 = 0
+        while k < call.count {
+            const value = irReadArgument(&unit, call.first + k)
+            if unit.parameters.at(k).register == register &&
+                irNestSteady(&unit, &writes, register, value) { steady = true }
+            k += 1
+        }
+        if !steady { discard nest.saved.add(register) }
+    }
+}
+
+/// Drop the frame that a trace would show, because nothing is left that can fail.
+fn irNestUntrace(&unit irUnit) void {
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const frames = match unit.instructions.operation(i) { Enter: true Leave: true _: false }
+        if frames { unit.instructions.set(i, irInstruction { operation = .Empty }) }
+        i += 1
+    }
+    unit.traced = false
+}
+
+/// How the next call starts: with the first test of the function, or with the one that decides
+/// whether anything has to wait.
+fn irNestTurn(
+    &unit irUnit,
+    &nest irNest,
+    go u64,
+    behind u64,
+    weight u64,
+    &added wordTable
+) irInstruction {
+    var turn = irInstruction { operation = .Jump taken = nest.push }
+    if nest.test != 0 && !nest.guessed {
+        const near = irNestCount(&unit, &nest, go, weight, &added)
+        turn = irReadInstruction(&unit, nest.test - 1)
+        turn.taken = if nest.taken { nest.push } else { near }
+        turn.other = if nest.taken { near } else { nest.push }
+    }
+    if nest.early == 0 return turn
+    if nest.test != 0 && !nest.guessed {
+        const start = unit.instructions.len()
+        discard unit.instructions.add(turn)
+        nest.push = irNestBlock(&unit, start, weight, false, &added)
+    }
+    irNestPeek(&unit, &nest, behind, weight, &added)
+    nest.peek
+}
+
+fn irNestWrite(&unit irUnit, &nest irNest, &reached wordTable) void {
+    var writes = irNestWrites(&unit)
+    irNestUntrace(&unit)
+    var block = irReadBlock(&unit, nest.block)
+    const weight = block.weight
+    var added = newWordTable()
+    var start = unit.instructions.len()
+    var at = nest.rest
+    while at < block.end {
+        const item = irReadInstruction(&unit, at)
+        discard unit.instructions.add(item)
+        at += 1
+    }
+    const behind = irNestBlock(&unit, start, weight, false, &added)
+    irInsertBlocks(&unit, nest.block, &added)
+    reached = zeroWords(unit.blocks.len())
+    irMarkReachable(&unit, &reached)
+    reached.set(behind, 1)
+    irNestTest(&unit, &nest, behind)
+    nest.back = behind
+    if nest.test != 0 {
+        const test = irReadInstruction(&unit, nest.test - 1)
+        nest.back = if nest.taken { test.taken } else { test.other }
+    }
+    irNestKeep(&unit, &nest, &writes)
+    nest.total = irNewRegister(&unit)
+    nest.top = irNewRegister(&unit)
+    nest.rounds = irNewRegister(&unit)
+    if nest.test != 0 { discard nest.saved.add(nest.rounds) }
+    added = newWordTable()
+    nest.early = irNestEarly(&unit, &nest)
+    const again = unit.instructions.len()
+    irNestAgain(&unit, &nest, &writes)
+    const read = unit.instructions.add(irInstruction { operation = .Empty })
+    nest.read = irNestBlock(&unit, again, weight, false, &added)
+    start = unit.instructions.len()
+    const goal = irNestGoes(&unit, &nest)
+    irNestStart(&unit, &nest, goal)
+    const go = irNestBlock(&unit, start, weight, false, &added)
+    irNestStack(&unit, &nest, go, behind, weight, &added)
+    unit.instructions.set(read, irNestTurn(&unit, &nest, go, behind, weight, &added))
+    irNestOpen(&unit, &nest, &added)
+    irNestLeave(&unit, &nest, &reached, &added)
+    const number = irReadInstruction(&unit, nest.start).literal
+    unit.instructions.set(nest.start, if number == 0 { irInstruction { operation = .Empty } } else {
+        irInstruction { operation = .Add target = nest.total left = nest.total literal = 1 }
+    })
+    unit.instructions.set(nest.at, irInstruction { operation = .Jump taken = nest.read })
+    block.end = nest.at + 1
+    unit.blocks.set(nest.block, block)
+    irNestOrder(&unit, &nest, go, behind, &added)
+}
+
+/// Order the blocks so that one round runs from what follows the call to the next test: the
+/// loops of the function, the way to the next call, and its first blocks. The loops lead through
+/// the first block now, and not through their own.
+fn irNestOrder(
+    &unit irUnit,
+    &nest irNest,
+    go u64,
+    behind u64,
+    &added wordTable
+) void {
+    const before = replace unit.order with newWordTable()
+    var order = before
+    // A function that returns at once does so before its frame is open.
+    discard unit.order.add(nest.first)
+    if nest.early != 0 { discard unit.order.add(nest.returns) }
+    discard unit.order.add(nest.begins)
+    irNestPart(&unit, &order, true)
+    discard unit.order.add(nest.read)
+    // Most calls of a tree return at once, unless some find nothing to do only later.
+    const counts = nest.early != 0 && !nest.guessed
+    if counts { irNestGoOn(&unit, &nest, behind) }
+    discard unit.order.add(nest.push)
+    if nest.guessed { discard unit.order.add(nest.full) } else {
+        if nest.near != 0 { discard unit.order.add(nest.near) }
+    }
+    discard unit.order.add(nest.save)
+    discard unit.order.add(go)
+    irNestPart(&unit, &order, false)
+    if !counts {
+        discard unit.order.add(nest.leave)
+        discard unit.order.add(nest.pop)
+    }
+    var i u64 = 0
+    while i < added.len() {
+        const id = added.at(i)
+        i += 1
+        if !irNestListed(&unit, id) { discard unit.order.add(id) }
+    }
+    i = 0
+    while i < unit.blocks.len() {
+        var block = irReadBlock(&unit, i)
+        block.loop = 0
+        block.kept = false
+        unit.blocks.set(i, block)
+        i += 1
+    }
+    unit.loops = irLoopTable {}
+    unit.heads = newWordTable()
+}
+
+/// Place what follows a call that only returned a number.
+fn irNestGoOn(&unit irUnit, &nest irNest, behind u64) void {
+    discard unit.order.add(nest.counted)
+    discard unit.order.add(behind)
+    discard unit.order.add(nest.leave)
+    discard unit.order.add(nest.pop)
+}
+
+/// Add the blocks inside of the loops or outside of them, but none twice.
+fn irNestPart(&unit irUnit, &order wordTable, loops bool) void {
+    var i u64 = 0
+    while i < order.len() {
+        const id = order.at(i)
+        const block = irReadBlock(&unit, id)
+        if (block.loop != 0) == loops && !irNestListed(&unit, id) { discard unit.order.add(id) }
+        i += 1
+    }
+}
+
+fn irNestListed(&unit irUnit, id u64) bool {
+    var i u64 = 0
+    while i < unit.order.len() {
+        if unit.order.at(i) == id return true
+        i += 1
+    }
+    false
+}
+
+/// Whether every loop holds the call, so that none is left without it.
+fn irNestLoops(&unit irUnit, &nest irNest) bool {
+    var loop = irReadBlock(&unit, nest.block).loop
+    var depth u64 = 0
+    while loop != 0 {
+        loop = irLoopAt(&unit, loop).parent
+        depth += 1
+    }
+    depth == unit.loops.len()
+}
+
+/// Turn a function that adds up its own calls into a loop.
+fn irNestCalls(&unit irUnit) bool {
+    if unit.frames != 0 || unit.library || unit.resident || unit.foreign || unit.storage != 0 ||
+        unit.anchors.len() != 0 || unit.claims.len() != 0 || unit.environment != 0 return false
+    if unit.boundary != 0 || unit.workers.len() != 0 || unit.parts.len() != 0 ||
+        unit.vectors.len() != 0 || unit.packs.len() != 0 return false
+    var reached = zeroWords(unit.blocks.len())
+    irMarkReachable(&unit, &reached)
+    const found = irFindNest(&unit, &reached) else { return false }
+    var nest = found
+    if !irNestLoops(&unit, &nest) return false
+    irNestWrite(&unit, &nest, &reached)
+    true
+}

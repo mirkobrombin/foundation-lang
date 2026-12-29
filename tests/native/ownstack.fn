@@ -1,0 +1,213 @@
+fn queens(full i64, columns i64, left i64, right i64) i64 {
+    if columns == full { return 1 }
+    var free = full & ~(columns | left | right)
+    var found i64 = 0
+    while free != 0 {
+        const bit = free & (0 - free)
+        free = free ^ bit
+        found += queens(full, columns | bit, ((left | bit) << 1) & full, (right | bit) >> 1)
+    }
+    found
+}
+
+/// The same with a board that is always the same.
+fn place(full i64, columns i64, left i64, right i64) i64 {
+    if columns == full { return 1 }
+    var free = full & ~(columns | left | right)
+    var found i64 = 0
+    while free != 0 {
+        const bit = free & (0 - free)
+        free = free ^ bit
+        found += place(full, columns | bit, ((left | bit) << 1) & full, (right | bit) >> 1)
+    }
+    found
+}
+
+/// Every node counts itself, and a counter ends the loop.
+fn nodes(depth u64, width u64) u64 {
+    var count u64 = 1
+    var i u64 = 0
+    while i < width {
+        if depth != 0 { count += nodes((depth & 63) >> 1, width) }
+        i += 1
+    }
+    count
+}
+
+/// The arguments change places, and the last call leaves nothing to do.
+fn swapped(left u64, right u64, bits u64) u64 {
+    if bits == 0 {
+        if left > right { return 1 }
+        return 0
+    }
+    var rest = bits
+    var count u64 = 0
+    while rest != 0 {
+        rest = rest & (rest >> 1)
+        count += swapped(right, left ^ rest, rest)
+    }
+    count
+}
+
+/// Something is left behind most calls, down a path of thousands of them.
+fn deep(rest u64, every u64) u64 {
+    if rest == 0 { return 1 }
+    var count u64 = 0
+    var todo = every
+    while todo != 0 {
+        todo = todo & (todo >> 1)
+        count += deep(if todo == 0 { rest - 1 } else { 0 }, every)
+    }
+    count
+}
+
+/// The last call is all that is left, thousands of times.
+fn chain(rest u64, seed u64) u64 {
+    if rest == 0 {
+        if (seed & 1) != 0 { return 1 }
+        return 0
+    }
+    var count u64 = 0
+    var turns u64 = 1
+    while turns != 0 {
+        turns = turns >> 1
+        count += chain(rest - 1, seed ^ rest)
+    }
+    count
+}
+
+/// The first call is the long one, so that all others wait on the stack.
+fn waiting(rest u64, one u64) u64 {
+    if rest == 0 { return 1 }
+    var count u64 = 0
+    var i u64 = 0
+    while i < 2 {
+        count += waiting(if i == one { 0 } else { rest - 1 }, one)
+        i += 1
+    }
+    count
+}
+
+/// Leaves in the middle of its loop with the sum, or before it with a number.
+fn middle(value u64, stop u64) u64 {
+    if value == 0 { return 0 }
+    if (value & 7) == 5 { return 1 }
+    var count u64 = 0
+    var rest = value
+    while rest != 0 {
+        rest = rest >> 1
+        count += middle(rest >> 2, stop)
+        if rest == stop { return count }
+    }
+    count
+}
+
+/// Not a sum of its calls alone, so these stay as they are.
+fn mixed(value u64) u64 {
+    var count u64 = 0
+    var rest = value
+    while rest != 0 {
+        rest = rest >> 1
+        count += mixed(rest >> 1)
+        count = count ^ rest
+    }
+    count
+}
+
+fn negative(value u64) i64 {
+    if (value & 3) == 3 { return 0 - 1 }
+    var count i64 = 0
+    var rest = value
+    while rest != 0 {
+        rest = rest >> 1
+        count += negative(rest >> 1)
+    }
+    count + 1
+}
+
+/// The calls look at the sum.
+fn seen(value u64, before u64) u64 {
+    if value == 0 {
+        if before == 0 { return 1 }
+        return 0
+    }
+    var count u64 = 0
+    var rest = value
+    while rest != 0 {
+        rest = rest >> 1
+        count += seen(0, count)
+    }
+    count
+}
+
+/// The sum starts again in a loop that the call is not part of.
+fn again(value u64) u64 {
+    if value == 0 { return 1 }
+    var rest = value
+    while true {
+        var count u64 = 1
+        rest = rest >> 1
+        if (rest & 1) != 0 { continue }
+        count += again(rest)
+        return count
+    }
+    0
+}
+
+/// Floats change places in the loop.
+fn floats(value u64, bound f64) u64 {
+    if value == 0 { return 1 }
+    var low f64 = 1.5
+    var high f64 = bound
+    var count u64 = 0
+    var rest = value
+    while rest != 0 {
+        rest = rest >> 1
+        const kept = low
+        low = high
+        high = kept
+        count += floats(rest >> 1, low)
+    }
+    if low < high { count + 1 } else { count }
+}
+
+fn small(value u32) u32 {
+    if value == 0 { return 1 }
+    var count u32 = 0
+    var rest = value
+    while rest != 0 {
+        rest = rest >> 1
+        count += small(rest >> 1)
+    }
+    count
+}
+
+fn boards() bool {
+    const answers [10]i64 = [1, 0, 0, 2, 10, 4, 40, 92, 352, 724]
+    var board i64 = 1
+    for answer in answers {
+        if queens(board, 0, 0, 0) != answer return false
+        board = board * 2 + 1
+    }
+    true
+}
+
+fn main(args [String]) i32 {
+    const size u64 = 1 + u64.From(len(args))
+    if !boards() || place(255, 0, 0, 0) != 92 return 1
+    if nodes(63, 3) + nodes(0, 0) + nodes(size, size + 1) != 1097 return 2
+    if swapped(5 * size, 9, 16383) + swapped(1, size, 0) != 4096 return 3
+    if deep(20000, 7 * size) != 40001 return 4
+    if deep(63, 1) + deep(64, 3) + deep(65, 3) + deep(0, 1) != 133 return 5
+    if chain(30000 * size, size) != 1 return 6
+    if waiting(30000, size) != 30001 return 7
+    if waiting(64, size) + waiting(65, size) + waiting(0, 0) != 132 return 8
+    if middle(1048575 * size, 3) + middle(1000003, 99) + middle(0, size) != 41 return 9
+    if mixed(99999 * size) != 34510 return 10
+    if negative(99999 * size) != 0 - 1 return 11
+    if small(99999) != 2584 return 12
+    if seen(7 * size, 0) != 1 || seen(size, 0) != 1 return 13
+    if again(14 * size) != 2 || again(5 * size) != 3 return 14
+    if floats(1000 * size, 2.5) != 105 return 15
+    0
+}

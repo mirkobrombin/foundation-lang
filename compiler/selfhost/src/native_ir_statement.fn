@@ -1372,8 +1372,26 @@ fn irLower(
     &program firProgram,
     &function firFunction
 ) Option<irUnit> {
+    // A function that calls itself becomes a loop, or holds a copy of its body.
+    const twin = replace machine.twin with .None
+    const found = twin else { return irLowerOnce(&machine, &program, &function, false) }
+    match irLowerOnce(&machine, &program, &function, true) {
+        Some(nested): { return .Some(nested) }
+        None: {}
+    }
+    machine.twin = .Some(found)
+    irLowerOnce(&machine, &program, &function, false)
+}
+
+fn irLowerOnce(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    nests bool
+) Option<irUnit> {
     var b = irBuilder { place = function.sourceSpan spot = irSpot(0, function.sourceSpan) }
     if irLowerWhole(&b, &machine, &program, &function) {
+        if nests && !irNestCalls(&b.unit) return .None
         irCountNames(&b.unit, &machine, &program, &function)
         return .Some(replace b.unit with irUnit {})
     }
