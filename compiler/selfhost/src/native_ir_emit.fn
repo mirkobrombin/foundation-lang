@@ -461,12 +461,20 @@ fn irWriteCompare(&w irWriter, &machine nativeMachine, item irInstruction) void 
 fn irWriteChoice(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const target = irTarget(&w, item.target)
     const left = irHome(&w, item.left)
-    const test = irHome(&w, item.index)
-    const shown = w.shown == item.index && w.shownWide && item.right != 0
+    const compared = item.index == 0
+    const test u64 = if compared { 16 } else { irHome(&w, item.index) }
+    const shown = compared || w.shown == item.index && w.shownWide && item.right != 0
     // What the choice still reads must not be the register that it writes.
     const chosen u64 = if target == left || target == test && !shown { 0 } else { target }
     if item.right != 0 { irFetch(&w, &machine, item.right, chosen) } else {
-        irLoadLiteral(&machine, chosen, item.literal, true)
+        if compared && item.literal == 0 {
+            // The short way to write a zero would lose the flags.
+            irPrefix(&machine, false, false, 0, 16, chosen)
+            x64(&machine, 0xb8 + chosen % 8, 1)
+            x64(&machine, 0, 4)
+        } else {
+            irLoadLiteral(&machine, chosen, item.literal, true)
+        }
     }
     if !shown {
         if test < 16 { irRegisters(&machine, true, false, 0x85, 1, test, test) } else {
@@ -479,7 +487,7 @@ fn irWriteChoice(&w irWriter, &machine nativeMachine, item irInstruction) void {
         irMemoryOperand(&machine, true, false, opcode, 2, chosen, irSlot(&w, item.left))
     }
     irKeep(&w, &machine, item.target, chosen)
-    w.shown = if item.target == item.index { 0 } else { item.index }
+    w.shown = if compared || item.target == item.index { 0 } else { item.index }
     w.shownWide = true
 }
 
@@ -1431,6 +1439,7 @@ fn irWriteInstruction(
         }
         Set: {
             irWriteCompare(&w, &machine, item)
+            if item.target == 0 return
             const target = irTarget(&w, item.target)
             const opcode u64 = 0x0f + (item.condition + 16) * 256
             irRegisters(&machine, false, true, opcode, 2, 0, target)
