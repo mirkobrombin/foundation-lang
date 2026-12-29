@@ -1,0 +1,160 @@
+---
+import CodeFrame from '../components/CodeFrame.astro';
+import CodeFileMark from '../components/CodeFileMark.astro';
+import Document from '../layouts/Document.astro';
+import data from '../science/results.json';
+
+const { systems, rows, steps, functions, results } = data;
+const [first] = systems;
+const total = results.toLocaleString('en');
+const wrong = functions.reduce((sum, row) => sum + row.missed, 0);
+const sorted = functions.map(row => row.times).sort((a, b) => a - b);
+const slower = `${Math.round(sorted[4])} to ${Math.round(sorted[15])} times`;
+const code = `package orbit
+
+import science.math
+
+extern c fn Sine(angle f64) f64 as orbit_sine {
+    math.Sin(angle)
+}`;
+const python = `from ctypes import CDLL, c_double
+
+orbit = CDLL("dist/lib/liborbit.so")
+orbit.orbit_sine.argtypes = [c_double]
+orbit.orbit_sine.restype = c_double
+print(orbit.orbit_sine(1.25))`;
+---
+<Document title="Simulations with the same result everywhere | Foundation Lang" path="/science/" bodyClass="science-page">
+<Fragment slot="head">
+    <link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+    <link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <div class="intro">
+        <h1>Simulations with the same result everywhere</h1>
+        <p>Foundation is the programming language I make. I wrote sine, exponential, logarithm and the other functions that simulations need for it. A program that uses them gives the same digits on Linux, Windows and macOS and in your browser.</p>
+    </div>
+
+    <section id="pair">
+        <h2>What one wrong digit does</h2>
+        <p>These are two double pendulums: a rod that hangs from another rod. In the left one the second rod starts at an angle of 2.5 radians, in the right one at 2.5000000000000004, the next number that a computer can hold. For about 18 seconds they look the same, and then they go different ways.</p>
+        <p>Each system calculates sine in its own way, and two of them sometimes differ in the last digit. A simulation that runs on both then goes the way of these pendulums.</p>
+        <canvas role="img" aria-label="Two double pendulums that move together at first and then go different ways"></canvas>
+        <div class="names" aria-hidden="true"><span>Starts at 2.5</span><span>Starts at 2.5000000000000004</span></div>
+        <div class="controls" hidden>
+            <button type="button" class="pause">Pause</button>
+            <button type="button" class="again">Start again</button>
+            <time>0.0 s</time>
+            <span role="status"></span>
+        </div>
+    </section>
+
+    <section>
+        <h2>The same number on every system</h2>
+        <p>The program moves one pendulum by {(32000).toLocaleString('en')} steps, which are about five minutes of its time, and prints the angle of the first rod in radians. With my functions all systems print the same digits. With the sine and cosine of the system, the number depends on where the program runs.</p>
+        <div class="wide"><table>
+            <thead><tr><th scope="col">System</th><th scope="col">My functions</th><th scope="col">Functions of the system</th></tr></thead>
+            <tbody>
+                <tr id="here" data-expected={first.package}><th scope="row">This device <span class="verdict"></span></th><td class="package">Needs JavaScript</td><td class="system"></td></tr>
+                {systems.map(row => <tr><th scope="row">{row.name}</th><td>{row.package}</td><td>{row.system}</td></tr>)}
+            </tbody>
+        </table></div>
+        <p>All the other rows come from test machines of GitHub with real x86-64 and ARM64 processors. On the Mac, Foundation can build a program with LLVM or with a C compiler, and with the functions of the system even these two give different numbers. WebKit is the engine of Safari. I have not tested Safari itself or a phone.</p>
+        <p>In Chromium the two numbers are equal, because its sine and cosine gave the same results as mine. In Chromium 151 on Linux I compared 20 functions of its JavaScript with mine, 100,000 values each. 15 always gave the same number, and <code>pow</code>, <code>sinh</code>, <code>cosh</code>, <code>tanh</code> and <code>hypot</code> did not.</p>
+    </section>
+
+    <section id="map" data-rows={JSON.stringify(rows)} data-steps={steps}>
+        <h2>Every starting position in one picture</h2>
+        <div class="map">
+            <div class="picture"><img src="/science/map.webp" width="960" height="960" alt="A square full of thin curved bands in pink and violet around a dark shape like an eye." loading="lazy"><canvas width={rows.length} height={rows.length} aria-hidden="true"></canvas></div>
+            <div>
+                <p>Each point is one pendulum that starts at rest. From left to right the first rod starts at a different angle, from bottom to top the second one. In the middle both hang down.</p>
+                <p>The colour says when one of the rods turns over: light pink soon, violet late. In the dark areas it does not happen in the first {steps.toLocaleString('en')} steps.</p>
+                <p>Click a point to start the pendulums above from there.</p>
+                <p>Your device can calculate the picture too, with {rows.length} points on each side. The page then compares each row with the one from my computer.</p>
+                <button type="button" hidden>Calculate it here</button>
+                <p role="status"></p>
+            </div>
+        </div>
+    </section>
+
+    <section>
+        <h2>How exact the functions are</h2>
+        <p>The best a function can do is return the 64-bit number closest to the true value. I compared {total} results with values calculated to more than 70 digits, for ordinary and for very large and very small numbers. {wrong === 0 ? 'All of them were the closest number.' : <Fragment>All but {wrong} were the closest number.</Fragment>} That is a test and not a proof, so somewhere there can be an argument with the second closest.</p>
+        <div class="wide"><table class="numbers">
+            <thead><tr><th scope="col">Function</th><th scope="col">Not the closest, mine</th><th scope="col">Not the closest, glibc 2.43</th><th scope="col">Time, glibc is 1</th></tr></thead>
+            <tbody>{functions.map(row => <tr><th scope="row">{row.name}</th><td>{row.missed.toLocaleString('en')}</td><td>{row.glibc.toLocaleString('en')}</td><td>{row.times.toFixed(1)}</td></tr>)}</tbody>
+        </table></div>
+        <p>Being this exact costs time. Most of my functions take {slower} as long as those of glibc, the C library of most Linux systems. <code>Asin</code> and <code>Acos</code> take about ten times as long. glibc also uses an instruction that multiplies and adds in one go when the processor has it. I do not use it, because the result would change on processors without it.</p>
+    </section>
+
+    <section>
+        <h2>When you do not need this</h2>
+        <p>If your simulation only has to run in Chromium, its own functions may be enough, as the comparison above shows. Additions, multiplications, divisions and square roots give the same bits on all these systems, in most languages. If your program needs nothing else, you can stay where you are. Check that your C compiler does not run with <code>-ffast-math</code> and does not join multiplications and additions.</p>
+        <p>Other projects solved the same problem before me. <a href="https://rebound.hanno-rein.de/ipython_examples/Simulationarchive/">REBOUND</a> simulates planets and can continue a run bit by bit on another computer. A <a href="https://arxiv.org/abs/2602.06735">paper about it</a> has a simulation that runs in the page. The physics engine <a href="https://rapier.rs/docs/user_guides/javascript/determinism">Rapier</a> has a version with equal results on all systems. In C there is <a href="https://core-math.gitlabpages.inria.fr/">CORE-MATH</a>, whose functions always return the closest number.</p>
+        <p>What I add is for programs written in Foundation: one source file gives the program for each system and the one inside this page. The pendulums above and the numbers in the table come from the same file.</p>
+    </section>
+
+    <section>
+        <h2>Use the functions</h2>
+        <p>The package is called <a href="https://github.com/mirkobrombin/foundation-science-math"><code>science.math</code></a>. It has <code>Sin</code>, <code>Cos</code>, <code>Tan</code>, <code>Asin</code>, <code>Acos</code>, <code>Atan</code>, <code>Atan2</code>, <code>Exp</code>, <code>ExpM1</code>, <code>Log</code>, <code>Log1P</code>, <code>Log2</code>, <code>Log10</code>, <code>Pow</code>, <code>Sinh</code>, <code>Cosh</code>, <code>Tanh</code>, <code>Cbrt</code>, <code>Hypot</code> and <code>Sqrt</code>. They work with 64-bit numbers, <code>f64</code> in Foundation and <code>double</code> in C.</p>
+        <p>To use the package, add this line to the file <code>foundation.package</code> of your program:</p>
+        <CodeFrame>
+            <div class="code-frame-bar">foundation.package</div>
+            <pre><code>dependency science.math ^0.1.0 registry foundation</code></pre>
+        </CodeFrame>
+        <p>Then import <code>science.math</code> and write <code>math.Sin(1.25)</code>. C and Python can call a function too, once it is in a library. This file gives <code>Sin</code> a name for C:</p>
+        <CodeFrame>
+            <div class="code-frame-bar"><CodeFileMark name="orbit.fn" /> orbit.fn</div>
+            <pre><code data-foundation>{code}</code></pre>
+        </CodeFrame>
+        <p>Build it with <code>foundationc build-library . -o dist --kind shared</code> and call it from Python:</p>
+        <CodeFrame>
+            <div class="code-frame-bar">sine.py</div>
+            <pre><code>{python}</code></pre>
+        </CodeFrame>
+        <p>The functions also work in WebAssembly, as on this page. Foundation cannot turn them into JavaScript yet.</p>
+        <p><a class="action-link" href="/getting-started/">Install Foundation</a></p>
+    </section>
+</main>
+<script>
+    import '../science/pendulum.js';
+</script>
+</Document>
+<style>
+    .intro { max-width: 46rem; padding-block: clamp(2rem, 5vw, 3.5rem) 0; }
+    h1 { margin: 0; font-size: clamp(2.25rem, 5vw, 3.75rem); line-height: 1.1; letter-spacing: -.025em; }
+    .intro p { margin-block: 1rem 0; font-size: clamp(1.125rem, 2vw, 1.25rem); }
+    section { margin-block-start: clamp(2.5rem, 5vw, 4rem); }
+    h2 { margin-block: 0 .75rem; font-size: clamp(1.4rem, 3vw, 1.9rem); line-height: 1.2; }
+    section > p { max-width: 68ch; }
+    #pair canvas { display: block; width: 100%; height: clamp(12rem, 44vw, 30rem); }
+    .names { display: grid; grid-template-columns: 1fr 1fr; text-align: center; font-weight: 600; color: var(--heading); }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-block-start: 1rem; }
+    .controls[hidden] { display: none; }
+    button { min-height: 2.75rem; padding: .4rem 1rem; border: 1px solid var(--accent); border-radius: .4rem; background: transparent; color: var(--heading); font: inherit; font-weight: 600; cursor: pointer; }
+    button:hover { background: var(--sdk-background); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button:disabled { opacity: .55; cursor: default; }
+    time { min-width: 4.5em; color: var(--heading); font-variant-numeric: tabular-nums; }
+    .wide { overflow-x: auto; }
+    table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: .5rem 1.5rem .5rem 0; border-block-end: 1px solid var(--rule); text-align: start; white-space: nowrap; font-weight: 400; }
+    thead th { color: var(--muted); font-size: .875rem; }
+    tbody th { color: var(--heading); }
+    #here th, #here td { color: var(--heading); font-weight: 600; }
+    .verdict { margin-inline-start: .5rem; color: var(--accent); font-size: .875rem; }
+    .numbers td, .numbers thead th:not(:first-child) { text-align: end; }
+    .map { display: grid; gap: 1.5rem clamp(1.5rem, 4vw, 3rem); align-items: start; }
+    .map p { margin-block: 0 1rem; }
+    .picture { position: relative; aspect-ratio: 1; border-radius: .5rem; overflow: hidden; background: #151217; }
+    .picture img, .picture canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .picture canvas { cursor: crosshair; image-rendering: pixelated; }
+    @media (max-width: 40rem) {
+        th, td { padding-inline-end: .625rem; }
+        th:last-child, td:last-child { padding-inline-end: 0; }
+        th { white-space: normal; vertical-align: top; }
+        td { font-size: .8125rem; vertical-align: top; }
+    }
+    @media (min-width: 52rem) { .map { grid-template-columns: minmax(0, 38rem) minmax(16rem, 1fr); } }
+</style>

@@ -81,6 +81,7 @@ export const pages = {
   '/strata/one/': { description: 'One is an adventure in a world made of cubes. Cross eight lands, turn into a golem, a falcon, a serpent and a wolf. Play it free in your browser.' },
   '/strata/nightmare/': { description: 'Nightmare is a horror game in five chapters that you play in first person as Santa. Play it free in your browser, on a computer or a phone.' },
   '/strata/hold-on/': { description: 'Hold On is an animated series without words. Every picture, movement and sound in it comes from code. Watch the first three episodes.' },
+  '/science/': { description: 'Sine, exponential, logarithm and other functions for simulations that give the same digits on Linux, Windows and macOS and in the browser. Try it on this page.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
   [debuggerPost.path]: { description: debuggerPost.description, kind: 'BlogPosting', date: debuggerPost.date },
   [syntaxPost.path]: { description: syntaxPost.description, kind: 'BlogPosting', date: syntaxPost.date },
