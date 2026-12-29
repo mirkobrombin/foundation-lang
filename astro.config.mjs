@@ -1,7 +1,40 @@
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { defineConfig } from 'astro/config';
 import { foundation } from '@foundation-lang/vite';
 
+/* The long films of the series are assets of a release of Strata, because they are too big for a Git repository. The build puts them in the site. FILMS names a folder that has them already. */
+const episodes = 'https://github.com/mirkobrombin/strata/releases/download/hold-on/';
+const films = {
+  'episode-3.mp4': '1cb0c835f287517081c45ce08302cd3da828b5cc080090fd89ff0e9b32087edb',
+};
+const downloadFilms = {
+  name: 'films',
+  hooks: {
+    'astro:build:done': async ({ dir }) => {
+      for (const [name, sum] of Object.entries(films)) {
+        const film = process.env.FILMS ? readFileSync(process.env.FILMS + '/' + name) : await download(episodes + name);
+        if (createHash('sha256').update(film).digest('hex') !== sum) throw new Error(name + ' is not the film that the site expects');
+        writeFileSync(new URL('strata/hold-on/' + name, dir), film);
+      }
+    },
+  },
+};
+
+async function download(url) {
+  for (let tries = 1; ; tries++) {
+    try {
+      const answer = await fetch(url);
+      if (!answer.ok) throw new Error(url + ' answers ' + answer.status);
+      return Buffer.from(await answer.arrayBuffer());
+    } catch (error) {
+      if (tries === 4) throw error;
+    }
+  }
+}
+
 export default defineConfig({
+  integrations: [downloadFilms],
   site: 'https://lang.foundation',
   output: 'static',
   compressHTML: false,

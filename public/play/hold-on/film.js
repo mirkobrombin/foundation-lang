@@ -56,7 +56,7 @@ export async function film(canvas, width, height, tell, sounding, episode = 1) {
   }
   for (const name of ['sin', 'cos', 'tan', 'exp', 'atan2']) env[name] = Math[name]
   program = (await WebAssembly.instantiate(await (await fetch('game.wasm')).arrayBuffer(), { env })).instance.exports
-  const long = program.length(episode), from = program.opens(episode), last = [0, 26, 34][episode]
+  const long = program.length(episode), from = program.opens(episode), last = [0, 26, 34, 51][episode]
   if (sounding) {
     const tape = await tapeOf(program, notes, sounds, i => tell({ part: i * .0029 }), episode); tell({ tape }, [...tape.dry, ...tape.wet].map(v => v.buffer))
   }
@@ -75,7 +75,7 @@ export async function film(canvas, width, height, tell, sounding, episode = 1) {
   }
   program.fit(width, height, 1)
   /* The first frame of each kind compiles what it needs. That belongs to the loading. */
-  if (sounding) for (const [i, time] of [[], [1, 24, 45, 57, 75, 97, 109], [1, 18, 52, 80, 100, 125, 158]][episode].entries()) { await me.draw(time); tell({ part: .9 + Math.min(i, 7) * .014 }) }
+  if (sounding) for (const [i, time] of [[], [1, 24, 45, 57, 75, 97, 109], [1, 18, 52, 80, 100, 125, 158], [1, 11, 45, 72, 90, 130, 170, 210, 240, 300, 330, 370, 410, 470]][episode].entries()) { await me.draw(time); tell({ part: .9 + Math.min(i, 7) * .014 }) }
   tell({ ready: long })
   return me
 }
