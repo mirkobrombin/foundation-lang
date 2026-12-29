@@ -384,14 +384,15 @@ fn analyzeSemanticFor(
             span
         )
     }
-    var roots = semanticPlaceRoots(&analyzer, &source, loop.sequence)
+    var lent = semanticPlacePaths(&analyzer, &source, loop.sequence)
     const requested loanState = .Edit if iterator || loop.editable else .View
     var free = true
-    var rootIndex u64 = 0
-    while rootIndex < roots.len() {
-        const local = semanticArgumentID(&roots, rootIndex)
-        rootIndex += 1
-        const current = semanticLoanAt(&analyzer.state.loanStates, local)
+    var placeIndex u64 = 0
+    while placeIndex < lent.len() {
+        const place = semanticPlacePathAt(&lent, placeIndex)
+        const local = place.root
+        placeIndex += 1
+        const current = semanticPlaceLoan(&analyzer, &source, local, place.rest)
         if requested == .View && current == .Edit ||
             requested == .Edit && current != .None {
             const localName = semanticLocalName(&analyzer, local)
@@ -402,7 +403,7 @@ fn analyzeSemanticFor(
             )
             free = false
         } else {
-            setSemanticLoan(&analyzer.state.loanStates, local, requested)
+            analyzer.state.loanStates.lend(local, place.rest, requested)
         }
     }
     if free && iterator { endSemanticPlace(&analyzer, &source, loop.sequence, &base, span) }
@@ -603,9 +604,8 @@ fn lendSemanticEndpoint(
     &analyzer semanticAnalyzer,
     operation semanticSelectOperationInfo
 ) void {
-    if operation.present &&
-        semanticLoanAt(&analyzer.state.loanStates, operation.endpoint) == .None {
-        setSemanticLoan(&analyzer.state.loanStates, operation.endpoint, .View)
+    if operation.present {
+        analyzer.state.loanStates.lend(operation.endpoint, "", .View)
     }
 }
 

@@ -1,0 +1,138 @@
+package main
+
+import std.array
+import std.text
+
+struct counter {
+    count i64
+    name String
+
+    fn Add(&self, value i64) i64 {
+        self.count += value
+        self.count + 0
+    }
+
+    fn Take(&self, &other i64) void { self.count += other }
+
+    fn Mix(self, &other i64) void { other += self.count }
+}
+
+struct pair {
+    left i64
+    right i64
+}
+
+struct world {
+    first counter
+    second counter
+    values array.Array<i64>
+    names array.Array<String>
+    title String
+    total i64
+    ends pair
+    grid [3]i64
+
+    fn Tick(&self) i64 {
+        spread(&self.values, &self.total)
+        swap(&self.ends.left, &self.ends.right)
+        self.first.Take(&self.ends.left)
+        self.total + 0
+    }
+}
+
+fn make() world {
+    var values = array.New<i64>()
+    values.Push(1)
+    values.Push(2)
+    var names = array.New<String>()
+    names.Push("x")
+    world {
+        first = counter {
+            count = 1
+            name = "one"
+        }
+        second = counter {
+            count = 2
+            name = "two"
+        }
+        values = values
+        names = names
+        title = "t"
+        total = 5
+        ends = pair {
+            left = 3
+            right = 4
+        }
+        grid = [1, 2, 3]
+    }
+}
+
+fn spread(&values array.Array<i64>, &total i64) void {
+    values.Push(total + 0)
+    total += 10
+}
+
+fn swap(&left i64, &right i64) void {
+    const before = left + 0
+    left = right + 0
+    right = before
+}
+
+fn join(&title String, name String, count i64) void {
+    title = text.Copy(title) + name
+    if count > 100 { title = text.Copy(title) + "!" }
+}
+
+fn grow(&names array.Array<String>, &title String) void {
+    title = text.Copy(title) + "+"
+    names.Push(text.Copy(title))
+}
+
+fn feed(&values array.Array<i64>, value i64) i64 {
+    values.Push(value)
+    value * 2
+}
+
+fn drain(name String, $gone array.Array<String>) usize {
+    print(name)
+    gone.Len()
+}
+
+fn show(place world) void {
+    print(place.first.count)
+    print(place.second.count)
+    print(place.title)
+    print(place.total)
+    print(place.ends.left)
+    print(place.ends.right)
+    for value in place.values { print(value) }
+    for name in place.names { print(name) }
+    for value in place.grid { print(value) }
+}
+
+fn main() i32 {
+    var place = make()
+    print(place.Tick())
+    join(&place.title, place.first.name, place.total)
+    grow(&place.names, &place.title)
+    place.first.Take(&place.second.count)
+    place.first.Mix(&place.total)
+    place.first.count += place.second.Add(4)
+    place.total += feed(&place.values, place.total)
+    swap(&place.grid[1], &place.total)
+    show(place)
+
+    for &value in place.values {
+        value += place.first.count
+        place.total += value
+        place.second.Take(&place.total)
+        place.names.Push("z")
+    }
+    for name in place.names {
+        join(&place.title, name, place.total)
+        place.values.Push(place.total)
+    }
+    print(drain(place.title, replace place.names with array.New<String>()))
+    show(place)
+    0
+}

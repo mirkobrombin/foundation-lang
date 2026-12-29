@@ -711,13 +711,8 @@ fn analyzeSemanticClosure(
                         captureInfo.span
                     )
                 } else {
-                    if editCapture || loan == .None {
-                        setSemanticLoan(
-                            &analyzer.state.loanStates,
-                            local,
-                            .Edit if editCapture else .View
-                        )
-                    }
+                    const lent loanState = .Edit if editCapture else .View
+                    analyzer.state.loanStates.lend(local, "", lent)
                     if editCapture {
                         endSemanticCapture(&analyzer, &source, local, &type, captureInfo.span)
                     }

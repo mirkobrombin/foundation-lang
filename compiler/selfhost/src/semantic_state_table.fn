@@ -1,5 +1,7 @@
 package foundation.compiler
 
+import std.text
+
 /// What a function knows about the moves of its locals, one word for each.
 struct moveTable {
     words wordTable
@@ -22,32 +24,79 @@ struct moveTable {
     fn clear(&self) void { self.words.clear() }
 }
 
-/// What a function knows about the loans of its locals, one word for each.
+/// A loan of a field: the binding that holds it and the fields on the way to it.
+struct fieldLoan {
+    root u64
+    rest String
+    state loanState
+}
+
+/// What a function knows about the loans of its locals: one word for a loan of the whole local, and
+/// a list for the loans of single fields.
 struct loanTable {
     words wordTable
+    fields arena<fieldLoan>
 
     fn len(self) u64 { self.words.length }
 
-    fn at(&self, index u64) loanState {
-        const word = self.words.at(index)
-        if word == 0 return .None
-        if word == 1 return .View
-        .Edit
+    /// The loan of the whole local, without those of its fields.
+    fn whole(&self, index u64) loanState { wordLoan(self.words.at(index)) }
+
+    /// The strongest loan of a local or of any of its fields.
+    fn held(&self, root u64) loanState {
+        var word = self.words.at(root)
+        var index u64 = 0
+        while index < self.fields.len() {
+            const field = self.fields.take(index) else { panic("field loan slot is empty") }
+            if field.root == root && loanWord(field.state) > word { word = loanWord(field.state) }
+            self.fields.restore(index, $field)
+            index += 1
+        }
+        wordLoan(word)
     }
 
     fn set(&self, index u64, value loanState) void { self.words.set(index, loanWord(value)) }
 
+    /// Adds a loan of a place, and keeps the ones that are there.
+    fn lend(&self, root u64, rest String, state loanState) void {
+        if text.IsEmpty(rest) || text.StartsWith(rest, "[]/") {
+            if loanWord(state) > self.words.at(root) { self.set(root, state) }
+            return
+        }
+        discard self.fields.add(fieldLoan { root = root rest = text.Copy(rest) state = state })
+    }
+
     fn add(&self, value loanState) u64 { self.words.add(loanWord(value)) }
 
-    fn truncate(&self, length u64) void { self.words.shrink(length) }
+    /// Adds the loans that another table has on the fields of its first locals.
+    fn addFields(&self, &source loanTable, count u64) void {
+        var index u64 = 0
+        while index < source.fields.len() {
+            const field = source.fields.take(index) else { panic("field loan slot is empty") }
+            if field.root < count { self.lend(field.root, field.rest, field.state) }
+            source.fields.restore(index, $field)
+            index += 1
+        }
+    }
 
-    fn clear(&self) void { self.words.clear() }
+    fn clear(&self) void {
+        self.words.clear()
+        self.fields.clear()
+    }
 }
 
 fn newMoveTable() moveTable { moveTable { words = newWordTable() } }
 
-fn newLoanTable() loanTable { loanTable { words = newWordTable() } }
+fn newLoanTable() loanTable {
+    loanTable { words = newWordTable() fields = emptyArena<fieldLoan>() }
+}
 
 fn moveWord(value moveState) u64 { match value { Available: 0 Moved: 1 MaybeMoved: 2 } }
 
 fn loanWord(value loanState) u64 { match value { None: 0 View: 1 Edit: 2 } }
+
+fn wordLoan(word u64) loanState {
+    if word == 0 return .None
+    if word == 1 return .View
+    .Edit
+}

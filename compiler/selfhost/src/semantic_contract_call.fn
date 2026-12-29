@@ -158,7 +158,7 @@ fn analyzeSemanticContractMethod(
             }
         }
     }
-    var roots = semanticReceiverRoots(&analyzer, &source, member.base)
+    var places = semanticReceiverPlaces(&analyzer, &source, member.base)
     const opened = openSemanticReceiver(&analyzer, &source, member.base)
     const previousTransient = analyzer.state.transientBorrowsAllowed
     const loanCount = analyzer.state.loanStates.len()
@@ -220,7 +220,7 @@ fn analyzeSemanticContractMethod(
         index += 1
     }
     analyzer.state.transientBorrowsAllowed = previousTransient
-    rejectSemanticReceiverLoan(&analyzer, &roots, semantic.receiver, span)
+    rejectSemanticReceiverLoan(&analyzer, &source, &places, semantic.receiver, span)
     closeSemanticReceiver(&analyzer, opened, span)
     restoreSemanticLoans(&analyzer.state.loanStates, &previousLoans)
     if arguments.len() != semantic.parameterTypes.len() {

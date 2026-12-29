@@ -351,7 +351,8 @@ fn analyzeSemanticOwnership(
     rejectSemanticMisalignedBorrow(&analyzer, &source, ownership.operand, span)
     if hasLocal {
         const requested loanState = .View if ownership.operation == .View else .Edit
-        const current = semanticLoanAt(&analyzer.state.loanStates, localID)
+        const place = semanticSinglePlace(&analyzer, &source, ownership.operand)
+        const current = semanticPlaceLoan(&analyzer, &source, localID, place)
         if requested == .View && current == .Edit ||
             requested == .Edit && current != .None {
             analyzer.diagnostics.reportError(
@@ -363,8 +364,8 @@ fn analyzeSemanticOwnership(
         }
         const conflicting = requested == .View && current == .Edit ||
             requested == .Edit && current != .None
-        if !conflicting && (requested == .Edit || current == .None) {
-            setSemanticLoan(&analyzer.state.loanStates, localID, requested)
+        if !conflicting {
+            analyzer.state.loanStates.lend(localID, place, requested)
         }
         if requested == .Edit {
             endSemanticPlace(&analyzer, &source, ownership.operand, &target, span)
@@ -643,8 +644,8 @@ fn analyzeSemanticReplace(
     match semanticPlaceRootLocal(&analyzer, &source, replacement.target) {
         None: {}
         Some(local): {
-            if semanticLoanAt(
-                &analyzer.state.loanStates, local) != .None {
+            const place = semanticSinglePlace(&analyzer, &source, replacement.target)
+            if semanticPlaceLoan(&analyzer, &source, local, place) != .None {
                 analyzer.diagnostics.reportError(
                     "FDN2075",
                     "cannot replace borrowed binding " +

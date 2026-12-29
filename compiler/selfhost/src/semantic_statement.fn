@@ -837,9 +837,8 @@ fn analyzeSemanticAssignment(
             match root {
                 None: {}
                 Some(local): {
-                    const loan = semanticLoanAt(
-                        &analyzer.state.loanStates, local)
-                    if loan != .None {
+                    const place = semanticSinglePlace(&analyzer, &source, assignment.target)
+                    if semanticPlaceLoan(&analyzer, &source, local, place) != .None {
                         analyzer.diagnostics.reportError(
                             "FDN2075",
                             "cannot edit borrowed binding " +
@@ -849,7 +848,7 @@ fn analyzeSemanticAssignment(
                     } else {
                         // The value can read a number that it updates, and nothing else.
                         const reads = isSemanticNumericPlace(&target)
-                        setSemanticLoan(&analyzer.state.loanStates, local,
+                        analyzer.state.loanStates.lend(local, place,
                             if reads { loanState.View } else { loanState.Edit })
                     }
                 }

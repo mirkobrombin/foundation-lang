@@ -601,13 +601,13 @@ fn lendSemanticPlace(
     expression u64,
     span sourceSpan
 ) void {
-    var roots = semanticPlaceRoots(&analyzer, &source, expression)
+    var places = semanticPlacePaths(&analyzer, &source, expression)
     var index u64 = 0
-    while index < roots.len() {
-        const local = semanticArgumentID(&roots, index)
+    while index < places.len() {
+        const place = semanticPlacePathAt(&places, index)
+        const local = place.root
         index += 1
-        const loan = semanticLoanAt(&analyzer.state.loanStates, local)
-        if loan == .Edit {
+        if semanticPlaceLoan(&analyzer, &source, local, place.rest) == .Edit {
             analyzer.diagnostics.reportError(
                 "FDN2073",
                 "conflicting borrow of binding " +
@@ -615,9 +615,7 @@ fn lendSemanticPlace(
                 span
             )
         }
-        if loan == .None {
-            setSemanticLoan(&analyzer.state.loanStates, local, .View)
-        }
+        analyzer.state.loanStates.lend(local, place.rest, .View)
     }
     lendSemanticOwner(&analyzer, &source, expression)
 }

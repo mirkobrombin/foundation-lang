@@ -1036,8 +1036,13 @@ of an exclusive mutable borrow. A plain parameter requests read access, `&name T
 access, and `$name T` requests transfer. Calls use the same plain, `&`, and `$` modes. Bindings,
 stored fields, and indexed sequence elements are valid transient places. The borrowed place must
 remain live for the call. Several reads may coexist, while an edit conflicts with every other
-borrow. Creating an edit from a local owner requires a `var` binding. Borrows cannot be stored in
-fields, payloads, or locals, and cannot be returned.
+borrow of the same place. Creating an edit from a local owner requires a `var` binding. Borrows
+cannot be stored in fields, payloads, or locals, and cannot be returned.
+
+A borrow of a field covers that field and what is in it, and the other fields stay free. A call can
+edit `place.points` and `place.total` together, and a loop over `&place.points` can use
+`place.total`. A place inside another one conflicts with it, as `place` and `place.total` do. All
+elements of a sequence count as one place, and so do the fields of a C union.
 
 Field reads through an owner or borrow do not consume the base. A place rooted in a mutable local
 or an `edit` parameter may update a field. Reading an owned field through a larger value does not

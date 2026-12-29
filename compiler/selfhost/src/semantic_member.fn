@@ -892,6 +892,9 @@ fn analyzeSemanticMember(
             }
         }
     }
+    if !member.invoked {
+        noteSemanticNamedPlace(&analyzer, &source, baseExpression, member.member)
+    }
     var sourceType = analyzeSemanticExpressionWithoutExpected(
         &analyzer, &source, baseExpression, .Inspect)
     if sourceType.kind == .Invalid return invalidSemanticType()
@@ -1493,7 +1496,7 @@ fn analyzeSemanticMethod(
         }
     }
     source.functions.restore(function, $declaration)
-    var roots = semanticReceiverRoots(&analyzer, &source, member.base)
+    var places = semanticReceiverPlaces(&analyzer, &source, member.base)
     const opened = openSemanticReceiver(&analyzer, &source, member.base)
     const previousTransient = analyzer.state.transientBorrowsAllowed
     const loanCount = analyzer.state.loanStates.len()
@@ -1558,7 +1561,7 @@ fn analyzeSemanticMethod(
         index += 1
     }
     analyzer.state.transientBorrowsAllowed = previousTransient
-    rejectSemanticReceiverLoan(&analyzer, &roots, receiver, span)
+    rejectSemanticReceiverLoan(&analyzer, &source, &places, receiver, span)
     closeSemanticReceiver(&analyzer, opened, span)
     restoreSemanticLoans(&analyzer.state.loanStates, &previousLoans)
     if member.member == "Shuffle" && !text.IsEmpty(vectorSpelling(owner)) {
@@ -1673,20 +1676,20 @@ fn semanticConvertMethodArguments(
 }
 
 // The bindings a receiver lends to its call, unless they moved before.
-fn semanticReceiverRoots(
+fn semanticReceiverPlaces(
     &analyzer semanticAnalyzer,
     &source program,
     base Option<u64>
-) wordTable {
-    const expression = base else { return newWordTable() }
-    var roots = semanticPlaceRoots(&analyzer, &source, expression)
-    var available = newWordTable()
+) own arena<semanticPlace> {
+    const expression = base else { return newArena<semanticPlace>() }
+    var places = semanticPlacePaths(&analyzer, &source, expression)
+    var available = newArena<semanticPlace>()
     var index u64 = 0
-    while index < roots.len() {
-        const local = semanticArgumentID(&roots, index)
+    while index < places.len() {
+        const place = semanticPlacePathAt(&places, index)
         index += 1
-        if semanticMoveAt(&analyzer.state.moveStates, local) == .Available {
-            discard available.add(local)
+        if semanticMoveAt(&analyzer.state.moveStates, place.root) == .Available {
+            discard available.add($place)
         }
     }
     available
@@ -1696,17 +1699,19 @@ fn semanticReceiverRoots(
 // can carry a loan that an argument took, or one that is still held outside.
 fn rejectSemanticReceiverLoan(
     &analyzer semanticAnalyzer,
-    &roots wordTable,
+    &source program,
+    &places arena<semanticPlace>,
     receiver receiverKind,
     span sourceSpan
 ) void {
     if receiver == .Own return
     var index u64 = 0
-    while index < roots.len() {
-        const local = semanticArgumentID(&roots, index)
+    while index < places.len() {
+        const place = semanticPlacePathAt(&places, index)
+        const local = place.root
         index += 1
         const name = semanticLocalName(&analyzer, local)
-        const loan = semanticLoanAt(&analyzer.state.loanStates, local)
+        const loan = semanticPlaceLoan(&analyzer, &source, local, place.rest)
         if receiver == .Edit && loan != .None {
             analyzer.diagnostics.reportError(
                 "FDN2073", "conflicting borrow of binding " + name, span)

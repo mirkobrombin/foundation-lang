@@ -1,0 +1,25 @@
+// FDN2073
+package main
+
+@layout(c)
+union word {
+    whole u32
+    half u16
+}
+
+struct holder {
+    value word
+    count u32
+}
+
+fn both(&whole u32, &half u16) void { whole += u32.From(half + 0) }
+
+fn main() i32 {
+    var place = holder {
+        value = word { whole = 1 }
+        count = 2
+    }
+    // SAFETY: Both fields of the union are numbers.
+    unsafe { both(&place.value.whole, &place.value.half) }
+    0
+}

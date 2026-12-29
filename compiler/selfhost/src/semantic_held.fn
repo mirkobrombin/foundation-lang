@@ -30,6 +30,12 @@ struct semanticPlace {
     fn path(self) String { format.U64(self.root) + "/" + self.rest }
 }
 
+/// The fields after a name that is read. The name is checked before its fields are.
+struct semanticNamedPlace {
+    expression u64
+    rest String
+}
+
 /// A place that the value of an `if` or a `match` may lend.
 struct semanticBranchPlace {
     expression u64
@@ -97,6 +103,14 @@ fn addSemanticPlacePaths(
     }
 }
 
+/// The fields after the binding of a place that is no choice.
+fn semanticSinglePlace(&analyzer semanticAnalyzer, &source program, expression u64) String {
+    var paths = semanticPlacePaths(&analyzer, &source, expression)
+    if paths.len() != 1 return ""
+    const place = semanticPlacePathAt(&paths, 0)
+    text.Copy(place.rest)
+}
+
 fn semanticPlacePathAt(&paths arena<semanticPlace>, index u64) semanticPlace {
     const place = match paths.take(index) {
         None: panic("place path slot is empty")
@@ -107,27 +121,107 @@ fn semanticPlacePathAt(&paths arena<semanticPlace>, index u64) semanticPlace {
     copy
 }
 
-/// The bindings that a place expression reads.
-fn semanticPlaceRoots(
+/// The part of a place that shares no storage with the other fields around it. It ends at an index,
+/// at a union, and at a raw pointer.
+fn semanticSeparatePlace(
     &analyzer semanticAnalyzer,
     &source program,
-    expression u64
-) wordTable {
-    var paths = semanticPlacePaths(&analyzer, &source, expression)
-    var roots = newWordTable()
-    var index u64 = 0
-    while index < paths.len() {
-        const root = semanticPlacePathAt(&paths, index).root
-        var known = false
-        var seen u64 = 0
-        while seen < roots.len() {
-            if semanticArgumentID(&roots, seen) == root { known = true }
-            seen += 1
+    root u64,
+    rest String
+) String {
+    var separate = ""
+    if text.IsEmpty(rest) return separate
+    var type = semanticUnwrapPlaceType($semanticLocalType(&analyzer, root))
+    var start u64 = 0
+    var position u64 = 0
+    while position < text.ByteLen(rest) {
+        const byte = text.ByteAt(rest, position) else { panic("place path is invalid") }
+        if byte != 47 {
+            position += 1
+            continue
         }
-        if !known { discard roots.add(root) }
+        if type.kind != .StructValue || type.declaration >= source.structs.len() ||
+            semanticStructCUnion(&analyzer, type.declaration) { break }
+        const name = text.Slice(rest, start, position) else { panic("place path is invalid") }
+        const field = findSemanticField(&source, type.declaration, name) else { break }
+        separate = separate + name + "/"
+        type = semanticUnwrapPlaceType($semanticConcreteFieldType(
+                &analyzer, &source, type.declaration, field, &type.arguments))
+        position += 1
+        start = position
+    }
+    separate
+}
+
+/// The strongest loan that shares storage with a place.
+fn semanticPlaceLoan(
+    &analyzer semanticAnalyzer,
+    &source program,
+    root u64,
+    rest String
+) loanState {
+    var word = loanWord(analyzer.state.loanStates.whole(root))
+    if analyzer.state.loanStates.fields.len() == 0 return wordLoan(word)
+    const place = semanticSeparatePlace(&analyzer, &source, root, rest)
+    var index u64 = 0
+    while index < analyzer.state.loanStates.fields.len() {
+        const field = analyzer.state.loanStates.fields.take(index) else {
+            panic("field loan slot is empty")
+        }
+        const stronger = field.root == root && loanWord(field.state) > word
+        const other = if stronger {
+            semanticSeparatePlace(&analyzer, &source, root, field.rest)
+        } else { "" }
+        if stronger && (text.StartsWith(other, place) || text.StartsWith(place, other)) {
+            word = loanWord(field.state)
+        }
+        analyzer.state.loanStates.fields.restore(index, $field)
         index += 1
     }
-    roots
+    wordLoan(word)
+}
+
+/// Remembers which fields follow the name at the start of a place, for the check of that name. Only
+/// a loan of a field asks for them.
+fn noteSemanticNamedPlace(
+    &analyzer semanticAnalyzer,
+    &source program,
+    base u64,
+    member String
+) void {
+    if analyzer.state.loanStates.fields.len() == 0 return
+    var rest = member + "/"
+    var place = base
+    var step = semanticPlaceStepAt(&analyzer, &source, place)
+    while step.local.IsNone() {
+        const next = step.base else { return }
+        place = next
+        rest = step.segment + rest
+        step = semanticPlaceStepAt(&analyzer, &source, place)
+    }
+    var index u64 = 0
+    while index < analyzer.state.namedPlaces.len() {
+        const named = analyzer.state.namedPlaces.take(index) else { panic("named place is empty") }
+        const known = named.expression == place
+        analyzer.state.namedPlaces.restore(index, $named)
+        if known return
+        index += 1
+    }
+    discard analyzer.state.namedPlaces.add(semanticNamedPlace { expression = place rest = rest })
+}
+
+/// The fields that follow a name in the place that is read.
+fn semanticNamedRest(&analyzer semanticAnalyzer, expression u64) String {
+    var index u64 = 0
+    while index < analyzer.state.namedPlaces.len() {
+        const named = analyzer.state.namedPlaces.take(index) else { panic("named place is empty") }
+        const found = named.expression == expression
+        const rest = text.Copy(named.rest)
+        analyzer.state.namedPlaces.restore(index, $named)
+        if found return rest
+        index += 1
+    }
+    ""
 }
 
 /// Keeps what a branch lends as the value of its `if` or `match`. The bindings of the branch end
@@ -487,9 +581,7 @@ fn lendSemanticHeld(&analyzer semanticAnalyzer, local u64) void {
         }
         const found = !held.indexed && held.local == local
         analyzer.state.heldPlaces.restore(index, $held)
-        if found && semanticLoanAt(&analyzer.state.loanStates, local) == .None {
-            setSemanticLoan(&analyzer.state.loanStates, local, .View)
-        }
+        if found { analyzer.state.loanStates.lend(local, "", .View) }
         index += 1
     }
 }
@@ -558,7 +650,7 @@ fn lendSemanticOperand(
 ) Option<u64> {
     const local = semanticPlaceRootLocal(&analyzer, &source, operand) else { return .None }
     const type = semanticLocalType(&analyzer, local)
-    if type.kind == .Edit || semanticLoanAt(&analyzer.state.loanStates, local) != .None {
+    if type.kind == .Edit || analyzer.state.loanStates.whole(local) != .None {
         return .None
     }
     lendSemanticHeld(&analyzer, local)

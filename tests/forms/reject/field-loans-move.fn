@@ -1,0 +1,51 @@
+// FDN2067
+package main
+
+import std.array
+
+struct inside {
+    x i64
+    y i64
+
+    fn Take(&self, &other i64) void { self.y += other }
+}
+
+struct outer {
+    a i64
+    b i64
+    core inside
+    grid [2]i64
+    values array.Array<i64>
+    title String
+}
+
+fn make() outer {
+    outer {
+        a = 1
+        b = 2
+        core = inside {
+            x = 3
+            y = 4
+        }
+        grid = [5, 6]
+        values = array.New<i64>()
+        title = "t"
+    }
+}
+
+fn swap(&left i64, &right i64) void { left += right }
+
+fn fill(&core inside, &value i64) void { core.x += value }
+
+fn whole(&value i64, place outer) void { value += place.a }
+
+fn take(&value i64, $place outer) void { value += place.a }
+
+fn call(body fn(i64) i64, &value i64) void { value += body(1) }
+
+fn main() i32 {
+    var place = make()
+    take(&place.a, $place)
+    print(place.a)
+    0
+}
