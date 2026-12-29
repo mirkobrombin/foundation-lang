@@ -99,6 +99,17 @@
 .ui-message { width: max-content; max-width: 100%; min-height: 2.8em; padding: .7rem 1.6rem .7rem 1rem; color: var(--surface); background: var(--text); clip-path: var(--shape); border-radius: var(--corners); opacity: 0; translate: -1.4rem 0; transition: opacity .2s, translate .3s cubic-bezier(.2, 1.4, .5, 1); }
 .ui-message[data-on="true"] { opacity: 1; translate: 0; }
 
+/* The text area is over the lines with colors, and shows only its caret and what is chosen. */
+.ui-code { position: relative; min-width: 0; overflow: hidden; }
+.ui-view .ui-code-text { display: block; height: calc(var(--lines) * 1.35rem + 1.4rem + 3px); min-height: 0; padding: .7rem .375rem .7rem 3.5rem; font: 400 .9rem/1.5 ui-monospace, monospace; white-space: pre; tab-size: 4; resize: vertical; overflow: auto; }
+.ui-view .ui-code-text:not(:only-child) { color: transparent; caret-color: var(--accent); }
+.ui-view .ui-code-text::selection { background: color-mix(in srgb, var(--accent) 34%, transparent); }
+.ui-code-shown { position: absolute; inset: 0 0 3px; overflow: hidden; pointer-events: none; font: 400 .9rem/1.5 ui-monospace, monospace; white-space: pre; tab-size: 4; }
+.ui-code-shown > * { position: absolute; top: .7rem; margin: 0; font: inherit; }
+.ui-code-shown > div { left: 0; width: 2.6rem; color: color-mix(in srgb, var(--text) 62%, var(--surface)); text-align: right; }
+.ui-code-shown > pre { left: 3.5rem; }
+.ui-word { color: var(--word); } .ui-quote { color: var(--quote); } .ui-number { color: var(--number); } .ui-comment { color: var(--comment); }
+
 .ui-table { width: 100%; margin: 0; border-collapse: collapse; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
 .ui-view :is(.ui-head, .ui-cell) { padding: .45rem .3rem; color: inherit; background: none; border: 0; border-bottom: 1px solid var(--line); text-align: left; }
 .ui-view :is(.ui-head, .ui-cell):not(:first-child) { text-align: right; }
@@ -111,6 +122,16 @@
 .ui-bar:hover::before { background: color-mix(in srgb, var(--line), var(--accent) 55%); }
 .ui-bar[aria-checked="true"]::before { background: var(--accent); }
 
+/* The line and the area under it are one shape each, and every point is a button over them. */
+.ui-curve { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); height: var(--height, 11rem); }
+.ui-view .ui-dot { position: relative; display: flex; align-items: flex-end; justify-content: center; height: 100%; min-height: 0; padding: 0; color: inherit; border: 0; font: 600 .95rem/1.4rem system-ui, sans-serif; }
+.ui-curve::before, .ui-curve::after { content: ""; position: absolute; inset: .5rem 0 1.7rem; background: var(--accent); pointer-events: none; }
+.ui-curve::before { opacity: .16; clip-path: polygon(var(--area)); }
+.ui-curve::after { clip-path: polygon(var(--stroke)); }
+.ui-view .ui-dot { --size: 3px; background: radial-gradient(circle var(--size) at 50% calc(.5rem + (100% - 2.2rem) * (1 - var(--share) / 1000)), var(--accent) calc(100% - .5px), transparent) no-repeat; }
+.ui-view .ui-dot:hover { --size: 4.5px; }
+.ui-view .ui-dot[aria-checked="true"] { --size: 6px; }
+
 .ui-calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .15rem; text-align: center; font-variant-numeric: tabular-nums; }
 .ui-day-name { padding-block: .2rem; font-size: .9rem; font-weight: 650; }
 .ui-view .ui-day { min-height: 2.35rem; padding: 0; color: inherit; background: none; border: 0; border-radius: var(--round); font-weight: 550; }
@@ -120,6 +141,30 @@
 .ui-view .ui-item { display: flex; align-items: center; justify-content: space-between; gap: 1rem; width: 100%; min-height: 2.6rem; padding: 0 .9rem; color: inherit; background: none; border: 0; text-align: left; }
 .ui-view .ui-item:is(:hover, :focus-visible) { color: var(--on-accent); background: var(--accent); }
 .ui-view .ui-hint { padding: 0; color: inherit; background: none; border: 0; box-shadow: none; font: .9rem/1.4 ui-monospace, monospace; }
+
+/* A long list has only the rows near those in sight, and room for the others before and after them. */
+.ui-long { --row: 2.6rem; position: relative; display: flex; flex-direction: column; max-height: calc(var(--rows) * var(--row)); min-height: var(--row); overflow: auto; overflow-anchor: none; }
+.ui-long::before, .ui-long::after { content: ""; flex: none; height: calc(var(--from) * var(--row)); }
+.ui-long::after { height: calc(var(--rest) * var(--row)); }
+.ui-long > * { flex: none; height: var(--row); }
+.ui-long-table { max-height: calc((var(--rows) + 1) * var(--row)); font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.ui-long-heads { position: sticky; z-index: 1; top: 0; order: -1; background: var(--surface); }
+.ui-long-heads, .ui-long-row { display: grid; grid-template-columns: var(--shares); }
+.ui-long-row { cursor: default; }
+.ui-view .ui-long :is(.ui-head, .ui-cell) { min-width: 0; padding-block: 0; line-height: calc(var(--row) - 1px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-view .ui-long .ui-head { line-height: normal; }
+.ui-view .ui-long-item { min-height: 0; padding-left: calc(.9rem + var(--deep, -1.2) * 1.25rem + 1.5rem); cursor: pointer; }
+.ui-view .ui-long-item:not([style]) { padding-left: .9rem; }
+.ui-long-text { min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-long-item[aria-expanded]::before { content: ""; flex: none; width: .625rem; height: .625rem; margin: 0 -.125rem 0 -1.5rem; background: currentColor; clip-path: polygon(20% 0, 80% 50%, 20% 100%); }
+.ui-long-item[aria-expanded="true"]::before { clip-path: polygon(0 20%, 100% 20%, 50% 90%); }
+.ui-long > [aria-selected="true"] { background: color-mix(in srgb, var(--surface), var(--accent) 24%); }
+.ui-view .ui-long-row:hover, .ui-view .ui-long:focus-visible > [data-now="true"] { color: var(--on-accent); background: var(--accent); }
+
+/* What somebody drags, and the place under it. */
+[data-drag] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.ui-view .ui-taken { position: fixed; z-index: 30; margin: 0; opacity: .8; pointer-events: none; transition: none; background-color: var(--surface); }
+.ui-view [data-over] { outline: 3px solid var(--accent); outline-offset: -3px; }
 
 @media (prefers-reduced-motion: reduce) { .ui-view, .ui-view *, .ui-view *::before, .ui-view *::after { transition: none !important; } }
 @media (forced-colors: active) { .ui-view button { border: 1px solid ButtonText !important; } .ui-view [aria-pressed="true"], .ui-view [aria-selected="true"], .ui-view [aria-checked="true"] { border-width: 3px !important; } }

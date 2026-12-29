@@ -128,6 +128,13 @@ extern c fn textNative(
     left bool,
     color u32
 ) void as foundation_window_text
+extern c fn clipNative(
+    handle u64,
+    x f32,
+    y f32,
+    width f32,
+    height f32
+) void as foundation_window_clip
 extern c fn showNative(handle u64, color u32, last bool) i32 as foundation_window_show
 @target(hosted)
 extern c fn saveNative(
@@ -284,6 +291,10 @@ fn readsNumber(reads ui.Reads) i32 {
         Cell: 24
         Item: 25
         Toggle: 26
+        List: 27
+        ListItem: 28
+        Tree: 29
+        TreeItem: 30
     }
 }
 
@@ -364,6 +375,7 @@ fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
                     if used { stale = true }
                 } else {
                     if kind != 0 && answer<S>(&session, frame, 0, kind, x, y) { stale = true }
+                    if kind == 11 { usedNative(session.Holds()) }
                 }
             }
             if stale {
@@ -546,6 +558,8 @@ fn draw(handle u64, frame ui.Frame, scale f32) void {
                 words.RightToLeft,
                 packed(words.Color)
             )
+            Clip(area): clipNative(handle, area.X, area.Y, area.Width, area.Height)
+            Unclip: clipNative(handle, 0.0, 0.0, -1.0, -1.0)
         }
     }
 }

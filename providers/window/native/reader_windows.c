@@ -77,6 +77,10 @@ NAME(id_value, 0xc7935180, 0x6fb3, 0x4201, 0xb1, 0x74, 0x7d, 0xf7, 0x3a, 0xdb, 0
 NAME(id_item, 0x2acad808, 0xb2d4, 0x452d, 0xa4, 0x07, 0x91, 0xff, 0x1a, 0xd1, 0x67, 0xb2);
 NAME(id_selection, 0xfb8b03af, 0x3bdf, 0x48d4, 0xbd, 0x36, 0x1a, 0x65, 0x79, 0x3b, 0xe1, 0x68);
 NAME(id_expand, 0xd847d3a5, 0xcab0, 0x4a98, 0x8c, 0x32, 0xec, 0xb4, 0x5c, 0x59, 0xad, 0x24);
+NAME(id_grid, 0xb17d6187, 0x0907, 0x464b, 0xa1, 0x68, 0x0e, 0xf1, 0x7a, 0x15, 0x72, 0xb1);
+NAME(id_table, 0x9c860395, 0x97b3, 0x490a, 0xb5, 0x2a, 0x85, 0x8c, 0xc2, 0x2a, 0xf1, 0x66);
+NAME(id_grid_item, 0xd02541f1, 0xfb81, 0x4d64, 0xae, 0x32, 0xf5, 0x20, 0xf8, 0xa6, 0xdb, 0xd1);
+NAME(id_table_item, 0xb9734fa6, 0x771f, 0x4d78, 0x9c, 0x90, 0x25, 0x17, 0x99, 0x93, 0x49, 0xcd);
 NAME(id_text, 0x3589c92c, 0x63f3, 0x4367, 0x99, 0xbb, 0xad, 0xa6, 0x53, 0xb7, 0x7c, 0xf2);
 NAME(id_text_range, 0x5347ad7b, 0xc355, 0x46f8, 0xaf, 0xf5, 0x90, 0x90, 0x33, 0x58, 0x2f, 0x63);
 
@@ -104,6 +108,10 @@ typedef struct element {
     ISelectionProvider selection;
     IExpandCollapseProvider expand;
     ITextProvider text;
+    IGridProvider grid;
+    ITableProvider table;
+    IGridItemProvider cell;
+    ITableItemProvider under;
     LONG count;
     windows_reader* own;
     int32_t number;
@@ -187,16 +195,20 @@ static bool has_range(const reads_node* node) {
 }
 
 static bool is_choice(const reads_node* node) {
-    return node->reads == READS_RADIO || node->reads == READS_TAB;
+    return node->reads == READS_RADIO || node->reads == READS_TAB || reads_line(node);
 }
 
 static bool has_choices(const reads_node* node) {
-    return node->reads == READS_CHOICES || node->reads == READS_TABS;
+    return node->reads == READS_CHOICES || node->reads == READS_TABS || reads_lines(node);
+}
+
+static bool is_cell(const reads_node* node) {
+    return node->reads == READS_CELL || node->reads == READS_HEAD;
 }
 
 static bool can_invoke(const reads_node* node) {
     return reads_can_press(node) && !has_toggle(node) && !is_choice(node) &&
-           node->reads != READS_MENU_BUTTON;
+           !reads_opens(node);
 }
 
 /* Every interface of an object has the count of the object. */
@@ -236,6 +248,10 @@ UNKNOWN(ISelectionItemProvider, item)
 UNKNOWN(ISelectionProvider, selection)
 UNKNOWN(IExpandCollapseProvider, expand)
 UNKNOWN(ITextProvider, text)
+UNKNOWN(IGridProvider, grid)
+UNKNOWN(ITableProvider, table)
+UNKNOWN(IGridItemProvider, cell)
+UNKNOWN(ITableItemProvider, under)
 
 /* Asks the program for something that only an active component does. */
 static HRESULT ask(element* self, enum reader_ask kind, const char* words) {
@@ -275,10 +291,18 @@ static HRESULT STDMETHODCALLTYPE simple_pattern(IRawElementProviderSimple* This,
         found = &self->item;
     if (pattern == UIA_SelectionPatternId && has_choices(node))
         found = &self->selection;
-    if (pattern == UIA_ExpandCollapsePatternId && node->reads == READS_MENU_BUTTON)
+    if (pattern == UIA_ExpandCollapsePatternId && (reads_opens(node) || node->reads == READS_TREE_ITEM))
         found = &self->expand;
     if (pattern == UIA_TextPatternId && reads_writes(node->reads))
         found = &self->text;
+    if (pattern == UIA_GridPatternId && node->reads == READS_TABLE)
+        found = &self->grid;
+    if (pattern == UIA_TablePatternId && node->reads == READS_TABLE)
+        found = &self->table;
+    if (pattern == UIA_GridItemPatternId && is_cell(node))
+        found = &self->cell;
+    if (pattern == UIA_TableItemPatternId && is_cell(node))
+        found = &self->under;
     if (found != NULL)
         element_keep(self);
     *result = found;
@@ -314,6 +338,10 @@ static LONG control_of(const reads_node* node) {
         [READS_CELL] = UIA_DataItemControlTypeId,
         [READS_ITEM] = UIA_ButtonControlTypeId,
         [READS_TOGGLE] = UIA_ButtonControlTypeId,
+        [READS_LIST] = UIA_ListControlTypeId,
+        [READS_LIST_ITEM] = UIA_ListItemControlTypeId,
+        [READS_TREE] = UIA_TreeControlTypeId,
+        [READS_TREE_ITEM] = UIA_TreeItemControlTypeId,
     };
     return controls[node->reads];
 }
@@ -342,7 +370,7 @@ static VARIANT variant_words(const char* text) {
 static HRESULT STDMETHODCALLTYPE simple_property(IRawElementProviderSimple* This, PROPERTYID name,
                                                  VARIANT* result) {
     /* These are newer than the headers of some SDKs. */
-    enum { HEADING_LEVEL = 30173, IS_DIALOG = 30174, HEADING_LEVEL_3 = 80053 };
+    enum { LEVEL = 30154, HEADING_LEVEL = 30173, IS_DIALOG = 30174, HEADING_LEVEL_3 = 80053 };
     element* self = SELF(element, simple);
     const reads_node* node = enter(self->own, self->number);
     SDL_zerop(result);
@@ -365,13 +393,19 @@ static HRESULT STDMETHODCALLTYPE simple_property(IRawElementProviderSimple* This
         *result = variant_words("Foundation UI");
         break;
     case UIA_ItemStatusPropertyId:
-        if (node->reads == READS_ITEM && node->value[0] != 0)
+        if ((node->reads == READS_ITEM || node->reads == READS_LIST_ITEM ||
+             node->reads == READS_TREE_ITEM) &&
+            node->value[0] != 0)
             *result = variant_words(node->value);
         break;
     case UIA_IsControlElementPropertyId:
     case UIA_IsContentElementPropertyId:
     case UIA_IsEnabledPropertyId:
         *result = variant_bool(true);
+        break;
+    case UIA_IsOffscreenPropertyId:
+        /* The rows of a list over and under those in sight have no height. */
+        *result = variant_bool(node->height <= 0 && node->element != 0);
         break;
     case UIA_IsKeyboardFocusablePropertyId:
         *result = variant_bool((node->flags & READS_ACTIVE) != 0);
@@ -385,12 +419,16 @@ static HRESULT STDMETHODCALLTYPE simple_property(IRawElementProviderSimple* This
     case UIA_LiveSettingPropertyId:
         *result = variant_number(status ? 1 : 0);
         break;
+    case LEVEL:
+        if (node->reads == READS_TREE_ITEM)
+            *result = variant_number(node->low);
+        break;
     case UIA_PositionInSetPropertyId:
-        if (node->of > 0)
+        if (node->of > 0 && node->at > 0)
             *result = variant_number(node->at);
         break;
     case UIA_SizeOfSetPropertyId:
-        if (node->of > 0)
+        if (node->of > 0 && node->at > 0)
             *result = variant_number(node->of);
         break;
     case HEADING_LEVEL:
@@ -632,7 +670,7 @@ static HRESULT STDMETHODCALLTYPE item_chosen(ISelectionItemProvider* This, BOOL*
     const reads_node* node = enter(self->own, self->number);
     if (node == NULL)
         return GONE;
-    *result = is_on(node);
+    *result = reads_chosen(node);
     return leave(self->own, S_OK);
 }
 
@@ -669,7 +707,7 @@ static HRESULT STDMETHODCALLTYPE selection_get(ISelectionProvider* This, SAFEARR
     element* made = NULL;
     for (size_t at = 0; at < tree->count && made == NULL; at++)
         if (tree->nodes[at].parent == self->number && is_choice(&tree->nodes[at]) &&
-            is_on(&tree->nodes[at]))
+            reads_chosen(&tree->nodes[at]))
             made = element_new(self->own, tree->nodes[at].element);
     return leave(self->own,
                  array_of(made == NULL ? NULL : (IUnknown*)(void*)&made->simple, result));
@@ -682,18 +720,151 @@ static HRESULT STDMETHODCALLTYPE selection_many(ISelectionProvider* This, BOOL* 
 }
 
 static HRESULT STDMETHODCALLTYPE selection_needed(ISelectionProvider* This, BOOL* result) {
+    element* self = SELF(element, selection);
+    const reads_node* node = enter(self->own, self->number);
+    if (node == NULL)
+        return GONE;
+    /* A list can have no line that is chosen. */
+    *result = !reads_lines(node);
+    return leave(self->own, S_OK);
+}
+
+static HRESULT simple_give(windows_reader* own, const reads_node* node,
+                           IRawElementProviderSimple** result) {
+    element* made = node == NULL ? NULL : element_new(own, node->element);
+    *result = made == NULL ? NULL : &made->simple;
+    return node != NULL && made == NULL ? E_OUTOFMEMORY : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE grid_item(IGridProvider* This, int row, int column,
+                                           IRawElementProviderSimple** result) {
+    element* self = SELF(element, grid);
+    const reads_node* node = enter(self->own, self->number);
+    int32_t rows = 0, columns = 0;
+    *result = NULL;
+    if (node == NULL)
+        return GONE;
+    const reads_tree* tree = &self->own->reader->now;
+    reads_size(tree, node, &rows, &columns);
+    if (row < 0 || row >= rows || column < 0 || column >= columns)
+        return leave(self->own, E_INVALIDARG);
+    return leave(self->own,
+                 simple_give(self->own, reads_in(tree, node, row, column), result));
+}
+
+static HRESULT grid_size(IGridProvider* This, bool rows, int* result) {
+    element* self = SELF(element, grid);
+    const reads_node* node = enter(self->own, self->number);
+    int32_t down = 0, across = 0;
+    if (node == NULL)
+        return GONE;
+    reads_size(&self->own->reader->now, node, &down, &across);
+    *result = rows ? down : across;
+    return leave(self->own, S_OK);
+}
+
+static HRESULT STDMETHODCALLTYPE grid_rows(IGridProvider* This, int* result) {
+    return grid_size(This, true, result);
+}
+
+static HRESULT STDMETHODCALLTYPE grid_columns(IGridProvider* This, int* result) {
+    return grid_size(This, false, result);
+}
+
+static HRESULT STDMETHODCALLTYPE table_no(ITableProvider* This, SAFEARRAY** result) {
     (void)This;
-    *result = TRUE;
+    return array_of(NULL, result);
+}
+
+static HRESULT STDMETHODCALLTYPE table_heads(ITableProvider* This, SAFEARRAY** result) {
+    element* self = SELF(element, table);
+    const reads_node* node = enter(self->own, self->number);
+    int32_t rows = 0, columns = 0;
+    *result = NULL;
+    if (node == NULL)
+        return GONE;
+    const reads_tree* tree = &self->own->reader->now;
+    reads_size(tree, node, &rows, &columns);
+    *result = calls.SafeArrayCreateVector(VT_UNKNOWN, 0, (ULONG)columns);
+    for (LONG at = 0; *result != NULL && at < columns; at++) {
+        const reads_node* head = reads_in(tree, node, 0, at);
+        element* made = head == NULL ? NULL : element_new(self->own, head->element);
+        if (made == NULL)
+            continue;
+        calls.SafeArrayPutElement(*result, &at, &made->simple);
+        element_leave(made);
+    }
+    return leave(self->own, *result == NULL ? E_OUTOFMEMORY : S_OK);
+}
+
+static HRESULT STDMETHODCALLTYPE table_way(ITableProvider* This, enum RowOrColumnMajor* result) {
+    (void)This;
+    *result = RowOrColumnMajor_RowMajor;
     return S_OK;
 }
 
-/* Presses the button of a menu that is not as wanted. */
+static HRESULT cell_spot(IGridItemProvider* This, bool row, int* result) {
+    element* self = SELF(element, cell);
+    const reads_node* node = enter(self->own, self->number);
+    if (node == NULL)
+        return GONE;
+    const reads_spot spot = reads_spot_of(&self->own->reader->now, node);
+    *result = row ? spot.row : spot.column;
+    return leave(self->own, S_OK);
+}
+
+static HRESULT STDMETHODCALLTYPE cell_row(IGridItemProvider* This, int* result) {
+    return cell_spot(This, true, result);
+}
+
+static HRESULT STDMETHODCALLTYPE cell_column(IGridItemProvider* This, int* result) {
+    return cell_spot(This, false, result);
+}
+
+static HRESULT STDMETHODCALLTYPE cell_span(IGridItemProvider* This, int* result) {
+    (void)This;
+    *result = 1;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE cell_table(IGridItemProvider* This,
+                                            IRawElementProviderSimple** result) {
+    element* self = SELF(element, cell);
+    const reads_node* node = enter(self->own, self->number);
+    *result = NULL;
+    if (node == NULL)
+        return GONE;
+    const reads_spot spot = reads_spot_of(&self->own->reader->now, node);
+    return leave(self->own, simple_give(self->own, spot.table, result));
+}
+
+static HRESULT STDMETHODCALLTYPE under_no(ITableItemProvider* This, SAFEARRAY** result) {
+    (void)This;
+    return array_of(NULL, result);
+}
+
+static HRESULT STDMETHODCALLTYPE under_head(ITableItemProvider* This, SAFEARRAY** result) {
+    element* self = SELF(element, under);
+    const reads_node* node = enter(self->own, self->number);
+    *result = NULL;
+    if (node == NULL)
+        return GONE;
+    const reads_tree* tree = &self->own->reader->now;
+    const reads_spot spot = reads_spot_of(tree, node);
+    const reads_node* head =
+        spot.table == NULL || spot.row == 0 ? NULL : reads_in(tree, spot.table, 0, spot.column);
+    element* made = head == NULL ? NULL : element_new(self->own, head->element);
+    return leave(self->own,
+                 array_of(made == NULL ? NULL : (IUnknown*)(void*)&made->simple, result));
+}
+
+/* Presses the button of a menu, or the line of a tree, that is not as wanted. */
 static HRESULT expand_to(IExpandCollapseProvider* This, bool open) {
     element* self = SELF(element, expand);
     const reads_node* node = enter(self->own, self->number);
     if (node == NULL)
         return GONE;
-    const bool other = is_on(node) != open;
+    const bool other = reads_opens(node) && is_on(node) != open;
     leave(self->own, S_OK);
     return other ? ask(self, READER_PRESS, NULL) : S_OK;
 }
@@ -713,6 +884,8 @@ static HRESULT STDMETHODCALLTYPE expand_state(IExpandCollapseProvider* This,
     if (node == NULL)
         return GONE;
     *result = is_on(node) ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
+    if (!reads_opens(node))
+        *result = ExpandCollapseState_LeafNode;
     return leave(self->own, S_OK);
 }
 
@@ -796,6 +969,15 @@ static IExpandCollapseProviderVtbl expand_calls = {expand_query, expand_keep, ex
 static ITextProviderVtbl text_calls = {text_query, text_keep, text_leave, text_selection,
                                        text_visible, text_child, text_point, text_all, text_choices};
 
+static IGridProviderVtbl grid_calls = {grid_query, grid_keep, grid_leave,
+                                       grid_item,  grid_rows, grid_columns};
+static ITableProviderVtbl table_calls = {table_query, table_keep,  table_leave,
+                                         table_no,    table_heads, table_way};
+static IGridItemProviderVtbl cell_calls = {cell_query,  cell_keep, cell_leave, cell_row,
+                                           cell_column, cell_span, cell_span,  cell_table};
+static ITableItemProviderVtbl under_calls = {under_query, under_keep, under_leave, under_no,
+                                             under_head};
+
 static element* element_new(windows_reader* own, int32_t number) {
     element* self = SDL_calloc(1, sizeof *self);
     if (self == NULL)
@@ -811,6 +993,10 @@ static element* element_new(windows_reader* own, int32_t number) {
     self->selection.lpVtbl = &selection_calls;
     self->expand.lpVtbl = &expand_calls;
     self->text.lpVtbl = &text_calls;
+    self->grid.lpVtbl = &grid_calls;
+    self->table.lpVtbl = &table_calls;
+    self->cell.lpVtbl = &cell_calls;
+    self->under.lpVtbl = &under_calls;
     self->count = 1;
     self->own = own;
     self->number = number;
@@ -829,6 +1015,8 @@ static HRESULT element_query(element* self, REFIID id, void** result) {
         {&id_range_value, &self->range},  {&id_value, &self->value},
         {&id_item, &self->item},          {&id_selection, &self->selection},
         {&id_expand, &self->expand},      {&id_text, &self->text},
+        {&id_grid, &self->grid},          {&id_table, &self->table},
+        {&id_grid_item, &self->cell},     {&id_table_item, &self->under},
     };
     *result = NULL;
     for (size_t at = 0; at < SDL_arraysize(parts); at++)
@@ -1187,20 +1375,21 @@ static void tell_node(windows_reader* own, const reads_node* old, const reads_no
     if ((changed & READS_WRONG) != 0)
         tell(own, node->element, UIA_IsDataValidForFormPropertyId, variant_bool(wrong),
              variant_bool(!wrong));
+    if (is_choice(node) && reads_chosen(old) != reads_chosen(node)) {
+        const bool chosen = reads_chosen(node);
+        tell(own, node->element, UIA_SelectionItemIsSelectedPropertyId, variant_bool(!chosen),
+             variant_bool(chosen));
+        if (chosen)
+            tell_event(own, node->element, UIA_SelectionItem_ElementSelectedEventId);
+    }
     if ((changed & READS_ON) == 0)
         return;
     if (has_toggle(node))
         tell(own, node->element, UIA_ToggleToggleStatePropertyId, variant_number(!on),
              variant_number(on));
-    if (node->reads == READS_MENU_BUTTON)
+    if (reads_opens(node))
         tell(own, node->element, UIA_ExpandCollapseExpandCollapseStatePropertyId,
              variant_number(!on), variant_number(on));
-    if (is_choice(node)) {
-        tell(own, node->element, UIA_SelectionItemIsSelectedPropertyId, variant_bool(!on),
-             variant_bool(on));
-        if (on)
-            tell_event(own, node->element, UIA_SelectionItem_ElementSelectedEventId);
-    }
 }
 
 void reader_system_changed(reader* self, const reads_tree* before) {

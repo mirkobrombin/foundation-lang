@@ -1,0 +1,725 @@
+package foundation.ui
+
+import foundation.browser
+import std.array
+import std.format
+import std.text
+import std.unicode
+
+// The rows of a long list that a program draws now: from First, and up to Last without it.
+struct Rows {
+    First usize
+    Last usize
+}
+
+// A row that a program wants in sight in a list.
+struct asked {
+    label String
+    row i32
+}
+
+// What a line of a tree is.
+enum Branch {
+    // It has nothing under it.
+    Leaf
+    Closed
+    Open
+}
+
+// A list, a tree or a table that draws only the rows near those that are in sight.
+fn rolls(role role) bool {
+    role == .List || role == .Tree || role == .LongTable
+}
+
+fn rolled(role role) bool {
+    role == .LongItem || role == .LongRow
+}
+
+// The height of a row, and the room for the bar that shows which part is in sight.
+fn rowTall() f32 {
+    41.6
+}
+
+fn barWide() f32 {
+    14.0
+}
+
+fn headTall(item node) f32 {
+    sizeIf(item.role == .LongTable, rowTall(), 0.0)
+}
+
+fn shares(value String) array.Array<i32> {
+    var found = array.New<i32>()
+    var from u64 = 0
+    var at u64 = 0
+    const size = text.ByteLen(value)
+    while at <= size {
+        if at == size || byteOf(value, at) == 32 {
+            found.Push(parseNumber(partOf(value, from, at), 1))
+            from = at + 1
+        }
+        at += 1
+    }
+    found
+}
+
+methods Screen {
+    // Opens a list that can have a hundred thousand lines and more. It shows some rows at a time,
+    // and returns those that the program has to draw, each with Item. End closes it.
+    fn List(&self, label String, many usize, rows i32) Rows {
+        self.roll(newNode(.List), label, many, rows)
+    }
+
+    // Opens a list of lines that can have others under them. The program counts only the lines that
+    // are open, and draws each of them with TreeItem. End closes it.
+    fn Tree(&self, label String, many usize, rows i32) Rows {
+        self.roll(newNode(.Tree), label, many, rows)
+    }
+
+    // Opens a table that can have a hundred thousand rows and more. The shares say how wide the
+    // columns are. The first TableRow has the heads and is always there, and after it come the rows
+    // that this returns, each with TableRow or TableChoice. End closes it.
+    fn LongTable(&self, label String, shares [i32], many usize, rows i32) Rows {
+        var item = newNode(.LongTable)
+        for share in shares {
+            if share < 1 { panic("a column of a long table needs a share above zero") }
+            item.share += share
+            if item.value != "" { item.value += " " }
+            item.value += format.I32(share)
+        }
+        self.roll($item, label, many, rows)
+    }
+
+    // Brings a row of the next list, tree or table in sight, and the keyboard goes on from it.
+    fn Reveal(&self, row usize) void {
+        const wanted = i32.From(row) else { return }
+        self.reveal = wanted
+    }
+
+    // Says whether the next line of a list or of a tree is the one that somebody chose.
+    fn Chosen(&self, on bool) void {
+        const holder = self.holder()
+        if holder != .List && holder != .Tree { panic("only a list and a tree have lines to mark") }
+        self.marks = true
+        self.chosen = on
+    }
+
+    // Gives a new line its mark.
+    fn mark(&self, &item node) void {
+        item.marked = self.marks
+        item.on = self.marks && self.chosen
+        self.marks = false
+    }
+
+    // One line of a tree, as many steps under the first ones as deep says. Returns true when
+    // somebody pressed it, to open it, to close it or to choose it.
+    fn TreeItem(&self, label String, deep i32, branch Branch) bool {
+        if self.holder() != .Tree { panic("a tree item is only in a tree") }
+        var item = newNode(.LongItem)
+        item.name = "" + label
+        item.low = deep
+        item.high = 1
+        match branch {
+            Leaf: {}
+            Closed: { item.value = "closed" }
+            Open: { item.value = "open" }
+        }
+        self.mark(&item)
+        const at = self.open($item)
+        self.write(.LongText, label)
+        self.End()
+        self.pressed(at)
+    }
+
+    // Opens a row of a long table that somebody can choose. Returns true when somebody did. End
+    // closes it.
+    fn TableChoice(&self, chosen bool) bool {
+        if self.holder() != .LongTable { panic("only a long table has rows to choose") }
+        var item = newNode(.LongRow)
+        item.on = chosen
+        item.value = "choice"
+        const at = self.open($item)
+        if self.nodes[at].row < 0 { panic("the first row of a long table has the heads") }
+        self.pressed(at)
+    }
+
+    fn holder(self) role {
+        self.nodes[self.levels[len(self.levels) - 1].node].role
+    }
+
+    fn roll(&self, $item node, label String, many usize, rows i32) Rows {
+        var list = $item
+        const all = i32.From(many) else { panic("a list has too many rows") }
+        const high = rows if rows > 0 else 1
+        list.name = "" + label
+        list.low = all
+        list.high = high
+        const at = self.open($list)
+        const was = self.nodes[at].was
+        var top i32 = 0
+        var current i32 = 0
+        if was != missing() {
+            top = self.shown[was].top
+            current = self.shown[was].current
+        }
+        // A program draws twice after an event, and says only once which row it wants.
+        if self.reveal < 0 {
+            for one in self.asked { if one.label == label { self.reveal = one.row } }
+        } else { self.asked.Push(asked { label = "" + label row = self.reveal }) }
+        if self.reveal >= 0 {
+            current = self.reveal
+            top = topFor(top, current, high)
+            self.reveal = -1
+            self.nodes[at].asks = true
+        }
+        const most = all - high if all > high else 0
+        if top > most { top = most }
+        if current >= all { current = all - 1 if all > 0 else 0 }
+        self.nodes[at].top = top
+        self.nodes[at].current = current
+        const extra = extraRows(high)
+        const from = top - extra if top > extra else 0
+        const to = all if all - top <= high + 1 + extra else top + high + 1 + extra
+        self.nodes[at].from = from
+        self.nodes[at].to = to
+        const first = usize.From(from) else { 0 }
+        const last = usize.From(to) else { 0 }
+        Rows { First = first Last = last }
+    }
+
+    // The number of a new row in the list that is open, or -1 for the heads of a table.
+    fn nextRow(self, holder usize, role role) i32 {
+        const last = self.nodes[holder].last
+        const table = self.nodes[holder].role == .LongTable
+        if last == missing() && table {
+            if role != .LongHeads { panic("the first row of a long table has the heads") }
+            return -1
+        }
+        if table && role != .LongRow || !table && role != .LongItem {
+            panic("a list holds only its own rows")
+        }
+        const row = if last == missing() || self.nodes[last].row < 0 {
+            self.nodes[holder].from
+        } else { self.nodes[last].row + 1 }
+        // An answer to an event can open a branch in the middle of a drawing. Another one follows.
+        if row >= self.nodes[holder].to && self.event.kind == .None {
+            panic("a program draws more rows than the list wants")
+        }
+        row
+    }
+
+    // Puts the next text of a row in its column.
+    fn cell(&self, $item node) usize {
+        const row = self.levels[len(self.levels) - 1].node
+        const last = self.nodes[row].last
+        var part = $item
+        part.low = 0 if last == missing() else self.nodes[last].low + 1
+        const wide = shares(self.nodes[self.nodes[row].parent].value)
+        const column = usize.From(part.low) else { 0 }
+        if column >= len(wide) { panic("a row has more texts than the table has columns") }
+        part.share = wide[column]
+        self.open($part)
+    }
+}
+
+// The rows that are drawn over and under those in sight.
+fn extraRows(high i32) i32 {
+    high if high > 8 else 8
+}
+
+// The first row in sight when a row has to be in sight too.
+fn topFor(top i32, row i32, high i32) i32 {
+    if row < top return row
+    if row >= top + high return row - high + 1
+    top
+}
+
+// Puts the rows of a list at their places. Returns its height.
+fn placeLong(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    measure fn(String, TextStyle) f32
+) f32 {
+    const tall = rowTall()
+    const head = headTall(nodes[at])
+    const all = nodes[at].low
+    const high = nodes[at].high
+    const width = areas[at].width - sizeIf(all > high, barWide(), 0.0)
+    var row = nodes[at].first
+    while row != missing() {
+        areas[row].x = areas[at].x
+        areas[row].y = areas[at].y
+        areas[row].width = width
+        areas[row].height = tall
+        if nodes[row].row >= 0 {
+            areas[row].y = areas[at].y + head + pixels(nodes[row].row - nodes[at].top) * tall -
+                nodes[at].sunk
+        }
+        if nodes[row].role == .LongItem { placeLongItem(nodes, &areas, row, measure) } else {
+            var x = areas[row].x
+            var cell = nodes[row].first
+            while cell != missing() {
+                const wide = width * pixels(nodes[cell].share) / pixels(nodes[at].share)
+                areas[cell].x = x
+                areas[cell].y = areas[row].y
+                areas[cell].width = wide
+                areas[cell].height = tall
+                x += wide
+                const inside = nodes[cell].first
+                if inside != missing() {
+                    const wanted = smaller(wide - 9.6, naturalWidth(nodes, &areas, inside, measure))
+                    const free = sizeIf(nodes[cell].low > 0, wide - 4.8 - wanted, 4.8)
+                    const y = areas[row].y + 3.2
+                    const left = areas[cell].x + free
+                    discard place(nodes, &areas, inside, left, y, wanted, measure)
+                }
+                cell = nodes[cell].next
+            }
+        }
+        row = nodes[row].next
+    }
+    head + tall * pixels(shownRows(nodes[at]))
+}
+
+fn shownRows(item node) i32 {
+    if item.low < 1 return 1
+    item.low if item.low < item.high else item.high
+}
+
+// A line of a list has its hint at the right, and the label takes the rest.
+fn placeLongItem(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    measure fn(String, TextStyle) f32
+) void {
+    const label = nodes[at].first
+    if label == missing() return
+    const where = areas[at]
+    const side = stepIn(nodes[at]) + 14.4
+    var room = where.width - side - 14.4
+    const hint = nodes[label].next
+    if hint != missing() {
+        const wanted = smaller(room * 0.6, naturalWidth(nodes, &areas, hint, measure))
+        areas[hint] = where
+        areas[hint].x = where.x + where.width - 14.4 - wanted
+        areas[hint].width = wanted
+        room -= wanted + 16.0
+    }
+    areas[label] = where
+    areas[label].x = where.x + side
+    areas[label].width = room
+}
+
+// How far a line of a tree is to the right, with the room for the sign that opens it.
+fn stepIn(item node) f32 {
+    if nodesUnder(item) return 24.0 + 20.0 * pixels(item.low)
+    0.0
+}
+
+fn nodesUnder(item node) bool {
+    item.role == .LongItem && item.high > 0
+}
+
+// The part of a list where its rows are, without the heads and the bar.
+fn rowsArea(item node, where area) area {
+    const head = headTall(item)
+    area {
+        x = where.x
+        y = where.y + head
+        width = where.width - sizeIf(item.low > item.high, barWide(), 0.0)
+        height = where.height - head
+        natural = 0.0
+    }
+}
+
+// The bar at the right of a list, and the part of it that somebody can move.
+fn barArea(item node, where area) area {
+    var bar = rowsArea(item, where)
+    bar.x = where.x + where.width - barWide()
+    bar.width = barWide()
+    bar
+}
+
+fn thumbArea(item node, where area) area {
+    var thumb = barArea(item, where)
+    const height = larger(28.0, thumb.height * pixels(item.high) / pixels(item.low))
+    const done = (pixels(item.top) + item.sunk / rowTall()) / pixels(item.low - item.high)
+    thumb.y += (thumb.height - height) * smaller(1.0, done)
+    thumb.height = height
+    thumb
+}
+
+fn paintLong(
+    &out painter,
+    nodes [node],
+    areas [area],
+    at usize,
+    ink Color,
+    measure fn(String, TextStyle) f32
+) void {
+    const room = rowsArea(nodes[at], areas[at])
+    const under = room.y + room.height
+    var clipped = false
+    var row = nodes[at].first
+    while row != missing() {
+        const where = areas[row]
+        if nodes[row].row < 0 { paintNode(&out, nodes, areas, row, ink, 0, measure) } else {
+            if !clipped {
+                clipped = true
+                out.shapes.Push(Shape.Clip(Area {
+                    X = room.x
+                    Y = room.y
+                    Width = room.width
+                    Height = room.height
+                }))
+            }
+            const seen = where.y + where.height > room.y + 0.01 && where.y < under - 0.01
+            const first = len(out.places)
+            if seen { paintNode(&out, nodes, areas, row, ink, 0, measure) } else {
+                out.place(nodes[row], where)
+            }
+            // What is outside of the list is there for a screen reader, but not for the pointer.
+            var index = first
+            while index < len(out.places) {
+                const top = out.places[index].Y
+                const end = top + out.places[index].Height
+                if seen {
+                    const from = larger(top, room.y)
+                    out.places[index].Y = from
+                    out.places[index].Height = larger(0.0, smaller(end, under) - from)
+                } else { out.places[index].Active = false }
+                index += 1
+            }
+        }
+        row = nodes[row].next
+    }
+    if clipped { out.shapes.Push(Shape.Unclip) }
+    if nodes[at].low <= nodes[at].high return
+    const bar = barArea(nodes[at], areas[at])
+    out.place(nodes[at], bar)
+    out.places[len(out.places) - 1].grips = true
+    var thumb = thumbArea(nodes[at], areas[at])
+    thumb.x += 4.0
+    thumb.width -= 6.0
+    const look = out.look
+    const held = nodes[at].one.value()
+    const share = nearest(35.0 + 30.0 * held, 100)
+    var box = plainBox(thumb, mixColor(look.Surface, look.Text, share))
+    if !look.Slant {
+        box.Radius = 4.0
+        box.Round = 4.0
+    }
+    out.box(box)
+}
+
+methods painter {
+    // Writes a text on one line. The end of one that is too long goes away.
+    fn oneLine(
+        &self,
+        item node,
+        where area,
+        color Color,
+        right bool,
+        measure fn(String, TextStyle) f32
+    ) void {
+        const style = styleFor(item, true)
+        const shown = shortened(item.text, style, where.width, measure)
+        const side = if right != unicode.GoesLeft(shown) { 2 } else { 0 }
+        self.words(shown, style, lineHeight(item, style), where, color, side, 0.0, measure)
+    }
+
+    // The color behind a row, its line, and the sign that opens a branch of a tree.
+    fn row(&self, item node, where area, ink Color, lit f32) void {
+        const look = self.look
+        const share = nearest(lit * 100.0, 100)
+        if item.on { self.box(plainBox(where, mixColor(look.Surface, look.Accent, 24))) }
+        if share > 0 { self.box(plainBox(where, faded(look.Accent, share))) }
+        if item.role == .LongRow { paintUnder(&self, where) }
+        if item.value != "open" && item.value != "closed" return
+        const x = where.x + 14.4 + 20.0 * pixels(item.low)
+        const y = where.y + where.height / 2.0
+        const open = item.value == "open"
+        // The fourth corner is on a side, so this is a triangle.
+        self.shapes.Push(Shape.Quad(Quad {
+            X1 = x + sizeIf(open, 0.0, 2.0)
+            Y1 = y - sizeIf(open, 3.0, 5.0)
+            X2 = x + sizeIf(open, 10.0, 8.0)
+            Y2 = y - sizeIf(open, 3.0, 0.0)
+            X3 = x + sizeIf(open, 5.0, 2.0)
+            Y3 = y + sizeIf(open, 4.0, 5.0)
+            X4 = x + sizeIf(open, 2.5, 2.0)
+            Y4 = y + sizeIf(open, 0.5, 0.0)
+            Color = ink
+        }))
+    }
+}
+
+// A text without the end that does not fit in a width, and with three points in its place.
+fn shortened(
+    value String,
+    style TextStyle,
+    width f32,
+    measure fn(String, TextStyle) f32
+) String {
+    const line = if breaksLines(value) { oneLine(value) } else { "" + value }
+    if textWidth(line, style, measure) <= width + 0.01 return line
+    const points = unicode.FromCode(0x2026)
+    const room = width - measure(points, style)
+    if room <= 0.0 return ""
+    const ends = unicode.CharacterEnds(line)
+    var low usize = 0
+    var high = len(ends)
+    while low < high {
+        const middle = low + (high - low) / 2
+        if measure(partOf(line, 0, ends[middle]), style) <= room { low = middle + 1 } else {
+            high = middle
+        }
+    }
+    if low == 0 return points
+    partOf(line, 0, ends[low - 1]) + points
+}
+
+// The row that a key goes to, which can be outside the list, or none for another key.
+fn rowAfter(name String, now i32, page i32, last i32) Option<i32> {
+    if name == "ArrowDown" return .Some(now + 1)
+    if name == "ArrowUp" return .Some(now - 1)
+    if name == "PageDown" return .Some(now + page)
+    if name == "PageUp" return .Some(now - page)
+    if name == "Home" return .Some(0)
+    if name == "End" return .Some(last)
+    .None
+}
+
+methods Session<S> {
+    // The first row in sight of the list, the tree or the long table with this label, from 0.
+    fn FirstRow(self, label String) Option<usize> {
+        const element = self.find(label) else { return .None }
+        const node = self.nodeOf(element) else { return .None }
+        if !rolls(self.screen.shown[node].role) return .None
+        const row = usize.From(self.screen.shown[node].top) else { 0 }
+        .Some(row)
+    }
+
+    // The list that a row is in. The row itself takes no focus: its list does, and remembers it.
+    fn listOf(self, node usize) Option<usize> {
+        if !rolled(self.screen.shown[node].role) return .None
+        .Some(self.screen.shown[node].parent)
+    }
+
+    // Makes a row the one that the keyboard goes on from.
+    fn chooseRow(&self, list usize, row i32) void {
+        self.screen.shown[list].current = row
+        // A page shows it after the next drawing, which finds the difference.
+        if self.page >= 0 return
+        var child = self.screen.shown[list].first
+        while child != missing() {
+            const here = self.screen.shown[child].row
+            self.screen.shown[child].now = here >= 0 && here == row
+            child = self.screen.shown[child].next
+        }
+    }
+
+    // The row that the keyboard is on, when it is drawn.
+    fn rowNode(self, list usize) Option<usize> {
+        var child = self.screen.shown[list].first
+        while child != missing() {
+            if self.screen.shown[child].now return .Some(child)
+            child = self.screen.shown[child].next
+        }
+        .None
+    }
+
+    // Brings a row in sight and the keyboard to it, and draws the rows around it when they are not
+    // there yet.
+    fn goToRow(&self, element i32, row i32) void {
+        const list = self.nodeOf(element) else { return }
+        const high = self.screen.shown[list].high
+        const before = self.screen.shown[list].top
+        const cut = self.screen.shown[list].sunk > 0.0
+        const top = topFor(before, row, high)
+        self.chooseRow(list, row)
+        if top != before || cut && row == before {
+            self.screen.shown[list].top = top
+            self.screen.shown[list].sunk = 0.0
+        }
+        if self.page >= 0 {
+            self.update(noEvent())
+            browser.PageScroll(self.page, element, top)
+            return
+        }
+        self.wantRows(list, 0)
+        self.settle(false)
+    }
+
+    // Draws again when the rows in sight, and some more around them, are not all there.
+    fn wantRows(&self, list usize, spare i32) void {
+        const top = self.screen.shown[list].top
+        const all = self.screen.shown[list].low
+        const from = self.screen.shown[list].from
+        const to = self.screen.shown[list].to
+        const last = top + self.screen.shown[list].high + 1 + spare
+        if top - spare < from && from > 0 || last > to && to < all { self.update(noEvent()) }
+    }
+
+    // A page moved a list, which shows another first row now.
+    fn scrolled(&self, element i32, row i32) void {
+        const list = self.nodeOf(element) else { return }
+        self.screen.shown[list].top = row
+        self.wantRows(list, extraRows(self.screen.shown[list].high) / 2)
+    }
+
+    // Moves the rows of a list. Returns false when it is at its end.
+    fn rollBy(&self, element i32, distance f32) bool {
+        const list = self.nodeOf(element) else { return false }
+        const most = self.screen.shown[list].low - self.screen.shown[list].high
+        if most <= 0 return false
+        const before = self.screen.shown[list].top
+        const old = self.screen.shown[list].sunk
+        const tall = rowTall()
+        var top = before
+        var sunk = old + distance
+        while sunk >= tall && top < most {
+            sunk -= tall
+            top += 1
+        }
+        while sunk < 0.0 && top > 0 {
+            sunk += tall
+            top -= 1
+        }
+        if top >= most || sunk < 0.0 { sunk = 0.0 }
+        if top == before && sunk == old return false
+        self.screen.shown[list].top = top
+        self.screen.shown[list].sunk = sunk
+        self.wantRows(list, 0)
+        true
+    }
+
+    // The list under a point of a frame.
+    fn listAt(self, frame Frame, x f32, y f32) Option<i32> {
+        var at = len(frame.Places)
+        while at > 0 {
+            at -= 1
+            if frame.Places[at].has(x, y) {
+                if frame.Places[at].Covers return .None
+                const node = self.nodeOf(frame.Places[at].Element) else { missing() }
+                if node != missing() && rolls(self.screen.shown[node].role) {
+                    return .Some(frame.Places[at].Element)
+                }
+            }
+        }
+        .None
+    }
+
+    // The bar of a list follows the pointer, which holds it at the same point.
+    fn gripTo(&self, frame Frame, y f32, takes bool) bool {
+        const list = self.nodeOf(self.hand.grip) else { return false }
+        for place in frame.Places {
+            if place.grips && place.Element == self.hand.grip {
+                var item = replace self.screen.shown[list] with newNode(.List)
+                var where = areaOf(place)
+                where.y -= headTall(item)
+                where.height += headTall(item)
+                const thumb = thumbArea(item, where)
+                if takes {
+                    const inside = y >= thumb.y && y < thumb.y + thumb.height
+                    self.hand.gripAt = if inside { y - thumb.y } else { thumb.height / 2.0 }
+                }
+                const room = place.Height - thumb.height
+                const wanted = (y - self.hand.gripAt - place.Y) / larger(1.0, room)
+                const most = item.low - item.high
+                const rows = smaller(1.0, larger(0.0, wanted)) * pixels(most)
+                const top = nearest(rows - 0.5, most)
+                item.top = top
+                item.sunk = larger(0.0, rows - pixels(top)) * rowTall()
+                self.screen.shown[list] = item
+                self.wantRows(list, 0)
+                return true
+            }
+        }
+        false
+    }
+
+    // The keys of a list. Returns false for one that means nothing there.
+    fn longKey(&self, chord chord) bool {
+        const element = self.hand.focus
+        const list = self.nodeOf(element) else { return false }
+        if !rolls(self.screen.shown[list].role) return false
+        if chord.control || chord.alt || chord.meta || chord.shift return false
+        const name = "" + chord.name
+        const all = self.screen.shown[list].low
+        const page = self.screen.shown[list].high - 1
+        const now = self.screen.shown[list].current
+        if all == 0 return false
+        self.hand.ring = true
+        self.hand.seeks = true
+        const last = all - 1
+        const wanted = rowAfter(name, now, if page > 0 { page } else { 1 }, last)
+        const reached = wanted else { return self.rowKey(element, name) }
+        var next = reached
+        if next < 0 { next = 0 }
+        if next > last { next = last }
+        self.goToRow(element, next)
+        true
+    }
+
+    // The keys that use a row: Enter and the space bar press it, and in a tree the arrows open it,
+    // close it or go to the line that it is under.
+    fn rowKey(&self, element i32, name String) bool {
+        const list = self.nodeOf(element) else { return false }
+        const tree = self.screen.shown[list].role == .Tree
+        const right = tree && name == "ArrowRight"
+        const left = tree && name == "ArrowLeft"
+        if !right && !left && name != "Enter" && name != " " return false
+        // A key that stays down presses only once.
+        if !right && !left && self.page < 0 {
+            if self.hand.held == name return true
+            self.hand.held = "" + name
+        }
+        // The row can be far from those in sight.
+        const now = self.screen.shown[list].current
+        self.goToRow(element, now)
+        const fresh = self.nodeOf(element) else { return true }
+        const row = self.rowNode(fresh) else { return true }
+        const state = "" + self.screen.shown[row].value
+        if right && state != "closed" {
+            if state == "open" && now + 1 < self.screen.shown[fresh].low {
+                self.goToRow(element, now + 1)
+            }
+            return true
+        }
+        if left && state != "open" {
+            self.goOut(element, now, self.screen.shown[row].low)
+            return true
+        }
+        const pressed = self.screen.shown[row].element
+        self.update(event { kind = .Press element = pressed value = "" })
+        true
+    }
+
+    // Goes from a line of a tree to the one that it is under.
+    fn goOut(&self, element i32, from i32, deep i32) void {
+        if deep == 0 return
+        var at = from
+        while at > 0 {
+            const list = self.nodeOf(element) else { return }
+            var found i32 = -1
+            var first = at
+            var child = self.screen.shown[list].first
+            while child != missing() {
+                const row = self.screen.shown[child].row
+                if row < first { first = row }
+                if row < at && self.screen.shown[child].low < deep { found = row }
+                child = self.screen.shown[child].next
+            }
+            if found >= 0 {
+                self.goToRow(element, found)
+                return
+            }
+            // It is before the rows that are drawn.
+            at = first
+            if at > 0 { self.goToRow(element, at - 1) }
+        }
+    }
+}

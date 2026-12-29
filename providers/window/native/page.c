@@ -456,6 +456,11 @@ void foundation_window_box(uint64_t handle, float x, float y, float width, float
     paint_box(&page.paint, place, color, fold, sheen);
 }
 
+void foundation_window_clip(uint64_t handle, float x, float y, float width, float height) {
+    (void)handle;
+    paint_clip(&page.paint, x, y, width, height);
+}
+
 void foundation_window_quad(uint64_t handle, float x1, float y1, float x2, float y2, float x3,
                             float y3, float x4, float y4, uint32_t color) {
     const float corners[8] = {x1, y1, x2, y2, x3, y3, x4, y4};
@@ -712,6 +717,15 @@ EXPORT("shapes") const paint_shape* page_shapes(void) {
 
 EXPORT("count") size_t page_count(void) {
     return page.paint.count;
+}
+
+/* The parts of the shapes, each with its own area. */
+EXPORT("parts") const paint_part* page_parts(void) {
+    return page.paint.parts;
+}
+
+EXPORT("partCount") size_t page_part_count(void) {
+    return page.paint.part_count;
 }
 
 /* The letters, when they are not the same as the last time, and NULL otherwise. */

@@ -1,0 +1,453 @@
+package foundation.ui
+
+import std.array
+import std.format
+import std.text
+import std.unicode
+
+// The colors of the parts of a program. Those left open come from the look.
+struct CodeTokens {
+    Word Option<Color> = .None
+    Quote Option<Color> = .None
+    Number Option<Color> = .None
+    Comment Option<Color> = .None
+}
+
+// A field for a program: letters of one width, the numbers of the lines, and colors for its words,
+// its texts, its numbers and its comments. A line goes on to the right and does not break.
+struct Code {
+    Label String
+    // How many lines are in sight.
+    Lines i32 = 12
+    // The words of the language that have a color of their own, with a space between them, and what
+    // begins a comment that goes to the end of the line. Between /* and */ there is always one.
+    Words String = ""
+    Comment String = "//"
+    Wrong bool = false
+    Tokens CodeTokens = CodeTokens {}
+
+    // Returns true when somebody changed the program.
+    fn Draw(self, &screen Screen, &value String) bool {
+        const paint = codePaint(self.Tokens, screen.Look)
+        var box = newNode(.CodeBox)
+        box.paint = paint
+        box.low = self.Lines if self.Lines > 1 else 2
+        discard screen.open($box)
+        var item = newNode(.Code)
+        item.name = "" + self.Label
+        item.low = self.Lines if self.Lines > 1 else 2
+        item.wrong = self.Wrong
+        item.effect = self.Comment + "\n" + self.Words
+        item.paint = paint
+        const at = screen.add($item)
+        const used = screen.typed(at) && screen.event.value != text.Copy(value)
+        if used { value = "" + screen.event.value }
+        screen.nodes[at].value = text.Copy(value)
+        screen.End()
+        used
+    }
+}
+
+methods Screen {
+    // A field for a program, with the words of its language, as "fn let var". Returns true when
+    // somebody changed it.
+    fn Code(&self, label String, lines i32, words String, &value String) bool {
+        const item = Code { Label = "" + label Lines = lines Words = "" + words }
+        item.Draw(&self, &value)
+    }
+}
+
+// The colors of a program, in a paint: Fill for the words, Edge for the texts and Ink for the
+// numbers. The comments are in what the paint does not need.
+fn codePaint(tokens CodeTokens, look Look) Paint {
+    const word = tokens.Word else { mixColor(look.Text, look.Accent, 82) }
+    const quote = tokens.Quote else { mixColor(look.Text, Rgb(0xD97706), 58) }
+    const number = tokens.Number else { mixColor(look.Text, Rgb(0x2F7BF6), 62) }
+    const comment = tokens.Comment else { mixColor(look.Surface, look.Text, 66) }
+    var paint = noPaint()
+    paint.Fill = word
+    paint.Edge = quote
+    paint.Ink = number
+    paint.Deep = i32.From(comment.Red) * 65536 + i32.From(comment.Green) * 256 +
+        i32.From(comment.Blue)
+    paint
+}
+
+// What a part of a program is.
+enum codeKind {
+    Plain
+    Word
+    Quote
+    Number
+    Comment
+}
+
+struct codePart {
+    from u64
+    to u64
+    kind codeKind
+}
+
+fn codeColor(kind codeKind, paint Paint, plain Color) Color {
+    match kind {
+        Plain: plain
+        Word: paint.Fill
+        Quote: paint.Edge
+        Number: paint.Ink
+        Comment: Rgb(paint.Deep)
+    }
+}
+
+fn wordByte(code u64) bool {
+    code >= 97 && code <= 122 || code >= 65 && code <= 90 || code == 95 || code >= 128 ||
+        digitByte(code)
+}
+
+fn digitByte(code u64) bool {
+    code >= 48 && code <= 57
+}
+
+// Whether a text has these bytes at a place.
+fn standsAt(value String, at u64, words String) bool {
+    const size = text.ByteLen(words)
+    if size == 0 || at + size > text.ByteLen(value) return false
+    var step u64 = 0
+    while step < size {
+        if byteOf(value, at + step) != byteOf(words, step) return false
+        step += 1
+    }
+    true
+}
+
+// Whether a part of a text is one of the words that have a space between them.
+fn listed(value String, from u64, to u64, words String) bool {
+    const size = text.ByteLen(words)
+    var at u64 = 0
+    while at < size {
+        var step u64 = 0
+        while from + step < to && at + step < size &&
+            byteOf(value, from + step) == byteOf(words, at + step) {
+            step += 1
+        }
+        if from + step == to && (at + step == size || byteOf(words, at + step) == 32) return true
+        while at < size && byteOf(words, at) != 32 { at += 1 }
+        at += 1
+    }
+    false
+}
+
+// The parts of a program that have a color, as far as an offset.
+fn codeParts(value String, rules String, until u64) array.Array<codePart> {
+    var parts = array.New<codePart>()
+    const cut = text.Find(rules, "\n") else { 0 }
+    const comment = partOf(rules, 0, cut)
+    const words = partOf(rules, cut + 1, text.ByteLen(rules))
+    const size = text.ByteLen(value)
+    var at u64 = 0
+    while at < size && at < until {
+        const code = byteOf(value, at)
+        const from = at
+        if standsAt(value, at, comment) {
+            while at < size && byteOf(value, at) != 10 { at += 1 }
+            parts.Push(codePart { from = from to = at kind = .Comment })
+            continue
+        }
+        if code == 47 && standsAt(value, at, "/*") {
+            at += 2
+            while at < size && !standsAt(value, at, "*/") { at += 1 }
+            at = if at < size { at + 2 } else { size }
+            parts.Push(codePart { from = from to = at kind = .Comment })
+            continue
+        }
+        if code == 34 || code == 39 || code == 96 {
+            at += 1
+            // A text ends on its line, unless it is between backquotes.
+            while at < size && byteOf(value, at) != code &&
+                (code == 96 || byteOf(value, at) != 10) {
+                at += if byteOf(value, at) == 92 && at + 1 < size { 2 } else { 1 }
+            }
+            if at < size && byteOf(value, at) == code { at += 1 }
+            parts.Push(codePart { from = from to = at kind = .Quote })
+            continue
+        }
+        if !wordByte(code) {
+            at += 1
+            continue
+        }
+        const number = digitByte(code)
+        while at < size && (wordByte(byteOf(value, at)) || number && byteOf(value, at) == 46 &&
+            at + 1 < size && digitByte(byteOf(value, at + 1))) {
+            at += 1
+        }
+        if number { parts.Push(codePart { from = from to = at kind = .Number }) } else {
+            if listed(value, from, at, words) {
+                parts.Push(codePart { from = from to = at kind = .Word })
+            }
+        }
+    }
+    parts
+}
+
+// The parts with a color, for a page: the first byte, the end and the number of the kind.
+fn codeMarks(value String, rules String) String {
+    var out = text.NewBuilder()
+    for part in codeParts(value, rules, text.ByteLen(value)) {
+        const kind = match part.kind {
+            Plain: "0"
+            Word: "1"
+            Quote: "2"
+            Number: "3"
+            Comment: "4"
+        }
+        discard out.Write(format.U64(part.from) + " " + format.U64(part.to) + " " + kind + " ")
+    }
+    const marks = out.Finish() else { return "" }
+    marks
+}
+
+// The lines of a text that does not break them.
+fn plainLines(value String) array.Array<line> {
+    var lines = array.New<line>()
+    const size = text.ByteLen(value)
+    var from u64 = 0
+    var at u64 = 0
+    while at < size {
+        const wide = if byteOf(value, at) == 10 { 1 } else {
+            if byteOf(value, at) == 13 { 2 if standsAt(value, at, "\r\n") else 1 } else { 0 }
+        }
+        if wide != 0 {
+            const next = at + (2 if wide == 2 else 1)
+            lines.Push(line { from = from to = at next = next })
+            from = next
+            at = next
+        } else { at += 1 }
+    }
+    lines.Push(line { from = from to = size next = size })
+    lines
+}
+
+// The room for the numbers of the lines.
+fn gutter() f32 {
+    56.0
+}
+
+fn paintCode(
+    &out painter,
+    item node,
+    where area,
+    measure fn(String, TextStyle) f32
+) void {
+    const look = out.look
+    out.box(plainBox(where, mixColor(look.Surface, look.Line, 28)))
+    var under = where
+    under.y = where.y + where.height - 3.0
+    under.height = 3.0
+    out.box(plainBox(under, colorIf(item.wrong, Rgb(0xC62828), look.Text)))
+    const writes = item.element == out.sheet.field
+    const value = if writes { "" + out.sheet.text } else { "" + item.value }
+    const style = styleFor(item, false)
+    const sheet = fieldSheet(item, value, where, measure)
+    const room = roomOfField(item, where)
+    const tall = sheet.tall
+    const many = len(sheet.lines)
+    const caret = if writes { sheet.lineOf(out.sheet.caret, false) } else { many }
+    // Only the lines in sight cost something.
+    const above = nearest((where.y - sheet.y + item.sunk) / tall - 0.5, 100000000)
+    const first = usize.From(above) else { 0 }
+    var last = first
+    while last < many && sheet.y + tall * countOf(last) - item.sunk < where.y + where.height {
+        last += 1
+    }
+    if last == first return
+    out.shapes.Push(Shape.Clip(Area {
+        X = where.x
+        Y = where.y
+        Width = where.width
+        Height = where.height - 3.0
+    }))
+    var at = first
+    while at < last {
+        const y = sheet.y + tall * countOf(at) - item.sunk
+        if at == caret {
+            var band = where
+            band.y = y
+            band.height = tall
+            out.box(plainBox(band, faded(look.Line, 45)))
+        }
+        const number = format.Usize(at + 1)
+        var side = where
+        side.y = y
+        side.height = tall
+        side.width = gutter() - 14.0
+        const faint = mixColor(look.Surface, look.Text, 100 if at == caret else 62)
+        out.words(number, style, tall, side, faint, 2, 0.0, measure)
+        at += 1
+    }
+    out.shapes.Push(Shape.Clip(Area {
+        X = room.x - 2.0
+        Y = where.y
+        Width = room.width + 2.0
+        Height = where.height - 3.0
+    }))
+    if writes {
+        for one in sheet.areas(out.sheet.from, out.sheet.to, measure) {
+            var chosen = one
+            chosen.x -= item.slid
+            chosen.y -= item.sunk
+            if chosen.y + tall > where.y && chosen.y < where.y + where.height {
+                out.box(plainBox(chosen, faded(look.Accent, 34)))
+            }
+        }
+    }
+    const parts = codeParts(value, item.effect, sheet.lines[last - 1].to)
+    var part usize = 0
+    at = first
+    while at < last {
+        const y = sheet.y + tall * countOf(at) - item.sunk
+        const end = sheet.lines[at].to
+        var x = room.x - item.slid
+        var from = sheet.lines[at].from
+        while part < len(parts) && parts[part].to <= from { part += 1 }
+        var step = part
+        if sheet.turns {
+            for span in sheet.spans(at) {
+                x += out.codeText(sheet, span, x, y, look.Text, measure)
+            }
+            from = end
+        }
+        while from < end {
+            var to = end
+            var color = look.Text
+            if step < len(parts) && parts[step].from < end {
+                if parts[step].from > from { to = parts[step].from } else {
+                    color = codeColor(parts[step].kind, item.paint, look.Text)
+                    if parts[step].to < end { to = parts[step].to }
+                    step += 1
+                }
+            }
+            const span = unicode.Span { Start = from End = to RightToLeft = false }
+            x += out.codeText(sheet, span, x, y, color, measure)
+            from = to
+        }
+        at += 1
+    }
+    if writes {
+        for one in sheet.areas(out.sheet.markFrom, out.sheet.markTo, measure) {
+            var mark = one
+            mark.x -= item.slid
+            mark.y = one.y + tall - 3.0 - item.sunk
+            mark.height = 1.5
+            out.box(plainBox(mark, look.Text))
+        }
+        if out.sheet.visible {
+            var line = where
+            line.x = room.x + sheet.caretIn(caret, out.sheet.caret, false, measure) - item.slid
+            line.y = sheet.y + tall * countOf(caret) - item.sunk
+            line.width = 2.0
+            line.height = tall
+            out.box(plainBox(line, look.Accent))
+        }
+    }
+    out.shapes.Push(Shape.Unclip)
+}
+
+methods painter {
+    // Writes a part of a line that has one color. Returns its width.
+    fn codeText(
+        &self,
+        sheet sheet,
+        span unicode.Span,
+        x f32,
+        y f32,
+        color Color,
+        measure fn(String, TextStyle) f32
+    ) f32 {
+        const width = sheet.wide(span.Start, span.End, measure)
+        self.shapes.Push(Shape.Words(Words {
+            X = x
+            Y = y
+            Width = width
+            Height = sheet.tall
+            Text = visible(sheet.part(span.Start, span.End))
+            Style = sheet.style
+            Color = color
+            RightToLeft = span.RightToLeft
+        }))
+        width
+    }
+}
+
+// A text as a window shows it, where a tab is as wide as four spaces.
+fn visible(value String) String {
+    const at = text.Find(value, "\t") else { return "" + value }
+    discard at
+    text.Replace(value, "\t", "    ")
+}
+
+methods Session<S> {
+    // The keys that only a field for a program has. Tab writes spaces, or moves the chosen lines,
+    // and Shift+Tab takes them away. Before somebody writes, and after Escape, Tab goes on to the
+    // next component.
+    fn codeKey(&self, now String, chord chord) bool {
+        const name = "" + chord.name
+        if chord.control || chord.alt || chord.meta {
+            self.hand.pen.passes = false
+            return false
+        }
+        if name == "Escape" && !self.hand.pen.passes {
+            self.hand.pen.passes = true
+            return true
+        }
+        const passes = replace self.hand.pen.passes with false
+        const part = self.chosen()
+        const from = lineStart(now, part.Start)
+        if name == "Enter" {
+            var space = from
+            while space < part.Start && byteOf(now, space) == 32 { space += 1 }
+            var before = "\n" + partOf(now, from, space)
+            if part.Start > from && opensBlock(byteOf(now, part.Start - 1)) { before += "    " }
+            return self.Write(before)
+        }
+        if name != "Tab" return false
+        if passes {
+            self.hand.pen.passes = true
+            return false
+        }
+        if !chord.shift && (part.Start == part.End || lineStart(now, part.End) == from) {
+            return self.Write("    ")
+        }
+        const fresh = movedLines(partOf(now, from, part.End), chord.shift)
+        const size = text.ByteLen(fresh)
+        if from + size != part.End || partOf(now, from, part.End) != fresh {
+            self.change(from, part.End, fresh, false)
+        }
+        self.go(from + size, false, false)
+        self.hand.pen.anchor = if part.Start == part.End { from + size } else { from }
+        true
+    }
+}
+
+fn opensBlock(code u64) bool {
+    code == 123 || code == 40 || code == 91 || code == 58
+}
+
+fn lineStart(value String, offset u64) u64 {
+    var at = offset
+    while at > 0 && byteOf(value, at - 1) != 10 { at -= 1 }
+    at
+}
+
+// Lines with four more spaces at their start, or with up to four of them less.
+fn movedLines(value String, back bool) String {
+    var out = ""
+    for one in plainLines(value) {
+        const words = partOf(value, one.from, one.to)
+        const rest = partOf(value, one.to, one.next)
+        if back {
+            var gone u64 = 0
+            while gone < 4 && byteOf(words, gone) == 32 { gone += 1 }
+            out += partOf(words, gone, text.ByteLen(words)) + rest
+        } else { out += ("    " if words != "" else "") + words + rest }
+    }
+    out
+}

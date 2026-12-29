@@ -31,6 +31,8 @@ struct painter {
     look Look
     shapes array.Array<Shape>
     places array.Array<Place>
+    // The place that takes what somebody drags, or 0.
+    target i32
     // The component that shows that the keyboard uses it, or 0.
     focus i32
     // What the field that somebody writes in shows.
@@ -85,6 +87,7 @@ methods painter {
             Active = usable(item.role)
             Covers = false
             slides = item.role == .Slider
+            grips = false
             low = item.low
             high = item.high
         })
@@ -116,7 +119,7 @@ methods painter {
                     Y = y
                     Width = width
                     Height = line
-                    Text = sheet.part(span.Start, span.End)
+                    Text = visible(sheet.part(span.Start, span.End))
                     Style = style
                     Color = color
                     Lean = lean
@@ -162,6 +165,7 @@ fn paintAll(
                 Active = false
                 Covers = true
                 slides = false
+                grips = false
                 low = 0
                 high = 0
             })
@@ -208,6 +212,7 @@ fn paintMenu(
         Active = false
         Covers = true
         slides = false
+        grips = false
         low = 0
         high = 0
     })
@@ -247,8 +252,8 @@ fn paintNode(
     const line = lineHeight(nodes[at], style)
     const pad = sideOf(nodes[at])
     out.place(nodes[at], where)
-    const lit = (nodes[at].role == .Item || nodes[at].role == .MenuItem) &&
-        nodes[at].one.value() > 0.0
+    const row = nodes[at].role == .Item || nodes[at].role == .MenuItem || rolled(nodes[at].role)
+    const lit = row && nodes[at].one.value() > 0.0
     match nodes[at].role {
         Card: { paintCard(&out, paintOf(nodes[at]), where) }
         Button: { paintButton(&out, nodes[at], where, measure) }
@@ -287,6 +292,8 @@ fn paintNode(
         }
         Field: { paintField(&out, nodes[at], where, measure) }
         Writing: { paintField(&out, nodes[at], where, measure) }
+        Code: { paintCode(&out, nodes[at], where, measure) }
+        Dot: { paintDot(&out, nodes[at], where, ink, measure) }
         Message: {
             const shown = nearest(nodes[at].one.value() * 100.0, 100)
             if shown > 0 {
@@ -335,6 +342,16 @@ fn paintNode(
             const color = colorIf(nodes[at].on, look.OnAccent, ink)
             out.words(nodes[at].text, style, line, where, color, 1, 0.0, measure)
         }
+        LongItem: {
+            out.row(nodes[at], where, colorIf(lit, look.OnAccent, ink), nodes[at].one.value())
+        }
+        LongRow: { out.row(nodes[at], where, ink, nodes[at].one.value()) }
+        LongHeads: {}
+        LongHead: { paintUnder(&out, where) }
+        LongText: { out.oneLine(nodes[at], where, ink, false, measure) }
+        LongCell: {
+            out.oneLine(nodes[at], inner(where, 4.8, 4.8), ink, nodes[at].low > 0, measure)
+        }
         DayName: { out.words(nodes[at].text, style, line, where, ink, 1, 0.0, measure) }
         _: {
             if lit { out.box(plainBox(where, look.Accent)) }
@@ -343,8 +360,22 @@ fn paintNode(
             out.words(nodes[at].text, style, line, room, color, 0, 0.0, measure)
         }
     }
+    if nodes[at].element == out.target && out.target != 0 {
+        var edge = plainBox(where, look.Accent)
+        edge.Ring = 3.0
+        if nodes[at].role == .Card || nodes[at].role == .Button {
+            const paint = nodes[at].paint
+            edge.Radius = pixels(paint.Radius)
+            edge.Round = pixels(paint.Radius if paint.Cut == 0 else 0)
+        }
+        out.box(edge)
+    }
     if nodes[at].element == out.focus && out.focus != 0 {
         out.box(ringAround(nodes[at], where, look, ink, lit))
+    }
+    if rolls(nodes[at].role) {
+        paintLong(&out, nodes, areas, at, ink, measure)
+        return
     }
     if nodes[at].role == .TableRow {
         paintCells(&out, nodes, areas, at, ink, measure)
@@ -363,13 +394,15 @@ fn ringAround(item node, where area, look Look, ink Color, lit bool) Box {
         Option: true
         Tab: true
         Bar: true
+        Dot: true
         Day: true
         Item: true
         MenuItem: true
         _: false
     }
     if within {
-        var color = colorIf(item.on && item.role != .Bar || lit, look.OnAccent, ink)
+        const filled = item.on && item.role != .Bar && item.role != .Dot
+        var color = colorIf(filled || lit, look.OnAccent, ink)
         if item.role == .Option { color = colorIf(item.on, paint.Ink, look.Text) }
         var box = plainBox(inner(where, 3.0, 3.0), color)
         box.Y = where.y + 3.0
@@ -646,7 +679,7 @@ fn paintField(
                     Y = y
                     Width = room.width
                     Height = tall
-                    Text = sheet.part(span.Start, span.End)
+                    Text = visible(sheet.part(span.Start, span.End))
                     Style = style
                     Color = color
                     Shift = item.slid - left
@@ -703,4 +736,82 @@ fn cutArea(where area, item node, room area, color Color) Box {
         Fold = clear()
         Sheen = clear()
     }
+}
+
+// One point of a curve with its part of the line, and the area under it.
+fn paintDot(
+    &out painter,
+    item node,
+    where area,
+    ink Color,
+    measure fn(String, TextStyle) f32
+) void {
+    const look = out.look
+    const foot = where.y + where.height - 27.2
+    const room = where.height - 27.2 - 8.0
+    const middle = where.x + where.width / 2.0
+    const right = where.x + where.width
+    const from = foot - room * pixels(item.low) / 1000.0
+    const here = foot - room * pixels(item.share) / 1000.0
+    const to = foot - room * pixels(item.high) / 1000.0
+    const under = faded(look.Accent, 16)
+    out.shapes.Push(Shape.Quad(sloped(where.x, from, middle, here, foot, foot, under)))
+    out.shapes.Push(Shape.Quad(sloped(middle, here, right, to, foot, foot, under)))
+    const first = thickness(where.width / 2.0, here - from)
+    const second = thickness(where.width / 2.0, to - here)
+    const color = look.Accent
+    out.shapes.Push(Shape.Quad(sloped(
+        where.x,
+        from - first,
+        middle,
+        here - first,
+        from + first,
+        here + first,
+        color
+    )))
+    out.shapes.Push(Shape.Quad(sloped(
+        middle,
+        here - second,
+        right,
+        to - second,
+        here + second,
+        to + second,
+        color
+    )))
+    const size = item.one.value() * 1.5 + item.two.value() * 3.0 + 3.0
+    var dot = plainBox(where, look.Accent)
+    dot.X = middle - size
+    dot.Y = here - size
+    dot.Width = size * 2.0
+    dot.Height = size * 2.0
+    dot.Radius = size
+    dot.Round = size
+    out.box(dot)
+    var name = where
+    name.y = where.y + where.height - 22.4
+    name.height = 22.4
+    out.words(item.text, styleFor(item, false), 22.4, name, ink, 1, 0.0, measure)
+}
+
+// An area between two upright sides.
+fn sloped(x1 f32, top1 f32, x2 f32, top2 f32, end1 f32, end2 f32, color Color) Quad {
+    Quad {
+        X1 = x1
+        Y1 = top1
+        X2 = x2
+        Y2 = top2
+        X3 = x2
+        Y3 = end2
+        X4 = x1
+        Y4 = end1
+        Color = color
+    }
+}
+
+// Half of the height that a line of three pixels has at an upright side, when it goes up or down.
+fn thickness(width f32, rise f32) f32 {
+    const high = apart(rise, 0.0)
+    // This is near enough to the length of the line.
+    const long = larger(width, high) * 0.96 + smaller(width, high) * 0.4
+    1.5 * larger(1.0, long / larger(1.0, width))
 }

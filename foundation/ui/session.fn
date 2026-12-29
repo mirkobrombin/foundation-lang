@@ -82,6 +82,7 @@ struct Session<S> {
         placeOver(self.screen.shown, &areas, width, height, measure)
         var out = painter {
             look = self.look()
+            target = self.hand.target
             shapes = array.New<Shape>()
             places = array.New<Place>()
             focus = self.hand.focus if self.hand.ring else 0
@@ -91,6 +92,12 @@ struct Session<S> {
             y = self.hand.y
         }
         paintAll(&out, self.screen.shown, areas, measure)
+        const carried = self.nodeOf(self.hand.carried) else { missing() }
+        if carried != missing() {
+            const dx = self.hand.x - self.hand.startX
+            const dy = self.hand.y - self.hand.startY
+            paintCarried(&out, self.screen.shown, &areas, carried, dx, dy, measure)
+        }
         const shapes = replace out.shapes with array.New<Shape>()
         const places = replace out.places with array.New<Place>()
         Frame {
@@ -190,6 +197,7 @@ struct Session<S> {
             self.screen.event = noEvent()
         }
         self.pass()
+        self.screen.asked.Clear()
         if self.page >= 0 {
             const changes = differences(
                 self.screen.shown,
@@ -200,6 +208,11 @@ struct Session<S> {
             show(self.page, changes)
         }
         self.carry()
+        if self.page >= 0 {
+            for item in self.screen.nodes {
+                if item.asks { browser.PageScroll(self.page, item.element, item.top) }
+            }
+        }
         self.screen.shownLook = self.screen.Look
         self.screen.shown = replace self.screen.nodes with array.New<node>()
         self.settle(true)
@@ -254,19 +267,46 @@ fn Mount<S>(selector String, $state S, $draw fn(&S, &Screen) void) void {
             session.screen.Dark = value == "true"
             session.screen.Look = if session.screen.Dark { DarkLook() } else { LightLook() }
         }
-        if element != 0 { session.hand.focus = element }
+        if kind == "scroll" {
+            session.scrolled(element, parseNumber(value, 0))
+            return
+        }
+        if element != 0 { session.pageFocus(element) }
         const done = kind == "key" && session.pageKey(value)
-        if !done { session.update(eventOf(element, kind, value)) }
+        if !done {
+            var what = eventOf(element, kind, value)
+            const node = session.nodeOf(element) else { missing() }
+            if what.kind == .Drop && node != missing() {
+                what.name = "" + session.screen.shown[node].accepts
+            }
+            const dropped = "" + what.value if what.kind == .Drop else ""
+            session.update($what)
+            if dropped != "" { session.followCarried(dropped, false) }
+        }
         startTimers(page, &session.screen)
     }
     browser.PageListen(page, $answer)
 }
 
 methods Session<S> {
+    // Somebody uses a component of a page, which has the focus now. A row leaves it to its list.
+    fn pageFocus(&self, element i32) void {
+        self.hand.focus = element
+        const node = self.nodeOf(element) else { return }
+        const list = self.listOf(node) else { return }
+        const row = self.screen.shown[node].row
+        self.chooseRow(list, row)
+        self.hand.focus = self.screen.shown[list].element
+    }
+
     // Does what a key means on a page, where the browser moves between the components and presses
     // them. Returns false when the key is for the program.
     fn pageKey(&self, key String) bool {
         const chord = readKey(key)
+        if self.carryKey(chord) || self.longKey(chord) {
+            browser.PageKeep(self.page)
+            return true
+        }
         if chord.name == "Tab" && !chord.control && !chord.alt && !chord.meta {
             // The browser goes on from the button of the menu.
             if self.leaveMenu().IsSome() {
@@ -316,7 +356,9 @@ fn Redraw() void {
 
 fn eventOf(element i32, kind String, value String) event {
     const found eventKind = if kind == "press" {.Press } else { if kind == "input" {.Input } else {
-        if kind == "key" {.Key } else { if kind == "timer" {.Timer } else {.None } }
+        if kind == "key" {.Key } else { if kind == "timer" {.Timer } else {
+            if kind == "drop" {.Drop } else {.None }
+        } }
     } }
     event { kind = found element = element value = "" + value }
 }

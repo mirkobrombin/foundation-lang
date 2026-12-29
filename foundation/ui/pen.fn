@@ -32,6 +32,8 @@ struct pen {
     // The part of the text that a page writes with an input method.
     markFrom u64
     markTo u64
+    // Whether Tab goes past a field for a program, which would write spaces.
+    passes bool
     // Whether the caret has to come in sight.
     seeks bool
     // For how long the caret has been at its place, in milliseconds.
@@ -66,6 +68,7 @@ fn newPen() pen {
         draftAt = 0
         markFrom = 0
         markTo = 0
+        passes = false
         seeks = false
         still = 0
         clicks = 0
@@ -140,6 +143,10 @@ methods Session<S> {
     // knows, and the program gets the others. Returns false when nothing used the key.
     fn KeyDown(&self, frame Frame, key String) bool {
         const chord = readKey(key)
+        if self.hand.carried != 0 && chord.name == "Escape" {
+            self.letGo(false)
+            return true
+        }
         if self.hand.pen.field != 0 && self.penKey(frame, chord) return true
         if chord.name == "Tab" && !chord.control && !chord.alt && !chord.meta {
             return self.step(frame, chord.shift)
@@ -165,6 +172,7 @@ methods Session<S> {
 
     // The keys that the component with the focus takes. Returns false for the others.
     fn partKey(&self, chord chord) bool {
+        if self.carryKey(chord) || self.longKey(chord) return true
         const node = self.nodeOf(self.hand.focus) else { return false }
         const element = self.hand.focus
         const way = wayFrom(self.screen.shown, node, chord)
@@ -279,7 +287,7 @@ methods Session<S> {
 
     fn WritesLines(self) bool {
         const node = self.nodeOf(self.hand.pen.field) else { return false }
-        self.screen.shown[node].role == .Writing
+        severalLines(self.screen.shown[node].role)
     }
 
     // What an input method shows before somebody accepts it, with the caret in it. An empty text
@@ -353,10 +361,11 @@ methods Session<S> {
     fn Write(&self, words String) bool {
         const node = self.nodeOf(self.hand.pen.field) else { return false }
         self.agree()
-        const several = self.screen.shown[node].role == .Writing
+        const several = severalLines(self.screen.shown[node].role)
         const fresh = if several || !breaksLines(words) { "" + words } else { oneLine(words) }
         const part = self.chosen()
         self.hand.pen.draft = ""
+        self.hand.pen.passes = false
         if fresh == "" && part.Start == part.End return true
         self.change(part.Start, part.End, fresh, !breaksLines(words))
         true
@@ -393,7 +402,15 @@ methods Session<S> {
         .Some("" + self.screen.shown[node].name if named else "" + self.screen.shown[node].text)
     }
 
-    fn focus(&self, element i32, byKey bool) void {
+    fn focus(&self, wanted i32, byKey bool) void {
+        var element = wanted
+        const row = self.nodeOf(wanted) else { missing() }
+        if row != missing() && rolled(self.screen.shown[row].role) {
+            const list = self.screen.shown[row].parent
+            const number = self.screen.shown[row].row
+            self.chooseRow(list, number)
+            element = self.screen.shown[list].element
+        }
         const same = self.hand.focus == element
         self.hand.focus = element
         self.hand.ring = byKey && element != 0
@@ -408,6 +425,7 @@ methods Session<S> {
         if !writable(self.screen.shown[node].role) return
         self.hand.pen.field = element
         self.hand.pen.known = "" + self.screen.shown[node].value
+        self.hand.pen.passes = byKey
         self.hand.pen.past = array.New<swap>()
         self.hand.pen.future = array.New<swap>()
         const size = text.ByteLen(self.screen.shown[node].value)
@@ -430,7 +448,7 @@ methods Session<S> {
             // What is under a dialog is out of reach.
             if place.Element == 0 && place.Covers && from.IsNone() { order.Clear() }
             const node = self.nodeOf(place.Element) else { missing() }
-            if place.Active && node != missing() && !self.screen.shown[node].apart {
+            if place.Active && !place.grips && node != missing() && !self.screen.shown[node].apart {
                 if !self.hiddenAt(node) { order.Push(place.Element) }
             }
         }
@@ -637,12 +655,15 @@ methods Session<S> {
         const now = self.written() else { return false }
         const at = self.fieldPlace(frame) else { return false }
         const several = self.WritesLines()
+        const node = self.nodeOf(self.hand.pen.field) else { return false }
+        const program = self.screen.shown[node].role == .Code
         self.agree()
         // While an input method writes, the keys are its own.
         if self.hand.pen.draft != "" return true
         // The letters that somebody writes come as a text, and are no shortcuts.
         const held = chord.control || chord.alt || chord.meta
         if !held && unicode.At(chord.name, 0).Width == text.ByteLen(chord.name) return true
+        if program && self.codeKey(now, chord) return true
         const main = (chord.control || chord.meta) && !chord.alt
         const size = text.ByteLen(now)
         const name = "" + chord.name
@@ -672,7 +693,9 @@ methods Session<S> {
             }
             var from = part.Start
             var to = part.End
-            if name == "Backspace" { from = if chord.meta { 0 } else { wordStart(now, from) } } else {
+            if name == "Backspace" {
+                from = if chord.meta { 0 } else { wordStart(now, from) }
+            } else {
                 to = if words { wordEnd(now, to) } else { nextLetter(now, to) }
             }
             if from < to { self.change(from, to, "", !words) }
@@ -728,7 +751,8 @@ methods Session<S> {
             return
         }
         if words {
-            const next = if back { wordStart(sheet.value, caret) } else { wordEnd(sheet.value, caret) }
+            const start = wordStart(sheet.value, caret)
+            const next = if back { start } else { wordEnd(sheet.value, caret) }
             self.go(next, false, extend)
             return
         }
@@ -891,6 +915,11 @@ methods Session<S> {
             if y < sunk { sunk = y }
             const all = sheet.tall * countOf(len(sheet.lines))
             sunk = larger(0.0, smaller(sunk, all - room.height))
+            if self.screen.shown[node].role == .Code {
+                // Some letters stay in sight before the caret and after it.
+                if x - slid > room.width - 24.0 { slid = x - room.width + 24.0 }
+                if x - slid < 24.0 { slid = larger(0.0, x - 24.0) }
+            }
         }
         self.screen.shown[node].slid = slid
         self.screen.shown[node].sunk = sunk
@@ -901,7 +930,7 @@ methods Session<S> {
     fn penScroll(&self, frame Frame, pixels f32) bool {
         const at = frame.placeAt(self.hand.x, self.hand.y) else { return false }
         const node = self.nodeOf(frame.Places[at].Element) else { return false }
-        if self.screen.shown[node].role != .Writing return false
+        if !severalLines(self.screen.shown[node].role) return false
         const sheet = self.sheetAt(frame, at)
         const room = roomOfField(self.screen.shown[node], areaOf(frame.Places[at]))
         const most = larger(0.0, sheet.tall * countOf(len(sheet.lines)) - room.height)
@@ -921,16 +950,24 @@ fn areaOf(place Place) area {
 }
 
 fn writable(role role) bool {
-    role == .Field || role == .Writing
+    role == .Field || severalLines(role)
+}
+
+fn severalLines(role role) bool {
+    role == .Writing || role == .Code
 }
 
 // The part of a field where its text is.
 fn roomOfField(item node, where area) area {
     var room = inner(where, 14.4, 14.4)
     room.height = where.height - 3.0
-    if item.role == .Writing {
+    if severalLines(item.role) {
         room.y = where.y + 11.2
         room.height = where.height - 3.0 - 22.4
+    }
+    if item.role == .Code {
+        room.x = where.x + gutter()
+        room.width = where.width - gutter() - 6.0
     }
     room
 }
@@ -941,6 +978,7 @@ fn fieldSheet(item node, value String, where area, measure fn(String, TextStyle)
     const tall = lineHeight(item, style)
     var room = roomOfField(item, where)
     if item.role == .Writing return newSheet(value, style, tall, room, true, measure)
+    if item.role == .Code return codeSheet(value, style, tall, room)
     room.y += (room.height - tall) / 2.0
     const width = room.width
     // One line has no end, so nothing goes on under it.

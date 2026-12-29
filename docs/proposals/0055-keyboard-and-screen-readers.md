@@ -52,7 +52,7 @@ to them. `mirror` in `web/window.mjs` makes the elements over a canvas.
 ## Tests
 
 `tests/cases/accept/ui-keys.fn` uses every component with keys, without a window, natively and in
-JavaScript. `providers.window.page-access-keys` does 56 steps with the keyboard in a browser, as HTML and
+JavaScript. `providers.window.page-access-use` does 91 steps with the keyboard in a browser, as HTML and
 on a canvas, and compares the trees that the browser gives to a screen reader. `providers.window.reader`
 uses the window from another program: through AT-SPI, UI Automation and AXUIElement.
 

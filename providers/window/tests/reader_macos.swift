@@ -98,6 +98,31 @@ wait("the word is chosen") { value(field, kAXSelectedTextAttribute) as? String =
 // What comes and goes, and where the keyboard is.
 press("Sales", "AXRadioButton")
 did("page 1")
+
+// A list, a table and a tree tell where a row is among all, and only those in sight are there.
+press("Files", "AXRadioButton")
+did("page 2")
+guard let letters = find("Letters", "AXList") else { fail("the list is a list") }
+if children(letters).count >= 20 { fail("only the lines in sight are there, and not \(children(letters).count)") }
+press("Letter 2")
+did("letter 2")
+if !has(find("Letter 2"), kAXSelectedAttribute) { fail("the line is chosen") }
+guard let flights = find("Flights", "AXTable") else { fail("the table is a table") }
+let size = [kAXRowCountAttribute, kAXColumnCountAttribute].map { value(flights, $0) as? Int ?? -1 }
+if size != [1001, 2] { fail("the table counts all its rows, and says \(size)") }
+let place = [1, 3].map { NSNumber(value: $0) } as CFArray
+var cell: AnyObject?
+AXUIElementCopyParameterizedAttributeValue(
+    flights, kAXCellForColumnAndRowParameterizedAttribute as CFString, place, &cell)
+if cell.map({ name($0 as! AXUIElement) }) != "A2" { fail("a cell is at its place") }
+let heads = value(flights, kAXColumnHeaderUIElementsAttribute) as? [AXUIElement] ?? []
+if heads.map(name) != ["City", "Gate"] { fail("the columns have their heads, and not \(heads.map(name))") }
+guard let source = find("Source", "AXRow") else { fail("the branch is a row of the outline") }
+if has(source, kAXDisclosingAttribute) { fail("the branch is closed") }
+press("Source", "AXRow")
+did("source")
+wait("the branch opens") { find("Source one", "AXRow") }
+if !has(find("Source", "AXRow"), kAXDisclosingAttribute) { fail("the branch says that it is open") }
 press("More", "AXPopUpButton")
 wait("the menu opens") { find("Paste") }
 wait("the menu has the keyboard") { has(find("Copy"), kAXFocusedAttribute) ? true : nil }

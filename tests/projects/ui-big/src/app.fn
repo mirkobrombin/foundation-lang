@@ -1,0 +1,159 @@
+package ui.big.example
+
+import foundation.ui
+import std.array
+import std.format
+
+// The components for a lot of content: a list and a table with a hundred thousand rows, a tree, a
+// board with things to drag, a chart and a field for a program.
+struct app {
+    file usize
+    flight usize
+    sorted usize
+    down bool
+    folders array.Array<folder>
+    board array.Array<job>
+    month usize
+    program String
+    did String
+}
+
+struct folder {
+    name String
+    deep i32
+    under i32
+    open bool
+}
+
+struct job {
+    name String
+    done bool
+}
+
+fn newApp() app {
+    var folders = array.New<folder>()
+    for name in ["Source", "Pictures", "Music"] {
+        folders.Push(folder { name = "" + name deep = 0 under = 3 open = name == "Source" })
+        for part in ["one", "two", "three"] {
+            folders.Push(folder { name = name + " " + part deep = 1 under = 0 open = false })
+        }
+    }
+    var board = array.New<job>()
+    for name in ["Paint", "Print", "Send"] { board.Push(job { name = "" + name done = false }) }
+    app {
+        file = 2
+        flight = 1
+        sorted = 0
+        down = false
+        folders = folders
+        board = board
+        month = 2
+        program = "// Says hello.\nfn main() i32 {\n    const many = 3\n    for turn in 0..many {\n" +
+            "        print(\"hello\")\n    }\n    0\n}\n"
+        did = "nothing"
+    }
+}
+
+// The city of a flight, as far away as its number.
+fn city(row usize) String {
+    const names = ["Rome", "Oslo", "Lima", "Cairo", "Quito", "Paris", "Osaka"]
+    names[row * 31 % 7] + " " + format.Usize(row)
+}
+
+fn draw(&state app, &screen ui.Screen) void {
+    screen.Grid(2)
+    screen.Column()
+    const files = screen.List("Files", 100000, 6)
+    for row in files.First..files.Last {
+        screen.Chosen(row == state.file)
+        if screen.Item("Letter " + format.Usize(row), format.Usize(row * 7 % 900) + " kB") {
+            state.file = row
+            state.did = "file " + format.Usize(row)
+        }
+    }
+    screen.End()
+    const flights = screen.LongTable("Flights", [3, 1, 1], 100000, 6)
+    screen.TableRow()
+    var column usize = 0
+    for name in ["City", "Gate", "Seats"] {
+        if screen.Head(name, state.sorted == column) {
+            state.down = state.sorted == column && !state.down
+            state.sorted = column
+            state.did = "sorted by " + name
+        }
+        column += 1
+    }
+    screen.End()
+    for line in flights.First..flights.Last {
+        const row usize = if state.down { 99999 - line } else { line }
+        if screen.TableChoice(row == state.flight) {
+            state.flight = row
+            state.did = "flight " + format.Usize(row)
+        }
+        screen.Cell(city(row))
+        screen.Cell("A" + format.Usize(row % 40))
+        screen.Cell(format.Usize(row * 13 % 200))
+        screen.End()
+    }
+    screen.End()
+    drawTree(&state, &screen)
+    screen.End()
+    screen.Column()
+    discard screen.Code("Program", 9, "fn const var for in return", &state.program)
+    if screen.Curve("Visits", ["Jan", "Feb", "Mar", "Apr", "May"], [12, 40, 25, 61, 48],
+        &state.month) {
+        state.did = "month " + format.Usize(state.month)
+    }
+    screen.Row()
+    drawBoard(&state, &screen, "To do", false)
+    drawBoard(&state, &screen, "Done", true)
+    screen.End()
+    screen.Status(state.did)
+    screen.End()
+    screen.End()
+}
+
+fn drawTree(&state app, &screen ui.Screen) void {
+    var shown = array.New<usize>()
+    var index usize = 0
+    while index < len(state.folders) {
+        shown.Push(index)
+        const under = usize.From(state.folders[index].under) else { 0 }
+        index += 1 if state.folders[index].open else under + 1
+    }
+    const lines = screen.Tree("Folders", len(shown), 5)
+    for line in lines.First..lines.Last {
+        const at = shown[line]
+        const branch ui.Branch = if state.folders[at].under == 0 {.Leaf } else {
+            if state.folders[at].open {.Open } else {.Closed }
+        }
+        if screen.TreeItem(state.folders[at].name, state.folders[at].deep, branch) {
+            if state.folders[at].under != 0 { state.folders[at].open = !state.folders[at].open }
+            state.did = "folder " + state.folders[at].name
+        }
+    }
+    screen.End()
+}
+
+fn drawBoard(&state app, &screen ui.Screen, title String, done bool) void {
+    const dropped = screen.Drop(title)
+    if dropped.IsSome() {
+        const name = dropped else { "" }
+        var index usize = 0
+        while index < len(state.board) {
+            if state.board[index].name == name { state.board[index].done = done }
+            index += 1
+        }
+        state.did = name + " to " + title
+    }
+    screen.Card(title)
+    screen.Title(title)
+    for item in state.board {
+        if item.done == done {
+            screen.Drag(item.name)
+            screen.Key(item.name)
+            if screen.Button(item.name) { state.did = "pressed " + item.name }
+        }
+    }
+    screen.End()
+}

@@ -226,8 +226,19 @@ methods Session<S> {
                 discard first.aim(sizeIf(over, 1.0, 0.0), 200, .Ease)
                 discard second.aim(on, 200, .Ease)
             }
+            Dot: {
+                discard first.aim(sizeIf(over, 1.0, 0.0), 200, .Ease)
+                discard second.aim(on, 200, .Ease)
+            }
             Day: { first = rest(sizeIf(over, 1.0, 0.0)) }
             Item: { first = rest(sizeIf(over || focused, 1.0, 0.0)) }
+            LongItem: { first = rest(sizeIf(over || self.onRow(at), 1.0, 0.0)) }
+            LongRow: { first = rest(sizeIf(over || self.onRow(at), 1.0, 0.0)) }
+            List: { discard first.aim(sizeIf(self.hand.grip == element, 1.0, 0.0), 160, .Ease) }
+            Tree: { discard first.aim(sizeIf(self.hand.grip == element, 1.0, 0.0), 160, .Ease) }
+            LongTable: {
+                discard first.aim(sizeIf(self.hand.grip == element, 1.0, 0.0), 160, .Ease)
+            }
             MenuItem: { first = rest(sizeIf(over || focused, 1.0, 0.0)) }
             _: {}
         }
@@ -239,6 +250,13 @@ methods Session<S> {
         self.screen.shown[at].one = first
         self.screen.shown[at].two = second
         moving
+    }
+
+    // Whether the keyboard is on a row of a list.
+    fn onRow(self, at usize) bool {
+        const list = self.screen.shown[at].parent
+        self.screen.shown[at].now && self.hand.ring &&
+            self.screen.shown[list].element == self.hand.focus
     }
 
     // Moves everything on. Returns true when the screen is different.

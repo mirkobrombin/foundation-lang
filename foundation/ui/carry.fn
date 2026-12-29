@@ -1,0 +1,253 @@
+package foundation.ui
+
+import foundation.browser
+import std.array
+
+// Dragging: a component that somebody can take, and one where it can be dropped. The keyboard does
+// the same with Alt and the arrows up and down.
+
+// How far a pointer goes before it takes something, and how long a finger rests on it first.
+fn takesAfter() f32 {
+    6.0
+}
+
+fn restsFor() i32 {
+    350
+}
+
+methods Screen {
+    // Makes the next component one that somebody can drag. The value goes to where it is dropped.
+    fn Drag(&self, value String) void {
+        if value == "" { panic("what somebody drags needs a value") }
+        self.carries = "" + value
+    }
+
+    // Makes the next component a place where somebody can drop things. Returns the value of what
+    // was just dropped there.
+    fn Drop(&self, name String) Option<String> {
+        if name == "" { panic("a place where things are dropped needs a name") }
+        self.accepts = "" + name
+        if self.event.kind != .Drop || self.event.name != name return .None
+        .Some("" + self.event.value)
+    }
+}
+
+methods Session<S> {
+    // Drags the component with this label or name to a place that Drop has given a name to. Returns
+    // false when one of them is not there.
+    fn DropOn(&self, label String, name String) bool {
+        const element = self.find(label) else { return false }
+        const node = self.nodeOf(element) else { return false }
+        const from = self.carrier(node) else { return false }
+        var at usize = 0
+        while at < len(self.screen.shown) {
+            if self.screen.shown[at].accepts == name && !self.hiddenAt(at) {
+                self.dropOn(from, at)
+                return true
+            }
+            at += 1
+        }
+        false
+    }
+
+    // The component that somebody drags with this one: itself, or the first around it.
+    fn carrier(self, node usize) Option<usize> {
+        var at = node
+        while at != missing() {
+            if self.screen.shown[at].carries != "" return .Some(at)
+            at = self.screen.shown[at].parent
+        }
+        .None
+    }
+
+    fn accepter(self, node usize) Option<usize> {
+        var at = node
+        while at != missing() {
+            if self.screen.shown[at].accepts != "" return .Some(at)
+            at = self.screen.shown[at].parent
+        }
+        .None
+    }
+
+    fn dropOn(&self, from usize, target usize) void {
+        const value = "" + self.screen.shown[from].carries
+        const what = event {
+            kind = .Drop
+            element = self.screen.shown[target].element
+            value = "" + value
+            name = "" + self.screen.shown[target].accepts
+        }
+        self.update($what)
+    }
+
+    // Starts to drag what is pressed, when it is something that somebody can take.
+    fn take(&self) bool {
+        const node = self.nodeOf(self.hand.pressed) else { return false }
+        const from = self.carrier(node) else { return false }
+        self.hand.carried = self.screen.shown[from].element
+        self.hand.pressed = 0
+        self.settle(false)
+        true
+    }
+
+    // What somebody drags is over another place.
+    fn carryTo(&self, frame Frame, x f32, y f32) bool {
+        self.hand.x = x
+        self.hand.y = y
+        self.hand.target = 0
+        var at = len(frame.Places)
+        while at > 0 && self.hand.target == 0 {
+            at -= 1
+            if frame.Places[at].has(x, y) {
+                const node = self.nodeOf(frame.Places[at].Element) else { missing() }
+                const target = if node == missing() { missing() } else { self.targetFrom(node) }
+                if target != missing() { self.hand.target = self.screen.shown[target].element }
+                if frame.Places[at].Covers { at = 0 }
+            }
+        }
+        // Near the end of a list, its rows come by.
+        self.hand.edge = 0.0
+        const list = self.listAt(frame, x, y) else { return true }
+        self.hand.rolls = list
+        for place in frame.Places {
+            if place.Element == self.hand.rolls && !place.grips {
+                if y < place.Y + 48.0 { self.hand.edge = 0.0 - 0.4 }
+                if y > place.Y + place.Height - 48.0 { self.hand.edge = 0.4 }
+            }
+        }
+        true
+    }
+
+    fn targetFrom(self, node usize) usize {
+        const found = self.accepter(node) else { return missing() }
+        if self.screen.shown[found].element == self.hand.carried { missing() } else { found }
+    }
+
+    // Lets go of what somebody drags. Outside of every place for it, nothing happens.
+    fn letGo(&self, drops bool) void {
+        const from = self.nodeOf(self.hand.carried) else { missing() }
+        const target = self.nodeOf(self.hand.target) else { missing() }
+        self.hand.carried = 0
+        self.hand.target = 0
+        self.hand.edge = 0.0
+        if !drops || from == missing() || target == missing() return
+        const value = "" + self.screen.shown[from].carries
+        self.dropOn(from, target)
+        self.followCarried(value, self.hand.ring)
+    }
+
+    // Alt with an arrow up or down moves what has the focus to the place before or after its own,
+    // and the focus goes with it.
+    fn carryKey(&self, chord chord) bool {
+        const back = chord.name == "ArrowUp"
+        if !chord.alt || chord.control || chord.meta || chord.shift return false
+        if !back && chord.name != "ArrowDown" return false
+        const focused = self.nodeOf(self.hand.focus) else { return false }
+        var node = focused
+        if rolls(self.screen.shown[node].role) {
+            const row = self.rowNode(node) else { return false }
+            node = row
+        }
+        const from = self.carrier(node) else { return false }
+        const home = self.accepter(from) else { missing() }
+        var before = missing()
+        var after = missing()
+        var at usize = 0
+        while at < len(self.screen.shown) {
+            if self.screen.shown[at].accepts != "" && at != home && !self.hiddenAt(at) {
+                if home != missing() && at < home { before = at } else {
+                    if after == missing() { after = at }
+                }
+            }
+            at += 1
+        }
+        const target = if back { before } else { after }
+        if target == missing() return true
+        const value = "" + self.screen.shown[from].carries
+        self.dropOn(from, target)
+        self.followCarried(value, true)
+        true
+    }
+
+    // The focus goes with what was dropped, which can be another component now.
+    fn followCarried(&self, value String, ring bool) void {
+        var at usize = 0
+        while at < len(self.screen.shown) {
+            if self.screen.shown[at].carries == value && !self.hiddenAt(at) {
+                const list = self.listOf(at) else { missing() }
+                if list != missing() {
+                    const row = self.screen.shown[at].row
+                    const element = self.screen.shown[list].element
+                    self.focus(element, ring)
+                    self.goToRow(element, row)
+                    return
+                }
+                const element = self.screen.shown[at].element
+                self.focus(element, ring)
+                self.hand.seeks = true
+                if self.page >= 0 { browser.PageFocus(self.page, element) }
+                return
+            }
+            at += 1
+        }
+    }
+}
+
+// Shows what somebody drags at the pointer, over everything else.
+fn paintCarried(
+    &out painter,
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    dx f32,
+    dy f32,
+    measure fn(String, TextStyle) f32
+) void {
+    move(nodes, &areas, at, dx, dy)
+    const first = len(out.shapes)
+    const places = len(out.places)
+    const look = out.look
+    var back = plainBox(areas[at], look.Surface)
+    if rolled(nodes[at].role) { back.Color = mixColor(look.Surface, look.Accent, 24) }
+    if nodes[at].role != .Button { out.box(back) }
+    paintNode(&out, nodes, areas, at, look.Text, 0, measure)
+    var index = first
+    while index < len(out.shapes) {
+        out.shapes[index] = fadedShape(out.shapes[index], 80)
+        index += 1
+    }
+    // The pointer finds what is under it.
+    out.places.Truncate(places)
+}
+
+fn fadedShape(shape Shape, share i32) Shape {
+    match shape {
+        Box(box): {
+            var other = box
+            other.Color = faded(box.Color, share)
+            other.Fold = faded(box.Fold, share)
+            other.Sheen = faded(box.Sheen, share)
+            Shape.Box(other)
+        }
+        Quad(quad): {
+            var other = quad
+            other.Color = faded(quad.Color, share)
+            Shape.Quad(other)
+        }
+        Words(words): Shape.Words(Words {
+            X = words.X
+            Y = words.Y
+            Width = words.Width
+            Height = words.Height
+            Text = "" + words.Text
+            Style = words.Style
+            Color = faded(words.Color, share)
+            Lean = words.Lean
+            Shift = words.Shift
+            Clip = words.Clip
+            RightToLeft = words.RightToLeft
+        })
+        Clip(area): Shape.Clip(area)
+        Unclip: Shape.Unclip
+    }
+}

@@ -90,6 +90,62 @@ fn cssControl(paint Paint, look Look) String {
     style
 }
 
+// The rows of a list that are drawn, and how many are before and after them.
+fn cssLong(item node) String {
+    var style = "--rows:" + format.I32(item.high) + ";--from:" + format.I32(item.from) +
+        ";--rest:" + format.I32(item.low - item.to)
+    if item.role == .LongTable {
+        style += ";--shares:"
+        var first = true
+        for share in shares(item.value) {
+            if !first { style += " " }
+            style += "minmax(0," + format.I32(share) + "fr)"
+            first = false
+        }
+    }
+    style
+}
+
+// The shape of the line through the points of a chart, and of the area under it.
+fn cssCurve(nodes [node], first usize, many usize) String {
+    if many == 0 return ""
+    var over = ""
+    var under = ""
+    var area = ""
+    var index usize = 0
+    while index <= many + 1 {
+        // The line goes on to the two sides from the first point and from the last one.
+        var point usize = 0
+        var place usize = 0
+        if index > many {
+            point = many - 1
+            place = 10000
+        } else {
+            if index != 0 {
+                point = index - 1
+                place = (point * 2 + 1) * 5000 / many
+            }
+        }
+        const x = format.Usize(place / 100) + "." + twoDigits(place % 100) + "% "
+        const share = nodes[first + point].share
+        const y = format.I32((1000 - share) / 10) + "." + format.I32((1000 - share) % 10) + "%"
+        if index != 0 {
+            over += ","
+            area += ","
+            under = "," + under
+        }
+        area += x + y
+        over += x + "calc(" + y + " - 1.5px)"
+        under = x + "calc(" + y + " + 1.5px)" + under
+        index += 1
+    }
+    "--area:" + area + ",100% 100%,0 100%;--stroke:" + over + "," + under
+}
+
+fn twoDigits(value usize) String {
+    ("0" if value < 10 else "") + format.Usize(value)
+}
+
 // The style attribute of a component, with its values as variables.
 fn styleOf(item node, look Look) String {
     match item.role {
@@ -106,6 +162,15 @@ fn styleOf(item node, look Look) String {
         Grid: "--columns:" + format.I32(item.low)
         Progress: "--share:" + format.I32(item.share)
         Bar: "--share:" + format.I32(item.share)
+        Curve: "" + item.value
+        Dot: "--share:" + format.I32(item.share)
+        CodeBox: "--lines:" + format.I32(item.low) + ";--word:" + cssColor(item.paint.Fill) +
+            ";--quote:" + cssColor(item.paint.Edge) +
+            ";--number:" + cssColor(item.paint.Ink) + ";--comment:" + cssColor(Rgb(item.paint.Deep))
+        List: cssLong(item)
+        Tree: cssLong(item)
+        LongTable: cssLong(item)
+        LongItem: if nodesUnder(item) { "--deep:" + format.I32(item.low) } else { text.Copy("") }
         Day: if item.low == 0 { text.Copy("") } else { "grid-column:" + format.I32(item.low) }
         _: text.Copy("")
     }

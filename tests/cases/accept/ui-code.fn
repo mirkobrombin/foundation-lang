@@ -1,0 +1,88 @@
+import foundation.ui
+import std.format
+import std.text
+
+// A field for a program, with its colors and its keys, and a chart with a line.
+struct Editor {
+    program String
+    month usize = 1
+}
+
+fn draw(&state Editor, &screen ui.Screen) void {
+    discard screen.Code("Program", 6, "fn return if", &state.program)
+    discard screen.Curve("Visits", ["Jan", "Feb", "Mar"], [10, 40, 20], &state.month)
+}
+
+fn measure(value String, style ui.TextStyle) f32 {
+    const wide = i32.From(text.ByteLen(value)) else { 0 }
+    const letters = f32.From(wide) else { 0.0 }
+    letters * style.Size / 2.0
+}
+
+fn frameOf(session ui.Session<Editor>) ui.Frame {
+    session.Arrange(400.0, 600.0, measure)
+}
+
+fn press(&session ui.Session<Editor>, key String) void {
+    discard session.KeyDown(frameOf(session), key)
+    discard session.KeyUp(key)
+    discard session.Follow(frameOf(session))
+}
+
+fn say(session ui.Session<Editor>, what String) void {
+    const caret = format.U64(session.CaretOffset()) + " " + format.U64(session.AnchorOffset())
+    print("--- " + what + " (" + caret + ")")
+    print(session.State.program)
+}
+
+fn color(value ui.Color) String {
+    format.U8(value.Red) + " " + format.U8(value.Green) + " " + format.U8(value.Blue)
+}
+
+fn main() i32 {
+    var session = ui.NewSession<Editor>(Editor { program = "" }, false, draw)
+    press(&session, "Tab")
+    press(&session, "Tab")
+    const next = session.Focused() else { "" }
+    print("Tab goes past it: " + next)
+    press(&session, "Shift+Tab")
+    discard session.Write("fn main() {")
+    press(&session, "Enter")
+    discard session.Write("return 12 // the \"end\"")
+    press(&session, "Enter")
+    press(&session, "Shift+Tab")
+    discard session.Write("}")
+    say(session, "written")
+    press(&session, "Control+a")
+    press(&session, "Tab")
+    say(session, "in")
+    press(&session, "Shift+Tab")
+    say(session, "out")
+    press(&session, "Control+z")
+    say(session, "undone")
+    press(&session, "Control+z")
+    press(&session, "Control+Home")
+    press(&session, "Tab")
+    say(session, "a tab")
+    press(&session, "Escape")
+    press(&session, "Tab")
+    const after = session.Focused() else { "" }
+    print("Escape and Tab: " + after)
+    press(&session, "ArrowRight")
+    print("chosen " + format.Usize(session.State.month))
+    for shape in frameOf(session).Shapes {
+        match shape {
+            Words(words): print(words.Text + " | " + color(words.Color))
+            _: {}
+        }
+    }
+    session.State.program = "/* two\nlines */ if 0.5 `a\nb` 'c\nif_ iffy if"
+    session.Elapse("")
+    for shape in frameOf(session).Shapes {
+        match shape {
+            Words(words): print(words.Text + " | " + color(words.Color))
+            _: {}
+        }
+    }
+    0
+}

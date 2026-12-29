@@ -165,10 +165,12 @@ static const char* role_of(const reads_node* node) {
         [READS_TABS] = "AXTabGroup",      [READS_TAB] = "AXRadioButton",
         [READS_PAGE] = "AXGroup",         [READS_MENU] = "AXMenu",
         [READS_COMMAND] = "AXMenuItem",   [READS_DIALOG] = "AXGroup",
-        [READS_PROGRESS] = "AXProgressIndicator", [READS_TABLE] = "AXGroup",
-        [READS_ROW] = "AXGroup",          [READS_HEAD] = "AXGroup",
-        [READS_CELL] = "AXStaticText",    [READS_ITEM] = "AXButton",
-        [READS_TOGGLE] = "AXCheckBox",
+        [READS_PROGRESS] = "AXProgressIndicator", [READS_TABLE] = "AXTable",
+        [READS_ROW] = "AXRow",            [READS_HEAD] = "AXCell",
+        [READS_CELL] = "AXCell",          [READS_ITEM] = "AXButton",
+        [READS_TOGGLE] = "AXCheckBox",    [READS_LIST] = "AXList",
+        [READS_LIST_ITEM] = "AXStaticText", [READS_TREE] = "AXOutline",
+        [READS_TREE_ITEM] = "AXRow",
     };
     return roles[node->reads];
 }
@@ -185,13 +187,18 @@ static const char* part_of(const reads_node* node) {
         return "AXApplicationDialog";
     case READS_STATUS:
         return "AXApplicationStatus";
+    case READS_ROW:
+        return "AXTableRow";
+    case READS_TREE_ITEM:
+        return "AXOutlineRow";
     default:
         return NULL;
     }
 }
 
 static bool is_text(const reads_node* node) {
-    return node->reads == READS_TEXT || node->reads == READS_STATUS || node->reads == READS_CELL;
+    return node->reads == READS_TEXT || node->reads == READS_STATUS || node->reads == READS_CELL ||
+           node->reads == READS_LIST_ITEM;
 }
 
 static bool has_state(const reads_node* node) {
@@ -237,6 +244,13 @@ static id element_value(id self, selector name) {
         return NULL;
     if (reads_writes(node->reads))
         return words(node->value);
+    if (node->reads == READS_LIST_ITEM && node->value[0] != 0) {
+        char* both = NULL;
+        SDL_asprintf(&both, "%s, %s", node->name, node->value);
+        const id value = words(both == NULL ? node->name : both);
+        SDL_free(both);
+        return value;
+    }
     if (is_text(node))
         return words(node->name);
     if (has_state(node))
@@ -316,7 +330,60 @@ static void element_focus(id self, selector name, boolean on) {
 
 static boolean element_expanded(id self, selector name) {
     NODE;
-    return node != NULL && node->reads == READS_MENU_BUTTON && (node->flags & READS_ON) != 0;
+    return node != NULL && reads_opens(node) && (node->flags & READS_ON) != 0;
+}
+
+static boolean element_chosen_line(id self, selector name) {
+    NODE;
+    return node != NULL && reads_line(node) && reads_chosen(node);
+}
+
+/* A line of a tree is at least at the first level, and that is 0 here. */
+static long element_level(id self, selector name) {
+    NODE;
+    return node == NULL || node->reads != READS_TREE_ITEM ? 0 : node->low - 1;
+}
+
+/* The place among all the lines, also those that are not drawn. */
+static long element_index(id self, selector name) {
+    NODE;
+    if (node == NULL)
+        return 0;
+    if (node->reads == READS_ROW)
+        return reads_spot_of(&window->now, node).row;
+    return node->at > 0 ? node->at - 1 : 0;
+}
+
+static long table_size(id self, bool rows) {
+    reader* window = NULL;
+    const reads_node* node = node_of(self, &window);
+    int32_t down = 0, across = 0;
+    if (node == NULL)
+        return 0;
+    if (node->reads != READS_TABLE)
+        return rows ? node->of : 1;
+    reads_size(&window->now, node, &down, &across);
+    return rows ? down : across;
+}
+
+static long element_rows_count(id self, selector name) {
+    (void)name;
+    return table_size(self, true);
+}
+
+static long element_columns_count(id self, selector name) {
+    (void)name;
+    return table_size(self, false);
+}
+
+static span element_row_part(id self, selector name) {
+    NODE;
+    return (span){node == NULL ? 0 : (unsigned long)reads_spot_of(&window->now, node).row, 1};
+}
+
+static span element_column_part(id self, selector name) {
+    NODE;
+    return (span){node == NULL ? 0 : (unsigned long)reads_spot_of(&window->now, node).column, 1};
 }
 
 static boolean element_modal(id self, selector name) {
@@ -352,6 +419,60 @@ static id children_of(reader* window, int32_t number) {
 static id element_children(id self, selector name) {
     NODE;
     return node == NULL ? list_new() : children_of(window, node->element);
+}
+
+/* The lines of a table or a tree that are drawn, or only those that are chosen. */
+static id lines_of(id self, bool chosen) {
+    reader* window = NULL;
+    const reads_node* node = node_of(self, &window);
+    id list = list_new();
+    for (size_t at = 0; node != NULL && at < window->now.count; at++) {
+        const reads_node* one = &window->now.nodes[at];
+        const bool line = one->reads == READS_ROW || one->reads == READS_TREE_ITEM ||
+                          one->reads == READS_LIST_ITEM;
+        if (one->parent != node->element || !line ||
+            (chosen && !(reads_line(one) && reads_chosen(one))))
+            continue;
+        const id object = object_of(window, one->element);
+        if (object != NULL)
+            list_add(list, object);
+    }
+    return list;
+}
+
+static id element_rows(id self, selector name) {
+    (void)name;
+    return lines_of(self, false);
+}
+
+static id element_chosen_rows(id self, selector name) {
+    (void)name;
+    return lines_of(self, true);
+}
+
+static id element_heads(id self, selector name) {
+    NODE;
+    const reads_spot spot = {0};
+    const reads_spot at = node == NULL ? spot : reads_spot_of(&window->now, node);
+    const reads_node* head =
+        at.table == NULL || at.row == 0 ? NULL : reads_in(&window->now, at.table, 0, at.column);
+    id list = list_new();
+    if (node != NULL && node->reads == READS_TABLE) {
+        const reads_node* row = reads_in(&window->now, node, 0, -1);
+        return row == NULL ? list : children_of(window, row->element);
+    }
+    const id object = head == NULL ? NULL : object_of(window, head->element);
+    if (object != NULL)
+        list_add(list, object);
+    return list;
+}
+
+static id element_cell(id self, selector name, long column, long row) {
+    NODE;
+    const reads_node* cell = node == NULL || node->reads != READS_TABLE || column < 0
+                                 ? NULL
+                                 : reads_in(&window->now, node, (int32_t)row, (int32_t)column);
+    return cell == NULL ? NULL : object_of(window, cell->element);
 }
 
 static id element_parent(id self, selector name) {
@@ -492,14 +613,31 @@ static boolean element_allows(id self, selector name, selector wanted) {
         {"accessibilityMinValue", 5},
         {"accessibilityMaxValue", 5},
         {"isAccessibilityExpanded", 6},
+        {"isAccessibilityDisclosed", 6},
+        {"accessibilityDisclosureLevel", 7},
+        {"accessibilityIndex", 8},
+        {"isAccessibilitySelected", 9},
+        {"accessibilityRows", 10},
+        {"accessibilityVisibleRows", 10},
+        {"accessibilitySelectedRows", 10},
+        {"accessibilityRowCount", 10},
+        {"accessibilityColumnCount", 10},
+        {"accessibilityCellForColumn:row:", 11},
+        {"accessibilityColumnHeaderUIElements", 12},
+        {"accessibilityRowIndexRange", 13},
+        {"accessibilityColumnIndexRange", 13},
     };
     NODE;
     if (node == NULL)
         return false;
     const bool writes = reads_writes(node->reads), slides = node->reads == READS_SLIDER;
+    const bool cell = node->reads == READS_CELL || node->reads == READS_HEAD;
     const bool can[] = {reads_can_press(node), slides, slides || writes,
                         (node->flags & READS_ACTIVE) != 0, writes, has_number(node),
-                        node->reads == READS_MENU_BUTTON};
+                        reads_opens(node), node->reads == READS_TREE_ITEM,
+                        node->reads == READS_TREE_ITEM || node->reads == READS_ROW,
+                        reads_line(node), reads_lines(node), node->reads == READS_TABLE,
+                        node->reads == READS_TABLE || cell, cell};
     for (size_t at = 0; at < SDL_arraysize(methods); at++)
         if (wanted == NAMED(methods[at].name))
             return can[methods[at].kind];
@@ -598,6 +736,19 @@ static void element_class(void) {
         {"setAccessibilityFocused:", (method)element_focus, "v@:c"},
         {"isAccessibilityExpanded", (method)element_expanded, "c@:"},
         {"isAccessibilityModal", (method)element_modal, "c@:"},
+        {"isAccessibilityDisclosed", (method)element_expanded, "c@:"},
+        {"accessibilityDisclosureLevel", (method)element_level, "q@:"},
+        {"accessibilityIndex", (method)element_index, "q@:"},
+        {"isAccessibilitySelected", (method)element_chosen_line, "c@:"},
+        {"accessibilityRows", (method)element_rows, "@@:"},
+        {"accessibilityVisibleRows", (method)element_rows, "@@:"},
+        {"accessibilitySelectedRows", (method)element_chosen_rows, "@@:"},
+        {"accessibilityRowCount", (method)element_rows_count, "q@:"},
+        {"accessibilityColumnCount", (method)element_columns_count, "q@:"},
+        {"accessibilityCellForColumn:row:", (method)element_cell, "@@:qq"},
+        {"accessibilityColumnHeaderUIElements", (method)element_heads, "@@:"},
+        {"accessibilityRowIndexRange", (method)element_row_part, RANGE "@:"},
+        {"accessibilityColumnIndexRange", (method)element_column_part, RANGE "@:"},
         {"accessibilityFrame", (method)element_place, RECT "@:"},
         {"accessibilityChildren", (method)element_children, "@@:"},
         {"accessibilityParent", (method)element_parent, "@@:"},
@@ -698,7 +849,12 @@ void reader_system_changed(reader* self, const reads_tree* before) {
             continue;
         if (named && !is_text(node))
             tell(object_of(self, node->element), "AXTitleChanged");
-        if (old->now != node->now || SDL_strcmp(old->value, node->value) != 0 ||
+        if (((old->flags ^ node->flags) & READS_ON) != 0 && node->reads == READS_TREE_ITEM)
+            tell(object_of(self, node->element),
+                 (node->flags & READS_ON) != 0 ? "AXRowExpanded" : "AXRowCollapsed");
+        if (reads_line(node) && reads_chosen(old) != reads_chosen(node))
+            tell(object_of(self, node->parent), "AXSelectedRowsChanged");
+        if ((has_number(node) && old->now != node->now) || SDL_strcmp(old->value, node->value) != 0 ||
             (has_state(node) && ((old->flags ^ node->flags) & READS_ON) != 0))
             tell(object_of(self, node->element), "AXValueChanged");
     }

@@ -17,6 +17,9 @@ struct app {
     bar usize
     menu bool
     asks bool
+    row usize
+    open bool
+    flight usize
     did String
 }
 
@@ -33,8 +36,52 @@ fn newApp() app {
         bar = 0
         menu = false
         asks = false
+        row = 1
+        open = false
+        flight = 2
         did = "nothing"
     }
+}
+
+// A list, a table and a tree that draw only the rows in sight.
+fn drawFiles(&app app, &screen ui.Screen) void {
+    const rows = screen.List("Letters", 1000, 3)
+    for row in rows.First..rows.Last {
+        screen.Chosen(row == app.row)
+        if screen.Item("Letter " + format.Usize(row), format.Usize(row % 9) + " kB") {
+            app.row = row
+            app.did = "letter " + format.Usize(row)
+        }
+    }
+    screen.End()
+    const flights = screen.LongTable("Flights", [2, 1], 1000, 3)
+    screen.TableRow()
+    if screen.Head("City", true) { app.did = "by city" }
+    if screen.Head("Gate", false) { app.did = "by gate" }
+    screen.End()
+    for row in flights.First..flights.Last {
+        if screen.TableChoice(row == app.flight) {
+            app.flight = row
+            app.did = "flight " + format.Usize(row)
+        }
+        screen.Cell("City " + format.Usize(row))
+        screen.Cell("A" + format.Usize(row))
+        screen.End()
+    }
+    screen.End()
+    discard screen.Tree("Folders", 4 if app.open else 2, 3)
+    if screen.TreeItem("Source", 0, if app.open {.Open } else {.Closed }) {
+        app.open = !app.open
+        app.did = "source"
+    }
+    if app.open {
+        for name in ["one", "two"] {
+            if screen.TreeItem("Source " + name, 1, .Leaf) { app.did = "source " + name }
+        }
+    }
+    screen.Chosen(app.did == "letters")
+    if screen.TreeItem("Letters", 0, .Leaf) { app.did = "letters" }
+    screen.End()
 }
 
 fn draw(&app app, &screen ui.Screen) void {
@@ -50,14 +97,15 @@ fn draw(&app app, &screen ui.Screen) void {
         app.did = "size " + format.Usize(app.size)
     }
     screen.End()
-    if screen.Tabs("Pages", ["Days", "Sales"], &app.page) {
+    if screen.Tabs("Pages", ["Days", "Sales", "Files"], &app.page) {
         app.did = "page " + format.Usize(app.page)
     }
     if app.page == 0 {
         if screen.Calendar("August", ["M", "T", "W", "T", "F", "S", "S"], 5, 31, &app.day) {
             app.did = "day " + format.I32(app.day)
         }
-    } else {
+    }
+    if app.page == 1 {
         if screen.Bars("Sales", ["May", "June", "July"], [3, 5, 4], &app.bar) {
             app.did = "bar " + format.Usize(app.bar)
         }
@@ -72,6 +120,7 @@ fn draw(&app app, &screen ui.Screen) void {
         screen.End()
         screen.End()
     }
+    if app.page == 2 { drawFiles(&app, &screen) }
     screen.End()
     const command = screen.Menu("More", ["Copy", "Paste", "Print"], &app.menu) else { 9 }
     if command != 9 { app.did = "command " + format.Usize(command) }

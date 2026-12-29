@@ -21,6 +21,15 @@ struct Screen {
     answered bool
     // The menu or the dialog that is over the others, or 0.
     top i32
+    // The row that the next list has to show, or -1.
+    reveal i32
+    asked array.Array<asked>
+    // What the next component carries when somebody drags it, and its name when it takes things.
+    carries String
+    accepts String
+    // Whether the next line of a list has a mark, and whether it is the one that is chosen.
+    marks bool
+    chosen bool
 }
 
 enum role {
@@ -62,6 +71,19 @@ enum role {
     Hint
     Link
     Message
+    List
+    Tree
+    LongItem
+    LongText
+    LongTable
+    LongHeads
+    LongHead
+    LongRow
+    LongCell
+    CodeBox
+    Code
+    Curve
+    Dot
 }
 
 struct node {
@@ -101,6 +123,20 @@ struct node {
     // How far the text of a field is to the left and up, so that the caret is in sight.
     slid f32
     sunk f32
+    // For a long list: the first row in sight, the one that the keyboard is on, and those that are
+    // drawn. Asks says that the program wants another one in sight.
+    top i32
+    current i32
+    from i32
+    to i32
+    asks bool
+    // The number of a row, or -1, and whether the keyboard is on it.
+    row i32
+    now bool
+    // What somebody drags with it, and its name as a place where things are dropped.
+    carries String
+    accepts String
+    marked bool
 }
 
 struct level {
@@ -115,12 +151,15 @@ enum eventKind {
     Input
     Key
     Timer
+    Drop
 }
 
 struct event {
     kind eventKind
     element i32
     value String
+    // The place where something was dropped.
+    name String = ""
 }
 
 struct timer {
@@ -166,6 +205,16 @@ fn newNode(role role) node {
         flowed = flowTime()
         slid = 0.0
         sunk = 0.0
+        top = 0
+        current = 0
+        from = 0
+        to = 0
+        asks = false
+        row = -1
+        now = false
+        carries = ""
+        accepts = ""
+        marked = false
     }
 }
 
@@ -183,6 +232,12 @@ fn newScreen(dark bool) Screen {
         elements = 0
         answered = false
         top = 0
+        reveal = -1
+        asked = array.New<asked>()
+        carries = ""
+        accepts = ""
+        marks = false
+        chosen = false
     }
 }
 
@@ -220,6 +275,7 @@ methods Screen {
         self.nodes.Clear()
         self.levels.Clear()
         self.key = ""
+        self.reveal = -1
         var index usize = 0
         while index < len(self.shown) {
             self.shown[index].taken = false
@@ -250,8 +306,15 @@ methods Screen {
         const at = len(self.nodes)
         var added = $item
         added.parent = parent
+        added.carries = replace self.carries with ""
+        added.accepts = replace self.accepts with ""
         if self.key != "" { added.key = replace self.key with "" }
-        added.was = self.resume(added.role, added.key, place)
+        if rolls(self.nodes[parent].role) {
+            added.row = self.nextRow(parent, added.role)
+            if added.role == .LongItem && added.high == 0 { added.share = self.nodes[parent].low }
+            added.now = added.row >= 0 && added.row == self.nodes[parent].current
+        }
+        added.was = self.resume(added, place)
         if added.was == missing() {
             self.elements += 1
             added.element = self.elements
@@ -278,24 +341,24 @@ methods Screen {
     }
 
     // The component of the drawing before that this one goes on from.
-    fn resume(&self, role role, key String, place usize) usize {
-        const found = self.search(role, key, place)
+    fn resume(&self, item node, place usize) usize {
+        const found = self.search(item.role, item.key, item.row, place)
         if found == missing() return found
         self.shown[found].taken = true
         self.levels[place].cursor = self.shown[found].next
         found
     }
 
-    fn search(self, role role, key String, place usize) usize {
+    fn search(self, role role, key String, row i32, place usize) usize {
         const parent = self.nodes[self.levels[place].node].was
         if parent == missing() return missing()
         const cursor = self.levels[place].cursor
         var found = missing()
-        if cursor != missing() && self.continues(cursor, role, key) { found = cursor }
+        if cursor != missing() && self.continues(cursor, role, key, row) { found = cursor }
         if found == missing() {
             var other = self.shown[parent].first
             while other != missing() && found == missing() {
-                if self.continues(other, role, key) { found = other }
+                if self.continues(other, role, key, row) { found = other }
                 other = self.shown[other].next
             }
         }
@@ -324,8 +387,10 @@ methods Screen {
         true
     }
 
-    fn continues(self, at usize, role role, key String) bool {
-        !self.shown[at].taken && self.shown[at].role == role && self.shown[at].key == key
+    // A row without a name of its own goes on from the one with the same number.
+    fn continues(self, at usize, role role, key String, row i32) bool {
+        !self.shown[at].taken && self.shown[at].role == role && self.shown[at].key == key &&
+            (key != "" || self.shown[at].row == row)
     }
 
     fn pressed(self, at usize) bool {

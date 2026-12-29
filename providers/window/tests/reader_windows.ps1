@@ -93,6 +93,26 @@ try {
     # What comes and goes, and where the keyboard is.
     (Pattern (Find 'Sales' $Kind::TabItem) SelectionItemPattern).Select()
     Did 'page 1'
+
+    # A list, a table and a tree tell where a row is among all, and only those in sight are there.
+    (Pattern (Find 'Files' $Kind::TabItem) SelectionItemPattern).Select()
+    Did 'page 2'
+    Assert (Find 'Letters' $Kind::List) 'the list is a list'
+    (Pattern (Find 'Letter 2' $Kind::ListItem) SelectionItemPattern).Select()
+    Did 'letter 2'
+    Assert ((Pattern (Find 'Letter 2') SelectionItemPattern).Current.IsSelected) 'the line is chosen'
+    $grid = Pattern (Find 'Flights' $Kind::Table) TablePattern
+    Assert ($grid.Current.RowCount -eq 1001 -and $grid.Current.ColumnCount -eq 2) 'the table counts all its rows'
+    Assert ($grid.GetItem(3, 1).Current.Name -eq 'A2') 'a cell is at its place'
+    Assert ($grid.Current.GetColumnHeaders()[1].Current.Name -eq 'Gate') 'a column has its head'
+    $cell = Pattern (Find 'A1') TableItemPattern
+    Assert ($cell.Current.Row -eq 2 -and $cell.Current.Column -eq 1) 'a cell knows its place'
+    Assert ($cell.Current.GetColumnHeaderItems()[0].Current.Name -eq 'Gate') 'a cell knows its head'
+    $branch = Pattern (Find 'Source' $Kind::TreeItem) ExpandCollapsePattern
+    Assert ($branch.Current.ExpandCollapseState -eq 'Collapsed') 'the branch is closed'
+    $branch.Expand()
+    Did 'source'
+    $null = Wait 'the branch opens' { Find 'Source one' $Kind::TreeItem }
     (Pattern (Find 'More' $Kind::Button) ExpandCollapsePattern).Expand()
     $null = Wait 'the menu opens' { Find 'Paste' }
     $null = Wait 'the menu has the keyboard' { (Find 'Copy').Current.HasKeyboardFocus }

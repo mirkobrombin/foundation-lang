@@ -81,6 +81,16 @@ enum Shape {
     Box(Box)
     Quad(Quad)
     Words(Words)
+    // Hides what comes after it outside of an area, until Unclip.
+    Clip(Area)
+    Unclip
+}
+
+struct Area {
+    X f32
+    Y f32
+    Width f32
+    Height f32
 }
 
 // Where one component is.
@@ -96,8 +106,14 @@ struct Place {
     // Keeps the pointer from everything under it, as a menu or a dialog does.
     Covers bool
     slides bool
+    // The bar that moves a long list.
+    grips bool
     low i32
     high i32
+
+    fn has(self, x f32, y f32) bool {
+        x >= self.X && y >= self.Y && x < self.X + self.Width && y < self.Y + self.Height
+    }
 }
 
 // The components of a program at their places, and what a window draws for them, from the back to
@@ -122,10 +138,7 @@ struct Frame {
         var at = len(self.Places)
         while at > 0 {
             at -= 1
-            const inside = x >= self.Places[at].X && y >= self.Places[at].Y &&
-                x < self.Places[at].X + self.Places[at].Width &&
-                y < self.Places[at].Y + self.Places[at].Height
-            if inside {
+            if self.Places[at].has(x, y) {
                 if self.Places[at].Active return .Some(at)
                 if self.Places[at].Covers return .None
             }

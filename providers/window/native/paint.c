@@ -224,11 +224,13 @@ void paint_close(paint* out) {
     free(out->shapes);
     free(out->atlas);
     free(out->glyphs);
+    free(out->parts);
     memset(out, 0, sizeof *out);
 }
 
 void paint_begin(paint* out, float scale) {
     out->count = 0;
+    out->part_count = 0;
     out->scale = scale;
     if (!out->atlas_full)
         return;
@@ -252,6 +254,36 @@ static paint_shape* add_shape(paint* out) {
     paint_shape* shape = &out->shapes[out->count++];
     memset(shape, 0, sizeof *shape);
     return shape;
+}
+
+bool paint_clip(paint* out, float x, float y, float width, float height) {
+    if (out->part_count == out->part_capacity) {
+        size_t capacity = out->part_capacity == 0 ? 8 : out->part_capacity * 2;
+        paint_part* parts = realloc(out->parts, capacity * sizeof *parts);
+        if (parts == NULL)
+            return false;
+        out->parts = parts;
+        out->part_capacity = capacity;
+    }
+    paint_part* part = &out->parts[out->part_count++];
+    *part = (paint_part){.first = (uint32_t)out->count, .width = -1};
+    if (width < 0)
+        return true;
+    /* The nearest whole pixels, so that two areas beside each other do not cover the same ones. */
+    const float left = x * out->scale, top = y * out->scale;
+    part->x = left > 0 ? (int32_t)(left + 0.5f) : 0;
+    part->y = top > 0 ? (int32_t)(top + 0.5f) : 0;
+    const float right = (x + width) * out->scale, end = (y + height) * out->scale;
+    part->width = right > 0 ? (int32_t)(right + 0.5f) - part->x : 0;
+    part->height = end > 0 ? (int32_t)(end + 0.5f) - part->y : 0;
+    if (part->width < 0 || part->height < 0)
+        part->width = part->height = 0;
+    return true;
+}
+
+uint32_t paint_part_size(const paint* out, size_t part) {
+    const size_t end = part + 1 < out->part_count ? out->parts[part + 1].first : out->count;
+    return (uint32_t)end - out->parts[part].first;
 }
 
 /* The bytes are red, green, blue and alpha, from the lowest one. */

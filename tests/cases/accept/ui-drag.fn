@@ -1,0 +1,180 @@
+import foundation.ui
+import std.array
+import std.format
+import std.text
+
+// Dragging with the pointer, a finger and the keyboard, rows that change their places, and a list
+// that a finger moves.
+struct Board {
+    todo array.Array<String>
+    done array.Array<String>
+    order array.Array<String>
+}
+
+fn at(values [String], name String) usize {
+    var index usize = 0
+    while index < len(values) {
+        if values[index] == name return index
+        index += 1
+    }
+    len(values)
+}
+
+fn take(&values array.Array<String>, name String) bool {
+    const found = at(values, name)
+    if found == len(values) return false
+    discard values.Remove(found)
+    true
+}
+
+fn draw(&state Board, &screen ui.Screen) void {
+    const finished = screen.Drop("done")
+    if finished.IsSome() {
+        const name = finished else { "" }
+        if take(&state.todo, name) { state.done.Push("" + name) }
+    }
+    screen.Card("Done")
+    for name in state.done {
+        screen.Drag(name)
+        discard screen.Button(name)
+    }
+    screen.End()
+    const again = screen.Drop("todo")
+    if again.IsSome() {
+        const name = again else { "" }
+        if take(&state.done, name) { state.todo.Push("" + name) }
+    }
+    screen.Card("To do")
+    for name in state.todo {
+        screen.Drag(name)
+        discard screen.Button(name)
+    }
+    screen.End()
+    const rows = screen.List("Order", len(state.order), 5)
+    var moves Option<usize> = .None
+    var moved = ""
+    for row in rows.First..rows.Last {
+        screen.Drag(state.order[row])
+        const got = screen.Drop("row " + format.Usize(row))
+        if got.IsSome() {
+            moves = .Some(row)
+            const name = got else { "" }
+            moved = "" + name
+        }
+        discard screen.Item(state.order[row], "")
+    }
+    screen.End()
+    if moves.IsSome() && take(&state.order, moved) {
+        const row = moves else { 0 }
+        state.order.Insert(row, "" + moved)
+    }
+}
+
+fn measure(value String, style ui.TextStyle) f32 {
+    const wide = i32.From(text.ByteLen(value)) else { 0 }
+    const letters = f32.From(wide) else { 0.0 }
+    letters * style.Size / 2.0
+}
+
+fn frameOf(session ui.Session<Board>) ui.Frame {
+    session.Arrange(400.0, 700.0, measure)
+}
+
+fn joined(values [String]) String {
+    var out = ""
+    for value in values { out += value + " " }
+    out
+}
+
+fn say(session ui.Session<Board>, what String) void {
+    const focus = session.Focused() else { "nothing" }
+    print(what + ": to do " + joined(session.State.todo) + "| done " + joined(session.State.done) +
+        "| order " + joined(session.State.order) + "| " + focus)
+}
+
+struct spot {
+    X f32
+    Y f32
+}
+
+// Where the component with this text is.
+fn middle(session ui.Session<Board>, name String) spot {
+    for one in session.Read(frameOf(session)) {
+        if one.Name == name return spot { X = one.X Y = one.Y }
+    }
+    panic("there is no " + name)
+}
+
+fn main() i32 {
+    var names = array.New<String>()
+    for name in ["One", "Two", "Three"] { names.Push("" + name) }
+    var order = array.New<String>()
+    for name in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"] {
+        order.Push("" + name)
+    }
+    const board = Board { todo = names done = array.New<String>() order = order }
+    var session = ui.NewSession<Board>($board, false, draw)
+    say(session, "start")
+    const two = middle(session, "Two")
+    const done = middle(session, "Done")
+    session.PointerDown(frameOf(session), two.X + 10.0, two.Y + 10.0)
+    discard session.PointerMove(frameOf(session), two.X + 12.0, two.Y + 10.0)
+    discard session.PointerMove(frameOf(session), done.X + 30.0, done.Y + 10.0)
+    var faint i32 = 0
+    for shape in frameOf(session).Shapes {
+        match shape {
+            Words(words): { if words.Text == "Two" && words.Color.Alpha != 255 { faint += 1 } }
+            _: {}
+        }
+    }
+    print("shown at the pointer: " + format.I32(faint))
+    discard session.PointerUp(frameOf(session), done.X + 30.0, done.Y + 10.0)
+    say(session, "Two to done")
+    // Escape puts it back, and a press that does not move is a press.
+    const one = middle(session, "One")
+    const place = middle(session, "Done")
+    session.PointerDown(frameOf(session), one.X + 10.0, one.Y + 10.0)
+    discard session.PointerMove(frameOf(session), place.X + 30.0, place.Y + 10.0)
+    discard session.KeyDown(frameOf(session), "Escape")
+    discard session.PointerUp(frameOf(session), place.X + 30.0, place.Y + 10.0)
+    say(session, "One stays")
+    print("Three by its name " + format.Bool(session.DropOn("Three", "done")))
+    say(session, "Three to done")
+    discard session.Focus("Two")
+    discard session.KeyDown(frameOf(session), "Alt+ArrowDown")
+    say(session, "Two back with the keyboard")
+    discard session.Focus("Order")
+    discard session.KeyDown(frameOf(session), "ArrowDown")
+    discard session.KeyDown(frameOf(session), "Alt+ArrowDown")
+    discard session.KeyDown(frameOf(session), "Alt+ArrowDown")
+    say(session, "b two rows down")
+    discard session.KeyDown(frameOf(session), "Alt+ArrowUp")
+    say(session, "b one row up")
+    // A finger moves the list, and takes a row when it rests on it.
+    discard session.PointerLeave()
+    const row = middle(session, "d")
+    session.PointerDown(frameOf(session), 40.0, row.Y + 20.0)
+    discard session.Advance(10)
+    discard session.Drag(frameOf(session), 40.0, row.Y - 10.0)
+    discard session.Advance(10)
+    discard session.Drag(frameOf(session), 40.0, row.Y - 40.0)
+    print("for the program " + format.Bool(session.Holds()))
+    const before = session.FirstRow("Order") else { 0 }
+    discard session.PointerUp(frameOf(session), 40.0, row.Y - 40.0)
+    print("goes on " + format.Bool(session.Pause() == 0))
+    var steps i32 = 0
+    while session.Pause() == 0 && steps < 1000 {
+        discard session.Advance(16)
+        steps += 1
+    }
+    const after = session.FirstRow("Order") else { 0 }
+    print("rows " + format.Usize(before) + ", then " + format.Usize(after))
+    const held = middle(session, session.State.order[after + 1])
+    session.PointerDown(frameOf(session), 40.0, held.Y + 20.0)
+    print("rests for " + format.I32(session.Pause()))
+    discard session.Advance(400)
+    discard session.Drag(frameOf(session), 40.0, held.Y + 20.0 + 41.6)
+    discard session.PointerUp(frameOf(session), 40.0, held.Y + 20.0 + 41.6)
+    say(session, "a row with a finger")
+    0
+}

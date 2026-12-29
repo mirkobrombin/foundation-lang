@@ -1,0 +1,50 @@
+package ui.big.example
+
+import foundation.ui
+import foundation.ui.window
+
+@target(freestanding)
+extern c fn Page() void as foundation_page {
+    window.Page<app>(newApp(), draw)
+}
+
+// Shows the window. With two files as arguments it writes a picture of the program to each of them,
+// after the lists have moved, first with light colors and then with dark ones.
+@target(hosted)
+fn main(args [String]) i32 {
+    if len(args) == 0 {
+        match window.Run<app>("A lot of content", 900, 820, newApp(), draw) {
+            Ok(last): { print(last.State.did) }
+            Err(error): {
+                print(error.Words)
+                return 1
+            }
+        }
+        return 0
+    }
+    if !save(false, args[0]) || !save(true, args[1]) return 77
+    0
+}
+
+@target(hosted)
+fn save(dark bool, path String) bool {
+    var session = ui.NewSession<app>(newApp(), dark, draw)
+    turn(&session, 100.0, 1000.0)
+    turn(&session, 420.0, 100.0)
+    const frame = session.Arrange(900.0, 820.0, window.Measure)
+    discard session.PointerMove(frame, 890.0, 810.0)
+    window.Picture<app>(session, 900, 820, 1, path) else error {
+        print(error.Words)
+        return false
+    }
+    true
+}
+
+// Turns the wheel over the component at this height.
+@target(hosted)
+fn turn(&session ui.Session<app>, y f32, by f32) void {
+    const frame = session.Arrange(900.0, 820.0, window.Measure)
+    discard session.PointerMove(frame, 100.0, y)
+    discard session.Scroll(frame, by)
+    discard session.Follow(session.Arrange(900.0, 820.0, window.Measure))
+}

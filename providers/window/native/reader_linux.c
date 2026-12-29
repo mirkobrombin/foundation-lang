@@ -157,6 +157,10 @@ static const char* role_name(const reads_node* node, uint32_t* number) {
         [READS_CELL] = {56, "table cell"},
         [READS_ITEM] = {43, "button"},
         [READS_TOGGLE] = {62, "toggle button"},
+        [READS_LIST] = {98, "list box"},
+        [READS_LIST_ITEM] = {32, "list item"},
+        [READS_TREE] = {65, "tree"},
+        [READS_TREE_ITEM] = {91, "tree item"},
     };
     *number = roles[node->reads].number;
     return roles[node->reads].name;
@@ -188,7 +192,10 @@ static Uint64 state_of(const reader* self, const reads_node* node) {
     };
 #define BIT(state) ((Uint64)1 << (state))
     const bool on = (node->flags & READS_ON) != 0;
-    Uint64 states = BIT(ENABLED) | BIT(SENSITIVE) | BIT(SHOWING) | BIT(VISIBLE);
+    Uint64 states = BIT(ENABLED) | BIT(SENSITIVE) | BIT(VISIBLE);
+    /* The rows of a list over and under those in sight have no height. */
+    if (node->height > 0 || node->element == 0)
+        states |= BIT(SHOWING);
     if ((node->flags & READS_ACTIVE) != 0)
         states |= BIT(FOCUSABLE);
     if ((node->flags & READS_FOCUSED) != 0)
@@ -212,7 +219,18 @@ static Uint64 state_of(const reader* self, const reads_node* node) {
         states |= BIT(CHECKABLE) | (on ? BIT(CHECKED) | BIT(PRESSED) : 0);
         break;
     case READS_TAB:
+    case READS_LIST_ITEM:
         states |= BIT(SELECTABLE) | (on ? BIT(SELECTED) : 0);
+        break;
+    case READS_ROW:
+        if (reads_line(node))
+            states |= BIT(SELECTABLE) | (on ? BIT(SELECTED) : 0);
+        break;
+    case READS_TREE_ITEM:
+        if (reads_opens(node))
+            states |= BIT(EXPANDABLE) | (on ? BIT(EXPANDED) : 0);
+        if (reads_line(node))
+            states |= BIT(SELECTABLE) | (reads_chosen(node) ? BIT(SELECTED) : 0);
         break;
     case READS_FIELD:
         states |= BIT(EDITABLE) | BIT(SINGLE_LINE) | BIT(SELECTABLE_TEXT);
@@ -271,6 +289,14 @@ static void put_node(const linux_reader* own, DBusMessageIter* to, const reads_n
     if (node != NULL)
         node_path(node->element, path);
     put_object(to, node == NULL ? "" : own->name, path);
+}
+
+static void put_pair(DBusMessageIter* to, int32_t first, int32_t second) {
+    DBusMessageIter pair;
+    bus.message_iter_open_container(to, 'r', NULL, &pair);
+    put_number(&pair, first);
+    put_number(&pair, second);
+    bus.message_iter_close_container(to, &pair);
 }
 
 static void put_states(DBusMessageIter* to, Uint64 states) {
@@ -334,6 +360,10 @@ static bool has_value(const reads_node* node) {
     return node->reads == READS_SLIDER || node->reads == READS_PROGRESS;
 }
 
+static bool is_cell(const reads_node* node) {
+    return node->reads == READS_CELL || node->reads == READS_HEAD;
+}
+
 static size_t interfaces_of(const reads_node* node, const char* names[8]) {
     size_t count = 0;
     names[count++] = A11Y "Accessible";
@@ -350,6 +380,10 @@ static size_t interfaces_of(const reads_node* node, const char* names[8]) {
         names[count++] = A11Y "Text";
         names[count++] = A11Y "EditableText";
     }
+    if (node->reads == READS_TABLE)
+        names[count++] = A11Y "Table";
+    if (is_cell(node))
+        names[count++] = A11Y "TableCell";
     return count;
 }
 
@@ -362,6 +396,9 @@ static const char* const action_names[] = {"NActions", NULL};
 static const char* const value_names[] = {"MinimumValue", "MaximumValue", "MinimumIncrement",
                                           "CurrentValue", "Text", NULL};
 static const char* const text_names[] = {"CharacterCount", "CaretOffset", NULL};
+static const char* const table_names[] = {"NRows",         "NColumns", "Caption", "Summary",
+                                          "NSelectedRows", "NSelectedColumns", NULL};
+static const char* const cell_names[] = {"ColumnSpan", "Position", "RowSpan", "Table", NULL};
 static const char* const no_names[] = {NULL};
 
 static const char* const* names_of(const char* interface) {
@@ -379,7 +416,31 @@ static const char* const* names_of(const char* interface) {
         return value_names;
     if (SDL_strcmp(name, "Text") == 0)
         return text_names;
+    if (SDL_strcmp(name, "Table") == 0)
+        return table_names;
+    if (SDL_strcmp(name, "TableCell") == 0)
+        return cell_names;
     return no_names;
+}
+
+/* The text beside a line of a list. */
+static bool has_words(const reads_node* node) {
+    return node->reads == READS_ITEM || node->reads == READS_LIST_ITEM ||
+           node->reads == READS_TREE_ITEM;
+}
+
+/* The rows of a table that are chosen, which are among those that it draws. */
+static size_t chosen_rows(const reads_tree* tree, const reads_node* table, int32_t* rows, size_t room) {
+    size_t count = 0;
+    for (size_t at = 0; at < tree->count; at++) {
+        const reads_node* one = &tree->nodes[at];
+        if (one->parent != table->element || !reads_line(one) || !reads_chosen(one))
+            continue;
+        if (count < room)
+            rows[count] = reads_spot_of(tree, one).row;
+        count++;
+    }
+    return count;
 }
 
 /* Writes the value of a property as a variant. The node is NULL for the program itself. */
@@ -398,7 +459,7 @@ static bool put_property(const reader* self, const reads_node* node, const char*
     if (IS("Name"))
         WRAP("s", put_text(&value, node == NULL || node->element == 0 ? self->title : node->name));
     if (IS("Description"))
-        WRAP("s", put_text(&value, node != NULL && node->reads == READS_ITEM ? node->value : ""));
+        WRAP("s", put_text(&value, node != NULL && has_words(node) ? node->value : ""));
     if (IS("Locale") || IS("HelpText"))
         WRAP("s", put_text(&value, ""));
     if (IS("AccessibleId")) {
@@ -447,6 +508,27 @@ static bool put_property(const reader* self, const reads_node* node, const char*
         WRAP("i", put_number(&value, self->now.field == node->element
                                          ? letters_of(node->value, self->now.caret)
                                          : 0));
+    if (node->reads == READS_TABLE) {
+        int32_t rows = 0, columns = 0;
+        reads_size(&self->now, node, &rows, &columns);
+        if (IS("NRows") || IS("NColumns"))
+            WRAP("i", put_number(&value, IS("NRows") ? rows : columns));
+        if (IS("NSelectedRows") || IS("NSelectedColumns"))
+            WRAP("i", put_number(&value, IS("NSelectedRows")
+                                             ? (int32_t)chosen_rows(&self->now, node, NULL, 0)
+                                             : 0));
+        if (IS("Caption") || IS("Summary"))
+            WRAP("(so)", put_node(own, &value, NULL));
+    }
+    if (is_cell(node)) {
+        const reads_spot spot = reads_spot_of(&self->now, node);
+        if (IS("ColumnSpan") || IS("RowSpan"))
+            WRAP("i", put_number(&value, 1));
+        if (IS("Position"))
+            WRAP("(ii)", put_pair(&value, spot.row, spot.column));
+        if (IS("Table"))
+            WRAP("(so)", put_node(own, &value, spot.table));
+    }
     return false;
 #undef WRAP
 }
@@ -693,7 +775,11 @@ static const char* action_of(const reads_node* node) {
         return "toggle";
     case READS_RADIO:
     case READS_TAB:
+    case READS_LIST_ITEM:
+    case READS_ROW:
         return "select";
+    case READS_TREE_ITEM:
+        return reads_opens(node) ? "toggle" : "click";
     default:
         return "click";
     }
@@ -726,6 +812,114 @@ static bool answer_action(const reader* self, const reads_node* node, const char
         if (index == 0)
             ask(self, READER_PRESS, (float)node->element, 0, NULL);
         put_bool(to, index == 0);
+        return true;
+    }
+    return false;
+}
+
+static bool answer_table(const reader* self, const reads_node* node, const char* member,
+                         DBusMessageIter* from, DBusMessageIter* to) {
+    const linux_reader* own = self->system;
+    const reads_tree* tree = &self->now;
+    int32_t rows = 0, columns = 0, row = 0, column = 0;
+    reads_size(tree, node, &rows, &columns);
+    take(from, 'i', &row);
+    /* The number of a cell counts all those before it, drawn or not. */
+    const bool by_number = SDL_strstr(member, "AtIndex") != NULL;
+    if (by_number && columns > 0) {
+        column = row < 0 ? -1 : row % columns;
+        row = row < 0 ? -1 : row / columns;
+    } else {
+        take(from, 'i', &column);
+    }
+    const reads_node* line = reads_in(tree, node, row, -1);
+    const bool on = line != NULL && reads_line(line) && reads_chosen(line);
+    if (CALLED("GetAccessibleAt")) {
+        put_node(own, to, column < 0 ? NULL : reads_in(tree, node, row, column));
+        return true;
+    }
+    if (CALLED("GetIndexAt")) {
+        const bool there = row >= 0 && row < rows && column >= 0 && column < columns;
+        put_number(to, there ? row * columns + column : -1);
+        return true;
+    }
+    if (CALLED("GetRowAtIndex") || CALLED("GetColumnAtIndex")) {
+        put_number(to, CALLED("GetRowAtIndex") ? row : column);
+        return true;
+    }
+    if (CALLED("GetRowDescription") || CALLED("GetColumnDescription")) {
+        const reads_node* head = CALLED("GetRowDescription") ? NULL : reads_in(tree, node, 0, row);
+        put_text(to, head == NULL ? "" : head->name);
+        return true;
+    }
+    if (CALLED("GetRowExtentAt") || CALLED("GetColumnExtentAt")) {
+        put_number(to, 1);
+        return true;
+    }
+    if (CALLED("GetRowHeader") || CALLED("GetColumnHeader")) {
+        put_node(own, to, CALLED("GetRowHeader") || row < 0 ? NULL : reads_in(tree, node, 0, row));
+        return true;
+    }
+    if (CALLED("GetSelectedRows") || CALLED("GetSelectedColumns")) {
+        int32_t chosen[64];
+        const size_t count =
+            CALLED("GetSelectedRows") ? chosen_rows(tree, node, chosen, SDL_arraysize(chosen)) : 0;
+        DBusMessageIter list;
+        bus.message_iter_open_container(to, 'a', "i", &list);
+        for (size_t at = 0; at < SDL_min(count, SDL_arraysize(chosen)); at++)
+            put_number(&list, chosen[at]);
+        bus.message_iter_close_container(to, &list);
+        return true;
+    }
+    if (CALLED("IsRowSelected") || CALLED("IsSelected") || CALLED("IsColumnSelected")) {
+        put_bool(to, on && !CALLED("IsColumnSelected"));
+        return true;
+    }
+    if (CALLED("AddRowSelection")) {
+        const bool can = line != NULL && reads_line(line);
+        if (can && !on)
+            ask(self, READER_PRESS, (float)line->element, 0, NULL);
+        put_bool(to, can);
+        return true;
+    }
+    if (CALLED("AddColumnSelection") || CALLED("RemoveRowSelection") ||
+        CALLED("RemoveColumnSelection")) {
+        put_bool(to, false);
+        return true;
+    }
+    if (CALLED("GetRowColumnExtentsAtIndex")) {
+        const bool there = row >= 0 && row < rows && columns > 0;
+        put_bool(to, there);
+        put_number(to, row);
+        put_number(to, column);
+        put_number(to, 1);
+        put_number(to, 1);
+        put_bool(to, on);
+        return true;
+    }
+    return false;
+}
+
+static bool answer_cell(const reader* self, const reads_node* node, const char* member,
+                        DBusMessageIter* to) {
+    const reads_spot spot = reads_spot_of(&self->now, node);
+    if (CALLED("GetRowColumnSpan")) {
+        put_bool(to, spot.table != NULL);
+        put_number(to, spot.row);
+        put_number(to, spot.column);
+        put_number(to, 1);
+        put_number(to, 1);
+        return true;
+    }
+    if (CALLED("GetRowHeaderCells") || CALLED("GetColumnHeaderCells")) {
+        const reads_node* head = CALLED("GetRowHeaderCells") || spot.table == NULL || spot.row == 0
+                                     ? NULL
+                                     : reads_in(&self->now, spot.table, 0, spot.column);
+        DBusMessageIter list;
+        bus.message_iter_open_container(to, 'a', "(so)", &list);
+        if (head != NULL)
+            put_node(self->system, &list, head);
+        bus.message_iter_close_container(to, &list);
         return true;
     }
     return false;
@@ -782,12 +976,12 @@ static bool answer_accessible(const reader* self, const reads_node* node, const 
         return true;
     }
     if (CALLED("GetAttributes")) {
-        char at[16], of[16];
-        const char* pairs[12];
+        char at[16], of[16], level[16];
+        const char* pairs[14];
         size_t count = 0;
         pairs[count++] = "toolkit";
         pairs[count++] = "Foundation UI";
-        if (node != NULL && node->of > 0) {
+        if (node != NULL && node->of > 0 && node->at > 0) {
             SDL_snprintf(at, sizeof at, "%d", (int)node->at);
             SDL_snprintf(of, sizeof of, "%d", (int)node->of);
             pairs[count++] = "posinset";
@@ -798,6 +992,11 @@ static bool answer_accessible(const reader* self, const reads_node* node, const 
         if (node != NULL && node->reads == READS_HEADING) {
             pairs[count++] = "level";
             pairs[count++] = "3";
+        }
+        if (node != NULL && node->reads == READS_TREE_ITEM) {
+            SDL_snprintf(level, sizeof level, "%d", (int)node->low);
+            pairs[count++] = "level";
+            pairs[count++] = level;
         }
         if (node != NULL && node->reads == READS_STATUS) {
             pairs[count++] = "live";
@@ -903,6 +1102,11 @@ static void answer(const reader* self, DBusMessage* message) {
     else if (node != NULL && reads_writes(node->reads) &&
              SDL_strcmp(interface, A11Y "EditableText") == 0)
         done = answer_editable(self, node, member, &from, &to);
+    else if (node != NULL && node->reads == READS_TABLE &&
+             SDL_strcmp(interface, A11Y "Table") == 0)
+        done = answer_table(self, node, member, &from, &to);
+    else if (node != NULL && is_cell(node) && SDL_strcmp(interface, A11Y "TableCell") == 0)
+        done = answer_cell(self, node, member, &to);
     else if (there && node == NULL && SDL_strcmp(interface, A11Y "Application") == 0 &&
              CALLED("GetLocale")) {
         put_text(&to, "");
@@ -1072,13 +1276,15 @@ void reader_system_changed(reader* self, const reads_tree* before) {
         if (old != NULL && reads_writes(node->reads) && SDL_strcmp(old->value, node->value) != 0)
             tell_text(own, old, node);
         if ((changed & READS_ON) != 0) {
-            if (node->reads == READS_MENU_BUTTON)
+            if (reads_opens(node))
                 tell_state(own, node->element, "expanded", on);
-            else if (node->reads == READS_TAB)
+            else if (node->reads == READS_TAB || reads_line(node))
                 tell_state(own, node->element, "selected", on);
             else
                 tell_state(own, node->element, "checked", on);
         }
+        if (old != NULL && node->reads == READS_TREE_ITEM && old->now != node->now)
+            tell_state(own, node->element, "selected", reads_chosen(node));
         if ((changed & READS_WRONG) != 0)
             tell_state(own, node->element, "invalid-entry", (node->flags & READS_WRONG) != 0);
         if ((changed & READS_FOCUSED) != 0)

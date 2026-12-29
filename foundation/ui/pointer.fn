@@ -44,6 +44,24 @@ struct hand {
     pen pen
     // How far down the content is, in pixels.
     down f32
+    // The list whose bar the pointer holds, or 0, and where it holds it.
+    grip i32
+    gripAt f32
+    // Where the pointer went down. A finger moves the list there, or 0, and all the content after
+    // it. Its speed is in pixels for each millisecond, and the rows go on with it when it is gone.
+    startX f32
+    startY f32
+    rolls i32
+    room f32
+    scrolls bool
+    flies bool
+    gone f32
+    since i32
+    speed f32
+    // What somebody drags, or 0, the place under it, and how fast the rows at the end come by.
+    carried i32
+    target i32
+    edge f32
     clocks array.Array<clock>
 }
 
@@ -68,6 +86,20 @@ fn newHand() hand {
         out = false
         pen = newPen()
         down = 0.0
+        grip = 0
+        gripAt = 0.0
+        startX = 0.0
+        startY = 0.0
+        rolls = 0
+        room = 0.0
+        scrolls = false
+        flies = false
+        gone = 0.0
+        since = 0
+        speed = 0.0
+        carried = 0
+        target = 0
+        edge = 0.0
         clocks = array.New<clock>()
     }
 }
@@ -102,6 +134,16 @@ methods Session<S> {
         self.hand.x = x
         self.hand.y = y
         self.hand.held = ""
+        self.hand.startX = x
+        self.hand.startY = y
+        self.hand.scrolls = false
+        self.hand.flies = false
+        self.hand.gone = y
+        self.hand.since = 0
+        self.hand.speed = 0.0
+        self.hand.room = larger(0.0, frame.Content - frame.Height)
+        const under = self.listAt(frame, x, y) else { 0 }
+        self.hand.rolls = under
         const at = frame.placeAt(x, y) else {
             // A press beside a menu closes it.
             const leaves = self.leaveMenu()
@@ -111,6 +153,12 @@ methods Session<S> {
         }
         const element = frame.Places[at].Element
         self.focus(element, false)
+        if frame.Places[at].grips {
+            self.hand.grip = element
+            self.settle(false)
+            discard self.gripTo(frame, y, true)
+            return
+        }
         self.hand.pressed = element
         self.settle(false)
         if frame.Places[at].slides { self.slide(frame, x) }
@@ -125,12 +173,57 @@ methods Session<S> {
         self.hand.x = x
         self.hand.y = y
         const changed = self.hover(frame)
-        self.Drag(frame, x, y) || changed || lit && moved
+        const far = apart(x, self.hand.startX) + apart(y, self.hand.startY) > takesAfter()
+        if self.hand.pressed != 0 && far && self.take() return self.carryTo(frame, x, y)
+        self.pull(frame, x, y) || changed || lit && moved
     }
 
-    // A finger moves, which is never over something without pressing it. Returns true when a slider
-    // or the selection of a field follows it.
+    // A finger moves, which is never over something without pressing it. A slider and the selection
+    // of a field follow it, and so do the rows of a list and the content of the window. Returns
+    // true when something did.
     fn Drag(&self, frame Frame, x f32, y f32) bool {
+        const pulls = self.hand.grip != 0 || self.hand.carried != 0 ||
+            self.hand.pressed != 0 && self.pulled()
+        if pulls return self.pull(frame, x, y)
+        if !self.hand.scrolls {
+            if apart(y, self.hand.startY) < takesAfter() return false
+            self.hand.scrolls = true
+            self.hand.pressed = 0
+            self.hand.gone = self.hand.startY
+            self.settle(false)
+        }
+        const distance = self.hand.gone - y
+        self.hand.gone = y
+        if self.hand.since > 0 {
+            self.hand.speed = distance / pixels(self.hand.since)
+            self.hand.since = 0
+        }
+        self.roll(distance)
+    }
+
+    // Whether a finger that moves now is for the program and not for the page around it.
+    fn Holds(self) bool {
+        self.hand.grip != 0 || self.hand.carried != 0 ||
+            self.hand.scrolls && self.hand.rolls != 0 || self.hand.pressed != 0 && self.pulled()
+    }
+
+    // Whether what is pressed follows the pointer: a slider, or a field that chooses its text.
+    fn pulled(self) bool {
+        const node = self.nodeOf(self.hand.pressed) else { return false }
+        self.screen.shown[node].role == .Slider || self.hand.pressed == self.hand.pen.field
+    }
+
+    // Moves the rows of the list under the finger, or all the content.
+    fn roll(&self, distance f32) bool {
+        if self.hand.rolls != 0 && self.rollBy(self.hand.rolls, distance) return true
+        const before = self.hand.down
+        self.hand.down = larger(0.0, smaller(self.hand.room, before + distance))
+        self.hand.down != before
+    }
+
+    fn pull(&self, frame Frame, x f32, y f32) bool {
+        if self.hand.grip != 0 return self.gripTo(frame, y, false)
+        if self.hand.carried != 0 return self.carryTo(frame, x, y)
         if self.hand.pressed == 0 return false
         if self.hand.pressed == self.hand.pen.field return self.penDrag(frame, x, y)
         self.slide(frame, x)
@@ -157,6 +250,7 @@ methods Session<S> {
     // What the pointer looks like where it is.
     fn Cursor(self) Cursor {
         const node = self.nodeOf(self.hand.over) else { return .Arrow }
+        if rolls(self.screen.shown[node].role) return .Arrow
         .Text if writable(self.screen.shown[node].role) else .Hand
     }
 
@@ -187,7 +281,20 @@ methods Session<S> {
     // The pointer goes up. A component acts when the pointer went down on it too.
     fn PointerUp(&self, frame Frame, x f32, y f32) bool {
         const element = replace self.hand.pressed with 0
+        const held = replace self.hand.grip with 0
         self.settle(false)
+        if held != 0 return true
+        if self.hand.carried != 0 {
+            discard self.carryTo(frame, x, y)
+            self.letGo(true)
+            return true
+        }
+        if self.hand.scrolls {
+            self.hand.scrolls = false
+            const quick = apart(self.hand.speed, 0.0) > 0.05 && self.hand.since < 60
+            self.hand.flies = quick && self.hand.moves
+            return true
+        }
         const at = frame.placeAt(x, y) else { return false }
         if element == 0 || frame.Places[at].Element != element return false
         if frame.Places[at].slides || self.holds(element) return false
@@ -197,7 +304,11 @@ methods Session<S> {
 
     // Moves the content of a window up by some pixels. Returns false when it is already at its end.
     fn Scroll(&self, frame Frame, pixels f32) bool {
-        if pixels != 0.0 && self.penScroll(frame, pixels) return true
+        if pixels != 0.0 {
+            if self.penScroll(frame, pixels) return true
+            const list = self.listAt(frame, self.hand.x, self.hand.y) else { 0 }
+            if list != 0 && self.rollBy(list, pixels) return true
+        }
         self.moveContent(frame, pixels)
     }
 
@@ -212,6 +323,20 @@ methods Session<S> {
     // pressed long enough. Returns true when something happened.
     fn Advance(&self, milliseconds i32) bool {
         var happened = self.move(milliseconds)
+        if self.hand.scrolls { self.hand.since += milliseconds }
+        if self.hand.flies {
+            const time = smaller(50.0, pixels(milliseconds))
+            const goes = self.roll(self.hand.speed * time)
+            self.hand.speed -= self.hand.speed * time * 0.0025
+            if !goes || apart(self.hand.speed, 0.0) < 0.02 { self.hand.flies = false }
+            happened = happened || goes
+        }
+        if self.hand.carried != 0 && self.hand.edge != 0.0 && self.hand.rolls != 0 {
+            const distance = self.hand.edge * smaller(50.0, pixels(milliseconds))
+            if self.rollBy(self.hand.rolls, distance) { happened = true } else {
+                self.hand.edge = 0.0
+            }
+        }
         if self.hand.pen.since < doubleTime() { self.hand.pen.since += milliseconds }
         if self.blinks() {
             const before = self.hand.pen.still
@@ -219,6 +344,11 @@ methods Session<S> {
             if before / blinkTime() != self.hand.pen.still / blinkTime() {
                 happened = true
             }
+        }
+        // A finger that rests on something takes it. A pointer takes it when it moves.
+        if self.hand.pressed != 0 && !self.hand.near && self.carries(self.hand.pressed) {
+            self.hand.pressedFor += milliseconds
+            if self.hand.pressedFor >= restsFor() && self.take() { return true }
         }
         if self.hand.pressed != 0 && self.holds(self.hand.pressed) {
             self.hand.pressedFor += milliseconds
@@ -243,7 +373,8 @@ methods Session<S> {
     // The milliseconds until Advance has something to do, or -1 when it has nothing to wait for.
     fn Pause(self) i32 {
         // While something moves, the next picture is wanted as soon as the screen can show it.
-        if self.hand.moving return 0
+        if self.hand.moving || self.hand.flies return 0
+        if self.hand.carried != 0 && self.hand.edge != 0.0 return 0
         var least i32 = -1
         if self.blinks() {
             least = blinkTime() - self.hand.pen.still % blinkTime()
@@ -251,6 +382,10 @@ methods Session<S> {
         for item in self.hand.clocks {
             const left = item.left if item.left > 0 else 0
             if least < 0 || left < least { least = left }
+        }
+        if self.hand.pressed != 0 && !self.hand.near && self.carries(self.hand.pressed) {
+            const left = restsFor() - self.hand.pressedFor
+            if least < 0 || left < least { least = left if left > 0 else 0 }
         }
         if self.hand.pressed != 0 && self.holds(self.hand.pressed) {
             if self.hand.moves return 0
@@ -293,6 +428,11 @@ methods Session<S> {
             self.hand.pen.still < blinksFor()
     }
 
+    fn carries(self, element i32) bool {
+        const node = self.nodeOf(element) else { return false }
+        self.carrier(node).IsSome()
+    }
+
     fn holds(self, element i32) bool {
         self.effectOf(element) == "hold"
     }
@@ -333,6 +473,10 @@ methods Session<S> {
         }
         self.hand.clocks = fresh
     }
+}
+
+fn apart(left f32, right f32) f32 {
+    left - right if left > right else right - left
 }
 
 fn byteOf(value String, at u64) u64 {

@@ -33,6 +33,13 @@ typedef struct paint_glyph {
     bool colors;
 } paint_glyph;
 
+/* The shapes from one on, which show only in an area of the target in pixels. A width below zero is for
+   the whole target. */
+typedef struct paint_part {
+    uint32_t first;
+    int32_t x, y, width, height;
+} paint_part;
+
 typedef struct paint {
     paint_shape* shapes;
     size_t count;
@@ -46,6 +53,9 @@ typedef struct paint {
     paint_glyph* glyphs;
     size_t glyph_count;
     size_t glyph_capacity;
+    /* The parts of the shapes that go in one drawing each. The last one goes to the end. */
+    paint_part* parts;
+    size_t part_count, part_capacity;
 } paint;
 
 typedef struct paint_text {
@@ -87,6 +97,10 @@ void paint_begin(paint* out, float scale);
 /* The place is x, y, width, height, radius, round, cut, lean, the line of the sheen, the light and the
    ring, as in the parts a to d of a shape. */
 bool paint_box(paint* out, const float place[15], uint32_t color, uint32_t fold, uint32_t sheen);
+/* Hides what comes after it outside of an area. A width below zero ends that. */
+bool paint_clip(paint* out, float x, float y, float width, float height);
+/* How many shapes a part has. */
+uint32_t paint_part_size(const paint* out, size_t part);
 bool paint_quad(paint* out, const float corners[8], uint32_t color);
 bool paint_words(paint* out, const paint_text* style, const char* text, size_t length,
                  uint32_t color);

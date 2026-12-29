@@ -152,6 +152,38 @@ try:
         [node.get_name() for node, _ in walk(table)]
     press("June, 5")
     did("bar 1")
+
+    # A list, a table and a tree tell where a row is among all, and only those in sight are there.
+    press("Files", "page tab")
+    did("page 2")
+    letters = find("Letters", "list box")
+    assert letters.get_child_count() < 20, letters.get_child_count()
+    line = find("Letter 2", "list item")
+    assert line.get_description() == "2 kB" and line.get_attributes()["posinset"] == "3" and line.get_attributes()["setsize"] == "1000"
+    assert has(find("Letter 1"), Atspi.StateType.SELECTED) and not has(line, Atspi.StateType.SELECTED)
+    press("Letter 2")
+    did("letter 2")
+    assert has(find("Letter 2"), Atspi.StateType.SELECTED)
+    flights = find("Flights", "table")
+    grid = flights.get_table_iface()
+    assert (grid.get_n_rows(), grid.get_n_columns()) == (1001, 2)
+    assert grid.get_accessible_at(3, 1).get_name() == "A2" and grid.get_accessible_at(900, 0) is None
+    assert grid.get_column_description(1) == "Gate" and grid.get_column_header(0).get_name() == "City"
+    assert list(grid.get_selected_rows()) == [3], grid.get_selected_rows()
+    cell = find("A1", "table cell").get_table_cell()
+    spot = Atspi.TableCell.get_position(cell)
+    assert tuple(spot)[-2:] == (2, 1), spot
+    assert [head.get_name() for head in cell.get_column_header_cells()] == ["Gate"] and Atspi.TableCell.get_table(cell).get_name() == "Flights"
+    assert grid.add_row_selection(1)
+    did("flight 0")
+    source = find("Source", "tree item")
+    assert has(source, Atspi.StateType.EXPANDABLE) and not has(source, Atspi.StateType.EXPANDED)
+    press("Source")
+    did("source")
+    assert has(find("Source"), Atspi.StateType.EXPANDED) and find("Source one").get_attributes()["level"] == "2"
+    assert not has(find("Source one"), Atspi.StateType.EXPANDABLE)
+    assert find("Folders", "tree").grab_focus()
+    wait("the line of the tree has the keyboard", lambda: has(find("Source"), Atspi.StateType.FOCUSED))
     press("More", "button")
     wait("the menu opens", lambda: find("Paste"))
     wait("the menu has the keyboard", lambda: has(find("Copy"), Atspi.StateType.FOCUSED))

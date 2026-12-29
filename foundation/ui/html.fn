@@ -63,6 +63,18 @@ fn tagOf(role role) String {
         DayName: "span"
         Hint: "kbd"
         Message: "output"
+        List: "div"
+        Tree: "div"
+        LongItem: "div"
+        LongText: "span"
+        LongTable: "div"
+        LongHeads: "div"
+        LongHead: "div"
+        LongRow: "div"
+        LongCell: "div"
+        CodeBox: "div"
+        Code: "textarea"
+        Curve: "div"
         _: "button"
     }
     "" + tag
@@ -108,6 +120,19 @@ fn classOf(role role) String {
         Day: "ui-day"
         Item: "ui-item"
         Message: "ui-message"
+        List: "ui-long"
+        Tree: "ui-long"
+        LongItem: "ui-item ui-long-item"
+        LongText: "ui-long-text"
+        LongTable: "ui-long ui-long-table"
+        LongHeads: "ui-long-heads"
+        LongHead: "ui-head"
+        LongRow: "ui-long-row"
+        LongCell: "ui-cell"
+        CodeBox: "ui-code"
+        Code: "ui-field ui-code-text"
+        Curve: "ui-curve"
+        Dot: "ui-dot"
     }
     "" + name
 }
@@ -130,6 +155,15 @@ fn ariaRole(role role) String {
         MenuItem: "menuitem"
         Dialog: "dialog"
         Progress: "progressbar"
+        List: "listbox"
+        Tree: "tree"
+        LongTable: "grid"
+        LongHeads: "row"
+        LongHead: "columnheader"
+        LongRow: "row"
+        LongCell: "gridcell"
+        Curve: "radiogroup"
+        Dot: "radio"
         _: ""
     }
     "" + name
@@ -162,10 +196,18 @@ fn attributesOf(item node, look Look) array.Array<mark> {
     add(&list, "class", name)
     addFilled(&list, "data-key", item.key)
     addFilled(&list, "style", styleOf(item, look))
-    addFilled(&list, "role", ariaRole(item.role))
+    const treeLine = nodesUnder(item)
+    var role = ariaRole(item.role)
+    if item.role == .LongItem { role = "treeitem" if treeLine else "option" }
+    addFilled(&list, "role", role)
     // The line of a list has its label and the text at its end inside.
-    addFilled(&list, "aria-label", "" if item.role == .Item else "" + item.name)
+    const inside = item.role == .Item || item.role == .LongItem
+    addFilled(&list, "aria-label", "" if inside else "" + item.name)
     addFilled(&list, "dir", directionOf(item))
+    addFilled(&list, "data-drag", item.carries)
+    addFilled(&list, "data-drop", item.accepts)
+    // Tells a screen reader which keys do the same as dragging.
+    addFilled(&list, "aria-keyshortcuts", "" if item.carries == "" else "Alt+ArrowUp Alt+ArrowDown")
     if tagOf(item.role) == "button" {
         add(&list, "type", "button")
         addFilled(&list, "tabindex", "-1" if item.apart else "")
@@ -182,6 +224,7 @@ fn attributesOf(item node, look Look) array.Array<mark> {
         Check: { add(&list, "aria-checked", format.Bool(item.on)) }
         Option: { add(&list, "aria-checked", format.Bool(item.on)) }
         Bar: { add(&list, "aria-checked", format.Bool(item.on)) }
+        Dot: { add(&list, "aria-checked", format.Bool(item.on)) }
         Day: { add(&list, "aria-pressed", format.Bool(item.on)) }
         DayName: { add(&list, "aria-hidden", "true") }
         Message: { add(&list, "data-on", format.Bool(item.on)) }
@@ -189,6 +232,27 @@ fn attributesOf(item node, look Look) array.Array<mark> {
         Tab: { add(&list, "aria-selected", format.Bool(item.on)) }
         Dialog: { add(&list, "aria-modal", "true") }
         Head: { add(&list, "scope", "col") }
+        List: { add(&list, "tabindex", "0") }
+        Tree: { add(&list, "tabindex", "0") }
+        LongTable: {
+            add(&list, "tabindex", "0")
+            add(&list, "aria-rowcount", format.I32(item.low + 1))
+        }
+        LongHeads: { add(&list, "aria-rowindex", "1") }
+        LongRow: {
+            add(&list, "aria-rowindex", format.I32(item.row + 2))
+            addFilled(&list, "aria-selected", format.Bool(item.on) if item.value != "" else "")
+            add(&list, "data-now", format.Bool(item.now))
+        }
+        LongItem: {
+            const branch = item.value != ""
+            addFilled(&list, "aria-level", format.I32(item.low + 1) if treeLine else "")
+            addFilled(&list, "aria-expanded", format.Bool(item.value == "open") if branch else "")
+            addFilled(&list, "aria-posinset", "" if treeLine else format.I32(item.row + 1))
+            addFilled(&list, "aria-setsize", "" if treeLine else format.I32(item.share))
+            addFilled(&list, "aria-selected", format.Bool(item.on) if item.marked else "")
+            add(&list, "data-now", format.Bool(item.now))
+        }
         Progress: {
             add(&list, "aria-valuemin", "0")
             add(&list, "aria-valuemax", "100")
@@ -206,6 +270,15 @@ fn attributesOf(item node, look Look) array.Array<mark> {
             addFilled(&list, "placeholder", item.text)
             add(&list, "aria-invalid", format.Bool(item.wrong))
             add(&list, "value", item.value)
+        }
+        Code: {
+            add(&list, "rows", format.I32(item.low))
+            add(&list, "wrap", "off")
+            add(&list, "spellcheck", "false")
+            add(&list, "autocapitalize", "off")
+            add(&list, "aria-invalid", format.Bool(item.wrong))
+            add(&list, "value", item.value)
+            add(&list, "data-code", codeMarks(item.value, item.effect))
         }
         Writing: {
             add(&list, "rows", format.I32(item.low))
@@ -236,7 +309,7 @@ fn writeHtml(nodes [node], look Look, at usize, &out text.Builder) void {
     const tag = tagOf(nodes[at].role)
     discard out.Write("<" + tag)
     const attributes = attributesOf(nodes[at], look)
-    const lines = nodes[at].role == .Writing
+    const lines = severalLines(nodes[at].role)
     for item in attributes {
         // The text of a field with more lines is between its tags.
         if item.there && !(lines && item.name == "value") {
@@ -332,7 +405,10 @@ fn sameNode(left node, right node) bool {
     left.text == right.text && left.value == right.value && left.on == right.on &&
         left.hidden == right.hidden && left.wrong == right.wrong && left.name == right.name &&
         left.effect == right.effect && left.key == right.key && left.share == right.share &&
-        left.low == right.low && left.apart == right.apart && left.high == right.high && samePaint(left.paint, right.paint)
+        left.low == right.low && left.high == right.high && left.apart == right.apart &&
+        left.carries == right.carries && left.accepts == right.accepts &&
+        left.row == right.row && left.now == right.now && left.marked == right.marked &&
+        left.from == right.from && left.to == right.to && samePaint(left.paint, right.paint)
 }
 
 fn samePaint(left Paint, right Paint) bool {

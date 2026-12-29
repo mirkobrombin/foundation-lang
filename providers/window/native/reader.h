@@ -32,6 +32,10 @@ enum reads {
     READS_CELL,
     READS_ITEM,
     READS_TOGGLE,
+    READS_LIST,
+    READS_LIST_ITEM,
+    READS_TREE,
+    READS_TREE_ITEM,
     READS_COUNT,
 };
 
@@ -100,6 +104,25 @@ size_t reads_index(const reads_tree* tree, const reads_node* node);
 const reads_node* reads_at(const reads_tree* tree, float x, float y);
 bool reads_writes(enum reads reads);
 bool reads_can_press(const reads_node* node);
+/* Whether somebody can choose it as a line of a list or of a table, and whether it has such lines. */
+bool reads_line(const reads_node* node);
+bool reads_chosen(const reads_node* node);
+bool reads_lines(const reads_node* node);
+/* A line of a tree with others under it opens and closes, as the button of a menu does. */
+bool reads_opens(const reads_node* node);
+
+/* A place in a table. The heads are in row 0, and the rows that a long table does not draw count. */
+typedef struct reads_spot {
+    const reads_node* table;
+    int32_t row, column;
+} reads_spot;
+
+/* The place of a row, a head or a cell. The table is NULL for anything else. */
+reads_spot reads_spot_of(const reads_tree* tree, const reads_node* node);
+void reads_size(const reads_tree* tree, const reads_node* table, int32_t* rows, int32_t* columns);
+/* The row in a place, or the cell when the column is not -1. NULL for a row that is not drawn. */
+const reads_node* reads_in(const reads_tree* tree, const reads_node* table, int32_t row,
+                           int32_t column);
 /* The part of the text of a field around a place, and the next or the last place where one begins. */
 void reads_part(const reads_tree* tree, const reads_node* node, size_t at, enum reads_unit unit,
                 size_t* from, size_t* to);

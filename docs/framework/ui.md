@@ -65,13 +65,91 @@ fn draw(&order Order, &screen ui.Screen) void {
 }
 ```
 
-`Card`, `Column`, `Row`, `Line`, `Grid`, `Tabs`, `Table`, `TableRow` and `Dialog` hold other
+`Card`, `Column`, `Row`, `Line`, `Grid`, `Tabs`, `Table`, `TableRow`, `List`, `Tree`, `LongTable` and `Dialog` hold other
 components until `End`. `Button`, `Switch`, `Check`, `Slider`, `Field`, `TextArea`, `Choice`, `Menu`, `Bars`,
 `Calendar`, `Item` and `Head` can be used. `Title`, `Text`, `Note`, `Status`, `Message`, `Progress`
 and `Cell` show something.
 
 The package matches each component with the one of the drawing before by its kind and its order.
 Give a name with `Key` to the components of a list that can change its order.
+
+### Long lists, tables and trees
+
+`List`, `LongTable` and `Tree` can have a hundred thousand rows. They take the number of all the rows
+and of those that they show, and return the ones that the program has to draw:
+
+```foundation
+const rows = screen.List("Letters", len(state.letters), 12)
+for row in rows.First..rows.Last {
+    screen.Chosen(row == state.open)
+    if screen.Item(state.letters[row].subject, state.letters[row].day) { state.open = row }
+}
+screen.End()
+```
+
+The rows all have the same height. A program draws each row of the range, in this order, and no
+others. `Chosen` marks the next line of a list or a tree. `Reveal(row)` before the list brings a row
+in sight.
+
+A long table takes the shares of its columns. The first `TableRow` has the heads, which stay in
+place. `TableChoice` opens a row that somebody can choose, and `TableRow` one to read:
+
+```foundation
+const rows = screen.LongTable("Flights", [3, 1], len(state.flights), 10)
+screen.TableRow()
+if screen.Head("City", state.byCity) { state.byCity = true }
+if screen.Head("Gate", !state.byCity) { state.byCity = false }
+screen.End()
+for row in rows.First..rows.Last {
+    if screen.TableChoice(row == state.chosen) { state.chosen = row }
+    screen.Cell(state.flights[row].city)
+    screen.Cell(state.flights[row].gate)
+    screen.End()
+}
+screen.End()
+```
+
+In a tree the program counts the lines that are open now, and `TreeItem` says how deep each one is and
+whether it is a `.Leaf`, `.Open` or `.Closed`. It returns `true` when somebody opens, closes or presses
+the line.
+
+In HTML the browser limits the height of a list: Firefox to about 400,000 rows, Chrome and Safari to
+more. In a window a list can have as many rows as an `i32` counts.
+
+### Dragging
+
+`Drag` before a component gives it a value, and somebody can take the component to a place that
+`Drop` has given a name to. `Drop` returns the value that came:
+
+```foundation
+const came = screen.Drop("done")
+if came.IsSome() { finish(&state, came else { "" }) }
+screen.Card("Done")
+for name in state.finished {
+    screen.Drag(name)
+    discard screen.Button(name)
+}
+screen.End()
+```
+
+A row of a list can have both, so a list changes its order this way. A finger takes something after it
+has rested on it. Alt with the arrow up or down takes what has the keyboard to the place before or
+after, and Escape puts back what is on its way.
+
+### Charts and code
+
+`Bars` shows each value as a bar and `Curve` as a point of a line. Both take the names, the values and
+the chosen one. `Code` is a field for a program, with the numbers of the lines and colors for words,
+quoted texts, numbers and comments. The words are those that the program names:
+
+```foundation
+discard screen.Curve("Visits", ["Jan", "Feb", "Mar"], [12, 40, 25], &state.month)
+if screen.Code("Program", 12, "fn const var for in return", &state.source) { check(&state) }
+```
+
+In `Code`, Enter keeps the space at the start of the line and adds some after an open brace, Tab moves the
+chosen lines in, and Shift+Tab out. Somebody who comes with Tab and writes nothing goes on with
+Tab, and after Escape the next Tab leaves the field.
 
 ### Tokens and looks
 
@@ -186,6 +264,9 @@ Everything can be done without a pointer, with the same keys in a window, on a c
 | Enter, space | use what has the keyboard. |
 | Arrows, Page Up, Page Down, Home, End | move a slider. |
 | Down or Up on the button of a menu | opens it, at its first or last command. |
+| Arrows, Page Up, Page Down, Home, End in a list, a long table or a tree | go from row to row. The whole list is one stop. |
+| Left and Right in a tree | close and open a line, or go to the one that it is under. |
+| Alt+Up, Alt+Down | take what can be dragged to the place before or after. |
 | A letter in a menu | goes to the next command that starts with it. |
 | Escape | closes the menu or the dialog on top, and the keyboard goes back to where it was. |
 

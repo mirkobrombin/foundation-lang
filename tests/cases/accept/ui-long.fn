@@ -1,0 +1,181 @@
+import foundation.ui
+import std.format
+import std.text
+
+// Long lists, trees and tables: which rows a program draws, how the keyboard, the wheel and the bar
+// go through them, and what a screen reader hears.
+struct Files {
+    rows usize = 100000
+    chosen usize = 0
+    drawn i32 = 0
+    sorted bool = false
+    open bool = false
+    wanted i32 = -1
+}
+
+fn draw(&state Files, &screen ui.Screen) void {
+    if state.wanted >= 0 {
+        const row = usize.From(state.wanted) else { 0 }
+        screen.Reveal(row)
+        state.wanted = -1
+    }
+    const rows = screen.List("Files", state.rows, 10)
+    state.drawn = 0
+    for row in rows.First..rows.Last {
+        const name = format.Usize(row)
+        if screen.Item("File " + name, name + " kB") { state.chosen = row }
+        state.drawn += 1
+    }
+    screen.End()
+    const lines = screen.LongTable("Flights", [3, 1, 1], state.rows, 5)
+    screen.TableRow()
+    if screen.Head("City", state.sorted) { state.sorted = !state.sorted }
+    discard screen.Head("Gate", false)
+    discard screen.Head("Seats", false)
+    screen.End()
+    for row in lines.First..lines.Last {
+        if screen.TableChoice(row == state.chosen) { state.chosen = row }
+        screen.Cell("City " + format.Usize(row))
+        screen.Cell("A")
+        screen.Cell(format.Usize(row % 200))
+        screen.End()
+    }
+    screen.End()
+    const branches = screen.Tree("Folders", 4 if state.open else 2, 6)
+    for row in branches.First..branches.Last {
+        if row == 0 {
+            if screen.TreeItem("Source", 0, if state.open {.Open } else {.Closed }) {
+                state.open = !state.open
+            }
+        } else {
+            const under = state.open && row < 3
+            discard screen.TreeItem("Line " + format.Usize(row), 1 if under else 0, .Leaf)
+        }
+    }
+    screen.End()
+}
+
+fn measure(value String, style ui.TextStyle) f32 {
+    const wide = i32.From(text.ByteLen(value)) else { 0 }
+    const letters = f32.From(wide) else { 0.0 }
+    letters * style.Size / 2.0
+}
+
+fn frameOf(session ui.Session<Files>) ui.Frame {
+    session.Arrange(400.0, 1000.0, measure)
+}
+
+fn first(session ui.Session<Files>, label String) String {
+    const row = session.FirstRow(label) else { return "none" }
+    format.Usize(row)
+}
+
+fn say(session ui.Session<Files>, what String) void {
+    print(what + ": files from " + first(session, "Files") + ", flights from " +
+        first(session, "Flights") + ", drawn " + format.I32(session.State.drawn) + ", chosen " +
+        format.Usize(session.State.chosen))
+}
+
+fn press(&session ui.Session<Files>, key String) void {
+    const frame = frameOf(session)
+    discard session.KeyDown(frame, key)
+    discard session.KeyUp(key)
+}
+
+fn read(session ui.Session<Files>, from i32, to i32) void {
+    const frame = frameOf(session)
+    var at i32 = 0
+    for one in session.Read(frame) {
+        if one.Focused || at >= from && at < to {
+            const mark = "* " if one.Focused else ""
+            print("  " + mark + one.Name + " " + one.Value + " " + format.I32(one.At) + "/" +
+                format.I32(one.Of) + " level " + format.I32(one.Low))
+        }
+        at += 1
+    }
+}
+
+fn main() i32 {
+    var session = ui.NewSession<Files>(Files {}, false, draw)
+    say(session, "start")
+    press(&session, "Tab")
+    press(&session, "ArrowDown")
+    press(&session, "ArrowDown")
+    press(&session, "Enter")
+    say(session, "third")
+    press(&session, "PageDown")
+    press(&session, "PageDown")
+    press(&session, " ")
+    say(session, "two pages")
+    press(&session, "End")
+    press(&session, "Enter")
+    say(session, "end")
+    read(session, 0, 3)
+    press(&session, "Home")
+    say(session, "home")
+    const frame = frameOf(session)
+    discard session.PointerMove(frame, 50.0, 100.0)
+    discard session.Scroll(frame, 41.6 * 40.0 + 20.0)
+    say(session, "wheel")
+    const moved = frameOf(session)
+    session.PointerDown(moved, 50.0, 10.0)
+    discard session.PointerUp(moved, 50.0, 10.0)
+    say(session, "click under the cut row")
+    // The bar is at the right side, and the middle of it is the middle of the list.
+    session.PointerDown(moved, 395.0, 208.0)
+    say(session, "bar")
+    const held = frameOf(session)
+    discard session.PointerMove(held, 395.0, 900.0)
+    discard session.PointerUp(held, 395.0, 900.0)
+    say(session, "bar at its end")
+    press(&session, "Tab")
+    press(&session, "ArrowDown")
+    press(&session, "Enter")
+    say(session, "table")
+    read(session, 0, 0)
+    press(&session, "Tab")
+    press(&session, "Enter")
+    print("sorted " + format.Bool(session.State.sorted))
+    press(&session, "Tab")
+    press(&session, "Tab")
+    press(&session, "Tab")
+    press(&session, "ArrowRight")
+    print("open " + format.Bool(session.State.open))
+    press(&session, "ArrowRight")
+    press(&session, "ArrowDown")
+    read(session, 0, 0)
+    press(&session, "ArrowLeft")
+    read(session, 0, 0)
+    press(&session, "ArrowLeft")
+    print("open " + format.Bool(session.State.open))
+    session.State.rows = 4
+    session.State.wanted = 3
+    session.Elapse("")
+    say(session, "four rows")
+    session.State.rows = 100000
+    session.State.wanted = 50000
+    session.Elapse("")
+    say(session, "a row that the program wants")
+    var clips i32 = 0
+    for shape in frameOf(session).Shapes {
+        match shape {
+            Clip(area): {
+                clips += 1
+                const top = format.I32(whole(area.Y))
+                print("rows at " + top + ", " + format.I32(whole(area.Height)))
+            }
+            _: {}
+        }
+    }
+    0
+}
+
+fn whole(value f32) i32 {
+    var count i32 = 0
+    var rest = value
+    while rest >= 1.0 {
+        rest -= 1.0
+        count += 1
+    }
+    count
+}

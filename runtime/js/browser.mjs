@@ -291,6 +291,7 @@ const views = [];
 const viewOf = new WeakMap();
 const styles = new WeakMap();
 const holdTime = 1000;
+let rows = 0;
 
 export function PageOpen(selector) {
     const container = elementAt(selector, 0);
@@ -315,11 +316,31 @@ export function PagePlace(number, element, parent, after) {
     if (next === child) return;
     const focused = child.contains(document.activeElement) ? document.activeElement : null;
     holder.insertBefore(child, next);
+    if (child.dataset.now === 'true') pointTo(child);
+    if (codes.has(child)) showCode(child);
     focused?.focus({ preventScroll: true });
+}
+
+// A long list has the focus itself, and says which of its rows the keyboard is on.
+function pointTo(row) {
+    row.id ||= `ui-row-${++rows}`;
+    row.parentElement.setAttribute('aria-activedescendant', row.id);
+}
+
+const rowTall = list => {
+    const row = list.querySelector(':scope > [data-now]');
+    return row ? parseFloat(getComputedStyle(row).height) : 0;
+};
+
+// Puts a row of a long list first in sight.
+export function PageScroll(number, element, row) {
+    const list = views[number].elements.get(element);
+    list.scrollTop = row * rowTall(list);
 }
 
 export function PageRemove(number, element) {
     const view = views[number], gone = view.elements.get(element);
+    if (gone.dataset.now === 'true') gone.parentElement.removeAttribute('aria-activedescendant');
     for (const inner of [gone, ...gone.querySelectorAll('*')]) view.elements.delete(view.numbers.get(inner));
     gone.remove();
 }
@@ -327,12 +348,117 @@ export function PageRemove(number, element) {
 export function PageAttribute(number, element, name, value) {
     const target = views[number].elements.get(element);
     if (name === 'style') return setStyle(target, value);
+    if (name === 'data-code') {
+        const marks = codes.get(target) ?? {};
+        marks.parts = Int32Array.from(value.split(' ').slice(0, -1), Number);
+        codes.set(target, marks);
+        return showCode(target);
+    }
     if (name === 'value' && target.value !== undefined) {
         // Writing the same text again would move the caret.
         if (target.value !== value) target.value = value;
         if (target.localName === 'textarea') return;
     }
     target.setAttribute(name, value);
+    if (name === 'data-now' && value === 'true' && target.parentElement) pointTo(target);
+}
+
+// A field for a program is a text area with letters that nobody sees, and under it the lines in sight
+// with their colors and their numbers.
+const codes = new WeakMap(), utf8 = new TextEncoder(), words = new TextDecoder();
+
+function showCode(area) {
+    if (!area.parentElement) return;
+    const marks = codes.get(area);
+    if (!marks.shown) {
+        const shown = document.createElement('div');
+        shown.className = 'ui-code-shown';
+        shown.ariaHidden = 'true';
+        marks.numbers = shown.appendChild(document.createElement('div'));
+        marks.lines = shown.appendChild(document.createElement('pre'));
+        marks.shown = shown;
+        area.after(shown);
+        area.addEventListener('scroll', () => showCode(area), { passive: true });
+        area.addEventListener('keydown', event => codeKey(area, event));
+        area.addEventListener('input', () => { marks.passes = false; });
+        area.addEventListener('focus', () => { marks.passes = area.matches(':focus-visible') && !marks.pressed; });
+        area.addEventListener('pointerdown', () => { marks.pressed = true; });
+        area.addEventListener('pointerup', () => { marks.pressed = false; });
+    }
+    const { value } = area, tall = parseFloat(getComputedStyle(area).lineHeight) || 21.6;
+    const first = Math.max(0, Math.floor(area.scrollTop / tall) - 4), many = Math.ceil((area.clientHeight || 600) / tall) + 8;
+    let start = 0, line = 0, numbers = '';
+    for (; line < first; line++) start = value.indexOf('\n', start) + 1;
+    let end = start;
+    for (let count = 0; count < many && end <= value.length; count++) {
+        numbers += `${++line}\n`;
+        const next = value.indexOf('\n', end);
+        end = next < 0 ? value.length + 1 : next + 1;
+    }
+    const bytes = utf8.encode(value), plain = bytes.length === value.length;
+    const from = plain ? start : utf8.encode(value.slice(0, start)).length;
+    const to = plain ? Math.min(end, value.length) : utf8.encode(value.slice(0, end)).length;
+    const pieces = [], piece = (low, high, kind) => {
+        if (low >= high) return;
+        const text = words.decode(bytes.subarray(low, high));
+        if (!kind) return pieces.push(text);
+        const part = document.createElement('span');
+        part.className = ['', 'ui-word', 'ui-quote', 'ui-number', 'ui-comment'][kind];
+        part.textContent = text;
+        pieces.push(part);
+    };
+    let at = from;
+    const { parts } = marks;
+    let low = 0, high = parts.length / 3;
+    while (low < high) {
+        const middle = (low + high) >> 1;
+        if (parts[middle * 3 + 1] <= from) low = middle + 1; else high = middle;
+    }
+    for (let part = low * 3; part < parts.length && parts[part] < to; part += 3) {
+        const begin = Math.max(parts[part], from), stop = Math.min(parts[part + 1], to);
+        piece(at, begin, 0);
+        piece(begin, stop, parts[part + 2]);
+        at = Math.max(at, stop);
+    }
+    piece(at, to, 0);
+    marks.lines.replaceChildren(...pieces);
+    marks.numbers.textContent = numbers;
+    const down = first * tall - area.scrollTop;
+    marks.numbers.style.translate = `0 ${down}px`;
+    marks.lines.style.translate = `${-area.scrollLeft}px ${down}px`;
+}
+
+// Tab writes spaces or moves the chosen lines, and Enter begins the next line under this one. After
+// Escape, and before somebody writes, Tab goes on to the next component.
+function codeKey(area, event) {
+    const marks = codes.get(area), { key, shiftKey: back } = event;
+    if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey || key === 'Shift') return;
+    if (key === 'Escape') {
+        if (!marks.passes) event.stopPropagation();
+        marks.passes = true;
+        return;
+    }
+    const passes = marks.passes, { value, selectionStart: from, selectionEnd: to } = area;
+    if (key === 'Tab' && passes) return;
+    marks.passes = false;
+    if (key !== 'Tab' && key !== 'Enter') return;
+    event.preventDefault();
+    event.stopPropagation();
+    const start = value.lastIndexOf('\n', from - 1) + 1, write = text => {
+        // This keeps what somebody can undo.
+        if (!document.execCommand(text ? 'insertText' : 'delete', false, text)) {
+            area.setRangeText(text, area.selectionStart, area.selectionEnd, 'end');
+            area.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+    };
+    if (key === 'Enter') return write('\n' + /^ */.exec(value.slice(start, from))[0] + (/[{([:]/.test(value[from - 1] ?? '') && from > start ? '    ' : ''));
+    const lines = value.slice(start, to);
+    if (!back && !value.slice(from, to).includes('\n')) return write('    ');
+    const fresh = back ? lines.replace(/^ {1,4}/gm, '') : lines.replace(/^(?=.)/gm, '    ');
+    if (fresh === lines) return;
+    area.setSelectionRange(start, to);
+    write(fresh);
+    if (from !== to) area.setSelectionRange(start, start + fresh.length);
 }
 
 // Writes one property at a time, so that what a page adds on the same element stays.
@@ -400,6 +526,77 @@ function listenHold(root, act, signal) {
     return release;
 }
 
+// Somebody drags a component that has data-drag to one that has data-drop: a pointer takes it when it
+// moves, and a finger when it rests on it first.
+function listenDrag(root, act, signal) {
+    let taken, ghost, over, timer, start, dropped = false;
+    const place = event => { ghost.style.translate = `${event.clientX - start.x}px ${event.clientY - start.y}px`; };
+    const reach = next => {
+        if (over === next) return;
+        over?.removeAttribute('data-over');
+        over = next;
+        over?.setAttribute('data-over', '');
+    };
+    const lift = event => {
+        const box = taken.getBoundingClientRect();
+        ghost = taken.cloneNode(true);
+        ghost.removeAttribute('id');
+        ghost.classList.add('ui-taken');
+        Object.assign(ghost.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+        root.append(ghost);
+        place(event);
+        navigator.vibrate?.(10);
+    };
+    const stop = () => {
+        clearTimeout(timer);
+        if (ghost) dropped = true;
+        ghost?.remove();
+        reach(undefined);
+        taken = ghost = undefined;
+    };
+    root.addEventListener('pointerdown', event => {
+        stop();
+        dropped = false;
+        taken = event.button === 0 ? event.target.closest?.('[data-drag]') : undefined;
+        if (!taken) return;
+        start = { x: event.clientX, y: event.clientY };
+        if (event.pointerType === 'touch') timer = setTimeout(() => lift(event), 350);
+    }, { signal });
+    window.addEventListener('pointermove', event => {
+        if (!taken) return;
+        const far = Math.abs(event.clientX - start.x) + Math.abs(event.clientY - start.y) > 6;
+        if (!ghost) {
+            if (!far) return;
+            if (event.pointerType === 'touch') return stop();
+            lift(event);
+        }
+        place(event);
+        const found = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-drop]');
+        reach(found && root.contains(found) && found !== taken ? found : undefined);
+        const list = document.elementFromPoint(event.clientX, event.clientY)?.closest('.ui-long');
+        if (!list) return;
+        const box = list.getBoundingClientRect();
+        if (event.clientY < box.top + 48) list.scrollTop -= 8;
+        if (event.clientY > box.bottom - 48) list.scrollTop += 8;
+    }, { signal });
+    window.addEventListener('pointerup', () => {
+        const target = ghost && over, value = taken?.dataset.drag;
+        stop();
+        if (target) act(target, value);
+    }, { signal });
+    window.addEventListener('pointercancel', stop, { signal });
+    window.addEventListener('keydown', event => { if (ghost && event.key === 'Escape') { stop(); event.stopPropagation(); } }, { signal, capture: true });
+    // The page does not move under a finger that drags, and what was dropped is not pressed too.
+    root.addEventListener('touchmove', event => { if (ghost) event.preventDefault(); }, { signal, passive: false });
+    root.addEventListener('contextmenu', event => { if (ghost) event.preventDefault(); }, { signal });
+    root.addEventListener('click', event => {
+        // A click of the keyboard has no count.
+        if (dropped && event.detail) event.stopImmediatePropagation();
+        dropped = false;
+    }, { signal, capture: true });
+    return stop;
+}
+
 // The name of a key as a program knows it, such as "Control+Shift+z" or "Shift+ArrowLeft".
 function keyName(event) {
     const { ctrlKey: control, altKey: alt, shiftKey: shift, metaKey: meta } = event;
@@ -437,9 +634,10 @@ export function PageListen(number, handler) {
     };
     view.handler = handler;
     root.addEventListener('click', event => {
-        const pressed = event.target.closest?.('button');
+        const pressed = event.target.closest?.('button, [data-now]');
         if (pressed && root.contains(pressed) && pressed.dataset.effect !== 'hold') handler(numberOf(pressed), 'press', '');
     }, { signal });
+    const drop = listenDrag(root, (target, value) => handler(numberOf(target), 'drop', value), signal);
     const release = listenHold(root, button => handler(numberOf(button), 'press', ''), signal);
     root.addEventListener('pointermove', event => {
         const button = event.pointerType !== 'touch' && event.target.closest?.('button[data-effect="light"]');
@@ -448,6 +646,16 @@ export function PageListen(number, handler) {
         button.style.setProperty('--x', event.clientX - box.left + 'px');
         button.style.setProperty('--y', event.clientY - box.top + 'px');
     }, { signal, passive: true });
+    // The program draws the rows of a long list that are near those in sight.
+    const first = new WeakMap();
+    root.addEventListener('scroll', event => {
+        const list = event.target, tall = view.numbers.has(list) && rowTall(list);
+        if (!tall) return;
+        const row = Math.floor(list.scrollTop / tall + .01);
+        if (first.get(list) === row) return;
+        first.set(list, row);
+        handler(numberOf(list), 'scroll', String(row));
+    }, { signal, capture: true, passive: true });
     root.addEventListener('input', event => handler(numberOf(event.target), 'input', event.target.value), { signal });
     document.addEventListener('keydown', event => {
         if (event.isComposing || event.key === undefined) return;
@@ -469,6 +677,7 @@ export function PageListen(number, handler) {
     view.close = () => {
         stop.abort();
         release();
+        drop();
         for (const timer of view.timers.values()) clearTimeout(timer);
         view.handler = undefined;
         dropHandler(handler);

@@ -1511,10 +1511,13 @@ if(BUILD_TESTING)
         add_executable(foundation_window_picture_test providers/window/tests/picture_test.c)
         target_link_libraries(foundation_window_picture_test PRIVATE SDL3::SDL3)
         # The second project has texts that the fonts of the package cannot write.
-        foreach(project IN ITEMS ui-window ui-letters)
+        foreach(project IN ITEMS ui-window ui-letters ui-big)
             if(project STREQUAL "ui-window")
                 set(test providers.window.picture)
                 set(pictures expected used)
+            elseif(project STREQUAL "ui-big")
+                set(test providers.window.big)
+                set(pictures expected dark)
             else()
                 set(test providers.window.letters)
                 set(pictures expected)
@@ -6026,7 +6029,7 @@ if(BUILD_TESTING)
                 NAMES google-chrome google-chrome-stable chromium chromium-browser "Google Chrome"
                 PATHS "/Applications/Google Chrome.app/Contents/MacOS"
             )
-            foreach(project IN ITEMS ui-window ui-letters ui-access)
+            foreach(project IN ITEMS ui-window ui-letters ui-access ui-big)
                 if(project STREQUAL "ui-window")
                     set(test providers.window.page)
                     set(name window-page)
@@ -6034,6 +6037,11 @@ if(BUILD_TESTING)
                 elseif(project STREQUAL "ui-access")
                     set(test providers.window.page-access)
                     set(name access-page)
+                    set(use window-access.mjs)
+                elseif(project STREQUAL "ui-big")
+                    set(test providers.window.page-big)
+                    set(name big-page)
+                    set(use window-big.mjs)
                 else()
                     set(test providers.window.page-letters)
                     set(name letters-page)
@@ -6057,16 +6065,16 @@ if(BUILD_TESTING)
                     TIMEOUT 180
                     FIXTURES_SETUP foundation_${name}
                 )
-                if(FOUNDATION_CHROMIUM AND project STREQUAL "ui-access")
+                if(FOUNDATION_CHROMIUM AND project MATCHES "^ui-(access|big)$")
                     add_test(
-                        NAME ${test}-keys
+                        NAME ${test}-use
                         COMMAND ${FOUNDATION_NODE_EXECUTABLE}
-                            ${CMAKE_CURRENT_SOURCE_DIR}/tests/javascript/window-access.mjs
+                            ${CMAKE_CURRENT_SOURCE_DIR}/tests/javascript/${use}
                             ${FOUNDATION_CHROMIUM}
                             ${CMAKE_CURRENT_BINARY_DIR}/tests/${name}/page
                             $<TARGET_FILE:foundationc>
                     )
-                    set_tests_properties(${test}-keys PROPERTIES
+                    set_tests_properties(${test}-use PROPERTIES
                         TIMEOUT 180
                         ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
                         FIXTURES_REQUIRED foundation_${name}
@@ -8410,6 +8418,16 @@ if(BUILD_TESTING)
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-keys.out
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
+    foreach(part IN ITEMS long drag code)
+        add_test(
+            NAME foundation.ui.${part}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-${part}.fn
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-${part}.out
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+        )
+    endforeach()
     add_test(
         NAME compiler.run.map
         COMMAND ${CMAKE_COMMAND}

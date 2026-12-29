@@ -41,6 +41,9 @@ fn styleFor(item node, inTable bool) TextStyle {
         DayName: TextStyle { Size = 14.4 Weight = 650 }
         Day: TextStyle { Weight = 760 if item.on else 550 }
         Hint: TextStyle { Size = 14.4 Weight = 400 Mono = true }
+        LongCell: TextStyle { Size = 16.8 }
+        Code: TextStyle { Size = 14.4 Weight = 400 Mono = true }
+        Dot: TextStyle { Size = 15.2 Weight = 600 }
         _: TextStyle {}
     }
 }
@@ -51,6 +54,8 @@ fn lineHeight(item node, style TextStyle) f32 {
         Title: style.Size * 1.2
         Button: style.Size * 1.1
         Bar: 22.4
+        Dot: 22.4
+        Code: 21.6
         _: style.Size * 1.4
     }
 }
@@ -96,6 +101,7 @@ fn leastHeight(item node) f32 {
         Check: wanted if wanted > 0.0 else 44.0
         Field: wanted if wanted > 0.0 else 48.0
         Writing: larger(wanted, 23.52 * pixels(item.low) + 25.4)
+        Code: 21.6 * pixels(item.low) + 25.4
         Option: wanted if wanted > 0.0 else 48.0
         Tab: 46.4
         MenuItem: 44.0
@@ -129,6 +135,7 @@ fn naturalWidth(
     measure fn(String, TextStyle) f32
 ) f32 {
     if areas[at].natural >= 0.0 return areas[at].natural
+    if rolls(nodes[at].role) return 200.0
     const letters = textWidth(nodes[at].text, styleFor(nodes[at], true), measure)
     const sides = sideOf(nodes[at]) * 2.0
     var sum f32 = 0.0
@@ -152,6 +159,9 @@ fn naturalWidth(
         Slider: 129.0
         Field: 200.0
         Writing: 200.0
+        Code: 200.0
+        CodeBox: 400.0
+        Curve: larger(200.0, most * pixels(many))
         Message: letters + 41.6
         Progress: 0.0
         Row: sum + gaps
@@ -171,6 +181,7 @@ fn naturalWidth(
 
 // The width under which a component would lose something.
 fn leastWidth(nodes [node], at usize, measure fn(String, TextStyle) f32) f32 {
+    if rolls(nodes[at].role) return 120.0
     const sides = sideOf(nodes[at]) * 2.0
     const word = widestWord(nodes[at].text, styleFor(nodes[at], true), measure)
     var sum f32 = 0.0
@@ -222,7 +233,8 @@ fn place(
         Row: placeRow(nodes, &areas, at, measure)
         Item: placeLine(nodes, &areas, at, 41.6, measure)
         Choice: placeShared(nodes, &areas, at, 0.0, measure)
-        Bars: placeBars(nodes, &areas, at, measure)
+        Bars: placeBars(nodes, &areas, at, 8.0, measure)
+        Curve: placeBars(nodes, &areas, at, 0.0, measure)
         TabRow: placeWrapped(nodes, &areas, at, 0.0, measure) + 3.0
         Grid: placeGrid(nodes, &areas, at, nodes[at].low, 16.0, measure)
         Calendar: placeGrid(nodes, &areas, at, 7, 2.4, measure)
@@ -230,6 +242,9 @@ fn place(
         Switch: 32.0
         Slider: 44.0
         Progress: 10.0
+        List: placeLong(nodes, &areas, at, measure)
+        Tree: placeLong(nodes, &areas, at, measure)
+        LongTable: placeLong(nodes, &areas, at, measure)
         _: placeColumn(nodes, &areas, at, measure)
     }
     areas[at].height = height
@@ -504,9 +519,10 @@ fn placeBars(
     nodes [node],
     &areas array.Array<area>,
     at usize,
+    gap f32,
     measure fn(String, TextStyle) f32
 ) f32 {
-    discard placeShared(nodes, &areas, at, 8.0, measure)
+    discard placeShared(nodes, &areas, at, gap, measure)
     var child = nodes[at].first
     while child != missing() {
         areas[child].height = 176.0
@@ -563,7 +579,7 @@ fn placeGrid(
 fn stretch(nodes [node], &areas array.Array<area>, from usize, to usize, tall f32) void {
     var child = from
     while child != to && child != missing() {
-        if nodes[child].role != .Bars { areas[child].height = tall }
+        if nodes[child].role != .Bars && nodes[child].role != .Curve { areas[child].height = tall }
         child = nodes[child].next
     }
 }

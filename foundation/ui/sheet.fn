@@ -60,6 +60,22 @@ fn newSheet(
     }
 }
 
+// A program with its lines, which do not break. Its room can be less than their width.
+fn codeSheet(value String, style TextStyle, tall f32, where area) sheet {
+    const turns = unicode.GoesLeft(value)
+    sheet {
+        value = "" + value
+        style = style
+        tall = tall
+        x = where.x
+        y = where.y
+        width = where.width
+        lines = plainLines(value)
+        turns = turns
+        ways = unicode.ReadDirections("" + value if turns else "", .FromText)
+    }
+}
+
 methods sheet {
     fn size(self) u64 {
         text.ByteLen(self.value)
@@ -92,7 +108,7 @@ methods sheet {
 
     fn wide(self, from u64, to u64, measure fn(String, TextStyle) f32) f32 {
         if from >= to return 0.0
-        measure(self.part(from, to), self.style)
+        measure(visible(self.part(from, to)), self.style)
     }
 
     // The left side of a line. Side is 0 where a text begins, 1 in the middle and 2 on the right.
@@ -133,7 +149,9 @@ methods sheet {
             }
             left += width
         }
-        if len(found) == 0 { found.Push(stop { offset = self.lines[at].from late = false x = 0.0 }) }
+        if len(found) == 0 {
+            found.Push(stop { offset = self.lines[at].from late = false x = 0.0 })
+        }
         found
     }
 
@@ -358,7 +376,8 @@ fn fits(
     style TextStyle,
     measure fn(String, TextStyle) f32
 ) bool {
-    measure(partOf(value, from, shownEnd(value, from, end, false)), style) <= width + 0.01
+    const shown = visible(partOf(value, from, shownEnd(value, from, end, false)))
+    measure(shown, style) <= width + 0.01
 }
 
 // The size of the first characters of a text that fit in a width. There is at least one.

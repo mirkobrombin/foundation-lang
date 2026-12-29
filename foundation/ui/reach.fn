@@ -21,6 +21,7 @@ struct way {
 }
 
 fn usable(role role) bool {
+    if rolls(role) || rolled(role) return true
     const tag = tagOf(role)
     tag == "button" || tag == "input" || tag == "textarea"
 }
@@ -31,6 +32,7 @@ fn grouped(role role) bool {
         Choice: true
         TabRow: true
         Bars: true
+        Curve: true
         Calendar: true
         Menu: true
         _: false
@@ -39,12 +41,12 @@ fn grouped(role role) bool {
 
 // The arrows choose the parts of these while they go.
 fn follows(role role) bool {
-    role == .Choice || role == .TabRow || role == .Bars
+    role == .Choice || role == .TabRow || role == .Bars || role == .Curve
 }
 
 // Whether a component does something with a key by itself.
 fn takesKey(role role, chord chord) bool {
-    if !usable(role) || chord.control || chord.alt || chord.meta return false
+    if !usable(role) || rolls(role) || chord.control || chord.alt || chord.meta return false
     const name = "" + chord.name
     if role == .Slider {
         return text.StartsWith(name, "Arrow") || name == "Home" || name == "End" ||
@@ -79,6 +81,8 @@ fn setApart(&nodes array.Array<node>) void {
                 child = nodes[child].next
             }
         }
+        // Tab stops once in a long list too, and the list remembers the row.
+        if rolled(nodes[at].role) { nodes[at].apart = true }
         at += 1
     }
 }
@@ -181,7 +185,8 @@ fn dayWay(nodes [node], days [usize], place usize, name String) usize {
     if name == "ArrowUp" { return if place < 7 { place } else { place - 7 } }
     if name == "ArrowDown" { return if place + 7 >= many { place } else { place + 7 } }
     if name == "Home" { return if place < column { 0 } else { place - column } }
-    if name == "End" { return if place + 6 - column >= many { many - 1 } else { place + 6 - column } }
+    const last = place + 6 - column
+    if name == "End" { return if last >= many { many - 1 } else { last } }
     many
 }
 

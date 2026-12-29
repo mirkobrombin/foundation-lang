@@ -3,33 +3,11 @@
 // that was built in the folder PAGE. Both have to do the same, and a screen reader has to find the
 // same components in them. Exits with 77 when the browser does not start.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { start } from './chromium.mjs';
+import { pagesOf, until as wait } from './window-both.mjs';
 
 const [browser, folder, compiler] = process.argv.slice(2);
-const root = fileURLToPath(new URL('../../', import.meta.url));
-const work = await mkdtemp(join(tmpdir(), 'window-access-'));
-const source = await readFile(join(root, 'tests/projects/ui-access/src/app.fn'), 'utf8');
-await writeFile(join(work, 'app.fn'), source.replace(/^package .*\n/, '') + '\nfn Show() void {\n    ui.Mount<app>("#app", newApp(), draw)\n}\n');
-execFileSync(compiler, ['emit-js', join(work, 'app.fn'), '-o', join(work, 'app.mjs')], { stdio: ['ignore', 'pipe', 'inherit'] });
-const script = (await readFile(join(work, 'app.mjs'), 'utf8')).replace(/(['"])@foundation\/browser\1/, "'./browser.mjs'");
-await rm(work, { recursive: true });
-
-const pages = {
-    html: async (name) => ({
-        'index.html': '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="ui.css"><button id="before">Before</button>' +
-            '<div id="app" style="width:560px"></div><button id="after">After</button><script type="module">import { Show } from "./app.mjs"; Show();</script>',
-        'app.mjs': script,
-    })[name] ?? readFile(join(root, 'runtime/js', name)),
-    canvas: async (name) => (name === 'index.html' ? '<!doctype html><meta charset="utf-8"><button id="before">Before</button>' +
-        '<div style="position:relative"><canvas style="display:block;width:560px;height:1100px"></canvas></div><button id="after">After</button>' +
-        '<script type="module">import { show } from "./window.mjs"; await show(document.querySelector("canvas"), "program.wasm");</script>'
-        : readFile(join(folder, name))),
-};
+const pages = await pagesOf('ui-access', folder, compiler, { width: 560, height: 1300 });
 
 // The keys, what the program then says, and where the keyboard is.
 const steps = [
@@ -53,34 +31,34 @@ const steps = [
     ['Tab', '', 'Delete', 'second'], ['Enter', '', 'Delete', 'second'], ['hold', '', 'Delete', 'deleted'],
     ['Tab', '', 'Ask', 'deleted'], ['Enter', '', 'Yes', 'deleted'], ['Tab', '', 'No', 'deleted'], ['Tab', '', 'Yes', 'deleted'],
     ['Tab', 's', 'No', 'deleted'], ['Escape', '', 'Ask', 'deleted'], ['Enter', '', 'Yes', 'deleted'], ['Enter', '', 'Ask', 'said yes'],
+    // A list, a table and a tree have one place for Tab, and the arrows go between their rows.
+    ['Tab', 's', 'Delete', 'said yes'], ['Tab', 's', 'Second', 'said yes'], ['Tab', 's', 'First', 'said yes'], ['Tab', 's', 'More', 'said yes'], ['Tab', 's', 'Sold', 'said yes'],
+    ['Tab', 's', 'Month', 'said yes'], ['Tab', 's', 'July, 4', 'said yes'], ['Tab', 's', 'Sales', 'said yes'], ['ArrowRight', '', 'Files', 'page 2'],
+    ['Tab', '', 'Letter 0', 'page 2'], ['ArrowDown', '', 'Letter 1', 'page 2'], ['ArrowDown', '', 'Letter 2', 'page 2'], ['Enter', '', 'Letter 2', 'letter 2'],
+    ['End', '', 'Letter 999', 'letter 2'], [' ', '', 'Letter 999', 'letter 999'], ['Home', '', 'Letter 0', 'letter 999'], ['PageDown', '', 'Letter 2', 'letter 999'],
+    ['Tab', '', 'City 0', 'letter 999'], ['ArrowDown', '', 'City 1', 'letter 999'], ['Enter', '', 'City 1', 'flight 1'],
+    ['Tab', '', 'City', 'flight 1'], ['Tab', '', 'Gate', 'flight 1'], ['Enter', '', 'Gate', 'by gate'],
+    ['Tab', '', 'Source', 'by gate'], ['ArrowRight', '', 'Source', 'source'], ['ArrowRight', '', 'Source one', 'source'], ['Enter', '', 'Source one', 'source one'],
+    ['ArrowLeft', '', 'Source', 'source one'], ['End', '', 'Letters', 'source one'], ['Enter', '', 'Letters', 'letters'], ['Tab', '', 'More', 'letters'],
+    ['Tab', '', 'First', 'letters'], ['Tab', '', 'Second', 'letters'], ['Tab', '', 'Delete', 'letters'], ['Tab', '', 'Ask', 'letters'],
 ];
 const trees = {};
 let finished;
 for (const [kind, read] of Object.entries(pages)) {
-    const { ask, evaluate, press, finish, errors } = await start(browser, { read, width: 720, height: 1200, still: true });
+    const { ask, evaluate, press, finish, errors } = await start(browser, { read, width: 720, height: 1400, still: true });
     finished = finish;
     const said = () => evaluate(`document.querySelector('[role="status"], output')?.textContent ?? ''`);
     const focused = () => evaluate(`(() => {
-        const at = document.activeElement;
+        const own = document.activeElement, at = document.getElementById(own.getAttribute('aria-activedescendant')) ?? own;
         return at.getAttribute('aria-label') || at.firstChild?.textContent || at.localName;
     })()`);
-    // The program answers at once, and a drawing of the canvas can come with the next picture.
-    const wait = async (what, read, wanted) => {
-        let found;
-        for (let turn = 0; turn < 60; turn++) {
-            found = await read();
-            if (found === wanted) return;
-            await new Promise((done) => setTimeout(done, 25));
-        }
-        assert.equal(found, wanted, what);
-    };
     // The components as the browser gives them to a screen reader, each one before those in it. With a
     // dialog open, only what is in it.
     const tree = async () => {
         const { nodes } = await ask('Accessibility.getFullAXTree');
         const named = new Map(nodes.map((node) => [node.nodeId, node]));
         const skipped = ['none', 'generic', 'RootWebArea', 'InlineTextBox', 'StaticText', 'LineBreak', 'Canvas', 'application', 'paragraph', 'rowgroup'];
-        const kept = ['checked', 'pressed', 'selected', 'expanded', 'hasPopup', 'modal', 'multiline', 'valuemin', 'valuemax', 'level'];
+        const kept = ['checked', 'pressed', 'selected', 'expanded', 'hasPopup', 'modal', 'multiline', 'valuemin', 'valuemax', 'level', 'posinset', 'setsize'];
         const walk = (node, depth) => {
             const role = node.role?.value, name = node.name?.value ?? '';
             const shown = !node.ignored && !skipped.includes(role) && !(role === 'button' && ['Before', 'After'].includes(name));
@@ -100,14 +78,14 @@ for (const [kind, read] of Object.entries(pages)) {
         for (const [key, held, name, words] of steps) {
             if (key === 'hold') {
                 await ask('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
-                await new Promise((done) => setTimeout(done, 1200));
+                await wait(`${kind}: holding ${name}`, said, 'Last: ' + words);
                 await ask('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
             } else await press(key, held);
             const step = `${kind}: ${held}${key} to ${name}`;
             // On the canvas nothing is there besides a dialog that is open.
             if (!['Yes', 'No'].includes(name)) await wait(step + ', what the program says', said, 'Last: ' + words);
             await wait(step + ', where the keyboard is', focused, name);
-            if (['Paste', 'Yes', 'Sold'].includes(name)) trees[kind].push(await tree());
+            if (['Paste', 'Yes', 'Sold', 'Letter 999', 'City 1', 'Source one', 'Letters'].includes(name)) trees[kind].push(await tree());
         }
         // The keyboard leaves the program at both ends.
         await press('Tab');

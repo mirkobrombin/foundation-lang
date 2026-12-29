@@ -182,7 +182,68 @@ bool reads_writes(enum reads reads) {
 /* Sliders and fields take a value, and what is not active takes nothing. */
 bool reads_can_press(const reads_node* node) {
     return (node->flags & READS_ACTIVE) != 0 && !reads_writes(node->reads) &&
+           !reads_lines(node) && (node->reads != READS_ROW || node->high != 0) &&
            node->reads != READS_SLIDER;
+}
+
+bool reads_line(const reads_node* node) {
+    if (node->reads == READS_ROW)
+        return node->high != 0 && node->at > 0;
+    return node->reads == READS_LIST_ITEM || (node->reads == READS_TREE_ITEM && node->now != 0);
+}
+
+/* The line of a tree is on when it is open, and says in its number whether it is chosen. */
+bool reads_chosen(const reads_node* node) {
+    if (node->reads == READS_TREE_ITEM)
+        return node->now == 2;
+    return (node->flags & READS_ON) != 0;
+}
+
+bool reads_lines(const reads_node* node) {
+    return node->reads == READS_LIST || node->reads == READS_TREE || node->reads == READS_TABLE;
+}
+
+bool reads_opens(const reads_node* node) {
+    return node->reads == READS_MENU_BUTTON || (node->reads == READS_TREE_ITEM && node->high != 0);
+}
+
+/* The first row of a table has the heads, and those of a long table say where they are. */
+static int32_t row_of(const reads_tree* tree, const reads_node* node) {
+    return node->of > 0 ? node->at : (int32_t)reads_index(tree, node);
+}
+
+reads_spot reads_spot_of(const reads_tree* tree, const reads_node* node) {
+    reads_spot spot = {0};
+    const reads_node* row = node;
+    if (node->reads == READS_HEAD || node->reads == READS_CELL)
+        row = reads_find(tree, node->parent);
+    if (row == NULL || row->reads != READS_ROW)
+        return spot;
+    const reads_node* table = reads_find(tree, row->parent);
+    if (table == NULL || table->reads != READS_TABLE)
+        return spot;
+    spot.table = table;
+    spot.row = row_of(tree, row);
+    spot.column = row == node ? 0 : (int32_t)reads_index(tree, node);
+    return spot;
+}
+
+void reads_size(const reads_tree* tree, const reads_node* table, int32_t* rows, int32_t* columns) {
+    const reads_node* first = reads_child(tree, table->element, 0);
+    *rows = table->of > 0 ? table->of + 1 : (int32_t)reads_children(tree, table->element);
+    *columns = first == NULL ? 0 : (int32_t)reads_children(tree, first->element);
+}
+
+const reads_node* reads_in(const reads_tree* tree, const reads_node* table, int32_t row,
+                           int32_t column) {
+    if (row < 0 || column < -1)
+        return NULL;
+    for (size_t at = 0; at < tree->count; at++) {
+        const reads_node* one = &tree->nodes[at];
+        if (one->parent == table->element && one->reads == READS_ROW && row_of(tree, one) == row)
+            return column < 0 ? one : reads_child(tree, one->element, (size_t)column);
+    }
+    return NULL;
 }
 
 static bool inside_letter(const char* text, size_t at) {

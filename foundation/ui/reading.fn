@@ -35,6 +35,12 @@ enum Reads {
     Item
     // A button that stays pressed, as a day that is chosen.
     Toggle
+    // A list, a tree and their lines. A line of a tree has its depth in Low, from 1, and 1 in High
+    // when it has others under it.
+    List
+    ListItem
+    Tree
+    TreeItem
 }
 
 // One component of a frame as a screen reader knows it.
@@ -106,6 +112,19 @@ fn readsOf(item node) Option<Reads> {
         Hint: .Some(.Text)
         Link: .Some(.Toggle)
         Message: .Some(.Status)
+        List: .Some(.List)
+        Tree: .Some(.Tree)
+        LongItem: .Some(if nodesUnder(item) {.TreeItem } else {.ListItem })
+        LongText: .None
+        LongTable: .Some(.Table)
+        LongHeads: .Some(.Row)
+        LongHead: .Some(.Head)
+        LongRow: .Some(.Row)
+        LongCell: .Some(.Cell)
+        CodeBox: .None
+        Code: .Some(.Writing)
+        Curve: .Some(.Choices)
+        Dot: .Some(.Radio)
     }
 }
 
@@ -133,7 +152,8 @@ methods Session<S> {
         }
         while place < len(frame.Places) {
             const element = usize.From(frame.Places[place].Element) else { 0 }
-            if element != 0 { byElement[element] = place }
+            // The bar at the side of a list has its number too.
+            if element != 0 && !frame.Places[place].grips { byElement[element] = place }
             place += 1
         }
         var modal = missing()
@@ -172,6 +192,11 @@ methods Session<S> {
                         reading.Width = frame.Places[found].Width
                         reading.Height = frame.Places[found].Height
                     }
+                    const roll = self.rollOf(at)
+                    if roll != missing() {
+                        const number = usize.From(self.screen.shown[roll].element) else { 0 }
+                        self.cutReading(&reading, frame, byElement[number], at)
+                    }
                     if at == 0 {
                         reading.Width = frame.Width
                         reading.Height = frame.Height
@@ -184,13 +209,41 @@ methods Session<S> {
         list
     }
 
+    // The list or the table that a component goes up and down with.
+    fn rollOf(self, at usize) usize {
+        var up = at
+        while up != missing() {
+            const role = self.screen.shown[up].role
+            const parent = self.screen.shown[up].parent
+            if role == .LongHeads return missing()
+            if rolled(role) return parent
+            up = parent
+        }
+        missing()
+    }
+
+    // A row that is not in sight has no height, so nobody finds it under what comes after the list.
+    fn cutReading(self, &reading Reading, frame Frame, list usize, at usize) void {
+        if list == missing() return
+        var top = frame.Places[list].Y
+        const bottom = top + frame.Places[list].Height
+        const role = self.screen.shown[at].role
+        if role == .LongRow || role == .LongCell { top += rowTall() }
+        const end = reading.Y + reading.Height
+        if reading.Y < top { reading.Y = top }
+        const low = end if end < bottom else bottom
+        if reading.Y > bottom { reading.Y = bottom }
+        reading.Height = low - reading.Y if low > reading.Y else 0.0
+    }
+
     // Whether another component has this text as its name: the line of a list has its own, and a
     // switch that of the label beside it.
     fn saidAlready(self, at usize) bool {
         const role = self.screen.shown[at].role
         const parent = self.screen.shown[at].parent
         if parent == missing() || role != .Text && role != .Hint return false
-        if self.screen.shown[parent].role == .Item return true
+        const holder = self.screen.shown[parent].role
+        if holder == .Item || holder == .LongItem return true
         const next = self.screen.shown[at].next
         next != missing() && self.screen.shown[next].role == .Switch &&
             self.screen.shown[next].name == self.screen.shown[at].text
@@ -206,7 +259,7 @@ methods Session<S> {
             value = "" + self.screen.shown[at].value
             if !named { name = "" + self.screen.shown[at].text }
         }
-        if role == .Item {
+        if role == .Item || role == .LongItem {
             var child = self.screen.shown[at].first
             while child != missing() {
                 if self.screen.shown[child].role == .Hint {
@@ -216,7 +269,7 @@ methods Session<S> {
             }
         }
         // The head of a column has the name of the button in it.
-        if role == .Head && self.screen.shown[at].first != missing() {
+        if (role == .Head || role == .LongHead) && self.screen.shown[at].first != missing() {
             name = "" + self.screen.shown[self.screen.shown[at].first].text
         }
         var low i32 = 0
@@ -239,6 +292,34 @@ methods Session<S> {
                 if part == at { spot = many }
             }
         }
+        if rolls(role) { many = self.screen.shown[at].low }
+        if rolled(role) {
+            spot = self.screen.shown[at].row + 1
+            many = self.screen.shown[parent].low
+        }
+        if role == .LongItem && nodesUnder(self.screen.shown[at]) {
+            low = self.screen.shown[at].low + 1
+            high = if value == "" && self.screen.shown[at].value == "" { 0 } else { 1 }
+        }
+        // A line that the program marks says in Now whether it is chosen, and 0 without a mark.
+        if role == .LongItem && self.screen.shown[at].marked {
+            now = if self.screen.shown[at].on { 2 } else { 1 }
+        }
+        const branch = role == .LongItem && nodesUnder(self.screen.shown[at])
+        // A row says in High whether somebody can choose it.
+        if role == .LongRow { high = if self.screen.shown[at].value == "" { 0 } else { 1 } }
+        if role == .LongHeads { many = self.screen.shown[parent].low }
+        if role == .LongCell {
+            many = self.screen.shown[self.screen.shown[parent].parent].low
+        }
+        const here = self.hand.focus != 0 && !self.hand.away
+        // A list has the keyboard, and the row that it is on says so.
+        var focused = here && element == self.hand.focus
+        if rolls(role) && self.rowNode(at).IsSome() { focused = false }
+        if rolled(role) {
+            focused = here && self.screen.shown[at].now &&
+                self.screen.shown[parent].element == self.hand.focus
+        }
         Reading {
             Element = element
             Parent = holder
@@ -250,8 +331,9 @@ methods Session<S> {
             Width = 0.0
             Height = 0.0
             Active = usable(role)
-            Focused = element != 0 && element == self.hand.focus && !self.hand.away
-            On = self.screen.shown[at].on && role != .Root || self.screen.shown[at].value == "open"
+            Focused = focused
+            On = self.screen.shown[at].on && role != .Root && !branch ||
+                self.screen.shown[at].value == "open"
             Wrong = self.screen.shown[at].wrong
             Low = low
             High = high

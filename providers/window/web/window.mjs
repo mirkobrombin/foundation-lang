@@ -32,10 +32,16 @@ function painter(canvas) {
     gl.bindBuffer(gl.ARRAY_BUFFER, shapes);
     for (let i = 0; i < 7; i++) {
         gl.enableVertexAttribArray(i);
-        if (i < 4) gl.vertexAttribPointer(i, 4, gl.FLOAT, false, stride, i * 16);
-        else gl.vertexAttribPointer(i, 4, gl.UNSIGNED_BYTE, true, stride, 64 + (i - 4) * 4);
         gl.vertexAttribDivisor(i, 1);
     }
+    const draw = (first, count) => {
+        if (count <= 0) return;
+        for (let i = 0; i < 7; i++) {
+            if (i < 4) gl.vertexAttribPointer(i, 4, gl.FLOAT, false, stride, first * stride + i * 16);
+            else gl.vertexAttribPointer(i, 4, gl.UNSIGNED_BYTE, true, stride, first * stride + 64 + (i - 4) * 4);
+        }
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+    };
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, atlas, atlas);
     for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE);
@@ -54,7 +60,18 @@ function painter(canvas) {
         gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(memory, page.shapes(), count * stride), gl.DYNAMIC_DRAW);
         gl.clearColor((color & 255) / 255, (color >> 8 & 255) / 255, (color >> 16 & 255) / 255, 1);
         gl.clear(gl.COLOR_BUFFER_BIT);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+        // Each part of the shapes shows only in its own area, and the first ones everywhere.
+        const parts = new Int32Array(memory, page.parts(), page.partCount() * 5);
+        draw(0, parts.length ? parts[0] : count);
+        for (let at = 0; at < parts.length; at += 5) {
+            const [first, x, y, width, height] = parts.subarray(at, at + 5);
+            if (width >= 0) {
+                gl.enable(gl.SCISSOR_TEST);
+                gl.scissor(x, canvas.height - y - height, width, height);
+            }
+            draw(first, (at + 5 < parts.length ? parts[at + 5] : count) - first);
+            gl.disable(gl.SCISSOR_TEST);
+        }
     };
 }
 
@@ -243,8 +260,10 @@ const reads = [
     ['button', 'checkbox'], ['input'], ['textarea'], ['textarea'], ['div', 'radiogroup'], ['button', 'radio'], ['div', 'tablist'],
     ['button', 'tab'], ['div', 'tabpanel'], ['div', 'menu'], ['button', 'menuitem'], ['div', 'dialog'], ['div', 'progressbar'],
     ['div', 'table'], ['div', 'row'], ['div', 'columnheader'], ['div', 'cell'], ['button'], ['button'],
+    ['div', 'listbox'], ['div', 'option'], ['div', 'tree'], ['div', 'treeitem'],
 ];
 const [menuButton, toggle, check, slider, line, area, radio, tab, item, dialog, progress, stays] = [6, 7, 8, 9, 10, 11, 13, 15, 25, 19, 20, 26];
+const [table, row, cell, list, option, tree, branch] = [21, 22, 24, 27, 28, 29, 30];
 
 // Elements over the canvas that a screen reader finds there: they have the names, the values and the
 // places of the components, and nobody sees them. The one with the focus has the keyboard, so a screen
@@ -260,7 +279,7 @@ function mirror(canvas, tell) {
     };
     // A screen reader clicks, changes and focuses these as it does with any other element.
     over.addEventListener('click', (event) => {
-        const pressed = event.target.closest('button');
+        const pressed = event.target.closest('button, [data-row]');
         if (pressed) tell(kinds.press, number(pressed));
     });
     over.addEventListener('input', (event) => tell(kinds.value, number(event.target), 0, event.target.value));
@@ -277,14 +296,16 @@ function mirror(canvas, tell) {
         if (kind === slider) made.type = 'range';
         if (kind === dialog) made.setAttribute('aria-modal', 'true');
         if (kind === menuButton) made.setAttribute('aria-haspopup', 'menu');
-        if (/^(button|input|textarea)$/.test(tag)) made.tabIndex = -1;
+        if (kind === option || kind === branch || kind === row) made.dataset.row = '';
+        if (kind === list || kind === tree || kind === option || kind === branch || /^(button|input|textarea)$/.test(tag)) made.tabIndex = -1;
         return made;
     };
     const fill = (made, one) => {
         const { kind, name, value, on, wrong, low, high, now, at, of } = one;
-        const writes = kind === line || kind === area, holds = kind === slider || writes || made.localName === 'div' || made.localName === 'section';
+        const writes = kind === line || kind === area, listed = kind === item || kind === option || kind === branch;
+        const holds = !listed && kind !== cell && (kind === slider || writes || made.localName === 'div' || made.localName === 'section');
         if (holds) set(made, 'aria-label', name || null);
-        else if (kind === item) {
+        else if (listed) {
             if (made.textContent !== (value ? `${name} ${value}` : name)) made.replaceChildren(name, value && ` ${value}`);
         } else {
             // Its own text comes before the components in it.
@@ -304,8 +325,27 @@ function mirror(canvas, tell) {
             if (made.value !== String(now)) made.value = now;
         }
         if (kind === progress) for (const [part, number] of [['min', 0], ['max', 100], ['now', now]]) set(made, `aria-value${part}`, number);
-        set(made, 'aria-posinset', of && kind !== toggle ? at : null);
-        set(made, 'aria-setsize', of && kind !== toggle ? of : null);
+        // A long table says how many rows it has with those that are not drawn, and its first one has the heads.
+        // The keyboard goes between its rows, as in a grid.
+        if ((kind === table || kind === cell) && of) set(made, 'role', kind === table ? 'grid' : 'gridcell');
+        if (kind === table) {
+            set(made, 'aria-rowcount', of ? of + 1 : null);
+            if (of) made.tabIndex = -1;
+        }
+        if (kind === row) {
+            set(made, 'aria-rowindex', of ? at + 1 : null);
+            set(made, 'aria-selected', of && at && high ? on : null);
+            if (of && at) made.tabIndex = -1;
+        }
+        if (kind === branch) {
+            set(made, 'aria-level', low);
+            set(made, 'aria-expanded', high ? on : null);
+        }
+        // A line that is not marked says nothing about it.
+        if (kind === option || kind === branch) set(made, 'aria-selected', now ? now === 2 : null);
+        const counts = of && kind !== toggle && kind !== table && kind !== row && kind !== cell && kind !== list && kind !== tree && kind !== branch;
+        set(made, 'aria-posinset', counts ? at : null);
+        set(made, 'aria-setsize', counts ? of : null);
     };
     return {
         over,
@@ -435,7 +475,7 @@ export async function show(canvas, source) {
     // A finger that goes up or down moves the page, and one that goes sideways moves a slider.
     canvas.style.touchAction = 'pan-y';
     const at = (event) => [event.offsetX, event.offsetY];
-    let pressing = false;
+    let pressing = false, holds = false;
     // Tab comes to the canvas from the page around it, and goes on to the first component or the last.
     canvas.addEventListener('focus', ({ relatedTarget: from }) => {
         if (pressing || !from || from === writing.box || spoken.has(from)) return;
@@ -445,6 +485,7 @@ export async function show(canvas, source) {
     canvas.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
         canvas.setPointerCapture(event.pointerId);
+        holds = false;
         writing.hold(event.pointerType !== 'mouse', event.pointerType === 'touch');
         pressing = true;
         canvas.focus({ preventScroll: true });
@@ -455,8 +496,11 @@ export async function show(canvas, source) {
     canvas.addEventListener('mousedown', (event) => event.preventDefault());
     canvas.addEventListener('pointermove', (event) => {
         if (event.pointerType !== 'touch') tell(kinds.move, ...at(event));
-        else if (event.buttons) tell(kinds.drag, ...at(event));
+        else if (event.buttons) holds = tell(kinds.drag, ...at(event));
     });
+    // The page stays where it is while the finger moves a list or something that it has taken.
+    canvas.addEventListener('touchmove', (event) => { if (holds && event.cancelable) event.preventDefault(); }, { passive: false });
+    canvas.addEventListener('contextmenu', (event) => { if (event.pointerType === 'touch') event.preventDefault(); });
     canvas.addEventListener('pointerleave', () => tell(kinds.leave));
     canvas.addEventListener('pointerup', (event) => {
         if (event.button !== 0) return;

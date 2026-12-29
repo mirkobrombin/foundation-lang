@@ -594,6 +594,10 @@ void foundation_window_box(uint64_t handle, float x, float y, float width, float
     paint_box(&window_from(handle)->paint, place, color, fold, sheen);
 }
 
+void foundation_window_clip(uint64_t handle, float x, float y, float width, float height) {
+    paint_clip(&window_from(handle)->paint, x, y, width, height);
+}
+
 void foundation_window_quad(uint64_t handle, float x1, float y1, float x2, float y2, float x3,
                             float y3, float x4, float y4, uint32_t color) {
     const float corners[8] = {x1, y1, x2, y2, x3, y3, x4, y4};
@@ -681,7 +685,24 @@ static void window_draw(window* self, SDL_GPUCommandBuffer* commands, SDL_GPUTex
         SDL_BindGPUFragmentSamplers(
             pass, 0,
             &(SDL_GPUTextureSamplerBinding){.texture = self->letters, .sampler = self->sampler}, 1);
-        SDL_DrawGPUPrimitives(pass, 6, (Uint32)self->paint.count, 0, 0);
+        const Uint32 all = (Uint32)self->paint.count;
+        const Uint32 before = self->paint.part_count == 0 ? all : self->paint.parts[0].first;
+        if (before != 0)
+            SDL_DrawGPUPrimitives(pass, 6, before, 0, 0);
+        for (size_t i = 0; i < self->paint.part_count; i++) {
+            const paint_part* part = &self->paint.parts[i];
+            const Uint32 many = paint_part_size(&self->paint, i);
+            SDL_Rect area = {0, 0, (int)width, (int)height};
+            /* A system can refuse an area that goes over the target. */
+            if (part->width >= 0)
+                area = (SDL_Rect){SDL_min(part->x, area.w), SDL_min(part->y, area.h),
+                                  SDL_clamp((int)width - part->x, 0, part->width),
+                                  SDL_clamp((int)height - part->y, 0, part->height)};
+            if (many == 0 || area.w == 0 || area.h == 0)
+                continue;
+            SDL_SetGPUScissor(pass, &area);
+            SDL_DrawGPUPrimitives(pass, 6, many, 0, part->first);
+        }
     }
     SDL_EndGPURenderPass(pass);
 }
