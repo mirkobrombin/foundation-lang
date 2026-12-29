@@ -1113,7 +1113,7 @@ static size_t fdn_block_room(size_t size) {
    covers every page with a part of the block: a mapping with two kinds of pages cannot move, and
    realloc would copy it.
    A large block of which a program uses few places takes more memory and time with them, so only
-   blocks that grow ask, and those of programs that say they will fill them. */
+   blocks that grow ask. */
 static void *fdn_block_advise(void *value, size_t size) {
 #if defined(__linux__) && defined(MADV_HUGEPAGE)
     if (value != NULL && size >= FDN_HUGE_BLOCK) {
@@ -1842,28 +1842,17 @@ static bool fdn_memory_zero(const void *value, size_t size) {
     return true;
 }
 
-static void *fdn_memory_fill(const void *value, size_t size, size_t count, bool dense) {
+void *foundation_runtime_memory_fill(const void *value, size_t size, size_t count) {
     if (size != 0 && count > SIZE_MAX / size) return NULL;
     const size_t length = size * count;
     const bool zero = fdn_memory_zero(value, size);
-    uint8_t *block;
 #if !defined(FOUNDATION_FREESTANDING)
     if (zero && length >= FDN_ZEROED_BLOCK) {
-        const size_t room = dense ? fdn_block_room(length) : length;
-        void *zeroed = calloc(1, room);
-        if (dense) (void)fdn_block_advise(zeroed, room);
+        void *zeroed = calloc(1, length);
         return zeroed != NULL && fdn_record_allocation() ? zeroed : NULL;
     }
-    if (dense) {
-        const size_t room = fdn_block_room(length);
-        block = fdn_block_advise(foundation_runtime_memory_allocate(room), room);
-    } else {
-        block = foundation_runtime_memory_allocate(length);
-    }
-#else
-    (void)dense;
-    block = foundation_runtime_memory_allocate(length);
 #endif
+    uint8_t *block = foundation_runtime_memory_allocate(length);
     if (block == NULL || length == 0) return block;
     if (zero || size == 1) {
         memset(block, *(const uint8_t *)value, length);
@@ -1879,14 +1868,6 @@ static void *fdn_memory_fill(const void *value, size_t size, size_t count, bool 
         filled += more;
     }
     return block;
-}
-
-void *foundation_runtime_memory_fill(const void *value, size_t size, size_t count) {
-    return fdn_memory_fill(value, size, count, false);
-}
-
-void *foundation_runtime_memory_fill_dense(const void *value, size_t size, size_t count) {
-    return fdn_memory_fill(value, size, count, true);
 }
 
 #if !defined(FOUNDATION_FREESTANDING)
