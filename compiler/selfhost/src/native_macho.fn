@@ -170,9 +170,23 @@ fn machoAddSymbols(&machine nativeMachine, &object machoObject) bool {
         machine.exports.restore(i, $item)
         i += 1
     }
+    object.names = zeroWords(machine.sites.calls.names.len())
     i = 0
-    while i < machine.sites.calls.names.len() {
-        discard object.names.add(machoDefinedName(&machine, &object, i))
+    while i < machine.exports.len() {
+        const item = machine.exports.take(i) else { return false }
+        const found = findSemanticTableSymbol(&machine.sites.calls.names, item.name)
+        machine.exports.restore(i, $item)
+        match found {
+            Some(index): object.names.set(index, object.exports.at(i))
+            None: {}
+        }
+        i += 1
+    }
+    i = 0
+    while i < object.names.len() {
+        if object.names.at(i) == 0 {
+            object.names.set(i, machoDefinedValue(&machine, &object, i))
+        }
         i += 1
     }
     object.missing = object.count
@@ -210,17 +224,10 @@ fn machoAddThreads(&machine nativeMachine, &object machoObject) bool {
     true
 }
 
-/// The symbol of a name that this object defines, or zero, which is the start of the code.
-fn machoDefinedName(&machine nativeMachine, &object machoObject, index u64) u64 {
+/// The symbol of a name if it stands for a value of this object, or zero, which is the start of the
+/// code.
+fn machoDefinedValue(&machine nativeMachine, &object machoObject, index u64) u64 {
     const name = nativeSymbolName(&machine.sites.calls.names, index)
-    var i u64 = 0
-    while i < machine.exports.len() {
-        const item = machine.exports.take(i) else { panic("missing native export") }
-        const same = item.name == name
-        machine.exports.restore(i, $item)
-        if same return object.exports.at(i)
-        i += 1
-    }
     const id = if index < machine.globalIds.len() { machine.globalIds.at(index) } else { 0 }
     if id == 0 return 0
     const item = machine.globals.take(id - 1) else { panic("missing native value") }
@@ -293,6 +300,11 @@ fn machoLinkCode(&machine nativeMachine, &object machoObject) bool {
 fn machoLinkedSymbol(&machine nativeMachine, &object machoObject, name String) Option<u64> {
     if name == "" return .Some(0)
     if !machine.library && name == "main" return .Some(object.shown)
+    // Nearly all names are in the table. The code never uses the others.
+    match findSemanticTableSymbol(&machine.sites.calls.names, name) {
+        Some(index): { return .Some(object.names.at(index)) }
+        None: {}
+    }
     var i u64 = 0
     while i < machine.exports.len() {
         const item = machine.exports.take(i) else { return .None }
@@ -301,8 +313,7 @@ fn machoLinkedSymbol(&machine nativeMachine, &object machoObject, name String) O
         if same return .Some(object.exports.at(i))
         i += 1
     }
-    const index = findSemanticTableSymbol(&machine.sites.calls.names, name) else { return .None }
-    .Some(object.names.at(index))
+    .None
 }
 
 fn machoWriteData(
