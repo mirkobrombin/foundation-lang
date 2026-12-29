@@ -1,0 +1,123 @@
+import std.format
+import std.math
+
+struct Pair {
+    left u64
+    right u64
+}
+
+struct Wide {
+    a u64
+    b f64
+    c u32
+    d u8
+}
+
+// Short functions that take an address lie in place inside loops.
+fn word(data [u8], at usize) u32 {
+    if at + 4 > len(data) { panic("past the end") }
+    // SAFETY: bounds: the four bytes are inside data.
+    unsafe { return *pointerCast<*u32>(addressOf(data[at])) }
+}
+
+fn single(data [u8], at usize) f64 {
+    var bits = word(data, at)
+    // SAFETY: lifetime: both types have four bytes and any bits are valid for them.
+    unsafe { return f64.From(*pointerCast<*f32>(addressOf(bits))) }
+}
+
+fn put(&into u64, value u64) void {
+    // SAFETY: lifetime: the caller keeps the number during the call.
+    unsafe { *addressOf(into) = value }
+}
+
+fn putRight(&into Pair, value u64) void {
+    // SAFETY: lifetime: the caller keeps the pair during the call.
+    unsafe { *addressOf(into.right) = value }
+}
+
+fn swap(&pair Pair) void {
+    // SAFETY: lifetime: the caller keeps the pair during the call.
+    unsafe {
+        const left = addressOf(pair.left)
+        const right = addressOf(pair.right)
+        const held = *left
+        *left = *right
+        *right = held
+    }
+}
+
+fn low(value u64) u64 {
+    var held = value
+    // SAFETY: bounds: the first byte belongs to held.
+    unsafe {
+        const first = pointerCast<*u8>(addressOf(held))
+        *first = 7
+    }
+    held
+}
+
+fn ownCopy(pair Pair, more u64) u64 {
+    var copy = pair
+    putRight(&copy, more)
+    copy.left * 3 + copy.right + pair.right
+}
+
+fn fill(&wide Wide, value u64) void {
+    put(&wide.a, value)
+    // SAFETY: lifetime: the caller keeps the record during the call.
+    unsafe {
+        *addressOf(wide.b) = math.FromBits(math.Bits(wide.b) + 1)
+        *addressOf(wide.d) = 9
+    }
+}
+
+fn step(&total u64, &pair Pair, i u64) void {
+    const before = total + 0
+    put(&total, before + pair.left)
+    if i % 3 == 0 { swap(&pair) }
+    if total != before + (if i % 3 == 0 { pair.right } else { pair.left }) { panic("an old number") }
+}
+
+fn main() i32 {
+    const data [16]u8 = [0, 0, 128, 63, 0, 0, 0, 64, 0, 0, 32, 193, 1, 2, 3, 4]
+    var sum f64 = 0.0
+    var words u64 = 0
+    var at usize = 0
+    while at < 13 {
+        words += u64.From(word(data, at))
+        if at % 4 == 0 && at < 12 { sum += single(data, at) }
+        at += 1
+    }
+    print(format.U64(words))
+    print(format.F64(sum))
+    var x u64 = 1
+    var y u64 = 2
+    var pair = Pair { left = 3 right = 4 }
+    var i u64 = 0
+    while i < 50 {
+        const was = x
+        put(&x, y + i)
+        put(&y, was + x)
+        if y != was + x { panic("a stale number") }
+        const next = x % 11 + pair.left
+        putRight(&pair, next)
+        swap(&pair)
+        x = x % 1000 + low(y) % 256 + ownCopy(pair, i)
+        y = y % 1000
+        i += 1
+    }
+    print(format.U64(x) + " " + format.U64(y) + " " + format.U64(pair.left) + " " + format.U64(pair.right))
+    var wide = Wide { a = 1 b = 1.0 c = 5 d = 6 }
+    var total u64 = 0
+    i = 0
+    while i < 40 {
+        const next = wide.a + u64.From(wide.d) + i
+        fill(&wide, next)
+        step(&total, &pair, i)
+        i += 1
+    }
+    print(format.U64(wide.a) + " " + format.F64(wide.b) + " " + format.U64(u64.From(wide.c)) + " " + format.U64(u64.From(wide.d)))
+    print(format.U64(total) + " " + format.U64(pair.left) + " " + format.U64(pair.right))
+    0
+}
