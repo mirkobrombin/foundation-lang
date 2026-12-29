@@ -1,0 +1,126 @@
+import std.text
+
+struct Node {
+    left Option<own Node>
+    right Option<own Node>
+}
+
+struct Guard {
+    value u64
+
+    fn drop(&self) void {
+        if self.value == 9 { panic("dropped") }
+        discard spend(self.value, 1)
+    }
+}
+
+/// Recur, so that no call is written in place.
+fn spend(value u64, floor u64) u64 {
+    if value <= floor return floor
+    if value == 77 { panic("spent") }
+    spend(value - 1, floor) + spend(floor, floor)
+}
+
+fn build(depth u64, stop u64) Option<own Node> {
+    if depth == 0 { return .None }
+    const left = build(depth - 1, stop)
+    const right = build(depth - 1, stop)
+    if depth == stop { panic("built") }
+    .Some(own Node { left = left right = right })
+}
+
+fn count($tree Option<own Node>, depth u64) u64 {
+    const node = tree else { return 1 }
+    const Node { left right } = node
+    const below = depth - 1
+    1 + count($left, below) + count($right, below)
+}
+
+fn doubled(value u64, limit u64) u64 {
+    if value * 2 > limit return 0
+    const next = doubled(value + 1, limit)
+    next + spend(value, 1)
+}
+
+fn listed(values [u64], at usize) u64 {
+    if values[at] == 0 return 0
+    if values[at] == 5 { panic("listed") }
+    listed(values, at + 1) + spend(values[at], 1)
+}
+
+/// The condition calls, so the frame comes first.
+fn asked(value u64) u64 {
+    if spend(value, 1) == 0 return 0
+    if value < 3 return 1
+    asked(value - 1) + 1
+}
+
+/// The return drops a guard, so the frame comes first.
+fn held($guard Guard, depth u64) u64 {
+    if depth == 0 return guard.value
+    held(Guard { value = guard.value }, depth - 1)
+}
+
+/// The return hands the guard on.
+fn passed($guard Guard, depth u64) Guard {
+    if depth == 0 return guard
+    discard spend(depth, 1)
+    passed($guard, depth - 1)
+}
+
+/// The end of the body drops the guard.
+fn ended(&total u64, value u64) void {
+    if value == 0 return
+    const guard = Guard { value = value }
+    total += guard.value
+}
+
+/// Every statement comes before the frame, and what is left goes at the end of the body.
+fn emptied($held Option<own Guard>) void {
+    const guard = held else { return }
+}
+
+/// Blocks, both ways of a test and a check that fails, all in front of the frame.
+fn shaped(values [u64], at usize) u64 {
+    // SAFETY: Nothing here leaves the list.
+    unsafe {
+        if values[at] == 0 return 0
+    }
+    if values[at] == 4 { return 4 } else {
+        if values[at] == 6 return 6
+    }
+    shaped(values, at + 1) + spend(values[at], 1)
+}
+
+fn named(name String, depth u64) u64 {
+    if name == "none" return 0
+    if depth == 0 { panic("named " + name) }
+    named(name, depth - 1)
+}
+
+fn main(args [String]) i32 {
+    var mode = ""
+    for value in args { mode = text.Copy(value) }
+    const stop u64 = if mode == "built" { 3 } else { 9 }
+    if count(build(4, stop), if mode == "counted" { 2 } else { 4 }) != 31 return 1
+    var sum = doubled(if mode == "doubled" { 9223372036854775808 } else { 1 }, 20)
+    const middle u64 = if mode == "listed" { 5 } else { 3 }
+    const last u64 = if mode == "past" { 1 } else { 0 }
+    const values [3]u64 = [2, middle, last]
+    sum += listed(values, 0)
+    const ending u64 = if mode == "shaped" { 7 } else { 4 }
+    const shapes [3]u64 = [2, 3, ending]
+    sum += shaped(shapes, 0)
+    emptied(.None)
+    emptied(.Some(own Guard { value = if mode == "emptied" { 9 } else { 4 } }))
+    sum += asked(if mode == "asked" { 80 } else { 6 })
+    sum += held(Guard { value = if mode == "held" { 9 } else { 4 } }, 2)
+    const guard = passed(Guard { value = if mode == "passed" { 9 } else { 4 } }, 3)
+    sum += guard.value
+    ended(&sum, 0)
+    ended(&sum, if mode == "ended" { 9 } else { 4 })
+    sum += named(if mode == "named" { "some" } else { "none" }, 2)
+    if sum == 0 return 2
+    print("early returns ok")
+    0
+}

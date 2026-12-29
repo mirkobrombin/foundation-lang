@@ -146,7 +146,7 @@ fn llvmEmitFrameEnter(
 ) void {
     const policy = llvmFramePolicy(&module, &program, state.function)
     llvmEnterWithPolicy(
-        &builder, &module, policy, &function, &state, sourcePath)
+        &builder, &module, policy, &function, &state, sourcePath, 0)
 }
 
 fn llvmEnterWithPolicy(
@@ -155,7 +155,8 @@ fn llvmEnterWithPolicy(
     policy firFramePolicy,
     &function firFunction,
     &state llvmFunctionEmission,
-    sourcePath String
+    sourcePath String,
+    after u64
 ) void {
     if match policy { Omitted: true _: false } return
     const frame = llvmNextTemporary(&state)
@@ -175,7 +176,8 @@ fn llvmEnterWithPolicy(
     })
     const guarded Option<u64> = match policy { OnGuardedCall(id): .Some(id) _: .None }
     const leaves = match policy { OnLeafCalls: true _: false }
-    const late = match policy { OnGuardedCall(_): true OnCheckFailure: true _: leaves }
+    const late = after != 0 ||
+        match policy { OnGuardedCall(_): true OnCheckFailure: true _: leaves }
     if late {
         var site = ""
         if leaves {
@@ -193,19 +195,47 @@ fn llvmEnterWithPolicy(
             guardedCallee = guarded
             leaves = leaves
             site = site
+            after = after
         }
+        if after != 0 { llvmSetLocation(&state, function.sourceSpan) }
         return
     }
-    state.frame = "" + frame
     discard llvmEmitFramePush(&builder, &module, &state, frame, packageName, functionName,
         sourceName, function.sourceSpan, false)
+    llvmHoldFrame(&builder, &state, frame, function.sourceSpan)
+    llvmSetLocation(&state, function.sourceSpan)
+}
+
+/// The frame of a function is linked until it returns, with this place in it.
+fn llvmHoldFrame(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    frame String,
+    span sourceSpan
+) void {
+    state.frame = "" + frame
     const location = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, location +
         " = getelementptr inbounds %fdn.frame, ptr " + frame + ", i32 0, i32 4")
     state.frameLocation = location
-    state.storedLine = function.sourceSpan.line
-    state.storedColumn = function.sourceSpan.column
-    llvmSetLocation(&state, function.sourceSpan)
+    state.storedLine = span.line
+    state.storedColumn = span.column
+}
+
+/// Links the frame of a function behind the leading statements that do without it. A debugger
+/// shows the line of the function there, as for a frame that is linked on entry.
+fn llvmEmitLateEntry(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &function firFunction,
+    &state llvmFunctionEmission
+) void {
+    const span = function.sourceSpan
+    llvmSetLocation(&state, span)
+    discard llvmEmitDeferredFrame(&builder, &module, &state)
+    const frame = "" + state.deferredFrame.address
+    state.deferredFrame = llvmDeferredFrame {}
+    llvmHoldFrame(&builder, &state, frame, span)
 }
 
 fn llvmEmitDeferredFrame(
@@ -932,8 +962,12 @@ fn llvmEmitFunctionBody(
     }
     llvmPrepareLocals(&builder, &module, &program, &function, &state)
     llvmDebugDeclareLocals(&builder, &module, &program, &function, &state)
+    const eager = match policy { Eager: true _: false }
+    const after = if eager && !ownerSlot && !module.freestanding && !module.externalFrameCalls {
+        firFrameEntryAfter(&program, &function, id)
+    } else { 0 }
     llvmEnterWithPolicy(
-        &builder, &module, policy, &function, &state, sourcePath)
+        &builder, &module, policy, &function, &state, sourcePath, after)
     var synthetic = false
     match replace function.stateTransition with .None {
         None: {}

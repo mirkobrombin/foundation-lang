@@ -31,13 +31,22 @@ fn llvmEmitBlock(
 ) bool {
     var block = cBlockAt(&function, id)
     var statement u64 = 0
+    // Only the body itself knows where the frame is linked.
+    const after = if id == function.body { state.deferredFrame.after } else { 0 }
     while statement < block.statements.len() {
         const selected = cU64At(&block.statements, statement)
+        if after != 0 && statement == after {
+            llvmEmitLateEntry(&builder, &module, &function, &state)
+        }
         if llvmEmitStatement(&builder, &module, &program, &function,
             &state, selected, id, statement) {
             return true
         }
         statement += 1
+    }
+    if after != 0 && statement == after &&
+        !firDropsNothing(&program, &function, &block.drops) {
+        llvmEmitLateEntry(&builder, &module, &function, &state)
     }
     llvmEmitDrops(&builder, &module, &program, &function, &state, &block.drops)
     false
