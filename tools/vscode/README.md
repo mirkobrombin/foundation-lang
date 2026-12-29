@@ -42,6 +42,16 @@ use the standard `textDocument/willSaveWaitUntil` request, and command-line work
 The setting `foundation.inlayHints.emptyTests` controls the `is empty` hint shown for typed
 `!value` checks without disabling parameter-name hints.
 
+## Debugging
+
+Press F5 in a Foundation file to build its project and debug it, with breakpoints, stepping and
+variables. The extension runs `foundationc build` and then `foundationc debug --adapter`, which
+starts gdb or lldb, so one of them has to be installed: gdb 14 or newer, or lldb 19 or newer.
+
+A `launch.json` can name the `source` to build, `buildArgs` such as `["--backend", "forge"]`, and
+the `args`, `cwd` and `env` of the program. With `program` nothing is built. The settings
+`foundation.compiler.path` and `foundation.debugger.path` choose other executables.
+
 ## Development
 
 Run the dependency-free test suite:

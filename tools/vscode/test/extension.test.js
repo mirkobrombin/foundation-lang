@@ -11,6 +11,7 @@ const {
     maskTrivia,
     staticCompletions
 } = require("../src/completions");
+const { FoundationDebugger, projectOf } = require("../src/debugger");
 const {
     FoundationLanguageClient,
     MessageReader,
@@ -88,6 +89,7 @@ test("registers Foundation source files", () => {
     assert.match(packagingScript, /repository_root\/std\/\./);
     assert.match(packagingScript, /repository_root\/foundation\/\./);
     assert.match(packagingScript, /languageClient\.js/);
+    assert.match(packagingScript, /src\/debugger\.js/);
     assert.match(packagingScript, /foundation-package\.tmLanguage\.json/);
     assert.match(packagingScript, /foundation-lock\.tmLanguage\.json/);
     assert.match(packagingScript, /package-language-configuration\.json/);
@@ -2411,4 +2413,126 @@ test("returns deterministic unique completions", () => {
         first.filter((entry) => entry.label === "same" && entry.kind === "Variable").length,
         1
     );
+});
+
+function debuggerFor(root, settings, file) {
+    const messages = [];
+    const registered = {};
+    const vscode = {
+        DebugAdapterExecutable: class {
+            constructor(command, args, options) {
+                Object.assign(this, { command, args, options });
+            }
+        },
+        debug: {
+            registerDebugConfigurationProvider: (type) => { registered.provider = type; },
+            registerDebugAdapterDescriptorFactory: (type) => { registered.factory = type; },
+            onDidTerminateDebugSession: (callback) => { registered.ended = callback; }
+        },
+        window: {
+            activeTextEditor: file && {
+                document: { languageId: "foundation", uri: { fsPath: file } }
+            },
+            createOutputChannel: () => ({
+                append() {}, appendLine() {}, clear() {}, show() {}
+            }),
+            showErrorMessage: (message) => { messages.push(message); }
+        },
+        workspace: {
+            getConfiguration: () => ({ get: (name, fallback) => settings[name] ?? fallback }),
+            workspaceFolders: []
+        }
+    };
+    const debug = new FoundationDebugger(vscode, {
+        extensionPath: path.join(root, "extension"),
+        subscriptions: []
+    });
+    return { debug, messages, registered };
+}
+
+function temporaryRoot() {
+    return fs.realpathSync(fs.mkdtempSync(path.join(require("node:os").tmpdir(), "foundation-")));
+}
+
+test("debugs the project of the open file without a launch configuration", () => {
+    const root = temporaryRoot();
+    const file = path.join(root, "app", "src", "main.fn");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    assert.equal(projectOf(file), file);
+    fs.writeFileSync(path.join(root, "app", "foundation.package"), "");
+    assert.equal(projectOf(file), path.join(root, "app"));
+
+    const { debug, registered } = debuggerFor(root, {}, file);
+    assert.equal(registered.provider, "foundation");
+    assert.equal(registered.factory, "foundation");
+    assert.deepEqual(debug.resolveDebugConfiguration(undefined, {}), {
+        type: "foundation",
+        request: "launch",
+        name: "Debug Foundation",
+        source: path.join(root, "app")
+    });
+    assert.equal(debug.resolveDebugConfiguration(undefined, { source: "other" }).source, "other");
+
+    const closed = debuggerFor(root, {});
+    assert.equal(closed.debug.resolveDebugConfiguration(undefined, {}), undefined);
+    assert.equal(closed.messages.length, 1);
+    fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("builds the program before the debugger starts", { skip: process.platform === "win32" },
+    async () => {
+        const root = temporaryRoot();
+        const compiler = path.join(root, "foundationc");
+        const source = path.join(root, "main.fn");
+        fs.writeFileSync(source, "");
+        // The compiler writes its arguments where the program should be.
+        fs.writeFileSync(compiler, "#!/bin/sh\n[ -z \"$6\" ] || exit 1\n" +
+            "printf '%s\\n' \"$@\" > \"$4\"\n", { mode: 0o755 });
+        const settings = { "compiler.path": compiler, "debugger.path": "/tools/lldb" };
+        const { debug, messages, registered } = debuggerFor(root, settings);
+
+        const adapter = await debug.createDebugAdapterDescriptor({ configuration: {} });
+        assert.equal(adapter.command, compiler);
+        assert.deepEqual(adapter.args, ["debug", "--adapter"]);
+        assert.deepEqual(adapter.options.env, { FOUNDATION_DEBUGGER: "/tools/lldb" });
+
+        const folder = { uri: { fsPath: root } };
+        const started = await debug.resolveDebugConfigurationWithSubstitutedVariables(
+            folder, { source: "main.fn", cwd: "", args: ["a b"], env: { SHOP: "1" } });
+        assert.equal(started.cwd, root);
+        assert.equal(started.env.SHOP, "1");
+        assert.equal(started.env.PATH, process.env.PATH);
+        assert.deepEqual(started.args, ["a b"]);
+        assert.deepEqual(fs.readFileSync(started.program, "utf8").trim().split("\n"),
+            ["build", source, "-o", started.program]);
+        registered.ended({ configuration: started });
+        assert.equal(fs.existsSync(path.dirname(started.program)), false);
+        // A restart asks for an adapter again, with the same configuration.
+        await debug.createDebugAdapterDescriptor({ configuration: started });
+        assert.equal(fs.existsSync(started.program), true);
+        registered.ended({ configuration: started });
+        fs.mkdirSync(path.dirname(started.program));
+        await assert.rejects(debug.createDebugAdapterDescriptor({ configuration: started }));
+        fs.rmSync(path.dirname(started.program), { recursive: true });
+
+        assert.equal(await debug.resolveDebugConfigurationWithSubstitutedVariables(
+            folder, { source: "main.fn", buildArgs: ["--backend", "wrong"] }), undefined);
+        assert.deepEqual(messages, ["The Foundation program does not build."]);
+
+        const built = await debug.resolveDebugConfigurationWithSubstitutedVariables(
+            folder, { program: "/bin/true", preRunCommands: ["version"] });
+        assert.deepEqual(built.preRunCommands, ["foundation-sources", "version"]);
+        assert.equal(built.cwd, "/bin");
+        assert.equal(built.program, "/bin/true");
+        assert.equal(built.foundationTemporary, undefined);
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+
+test("contributes the debugger", () => {
+    const manifest = readJson("package.json");
+    const [contributed] = manifest.contributes.debuggers;
+    assert.equal(contributed.type, "foundation");
+    assert.deepEqual(contributed.languages, ["foundation"]);
+    assert.deepEqual(manifest.contributes.breakpoints, [{ language: "foundation" }]);
+    assert.ok(manifest.activationEvents.includes("onDebugResolve:foundation"));
 });
