@@ -1065,7 +1065,9 @@ methods parser {
         const typed = !self.check(.Equal)
         if typed { type = self.parseTypeSyntax("FDN1075", "expected the type of the constant") }
         discard self.expectToken(.Equal, "FDN1076", "expected = and the value of the constant")
+        const first = self.currentSpan()
         const value = self.parseExpression()
+        const written = spanBetween(first, self.previousSpan())
         const kind = self.constantKind(value)
         if kind == "" {
             self.diagnostics.reportError(
@@ -1091,6 +1093,7 @@ methods parser {
         declaration.name = "" + name.text
         declaration.exported = isExportedName(name.text)
         declaration.constant = kind != ""
+        declaration.constantSpan = .Some(written)
         declaration.span = name.span
         self.program.functions.restore(function, $declaration)
         self.program.hasConstants = true
@@ -1243,11 +1246,17 @@ methods parser {
             )
             mode = .TypeEncoded
         }
+        const equal = self.current
         const defaultFunction = self.parseParameterDefault(name.text, &type, mode, name.span)
+        var defaultSpan Option<sourceSpan> = .None
+        if defaultFunction.IsSome() {
+            defaultSpan = .Some(spanBetween(self.tokens.span(equal + 1), self.previousSpan()))
+        }
         parameter {
             name = text.Copy(name.text)
             type = type
             defaultFunction = defaultFunction
+            defaultSpan = defaultSpan
             span = spanBetween(start, name.span)
             attributes = applications
             mode = mode

@@ -11,6 +11,7 @@ import std.text
 /// A loop around the place that is being read.
 struct openLoop {
     label String
+    span Option<sourceSpan>
     leaves bool
     repeats bool
 }
@@ -40,6 +41,10 @@ methods parser {
                 "FDN1072", "a loop around this one is already called " + label.text, label.span)
         }
         self.nextLabel = text.Copy(label.text)
+        self.nextLabelSpan = .Some(label.span)
+        discard self.program.loopNames.add(loopName {
+            name = text.Copy(label.text) place = label.span loop = label.span
+        })
         self.parseStatement()
     }
 
@@ -58,7 +63,10 @@ methods parser {
 
     fn openLoop(&self) void {
         const label = replace self.nextLabel with ""
-        discard self.openLoops.add(openLoop { label = label leaves = false repeats = false })
+        const span = replace self.nextLabelSpan with .None
+        discard self.openLoops.add(openLoop {
+            label = label span = span leaves = false repeats = false
+        })
     }
 
     /// Ends a loop, and prepares the statements that go before and after it.
@@ -66,7 +74,8 @@ methods parser {
         const last = self.openLoops.len() - 1
         const closed = self.openLoops.take(last) else { panic("open loop slot is empty") }
         self.openLoops.truncate(last)
-        const openLoop { label leaves repeats } = closed
+        const openLoop { label span as labelSpan leaves repeats } = closed
+        discard labelSpan
         if leaves { self.beforeStatement.PushFront(self.flagVariable(loopLeaveFlag(label), span)) }
         if repeats {
             self.beforeStatement.PushFront(self.flagVariable(loopRepeatFlag(label), span))
@@ -113,6 +122,7 @@ methods parser {
                 "FDN1073", "no loop around this one is called " + label.text, label.span)
             return self.addStatement(.BreakValue, start.span)
         }
+        self.recordLoopName(index, label.text, label.span)
         if index + 1 == self.openLoops.len() {
             return self.addStatement(if continues {.ContinueValue } else {.BreakValue }, start.span)
         }
@@ -123,6 +133,20 @@ methods parser {
         const flag = loopRepeatFlag(label.text) if continues else loopLeaveFlag(label.text)
         self.beforeStatement.PushFront(self.flagChange($flag, true, start.span))
         self.addStatement(.BreakValue, start.span)
+    }
+
+    fn recordLoopName(&self, index u64, name String, place sourceSpan) void {
+        const loop = self.openLoops.take(index) else { panic("open loop slot is empty") }
+        const found = loop.span
+        self.openLoops.restore(index, $loop)
+        match found {
+            None: {}
+            Some(span): {
+                discard self.program.loopNames.add(loopName {
+                    name = text.Copy(name) place = place loop = span
+                })
+            }
+        }
     }
 
     fn flagName(&self, $name String, span sourceSpan) u64 {

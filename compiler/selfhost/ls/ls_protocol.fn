@@ -617,6 +617,9 @@ fn lsFunctionTypeParameterText(&function functionDeclaration) String {
 // Spells a function signature as the protocol handlers present it, without
 // workflow prefixes.
 fn lsFunctionDetail(&function functionDeclaration) String {
+    if function.constant {
+        return "const " + metadataShortName(function.name) + " " + lsTypeText(&function.returnType)
+    }
     var prefix = "fn "
     if optionStringPresent(function.cSymbol) {
         prefix = "extern c fn "
@@ -737,6 +740,7 @@ fn lsCallSnippet(name String, &parameters collections.List<parameter>, first u64
 }
 
 fn lsFunctionCallSnippet(&function functionDeclaration, name String) String {
+    if function.constant return text.Copy(name)
     const first u64 = match function.receiver {
         None: 0
         Some(kind): {

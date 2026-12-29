@@ -75,3 +75,51 @@ foreach(item IN ITEMS "\"detail\":\"fn moveInto<T>(pointer *T, $value T) void\""
         message(FATAL_ERROR "The language server does not complete ${item}\n${output}")
     endif()
 endforeach()
+# Names that the compiler replaces before it checks a program, and calls that it answers itself.
+file(MAKE_DIRECTORY "${WORK}/forms")
+file(WRITE "${input}" "")
+send_message([=[{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}]=])
+file(READ "${CMAKE_CURRENT_LIST_DIR}/cases/lsp/forms.fn" forms)
+file(WRITE "${WORK}/forms/main.fn" "${forms}")
+string(REPLACE "src/sample.fn" "forms/main.fn" forms_uri "${uri}")
+string(REPLACE "\\" "\\\\" forms "${forms}")
+string(REPLACE "\"" "\\\"" forms "${forms}")
+string(REPLACE "\n" "\\n" forms "${forms}")
+string(CONCAT opened [=[{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{]=]
+    [=["uri":"@FORMS@","languageId":"foundation","version":1,"text":"@TEXT@"}}}]=])
+string(REPLACE "@FORMS@" "${forms_uri}" opened "${opened}")
+string(REPLACE "@TEXT@" "${forms}" opened "${opened}")
+send_message("${opened}")
+foreach(request IN ITEMS "20;hover;9;16" "21;definition;9;16" "22;definition;12;59" "23;hover;10;13"
+        "24;hover;14;17" "25;completion;15;17" "26;documentSymbol;0;0" "27;completion;16;4")
+    list(GET request 0 id)
+    list(GET request 1 method)
+    list(GET request 2 line)
+    list(GET request 3 character)
+    send_message("{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"textDocument/${method}\",\"params\":{\"textDocument\":{\"uri\":\"${forms_uri}\"},\"position\":{\"line\":${line},\"character\":${character}}}}")
+endforeach()
+send_message([=[{"jsonrpc":"2.0","id":3,"method":"shutdown"}]=])
+send_message([=[{"jsonrpc":"2.0","method":"exit"}]=])
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_LIST_DIR}/.." "${SERVER}"
+    INPUT_FILE "${input}"
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE diagnostics
+    TIMEOUT 120
+)
+foreach(answer IN ITEMS
+        "20,[^\n]*const Limit i32 = 10_000"
+        "21,[^\n]*\"character\":6,\"line\":2}"
+        "22,[^\n]*\"character\":4,\"line\":11}"
+        "23,[^\n]*fn listen\\(port i32 = 8080\\) i32"
+        "24,[^\n]*name String"
+        "25,[^\n]*\"label\":\"Contains\"[^\n]*\"label\":\"Last\""
+        "26,[^\n]*\"detail\":\"const Limit i32\"")
+    if(NOT output MATCHES "\"id\":${answer}")
+        message(FATAL_ERROR "The language server does not answer ${answer}\n${output}\n${diagnostics}")
+    endif()
+endforeach()
+string(FIND "${output}" "$leave" found)
+if(NOT found EQUAL -1)
+    message(FATAL_ERROR "The language server shows a name of the compiler\n${output}")
+endif()

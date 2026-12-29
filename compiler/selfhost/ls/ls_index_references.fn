@@ -943,6 +943,88 @@ methods lsIndexBuilder {
         lsListRestore<parameter>(&parameters, $items)
     }
 
+    fn AddConstraintReferences(
+        &self,
+        &sources arena<projectSource>,
+        &function functionDeclaration
+    ) void {
+        var items = lsListTake<Option<typeSyntax>>(&function.typeParameterConstraints)
+        var index u64 = 0
+        while index < items.len() {
+            const item = items.take(index) else { panic("constraint slot is empty") }
+            match item {
+                None: items.restore(index, .None)
+                Some(found): {
+                    var type = found
+                    self.AddTypeReference(&sources, &type)
+                    items.restore(index, .Some(type))
+                }
+            }
+            index += 1
+        }
+        lsListRestore<Option<typeSyntax>>(&function.typeParameterConstraints, $items)
+    }
+
+    // A constant takes the place of its name, so the model says where the names were.
+    fn AddConstantReferences(
+        &self,
+        &syntax program,
+        &model semanticModel,
+        &sources arena<projectSource>
+    ) void {
+        var index u64 = 0
+        while index < model.constantReads.len() {
+            const read = model.constantReads.take(index) else { panic("constant read is empty") }
+            const expression = read.expression
+            const function = read.function
+            model.constantReads.restore(index, $read)
+            index += 1
+            if expression >= syntax.expressions.len() { continue }
+            match lsFunctionSymbolAt(&self.functionSymbols, function) {
+                None: {}
+                Some(symbol): {
+                    self.AddNamedOccurrence(
+                        &sources, symbol, lsExpressionSpan(&syntax, expression), 0)
+                }
+            }
+        }
+    }
+
+    // The names of loops: every use belongs to the place where the loop gets the name.
+    fn AddLoopNames(&self, &syntax program, &sources arena<projectSource>) void {
+        var starts = newLsNameMap()
+        var index u64 = 0
+        while index < syntax.loopNames.len() {
+            const written = syntax.loopNames.take(index) else { panic("loop name slot is empty") }
+            const name = text.Copy(written.name)
+            const place = written.place
+            const loop = written.loop
+            syntax.loopNames.restore(index, $written)
+            const key = lsDecimal(loop.source) + ":" + lsDecimal(loop.offset)
+            if place.offset == loop.offset {
+                starts.Set(key, index)
+                const renameable = !lsSourceIsStandard(&sources, place)
+                self.AddSymbol(&sources, $lsSymbol {
+                    id = lsId(lsKindLoop(), index, 0)
+                    name = text.Copy(name)
+                    detail = "loop " + name
+                    scope = "loop:" + key
+                    definition = place
+                    renameable = renameable
+                    documentation = ""
+                }, true, false)
+            } else {
+                match starts.Find(key) {
+                    None: {}
+                    Some(start): {
+                        self.AddOccurrence(&sources, lsId(lsKindLoop(), start, 0), place)
+                    }
+                }
+            }
+            index += 1
+        }
+    }
+
     fn AddDeclarationTypeReferences(&self, &syntax program, &sources arena<projectSource>) void {
         var id u64 = 0
         while id < syntax.structs.len() {
@@ -1055,6 +1137,7 @@ methods lsIndexBuilder {
             self.AddAttributes(&sources, &function.attributes)
             self.AddParameterReferences(&sources, &function.parameters, true)
             self.AddTypeReference(&sources, &function.returnType)
+            self.AddConstraintReferences(&sources, &function)
             syntax.functions.restore(id, $function)
             id += 1
         }

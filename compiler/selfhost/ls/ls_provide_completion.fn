@@ -85,11 +85,11 @@ fn lsAddPackageMemberCompletions(
             Some(found): found
         }
         if value.packageName == packageName && value.exported && text.IsEmpty(value.ownerType) &&
-            !value.closure {
+            !value.closure && !lsHiddenName(value.name) {
             const name = metadataShortName(value.name)
             items.Add(
                 name,
-                3,
+                21 if value.constant else 3,
                 lsFunctionDetail(&value),
                 .Some(lsFunctionCallSnippet(&value, name)),
                 lsSymbolDocumentation(&index, lsId(lsKindFunction(), function, 0))
@@ -251,7 +251,7 @@ fn lsAddStatementCompletions(
                 }
             }
         }
-        if !insideElse && ready <= offset {
+        if !insideElse && ready <= offset && !lsHiddenName(info.name) {
             items.Replace(info.name, 6, "Foundation local binding")
         }
         if insideElse {
@@ -302,6 +302,9 @@ fn lsAddStatementCompletions(
         items.Replace(info.name, 6, detail)
     }
 }
+
+// Whether the compiler made this name for itself.
+fn lsHiddenName(name String) bool { lsByte(name, 0) == 36 }
 
 fn lsCompletionKeywords() own arena<String> {
     var result = newArena<String>()
@@ -888,7 +891,8 @@ fn lsAddGeneralCompletions(
             Some(found): found
         }
         const tested = optionStringPresent(value.testName)
-        if text.IsEmpty(value.ownerType) && !value.closure && !tested {
+        if text.IsEmpty(value.ownerType) && !value.closure && !tested &&
+            !lsHiddenName(value.name) {
             match lsQualified(
                 &aliases,
                 source.packageName,
@@ -900,7 +904,7 @@ fn lsAddGeneralCompletions(
                 Some(label): {
                     items.Add(
                         label,
-                        3,
+                        21 if value.constant else 3,
                         lsFunctionDetail(&value),
                         .Some(lsFunctionCallSnippet(&value, label)),
                         lsSymbolDocumentation(&index, lsId(lsKindFunction(), function, 0))

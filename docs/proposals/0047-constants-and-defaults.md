@@ -65,6 +65,9 @@ passed.
 The compiler calculates a constant and writes its value where the name stands, so it takes no
 memory and needs no initialization. A call receives the expression of a missing default.
 
+`foundationc documentation` lists constants under their own heading. The language server shows the
+value of a constant and the default of a parameter, and finds and renames the places that use them.
+
 ## Tests
 
 `tests/forms/constants.fn` and `parameters.fn` run on every native backend. `tests/forms/reject`

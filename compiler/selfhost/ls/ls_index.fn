@@ -51,6 +51,10 @@ fn lsKindLocal() u64 {
     11
 }
 
+fn lsKindLoop() u64 {
+    12
+}
+
 // Identifies one symbol: a declaration kind, the declaration that owns it,
 // and the member within that declaration.
 struct lsSymbolId {
@@ -1031,7 +1035,7 @@ methods lsIndexBuilder {
                 const pendingSymbol = lsSymbol {
                     id = methodSymbol
                     name = text.Copy(value.name)
-                    detail = symbolContractMethodDetail(&value)
+                    detail = symbolContractMethodDetail(&sources, &value)
                     scope = "contract-method:" + lsDecimal(id)
                     definition = lsIdentifierSpan(&sources, value.span, value.name, 0)
                     renameable = !lsSourceIsStandard(&sources, value.span)
@@ -1145,7 +1149,7 @@ methods lsIndexBuilder {
             const timedOut = lsHasStateTimeout(&function)
             const definition = function.span if timedOut else
             lsIdentifierSpan(&sources, function.span, name, 0)
-            const detail = symbolFunctionDetail(&function)
+            const detail = symbolFunctionDetail(&sources, &function)
             const renameable = !lsSourceIsStandard(&sources, function.span) && name != "main" &&
                 name != "drop"
             syntax.functions.restore(id, $function)

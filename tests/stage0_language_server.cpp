@@ -17,7 +17,8 @@
 
 namespace {
 
-constexpr std::string_view newerNames[]{"moveInto", "moveFrom", "needsDrop", "Vector"};
+constexpr std::string_view newerNames[]{
+    "moveInto", "moveFrom", "needsDrop", "Vector", "Sort", "Contains", "First", "Last"};
 
 std::string environmentValue(const char *name) {
 #ifdef _WIN32

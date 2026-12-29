@@ -2514,6 +2514,15 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-documentation.cmake
     )
     add_test(
+        NAME tooling.documentation.constants
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/documentation-constants
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/documentation-constants/expected.md
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/documentation-constants-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-documentation.cmake
+    )
+    add_test(
         NAME tooling.lint.cli
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>

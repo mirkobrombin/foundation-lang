@@ -110,7 +110,7 @@ fn docFunction(
     }
     const result = heading + "`" + name + "`\n\n" +
         docText(symbolSourceDocumentation(&sources, definition)) +
-        docSignature(symbolFunctionDetail(&value)) +
+        docSignature(symbolFunctionDetail(&sources, &value)) +
         docParameters(&sources, &value.parameters, receiver)
     syntax.functions.restore(id, $value)
     result
@@ -319,7 +319,7 @@ fn docContract(&syntax program, &sources arena<projectSource>, id u64) String {
         const methodDefinition = symbolIdentifierSpan(&sources, method.span, method.name)
         result += "##### `" + method.name + "`\n\n" +
             docText(symbolSourceDocumentation(&sources, methodDefinition)) +
-            docSignature(symbolContractMethodDetail(&method)) +
+            docSignature(symbolContractMethodDetail(&sources, &method)) +
             docParameters(&sources, &method.parameters, false)
         methodValues.restore(selected, $method)
         entry += 1
@@ -455,15 +455,17 @@ fn docPackageText(
             index += 1
         }
     }
-    if value.functions.len() != 0 {
-        result += "### Functions\n\n"
-        index = 0
-        while index < value.functions.len() {
-            const id = docEntryId(&value.functions, index)
-            result += docFunction(&syntax, &sources, id, "#### ")
-            index += 1
-        }
+    var constants = ""
+    var functions = ""
+    index = 0
+    while index < value.functions.len() {
+        const id = docEntryId(&value.functions, index)
+        const entry = docFunction(&syntax, &sources, id, "#### ")
+        if semanticFunctionIsConstant(&syntax, id) { constants += entry } else { functions += entry }
+        index += 1
     }
+    if constants != "" { result += "### Constants\n\n" + constants }
+    if functions != "" { result += "### Functions\n\n" + functions }
     result
 }
 

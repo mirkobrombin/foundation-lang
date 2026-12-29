@@ -7,6 +7,13 @@ struct chainLine {
     start u64
 }
 
+/// A place where a program writes the name of a loop, and where the loop gets it.
+struct loopName {
+    name String
+    place sourceSpan
+    loop sourceSpan
+}
+
 struct program {
     packageName String
     hasPackageDeclaration bool
@@ -28,6 +35,7 @@ struct program {
     functions own arena<own functionDeclaration>
     dataSymbols own arena<dataSymbolDeclaration>
     chainLines own arena<chainLine>
+    loopNames own arena<loopName> = newArena<loopName>()
 
     fn drop(&self) void {
         self.imports.clear()
@@ -41,6 +49,7 @@ struct program {
         self.functions.clear()
         self.dataSymbols.clear()
         self.chainLines.clear()
+        self.loopNames.clear()
     }
 }
 

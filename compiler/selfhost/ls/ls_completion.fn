@@ -566,6 +566,62 @@ fn lsAddReceiverMethods(
     }
 }
 
+// The calls that the compiler answers on every list, when the element allows them.
+fn lsAddListCompletions(
+    &items lsCompletionItems,
+    &current lsCompletionView,
+    &element semanticType
+) void {
+    const number = isSemanticNumeric(&element)
+    const written = element.kind == .StringValue
+    const plain = element.kind == .EnumValue && lsPlainEnum(&current, element.declaration)
+    const name = lsSemanticTypeText(&current.syntax, &element)
+    if number || written {
+        items.Add("Sort", 2, "fn Sort(&self) void", .Some("Sort()"),
+            "Puts the elements in order, the smallest first.")
+    }
+    if number || written || plain || element.kind == .Bool {
+        items.Add("Contains", 2, "fn Contains(self, value " + name + ") bool",
+            .Some("Contains(${1:value})"), "Whether an element equals the value.")
+    }
+    if number || written || element.kind == .Bool || lsCopiedStruct(&current, &element, 8) {
+        items.Add("First", 2, "fn First(self) Option<" + name + ">", .Some("First()"),
+            "A copy of the first element, or nothing for an empty list.")
+        items.Add("Last", 2, "fn Last(self) Option<" + name + ">", .Some("Last()"),
+            "A copy of the last element, or nothing for an empty list.")
+    }
+}
+
+fn lsPlainEnum(&current lsCompletionView, declaration u64) bool {
+    if !current.hasModel || declaration >= current.model.enums.len() return false
+    var payloads = lsSemanticEnumPayloads(&current.model, declaration)
+    var index u64 = 0
+    while index < payloads.len() {
+        if lsOptionTypeAt(&payloads, index).IsSome() return false
+        index += 1
+    }
+    true
+}
+
+// Whether every field of a struct is a number, a bool, or a struct of these.
+fn lsCopiedStruct(&current lsCompletionView, &type semanticType, depth u64) bool {
+    if type.kind != .StructValue || depth == 0 || type.arguments.len() != 0 ||
+        !current.hasModel || type.declaration >= current.model.structs.len() {
+        return false
+    }
+    var fields = lsSemanticStructFields(&current.model, type.declaration)
+    var index u64 = 0
+    while index < fields.len() {
+        var field = lsTypeAt(&fields, index)
+        if !isSemanticNumeric(&field) && field.kind != .Bool &&
+            !lsCopiedStruct(&current, &field, depth - 1) {
+            return false
+        }
+        index += 1
+    }
+    fields.len() != 0
+}
+
 fn lsAddValueMemberCompletions(
     &items lsCompletionItems,
     &current lsCompletionView,
@@ -585,6 +641,12 @@ fn lsAddValueMemberCompletions(
             .None,
             "Exposes the slice storage inside a documented unsafe block."
         )
+        lsAddListCompletions(&items, &current, &element)
+        return
+    }
+    if type.kind.Matches("Array") && count == 1 {
+        var element = lsTypeAt(&type.arguments, 0)
+        lsAddListCompletions(&items, &current, &element)
         return
     }
     if type.kind.Matches("Channel") && count == 1 {
@@ -662,6 +724,10 @@ fn lsAddValueMemberCompletions(
         lsListRestore<structField>(&declaration.fields, $fields)
         current.syntax.structs.restore(type.declaration, $declaration)
         lsAddReceiverMethods(&items, &current, packageName, ownerName, currentPackage, true)
+        if ownerName == "std.array.Array" && count == 1 {
+            var element = lsTypeAt(&type.arguments, 0)
+            lsAddListCompletions(&items, &current, &element)
+        }
         if current.hasModel && type.declaration < current.model.structs.len() {
             var value = match current.model.structs.take(type.declaration) {
                 None: panic("struct slot is empty")

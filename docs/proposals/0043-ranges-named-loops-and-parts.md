@@ -73,6 +73,8 @@ The parser and the semantic analysis turn a range into the loop that programs wr
 becomes a slice with a lifetime that ends with its call or loop, and `std.sequence` checks the
 bounds. No backend has a new instruction.
 
+The language server finds and renames the name of a loop.
+
 ## Tests
 
 `tests/forms/ranges.fn`, `labels.fn`, `label-values.fn` and `parts.fn` run on every native backend.

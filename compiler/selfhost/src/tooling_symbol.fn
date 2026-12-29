@@ -68,7 +68,9 @@ fn symbolDocumentationBefore(source String, offset u64) String {
         const line = symbolPreviousLine(source, cursor)
         const value = symbolTrim(applicationSlice(source, line.start, line.end))
         if !text.StartsWith(value, "//") break
-        var body = applicationSlice(value, 2, text.ByteLen(value))
+        // Documentation starts with two or with three slashes.
+        const mark u64 = 3 if text.StartsWith(value, "///") else 2
+        var body = applicationSlice(value, mark, text.ByteLen(value))
         if text.StartsWith(body, " ") {
             body = applicationSlice(body, 1, text.ByteLen(body))
         }
@@ -431,7 +433,7 @@ fn symbolAttributeDetails(
     result
 }
 
-fn symbolParameterDetail(&value parameter) String {
+fn symbolParameterDetail(&sources arena<projectSource>, &value parameter) String {
     var result = symbolAttributeDetails(&value.attributes, false)
     if value.mode == .Edit {
         result += "&"
@@ -439,7 +441,8 @@ fn symbolParameterDetail(&value parameter) String {
     if value.mode == .Transfer {
         result += "$"
     }
-    result + value.name + " " + displayTypeSyntax(&value.type)
+    symbolWithValue(
+        &sources, result + value.name + " " + displayTypeSyntax(&value.type), value.defaultSpan)
 }
 
 fn symbolReceiverDetail(receiver receiverKind) String {
@@ -451,6 +454,7 @@ fn symbolReceiverDetail(receiver receiverKind) String {
 }
 
 fn symbolParameterList(
+    &sources arena<projectSource>,
     &parameters collections.List<parameter>,
     receiver Option<receiverKind>
 ) String {
@@ -469,7 +473,7 @@ fn symbolParameterList(
             None: ""
             Some(kind): symbolReceiverDetail(kind) if index == 0 else ""
         }
-        result += receiverText if !text.IsEmpty(receiverText) else symbolParameterDetail(&value)
+        result += receiverText if !text.IsEmpty(receiverText) else symbolParameterDetail(&sources, &value)
         pending.PushFront($value)
         index += 1
     }
@@ -518,12 +522,20 @@ fn symbolFunctionPrefix(&function functionDeclaration) String {
 }
 
 // Spells a function signature as the language service presents it.
-fn symbolFunctionDetail(&function functionDeclaration) String {
+fn symbolFunctionDetail(
+    &sources arena<projectSource>,
+    &function functionDeclaration
+) String {
+    if function.constant {
+        const name = "const " + metadataShortName(function.name) + " " +
+            displayTypeSyntax(&function.returnType)
+        return symbolWithValue(&sources, name, function.constantSpan)
+    }
     const receiver Option<receiverKind> = match function.receiver {
         None: .None
         Some(kind): .Some(kind)
     }
-    const parameters = symbolParameterList(&function.parameters, receiver)
+    const parameters = symbolParameterList(&sources, &function.parameters, receiver)
     var result = symbolFunctionPrefix(&function) + metadataShortName(function.name) +
         symbolFunctionTypeParameters(&function) + "(" + parameters + ")"
     if !function.constructor return result + " " + displayTypeSyntax(&function.returnType)
@@ -534,7 +546,7 @@ fn symbolFunctionDetail(&function functionDeclaration) String {
     result
 }
 
-fn symbolContractMethodDetail(&method contractMethod) String {
+fn symbolContractMethodDetail(&sources arena<projectSource>, &method contractMethod) String {
     var result = "fn " + method.name + "(" + symbolReceiverDetail(method.receiver)
     var pending = collections.NewList<parameter>()
     while !method.parameters.IsEmpty() {
@@ -542,7 +554,7 @@ fn symbolContractMethodDetail(&method contractMethod) String {
             None: panic("parameter list invariant failed")
             Some(found): found
         }
-        result += ", " + symbolParameterDetail(&value)
+        result += ", " + symbolParameterDetail(&sources, &value)
         pending.PushFront($value)
     }
     while !pending.IsEmpty() {
@@ -555,21 +567,30 @@ fn symbolContractMethodDetail(&method contractMethod) String {
     result + ") " + displayTypeSyntax(&method.returnType)
 }
 
-fn symbolFieldDetail(&sources arena<projectSource>, &field structField) String {
-    const result = field.name + " " + displayTypeSyntax(&field.type)
-    const span = match field.defaultSpan {
+/// A declaration with the value that the source gives it.
+fn symbolWithValue(
+    &sources arena<projectSource>,
+    declared String,
+    written Option<sourceSpan>
+) String {
+    const span = match written {
         None: {
-            return result
+            return text.Copy(declared)
         }
         Some(found): found
     }
-    if span.source >= sources.len() return result
+    if span.source >= sources.len() return text.Copy(declared)
     const source = compilerProjectSourceContents(&sources, span.source)
     const size = text.ByteLen(source)
-    if span.offset > size || span.length > size - span.offset return result
+    if span.offset > size || span.length > size - span.offset return text.Copy(declared)
     const expression = symbolTrim(applicationSlice(source, span.offset, span.offset + span.length))
-    if text.IsEmpty(expression) return result
-    result + " = " + expression
+    if text.IsEmpty(expression) return text.Copy(declared)
+    declared + " = " + expression
+}
+
+fn symbolFieldDetail(&sources arena<projectSource>, &field structField) String {
+    symbolWithValue(
+        &sources, field.name + " " + displayTypeSyntax(&field.type), field.defaultSpan)
 }
 
 fn symbolEnumVariantDetail(&variant enumVariant) String {
