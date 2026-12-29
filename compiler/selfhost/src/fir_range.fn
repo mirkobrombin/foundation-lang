@@ -175,6 +175,8 @@ fn firRangeArithmetic(
 fn firRangeKept(&ranges firRanges, id u64, left firInterval, right firInterval) u64 {
     if firBoundBelow(right.low, right.high) || right.low.negative || left.low.negative return 0
     const mask = right.low.magnitude
+    // No number is one more than the largest mask, which keeps everything.
+    if mask == 18446744073709551615 return 65
     if firPowerOfTwo(mask + 1) && left.high.magnitude <= mask return 65
     if mask != 4294967295 || ranges.code.types.at(id) % 64 != 0 return 0
     const cut = match firRangeStepAt(&ranges.code, id) { Arithmetic(pair): pair _: { return 0 } }
