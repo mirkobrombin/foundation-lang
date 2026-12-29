@@ -443,7 +443,8 @@ jobs:
         run: |
           sh .github/scripts/install-llvm-linux.sh \
             libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev \
-            libglib2.0-dev libxrandr-dev libxss-dev libxtst-dev mesa-vulkan-drivers xvfb
+            libglib2.0-dev libxrandr-dev libxss-dev libxtst-dev mesa-vulkan-drivers xvfb \
+            at-spi2-core dbus-daemon gir1.2-atspi-2.0 libglib2.0-bin python3-gi
 
       - name: Build pinned OpenSSL
         run: |
@@ -517,6 +518,7 @@ jobs:
       - name: Test providers
         env:
           FOUNDATION_REQUIRE_PICTURES: 1
+          FOUNDATION_REQUIRE_READERS: 1
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/deps/openssl-3.5.6-prefix/lib64:${{ github.workspace }}/build/deps/sdl-prefix/lib
         run: |
           xvfb-run -a ./build/providers/foundationc test providers/sdl --backend llvm
@@ -705,6 +707,7 @@ jobs:
       - name: Test providers
         env:
           FOUNDATION_REQUIRE_PICTURES: 1
+          FOUNDATION_REQUIRE_READERS: 1
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/build/deps/openssl-3.5.6-prefix/lib:${{ github.workspace }}/build/deps/openssl-3.5.6-prefix/lib64:${{ github.workspace }}/build/deps/sdl-prefix/lib
         run: ctest --test-dir build/providers --output-on-failure --parallel 4
 
@@ -847,6 +850,7 @@ jobs:
         shell: cmd
         env:
           FOUNDATION_REQUIRE_PICTURES: 1
+          FOUNDATION_REQUIRE_READERS: 1
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS_PATH=%%i
           call "%VS_PATH%\Common7\Tools\VsDevCmd.bat" -arch=x64

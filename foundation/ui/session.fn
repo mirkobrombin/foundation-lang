@@ -12,30 +12,33 @@ struct Session<S> {
     screen Screen
     hand hand
     draw fn(&S, &Screen) void
+    // The page that shows it, or -1.
+    page i32
+    drawings u64
 
     // Presses the component with this label or name, as a click does. Returns false when there is
     // none on the screen.
     fn Press(&self, label String) bool {
         const element = self.find(label) else { return false }
-        discard self.update(event { kind = .Press element = element value = "" })
+        self.update(event { kind = .Press element = element value = "" })
         true
     }
 
     // Writes a value in the field or the slider with this name.
     fn Type(&self, name String, value String) bool {
         const element = self.find(name) else { return false }
-        discard self.update(event { kind = .Input element = element value = "" + value })
+        self.update(event { kind = .Input element = element value = "" + value })
         true
     }
 
     // Presses a key, by its name, as "Escape".
     fn PressKey(&self, name String) void {
-        discard self.update(event { kind = .Key element = 0 value = "" + name })
+        self.update(event { kind = .Key element = 0 value = "" + name })
     }
 
     // Lets the time pass that the program asked for with Start.
     fn Elapse(&self, name String) void {
-        discard self.update(event { kind = .Timer element = 0 value = "" + name })
+        self.update(event { kind = .Timer element = 0 value = "" + name })
     }
 
     // Whether a text is on the screen.
@@ -134,8 +137,8 @@ struct Session<S> {
         const element = frame.Places[at].Element
         if frame.Places[at].slides {
             const value = slideTo(frame.Places[at], x)
-            discard self.update(event { kind = .Input element = element value = format.I32(value) })
-        } else { discard self.update(event { kind = .Press element = element value = "" }) }
+            self.update(event { kind = .Input element = element value = format.I32(value) })
+        } else { self.update(event { kind = .Press element = element value = "" }) }
         true
     }
 
@@ -177,27 +180,38 @@ struct Session<S> {
     }
 
     // Draws once with what happened, so that the program can answer it, and once more to show the
-    // answer. Returns what is different on the screen.
-    fn update(&self, $what event) array.Array<change> {
+    // answer. What is different goes to the page.
+    fn update(&self, $what event) void {
         self.screen.timers.Clear()
+        self.drawings += 1
         if what.kind != .None {
             self.screen.event = what
             self.pass()
             self.screen.event = noEvent()
         }
         self.pass()
-        const changes = differences(
-            self.screen.shown,
-            self.screen.shownLook,
-            self.screen.nodes,
-            self.screen.Look
-        )
+        if self.page >= 0 {
+            const changes = differences(
+                self.screen.shown,
+                self.screen.shownLook,
+                self.screen.nodes,
+                self.screen.Look
+            )
+            show(self.page, changes)
+        }
         self.carry()
         self.screen.shownLook = self.screen.Look
         self.screen.shown = replace self.screen.nodes with array.New<node>()
         self.settle(true)
         self.startClocks()
-        changes
+        const next = self.refocus()
+        if next.IsSome() {
+            const element = next else { 0 }
+            const ring = self.hand.ring
+            self.focus(element, ring)
+            self.hand.seeks = true
+            if self.page >= 0 && element != 0 { browser.PageFocus(self.page, element) }
+        }
     }
 }
 
@@ -208,8 +222,15 @@ fn idle<S>(&state S, &screen Screen) void {
 
 // Starts a program without a screen.
 fn NewSession<S>($state S, dark bool, $draw fn(&S, &Screen) void) Session<S> {
-    var session = Session<S> { State = state screen = newScreen(dark) hand = newHand() draw = draw }
-    discard session.update(noEvent())
+    var session = Session<S> {
+        State = state
+        screen = newScreen(dark)
+        hand = newHand()
+        draw = draw
+        page = -1
+        drawings = 0
+    }
+    session.update(noEvent())
     session
 }
 
@@ -217,20 +238,55 @@ fn NewSession<S>($state S, dark bool, $draw fn(&S, &Screen) void) Session<S> {
 // again after every click, key and change, and only what is different reaches the page.
 fn Mount<S>(selector String, $state S, $draw fn(&S, &Screen) void) void {
     const dark = browser.MediaMatches("(prefers-color-scheme: dark)")
-    var session = Session<S> { State = state screen = newScreen(dark) hand = newHand() draw = draw }
     const page = browser.PageOpen(selector)
-    show(page, session.update(noEvent()))
+    var session = Session<S> {
+        State = state
+        screen = newScreen(dark)
+        hand = newHand()
+        draw = draw
+        page = page
+        drawings = 0
+    }
+    session.update(noEvent())
     startTimers(page, &session.screen)
     const answer = fn(element i32, kind String, value String) void capture(page, var $session) {
-        const what = eventOf(element, kind, value)
         if kind == "dark" {
             session.screen.Dark = value == "true"
             session.screen.Look = if session.screen.Dark { DarkLook() } else { LightLook() }
         }
-        show(page, session.update($what))
+        if element != 0 { session.hand.focus = element }
+        const done = kind == "key" && session.pageKey(value)
+        if !done { session.update(eventOf(element, kind, value)) }
         startTimers(page, &session.screen)
     }
     browser.PageListen(page, $answer)
+}
+
+methods Session<S> {
+    // Does what a key means on a page, where the browser moves between the components and presses
+    // them. Returns false when the key is for the program.
+    fn pageKey(&self, key String) bool {
+        const chord = readKey(key)
+        if chord.name == "Tab" && !chord.control && !chord.alt && !chord.meta {
+            // The browser goes on from the button of the menu.
+            if self.leaveMenu().IsSome() {
+                self.update(event { kind = .Press element = 0 value = "" })
+                return true
+            }
+            const next = self.around(chord.shift) else { return false }
+            self.hand.focus = next
+            browser.PageFocus(self.page, next)
+            browser.PageKeep(self.page)
+            return true
+        }
+        const node = self.nodeOf(self.hand.focus) else { return false }
+        const found = wayFrom(self.screen.shown, node, chord)
+        if found.IsNone() return takesKey(self.screen.shown[node].role, chord)
+        const kept = self.partKey(chord)
+        browser.PageFocus(self.page, self.hand.focus)
+        browser.PageKeep(self.page)
+        kept
+    }
 }
 
 // The value of a slider when its thumb is at a point.

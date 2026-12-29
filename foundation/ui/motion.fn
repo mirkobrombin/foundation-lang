@@ -175,8 +175,8 @@ methods Session<S> {
         mixLook(self.hand.lookBefore, self.screen.shownLook, flowShare(self.hand.lookPassed))
     }
 
-    // Sends every component to where the pointer and its values want it. After a drawing, those that
-    // have just come are there at once.
+    // Sends every component to where the pointer and its values want it. After a drawing, those
+    // that have just come are there at once.
     fn settle(&self, drawn bool) void {
         var moving = self.hand.lookPassed < flowTime()
         var at usize = 0
@@ -193,6 +193,7 @@ methods Session<S> {
         const role = self.screen.shown[at].role
         const element = self.screen.shown[at].element
         const over = self.hand.over == element
+        const focused = self.hand.ring && self.hand.focus == element
         const on = sizeIf(self.screen.shown[at].on, 1.0, 0.0)
         var first = replace self.screen.shown[at].one with rest(0.0)
         var second = replace self.screen.shown[at].two with rest(0.0)
@@ -226,8 +227,8 @@ methods Session<S> {
                 discard second.aim(on, 200, .Ease)
             }
             Day: { first = rest(sizeIf(over, 1.0, 0.0)) }
-            Item: { first = rest(sizeIf(over, 1.0, 0.0)) }
-            MenuItem: { first = rest(sizeIf(over, 1.0, 0.0)) }
+            Item: { first = rest(sizeIf(over || focused, 1.0, 0.0)) }
+            MenuItem: { first = rest(sizeIf(over || focused, 1.0, 0.0)) }
             _: {}
         }
         if fresh {

@@ -1,0 +1,173 @@
+import foundation.ui
+import std.format
+
+struct app {
+    name String
+    note String
+    gift bool
+    fast bool
+    share i32
+    size usize
+    page usize
+    menu bool
+    asks bool
+    day i32
+    bar usize
+    chosen usize
+    bought i32
+    gone i32
+    keys i32
+}
+
+fn draw(&app app, &screen ui.Screen) void {
+    if screen.KeyPressed("Control+s") { app.keys += 1 }
+    if screen.Button("Buy") { app.bought += 1 }
+    discard screen.Switch("Gift", &app.gift)
+    discard screen.Check("Fast", &app.fast)
+    discard screen.Slider("Share", &app.share, 0, 100)
+    discard screen.Field("Name", "", &app.name)
+    discard screen.Choice("Size", ["Small", "Middle", "Large"], &app.size)
+    discard screen.Tabs("Pages", ["Days", "Bars"], &app.page)
+    if app.page == 0 {
+        discard screen.Calendar("August", ["M", "T", "W", "T", "F", "S", "S"], 5, 31, &app.day)
+    } else {
+        discard screen.Bars("Sales", ["May", "June", "July"], [3, 5, 4], &app.bar)
+    }
+    screen.End()
+    const command = screen.Menu("More", ["Copy", "Paste", "Print"], &app.menu) else { 9 }
+    if command != 9 { app.chosen = command }
+    if screen.Item("First", "") { app.chosen = 10 }
+    if screen.Item("Second", "") { app.chosen = 11 }
+    if screen.Add(ui.Button { Label = "Delete" Tokens = ui.ButtonTokens { Effect = .Hold } }) {
+        app.gone += 1
+    }
+    if screen.Button("Ask") { app.asks = true }
+    if screen.Dialog("Sure?", &app.asks) {
+        if screen.Button("Yes") { app.asks = false }
+        if screen.Button("No") { app.asks = false }
+        screen.End()
+    }
+}
+
+fn wide(value String, style ui.TextStyle) f32 {
+    discard value
+    style.Size * 2.0
+}
+
+struct tester {
+    session ui.Session<app>
+
+    fn frame(self) ui.Frame {
+        self.session.Arrange(600.0, 400.0, wide)
+    }
+
+    // Presses a key and lets it go, and says where the keyboard is after that.
+    fn press(&self, key String) void {
+        const frame = self.frame()
+        const used = self.session.KeyDown(frame, key)
+        discard self.session.KeyUp(key)
+        discard self.session.Follow(self.frame())
+        const focused = self.session.Focused() else { "nothing" }
+        print(key + ": " + focused + if used { "" } else { " (free)" })
+    }
+
+    fn press2(&self, first String, second String) void {
+        self.press(first)
+        self.press(second)
+    }
+}
+
+fn main() i32 {
+    const state = app {
+        name = "Ada"
+        note = ""
+        gift = false
+        fast = false
+        share = 50
+        size = 1
+        page = 0
+        menu = false
+        asks = false
+        day = 12
+        bar = 0
+        chosen = 9
+        bought = 0
+        gone = 0
+        keys = 0
+    }
+    var one = tester { session = ui.NewSession<app>($state, false, draw) }
+    one.session.SetMotion(false)
+    one.press2("Tab", "Enter")
+    one.press(" ")
+    print("bought " + format.I32(one.session.State.bought))
+    one.press2("Tab", " ")
+    one.press2("Tab", "Enter")
+    print(format.Bool(one.session.State.gift) + " " + format.Bool(one.session.State.fast))
+    one.press2("Tab", "ArrowRight")
+    one.press("PageDown")
+    print("share " + format.I32(one.session.State.share))
+    one.press2("End", "ArrowUp")
+    print("share " + format.I32(one.session.State.share))
+    one.press("Tab")
+    discard one.session.Write("Bob")
+    print(one.session.State.name)
+
+    // A group has one stop, and the arrows choose in it.
+    one.press2("Tab", "ArrowRight")
+    one.press("ArrowRight")
+    one.press("Home")
+    print("size " + format.Usize(one.session.State.size))
+    one.press2("Tab", "Tab")
+    one.press2("ArrowDown", "ArrowLeft")
+    one.press2("Home", "End")
+    one.press2("ArrowUp", "ArrowUp")
+    one.press2("ArrowUp", "Enter")
+    print("day " + format.I32(one.session.State.day))
+    one.press2("Shift+Tab", "ArrowRight")
+    one.press2("Tab", "ArrowRight")
+    print("bar " + format.Usize(one.session.State.bar))
+
+    // The keyboard goes into a menu and comes back.
+    one.press2("Tab", "ArrowDown")
+    one.press2("ArrowDown", "p")
+    one.press("ArrowDown")
+    one.press("Escape")
+    print("menu " + format.Bool(one.session.State.menu))
+    one.press2("ArrowUp", "Enter")
+    print("chosen " + format.Usize(one.session.State.chosen))
+    one.press2("Enter", "Tab")
+    print("menu " + format.Bool(one.session.State.menu))
+    one.press2("ArrowDown", "Enter")
+    print("chosen " + format.Usize(one.session.State.chosen))
+
+    // A button with the hold effect acts only when the key stays down.
+    one.press2("Tab", " ")
+    print("gone " + format.I32(one.session.State.gone))
+    const down = one.frame()
+    discard one.session.KeyDown(down, " ")
+    discard one.session.KeyDown(down, " ")
+    discard one.session.Advance(1000)
+    discard one.session.KeyUp(" ")
+    print("gone " + format.I32(one.session.State.gone))
+
+    // The keyboard does not leave a dialog that is open.
+    one.press2("Tab", "Enter")
+    one.press2("Tab", "Tab")
+    one.press("Shift+Tab")
+    one.press("Escape")
+    print("asks " + format.Bool(one.session.State.asks))
+    one.press2("Enter", "Enter")
+    one.press2("Control+s", "Control+q")
+    print("keys " + format.I32(one.session.State.keys))
+
+    // A press beside a menu closes it, and one on another component leaves the keyboard there.
+    discard one.session.Press("More")
+    print("menu " + format.Bool(one.session.State.menu))
+    const beside = one.frame()
+    one.session.PointerDown(beside, -5.0, 399.0)
+    print("menu " + format.Bool(one.session.State.menu))
+    for reading in one.session.Read(beside) {
+        print(format.I32(reading.Element) + " in " + format.I32(reading.Parent) + " " + reading.Name)
+    }
+    0
+}

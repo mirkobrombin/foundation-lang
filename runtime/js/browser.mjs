@@ -355,6 +355,20 @@ export function PageText(number, element, value) {
     views[number].elements.get(element).textContent = value;
 }
 
+export function PageFocus(number, element) {
+    const target = views[number].elements.get(element);
+    if (!target || !element) return;
+    if (target.getAttribute('tabindex') === '-1') {
+        for (const other of target.parentElement.children) if (other.localName === 'button') other.setAttribute('tabindex', '-1');
+        target.removeAttribute('tabindex');
+    }
+    target.focus();
+}
+
+export function PageKeep(number) {
+    views[number].kept = true;
+}
+
 export function PageTimer(number, key, milliseconds) {
     const view = views[number];
     clearTimeout(view.timers.get(key));
@@ -440,7 +454,15 @@ export function PageListen(number, handler) {
         const name = keyName(event);
         // The letters that somebody writes in a field are no shortcuts.
         if ([...name].length === 1 && /^(input|textarea)$/.test(event.target.localName)) return;
-        if (event.key === 'Escape' || root.contains(event.target)) handler(numberOf(event.target), 'key', name);
+        if (event.key !== 'Escape' && !root.contains(event.target)) return;
+        view.kept = false;
+        handler(numberOf(event.target), 'key', name);
+        if (view.kept) event.preventDefault();
+    }, { signal });
+    // A press beside an open menu closes it. One on another component does so too, as it reaches the program.
+    document.addEventListener('pointerdown', event => {
+        if (!root.querySelector('.ui-menu:not([hidden])') || event.target.closest?.('.ui-menu-box')) return;
+        if (!root.contains(event.target.closest('button'))) handler(0, 'press', '');
     }, { signal });
     window.matchMedia('(prefers-color-scheme: dark)')
         .addEventListener('change', event => handler(0, 'dark', String(event.matches)), { signal });

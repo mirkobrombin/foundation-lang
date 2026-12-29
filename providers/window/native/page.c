@@ -361,6 +361,16 @@ bool words_picture(const paint_font* font, const char* text, const paint_piece* 
     return true;
 }
 
+/* One component for the elements that the page keeps for a screen reader. The texts are in the
+   memory that spoken gives, at name and at value. */
+typedef struct page_reading {
+    int32_t element, parent, reads;
+    uint32_t flags;
+    float x, y, width, height;
+    int32_t low, high, now, at, of;
+    uint32_t name, name_size, value, value_size;
+} page_reading;
+
 static struct {
     paint paint;
     int32_t width, height, pause;
@@ -377,7 +387,12 @@ static struct {
     float caret_x, caret_y, caret_height;
     char* value;
     size_t value_size, value_room, caret, anchor;
-    int32_t cursor;
+    int32_t cursor, field;
+    /* The components as a screen reader knows them, with their texts one after the other. */
+    page_reading* readings;
+    size_t reading_count, reading_room;
+    char* spoken;
+    size_t spoken_size, spoken_room;
 } page;
 
 static bool grow(char** bytes, size_t* room, size_t size) {
@@ -498,6 +513,81 @@ void foundation_window_used(bool used) {
     page.used = used;
 }
 
+/* A page cannot know whether somebody uses a screen reader. */
+bool foundation_window_listens(uint64_t handle) {
+    (void)handle;
+    return true;
+}
+
+void foundation_window_read(uint64_t handle) {
+    (void)handle;
+    page.reading_count = 0;
+    page.spoken_size = 0;
+}
+
+/* Keeps a text, and returns its place. */
+static uint32_t speak(const fdn_string* text) {
+    const size_t at = page.spoken_size, size = at + text->length;
+    if (size > page.spoken_room) {
+        char* larger = realloc(page.spoken, size * 2);
+        if (larger == NULL)
+            return 0;
+        page.spoken = larger;
+        page.spoken_room = size * 2;
+    }
+    memcpy(page.spoken + at, text->data, text->length);
+    page.spoken_size = size;
+    return (uint32_t)at;
+}
+
+void foundation_window_read_one(uint64_t handle, int32_t element, int32_t parent, int32_t reads,
+                                uint32_t flags, const fdn_string* name, const fdn_string* value,
+                                float x, float y, float width, float height, int32_t low,
+                                int32_t high, int32_t now, int32_t at, int32_t of) {
+    (void)handle;
+    if (page.reading_count == page.reading_room) {
+        const size_t more = page.reading_room * 2 + 32;
+        page_reading* larger = realloc(page.readings, more * sizeof *larger);
+        if (larger == NULL)
+            return;
+        page.readings = larger;
+        page.reading_room = more;
+    }
+    page.readings[page.reading_count++] = (page_reading){
+        .element = element,
+        .parent = parent,
+        .reads = reads,
+        .flags = flags,
+        .x = x,
+        .y = y,
+        .width = width,
+        .height = height,
+        .low = low,
+        .high = high,
+        .now = now,
+        .at = at,
+        .of = of,
+        .name = speak(name),
+        .name_size = (uint32_t)name->length,
+        .value = speak(value),
+        .value_size = (uint32_t)value->length,
+    };
+}
+
+/* The field of the page finds its words and its lines by itself. */
+void foundation_window_read_break(uint64_t handle, int32_t unit, uint64_t end) {
+    (void)handle;
+    (void)unit;
+    (void)end;
+}
+
+void foundation_window_read_end(uint64_t handle, int32_t field, uint64_t caret, uint64_t anchor) {
+    (void)handle;
+    (void)caret;
+    (void)anchor;
+    page.field = field;
+}
+
 void foundation_window_pause(int32_t milliseconds) {
     page.pause = milliseconds;
 }
@@ -597,6 +687,23 @@ EXPORT("caret") size_t page_caret(void) {
 
 EXPORT("anchor") size_t page_anchor(void) {
     return page.anchor;
+}
+
+EXPORT("readings") const page_reading* page_readings(void) {
+    return page.readings;
+}
+
+EXPORT("readingCount") size_t page_reading_count(void) {
+    return page.reading_count;
+}
+
+EXPORT("spoken") const char* page_spoken(void) {
+    return page.spoken;
+}
+
+/* The number of the field that somebody writes in, or 0. */
+EXPORT("field") int32_t page_field(void) {
+    return page.field;
 }
 
 EXPORT("shapes") const paint_shape* page_shapes(void) {

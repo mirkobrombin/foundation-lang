@@ -115,10 +115,13 @@ fn classOf(role role) String {
 // The role that a screen reader hears, where the element does not say it by itself.
 fn ariaRole(role role) String {
     const name = match role {
+        Card: "group"
         Switch: "switch"
         Check: "checkbox"
-        Choice: "group"
-        Bars: "group"
+        Choice: "radiogroup"
+        Option: "radio"
+        Bars: "radiogroup"
+        Bar: "radio"
         Calendar: "group"
         TabRow: "tablist"
         Tab: "tab"
@@ -160,10 +163,12 @@ fn attributesOf(item node, look Look) array.Array<mark> {
     addFilled(&list, "data-key", item.key)
     addFilled(&list, "style", styleOf(item, look))
     addFilled(&list, "role", ariaRole(item.role))
-    addFilled(&list, "aria-label", item.name)
+    // The line of a list has its label and the text at its end inside.
+    addFilled(&list, "aria-label", "" if item.role == .Item else "" + item.name)
     addFilled(&list, "dir", directionOf(item))
     if tagOf(item.role) == "button" {
         add(&list, "type", "button")
+        addFilled(&list, "tabindex", "-1" if item.apart else "")
     }
     match item.role {
         Button: {
@@ -175,8 +180,8 @@ fn attributesOf(item node, look Look) array.Array<mark> {
         }
         Switch: { add(&list, "aria-checked", format.Bool(item.on)) }
         Check: { add(&list, "aria-checked", format.Bool(item.on)) }
-        Option: { add(&list, "aria-pressed", format.Bool(item.on)) }
-        Bar: { add(&list, "aria-pressed", format.Bool(item.on)) }
+        Option: { add(&list, "aria-checked", format.Bool(item.on)) }
+        Bar: { add(&list, "aria-checked", format.Bool(item.on)) }
         Day: { add(&list, "aria-pressed", format.Bool(item.on)) }
         DayName: { add(&list, "aria-hidden", "true") }
         Message: { add(&list, "data-on", format.Bool(item.on)) }
@@ -327,7 +332,7 @@ fn sameNode(left node, right node) bool {
     left.text == right.text && left.value == right.value && left.on == right.on &&
         left.hidden == right.hidden && left.wrong == right.wrong && left.name == right.name &&
         left.effect == right.effect && left.key == right.key && left.share == right.share &&
-        left.low == right.low && left.high == right.high && samePaint(left.paint, right.paint)
+        left.low == right.low && left.apart == right.apart && left.high == right.high && samePaint(left.paint, right.paint)
 }
 
 fn samePaint(left Paint, right Paint) bool {

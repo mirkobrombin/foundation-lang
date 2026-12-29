@@ -1,0 +1,20 @@
+package ui.access.example
+
+import foundation.ui.window
+
+@target(freestanding)
+extern c fn Page() void as foundation_page {
+    window.Page<app>(newApp(), draw)
+}
+
+@target(hosted)
+fn main() i32 {
+    match window.Run<app>("Access", 560, 900, newApp(), draw) {
+        Ok(last): { print(last.State.did) }
+        Err(error): {
+            print(error.Words)
+            return 1
+        }
+    }
+    0
+}

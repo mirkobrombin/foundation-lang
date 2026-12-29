@@ -148,6 +148,22 @@ try {
     app.MountOrder();
     assert.equal(places['#order'].childNodes.length, 1);
     assert.notEqual(places['#order'].firstElementChild, order);
+
+    // Programs without a page do the same as natively, letter by letter.
+    for (const name of ['ui-session', 'ui-writing', 'ui-keys']) {
+        const source = join(here, '../cases/accept', name), made = join(directory, `${name}.mjs`);
+        execFileSync(compiler, ['emit-js', `${source}.fn`, '-o', made], { stdio: ['ignore', 'pipe', 'inherit'] });
+        writeFileSync(made, readFileSync(made, 'utf8').replace(/(['"])@foundation\/browser\1/, JSON.stringify(adapter)));
+        const log = console.log, lines = [];
+        console.log = (line) => lines.push(`${line}\n`);
+        try {
+            const program = await import(pathToFileURL(made).href);
+            await program.main([]);
+        } finally {
+            console.log = log;
+        }
+        assert.equal(lines.join(''), readFileSync(`${source}.out`, 'utf8'), name);
+    }
     console.log('ui ok');
 } finally {
     rmSync(directory, { recursive: true, force: true });

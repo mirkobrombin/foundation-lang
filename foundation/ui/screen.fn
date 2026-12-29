@@ -19,6 +19,8 @@ struct Screen {
     elements i32
     // Whether the program asked for the key that somebody pressed.
     answered bool
+    // The menu or the dialog that is over the others, or 0.
+    top i32
 }
 
 enum role {
@@ -88,6 +90,8 @@ struct node {
     was usize
     taken bool
     element i32
+    // Whether Tab goes past it, because the arrows go to it from another part of its group.
+    apart bool
     // What moves in the component, and what each of them is depends on its role.
     one motion
     two motion
@@ -155,6 +159,7 @@ fn newNode(role role) node {
         was = missing()
         taken = false
         element = 0
+        apart = false
         one = rest(0.0)
         two = rest(0.0)
         before = noPaint()
@@ -177,6 +182,7 @@ fn newScreen(dark bool) Screen {
         timers = array.New<timer>()
         elements = 0
         answered = false
+        top = 0
     }
 }
 
@@ -234,6 +240,7 @@ methods Screen {
         if len(self.levels) != 1 { panic("a program left a container open") }
         const usual = if self.Dark { DarkLook() } else { LightLook() }
         self.nodes[0].on = sameLook(self.Look, usual)
+        setApart(&self.nodes)
     }
 
     // Adds a component to the open container.
@@ -272,6 +279,14 @@ methods Screen {
 
     // The component of the drawing before that this one goes on from.
     fn resume(&self, role role, key String, place usize) usize {
+        const found = self.search(role, key, place)
+        if found == missing() return found
+        self.shown[found].taken = true
+        self.levels[place].cursor = self.shown[found].next
+        found
+    }
+
+    fn search(self, role role, key String, place usize) usize {
         const parent = self.nodes[self.levels[place].node].was
         if parent == missing() return missing()
         const cursor = self.levels[place].cursor
@@ -284,10 +299,29 @@ methods Screen {
                 other = self.shown[other].next
             }
         }
-        if found == missing() return found
-        self.shown[found].taken = true
-        self.levels[place].cursor = self.shown[found].next
         found
+    }
+
+    // Whether Escape closes the menu or the dialog that this component was in the drawing before.
+    // It closes only the one that is over the others.
+    fn escaped(self, was usize) bool {
+        self.event.kind == .Key && self.event.value == "Escape" && was != missing() &&
+            self.shown[was].element == self.top
+    }
+
+    // Whether somebody pressed something outside of a menu, which closes it.
+    fn left(self, menu usize) bool {
+        const was = self.nodes[menu].was
+        if self.event.kind != .Press || was == missing() return false
+        const box = self.shown[was].parent
+        var at usize = 0
+        while at < len(self.shown) {
+            if self.event.element != 0 && self.shown[at].element == self.event.element {
+                return !inside(self.shown, at, box)
+            }
+            at += 1
+        }
+        true
     }
 
     fn continues(self, at usize, role role, key String) bool {

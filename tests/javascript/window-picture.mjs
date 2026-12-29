@@ -3,96 +3,35 @@
 // Chromium family, and writes pictures of it to the folder PICTURES. Exits with 77 when the browser
 // does not start.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { start } from './chromium.mjs';
 
 const [browser, folder, project, pictures] = process.argv.slice(2);
 const fonts = new URL('../../providers/window/tests/fonts/', import.meta.url);
 const files = ['arabic.ttf', 'hebrew.ttf', 'devanagari.ttf', 'thai.ttf', 'japanese.otf', 'emoji.ttf'];
 const style = `<style>${files.map((file, at) => `@font-face { font-family: f${at}; src: url(${file}); }`).join('')}
     canvas { font-family: ${files.map((_, at) => `f${at}`).join(', ')}; }</style>`;
-const types = { html: 'text/html', mjs: 'text/javascript', wasm: 'application/wasm', ttf: 'font/ttf', otf: 'font/otf' };
-const server = createServer(async (request, response) => {
-    const name = request.url === '/' ? 'index.html' : request.url.slice(1);
-    const type = types[name.split('.').pop()];
-    let body = null;
-    if (files.includes(name)) body = await readFile(new URL(name, fonts));
-    else if (type && !name.includes('/')) body = await readFile(join(folder, name)).catch(() => null);
-    if (name === 'index.html' && project === 'ui-letters') body = String(body).replace('</style>', '</style>' + style);
-    response.writeHead(body ? 200 : 404, body ? { 'content-type': type } : {}).end(body ?? '');
-});
-await new Promise((done) => server.listen(0, '127.0.0.1', done));
-
-const profile = await mkdtemp(join(tmpdir(), 'window-picture-'));
-const chrome = spawn(browser, [
-    '--headless=new', '--no-sandbox', '--no-first-run', '--disable-dev-shm-usage', '--use-angle=swiftshader',
-    '--enable-unsafe-swiftshader', `--user-data-dir=${profile}`, '--remote-debugging-pipe', 'about:blank',
-], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-let ended = false;
-const finish = async (code, words) => {
-    if (ended) return;
-    ended = true;
-    console.log(words);
-    chrome.kill('SIGKILL');
-    server.close();
-    await rm(profile, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
-    process.exit(code);
+const read = async (name) => {
+    if (files.includes(name)) return readFile(new URL(name, fonts));
+    const body = await readFile(join(folder, name));
+    return name === 'index.html' && project === 'ui-letters' ? String(body).replace('</style>', '</style>' + style) : body;
 };
-chrome.on('error', (error) => finish(77, `the browser did not start: ${error.message}`));
-chrome.on('exit', () => finish(77, 'the browser ended'));
-
-// The commands and the answers go through two pipes, with a zero byte after each of them.
-let last = 0, rest = '';
-const waiting = new Map(), errors = [];
-chrome.stdio[4].setEncoding('utf8').on('data', (data) => {
-    const parts = (rest + data).split('\0');
-    rest = parts.pop();
-    for (const part of parts) {
-        const message = JSON.parse(part);
-        if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
-        if (!waiting.has(message.id)) continue;
-        const [done, failed] = waiting.get(message.id);
-        waiting.delete(message.id);
-        if (message.error) failed(new Error(message.error.message));
-        else done(message.result);
-    }
+const size = project === 'ui-letters' ? { width: 480, height: 640, scale: 2 } : { width: 720, height: 760 };
+const { ask, evaluate, press, finish, errors } = await start(browser, {
+    read,
+    ...size,
+    // The page takes its time from here, so that the second picture is always of the same moment.
+    before: `let now = 0;
+        performance.now = () => now;
+        window.pass = (time) => { now += time; };
+        HTMLCanvasElement.prototype.setPointerCapture = () => {};`,
 });
-chrome.stdio[3].on('error', () => {});
-let sessionId;
-const ask = (method, params = {}) => new Promise((done, failed) => {
-    waiting.set(++last, [done, failed]);
-    chrome.stdio[3].write(JSON.stringify({ id: last, method, params, sessionId }) + '\0');
-});
-setTimeout(() => finish(1, 'the browser did not answer in time'), 90000).unref();
-
-const { targetId } = await ask('Target.createTarget', { url: 'about:blank' });
-({ sessionId } = await ask('Target.attachToTarget', { targetId, flatten: true }));
-await ask('Runtime.enable');
-await ask('Page.enable');
-const size = project === 'ui-letters' ? [480, 640, 2] : [720, 760, 1];
-await ask('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: size[2], mobile: false });
-await ask('Emulation.setEmulatedMedia', { features: [
-    { name: 'prefers-color-scheme', value: 'light' }, { name: 'prefers-reduced-motion', value: 'no-preference' },
-] });
-// The page takes its time from here, so that the second picture is always of the same moment.
-await ask('Page.addScriptToEvaluateOnNewDocument', { source: `let now = 0;
-    performance.now = () => now;
-    window.pass = (time) => { now += time; };
-    HTMLCanvasElement.prototype.setPointerCapture = () => {};` });
-const evaluate = async (expression) => {
-    const { result, exceptionDetails } = await ask('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (exceptionDetails) await finish(1, `the page failed: ${JSON.stringify(exceptionDetails)}`);
-    return result.value;
-};
 const save = async (name) => {
     await evaluate('new Promise((done) => setTimeout(done, 500))');
     const { data } = await ask('Page.captureScreenshot', { format: 'png' });
     await writeFile(join(pictures, name + '.png'), Buffer.from(data, 'base64'));
 };
-await ask('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
 await evaluate(`new Promise((done) => {
     const look = () => document.querySelector('canvas')?.tabIndex === 0 ? done() : setTimeout(look, 50);
     look();
@@ -111,19 +50,10 @@ async function use() {
     await save('used');
 }
 
-// The keys that somebody holds, as the browser wants them, and what they do in it.
-async function press(key, held = '') {
-    const modifiers = (held.includes('a') ? 1 : 0) + (held.includes('c') ? 2 : 0) + (held.includes('s') ? 8 : 0);
-    const code = { Tab: 9, Enter: 13, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, Backspace: 8 }[key] ?? key.toUpperCase().charCodeAt(0);
-    const event = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: code, modifiers };
-    await ask('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event });
-    await ask('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
-}
-
 // What the field over the canvas has, which must be what the program shows.
 async function written(what, value, from, to) {
     const found = await evaluate(`(() => {
-        const box = document.querySelector('textarea');
+        const box = document.querySelector('textarea:not([data-reads])');
         return box && [box.value, box.selectionStart, box.selectionEnd, document.activeElement === box];
     })()`);
     assert.deepEqual(found, value === null ? null : [value, from, to ?? from, true], what);

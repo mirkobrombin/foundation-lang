@@ -175,6 +175,42 @@ they are going to write under the caret.
 `"Alt+Enter"`, `"Shift+ArrowLeft"`. A key that writes a letter gives the letter itself, as `"a"` or
 `"?"`. While somebody writes in a field, these letters are not keys of the program.
 
+### Keyboard
+
+Everything can be done without a pointer, with the same keys in a window, on a canvas and in HTML:
+
+| Key | What it does |
+| --- | --- |
+| Tab, Shift+Tab | goes to the next component, or back. Tabs, a choice, bars, a calendar, a menu and a list are one stop each. |
+| Arrows, Home, End | go from one part to another in these. In tabs, a choice and bars they also choose it. |
+| Enter, space | use what has the keyboard. |
+| Arrows, Page Up, Page Down, Home, End | move a slider. |
+| Down or Up on the button of a menu | opens it, at its first or last command. |
+| A letter in a menu | goes to the next command that starts with it. |
+| Escape | closes the menu or the dialog on top, and the keyboard goes back to where it was. |
+
+A dialog keeps the keyboard until it closes. A button with the effect `.Hold` acts after somebody has
+held Enter or the space bar for one second.
+
+### Screen readers
+
+A window tells its components to the screen reader of the system: through AT-SPI on Linux, UI Automation
+on Windows, and the accessibility of AppKit on macOS. On a canvas the browser does it. The package does
+this without any call of the program, and a window does no work for it until a screen reader asks.
+
+The name of a component is its label. Give `Field`, `Slider` and the others a label that says what they
+are for, because a hint disappears when somebody writes. A `Status` is read aloud when its text changes.
+
+`Session.Read` gives the same list for tests and for your own window. Each `Reading` has what the
+component is, its name and value, its place, and whether it is active, focused or on:
+
+```foundation
+const frame = session.Arrange(720.0, 640.0, measure)
+for one in session.Read(frame) { print(one.Name) }
+```
+
+`PressElement`, `FocusElement`, `SetElement` and `Choose` do what a screen reader asks for.
+
 ### Components on a canvas
 
 `window.Page` shows the same program on the canvas of a web page, when it is compiled to
@@ -210,9 +246,11 @@ leaves alone when there is one. A page of your own calls `show(canvas, 'program.
 `window.mjs`. The browser needs WebGL 2, and the server has to send the file with the type
 `application/wasm`.
 
-A field of the canvas opens the keyboard of a phone, and input methods and the clipboard work in it. A
-canvas has no HTML inside, so screen readers and search engines find no text in it. For a web page use the components as HTML, with `ui.Mount`. The canvas is
-for a program that has to look the same as its window.
+A field of the canvas opens the keyboard of a phone, and input methods and the clipboard work in it.
+`window.mjs` puts elements for screen readers over the canvas, with the names, the values and the places
+of the components. They are made while the program runs, so a search engine finds no text in the page.
+For a web page use the components as HTML, with `ui.Mount`. The canvas is for a program that has to look
+the same as its window.
 
 ### Your own window
 
@@ -227,7 +265,7 @@ for shape in frame.Shapes { paint(shape) }
 ```
 
 `PointerDown`, `PointerExtend`, `PointerMove`, `PointerUp`, `PointerLeave`, `Scroll`, `Write` and
-`KeyDown` tell the session what somebody does. `PointerExtend` is a press with the key Shift. `Drag` is
+`KeyDown` tell the session what somebody does. `PointerExtend` is a press with the key Shift. `KeyUp` says that a key goes up, which ends a hold. `Drag` is
 for a finger, which is never over a component without pressing it. After a new frame, `Follow` finds
 what is under the pointer and brings the caret in sight, and says whether the frame has to be made
 again.

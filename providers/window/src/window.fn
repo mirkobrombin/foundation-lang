@@ -34,6 +34,33 @@ extern c fn writeNative(
     height f32
 ) void as foundation_window_write
 extern c fn cursorNative(handle u64, cursor i32) void as foundation_window_cursor
+extern c fn listensNative(handle u64) bool as foundation_window_listens
+extern c fn readNative(handle u64) void as foundation_window_read
+extern c fn readOneNative(
+    handle u64,
+    element i32,
+    parent i32,
+    reads i32,
+    flags u32,
+    name String,
+    value String,
+    x f32,
+    y f32,
+    width f32,
+    height f32,
+    low i32,
+    high i32,
+    now i32,
+    at i32,
+    of i32
+) void as foundation_window_read_one
+extern c fn readBreakNative(handle u64, unit i32, end u64) void as foundation_window_read_break
+extern c fn readEndNative(
+    handle u64,
+    field i32,
+    caret u64,
+    anchor u64
+) void as foundation_window_read_end
 @target(hosted)
 extern c fn copyNative(text String) void as foundation_window_copy
 @target(hosted)
@@ -135,12 +162,14 @@ struct pane {
     }
 }
 
-// The kinds of event of foundation_window_next: 0 nothing, 1 close, 2 pointer down, 3 pointer moved,
-// 4 pointer up, 5 wheel, 6 text, 7 key, 8 the size changed, 9 the system turned light or dark,
-// 10 the pointer left, 11 a finger moved, 12 pointer down with the key Shift, 13 an input method
-// shows what it is going to write, 14 the window has the keyboard, 15 it has lost it. A page also has
-// 16 another text or selection in the field, with the offsets of the caret and of the other end, and
-// 17 the part of it that an input method still writes.
+// The kinds of event of foundation_window_next: 0 nothing, 1 close, 2 pointer down, 3 pointer
+// moved, 4 pointer up, 5 wheel, 6 text, 7 key, 8 the size changed, 9 the system turned light or
+// dark, 10 the pointer left, 11 a finger moved, 12 pointer down with the key Shift, 13 an input
+// method shows what it is going to write, 14 the window has the keyboard, 15 it has lost it, 18 a
+// key goes up. A page also has 16 another text or selection in the field, with the offsets of the
+// caret and of the other end, and 17 the part of it that an input method still writes. A screen
+// reader has 19 press a component, 20 give it the keyboard, 21 write its value, with its number in
+// x, 22 choose a part of the text of the field, and 23 it has just come.
 
 // Shows a program in a window until somebody closes it, and returns it with its last values
 // in State.
@@ -159,6 +188,7 @@ fn Run<S>(
     session.SetMotion(!stillNative())
     var before = clockNative()
     var stale = true
+    var told = false
     var frame = arrange<S>(pane.handle, session)
     var open = true
     while open {
@@ -171,18 +201,90 @@ fn Run<S>(
             tell<S>(pane.handle, session, frame)
             stale = false
         }
+        // What only moves is the same for a screen reader.
+        if !told && listensNative(pane.handle) { read<S>(pane.handle, session, frame) }
+        told = true
         var x f32 = 0.0
         var y f32 = 0.0
         const kind = nextNative(pane.handle, session.Pause(), &x, &y)
         const now = clockNative()
         const passed = i32.From(now - before) else { 0 }
         before = now
+        const drawings = session.Drawings()
         if session.Advance(passed) { stale = true }
+        if kind != 0 || session.Drawings() != drawings { told = false }
         if kind == 1 { open = false } else {
             if kind != 0 && serve<S>(&session, frame, pane.handle, kind, x, y) { stale = true }
         }
     }
     .Ok($session)
+}
+
+// Gives a screen reader every component of a frame.
+fn read<S>(handle u64, session ui.Session<S>, frame ui.Frame) void {
+    readNative(handle)
+    for one in session.Read(frame) {
+        var flags u32 = 0
+        if one.Active { flags += 1 }
+        if one.Focused { flags += 2 }
+        if one.On { flags += 4 }
+        if one.Wrong { flags += 8 }
+        readOneNative(
+            handle,
+            one.Element,
+            one.Parent,
+            readsNumber(one.Reads),
+            flags,
+            one.Name,
+            one.Value,
+            one.X,
+            one.Y,
+            one.Width,
+            one.Height,
+            one.Low,
+            one.High,
+            one.Now,
+            one.At,
+            one.Of
+        )
+    }
+    for end in session.CharacterEnds() { readBreakNative(handle, 0, end) }
+    for end in session.WordEnds() { readBreakNative(handle, 1, end) }
+    for end in session.LineEnds(frame) { readBreakNative(handle, 2, end) }
+    readEndNative(handle, session.FieldElement(), session.CaretOffset(), session.AnchorOffset())
+}
+
+// The numbers of native/reader.h.
+fn readsNumber(reads ui.Reads) i32 {
+    match reads {
+        Window: 0
+        Group: 1
+        Heading: 2
+        Text: 3
+        Status: 4
+        Button: 5
+        MenuButton: 6
+        Switch: 7
+        Check: 8
+        Slider: 9
+        Field: 10
+        Writing: 11
+        Choices: 12
+        Radio: 13
+        Tabs: 14
+        Tab: 15
+        Page: 16
+        Menu: 17
+        Command: 18
+        Dialog: 19
+        Progress: 20
+        Table: 21
+        Row: 22
+        Head: 23
+        Cell: 24
+        Item: 25
+        Toggle: 26
+    }
 }
 
 // Tells the system where the text goes and what the pointer looks like.
@@ -232,8 +334,8 @@ fn serve<S>(
     answer<S>(&session, frame, handle, kind, x, y)
 }
 
-// Shows a program on the canvas of a web page, when it is compiled to WebAssembly. The program goes on
-// for as long as the page is open.
+// Shows a program on the canvas of a web page, when it is compiled to WebAssembly. The program goes
+// on for as long as the page is open.
 @target(freestanding)
 fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
     var session = ui.NewSession<S>($state, darkNative(), $draw)
@@ -247,14 +349,22 @@ fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
             const passed = i32.From(now - before) else { 0 }
             before = now
             // The first call has no event, and draws the program.
+            const drawings = session.Drawings()
             var stale = session.Advance(passed) || first
+            const reads = kind != 0 || first || session.Drawings() != drawings
             first = false
             const frame = arrange<S>(0, session)
             if kind == 7 {
                 usedNative(session.KeyDown(frame, wordsNative(0)))
                 stale = true
             } else {
-                if kind != 0 && answer<S>(&session, frame, 0, kind, x, y) { stale = true }
+                if kind == 18 {
+                    const used = session.KeyUp(wordsNative(0))
+                    usedNative(used)
+                    if used { stale = true }
+                } else {
+                    if kind != 0 && answer<S>(&session, frame, 0, kind, x, y) { stale = true }
+                }
             }
             if stale {
                 var fresh = arrange<S>(0, session)
@@ -263,6 +373,7 @@ fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
                 discard show(0, fresh, session.Paper())
                 tell<S>(0, session, fresh)
                 valueNative(session.Written(), session.CaretOffset(), session.AnchorOffset())
+                if reads { read<S>(0, session, fresh) }
             }
             pauseNative(session.Pause())
         }
@@ -301,6 +412,18 @@ fn answer<S>(
     if kind == 13 {
         const caret = u64.From(x) else { 0 }
         return session.Compose(wordsNative(handle), caret)
+    }
+    if kind == 18 return session.KeyUp(wordsNative(handle))
+    if kind >= 19 && kind <= 21 {
+        const element = i32.From(x) else { 0 }
+        if kind == 19 return session.PressElement(element)
+        if kind == 20 return session.FocusElement(element)
+        return session.SetElement(element, wordsNative(handle))
+    }
+    if kind == 22 {
+        const caret = u64.From(x) else { 0 }
+        const anchor = u64.From(y) else { 0 }
+        return session.Choose(caret, anchor)
     }
     if kind == 14 || kind == 15 { session.SetActive(kind == 14) }
     if kind == 16 || kind == 17 {

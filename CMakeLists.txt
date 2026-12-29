@@ -1537,6 +1537,33 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "SKIPPED:"
             )
         endforeach()
+        # The window as a program sees it that reads the screen aloud, with the client of each system.
+        set(clients ${CMAKE_CURRENT_SOURCE_DIR}/providers/window/tests)
+        if(WIN32)
+            set(client powershell -NoProfile -ExecutionPolicy Bypass -File
+                ${clients}/reader_windows.ps1)
+        elseif(APPLE)
+            set(client swift ${clients}/reader_macos.swift)
+        else()
+            set(client dbus-run-session -- python3 ${clients}/reader_linux.py)
+        endif()
+        add_test(
+            NAME providers.window.reader
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tests/ui-access
+                -DTARGET=${FOUNDATION_SELFHOST_TARGET}
+                -DEXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
+                "-DCLIENT=${client}"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-reader.cmake
+        )
+        # The keyboard is in one window at a time.
+        set_tests_properties(providers.window.reader PROPERTIES
+            TIMEOUT 240
+            RUN_SERIAL TRUE
+            SKIP_REGULAR_EXPRESSION "SKIPPED:"
+        )
     endif()
     if(TARGET foundation_wamr_provider)
         target_compile_definitions(foundation_wamr_provider PRIVATE FOUNDATION_WAMR_TESTING=1)
@@ -5999,11 +6026,14 @@ if(BUILD_TESTING)
                 NAMES google-chrome google-chrome-stable chromium chromium-browser "Google Chrome"
                 PATHS "/Applications/Google Chrome.app/Contents/MacOS"
             )
-            foreach(project IN ITEMS ui-window ui-letters)
+            foreach(project IN ITEMS ui-window ui-letters ui-access)
                 if(project STREQUAL "ui-window")
                     set(test providers.window.page)
                     set(name window-page)
                     set(more "-DPICTURES=expected\\;used")
+                elseif(project STREQUAL "ui-access")
+                    set(test providers.window.page-access)
+                    set(name access-page)
                 else()
                     set(test providers.window.page-letters)
                     set(name letters-page)
@@ -6027,7 +6057,22 @@ if(BUILD_TESTING)
                     TIMEOUT 180
                     FIXTURES_SETUP foundation_${name}
                 )
-                if(FOUNDATION_CHROMIUM AND TARGET foundation_window_picture_test)
+                if(FOUNDATION_CHROMIUM AND project STREQUAL "ui-access")
+                    add_test(
+                        NAME ${test}-keys
+                        COMMAND ${FOUNDATION_NODE_EXECUTABLE}
+                            ${CMAKE_CURRENT_SOURCE_DIR}/tests/javascript/window-access.mjs
+                            ${FOUNDATION_CHROMIUM}
+                            ${CMAKE_CURRENT_BINARY_DIR}/tests/${name}/page
+                            $<TARGET_FILE:foundationc>
+                    )
+                    set_tests_properties(${test}-keys PROPERTIES
+                        TIMEOUT 180
+                        ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                        FIXTURES_REQUIRED foundation_${name}
+                        SKIP_RETURN_CODE 77
+                    )
+                elseif(FOUNDATION_CHROMIUM AND TARGET foundation_window_picture_test)
                     add_test(
                         NAME ${test}-picture
                         COMMAND ${CMAKE_COMMAND}
@@ -8355,6 +8400,14 @@ if(BUILD_TESTING)
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-writing.fn
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-writing.out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
+        NAME foundation.ui.keys
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-keys.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-keys.out
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
     add_test(

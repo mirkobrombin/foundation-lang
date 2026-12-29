@@ -3,7 +3,7 @@ import { frag, vert } from './shaders.mjs';
 
 const kinds = {
     down: 2, move: 3, up: 4, wheel: 5, key: 7, changed: 8, theme: 9, leave: 10, drag: 11, extend: 12,
-    active: 14, away: 15, write: 16, mark: 17,
+    active: 14, away: 15, write: 16, mark: 17, keyUp: 18, press: 19, focus: 20, value: 21,
 };
 const atlas = 1024, stride = 76, cursors = ['default', 'pointer', 'text'];
 const encoder = new TextEncoder(), decoder = new TextDecoder();
@@ -219,7 +219,7 @@ function field(canvas, tell) {
             box.style.height = `${page.caretHeight()}px`;
             box.enterKeyHint = writes === 1 ? 'done' : 'enter';
             // The keyboard comes only when a finger goes up, because one that goes down can move the page.
-            if (!held && document.activeElement !== box && canvas.contains(document.activeElement)) {
+            if (!held && document.activeElement !== box && (canvas === document.activeElement || document.activeElement?.closest('[data-reads]'))) {
                 // The keyboard of a phone covers a part of the page, which moves to keep the caret in sight.
                 box.focus({ preventScroll: !touched });
             }
@@ -233,6 +233,142 @@ function field(canvas, tell) {
                 box.setSelectionRange(low, high, way);
             }
             sent = state();
+        },
+    };
+}
+
+// What each kind of component is for a screen reader, in the order of ui.Reads: a tag and a role.
+const reads = [
+    ['div', 'application'], ['section', 'group'], ['h3'], ['p'], ['p', 'status'], ['button'], ['button'], ['button', 'switch'],
+    ['button', 'checkbox'], ['input'], ['textarea'], ['textarea'], ['div', 'radiogroup'], ['button', 'radio'], ['div', 'tablist'],
+    ['button', 'tab'], ['div', 'tabpanel'], ['div', 'menu'], ['button', 'menuitem'], ['div', 'dialog'], ['div', 'progressbar'],
+    ['div', 'table'], ['div', 'row'], ['div', 'columnheader'], ['div', 'cell'], ['button'], ['button'],
+];
+const [menuButton, toggle, check, slider, line, area, radio, tab, item, dialog, progress, stays] = [6, 7, 8, 9, 10, 11, 13, 15, 25, 19, 20, 26];
+
+// Elements over the canvas that a screen reader finds there: they have the names, the values and the
+// places of the components, and nobody sees them. The one with the focus has the keyboard, so a screen
+// reader says what it is.
+function mirror(canvas, tell) {
+    const over = document.createElement('div');
+    over.style.cssText = 'position:absolute;margin:0;padding:0;border:0;overflow:hidden;opacity:0;pointer-events:none;white-space:pre-wrap';
+    const elements = new Map();
+    const number = (element) => Number(element.dataset.element);
+    const set = (element, name, value) => {
+        if (value === null) element.removeAttribute(name);
+        else if (element.getAttribute(name) !== String(value)) element.setAttribute(name, value);
+    };
+    // A screen reader clicks, changes and focuses these as it does with any other element.
+    over.addEventListener('click', (event) => {
+        const pressed = event.target.closest('button');
+        if (pressed) tell(kinds.press, number(pressed));
+    });
+    over.addEventListener('input', (event) => tell(kinds.value, number(event.target), 0, event.target.value));
+    let quiet = false;
+    over.addEventListener('focusin', (event) => {
+        if (!quiet && event.target.dataset.element) tell(kinds.focus, number(event.target));
+    });
+    const make = (kind) => {
+        const [tag, role] = reads[kind], made = document.createElement(tag);
+        made.dataset.reads = kind;
+        made.style.cssText = 'position:absolute;margin:0;padding:0;border:0;font:16px sans-serif;overflow:hidden';
+        if (role) made.setAttribute('role', role);
+        if (tag === 'button') made.type = 'button';
+        if (kind === slider) made.type = 'range';
+        if (kind === dialog) made.setAttribute('aria-modal', 'true');
+        if (kind === menuButton) made.setAttribute('aria-haspopup', 'menu');
+        if (/^(button|input|textarea)$/.test(tag)) made.tabIndex = -1;
+        return made;
+    };
+    const fill = (made, one) => {
+        const { kind, name, value, on, wrong, low, high, now, at, of } = one;
+        const writes = kind === line || kind === area, holds = kind === slider || writes || made.localName === 'div' || made.localName === 'section';
+        if (holds) set(made, 'aria-label', name || null);
+        else if (kind === item) {
+            if (made.textContent !== (value ? `${name} ${value}` : name)) made.replaceChildren(name, value && ` ${value}`);
+        } else {
+            // Its own text comes before the components in it.
+            if (made.firstChild?.nodeType !== Node.TEXT_NODE) made.prepend('');
+            if (made.firstChild.data !== name) made.firstChild.data = name;
+        }
+        if (kind === menuButton) set(made, 'aria-expanded', on);
+        if (kind === toggle || kind === check || kind === radio) set(made, 'aria-checked', on);
+        if (kind === stays) set(made, 'aria-pressed', on);
+        if (kind === tab) set(made, 'aria-selected', on);
+        if (writes) set(made, 'aria-invalid', wrong);
+        if (writes && made.value !== value) made.value = value;
+        if (kind === line) set(made, 'aria-multiline', 'false');
+        if (kind === slider) {
+            set(made, 'min', low);
+            set(made, 'max', high);
+            if (made.value !== String(now)) made.value = now;
+        }
+        if (kind === progress) for (const [part, number] of [['min', 0], ['max', 100], ['now', now]]) set(made, `aria-value${part}`, number);
+        set(made, 'aria-posinset', of && kind !== toggle ? at : null);
+        set(made, 'aria-setsize', of && kind !== toggle ? of : null);
+    };
+    return {
+        over,
+        has: (element) => over.contains(element),
+        // Makes the elements equal to the components of the program.
+        follow(page, box) {
+            const count = page.readingCount(), view = new DataView(page.memory.buffer, page.readings(), count * 68);
+            const wordsAt = (at) => decoder.decode(new Uint8Array(page.memory.buffer, page.spoken() + view.getUint32(at, true), view.getUint32(at + 4, true)));
+            if (!over.isConnected) canvas.after(over);
+            over.style.left = `${canvas.offsetLeft}px`;
+            over.style.top = `${canvas.offsetTop}px`;
+            over.style.width = `${canvas.clientWidth}px`;
+            over.style.height = `${canvas.clientHeight}px`;
+            const seen = new Set(), last = new Map(), places = new Map([[0, [0, 0]]]), field = page.field();
+            let focused;
+            quiet = true;
+            for (let at = 0; at < count * 68; at += 68) {
+                const [element, parent, kind, flags] = [0, 4, 8, 12].map((part) => view.getInt32(at + part, true));
+                const [x, y, width, height] = [16, 20, 24, 28].map((part) => view.getFloat32(at + part, true));
+                const [low, high, now, spot, of] = [32, 36, 40, 44, 48].map((part) => view.getInt32(at + part, true));
+                if (kind === 0) continue;
+                let made = elements.get(element);
+                if (made && made.dataset.reads !== String(kind)) {
+                    made.remove();
+                    made = undefined;
+                }
+                if (!made) {
+                    made = make(kind);
+                    made.dataset.element = element;
+                    elements.set(element, made);
+                }
+                seen.add(element);
+                places.set(element, [x, y]);
+                const one = { kind, name: wordsAt(at + 52), value: wordsAt(at + 60), on: (flags & 4) !== 0, wrong: (flags & 8) !== 0, low, high, now, at: spot, of };
+                fill(made, one);
+                const [left, top] = places.get(parent) ?? [0, 0];
+                made.style.left = `${x - left}px`;
+                made.style.top = `${y - top}px`;
+                made.style.width = `${width}px`;
+                made.style.height = `${height}px`;
+                // The field that somebody writes in is another one, over this one.
+                made.hidden = element === field;
+                if (element === field) {
+                    set(box, 'aria-label', one.name || null);
+                    set(box, 'aria-invalid', one.wrong);
+                    set(box, 'aria-multiline', kind === area);
+                }
+                const holder = elements.get(parent) ?? over, before = last.get(parent);
+                const next = before ? before.nextElementSibling : holder.firstElementChild;
+                if (made.parentElement !== holder || next !== made) holder.insertBefore(made, next);
+                last.set(parent, made);
+                if (flags & 2 && element !== field) focused = made;
+            }
+            for (const [element, made] of elements) if (!seen.has(element)) {
+                if (made.contains(document.activeElement)) canvas.focus({ preventScroll: true });
+                made.remove();
+                elements.delete(element);
+            }
+            // The keyboard is on the canvas, in its field or here, and goes where the program has it.
+            const active = document.activeElement;
+            if (focused && active !== focused && (active === canvas || active === box || over.contains(active))) focused.focus({ preventScroll: true });
+            if (!focused && !field && over.contains(active)) canvas.focus({ preventScroll: true });
+            quiet = false;
         },
     };
 }
@@ -262,7 +398,7 @@ export async function show(canvas, source) {
             throw new Error(decoder.decode(words) || error.message);
         }
     };
-    let writing;
+    let writing, spoken;
     // Returns whether the program used a key.
     const tell = (kind, x = 0, y = 0, words = '') => {
         let used = false;
@@ -279,6 +415,7 @@ export async function show(canvas, source) {
             paint(page);
             canvas.style.cursor = cursors[page.cursor()];
             writing?.follow(page);
+            spoken?.follow(page, writing.box);
         }
         clearTimeout(timer);
         cancelAnimationFrame(frame);
@@ -292,16 +429,26 @@ export async function show(canvas, source) {
         if (!page.start(...fit(), theme.matches, still.matches)) throw new Error('The program shows no page.');
     });
     writing = field(canvas, tell);
+    spoken = mirror(canvas, tell);
     tell(0);
     canvas.tabIndex = 0;
     // A finger that goes up or down moves the page, and one that goes sideways moves a slider.
     canvas.style.touchAction = 'pan-y';
     const at = (event) => [event.offsetX, event.offsetY];
+    let pressing = false;
+    // Tab comes to the canvas from the page around it, and goes on to the first component or the last.
+    canvas.addEventListener('focus', ({ relatedTarget: from }) => {
+        if (pressing || !from || from === writing.box || spoken.has(from)) return;
+        const back = canvas.compareDocumentPosition(from) & Node.DOCUMENT_POSITION_FOLLOWING;
+        tell(kinds.key, 0, 0, back ? 'Shift+Tab' : 'Tab');
+    });
     canvas.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
         canvas.setPointerCapture(event.pointerId);
         writing.hold(event.pointerType !== 'mouse', event.pointerType === 'touch');
+        pressing = true;
         canvas.focus({ preventScroll: true });
+        pressing = false;
         tell(event.shiftKey ? kinds.extend : kinds.down, ...at(event));
     });
     // The browser would take the keyboard from the field after this.
@@ -327,6 +474,7 @@ export async function show(canvas, source) {
         // When the program has nothing to move, the page around it moves.
         if (shown !== before) event.preventDefault();
     }, { passive: false });
+    let active = false;
     const press = (event) => {
         // An input method has the key 229, and the keyboard of a phone often gives no name.
         if (event.isComposing || event.keyCode === 229 || event.key === 'Unidentified') return;
@@ -336,12 +484,22 @@ export async function show(canvas, source) {
         if (writes && /^(Control|Meta)\+[cxv]$|^Shift\+(Insert|Delete)$|^Control\+Insert$/.test(name)) return;
         if (tell(kinds.key, 0, 0, name)) event.preventDefault();
     };
-    for (const part of [canvas, writing.box]) {
+    const release = (event) => {
+        if (tell(kinds.keyUp, 0, 0, keyName(event))) event.preventDefault();
+    };
+    const here = () => document.activeElement === canvas || document.activeElement === writing.box || spoken.has(document.activeElement);
+    for (const part of [canvas, writing.box, spoken.over]) {
         part.addEventListener('keydown', press);
+        part.addEventListener('keyup', release);
         // The keyboard goes from the canvas to its field and back, which is not away.
-        part.addEventListener('focus', () => tell(kinds.active));
-        part.addEventListener('blur', () => queueMicrotask(() => {
-            if (![canvas, writing.box].includes(document.activeElement)) tell(kinds.away);
+        part.addEventListener('focusin', () => {
+            if (!active) tell(kinds.active);
+            active = true;
+        });
+        part.addEventListener('focusout', () => queueMicrotask(() => {
+            if (here() || !active) return;
+            active = false;
+            tell(kinds.away);
         }));
     }
     for (const asked of [theme, still]) asked.addEventListener('change', () => {

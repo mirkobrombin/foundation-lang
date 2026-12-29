@@ -1,6 +1,7 @@
 package foundation.ui
 
 import std.array
+import std.format
 import std.text
 import std.unicode
 
@@ -96,7 +97,11 @@ fn doubleTime() i32 {
 }
 
 fn offsetPart(from u64, to u64) unicode.Span {
-    unicode.Span { Start = from if from < to else to End = to if from < to else from RightToLeft = false }
+    unicode.Span {
+        Start = from if from < to else to
+        End = to if from < to else from
+        RightToLeft = false
+    }
 }
 
 // The name of a key without the names of the keys that are held with it.
@@ -118,11 +123,11 @@ fn readKey(key String) chord {
         // The key + itself stays.
         if at + 1 >= text.ByteLen(read.name) return read
         const held = partOf(read.name, 0, at)
-        if held == "Control" { read.control = true } else { if held == "Shift" { read.shift = true } else {
-            if held == "Alt" { read.alt = true } else { if held == "Meta" { read.meta = true } else {
-                return read
-            } }
-        } }
+        if held != "Control" && held != "Alt" && held != "Shift" && held != "Meta" return read
+        if held == "Control" { read.control = true }
+        if held == "Alt" { read.alt = true }
+        if held == "Shift" { read.shift = true }
+        if held == "Meta" { read.meta = true }
         read.name = partOf(read.name, at + 1, text.ByteLen(read.name))
         going = true
     }
@@ -139,19 +144,106 @@ methods Session<S> {
         if chord.name == "Tab" && !chord.control && !chord.alt && !chord.meta {
             return self.step(frame, chord.shift)
         }
+        if self.partKey(chord) return true
         self.screen.answered = false
         self.PressKey(key)
-        self.screen.answered
+        if self.screen.answered return true
+        self.turnPage(frame, chord)
+    }
+
+    // A key goes up. A component that was pressed with the space bar acts now, as a button does.
+    fn KeyUp(&self, key String) bool {
+        const chord = readKey(key)
+        if self.hand.held == "" || self.hand.held != chord.name return false
+        self.hand.held = ""
+        const element = replace self.hand.pressed with 0
+        self.settle(false)
+        if element == 0 || chord.name != " " || self.holds(element) return true
+        self.update(event { kind = .Press element = element value = "" })
+        true
+    }
+
+    // The keys that the component with the focus takes. Returns false for the others.
+    fn partKey(&self, chord chord) bool {
+        const node = self.nodeOf(self.hand.focus) else { return false }
+        const element = self.hand.focus
+        const way = wayFrom(self.screen.shown, node, chord)
+        if way.IsSome() {
+            const next = way else { return false }
+            const last = chord.name == "ArrowUp" && self.screen.shown[node].role == .Button
+            if next.presses {
+                self.update(event { kind = .Press element = next.element value = "" })
+            }
+            if self.screen.shown[node].role != .Button { self.focus(next.element, true) } else {
+                self.enterMenu(last)
+            }
+            self.hand.ring = true
+            self.hand.seeks = true
+            return true
+        }
+        const role = self.screen.shown[node].role
+        if !takesKey(role, chord) return false
+        self.hand.ring = true
+        if role == .Slider {
+            const value = slideBy(self.screen.shown[node], chord.name) else { return false }
+            if format.I32(value) == self.screen.shown[node].value return true
+            self.update(event {
+                kind = .Input
+                element = element
+                value = format.I32(value)
+            })
+            return true
+        }
+        // A key that stays down presses only once.
+        if self.hand.held == chord.name return true
+        self.hand.held = "" + chord.name
+        if chord.name == "Enter" && !self.holds(element) {
+            self.update(event { kind = .Press element = element value = "" })
+            return true
+        }
+        self.hand.pressed = element
+        self.hand.pressedFor = 0
+        self.settle(false)
+        true
+    }
+
+    // Goes to the first or the last command of the menu that is open.
+    fn enterMenu(&self, last bool) void {
+        const node = self.nodeOf(self.screen.top) else { return }
+        if self.screen.shown[node].role != .Menu return
+        const parts = partsOf(self.screen.shown, node)
+        if len(parts) == 0 return
+        const at = parts[len(parts) - 1 if last else 0]
+        self.focus(self.screen.shown[at].element, true)
+    }
+
+    // Moves the content with a key that nothing else took.
+    fn turnPage(&self, frame Frame, chord chord) bool {
+        if chord.control || chord.alt || chord.meta return false
+        const name = "" + chord.name
+        const page = larger(48.0, frame.Height - 48.0)
+        if name == "ArrowDown" return self.moveContent(frame, 48.0)
+        if name == "ArrowUp" return self.moveContent(frame, 0.0 - 48.0)
+        if name == "PageDown" || name == " " && !chord.shift return self.moveContent(frame, page)
+        if name == "PageUp" || name == " " return self.moveContent(frame, 0.0 - page)
+        if name == "Home" return self.moveContent(frame, 0.0 - frame.Content)
+        if name == "End" return self.moveContent(frame, frame.Content)
+        false
     }
 
     // Says whether the window has the keyboard. Without it there is no caret.
     fn SetActive(&self, active bool) void {
+        if !active && self.hand.held != "" {
+            self.hand.held = ""
+            self.hand.pressed = 0
+            self.settle(false)
+        }
         self.hand.away = !active
         self.hand.pen.still = 0
     }
 
-    // Says that Tab goes from the last component to what is around the window, as on a page, and not
-    // to the first one again.
+    // Says that Tab goes from the last component to what is around the window, as on a page, and
+    // not to the first one again.
     fn SetWayOut(&self, out bool) void {
         self.hand.out = out
     }
@@ -190,8 +282,8 @@ methods Session<S> {
         self.screen.shown[node].role == .Writing
     }
 
-    // What an input method shows before somebody accepts it, with the caret in it. An empty text ends
-    // it. It is not in the value of the field.
+    // What an input method shows before somebody accepts it, with the caret in it. An empty text
+    // ends it. It is not in the value of the field.
     fn Compose(&self, draft String, caret u64) bool {
         if self.hand.pen.field == 0 return false
         const size = text.ByteLen(draft)
@@ -202,7 +294,8 @@ methods Session<S> {
         !same
     }
 
-    // The part of the text that an input method still writes on a page, which shows a line under it.
+    // The part of the text that an input method still writes on a page, which shows a line under
+    // it.
     fn Mark(&self, from u64, to u64) void {
         self.hand.pen.markFrom = from
         self.hand.pen.markTo = to
@@ -304,7 +397,9 @@ methods Session<S> {
         const same = self.hand.focus == element
         self.hand.focus = element
         self.hand.ring = byKey && element != 0
+        self.settle(false)
         if same return
+        self.hand.held = ""
         self.hand.pen.field = 0
         self.hand.pen.draft = ""
         self.hand.pen.markFrom = 0
@@ -325,21 +420,32 @@ methods Session<S> {
 
     // Goes to the next component that somebody can use, or to the one before.
     fn step(&self, frame Frame, back bool) bool {
+        // Tab closes a menu and goes on from its button.
+        const from = self.leaveMenu()
+        if from.IsSome() {
+            self.update(event { kind = .Press element = 0 value = "" })
+        }
         var order = array.New<i32>()
         for place in frame.Places {
-            // What is under a dialog or a menu is out of reach.
-            if place.Element == 0 && place.Covers { order.Clear() }
-            if place.Active { order.Push(place.Element) }
+            // What is under a dialog is out of reach.
+            if place.Element == 0 && place.Covers && from.IsNone() { order.Clear() }
+            const node = self.nodeOf(place.Element) else { missing() }
+            if place.Active && node != missing() && !self.screen.shown[node].apart {
+                if !self.hiddenAt(node) { order.Push(place.Element) }
+            }
         }
+        const now = self.groupStop(self.hand.focus)
         const many = len(order)
         if many == 0 return false
         var at = many
         var index usize = 0
         while index < many {
-            if order[index] == self.hand.focus { at = index }
+            if order[index] == now { at = index }
             index += 1
         }
-        const end = self.hand.out && at < many && (at == 0 if back else at + 1 == many)
+        // A dialog that is open keeps the keyboard.
+        const free = self.hand.out && (self.screen.top == 0 || from.IsSome())
+        const end = free && at < many && (at == 0 if back else at + 1 == many)
         if end {
             self.focus(0, false)
             return false
@@ -350,6 +456,16 @@ methods Session<S> {
         self.focus(order[next], true)
         self.hand.seeks = true
         true
+    }
+
+    // Whether a component is in something that does not show now.
+    fn hiddenAt(self, node usize) bool {
+        var at = node
+        while at != missing() {
+            if self.screen.shown[at].hidden return true
+            at = self.screen.shown[at].parent
+        }
+        false
     }
 
     fn nodeOf(self, element i32) Option<usize> {
@@ -454,7 +570,7 @@ methods Session<S> {
         self.hand.pen.caret = from + text.ByteLen(fresh)
         self.hand.pen.anchor = self.hand.pen.caret
         self.hand.pen.known = "" + value
-        discard self.update(event { kind = .Input element = element value = value })
+        self.update(event { kind = .Input element = element value = value })
         self.agree()
         self.wake()
     }
@@ -806,11 +922,6 @@ fn areaOf(place Place) area {
 
 fn writable(role role) bool {
     role == .Field || role == .Writing
-}
-
-fn usable(role role) bool {
-    const tag = tagOf(role)
-    tag == "button" || tag == "input" || tag == "textarea"
 }
 
 // The part of a field where its text is.

@@ -1,0 +1,328 @@
+package foundation.ui
+
+import std.array
+import std.parse
+import std.text
+import std.unicode
+
+// How the keyboard goes through the components. A page and a window follow the same rules, which
+// are those of the ARIA Authoring Practices.
+
+// A menu or a dialog that is open, and the component that had the focus before it.
+struct layer {
+    element i32
+    from i32
+}
+
+// Where a key goes, and whether it uses what is there.
+struct way {
+    element i32
+    presses bool
+}
+
+fn usable(role role) bool {
+    const tag = tagOf(role)
+    tag == "button" || tag == "input" || tag == "textarea"
+}
+
+// Tab stops once in these, and the arrows go between their parts.
+fn grouped(role role) bool {
+    match role {
+        Choice: true
+        TabRow: true
+        Bars: true
+        Calendar: true
+        Menu: true
+        _: false
+    }
+}
+
+// The arrows choose the parts of these while they go.
+fn follows(role role) bool {
+    role == .Choice || role == .TabRow || role == .Bars
+}
+
+// Whether a component does something with a key by itself.
+fn takesKey(role role, chord chord) bool {
+    if !usable(role) || chord.control || chord.alt || chord.meta return false
+    const name = "" + chord.name
+    if role == .Slider {
+        return text.StartsWith(name, "Arrow") || name == "Home" || name == "End" ||
+            name == "PageUp" || name == "PageDown"
+    }
+    !writable(role) && !chord.shift && (name == "Enter" || name == " ")
+}
+
+// The part of a group where Tab stops: the one that is chosen, or the first.
+fn stopOf(nodes [node], group usize) usize {
+    var first = missing()
+    var child = nodes[group].first
+    while child != missing() {
+        if usable(nodes[child].role) && !nodes[child].hidden {
+            if nodes[child].on return child
+            if first == missing() { first = child }
+        }
+        child = nodes[child].next
+    }
+    first
+}
+
+// Marks the parts of the groups where Tab does not stop.
+fn setApart(&nodes array.Array<node>) void {
+    var at usize = 0
+    while at < len(nodes) {
+        if grouped(nodes[at].role) {
+            const stop = stopOf(nodes, at)
+            var child = nodes[at].first
+            while child != missing() {
+                nodes[child].apart = usable(nodes[child].role) && child != stop
+                child = nodes[child].next
+            }
+        }
+        at += 1
+    }
+}
+
+// The parts of a group that can be used, in order.
+fn partsOf(nodes [node], group usize) array.Array<usize> {
+    var parts = array.New<usize>()
+    var child = nodes[group].first
+    while child != missing() {
+        if usable(nodes[child].role) && !nodes[child].hidden { parts.Push(child) }
+        child = nodes[child].next
+    }
+    parts
+}
+
+// The part of a menu after this one that starts with a letter.
+fn lettered(nodes [node], parts [usize], from usize, letter String) usize {
+    const wanted = text.Lower(letter)
+    var step usize = 1
+    while step <= len(parts) {
+        const at = (from + step) % len(parts)
+        if text.StartsWith(text.Lower(nodes[parts[at]].text), wanted) return at
+        step += 1
+    }
+    from
+}
+
+// Where a key goes from a part of a group. Nothing when the key is not for the group.
+fn wayFrom(nodes [node], at usize, chord chord) Option<way> {
+    if chord.control || chord.alt || chord.meta || chord.shift return .None
+    const name = "" + chord.name
+    const role = nodes[at].role
+    // The arrows open a menu and go to its first or its last command.
+    if role == .Button && nodes[at].value != "" {
+        if name != "ArrowDown" && name != "ArrowUp" return .None
+        return .Some(way { element = nodes[at].element presses = nodes[at].value == "closed" })
+    }
+    if role == .Item return itemWay(nodes, at, name)
+    const parent = nodes[at].parent
+    if parent == missing() || !grouped(nodes[parent].role) return .None
+    const group = nodes[parent].role
+    const parts = partsOf(nodes, parent)
+    const many = len(parts)
+    var place usize = 0
+    while place < many && parts[place] != at { place += 1 }
+    if place == many return .None
+    var next = place
+    if group == .Calendar { next = dayWay(nodes, parts, place, name) } else {
+        const back = name == "ArrowUp" || name == "ArrowLeft" && group != .Menu
+        const on = name == "ArrowDown" || name == "ArrowRight" && group != .Menu
+        if back { next = if place == 0 { many - 1 } else { place - 1 } } else {
+            if on { next = (place + 1) % many } else {
+                if name == "Home" { next = 0 } else { if name == "End" { next = many - 1 } else {
+                    const letter = unicode.At(name, 0)
+                    if group != .Menu || name == " " || letter.Width != text.ByteLen(name) {
+                        return .None
+                    }
+                    next = lettered(nodes, parts, place, name)
+                } }
+            }
+        }
+    }
+    if next == many return .None
+    .Some(way {
+        element = nodes[parts[next]].element
+        presses = follows(group) && next != place
+    })
+}
+
+// The lines of a list are all in the way of Tab, and the arrows go between them too.
+fn itemWay(nodes [node], at usize, name String) Option<way> {
+    const parent = nodes[at].parent
+    if name != "ArrowDown" && name != "ArrowUp" return .None
+    var found = missing()
+    if name == "ArrowDown" {
+        var other = nodes[at].next
+        while other != missing() && nodes[other].role != .Item { other = nodes[other].next }
+        found = other
+    } else {
+        var other = nodes[at].previous
+        while other != missing() && nodes[other].role != .Item { other = nodes[other].previous }
+        found = other
+    }
+    if parent == missing() || found == missing() return .None
+    .Some(way { element = nodes[found].element presses = false })
+}
+
+// Another day: the arrows go by a day or by a week, and Home and End to the ends of the week. The
+// number of days says that the key means nothing here.
+fn dayWay(nodes [node], days [usize], place usize, name String) usize {
+    const many = len(days)
+    var before usize = 0
+    if many != 0 && nodes[days[0]].low > 1 {
+        const empty = usize.From(nodes[days[0]].low - 1) else { 0 }
+        before = empty
+    }
+    const column = (before + place) % 7
+    if name == "ArrowLeft" { return if place == 0 { 0 } else { place - 1 } }
+    if name == "ArrowRight" { return if place + 1 == many { place } else { place + 1 } }
+    if name == "ArrowUp" { return if place < 7 { place } else { place - 7 } }
+    if name == "ArrowDown" { return if place + 7 >= many { place } else { place + 7 } }
+    if name == "Home" { return if place < column { 0 } else { place - column } }
+    if name == "End" { return if place + 6 - column >= many { many - 1 } else { place + 6 - column } }
+    many
+}
+
+// The value of a slider after a key.
+fn slideBy(item node, name String) Option<i32> {
+    const now = parseNumber(item.value, item.low)
+    const wide = item.high - item.low
+    const far = wide / 10 if wide >= 20 else 1
+    var next = now
+    if name == "ArrowRight" || name == "ArrowUp" { next += 1 } else {
+        if name == "ArrowLeft" || name == "ArrowDown" { next -= 1 } else {
+            if name == "PageUp" { next += far } else { if name == "PageDown" { next -= far } else {
+                if name == "Home" { next = item.low } else {
+                    if name == "End" { next = item.high } else { return .None }
+                }
+            } }
+        }
+    }
+    if next < item.low { next = item.low }
+    if next > item.high { next = item.high }
+    .Some(next)
+}
+
+// The components where Tab stops inside of another one, in order.
+fn stopsIn(nodes [node], holder usize) array.Array<i32> {
+    var stops = array.New<i32>()
+    var at = holder + 1
+    while at < len(nodes) {
+        var up = nodes[at].parent
+        var shown = !nodes[at].hidden
+        while up != missing() && up != holder {
+            if nodes[up].hidden { shown = false }
+            up = nodes[up].parent
+        }
+        if up == missing() return stops
+        if shown && usable(nodes[at].role) && !nodes[at].apart { stops.Push(nodes[at].element) }
+        at += 1
+    }
+    stops
+}
+
+// The menu or the dialog that is over the others, or 0.
+fn topOf(nodes [node]) i32 {
+    var top i32 = 0
+    var under = missing()
+    var at usize = 0
+    while at < len(nodes) {
+        const covers = nodes[at].role == .Menu || nodes[at].role == .Dialog
+        if covers && !nodes[at].hidden {
+            // A menu is over the dialog that it is in, and a dialog over every menu beside it.
+            if under == missing() || nodes[at].role == .Dialog || inside(nodes, at, under) ||
+                nodes[under].role == .Menu {
+                top = nodes[at].element
+                under = at
+            }
+        }
+        at += 1
+    }
+    top
+}
+
+fn inside(nodes [node], at usize, holder usize) bool {
+    var up = nodes[at].parent
+    while up != missing() {
+        if up == holder return true
+        up = nodes[up].parent
+    }
+    false
+}
+
+methods Session<S> {
+    // Finds what has the focus after a drawing: the first part of a menu or a dialog that has just
+    // opened, or what had it before one that has closed. Nothing when it stays where it is.
+    fn refocus(&self) Option<i32> {
+        const top = topOf(self.screen.shown)
+        self.screen.top = top
+        var found Option<i32> = .None
+        var kept = array.New<layer>()
+        for item in self.hand.layers {
+            var open = false
+            const node = self.nodeOf(item.element) else { missing() }
+            if node != missing() { open = !self.screen.shown[node].hidden }
+            if open { kept.Push(layer { element = item.element from = item.from }) } else {
+                if found.IsNone() { found = .Some(item.from) }
+            }
+        }
+        var known = top == 0
+        for item in kept { if item.element == top { known = true } }
+        if !known {
+            const from = found else { self.hand.focus }
+            kept.Push(layer { element = top from = from })
+            const node = self.nodeOf(top) else { 0 }
+            const stops = stopsIn(self.screen.shown, node)
+            found = .Some(stops[0] if len(stops) != 0 else 0)
+        }
+        self.hand.layers = kept
+        if known {
+            // Somebody can have gone on to another component already.
+            const node = self.nodeOf(self.hand.focus) else { missing() }
+            if node != missing() && !self.hiddenAt(node) return .None
+        }
+        // What had the focus can be gone.
+        const next = found else { return .None }
+        if self.nodeOf(next).IsNone() return .Some(0)
+        .Some(next)
+    }
+
+    // Closes a menu when somebody goes on elsewhere. Returns what had the focus before it.
+    fn leaveMenu(&self) Option<i32> {
+        const node = self.nodeOf(self.screen.top) else { return .None }
+        if self.screen.shown[node].role != .Menu return .None
+        var from i32 = 0
+        for item in self.hand.layers { if item.element == self.screen.top { from = item.from } }
+        .Some(from)
+    }
+
+    // The next component for Tab in the dialog that is open, which it does not leave.
+    fn around(self, back bool) Option<i32> {
+        const node = self.nodeOf(self.screen.top) else { return .None }
+        const stops = stopsIn(self.screen.shown, node)
+        const many = len(stops)
+        if many == 0 return .Some(0)
+        const now = self.groupStop(self.hand.focus)
+        var at usize = 0
+        while at < many && stops[at] != now { at += 1 }
+        if at == many return .Some(stops[many - 1 if back else 0])
+        if back return .Some(stops[many - 1 if at == 0 else at - 1])
+        .Some(stops[(at + 1) % many])
+    }
+
+    // The component where Tab stops for the group of this one.
+    fn groupStop(self, element i32) i32 {
+        const node = self.nodeOf(element) else { return element }
+        const parent = self.screen.shown[node].parent
+        if parent == missing() || !grouped(self.screen.shown[parent].role) return element
+        const stop = stopOf(self.screen.shown, parent)
+        self.screen.shown[stop].element
+    }
+}
+
+fn parseNumber(value String, other i32) i32 {
+    const number = parse.I32(value) else { return other }
+    number
+}

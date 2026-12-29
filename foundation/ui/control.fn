@@ -383,10 +383,14 @@ methods Screen {
         const button = Button { Label = "" + label Tokens = ButtonTokens { Fill = .Plain } }
         if button.Draw(&self) { open = !open }
         const at = len(self.nodes) - 1
-        if self.KeyPressed("Escape") { open = false }
         var list = newNode(.Menu)
         list.name = "" + label
         const menu = self.open($list)
+        if open && self.escaped(self.nodes[menu].was) {
+            self.answered = true
+            open = false
+        }
+        if self.left(menu) { open = false }
         var chosen Option<usize> = .None
         var index usize = 0
         while index < len(commands) {
@@ -409,8 +413,13 @@ methods Screen {
     // Opens a window over the page while open is true. When it returns true, draw what is in it and
     // close it with End.
     fn Dialog(&self, title String, &open bool) bool {
-        if self.KeyPressed("Escape") { open = false }
         if !open return false
+        const was = self.search(.Dialog, self.key, len(self.levels) - 1)
+        if self.escaped(was) {
+            self.answered = true
+            open = false
+            return false
+        }
         var item = newNode(.Dialog)
         item.name = "" + title
         discard self.open($item)

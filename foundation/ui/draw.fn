@@ -343,6 +343,9 @@ fn paintNode(
             out.words(nodes[at].text, style, line, room, color, 0, 0.0, measure)
         }
     }
+    if nodes[at].element == out.focus && out.focus != 0 {
+        out.box(ringAround(nodes[at], where, look, ink, lit))
+    }
     if nodes[at].role == .TableRow {
         paintCells(&out, nodes, areas, at, ink, measure)
         return
@@ -350,6 +353,46 @@ fn paintNode(
     var color = if nodes[at].role == .Card { nodes[at].paint.Ink } else { ink }
     if lit { color = look.OnAccent }
     paintChildren(&out, nodes, areas, at, color, side, measure)
+}
+
+// The line that shows which component the keyboard uses. It is inside of those that have others
+// beside them.
+fn ringAround(item node, where area, look Look, ink Color, lit bool) Box {
+    const paint = item.paint
+    const within = match item.role {
+        Option: true
+        Tab: true
+        Bar: true
+        Day: true
+        Item: true
+        MenuItem: true
+        _: false
+    }
+    if within {
+        var color = colorIf(item.on && item.role != .Bar || lit, look.OnAccent, ink)
+        if item.role == .Option { color = colorIf(item.on, paint.Ink, look.Text) }
+        var box = plainBox(inner(where, 3.0, 3.0), color)
+        box.Y = where.y + 3.0
+        box.Height = where.height - 6.0
+        box.Ring = 3.0
+        if item.role == .Option && look.Slant { box.Lean = leanOf(.Option) }
+        return box
+    }
+    var box = plainBox(inner(where, 0.0 - 6.0, 0.0 - 6.0), ink)
+    box.Y = where.y - 6.0
+    box.Height = where.height + 12.0
+    box.Ring = 3.0
+    if item.role == .Button && paint.Deep == 0 && paint.Radius > 0 {
+        box.Radius = pixels(paint.Radius) + 6.0
+        box.Round = box.Radius if paint.Cut == 0 else 6.0
+    }
+    if item.role == .Switch {
+        if look.Slant { box.Lean = leanOf(.Switch) } else {
+            box.Radius = 22.0
+            box.Round = 22.0
+        }
+    }
+    box
 }
 
 // The first column of a table is on the left, and the others on the right.

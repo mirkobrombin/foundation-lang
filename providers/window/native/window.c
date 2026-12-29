@@ -4,6 +4,7 @@
 #include <foundation/runtime.h>
 
 #include "paint.h"
+#include "reader.h"
 #include "shaders.inc"
 
 enum window_event {
@@ -23,6 +24,7 @@ enum window_event {
     WINDOW_COMPOSE = 13,
     WINDOW_ACTIVE = 14,
     WINDOW_AWAY = 15,
+    WINDOW_KEY_UP = 18,
 };
 
 typedef struct window {
@@ -43,15 +45,25 @@ typedef struct window {
     SDL_Rect caret;
     SDL_Cursor* cursors[3];
     int32_t cursor;
+    reader* reader;
 } window;
 
 static window* window_from(uint64_t handle) {
     return (window*)(uintptr_t)handle;
 }
 
+/* The program counts in points. A system that makes everything larger has more units of the window in
+   each: macOS and Wayland do that alone, and Windows and X11 leave it to the program. */
+static float window_zoom(const window* self) {
+    const float scale = self->window == NULL ? 0 : SDL_GetWindowDisplayScale(self->window);
+    const float density = self->window == NULL ? 0 : SDL_GetWindowPixelDensity(self->window);
+    return scale > 0 && density > 0 ? scale / density : 1;
+}
+
 static void window_free(window* self) {
     if (self == NULL)
         return;
+    reader_close(self->reader);
     if (self->device != NULL) {
         SDL_WaitForGPUIdle(self->device);
         SDL_ReleaseGPUBuffer(self->device, self->shapes);
@@ -216,6 +228,9 @@ static bool window_prepare(window* self, const char* title, int width, int heigh
             title, width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         if (self->window == NULL || !SDL_ClaimWindowForGPUDevice(self->device, self->window))
             return false;
+        const float zoom = window_zoom(self);
+        if (zoom != 1)
+            SDL_SetWindowSize(self->window, (int)((float)width * zoom), (int)((float)height * zoom));
         self->format = SDL_GetGPUSwapchainTextureFormat(self->device, self->window);
     }
     self->pipeline = window_pipeline(self->device, self->format);
@@ -262,6 +277,8 @@ int32_t foundation_window_open(const fdn_string* title, int32_t width, int32_t h
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
         return -1;
     }
+    if (!hidden)
+        self->reader = reader_open(self->window, SDL_GetWindowTitle(self->window));
     *handle = (uint64_t)(uintptr_t)self;
     return 0;
 }
@@ -288,8 +305,8 @@ uint64_t foundation_window_clock(void) {
 void foundation_window_size(uint64_t handle, int32_t* width, int32_t* height) {
     int wide = 0, high = 0;
     SDL_GetWindowSize(window_from(handle)->window, &wide, &high);
-    *width = wide;
-    *height = high;
+    *width = (int32_t)((float)wide / window_zoom(window_from(handle)));
+    *height = (int32_t)((float)high / window_zoom(window_from(handle)));
 }
 
 /* The names that a page gives to the keys that write nothing. */
@@ -401,6 +418,14 @@ int32_t foundation_window_next(uint64_t handle, int32_t milliseconds, float* x, 
     self->text = NULL;
     if (!SDL_WaitEventTimeout(&event, milliseconds))
         return WINDOW_NOTHING;
+    if (self->reader != NULL && event.type == self->reader->asks) {
+        const float* place = event.user.data1;
+        *x = place[0];
+        *y = place[1];
+        self->text = event.user.data2;
+        SDL_free(event.user.data1);
+        return event.user.code;
+    }
     switch (event.type) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -409,14 +434,14 @@ int32_t foundation_window_next(uint64_t handle, int32_t milliseconds, float* x, 
     case SDL_EVENT_MOUSE_BUTTON_UP:
         if (event.button.button != SDL_BUTTON_LEFT)
             return WINDOW_NOTHING;
-        *x = event.button.x;
-        *y = event.button.y;
+        *x = event.button.x / window_zoom(self);
+        *y = event.button.y / window_zoom(self);
         if (event.type == SDL_EVENT_MOUSE_BUTTON_UP)
             return WINDOW_UP;
         return (SDL_GetModState() & SDL_KMOD_SHIFT) != 0 ? WINDOW_EXTEND : WINDOW_DOWN;
     case SDL_EVENT_MOUSE_MOTION:
-        *x = event.motion.x;
-        *y = event.motion.y;
+        *x = event.motion.x / window_zoom(self);
+        *y = event.motion.y / window_zoom(self);
         return event.motion.which == SDL_TOUCH_MOUSEID ? WINDOW_DRAG : WINDOW_MOVE;
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
         return WINDOW_LEAVE;
@@ -434,9 +459,14 @@ int32_t foundation_window_next(uint64_t handle, int32_t milliseconds, float* x, 
     case SDL_EVENT_KEY_DOWN:
         window_name_key(self, &event.key);
         return WINDOW_KEY;
+    case SDL_EVENT_KEY_UP:
+        window_name_key(self, &event.key);
+        return WINDOW_KEY_UP;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        reader_active(self->reader, true);
         return WINDOW_ACTIVE;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
+        reader_active(self->reader, false);
         return WINDOW_AWAY;
     case SDL_EVENT_SYSTEM_THEME_CHANGED:
         return WINDOW_THEME;
@@ -465,7 +495,8 @@ fdn_string foundation_window_words(uint64_t handle) {
 void foundation_window_write(uint64_t handle, bool writes, bool lines, float x, float y,
                              float height) {
     window* self = window_from(handle);
-    const SDL_Rect caret = {(int)x, (int)y, 2, (int)height};
+    const float zoom = window_zoom(self);
+    const SDL_Rect caret = {(int)(x * zoom), (int)(y * zoom), 2, (int)(height * zoom)};
     if (writes && (!self->writes || SDL_memcmp(&caret, &self->caret, sizeof caret) != 0))
         SDL_SetTextInputArea(self->window, &caret, 0);
     self->caret = caret;
@@ -480,6 +511,37 @@ void foundation_window_write(uint64_t handle, bool writes, bool lines, float x, 
     SDL_SetBooleanProperty(wishes, SDL_PROP_TEXTINPUT_MULTILINE_BOOLEAN, lines);
     SDL_StartTextInputWithProperties(self->window, wishes);
     SDL_DestroyProperties(wishes);
+}
+
+/* Whether a screen reader wants to know the components of the window. */
+bool foundation_window_listens(uint64_t handle) {
+    return reader_listens(window_from(handle)->reader);
+}
+
+void foundation_window_read(uint64_t handle) {
+    reader_begin(window_from(handle)->reader);
+}
+
+void foundation_window_read_one(uint64_t handle, int32_t element, int32_t parent, int32_t reads,
+                                uint32_t flags, const fdn_string* name, const fdn_string* value,
+                                float x, float y, float width, float height, int32_t low,
+                                int32_t high, int32_t now, int32_t at, int32_t of) {
+    const float zoom = window_zoom(window_from(handle));
+    const reads_node node = {.element = element, .parent = parent, .reads = (enum reads)reads,
+                             .flags = flags, .x = x * zoom, .y = y * zoom, .width = width * zoom,
+                             .height = height * zoom,
+                             .low = low, .high = high, .now = now, .at = at, .of = of};
+    reader_add(window_from(handle)->reader, &node, name->data, name->length, value->data,
+               value->length);
+}
+
+/* Where a character, a word or a line of the field that somebody writes in ends: 0, 1 or 2. */
+void foundation_window_read_break(uint64_t handle, int32_t unit, uint64_t end) {
+    reader_break(window_from(handle)->reader, (enum reads_unit)unit, (size_t)end);
+}
+
+void foundation_window_read_end(uint64_t handle, int32_t field, uint64_t caret, uint64_t anchor) {
+    reader_end(window_from(handle)->reader, field, (size_t)caret, (size_t)anchor);
 }
 
 /* The arrow is 0, the hand 1 and the line of a text 2. */
@@ -518,7 +580,7 @@ float foundation_window_measure(const fdn_string* text, float size, int32_t weig
 void foundation_window_begin(uint64_t handle, float scale) {
     window* self = window_from(handle);
     if (self->window != NULL)
-        scale = SDL_GetWindowPixelDensity(self->window);
+        scale = SDL_GetWindowPixelDensity(self->window) * window_zoom(self);
     paint_begin(&self->paint, scale);
 }
 
