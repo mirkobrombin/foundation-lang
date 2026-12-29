@@ -1,0 +1,75 @@
+import std.text
+
+struct Held {
+    name String
+    seen u64
+}
+
+fn at(value String, index u64) u64 {
+    const byte = text.ByteAt(value, index) else { return 1000 }
+    byte
+}
+
+fn sum(value String) u64 {
+    var total u64 = 0
+    var i u64 = 0
+    while i < text.ByteLen(value) {
+        total = (total * 31 + at(value, i)) % 1000003
+        i += 1
+    }
+    total
+}
+
+/// Every byte says where the next one is.
+fn chase(value String, start u64) u64 {
+    var next = start
+    var steps u64 = 0
+    while steps < 100 {
+        const byte = text.ByteAt(value, next) else { return steps * 1000 + next }
+        next = byte % 40
+        steps += 1
+    }
+    next
+}
+
+fn behind(value String, index u64) bool {
+    match text.ByteAt(value, index) {
+        Ok(byte): { discard byte false }
+        Err(error): match error { OutOfBounds: true _: false }
+    }
+}
+
+/// The bytes of a String of up to 23 bytes are in the value, and those of a longer one are not.
+fn grows() u64 {
+    var grown = ""
+    var total u64 = 0
+    var i u64 = 0
+    while i < 40 {
+        const size = text.ByteLen(grown)
+        if at(grown, size) != 1000 return 0
+        if size != 0 && at(grown, size - 1) == 1000 return 0
+        total = (total * 7 + sum(grown)) % 1000003
+        grown = grown + if i % 3 == 0 { "é" } else { "x" }
+        i += 1
+    }
+    total
+}
+
+fn main() i32 {
+    const short = "abc"
+    const edge = "12345678901234567890123"
+    const long = "123456789012345678901234 and more, with € and ÿ"
+    if at("", 0) != 1000 || at(short, 2) != 99 || at(short, 3) != 1000 return 1
+    if at(edge, 22) != 51 || at(edge, 23) != 1000 || at(long, 23) != 52 return 2
+    if at(long, 41) != 130 || at(long, 18446744073709551615) != 1000 return 3
+    if at(short + "d", 3) != 100 || at(short + edge + long, 60) != 32 return 4
+    if chase(long, 3) != 13 || chase(edge, 5) != 15 return 5
+    if sum(long) != 368681 || grows() != 340705 return 6
+    if !behind(short, 3) || behind(short, 0) return 7
+    var held = Held { name = "a" + edge seen = 0 }
+    held.seen = at(held.name, held.seen)
+    if held.seen != 97 return 8
+    held.seen = at(held.name, held.seen)
+    if held.seen != 1000 return 9
+    0
+}

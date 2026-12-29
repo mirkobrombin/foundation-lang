@@ -193,3 +193,67 @@ fn irFunctionTypes(&function firFunction) own arena<semanticType> {
     }
     types
 }
+
+/// Whether a function is the one of the runtime that reads a byte of a String.
+fn irReadsByte(&program firProgram, id u64) bool {
+    const selected = program.functions.take(id) else { return false }
+    var reads = selected.packageName == "std.text" && !selected.hasBody
+    if reads {
+        const symbol = copyFirStringOption(selected.cSymbol) else { "" }
+        reads = symbol == "foundation_runtime_string_byte_at"
+    }
+    program.functions.restore(id, $selected)
+    reads
+}
+
+/// The steps of foundation_runtime_string_byte_at: leave the byte in the third argument and give
+/// zero, or one and the byte zero for an index behind the end.
+fn irByteOfText(
+    &b irBuilder,
+    &program firProgram,
+    id u64,
+    &values arena<irPassed>
+) Option<irValue> {
+    if values.len() != 3 || !irReadsByte(&program, id) return .None
+    const place = irTextLoan(irReadPassed(&values, 0)) else { return .None }
+    const passed = irReadPassed(&values, 1)
+    const found Option<irValue> = match passed.argument { Word(word): .Some(word) _: .None }
+    const wanted = found else { return .None }
+    const last = irReadPassed(&values, 2)
+    const lent Option<irPlace> = match last.argument { Loan(target): .Some(target) _: .None }
+    const target = lent else { return .None }
+    const home = irHoldPlace(&b, place)
+    const index = b.hold(irMaterialize(&b, wanted))
+    // The callers test the status next, so nothing may stand between it and them.
+    const byte = match target { Register(register): register Memory(_): b.registerFor(.U64) }
+    const status = b.registerFor(.U64)
+    const weight = b.weight
+    const length = irTextLength(&b, home)
+    const inside = b.reserve(weight, false)
+    const outside = b.reserve(weight / 64, false)
+    const done = b.reserve(weight, false)
+    irBranch(&b, irComparison { condition = 0x82 wide = true left = index right = length },
+        inside, outside)
+    b.begin(inside)
+    const data = irTextData(&b, home)
+    const read = irLoad(&b, irMemory { base = data index = index }, .U8)
+    b.move(byte, read)
+    irLeaveByte(&b, target, byte)
+    b.move(status, irValue {})
+    b.jump(done)
+    b.begin(outside)
+    b.move(byte, irValue {})
+    irLeaveByte(&b, target, byte)
+    b.move(status, irValue { literal = 1 })
+    b.jump(done)
+    b.begin(done)
+    .Some(irValue { register = status temporary = true })
+}
+
+/// Store the byte where its variable is, if that is not the register itself.
+fn irLeaveByte(&b irBuilder, target irPlace, byte u64) void {
+    match target {
+        Register(_): {}
+        Memory(address): { irStore(&b, address, 8, irValue { register = byte }) }
+    }
+}
