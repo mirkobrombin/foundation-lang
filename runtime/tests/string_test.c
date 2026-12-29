@@ -301,6 +301,21 @@ static bool check_json_integers(void) {
     return true;
 }
 
+static bool check_same_bytes(void) {
+    unsigned char room[31];
+    unsigned char *bytes = room + (16U - (uintptr_t)room % 16U) % 16U;
+    for (unsigned byte = 0; byte < 256; ++byte) {
+        for (unsigned mask = 0; mask < 65536; mask += byte % 16U == 0 ? 1U : 251U) {
+            for (unsigned at = 0; at < 16; ++at) {
+                bytes[at] = (unsigned char)((mask >> at & 1U) != 0 ? byte : byte ^ (1U << at % 8U));
+            }
+            /* Only the lowest byte of the word counts. */
+            if (foundation_runtime_same_bytes(bytes, byte | UINT64_C(0xa500)) != mask) return false;
+        }
+    }
+    return true;
+}
+
 int main(void) {
     static const char left_data[] = {'A', '\0'};
     static const char expected_data[] = {'A', '\0', 'B'};
@@ -587,6 +602,9 @@ int main(void) {
     }
     if (!check_json_integers()) {
         return 43;
+    }
+    if (!check_same_bytes()) {
+        return 44;
     }
     if (!check_arguments() || fdn_live_allocations() != 0) {
         return 40;
