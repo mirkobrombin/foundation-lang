@@ -1,0 +1,105 @@
+import std.array
+
+fn blended(&out [u8], first [u8], second [u8], key u8) void {
+    var index usize = 0
+    while index < len(first) {
+        out[index] = (first[index] & key) | (second[index] & ~key)
+        index += 1
+    }
+}
+
+fn picked(&out [u32], first [u32], second [u32]) void {
+    const one u32 = 1
+    const none u32 = 0
+    for index in 0..len(first) {
+        out[index] = one if first[index] == second[index] else none
+    }
+}
+
+fn matches(first [u64], key u64) u64 {
+    var many u64 = 0
+    for index in 0..len(first) { if first[index] == key { many += 1 } }
+    many
+}
+
+fn total(bytes [u8]) u64 {
+    var sum u64 = 0
+    for index in 0..len(bytes) { sum += u64.From(bytes[index]) }
+    sum
+}
+
+/// Every round reads what the third one before it wrote.
+fn carried(&bytes [u8]) void {
+    var index usize = 0
+    while index + 3 < len(bytes) {
+        bytes[index + 3] = bytes[index] ^ bytes[index + 3]
+        index += 1
+    }
+}
+
+fn checkBytes(size usize) i32 {
+    var first = array.New<u8>()
+    var second = array.New<u8>()
+    var out = array.New<u8>()
+    for at in 0..size {
+        const low = u8.From(at * 7 % 251) else { return 1 }
+        const high = u8.From(at * 13 % 241) else { return 1 }
+        first.Push(low)
+        second.Push(high)
+        out.Push(0)
+    }
+    blended(&out, first, second, 0x3c)
+    var sum u64 = 0
+    for at in 0..size {
+        const low = u8.From(at * 7 % 251) else { return 1 }
+        const high = u8.From(at * 13 % 241) else { return 1 }
+        if out[at] != (low & 0x3c) + (high & 0xc3) return 2
+        sum += u64.From(low)
+    }
+    if total(first) != sum return 3
+    var plain = array.New<u8>()
+    for value in first { plain.Push(value) }
+    var at usize = 3
+    while at < size {
+        const before = plain[at - 3]
+        plain[at] = plain[at] ^ before
+        at += 1
+    }
+    carried(&first)
+    for place in 0..size { if first[place] != plain[place] return 4 }
+    0
+}
+
+fn checkWords(size usize) i32 {
+    var first = array.New<u32>()
+    var second = array.New<u32>()
+    var out = array.New<u32>()
+    var long = array.New<u64>()
+    var wanted u64 = 0
+    for at in 0..size {
+        const word = u32.From(at * 5) else { return 5 }
+        first.Push(word)
+        second.Push(if at % 3 == 0 { word } else { word + 1 })
+        out.Push(9)
+        // One half of the word is the same as in the number that counts.
+        long.Push(if at % 4 == 0 { 8589934599 } else { 4294967303 })
+        if at % 4 == 0 { wanted += 1 }
+    }
+    picked(&out, first, second)
+    for at in 0..size { if (out[at] == 1) != (at % 3 == 0) return 6 }
+    if matches(long, 8589934599) != wanted || matches(long, 7) != 0 return 7
+    0
+}
+
+fn main() i32 {
+    const least usize = 0
+    for size in least..70 {
+        const bytes = checkBytes(size)
+        if bytes != 0 return bytes
+        const words = checkWords(size)
+        if words != 0 return words
+    }
+    const bytes = checkBytes(1000)
+    if bytes != 0 return bytes
+    checkWords(1000)
+}
