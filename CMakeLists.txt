@@ -120,7 +120,7 @@ if(FOUNDATION_COLD_BOOTSTRAP)
 endif()
 option(FOUNDATION_SELFHOST_VERIFY_WITH_CTEST
     "Schedule self-hosted parity checks with the CTest suite" OFF)
-set(FOUNDATION_BOOTSTRAP_VERSION "1.6.0")
+set(FOUNDATION_BOOTSTRAP_VERSION "1.7.5")
 set(FOUNDATION_BOOTSTRAP_RELEASES
     "https://github.com/mirkobrombin/foundation-lang/releases/download")
 
@@ -529,12 +529,12 @@ function(foundation_download_bootstrap_compiler output)
         set(host_system "${CMAKE_HOST_SYSTEM_NAME}")
     endif()
     set(digests
-        "linux-x86_64=ce24a99104a3c32f439a38fdd95019324cbedad0f34e78c169f601863e55053c"
-        "linux-aarch64=5e982ead7a6eac4a7debe0aba2abfbf9438e68ab0b3bd6735d20cffc67978b4a"
-        "macos-aarch64=2665110e70ab14dd56d817e6d3e19e11d5f32800ed28d44f167572929d9aaf75"
-        "macos-x86_64=aaf6e86a467fef9c95227f0bd03224aea2253b62c6b3072b8cf05655014f11de"
-        "windows-x86_64=a9567b24d25a454ffb697e31387beaed879803a2fa282e30836097babc3c8b85"
-        "windows-aarch64=c5a3ca0e61001eedf335e4bf27e22db96ed194c9136fd96e49046bf0df66e688")
+        "linux-x86_64=290184f417b1d93678af1f51617ebe4e6815c9da0fe615a6e150dcf697a3e57a"
+        "linux-aarch64=45d08e05138ab539ccef8fcf0faf1bf1b66ef082807b3b15836ac6007b0ecad8"
+        "macos-aarch64=a721d61609824af35db58b209ff6a4e3bce12f8c8d076a39397a02e447ca0307"
+        "macos-x86_64=dd7c633c8a1af9d8d03badf0adcb7fb8d9e2dd4d005da18c4ecda89a6513c242"
+        "windows-x86_64=ac4eb28e591d367f7f479f1d293b65b7c2ed5d062023a763c1f8bfd887ff6d55"
+        "windows-aarch64=4bb677c005a5dcc9d25f7b6dca45582481e6bbfd54e39593f18afd151023ca99")
     set(host "${host_system}-${host_architecture}")
     set(digest "")
     foreach(entry IN LISTS digests)
