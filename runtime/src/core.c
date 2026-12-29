@@ -2863,3 +2863,190 @@ uint64_t foundation_runtime_json_read_plain_string(const fdn_string *value, uint
     ++*offset;
     return byte;
 }
+
+#include "number_internal.h"
+
+fdn_string foundation_runtime_format_bool(bool value) {
+    const char *text = value ? "true" : "false";
+    return foundation_runtime_string_copy(
+        &(fdn_string){text, value ? (size_t)4 : (size_t)5, 0});
+}
+
+fdn_text foundation_text_bool(bool value) {
+    return value ? fdn_text_copy("true", 4) : fdn_text_copy("false", 5);
+}
+
+/* Write a number from its last digit, two digits for each division. */
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+/* The eight decimal digits of a number below 10^8, the first one in the lowest byte. Each step
+   splits every group of digits into its upper and lower half. */
+static uint64_t fdn_decimal_digits(uint64_t value) {
+    const uint64_t fours = value / 10000U | (value % 10000U) << 32U;
+    const uint64_t hundreds = ((fours * 10486U) >> 20U) & UINT64_C(0x0000007f0000007f);
+    const uint64_t pairs = hundreds | (fours - hundreds * 100U) << 16U;
+    const uint64_t tens = ((pairs * 103U) >> 10U) & UINT64_C(0x000f000f000f000f);
+    return tens | (pairs - tens * 10U) << 8U;
+}
+
+/* Every group of eight digits is written with one store. A processor that reads the text right
+   after waits when a read spans several stores. */
+static size_t fdn_write_integer(char *data, uint64_t value, bool negative) {
+    const uint64_t zeros = UINT64_C(0x3030303030303030);
+    const uint64_t group = UINT64_C(100000000);
+    uint64_t rest[2];
+    size_t groups = 0;
+    while (value >= group) {
+        rest[groups++] = value % group;
+        value /= group;
+    }
+    const uint64_t digits = fdn_decimal_digits(value);
+    /* The last digit stays, also when it is a zero. */
+    const unsigned leading = (unsigned)__builtin_ctzll(digits | UINT64_C(1) << 56U) / 8U;
+    uint64_t word = (digits | zeros) >> (8U * leading);
+    size_t length = 8U - leading;
+    char last = 0;
+    if (negative) {
+        last = (char)(word >> 56U);
+        word = word << 8U | (uint64_t)'-';
+        length += 1U;
+    }
+    memcpy(data, &word, sizeof(word));
+    if (length > 8U) data[8] = last;
+    while (groups != 0) {
+        word = fdn_decimal_digits(rest[--groups]) | zeros;
+        memcpy(data + length, &word, sizeof(word));
+        length += 8U;
+    }
+    return length;
+}
+
+static fdn_string fdn_format_integer(uint64_t value, bool negative) {
+    char *data = fdn_alloc(value < (negative ? UINT64_C(10000000) : UINT64_C(100000000)) ? 8U : 24U);
+    const size_t length = fdn_write_integer(data, value, negative);
+    return (fdn_string){data, length, 1};
+}
+
+static fdn_text fdn_text_integer(uint64_t value, bool negative) {
+#if UINTPTR_MAX > 0xffffffffU
+    /* The longest number has 20 bytes, and the last byte of the value holds the length. */
+    fdn_text result = {NULL, 0, 0};
+    const size_t length = fdn_write_integer((char *)&result, value, negative);
+    result.state |= FDN_TEXT_MARK | (length << FDN_TEXT_SHIFT);
+    return result;
+#else
+    char bytes[24];
+    const size_t length = fdn_write_integer(bytes, value, negative);
+    return fdn_text_copy(bytes, length);
+#endif
+}
+#else
+static fdn_string fdn_format_integer(uint64_t value, bool negative) {
+    static const char pairs[] = "00010203040506070809101112131415161718192021222324"
+                                "25262728293031323334353637383940414243444546474849"
+                                "50515253545556575859606162636465666768697071727374"
+                                "75767778798081828384858687888990919293949596979899";
+    char buffer[24];
+    size_t start = sizeof(buffer);
+    while (value >= 100U) {
+        const size_t pair = (size_t)(value % 100U) * 2U;
+        value /= 100U;
+        start -= 2U;
+        memcpy(buffer + start, pairs + pair, 2U);
+    }
+    if (value >= 10U) {
+        start -= 2U;
+        memcpy(buffer + start, pairs + (size_t)value * 2U, 2U);
+    } else {
+        buffer[--start] = (char)('0' + (char)value);
+    }
+    if (negative) {
+        buffer[--start] = '-';
+    }
+    return foundation_runtime_string_copy(
+        &(fdn_string){buffer + start, sizeof(buffer) - start, 0});
+}
+
+static fdn_text fdn_text_integer(uint64_t value, bool negative) {
+    return fdn_text_take(fdn_format_integer(value, negative));
+}
+#endif
+
+#define FDN_DEFINE_SIGNED_FORMAT(TYPE, NAME)                                              \
+    fdn_string foundation_runtime_format_##NAME(TYPE value) {                            \
+        const uint64_t bits = (uint64_t)(int64_t)value;                                  \
+        return fdn_format_integer(value < 0 ? UINT64_C(0) - bits : bits, value < 0);      \
+    }                                                                                    \
+    fdn_text foundation_text_##NAME(TYPE value) {                                        \
+        const uint64_t bits = (uint64_t)(int64_t)value;                                  \
+        return fdn_text_integer(value < 0 ? UINT64_C(0) - bits : bits, value < 0);        \
+    }
+
+#define FDN_DEFINE_UNSIGNED_FORMAT(TYPE, NAME)                                            \
+    fdn_string foundation_runtime_format_##NAME(TYPE value) {                            \
+        return fdn_format_integer((uint64_t)value, false);                                \
+    }                                                                                    \
+    fdn_text foundation_text_##NAME(TYPE value) {                                        \
+        return fdn_text_integer((uint64_t)value, false);                                  \
+    }
+
+FDN_DEFINE_SIGNED_FORMAT(int8_t, i8)
+FDN_DEFINE_SIGNED_FORMAT(int16_t, i16)
+FDN_DEFINE_SIGNED_FORMAT(int32_t, i32)
+FDN_DEFINE_SIGNED_FORMAT(int64_t, i64)
+FDN_DEFINE_SIGNED_FORMAT(intptr_t, isize)
+FDN_DEFINE_UNSIGNED_FORMAT(uint8_t, u8)
+FDN_DEFINE_UNSIGNED_FORMAT(uint16_t, u16)
+FDN_DEFINE_UNSIGNED_FORMAT(uint32_t, u32)
+FDN_DEFINE_UNSIGNED_FORMAT(uint64_t, u64)
+FDN_DEFINE_UNSIGNED_FORMAT(size_t, usize)
+
+#undef FDN_DEFINE_SIGNED_FORMAT
+#undef FDN_DEFINE_UNSIGNED_FORMAT
+
+fdn_string foundation_runtime_format_u64_base(uint64_t value, uint32_t base) {
+    if (base < 2 || base > 36) {
+        fdn_panic_cstr("number base must be from 2 to 36");
+    }
+    char buffer[64];
+    size_t start = sizeof(buffer);
+    do {
+        buffer[--start] = "0123456789abcdefghijklmnopqrstuvwxyz"[value % base];
+        value /= base;
+    } while (value != 0);
+    return foundation_runtime_string_copy(
+        &(fdn_string){buffer + start, sizeof(buffer) - start, 0});
+}
+
+int32_t foundation_runtime_parse_u64(const fdn_string *value, uint64_t *result) {
+    if (value == NULL || result == NULL || (value->data == NULL && value->length != 0)) {
+        return FDN_PARSE_INVALID;
+    }
+    if (value->length == 0) {
+        return FDN_PARSE_EMPTY;
+    }
+    return fdn_parse_decimal(value, 0, UINT64_MAX / 10, UINT64_MAX % 10, result);
+}
+
+int32_t foundation_runtime_parse_i64(const fdn_string *value, int64_t *result) {
+    uint64_t magnitude;
+    if (value == NULL || result == NULL || (value->data == NULL && value->length != 0)) {
+        return FDN_PARSE_INVALID;
+    }
+    if (value->length == 0) {
+        return FDN_PARSE_EMPTY;
+    }
+    const bool negative = value->data[0] == '-';
+    const uint64_t maximum = (uint64_t)INT64_MAX;
+    const int32_t status = fdn_parse_decimal(value, negative ? 1 : 0, maximum / 10,
+                                             (unsigned)(maximum % 10) + negative, &magnitude);
+    if (status != FDN_PARSE_OK) {
+        return status;
+    }
+    if (negative && magnitude == maximum + 1) {
+        *result = INT64_MIN;
+    } else {
+        *result = negative ? -(int64_t)magnitude : (int64_t)magnitude;
+    }
+    return FDN_PARSE_OK;
+}

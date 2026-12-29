@@ -34,6 +34,11 @@ and returns the shapes to draw. The provider `foundation.ui.window` draws that l
 interface of SDL 3. Boxes, areas with four sides and letters go through one pair of shaders, so a
 window needs one draw call. The provider does not use Nuklear.
 
+On WebAssembly the same provider has `window.Page`. The program keeps its session in a callback that
+the page calls for every event, and the page draws the list of shapes with WebGL 2. The program
+imports nothing from the page. For this, `std.array`, `std.memory`, `std.format`, `std.parse` and
+`foundation.ui` are available for the freestanding target, and `cCallback` works there.
+
 Every public function of `foundation.browser` is now a function with the same name in
 `runtime/js/browser.mjs`. The compiler no longer has a list of their names.
 
@@ -53,6 +58,8 @@ that leaves a container open, or closes one that it did not open, stops with a m
 `tests/cases/accept/ui-session.fn` uses every component without a window.
 `tests/cases/accept/ui-frame.fn` checks places, shapes, pointer, keyboard, time and scrolling.
 `providers.window.picture` compares a picture of a window with one that the repository keeps.
+`providers.window.page` uses the WebAssembly program, checks its shapes, and checks that 2000 clicks
+take no more memory.
 `tests/javascript/ui.test.mjs` presses 300 buttons on a page that adds, hides and moves components,
 and compares the page with a new drawing after each one.
 

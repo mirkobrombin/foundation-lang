@@ -7,9 +7,18 @@ fn cssColor(color Color) String {
     var parts = "rgb(" + format.U8(color.Red) + " " + format.U8(color.Green) + " " +
         format.U8(color.Blue)
     if color.Alpha != 255 {
-        parts += " / " + format.Fixed(f64.From(i32.From(color.Alpha)) / 255.0, 3)
+        parts += " / 0." + thousandths(color.Alpha)
     }
     parts + ")"
+}
+
+// A share of 255 as three digits after the point.
+fn thousandths(value u8) String {
+    const share = (i32.From(value) * 1000 + 127) / 255
+    const digits = format.I32(share)
+    if share < 10 return "00" + digits
+    if share < 100 return "0" + digits
+    digits
 }
 
 // The variable of the look that has this color, so that the component follows the page, or the

@@ -213,6 +213,32 @@ fdn_text fdn_text_copy(const char *data, size_t length);
 /* The functions of the runtime that write a short text straight into its value. The compiler
    calls them instead of those that return an fdn_string. */
 fdn_text foundation_text_copy(const fdn_string *value);
+fdn_string foundation_runtime_format_bool(bool value);
+fdn_string foundation_runtime_format_i8(int8_t value);
+fdn_string foundation_runtime_format_i16(int16_t value);
+fdn_string foundation_runtime_format_i32(int32_t value);
+fdn_string foundation_runtime_format_i64(int64_t value);
+fdn_string foundation_runtime_format_isize(intptr_t value);
+fdn_string foundation_runtime_format_u8(uint8_t value);
+fdn_string foundation_runtime_format_u16(uint16_t value);
+fdn_string foundation_runtime_format_u32(uint32_t value);
+fdn_string foundation_runtime_format_u64(uint64_t value);
+fdn_string foundation_runtime_format_usize(size_t value);
+fdn_string foundation_runtime_format_u64_base(uint64_t value, uint32_t base);
+/* The same texts, written straight into the value that keeps them. */
+fdn_text foundation_text_bool(bool value);
+fdn_text foundation_text_i8(int8_t value);
+fdn_text foundation_text_i16(int16_t value);
+fdn_text foundation_text_i32(int32_t value);
+fdn_text foundation_text_i64(int64_t value);
+fdn_text foundation_text_isize(intptr_t value);
+fdn_text foundation_text_u8(uint8_t value);
+fdn_text foundation_text_u16(uint16_t value);
+fdn_text foundation_text_u32(uint32_t value);
+fdn_text foundation_text_u64(uint64_t value);
+fdn_text foundation_text_usize(size_t value);
+int32_t foundation_runtime_parse_u64(const fdn_string *value, uint64_t *result);
+int32_t foundation_runtime_parse_i64(const fdn_string *value, int64_t *result);
 int32_t foundation_text_slice(const fdn_string *value, uint64_t start, uint64_t end,
                               fdn_text *result);
 bool foundation_text_json(uint64_t handle, uint64_t index, fdn_text *output);

@@ -558,7 +558,7 @@ fn appendProjectSdkImports(
         // Under the freestanding target, SDK packages outside the freestanding set leave the
         // graph, so their hosted natives and platform declarations are never linked.
         const hosted = sameTarget(target, .Freestanding) &&
-            !freestandingSdkPackage(declaration.packageName)
+            !freestandingSdkSupport(declaration.packageName)
         const appended = hosted || appendProjectSdkPackage(
             &inputs,
             &seen,
@@ -900,7 +900,7 @@ fn parseProjectInputs(
         // in the graph, as stage0 does. The source keeps its slot so source ids stay aligned.
         if sameTarget(target, .Freestanding) &&
             projectSdkLibraryInput(library, identity) &&
-            !freestandingSdkPackage(source.packageName) {
+            !freestandingSdkSupport(source.packageName) {
             discard loaded.sources.add(projectSource {
                 path = text.Copy(displayPath)
                 contents = sourceText

@@ -5980,6 +5980,23 @@ if(BUILD_TESTING)
                     compiler.build.freestanding-wasm32-${backend})
             endif()
         endforeach()
+        find_program(FOUNDATION_NODE_EXECUTABLE NAMES node node.exe)
+        if(NOT WIN32 AND FOUNDATION_NODE_EXECUTABLE AND FOUNDATION_WASM_CLANG AND
+           FOUNDATION_WASM_LINKER AND "WebAssembly" IN_LIST LLVM_TARGETS_TO_BUILD)
+            add_test(
+                NAME providers.window.page
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/ui-window
+                    -DCLANG=${FOUNDATION_WASM_CLANG}
+                    -DLINKER=${FOUNDATION_WASM_LINKER}
+                    -DNODE=${FOUNDATION_NODE_EXECUTABLE}
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tests/window-page
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-page.cmake
+            )
+            list(APPEND FOUNDATION_FREESTANDING_TESTS providers.window.page)
+        endif()
         set(FOUNDATION_FREESTANDING_MODES deterministic cli-reject cpu-reject)
         # The Arm and RISC-V builds need a Clang with those targets, not just the configured one.
         if(FOUNDATION_LLVM_READELF AND FOUNDATION_WASM_CLANG AND

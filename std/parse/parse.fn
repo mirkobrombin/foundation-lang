@@ -3,6 +3,7 @@ package std.parse
 import std.text
 
 extern c fn parseU64Native(value String, &result u64) i32 as foundation_runtime_parse_u64
+@target(hosted)
 extern c fn parseU64RecordsNative(
     value String,
     separator u8,
@@ -11,8 +12,11 @@ extern c fn parseU64RecordsNative(
     &count usize
 ) i32 as foundation_runtime_parse_u64_records
 extern c fn parseI64Native(value String, &result i64) i32 as foundation_runtime_parse_i64
+@target(hosted)
 extern c fn parseF32Native(value String, &result f32) i32 as foundation_runtime_parse_f32
+@target(hosted)
 extern c fn prefixNative(value String, &result f64) u64 as foundation_runtime_parse_f64_prefix
+@target(hosted)
 extern c fn parseF64Native(value String, &result f64) i32 as foundation_runtime_parse_f64
 
 enum IntegerError {
@@ -68,6 +72,7 @@ fn Bool(value String) Result<bool, BooleanError> {
 }
 
 // Parses a decimal, hexadecimal, or special IEEE 754 binary32 value.
+@target(hosted)
 fn F32(value String) Result<f32, FloatError> {
     var result f32 = 0.0
     const status = parseF32Native(value, &result)
@@ -76,6 +81,7 @@ fn F32(value String) Result<f32, FloatError> {
 }
 
 // Parses a decimal, hexadecimal, or special IEEE 754 binary64 value.
+@target(hosted)
 fn F64(value String) Result<f64, FloatError> {
     var result f64 = 0.0
     const status = parseF64Native(value, &result)
@@ -92,6 +98,7 @@ struct FloatPrefix {
 
 // Reads the number at the start of a text and leaves what follows it. A number that is too large
 // is infinite.
+@target(hosted)
 fn F64Prefix(value String) FloatPrefix {
     var result f64 = 0.0
     const length = prefixNative(value, &result)
@@ -139,6 +146,7 @@ fn digitValue(value String, index u64) u64 {
 // Parses up to eight unsigned decimal records separated by an ASCII non-digit byte.
 // Advances offset past the last parsed record and its separator, when present.
 // Returns zero at end of input. An invalid or overflowing record is left unconsumed.
+@target(hosted)
 fn U64Records(
     value String,
     separator u8,
@@ -197,11 +205,24 @@ fn I32(value String) Result<i32, IntegerError> {
     .Ok(converted)
 }
 
+@target(hosted)
 fn Isize(value String) Result<isize, IntegerError> {
     const parsed = I64(value) else error {
         return .Err(error)
     }
     .Ok(isize.From(parsed))
+}
+
+@target(freestanding)
+fn Isize(value String) Result<isize, IntegerError> {
+    const parsed = I64(value) else error {
+        return .Err(error)
+    }
+    const converted = isize.From(parsed) else error {
+        discard error
+        return .Err(.Overflow)
+    }
+    .Ok(converted)
 }
 
 fn U8(value String) Result<u8, IntegerError> {
@@ -237,11 +258,24 @@ fn U32(value String) Result<u32, IntegerError> {
     .Ok(converted)
 }
 
+@target(hosted)
 fn Usize(value String) Result<usize, IntegerError> {
     const parsed = U64(value) else error {
         return .Err(error)
     }
     .Ok(usize.From(parsed))
+}
+
+@target(freestanding)
+fn Usize(value String) Result<usize, IntegerError> {
+    const parsed = U64(value) else error {
+        return .Err(error)
+    }
+    const converted = usize.From(parsed) else error {
+        discard error
+        return .Err(.Overflow)
+    }
+    .Ok(converted)
 }
 
 fn floatError(status i32) FloatError {

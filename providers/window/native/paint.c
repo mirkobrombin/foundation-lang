@@ -1,9 +1,13 @@
 /* The letters and the list of shapes of a window. It is the same for every system and for pages. */
 #include "paint.h"
 
+#if defined(FOUNDATION_FREESTANDING)
+#include "page.h"
+#else
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
 
 #include "../../sdl/native/vendor/dejavu_sans_mono.inc"
 #include "../../sdl/native/vendor/inter_regular.inc"
@@ -14,6 +18,7 @@
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-variable"
 #elif defined(_MSC_VER)
 #pragma warning(push, 0)
 #endif

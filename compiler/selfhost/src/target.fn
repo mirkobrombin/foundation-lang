@@ -168,10 +168,20 @@ fn targetSelectorsOverlap(left targetSelector, right targetSelector) bool {
         (targetSelected(left, .Freestanding) && targetSelected(right, .Freestanding))
 }
 
-// Reports whether an SDK package may be imported under the freestanding target. The set grows
-// only when a package's natives move into the runtime core.
+// Reports whether a program may import an SDK package under the freestanding target. The natives of
+// these packages are in the runtime core, and what needs a host is marked @target(hosted).
 fn freestandingSdkPackage(packageName String) bool {
     packageName == "std.prelude" || packageName == "std.text" ||
         packageName == "std.align" || packageName == "std.path" ||
-        packageName == "std.pattern" || packageName == "std.json"
+        packageName == "std.pattern" || packageName == "std.json" ||
+        packageName == "std.array" || packageName == "std.memory" ||
+        packageName == "std.format" || packageName == "std.parse" ||
+        packageName == "foundation.ui"
+}
+
+// Reports whether an SDK package may be in a freestanding program because another SDK package
+// imports it. Its natives need a host, so the packages of the set above do not call them.
+fn freestandingSdkSupport(packageName String) bool {
+    freestandingSdkPackage(packageName) || packageName == "std.concurrent" ||
+        packageName == "std.bytes" || packageName == "foundation.browser"
 }

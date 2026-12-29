@@ -345,9 +345,10 @@ The freestanding SDK set is `std.prelude`, `std.text`, `std.align`, `std.path`, 
 declarations and natives are never linked, and `std.path` provides `@target(freestanding)`
 declarations with the POSIX conventions of `linux` and `macos`. The set is a compiler table shared
 by the stage0 and self-hosted compilers. It grows only through a proposal that moves the package's
-natives into the core. The prelude moves `UUID.NewV4`, `UUID.NewV7`, and their two natives behind
-`@target(hosted)`. Under `freestanding`, calls to them report the existing unknown associated
-function diagnostic.
+natives into the core. [0051](0053-components-of-foundation-ui.md) adds `std.array`, `std.memory`,
+`std.format`, `std.parse` and `foundation.ui`. The prelude moves `UUID.NewV4`, `UUID.NewV7`, and
+their two natives behind `@target(hosted)`. Under `freestanding`, calls to them report the existing
+unknown associated function diagnostic.
 
 The front end does not know the triple, so `usize` and `isize` use portable bounds. An integer
 literal of either type must fit 32 bits, and a violation reports `FDN2005`. A numeric conversion

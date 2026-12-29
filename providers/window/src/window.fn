@@ -2,6 +2,7 @@ package foundation.ui.window
 
 import foundation.ui
 
+@target(hosted)
 extern c fn openNative(
     title String,
     width i32,
@@ -9,11 +10,14 @@ extern c fn openNative(
     hidden bool,
     &handle u64
 ) i32 as foundation_window_open
+@target(hosted)
 extern c fn closeNative(&handle u64) void as foundation_window_close
+@target(hosted)
 extern c fn failureNative() String as foundation_window_failure
 extern c fn darkNative() bool as foundation_window_dark
 extern c fn clockNative() u64 as foundation_window_clock
 extern c fn sizeNative(handle u64, &width i32, &height i32) void as foundation_window_size
+@target(hosted)
 extern c fn nextNative(
     handle u64,
     milliseconds i32,
@@ -72,6 +76,7 @@ extern c fn textNative(
     color u32
 ) void as foundation_window_text
 extern c fn showNative(handle u64, color u32, last bool) i32 as foundation_window_show
+@target(hosted)
 extern c fn saveNative(
     handle u64,
     path String,
@@ -81,12 +86,21 @@ extern c fn saveNative(
     last bool
 ) i32 as foundation_window_save
 
+@target(freestanding)
+extern c fn keepNative(
+    answer extern c fn(i32, f32, f32, *void) void,
+    data *void
+) void as foundation_window_keep
+@target(freestanding)
+extern c fn pauseNative(milliseconds i32) void as foundation_window_pause
+
 // Why a window did not open or could not draw, in the words of the system.
 struct Failure {
     Words String
 }
 
 // Owns the window, and closes it when it goes away.
+@target(hosted)
 struct pane {
     handle u64
 
@@ -100,6 +114,7 @@ struct pane {
 
 // Shows a program in a window until somebody closes it, and returns it with its last values
 // in State.
+@target(hosted)
 fn Run<S>(
     title String,
     width i32,
@@ -137,6 +152,35 @@ fn Run<S>(
     .Ok($session)
 }
 
+// Shows a program on the canvas of a web page, when it is compiled to WebAssembly. The program goes on
+// for as long as the page is open.
+@target(freestanding)
+fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
+    var session = ui.NewSession<S>($state, darkNative(), $draw)
+    var before = clockNative()
+    var first = true
+    const step = cCallback<extern c fn(i32, f32, f32, *void) void>(
+        fn(kind, x, y) capture(var $session, var before, var first) {
+            const now = clockNative()
+            const passed = i32.From(now - before) else { 0 }
+            before = now
+            // The first call has no event, and draws the program.
+            var stale = session.Advance(passed) || first
+            first = false
+            const frame = arrange<S>(0, session)
+            if kind != 0 && answer<S>(&session, frame, 0, kind, x, y) { stale = true }
+            if stale {
+                session.Scroll(arrange<S>(0, session), 0.0)
+                discard show(0, arrange<S>(0, session), session.Paper())
+            }
+            pauseNative(session.Pause())
+        }
+    )
+    const kept = $step.IntoNative()
+    // SAFETY: the page keeps the callback for as long as it is open, and nothing destroys it.
+    unsafe { keepNative(kept.Function, kept.Data) }
+}
+
 // Tells the program what happened in its window. Returns true when the window has to draw again.
 fn answer<S>(
     &session ui.Session<S>,
@@ -165,6 +209,7 @@ fn answer<S>(
 
 // Writes what a program shows to a PNG file, with no window and no screen. The scale is the number
 // of pixels of the picture for each pixel of the program.
+@target(hosted)
 fn Picture<S>(
     session ui.Session<S>,
     width i32,
@@ -192,6 +237,7 @@ fn Measure(value String, style ui.TextStyle) f32 {
     measureNative(value, style.Size, style.Weight, style.Mono, style.Spacing)
 }
 
+@target(hosted)
 fn failure() Failure {
     Failure { Words = failureNative() }
 }

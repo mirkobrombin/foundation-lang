@@ -337,10 +337,10 @@ linking; `hosted` matches every operating-system target. `check`, `documentation
 `emit-c-header`, and `emit-metadata` accept an explicit target that must match the package lock.
 Native build, run, and test commands remain host-targeted.
 
-Under `freestanding`, project loading keeps only the freestanding SDK set in the graph, and
-analysis rejects tasks, channels, `select`, blocking and callback imports, retry policies, and
-`main`. The front end does not know the triple, so `usize` and `isize` use portable bounds. C
-emission for `freestanding` includes only the runtime core header and compiler-provided
+Under `freestanding`, project loading keeps the freestanding SDK set and the packages that it
+imports, and analysis rejects tasks, channels, `select`, blocking and callback imports, retry
+policies, and `main`. The front end does not know the triple, so `usize` and `isize` use portable
+bounds. C emission for `freestanding` includes only the runtime core header and compiler-provided
 freestanding headers, and roots the program at its C ABI exports.
 
 Package-defined attributes carry typed constant metadata. The compiler checks visibility, target,

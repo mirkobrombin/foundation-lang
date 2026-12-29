@@ -152,6 +152,45 @@ A window shows Latin letters with the Inter font, and code with DejaVu Sans Mono
 writes at the end of a field. Moving between components with the keyboard, selecting text, the
 `.Light` effect and the movement of components are not there yet.
 
+### Components on a canvas
+
+`window.Page` shows the same program on the canvas of a web page, when it is compiled to
+WebAssembly. A program for a page has no `main`. It exports the function `foundation_page`:
+
+```foundation
+import foundation.ui
+import foundation.ui.window
+
+@target(freestanding)
+extern c fn Page() void as foundation_page {
+    window.Page<Order>(newOrder(), draw)
+}
+```
+
+The same source can keep a `main` that is marked `@target(hosted)`, so one project gives a window
+and a page. The manifest names the library:
+
+```text
+native_library c
+native_name order
+```
+
+The script `providers/window/web/build.sh` of the SDK builds the page. It needs Clang and wasm-ld 21
+or newer:
+
+```sh
+sh providers/window/web/build.sh PROJECT FOLDER
+```
+
+The folder gets `program.wasm`, `window.mjs`, `shaders.mjs` and an `index.html`, which the script
+leaves alone when there is one. A page of your own calls `show(canvas, 'program.wasm')` from
+`window.mjs`. The browser needs WebGL 2, and the server has to send the file with the type
+`application/wasm`.
+
+A canvas has no HTML inside, so screen readers and search engines find no text in it, and a phone
+does not open its keyboard. For a web page use the components as HTML, with `ui.Mount`. The canvas is
+for a program that has to look the same as its window.
+
 ### Your own window
 
 `Session.Arrange` gives the list of shapes that a program shows in a window of some size, from the

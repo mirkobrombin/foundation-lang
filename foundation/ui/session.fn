@@ -3,7 +3,6 @@ package foundation.ui
 import foundation.browser
 import std.array
 import std.format
-import std.math
 import std.text
 
 // A program that draws itself, with its values. It works without a screen, for tests and for
@@ -199,9 +198,18 @@ fn slideTo(place Place, x f32) i32 {
     const room = place.Width - 18.4
     const from = x - place.X - 9.2
     const share = smaller(1.0, larger(0.0, from / room))
-    const wanted = math.Round(f64.From(share * pixels(place.high - place.low)))
-    const steps = i32.From(wanted) else { 0 }
-    place.low + steps
+    place.low + nearest(share * pixels(place.high - place.low), place.high - place.low)
+}
+
+// The whole number from 0 to most that is the nearest to a value.
+fn nearest(value f32, most i32) i32 {
+    var low i32 = 0
+    var high = most
+    while low < high {
+        const middle = low + (high - low) / 2
+        if pixels(middle) + 0.5 <= value { low = middle + 1 } else { high = middle }
+    }
+    low
 }
 
 // Draws every mounted program again, after something that they share has changed. A program can

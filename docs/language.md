@@ -2393,11 +2393,13 @@ foundationc emit-pii <project> -o <file.json> --triple <llvm-triple> [--cpu <nam
 Under `freestanding`, the compiler rejects task declarations, `spawn`, and `Task` operations with
 `FDN2186`; channels and `select` with `FDN2187`; `@blocking` and `@callback` imports with
 `FDN2188`; a workflow retry policy that permits more than one attempt with `FDN2189`; and `main`
-with `FDN3012`. Only `std.prelude`, `std.text`, `std.align`, `std.path`, `std.pattern`, and
-`std.json` may be imported; any other SDK package reports `FDN3011`. `UUID.NewV4` and
-`UUID.NewV7` require a hosted target. `usize` and `isize` literals must fit 32 bits (`FDN2005`),
-and a numeric conversion involving either is infallible only when it is infallible at both 32 and
-64 bits. Runtime arithmetic and `sizeOf` use the triple's width.
+with `FDN3012`. A program may import `std.prelude`, `std.text`, `std.align`, `std.path`,
+`std.pattern`, `std.json`, `std.array`, `std.memory`, `std.format`, `std.parse`, and
+`foundation.ui`; any other SDK package reports `FDN3011`. `UUID.NewV4`, `UUID.NewV7`, and the
+functions of `std.format` and `std.parse` for `f32` and `f64` require a hosted target. `usize` and
+`isize` literals must fit 32 bits (`FDN2005`), and a numeric conversion involving either is
+infallible only when it is infallible at both 32 and 64 bits. Runtime arithmetic and `sizeOf` use
+the triple's width.
 
 A triple whose operating system is `none`, `unknown`, or `elf` selects the freestanding target
 without `--target freestanding`. LLVM normalizes `--triple`. `--cpu` must name a CPU of that triple

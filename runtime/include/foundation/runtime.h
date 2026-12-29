@@ -119,30 +119,6 @@ int32_t foundation_runtime_guard_relationships_roles(uint64_t handle,
                                                      const fdn_string *identity,
                                                      uint64_t *result);
 void foundation_runtime_guard_relationships_close(uint64_t *handle);
-fdn_string foundation_runtime_format_bool(bool value);
-fdn_string foundation_runtime_format_i8(int8_t value);
-fdn_string foundation_runtime_format_i16(int16_t value);
-fdn_string foundation_runtime_format_i32(int32_t value);
-fdn_string foundation_runtime_format_i64(int64_t value);
-fdn_string foundation_runtime_format_isize(intptr_t value);
-fdn_string foundation_runtime_format_u8(uint8_t value);
-fdn_string foundation_runtime_format_u16(uint16_t value);
-fdn_string foundation_runtime_format_u32(uint32_t value);
-fdn_string foundation_runtime_format_u64(uint64_t value);
-/* The same texts, written straight into the value that keeps them. */
-fdn_text foundation_text_bool(bool value);
-fdn_text foundation_text_i8(int8_t value);
-fdn_text foundation_text_i16(int16_t value);
-fdn_text foundation_text_i32(int32_t value);
-fdn_text foundation_text_i64(int64_t value);
-fdn_text foundation_text_isize(intptr_t value);
-fdn_text foundation_text_u8(uint8_t value);
-fdn_text foundation_text_u16(uint16_t value);
-fdn_text foundation_text_u32(uint32_t value);
-fdn_text foundation_text_u64(uint64_t value);
-fdn_text foundation_text_usize(size_t value);
-fdn_string foundation_runtime_format_usize(size_t value);
-fdn_string foundation_runtime_format_u64_base(uint64_t value, uint32_t base);
 fdn_string foundation_runtime_format_f32(float value);
 fdn_string foundation_runtime_format_f64(double value);
 fdn_string foundation_runtime_format_f64_fixed(double value, uint32_t decimals);
@@ -151,12 +127,10 @@ fdn_string foundation_runtime_format_f64_shortest(double value);
 int64_t foundation_runtime_f64_to_i64(double value);
 double foundation_runtime_f64_from_i64(int64_t value);
 double foundation_runtime_f64_from_u64(uint64_t value);
-int32_t foundation_runtime_parse_u64(const fdn_string *value, uint64_t *result);
 /* results must have space for eight values. */
 int32_t foundation_runtime_parse_u64_records(const fdn_string *value, uint8_t separator,
                                              uint64_t *offset, uint64_t *results,
                                              size_t *count);
-int32_t foundation_runtime_parse_i64(const fdn_string *value, int64_t *result);
 int32_t foundation_runtime_parse_f32(const fdn_string *value, float *result);
 int32_t foundation_runtime_parse_f64(const fdn_string *value, double *result);
 /* Reads the number at the start and returns how many bytes it takes, or zero. */
