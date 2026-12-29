@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.format
 import std.text
 
 /// One more than the number of a source file.
@@ -674,7 +675,15 @@ fn nativeDebugSymbol(&debug nativeDebug, name String, start u64, end u64) void {
     discard debug.named.add(debug.names.len())
     discard debug.named.add(start)
     discard debug.named.add(end)
-    nativeTerminatedText(&debug.names, name)
+    if !debug.apple {
+        nativeTerminatedText(&debug.names, name)
+        return
+    }
+    const hash = textHash(name)
+    const repeated = debug.seen.first(hash) != 0
+    debug.seen.add(hash)
+    const suffix = if repeated { "." + format.U64(debug.named.len() / 3) } else { "" }
+    nativeTerminatedText(&debug.names, "_" + name + suffix)
 }
 
 fn nativeGateName(&function firFunction) String { llvmDebugFunctionName(&function) + ".callable" }

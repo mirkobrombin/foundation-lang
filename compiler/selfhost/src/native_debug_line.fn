@@ -379,7 +379,7 @@ fn nativeDebugSaved(
 /// the one of their numbers.
 fn nativeDescribe(&machine nativeMachine, &program firProgram, input String) nativeDebug {
     const size = machine.stream.len()
-    var debug = nativeDebug {}
+    var debug = nativeDebug { apple = machine.apple }
     var information = nativeInformation {
         output = nativeDebugBuffer()
         lists = nativeDebugBuffer()
@@ -401,6 +401,7 @@ fn nativeDescribe(&machine nativeMachine, &program firProgram, input String) nat
     nativeWord(&information.output, size, 4)
     information.link(4, nativeDebugNumber(.Places) + 1, 12)
     information.link(4, nativeDebugNumber(.Ranges) + 1, 12)
+    if machine.apple { information.link(4, nativeDebugNumber(.Addresses) + 1, 8) }
     debug.calls = nativeDebugTargets(&machine)
     debug.functions = zeroWords(program.functions.len())
     var unit u64 = 0
@@ -420,7 +421,7 @@ fn nativeDescribe(&machine nativeMachine, &program firProgram, input String) nat
     nativePatch(&information.output, 0, length)
     nativeDebugAdd(&debug, ".debug_info", replace information.output with nativeDebugBuffer(),
         replace information.links with newWordTable())
-    nativeDebugAdd(&debug, ".debug_abbrev", nativeAbbreviations(), newWordTable())
+    nativeDebugAdd(&debug, ".debug_abbrev", nativeAbbreviations(machine.apple), newWordTable())
     nativeDebugLines(&debug, &machine, &program, size)
     const places = nativeDebugLists(
         &debug.placeLists, replace information.lists with nativeDebugBuffer())
@@ -429,5 +430,12 @@ fn nativeDescribe(&machine nativeMachine, &program firProgram, input String) nat
         &debug.rangeLists, replace information.ranges with nativeDebugBuffer())
     nativeDebugAdd(&debug, ".debug_rnglists", $ranges, newWordTable())
     nativeDebugFrames(&debug, &machine)
+    if machine.apple {
+        var addresses = nativeDebugBuffer()
+        nativeWord(&addresses, 4, 4)
+        nativeWord(&addresses, 5, 2)
+        nativeWord(&addresses, 8, 2)
+        nativeDebugAdd(&debug, ".debug_addr", $addresses, newWordTable())
+    }
     debug
 }
