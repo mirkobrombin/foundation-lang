@@ -102,11 +102,14 @@ in its own process. The cache stores compiled code, never test results.
 ## Build and output
 
 `build`, `run`, and `test` default to LLVM. Select `--backend c` for C11 or
-`--backend forge` for Forge, the backend for Linux on x86-64 and on ARM64, which
-is still experimental. Forge emits ELF objects directly from FIR. It uses the host C toolchain
-for the runtime and explicit foreign inputs, not for translating Foundation
+`--backend forge` for Forge, the backend for Linux on x86-64 and ARM64 and for macOS on ARM64, which
+is still experimental. Forge emits ELF and Mach-O objects directly from FIR. It uses the host C
+toolchain for the runtime and explicit foreign inputs, not for translating Foundation
 functions. On x86-64 a built-in linker joins ordinary programs with the runtime
 and the C library. Other inputs, and ARM64, use the linker of the C toolchain.
+On macOS Forge does not support shared Foundation packages or `@section`, and lldb finds the lines
+of a program only while its object exists: write it with `emit-native` and link it by hand to keep
+it. `dsymutil` does not find them yet, so crash reports show no lines.
 A function whose locals need a gigabyte of stack or more is rejected with the
 line that reaches the limit. CPU options such as `--cpu` and `--features` need
 LLVM. The original `--backend native` spelling

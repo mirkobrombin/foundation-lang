@@ -632,19 +632,44 @@ fn armCallSymbol(&machine nativeMachine, name String) void {
 
 /// Load the entry of a symbol in the global offset table.
 fn armReachSymbol(&machine nativeMachine, target u64, name String) void {
+    armReachThrough(&machine, 16, target, name)
+}
+
+/// The same with the page of that entry in another register than X16.
+fn armReachThrough(&machine nativeMachine, page u64, target u64, name String) void {
     const at = machine.stream.len()
-    arm(&machine, 0x90000010)
-    arm(&machine, 0xf9400200 | target)
+    arm(&machine, 0x90000000 | page)
+    arm(&machine, 0xf9400000 | (page << 5) | target)
     const symbol = internSemanticName(&machine.sites.calls.names, name)
     discard machine.sites.calls.uses.add(nativeReference { offset = at index = symbol got = true })
 }
 
+/// Put the address that a value has for this thread into a register. Only X16 and X17 change.
+fn armReachThread(&machine nativeMachine, target u64, name String) void {
+    if !machine.apple {
+        // Linkers rewrite the load of a thread offset only within one register.
+        armReachSymbol(&machine, 16, name)
+        // mrs x17, tpidr_el0
+        arm(&machine, 0xd53bd051)
+        arm(&machine, armAlu(.Add, true, false, target, 16, 17))
+        return
+    }
+    // The descriptor of the value starts with a function that takes it in X0 and answers there.
+    // It keeps all but X0, X16, X17 and the return address.
+    // stp x0, x30, [sp, #-16]!
+    arm(&machine, 0xa9bf7be0)
+    armReachThrough(&machine, 0, 0, name)
+    // ldr x16, [x0]; blr x16; mov x16, x0; ldp x0, x30, [sp], #16
+    arm(&machine, 0xf9400010)
+    arm(&machine, 0xd63f0200)
+    arm(&machine, armMove(16, 0))
+    arm(&machine, 0xa8c17be0)
+    if target != 16 { arm(&machine, armMove(target, 16)) }
+}
+
 /// Put the address of the innermost frame of this thread into X16.
 fn armThreadFrame(&machine nativeMachine) void {
-    armReachSymbol(&machine, 16, nativeFrameSlot())
-    // mrs x17, tpidr_el0
-    arm(&machine, 0xd53bd051)
-    arm(&machine, armAlu(.Add, true, false, 16, 16, 17))
+    armReachThread(&machine, 16, nativeFrameSlot())
 }
 
 /// Load a line of the source into X16. The cache moves it with its function.
@@ -975,12 +1000,9 @@ fn armWriteName(
         discard machine.partNames.add(item.literal)
     }
     if item.condition == 4 {
-        // Linkers rewrite the load of a thread offset only within one register.
-        const loaded u64 = if item.signed { 16 } else { target }
-        armReachSymbol(&machine, loaded, cStringAt(&unit.symbols, item.literal))
-        if item.signed {
-            arm(&machine, 0xd53bd051)
-            arm(&machine, armAlu(.Add, true, false, target, 16, 17))
+        const name = cStringAt(&unit.symbols, item.literal)
+        if item.signed { armReachThread(&machine, target, name) } else {
+            armReachSymbol(&machine, target, name)
         }
     }
     if item.condition == 6 {
