@@ -9,7 +9,7 @@ precision highp sampler2D;
 uniform sampler2D picture;
 uniform ivec2 at;
 out vec4 result;
-void main() { ivec2 p = ivec2(gl_FragCoord.xy); result = vec4(texelFetch(picture, ivec2(p.x - at.x, textureSize(picture, 0).y - 1 - p.y + at.y), 0).rgb, 1); }`
+void main() { ivec2 p = ivec2(gl_FragCoord.xy); result = (texelFetch(picture, ivec2(p.x - at.x, textureSize(picture, 0).y - 1 - p.y + at.y), 0)); }`
 
 /* Takes the coarser versions of a shape: where each begins in the order, how long it is, and how much of it is enough for a shadow. */
 const thin = (made, slim, full) => {
