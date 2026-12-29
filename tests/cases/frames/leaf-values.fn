@@ -1,5 +1,9 @@
 import std.text
 
+extern c fn floorNative(value f64) f64 as floor
+extern c fn rootNative(value f64) f64 as sqrt
+extern c fn magnitudeNative(value f64) f64 as fabs
+
 enum Sample {
     Present(u64)
     Missing
@@ -8,6 +12,11 @@ enum Sample {
 fn sample(index u64) Sample {
     if index == 0 { return .Missing }
     .Present(index)
+}
+
+/// These functions of C cannot fail.
+fn rounded(value f64) f64 {
+    floorNative(rootNative(magnitudeNative(value)))
 }
 
 fn orderRaw(left *u64, right *u64) void {
@@ -38,6 +47,7 @@ fn main(args [String]) i32 {
         const divisor u64 = 0 if len(args) != 0 else 2
         if divideRaw(addressOf(left), divisor) != 2 || right != 9 return 6
     }
+    if rounded(-10.0) != 3.0 return 7
     const value = "abc"
     const byte = text.ByteAt(value, 1) else error {
         discard error

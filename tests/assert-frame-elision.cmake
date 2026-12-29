@@ -294,7 +294,7 @@ if(status STREQUAL "0" OR NOT error MATCHES "division by zero" OR
    NOT error MATCHES "at main.divideRaw")
     message(FATAL_ERROR "checked raw leaf lost its panic frame (${status}):\n${error}")
 endif()
-foreach(symbol IN ITEMS std_text_ByteAt sample)
+foreach(symbol IN ITEMS std_text_ByteAt sample rounded)
     function_body("${module}" "define [^\n]*@fdn_fn_${symbol}_[0-9]+\\(" leaf)
     if(leaf MATCHES "fdn_frame_current_slot")
         message(FATAL_ERROR "generated LLVM gives ${symbol} a frame:\n${leaf}")
