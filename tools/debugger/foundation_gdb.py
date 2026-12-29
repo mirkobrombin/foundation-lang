@@ -7,7 +7,8 @@ import gdb
 import gdb.printing
 
 WORD = (1 << 64) - 1
-# No text is read beyond this, even without a limit in gdb: its length can be garbage.
+# The most bytes of a text and the most items of a list, even without a limit in gdb: a length can
+# be garbage.
 MOST = 1 << 20
 TEXT = ["data", "length", "state"]
 LOST = "<optimized out>"
@@ -144,7 +145,7 @@ class List:
         return self.text
 
     def children(self):
-        for i in range(self.count):
+        for i in range(min(self.count, MOST)):
             yield "[%d]" % i, (self.items + i).dereference()
 
     def display_hint(self):
@@ -160,7 +161,7 @@ class Map:
         return self.text
 
     def children(self):
-        for i in range(self.count):
+        for i in range(min(self.count, MOST)):
             yield "key %d" % i, (self.value["keys"] + i).dereference()
             yield "value %d" % i, (self.value["values"] + i).dereference()
 

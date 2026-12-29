@@ -128,7 +128,7 @@ class List:
 
     def get_child_index(self, name):
         plain = name.strip("[]")
-        return int(plain) if plain.isdigit() and int(plain) < self.count else -1
+        return int(plain) if plain.isdecimal() and int(plain) < self.count else -1
 
     def get_child_at_index(self, index):
         if index < 0 or index >= self.count:
