@@ -318,18 +318,32 @@ fn llvmDebugArgumentName(
     prefix + llvmDebugTypeName(&program, &target) + suffix
 }
 
+/// The types between the angle brackets of a generic type, or nothing.
+fn llvmDebugArgumentNames(&program firProgram, &type semanticType) String {
+    if type.arguments.len() == 0 return ""
+    var names = "<"
+    var i u64 = 0
+    while i < type.arguments.len() {
+        var argument = semanticTypeArgument(&type, i)
+        if i != 0 { names = names + ", " }
+        names = names + llvmDebugTypeName(&program, &argument)
+        i += 1
+    }
+    names + ">"
+}
+
 // Spells a type the way Foundation source spells it.
 fn llvmDebugTypeName(&program firProgram, &type semanticType) String {
     match type.kind {
         StructValue: {
             if type.declaration >= program.structs.len() return "struct"
             const declaration = cStructAt(&program, type.declaration)
-            "" + declaration.name
+            declaration.name + declaration.argumentNames + llvmDebugArgumentNames(&program, &type)
         }
         EnumValue: {
             if type.declaration >= program.enums.len() return "enum"
             const declaration = cEnumAt(&program, type.declaration)
-            "" + declaration.name
+            declaration.name + declaration.argumentNames + llvmDebugArgumentNames(&program, &type)
         }
         ContractValue: {
             if type.declaration >= program.contracts.len() return "contract"
@@ -447,12 +461,34 @@ fn llvmDebugStructType(&module llvmModuleEmission, &program firProgram, id u64) 
         declaration.fields.restore(field, $selected)
         field += 1
     }
-    llvmDebugNode(&module, node, llvmDebugStructure(declaration.name,
-            declaration.sourceSpan.line, llvmDebugLayout {
+    const name = declaration.name + declaration.argumentNames
+    llvmDebugNode(&module, node, llvmDebugStructure(
+            name, declaration.sourceSpan.line, llvmDebugLayout {
         size = record.size
         alignment = record.alignment
     }, members))
     node
+}
+
+/// The type of the tag of an enum, whose values have the names of the variants.
+fn llvmDebugTag(&declaration firEnum) String {
+    var names = ""
+    var variant u64 = 0
+    while variant < declaration.variants.len() {
+        const selected = match declaration.variants.take(variant) {
+            None: panic("FIR enum variant slot is empty")
+            Some(found): found
+        }
+        if variant != 0 {
+            names = names + ", "
+        }
+        names = names + "!DIEnumerator(name: " + llvmDebugString(selected.name) +
+            ", value: " + format.U64(variant) + ", isUnsigned: true)"
+        declaration.variants.restore(variant, $selected)
+        variant += 1
+    }
+    "!DICompositeType(tag: DW_TAG_enumeration_type, file: !1, baseType: " +
+        llvmDebugBasic("u32", 32, "DW_ATE_unsigned") + ", size: 32, elements: !{" + names + "})"
 }
 
 fn llvmDebugEnumType(&module llvmModuleEmission, &program firProgram, id u64) String {
@@ -462,8 +498,7 @@ fn llvmDebugEnumType(&module llvmModuleEmission, &program firProgram, id u64) St
     llvmDebugCacheNode(&module.debugEnums, id, node)
     var declaration = cEnumAt(&program, id)
     var record = llvmDebugEnumRecord(&program, id)
-    var members = llvmDebugMember("tag", llvmDebugBasic("u32", 32, "DW_ATE_unsigned"),
-        llvmDebugScalar(4), 0)
+    var members = llvmDebugMember("tag", llvmDebugTag(&declaration), llvmDebugScalar(4), 0)
     var variant u64 = 0
     while variant < declaration.variants.len() {
         var selected = match declaration.variants.take(variant) {
@@ -484,7 +519,8 @@ fn llvmDebugEnumType(&module llvmModuleEmission, &program firProgram, id u64) St
         declaration.variants.restore(variant, $selected)
         variant += 1
     }
-    llvmDebugNode(&module, node, llvmDebugStructure(declaration.name, 0, llvmDebugLayout {
+    const name = declaration.name + declaration.argumentNames
+    llvmDebugNode(&module, node, llvmDebugStructure(name, 0, llvmDebugLayout {
         size = record.size
         alignment = record.alignment
     }, members))

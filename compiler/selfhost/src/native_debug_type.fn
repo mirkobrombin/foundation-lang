@@ -167,9 +167,10 @@ fn nativeDebugStruct(
     const file u64 = if line == 0 { 0 } else {
         nativeDebugFile(&debug, &program, declaration.sourceSpan.source, "")
     }
-    if file == 0 { nativeDebugRecord(&output, declaration.name, plan.size) } else {
+    const name = declaration.name + declaration.argumentNames
+    if file == 0 { nativeDebugRecord(&output, name, plan.size) } else {
         nativeEntryStart(&output, .RecordAt)
-        nativeTerminatedText(&output, declaration.name)
+        nativeTerminatedText(&output, name)
         nativeUnsigned(&output, plan.size)
         nativeUnsigned(&output, file - 1)
         nativeUnsigned(&output, line)
@@ -197,6 +198,38 @@ fn nativeDebugStruct(
     true
 }
 
+/// Write the tag of an enum, whose values have the names of the variants.
+fn nativeDebugTag(&output nativeBuffer, &declaration firEnum) void {
+    const names = output.len()
+    nativeEntryStart(&output, .Tag)
+    nativeUnsigned(&output, 4)
+    var i u64 = 0
+    while i < declaration.variants.len() {
+        const variant = declaration.variants.take(i) else { return }
+        nativeEntryStart(&output, .TagName)
+        nativeTerminatedText(&output, variant.name)
+        nativeUnsigned(&output, i)
+        declaration.variants.restore(i, $variant)
+        i += 1
+    }
+    nativeWord(&output, 0, 1)
+    nativeEntryStart(&output, .Member)
+    nativeTerminatedText(&output, "tag")
+    nativeWord(&output, names, 4)
+    nativeUnsigned(&output, 0)
+}
+
+/// Write the variant without a payload of an enum without a tag. The other one is null then.
+fn nativeDebugEmpty(&output nativeBuffer, name String) void {
+    const record = output.len()
+    nativeDebugRecord(&output, "<empty>", 0)
+    nativeWord(&output, 0, 1)
+    nativeEntryStart(&output, .Member)
+    nativeTerminatedText(&output, name)
+    nativeWord(&output, record, 4)
+    nativeUnsigned(&output, 0)
+}
+
 fn nativeDebugEnum(
     &debug nativeDebug,
     &output nativeBuffer,
@@ -209,15 +242,15 @@ fn nativeDebugEnum(
     const storage = nativeStorageFor(&machine, &program, &type, 0) else { return false }
     const offset = cU64At(&machine.variantOffsets, id)
     var declaration = cEnumAt(&program, id)
-    nativeDebugRecord(&output, declaration.name, storage.stride)
-    var tag = newSemanticType(.U32)
-    if nativeBareTag(&machine, id) == 0 { nativeDebugMember(&debug, &output, "tag", &tag, 0) }
+    nativeDebugRecord(&output, declaration.name + declaration.argumentNames, storage.stride)
+    const tagged = nativeBareTag(&machine, id) == 0
+    if tagged { nativeDebugTag(&output, &declaration) }
     var i u64 = 0
     while i < declaration.variants.len() {
         const taken = declaration.variants.take(i) else { return false }
         var variant = taken
         match replace variant.payload with .None {
-            None: {}
+            None: { if !tagged { nativeDebugEmpty(&output, variant.name) } }
             Some(found): {
                 var payload = found
                 nativeDebugMember(&debug, &output, variant.name, &payload, offset)

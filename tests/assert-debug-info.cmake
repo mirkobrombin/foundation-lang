@@ -56,8 +56,8 @@ foreach(expected IN ITEMS
         "usize length;"
         "type = struct point {\n    i32 x;\n    i32 y;\n}"
         "= {1, 2, 3}"
-        "= {tag = 1, Circle = 7}"
-        "type = struct shape {\n    u32 tag;\n    i64 Circle;\n}")
+        "= {tag = Circle, Circle = 7}"
+        "type = struct shape {\n    enum {Dot, Circle} tag;\n    i64 Circle;\n}")
     if(NOT gdb_output MATCHES "${expected}")
         message(FATAL_ERROR
             "the debugger does not show ${expected}:\n${gdb_output}${gdb_error}")
