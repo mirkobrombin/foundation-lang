@@ -1017,6 +1017,7 @@ install(FILES
         providers/openssl/README.md
         DESTINATION providers/openssl)
 install(DIRECTORY providers/sdl/ DESTINATION providers/sdl)
+install(DIRECTORY providers/window/ DESTINATION providers/window)
 install(DIRECTORY skills/foundation/ DESTINATION skills/foundation)
 install(DIRECTORY docs/ DESTINATION docs FILES_MATCHING PATTERN "*.md")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mcp-assets/reference.txt"
@@ -1505,6 +1506,24 @@ if(BUILD_TESTING)
         )
         set_tests_properties(providers.sdl.sdk-consumer PROPERTIES
             TIMEOUT 180
+        )
+        add_executable(foundation_window_picture_test providers/window/tests/picture_test.c)
+        target_link_libraries(foundation_window_picture_test PRIVATE SDL3::SDL3)
+        add_test(
+            NAME providers.window.picture
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/ui-window
+                -DCOMPARE=$<TARGET_FILE:foundation_window_picture_test>
+                -DOUTPUT_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/tests/ui-window
+                -DTARGET=${FOUNDATION_SELFHOST_TARGET}
+                -DEXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-window-picture.cmake
+        )
+        set_tests_properties(providers.window.picture PROPERTIES
+            TIMEOUT 180
+            SKIP_REGULAR_EXPRESSION "SKIPPED:"
         )
     endif()
     if(TARGET foundation_wamr_provider)
@@ -8243,6 +8262,14 @@ if(BUILD_TESTING)
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-session.fn
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-session.out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
+        NAME foundation.ui.frame
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-frame.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-frame.out
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
     add_test(

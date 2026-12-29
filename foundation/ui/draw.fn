@@ -1,0 +1,530 @@
+package foundation.ui
+
+import std.array
+import std.format
+
+// How far a side of 18, 15 and 14 degrees leans for each pixel of height.
+fn leanOf(role role) f32 {
+    match role {
+        Switch: 0.3249
+        Slider: 0.2679
+        Option: 0.2493
+        _: 0.0
+    }
+}
+
+struct painter {
+    look Look
+    shapes array.Array<Shape>
+    places array.Array<Place>
+    // The field that receives the text, or 0.
+    writes i32
+}
+
+fn plainBox(where area, color Color) Box {
+    Box {
+        X = where.x
+        Y = where.y
+        Width = where.width
+        Height = where.height
+        Color = color
+        Fold = clear()
+        Sheen = clear()
+    }
+}
+
+methods painter {
+    fn box(&self, box Box) void {
+        if box.Width > 0.0 && box.Height > 0.0 { self.shapes.Push(Shape.Box(box)) }
+    }
+
+    fn place(&self, item node, where area) void {
+        const active = tagOf(item.role) == "button" || tagOf(item.role) == "input"
+        self.places.Push(Place {
+            Element = item.element
+            X = where.x
+            Y = where.y
+            Width = where.width
+            Height = where.height
+            Active = active
+            slides = item.role == .Slider
+            low = item.low
+            high = item.high
+        })
+    }
+
+    // Writes a text in a room, with side at 0 for the left, 1 for the middle and 2 for the right.
+    fn words(
+        &self,
+        value String,
+        style TextStyle,
+        line f32,
+        where area,
+        color Color,
+        side i32,
+        lean f32,
+        measure fn(String, TextStyle) f32
+    ) void {
+        if value == "" return
+        const lines = linesOf(value, where.width, style, measure)
+        const tall = line * countOf(len(lines))
+        var y = where.y + (where.height - tall) / 2.0
+        for one in lines {
+            const width = measure(one, style)
+            const free = where.width - width
+            const x = where.x + free * pixels(side) / 2.0
+            self.shapes.Push(Shape.Words(Words {
+                X = x
+                Y = y
+                Width = width
+                Height = line
+                Text = "" + one
+                Style = style
+                Color = color
+                Lean = lean
+            }))
+            y += line
+        }
+    }
+}
+
+// A part of an area, without some pixels on each side.
+fn inner(where area, left f32, right f32) area {
+    area {
+        x = where.x + left
+        y = where.y
+        width = where.width - left - right
+        height = where.height
+        natural = 0.0
+    }
+}
+
+fn paintAll(
+    &out painter,
+    nodes [node],
+    areas [area],
+    measure fn(String, TextStyle) f32
+) void {
+    const ink = out.look.Text
+    paintNode(&out, nodes, areas, 0, ink, 0, measure)
+    var at usize = 0
+    while at < len(nodes) {
+        if !nodes[at].hidden && nodes[at].role == .Dialog {
+            // Element 0 keeps the presses beside the dialog from what is under it.
+            out.places.Push(Place {
+                Element = 0
+                X = areas[at].x
+                Y = areas[at].y
+                Width = areas[at].width
+                Height = areas[at].height
+                Active = false
+                slides = false
+                low = 0
+                high = 0
+            })
+            out.box(plainBox(areas[at], faded(out.look.Surface, 92)))
+            paintChildren(&out, nodes, areas, at, ink, 0, measure)
+        }
+        if !nodes[at].hidden && nodes[at].role == .Menu {
+            paintMenu(&out, nodes, areas, at, measure)
+        }
+        at += 1
+    }
+}
+
+fn paintChildren(
+    &out painter,
+    nodes [node],
+    areas [area],
+    at usize,
+    ink Color,
+    side i32,
+    measure fn(String, TextStyle) f32
+) void {
+    var child = nodes[at].first
+    while child != missing() {
+        if !floats(nodes[child]) { paintNode(&out, nodes, areas, child, ink, side, measure) }
+        child = nodes[child].next
+    }
+}
+
+fn paintMenu(
+    &out painter,
+    nodes [node],
+    areas [area],
+    at usize,
+    measure fn(String, TextStyle) f32
+) void {
+    const look = out.look
+    out.places.Push(Place {
+        Element = 0
+        X = areas[at].x
+        Y = areas[at].y
+        Width = areas[at].width
+        Height = areas[at].height
+        Active = false
+        slides = false
+        low = 0
+        high = 0
+    })
+    out.box(shaped(areas[at], look.Text, look.Radius, look.Cut))
+    paintChildren(&out, nodes, areas, at, look.Surface, 0, measure)
+}
+
+// A box with the corners of the look or of the tokens.
+fn shaped(where area, color Color, radius i32, cut i32) Box {
+    var box = plainBox(where, color)
+    box.Radius = pixels(radius)
+    box.Round = pixels(radius if cut == 0 else 0)
+    box.Cut = pixels(cut)
+    box
+}
+
+fn cutTab(where area, color Color, look Look, most f32) Box {
+    var box = plainBox(where, color)
+    box.Cut = smaller(pixels(look.Cut), most)
+    box.Radius = pixels(look.Radius if look.Cut == 0 else 0)
+    box.Round = box.Radius
+    box
+}
+
+fn paintNode(
+    &out painter,
+    nodes [node],
+    areas [area],
+    at usize,
+    ink Color,
+    side i32,
+    measure fn(String, TextStyle) f32
+) void {
+    const look = out.look
+    const where = areas[at]
+    const style = styleFor(nodes[at], side == 3 || side == 4)
+    const line = lineHeight(nodes[at], style)
+    const pad = sideOf(nodes[at])
+    out.place(nodes[at], where)
+    match nodes[at].role {
+        Card: { paintCard(&out, nodes[at], where) }
+        Button: { paintButton(&out, nodes[at], where, measure) }
+        Switch: { paintSwitch(&out, nodes[at], where) }
+        Check: {
+            paintCheck(&out, nodes[at], where)
+            const room = inner(where, 38.4, 0.0)
+            out.words(nodes[at].text, style, line, room, ink, 0, 0.0, measure)
+        }
+        Slider: { paintSlider(&out, nodes[at], where) }
+        Progress: {
+            out.box(plainBox(where, look.Line))
+            var done = where
+            done.width = where.width * pixels(nodes[at].share) / 100.0
+            out.box(plainBox(done, look.Accent))
+        }
+        Option: {
+            const paint = nodes[at].paint
+            var box = plainBox(where, colorIf(nodes[at].on, paint.Fill, faded(look.Line, 50)))
+            if look.Slant { box.Lean = leanOf(.Option) }
+            out.box(box)
+            const color = colorIf(nodes[at].on, paint.Ink, look.Text)
+            const room = inner(where, pad, pad)
+            out.words(nodes[at].text, style, line, room, color, 1, box.Lean, measure)
+        }
+        TabRow: {
+            var under = where
+            under.y = where.y + where.height - 3.0
+            under.height = 3.0
+            out.box(plainBox(under, look.Accent))
+        }
+        Tab: {
+            if nodes[at].on { out.box(cutTab(where, look.Accent, look, 16.0)) }
+            const color = colorIf(nodes[at].on, look.OnAccent, ink)
+            out.words(nodes[at].text, style, line, inner(where, pad, pad), color, 1, 0.0, measure)
+        }
+        Field: { paintField(&out, nodes[at], where, measure) }
+        Message: {
+            if nodes[at].on {
+                out.box(shaped(where, look.Text, look.Radius, look.Cut))
+                const room = inner(where, 16.0, 25.6)
+                out.words(nodes[at].text, style, line, room, look.Surface, 0, 0.0, measure)
+            }
+        }
+        Head: { paintUnder(&out, where) }
+        Cell: {
+            paintUnder(&out, where)
+            const room = inner(where, pad, pad)
+            out.words(nodes[at].text, style, line, room, ink, 2 if side == 4 else 0, 0.0, measure)
+        }
+        Link: {
+            if nodes[at].on {
+                var under = where
+                under.y = where.y + where.height - 4.0
+                under.height = 4.0
+                out.box(plainBox(under, look.Accent))
+            }
+            out.words(nodes[at].text, style, line, inner(where, pad, pad), ink, 1, 0.0, measure)
+        }
+        Bar: {
+            var pillar = where
+            pillar.height = (where.height - 27.2) * pixels(nodes[at].share) / 100.0
+            pillar.y = where.y + where.height - 27.2 - pillar.height
+            out.box(cutTab(pillar, colorIf(nodes[at].on, look.Accent, look.Line), look, 16.0))
+            var foot = where
+            foot.y = where.y + where.height - 22.4
+            foot.height = 22.4
+            out.words(nodes[at].text, style, line, foot, ink, 1, 0.0, measure)
+        }
+        Day: {
+            if nodes[at].on { out.box(cutTab(where, look.Accent, look, 12.8)) }
+            const color = colorIf(nodes[at].on, look.OnAccent, ink)
+            out.words(nodes[at].text, style, line, where, color, 1, 0.0, measure)
+        }
+        DayName: { out.words(nodes[at].text, style, line, where, ink, 1, 0.0, measure) }
+        _: { out.words(nodes[at].text, style, line, inner(where, pad, pad), ink, 0, 0.0, measure) }
+    }
+    if nodes[at].role == .TableRow {
+        paintCells(&out, nodes, areas, at, ink, measure)
+        return
+    }
+    const color = if nodes[at].role == .Card { nodes[at].paint.Ink } else { ink }
+    paintChildren(&out, nodes, areas, at, color, side, measure)
+}
+
+// The first column of a table is on the left, and the others on the right.
+fn paintCells(
+    &out painter,
+    nodes [node],
+    areas [area],
+    at usize,
+    ink Color,
+    measure fn(String, TextStyle) f32
+) void {
+    var child = nodes[at].first
+    var side i32 = 3
+    while child != missing() {
+        paintNode(&out, nodes, areas, child, ink, side, measure)
+        side = 4
+        child = nodes[child].next
+    }
+}
+
+fn paintUnder(&out painter, where area) void {
+    var under = where
+    under.y = where.y + where.height - 1.0
+    under.height = 1.0
+    const line = out.look.Line
+    out.box(plainBox(under, line))
+}
+
+fn paintCard(&out painter, item node, where area) void {
+    var box = shaped(where, item.paint.Fill, item.paint.Radius, item.paint.Cut)
+    if item.paint.Cut > 0 { box.Fold = mixColor(item.paint.Fill, out.look.Accent, 55) }
+    out.box(box)
+}
+
+fn paintButton(
+    &out painter,
+    item node,
+    where area,
+    measure fn(String, TextStyle) f32
+) void {
+    const paint = item.paint
+    if paint.Deep > 0 {
+        paintSides(&out, paint, where)
+        out.box(plainBox(where, paint.Fill))
+    } else {
+        out.box(shaped(where, paint.Edge, paint.Radius, paint.Cut))
+        var face = inner(where, 1.5, 1.5)
+        face.y = where.y + 1.5
+        face.height = where.height - 3.0
+        var box = shaped(face, paint.Fill, paint.Radius, paint.Cut)
+        if paint.Cut > 0 { box.Fold = mixColor(paint.Fill, paint.Ink, 26) }
+        box.Sheen = faded(paint.Ink, 9)
+        out.box(box)
+    }
+    const style = styleFor(item, false)
+    const pad = pixels(paint.Pad)
+    const room = inner(where, pad, pad)
+    out.words(item.text, style, lineHeight(item, style), room, paint.Ink, 1, 0.0, measure)
+}
+
+// The upper side and the right side of a button that looks like a block.
+fn paintSides(&out painter, paint Paint, where area) void {
+    const deep = pixels(paint.Deep)
+    const right = where.x + where.width
+    const bottom = where.y + where.height
+    out.shapes.Push(Shape.Quad(Quad {
+        X1 = where.x
+        Y1 = where.y
+        X2 = where.x + deep
+        Y2 = where.y - deep
+        X3 = right + deep
+        Y3 = where.y - deep
+        X4 = right
+        Y4 = where.y
+        Color = mixColor(paint.Fill, Rgb(0xFFFFFF), 45)
+    }))
+    out.shapes.Push(Shape.Quad(Quad {
+        X1 = right
+        Y1 = where.y
+        X2 = right + deep
+        Y2 = where.y - deep
+        X3 = right + deep
+        Y3 = bottom - deep
+        X4 = right
+        Y4 = bottom
+        Color = mixColor(paint.Fill, Rgb(0x000000), 45)
+    }))
+}
+
+fn paintSwitch(&out painter, item node, where area) void {
+    const look = out.look
+    var track = plainBox(where, item.paint.Fill if item.on else look.Line)
+    if look.Slant { track.Lean = leanOf(.Switch) } else {
+        track.Radius = 16.0
+        track.Round = 16.0
+    }
+    out.box(track)
+    var knob = track
+    knob.X = where.x + (31.2 if item.on else 4.0)
+    // The knob leans around the middle of the track, as the track does.
+    knob.Y = where.y + 4.0
+    knob.Width = 27.2
+    knob.Height = where.height - 8.0
+    knob.Color = item.paint.Ink if item.on else look.Text
+    if !look.Slant {
+        knob.Radius = 12.0
+        knob.Round = 12.0
+    }
+    out.box(knob)
+}
+
+fn paintCheck(&out painter, item node, where area) void {
+    const look = out.look
+    var mark = where
+    mark.width = 25.6
+    mark.height = 25.6
+    mark.y = where.y + (where.height - 25.6) / 2.0
+    var box = plainBox(mark, item.paint.Fill if item.on else look.Line)
+    box.Cut = smaller(pixels(item.paint.Cut), 8.8)
+    if item.paint.Cut == 0 {
+        box.Radius = smaller(pixels(item.paint.Radius), 8.0)
+        box.Round = box.Radius
+    }
+    out.box(box)
+    if item.on {
+        out.shapes.Push(Shape.Quad(tick(
+            mark,
+            0.20,
+            0.52,
+            0.32,
+            0.40,
+            0.44,
+            0.54,
+            0.45,
+            0.78,
+            item.paint.Ink
+        )))
+        out.shapes.Push(Shape.Quad(tick(
+            mark,
+            0.44,
+            0.54,
+            0.70,
+            0.22,
+            0.82,
+            0.33,
+            0.45,
+            0.78,
+            item.paint.Ink
+        )))
+    }
+}
+
+fn tick(
+    where area,
+    x1 f32,
+    y1 f32,
+    x2 f32,
+    y2 f32,
+    x3 f32,
+    y3 f32,
+    x4 f32,
+    y4 f32,
+    color Color
+) Quad {
+    Quad {
+        X1 = where.x + where.width * x1
+        Y1 = where.y + where.height * y1
+        X2 = where.x + where.width * x2
+        Y2 = where.y + where.height * y2
+        X3 = where.x + where.width * x3
+        Y3 = where.y + where.height * y3
+        X4 = where.x + where.width * x4
+        Y4 = where.y + where.height * y4
+        Color = color
+    }
+}
+
+fn paintSlider(&out painter, item node, where area) void {
+    const look = out.look
+    var track = where
+    track.y = where.y + 17.0
+    track.height = 10.0
+    out.box(plainBox(track, look.Line))
+    const share = pixels(item.share) / 100.0
+    track.width = where.width * share
+    out.box(plainBox(track, item.paint.Fill))
+    var thumb = where
+    thumb.x = where.x + (where.width - 18.4) * share
+    thumb.y = where.y + 5.2
+    thumb.width = 18.4
+    thumb.height = 33.6
+    var box = plainBox(thumb, look.Text)
+    if look.Slant { box.Lean = leanOf(.Slider) } else {
+        box.Radius = 9.2
+        box.Round = 9.2
+    }
+    out.box(box)
+}
+
+fn paintField(
+    &out painter,
+    item node,
+    where area,
+    measure fn(String, TextStyle) f32
+) void {
+    const look = out.look
+    out.box(plainBox(where, mixColor(look.Surface, look.Line, 28)))
+    var under = where
+    under.y = where.y + where.height - 3.0
+    under.height = 3.0
+    out.box(plainBox(under, colorIf(item.wrong, Rgb(0xC62828), look.Text)))
+    const empty = item.value == ""
+    const shown = if empty { "" + item.text } else { "" + item.value }
+    const color = colorIf(empty, mixColor(look.Surface, look.Text, 68), look.Text)
+    const style = styleFor(item, false)
+    var room = inner(where, 14.4, 14.4)
+    room.height = where.height - 3.0
+    const written = textWidth(item.value, style, measure)
+    // The end of a long text is in sight while somebody writes.
+    const writes = item.element == out.writes
+    const shift = sizeIf(writes, larger(0.0, written + 2.0 - room.width), 0.0)
+    if writes {
+        var caret = room
+        caret.x = room.x + written - shift
+        caret.y = room.y + 10.0
+        caret.width = 2.0
+        caret.height = room.height - 20.0
+        out.box(plainBox(caret, look.Accent))
+    }
+    // A field has one line, so its text can be wider than it.
+    out.shapes.Push(Shape.Words(Words {
+        X = room.x
+        Y = room.y + (room.height - lineHeight(item, style)) / 2.0
+        Width = room.width
+        Height = lineHeight(item, style)
+        Text = shown
+        Style = style
+        Color = color
+        Shift = shift
+        Clip = true
+    }))
+}

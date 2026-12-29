@@ -10,6 +10,7 @@ struct Screen {
     // Whether the system asks for dark colors.
     Dark bool
     shown array.Array<node>
+    shownLook Look
     nodes array.Array<node>
     levels array.Array<level>
     event event
@@ -65,11 +66,14 @@ struct node {
     // What a screen reader says in place of the text.
     name String
     value String
-    style String
+    paint Paint
+    // How much is done, or how far a slider is, from 0 to 100.
+    share i32
     effect String
     on bool
     hidden bool
     wrong bool
+    // The ends of a slider. For a grid, its columns, and for a day, its place in the week.
     low i32
     high i32
     parent usize
@@ -123,7 +127,8 @@ fn newNode(role role) node {
         text = ""
         name = ""
         value = ""
-        style = ""
+        paint = noPaint()
+        share = 0
         effect = ""
         on = false
         hidden = false
@@ -146,6 +151,7 @@ fn newScreen(dark bool) Screen {
         Look = if dark { DarkLook() } else { LightLook() }
         Dark = dark
         shown = array.New<node>()
+        shownLook = if dark { DarkLook() } else { LightLook() }
         nodes = array.New<node>()
         levels = array.New<level>()
         event = noEvent()
@@ -205,9 +211,8 @@ methods Screen {
 
     fn finish(&self) void {
         if len(self.levels) != 1 { panic("a program left a container open") }
-        // The style sheet has the look of Foundation, light and dark, so the page needs only another.
         const usual = if self.Dark { DarkLook() } else { LightLook() }
-        if !sameLook(self.Look, usual) { self.nodes[0].style = self.Look.Css() }
+        self.nodes[0].on = sameLook(self.Look, usual)
     }
 
     // Adds a component to the open container.

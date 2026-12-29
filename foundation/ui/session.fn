@@ -3,6 +3,7 @@ package foundation.ui
 import foundation.browser
 import std.array
 import std.format
+import std.math
 import std.text
 
 // A program that draws itself, with its values. It works without a screen, for tests and for
@@ -10,6 +11,7 @@ import std.text
 struct Session<S> {
     State S
     screen Screen
+    hand hand
     draw fn(&S, &Screen) void
 
     // Presses the component with this label or name, as a click does. Returns false when there is
@@ -60,9 +62,44 @@ struct Session<S> {
     // What the program shows, as HTML.
     fn Html(self) String {
         var out = text.NewBuilder()
-        writeHtml(self.screen.shown, 0, &out)
+        writeHtml(self.screen.shown, self.screen.shownLook, 0, &out)
         const html = out.Finish() else { return "" }
         html
+    }
+
+    // Puts the components in a window of this size. The measure function gives the width of a text.
+    fn Arrange(self, width f32, height f32, measure fn(String, TextStyle) f32) Frame {
+        var areas = array.New<area>()
+        for item in self.screen.shown {
+            discard item
+            areas.Push(newArea())
+        }
+        var top f32 = 0.0
+        top -= self.hand.down
+        const content = place(self.screen.shown, &areas, 0, 0.0, top, width, measure)
+        placeOver(self.screen.shown, &areas, width, height, measure)
+        var out = painter {
+            look = self.screen.shownLook
+            shapes = array.New<Shape>()
+            places = array.New<Place>()
+            writes = self.hand.writes
+        }
+        paintAll(&out, self.screen.shown, areas, measure)
+        const shapes = replace out.shapes with array.New<Shape>()
+        const places = replace out.places with array.New<Place>()
+        Frame { Width = width Height = height Content = content Shapes = shapes Places = places }
+    }
+
+    // Presses what is at a point of a frame, as a click does. A slider goes to that point. Returns
+    // false when nothing there can be used.
+    fn Click(&self, frame Frame, x f32, y f32) bool {
+        const at = frame.placeAt(x, y) else { return false }
+        const element = frame.Places[at].Element
+        if frame.Places[at].slides {
+            const value = slideTo(frame.Places[at], x)
+            discard self.update(event { kind = .Input element = element value = format.I32(value) })
+        } else { discard self.update(event { kind = .Press element = element value = "" }) }
+        true
     }
 
     fn find(self, label String) Option<i32> {
@@ -74,7 +111,8 @@ struct Session<S> {
             const inside = parent != missing() && parent == hidden
             if self.screen.shown[at].hidden { hidden = at }
             if !inside && !self.screen.shown[at].hidden {
-                if self.screen.shown[at].name == label && tagOf(self.screen.shown[at].role) != "section" {
+                const section = tagOf(self.screen.shown[at].role) == "section"
+                if !section && self.screen.shown[at].name == label {
                     return .Some(self.screen.shown[at].element)
                 }
                 if self.screen.shown[at].text == label {
@@ -111,8 +149,15 @@ struct Session<S> {
             self.screen.event = noEvent()
         }
         self.pass()
-        const changes = differences(self.screen.shown, self.screen.nodes)
+        const changes = differences(
+            self.screen.shown,
+            self.screen.shownLook,
+            self.screen.nodes,
+            self.screen.Look
+        )
+        self.screen.shownLook = self.screen.Look
         self.screen.shown = replace self.screen.nodes with array.New<node>()
+        self.startClocks()
         changes
     }
 }
@@ -124,7 +169,7 @@ fn idle<S>(&state S, &screen Screen) void {
 
 // Starts a program without a screen.
 fn NewSession<S>($state S, dark bool, $draw fn(&S, &Screen) void) Session<S> {
-    var session = Session<S> { State = state screen = newScreen(dark) draw = draw }
+    var session = Session<S> { State = state screen = newScreen(dark) hand = newHand() draw = draw }
     discard session.update(noEvent())
     session
 }
@@ -133,11 +178,11 @@ fn NewSession<S>($state S, dark bool, $draw fn(&S, &Screen) void) Session<S> {
 // again after every click, key and change, and only what is different reaches the page.
 fn Mount<S>(selector String, $state S, $draw fn(&S, &Screen) void) void {
     const dark = browser.MediaMatches("(prefers-color-scheme: dark)")
-    var session = Session<S> { State = state screen = newScreen(dark) draw = draw }
+    var session = Session<S> { State = state screen = newScreen(dark) hand = newHand() draw = draw }
     const page = browser.PageOpen(selector)
     show(page, session.update(noEvent()))
     startTimers(page, &session.screen)
-    browser.PageListen(page, fn(element i32, kind String, value String) void capture(page, var $session) {
+    const answer = fn(element i32, kind String, value String) void capture(page, var $session) {
         const what = eventOf(element, kind, value)
         if kind == "dark" {
             session.screen.Dark = value == "true"
@@ -145,11 +190,22 @@ fn Mount<S>(selector String, $state S, $draw fn(&S, &Screen) void) void {
         }
         show(page, session.update($what))
         startTimers(page, &session.screen)
-    })
+    }
+    browser.PageListen(page, $answer)
 }
 
-// Draws every mounted program again, after something that they share has changed. It is safe to call
-// it from a program that is drawing.
+// The value of a slider when its thumb is at a point.
+fn slideTo(place Place, x f32) i32 {
+    const room = place.Width - 18.4
+    const from = x - place.X - 9.2
+    const share = smaller(1.0, larger(0.0, from / room))
+    const wanted = math.Round(f64.From(share * pixels(place.high - place.low)))
+    const steps = i32.From(wanted) else { 0 }
+    place.low + steps
+}
+
+// Draws every mounted program again, after something that they share has changed. A program can
+// call it while it draws.
 fn Redraw() void {
     browser.PageRedraw()
 }

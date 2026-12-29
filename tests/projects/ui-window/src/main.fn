@@ -1,0 +1,87 @@
+package ui.window.example
+
+import foundation.ui
+import foundation.ui.window
+import std.format
+
+struct Order {
+    many i32
+    wrapped bool
+    paid bool
+    name String
+    volume i32
+    period usize
+    page usize
+    open bool
+    day i32
+    bar usize
+}
+
+fn draw(&order Order, &screen ui.Screen) void {
+    screen.Grid(2)
+    screen.Card("Your order")
+    screen.Title("Your order")
+    if screen.Button("Add one") { order.many += 1 }
+    discard screen.Switch("Gift wrap", &order.wrapped)
+    discard screen.Check("Paid", &order.paid)
+    discard screen.Slider("Volume", &order.volume, 0, 100)
+    discard screen.Choice("Period", ["Day", "Week"], &order.period)
+    discard screen.Field("Name", "Your name", &order.name)
+    screen.Status("Hello " + order.name)
+    screen.Progress("Packed", order.many * 10)
+    screen.End()
+    screen.Column()
+    discard screen.Tabs("Pages", ["One", "Two"], &order.page)
+    screen.Text("A text that is long enough to go on a second line in half of the window")
+    discard screen.Add(ui.Button {
+        Label = "Buy for $" + format.I32(order.many * 12)
+        Tokens = ui.ButtonTokens {
+            Fill = .Own(ui.Rgb(0xCF420B))
+            Radius = .Some(32)
+            Cut = .Some(0)
+        }
+    })
+    discard screen.Bars("Sales", ["M", "T"], [3, 6], &order.bar)
+    discard screen.Calendar("May", ["M", "T", "W", "T", "F", "S", "S"], 4, 31, &order.day)
+    discard screen.Menu("Sort", ["by name", "by date"], &order.open)
+    screen.End()
+    screen.End()
+    screen.End()
+}
+
+fn order() Order {
+    Order {
+        many = 1
+        wrapped = true
+        paid = true
+        name = "Ada"
+        volume = 60
+        period = 1
+        page = 0
+        open = true
+        day = 14
+        bar = 0
+    }
+}
+
+// Shows the window, or writes its picture to the file of the first argument.
+fn main(args [String]) i32 {
+    if len(args) == 0 {
+        match window.Run<Order>("Your order", 720, 760, $order(), draw) {
+            Ok(last): { print("ordered " + format.I32(last.State.many)) }
+            Err(error): {
+                print(error.Words)
+                return 1
+            }
+        }
+        return 0
+    }
+    const session = ui.NewSession<Order>(order(), false, draw)
+    match window.Picture<Order>(session, 720, 760, 1, args[0]) {
+        Ok: { return 0 }
+        Err(error): {
+            print(error.Words)
+            return 77
+        }
+    }
+}

@@ -1,0 +1,105 @@
+package main
+
+import foundation.ui
+import std.format
+import std.text
+
+struct App {
+    bought i32
+    gift bool
+    volume i32
+    name String
+    open bool
+    asked bool
+    saved bool
+    gone bool
+}
+
+fn draw(&app App, &screen ui.Screen) void {
+    if screen.Elapsed("saved") { app.saved = false }
+    screen.Card("Your order")
+    if screen.Button("Buy") {
+        app.bought += 1
+        app.saved = true
+        screen.Start("saved", 500)
+    }
+    discard screen.Switch("Gift wrap", &app.gift)
+    discard screen.Slider("Volume", &app.volume, 0, 100)
+    discard screen.Field("Name", "Your name", &app.name)
+    screen.Status("Hello " + app.name)
+    screen.End()
+    if app.saved { screen.Text("Saved") }
+}
+
+fn measure(value String, style ui.TextStyle) f32 {
+    const count = i32.From(text.ByteLen(value)) else { 0 }
+    const letters = f32.From(count) else { 0.0 }
+    letters * style.Size * 0.5
+}
+
+fn number(value f32) String {
+    format.Fixed(f64.From(value), 1)
+}
+
+fn describe(shape ui.Shape) String {
+    match shape {
+        Box(box): "box " + number(box.X) + " " + number(box.Y) + " " + number(box.Width) + " " +
+            number(box.Height) + " " + format.U8(box.Color.Red)
+        Quad(quad): "quad " + number(quad.X1) + " " + number(quad.Y1)
+        Words(words): "words " + number(words.X) + " " + number(words.Y) + " " + words.Text
+    }
+}
+
+fn main() i32 {
+    const app = App {
+        bought = 0
+        gift = false
+        volume = 60
+        name = ""
+        open = false
+        asked = false
+        saved = false
+        gone = false
+    }
+    var session = ui.NewSession<App>($app, false, draw)
+    const frame = session.Arrange(400.0, 200.0, measure)
+    print("content " + number(frame.Content))
+    for place in frame.Places {
+        print(format.I32(place.Element) + " " + number(place.X) + " " + number(place.Y) + " " +
+            number(place.Width) + " " + number(place.Height))
+    }
+    for shape in frame.Shapes { print(describe(shape)) }
+    // A press that ends somewhere else does nothing.
+    session.PointerDown(frame, 50.0, 50.0)
+    print(format.Bool(session.PointerUp(frame, 50.0, 170.0)))
+    session.PointerDown(frame, 50.0, 50.0)
+    print(format.Bool(session.PointerUp(frame, 60.0, 52.0)))
+    print("bought " + format.I32(session.State.bought) + " " + format.Bool(session.Shows("Saved")))
+    print("pause " + format.I32(session.Pause()))
+    print(format.Bool(session.Advance(300)) + " " + format.Bool(session.Shows("Saved")))
+    print(format.Bool(session.Advance(300)) + " " + format.Bool(session.Shows("Saved")))
+    print("pause " + format.I32(session.Pause()))
+    session.Scroll(frame, 40.0)
+    const lower = session.Arrange(400.0, 200.0, measure)
+    print("first " + number(lower.Places[1].Y))
+    session.Scroll(frame, 4000.0)
+    const last = session.Arrange(400.0, 200.0, measure)
+    print("last " + number(last.Places[1].Y))
+    const slider = last.Places[6]
+    session.PointerDown(last, slider.X + 9.2, slider.Y + 10.0)
+    print("volume " + format.I32(session.State.volume))
+    print(format.Bool(session.PointerMove(last, slider.X + slider.Width / 2.0)))
+    print("volume " + format.I32(session.State.volume))
+    discard session.PointerUp(last, 0.0, 0.0)
+    print(format.Bool(session.PointerMove(last, slider.X)))
+    print(format.Bool(session.Write("a")))
+    const field = last.Places[7]
+    session.PointerDown(last, field.X + 20.0, field.Y + 10.0)
+    discard session.PointerUp(last, field.X + 20.0, field.Y + 10.0)
+    discard session.Write("Zoé")
+    print(session.State.name)
+    discard session.Erase()
+    print(session.State.name)
+    print(format.Bool(session.Shows("Hello Zo")))
+    0
+}

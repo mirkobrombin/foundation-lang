@@ -1,0 +1,204 @@
+package foundation.ui
+
+import std.array
+import std.format
+import std.text
+
+// A timer that a program asked for with Start.
+struct clock {
+    key String
+    left i32
+}
+
+// What the pointer and the keyboard of a window are doing.
+struct hand {
+    // The component that is pressed now, or 0.
+    pressed i32
+    // How long it has been pressed, in milliseconds.
+    pressedFor i32
+    // The field that receives the text, or 0.
+    writes i32
+    // How far down the content is, in pixels.
+    down f32
+    clocks array.Array<clock>
+}
+
+fn newHand() hand {
+    hand { pressed = 0 pressedFor = 0 writes = 0 down = 0.0 clocks = array.New<clock>() }
+}
+
+// How long a button with the hold effect has to be pressed.
+fn holdTime() i32 {
+    1000
+}
+
+methods Session<S> {
+    // The pointer goes down at a point of a frame. A slider follows it from now on, and a field
+    // receives the text.
+    fn PointerDown(&self, frame Frame, x f32, y f32) void {
+        self.hand.pressed = 0
+        self.hand.pressedFor = 0
+        self.hand.writes = 0
+        const at = frame.placeAt(x, y) else { return }
+        const element = frame.Places[at].Element
+        self.hand.pressed = element
+        if frame.Places[at].slides { self.slide(frame, x) }
+        for item in self.screen.shown {
+            if item.element == element && item.role == .Field { self.hand.writes = element }
+        }
+    }
+
+    // The pointer moves. Returns true when something follows it.
+    fn PointerMove(&self, frame Frame, x f32) bool {
+        if self.hand.pressed == 0 return false
+        self.slide(frame, x)
+    }
+
+    // The pointer goes up. A component acts when the pointer went down on it too.
+    fn PointerUp(&self, frame Frame, x f32, y f32) bool {
+        const element = replace self.hand.pressed with 0
+        const at = frame.placeAt(x, y) else { return false }
+        if element == 0 || frame.Places[at].Element != element return false
+        if frame.Places[at].slides || self.holds(element) return false
+        discard self.update(event { kind = .Press element = element value = "" })
+        true
+    }
+
+    // Moves the content of a window up by some pixels.
+    fn Scroll(&self, frame Frame, pixels f32) void {
+        const most = larger(0.0, frame.Content - frame.Height)
+        self.hand.down = larger(0.0, smaller(most, self.hand.down + pixels))
+    }
+
+    // Adds a text to the field that was pressed. Returns false when there is none.
+    fn Write(&self, words String) bool {
+        const now = self.written() else { return false }
+        const element = self.hand.writes
+        discard self.update(event { kind = .Input element = element value = now + words })
+        true
+    }
+
+    // Removes the last letter of the field that was pressed.
+    fn Erase(&self) bool {
+        const now = self.written() else { return false }
+        const size = text.ByteLen(now)
+        if size == 0 return false
+        var end = size - 1
+        // A letter can have more bytes, and all but its first one start with the bits 10.
+        while end > 0 && (byteOf(now, end) & 192) == 128 { end -= 1 }
+        const kept = text.Slice(now, 0, end) else { "" }
+        const element = self.hand.writes
+        discard self.update(event { kind = .Input element = element value = kept })
+        true
+    }
+
+    // Lets time pass: timers come to their end, and a button with the hold effect acts when it was
+    // pressed long enough. Returns true when something happened.
+    fn Advance(&self, milliseconds i32) bool {
+        var happened = false
+        if self.hand.pressed != 0 && self.holds(self.hand.pressed) {
+            self.hand.pressedFor += milliseconds
+            if self.hand.pressedFor >= holdTime() {
+                const element = replace self.hand.pressed with 0
+                discard self.update(event { kind = .Press element = element value = "" })
+                happened = true
+            }
+        }
+        var index usize = 0
+        while index < len(self.hand.clocks) {
+            self.hand.clocks[index].left -= milliseconds
+            index += 1
+        }
+        const key = self.ended() else { return happened }
+        self.Elapse(key)
+        true
+    }
+
+    // The milliseconds until Advance has something to do, or -1 when it has nothing to wait for.
+    fn Pause(self) i32 {
+        var least i32 = -1
+        for item in self.hand.clocks {
+            const left = item.left if item.left > 0 else 0
+            if least < 0 || left < least { least = left }
+        }
+        if self.hand.pressed != 0 && self.holds(self.hand.pressed) {
+            const left = holdTime() - self.hand.pressedFor
+            if least < 0 || left < least { least = left }
+        }
+        least
+    }
+
+    // The color behind the program.
+    fn Paper(self) Color {
+        self.screen.shownLook.Surface
+    }
+
+    // Says whether the system asks for dark colors.
+    fn SetDark(&self, dark bool) void {
+        self.screen.Dark = dark
+        self.screen.Look = if dark { DarkLook() } else { LightLook() }
+        discard self.update(noEvent())
+    }
+
+    fn slide(&self, frame Frame, x f32) bool {
+        for place in frame.Places {
+            if place.Element == self.hand.pressed && place.slides {
+                const value = slideTo(place, x)
+                discard self.update(event {
+                    kind = .Input
+                    element = place.Element
+                    value = format.I32(value)
+                })
+                return true
+            }
+        }
+        false
+    }
+
+    fn holds(self, element i32) bool {
+        for item in self.screen.shown {
+            if item.element == element return item.effect == "hold"
+        }
+        false
+    }
+
+    fn written(self) Option<String> {
+        if self.hand.writes == 0 return .None
+        for item in self.screen.shown {
+            if item.element == self.hand.writes && item.role == .Field return .Some("" + item.value)
+        }
+        .None
+    }
+
+    // Takes a timer that has come to its end.
+    fn ended(&self) Option<String> {
+        var kept = array.New<clock>()
+        var found Option<String> = .None
+        for item in self.hand.clocks {
+            if item.left <= 0 && found.IsNone() { found = .Some("" + item.key) } else {
+                kept.Push(clock { key = "" + item.key left = item.left })
+            }
+        }
+        self.hand.clocks = kept
+        found
+    }
+
+    // Starts the timers of the last drawing. One that runs already starts again.
+    fn startClocks(&self) void {
+        var fresh = array.New<clock>()
+        for item in self.screen.timers {
+            fresh.Push(clock { key = "" + item.key left = item.milliseconds })
+        }
+        for item in self.hand.clocks {
+            var again = false
+            for one in self.screen.timers { if one.key == item.key { again = true } }
+            if !again { fresh.Push(clock { key = "" + item.key left = item.left }) }
+        }
+        self.hand.clocks = fresh
+    }
+}
+
+fn byteOf(value String, at u64) u64 {
+    const found = text.ByteAt(value, at) else { 0 }
+    found
+}

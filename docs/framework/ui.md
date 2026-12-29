@@ -50,8 +50,8 @@ fn main() i32 {
 ## Components
 
 A program can also describe its components once and let the package keep them. This part of
-`foundation.ui` needs no provider. It makes web pages today; native windows still use `Window`,
-described below.
+`foundation.ui` makes web pages without a provider, and native windows with
+`foundation.ui.window`. The calls of `Window`, described below, keep working beside it.
 
 A program is a struct with its values and a function that draws them. A component that can be used
 returns `true` in the drawing after somebody used it.
@@ -116,6 +116,57 @@ the program asked for with `Start`.
 A drawing after an event runs twice: once so that the program can answer the event, and once to
 show the answer. Change only the values of the program in the drawing function, or do other work
 inside the `if` of the component that asks for it.
+
+### Components in a window
+
+The package `foundation.ui.window` shows the same program in a native window. It uses SDL 3.4 or
+newer and its GPU interface: Vulkan on Linux and Windows, and Metal on macOS.
+
+```text
+dependency foundation.ui.window 1.0.0 sdk providers/window
+```
+
+```foundation
+import foundation.ui
+import foundation.ui.window
+
+fn main() i32 {
+    match window.Run<Order>("Your order", 720, 640, $newOrder(), draw) {
+        Ok(last): { return last.State.many }
+        Err(error): {
+            print(error.Words)
+            return 1
+        }
+    }
+}
+```
+
+`Run` returns when somebody closes the window, with the last values of the program. The window has
+the light or the dark look of the system and changes with it. Content that is taller than the
+window moves with the wheel.
+
+`Picture` writes what a program shows to a PNG file. It opens no window and works on a computer
+with no screen, so a test can compare the picture with one that it keeps.
+
+A window shows Latin letters with the Inter font, and code with DejaVu Sans Mono. The keyboard
+writes at the end of a field. Moving between components with the keyboard, selecting text, the
+`.Light` effect and the movement of components are not there yet.
+
+### Your own window
+
+`Session.Arrange` gives the list of shapes that a program shows in a window of some size, from the
+back to the front: boxes, areas with four sides, and lines of text. It needs a function that gives
+the width of a text, and nothing else. A program that draws by itself, as a game does, can put
+these shapes on its own screen.
+
+```foundation
+const frame = session.Arrange(720.0, 640.0, measure)
+for shape in frame.Shapes { paint(shape) }
+```
+
+`PointerDown`, `PointerMove`, `PointerUp`, `Scroll`, `Write`, `Erase` and `PressKey` tell the
+session what somebody does. `Advance` lets time pass, and `Pause` says how long nothing will
+happen.
 
 ## Windows and frames
 

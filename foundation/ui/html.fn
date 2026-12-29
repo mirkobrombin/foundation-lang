@@ -140,12 +140,12 @@ fn addFilled(&list array.Array<mark>, name String, value String) void {
 
 // The attributes of a component. Two components with the same role always have the same names in
 // the same order.
-fn attributesOf(item node) array.Array<mark> {
+fn attributesOf(item node, look Look) array.Array<mark> {
     var list = array.New<mark>()
     const name = if item.role == .Row && item.on { "ui-row ui-line" } else { classOf(item.role) }
     add(&list, "class", name)
     addFilled(&list, "data-key", item.key)
-    addFilled(&list, "style", item.style)
+    addFilled(&list, "style", styleOf(item, look))
     addFilled(&list, "role", ariaRole(item.role))
     addFilled(&list, "aria-label", item.name)
     if tagOf(item.role) == "button" {
@@ -207,10 +207,10 @@ fn escaped(value String) String {
     text.Replace(close, "\"", "&quot;")
 }
 
-fn writeHtml(nodes [node], at usize, &out text.Builder) void {
+fn writeHtml(nodes [node], look Look, at usize, &out text.Builder) void {
     const tag = tagOf(nodes[at].role)
     discard out.Write("<" + tag)
-    const attributes = attributesOf(nodes[at])
+    const attributes = attributesOf(nodes[at], look)
     for item in attributes {
         if item.there { discard out.Write(" " + item.name + "=\"" + escaped(item.value) + "\"") }
     }
@@ -219,7 +219,7 @@ fn writeHtml(nodes [node], at usize, &out text.Builder) void {
     discard out.Write(escaped(textOf(nodes[at])))
     var child = nodes[at].first
     while child != missing() {
-        writeHtml(nodes, child, &out)
+        writeHtml(nodes, look, child, &out)
         child = nodes[child].next
     }
     discard out.Write("</" + tag + ">")
@@ -235,7 +235,7 @@ fn setAttribute(&changes array.Array<change>, element i32, item mark) void {
 }
 
 // What turns the components that are on the screen into the new ones.
-fn differences(shown [node], nodes [node]) array.Array<change> {
+fn differences(shown [node], shownLook Look, nodes [node], look Look) array.Array<change> {
     var changes = array.New<change>()
     var at usize = 1
     while at < len(shown) {
@@ -245,11 +245,13 @@ fn differences(shown [node], nodes [node]) array.Array<change> {
         at += 1
     }
     at = 0
+    const same = sameLook(shownLook, look)
     while at < len(nodes) {
         const was = nodes[at].was
         const element = nodes[at].element
-        const attributes = attributesOf(nodes[at])
+        const kept = was != missing() && same && sameNode(shown[was], nodes[at])
         if was == missing() {
+            const attributes = attributesOf(nodes[at], look)
             if at != 0 {
                 changes.Push(change {
                     kind = .Create
@@ -264,11 +266,13 @@ fn differences(shown [node], nodes [node]) array.Array<change> {
             if words != "" {
                 changes.Push(change { kind = .Text element = element value = words })
             }
-        } else {
-            const before = attributesOf(shown[was])
+        } else { if !kept {
+            const attributes = attributesOf(nodes[at], look)
+            const before = attributesOf(shown[was], shownLook)
             var index usize = 0
             while index < len(attributes) {
-                if attributes[index].there != before[index].there || attributes[index].value != before[index].value {
+                const there = attributes[index].there == before[index].there
+                if !there || attributes[index].value != before[index].value {
                     setAttribute(&changes, element, attributes[index])
                 }
                 index += 1
@@ -277,7 +281,7 @@ fn differences(shown [node], nodes [node]) array.Array<change> {
             if words != textOf(shown[was]) {
                 changes.Push(change { kind = .Text element = element value = words })
             }
-        }
+        } }
         if at != 0 && moved(shown, nodes, at) {
             const previous = nodes[at].previous
             changes.Push(change {
@@ -290,6 +294,21 @@ fn differences(shown [node], nodes [node]) array.Array<change> {
         at += 1
     }
     changes
+}
+
+// Whether two components of the same kind have the same attributes and text.
+fn sameNode(left node, right node) bool {
+    left.text == right.text && left.value == right.value && left.on == right.on &&
+        left.hidden == right.hidden && left.wrong == right.wrong && left.name == right.name &&
+        left.effect == right.effect && left.key == right.key && left.share == right.share &&
+        left.low == right.low && left.high == right.high && samePaint(left.paint, right.paint)
+}
+
+fn samePaint(left Paint, right Paint) bool {
+    sameColor(left.Fill, right.Fill) && sameColor(left.Ink, right.Ink) &&
+        sameColor(left.Edge, right.Edge) && left.Radius == right.Radius && left.Cut == right.Cut &&
+        left.Pad == right.Pad && left.Height == right.Height && left.Deep == right.Deep &&
+        left.Gap == right.Gap
 }
 
 // Whether a component has another one before it than the last time.

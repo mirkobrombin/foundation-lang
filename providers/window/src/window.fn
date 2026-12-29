@@ -1,0 +1,274 @@
+package foundation.ui.window
+
+import foundation.ui
+
+extern c fn openNative(
+    title String,
+    width i32,
+    height i32,
+    hidden bool,
+    &handle u64
+) i32 as foundation_window_open
+extern c fn closeNative(&handle u64) void as foundation_window_close
+extern c fn failureNative() String as foundation_window_failure
+extern c fn darkNative() bool as foundation_window_dark
+extern c fn clockNative() u64 as foundation_window_clock
+extern c fn sizeNative(handle u64, &width i32, &height i32) void as foundation_window_size
+extern c fn nextNative(
+    handle u64,
+    milliseconds i32,
+    &x f32,
+    &y f32
+) i32 as foundation_window_next
+extern c fn wordsNative(handle u64) String as foundation_window_words
+extern c fn measureNative(
+    text String,
+    size f32,
+    weight i32,
+    mono bool,
+    spacing f32
+) f32 as foundation_window_measure
+extern c fn beginNative(handle u64, scale f32) void as foundation_window_begin
+extern c fn boxNative(
+    handle u64,
+    x f32,
+    y f32,
+    width f32,
+    height f32,
+    radius f32,
+    round f32,
+    cut f32,
+    lean f32,
+    color u32,
+    fold u32,
+    sheen u32
+) void as foundation_window_box
+extern c fn quadNative(
+    handle u64,
+    x1 f32,
+    y1 f32,
+    x2 f32,
+    y2 f32,
+    x3 f32,
+    y3 f32,
+    x4 f32,
+    y4 f32,
+    color u32
+) void as foundation_window_quad
+extern c fn textNative(
+    handle u64,
+    text String,
+    x f32,
+    y f32,
+    width f32,
+    height f32,
+    size f32,
+    weight i32,
+    mono bool,
+    spacing f32,
+    lean f32,
+    shift f32,
+    clip bool,
+    color u32
+) void as foundation_window_text
+extern c fn showNative(handle u64, color u32, last bool) i32 as foundation_window_show
+extern c fn saveNative(
+    handle u64,
+    path String,
+    width i32,
+    height i32,
+    color u32,
+    last bool
+) i32 as foundation_window_save
+
+// Why a window did not open or could not draw, in the words of the system.
+struct Failure {
+    Words String
+}
+
+// Owns the window, and closes it when it goes away.
+struct pane {
+    handle u64
+
+    fn drop(&self) void {
+        closeNative(&self.handle)
+    }
+}
+
+// The kinds of event of foundation_window_next: 0 nothing, 1 close, 2 pointer down, 3 pointer moved,
+// 4 pointer up, 5 wheel, 6 text, 7 key, 8 the size changed, 9 the system turned light or dark.
+
+// Shows a program in a window until somebody closes it, and returns it with its last values
+// in State.
+fn Run<S>(
+    title String,
+    width i32,
+    height i32,
+    $state S,
+    $draw fn(&S, &ui.Screen) void
+) Result<ui.Session<S>, Failure> {
+    var handle u64 = 0
+    if openNative(title, width, height, false, &handle) != 0 return .Err(failure())
+    const pane = own pane { handle = handle }
+    var session = ui.NewSession<S>($state, darkNative(), $draw)
+    var before = clockNative()
+    var stale = true
+    var frame = arrange<S>(pane.handle, session)
+    var open = true
+    while open {
+        if stale {
+            frame = arrange<S>(pane.handle, session)
+            // The content can be shorter now, so it may have to come down.
+            session.Scroll(frame, 0.0)
+            if !show(pane.handle, frame, session.Paper()) return .Err(failure())
+            stale = false
+        }
+        var x f32 = 0.0
+        var y f32 = 0.0
+        const kind = nextNative(pane.handle, session.Pause(), &x, &y)
+        const now = clockNative()
+        const passed = i32.From(now - before) else { 0 }
+        before = now
+        if session.Advance(passed) { stale = true }
+        if kind == 1 { open = false } else {
+            if kind != 0 && answer<S>(&session, frame, pane.handle, kind, x, y) { stale = true }
+        }
+    }
+    .Ok($session)
+}
+
+// Tells the program what happened in its window. Returns true when the window has to draw again.
+fn answer<S>(
+    &session ui.Session<S>,
+    frame ui.Frame,
+    handle u64,
+    kind i32,
+    x f32,
+    y f32
+) bool {
+    if kind == 2 {
+        session.PointerDown(frame, x, y)
+        return true
+    }
+    if kind == 3 return session.PointerMove(frame, x)
+    if kind == 4 return session.PointerUp(frame, x, y)
+    if kind == 5 { session.Scroll(frame, y * -48.0) }
+    if kind == 6 return session.Write(wordsNative(handle))
+    if kind == 7 {
+        const key = wordsNative(handle)
+        if key == "Backspace" { discard session.Erase() }
+        session.PressKey(key)
+    }
+    if kind == 9 { session.SetDark(darkNative()) }
+    true
+}
+
+// Writes what a program shows to a PNG file, with no window and no screen. The scale is the number
+// of pixels of the picture for each pixel of the program.
+fn Picture<S>(
+    session ui.Session<S>,
+    width i32,
+    height i32,
+    scale i32,
+    path String
+) Result<void, Failure> {
+    var handle u64 = 0
+    if openNative("", width, height, true, &handle) != 0 return .Err(failure())
+    const pane = own pane { handle = handle }
+    const frame = session.Arrange(number(width), number(height), Measure)
+    const color = packed(session.Paper())
+    draw(pane.handle, frame, number(scale))
+    var value = saveNative(pane.handle, path, width * scale, height * scale, color, false)
+    if value == 1 {
+        draw(pane.handle, frame, number(scale))
+        value = saveNative(pane.handle, path, width * scale, height * scale, color, true)
+    }
+    if value != 0 return .Err(failure())
+    .Ok
+}
+
+// The width of a text in a window, for Arrange.
+fn Measure(value String, style ui.TextStyle) f32 {
+    measureNative(value, style.Size, style.Weight, style.Mono, style.Spacing)
+}
+
+fn failure() Failure {
+    Failure { Words = failureNative() }
+}
+
+fn arrange<S>(handle u64, session ui.Session<S>) ui.Frame {
+    var width i32 = 0
+    var height i32 = 0
+    sizeNative(handle, &width, &height)
+    session.Arrange(number(width), number(height), Measure)
+}
+
+fn show(handle u64, frame ui.Frame, paper ui.Color) bool {
+    draw(handle, frame, 1.0)
+    var value = showNative(handle, packed(paper), false)
+    if value == 1 {
+        draw(handle, frame, 1.0)
+        value = showNative(handle, packed(paper), true)
+    }
+    value == 0
+}
+
+fn draw(handle u64, frame ui.Frame, scale f32) void {
+    beginNative(handle, scale)
+    for shape in frame.Shapes {
+        match shape {
+            Box(box): boxNative(
+                handle,
+                box.X,
+                box.Y,
+                box.Width,
+                box.Height,
+                box.Radius,
+                box.Round,
+                box.Cut,
+                box.Lean,
+                packed(box.Color),
+                packed(box.Fold),
+                packed(box.Sheen)
+            )
+            Quad(quad): quadNative(
+                handle,
+                quad.X1,
+                quad.Y1,
+                quad.X2,
+                quad.Y2,
+                quad.X3,
+                quad.Y3,
+                quad.X4,
+                quad.Y4,
+                packed(quad.Color)
+            )
+            Words(words): textNative(
+                handle,
+                words.Text,
+                words.X,
+                words.Y,
+                words.Width,
+                words.Height,
+                words.Style.Size,
+                words.Style.Weight,
+                words.Style.Mono,
+                words.Style.Spacing,
+                words.Lean,
+                words.Shift,
+                words.Clip,
+                packed(words.Color)
+            )
+        }
+    }
+}
+
+fn packed(color ui.Color) u32 {
+    u32.From(color.Red) + u32.From(color.Green) * 256 + u32.From(color.Blue) * 65536 +
+        u32.From(color.Alpha) * 16777216
+}
+
+fn number(value i32) f32 {
+    const exact = f32.From(value) else { return 0.0 }
+    exact
+}

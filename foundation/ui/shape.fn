@@ -1,0 +1,210 @@
+package foundation.ui
+
+import std.array
+import std.text
+
+// How a text is written. The measure function of a window gives its width.
+struct TextStyle {
+    // The height of the letters, in pixels.
+    Size f32 = 16.0
+    // 400 for normal letters, 700 for bold ones.
+    Weight i32 = 500
+    // Gives every letter the same width.
+    Mono bool = false
+    // Room to add between two letters, in pixels.
+    Spacing f32 = 0.0
+}
+
+// A filled area with four corners. The upper right one can be cut.
+struct Box {
+    X f32
+    Y f32
+    Width f32
+    Height f32
+    Color Color
+    Radius f32 = 0.0
+    // The radius of the upper right corner.
+    Round f32 = 0.0
+    // The size of the cut of the upper right corner.
+    Cut f32 = 0.0
+    // How far the upper side leans to the right, for each pixel of height.
+    Lean f32 = 0.0
+    // Colors the triangle under the cut, when it is not transparent.
+    Fold Color
+    // Colors the right part of the box, when it is not transparent.
+    Sheen Color
+}
+
+// A filled area with four sides, given by its corners in order.
+struct Quad {
+    X1 f32
+    Y1 f32
+    X2 f32
+    Y2 f32
+    X3 f32
+    Y3 f32
+    X4 f32
+    Y4 f32
+    Color Color
+}
+
+// One line of text. Y is the upper side of the line, and the letters are in the middle of it.
+struct Words {
+    X f32
+    Y f32
+    Width f32
+    Height f32
+    Text String
+    Style TextStyle
+    Color Color
+    Lean f32 = 0.0
+    // How far the text begins before X.
+    Shift f32 = 0.0
+    // Cuts what is outside of the width.
+    Clip bool = false
+}
+
+// One thing that a window draws.
+enum Shape {
+    Box(Box)
+    Quad(Quad)
+    Words(Words)
+}
+
+// Where one component is.
+struct Place {
+    // The number of the component.
+    Element i32
+    X f32
+    Y f32
+    Width f32
+    Height f32
+    // Says whether somebody can use it.
+    Active bool
+    slides bool
+    low i32
+    high i32
+}
+
+// The components of a program at their places, and what a window draws for them, from the back to
+// the front.
+struct Frame {
+    Width f32
+    Height f32
+    // The height of all the content, which can be more than the height of the window.
+    Content f32
+    Shapes array.Array<Shape>
+    Places array.Array<Place>
+
+    // The component that somebody can use at this point.
+    fn At(self, x f32, y f32) Option<i32> {
+        const at = self.placeAt(x, y) else { return .None }
+        .Some(self.Places[at].Element)
+    }
+
+    fn placeAt(self, x f32, y f32) Option<usize> {
+        var at = len(self.Places)
+        while at > 0 {
+            at -= 1
+            const inside = x >= self.Places[at].X && y >= self.Places[at].Y &&
+                x < self.Places[at].X + self.Places[at].Width &&
+                y < self.Places[at].Y + self.Places[at].Height
+            if inside {
+                if self.Places[at].Active return .Some(at)
+                // A menu or a dialog hides what is under it.
+                if self.Places[at].Element == 0 return .None
+            }
+        }
+        .None
+    }
+}
+
+fn clear() Color {
+    Color { Red = 0 Green = 0 Blue = 0 Alpha = 0 }
+}
+
+// A color between two others. The share of the second one goes from 0 to 100.
+fn mixColor(first Color, second Color, share i32) Color {
+    Color {
+        Red = mixPart(first.Red, second.Red, share)
+        Green = mixPart(first.Green, second.Green, share)
+        Blue = mixPart(first.Blue, second.Blue, share)
+        Alpha = mixPart(first.Alpha, second.Alpha, share)
+    }
+}
+
+fn mixPart(first u8, second u8, share i32) u8 {
+    part((i32.From(first) * (100 - share) + i32.From(second) * share + 50) / 100)
+}
+
+// The same color with a part of its strength, from 0 to 100.
+fn faded(color Color, share i32) Color {
+    Color {
+        Red = color.Red
+        Green = color.Green
+        Blue = color.Blue
+        Alpha = part((i32.From(color.Alpha) * share + 50) / 100)
+    }
+}
+
+// The lines of a text in a width. A word that is wider than the width has a line of its own.
+fn linesOf(
+    value String,
+    width f32,
+    style TextStyle,
+    measure fn(String, TextStyle) f32
+) array.Array<String> {
+    var lines = array.New<String>()
+    if measure(value, style) <= width + 0.01 {
+        lines.Push("" + value)
+        return lines
+    }
+    var line = ""
+    for word in wordsIn(value) {
+        const longer = if line == "" { "" + word } else { line + " " + word }
+        if line != "" && measure(longer, style) > width + 0.01 {
+            lines.Push(replace line with "" + word)
+        } else { line = longer }
+    }
+    lines.Push($line)
+    lines
+}
+
+fn wordsIn(value String) array.Array<String> {
+    var words = array.New<String>()
+    var from u64 = 0
+    var at = text.FindFrom(value, " ", 0)
+    while at.IsSome() {
+        const end = at else { 0 }
+        const word = text.Slice(value, from, end) else { "" }
+        words.Push($word)
+        from = end + 1
+        at = text.FindFrom(value, " ", from)
+    }
+    const last = text.Slice(value, from, text.ByteLen(value)) else { "" }
+    words.Push($last)
+    words
+}
+
+fn widestWord(value String, style TextStyle, measure fn(String, TextStyle) f32) f32 {
+    var most f32 = 0.0
+    if value == "" return most
+    for word in wordsIn(value) { most = larger(most, measure(word, style)) }
+    most
+}
+
+fn colorIf(on bool, yes Color, no Color) Color {
+    yes if on else no
+}
+
+fn sizeIf(on bool, yes f32, no f32) f32 {
+    yes if on else no
+}
+
+fn larger(left f32, right f32) f32 {
+    left if left > right else right
+}
+
+fn smaller(left f32, right f32) f32 {
+    left if left < right else right
+}

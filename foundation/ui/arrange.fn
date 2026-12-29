@@ -1,0 +1,688 @@
+package foundation.ui
+
+import std.array
+
+struct area {
+    x f32
+    y f32
+    width f32
+    height f32
+    // The width without a line break. Below zero when it is not known yet.
+    natural f32
+}
+
+fn newArea() area {
+    area { x = 0.0 y = 0.0 width = 0.0 height = 0.0 natural = -1.0 }
+}
+
+fn pixels(value i32) f32 {
+    const exact = f32.From(value) else { return 0.0 }
+    exact
+}
+
+fn countOf(value usize) f32 {
+    const whole = i32.From(value) else { return 0.0 }
+    pixels(whole)
+}
+
+fn styleFor(item node, inTable bool) TextStyle {
+    match item.role {
+        Title: TextStyle { Size = 21.6 Weight = 720 Spacing = -0.432 }
+        Note: TextStyle { Size = 15.68 }
+        Button: TextStyle { Weight = 680 }
+        Option: TextStyle { Weight = 640 }
+        Tab: TextStyle { Weight = 650 }
+        MenuItem: TextStyle { Weight = 600 }
+        Field: TextStyle { Size = 16.8 }
+        Cell: TextStyle { Size = 16.8 }
+        Link: TextStyle { Size = 16.8 if inTable else 16.0 Weight = 650 }
+        Bar: TextStyle { Size = 15.2 Weight = 600 }
+        DayName: TextStyle { Size = 14.4 Weight = 650 }
+        Day: TextStyle { Weight = 760 if item.on else 550 }
+        Hint: TextStyle { Size = 14.4 Weight = 400 Mono = true }
+        _: TextStyle {}
+    }
+}
+
+// The height of one line, from the size of its letters.
+fn lineHeight(item node, style TextStyle) f32 {
+    match item.role {
+        Title: style.Size * 1.2
+        Button: style.Size * 1.1
+        Bar: 22.4
+        _: style.Size * 1.4
+    }
+}
+
+fn gapOf(item node) f32 {
+    match item.role {
+        Root: 16.0
+        Grid: 16.0
+        Dialog: 16.0
+        Item: 16.0
+        Card: pixels(item.paint.Gap)
+        Column: 9.6
+        Row: 9.6
+        Panel: 9.6
+        _: 0.0
+    }
+}
+
+// The space at the sides of the content.
+fn sideOf(item node) f32 {
+    match item.role {
+        Card: pixels(item.paint.Pad)
+        Button: pixels(item.paint.Pad)
+        Dialog: 24.0
+        Option: 12.8
+        Tab: 20.8
+        Menu: 4.8
+        MenuItem: 16.0
+        Field: 14.4
+        Item: 14.4
+        Link: 3.2
+        Cell: 4.8
+        Head: 4.8
+        _: 0.0
+    }
+}
+
+fn leastHeight(item node) f32 {
+    const wanted = pixels(item.paint.Height)
+    match item.role {
+        Button: wanted
+        Check: wanted if wanted > 0.0 else 44.0
+        Field: wanted if wanted > 0.0 else 48.0
+        Option: wanted if wanted > 0.0 else 48.0
+        Tab: 46.4
+        MenuItem: 44.0
+        Link: 35.2
+        Day: 37.6
+        Item: 41.6
+        _: 0.0
+    }
+}
+
+// A component over the others does not take room among them.
+fn floats(item node) bool {
+    item.hidden || item.role == .Menu || item.role == .Dialog
+}
+
+// A component that is as wide as its content also where there is more room.
+fn tight(item node) bool {
+    item.role == .Message || item.role == .MenuBox || item.role == .Link
+}
+
+fn textWidth(value String, style TextStyle, measure fn(String, TextStyle) f32) f32 {
+    if value == "" return 0.0
+    measure(value, style)
+}
+
+// The width that a component takes when nothing limits it.
+fn naturalWidth(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    measure fn(String, TextStyle) f32
+) f32 {
+    if areas[at].natural >= 0.0 return areas[at].natural
+    const letters = textWidth(nodes[at].text, styleFor(nodes[at], true), measure)
+    const sides = sideOf(nodes[at]) * 2.0
+    var sum f32 = 0.0
+    var most f32 = 0.0
+    var many i32 = 0
+    var child = nodes[at].first
+    while child != missing() {
+        if !floats(nodes[child]) {
+            const width = naturalWidth(nodes, &areas, child, measure)
+            sum += width
+            most = larger(most, width)
+            many += 1
+        }
+        child = nodes[child].next
+    }
+    const gaps = gapOf(nodes[at]) * pixels(many - 1 if many > 1 else 0)
+    const natural = match nodes[at].role {
+        Button: larger(44.0, letters + sides)
+        Switch: 62.4
+        Check: letters + 38.4
+        Slider: 129.0
+        Field: 200.0
+        Message: letters + 41.6
+        Progress: 0.0
+        Row: sum + gaps
+        Item: sum + gaps + sides
+        Choice: sum
+        TabRow: sum
+        TableRow: sum
+        Grid: most * pixels(nodes[at].low) + gapOf(nodes[at]) * pixels(nodes[at].low - 1)
+        Calendar: most * 7.0 + 14.4
+        Bars: most * pixels(many) + 8.0 * pixels(many - 1 if many > 1 else 0)
+        Menu: larger(192.0, most + sides)
+        _: larger(letters, most) + sides
+    }
+    areas[at].natural = natural
+    natural
+}
+
+// The width under which a component would lose something.
+fn leastWidth(nodes [node], at usize, measure fn(String, TextStyle) f32) f32 {
+    const sides = sideOf(nodes[at]) * 2.0
+    const word = widestWord(nodes[at].text, styleFor(nodes[at], true), measure)
+    var sum f32 = 0.0
+    var most f32 = 0.0
+    var child = nodes[at].first
+    while child != missing() {
+        if !floats(nodes[child]) {
+            const width = leastWidth(nodes, child, measure)
+            sum += width
+            most = larger(most, width)
+        }
+        child = nodes[child].next
+    }
+    match nodes[at].role {
+        Switch: 62.4
+        Button: larger(44.0, word + sides)
+        Check: word + 38.4
+        TableRow: sum
+        Choice: sum
+        Row: sizeIf(nodes[at].on, sum, most)
+        _: larger(word, most) + sides
+    }
+}
+
+fn move(nodes [node], &areas array.Array<area>, at usize, dx f32, dy f32) void {
+    areas[at].x += dx
+    areas[at].y += dy
+    var child = nodes[at].first
+    while child != missing() {
+        move(nodes, &areas, child, dx, dy)
+        child = nodes[child].next
+    }
+}
+
+// Puts a component and all that is in it at a place, in a width. Returns its height.
+fn place(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    x f32,
+    y f32,
+    width f32,
+    measure fn(String, TextStyle) f32
+) f32 {
+    areas[at].x = x
+    areas[at].y = y
+    areas[at].width = width
+    const height = match nodes[at].role {
+        Row: placeRow(nodes, &areas, at, measure)
+        Item: placeLine(nodes, &areas, at, 41.6, measure)
+        Choice: placeShared(nodes, &areas, at, 0.0, measure)
+        Bars: placeBars(nodes, &areas, at, measure)
+        TabRow: placeWrapped(nodes, &areas, at, 0.0, measure) + 3.0
+        Grid: placeGrid(nodes, &areas, at, nodes[at].low, 16.0, measure)
+        Calendar: placeGrid(nodes, &areas, at, 7, 2.4, measure)
+        Table: placeTable(nodes, &areas, at, measure)
+        Switch: 32.0
+        Slider: 44.0
+        Progress: 10.0
+        _: placeColumn(nodes, &areas, at, measure)
+    }
+    areas[at].height = height
+    height
+}
+
+// One component under the other, or a text with its lines.
+fn placeColumn(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    measure fn(String, TextStyle) f32
+) f32 {
+    const side = sideOf(nodes[at])
+    const x = areas[at].x + side
+    const width = areas[at].width - side * 2.0
+    if nodes[at].first == missing() {
+        return larger(leastHeight(nodes[at]), textHeight(nodes[at], areas[at].width, measure))
+    }
+    const above = match nodes[at].role {
+        Card: side
+        Dialog: side
+        Menu: side
+        Head: 7.2
+        _: 0.0
+    }
+    var y = areas[at].y + above
+    var empty = true
+    var child = nodes[at].first
+    while child != missing() {
+        if !floats(nodes[child]) {
+            if !empty { y += gapOf(nodes[at]) }
+            empty = false
+            var wanted = width
+            if tight(nodes[child]) {
+                wanted = smaller(width, naturalWidth(nodes, &areas, child, measure))
+            }
+            y += place(nodes, &areas, child, x, y, wanted, measure)
+        }
+        child = nodes[child].next
+    }
+    larger(leastHeight(nodes[at]), y + above - areas[at].y)
+}
+
+fn textHeight(item node, width f32, measure fn(String, TextStyle) f32) f32 {
+    const style = styleFor(item, true)
+    const line = lineHeight(item, style)
+    const inside = textRoom(item, width)
+    var many f32 = 1.0
+    if item.text != "" && item.role != .Field {
+        many = countOf(len(linesOf(item.text, inside, style, measure)))
+    }
+    const lines = line * many
+    match item.role {
+        Cell: lines + 14.4
+        DayName: lines + 6.4
+        Message: larger(44.8, lines + 22.4)
+        Text: lines if item.text != "" else 0.0
+        Note: lines if item.text != "" else 0.0
+        Status: lines if item.text != "" else 0.0
+        _: lines
+    }
+}
+
+// The width that the letters of a component can take.
+fn textRoom(item node, width f32) f32 {
+    match item.role {
+        Check: width - 38.4
+        Message: width - 41.6
+        _: width - sideOf(item) * 2.0
+    }
+}
+
+fn placeRow(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    measure fn(String, TextStyle) f32
+) f32 {
+    if nodes[at].on return placeLine(nodes, &areas, at, 40.0, measure)
+    placeWrapped(nodes, &areas, at, 9.6, measure)
+}
+
+// Components side by side that go on under the first ones when there is no more room.
+fn placeWrapped(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    gap f32,
+    measure fn(String, TextStyle) f32
+) f32 {
+    const left = areas[at].x
+    const room = areas[at].width
+    var y = areas[at].y
+    var x = left
+    var tall f32 = 0.0
+    var from = nodes[at].first
+    var child = from
+    while child != missing() {
+        if !floats(nodes[child]) {
+            var wanted = naturalWidth(nodes, &areas, child, measure)
+            const whole = nodes[child].role == .Field || nodes[child].role == .Slider ||
+                nodes[child].role == .Check
+            if whole || wanted > room { wanted = room }
+            if x > left && x + wanted > left + room + 0.01 {
+                center(nodes, &areas, from, child, y, tall)
+                y += tall + gap
+                x = left
+                tall = 0.0
+                from = child
+            }
+            tall = larger(tall, place(nodes, &areas, child, x, y, wanted, measure))
+            x += wanted + gap
+        }
+        child = nodes[child].next
+    }
+    center(nodes, &areas, from, missing(), y, tall)
+    y + tall - areas[at].y
+}
+
+// Puts the components from one to another in the middle of the height of their line.
+fn center(nodes [node], &areas array.Array<area>, from usize, to usize, y f32, tall f32) void {
+    var child = from
+    while child != to && child != missing() {
+        if !floats(nodes[child]) {
+            const wanted = y + (tall - areas[child].height) / 2.0
+            const now = areas[child].y
+            move(nodes, &areas, child, 0.0, wanted - now)
+        }
+        child = nodes[child].next
+    }
+}
+
+// Components on one line, with the free room between them. They get narrower when there is none.
+fn placeLine(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    least f32,
+    measure fn(String, TextStyle) f32
+) f32 {
+    const side = sideOf(nodes[at])
+    const room = areas[at].width - side * 2.0
+    var widths = array.New<f32>()
+    var leasts = array.New<f32>()
+    var sum f32 = 0.0
+    var child = nodes[at].first
+    while child != missing() {
+        const natural = naturalWidth(nodes, &areas, child, measure)
+        widths.Push(natural)
+        leasts.Push(leastWidth(nodes, child, measure))
+        sum += natural
+        child = nodes[child].next
+    }
+    const many = len(widths)
+    if many == 0 return least
+    const between = countOf(many - 1)
+    const gaps = gapOf(nodes[at]) * between
+    fit(&widths, leasts, room - gaps)
+    var used f32 = 0.0
+    for width in widths { used += width }
+    const free = larger(0.0, room - gaps - used)
+    const space = gapOf(nodes[at]) + (free / between if many > 1 else 0.0)
+    var x = areas[at].x + side
+    const y = areas[at].y
+    var tall = least
+    var index usize = 0
+    child = nodes[at].first
+    while child != missing() {
+        const width = widths[index]
+        tall = larger(tall, place(nodes, &areas, child, x, y, width, measure))
+        x += width + space
+        index += 1
+        child = nodes[child].next
+    }
+    center(nodes, &areas, nodes[at].first, missing(), y, tall)
+    tall
+}
+
+// Makes widths narrower until they fit in a room, each by its own share, and none under its least.
+fn fit(&widths array.Array<f32>, leasts [f32], room f32) void {
+    var turn usize = 0
+    while turn <= len(leasts) {
+        var fixed f32 = 0.0
+        var loose f32 = 0.0
+        var index usize = 0
+        while index < len(leasts) {
+            const width = widths[index]
+            if width <= leasts[index] { fixed += width } else { loose += width }
+            index += 1
+        }
+        if loose <= 0.0 || fixed + loose <= room + 0.01 return
+        const share = larger(0.0, room - fixed) / loose
+        index = 0
+        while index < len(leasts) {
+            const width = widths[index]
+            if width > leasts[index] { widths[index] = larger(leasts[index], width * share) }
+            index += 1
+        }
+        turn += 1
+    }
+}
+
+// Components side by side with the same width, unless one of them needs more.
+fn placeShared(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    gap f32,
+    measure fn(String, TextStyle) f32
+) f32 {
+    var leasts = array.New<f32>()
+    var child = nodes[at].first
+    while child != missing() {
+        leasts.Push(leastWidth(nodes, child, measure))
+        child = nodes[child].next
+    }
+    const many = len(leasts)
+    if many == 0 return 0.0
+    const room = areas[at].width - gap * countOf(many - 1)
+    var widths = array.New<f32>()
+    for least in leasts {
+        discard least
+        widths.Push(0.0)
+    }
+    var turn usize = 0
+    while turn <= many {
+        var fixed f32 = 0.0
+        var loose i32 = 0
+        for width in widths { if width > 0.0 { fixed += width } else { loose += 1 } }
+        const share = larger(0.0, room - fixed) / pixels(loose if loose > 0 else 1)
+        var grown = false
+        var index usize = 0
+        while index < many {
+            if widths[index] == 0.0 && leasts[index] > share + 0.01 {
+                widths[index] = leasts[index]
+                grown = true
+            }
+            index += 1
+        }
+        if !grown {
+            index = 0
+            while index < many {
+                if widths[index] == 0.0 { widths[index] = share }
+                index += 1
+            }
+            turn = many
+        }
+        turn += 1
+    }
+    var x = areas[at].x
+    const y = areas[at].y
+    var tall f32 = 0.0
+    var index usize = 0
+    child = nodes[at].first
+    while child != missing() {
+        const width = widths[index]
+        tall = larger(tall, place(nodes, &areas, child, x, y, width, measure))
+        x += width + gap
+        index += 1
+        child = nodes[child].next
+    }
+    child = nodes[at].first
+    while child != missing() {
+        areas[child].height = tall
+        child = nodes[child].next
+    }
+    tall
+}
+
+fn placeBars(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    measure fn(String, TextStyle) f32
+) f32 {
+    discard placeShared(nodes, &areas, at, 8.0, measure)
+    var child = nodes[at].first
+    while child != missing() {
+        areas[child].height = 176.0
+        child = nodes[child].next
+    }
+    176.0
+}
+
+// The column of the first day of a month, from 0, or -1 for a component that follows the last one.
+fn weekPlace(item node) i32 {
+    if item.role == .Day && item.low > 0 return item.low - 1
+    -1
+}
+
+fn placeGrid(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    columns i32,
+    gap f32,
+    measure fn(String, TextStyle) f32
+) f32 {
+    if columns < 1 return 0.0
+    const width = (areas[at].width - gap * pixels(columns - 1)) / pixels(columns)
+    const left = areas[at].x
+    var y = areas[at].y
+    var tall f32 = 0.0
+    var column i32 = 0
+    var from = nodes[at].first
+    var child = from
+    while child != missing() {
+        if !floats(nodes[child]) {
+            const wanted = weekPlace(nodes[child])
+            const before = wanted >= 0 && column > wanted
+            if column == columns || before {
+                stretch(nodes, &areas, from, child, tall)
+                y += tall + gap
+                tall = 0.0
+                column = 0
+                from = child
+            }
+            if wanted >= 0 { column = wanted }
+            const x = left + (width + gap) * pixels(column)
+            tall = larger(tall, place(nodes, &areas, child, x, y, width, measure))
+            column += 1
+        }
+        child = nodes[child].next
+    }
+    stretch(nodes, &areas, from, missing(), tall)
+    y + tall - areas[at].y
+}
+
+// Gives the components of one row of a grid the height of the tallest.
+fn stretch(nodes [node], &areas array.Array<area>, from usize, to usize, tall f32) void {
+    var child = from
+    while child != to && child != missing() {
+        if nodes[child].role != .Bars { areas[child].height = tall }
+        child = nodes[child].next
+    }
+}
+
+fn placeTable(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    measure fn(String, TextStyle) f32
+) f32 {
+    var widths = array.New<f32>()
+    var leasts = array.New<f32>()
+    var row = nodes[at].first
+    while row != missing() {
+        var index usize = 0
+        var cell = nodes[row].first
+        while cell != missing() {
+            const natural = naturalWidth(nodes, &areas, cell, measure)
+            const least = leastWidth(nodes, cell, measure)
+            if index == len(widths) {
+                widths.Push(natural)
+                leasts.Push(least)
+            } else {
+                const width = widths[index]
+                const before = leasts[index]
+                widths[index] = larger(width, natural)
+                leasts[index] = larger(before, least)
+            }
+            index += 1
+            cell = nodes[cell].next
+        }
+        row = nodes[row].next
+    }
+    fit(&widths, leasts, areas[at].width)
+    var sum f32 = 0.0
+    for width in widths { sum += width }
+    // The free room goes to the columns by their width.
+    var share f32 = 1.0
+    if sum > 0.0 && sum < areas[at].width { share = areas[at].width / sum }
+    var y = areas[at].y
+    row = nodes[at].first
+    while row != missing() {
+        var x = areas[at].x
+        var tall f32 = 0.0
+        var index usize = 0
+        var cell = nodes[row].first
+        while cell != missing() {
+            const width = widths[index] * share
+            tall = larger(tall, place(nodes, &areas, cell, x, y, width, measure))
+            const inside = nodes[cell].first
+            if index > 0 && inside != missing() {
+                // The columns after the first one are on the right.
+                const free = width - 9.6 - areas[inside].width
+                move(nodes, &areas, inside, free, 0.0)
+            }
+            x += width
+            index += 1
+            cell = nodes[cell].next
+        }
+        tall += 1.0
+        cell = nodes[row].first
+        while cell != missing() {
+            areas[cell].height = tall
+            cell = nodes[cell].next
+        }
+        areas[row].x = areas[at].x
+        areas[row].y = y
+        areas[row].width = areas[at].width
+        areas[row].height = tall
+        y += tall
+        row = nodes[row].next
+    }
+    y - areas[at].y
+}
+
+// Puts a menu under its button, and a dialog over the whole window.
+fn placeOver(
+    nodes [node],
+    &areas array.Array<area>,
+    width f32,
+    height f32,
+    measure fn(String, TextStyle) f32
+) void {
+    var at usize = 0
+    while at < len(nodes) {
+        if !nodes[at].hidden && nodes[at].role == .Menu {
+            const parent = nodes[at].parent
+            const x = areas[parent].x
+            const y = areas[parent].y + areas[parent].height + 6.4
+            const wanted = naturalWidth(nodes, &areas, at, measure)
+            discard place(nodes, &areas, at, x, y, wanted, measure)
+        }
+        if nodes[at].role == .Dialog { placeDialog(nodes, &areas, at, width, height, measure) }
+        at += 1
+    }
+}
+
+fn placeDialog(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    width f32,
+    height f32,
+    measure fn(String, TextStyle) f32
+) void {
+    const room = width - 48.0
+    var y f32 = 0.0
+    var child = nodes[at].first
+    while child != missing() {
+        if !floats(nodes[child]) {
+            const wanted = smaller(room, naturalWidth(nodes, &areas, child, measure))
+            y += place(nodes, &areas, child, (width - wanted) / 2.0, y, wanted, measure) + 16.0
+        }
+        child = nodes[child].next
+    }
+    const down = larger(24.0, (height - (y - 16.0)) / 2.0)
+    child = nodes[at].first
+    while child != missing() {
+        if !floats(nodes[child]) { move(nodes, &areas, child, 0.0, down) }
+        child = nodes[child].next
+    }
+    areas[at].x = 0.0
+    areas[at].y = 0.0
+    areas[at].width = width
+    areas[at].height = height
+}
