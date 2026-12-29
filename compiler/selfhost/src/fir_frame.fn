@@ -4,7 +4,18 @@ enum firFramePolicy {
     Omitted
     OnCheckFailure
     OnGuardedCall(u64)
+    // Only its own checks and those of the small functions that it calls can fail. Such a
+    // function links the frame of its caller before its own.
+    OnLeafCalls
     Eager
+}
+
+/// The calls of a function that can need its frame.
+struct firFrameCalls {
+    first u64 = 0
+    count u64 = 0
+    // Whether all of them go to small functions that call nothing which can fail.
+    leaves bool = true
 }
 
 fn firFrameFreeType(&value semanticType) bool {
@@ -130,7 +141,7 @@ fn firFrameFreeExpression(
     &function firFunction,
     id u64,
     &checked bool,
-    &direct Option<u64>,
+    &calls firFrameCalls,
     allowGuarded bool,
     inspectCallees bool
 ) bool {
@@ -239,6 +250,7 @@ fn firFrameFreeExpression(
                 const scalarLeaf = eligible && callee.hasBody &&
                     !callee.actionFunction &&
                     callee.statements.len() <= 16 && callee.expressions.len() <= 64
+                const placed = callee.parameters.len() <= 4 && !callee.sharedExport
                 program.functions.restore(target, $callee)
                 if !eligible return false
                 var invocation = payload
@@ -247,15 +259,18 @@ fn firFrameFreeExpression(
                     if firBoolAt(&invocation.argumentDrops, argument) return false
                     argument += 1
                 }
+                var leaf = false
                 if scalarLeaf {
                     match firFunctionFramePolicy(&program, target, true, false) {
                         Omitted: { return true }
+                        OnCheckFailure: { leaf = placed }
                         _: {}
                     }
                 }
-                if match direct { Some(previous): true None: false } return false
-                direct = .Some(id)
-                true
+                calls.leaves = calls.leaves && leaf
+                calls.first = id
+                calls.count += 1
+                calls.count == 1 || calls.leaves
             }
             _: false
         }
@@ -426,33 +441,32 @@ fn firFunctionFramePolicy(
         }
         statement += 1
     }
-    var direct Option<u64> = .None
+    var calls = firFrameCalls {}
     var expression u64 = 0
     while expression < function.expressions.len() {
         if !firFrameFreeExpression(
-            &program, &function, expression, &checked, &direct, allowGuarded, inspectCallees
+            &program, &function, expression, &checked, &calls, allowGuarded, inspectCallees
         ) {
             return .Eager
         }
         expression += 1
     }
-    match direct {
-        Some(call): {
-            const body = function.body
-            if !firFrameGuardedCall(&function, body, call, false) return .Eager
-            const firExpression { value type span } = cExpressionAt(&function, call)
-            discard type
-            discard span
-            match value {
-                Call(found): .OnGuardedCall(found.function)
-                _: .Eager
-            }
-        }
-        None: {
-            if guardedOnly return .Eager
-            if checked return .OnCheckFailure
-            .Omitted
-        }
+    if calls.count == 0 {
+        if guardedOnly return .Eager
+        if checked return .OnCheckFailure
+        return .Omitted
+    }
+    const otherwise = if calls.leaves { firFramePolicy.OnLeafCalls } else { firFramePolicy.Eager }
+    const body = function.body
+    if calls.count != 1 || !firFrameGuardedCall(&function, body, calls.first, false) {
+        return otherwise
+    }
+    const firExpression { value type span } = cExpressionAt(&function, calls.first)
+    discard type
+    discard span
+    match value {
+        Call(found): .OnGuardedCall(found.function)
+        _: .Eager
     }
 }
 
