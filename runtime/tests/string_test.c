@@ -222,6 +222,85 @@ static bool check_json_string_places(void) {
     return true;
 }
 
+/* The numbers of an array as a text with a space behind each of them. */
+static bool json_numbers_are(const char *data, size_t length, const char *expected) {
+    char *block = malloc(length);
+    if (block == NULL) return false;
+    memcpy(block, data, length);
+    const fdn_string text = fdn_string_static(block, length);
+    uint64_t document = foundation_runtime_json_document_open(&text);
+    free(block);
+    if (document == 0 || expected == NULL) {
+        foundation_runtime_json_document_close(document);
+        return document == 0 && expected == NULL;
+    }
+    bool same = true;
+    uint64_t index = 1;
+    while (same && foundation_runtime_json_document_entry(document, index) != UINT64_MAX) {
+        fdn_string number = fdn_string_static("", 0);
+        same = foundation_runtime_json_document_text(document, index, &number) &&
+               strlen(expected) > number.length &&
+               memcmp(number.data, expected, number.length) == 0 &&
+               expected[number.length] == ' ';
+        if (same) expected += number.length + 1U;
+        fdn_string_drop(&number);
+        ++index;
+    }
+    foundation_runtime_json_document_close(document);
+    return same && *expected == '\0';
+}
+
+static size_t add_text(char *data, size_t length, const char *part) {
+    const size_t size = strlen(part);
+    memcpy(data + length, part, size + 1U);
+    return length + size;
+}
+
+/* Lists of one kind of number or of several, with something else that moves over all places. */
+static bool check_json_integers(void) {
+    static const char *const kinds[] = {"7", "-7", "0", "-0", "42", "-1234567", "123456789012345678",
+                                        "1.5", "1e9"};
+    static const char *const wrong[] = {"", "-", "01", "-01", "--1", "1-", "1-2", "+1", "/", ":"};
+    /* So many short numbers that the list of tokens has to grow between two of them. */
+    for (size_t count = 50; count <= 300; ++count) {
+        char data[1024];
+        char expected[1024];
+        size_t length = add_text(data, 0, "[");
+        size_t size = 0;
+        for (size_t at = 0; at < count; ++at) {
+            length = add_text(data, length, at + 1U == count ? "7]" : "7,");
+            size = add_text(expected, size, "7 ");
+        }
+        if (!json_numbers_are(data, length, expected)) return false;
+    }
+    for (size_t count = 2; count <= 40; ++count) {
+        for (size_t mixed = 0; mixed < 12; ++mixed) {
+            for (size_t place = 0; place < 2U * count; ++place) {
+                const bool fails = place >= count;
+                const char *odd = fails ? wrong[(place + mixed) % 10U] : kinds[(place + 7U) % 9U];
+                char data[1024];
+                char expected[1024];
+                size_t length = add_text(data, 0, "[");
+                size_t size = 0;
+                for (size_t at = 0; at < count; ++at) {
+                    const bool here = at == place % count;
+                    const char *number = here ? odd : kinds[mixed < 7U ? mixed : at * mixed % 7U];
+                    length = add_text(data, length, number);
+                    length = add_text(data, length, at + 1U == count ? "]"
+                                                    : here && mixed % 2U != 0 ? ", " : ",");
+                    size = add_text(expected, size, number);
+                    size = add_text(expected, size, " ");
+                }
+                if (!json_numbers_are(data, length, fails ? NULL : expected) ||
+                    !json_numbers_are(data, length - 1U, NULL)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 int main(void) {
     static const char left_data[] = {'A', '\0'};
     static const char expected_data[] = {'A', '\0', 'B'};
@@ -505,6 +584,9 @@ int main(void) {
     }
     if (!check_json_string_places()) {
         return 42;
+    }
+    if (!check_json_integers()) {
+        return 43;
     }
     if (!check_arguments() || fdn_live_allocations() != 0) {
         return 40;
