@@ -1,0 +1,58 @@
+package main
+
+struct Guard {
+    name String
+
+    fn drop(&self) void { print("drop " + self.name) }
+}
+
+struct Line {
+    ends Channel<Guard>
+    label String
+}
+
+task push($sender Sender<Guard>, $name String) void {
+    discard sender.send(Guard { name = $name })
+}
+
+fn whole() void {
+    const line = channel<Guard>(2)
+    const pushing = spawn push(line.sender.clone(), "whole")
+    $pushing.wait()
+    print("end of whole")
+}
+
+fn owned() void {
+    const line = own channel<Guard>(2)
+    const pushing = spawn push(line.sender.clone(), "owned")
+    $pushing.wait()
+    const again = spawn push(line.sender.clone(), "left")
+    $again.wait()
+    print("end of owned")
+}
+
+fn member() void {
+    const line = Line { ends = channel<Guard>(1) label = "member" }
+    const pushing = spawn push(line.ends.sender.clone(), "member")
+    $pushing.wait()
+    print("end of " + line.label)
+}
+
+/// A channel that nothing names ends right after its sender is cloned.
+fn unnamed() void {
+    const first = channel<Guard>(1).sender.clone()
+    const second = (own channel<Guard>(1)).sender.clone()
+    const third = Line { ends = channel<Guard>(1) label = "third" }.ends.sender.clone()
+    discard first
+    discard second
+    discard third
+    print("end of unnamed")
+}
+
+fn main() i32 {
+    whole()
+    owned()
+    member()
+    unnamed()
+    0
+}

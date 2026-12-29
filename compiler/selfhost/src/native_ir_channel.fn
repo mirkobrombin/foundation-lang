@@ -86,14 +86,22 @@ fn irCloneSender(
     var type = cExpressionTypeAt(&function, clone.sender)
     var held = irValueType(&type)
     if held.kind != .Sender return false
-    const origin = irLocateAs(&b, &machine, &program, &function, clone.sender, &held) else {
-        return false
-    }
+    const source = irPeel(&function, clone.sender)
+    const mark = b.pending.len()
+    const origin = if irNamesPlace(&function, source) {
+        irLocateAs(&b, &machine, &program, &function, clone.sender, &held)
+    } else {
+        // Nothing names the sender, so it ends behind its copy.
+        const slot = irOwedValue(&b, &machine, &program, &function, source) else { return false }
+        if !b.open return true
+        Option<irPlace>.Some(irOpened(&b, .Memory(slot), &held))
+    } else { return false }
     var words = irValues {}
     discard words.add(irReadWord(&b, origin, .U64))
     const sender = irRuntimeCall(&b, "fdn_channel_clone_sender", &words, true)
     irStore(&b, place, 8, sender)
-    true
+    if irNamesPlace(&function, source) return true
+    irEndBase(&b, &machine, &program, &function, source, mark)
 }
 
 /// The end of a channel that a local holds.

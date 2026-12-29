@@ -427,6 +427,11 @@ fn llvmEmitChannelCloneExpression(
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result +
         " = call ptr @fdn_channel_clone_sender(ptr " + senderValue + ")")
+    var senderType = llvmExpressionTypeAt(&function, clone.sender)
+    if firEndsWithClone(&program, &function, clone, &senderType) {
+        const owner = llvmEnsureAddress(&program, &builder, &state, &sender)
+        llvmEmitDropAddress(&builder, &module, &program, &state, &senderType, owner)
+    }
     var cloned = llvmEmitted(result, copySemanticType(&valueType), false, false)
     llvmMoveCleanups(&cloned, &sender)
     cloned

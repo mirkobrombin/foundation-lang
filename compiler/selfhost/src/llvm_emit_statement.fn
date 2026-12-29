@@ -277,13 +277,8 @@ fn llvmEmitStructDestructure(
     while binding < destructure.bindings.len() {
         const selected = firStructBindingAt(&destructure.bindings, binding)
         var valueType = llvmLocalTypeAt(&function, selected.local)
-        const field = if structureType.kind == .Channel {
-            llvmAggregateFieldAddress(&program, &builder, &state,
-                source, &structureType, selected.field)
-        } else {
-            llvmStructFieldAddress(&builder, &program, &state,
-                source, &structureType, selected.field)
-        }
+        const field = llvmStructFieldAddress(&builder, &program, &state,
+            source, &structureType, selected.field)
         var bitfield = llvmStructBitfield(&program, &structureType, selected.field)
         const value = if bitfield.bits != 0 {
             llvmEmitBitfieldLoad(&program, &builder, &state, &valueType, &bitfield, field)

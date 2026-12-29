@@ -199,6 +199,10 @@ fn cEmitChannelCloneExpression(
     const result = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + result +
         " = fdn_channel_clone_sender(" + sender.value + ");\n")
+    var senderType = cExpressionTypeAt(&function, clone.sender)
+    if firEndsWithClone(&program, &function, clone, &senderType) {
+        cEmitFunctionDrop(&builder, &program, &state, &senderType, sender.value, depth)
+    }
     var cloned = cEmitted($result, false)
     cMoveCleanups(&cloned, &sender)
     cloned

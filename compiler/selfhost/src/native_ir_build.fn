@@ -625,9 +625,15 @@ fn irProject(
     const record = if holder.kind == .Own { semanticTypeArgument(&holder, 0) } else {
         copySemanticType(&holder)
     }
-    if record.kind != .StructValue return false
-    const plain = irMember(&machine, &program, record.declaration, field.field)
-    const packed = irBitMember(&machine, &program, record.declaration, field.field)
+    const ends = record.kind == .Channel
+    if record.kind != .StructValue && !ends return false
+    const plain = if ends {
+        const place = nativeStorage { stride = 8 offset = field.field * 8 }
+        Option<nativeStorage>.Some(place)
+    } else { irMember(&machine, &program, record.declaration, field.field) }
+    const packed = if ends { Option<nativeStorage>.None } else {
+        irBitMember(&machine, &program, record.declaration, field.field)
+    }
     const mark = b.pending.len()
     const slot = irOwedValue(&b, &machine, &program, &function, base) else { return false }
     if !b.open return true

@@ -975,6 +975,13 @@ fn irFieldPlace(
     const record = if held.kind == .Own { semanticTypeArgument(&held, 0) } else {
         copySemanticType(&held)
     }
+    if record.kind == .Channel {
+        // The two ends lie behind each other.
+        return match place {
+            Register(first): { discard first return .None }
+            Memory(address): .Some(.Memory(irInside(&b, address, field.field * 8)))
+        }
+    }
     if record.kind != .StructValue return .None
     match place {
         Register(first): .Some(irPartPlace(&b, &machine, record.declaration, first, field.field))

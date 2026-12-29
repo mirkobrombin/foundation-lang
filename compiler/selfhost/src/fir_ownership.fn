@@ -148,6 +148,16 @@ fn firTemporaryBorrow(&function firFunction, &ownership firOwnershipExpression) 
         !firIsPlaceExpression(&function, ownership.operand)
 }
 
+/// Whether nothing names the sender that is cloned, so that it ends behind its copy.
+fn firEndsWithClone(
+    &program firProgram,
+    &function firFunction,
+    clone firChannelSenderCloneExpression,
+    &sender semanticType
+) bool {
+    !firIsPlaceExpression(&function, clone.sender) && firTypeRequiresDrop(&program, &sender)
+}
+
 fn firBorrowNeedsCleanup(
     &program firProgram,
     &function firFunction,
