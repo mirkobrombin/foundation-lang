@@ -1,0 +1,17 @@
+package std.fs
+
+import std.array
+
+// Reads one bounded binary regular file into an array, without following its final link.
+fn ReadArraySync(path String, limit u64) Result<array.Array<u8>, HostError> {
+    const held = ReadBytesSync(path, limit) else error { return .Err(error) }
+    const size = held.Len() else { return .Err(.Io) }
+    const room = usize.From(size)
+    var data = array.Filled<u8>(room, 0)
+    if room == 0 return .Ok(data)
+    // SAFETY: bounds: data holds exactly size bytes.
+    unsafe {
+        held.CopyToRaw(addressOf(data[0]), size) else { return .Err(.Io) }
+    }
+    .Ok(data)
+}
