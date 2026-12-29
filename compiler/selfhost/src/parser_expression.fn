@@ -404,7 +404,8 @@ methods parser {
         var qualifiedBase = qualification
         var qualifiedType Option<qualifiedStructType> = .None
         var suffix = true
-        while suffix && (self.continuesLine() || self.continuesMethodChain(firstToken)) {
+        while suffix && !(self.rangesAllowed && self.startsRange()) &&
+            (self.continuesLine() || self.continuesMethodChain(firstToken)) {
             if self.matchToken(.Dot) {
                 const parsedMember {
                     expression as memberExpressionID
@@ -623,7 +624,9 @@ methods parser {
         $message String
     ) parsedArguments {
         const structLiteralsAllowed = self.structLiteralsAllowed
+        const rangesAllowed = self.rangesAllowed
         self.structLiteralsAllowed = true
+        self.rangesAllowed = false
         var values = collections.NewList<u64>()
         var names = collections.NewList<Option<String>>()
         var spans = collections.NewList<Option<sourceSpan>>()
@@ -659,6 +662,7 @@ methods parser {
         }
         discard self.expectToken(closing, $code, $message)
         self.structLiteralsAllowed = structLiteralsAllowed
+        self.rangesAllowed = rangesAllowed
         parsedArguments {
             values = reverseList($values)
             names = reverseList($names)

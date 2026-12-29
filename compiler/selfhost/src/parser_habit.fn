@@ -116,11 +116,16 @@ methods parser {
         "expected type or function declaration"
     }
 
+    /// Whether the two dots of a range come next.
+    fn startsRange(&self) bool {
+        self.check(.Dot) && self.peekIs(1, .Dot)
+    }
+
     /// Whether a member is the second dot of a range, which is stepped over.
     fn skipRange(&self) bool {
         if !self.check(.Dot) return false
         self.replaceForm(
-            1, "FDN1051", "there is no range operator. Count with while, or iterate over a list")
+            1, "FDN1051", "a range is only available in for, as in for index in 0..count")
         discard self.matchToken(.Equal)
         discard self.parseExpression()
         true

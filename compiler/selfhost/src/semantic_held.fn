@@ -44,6 +44,8 @@ struct semanticLoopFrame {
     // The moves of every break so far.
     exits moveTable
     exited bool
+    // The counter that a continue moves on.
+    counter Option<u64>
 }
 
 /// The places an expression may name. A place lies in another one when its path starts with the
@@ -603,14 +605,32 @@ fn endSemanticPath(
     }
 }
 
-fn pushSemanticLoop(&analyzer semanticAnalyzer, scope u64, &before moveTable) void {
+fn pushSemanticLoop(
+    &analyzer semanticAnalyzer,
+    scope u64,
+    &before moveTable,
+    counter Option<u64>
+) void {
     const count = before.len()
     discard analyzer.state.loopScopeBases.add(scope)
     discard analyzer.state.loopFrames.add(semanticLoopFrame {
         before = semanticMovePrefix(&before, count)
         exits = newMoveTable()
         exited = false
+        counter = counter
     })
+}
+
+/// The counter of the innermost loop, when it goes over a range.
+fn semanticLoopCounter(&analyzer semanticAnalyzer) Option<u64> {
+    const last = analyzer.state.loopFrames.len() - 1
+    const frame = match analyzer.state.loopFrames.take(last) {
+        None: panic("loop frame slot is empty")
+        Some(frame): frame
+    }
+    const counter = frame.counter
+    analyzer.state.loopFrames.restore(last, $frame)
+    counter
 }
 
 fn popSemanticLoop(&analyzer semanticAnalyzer) semanticLoopFrame {

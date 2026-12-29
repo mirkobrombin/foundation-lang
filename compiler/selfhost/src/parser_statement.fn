@@ -379,13 +379,22 @@ methods parser {
             .In, "FDN1183", "expected in after loop binding")
         const allowed = self.structLiteralsAllowed
         self.structLiteralsAllowed = false
+        self.rangesAllowed = true
         const sequence = self.parseExpression()
+        self.rangesAllowed = false
+        var until Option<u64> = .None
+        if self.startsRange() {
+            self.skip()
+            self.skip()
+            until = .Some(self.parseExpression())
+        }
         self.structLiteralsAllowed = allowed
         self.addStatement(.ForValue(forStatement {
             indexBinding = indexBinding
             valueBinding = valueBinding
             editable = editable
             sequence = sequence
+            until = until
             body = self.parseBlock(false)
         }), start.span)
     }

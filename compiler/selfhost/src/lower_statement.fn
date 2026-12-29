@@ -274,6 +274,17 @@ fn lowerSemanticStatement(
             loweredValue = .ContinueValue(firContinueStatement {
                 drops = lowerDropsAt(&model.statementDrops, statement)
             })
+            match lowerOptionalIDAt(&model.statementLocals, statement) {
+                None: {}
+                Some(counter): {
+                    var statements = newWordTable()
+                    discard statements.add(lowerRangeStep(&function, counter, span))
+                    discard statements.add(addFirStatement(&function, $loweredValue, span))
+                    loweredValue = .ScopedBlock(function.blocks.add($firBlock {
+                        statements = statements drops = newWordTable()
+                    }))
+                }
+            }
             statementValue.ContinueValue
         }
         SelectValue(payload): {
@@ -380,6 +391,84 @@ fn firLentValue(&function firFunction, id u64) u64 {
     match value { Ownership(item): item.operand _: id }
 }
 
+/// Moves the counter of a range on by one. The counter is below the end, so it cannot overflow.
+fn lowerRangeStep(&function firFunction, counter u64, span sourceSpan) u64 {
+    var type = cLocalTypeAt(&function, counter)
+    const target = addFirExpression(
+        &function, $firExpressionValue.Local(firLocalExpression { local = counter }),
+        copySemanticType(&type), span)
+    const one = addFirExpression(
+        &function,
+        $firExpressionValue.Integer(firIntegerExpression { magnitude = 1 negative = false }),
+        $type, span)
+    addFirStatement(&function, .Assignment(firAssignmentStatement {
+        target = target operation = .Add value = one
+    }), span)
+}
+
+/// A range becomes the while loop that counts by hand, so every backend treats both the same.
+fn lowerSemanticRange(
+    &source program,
+    &model semanticModel,
+    &function firFunction,
+    &expressionMap lowerMap,
+    &statementMap lowerMap,
+    &blockMap lowerMap,
+    &payload forStatement,
+    counter u64,
+    storage u64
+) firStatementValue {
+    const until = match payload.until {
+        None: panic("range has no end")
+        Some(until): until
+    }
+    const span = semanticExpressionSpan(&source, payload.sequence)
+    const start = lowerSemanticExpression(
+        &source, &model, &function, &expressionMap, &statementMap, &blockMap, payload.sequence)
+    const end = lowerSemanticExpression(
+        &source, &model, &function, &expressionMap, &statementMap, &blockMap, until)
+    var local = match function.locals.take(counter) {
+        None: panic("range counter slot is empty")
+        Some(local): local
+    }
+    local.mutableBinding = true
+    function.locals.restore(counter, $local)
+    var statements = newWordTable()
+    discard statements.add(addFirStatement(
+            &function, .Variable(firVariableStatement { local = counter initializer = start }),
+            span))
+    discard statements.add(addFirStatement(
+            &function, .Variable(firVariableStatement { local = storage initializer = end }),
+            span))
+    var type = cLocalTypeAt(&function, counter)
+    const left = addFirExpression(
+        &function, $firExpressionValue.Local(firLocalExpression { local = counter }),
+        copySemanticType(&type), span)
+    const right = addFirExpression(
+        &function, $firExpressionValue.Local(firLocalExpression { local = storage }),
+        $type, span)
+    const condition = addFirExpression(
+        &function,
+        $firExpressionValue.Binary(firBinaryExpression {
+            left = left operation = .Less right = right
+        }),
+        boolSemanticType(), span)
+    const body = lowerSemanticBlock(
+        &source, &model, &function, &expressionMap, &statementMap, &blockMap, payload.body)
+    var turn = newWordTable()
+    discard turn.add(addFirStatement(&function, .ScopedBlock(body), span))
+    discard turn.add(lowerRangeStep(&function, counter, span))
+    const repeated = function.blocks.add($firBlock {
+        statements = turn drops = newWordTable()
+    })
+    discard statements.add(addFirStatement(
+            &function, .WhileValue(firWhileStatement { condition = condition body = repeated }),
+            span))
+    .ScopedBlock(function.blocks.add($firBlock {
+        statements = statements drops = newWordTable()
+    }))
+}
+
 fn lowerSemanticForStatement(
     &source program,
     &model semanticModel,
@@ -398,6 +487,15 @@ fn lowerSemanticForStatement(
     var target = match optional {
         None: panic("for statement has no target")
         Some(target): target
+    }
+    if target.range {
+        const value = target.value
+        const storage = target.sequenceStorage
+        var kept Option<forTarget> = .Some(target)
+        model.forTargets.restore(statement, $kept)
+        return lowerSemanticRange(
+            &source, &model, &function, &expressionMap, &statementMap, &blockMap,
+            &payload, value, storage)
     }
     var sequence = lowerSemanticExpression(
         &source, &model, &function, &expressionMap,

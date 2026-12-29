@@ -489,6 +489,10 @@ fn lsStatement(&syntax program, id u64) lsStmtInfo {
             info.name = text.Copy(payload.valueBinding)
             info.indexBinding = copyFirStringOption(payload.indexBinding)
             discard info.children.add(payload.sequence)
+            match payload.until {
+                None: {}
+                Some(end): { discard info.children.add(end) }
+            }
             discard info.blocks.add(payload.body)
             statementValue.ForValue(payload)
         }

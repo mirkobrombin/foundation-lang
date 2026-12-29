@@ -98,7 +98,7 @@ fn analyzeSemanticWhile(
     var beforeMoves = semanticMovePrefix(&analyzer.state.moveStates, count)
     const jumpsBefore = analyzer.state.loopJumps
     const loopScopeBase = analyzer.state.scopes.len()
-    pushSemanticLoop(&analyzer, loopScopeBase, &movesBeforeCondition)
+    pushSemanticLoop(&analyzer, loopScopeBase, &movesBeforeCondition, .None)
     const bodyReturns = analyzeSemanticBlock(
         &analyzer, &source, loop.body, true)
     var frame = popSemanticLoop(&analyzer)
@@ -160,6 +160,11 @@ fn analyzeSemanticLoopJump(
                 recordSemanticBreak(&analyzer)
             } else {
                 checkSemanticContinue(&analyzer, span)
+                const counter = semanticLoopCounter(&analyzer)
+                match counter {
+                    None: {}
+                    Some(local): setSemanticStatementLocal(&analyzer, statement, local)
+                }
             }
             const drops = semanticActiveDropsFrom(&analyzer, &source, scope)
             setSemanticStatementDrops(&analyzer, statement, $drops)
@@ -178,6 +183,100 @@ fn setSemanticForTarget(
         &analyzer.model.forTargets, statement, $value)
 }
 
+/// A loop that counts from the first value of a range up to the one before its end.
+fn analyzeSemanticRange(
+    &analyzer semanticAnalyzer,
+    &source program,
+    statement u64,
+    &loop forStatement,
+    end u64,
+    span sourceSpan
+) bool {
+    if loop.editable || loop.indexBinding.IsSome() {
+        analyzer.diagnostics.reportError(
+            "FDN2206", "a range gives one value for each turn, as in for index in 0..count", span)
+    }
+    // A number written at the start takes the type of the end.
+    const literal = semanticIntegerAt(&source, loop.sequence).matched
+    const first = if literal { end } else { loop.sequence }
+    const second = if literal { loop.sequence } else { end }
+    var type = analyzeSemanticExpressionWithoutExpected(&analyzer, &source, first, .Consume)
+    var other = analyzeSemanticExpression(
+        &analyzer, &source, second, expectedSemanticType(&type), .Consume)
+    const firstSpan = semanticExpressionSpan(&source, first)
+    const secondSpan = semanticExpressionSpan(&source, second)
+    if type.kind != .Invalid && !isSemanticInteger(&type) {
+        analyzer.diagnostics.reportError(
+            "FDN2207", "a range counts integers, got " + semanticTypeName(type.kind), firstSpan)
+    } else {
+        requireSameSemanticType(&analyzer, &source, &type, &other, secondSpan, "range")
+    }
+    const count = analyzer.state.moveStates.len()
+    const outstandingCount = analyzer.state.resultOutstanding.len()
+    var beforeOutstanding = semanticBoolPrefix(
+        &analyzer.state.resultOutstanding, outstandingCount)
+    var beforeMoves = semanticMovePrefix(&analyzer.state.moveStates, count)
+    pushSemanticScope(&analyzer.state)
+    const suffix = format.U64(analyzer.state.iterationStorage)
+    analyzer.state.iterationStorage += 1
+    const endLocal = addSemanticLocalToFunction(
+        &analyzer, &source, "$forEnd" + suffix, copySemanticType(&type), false, span)
+    const turnScope = analyzer.state.scopes.len()
+    const turnLocals = analyzer.state.moveStates.len()
+    var turnMoves = semanticMovePrefix(&analyzer.state.moveStates, turnLocals)
+    pushSemanticScope(&analyzer.state)
+    const valueLocal = addSemanticLocalToFunction(
+        &analyzer, &source, loop.valueBinding, copySemanticType(&type), false, span)
+    const jumpsBefore = analyzer.state.loopJumps
+    pushSemanticLoop(&analyzer, turnScope, &turnMoves, .Some(valueLocal))
+    const bodyReturns = analyzeSemanticBlock(&analyzer, &source, loop.body, false)
+    var frame = popSemanticLoop(&analyzer)
+    const hasJump = analyzer.state.loopJumps != jumpsBefore
+    var bodyOutstanding = semanticBoolPrefix(
+        &analyzer.state.resultOutstanding, beforeOutstanding.len())
+    var bodyMoves = semanticMovePrefix(&analyzer.state.moveStates, count)
+    reportSemanticScopeAt(&analyzer, turnScope)
+    popSemanticScope(&analyzer.state)
+    popSemanticScope(&analyzer.state)
+    var mergedOutstanding = newFlagTable()
+    var local u64 = 0
+    while local < beforeOutstanding.len() {
+        discard mergedOutstanding.add(
+            semanticBoolAt(&beforeOutstanding, local) ||
+            semanticBoolAt(&bodyOutstanding, local))
+        local += 1
+    }
+    restoreSemanticBools(&analyzer.state.resultOutstanding, &mergedOutstanding)
+    var loopMoves = newMoveTable()
+    local = 0
+    while local < count {
+        const before = semanticMoveAt(&beforeMoves, local)
+        const changed = before != semanticMoveAt(&bodyMoves, local)
+        const repeats = !bodyReturns || hasJump
+        if repeats && changed { reportSemanticLoopMove(&analyzer, local, span) }
+        discard loopMoves.add(if repeats && changed { .MaybeMoved } else { before })
+        local += 1
+    }
+    restoreSemanticMoves(&analyzer.state.moveStates, &loopMoves)
+    mergeSemanticLoopExits(&analyzer, &frame, count)
+    setSemanticForTarget(&analyzer, statement, $forTarget {
+        range = true
+        arrayOwner = .None
+        dropArray = false
+        sequenceStorage = endLocal
+        index = valueLocal
+        value = valueLocal
+        sequenceType = type
+        editable = false
+        iterator = false
+        nextFunction = 0
+        nextTypeArguments = emptyArena<semanticType>()
+        nextResultType = invalidSemanticType()
+        ownsSequence = false
+    })
+    false
+}
+
 fn analyzeSemanticFor(
     &analyzer semanticAnalyzer,
     &source program,
@@ -185,6 +284,12 @@ fn analyzeSemanticFor(
     &loop forStatement,
     span sourceSpan
 ) bool {
+    match loop.until {
+        None: {}
+        Some(end): {
+            return analyzeSemanticRange(&analyzer, &source, statement, &loop, end, span)
+        }
+    }
     const loanCount = analyzer.state.loanStates.len()
     var loansBefore = semanticLoanPrefix(
         &analyzer.state.loanStates, loanCount)
@@ -380,7 +485,7 @@ fn analyzeSemanticFor(
     holdSemanticPaths(&analyzer, &places, sequenceStorage, false, true)
     if readBinding { holdSemanticPlace(&analyzer, &source, loop.sequence, valueLocal, true) }
     const jumpsBefore = analyzer.state.loopJumps
-    pushSemanticLoop(&analyzer, persistentScope + 1, &turnMoves)
+    pushSemanticLoop(&analyzer, persistentScope + 1, &turnMoves, .None)
     const bodyReturns = analyzeSemanticBlock(&analyzer, &source, loop.body, false)
     var frame = popSemanticLoop(&analyzer)
     const hasJump = analyzer.state.loopJumps != jumpsBefore
