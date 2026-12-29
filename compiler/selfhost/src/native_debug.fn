@@ -148,6 +148,8 @@ enum nativeEntry {
     Unspecified
     Call
     Passed
+    Tag
+    TagName
 }
 
 fn nativeEntryNumber(entry nativeEntry) u64 {
@@ -176,6 +178,8 @@ fn nativeEntryNumber(entry nativeEntry) u64 {
         Unspecified: 22
         Call: 23
         Passed: 24
+        Tag: 25
+        TagName: 26
     }
 }
 
@@ -281,6 +285,14 @@ fn nativeAbbreviations() nativeBuffer {
     // register and value
     nativeAbbreviate(&o, .Passed, 0x49, false, [
             2, 0x18, 0x7e, 0x18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    // size
+    nativeAbbreviate(&o, .Tag, 4, true, [
+            11, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ])
+    // name and value
+    nativeAbbreviate(&o, .TagName, 0x28, false, [
+            3, 8, 0x1c, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ])
     nativeWord(&o, 0, 1)
     o
