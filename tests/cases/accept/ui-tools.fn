@@ -1,0 +1,129 @@
+// The tools next to a program: they choose a part of it, and change its look while it runs.
+package ui_tools
+
+import foundation.ui
+import std.format
+
+struct app {
+    many i32
+}
+
+// A program with a look of its own on a light ground.
+fn draw(&app app, &screen ui.Screen) void {
+    if !screen.Dark { screen.Look.Accent = ui.Rgb(0x0B66C3) }
+    screen.Card("Shop")
+    screen.Text("Cakes")
+    if screen.Button("Buy " + format.I32(app.many)) { app.many += 1 }
+    screen.End()
+}
+
+fn measure(value String, style ui.TextStyle) f32 {
+    discard value
+    discard style
+    40.0
+}
+
+fn arrange(session ui.Session<ui.WithTools<app>>) ui.Frame {
+    session.Arrange(900.0, 300.0, measure)
+}
+
+// The color of the button of the program, and whether the tools are there.
+fn show(session ui.Session<ui.WithTools<app>>, step String) void {
+    var fill = "none"
+    var around = "no line"
+    const frame = arrange(session)
+    for shape in frame.Shapes {
+        match shape {
+            Box(box): {
+                if box.Height == 41.0 && fill == "none" { fill = ui.ColorText(box.Color) }
+                if box.Ring == 3.0 { around = "line " + format.F32(box.Width) }
+            }
+            _: {}
+        }
+    }
+    const tools = "tools" if session.Shows("Parts") else "alone"
+    print(step + ": " + fill + ", " + tools + ", " + around)
+}
+
+// The pointer goes down and up at a point.
+fn click(&session ui.Session<ui.WithTools<app>>, x f32, y f32) void {
+    const before = arrange(session)
+    session.PointerDown(before, x, y)
+    const after = arrange(session)
+    discard session.PointerUp(after, x, y)
+    discard session.Advance(2000)
+}
+
+fn read(words String) void {
+    const base = ui.FoundationLooks()
+    match base.With(words) {
+        Ok(looks): {
+            print(ui.ColorText(looks.Light.Accent) + " " + ui.ColorText(looks.Dark.Accent) + " " +
+                format.I32(looks.Light.Radius) + " " + format.I32(looks.Dark.Radius))
+        }
+        Err(fault): { print("line " + format.I32(fault.Line) + ": " + fault.Words) }
+    }
+}
+
+fn main() i32 {
+    var session = ui.NewSession<ui.WithTools<app>>(
+        ui.NewTools<app>(app { many = 0 }, draw),
+        false,
+        ui.DrawWithTools<app>
+    )
+    session.SetMotion(false)
+    show(session, "start")
+
+    // A press on the program chooses the button and does not use it.
+    discard session.Press("Choose on the program")
+    const frame = arrange(session)
+    print("aims " + format.Bool(session.PointerMove(frame, 60.0, 80.0)))
+    click(&session, 60.0, 80.0)
+    const now = arrange(session)
+    print("locates " + format.Bool(ui.Locate<app>(&session, now)))
+    for y in 40..100 {
+        const place = "24, " + format.I32(y) + ", 472 by 44"
+        if session.Shows(place) { print(place) }
+    }
+    show(session, "chosen")
+    print("used " + format.I32(session.State.Program.many))
+    click(&session, 60.0, 80.0)
+    print("used " + format.I32(session.State.Program.many))
+
+    // The look of the program, and then others.
+    discard session.Press("Look")
+    show(session, "look")
+    discard session.Type("Accent", "#12345")
+    show(session, "not yet a color")
+    discard session.Type("Accent", "#123456")
+    show(session, "a color")
+    discard session.Press("Dark")
+    show(session, "dark")
+    discard session.Type("Look as text", "accent #00AAFF\ndark\naccent #FFAA00")
+    show(session, "as text")
+    discard session.Press("Light")
+    show(session, "light")
+    discard session.Type("Look as text", "light\nradius much")
+    print(format.Bool(session.Shows("Line 2: radius is a number from 0 to 200")))
+    discard session.Press("Undo all")
+    show(session, "undone")
+
+    // The tools scroll apart from the program, and a key closes them.
+    const long = arrange(session)
+    discard session.PointerMove(long, 700.0, 100.0)
+    print("scrolls " + format.Bool(session.Scroll(long, 100.0)))
+    session.PressKey("F9")
+    show(session, "closed")
+    session.PressKey("F9")
+    show(session, "open")
+
+    read("accent #112233\n// a word about it\ndark\n  radius   5")
+    read("light\naccent #11223380")
+    read("accent blue")
+    read("\ncolor #112233")
+    read("radius 8 9")
+    const looks = ui.FoundationLooks()
+    const words = looks.Text()
+    read(words)
+    0
+}

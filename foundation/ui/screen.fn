@@ -9,6 +9,13 @@ struct Screen {
     Look Look
     // Whether the system asks for dark colors.
     Dark bool
+    // What the system asks for, which the tools can show otherwise.
+    system bool
+    // The look that the tools put over the one of the program, the component that they show, and
+    // what they do: nothing, "ready" or "pick".
+    worn Option<Look>
+    lit i32
+    tools String
     shown array.Array<node>
     shownLook Look
     nodes array.Array<node>
@@ -30,6 +37,11 @@ struct Screen {
     // Whether the next line of a list has a mark, and whether it is the one that is chosen.
     marks bool
     chosen bool
+    // The springs of the program, and whether nothing is allowed to move.
+    springs array.Array<namedSpring>
+    calm bool
+    // Whether the components of the next container slide to their places.
+    glides bool
 }
 
 enum role {
@@ -84,6 +96,8 @@ enum role {
     Code
     Curve
     Dot
+    Tools
+    Swatch
 }
 
 struct node {
@@ -137,6 +151,11 @@ struct node {
     carries String
     accepts String
     marked bool
+    // Whether the components in it slide to their places.
+    glides bool
+    // Whether it is one of the tools, and whether the tools show it.
+    tools bool
+    lit bool
 }
 
 struct level {
@@ -215,6 +234,9 @@ fn newNode(role role) node {
         carries = ""
         accepts = ""
         marked = false
+        glides = false
+        tools = false
+        lit = false
     }
 }
 
@@ -222,6 +244,10 @@ fn newScreen(dark bool) Screen {
     Screen {
         Look = if dark { DarkLook() } else { LightLook() }
         Dark = dark
+        system = dark
+        worn = .None
+        lit = 0
+        tools = ""
         shown = array.New<node>()
         shownLook = if dark { DarkLook() } else { LightLook() }
         nodes = array.New<node>()
@@ -238,10 +264,26 @@ fn newScreen(dark bool) Screen {
         accepts = ""
         marks = false
         chosen = false
+        springs = array.New<namedSpring>()
+        calm = false
+        glides = false
     }
 }
 
 methods Screen {
+    // The look that components have now, for one that makes its own paint. It is the one in Look,
+    // or another one while the tools of the package change it.
+    fn LookNow(self) Look {
+        const worn = self.worn else { return self.Look }
+        worn
+    }
+
+    // Goes to the colors for a dark or a light ground.
+    fn turn(&self, dark bool) void {
+        self.Dark = dark
+        self.Look = if dark { DarkLook() } else { LightLook() }
+    }
+
     // Gives a name to the next component. One that keeps its name keeps its place on the screen
     // when others come before it, and a page can use the name in its own CSS.
     fn Key(&self, name String) void {
@@ -295,8 +337,17 @@ methods Screen {
     fn finish(&self) void {
         if len(self.levels) != 1 { panic("a program left a container open") }
         const usual = if self.Dark { DarkLook() } else { LightLook() }
-        self.nodes[0].on = sameLook(self.Look, usual)
+        self.nodes[0].on = self.Dark == self.system && sameLook(self.Look, usual)
+        self.nodes[0].value = "" + self.tools
+        if self.lit != 0 {
+            var index usize = 0
+            while index < len(self.nodes) {
+                if self.nodes[index].element == self.lit { self.nodes[index].lit = true }
+                index += 1
+            }
+        }
         setApart(&self.nodes)
+        self.keepSprings()
     }
 
     // Adds a component to the open container.
@@ -306,8 +357,10 @@ methods Screen {
         const at = len(self.nodes)
         var added = $item
         added.parent = parent
+        added.tools = self.nodes[parent].tools || self.nodes[parent].role == .Tools
         added.carries = replace self.carries with ""
         added.accepts = replace self.accepts with ""
+        added.glides = replace self.glides with false
         if self.key != "" { added.key = replace self.key with "" }
         if rolls(self.nodes[parent].role) {
             added.row = self.nextRow(parent, added.role)

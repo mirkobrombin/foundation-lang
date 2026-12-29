@@ -41,6 +41,12 @@ struct painter {
     light i32
     x f32
     y f32
+    fades array.Array<fade>
+    effects array.Array<running>
+    // What is over everything else.
+    late array.Array<Shape>
+    // The part of the program that the tools would choose now, or 0.
+    aimed i32
 }
 
 fn plainBox(where area, color Color) Box {
@@ -175,8 +181,46 @@ fn paintAll(
         if !nodes[at].hidden && nodes[at].role == .Menu {
             paintMenu(&out, nodes, areas, at, measure)
         }
+        if nodes[at].role == .Tools { paintTools(&out, nodes, areas, at, measure) }
         at += 1
     }
+}
+
+// The tools have a look of their own, and nothing of the program is under them.
+fn paintTools(
+    &out painter,
+    nodes [node],
+    areas [area],
+    at usize,
+    measure fn(String, TextStyle) f32
+) void {
+    const look = toolsLook()
+    const before = replace out.look with look
+    out.places.Push(Place {
+        Element = nodes[at].element
+        X = areas[at].x
+        Y = areas[at].y
+        Width = areas[at].width
+        Height = areas[at].height
+        Active = false
+        Covers = true
+        slides = false
+        grips = false
+        low = 0
+        high = nearest(areas[at].natural, 100000)
+    })
+    out.box(plainBox(areas[at], look.Surface))
+    paintChildren(&out, nodes, areas, at, look.Text, 0, measure)
+    out.look = before
+}
+
+// A line around a part that the tools show, over everything that the program draws.
+fn aroundPart(where area) Box {
+    var box = plainBox(inner(where, -3.0, -3.0), Rgb(0x2F7BF6))
+    box.Y = where.y - 3.0
+    box.Height = where.height + 6.0
+    box.Ring = 3.0
+    box
 }
 
 fn paintChildren(
@@ -190,7 +234,11 @@ fn paintChildren(
 ) void {
     var child = nodes[at].first
     while child != missing() {
-        if !floats(nodes[child]) { paintNode(&out, nodes, areas, child, ink, side, measure) }
+        if !floats(nodes[child]) {
+            const first = len(out.shapes)
+            paintNode(&out, nodes, areas, child, ink, side, measure)
+            if nodes[at].glides { out.fadeFrom(first, nodes[child].element) }
+        }
         child = nodes[child].next
     }
 }
@@ -353,12 +401,16 @@ fn paintNode(
             out.oneLine(nodes[at], inner(where, 4.8, 4.8), ink, nodes[at].low > 0, measure)
         }
         DayName: { out.words(nodes[at].text, style, line, where, ink, 1, 0.0, measure) }
+        Swatch: { out.box(plainBox(where, nodes[at].paint.Fill)) }
         _: {
             if lit { out.box(plainBox(where, look.Accent)) }
             const room = inner(where, pad, pad)
             const color = colorIf(lit, look.OnAccent, ink)
             out.words(nodes[at].text, style, line, room, color, 0, 0.0, measure)
         }
+    }
+    if nodes[at].lit || nodes[at].element == out.aimed && out.aimed != 0 {
+        out.late.Push(Shape.Box(aroundPart(where)))
     }
     if nodes[at].element == out.target && out.target != 0 {
         var edge = plainBox(where, look.Accent)
@@ -471,11 +523,15 @@ fn paintButton(
     const lift = item.one.value()
     var where = place
     where.y += lift
+    const folds = out.fold(item)
+    where.y += where.height * (1.0 - folds.share) / 2.0
+    where.height *= folds.share
     if paint.Deep > 0 {
         where.x -= lift
         paintSides(&out, paint, where)
         var face = plainBox(where, paint.Fill)
         out.effect(&face, item)
+        out.wave(&face, item, paint)
         out.box(face)
     } else {
         out.box(shaped(where, paint.Edge, paint.Radius, paint.Cut))
@@ -487,12 +543,24 @@ fn paintButton(
         box.Sheen = faded(paint.Ink, 9)
         box.SheenAt = 0.12 * (box.Width * box.SheenX + box.Height * box.SheenY)
         out.effect(&box, item)
+        out.wave(&box, item, paint)
         out.box(box)
     }
     const style = styleFor(item, false)
     const pad = pixels(paint.Pad)
     const room = inner(where, pad, pad)
-    out.words(item.text, style, lineHeight(item, style), room, paint.Ink, 1, 0.0, measure)
+    const line = lineHeight(item, style)
+    if folds.share < 1.0 {
+        out.shapes.Push(Shape.Clip(Area {
+            X = where.x
+            Y = where.y
+            Width = where.width
+            Height = where.height
+        }))
+    }
+    out.words(folds.text, style, line, room, paint.Ink, 1, 0.0, measure)
+    if folds.share < 1.0 { out.shapes.Push(Shape.Unclip) }
+    out.burst(item, where)
 }
 
 // The upper side and the right side of a button that looks like a block.
@@ -667,6 +735,16 @@ fn paintField(
         }
     }
     const tall = sheet.tall
+    // A line at the end can be in sight in part.
+    const cut = item.role == .Writing
+    if cut {
+        out.shapes.Push(Shape.Clip(Area {
+            X = where.x
+            Y = where.y
+            Width = where.width
+            Height = where.height - 3.0
+        }))
+    }
     var at usize = 0
     while at < len(sheet.lines) {
         const y = sheet.y + tall * countOf(at) - item.sunk
@@ -691,6 +769,7 @@ fn paintField(
         }
         at += 1
     }
+    if cut { out.shapes.Push(Shape.Unclip) }
     if !writes return
     if !empty {
         for one in sheet.areas(out.sheet.markFrom, out.sheet.markTo, measure) {

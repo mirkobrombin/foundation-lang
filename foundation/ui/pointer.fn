@@ -63,6 +63,14 @@ struct hand {
     target i32
     edge f32
     clocks array.Array<clock>
+    // What slides to its place, and the drawing after which that was looked at.
+    slides array.Array<slide>
+    glided u64
+    // What buttons show after they were pressed.
+    effects array.Array<running>
+    // The part of the program that the tools would choose now, and how far they are scrolled.
+    aimed i32
+    slipped f32
 }
 
 fn newHand() hand {
@@ -101,6 +109,11 @@ fn newHand() hand {
         target = 0
         edge = 0.0
         clocks = array.New<clock>()
+        slides = array.New<slide>()
+        glided = 0
+        effects = array.New<running>()
+        aimed = 0
+        slipped = 0.0
     }
 }
 
@@ -144,6 +157,12 @@ methods Session<S> {
         self.hand.room = larger(0.0, frame.Content - frame.Height)
         const under = self.listAt(frame, x, y) else { 0 }
         self.hand.rolls = under
+        const picked = self.partAt(frame, x, y)
+        if picked != 0 {
+            self.hand.aimed = 0
+            self.update(event { kind = .Press element = picked value = "" })
+            return
+        }
         const at = frame.placeAt(x, y) else {
             // A press beside a menu closes it.
             const leaves = self.leaveMenu()
@@ -172,7 +191,9 @@ methods Session<S> {
         const moved = self.hand.x != x || self.hand.y != y
         self.hand.x = x
         self.hand.y = y
-        const changed = self.hover(frame)
+        const aimed = self.partAt(frame, x, y)
+        const before = replace self.hand.aimed with aimed
+        const changed = self.hover(frame) || aimed != before
         const far = apart(x, self.hand.startX) + apart(y, self.hand.startY) > takesAfter()
         if self.hand.pressed != 0 && far && self.take() return self.carryTo(frame, x, y)
         self.pull(frame, x, y) || changed || lit && moved
@@ -260,6 +281,8 @@ methods Session<S> {
         self.hand.seeks = false
         for place in frame.Places {
             if place.Element == self.hand.focus && place.Active {
+                const node = self.nodeOf(place.Element) else { 0 }
+                if self.screen.shown[node].tools return self.slipTo(frame, place)
                 const below = place.Y + place.Height + 16.0 - frame.Height
                 const above = place.Y - 16.0
                 if above < 0.0 return self.moveContent(frame, above)
@@ -308,7 +331,8 @@ methods Session<S> {
             if self.penScroll(frame, pixels) return true
             const list = self.listAt(frame, self.hand.x, self.hand.y) else { 0 }
             if list != 0 && self.rollBy(list, pixels) return true
-        }
+            if self.overTools(frame) return self.slip(frame, pixels)
+        } else { discard self.slip(frame, 0.0) }
         self.moveContent(frame, pixels)
     }
 
@@ -323,6 +347,12 @@ methods Session<S> {
     // pressed long enough. Returns true when something happened.
     fn Advance(&self, milliseconds i32) bool {
         var happened = self.move(milliseconds)
+        if self.passSlides(milliseconds) { happened = true }
+        if self.passEffects(milliseconds) { happened = true }
+        if self.screen.passSprings(milliseconds) {
+            self.update(noEvent())
+            happened = true
+        }
         if self.hand.scrolls { self.hand.since += milliseconds }
         if self.hand.flies {
             const time = smaller(50.0, pixels(milliseconds))
@@ -373,7 +403,8 @@ methods Session<S> {
     // The milliseconds until Advance has something to do, or -1 when it has nothing to wait for.
     fn Pause(self) i32 {
         // While something moves, the next picture is wanted as soon as the screen can show it.
-        if self.hand.moving || self.hand.flies return 0
+        if self.hand.moving || self.hand.flies || len(self.hand.slides) != 0 return 0
+        if self.screen.springing() || len(self.hand.effects) != 0 return 0
         if self.hand.carried != 0 && self.hand.edge != 0.0 return 0
         var least i32 = -1
         if self.blinks() {
@@ -403,8 +434,13 @@ methods Session<S> {
 
     // Says whether the system asks for dark colors.
     fn SetDark(&self, dark bool) void {
-        self.screen.Dark = dark
-        self.screen.Look = if dark { DarkLook() } else { LightLook() }
+        self.screen.system = dark
+        self.screen.turn(dark)
+        self.update(noEvent())
+    }
+
+    // Draws the program again, after something outside of it has changed its values.
+    fn Refresh(&self) void {
         self.update(noEvent())
     }
 

@@ -1,0 +1,49 @@
+package foundation.ui.window
+
+import foundation.ui
+import std.format
+
+@target(hosted)
+extern c fn fileReadNative(path String) String as foundation_window_load
+@target(hosted)
+extern c fn fileWriteNative(path String, words String) bool as foundation_window_store
+
+// Keeps the look of a program and its file the same.
+@target(hosted)
+struct follower {
+    path String
+    // What the file had the last time.
+    words String
+
+    // Reads the file, and writes it when the tools ask for it. Returns true when the program has to
+    // be drawn again.
+    fn follow(&self, &tools ui.Tools) bool {
+        if self.path == "" return false
+        if tools.Saves() {
+            const looks = tools.Looks()
+            const words = looks.Text() + "\n"
+            if fileWriteNative(self.path, words) {
+                self.words = words
+                tools.Say("Saved in " + self.path)
+            } else { tools.Say("The file cannot be written: " + self.path) }
+            return true
+        }
+        const words = fileReadNative(self.path)
+        if words == "" || words == self.words return false
+        self.words = "" + words
+        const looks = tools.Looks()
+        match looks.With(words) {
+            Ok(fresh): {
+                tools.Wear(fresh)
+                tools.Say("")
+            }
+            Err(fault): { tools.Say(self.path + ":" + format.I32(fault.Line) + ": " + fault.Words) }
+        }
+        true
+    }
+}
+
+@target(hosted)
+fn newFollower(path String) follower {
+    follower { path = "" + path words = "" }
+}

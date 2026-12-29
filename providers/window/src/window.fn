@@ -188,6 +188,55 @@ fn Run<S>(
     $state S,
     $draw fn(&S, &ui.Screen) void
 ) Result<ui.Session<S>, Failure> {
+    run<S>(title, width, height, $state, $draw, -1, fn(&session, frame) {
+        discard session
+        discard frame
+        false
+    })
+}
+
+// The same with the tools of the UI package next to the program. They show its components, and
+// change its look while it runs. The key F9 opens and closes them. With the path of a file they
+// read the look from it, follow it when another program writes it, and can write it themselves.
+@target(hosted)
+fn RunWithTools<S>(
+    title String,
+    width i32,
+    height i32,
+    $state S,
+    $draw fn(&S, &ui.Screen) void,
+    path String
+) Result<ui.Session<ui.WithTools<S>>, Failure> {
+    var both = ui.NewTools<S>($state, $draw)
+    both.Tools.SetFile(path)
+    var follower = newFollower(path)
+    run<ui.WithTools<S>>(
+        title,
+        width,
+        height,
+        $both,
+        ui.DrawWithTools<S>,
+        500 if path != "" else -1,
+        fn(&session, frame) capture(var $follower) {
+            const news = follower.follow(&session.State.Tools)
+            if news { session.Refresh() }
+            ui.Locate<S>(&session, frame) || news
+        }
+    )
+}
+
+// Runs a program, and calls after with every new frame. When that returns true, the frame is made
+// again. With most above zero it also does so after that many milliseconds, or -1.
+@target(hosted)
+fn run<S>(
+    title String,
+    width i32,
+    height i32,
+    $state S,
+    $draw fn(&S, &ui.Screen) void,
+    most i32,
+    $after fn(&ui.Session<S>, ui.Frame) bool
+) Result<ui.Session<S>, Failure> {
     var handle u64 = 0
     if openNative(title, width, height, false, &handle) != 0 return .Err(failure())
     const pane = own pane { handle = handle }
@@ -200,10 +249,13 @@ fn Run<S>(
     var open = true
     while open {
         if stale {
-            frame = arrange<S>(pane.handle, session)
+            var fresh = arrange<S>(pane.handle, session)
             // The content can be shorter now, so it may have to come down.
-            const higher = session.Scroll(frame, 0.0)
-            if session.Follow(frame) || higher { frame = arrange<S>(pane.handle, session) }
+            const higher = session.Scroll(fresh, 0.0)
+            if session.Follow(fresh) || higher { fresh = arrange<S>(pane.handle, session) }
+            if session.Glide(frame, fresh) { fresh = arrange<S>(pane.handle, session) }
+            frame = fresh
+            if after(&session, frame) { frame = arrange<S>(pane.handle, session) }
             if !show(pane.handle, frame, session.Paper()) return .Err(failure())
             tell<S>(pane.handle, session, frame)
             stale = false
@@ -213,12 +265,15 @@ fn Run<S>(
         told = true
         var x f32 = 0.0
         var y f32 = 0.0
-        const kind = nextNative(pane.handle, session.Pause(), &x, &y)
+        var pause = session.Pause()
+        if most >= 0 && (pause < 0 || pause > most) { pause = most }
+        const kind = nextNative(pane.handle, pause, &x, &y)
         const now = clockNative()
         const passed = i32.From(now - before) else { 0 }
         before = now
         const drawings = session.Drawings()
         if session.Advance(passed) { stale = true }
+        if most >= 0 && after(&session, frame) { stale = true }
         if kind != 0 || session.Drawings() != drawings { told = false }
         if kind == 1 { open = false } else {
             if kind != 0 && serve<S>(&session, frame, pane.handle, kind, x, y) { stale = true }
@@ -349,13 +404,33 @@ fn serve<S>(
 // on for as long as the page is open.
 @target(freestanding)
 fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
+    page<S>($state, $draw, fn(&session, frame) {
+        discard session
+        discard frame
+        false
+    })
+}
+
+// The same with the tools of the UI package next to the program, as in RunWithTools.
+@target(freestanding)
+fn PageWithTools<S>($state S, $draw fn(&S, &ui.Screen) void) void {
+    page<ui.WithTools<S>>(ui.NewTools<S>($state, $draw), ui.DrawWithTools<S>, ui.Locate<S>)
+}
+
+@target(freestanding)
+fn page<S>(
+    $state S,
+    $draw fn(&S, &ui.Screen) void,
+    $after fn(&ui.Session<S>, ui.Frame) bool
+) void {
     var session = ui.NewSession<S>($state, darkNative(), $draw)
     session.SetMotion(!stillNative())
     session.SetWayOut(true)
     var before = clockNative()
     var first = true
+    var frame = arrange<S>(0, session)
     const step = cCallback<extern c fn(i32, f32, f32, *void) void>(
-        fn(kind, x, y) capture(var $session, var before, var first) {
+        fn(kind, x, y) capture(var $session, var $frame, var before, var first, $after) {
             const now = clockNative()
             const passed = i32.From(now - before) else { 0 }
             before = now
@@ -364,7 +439,6 @@ fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
             var stale = session.Advance(passed) || first
             const reads = kind != 0 || first || session.Drawings() != drawings
             first = false
-            const frame = arrange<S>(0, session)
             if kind == 7 {
                 usedNative(session.KeyDown(frame, wordsNative(0)))
                 stale = true
@@ -382,10 +456,13 @@ fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
                 var fresh = arrange<S>(0, session)
                 const higher = session.Scroll(fresh, 0.0)
                 if session.Follow(fresh) || higher { fresh = arrange<S>(0, session) }
+                if session.Glide(frame, fresh) { fresh = arrange<S>(0, session) }
+                if after(&session, fresh) { fresh = arrange<S>(0, session) }
                 discard show(0, fresh, session.Paper())
                 tell<S>(0, session, fresh)
                 valueNative(session.Written(), session.CaretOffset(), session.AnchorOffset())
                 if reads { read<S>(0, session, fresh) }
+                frame = fresh
             }
             pauseNative(session.Pause())
         }
@@ -523,8 +600,9 @@ fn draw(handle u64, frame ui.Frame, scale f32) void {
                 box.SheenAt,
                 box.LightX,
                 box.LightY,
-                box.Light,
-                box.Ring,
+                // A wave goes to the shader as a light below zero.
+                -box.Wave if box.Wave > 0.0 else box.Light,
+                box.Strength if box.Wave > 0.0 else box.Ring,
                 packed(box.Color),
                 packed(box.Fold),
                 packed(box.Sheen)

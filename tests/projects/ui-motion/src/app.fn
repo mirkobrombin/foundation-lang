@@ -1,0 +1,45 @@
+package ui.motion.example
+
+import foundation.ui
+import std.array
+import std.format
+
+// The effects of buttons, components that slide to their places, and a number with a spring.
+struct app {
+    many i32
+    wide bool
+    names array.Array<String>
+}
+
+fn newApp() app {
+    var names = array.New<String>()
+    for name in ["Ada", "Grace", "Katherine"] { names.Push("" + name) }
+    app { many = 1 wide = false names = names }
+}
+
+fn effect(&screen ui.Screen, label String, effect ui.Effect) bool {
+    screen.Add(ui.Button { Label = "" + label Tokens = ui.ButtonTokens { Effect = effect } })
+}
+
+fn draw(&app app, &screen ui.Screen) void {
+    screen.Row()
+    if effect(&screen, "Wave", .Wave) { app.wide = !app.wide }
+    discard effect(&screen, "Burst", .Burst)
+    if effect(&screen, "Count " + format.I32(app.many), .Fold) { app.many += 1 }
+    screen.End()
+    screen.Row()
+    if screen.Button("Turn") {
+        const first = app.names.Remove(0)
+        app.names.Push($first)
+    }
+    if screen.Button("Add") { app.names.Insert(1, "Name " + format.Usize(len(app.names))) }
+    screen.End()
+    screen.Progress("Share", screen.SpringCount("share", 90 if app.wide else 10))
+    screen.Glide()
+    screen.Card("Names")
+    for name in app.names {
+        screen.Key(name)
+        discard screen.Item(name, "")
+    }
+    screen.End()
+}

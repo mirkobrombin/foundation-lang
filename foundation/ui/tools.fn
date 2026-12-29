@@ -1,0 +1,476 @@
+package foundation.ui
+
+import std.array
+import std.format
+import std.text
+
+// A program with the tools that show its components and change its look while it runs. The tools
+// are made with the components of this package, and the key F9 opens and closes them.
+struct WithTools<S> {
+    Program S
+    Tools Tools
+    draw fn(&S, &Screen) void
+}
+
+// One of the looks of a program, and whether the tools have changed it.
+struct side {
+    look Look
+    worn bool
+}
+
+struct Tools {
+    open bool
+    page usize
+    // Whether the next press on the program chooses a component instead of using it.
+    picks bool
+    chosen i32
+    // Whether the list of components has to show the one that is chosen.
+    seeks bool
+    // Where the chosen one is.
+    place String
+    // The components whose parts the list does not show.
+    closed array.Array<i32>
+    parts array.Array<part>
+    light side
+    dark side
+    // The look that the program has on its own, and the ground that it is for.
+    first Look
+    onDark bool
+    held bool
+    // What somebody writes, and where: 0 to 4 for the colors, and 5 for the text.
+    draft String
+    draftAt i32
+    fault String
+    // The file of the look, or nothing, and whether it has to be written.
+    file String
+    saves bool
+    drawn i32
+
+    // The looks that the program shows now.
+    fn Looks(self) Looks {
+        Looks { Light = self.light.look Dark = self.dark.look }
+    }
+
+    // Shows the program with other looks.
+    fn Wear(&self, looks Looks) void {
+        self.light = side { look = looks.Light worn = true }
+        self.dark = side { look = looks.Dark worn = true }
+    }
+
+    // Names the file that the look comes from, so that the tools can write it.
+    fn SetFile(&self, path String) void {
+        self.file = "" + path
+    }
+
+    // Whether somebody asked to write the look to its file. It says so once.
+    fn Saves(&self) bool {
+        replace self.saves with false
+    }
+
+    // Shows a sentence under the values of the look, as why its file cannot be read.
+    fn Say(&self, words String) void {
+        self.fault = "" + words
+    }
+}
+
+// One component of the program, for the list.
+struct part {
+    element i32
+    deep i32
+    holds bool
+    kind String
+    name String
+    paint Paint
+}
+
+// Puts the tools next to a program. DrawWithTools draws both.
+fn NewTools<S>($state S, $draw fn(&S, &Screen) void) WithTools<S> {
+    WithTools<S> {
+        Program = state
+        Tools = Tools {
+            open = true
+            page = 0
+            picks = false
+            chosen = 0
+            seeks = false
+            place = ""
+            closed = array.New<i32>()
+            parts = array.New<part>()
+            light = side { look = LightLook() worn = false }
+            dark = side { look = DarkLook() worn = false }
+            first = LightLook()
+            onDark = false
+            held = false
+            draft = ""
+            draftAt = -1
+            fault = ""
+            file = ""
+            saves = false
+            drawn = 0
+        }
+        draw = draw
+    }
+}
+
+fn DrawWithTools<S>(&both WithTools<S>, &screen Screen) void {
+    both.Tools.before(&screen)
+    const draw = replace both.draw with idle<S>
+    draw(&both.Program, &screen)
+    both.draw = draw
+    both.Tools.after(&screen)
+}
+
+// The tools keep their own look, so that they can be read whatever the program looks like.
+fn toolsLook() Look {
+    DarkLook()
+}
+
+fn toolsWidth() f32 {
+    380.0
+}
+
+// The kind of a component in words, from the name that it has in a style sheet.
+fn kindOf(role role) String {
+    var last = ""
+    for word in piecesOf(classOf(role), 32) { last = "" + word }
+    text.Replace(text.Replace(last, "ui-", ""), "-", " ")
+}
+
+fn partsIn(nodes [node]) array.Array<part> {
+    var parts = array.New<part>()
+    var deep = array.New<i32>()
+    for item in nodes {
+        var steps i32 = -1
+        // What is not shown has -2, and so has everything in it.
+        if item.parent != missing() {
+            const above = deep[item.parent]
+            steps = -2 if above == -2 || item.hidden || item.role == .Tools else above + 1
+        }
+        deep.Push(steps)
+        if steps >= 0 {
+            parts.Push(part {
+                element = item.element
+                deep = steps
+                holds = item.first != missing()
+                kind = kindOf(item.role)
+                name = "" + item.text if item.name == "" else "" + item.name
+                paint = item.paint
+            })
+        }
+    }
+    parts
+}
+
+methods Tools {
+    fn before(&self, &screen Screen) void {
+        if screen.event.kind == .None { self.drawn += 1 }
+        if screen.KeyPressed("F9") {
+            self.open = !self.open
+            self.picks = false
+        }
+        // The program goes on from the look that it has set, and not from the one that it wears.
+        if self.held && self.onDark == screen.Dark { screen.Look = self.first }
+        self.onDark = screen.Dark
+        if self.open { self.pick(&screen) }
+        const now = if screen.Dark { self.dark } else { self.light }
+        if now.worn { screen.worn = .Some(now.look) }
+        screen.tools = if self.picks { "pick" } else { "ready" }
+    }
+
+    // A press on the program chooses the component and does not reach it.
+    fn pick(&self, &screen Screen) void {
+        if !self.picks || screen.event.kind != .Press return
+        for item in screen.shown {
+            const outside = !item.tools && item.role != .Tools && item.role != .Root
+            if outside && item.element == screen.event.element {
+                self.chosen = item.element
+                self.closed.Clear()
+                self.seeks = true
+                self.picks = false
+                screen.event = noEvent()
+                return
+            }
+        }
+    }
+
+    fn after(&self, &screen Screen) void {
+        self.first = screen.Look
+        self.held = true
+        if screen.Dark {
+            if !self.dark.worn { self.dark.look = self.first }
+        } else { if !self.light.worn { self.light.look = self.first } }
+        screen.worn = .None
+        if self.open {
+            self.parts = partsIn(screen.nodes)
+            screen.Look = toolsLook()
+            self.panel(&screen)
+        }
+        const now = if screen.Dark { self.dark } else { self.light }
+        if self.onDark == screen.Dark { screen.Look = if now.worn { now.look } else { self.first } }
+        screen.lit = self.chosen if self.open && self.page == 0 else 0
+    }
+
+    fn panel(&self, &screen Screen) void {
+        var item = newNode(.Tools)
+        item.name = "Tools"
+        discard screen.open($item)
+        discard screen.Tabs("Tools", ["Parts", "Look"], &self.page)
+        if self.page == 0 { self.showParts(&screen) } else { self.showLook(&screen) }
+        screen.End()
+        screen.End()
+    }
+
+    fn showParts(&self, &screen Screen) void {
+        screen.Row()
+        const words = "Press a part of the program" if self.picks else "Choose on the program"
+        if screen.Button(words) { self.picks = !self.picks }
+        screen.End()
+        var rows = array.New<usize>()
+        var under i32 = -1
+        var at usize = 0
+        var wanted usize = 0
+        while at < len(self.parts) {
+            const deep = self.parts[at].deep
+            if under >= 0 && deep <= under { under = -1 }
+            if under < 0 {
+                if self.parts[at].element == self.chosen { wanted = len(rows) }
+                rows.Push(at)
+                if self.isClosed(self.parts[at].element) { under = deep }
+            }
+            at += 1
+        }
+        if self.seeks {
+            screen.Reveal(wanted)
+            if screen.event.kind == .None { self.seeks = false }
+        }
+        const sight = screen.Tree("Parts", len(rows), 9)
+        var row = sight.First
+        while row < sight.Last {
+            self.showPart(rows[row], &screen)
+            row += 1
+        }
+        screen.End()
+        for item in self.parts { if item.element == self.chosen { self.showChosen(item, &screen) } }
+        screen.Note(format.Usize(len(self.parts)) + " parts, drawn " + format.I32(self.drawn) +
+            " times")
+    }
+
+    fn isClosed(self, element i32) bool {
+        for one in self.closed { if one == element return true }
+        false
+    }
+
+    // A press chooses a part, and one on the part that is chosen opens or closes it.
+    fn showPart(&self, at usize, &screen Screen) void {
+        const element = self.parts[at].element
+        const shut = self.isClosed(element)
+        const holder Branch = if shut { .Closed } else { .Open }
+        const branch = if self.parts[at].holds { holder } else { .Leaf }
+        const words = self.parts[at].kind + (" " if self.parts[at].name != "" else "") +
+            self.parts[at].name
+        screen.Key(format.I32(element))
+        screen.Chosen(element == self.chosen)
+        if screen.TreeItem(words, self.parts[at].deep, branch) {
+            if element != self.chosen || !self.parts[at].holds { self.chosen = element } else {
+                if shut { self.reopen(element) } else { self.closed.Push(element) }
+            }
+        }
+    }
+
+    fn reopen(&self, element i32) void {
+        var kept = array.New<i32>()
+        for one in self.closed { if one != element { kept.Push(one) } }
+        self.closed = kept
+    }
+
+    fn showChosen(self, item part, &screen Screen) void {
+        screen.Table("The chosen part")
+        detail(&screen, "Kind", item.kind)
+        if item.name != "" { detail(&screen, "Name", item.name) }
+        if self.place != "" { detail(&screen, "Place", self.place) }
+        if !samePaint(item.paint, noPaint()) {
+            detail(&screen, "Fill", ColorText(item.paint.Fill))
+            detail(&screen, "Ink", ColorText(item.paint.Ink))
+            detail(&screen, "Edge", ColorText(item.paint.Edge))
+            detail(&screen, "Radius, cut", format.I32(item.paint.Radius) + ", " +
+                format.I32(item.paint.Cut))
+        }
+        screen.End()
+    }
+
+    fn showLook(&self, &screen Screen) void {
+        var ground usize = 1 if screen.Dark else 0
+        if screen.Choice("Ground", ["Light", "Dark"], &ground) {
+            screen.turn(ground == 1)
+            self.draftAt = -1
+            return
+        }
+        var look = if screen.Dark { self.dark.look } else { self.light.look }
+        const before = look
+        const typed = self.draftAt
+        screen.Grid(2)
+        look.Accent = self.color(&screen, 0, "Accent", look.Accent)
+        look.OnAccent = self.color(&screen, 1, "On the accent", look.OnAccent)
+        look.Surface = self.color(&screen, 2, "Surface", look.Surface)
+        look.Text = self.color(&screen, 3, "Text", look.Text)
+        look.Line = self.color(&screen, 4, "Lines", look.Line)
+        screen.End()
+        look.Radius = measured(&screen, "Radius", look.Radius)
+        look.Cut = measured(&screen, "Cut", look.Cut)
+        discard screen.Switch("Slant", &look.Slant)
+        if !sameLook(look, before) {
+            if self.draftAt == typed && typed == 5 { self.draftAt = -1 }
+            self.fault = ""
+            if screen.Dark { self.dark = side { look = look worn = true } } else {
+                self.light = side { look = look worn = true }
+            }
+        }
+        self.showText(&screen)
+        screen.Row()
+        if self.file != "" && screen.Button("Save") { self.saves = true }
+        if screen.Add(Button { Label = "Undo all" Tokens = ButtonTokens { Fill = .Plain } }) {
+            self.light.worn = false
+            self.dark.worn = false
+            self.draftAt = -1
+            self.fault = ""
+        }
+        screen.End()
+        if self.fault != "" { screen.Status(self.fault) }
+    }
+
+    // The color of one name, with a piece of it and its digits. Returns the one that is there now.
+    fn color(&self, &screen Screen, at i32, label String, shown Color) Color {
+        screen.Column()
+        screen.Note(label)
+        var piece = newNode(.Swatch)
+        piece.paint.Fill = shown
+        discard screen.add($piece)
+        var words = "" + self.draft if self.draftAt == at else ColorText(shown)
+        const wrong = ReadColor(words).IsNone()
+        const field = Field { Label = "" + label Wrong = wrong }
+        if field.Draw(&screen, &words) {
+            self.draft = "" + words
+            self.draftAt = at
+        }
+        screen.End()
+        const found = ReadColor(words) else { return shown }
+        found
+    }
+
+    fn showText(&self, &screen Screen) void {
+        const looks = self.Looks()
+        var words = "" + self.draft if self.draftAt == 5 else looks.Text()
+        const wrong = self.draftAt == 5 && self.fault != ""
+        const area = TextArea { Label = "Look as text" Lines = 6 Wrong = wrong }
+        if !area.Draw(&screen, &words) return
+        self.draft = "" + words
+        self.draftAt = 5
+        match looks.With(words) {
+            Ok(fresh): {
+                self.fault = ""
+                self.Wear(fresh)
+            }
+            Err(fault): { self.fault = "Line " + format.I32(fault.Line) + ": " + fault.Words }
+        }
+    }
+
+    // Says where the chosen component is. Returns true when that is news.
+    fn learn(&self, place String) bool {
+        if !self.open || self.chosen == 0 || self.place == place return false
+        self.place = "" + place
+        true
+    }
+}
+
+// A slider for some pixels, with its name and its value.
+fn measured(&screen Screen, name String, pixels i32) i32 {
+    var value = pixels
+    screen.Column()
+    screen.Note(name + ", " + format.I32(value) + " pixels")
+    discard screen.Slider(name, &value, 0, 40)
+    screen.End()
+    value
+}
+
+fn detail(&screen Screen, name String, value String) void {
+    screen.TableRow()
+    screen.Cell(name)
+    screen.Cell(value)
+    screen.End()
+}
+
+// The place and the size of a component, in whole pixels.
+fn placeWords(place Place) String {
+    wholeText(place.X) + ", " + wholeText(place.Y) + ", " + wholeText(place.Width) + " by " +
+        wholeText(place.Height)
+}
+
+fn wholeText(value f32) String {
+    const size = format.I32(nearest(larger(value, -value), 1000000))
+    if value <= -0.5 { "-" + size } else { size }
+}
+
+// Tells the tools where the chosen component is in a frame, for a window that shows a program with
+// them. Returns true when the frame has to be made again.
+fn Locate<S>(&session Session<WithTools<S>>, frame Frame) bool {
+    const place = frame.placeOf(session.State.Tools.chosen)
+    var words = ""
+    match place {
+        Some(found): { words = placeWords(found) }
+        None: {}
+    }
+    if !session.State.Tools.learn(words) return false
+    session.Refresh()
+    true
+}
+
+methods Session<S> {
+    // The part of the program at a point, while the tools choose one, or 0.
+    fn partAt(self, frame Frame, x f32, y f32) i32 {
+        if self.screen.tools != "pick" return 0
+        var at = len(frame.Places)
+        while at > 0 {
+            at -= 1
+            if frame.Places[at].has(x, y) && frame.Places[at].Element != 0 {
+                const node = self.nodeOf(frame.Places[at].Element) else { return 0 }
+                if self.screen.shown[node].tools || self.screen.shown[node].role == .Tools return 0
+                if node != 0 return frame.Places[at].Element
+            }
+        }
+        0
+    }
+
+    fn overTools(self, frame Frame) bool {
+        self.screen.tools != "" && toolsRoom(self.screen.shown) > 0.0 &&
+            self.hand.x >= frame.Width - toolsWidth()
+    }
+
+    // Scrolls the tools by some pixels, apart from the program.
+    fn slip(&self, frame Frame, pixels f32) bool {
+        if self.screen.tools == "" return false
+        const before = self.hand.slipped
+        for place in frame.Places {
+            const node = self.nodeOf(place.Element) else { 0 }
+            if self.screen.shown[node].role == .Tools {
+                const all = wide(place.high)
+                const most = larger(0.0, all - place.Height)
+                self.hand.slipped = larger(0.0, smaller(most, before + pixels))
+            }
+        }
+        self.hand.slipped != before
+    }
+
+    // Brings one of the tools in sight.
+    fn slipTo(&self, frame Frame, place Place) bool {
+        const below = place.Y + place.Height + 16.0 - frame.Height
+        const above = place.Y - 16.0
+        if above < 0.0 return self.slip(frame, above)
+        if below > 0.0 return self.slip(frame, smaller(below, above))
+        false
+    }
+}
+
+// The pixels of a whole number, where a parameter has the name of that function.
+fn wide(value i32) f32 {
+    pixels(value)
+}

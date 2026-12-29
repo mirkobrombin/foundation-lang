@@ -1,0 +1,66 @@
+package ui.motion.example
+
+import foundation.ui
+import foundation.ui.window
+
+@target(freestanding)
+extern c fn Page() void as foundation_page {
+    window.Page<app>(newApp(), draw)
+}
+
+// Shows the window. With two files as arguments it writes a picture in the middle of the effects to
+// the first one, and to the second one a picture while the names slide.
+@target(hosted)
+fn main(args [String]) i32 {
+    if len(args) == 0 {
+        match window.Run<app>("Motion", 480, 520, newApp(), draw) {
+            Ok(last): { return 0 if last.State.many > 0 else 1 }
+            Err(error): {
+                print(error.Words)
+                return 1
+            }
+        }
+    }
+    var session = ui.NewSession<app>(newApp(), false, draw)
+    click(&session, "Wave")
+    discard session.Advance(100)
+    click(&session, "Burst")
+    discard session.Advance(130)
+    click(&session, "Count 1")
+    discard session.Advance(100)
+    if !save(session, args[0]) return 77
+    while session.Pause() == 0 { discard session.Advance(16) }
+    click(&session, "Add")
+    discard session.Advance(80)
+    if !save(session, args[1]) return 77
+    0
+}
+
+// Presses the middle of a component, as a pointer does.
+@target(hosted)
+fn click(&session ui.Session<app>, label String) void {
+    const frame = session.Arrange(480.0, 520.0, window.Measure)
+    for shape in frame.Shapes {
+        match shape {
+            Words(words): {
+                if words.Text == label {
+                    const x = words.X + 10.0
+                    const y = words.Y + 8.0
+                    session.PointerDown(frame, x, y)
+                    discard session.PointerUp(frame, x, y)
+                }
+            }
+            _: {}
+        }
+    }
+    discard session.Glide(frame, session.Arrange(480.0, 520.0, window.Measure))
+}
+
+@target(hosted)
+fn save(session ui.Session<app>, path String) bool {
+    window.Picture<app>(session, 480, 520, 1, path) else error {
+        print(error.Words)
+        return false
+    }
+    true
+}

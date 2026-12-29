@@ -1,0 +1,130 @@
+// Springs, components that slide to their places, and a window that has nothing to do.
+package ui_spring
+
+import foundation.ui
+import std.array
+import std.format
+
+struct app {
+    wide bool
+    names array.Array<String>
+    drawn i32
+}
+
+fn draw(&app app, &screen ui.Screen) void {
+    app.drawn += 1
+    if screen.Button("Wide") { app.wide = !app.wide }
+    if screen.Button("Turn") {
+        const first = app.names.Remove(0)
+        app.names.Push($first)
+    }
+    if screen.Button("More") { app.names.Insert(0, "new") }
+    const share = screen.Spring("share", 100.0 if app.wide else 0.0)
+    screen.Status("Share " + format.F32(share))
+    screen.Glide()
+    screen.Column()
+    for name in app.names {
+        screen.Key(name)
+        screen.Text(name)
+    }
+    screen.End()
+}
+
+fn measure(value String, style ui.TextStyle) f32 {
+    discard value
+    discard style
+    40.0
+}
+
+// The upper sides of the names, in the order of their numbers.
+fn places(frame ui.Frame) String {
+    var out = ""
+    for shape in frame.Shapes {
+        match shape {
+            Words(words): {
+                if words.Text == "a" || words.Text == "b" || words.Text == "c" ||
+                    words.Text == "new" {
+                    const strong = u64.From(words.Color.Alpha)
+                    out += " " + words.Text + " " + format.F32(words.Y) + "/" + format.U64(strong)
+                }
+            }
+            _: {}
+        }
+    }
+    out
+}
+
+fn arrange(session ui.Session<app>) ui.Frame {
+    session.Arrange(400.0, 400.0, measure)
+}
+
+// Lets a second pass in pictures of 16 milliseconds, and says how many of them had to be drawn.
+fn rest(&session ui.Session<app>, step i32) i32 {
+    var many i32 = 0
+    while many < 200 && session.Pause() == 0 {
+        discard session.Advance(step)
+        many += 1
+    }
+    many
+}
+
+fn show(session ui.Session<app>) String {
+    var out = ""
+    for word in ["Share 0", "Share 100"] {
+        if session.Shows(word) { out += word }
+    }
+    out
+}
+
+fn main() i32 {
+    var names = array.New<String>()
+    for name in ["a", "b", "c"] { names.Push("" + name) }
+    var session = ui.NewSession<app>(
+        app { wide = false names = names drawn = 0 }, false, draw)
+    print("still " + format.I32(session.Pause()) + " " + show(session))
+
+    // A spring takes the same time in small and in large steps, and goes a little too far.
+    discard session.Press("Wide")
+    print("goes " + format.I32(session.Pause()))
+    const small = rest(&session, 5)
+    print("there " + format.I32(small * 5) + " " + show(session))
+    discard session.Press("Wide")
+    const large = rest(&session, 20)
+    print("back " + format.I32(large * 20) + " " + show(session))
+    const drawn = session.State.drawn
+    print("quiet " + format.Bool(session.Advance(1000)) + " " + format.I32(session.Pause()))
+    print("no drawing " + format.Bool(session.State.drawn == drawn))
+
+    // The first name goes to the end, and the others slide up.
+    var frame = arrange(session)
+    print("before" + places(frame))
+    discard session.Press("Turn")
+    var now = arrange(session)
+    if session.Glide(frame, now) { now = arrange(session) }
+    print("start" + places(now))
+    print("once " + format.Bool(session.Glide(frame, now)))
+    discard session.Advance(100)
+    print("on the way" + places(arrange(session)))
+    const pictures = rest(&session, 16)
+    print("end " + format.Bool(pictures < 60) + places(arrange(session)))
+
+    // A new one comes in little by little.
+    frame = arrange(session)
+    discard session.Press("More")
+    now = arrange(session)
+    if session.Glide(frame, now) { now = arrange(session) }
+    print("new" + places(now))
+    discard session.Advance(80)
+    print("later" + places(arrange(session)))
+    discard rest(&session, 16)
+    print("all" + places(arrange(session)))
+
+    // Nothing moves for somebody who asked for that.
+    session.SetMotion(false)
+    discard session.Press("Wide")
+    discard session.Press("Turn")
+    now = arrange(session)
+    print("calm " + format.Bool(session.Glide(frame, now)) + " " +
+        format.I32(session.Pause()) + " " + show(session))
+    0
+}

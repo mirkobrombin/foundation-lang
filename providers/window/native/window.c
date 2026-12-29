@@ -572,6 +572,35 @@ fdn_string foundation_window_paste(void) {
     return copy;
 }
 
+/* The text of a small file, or nothing when it cannot be read. */
+fdn_string foundation_window_load(const fdn_string* path) {
+    char* name = SDL_strndup(path->data, path->length);
+    char* words = NULL;
+    SDL_PathInfo info;
+    if (name != NULL && SDL_GetPathInfo(name, &info) && info.type == SDL_PATHTYPE_FILE &&
+        info.size <= 65536)
+        words = SDL_LoadFile(name, NULL);
+    const fdn_string copy = window_string(words);
+    SDL_free(words);
+    SDL_free(name);
+    return copy;
+}
+
+/* Writes a file. Who reads it at the same time finds the text before or the new one. */
+bool foundation_window_store(const fdn_string* path, const fdn_string* text) {
+    char* name = SDL_strndup(path->data, path->length);
+    char* fresh = NULL;
+    bool done = name != NULL && SDL_asprintf(&fresh, "%s.new", name) >= 0;
+    if (done) {
+        done = SDL_SaveFile(fresh, text->data, text->length) && SDL_RenamePath(fresh, name);
+        if (!done)
+            SDL_RemovePath(fresh);
+    }
+    SDL_free(fresh);
+    SDL_free(name);
+    return done;
+}
+
 float foundation_window_measure(const fdn_string* text, float size, int32_t weight, bool mono,
                                 float spacing) {
     return paint_measure(text->data, text->length, size, weight, mono, spacing);

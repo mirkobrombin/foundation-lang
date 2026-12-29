@@ -206,7 +206,17 @@ highp vec4 box()
     {
         far = max(far, ((q.x - corner.x) - (q.y - corner.y)) * 0.707106769084930419921875);
     }
-    if (d.w > 0.0)
+    bool _426 = d.w > 0.0;
+    bool _432;
+    if (_426)
+    {
+        _432 = d.z >= 0.0;
+    }
+    else
+    {
+        _432 = _426;
+    }
+    if (_432)
     {
         far = max(far, (-far) - d.w);
     }
@@ -219,17 +229,21 @@ highp vec4 box()
     {
         shade = mix(shade, vec3(1.0), vec3(0.3400000035762786865234375 * clamp(1.0 - (distance(at, d.xy) / d.z), 0.0, 1.0)));
     }
-    bool _487 = b.z > 0.0;
-    bool _494;
-    if (_487)
+    if (d.z < 0.0)
     {
-        _494 = fold.w > 0.0;
+        shade = mix(shade, sheen.xyz, vec3(d.w * clamp((0.5 - d.z) - distance(at, d.xy), 0.0, 1.0)));
+    }
+    bool _515 = b.z > 0.0;
+    bool _522;
+    if (_515)
+    {
+        _522 = fold.w > 0.0;
     }
     else
     {
-        _494 = _487;
+        _522 = _515;
     }
-    if (_494)
+    if (_522)
     {
         highp float under = clamp((q.x - corner.x) + 0.5, 0.0, 1.0) * clamp(((corner.y + b.z) - q.y) + 0.5, 0.0, 1.0);
         shade = mix(shade, fold.xyz, vec3(fold.w * under));
@@ -244,25 +258,25 @@ void main()
         result = picture();
         return;
     }
-    highp vec4 _553;
+    highp vec4 _581;
     if (c.x > 1.5)
     {
-        _553 = glyph();
+        _581 = glyph();
     }
     else
     {
-        highp vec4 _561;
+        highp vec4 _589;
         if (c.x > 0.5)
         {
-            _561 = quad();
+            _589 = quad();
         }
         else
         {
-            _561 = box();
+            _589 = box();
         }
-        _553 = _561;
+        _581 = _589;
     }
-    highp vec4 shown = _553;
+    highp vec4 shown = _581;
     result = vec4(shown.xyz * shown.w, shown.w);
 }
 

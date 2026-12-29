@@ -67,10 +67,12 @@ vec4 box() {
     vec2 corner = vec2(a.x + a.z - b.z, a.y);
     if (b.z > 0.0) far = max(far, (q.x - corner.x - (q.y - corner.y)) * 0.70710678);
     // A ring keeps only the part of the box that is near its sides.
-    if (d.w > 0.0) far = max(far, -far - d.w);
+    if (d.w > 0.0 && d.z >= 0.0) far = max(far, -far - d.w);
     vec3 shade = color.rgb;
     if (sheen.a > 0.0) shade = mix(shade, sheen.rgb, sheen.a * clamp(dot(q - middle, c.yz) - c.w + 0.5, 0.0, 1.0));
     if (d.z > 0.0) shade = mix(shade, vec3(1.0), 0.34 * clamp(1.0 - distance(at, d.xy) / d.z, 0.0, 1.0));
+    // A wave from a point is a light below zero, and its strength is in the place of the ring.
+    if (d.z < 0.0) shade = mix(shade, sheen.rgb, d.w * clamp(0.5 - d.z - distance(at, d.xy), 0.0, 1.0));
     if (b.z > 0.0 && fold.a > 0.0) {
         float under = clamp(q.x - corner.x + 0.5, 0.0, 1.0) * clamp(corner.y + b.z - q.y + 0.5, 0.0, 1.0);
         shade = mix(shade, fold.rgb, fold.a * under);

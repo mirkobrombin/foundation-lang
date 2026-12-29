@@ -1,0 +1,216 @@
+package foundation.ui
+
+import std.array
+
+// What a button shows after somebody pressed it, for the effects Wave, Burst and Fold.
+struct running {
+    element i32
+    effect String
+    // Where it was pressed, from the middle of the button.
+    x f32
+    y f32
+    passed i32
+    // The text from before the press.
+    was String
+}
+
+fn copyRunning(item running) running {
+    running {
+        element = item.element
+        effect = "" + item.effect
+        x = item.x
+        y = item.y
+        passed = item.passed
+        was = "" + item.was
+    }
+}
+
+// How long an effect lasts.
+fn lastsFor(effect String) i32 {
+    if effect == "wave" return 700
+    if effect == "burst" return 1000
+    if effect == "fold" return 510
+    0
+}
+
+// How long the old text takes to fold away.
+fn foldsFor() i32 {
+    170
+}
+
+// The sine of a part of a whole turn, near enough for something that flies by.
+fn sineOf(turns f32) f32 {
+    var part = turns
+    while part >= 1.0 { part -= 1.0 }
+    while part < 0.0 { part += 1.0 }
+    const down = part >= 0.5
+    if down { part -= 0.5 }
+    // The curve of Bhaskara, which is less than two thousandths away.
+    const both f32 = part * (0.5 - part) * 16.0
+    const up f32 = both * 4.0 / (5.0 - both)
+    if down { -up } else { up }
+}
+
+fn cosineOf(turns f32) f32 {
+    sineOf(turns + 0.25)
+}
+
+// A number from 0 to 1 that looks like chance, and is the same every time.
+fn chanceOf(index i32, kind i32) f32 {
+    pixels((index * 7919 + kind * 4327 + index * index * 131) % 1000) / 1000.0
+}
+
+fn middleOf(first f32, second f32, share f32) f32 {
+    first + (second - first) * share
+}
+
+methods Session<S> {
+    // Remembers what a press starts, with the text that the button has now.
+    fn beginEffect(&self, element i32) void {
+        if self.page >= 0 || !self.hand.moves return
+        const effect = self.effectOf(element)
+        if lastsFor(effect) == 0 return
+        const node = self.nodeOf(element) else { return }
+        self.endEffects(element)
+        self.hand.effects.Push(running {
+            element = element
+            effect = effect
+            x = self.hand.x
+            y = self.hand.y
+            passed = 0
+            was = "" + self.screen.shown[node].text
+        })
+    }
+
+    // Ends the effects of a component, and those that have come to their end.
+    fn endEffects(&self, element i32) void {
+        var index usize = 0
+        while index < len(self.hand.effects) {
+            const lasts = lastsFor(self.hand.effects[index].effect)
+            const over = self.hand.effects[index].passed >= lasts
+            if over || self.hand.effects[index].element == element {
+                discard self.hand.effects.Remove(index)
+            } else { index += 1 }
+        }
+    }
+
+    fn passEffects(&self, milliseconds i32) bool {
+        if len(self.hand.effects) == 0 return false
+        var index usize = 0
+        while index < len(self.hand.effects) {
+            self.hand.effects[index].passed += milliseconds
+            index += 1
+        }
+        self.endEffects(0)
+        true
+    }
+}
+
+methods painter {
+    // The effect that a button shows now, or nothing.
+    fn runningOn(self, element i32) Option<running> {
+        for item in self.effects {
+            if item.element == element {
+                return .Some(copyRunning(item))
+            }
+        }
+        .None
+    }
+
+    // A wave goes from the place that was pressed, and gets weaker at the end.
+    fn wave(&self, &box Box, item node, paint Paint) void {
+        const now = self.runningOn(item.element) else { return }
+        if now.effect != "wave" return
+        const share = pixels(now.passed) / pixels(lastsFor("wave"))
+        const inside = now.x >= box.X && now.x <= box.X + box.Width && now.y >= box.Y &&
+            now.y <= box.Y + box.Height
+        box.LightX = now.x if inside else box.X + box.Width / 2.0
+        box.LightY = now.y if inside else box.Y + box.Height / 2.0
+        box.Wave = (box.Width + box.Height) * 1.05 * bend(share, 0.0, 0.0, 0.58, 1.0)
+        box.Strength = 0.4 * smaller(1.0, (1.0 - share) / 0.4)
+        if box.Sheen.Alpha == 0 { box.Sheen = faded(paint.Ink, 0) }
+    }
+
+    // The share of its height that a button has while it folds, and the text that it shows.
+    fn fold(self, item node) folded {
+        var shown = folded { share = 1.0 text = "" + item.text }
+        const now = self.runningOn(item.element) else { return shown }
+        if now.effect != "fold" || now.was == item.text return shown
+        if now.passed < foldsFor() {
+            const share = pixels(now.passed) / pixels(foldsFor())
+            shown.share = cosineOf(bend(share, 0.42, 0.0, 1.0, 1.0) * 0.25)
+            shown.text = "" + now.was
+            return shown
+        }
+        // It opens again, and goes a little too far.
+        const share = pixels(now.passed - foldsFor()) / pixels(lastsFor("fold") - foldsFor())
+        const way = bend(share, 0.0, 0.0, 0.58, 1.0)
+        const turn = middleOf(0.25, -0.033, way / 0.7) if way < 0.7
+        else middleOf(-0.033, 0.0, (way - 0.7) / 0.3)
+        shown.share = cosineOf(turn)
+        shown
+    }
+
+    // Pieces of the color of a button fly away from it and fall. They are over everything else.
+    fn burst(&self, item node, where area) void {
+        const now = self.runningOn(item.element) else { return }
+        if now.effect != "burst" return
+        const middleX = where.x + where.width / 2.0
+        const middleY = where.y + where.height / 2.0
+        var index i32 = 0
+        while index < 26 {
+            const lasts f32 = 800.0 + 200.0 * chanceOf(index, 1)
+            const share f32 = smaller(1.0, pixels(now.passed) / lasts)
+            const way = bend(share, 0.12, 0.7, 0.4, 1.0)
+            const angle = pixels(index) / 26.0
+            const right = cosineOf(angle)
+            const down = sineOf(angle)
+            const reach f32 = 90.0 + 130.0 * chanceOf(index, 2)
+            const first = way / 0.55
+            const second = (way - 0.55) / 0.45
+            const early = way < 0.55
+            const x = right * reach * (first if early else middleOf(1.0, 1.1, second))
+            const y = (down * reach - 30.0) * first if early
+            else middleOf(down * reach - 30.0, down * reach + 110.0, second)
+            const scale = middleOf(0.4, 1.0, first) if early else middleOf(1.0, 0.5, second)
+            const size f32 = chanceOf(index, 3) * scale * 8.0 + scale * 4.0
+            const turns f32 = 0.8 if early else 1.6
+            const turn = turns * chanceOf(index, 4) * way
+            const strong = 100 if early else nearest((1.0 - second) * 100.0, 100)
+            const color = Rgb(0xFFFFFF) if index % 3 == 0 else item.paint.Fill
+            if share < 1.0 && strong > 0 {
+                const at = area {
+                    x = middleX + right * where.width * 0.4 + x
+                    y = middleY + down * where.height * 0.3 + y
+                    width = size
+                    height = size
+                    natural = 0.0
+                }
+                self.late.Push(turnedSquare(at, turn, faded(color, strong)))
+            }
+            index += 1
+        }
+    }
+}
+
+struct folded {
+    share f32
+    text String
+}
+
+// A square around a point, with half of its side as its width, turned by a part of a whole turn.
+fn turnedSquare(at area, turn f32, color Color) Shape {
+    const along = cosineOf(turn) * at.width
+    const down = sineOf(turn) * at.width
+    Shape.Quad(Quad {
+        X1 = at.x - along + down
+        Y1 = at.y - down - along
+        X2 = at.x + along + down
+        Y2 = at.y + down - along
+        X3 = at.x + along - down
+        Y3 = at.y + down + along
+        X4 = at.x - along - down
+        Y4 = at.y - down + along
+        Color = color
+    })
+}

@@ -164,8 +164,9 @@ discard screen.Add(ui.Button {
 ```
 
 A button with the `.Hold` effect acts after somebody held it for one second. `.Light` lights the
-place under the pointer. `.Wave`, `.Burst` and `.Fold` set the `data-effect` attribute, and the
-package does not draw them yet.
+place under the pointer. After a press, `.Wave` sends a wave from the place that was pressed, `.Burst`
+throws pieces of the color of the button, and `.Fold` folds the button away and back when its text has
+changed.
 
 An app makes its own component with the `Component` contract. `delegate` keeps what it does not
 change.
@@ -176,6 +177,46 @@ struct BuyButton implements ui.Component {
     delegate base as ui.Component
 }
 ```
+
+`Looks` holds one look for a light ground and one for a dark one. It can come from a text, for example
+from a file of its own:
+
+```foundation
+const base = ui.FoundationLooks()
+const looks = base.With("light\naccent #0B66C3\ndark\naccent #7FC0FF") else { base }
+screen.Look = looks.For(screen.Dark)
+```
+
+Each line has a name and a value: `accent`, `on-accent`, `surface`, `text` and `line` with a color as
+`#0B66C3`, `radius` and `cut` with a number of pixels, and `slant` with `yes` or `no`. The lines before
+`light` and `dark` are for both looks, and a line with `//` at its start is a comment. What the text
+leaves out stays as it is in `base`. When a line is wrong, the `LookFault` says which one and why. `Text`
+writes all the values.
+
+A component that makes its own paint takes its colors from `screen.LookNow()`. It is the same as
+`screen.Look`, except while the tools below change it.
+
+### Tools next to a program
+
+`ui.MountWithTools` in place of `ui.Mount`, `window.RunWithTools` in place of `window.Run` and
+`window.PageWithTools` in place of `window.Page` show a program with its tools. The key F9 closes and
+opens them.
+
+- `Parts` lists the components of the program, each inside the one that holds it. Press one in the list,
+  or `Choose on the program` and then the program itself, and the tools show its place and its colors.
+- `Look` changes the colors and the shape of all components while the program runs, on a light and on a
+  dark ground, and gives them as text.
+
+```foundation
+match window.RunWithTools<Order>("Your order", 1100, 760, newOrder(), draw, "order.look") {
+    Ok(last): { print(last.State.Program.Name) }
+    Err(error): { print(error.Words) }
+}
+```
+
+The last argument is the path of a file with the look, or `""`. The window reads it twice a second, so a
+change in an editor is soon on the screen, and `Save` writes what the tools have changed. A program that
+uses `Mount`, `Run` or `Page` does not contain the tools.
 
 ### Pages and tests
 
@@ -361,8 +402,30 @@ while something moves, and -1 when the program waits for somebody.
 A window and a canvas move what the style sheet of the HTML components moves, with the same times
 and curves: a button rises under the pointer and goes down when it is pressed, the knob of a switch
 and the mark of a check go to their place, a message comes in, and the colors of another look come
-in slowly. The effects `.Light` and `.Hold` of a button work there too. When nothing moves, the
-program does no work.
+in slowly. The effects of a button are the same too. When nothing moves, the program does no work.
+
+`Glide` before a container slides its components to their new places when a drawing moves them. A new
+one comes in while the others make room. Name them with `Key`, so that the package knows which is which:
+
+```foundation
+screen.Glide()
+screen.Column()
+for name in state.names {
+    screen.Key(name)
+    discard screen.Item(name, "")
+}
+screen.End()
+```
+
+`Spring` gives a number that goes to its target as if a spring pulled it, a little too far and back, and
+`SpringCount` a whole number. The name says which spring it is:
+
+```foundation
+screen.Progress("Share", screen.SpringCount("share", state.share))
+```
+
+While a spring moves, the program draws itself again for each picture of the screen, so use it for a few
+values.
 
 Nothing moves for somebody who has asked the system for less movement, and every change is there at
 once. `SetMotion` says the same for your own window and for tests. The system is asked on Windows,

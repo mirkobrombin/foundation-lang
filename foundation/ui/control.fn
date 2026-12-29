@@ -27,7 +27,7 @@ struct Button implements Component {
     Name String = ""
 
     fn Draw(self, &screen Screen) bool {
-        screen.Pressable(self.Label, self.Name, self.Paint(screen.Look))
+        screen.Pressable(self.Label, self.Name, self.Paint(screen.LookNow()))
     }
 
     // The values of this button in a look. A component that starts from a button can change them
@@ -89,7 +89,7 @@ struct Switch {
     fn Draw(self, &screen Screen, &on bool) bool {
         screen.Line()
         screen.Text(self.Label)
-        const paint = controlPaint(self.Tokens, screen.Look)
+        const paint = controlPaint(self.Tokens, screen.LookNow())
         const used = screen.toggle(.Switch, "", self.Label, paint, &on)
         screen.End()
         used
@@ -102,7 +102,7 @@ struct Check {
 
     // Returns true when somebody changed it.
     fn Draw(self, &screen Screen, &on bool) bool {
-        screen.toggle(.Check, self.Label, "", controlPaint(self.Tokens, screen.Look), &on)
+        screen.toggle(.Check, self.Label, "", controlPaint(self.Tokens, screen.LookNow()), &on)
     }
 }
 
@@ -131,7 +131,7 @@ struct Slider {
         const width = self.High - self.Low
         const share = if width == 0 { 0 } else { (value - self.Low) * 100 / width }
         screen.nodes[at].value = format.I32(value)
-        screen.nodes[at].paint = controlPaint(self.Tokens, screen.Look)
+        screen.nodes[at].paint = controlPaint(self.Tokens, screen.LookNow())
         screen.nodes[at].share = share
         used
     }
@@ -150,7 +150,7 @@ struct Field {
         item.name = "" + self.Label
         item.text = "" + self.Hint
         item.wrong = self.Wrong
-        item.paint = controlPaint(self.Tokens, screen.Look)
+        item.paint = controlPaint(self.Tokens, screen.LookNow())
         const at = screen.add($item)
         const used = screen.typed(at) && screen.event.value != text.Copy(value)
         if used { value = "" + screen.event.value }
@@ -176,7 +176,7 @@ struct TextArea {
         item.text = "" + self.Hint
         item.low = self.Lines if self.Lines > 1 else 2
         item.wrong = self.Wrong
-        item.paint = controlPaint(self.Tokens, screen.Look)
+        item.paint = controlPaint(self.Tokens, screen.LookNow())
         const at = screen.add($item)
         const used = screen.typed(at) && screen.event.value != text.Copy(value)
         if used { value = "" + screen.event.value }
@@ -192,7 +192,8 @@ struct Choice {
 
     // Returns true when somebody chose another one.
     fn Draw(self, &screen Screen, options [String], &chosen usize) bool {
-        screen.choose(.Choice, .Option, self.Label, controlPaint(self.Tokens, screen.Look), options,
+        const paint = controlPaint(self.Tokens, screen.LookNow())
+        screen.choose(.Choice, .Option, self.Label, paint, options,
             &chosen)
     }
 }
@@ -204,17 +205,17 @@ struct Card {
     // Opens the card. End closes it.
     fn Draw(self, &screen Screen) void {
         const fill = match self.Tokens.Fill {
-            Accent: screen.Look.Accent
-            Plain: screen.Look.Surface
+            Accent: screen.LookNow().Accent
+            Plain: screen.LookNow().Surface
             Own(color): color
         }
         const ink = match self.Tokens.Fill {
-            Accent: screen.Look.OnAccent
-            Plain: screen.Look.Text
+            Accent: screen.LookNow().OnAccent
+            Plain: screen.LookNow().Text
             Own(_): Rgb(0xFFFFFF)
         }
-        const radius = self.Tokens.Radius else { screen.Look.Radius }
-        const cut = self.Tokens.Cut else { screen.Look.Cut * 2 }
+        const radius = self.Tokens.Radius else { screen.LookNow().Radius }
+        const cut = self.Tokens.Cut else { screen.LookNow().Cut * 2 }
         var item = newNode(.Card)
         item.name = "" + self.Name
         item.paint = Paint {
@@ -310,7 +311,7 @@ methods Screen {
 
     // Opens the page of the chosen tab. End closes it.
     fn Tabs(&self, label String, names [String], &chosen usize) bool {
-        const paint = controlPaint(ControlTokens {}, self.Look)
+        const paint = controlPaint(ControlTokens {}, self.LookNow())
         const used = self.choose(.TabRow, .Tab, label, paint, names, &chosen)
         var panel = newNode(.Panel)
         if chosen < len(names) { panel.name = "" + names[chosen] }
@@ -372,8 +373,9 @@ methods Screen {
     fn Progress(&self, label String, share i32) void {
         var item = newNode(.Progress)
         item.name = "" + label
-        item.value = format.I32(share)
-        item.share = share
+        // A spring goes a little too far.
+        item.share = 0 if share < 0 else (100 if share > 100 else share)
+        item.value = format.I32(item.share)
         discard self.add($item)
     }
 

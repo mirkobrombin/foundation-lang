@@ -1,0 +1,167 @@
+package foundation.ui
+
+import std.array
+import std.format
+import std.text
+
+// The look of a program on a light ground and on a dark one. It can be a text, to keep it in a
+// file of its own:
+//
+//     light
+//     accent #C10052
+//     radius 8
+//     dark
+//     accent #FF5FA2
+struct Looks {
+    Light Look
+    Dark Look
+
+    // The look for the colors that the system asks for, as in looks.For(screen.Dark).
+    fn For(self, dark bool) Look {
+        self.Dark if dark else self.Light
+    }
+
+    // Every value on a line of its own, as With reads them.
+    fn Text(self) String {
+        "light\n" + lookText(self.Light) + "\ndark\n" + lookText(self.Dark)
+    }
+
+    // The same looks with the values that a text gives. The lines after light and after dark are
+    // for that one only, and those before are for both. A line that begins with // says nothing.
+    fn With(self, words String) Result<Looks, LookFault> {
+        var looks = Looks { Light = self.Light Dark = self.Dark }
+        var light = true
+        var dark = true
+        var number i32 = 0
+        for line in piecesOf(words, 10) {
+            number += 1
+            const plain = text.Trim(line)
+            if plain == "light" || plain == "dark" {
+                light = plain == "light"
+                dark = plain == "dark"
+            } else {
+                if plain != "" && !text.StartsWith(plain, "//") {
+                    if light {
+                        const fault = readLine(&looks.Light, plain)
+                        if fault != "" return .Err(LookFault { Line = number Words = fault })
+                    }
+                    if dark {
+                        const fault = readLine(&looks.Dark, plain)
+                        if fault != "" return .Err(LookFault { Line = number Words = fault })
+                    }
+                }
+            }
+        }
+        .Ok(looks)
+    }
+}
+
+// Why a text is not a look.
+struct LookFault {
+    // The number of the line, from 1.
+    Line i32
+    Words String
+}
+
+// The looks that components have when a program sets none.
+fn FoundationLooks() Looks {
+    Looks { Light = LightLook() Dark = DarkLook() }
+}
+
+// Reads a color as #C10052, or as #C1005280 with how strong it is at the end.
+fn ReadColor(value String) Option<Color> {
+    const size = text.ByteLen(value)
+    if size != 7 && size != 9 || !text.StartsWith(value, "#") return .None
+    var parts = array.New<u8>()
+    var at u64 = 1
+    while at < size {
+        const high = digitOf(byteOf(value, at)) else { return .None }
+        const low = digitOf(byteOf(value, at + 1)) else { return .None }
+        parts.Push(part(high * 16 + low))
+        at += 2
+    }
+    if len(parts) == 3 { parts.Push(255) }
+    .Some(Color { Red = parts[0] Green = parts[1] Blue = parts[2] Alpha = parts[3] })
+}
+
+// Writes a color as ReadColor reads it.
+fn ColorText(color Color) String {
+    var out = "#" + twoHex(color.Red) + twoHex(color.Green) + twoHex(color.Blue)
+    if color.Alpha != 255 { out += twoHex(color.Alpha) }
+    out
+}
+
+// The pieces of a text between the places with this byte.
+fn piecesOf(value String, between u64) array.Array<String> {
+    var pieces = array.New<String>()
+    var from u64 = 0
+    var at u64 = 0
+    const size = text.ByteLen(value)
+    while at <= size {
+        if at == size || byteOf(value, at) == between {
+            pieces.Push(partOf(value, from, at))
+            from = at + 1
+        }
+        at += 1
+    }
+    pieces
+}
+
+fn twoHex(value u8) String {
+    const digits = "0123456789ABCDEF"
+    const high = u64.From(value / 16)
+    const low = u64.From(value % 16)
+    partOf(digits, high, high + 1) + partOf(digits, low, low + 1)
+}
+
+fn digitOf(value u64) Option<i32> {
+    var from u64 = 0
+    if value >= 48 && value <= 57 { from = 48 }
+    if value >= 65 && value <= 70 { from = 55 }
+    if value >= 97 && value <= 102 { from = 87 }
+    if from == 0 return .None
+    const digit = i32.From(value - from) else { return .None }
+    .Some(digit)
+}
+
+fn lookText(look Look) String {
+    "accent " + ColorText(look.Accent) + "\non-accent " + ColorText(look.OnAccent) +
+        "\nsurface " + ColorText(look.Surface) + "\ntext " + ColorText(look.Text) + "\nline " +
+        ColorText(look.Line) + "\nradius " + format.I32(look.Radius) + "\ncut " +
+        format.I32(look.Cut) + "\nslant " + ("yes" if look.Slant else "no")
+}
+
+// Puts the value of one line in a look. Returns what is wrong with it, or nothing.
+fn readLine(&look Look, line String) String {
+    var name = ""
+    var value = ""
+    for word in piecesOf(line, 32) {
+        if word != "" {
+            if name == "" { name = "" + word } else {
+                if value != "" return "a line has a name and one value"
+                value = "" + word
+            }
+        }
+    }
+    if name == "slant" {
+        if value != "yes" && value != "no" return "slant is yes or no"
+        look.Slant = value == "yes"
+        return ""
+    }
+    if name == "radius" || name == "cut" {
+        const pixels = parseNumber(value, -1)
+        if pixels < 0 || pixels > 200 return name + " is a number from 0 to 200"
+        if name == "cut" { look.Cut = pixels } else { look.Radius = pixels }
+        return ""
+    }
+    const color = ReadColor(value)
+    const known = name == "accent" || name == "on-accent" || name == "surface" || name == "text"
+    if !known && name != "line" return "a look has no " + name
+    const found = color else { return name + " is a color as #C10052" }
+    if name == "accent" { look.Accent = found }
+    if name == "on-accent" { look.OnAccent = found }
+    if name == "surface" { look.Surface = found }
+    if name == "text" { look.Text = found }
+    if name == "line" { look.Line = found }
+    ""
+}

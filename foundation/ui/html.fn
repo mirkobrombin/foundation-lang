@@ -75,6 +75,8 @@ fn tagOf(role role) String {
         CodeBox: "div"
         Code: "textarea"
         Curve: "div"
+        Tools: "div"
+        Swatch: "div"
         _: "button"
     }
     "" + tag
@@ -133,6 +135,8 @@ fn classOf(role role) String {
         Code: "ui-field ui-code-text"
         Curve: "ui-curve"
         Dot: "ui-dot"
+        Tools: "ui-view ui-tools"
+        Swatch: "ui-swatch"
     }
     "" + name
 }
@@ -140,6 +144,7 @@ fn classOf(role role) String {
 // The role that a screen reader hears, where the element does not say it by itself.
 fn ariaRole(role role) String {
     const name = match role {
+        Tools: "complementary"
         Card: "group"
         Switch: "switch"
         Check: "checkbox"
@@ -190,7 +195,8 @@ fn directionOf(item node) String {
 
 // The attributes of a component. Two components with the same role always have the same names in
 // the same order.
-fn attributesOf(item node, look Look) array.Array<mark> {
+fn attributesOf(item node, around Look) array.Array<mark> {
+    const look = if item.tools || item.role == .Tools { toolsLook() } else { around }
     var list = array.New<mark>()
     const name = if item.role == .Row && item.on { "ui-row ui-line" } else { classOf(item.role) }
     add(&list, "class", name)
@@ -204,6 +210,9 @@ fn attributesOf(item node, look Look) array.Array<mark> {
     const inside = item.role == .Item || item.role == .LongItem
     addFilled(&list, "aria-label", "" if inside else "" + item.name)
     addFilled(&list, "dir", directionOf(item))
+    addFilled(&list, "data-glide", "true" if item.glides else "")
+    addFilled(&list, "data-tools", "" + item.value if item.role == .Root else "")
+    addFilled(&list, "data-lit", "true" if item.lit else "")
     addFilled(&list, "data-drag", item.carries)
     addFilled(&list, "data-drop", item.accepts)
     // Tells a screen reader which keys do the same as dragging.
@@ -408,7 +417,8 @@ fn sameNode(left node, right node) bool {
         left.low == right.low && left.high == right.high && left.apart == right.apart &&
         left.carries == right.carries && left.accepts == right.accepts &&
         left.row == right.row && left.now == right.now && left.marked == right.marked &&
-        left.from == right.from && left.to == right.to && samePaint(left.paint, right.paint)
+        left.lit == right.lit && left.from == right.from && left.to == right.to &&
+        samePaint(left.paint, right.paint)
 }
 
 fn samePaint(left Paint, right Paint) bool {

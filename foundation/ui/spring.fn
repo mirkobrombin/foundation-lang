@@ -1,0 +1,261 @@
+package foundation.ui
+
+import std.array
+
+// A value that a spring pulls to another one. It goes a little too far and comes back.
+struct spring {
+    at f32
+    to f32
+    // How fast it goes, in units for each second.
+    speed f32
+    // How far it had to go, which says when it is near enough to stop.
+    reach f32
+}
+
+fn stillAt(value f32) spring {
+    spring { at = value to = value speed = 0.0 reach = 0.0 }
+}
+
+methods spring {
+    fn moves(self) bool {
+        self.at != self.to || self.speed != 0.0
+    }
+
+    // Pulls to another place, and keeps the speed that it has.
+    fn pull(&self, to f32) void {
+        if to == self.to return
+        self.to = to
+        self.reach = larger(apart(self.at, to), 0.001)
+    }
+
+    // Lets time pass in steps of a millisecond, so that slow and fast screens show the same.
+    fn pass(&self, milliseconds i32) void {
+        var left = milliseconds if milliseconds < 100 else 100
+        while left > 0 && self.moves() {
+            const pull = (self.to - self.at) * 320.0 - self.speed * 25.0
+            self.speed += pull * 0.001
+            self.at += self.speed * 0.001
+            left -= 1
+            const near = apart(self.at, self.to) < self.reach * 0.002
+            if near && apart(self.speed, 0.0) < self.reach * 0.02 {
+                self.at = self.to
+                self.speed = 0.0
+            }
+        }
+    }
+}
+
+// A spring that a program asked for by its name.
+struct namedSpring {
+    name String
+    spring spring
+    used bool
+}
+
+methods Screen {
+    // A number that a spring brings to its target, for something that the program draws with it.
+    // The first time it is at the target. While it moves, the program draws itself again for every
+    // picture of the screen.
+    fn Spring(&self, name String, target f32) f32 {
+        var index usize = 0
+        while index < len(self.springs) {
+            if self.springs[index].name == name {
+                self.springs[index].used = true
+                self.springs[index].spring.pull(target)
+                if self.calm { self.springs[index].spring = stillAt(target) }
+                return self.springs[index].spring.at
+            }
+            index += 1
+        }
+        self.springs.Push(namedSpring {
+            name = "" + name
+            spring = stillAt(target)
+            used = true
+        })
+        target
+    }
+
+    // The same with a whole number, for a counter or for Progress.
+    fn SpringCount(&self, name String, target i32) i32 {
+        const at = self.Spring(name, pixels(target))
+        const size = nearest(larger(at, -at), 16777216)
+        if at < 0.0 { -size } else { size }
+    }
+
+    // Slides the components of the next container to their new places when a drawing moves them,
+    // and shows new ones little by little. Name them with Key, so that they are the same ones.
+    fn Glide(&self) void {
+        self.glides = true
+    }
+
+    fn springing(self) bool {
+        for item in self.springs { if item.spring.moves() { return true } }
+        false
+    }
+
+    // Returns true when a spring is at another place.
+    fn passSprings(&self, milliseconds i32) bool {
+        if !self.springing() return false
+        var index usize = 0
+        while index < len(self.springs) {
+            self.springs[index].spring.pass(milliseconds)
+            index += 1
+        }
+        true
+    }
+
+    // Forgets the springs that this drawing did not ask for.
+    fn keepSprings(&self) void {
+        var index usize = 0
+        while index < len(self.springs) {
+            if self.springs[index].used {
+                self.springs[index].used = false
+                index += 1
+            } else { discard self.springs.Remove(index) }
+        }
+    }
+}
+
+// A component that slides to its place, by how far it is from there.
+struct slide {
+    element i32
+    x spring
+    y spring
+    // How much of it is there, from 0 to 1.
+    share motion
+}
+
+// How long a new component takes to be all there.
+fn comesFor() i32 {
+    220
+}
+
+// How far under its place it begins.
+fn comesBy() f32 {
+    10.0
+}
+
+methods Session<S> {
+    // Starts what Screen.Glide asked for, after a drawing: before is the frame that is on the
+    // screen, and now is the one of the drawing. Returns true when the program has to be arranged
+    // again.
+    fn Glide(&self, before Frame, now Frame) bool {
+        if self.hand.glided == self.drawings return false
+        self.hand.glided = self.drawings
+        if !self.hand.moves {
+            const had = len(self.hand.slides) != 0
+            self.hand.slides.Clear()
+            return had
+        }
+        var kept = array.New<slide>()
+        var at usize = 0
+        while at < len(self.screen.shown) {
+            const holder = self.screen.shown[at].parent
+            if holder != missing() && self.screen.shown[holder].glides {
+                const element = self.screen.shown[at].element
+                const from = self.screen.shown[holder].element
+                const found = self.slideOf(element, from, before, now)
+                if found.x.moves() || found.y.moves() || found.share.passed < found.share.lasts {
+                    kept.Push(found)
+                }
+            }
+            at += 1
+        }
+        self.hand.slides = kept
+        len(self.hand.slides) != 0
+    }
+
+    fn slideOf(self, element i32, holder i32, before Frame, now Frame) slide {
+        var found = slide {
+            element = element
+            x = stillAt(0.0)
+            y = stillAt(0.0)
+            share = rest(1.0)
+        }
+        for item in self.hand.slides { if item.element == element { found = item } }
+        const place = now.placeOf(element) else { return found }
+        const around = now.placeOf(holder) else { return found }
+        const was = before.placeOf(element) else {
+            // A container that is new as a whole is there at once.
+            if before.placeOf(holder).IsSome() {
+                found.share = motion {
+                    from = 0.0
+                    to = 1.0
+                    passed = 0
+                    lasts = comesFor()
+                    curve = .Ease
+                }
+            }
+            return found
+        }
+        const wasAround = before.placeOf(holder) else { return found }
+        const dx = was.X - wasAround.X - (place.X - around.X)
+        const dy = was.Y - wasAround.Y - (place.Y - around.Y)
+        if apart(dx, 0.0) > 0.5 { found.x = pulledHome(found.x, dx) }
+        if apart(dy, 0.0) > 0.5 { found.y = pulledHome(found.y, dy) }
+        found
+    }
+
+    // Whether something on the page slides to its place.
+    fn glides(self) bool {
+        for item in self.screen.nodes { if item.glides { return self.hand.moves } }
+        false
+    }
+
+    // Lets the time pass for what slides. Returns true when something moved.
+    fn passSlides(&self, milliseconds i32) bool {
+        if len(self.hand.slides) == 0 return false
+        var index usize = 0
+        while index < len(self.hand.slides) {
+            self.hand.slides[index].x.pass(milliseconds)
+            self.hand.slides[index].y.pass(milliseconds)
+            discard self.hand.slides[index].share.advance(milliseconds)
+            const share = self.hand.slides[index].share
+            const goes = self.hand.slides[index].x.moves() || self.hand.slides[index].y.moves()
+            if goes || share.passed < share.lasts { index += 1 } else {
+                discard self.hand.slides.Remove(index)
+            }
+        }
+        // Everything is at its place now, which a screen reader has to know.
+        if len(self.hand.slides) == 0 { self.drawings += 1 }
+        true
+    }
+
+    // Moves the components of a frame to where they are on their way.
+    fn slideAll(self, &areas array.Array<area>) void {
+        for item in self.hand.slides {
+            const node = self.nodeOf(item.element) else { missing() }
+            if node != missing() {
+                const left f32 = 1.0 - item.share.value()
+                move(self.screen.shown, &areas, node, item.x.at, item.y.at + left * comesBy())
+            }
+        }
+    }
+}
+
+// The same spring from a place that is this much farther from its home.
+fn pulledHome(was spring, distance f32) spring {
+    const at = was.at + distance
+    spring { at = at to = 0.0 speed = was.speed reach = larger(apart(at, 0.0), 1.0) }
+}
+
+// The part of a component that is there while it comes in.
+struct fade {
+    element i32
+    share i32
+}
+
+methods painter {
+    // Fades the shapes from one on, for a component that comes in.
+    fn fadeFrom(&self, first usize, element i32) void {
+        for item in self.fades {
+            if item.element == element {
+                var at = first
+                while at < len(self.shapes) {
+                    self.shapes[at] = fadedShape(self.shapes[at], item.share)
+                    at += 1
+                }
+            }
+        }
+    }
+}

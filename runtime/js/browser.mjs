@@ -504,6 +504,120 @@ export function PageTimer(number, key, milliseconds) {
     }, milliseconds));
 }
 
+export function PageArea(number, element) {
+    const found = element && views[number].elements.get(element);
+    if (!found) return '';
+    const box = found.getBoundingClientRect();
+    return `${Math.round(box.left + scrollX)}, ${Math.round(box.top + scrollY)}, ${Math.round(box.width)} by ${Math.round(box.height)}`;
+}
+
+export function PageFrame(number) {
+    const view = views[number];
+    view.frame ??= requestAnimationFrame(now => {
+        view.frame = undefined;
+        const passed = now - (view.drawn ?? now - 16);
+        view.drawn = passed < 100 ? now : now - 16;
+        view.handler?.(0, 'frame', String(Math.max(1, Math.round(Math.min(passed, 100)))));
+        if (view.frame === undefined) view.drawn = undefined;
+    });
+}
+
+const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+// The way of the spring of a program, as an easing.
+const springs = (() => {
+    const steps = [];
+    let at = 0, speed = 0;
+    for (let time = 0; time <= 480; ++time) {
+        if (time % 20 === 0) steps.push(at.toFixed(4));
+        speed += ((1 - at) * 320 - speed * 25) * .001;
+        at += speed * .001;
+    }
+    return `linear(${steps.join(',')},1)`;
+})();
+
+// Remembers where the elements are that can slide, and slides them after the change.
+export function PageGlide(number, begins) {
+    const view = views[number], root = view.elements.get(0);
+    const all = [...root.querySelectorAll('[data-glide]')].map(holder => [holder, holder.getBoundingClientRect()]);
+    if (begins) {
+        view.places = new Map();
+        for (const [holder, around] of all) {
+            view.places.set(holder, undefined);
+            for (const child of holder.children) {
+                const box = child.getBoundingClientRect();
+                view.places.set(child, [box.left - around.left, box.top - around.top]);
+            }
+        }
+        return;
+    }
+    const { places } = view, moves = [];
+    view.places = undefined;
+    for (const [holder, around] of all) {
+        if (!places.has(holder)) continue;
+        for (const child of holder.children) {
+            const was = places.get(child);
+            if (!was) { moves.push([child]); continue; }
+            view.slides ??= new WeakMap();
+            // An element that is still on its way is measured where it is going.
+            view.slides.get(child)?.cancel();
+            const box = child.getBoundingClientRect();
+            const x = was[0] - box.left + around.left, y = was[1] - box.top + around.top;
+            if (Math.abs(x) > .5 || Math.abs(y) > .5) moves.push([child, x, y]);
+        }
+    }
+    for (const [child, x, y] of moves) {
+        if (x === undefined) child.animate([{ opacity: 0, translate: '0 10px' }, { opacity: 1, translate: '0 0' }], { duration: 220, easing: 'ease' });
+        else view.slides.set(child, child.animate([{ translate: `${x}px ${y}px` }, { translate: '0 0' }], { duration: 480, easing: springs }));
+    }
+}
+
+// The effects of a button that somebody pressed.
+function showWave(button, event) {
+    const box = button.getBoundingClientRect(), ring = document.createElement('i');
+    const inside = event.detail > 0;
+    ring.className = 'ui-wave';
+    ring.ariaHidden = 'true';
+    ring.style.setProperty('--at-x', `${inside ? event.clientX - box.left : box.width / 2}px`);
+    ring.style.setProperty('--at-y', `${inside ? event.clientY - box.top : box.height / 2}px`);
+    ring.style.setProperty('--reach', `${Math.hypot(box.width, box.height) * 2.1}px`);
+    button.append(ring);
+    ring.addEventListener('animationend', event => { if (event.target === ring && !event.pseudoElement) ring.remove(); });
+}
+
+function showBurst(button) {
+    const box = button.getBoundingClientRect(), color = getComputedStyle(button).getPropertyValue('--fill');
+    for (let index = 0; index < 26; ++index) {
+        const piece = document.createElement('i'), angle = index / 26 * Math.PI * 2;
+        const reach = 90 + Math.random() * 130, size = 8 + Math.random() * 16, x = Math.cos(angle), y = Math.sin(angle);
+        piece.ariaHidden = 'true';
+        piece.style.cssText = `position:fixed;z-index:2147483647;pointer-events:none;margin:${-size / 2}px;width:${size}px;height:${size}px;` +
+            `left:${box.left + box.width * (.5 + x * .4)}px;top:${box.top + box.height * (.5 + y * .3)}px;background:${index % 3 ? color : '#fff'}`;
+        document.body.append(piece);
+        piece.animate([
+            { transform: 'scale(.4)', opacity: 1 },
+            { transform: `translate(${x * reach}px, ${y * reach - 30}px) rotate(${Math.random() * 300}deg)`, opacity: 1, offset: .55 },
+            { transform: `translate(${x * reach * 1.1}px, ${y * reach + 110}px) rotate(${Math.random() * 600}deg) scale(.5)`, opacity: 0 },
+        ], { duration: 800 + Math.random() * 200, easing: 'cubic-bezier(.12,.7,.4,1)' }).finished.finally(() => piece.remove());
+    }
+}
+
+// Folds the text from before the press away, and the new one in.
+function showFold(button, before) {
+    if (button.textContent === before) return;
+    const old = document.createElement('i'), turned = angle => ({ transform: `perspective(500px) rotateX(${angle}deg)` });
+    old.className = 'ui-was';
+    old.ariaHidden = 'true';
+    old.textContent = before;
+    button.append(old);
+    button.dataset.folds = '';
+    button.animate([turned(0), turned(-90)], { duration: 170, easing: 'ease-in' }).finished.finally(() => {
+        old.remove();
+        delete button.dataset.folds;
+        button.animate([turned(90), { ...turned(-12), offset: .7 }, turned(0)], { duration: 340, easing: 'ease-out' });
+    });
+}
+
 // A button with the hold effect acts after it was held, not when it is pressed.
 function listenHold(root, act, signal) {
     let held, timer;
@@ -633,9 +747,22 @@ export function PageListen(number, handler) {
         return 0;
     };
     view.handler = handler;
+    // While the tools of the package choose a part, the program does not see the press.
+    root.addEventListener('click', event => {
+        if (root.dataset.tools !== 'pick' || event.target.closest('.ui-tools')) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        handler(numberOf(event.target), 'press', '');
+    }, { signal, capture: true });
     root.addEventListener('click', event => {
         const pressed = event.target.closest?.('button, [data-now]');
-        if (pressed && root.contains(pressed) && pressed.dataset.effect !== 'hold') handler(numberOf(pressed), 'press', '');
+        if (!pressed || !root.contains(pressed) || pressed.dataset.effect === 'hold') return;
+        const { effect } = pressed.dataset, before = pressed.textContent;
+        handler(numberOf(pressed), 'press', '');
+        if (calm.matches || !pressed.isConnected) return;
+        if (effect === 'wave') showWave(pressed, event);
+        if (effect === 'burst') showBurst(pressed);
+        if (effect === 'fold') showFold(pressed, before);
     }, { signal });
     const drop = listenDrag(root, (target, value) => handler(numberOf(target), 'drop', value), signal);
     const release = listenHold(root, button => handler(numberOf(button), 'press', ''), signal);
@@ -662,7 +789,8 @@ export function PageListen(number, handler) {
         const name = keyName(event);
         // The letters that somebody writes in a field are no shortcuts.
         if ([...name].length === 1 && /^(input|textarea)$/.test(event.target.localName)) return;
-        if (event.key !== 'Escape' && !root.contains(event.target)) return;
+        const tools = event.key === 'F9' && root.dataset.tools;
+        if (event.key !== 'Escape' && !tools && !root.contains(event.target)) return;
         view.kept = false;
         handler(numberOf(event.target), 'key', name);
         if (view.kept) event.preventDefault();
@@ -674,11 +802,13 @@ export function PageListen(number, handler) {
     }, { signal });
     window.matchMedia('(prefers-color-scheme: dark)')
         .addEventListener('change', event => handler(0, 'dark', String(event.matches)), { signal });
+    calm.addEventListener('change', event => handler(0, 'calm', String(event.matches)), { signal });
     view.close = () => {
         stop.abort();
         release();
         drop();
         for (const timer of view.timers.values()) clearTimeout(timer);
+        if (view.frame !== undefined) cancelAnimationFrame(view.frame);
         view.handler = undefined;
         dropHandler(handler);
     };

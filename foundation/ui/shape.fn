@@ -40,6 +40,10 @@ struct Box {
     LightX f32 = 0.0
     LightY f32 = 0.0
     Light f32 = 0.0
+    // Sends a wave from that point that has come this far, in the color of the sheen, when it is
+    // not zero. The strength goes from 0 to 1. A box has a light or a wave, and not a ring too.
+    Wave f32 = 0.0
+    Strength f32 = 0.0
     // Leaves only a line of this thickness along the sides, when it is not zero.
     Ring f32 = 0.0
 }
@@ -132,6 +136,11 @@ struct Frame {
     fn At(self, x f32, y f32) Option<i32> {
         const at = self.placeAt(x, y) else { return .None }
         .Some(self.Places[at].Element)
+    }
+
+    fn placeOf(self, element i32) Option<Place> {
+        for item in self.Places { if item.Element == element { return .Some(item) } }
+        .None
     }
 
     fn placeAt(self, x f32, y f32) Option<usize> {

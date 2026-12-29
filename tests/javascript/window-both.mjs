@@ -8,10 +8,10 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
-export async function pagesOf(project, folder, compiler, { width, height }) {
+export async function pagesOf(project, folder, compiler, { width, height, mount = 'Mount' }) {
     const work = await mkdtemp(join(tmpdir(), 'window-both-'));
     const source = await readFile(join(root, 'tests/projects', project, 'src/app.fn'), 'utf8');
-    await writeFile(join(work, 'app.fn'), source.replace(/^package .*\n/, '') + '\nfn Show() void {\n    ui.Mount<app>("#app", newApp(), draw)\n}\n');
+    await writeFile(join(work, 'app.fn'), source.replace(/^package .*\n/, '') + `\nfn Show() void {\n    ui.${mount}<app>("#app", newApp(), draw)\n}\n`);
     execFileSync(compiler, ['emit-js', join(work, 'app.fn'), '-o', join(work, 'app.mjs')], { stdio: ['ignore', 'pipe', 'inherit'] });
     const script = (await readFile(join(work, 'app.mjs'), 'utf8')).replace(/(['"])@foundation\/browser\1/, "'./browser.mjs'");
     await rm(work, { recursive: true });

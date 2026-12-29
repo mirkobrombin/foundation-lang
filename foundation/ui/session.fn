@@ -78,8 +78,11 @@ struct Session<S> {
         }
         var top f32 = 0.0
         top -= self.hand.down
-        const content = place(self.screen.shown, &areas, 0, 0.0, top, width, measure)
-        placeOver(self.screen.shown, &areas, width, height, measure)
+        const free = width - toolsRoom(self.screen.shown)
+        const content = place(self.screen.shown, &areas, 0, 0.0, top, free, measure)
+        self.slideAll(&areas)
+        placeOver(self.screen.shown, &areas, free, height, measure)
+        placeTools(self.screen.shown, &areas, width, height, self.hand.slipped, measure)
         var out = painter {
             look = self.look()
             target = self.hand.target
@@ -90,6 +93,15 @@ struct Session<S> {
             light = self.hand.over
             x = self.hand.x
             y = self.hand.y
+            fades = array.New<fade>()
+            effects = array.New<running>()
+            late = array.New<Shape>()
+            aimed = self.hand.aimed
+        }
+        for item in self.hand.effects { out.effects.Push(copyRunning(item)) }
+        for item in self.hand.slides {
+            const share = nearest(item.share.value() * 100.0, 100)
+            if share < 100 { out.fades.Push(fade { element = item.element share = share }) }
         }
         paintAll(&out, self.screen.shown, areas, measure)
         const carried = self.nodeOf(self.hand.carried) else { missing() }
@@ -97,6 +109,12 @@ struct Session<S> {
             const dx = self.hand.x - self.hand.startX
             const dy = self.hand.y - self.hand.startY
             paintCarried(&out, self.screen.shown, &areas, carried, dx, dy, measure)
+        }
+        var late usize = 0
+        while late < len(out.late) {
+            const above = copyShape(out.late[late])
+            out.shapes.Push($above)
+            late += 1
         }
         const shapes = replace out.shapes with array.New<Shape>()
         const places = replace out.places with array.New<Place>()
@@ -191,6 +209,7 @@ struct Session<S> {
     fn update(&self, $what event) void {
         self.screen.timers.Clear()
         self.drawings += 1
+        if what.kind == .Press { self.beginEffect(what.element) }
         if what.kind != .None {
             self.screen.event = what
             self.pass()
@@ -205,7 +224,10 @@ struct Session<S> {
                 self.screen.nodes,
                 self.screen.Look
             )
+            const glides = self.glides()
+            if glides { browser.PageGlide(self.page, true) }
             show(self.page, changes)
+            if glides { browser.PageGlide(self.page, false) }
         }
         self.carry()
         if self.page >= 0 {
@@ -250,6 +272,27 @@ fn NewSession<S>($state S, dark bool, $draw fn(&S, &Screen) void) Session<S> {
 // Puts a program in the element of a page that a CSS selector finds. The program draws itself
 // again after every click, key and change, and only what is different reaches the page.
 fn Mount<S>(selector String, $state S, $draw fn(&S, &Screen) void) void {
+    mount<S>(selector, $state, $draw, fn(&session) { discard session })
+}
+
+// The same with the tools of the package next to the program. They show its components, and change
+// its look while it runs. The key F9 opens and closes them.
+fn MountWithTools<S>(selector String, $state S, $draw fn(&S, &Screen) void) void {
+    const both = NewTools<S>($state, $draw)
+    mount<WithTools<S>>(selector, $both, DrawWithTools<S>, locateOnPage<S>)
+}
+
+fn locateOnPage<S>(&session Session<WithTools<S>>) void {
+    const place = browser.PageArea(session.page, session.State.Tools.chosen)
+    if session.State.Tools.learn(place) { session.Refresh() }
+}
+
+fn mount<S>(
+    selector String,
+    $state S,
+    $draw fn(&S, &Screen) void,
+    $after fn(&Session<S>) void
+) void {
     const dark = browser.MediaMatches("(prefers-color-scheme: dark)")
     const page = browser.PageOpen(selector)
     var session = Session<S> {
@@ -260,18 +303,26 @@ fn Mount<S>(selector String, $state S, $draw fn(&S, &Screen) void) void {
         page = page
         drawings = 0
     }
+    session.SetMotion(!browser.MediaMatches("(prefers-reduced-motion: reduce)"))
     session.update(noEvent())
+    after(&session)
     startTimers(page, &session.screen)
-    const answer = fn(element i32, kind String, value String) void capture(page, var $session) {
+    const answer = fn(element i32, kind String, value String) void capture(
+        page,
+        var $session,
+        $after
+    ) {
         if kind == "dark" {
-            session.screen.Dark = value == "true"
-            session.screen.Look = if session.screen.Dark { DarkLook() } else { LightLook() }
+            session.screen.system = value == "true"
+            session.screen.turn(value == "true")
         }
+        if kind == "calm" { session.SetMotion(value != "true") }
+        if kind == "frame" { discard session.screen.passSprings(parseNumber(value, 16)) }
         if kind == "scroll" {
             session.scrolled(element, parseNumber(value, 0))
             return
         }
-        if element != 0 { session.pageFocus(element) }
+        if element != 0 && session.screen.tools != "pick" { session.pageFocus(element) }
         const done = kind == "key" && session.pageKey(value)
         if !done {
             var what = eventOf(element, kind, value)
@@ -283,6 +334,7 @@ fn Mount<S>(selector String, $state S, $draw fn(&S, &Screen) void) void {
             session.update($what)
             if dropped != "" { session.followCarried(dropped, false) }
         }
+        after(&session)
         startTimers(page, &session.screen)
     }
     browser.PageListen(page, $answer)
@@ -364,6 +416,7 @@ fn eventOf(element i32, kind String, value String) event {
 }
 
 fn startTimers(page i32, &screen Screen) void {
+    if screen.springing() { browser.PageFrame(page) }
     for item in screen.timers { browser.PageTimer(page, item.key, item.milliseconds) }
 }
 

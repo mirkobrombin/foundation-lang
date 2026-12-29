@@ -1511,13 +1511,19 @@ if(BUILD_TESTING)
         add_executable(foundation_window_picture_test providers/window/tests/picture_test.c)
         target_link_libraries(foundation_window_picture_test PRIVATE SDL3::SDL3)
         # The second project has texts that the fonts of the package cannot write.
-        foreach(project IN ITEMS ui-window ui-letters ui-big)
+        foreach(project IN ITEMS ui-window ui-letters ui-big ui-motion ui-tools)
             if(project STREQUAL "ui-window")
                 set(test providers.window.picture)
                 set(pictures expected used)
             elseif(project STREQUAL "ui-big")
                 set(test providers.window.big)
                 set(pictures expected dark)
+            elseif(project STREQUAL "ui-motion")
+                set(test providers.window.motion)
+                set(pictures effects slides)
+            elseif(project STREQUAL "ui-tools")
+                set(test providers.window.tools)
+                set(pictures chosen changed)
             else()
                 set(test providers.window.letters)
                 set(pictures expected)
@@ -6029,7 +6035,7 @@ if(BUILD_TESTING)
                 NAMES google-chrome google-chrome-stable chromium chromium-browser "Google Chrome"
                 PATHS "/Applications/Google Chrome.app/Contents/MacOS"
             )
-            foreach(project IN ITEMS ui-window ui-letters ui-access ui-big)
+            foreach(project IN ITEMS ui-window ui-letters ui-access ui-big ui-motion ui-tools)
                 if(project STREQUAL "ui-window")
                     set(test providers.window.page)
                     set(name window-page)
@@ -6042,6 +6048,14 @@ if(BUILD_TESTING)
                     set(test providers.window.page-big)
                     set(name big-page)
                     set(use window-big.mjs)
+                elseif(project STREQUAL "ui-motion")
+                    set(test providers.window.page-motion)
+                    set(name motion-page)
+                    set(use window-motion.mjs)
+                elseif(project STREQUAL "ui-tools")
+                    set(test providers.window.page-tools)
+                    set(name tools-page)
+                    set(use window-tools.mjs)
                 else()
                     set(test providers.window.page-letters)
                     set(name letters-page)
@@ -6065,7 +6079,7 @@ if(BUILD_TESTING)
                     TIMEOUT 180
                     FIXTURES_SETUP foundation_${name}
                 )
-                if(FOUNDATION_CHROMIUM AND project MATCHES "^ui-(access|big)$")
+                if(FOUNDATION_CHROMIUM AND project MATCHES "^ui-(access|big|motion|tools)$")
                     add_test(
                         NAME ${test}-use
                         COMMAND ${FOUNDATION_NODE_EXECUTABLE}
@@ -8418,7 +8432,7 @@ if(BUILD_TESTING)
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-keys.out
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
-    foreach(part IN ITEMS long drag code)
+    foreach(part IN ITEMS long drag code spring tools)
         add_test(
             NAME foundation.ui.${part}
             COMMAND ${CMAKE_COMMAND}
