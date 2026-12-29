@@ -11,6 +11,12 @@ uniform ivec2 at;
 out vec4 result;
 void main() { ivec2 p = ivec2(gl_FragCoord.xy); result = vec4(texelFetch(picture, ivec2(p.x - at.x, textureSize(picture, 0).y - 1 - p.y + at.y), 0).rgb, 1); }`
 
+/* Takes the coarser versions of a shape: where each begins in the order, how long it is, and how much of it is enough for a shadow. */
+const thin = (made, slim, full) => {
+  made.slim = slim; made.used = full; made.levels = [[0, full, slim[14]]]
+  for (let i = 0; i < slim[1]; i++) made.levels.push([slim[6 + i] * 4, slim[10 + i], slim[15 + i]])
+}
+
 /* Returns the functions that the program imports. `memory` gives the memory of the program once it runs. `photos` has the three pictures
    of every material that is not painted: color, slope with roughness in blue, and how open it is. `fonts` are the names that strata.web
    writes with, as in CSS: FONT stands for the weight and the size. */
@@ -34,6 +40,8 @@ export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT san
   gl.bindBuffer(gl.UNIFORM_BUFFER, blocks[1]); gl.bufferData(gl.UNIFORM_BUFFER, 16 + 95 * 48, gl.DYNAMIC_DRAW)
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, blocks[0]); gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, blocks[1])
   gl.bindBuffer(gl.ARRAY_BUFFER, batch); gl.bufferData(gl.ARRAY_BUFFER, 200 * 48, gl.STREAM_DRAW)
+  /* A shape without more bones for its points gives nothing for them. */
+  gl.vertexAttrib4f(13, 0, 0, 0, 0)
   gl.frontFace(gl.CW); gl.clearDepth(0); gl.clearColor(0, 0, 0, 0)
 
   const link = (what, vertex, fragment) => {
@@ -74,12 +82,29 @@ export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT san
     ['RGBA16F', 'LINEAR', 0], ['RGBA8', 'NEAREST', 0], ['DEPTH_COMPONENT32F', 'NEAREST', 0], ['DEPTH_COMPONENT32F', 'LINEAR', 0], ['DEPTH_COMPONENT32F', 'LINEAR', 0],
     ['R11F_G11F_B10F', 'NEAREST', 0], ['RGBA8', 'LINEAR', 1], ['RGBA8', 'LINEAR', 1], ['RGBA16F', 'LINEAR', 0]]
 
+  /* A shape from its points and its order. With `slim` the order goes on with coarser versions, see Slim in strata.web. */
+  /* Numbers of shapes that were dropped. A new shape takes one of them. */
+  const vacant = []
+  const shape = (points, order, slim) => {
+    const used = order.length, array = gl.createVertexArray(), buffers = [gl.createBuffer(), gl.createBuffer()]
+    gl.bindVertexArray(array); gl.bindBuffer(gl.ARRAY_BUFFER, buffers[0]); gl.bufferData(gl.ARRAY_BUFFER, points, gl.STATIC_DRAW)
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(1, 4, gl.BYTE, true, 24, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 24, 16); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, false, 24, 20)
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers[1]); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, order, gl.STATIC_DRAW)
+    gl.bindBuffer(gl.ARRAY_BUFFER, batch)
+    for (let i = 0; i < 7; i++) { gl.enableVertexAttribArray(i); if (i > 3) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, (i - 4) * 16); gl.vertexAttribDivisor(i, 1) } }
+    gl.bindVertexArray(null)
+    const made = { array, buffers, used, levels: [[0, used, used]] }
+    if (slim) thin(made, slim, slim.full)
+    if (vacant.length) { const at = vacant.pop(); meshes[at] = made; return at }
+    return meshes.push(made) - 1
+  }
+
   return {
     js_source(at, body) { shaders[text(at)] = shaders.bind + text(body) },
     js_program(vertex, fragment) {
       const v = text(vertex), f = text(fragment), program = link(v + ' and ' + f, source(v, '.vert'), source(f, '.frag'))
       gl.useProgram(program)
-      const samplers = [], kinds = { [gl.SAMPLER_2D]: gl.TEXTURE_2D, [gl.SAMPLER_2D_SHADOW]: gl.TEXTURE_2D, [gl.SAMPLER_2D_ARRAY]: gl.TEXTURE_2D_ARRAY, [gl.SAMPLER_2D_ARRAY_SHADOW]: gl.TEXTURE_2D_ARRAY }
+      const samplers = [], kinds = { [gl.SAMPLER_2D]: gl.TEXTURE_2D, [gl.SAMPLER_2D_SHADOW]: gl.TEXTURE_2D, [gl.SAMPLER_2D_ARRAY]: gl.TEXTURE_2D_ARRAY, [gl.SAMPLER_3D]: gl.TEXTURE_3D, [gl.SAMPLER_2D_ARRAY_SHADOW]: gl.TEXTURE_2D_ARRAY }
       for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
         const one = gl.getActiveUniform(program, i)
         if (kinds[one.type]) { gl.uniform1i(gl.getUniformLocation(program, one.name), samplers.length); samplers.push({ name: one.name, unit: samplers.length, kind: kinds[one.type] }) }
@@ -104,6 +129,18 @@ export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT san
       if (repeats && sharp) gl.texParameteri(shape, sharp.TEXTURE_MAX_ANISOTROPY_EXT, 8)
       if (kind === 3 || kind === 4) { gl.texParameteri(shape, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE); gl.texParameteri(shape, gl.TEXTURE_COMPARE_FUNC, gl.GEQUAL) }
       const image = { texture, kind: shape }
+      if (old) { images[old] = image; return old }
+      return images.push(image) - 1
+    },
+    /* The grid of Around: two boxes on top of each other. */
+    js_volume(old, at, wide, tall, deep) {
+      if (old) gl.deleteTexture(images[old].texture)
+      const texture = gl.createTexture()
+      gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_3D, texture); gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGBA16F, wide, tall * 2, deep)
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4); gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, wide, tall * 2, deep, gl.RGBA, gl.FLOAT, floats(at, wide * tall * deep * 8))
+      for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, side, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      const image = { texture, kind: gl.TEXTURE_3D }
       if (old) { images[old] = image; return old }
       return images.push(image) - 1
     },
@@ -142,23 +179,20 @@ export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT san
       return images.push(image) - 1
     },
     js_mips(which) { const image = images[which]; gl.activeTexture(gl.TEXTURE15); gl.bindTexture(image.kind, image.texture); gl.generateMipmap(image.kind) },
-    js_mesh(points, count, order, used) {
-      const array = gl.createVertexArray(), buffers = [gl.createBuffer(), gl.createBuffer()]
-      gl.bindVertexArray(array); gl.bindBuffer(gl.ARRAY_BUFFER, buffers[0]); gl.bufferData(gl.ARRAY_BUFFER, bytes().subarray(points, points + count * 24), gl.STATIC_DRAW)
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(1, 4, gl.BYTE, true, 24, 12); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 24, 16); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, false, 24, 20)
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers[1]); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(memory().buffer, order, used), gl.STATIC_DRAW)
-      gl.bindBuffer(gl.ARRAY_BUFFER, batch)
-      for (let i = 0; i < 7; i++) { gl.enableVertexAttribArray(i); if (i > 3) { gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 48, (i - 4) * 16); gl.vertexAttribDivisor(i, 1) } }
-      gl.bindVertexArray(null)
-      return meshes.push({ array, buffers, used, levels: [[0, used, used]] }) - 1
+    shape,
+    js_mesh(points, count, order, used) { return shape(bytes().subarray(points, points + count * 24), new Uint32Array(memory().buffer, order, used)) },
+    /* Two more bones for every point of a shape: their numbers, then how much the point follows each. */
+    js_bones(which, at, count) {
+      const m = meshes[which], more = gl.createBuffer(); m.buffers.push(more)
+      gl.bindVertexArray(m.array); gl.bindBuffer(gl.ARRAY_BUFFER, more); gl.bufferData(gl.ARRAY_BUFFER, bytes().subarray(at, at + count * 4), gl.STATIC_DRAW)
+      gl.enableVertexAttribArray(13); gl.vertexAttribPointer(13, 4, gl.UNSIGNED_BYTE, false, 4, 0); gl.vertexAttribDivisor(13, 0); gl.bindVertexArray(null)
     },
     /* The order of a shape may go on with coarser versions of it. A level with 8 added is for shadows. */
     js_levels(which, at, full) {
-      const m = meshes[which]; m.slim = floats(at, 19).slice(); m.used = full; m.levels = [[0, full, m.slim[14]]]
-      for (let i = 0; i < m.slim[1]; i++) m.levels.push([m.slim[6 + i] * 4, m.slim[10 + i], m.slim[15 + i]])
+      thin(meshes[which], floats(at, 19).slice(), full)
     },
     js_slim(which, to) { const slim = meshes[which]?.slim; if (slim) floats(to, 19).set(slim) },
-    js_drop(which) { const m = meshes[which]; if (!m) return; gl.deleteVertexArray(m.array); if (m.free) { gl.deleteVertexArray(m.free); gl.deleteBuffer(m.rows) } for (const b of m.buffers) gl.deleteBuffer(b); meshes[which] = null },
+    js_drop(which) { const m = meshes[which]; if (!m) return; vacant.push(which); gl.deleteVertexArray(m.array); if (m.free) { gl.deleteVertexArray(m.free); gl.deleteBuffer(m.rows) } for (const b of m.buffers) gl.deleteBuffer(b); meshes[which] = null },
     js_copies(at, count) { gl.bindBuffer(gl.ARRAY_BUFFER, batch); gl.bufferData(gl.ARRAY_BUFFER, 200 * 48, gl.STREAM_DRAW); gl.bufferSubData(gl.ARRAY_BUFFER, 0, floats(at, count)) },
     js_draw(which, copies, level) { const m = meshes[which]; if (!m) return; const [first, all, fronts] = m.levels[level & 7], used = level & 8 ? fronts : all; ready(); gl.bindVertexArray(m.array); gl.drawElementsInstanced(gl.TRIANGLES, used, gl.UNSIGNED_INT, first, copies) },
     /* Draws copies that have a place of their own, with nine rows of four numbers for each. */
@@ -203,3 +237,41 @@ export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT san
     }
   }
 }
+
+/* Loads somebody with bones. `url` is the file of the shape without its ending, and beside it are its three pictures, which end in c, n
+   and o. `take` asks the program for memory. Returns the shape and where the program finds its bones, see Skeleton in strata.web. */
+export async function person(env, photos, memory, take, url, material) {
+  const picture = async kind => createImageBitmap(await (await fetch(`${url}${kind}.webp`)).blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+  const [data, ...maps] = await Promise.all([file(url + '.bin'), picture('c'), picture('n'), picture('o')])
+  photos[material] = maps
+  const [count, used] = new Uint32Array(data, 0, 2), at = place(memory, take, data), points = at + 8, more = points + count * 24, order = more + count * 4
+  const mesh = env.js_mesh(points, count, order, used)
+  env.js_bones(mesh, more, count)
+  return { mesh, bones: place(memory, take, data.slice(8 + count * 28 + used * 4)) }
+}
+
+/* Loads a model that stands still, as tools/model writes it: `url` is its name without any ending. Its materials take the numbers from
+   `material` on. Pictures wider than `most` get smaller, for phones. Returns its shapes, each with its name, its mesh, its material and where its pictures begin and how far they go. */
+export async function model(env, photos, url, material, most = 4096) {
+  const [list, data] = await Promise.all([file(url + '.json').then(b => JSON.parse(new TextDecoder().decode(b))), file(url + '.bin')])
+  const plain = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }
+  const picture = async name => {
+    const whole = await createImageBitmap(await (await fetch(`${url}${name}.webp`)).blob(), plain), share = most / Math.max(whole.width, whole.height)
+    if (share >= 1) return whole
+    const small = await createImageBitmap(whole, { ...plain, resizeWidth: whole.width * share, resizeHeight: whole.height * share, resizeQuality: 'high' })
+    whole.close()
+    return small
+  }
+  await Promise.all(Array.from({ length: list.materials }, async (_, i) => { photos[material + i] = await Promise.all(['c', 'n', 'o'].map(kind => picture(i + kind))) }))
+  return list.shapes.map(s => ({ ...s, material: material + s.material, mesh: env.shape(new Uint8Array(data, s.at, s.points * 24), new Uint32Array(data, s.at + s.points * 24, s.order), full(s)) }))
+}
+
+/* The number of a name, as KeyOf in strata.web finds it. */
+export const keyOf = name => { let sum = 7; for (const byte of new TextEncoder().encode(name)) sum = (sum * 31 + byte) % 16777213; return sum }
+const full = s => { const slim = new Float32Array(s.slim); return Object.assign(slim, { full: s.full }) }
+
+/* Loads a file into the memory of the program and returns where it is. */
+export async function load(memory, take, url) { return place(memory, take, await file(url)) }
+
+const file = async url => { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.arrayBuffer() }
+const place = (memory, take, data) => { const at = take(data.byteLength); new Uint8Array(memory().buffer).set(new Uint8Array(data), at); return at }

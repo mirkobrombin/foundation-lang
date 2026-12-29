@@ -11,7 +11,13 @@ const wake = () => {
     clearTimeout(resting);
     resting = setTimeout(() => { if (!video.paused) player.classList.add('quiet'); }, 2500);
 };
-for (const button of document.querySelectorAll('[data-play]')) button.addEventListener('click', () => { player.showModal(); video.play().catch(() => {}); wake(); });
+for (const button of document.querySelectorAll('[data-play]')) button.addEventListener('click', () => {
+    const episode = `/strata/hold-on/episode-${button.dataset.play}`;
+    /* The same episode goes on from where it was. */
+    if (video.getAttribute('src') !== episode + '.mp4') { video.poster = episode + '.jpg'; video.src = episode + '.mp4'; }
+    player.setAttribute('aria-label', button.getAttribute('aria-label') ?? button.textContent.trim());
+    player.showModal(); video.play().catch(() => {}); wake();
+});
 player.querySelector('.back').addEventListener('click', () => player.close());
 player.addEventListener('close', () => { video.pause(); if (filled()) leave(); });
 

@@ -68,7 +68,7 @@ export const pages = {
   '/strata/made/': { description: 'Games to play and films to watch in your browser, most of them made with Strata, a toolkit for making 3D games by writing code.', kind: 'CollectionPage' },
   '/strata/one/': { description: 'One is an adventure in a world made of cubes. Cross eight lands, turn into a golem, a falcon, a serpent and a wolf. Play it free in your browser.' },
   '/strata/nightmare/': { description: 'Nightmare is a horror game in five chapters that you play in first person as Santa. Play it free in your browser, on a computer or a phone.' },
-  '/strata/hold-on/': { description: 'Hold On is an animated series without words. Every picture, movement and sound in it comes from code. Watch the first episode.' },
+  '/strata/hold-on/': { description: 'Hold On is an animated series without words. Every picture, movement and sound in it comes from code. Watch the first two episodes.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
   [speedPost.path]: { description: speedPost.description, kind: 'BlogPosting', date: speedPost.date },
   [forgePost.path]: { description: forgePost.description, kind: 'BlogPosting', date: forgePost.date },

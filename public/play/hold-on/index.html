@@ -37,21 +37,23 @@
 <script type="module">
 import { film, hear } from './film.js'
 
-const $ = id => document.getElementById(id), wanted = new URLSearchParams(location.search), still = wanted.get('still')
+const $ = id => document.getElementById(id), wanted = new URLSearchParams(location.search), still = wanted.get('still'), episode = wanted.get('episode') === '2' ? 2 : 1
 const view = $('view'), touch = matchMedia('(pointer: coarse)').matches
 const width = +(wanted.get('w') || (touch ? 960 : 1280)), height = +(wanted.get('h') || width * 0.42 & ~1)
+
+if (episode === 2) { document.querySelector('#start p').textContent = 'Episode 2: The Little Light'; view.ariaLabel = 'The second episode of Hold On' }
 
 /* The film is made and drawn beside the page, so that the page always answers. Old browsers draw it here. */
 async function open(tell) {
   let work, plain
   if (!still && view.transferControlToOffscreen) try {
     const canvas = view.transferControlToOffscreen(); work = new Worker('work.js', { type: 'module' })
-    work.postMessage({ open: canvas, width, height }, [canvas])
+    work.postMessage({ open: canvas, width, height, episode }, [canvas])
     work.onerror = e => tell({ broken: e.message || 'The film could not start' })
     work.onmessage = e => tell(e.data)
     return { show: time => work.postMessage({ show: time }) }
   } catch (e) { tell({ broken: String(e) }); return }
-  return plain = await film(view, width, height, tell, !still || wanted.get('mix'))
+  return plain = await film(view, width, height, tell, !still || wanted.get('mix'), episode)
 }
 
 /* The button at the top right fills the screen and gives it back. A phone also turns to its long side. */
@@ -67,7 +69,7 @@ const filled = () => {
 document.addEventListener('fullscreenchange', filled); document.addEventListener('webkitfullscreenchange', filled)
 
 const began = performance.now()
-let eye, music, long = 152, free = 0, drawn = 0
+let eye, music, long = 0, free = 0, drawn = 0
 const mixed = new Promise(done => window.mixing = done)
 window.frames = []
 eye = await open(news => {
@@ -79,9 +81,9 @@ eye = await open(news => {
 })
 if (still) {
   $('start').hidden = $('full').hidden = true
-  window.film = eye.film; window.eye_ = eye; window.recording = () => music
+  window.film = { frame: time => eye.film.frame(eye.from + time) }; window.eye_ = eye; window.recording = () => music
   /* Shows a moment as the film would, with a few frames before it. */
-  window.still = (time, before = 24) => { for (let i = before; i >= 0; i--) eye.film.frame(time - i / 24 >= Math.floor(time) || !wanted.get('test') ? Math.max(0, time - i / 24) : time); eye.gl.finish() }
+  window.still = (time, before = 24) => { for (let i = before; i >= 0; i--) window.film.frame(time - i / 24 >= Math.floor(time) || !wanted.get('test') ? Math.max(0, time - i / 24) : time); eye.gl.finish() }
   if (wanted.get('mix')) music = await mixed
   window.ready = Math.round(performance.now() - began)
 }

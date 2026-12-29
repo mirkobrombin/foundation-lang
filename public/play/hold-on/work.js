@@ -21,6 +21,6 @@ async function draw() {
   busy = false
 }
 onmessage = async e => {
-  if (e.data.open) try { eye = await film(e.data.open, e.data.width, e.data.height, (news, give) => postMessage(news, give || []), true) } catch (error) { postMessage({ broken: String(error?.stack || error) }) }
+  if (e.data.open) try { eye = await film(e.data.open, e.data.width, e.data.height, (news, give) => postMessage(news, give || []), true, e.data.episode) } catch (error) { postMessage({ broken: String(error?.stack || error) }) }
   if (e.data.show !== undefined) { wanted = e.data.show; if (!busy) draw() }
 }

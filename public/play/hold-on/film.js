@@ -5,9 +5,10 @@ import { browser } from './strata.js'
 const RATE = 44100, LOUD = .74, breath = () => new Promise(done => setTimeout(done))
 
 /* Makes all sounds with the program and mixes the whole film into one tape. */
-export async function tapeOf(program, notes, sounds, step = () => {}) {
+export async function tapeOf(program, notes, sounds, step = () => {}, episode = 1) {
   for (let i = 0, left = 1; left > 0; i++) { const at = performance.now(); left = program.sound(i); (globalThis.sung ||= []).push(Math.round(performance.now() - at)); step(i); await breath() }
-  program.score(); return lay(sounds, notes, program.length())
+  program.score(episode); const from = program.opens(episode)
+  return lay(sounds, notes.map(([which, when, ...rest]) => [which, when - from, ...rest]), program.length(episode))
 }
 
 /* Turns the notes into what one hears: the hall and an even loudness. */
@@ -43,7 +44,7 @@ function lay(sounds, notes, long) {
   return { rate: RATE, dry, wet, hall: sounds.slice(-2) }
 }
 
-export async function film(canvas, width, height, tell, sounding) {
+export async function film(canvas, width, height, tell, sounding, episode = 1) {
   canvas.width = width; canvas.height = height
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' })
   if (!gl) throw new Error('This browser has no WebGL 2')
@@ -55,25 +56,25 @@ export async function film(canvas, width, height, tell, sounding) {
   }
   for (const name of ['sin', 'cos', 'tan', 'exp', 'atan2']) env[name] = Math[name]
   program = (await WebAssembly.instantiate(await (await fetch('game.wasm')).arrayBuffer(), { env })).instance.exports
-  const long = program.length()
+  const long = program.length(episode), from = program.opens(episode), last = episode > 1 ? 34 : 26
   if (sounding) {
-    const tape = await tapeOf(program, notes, sounds, i => tell({ part: i * .0029 })); tell({ tape }, [...tape.dry, ...tape.wet].map(v => v.buffer))
+    const tape = await tapeOf(program, notes, sounds, i => tell({ part: i * .0029 }), episode); tell({ tape }, [...tape.dry, ...tape.wet].map(v => v.buffer))
   }
-  for (let i = 0, left = 1; left > 0; i++) { const at = performance.now(); left = program.make(); costs.push(Math.round(performance.now() - at)); tell({ part: .24 + i * .024 }); await breath() }
+  for (let i = 0, left = 1; left > 0; i++) { const at = performance.now(); left = program.make(episode); costs.push(Math.round(performance.now() - at)); tell({ part: .24 + i * .62 / last }); await breath() }
   const me = {
-    film: program, gl, costs, width, sounds, notes,
+    film: program, from, gl, costs, width, sounds, notes,
     fit(w) { me.width = w; canvas.width = w; canvas.height = Math.round(w * height / width) & ~1; program.fit(canvas.width, canvas.height, 1) },
-    show(time) { program.frame(time); tell({ drawn: time }) },
+    show(time) { program.frame(from + time); tell({ drawn: time }) },
     /* Draws a frame and waits until the card is done with it. */
     async draw(time) {
-      program.frame(time); const mark = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush()
+      program.frame(from + time); const mark = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush()
       while (gl.clientWaitSync(mark, 0, 0) === gl.TIMEOUT_EXPIRED) await new Promise(done => setTimeout(done, 1))
       gl.deleteSync(mark)
     }
   }
   program.fit(width, height, 1)
   /* The first frame of each kind compiles what it needs. That belongs to the loading. */
-  if (sounding) for (const [i, time] of [1, 24, 45, 57, 75, 97, 109].entries()) { await me.draw(time); tell({ part: .9 + i * .014 }) }
+  if (sounding) for (const [i, time] of (episode > 1 ? [1, 18, 52, 80, 100, 125, 158] : [1, 24, 45, 57, 75, 97, 109]).entries()) { await me.draw(time); tell({ part: .9 + i * .014 }) }
   tell({ ready: long })
   return me
 }
