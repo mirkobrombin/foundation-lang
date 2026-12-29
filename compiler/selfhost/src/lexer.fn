@@ -24,6 +24,9 @@ struct scanner {
     column u64
     sourceID u64
     brackets u64
+    // The open braces inside each value that a text holds, the innermost last.
+    holes wordTable
+    holeStart sourceSpan
     safetyCommentLine Option<u64>
     diagnostics own diagnostics
 }
@@ -57,6 +60,14 @@ fn scanTokens($source own bytes.Bytes, sourceID u64) own scannedTokens {
         column = 1
         sourceID = sourceID
         brackets = 0
+        holes = newWordTable()
+        holeStart = sourceSpan {
+            offset = 0
+            length = 0
+            line = 1
+            column = 1
+            source = sourceID
+        }
         safetyCommentLine = .None
         diagnostics = newDiagnostics()
     }
@@ -90,6 +101,7 @@ fn next(&state scanner) token {
             }
         }
         state.safetyCommentLine = .None
+        closeOpenHoles(&state)
         if atEnd(state) {
             return token {
                 kind = .Eof
@@ -106,6 +118,15 @@ fn next(&state scanner) token {
         if value == 93 && state.brackets != 0 {
             state.brackets -= 1
         }
+        if state.holes.len() != 0 && (value == 123 || value == 125) {
+            const last = state.holes.len() - 1
+            const depth = state.holes.at(last)
+            if value == 125 && depth == 0 {
+                state.holes.shrink(last)
+                return textToken(&state, start, true)
+            }
+            state.holes.set(last, depth + 1 if value == 123 else depth - 1)
+        }
         if isIdentifierStart(value) {
             return identifier(&state, start)
         }
@@ -113,7 +134,7 @@ fn next(&state scanner) token {
             return number(&state, start, value)
         }
         if value == 34 {
-            return stringToken(&state, start)
+            return textToken(&state, start, false)
         }
         match punctuationToken(state, value, start) {
             None: {}
@@ -351,11 +372,22 @@ fn number(
     }
 }
 
-fn stringToken(
+/// A value in a text ends on the line where it starts, so a missing brace is found there.
+fn closeOpenHoles(&state scanner) void {
+    if state.holes.len() == 0 || (!atEnd(state) && state.line == state.holeStart.line) return
+    state.diagnostics.reportError(
+        "FDN0008", "close the value in the text with } on the same line", state.holeStart)
+    state.holes.shrink(0)
+}
+
+/// Read a text up to its end or up to the next value it holds.
+fn textToken(
     &state scanner,
-    start tokenStart
+    start tokenStart,
+    continued bool
 ) token {
     var builder = newByteBuilder(state.length)
+    var opened = false
     while !atEnd(state) && peek(state, 0) != 34 {
         const current = advance(&state)
         if current == 0 {
@@ -371,6 +403,11 @@ fn stringToken(
             }
             )
             continue
+        }
+        if current == 36 && peek(state, 0) == 123 {
+            discard advance(&state)
+            opened = true
+            break
         }
         if current != 92 {
             writeByte(&builder, current)
@@ -403,8 +440,8 @@ fn stringToken(
             writeByte(&builder, 34)
             continue
         }
-        if escaped == 92 {
-            writeByte(&builder, 92)
+        if escaped == 92 || escaped == 36 {
+            writeByte(&builder, escaped)
             continue
         }
         state.diagnostics.reportError(
@@ -421,15 +458,19 @@ fn stringToken(
         writeByte(&builder, escaped)
     }
 
-    if atEnd(state) {
+    if opened {
+        discard state.holes.add(0)
+        state.holeStart = spanFrom(
+            state, state.offset - 2, state.line, state.column - 2)
+    }
+    if !opened && atEnd(state) {
         state.diagnostics.reportError(
             "FDN0002",
             "unterminated string",
             spanFrom(state, start.offset, start.line, start.column)
         )
-    } else {
-        discard advance(&state)
     }
+    if !opened && !atEnd(state) { discard advance(&state) }
     const value = match finishString(&builder) {
         Err(invalid): {
             discard invalid
@@ -442,8 +483,13 @@ fn stringToken(
         }
         Ok(found): found
     }
+    const kind = if continued {
+        tokenKind.TextMiddle if opened else .TextClose
+    } else {
+        tokenKind.TextOpen if opened else .StringLiteral
+    }
     token {
-        kind = .StringLiteral
+        kind = kind
         text = value
         span = spanFrom(state, start.offset, start.line, start.column)
         leadingSafetyProof = start.leadingSafetyProof

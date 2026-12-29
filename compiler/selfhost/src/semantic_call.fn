@@ -721,7 +721,7 @@ fn analyzeSemanticCallInner(
             rejectSemanticNamedArguments(
                 &analyzer, &argumentNames, call.callee, span)
         }
-        return analyzeSemanticBuiltinCall(
+        const builtinType = analyzeSemanticBuiltinCall(
             &analyzer,
             &source,
             expression,
@@ -730,6 +730,11 @@ fn analyzeSemanticCallInner(
             &explicitTypes,
             span
         )
+        if call.callee == "print" && count == 1 {
+            discard call.arguments.PopFront()
+            call.arguments.PushFront(semanticArgumentID(&arguments, 0))
+        }
+        return builtinType
     }
     const selected = semanticCallFunction(&analyzer, &source, call.callee)
     const function = match selected {
@@ -1296,6 +1301,17 @@ fn analyzeSemanticBuiltinCall(
             var actual = match types.take(0) {
                 None: panic("builtin argument type slot is empty")
                 Some(actual): actual
+            }
+            if callee == "print" {
+                const written = semanticWrittenValue(
+                    &analyzer, &source, semanticArgumentID(&arguments, 0), &actual, span)
+                match written {
+                    None: {}
+                    Some(value): {
+                        arguments.set(0, value)
+                        actual = stringSemanticType()
+                    }
+                }
             }
             requireSameSemanticType(
                 &analyzer, &source, &expected, &actual, span, callee + " argument")

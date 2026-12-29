@@ -24,6 +24,7 @@ fn projectExtentReached(extent projectExtent) bool { match extent { Reached: tru
 struct postponedFiles {
     enabled bool = false
     places wordTable = newWordTable()
+    writesValues bool = false
 }
 
 /// The words of some texts by their hashes. Two words that share a hash only keep more code.
@@ -303,6 +304,11 @@ fn parsePostponedFiles(
         }
         discard texts.add($contents)
         source += 1
+    }
+    if postponed.writesValues {
+        var names = byteTableOf(bytes.FromText(textFunctionNames()))
+        const length = names.length
+        words.read(&names, 0, length)
     }
     markLibraryFunctions(&functions, &texts, &words)
     var next u64 = 0

@@ -1557,8 +1557,17 @@ fn analyzeSemanticBinary(
     if left.kind == .StringValue {
         lent = lendSemanticOperand(&analyzer, &source, binary.left)
     }
+    const hole = semanticTextHole(&source, binary.right)
+    match hole {
+        None: {}
+        Some(value): { binary.right = value }
+    }
     var right = analyzeSemanticExpression(
         &analyzer, &source, binary.right, $rightExpected, .Inspect)
+    if hole.IsSome() {
+        binary.right = semanticHoleText(&analyzer, &source, binary.right, &right, span)
+        right = stringSemanticType()
+    }
     match lent {
         None: {}
         Some(local): setSemanticLoan(&analyzer.state.loanStates, local, .None)

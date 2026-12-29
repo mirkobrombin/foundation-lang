@@ -1,0 +1,138 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+// Values in texts. The parser joins the parts of a text with +, and marks each value with a
+// call that no program can write. The check of the types replaces the mark: a String stays
+// as it is, and a number becomes a call of std.format.
+
+/// The callee that marks a value inside a text.
+fn textHoleCallee() String { "$text" }
+
+/// The functions of std.format that a text with values may call.
+fn textFunctionNames() String {
+    "Bool I8 I16 I32 I64 Isize U8 U16 U32 U64 Usize F32 F64"
+}
+
+fn textFunctionOf(kind semanticTypeKind) Option<String> {
+    match kind {
+        Bool: .Some("Bool")
+        I8: .Some("I8")
+        I16: .Some("I16")
+        I32: .Some("I32")
+        I64: .Some("I64")
+        Isize: .Some("Isize")
+        U8: .Some("U8")
+        U16: .Some("U16")
+        U32: .Some("U32")
+        U64: .Some("U64")
+        Usize: .Some("Usize")
+        F32: .Some("F32")
+        F64: .Some("F64")
+        _: .None
+    }
+}
+
+/// The value of a mark, or nothing for any other expression.
+fn semanticTextHole(&source program, expression u64) Option<u64> {
+    if semanticExpressionTag(&source, expression) != "Call" return .None
+    const node = source.expressions.take(expression) else {
+        panic("expression slot is empty")
+    }
+    const expressionNode { value span } = node
+    var held Option<u64> = .None
+    const restored = match value {
+        Call(payload): {
+            var call = payload
+            if call.callee == textHoleCallee() {
+                const argument = call.arguments.PopFront() else {
+                    panic("a value in a text is missing")
+                }
+                call.arguments.PushFront(argument)
+                held = .Some(argument)
+            }
+            expressionValue.Call(call)
+        }
+        _: panic("expected a call")
+    }
+    source.expressions.restore(expression, $own expressionNode {
+        value = restored span = span
+    })
+    held
+}
+
+/// A new call that writes a number or a bool as text. Nothing for any other type.
+fn semanticWrittenValue(
+    &analyzer semanticAnalyzer,
+    &source program,
+    value u64,
+    &type semanticType,
+    span sourceSpan
+) Option<u64> {
+    var plain = semanticUnwrapPlaceType($copySemanticType(&type))
+    const name = textFunctionOf(plain.kind) else { return .None }
+    const callee = "std.format." + name
+    const function = semanticCallFunction(&analyzer, &source, callee) else {
+        analyzer.diagnostics.reportError(
+            "FDN2253", "writing a " + semanticTypeName(plain.kind) +
+            " as text needs std.format, which is not available here", span)
+        return .Some(value)
+    }
+    var arguments = collections.NewList<u64>()
+    var names = collections.NewList<Option<String>>()
+    var nameSpans = collections.NewList<Option<sourceSpan>>()
+    arguments.PushFront(value)
+    names.PushFront(.None)
+    nameSpans.PushFront(.None)
+    const written = source.expressions.add($own expressionNode {
+        value = .Call(callExpression {
+            callee = text.Copy(callee)
+            typeArguments = collections.NewList<typeSyntax>()
+            arguments = arguments
+            argumentNames = names
+            argumentNameSpans = nameSpans
+        })
+        span = span
+    })
+    extendSemanticModel(&analyzer.model, &source)
+    var target = newCallTarget(.Function)
+    target.function = function
+    var borrows = newArena<Option<semanticType>>()
+    var noBorrow Option<semanticType> = .None
+    discard borrows.add($noBorrow)
+    target.argumentBorrows = borrows
+    var conversions = newArena<Option<contractConversion>>()
+    var noConversion Option<contractConversion> = .None
+    discard conversions.add($noConversion)
+    target.argumentConversions = conversions
+    var parameters = newWordTable()
+    discard parameters.add(0)
+    target.argumentParameters = parameters
+    setSemanticCallTarget(&analyzer, written, $target)
+    var result = stringSemanticType()
+    setSemanticExpressionType(&analyzer, written, &result)
+    .Some(written)
+}
+
+/// The expression that gives the text of a value inside a text.
+fn semanticHoleText(
+    &analyzer semanticAnalyzer,
+    &source program,
+    value u64,
+    &type semanticType,
+    span sourceSpan
+) u64 {
+    if type.kind == .Invalid || type.kind == .StringValue return value
+    match semanticWrittenValue(&analyzer, &source, value, &type, span) {
+        None: {
+            analyzer.diagnostics.reportError(
+                "FDN2252",
+                "a text can hold a String, a number or a bool, not " +
+                semanticTypeName(type.kind),
+                semanticExpressionSpan(&source, value))
+            value
+        }
+        Some(written): written
+    }
+}

@@ -313,6 +313,10 @@ methods parser {
             }), value.span)
             found = true
         }
+        if !found && self.matchToken(.TextOpen) {
+            result = self.finishText(self.previousToken())
+            found = true
+        }
         if !found && self.matchToken(.LeftBracket) {
             result = self.finishArray(self.previousToken())
             found = true
@@ -501,6 +505,67 @@ methods parser {
         }), start.span)
     }
 
+    fn textPart(&self, part tokenSnapshot) u64 {
+        self.addExpression(
+            .StringValue(stringExpression { value = text.Copy(part.text) }), part.span)
+    }
+
+    /// Join the parts of a text and the values between them.
+    fn finishText(&self, opening tokenSnapshot) u64 {
+        const structLiterals = self.structLiteralsAllowed
+        const ranges = self.rangesAllowed
+        self.structLiteralsAllowed = true
+        self.rangesAllowed = false
+        self.program.writesValues = true
+        var result = self.textPart(opening)
+        var more = true
+        while more {
+            const span = self.currentSpan()
+            if self.check(.TextMiddle) || self.check(.TextClose) {
+                self.diagnostics.reportError(
+                    "FDN1068", "write a value between the braces in the text", span)
+            } else {
+                const value = self.parseExpression()
+                var arguments = collections.NewList<u64>()
+                var names = collections.NewList<Option<String>>()
+                var nameSpans = collections.NewList<Option<sourceSpan>>()
+                arguments.PushFront(value)
+                names.PushFront(.None)
+                nameSpans.PushFront(.None)
+                const written = self.addExpression(.Call(callExpression {
+                    callee = textHoleCallee()
+                    typeArguments = collections.NewList<typeSyntax>()
+                    arguments = arguments
+                    argumentNames = names
+                    argumentNameSpans = nameSpans
+                }), span)
+                result = self.addBinary(result, .Add, written)
+            }
+            more = self.matchToken(.TextMiddle)
+            if !more && !self.check(.TextClose) {
+                const bad = self.currentSpan()
+                while !self.check(.Eof) && !self.check(.TextMiddle) &&
+                    !self.check(.TextClose) && self.continuesLine() {
+                    self.skip()
+                }
+                // The lexer already reported a value that nothing closes on its line.
+                if !self.check(.TextMiddle) && !self.check(.TextClose) { break }
+                self.diagnostics.reportError(
+                    "FDN1069", "expected } after the value in the text", bad)
+                more = self.check(.TextMiddle)
+                if more { self.skip() }
+            }
+            if !more { self.skip() }
+            const part = self.previousToken()
+            if !text.IsEmpty(part.text) {
+                result = self.addBinary(result, .Add, self.textPart(part))
+            }
+        }
+        self.structLiteralsAllowed = structLiterals
+        self.rangesAllowed = ranges
+        result
+    }
+
     fn finishCall(
         &self,
         $callee tokenSnapshot,
@@ -512,6 +577,7 @@ methods parser {
             nameSpans
         } = self.parseArguments(
             .RightParen, "FDN1024", "expected ) after call arguments")
+        if callee.text == "print" { self.program.writesValues = true }
         self.addExpression(.Call(callExpression {
             callee = text.Copy(callee.text)
             typeArguments = typeArguments

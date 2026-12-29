@@ -86,6 +86,7 @@ fn formatCloses(kind tokenKind) bool {
 fn formatEndsExpression(kind tokenKind) bool {
     sameTokenKind(kind, .Identifier) || sameTokenKind(kind, .Integer) ||
         sameTokenKind(kind, .Floating) || sameTokenKind(kind, .StringLiteral) ||
+        sameTokenKind(kind, .TextClose) ||
         sameTokenKind(kind, .True) || sameTokenKind(kind, .False) || formatCloses(kind)
 }
 
@@ -172,6 +173,10 @@ fn formatSpaceBetween(
     const previous = formatTokenKind(&tokens, index - 1)
     const current = formatTokenKind(&tokens, index)
     if formatAdjacentShift(&tokens, index, &generic) return false
+    if sameTokenKind(previous, .TextOpen) || sameTokenKind(previous, .TextMiddle) ||
+        sameTokenKind(current, .TextMiddle) || sameTokenKind(current, .TextClose) {
+        return false
+    }
     if sameTokenKind(current, .RightParen) || sameTokenKind(current, .RightBracket) ||
         sameTokenKind(current, .Comma) || sameTokenKind(current, .Colon) ||
         sameTokenKind(current, .Semicolon) {

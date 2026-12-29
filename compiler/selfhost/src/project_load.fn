@@ -532,9 +532,14 @@ fn appendProjectSdkImports(
     target targetPlatform,
     &imports arena<importDeclaration>,
     declaresLocals bool,
+    writesValues bool,
     &diagnostics diagnostics
 ) bool {
     if text.IsEmpty(sdkRoot) return true
+    if writesValues && !sameTarget(target, .Freestanding) &&
+        !appendProjectSdkPackage(&inputs, &seen, sdkRoot, "std.format", &diagnostics) {
+        return false
+    }
     if declaresLocals && !sameTarget(target, .Freestanding) {
         const support = "runtime/local/local.fn"
         addProjectInputFile(&inputs, &seen, path.Join(sdkRoot, support), support)
@@ -902,6 +907,8 @@ fn parseProjectInputs(
             continue
         }
         const declaresLocals = programDeclaresLocalVariables(&source)
+        const writesValues = source.writesValues
+        if writesValues { postponed.writesValues = true }
         if !appendProjectSdkImports(
             &inputs,
             &seen,
@@ -909,6 +916,7 @@ fn parseProjectInputs(
             target,
             &source.imports,
             declaresLocals,
+            writesValues,
             &diagnostics
         ) {
             return

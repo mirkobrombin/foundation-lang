@@ -15,7 +15,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "print"
             signature = "fn print(value String) void"
-            insertText = "print(${1:value})"
+            insertText = "print(\${1:value})"
             documentation = "Writes one UTF-8 String followed by a newline. The call " +
                 "reads its argument without consuming an owned String."
             parameter = "value String"
@@ -25,7 +25,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "panic"
             signature = "fn panic(message String) never"
-            insertText = "panic(${1:message})"
+            insertText = "panic(\${1:message})"
             documentation = "Terminates the program with a complete Foundation source " +
                 "trace. Panic does not unwind or run drop glue; recoverable " +
                 "failures use `Result<T, E>`."
@@ -36,7 +36,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "len"
             signature = "fn len(value String | [N]T | [T]) usize"
-            insertText = "len(${1:value})"
+            insertText = "len(\${1:value})"
             documentation = "Returns the encoded byte length of a String or the element " +
                 "count of an array or slice. The call reads its argument " +
                 "without consuming it."
@@ -47,7 +47,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "null"
             signature = "fn null<P>() P"
-            insertText = "null<${1:*void}>()"
+            insertText = "null<\${1:*void}>()"
             documentation = "Constructs a null raw pointer of the explicit pointer " +
                 "type, for example `null<*void>()`. This is available only " +
                 "inside `unsafe`."
@@ -58,7 +58,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "isNull"
             signature = "fn isNull(pointer P) bool"
-            insertText = "isNull(${1:pointer})"
+            insertText = "isNull(\${1:pointer})"
             documentation = "Checks a raw or C function pointer without dereferencing " +
                 "it and is safe outside `unsafe`."
             parameter = "pointer P"
@@ -68,7 +68,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "cString"
             signature = "fn cString(literal String) *const u8"
-            insertText = "cString(${1:\"value\"})"
+            insertText = "cString(\${1:\"value\"})"
             documentation = "Returns a process-lifetime, null-terminated pointer for a " +
                 "string literal. This is available only inside `unsafe`."
             parameter = "literal String"
@@ -78,7 +78,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "sizeOf"
             signature = "fn sizeOf<T>() usize"
-            insertText = "sizeOf<${1:T}>()"
+            insertText = "sizeOf<\${1:T}>()"
             documentation = "Returns the storage size of `T` for the current compilation target."
             parameter = ""
         })
@@ -87,7 +87,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "alignOf"
             signature = "fn alignOf<T>() usize"
-            insertText = "alignOf<${1:T}>()"
+            insertText = "alignOf<\${1:T}>()"
             documentation = "Returns the alignment of `T` for the current compilation target."
             parameter = ""
         })
@@ -96,7 +96,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "needsDrop"
             signature = "fn needsDrop<T>() bool"
-            insertText = "needsDrop<${1:T}>()"
+            insertText = "needsDrop<\${1:T}>()"
             documentation = "Returns whether releasing a value of `T` does anything. The " +
                 "compiler knows the answer, so a container can skip values that hold nothing."
             parameter = ""
@@ -106,7 +106,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "offsetOf"
             signature = "fn offsetOf<T>(field String) usize"
-            insertText = "offsetOf<${1:T}>(\"${2:field}\")"
+            insertText = "offsetOf<\${1:T}>(\"\${2:field}\")"
             documentation = "Returns the byte offset of a field of the `@layout(c)` " +
                 "struct `T`. The field is a string literal and may name a " +
                 "nested field with dots."
@@ -117,7 +117,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "pointerCast"
             signature = "fn pointerCast<P>(pointer R) P"
-            insertText = "pointerCast<${1:P}>(${2:pointer})"
+            insertText = "pointerCast<\${1:P}>(\${2:pointer})"
             documentation = "Converts a raw pointer to another raw pointer type or a C " +
                 "function pointer. This is available only inside `unsafe`."
             parameter = "pointer R"
@@ -127,7 +127,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "syscall"
             signature = "fn syscall(number usize, arguments...) isize"
-            insertText = "syscall(${1:number})"
+            insertText = "syscall(\${1:number})"
             documentation = "Performs a raw Linux system call with up to six integer or " +
                 "raw pointer arguments. A result between -4095 and -1 is a " +
                 "negated errno. This is available only inside `unsafe` on " +
@@ -139,7 +139,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "addressOf"
             signature = "fn addressOf(place T) *T"
-            insertText = "addressOf(${1:place})"
+            insertText = "addressOf(\${1:place})"
             documentation = "Returns a raw pointer to a local, field, or array element: `*T` for a " +
                 "mutable place and `*const T` for a read-only one. This is available " +
                 "only inside `unsafe`."
@@ -150,7 +150,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "volatileRead"
             signature = "fn volatileRead(pointer *const T) T"
-            insertText = "volatileRead(${1:pointer})"
+            insertText = "volatileRead(\${1:pointer})"
             documentation = "Reads one machine scalar or raw pointer with a single access that is " +
                 "never removed, merged, or reordered against other volatile accesses. " +
                 "This is available only inside `unsafe`."
@@ -161,7 +161,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "volatileWrite"
             signature = "fn volatileWrite(pointer *T, value T) void"
-            insertText = "volatileWrite(${1:pointer}, ${2:value})"
+            insertText = "volatileWrite(\${1:pointer}, \${2:value})"
             documentation = "Writes one machine scalar or raw pointer with a single access that is " +
                 "never removed, merged, or reordered against other volatile accesses. " +
                 "This is available only inside `unsafe`."
@@ -172,7 +172,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "pointerFromAddress"
             signature = "fn pointerFromAddress<P>(address usize) P"
-            insertText = "pointerFromAddress<${1:P}>(${2:address})"
+            insertText = "pointerFromAddress<\${1:P}>(\${2:address})"
             documentation = "Produces a raw or C function pointer from an integer address. This is " +
                 "available only inside `unsafe`."
             parameter = "address usize"
@@ -182,7 +182,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "pointerAddress"
             signature = "fn pointerAddress(pointer P) usize"
-            insertText = "pointerAddress(${1:pointer})"
+            insertText = "pointerAddress(\${1:pointer})"
             documentation = "Returns the address of a raw or C function pointer without " +
                 "dereferencing it."
             parameter = "pointer P"
@@ -192,7 +192,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "copyMemory"
             signature = "fn copyMemory(destination *void, source *const void, length usize) void"
-            insertText = "copyMemory(${1:destination}, ${2:source}, ${3:length})"
+            insertText = "copyMemory(\${1:destination}, \${2:source}, \${3:length})"
             documentation = "Copies `length` bytes between non-overlapping regions, with `memcpy` " +
                 "semantics. This is available only inside `unsafe`."
             parameter = "destination *void"
@@ -202,7 +202,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "setMemory"
             signature = "fn setMemory(destination *void, value u8, length usize) void"
-            insertText = "setMemory(${1:destination}, ${2:value}, ${3:length})"
+            insertText = "setMemory(\${1:destination}, \${2:value}, \${3:length})"
             documentation = "Sets `length` bytes to `value`, with `memset` semantics. This is " +
                 "available only inside `unsafe`."
             parameter = "destination *void"
@@ -212,7 +212,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "moveInto"
             signature = "fn moveInto<T>(pointer *T, $value T) void"
-            insertText = "moveInto(${1:pointer}, \\$${2:value})"
+            insertText = "moveInto(\${1:pointer}, \\$\${2:value})"
             documentation = "Moves a value into memory that holds none. The previous bytes do " +
                 "not drop. This is available only inside `unsafe`."
             parameter = "pointer *T"
@@ -222,7 +222,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "moveFrom"
             signature = "fn moveFrom<T>(pointer *T) T"
-            insertText = "moveFrom(${1:pointer})"
+            insertText = "moveFrom(\${1:pointer})"
             documentation = "Takes the value out of memory, which holds none afterwards. This " +
                 "is available only inside `unsafe`."
             parameter = "pointer *T"
@@ -232,7 +232,7 @@ fn lsBuiltinInfo(name String) Option<lsBuiltin> {
         return .Some(lsBuiltin {
             name = "channel"
             signature = "fn channel<T>(capacity u64) Channel<T>"
-            insertText = "channel<${1:T}>(${2:capacity})"
+            insertText = "channel<\${1:T}>(\${2:capacity})"
             documentation = "Creates owned directional sender and receiver endpoints. " +
                 "Capacity zero creates a rendezvous channel; a positive " +
                 "capacity creates a bounded FIFO."
