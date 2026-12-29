@@ -690,12 +690,13 @@ fn emitCompilerProgram(
     const llvmBackend = match options.backend {
         Native: {
             const architecture = nativeBuildLevel(&target) else {
-                compilerProcessFailure(nativeRequirement("Forge"))
+                compilerProcessFailure("Forge requires " + nativeSystems())
                 return .None
             }
             target.sharedRuntime = options.sharedPackages.len() != 0
-            if target.sharedRuntime && nativeRefusesPackages(architecture) return .None
+            if target.sharedRuntime && nativeRefusesPackages(target.platform) return .None
             program.targetArchitecture = architecture
+            program.targetSystem = target.platform
             const object = path.Join(directory, name + ".o")
             const written = if tests.len() != 0 {
                 writeNativeTestObject(&program, &tests, input, object, options.incrementalCache)

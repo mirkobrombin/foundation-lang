@@ -141,46 +141,36 @@ fn compilerHostSelection($triple String) own compilerBuildTarget {
     }
 }
 
-/// What Forge writes for a system and a processor, or none where it does not work.
-fn nativeSystemArchitecture(system targetPlatform, architecture String) Option<String> {
-    const processor = nativeProcessor(architecture) else { return .None }
-    if sameTarget(system, .Linux) return .Some(processor)
-    if sameTarget(system, .MacOS) && processor == "aarch64" return .Some(nativeAppleTarget())
-    .None
+/// The system of a command: the one of its triple, or the one of this machine.
+fn nativeTargetSystem(options compilerTargetOptions) Option<targetPlatform> {
+    if options.sixNative return .None
+    const triple = copyFirStringOption(options.triple) else {
+        return .Some(hostTargetPlatform())
+    }
+    tripleTargetPlatform(triple)
 }
 
 /// The processor that the native backend writes code for: the one of a triple,
 /// or the one of this machine.
 fn nativeTargetArchitecture(options compilerTargetOptions) Option<String> {
-    if options.sixNative return .None
-    var system = hostTargetPlatform()
-    var processor = hostTargetArchitecture()
-    match copyFirStringOption(options.triple) {
-        Some(triple): {
-            const named = tripleTargetPlatform(triple) else { return .None }
-            system = named
-            processor = tripleArchitecture(triple)
-        }
-        None: {}
-    }
+    const system = nativeTargetSystem(options) else { return .None }
     match options.platform {
         Some(platform): { if !sameTarget(platform, system) return .None }
         None: {}
+    }
+    const processor = match copyFirStringOption(options.triple) {
+        Some(triple): tripleArchitecture(triple)
+        None: hostTargetArchitecture()
     }
     nativeSystemArchitecture(system, processor)
 }
 
 /// Report a shared Foundation package for macOS. Forge does not pack the stack of its functions
 /// as LLVM does there.
-fn nativeRefusesPackages(architecture String) bool {
-    if architecture != nativeAppleTarget() return false
+fn nativeRefusesPackages(system targetPlatform) bool {
+    if !sameTarget(system, .MacOS) return false
     compilerProcessFailure("Forge does not support shared Foundation packages on macOS")
     true
-}
-
-/// What a command says where Forge does not work.
-fn nativeRequirement(command String) String {
-    command + " requires Linux on x86-64 or ARM64, or macOS on ARM64"
 }
 
 /// The code for an architecture under the processor options of a command.
@@ -203,10 +193,8 @@ fn nativeTargetLevel(
     }
     const level = nativeProcessorLevel(architecture, cpu)
     if !optionStringPresent(level) {
-        const apple = architecture == nativeAppleTarget()
-        const shown = if apple { "aarch64" } else { text.Copy(architecture) }
         found.reportError(
-            "FDN8006", "unknown CPU " + cpu + " for Forge on " + shown,
+            "FDN8006", "unknown CPU " + cpu + " for Forge on " + architecture,
             compilerTargetSpan())
         compilerTargetFailure(input, $found)
     }
@@ -248,7 +236,7 @@ fn resolveBackendTarget(
         }
         Native: {
             const architecture = nativeTargetArchitecture(options.target) else {
-                compilerProcessFailure(nativeRequirement("Forge"))
+                compilerProcessFailure("Forge requires " + nativeSystems())
                 return .None
             }
             if !optionStringPresent(nativeTargetLevel(input, architecture, options.target)) {
@@ -297,7 +285,7 @@ fn compilerEmissionTarget(&target compilerBuildTarget) llvmEmissionTarget {
     llvmEmissionTarget {
         sharedRuntime = target.sharedRuntime
         architecture = tripleArchitecture(target.selection.triple)
-        windows = sameTarget(target.platform, .Windows)
+        platform = target.platform
         pointerBits = target.selection.pointerBits
         freestanding = sameTarget(target.platform, .Freestanding)
         shortByteOperations = sameTarget(target.platform, .Linux) &&

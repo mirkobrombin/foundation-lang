@@ -220,10 +220,10 @@ fn llvmEmitFrameSlot(
     library bool,
     sharedRuntime bool
 ) void {
-    const visibility = "" if program.targetWindows || sharedRuntime else "hidden "
+    const visibility = "" if program.targetSystem == .Windows || sharedRuntime else "hidden "
     var model = "(localexec)"
     if library { model = "" }
-    if sharedRuntime { model = "" if program.targetWindows else "(initialexec)" }
+    if sharedRuntime { model = "" if program.targetSystem == .Windows else "(initialexec)" }
     llvmWrite(&builder, "@fdn_frame_current_slot = external " + visibility + "thread_local" +
         model + " global ptr\n\n")
 }
@@ -232,7 +232,7 @@ fn llvmEmitFrameSlot(
 // architecture selects the host.
 struct llvmEmissionTarget {
     architecture String
-    windows bool
+    platform targetPlatform
     pointerBits u64
     freestanding bool = false
     externalFrameCalls bool = false
@@ -248,7 +248,7 @@ struct llvmEmissionTarget {
 fn hostLlvmEmissionTarget() llvmEmissionTarget {
     llvmEmissionTarget {
         architecture = ""
-        windows = sameTarget(hostTargetPlatform(), .Windows)
+        platform = hostTargetPlatform()
         pointerBits = 64
         shortByteOperations = sameTarget(hostTargetPlatform(), .Linux)
     }
@@ -284,7 +284,7 @@ fn emitSelfHostedLlvmImpl(
     }
     firHoldTemporaries(&program)
     program.targetArchitecture = text.Copy(target.architecture)
-    program.targetWindows = target.windows
+    program.targetSystem = target.platform
     program.pointerBits = target.pointerBits
     compilerReportTime(phaseStart, "monomorphize")
     phaseStart = compilerTimingStamp(phaseStart != 0)
@@ -365,7 +365,7 @@ fn emitSelfHostedLlvmImpl(
     if module.takesBlocks || module.givesBlocks { llvmEmitBlockCache(&builder) }
     llvmEmitWideTransfers(&module.functions, &program)
     llvmEmitSpareTransfers(&module.functions, &program)
-    const windows = program.targetWindows
+    const windows = program.targetSystem == .Windows
     discard program
     discard collected
     discard contractUses

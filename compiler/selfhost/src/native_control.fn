@@ -70,13 +70,15 @@ fn nativeObject(
     library bool,
     $cache Option<own nativeCache>
 ) Option<own bytes.Bytes> {
+    const objects = nativeFormatOf(program.targetSystem) else { return .None }
     var machine = nativeMachine {
         stream = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
         library = library
         cache = cache
         arm = text.StartsWith(program.targetArchitecture, "aarch64")
-        apple = program.targetArchitecture == nativeAppleTarget()
+        format = objects
     }
+    machine.apple = machine.format == .Macho
     if !nativePlanData(&machine, &program) return .None
     nativeNoteExports(&machine, &program, &exports)
     machine.alone = !library && nativeAlone(&program)

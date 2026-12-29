@@ -365,14 +365,16 @@ fn compileCompilerLibraryUnit(
         Llvm: true
         Native: {
             const architecture = nativeBuildLevel(&target) else {
-                compilerProcessFailure(nativeRequirement("Forge"))
+                compilerProcessFailure("Forge requires " + nativeSystems())
                 return false
             }
             lowered.program.targetArchitecture = text.Copy(architecture)
+            lowered.program.targetSystem = target.platform
             if build.fnPackageLibrary {
                 var shared = monomorphizeSharedPackageProgram(
                     &lowered.program, packageName, 0, &options.fnRoots)
                 shared.targetArchitecture = architecture
+                shared.targetSystem = target.platform
                 var tests = newWordTable()
                 return writeNativeProgramObject(&shared, identity, object,
                     .None, .LinkInput, true, &tests)
