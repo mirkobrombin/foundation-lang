@@ -358,6 +358,17 @@ fn irOnlyReads(&unit irUnit, first u64, second u64) bool {
     true
 }
 
+/// Whether a check that can fail lies between two instructions.
+fn irStopsBetween(&unit irUnit, first u64, second u64) bool {
+    var at = first + 1
+    while at < second {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        if item.trap != 0 || match item.operation { Check: true _: false } return true
+    }
+    false
+}
+
 /// Whether the bases of two loads are one register, or were read from one place of the frame.
 fn irSameBase(&unit irUnit, block irBlock, first u64, second u64) bool {
     const one = irReadInstruction(&unit, first).left
@@ -462,7 +473,8 @@ fn irLoadTwins(&unit irUnit) void {
             if !match item.operation { Join: true _: false } continue
             const first = irWrittenBefore(&unit, block, at - 1, item.left) else { continue }
             const second = irWrittenBefore(&unit, block, at - 1, item.right) else { continue }
-            if first < second && irLoadsNext(&unit, block, first, second) {
+            if first < second && !irStopsBetween(&unit, first, second) &&
+                irLoadsNext(&unit, block, first, second) {
                 discard pairs.add(first)
                 discard pairs.add(at - 1)
             }
