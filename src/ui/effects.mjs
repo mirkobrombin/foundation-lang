@@ -131,42 +131,15 @@ function wave(button, event) {
     ring.addEventListener('animationend', () => ring.remove());
 }
 
-function fold(button) {
-    if (button.dataset.busy) return;
-    button.dataset.busy = 'true';
-    const front = button.textContent;
-    const turn = async text => {
-        await button.animate([{ transform: 'perspective(500px) rotateX(0)' }, { transform: 'perspective(500px) rotateX(-90deg)' }],
-            { duration: still.matches ? 0 : 170, easing: 'ease-in' }).finished;
-        button.textContent = text;
-        await button.animate([{ transform: 'perspective(500px) rotateX(90deg)' }, { transform: 'perspective(500px) rotateX(-12deg)', offset: .7 }, { transform: 'none' }],
-            { duration: still.matches ? 0 : 340, easing: 'ease-out' }).finished;
-    };
-    turn(button.dataset.back || front).then(() => new Promise(done => setTimeout(done, 1300))).then(() => turn(front))
-        .finally(() => delete button.dataset.busy);
-}
-
-function installHold() {
-    let held, timer;
-    const begin = button => {
-        if (held || button.dataset.busy) return;
-        held = button;
-        button.classList.add('holding');
-        timer = setTimeout(() => {
-            const front = button.textContent;
-            end();
-            button.dataset.busy = 'true';
-            button.textContent = button.dataset.back || front;
-            setTimeout(() => { button.textContent = front; delete button.dataset.busy; }, 1500);
-        }, 1000);
-    };
-    const end = () => { clearTimeout(timer); held?.classList.remove('holding'); held = undefined; };
-    const target = event => event.target.closest?.('[data-effect="hold"]');
-    addEventListener('pointerdown', event => { const button = target(event); if (button) begin(button); });
-    for (const name of ['pointerup', 'pointercancel', 'blur']) addEventListener(name, end);
-    addEventListener('keydown', event => { const button = target(event); if (button && (event.key === ' ' || event.key === 'Enter') && !event.repeat) begin(button); });
-    addEventListener('keyup', end);
-    addEventListener('contextmenu', event => { if (target(event)) event.preventDefault(); });
+// Folds the text from before the press away, and the new one in.
+function fold(button, before) {
+    const after = button.textContent;
+    if (still.matches || after === before) return;
+    button.textContent = before;
+    button.animate([{ transform: 'perspective(500px) rotateX(0)' }, { transform: 'perspective(500px) rotateX(-90deg)' }], { duration: 170, easing: 'ease-in' }).finished.then(() => {
+        if (button.textContent === before) button.textContent = after;
+        button.animate([{ transform: 'perspective(500px) rotateX(90deg)' }, { transform: 'perspective(500px) rotateX(-12deg)', offset: .7 }, { transform: 'none' }], { duration: 340, easing: 'ease-out' });
+    });
 }
 
 const vertex = 'attribute vec2 p; void main(){ gl_Position = vec4(p, 0., 1.); }';
@@ -287,12 +260,13 @@ export function installEffects() {
     installCarousel();
     document.querySelectorAll('.ui-fold').forEach(installPaper);
     installScene();
-    installHold();
+    let before = '';
+    addEventListener('click', event => { before = event.target.closest?.('[data-effect]')?.textContent ?? ''; }, true);
     addEventListener('click', event => {
         const button = event.target.closest?.('[data-effect]');
         if (!button) return;
         const effect = button.dataset.effect;
-        if (effect === 'fold') fold(button);
+        if (effect === 'fold') fold(button, before);
         if (still.matches) return;
         if (effect === 'burst') burst(button);
         if (effect === 'wave') wave(button, event);
@@ -312,9 +286,4 @@ export function installEffects() {
             stage.style.setProperty('--turn-x', clamp((box.top + box.height / 2 - event.clientY) / innerHeight, -.5, .5) * 12 + 'deg');
         }
     }, { passive: true });
-    document.querySelectorAll('input[type="range"]').forEach(input => {
-        const fill = () => input.style.setProperty('--at', (input.value - input.min) / (input.max - input.min) * 100 + '%');
-        input.addEventListener('input', fill);
-        fill();
-    });
 }
