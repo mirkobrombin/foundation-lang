@@ -1,0 +1,75 @@
+package foundation.compiler
+
+/// How far an address scales its index to give a product with a literal, or zero if it cannot.
+fn irProductScale(item irInstruction) u64 {
+    if item.real || !item.wide || item.trap != 0 || item.left == 0 || item.right != 0 return 0
+    match item.operation {
+        Multiply: if item.literal == 2 || item.literal == 4 || item.literal == 8 {
+            item.literal
+        } else { 0 }
+        ShiftLeft: if item.literal >= 1 && item.literal <= 3 { irBit() << item.literal } else { 0 }
+        _: 0
+    }
+}
+
+/// The address that adds a register or a literal to a product, if one address does both.
+fn irSumAddress(item irInstruction, product irInstruction, other u64) Option<irInstruction> {
+    var address = irInstruction {
+        operation = .Address
+        target = item.target
+        left = other
+        index = product.left
+        scale = irProductScale(product)
+        spot = item.spot
+        site = item.site
+    }
+    if other != 0 { return if address.scale == 0 {.None } else {.Some(address) } }
+    const multiplies = match product.operation { Multiply: true _: false }
+    if !multiplies || product.real || !product.wide || product.trap != 0 || product.left == 0 ||
+        product.right != 0 return .None
+    address.scale = irSumFactor(product.literal, 8)
+    address.left = product.left
+    address.displacement = item.literal
+    if address.scale == 0 {.None } else {.Some(address) }
+}
+
+/// Take a product and the sum behind it at once, where nothing else reads the product.
+fn irFoldSums(&unit irUnit) void {
+    var readers = irCountReaders(&unit)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            if !match item.operation { Add: true _: false } || item.real || !item.wide ||
+                item.trap != 0 || item.left == item.right ||
+                item.right == 0 && !irFitsImmediate(item.literal, true) continue
+            if irFoldSum(&unit, &readers, block, place, item.left, item.right) continue
+            discard irFoldSum(&unit, &readers, block, place, item.right, item.left)
+        }
+    }
+}
+
+/// Fold the product in one operand of a sum. Return whether there was one.
+fn irFoldSum(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    register u64,
+    other u64
+) bool {
+    const from = irWriterFor(&unit, &readers, block, at, register) else { return false }
+    const product = irReadInstruction(&unit, from)
+    const address = irSumAddress(irReadInstruction(&unit, at), product, other) else {
+        return false
+    }
+    unit.instructions.set(at, address)
+    unit.instructions.set(from, irInstruction { operation = .Empty })
+    true
+}
