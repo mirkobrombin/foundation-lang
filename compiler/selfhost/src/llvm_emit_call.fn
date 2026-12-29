@@ -175,10 +175,33 @@ fn llvmTruncatedOperand(
         Call(found): {
             var inner = found
             if !cCallKindFunction(inner.kind) return .None
-            const operation = irMathOperation(&program, inner.function) else { return .None }
-            match operation { Truncate: .Some(cU64At(&inner.arguments, 0)) _: .None }
+            if !llvmTruncates(&program, inner.function) return .None
+            .Some(cU64At(&inner.arguments, 0))
         }
         _: .None
+    }
+}
+
+/// Whether a function is trunc, or like math.Trunc only calls it with its own parameter.
+fn llvmTruncates(&program firProgram, id u64) bool {
+    match irMathOperation(&program, id) {
+        Some(operation): { return match operation { Truncate: true _: false } }
+        None: {}
+    }
+    if id >= program.functions.len() return false
+    var function = cFunctionAt(&program, id)
+    if !function.hasBody || function.parameters.len() != 1 return false
+    const result = firOnlyReturn(&function) else { return false }
+    match llvmCountExpression(&function, result) {
+        Call(found): {
+            var inner = found
+            if !cCallKindFunction(inner.kind) || inner.arguments.len() != 1 return false
+            const operation = irMathOperation(&program, inner.function) else { return false }
+            const passed = irLocalOf(&function, cU64At(&inner.arguments, 0)) else { return false }
+            passed == cU64At(&function.parameters, 0) &&
+                match operation { Truncate: true _: false }
+        }
+        _: false
     }
 }
 

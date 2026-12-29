@@ -1,0 +1,40 @@
+package main
+
+import std.math
+
+fn whole(value f64, missing i32) i32 {
+    const cut = i32.From(math.Trunc(value)) else { return missing }
+    cut
+}
+
+fn short(value f64, missing i8) i8 {
+    const cut = i8.From(math.Trunc(value)) else { return missing }
+    cut
+}
+
+fn above(value f64, missing u64) u64 {
+    const cut = u64.From(math.Trunc(value)) else { return missing }
+    cut
+}
+
+fn wide(value f64, missing i64) i64 {
+    const cut = i64.From(math.Trunc(value)) else { return missing }
+    cut
+}
+
+// The limits lie between two floats, and a value that is no number has no answer.
+fn main() i32 {
+    if whole(-0.5, 77) != 0 || whole(2147483647.5, 77) != 2147483647 return 1
+    if whole(2147483648.0, 77) != 77 || whole(-2147483649.0, 77) != 77 return 2
+    if whole(-2147483648.9999995, 77) != -2147483648 return 3
+    if short(-128.99999999999997, 77) != -128 || short(-129.0, 77) != 77 return 4
+    if short(127.9, 77) != 127 || short(128.0, 77) != 77 return 5
+    if above(-0.999999, 77) != 0 || above(-1.0, 77) != 77 return 6
+    if above(18446744073709549568.0, 77) != 18446744073709549568 return 7
+    if above(18446744073709551616.0, 77) != 77 return 8
+    if wide(-9223372036854775808.0, 77) != -9223372036854775808 return 9
+    if wide(9223372036854775808.0, 77) != 77 || wide(-9223372036854777856.0, 77) != 77 return 10
+    const none = 0.0 / 0.0
+    if whole(none, 77) != 77 || above(none, 77) != 77 || wide(1.0 / 0.0, 77) != 77 return 11
+    0
+}

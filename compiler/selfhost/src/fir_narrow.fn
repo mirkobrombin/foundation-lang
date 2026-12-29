@@ -191,10 +191,16 @@ fn firNarrowRounds(
     found.guards.len() <= 12
 }
 
-/// The expression that is all a function does.
+/// The integer that is all a function works out.
 fn firOnlyResult(&function firFunction) Option<u64> {
+    if !isSemanticInteger(&function.returnType) return .None
+    firOnlyReturn(&function)
+}
+
+/// The expression that is all a function does.
+fn firOnlyReturn(&function firFunction) Option<u64> {
     if !function.hasBody || function.closure || function.diverges ||
-        function.typeParameterCount != 0 || !isSemanticInteger(&function.returnType) return .None
+        function.typeParameterCount != 0 return .None
     const entered = function.body
     var body = cBlockAt(&function, entered)
     if body.statements.len() != 1 || body.drops.len() != 0 return .None
