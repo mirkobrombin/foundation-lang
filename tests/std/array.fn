@@ -25,6 +25,25 @@ test "an array starts with a value in every place" {
     }
 }
 
+test "a dense array holds the same as a filled one" {
+    const counts [5]usize = [0, 1, 7, 5000, 700000]
+    for count in counts {
+        var words = array.Dense<i64>(count, -3)
+        var zeros = array.Dense<u64>(count, 0)
+        const filled = array.Filled<i64>(count, -3)
+        expect(len(words) == count && len(zeros) == count)
+        words.Push(8)
+        zeros.Push(9)
+        expect(len(words) == count + 1 && words[count] == 8)
+        expect(len(zeros) == count + 1 && zeros[count] == 9)
+        var at usize = 0
+        while at < count {
+            expect(words[at] == filled[at] && zeros[at] == 0)
+            at += 1
+        }
+    }
+}
+
 test "a filled array grows and shrinks" {
     var words = array.Filled<i64>(3, 5)
     words.Push(6)

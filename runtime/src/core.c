@@ -1112,7 +1112,8 @@ static size_t fdn_block_room(size_t size) {
    instead of one for each 4 KB. A system without them refuses, and nothing changes. The request
    covers every page with a part of the block: a mapping with two kinds of pages cannot move, and
    realloc would copy it.
-   The price is that a large block of which a program uses few places takes more memory and time. */
+   A large block of which a program uses few places takes more memory and time with them, so only
+   blocks that grow ask, and those of programs that say they will fill them. */
 static void *fdn_block_advise(void *value, size_t size) {
 #if defined(__linux__) && defined(MADV_HUGEPAGE)
     if (value != NULL && size >= FDN_HUGE_BLOCK) {
@@ -1132,12 +1133,10 @@ static void *fdn_block_advise(void *value, size_t size) {
 /* malloc starts a large block 16 bytes into a line, and then half of the vectors in it lie on two
    lines. free takes both kinds of blocks. */
 static void *fdn_block_alloc(size_t size) {
-    size = fdn_block_room(size);
 #if defined(__linux__)
     if (size >= FDN_LARGE_BLOCK) {
         void *value;
-        if (posix_memalign(&value, FDN_CACHE_LINE, size) != 0) return NULL;
-        return fdn_block_advise(value, size);
+        return posix_memalign(&value, FDN_CACHE_LINE, size) == 0 ? value : NULL;
     }
 #endif
     return malloc(size == 0 ? 1 : size);
@@ -1146,21 +1145,22 @@ static void *fdn_block_alloc(size_t size) {
 /* realloc keeps the place in the line only while the block stays where it is. The way of the small
    blocks has no use for what this keeps on the stack. */
 FDN_COLD_PATH static void *fdn_block_resize(void *value, size_t previous, size_t size) {
-    const bool same = fdn_block_room(previous) == fdn_block_room(size);
-    size = fdn_block_room(size);
+    const bool grows = fdn_block_room(size) > fdn_block_room(previous);
+    if (size > previous) size = fdn_block_room(size);
     void *moved = realloc(value, size);
 #if defined(__linux__)
     if (moved != NULL && size >= FDN_LARGE_BLOCK && (uintptr_t)moved % FDN_CACHE_LINE != 0) {
         void *placed = fdn_block_alloc(size);
         if (placed != NULL) {
-            (void)memcpy(placed, moved, size);
+            /* The copy takes the first pages, so the request comes before it. */
+            if (grows) (void)fdn_block_advise(placed, size);
+            (void)memcpy(placed, moved, previous < size ? previous : size);
             free(moved);
             return placed;
         }
     }
 #endif
-    /* The pages of a block that stays as large have asked already. */
-    return same ? moved : fdn_block_advise(moved, size);
+    return grows ? fdn_block_advise(moved, size) : moved;
 }
 #endif
 
@@ -1813,7 +1813,16 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
         if (FDN_LIKELY(exchanged != NULL)) return exchanged;
     }
 #endif
-    void *replacement = fdn_memory_allocate(size);
+    void *replacement;
+#if !defined(FOUNDATION_FREESTANDING)
+    if (size >= FDN_HUGE_BLOCK) {
+        const size_t room = fdn_block_room(size);
+        replacement = fdn_block_advise(fdn_memory_allocate(room), room);
+    } else
+#endif
+    {
+        replacement = fdn_memory_allocate(size);
+    }
     if (replacement == NULL) return NULL;
     memcpy(replacement, value, previous < size ? previous : size);
     fdn_memory_release(value, previous);
@@ -1822,7 +1831,7 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
 
 /* The system hands out new pages with zeros in them. Blocks from this size on often consist of
    such pages, and copies of this size stay in the closest cache. */
-enum { FDN_ZEROED_BLOCK = 65536, FDN_FILL_STEP = 16384, FDN_HUGE_ZEROED_BLOCK = 268435456 };
+enum { FDN_ZEROED_BLOCK = 65536, FDN_FILL_STEP = 16384 };
 
 /* The reads are volatile because bytes between two fields hold no value. */
 static bool fdn_memory_zero(const void *value, size_t size) {
@@ -1833,20 +1842,28 @@ static bool fdn_memory_zero(const void *value, size_t size) {
     return true;
 }
 
-void *foundation_runtime_memory_fill(const void *value, size_t size, size_t count) {
+static void *fdn_memory_fill(const void *value, size_t size, size_t count, bool dense) {
     if (size != 0 && count > SIZE_MAX / size) return NULL;
     const size_t length = size * count;
     const bool zero = fdn_memory_zero(value, size);
+    uint8_t *block;
 #if !defined(FOUNDATION_FREESTANDING)
     if (zero && length >= FDN_ZEROED_BLOCK) {
-        const size_t room = fdn_block_room(length);
+        const size_t room = dense ? fdn_block_room(length) : length;
         void *zeroed = calloc(1, room);
-        /* Programs may use few places of a large table, and huge pages would fill it whole. */
-        if (length <= FDN_HUGE_ZEROED_BLOCK) (void)fdn_block_advise(zeroed, room);
+        if (dense) (void)fdn_block_advise(zeroed, room);
         return zeroed != NULL && fdn_record_allocation() ? zeroed : NULL;
     }
+    if (dense) {
+        const size_t room = fdn_block_room(length);
+        block = fdn_block_advise(foundation_runtime_memory_allocate(room), room);
+    } else {
+        block = foundation_runtime_memory_allocate(length);
+    }
+#else
+    (void)dense;
+    block = foundation_runtime_memory_allocate(length);
 #endif
-    uint8_t *block = foundation_runtime_memory_allocate(length);
     if (block == NULL || length == 0) return block;
     if (zero || size == 1) {
         memset(block, *(const uint8_t *)value, length);
@@ -1862,6 +1879,14 @@ void *foundation_runtime_memory_fill(const void *value, size_t size, size_t coun
         filled += more;
     }
     return block;
+}
+
+void *foundation_runtime_memory_fill(const void *value, size_t size, size_t count) {
+    return fdn_memory_fill(value, size, count, false);
+}
+
+void *foundation_runtime_memory_fill_dense(const void *value, size_t size, size_t count) {
+    return fdn_memory_fill(value, size, count, true);
 }
 
 #if !defined(FOUNDATION_FREESTANDING)

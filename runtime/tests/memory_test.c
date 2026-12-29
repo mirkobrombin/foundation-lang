@@ -105,53 +105,78 @@ static int huge_pages(void *block) {
     return found;
 }
 
-/* Blocks of many megabytes ask for huge pages, also when they grow, and zeroed ones up to a
-   limit. */
+/* Large blocks ask for huge pages when they grow, or when the program says that it fills them. */
 static int huge_blocks(void) {
-    const size_t size = (size_t)64 << 20, small = (size_t)1 << 20, table = (size_t)512 << 20;
-    const uint64_t zero = 0;
+    const size_t size = (size_t)64 << 20;
+    const uint64_t zero = 0, three = 3;
     /* The C library can ask for huge pages itself. */
     const int asks = getenv("GLIBC_TUNABLES") != NULL;
 #if defined(__GLIBC__)
     /* After the release of a large block, the next ones could come from the heap. */
     (void)mallopt(M_MMAP_THRESHOLD, 1 << 20);
 #endif
-    unsigned char *block = foundation_runtime_memory_allocate(small);
+    unsigned char *block = foundation_runtime_memory_allocate(size);
     REQUIRE(block != NULL && (asks || huge_pages(block) != 1));
-    memset(block, 0x5a, small);
-    block = foundation_runtime_memory_resize(block, small, size);
-    REQUIRE(block != NULL && (uintptr_t)block % 64 == 0 && huge_pages(block) != 0);
-    REQUIRE(block[0] == 0x5a && block[small - 1] == 0x5a);
+    block[0] = 0x5a;
     block[size - 1] = 0xa5;
+    /* A block that shrinks leaves its pages as they are. */
+    block = foundation_runtime_memory_resize(block, size, size / 2);
+    REQUIRE(block != NULL && (asks || huge_pages(block) != 1) && block[0] == 0x5a);
+    block[size / 2 - 1] = 0xa5;
+    block = foundation_runtime_memory_resize(block, size / 2, size);
+    REQUIRE(block != NULL && (uintptr_t)block % 64 == 0 && huge_pages(block) != 0);
     block = foundation_runtime_memory_resize(block, size, size * 2);
     REQUIRE(block != NULL && huge_pages(block) != 0);
-    REQUIRE(block[0] == 0x5a && block[small - 1] == 0x5a && block[size - 1] == 0xa5);
+    REQUIRE(block[0] == 0x5a && block[size / 2 - 1] == 0xa5);
     foundation_runtime_memory_release(block, size * 2);
-    block = foundation_runtime_memory_allocate(size);
-    REQUIRE(block != NULL && huge_pages(block) != 0);
-    foundation_runtime_memory_release(block, size);
     /* The rooms of a list with elements of 16 bytes, which end just before a page does. */
     for (size_t room = ((size_t)4 << 20) - 64; room < size / 4; room = room * 2 + 64) {
         const size_t next = room * 2 + 64;
-        block = foundation_runtime_memory_allocate(next);
+        block = foundation_runtime_memory_allocate(room);
+        REQUIRE(block != NULL);
+        block = foundation_runtime_memory_resize(block, room, next);
         REQUIRE(block != NULL && huge_pages(block) != 0);
         block = foundation_runtime_memory_resize(block, next, next * 2 + 64);
         REQUIRE(block != NULL && huge_pages(block) != 0);
         foundation_runtime_memory_release(block, next * 2 + 64);
-        block = foundation_runtime_memory_fill(&zero, sizeof(zero), (next + 48) / sizeof(zero));
+        block = foundation_runtime_memory_fill_dense(&zero, sizeof(zero), (next + 48) / 8);
         REQUIRE(block != NULL && huge_pages(block) != 0);
         foundation_runtime_memory_release(block, next + 48);
     }
     block = foundation_runtime_memory_fill(&zero, sizeof(zero), size / sizeof(zero));
+    REQUIRE(block != NULL && (asks || huge_pages(block) != 1));
+    foundation_runtime_memory_release(block, size);
+    block = foundation_runtime_memory_fill_dense(&zero, sizeof(zero), size / sizeof(zero));
     REQUIRE(block != NULL && huge_pages(block) != 0);
     for (size_t index = 0; index < size; index += 4096) REQUIRE(block[index] == 0);
     REQUIRE(block[size - 1] == 0);
     foundation_runtime_memory_release(block, size);
-    block = foundation_runtime_memory_fill(&zero, sizeof(zero), table / sizeof(zero));
-    /* A system may refuse so much. */
-    if (block == NULL) return 0;
-    REQUIRE((asks || huge_pages(block) != 1) && block[table / 2] == 0);
-    foundation_runtime_memory_release(block, table);
+    /* A zeroed block starts at another place in its page, and it moves again when it grows. */
+    for (int dense = 0; dense < 2; ++dense) {
+        block = dense ? foundation_runtime_memory_fill_dense(&zero, sizeof(zero), size / 8)
+                      : foundation_runtime_memory_fill(&zero, sizeof(zero), size / 8);
+        REQUIRE(block != NULL);
+        block[0] = 0x5a;
+        block[size - 1] = 0xa5;
+        block = foundation_runtime_memory_resize(block, size, size * 2);
+        REQUIRE(block != NULL && (uintptr_t)block % 64 == 0 && huge_pages(block) != 0);
+        REQUIRE(block[0] == 0x5a && block[size / 2] == 0 && block[size - 1] == 0xa5);
+        foundation_runtime_memory_release(block, size * 2);
+    }
+    /* A small block that grows to a large one at once. */
+    block = foundation_runtime_memory_allocate(100);
+    REQUIRE(block != NULL);
+    memset(block, 0x5a, 100);
+    block = foundation_runtime_memory_resize(block, 100, size);
+    REQUIRE(block != NULL && huge_pages(block) != 0 && block[0] == 0x5a && block[99] == 0x5a);
+    foundation_runtime_memory_release(block, size);
+    uint64_t *words = foundation_runtime_memory_fill(&three, sizeof(three), size / sizeof(three));
+    REQUIRE(words != NULL && (asks || huge_pages(words) != 1));
+    foundation_runtime_memory_release(words, size);
+    words = foundation_runtime_memory_fill_dense(&three, sizeof(three), size / sizeof(three));
+    REQUIRE(words != NULL && huge_pages(words) != 0);
+    REQUIRE(words[0] == 3 && words[size / sizeof(three) - 1] == 3);
+    foundation_runtime_memory_release(words, size);
     return 0;
 }
 #endif
