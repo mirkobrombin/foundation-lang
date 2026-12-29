@@ -1,0 +1,105 @@
+import std.memory
+
+extern c fn squareRoot(value f64) f64 as sqrt
+
+/// Numbers in one block of memory, apart from the value that owns it.
+struct Row {
+    block *f64
+    count usize
+
+    fn at(self, index usize) f64 {
+        if index >= self.count { panic("past the end") }
+        // SAFETY: bounds: the index is under the count.
+        unsafe { return *(self.block + index) }
+    }
+
+    fn set(&self, index usize, value f64) void {
+        if index >= self.count { panic("past the end") }
+        // SAFETY: bounds: the index is under the count.
+        unsafe { *(self.block + index) = value }
+    }
+
+    fn fill(&self, count usize, value f64) void {
+        var index usize = 0
+        while index < count {
+            self.set(index, value)
+            index += 1
+        }
+    }
+
+    fn drop(&self) void {
+        // SAFETY: lifetime: the block is released once, with its size.
+        unsafe { memory.Release(self.block, self.count * sizeOf<f64>()) }
+    }
+}
+
+fn row(count usize) Row {
+    // SAFETY: lifetime: the row owns the new block and releases it.
+    unsafe {
+        const block = memory.Resize(null<*f64>(), 0, count * sizeOf<f64>())
+        if isNull(block) { panic("out of memory") }
+        return Row { block = pointerCast<*f64>(block) count = count }
+    }
+}
+
+fn divided(&into Row, from Row, first f64) void {
+    var at usize = 0
+    while at < from.count {
+        var under = first
+        var sum f64 = 0.0
+        var index usize = 0
+        while index < from.count {
+            sum += from.at(index) / under
+            under += 0.5
+            index += 1
+        }
+        into.set(at, sum)
+        at += 1
+    }
+}
+
+/// The rows get their values by whole vectors, and the quotients still go in pairs: a test that
+/// the values lie apart from a row must not keep the row in memory.
+fn quotients() f64 {
+    var values = row(400)
+    var sums = row(400)
+    values.fill(400, 3.0)
+    sums.fill(400, 0.0)
+    var other = row(400)
+    other.fill(400, 1.0)
+    var round usize = 0
+    while round < 3 {
+        divided(&sums, values, 1.0)
+        divided(&other, sums, 2.0)
+        divided(&sums, other, 1.0)
+        divided(&values, sums, 2.0)
+        round += 1
+    }
+    values.at(0) + sums.at(399)
+}
+
+/// Roots in pairs, in a function that uses whole vectors.
+fn roots(values Row, &out Row) f64 {
+    out.fill(400, 1.0)
+    var index usize = 0
+    while index < 400 {
+        const left = values.at(index)
+        const right = values.at(index + 1) + 2.0
+        const first = squareRoot(left)
+        const second = squareRoot(right)
+        out.set(index, second)
+        out.set(index + 1, first)
+        index += 2
+    }
+    out.at(0) + out.at(199) * 3.0 + out.at(398)
+}
+
+fn main() i32 {
+    print(f"${quotients()}")
+    var values = row(400)
+    values.fill(400, 9.0)
+    values.set(198, 2.0)
+    var out = row(400)
+    print(f"${roots(values, &out)}")
+    0
+}

@@ -1,0 +1,47 @@
+import std.array
+
+fn last(first u64, second u64) u64 {
+    const kept = first
+    if second % 3 == 0 return kept + second
+    kept ^ second
+}
+
+/// Each round copies the length and the number, and both change once the copies are read.
+fn filled(size u64) array.Array<u64> {
+    var values = array.New<u64>()
+    var next u64 = 0
+    while next < size {
+        values.Push(next)
+        next += 1
+    }
+    values
+}
+
+/// The copies live on when their sources change.
+fn turned(rounds u64) u64 {
+    var first u64 = 1
+    var second u64 = 2
+    var third u64 = 3
+    var sum u64 = 0
+    var round u64 = 0
+    while round < rounds {
+        const before = first
+        const older = second
+        first = older
+        if round % 4 == 1 { second = third } else { second = before }
+        third = before + older
+        sum = (sum & 0xffffffffffff) * 7 + last(before, first) + (older ^ third)
+        third = third & 0xffffffff
+        round += 1
+    }
+    sum + first * 5 + second * 3 + third
+}
+
+fn main() i32 {
+    var sum u64 = 0
+    const values = filled(1000)
+    for value in values { sum += value }
+    print(f"${sum} ${len(values)}")
+    print(f"${turned(1)} ${turned(9)} ${turned(100)}")
+    0
+}
