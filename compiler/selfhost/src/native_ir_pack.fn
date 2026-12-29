@@ -12,14 +12,17 @@ enum irLane {
     Float
 }
 
-/// A loop of one block that counts up by one and works on floats in memory, or fills
-/// memory with words, or copies them. It
+/// A loop that counts up by one and works on floats in memory, or fills memory with words, or
+/// copies them. Its body is one block, or several in a row that each can leave the loop. It
 /// runs several rounds at once behind a test which proves that no check of these
 /// rounds fails and that no round reads what another one writes. Every loop
 /// that fails the test, and the last rounds, stay with the loop as it was.
 struct irPacking {
     loop u64
     head u64
+    // The blocks of the body, and all their instructions in a row.
+    inside wordTable
+    body irBlock
     index u64
     // The register with the first index that is out of the loop.
     limit u64
@@ -228,8 +231,15 @@ fn irPackIndex(&unit irUnit, &packing irPacking, item irInstruction) bool {
 fn irShortest() u64 { 16 }
 
 /// Test before the loop what a check of the body tests in every round.
-fn irPackCheck(&unit irUnit, &packing irPacking, item irInstruction) bool {
+fn irPackCheck(&unit irUnit, &packing irPacking, given irInstruction) bool {
+    var item = given
     if !item.wide || item.memory || item.real return false
+    // A limit that is not above the index stands on either side.
+    if item.trap == 0x86 && item.right != 0 && irFixedWord(&unit, &packing, item.right) == 0 {
+        item.left = given.right
+        item.right = given.left
+        item.trap = 0x83
+    }
     const right = irFixedWord(&unit, &packing, item.right)
     if item.right != 0 && right == 0 return false
     const fixed = irFixedWord(&unit, &packing, item.left)
@@ -471,7 +481,7 @@ fn irPackPrivate(&unit irUnit, &packing irPacking, block irBlock) bool {
         const id = unit.order.at(i)
         const other = irReadBlock(&unit, id)
         i += 1
-        if id == packing.head continue
+        if irHolds(&packing.inside, id) continue
         at = other.start
         while at < other.end {
             irOperandsAt(&unit, at, &operands)
@@ -609,9 +619,63 @@ fn irWriteSpread(&unit irUnit, &packing irPacking) void {
     }
 }
 
-fn irPackLoop(&unit irUnit, loop u64) bool {
+/// The most blocks that a body can have.
+fn irMostParts() u64 { 8 }
+
+/// List the blocks of a loop in the order of a round. Return whether each of them leads to the
+/// next one or out of the loop, and only the last one back to the first.
+fn irListRound(&unit irUnit, &ways wordTable, loop u64, &inside wordTable) bool {
     const head = unit.heads.at(loop - 1)
-    const body = irReadBlock(&unit, head)
+    var id = head
+    while true {
+        const block = irReadBlock(&unit, id)
+        if block.loop != loop || block.cold || inside.len() == irMostParts() ||
+            block.end == block.start || id != head && ways.at(id) != 1 return false
+        discard inside.add(id)
+        const taken = irSuccessor(&unit, block, 0) else { return false }
+        const other = irSuccessor(&unit, block, 1) else { taken }
+        if taken == head || other == head return true
+        const stays = irReadBlock(&unit, taken).loop == loop
+        if taken != other && stays == (irReadBlock(&unit, other).loop == loop) return false
+        id = if stays { taken } else { other }
+    }
+    false
+}
+
+/// Write the blocks of a round in a row, for the study of it only. A branch out of the loop is a
+/// check there, which no round of the new loops fails.
+fn irJoinRound(&unit irUnit, loop u64, &inside wordTable) irBlock {
+    var body = irReadBlock(&unit, inside.at(0))
+    if inside.len() == 1 return body
+    const start = unit.instructions.len()
+    var i u64 = 0
+    while i < inside.len() {
+        const block = irReadBlock(&unit, inside.at(i))
+        i += 1
+        var at = block.start
+        while at < block.end {
+            var item = irReadInstruction(&unit, at)
+            at += 1
+            if at == block.end && i < inside.len() {
+                if match item.operation { Jump: true _: false } continue
+                const stays = irReadBlock(&unit, item.taken).loop == loop
+                item.operation = .Check
+                item.trap = if stays { item.condition ^ 1 } else { item.condition }
+                item.condition = 0
+            }
+            discard unit.instructions.add(item)
+        }
+    }
+    body.start = start
+    body.end = unit.instructions.len()
+    body
+}
+
+fn irPackLoop(&unit irUnit, &ways wordTable, loop u64) bool {
+    const head = unit.heads.at(loop - 1)
+    var inside = newWordTable()
+    if !irListRound(&unit, &ways, loop, &inside) return false
+    const body = irJoinRound(&unit, loop, &inside)
     const edges = irLoopAt(&unit, loop)
     if body.loop != loop || body.cold || body.end - body.start < 3 ||
         body.end - body.start > 40 || !irStoresLane(&unit, body) return false
@@ -626,6 +690,8 @@ fn irPackLoop(&unit irUnit, loop u64) bool {
     var packing = irPacking {
         loop = loop
         head = head
+        inside = inside
+        body = body
         index = test.left
         limit = 0
         written = zeroWords(unit.registers + 1)
@@ -695,7 +761,7 @@ fn irWriteGroups(
     after u64,
     bound u64
 ) u64 {
-    const body = irReadBlock(&unit, packing.head)
+    const body = packing.body
     const parent = irLoopAt(&unit, packing.loop).parent
     const loop = unit.loops.add(irLoopEdges { parent = parent before = before after = after }) + 1
     const start = unit.instructions.len()
@@ -752,7 +818,6 @@ fn irWritePacked(
 ) void {
     const edges = irLoopAt(&unit, packing.loop)
     const outer = irReadBlock(&unit, edges.before)
-    const body = irReadBlock(&unit, packing.head)
     var model = outer
     model.kept = false
     var added = newWordTable()
@@ -836,9 +901,14 @@ fn irWritePacked(
     irInsertBlocks(&unit, edges.before, &added)
     unit.instructions.set(outer.end - 1, irInstruction { operation = .Jump taken = first })
     // Few rounds are left for the loop as it was.
-    var seldom = irReadBlock(&unit, packing.head)
-    seldom.weight = outer.weight
-    unit.blocks.set(packing.head, seldom)
+    i = 0
+    while i < packing.inside.len() {
+        const id = packing.inside.at(i)
+        var seldom = irReadBlock(&unit, id)
+        seldom.weight = outer.weight
+        unit.blocks.set(id, seldom)
+        i += 1
+    }
     var moved = edges
     moved.before = plain
     unit.loops.set(packing.loop - 1, moved)
@@ -877,9 +947,11 @@ fn irPackLoops(&unit irUnit) bool {
     if unit.registers > 4000 return false
     var changed = false
     const count = unit.loops.len()
+    if count == 0 return false
+    var ways = irCountWays(&unit)
     var loop u64 = 1
     while loop <= count {
-        if !irHasInner(&unit, loop) && irPackLoop(&unit, loop) { changed = true }
+        if !irHasInner(&unit, loop) && irPackLoop(&unit, &ways, loop) { changed = true }
         loop += 1
     }
     changed
