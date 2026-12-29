@@ -564,15 +564,24 @@ fn llvmVariadicCallType(
     callType + "...)"
 }
 
-/// Where a function that writes the line of its caller puts it, and the line.
-fn llvmCallerPlace(&state llvmFunctionEmission) String {
+/// Where a function that writes the line of its caller puts it, the line, and the names of the
+/// caller if its frame is not linked.
+fn llvmCallerPlace(&builder text.Builder, &state llvmFunctionEmission) String {
+    if state.deferredFrame.leaves {
+        const place = llvmNextTemporary(&state)
+        const frame = "" + state.deferredFrame.address
+        llvmInstruction(&builder, &state, place + " = getelementptr inbounds %fdn.frame, ptr " +
+            frame + ", i32 0, i32 4")
+        return "ptr " + place + ", <2 x i32> <i32 " + format.U64(state.locationLine) + ", i32 " +
+            format.U64(state.locationColumn) + ">, ptr " + state.deferredFrame.site
+    }
     if state.frameLocation == "" || state.locationLine == 0 {
         const nowhere = llvmNextTemporary(&state)
         llvmStackSlot(&state, nowhere, "<2 x i32>")
-        return "ptr " + nowhere + ", <2 x i32> zeroinitializer"
+        return "ptr " + nowhere + ", <2 x i32> zeroinitializer, ptr null"
     }
     "ptr " + state.frameLocation + ", <2 x i32> <i32 " + format.U64(state.locationLine) +
-        ", i32 " + format.U64(state.locationColumn) + ">"
+        ", i32 " + format.U64(state.locationColumn) + ">, ptr null"
 }
 
 /// Do the work of a function of the standard library in place.
@@ -753,7 +762,7 @@ fn llvmEmitDirectCall(
         }
     }
     if placed {
-        llvmWrite(&invocation, llvmCallerPlace(&state))
+        llvmWrite(&invocation, llvmCallerPlace(&builder, &state))
         if values.len() != 0 {
             llvmWrite(&invocation, ", ")
         }

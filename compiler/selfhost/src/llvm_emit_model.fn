@@ -31,6 +31,8 @@ struct llvmModuleEmission {
     ownerSlotFunctions wordTable = newWordTable()
     // One more than whether a function writes the line of its caller itself, or zero.
     placedFunctions wordTable = newWordTable()
+    // Whether a function that fails can link the frame of its caller.
+    frameLink bool = false
     frameSlot bool = false
     // Whether the code takes blocks from the cache of the thread, and which ways it uses.
     keepsBlocks bool = false
@@ -109,6 +111,9 @@ struct llvmDeferredFrame {
     functionName String = ""
     sourceName String = ""
     guardedCallee Option<u64> = .None
+    // The functions called from here link this frame when they fail. They find its names here.
+    leaves bool = false
+    site String = ""
 }
 
 fn newLlvmModuleEmission() own llvmModuleEmission {

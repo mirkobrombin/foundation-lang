@@ -14,7 +14,7 @@ if(NOT status EQUAL 0)
     message(FATAL_ERROR "LLVM emission exited with ${status}:\n${error}")
 endif()
 file(READ "${WORK}/deferred.ll" module)
-foreach(name IN ITEMS push reserve increment check)
+foreach(name IN ITEMS push reserve increment check both scaled)
     string(REGEX MATCH "define [^\n]*@fdn_fn_${name}_[0-9]+\\(" header "${module}")
     if(header STREQUAL "")
         message(FATAL_ERROR "generated LLVM has no definition of ${name}")
@@ -26,6 +26,23 @@ foreach(name IN ITEMS push reserve increment check)
     if(entry STREQUAL "" OR entry MATCHES "@fdn_frame_current_slot")
         message(FATAL_ERROR "generated LLVM links the frame of ${name} on entry:\n${entry}")
     endif()
+endforeach()
+
+# A guarded call runs in a normal program, so nothing may look for the frame of the caller there.
+foreach(name IN ITEMS reserve)
+    string(REGEX MATCHALL "define [^\n]*@fdn_fn_${name}_[0-9]+([.]placed)?[(]" headers "${module}")
+    if(NOT headers MATCHES "[.]placed")
+        message(FATAL_ERROR "generated LLVM has no placed body of ${name}")
+    endif()
+    foreach(header IN LISTS headers)
+        string(FIND "${module}" "${header}" start)
+        string(SUBSTRING "${module}" ${start} -1 body)
+        string(FIND "${body}" "\n}\n" end)
+        string(SUBSTRING "${body}" 0 ${end} body)
+        if(body MATCHES "@fdn[.]frame[.]link")
+            message(FATAL_ERROR "generated LLVM links the caller of ${name}:\n${body}")
+        endif()
+    endforeach()
 endforeach()
 
 foreach(backend IN ITEMS c llvm)
@@ -45,7 +62,8 @@ foreach(backend IN ITEMS c llvm)
 endforeach()
 
 # Each trace must match the C backend, which links every frame on entry.
-foreach(mode IN ITEMS after overflow callee capacity allocation increment check)
+foreach(mode IN ITEMS after overflow callee capacity allocation increment check
+        first second between scaled)
     foreach(backend IN ITEMS c llvm)
         execute_process(
             COMMAND "${WORK}/program-${backend}${CMAKE_EXECUTABLE_SUFFIX}" ${mode}

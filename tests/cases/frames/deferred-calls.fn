@@ -54,6 +54,28 @@ fn check(value usize) usize {
     value
 }
 
+fn both(value usize, by usize) usize {
+    const first = check(value)
+    first + check(value * by)
+}
+
+/// The callee fails by itself, without a call.
+fn scale(value usize, by usize) usize {
+    value * by
+}
+
+fn scaled(value usize, by usize) usize {
+    const first = scale(value, by)
+    first - scale(by, 2)
+}
+
+fn pairs(args [String]) void {
+    if args[0] == "first" { discard both(10, 1) }
+    if args[0] == "second" { discard both(5, 2) }
+    if args[0] == "scaled" { discard scaled(3, 9223372036854775808) }
+    if args[0] == "between" { discard both(9, 18446744073709551615) }
+}
+
 fn main(args [String]) i32 {
     // SAFETY: the ring owns its allocation until the final release.
     unsafe {
@@ -79,10 +101,12 @@ fn main(args [String]) i32 {
             }
             if args[0] == "increment" { increment(&ring, 18446744073709551615) }
             if args[0] == "check" { discard check(10) }
+            pairs(args)
             return 2
         }
         reserve(&ring, 4)
         increment(&ring, 0)
+        if both(3, 2) != 9 || scaled(5, 3) != 9 return 1
         if ring.count != 100 || *(ring.data + 63) != 63 || check(9) != 9 return 1
         releaseBytes(pointerCast<*void>(ring.data))
     }
