@@ -736,7 +736,13 @@ fn irBranchOnce(
     if !irInRegisters(&b, &ways.inputs) || !irInRegisters(&b, &ways.outputs) {
         return irChoose(&b, &machine, &program, &function, branch, .None, .None)
     }
-    if ways.bits == 64 return irBothWays(&b, &machine, &program, &function, branch, &ways)
+    if ways.bits == 64 {
+        // What is proved in one way must not count after it.
+        b.unchecked = true
+        const both = irBothWays(&b, &machine, &program, &function, branch, &ways)
+        b.unchecked = false
+        return both
+    }
     const weight = b.weight
     const checked = b.reserve(weight / 64, true)
     const done = b.reserve(weight, false)

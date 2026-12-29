@@ -1,0 +1,36 @@
+// The numbers come through a function of C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+/// A negative number is not a small one.
+fn low(turn i32, value i32, rounds i32) i32 {
+    var result i32 = 7
+    var i i32 = 0
+    while i < rounds {
+        if (turn & 127) == 0 { result = (value >> 20) - 2147483647 } else { result = value }
+        i += 1
+    }
+    result
+}
+
+/// The first sum is known to fit where the branch takes it. That says nothing about the second.
+fn later(value u64, rounds u64) u64 {
+    var near u64 = 0
+    var next u64 = 0
+    var i u64 = 0
+    while i < rounds {
+        if value < 100 { near = value + 1 } else { near = 7 }
+        next = value + 1
+        i += 1
+    }
+    near + next
+}
+
+fn main(args [String]) i32 {
+    const sign = absolute(-1)
+    const one = u64.From(sign) else { return 90 }
+    if later(one * 5, one + 2) != 12 { return 91 }
+    if low(sign, sign * 77, sign + 2) != 77 { return 93 }
+    if len(args) == 1 { return low(sign * 128, sign * -2147483647 - sign, sign + 2) & 1 }
+    if len(args) == 2 && later(one * 18446744073709551615, one + 2) != 0 { return 94 }
+    0
+}
