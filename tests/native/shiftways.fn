@@ -134,6 +134,44 @@ fn lost(start u64, turns u64) u64 {
     x
 }
 
+/// The other way moves the bits of a negative number down, which brings it closer to zero.
+fn down(a i8, b i8) i8 {
+    var x = a
+    var y = b
+    var kept i8 = 0
+    var i u64 = 0
+    while i < 8 {
+        if (i & 1) == 0 {
+            x >>= 3
+            y = x - y
+        } else {
+            y = x << 1
+        }
+        kept = kept ^ x ^ y
+        i += 1
+    }
+    kept
+}
+
+/// The ways change the number that the condition reads.
+fn asked(a u64, b u64) u64 {
+    var x = a
+    var y = b
+    var kept u64 = 0
+    var i u64 = 0
+    while i < 8 {
+        if x != 0 {
+            x >>= 3
+            y = y << 3
+        } else {
+            x = x << 1
+        }
+        kept = kept ^ x ^ y
+        i += 1
+    }
+    kept
+}
+
 fn main(args [String]) i32 {
     if len(args) != 0 {
         if lost(9223372036854775809, 2) != 0 { return 90 }
@@ -149,5 +187,7 @@ fn main(args [String]) i32 {
     if u64Walk(18446744073709551615, 40) != 3689348814741910320 { return 8 }
     if odd(9223372036854775809, 4) != 17293822569102704640 { return 9 }
     if once(9223372036854775807, 70) != 252 { return 10 }
+    if down(-127, 7) != -23 { return 11 }
+    if asked(3525, 3) != 14161 { return 12 }
     0
 }

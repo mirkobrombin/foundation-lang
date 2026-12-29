@@ -796,6 +796,7 @@ fn irBothWays(
         return false
     }
     b.unchecked = unchecked
+    const asked = irHeldApart(&b, &ways.outputs, test.left)
     // The first way works on copies, and the second one where the locals are.
     var homes = irValues {}
     var first = irValues {}
@@ -828,11 +829,25 @@ fn irBothWays(
             target = register
             left = first.at(i).register
             right = register
-            index = test.left.register
+            index = asked.register
         })
         i += 1
     }
     true
+}
+
+/// A word that stays as it is while the ways write the locals. A test of a local for zero reads
+/// the local itself.
+fn irHeldApart(&b irBuilder, &outputs wordTable, word irValue) irValue {
+    var i u64 = 0
+    while i < outputs.len() {
+        if irNamedRegister(&b, outputs.at(i)) == word.register {
+            const copy = b.define(irInstruction { operation = .Copy left = word.register })
+            return irValue { register = copy.register }
+        }
+        i += 1
+    }
+    word
 }
 
 /// Let locals live in other registers for a while. Their names stay with the first ones.
