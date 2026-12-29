@@ -1,0 +1,58 @@
+package main
+
+import std.array
+
+enum Many { A0 A1 A2 A3 A4 A5 A6 A7 A8 A9 B0 B1 B2 B3 B4 B5 B6 B7 B8 B9 }
+enum Lone { A0 A1 A2 A3 A4 Held(u32) A6 A7 A8 A9 }
+enum Late { A0 A1 A2 Held(u64) }
+enum Mixed { Number(u64) Text(String) Nothing }
+
+struct Token {
+    kind Many
+    lone Lone
+    mark bool
+    late Late
+}
+
+fn token(at u64) Token {
+    Token {
+        kind = if at % 2 == 0 { .B9 } else { .A1 }
+        lone = if at % 3 == 0 { .Held(4000000000) } else { .A9 }
+        mark = at % 5 == 0
+        late = if at % 4 == 0 { .Held(18000000000000000000) } else { .A2 }
+    }
+}
+
+fn weigh(&found Token) u64 {
+    var sum u64 = if found.kind == .B9 { 1 } else { 2 }
+    match found.lone {
+        Held(value): { sum += u64.From(value) }
+        A9: { sum += 10 }
+        _: panic("another variant")
+    }
+    if found.mark { sum += 100 }
+    match found.late {
+        Held(value): { sum += value / 1000000 }
+        A2: { sum += 1000 }
+        _: panic("another variant")
+    }
+    sum
+}
+
+fn main() i32 {
+    const count u64 = 60
+    var tokens = array.New<Token>()
+    for i in 0..count { tokens.Push(token(i)) }
+    var sum u64 = 0
+    for found in tokens {
+        var held = found
+        sum += weigh(&held)
+    }
+    print(f"${sum}")
+    const text = Mixed.Text("a text that is longer than its value")
+    match text {
+        Text(value): print(value)
+        _: print("lost")
+    }
+    0
+}

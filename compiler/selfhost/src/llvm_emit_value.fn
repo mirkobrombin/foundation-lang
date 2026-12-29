@@ -67,7 +67,7 @@ fn llvmTransferWidth(&program firProgram, &type semanticType) u64 {
                 Some(found): found
             }
             match replace variant.payload with .None {
-                None: { width += 1 }
+                None: {}
                 Some(found): {
                     var item = found
                     width += llvmTransferWidth(&program, &item)
@@ -126,6 +126,11 @@ fn llvmLoad(
         return result
     }
     const alignment = llvmAlignmentSuffix(&state, address)
+    if alignment == "" && llvmSparesBytes(&program, &type) {
+        llvmInstruction(&builder, &state, result + " = call " + typeName + " @fdn.take." +
+            llvmSlice(typeName, 1, text.ByteLen(typeName)) + "(ptr " + address + ")")
+        return result
+    }
     llvmInstruction(&builder, &state, result + " = load " +
         llvmTypeName(&program, &type) + ", ptr " + address + alignment)
     result
@@ -148,6 +153,12 @@ fn llvmStore(
         return
     }
     const alignment = llvmAlignmentSuffix(&state, address)
+    if alignment == "" && value != "zeroinitializer" && llvmSparesBytes(&program, &type) {
+        llvmInstruction(&builder, &state, "call void @fdn.put." +
+            llvmSlice(typeName, 1, text.ByteLen(typeName)) + "(ptr " + address + ", " +
+            typeName + " " + value + ")")
+        return
+    }
     llvmInstruction(&builder, &state, "store " + llvmTypeName(&program, &type) +
         " " + value + ", ptr " + address + alignment)
 }

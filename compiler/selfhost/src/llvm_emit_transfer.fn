@@ -1,0 +1,157 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+/// Copies of values that hold an enum with many variants without a payload. Such a variant has a
+/// byte of its own that no program reads, and copying them one by one costs more than the rest.
+
+/// How many bytes of a value belong to variants without a payload.
+fn llvmIdleWidth(&program firProgram, &type semanticType) u64 {
+    const record = type.kind == .StructValue
+    if !record && type.kind != .EnumValue return 0
+    const name = llvmTypeName(&program, &type)
+    match findSemanticTableSymbol(&program.idleWidths, name) {
+        Some(width): { return width }
+        None: {}
+    }
+    var width u64 = 0
+    if record {
+        if !firStructIsCLayout(&program, type.declaration) {
+            const count = llvmFieldCount(&program, type.declaration)
+            var i u64 = 0
+            while i < count {
+                var field = firStructFieldType(&program, &type, i)
+                width += llvmIdleWidth(&program, &field)
+                i += 1
+            }
+        }
+    } else { width = llvmIdleVariants(&program, type.declaration) }
+    discard addSemanticTableSymbol(&program.idleWidths, name, width)
+    width
+}
+
+fn llvmFieldCount(&program firProgram, id u64) u64 {
+    var declaration = cStructAt(&program, id)
+    declaration.fields.len()
+}
+
+fn llvmIdleVariants(&program firProgram, id u64) u64 {
+    if llvmEnumUnion(&program, id).IsSome() return 0
+    const count = firEnumVariantCount(&program, id)
+    var width u64 = 0
+    var i u64 = 0
+    while i < count {
+        var payload = firEnumPayloadType(&program, id, i)
+        width += if payload.kind == .Invalid { 1 } else { llvmIdleWidth(&program, &payload) }
+        i += 1
+    }
+    width
+}
+
+/// Whether a copy leaves out the bytes that nothing reads. A few of them are not worth a function.
+fn llvmSparesBytes(&program firProgram, &type semanticType) bool {
+    llvmIdleWidth(&program, &type) > 8
+}
+
+/// The functions that read and write one value.
+struct llvmTransferText {
+    name String
+    take own text.Builder = text.NewBuilder()
+    put own text.Builder = text.NewBuilder()
+    whole String = "poison"
+}
+
+fn llvmTransferPart(
+    &out llvmTransferText,
+    member u64,
+    typeName String,
+    inner String
+) void {
+    const id = format.U64(member)
+    const name = " %" + out.name
+    const whole = " " + out.whole
+    const place = "  %p" + id + " = getelementptr inbounds" + name +
+        ", ptr %a, i32 0, i32 " + id + "\n"
+    llvmWrite(&out.take, place)
+    llvmWrite(&out.put, place)
+    if inner == "" {
+        llvmWrite(&out.take, "  %v" + id + " = load " + typeName + ", ptr %p" + id + "\n")
+    } else {
+        llvmWrite(&out.take, "  %v" + id + " = call " + typeName + " @fdn.take." + inner +
+            "(ptr %p" + id + ")\n")
+    }
+    llvmWrite(&out.take, "  %w" + id + " = insertvalue" + name + whole + ", " +
+        typeName + " %v" + id + ", " + id + "\n")
+    out.whole = "%w" + id
+    llvmWrite(&out.put, "  %v" + id + " = extractvalue" + name + " %v, " + id + "\n")
+    if inner == "" {
+        llvmWrite(&out.put, "  store " + typeName + " %v" + id + ", ptr %p" + id + "\n")
+    } else {
+        llvmWrite(&out.put, "  call void @fdn.put." + inner + "(ptr %p" + id + ", " + typeName +
+            " %v" + id + ")\n")
+    }
+}
+
+/// Copy one member, with the function of its type if that leaves bytes out too.
+fn llvmTransferMember(
+    &program firProgram,
+    &out llvmTransferText,
+    member u64,
+    &type semanticType
+) void {
+    const typeName = llvmTypeName(&program, &type)
+    if typeName == "void" return
+    const inner = if llvmSparesBytes(&program, &type) {
+        llvmSlice(typeName, 1, text.ByteLen(typeName))
+    } else { "" }
+    llvmTransferPart(&out, member, typeName, inner)
+}
+
+fn llvmEmitTransferText(&builder text.Builder, &program firProgram, &type semanticType) void {
+    const typeName = llvmTypeName(&program, &type)
+    var out = llvmTransferText { name = llvmSlice(typeName, 1, text.ByteLen(typeName)) }
+    const id = type.declaration
+    if type.kind == .StructValue {
+        const guarded = llvmStructHasDrop(&program, id)
+        if guarded { llvmTransferPart(&out, 0, "i1", "") }
+        const count = llvmFieldCount(&program, id)
+        var i u64 = 0
+        while i < count {
+            var field = firStructFieldType(&program, &type, i)
+            llvmTransferMember(&program, &out, i + if guarded { 1 } else { 0 }, &field)
+            i += 1
+        }
+    } else {
+        llvmTransferPart(&out, 0, "i32", "")
+        const count = firEnumVariantCount(&program, id)
+        var i u64 = 0
+        while i < count {
+            var payload = firEnumPayloadType(&program, id, i)
+            i += 1
+            if payload.kind != .Invalid { llvmTransferMember(&program, &out, i, &payload) }
+        }
+    }
+    llvmWrite(&builder, "define internal " + typeName + " @fdn.take." + out.name +
+        "(ptr %a) alwaysinline {\n" + llvmFinish(&out.take) + "  ret " + typeName + " " +
+        out.whole + "\n}\n\n")
+    llvmWrite(&builder, "define internal void @fdn.put." + out.name + "(ptr %a, " + typeName +
+        " %v) alwaysinline {\n" + llvmFinish(&out.put) + "  ret void\n}\n\n")
+}
+
+/// Write the functions for every type that leaves bytes out.
+fn llvmEmitSpareTransfers(&builder text.Builder, &program firProgram) void {
+    var index u64 = 0
+    while index < program.structs.len() + program.enums.len() {
+        const record = index < program.structs.len()
+        var type = if record { declaredSemanticType(.StructValue, index) } else {
+            declaredSemanticType(.EnumValue, index - program.structs.len())
+        }
+        index += 1
+        const name = llvmTypeName(&program, &type)
+        match findSemanticTableSymbol(&program.idleWidths, name) {
+            Some(width): { if width > 8 { llvmEmitTransferText(&builder, &program, &type) } }
+            None: {}
+        }
+    }
+}
