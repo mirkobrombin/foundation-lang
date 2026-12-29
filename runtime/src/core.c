@@ -51,6 +51,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__linux__)
+#include <errno.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 #if defined(__GLIBC__)
 #if __GLIBC_PREREQ(2, 34)
 #include <dlfcn.h>
@@ -1087,7 +1093,42 @@ static bool fdn_record_deallocation(void) {
 }
 
 #if !defined(FOUNDATION_FREESTANDING)
-enum { FDN_CACHE_LINE = 64, FDN_LARGE_BLOCK = 4096 };
+enum { FDN_CACHE_LINE = 64, FDN_LARGE_BLOCK = 4096, FDN_HUGE_BLOCK = 4194304,
+       FDN_PAGE_STEP = 65536 };
+
+/* The size to ask the C library for. A large block of whole pages has a part of itself on the last
+   page of its mapping, whatever the library adds in front of it. The step holds whole pages of
+   every size. A sanitizer needs the exact end. */
+static size_t fdn_block_room(size_t size) {
+#if defined(__linux__) && !defined(FDN_MEMORY_SANITIZED)
+    if (size >= FDN_HUGE_BLOCK && size <= SIZE_MAX - FDN_PAGE_STEP) {
+        return (size + FDN_PAGE_STEP - 1) / FDN_PAGE_STEP * FDN_PAGE_STEP;
+    }
+#endif
+    return size;
+}
+
+/* Many systems hand out huge pages only on request. A new block then costs one fault for each 2 MB
+   instead of one for each 4 KB. A system without them refuses, and nothing changes. The request
+   covers every page with a part of the block: a mapping with two kinds of pages cannot move, and
+   realloc would copy it.
+   A large block of which a program uses few places takes more memory and time with them, so only
+   blocks that grow ask. */
+static void *fdn_block_advise(void *value, size_t size) {
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    if (value != NULL && size >= FDN_HUGE_BLOCK) {
+        const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+        const uintptr_t start = (uintptr_t)value / page * page;
+        const uintptr_t end = ((uintptr_t)value + size + page - 1) / page * page;
+        const int error = errno;
+        (void)madvise((void *)start, end - start, MADV_HUGEPAGE);
+        errno = error;
+    }
+#else
+    (void)size;
+#endif
+    return value;
+}
 
 /* malloc starts a large block 16 bytes into a line, and then half of the vectors in it lie on two
    lines. free takes both kinds of blocks. */
@@ -1103,19 +1144,23 @@ static void *fdn_block_alloc(size_t size) {
 
 /* realloc keeps the place in the line only while the block stays where it is. The way of the small
    blocks has no use for what this keeps on the stack. */
-FDN_COLD_PATH static void *fdn_block_resize(void *value, size_t size) {
+FDN_COLD_PATH static void *fdn_block_resize(void *value, size_t previous, size_t size) {
+    const bool grows = fdn_block_room(size) > fdn_block_room(previous);
+    if (size > previous) size = fdn_block_room(size);
     void *moved = realloc(value, size);
 #if defined(__linux__)
     if (moved != NULL && size >= FDN_LARGE_BLOCK && (uintptr_t)moved % FDN_CACHE_LINE != 0) {
         void *placed = fdn_block_alloc(size);
         if (placed != NULL) {
-            (void)memcpy(placed, moved, size);
+            /* The copy takes the first pages, so the request comes before it. */
+            if (grows) (void)fdn_block_advise(placed, size);
+            (void)memcpy(placed, moved, previous < size ? previous : size);
             free(moved);
             return placed;
         }
     }
 #endif
-    return moved;
+    return grows ? fdn_block_advise(moved, size) : moved;
 }
 #endif
 
@@ -1759,7 +1804,7 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
     }
 #if !defined(FOUNDATION_FREESTANDING)
     if (previous > FDN_MEMORY_LARGEST && size > FDN_MEMORY_LARGEST) {
-        return fdn_block_resize(value, size);
+        return fdn_block_resize(value, previous, size);
     }
 #endif
 #if defined(FDN_MEMORY_THREAD_CACHE)
@@ -1768,7 +1813,16 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
         if (FDN_LIKELY(exchanged != NULL)) return exchanged;
     }
 #endif
-    void *replacement = fdn_memory_allocate(size);
+    void *replacement;
+#if !defined(FOUNDATION_FREESTANDING)
+    if (size >= FDN_HUGE_BLOCK) {
+        const size_t room = fdn_block_room(size);
+        replacement = fdn_block_advise(fdn_memory_allocate(room), room);
+    } else
+#endif
+    {
+        replacement = fdn_memory_allocate(size);
+    }
     if (replacement == NULL) return NULL;
     memcpy(replacement, value, previous < size ? previous : size);
     fdn_memory_release(value, previous);
