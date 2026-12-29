@@ -109,6 +109,7 @@ fn irFoldLiterals(&unit irUnit) bool {
             }
             if !copies {
                 if !irFoldLiteral(&constants, &item) continue
+                irDropZero(&item)
                 unit.instructions.set(place, item)
             }
             match item.operation {
@@ -266,6 +267,20 @@ fn irHoldLiteral(&item irInstruction, value u64) void {
         operation = .Copy
         target = item.target
         literal = value
+        spot = item.spot
+        site = item.site
+    }
+}
+
+/// A sum with zero is a copy, and no check of it fails.
+fn irDropZero(&item irInstruction) void {
+    const sums = match item.operation { Add: true Subtract: true _: false }
+    if !sums || !item.wide || item.memory || item.left == 0 || item.right != 0 ||
+        item.literal != 0 return
+    item = irInstruction {
+        operation = .Copy
+        target = item.target
+        left = item.left
         spot = item.spot
         site = item.site
     }
