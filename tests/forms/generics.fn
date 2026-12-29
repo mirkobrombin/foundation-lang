@@ -1,0 +1,62 @@
+package main
+
+import std.array
+import std.generic
+import std.math
+
+struct Spot {
+    x i32
+    y i32
+}
+
+fn Largest<T generic.Number>(values [T]) Option<T> {
+    if len(values) == 0 return .None
+    var largest = values[0]
+    for value in values {
+        if value > largest { largest = value }
+    }
+    .Some(largest)
+}
+
+fn largest<T generic.Number>(values [T], $start T) T {
+    var best = start
+    for value in values {
+        if value > best { best = value }
+    }
+    best
+}
+
+fn twice<T generic.Copy>(values [T]) array.Array<T> {
+    var result = array.New<T>()
+    for value in values {
+        result.Push(value)
+        result.Push(value)
+    }
+    result
+}
+
+fn total<T generic.Number>(values [T], $zero T) T {
+    var sum = zero
+    for value in values {
+        const kept = value
+        sum += kept
+        sum += value
+        sum = sum - kept
+    }
+    sum
+}
+
+fn mean<T generic.Number>(values [T], $zero T, $count T) T { total(values, $zero) / count * count - count }
+
+fn main() i32 {
+    print(mean([1.5, 2.5], 0.0, 2.0))
+    print(mean([10, 20], 0, 7))
+    const found = Largest([3, 9, 4]) else { 0 }
+    print(found)
+    print(math.Min(4, 2, 9))
+    print(largest([1.5, 2.5], 2.0))
+    const spots = twice([Spot { x = 1 y = 2 }, Spot { x = 3 y = 4 }])
+    for spot in spots { print("${spot.x} ${spot.y}") }
+    print(total([1, 2, 3], 10))
+    0
+}

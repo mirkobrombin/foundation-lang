@@ -33,10 +33,11 @@ fn requiresSemanticDropActive(
 ) bool {
     if type.kind == .StringValue || type.kind == .Own || type.kind == .Task ||
         type.kind == .Channel || type.kind == .Sender || type.kind == .Receiver ||
-        (type.kind == .Function && !isCSemanticFunction(&type)) ||
-        type.kind == .Parameter {
+        (type.kind == .Function && !isCSemanticFunction(&type)) {
         return true
     }
+    // A value of generic.Copy or generic.Number is copied like the number that it stands for.
+    if type.kind == .Parameter return !semanticValueAllows(&analyzer, &source, &type, "Copy")
     if type.kind == .Array && type.arguments.len() == 1 {
         var element = semanticTypeArgument(&type, 0)
         return requiresSemanticDropActive(&analyzer, &source, &element, &active)
@@ -282,6 +283,15 @@ fn semanticScopeDrops(
         var value = match function.locals.take(local) {
             None: panic("semantic local slot is empty")
             Some(value): value
+        }
+        if value.releases.IsNone() {
+            // The answer can depend on the constraints of the function, so that stays reachable.
+            analyzer.model.functions.restore(analyzer.state.currentFunction, $function)
+            discard semanticLocalReleases(&analyzer, &source, &value)
+            function = match analyzer.model.functions.take(analyzer.state.currentFunction) {
+                None: panic("semantic function slot is empty")
+                Some(found): found
+            }
         }
         const drop = !value.captured && semanticLocalReleases(&analyzer, &source, &value)
         function.locals.restore(local, $value)

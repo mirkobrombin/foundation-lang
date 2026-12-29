@@ -1317,16 +1317,12 @@ fn analyzeSemanticBuiltinCall(
                 None: panic("builtin argument type slot is empty")
                 Some(actual): actual
             }
-            if callee == "print" {
-                const written = semanticWrittenValue(
-                    &analyzer, &source, semanticArgumentID(&arguments, 0), &actual, span)
-                match written {
-                    None: {}
-                    Some(value): {
-                        arguments.set(0, value)
-                        actual = stringSemanticType()
-                    }
-                }
+            var plain = semanticUnwrapPlaceType($copySemanticType(&actual))
+            if callee == "print" && plain.kind != .StringValue {
+                // The same values can be printed and written inside a text.
+                const value = semanticArgumentID(&arguments, 0)
+                arguments.set(0, semanticHoleText(&analyzer, &source, value, &actual, span))
+                actual = stringSemanticType()
             }
             requireSameSemanticType(
                 &analyzer, &source, &expected, &actual, span, callee + " argument")
