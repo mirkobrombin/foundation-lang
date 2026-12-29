@@ -660,6 +660,10 @@ fn llvmEmitDirectCall(
     const symbol = if placed { name + llvmPlacedSuffix() } else {
         if ownerSlot == "" { text.Copy(name) } else { name + ".owner_slot" }
     }
+    if !target.hasBody && !target.sharedImport {
+        llvmNativeArguments(&program, &builder, &module, &state, &call, &types, &values,
+            target.writesTexts)
+    }
     var invocation = text.NewBuilder()
     var resultAddress = ""
     if indirect {
@@ -736,7 +740,14 @@ fn llvmEmitDirectCall(
     if frame != "" {
         llvmEmitFramePop(&builder, &module, &state, frame, previous)
     }
+    const settles = !target.hasBody && !target.sharedImport && !target.writesTexts
+    if settles {
+        llvmNativeEdits(&builder, &module, &state, &call, &types, &values)
+    }
     if indirect {
+        if settles && valueType.kind == .StringValue {
+            llvmTurnText(&builder, &module, &state, resultAddress, "take")
+        }
         const loaded = llvmLoad(&program, &builder, &state, &valueType, resultAddress)
         return llvmEmitted(loaded, copySemanticType(&valueType), false, false)
     }
@@ -1052,7 +1063,7 @@ fn llvmEmitCallExpression(
         return result
     }
     if cCallKindFunctionValue(call.kind) {
-        var result = llvmEmitFunctionValueCall(&program, &builder, &function, &state,
+        var result = llvmEmitFunctionValueCall(&program, &builder, &module, &function, &state,
             &call, &types, &values, &valueType)
         if !result.diverges {
             var callable = llvmLocalTypeAt(&function, call.local)

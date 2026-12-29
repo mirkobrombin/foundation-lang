@@ -17,6 +17,67 @@ static int check_arguments(void) {
     return valid;
 }
 
+/* Every length around the most bytes that a value holds, with what C sees of it. */
+static int check_texts(void) {
+    const char *letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const size_t before = fdn_total_allocations() - fdn_total_deallocations();
+    for (size_t length = 0; length <= 52U; ++length) {
+        const fdn_string source = {letters, length, 0};
+        fdn_text text = fdn_text_copy(letters, length);
+        fdn_string room;
+        const fdn_string *seen = fdn_text_view(&room, &text);
+        if (fdn_text_inside(&text) != (length <= FDN_TEXT_INSIDE) ||
+            fdn_text_length(&text) != length || !fdn_string_equal(*seen, source)) {
+            return 0;
+        }
+        fdn_text moved = fdn_text_move(&text);
+        fdn_text same = foundation_text_copy(&source);
+        fdn_text twice = fdn_text_concat(&moved, &same);
+        if (!fdn_text_equal(&moved, &same) || fdn_text_length(&text) != 0 ||
+            fdn_text_length(&twice) != 2U * length ||
+            (length != 0 && fdn_text_equal(&moved, &twice))) {
+            return 0;
+        }
+        fdn_text part = fdn_text_static("old", 3);
+        if (foundation_text_slice(&source, length / 3U, length, &part) != 0 ||
+            fdn_text_length(&part) != length - length / 3U ||
+            foundation_text_slice(&source, 0, length + 1U, &part) != 1 ||
+            fdn_text_length(&part) != 0) {
+            return 0;
+        }
+        fdn_abi_text_give(&moved);
+        fdn_string *given = (fdn_string *)(void *)&moved;
+        if (!fdn_string_equal(*given, source) || given->owned > 1) return 0;
+        fdn_abi_text_take(&moved);
+        if (!fdn_text_equal(&moved, &same)) return 0;
+        fdn_text_drop(&moved);
+        fdn_text_drop(&same);
+        fdn_text_drop(&twice);
+        fdn_text_drop(&part);
+    }
+    return fdn_total_allocations() - fdn_total_deallocations() == before;
+}
+
+static int number_is(fdn_text text, const char *expected) {
+    fdn_string room;
+    const fdn_string *seen = fdn_text_view(&room, &text);
+    const int same = fdn_string_equal(*seen, fdn_string_static(expected, strlen(expected)));
+    fdn_text_drop(&text);
+    return same;
+}
+
+static int check_numbers(void) {
+    return number_is(foundation_text_u64(0), "0") && number_is(foundation_text_u8(255), "255") &&
+        number_is(foundation_text_u64(10000000), "10000000") &&
+        number_is(foundation_text_u64(99999999), "99999999") &&
+        number_is(foundation_text_u64(100000000), "100000000") &&
+        number_is(foundation_text_u64(UINT64_MAX), "18446744073709551615") &&
+        number_is(foundation_text_i64(INT64_MIN), "-9223372036854775808") &&
+        number_is(foundation_text_i32(-10000000), "-10000000") &&
+        number_is(foundation_text_i8(-1), "-1") && number_is(foundation_text_bool(true), "true") &&
+        number_is(foundation_text_bool(false), "false");
+}
+
 int main(void) {
     static const char left_data[] = {'A', '\0'};
     static const char expected_data[] = {'A', '\0', 'B'};
@@ -38,6 +99,8 @@ int main(void) {
     fdn_string formatted_i32;
     fdn_string formatted_u64;
 
+    if (!check_texts()) return 60;
+    if (!check_numbers()) return 61;
     if (joined.length != sizeof(expected_data) || joined.owned == 0 ||
         memcmp(joined.data, expected_data, sizeof(expected_data)) != 0) {
         return 1;

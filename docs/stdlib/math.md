@@ -1,6 +1,7 @@
 # `std.math`
 
-`std.math` has the mathematical functions on `f64`.
+`std.math` has the mathematical functions on `f64`, with `Min`, `Max` and `Clamp` for every type of
+number.
 
 ```foundation
 import std.format
@@ -17,9 +18,9 @@ fn E() f64
 fn Radians(degrees f64) f64
 fn Degrees(radians f64) f64
 fn Abs(value f64) f64
-fn Min(left f64, right f64) f64
-fn Max(left f64, right f64) f64
-fn Clamp(value f64, low f64, high f64) f64
+fn Min<T generic.Number>($left T, $right T) T
+fn Max<T generic.Number>($left T, $right T) T
+fn Clamp<T generic.Number>($value T, $low T, $high T) T
 fn Round(value f64) f64
 fn Floor(value f64) f64
 fn Ceil(value f64) f64
@@ -63,6 +64,9 @@ fn Mod(value f64, by f64) f64
 fn Next(value f64, towards f64) f64
 fn MulAdd(left f64, right f64, add f64) f64
 ```
+
+`Min` and `Max` accept two or more numbers of one type, as in `math.Min(a, b, c)`, and `Clamp` keeps a
+number between two bounds.
 
 Angles are in radians. A result outside the domain is not a number, as in `Sqrt(-1.0)`, and `IsNaN`
 finds it. `Round` sends a half away from zero.

@@ -976,16 +976,21 @@ fn llvmEmitExportedWrapper(
         if parameter != 0 || structResult.indirect {
             llvmWrite(&builder, ", ")
         }
-        if parameter != 0 {
-            arguments += ", "
-        }
         llvmWrite(&builder, argument)
-        arguments += argument
         parameter += 1
     }
     llvmWrite(&builder, ") {\n")
     var state = newLlvmFunctionEmission(id, 0)
     llvmBlock(&builder, &state, "entry")
+    parameter = 0
+    while parameter < function.parameters.len() {
+        const local = cU64At(&function.parameters, parameter)
+        var valueType = llvmLocalTypeAt(&function, local)
+        if parameter != 0 { arguments += ", " }
+        arguments += llvmTypeName(&program, &valueType) + " " + llvmForeignArgument(&program,
+            &builder, &module, &state, &valueType, "%fdn_arg_" + format.U64(parameter))
+        parameter += 1
+    }
     const frame = llvmNextTemporary(&state)
     llvmStackSlot(&state, frame, "%fdn.frame")
     const symbolName = llvmStringConstantName(&module, symbol)
@@ -1004,16 +1009,21 @@ fn llvmEmitExportedWrapper(
     } else {
         if function.returnType.kind == .Void {
             llvmInstruction(&builder, &state, "call void " + target)
+            llvmGiveExported(&builder, &module, &state, &function)
             llvmEmitFramePop(&builder, &module, &state, frame, "")
             llvmInstruction(&builder, &state, "ret void")
         } else {
             const value = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state,
                 value + " = call " + text.Copy(internal) + " " + target)
+            llvmGiveExported(&builder, &module, &state, &function)
             llvmEmitFramePop(&builder, &module, &state, frame, "")
             if structResult.indirect {
                 llvmInstruction(&builder, &state, "store " + text.Copy(internal) + " " + value +
                     ", ptr %fdn_result")
+                if function.returnType.kind == .StringValue {
+                    llvmTurnText(&builder, &module, &state, "%fdn_result", "give")
+                }
                 llvmInstruction(&builder, &state, "ret void")
             } else {
                 if structResult.direct == "" {
@@ -1029,6 +1039,24 @@ fn llvmEmitExportedWrapper(
     }
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinishFunction(&builder, &state))
+}
+
+/// Give back the Strings that C let an exported function change.
+fn llvmGiveExported(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    &function firFunction
+) void {
+    var index u64 = 0
+    while index < function.parameters.len() {
+        const local = cU64At(&function.parameters, index)
+        var type = llvmLocalTypeAt(&function, local)
+        if cStringEdit(&type) {
+            llvmTurnText(&builder, &module, &state, "%fdn_arg_" + format.U64(index), "give")
+        }
+        index += 1
+    }
 }
 
 // Every supported C ABI returns the three-member string record in memory, through a
@@ -1195,11 +1223,11 @@ fn llvmEmitMainWrapper(
         var parameterType = llvmLocalTypeAt(&function, parameter)
         const countSlot = llvmNextTemporary(&state)
         llvmStackSlot(&state, countSlot, llvmSizeType(&program))
-        llvmRequireExternal(&module, "fdn_program_arguments",
-            "ptr @fdn_program_arguments(i32, ptr, ptr)")
+        llvmRequireExternal(&module, "fdn_text_arguments",
+            "ptr @fdn_text_arguments(i32, ptr, ptr)")
         const values = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, values +
-            " = call ptr @fdn_program_arguments(i32 %argc, ptr %argv, ptr " + countSlot + ")")
+            " = call ptr @fdn_text_arguments(i32 %argc, ptr %argv, ptr " + countSlot + ")")
         var usizeType = usizeSemanticType()
         const count = llvmLoad(&program, &builder, &state, &usizeType, countSlot)
         const slice0 = llvmNextTemporary(&state)

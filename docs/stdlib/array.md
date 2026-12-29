@@ -40,6 +40,10 @@ number, a `bool` or a struct of them. For other values it panics.
 An index past the end panics. `Push` is amortized constant time. `Insert` and `Remove` move the
 values after the position, while `SwapRemove` puts the last value in the free place.
 
+A list, a fixed array or a slice of numbers or texts also has `values.Sort()`, without a function that
+compares. `values.Contains(value)` tells whether an element equals the value. `values.First()` and
+`values.Last()` give an `Option` with a copy of the element, empty when there is none.
+
 `Sort` works on every slice, a fixed array included. Values that compare equal keep their order. It
 takes O(n log n) comparisons and a spare block as large as the values.
 

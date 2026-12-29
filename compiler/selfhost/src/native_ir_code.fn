@@ -354,8 +354,15 @@ fn irCallCode(
     if plan.external {
         discard extra.add(irReadWord(&b, place, .U64))
         discard extra.add(irValue {})
-        return irDirectCall(
-            &b, &machine, &program, entry, &values, &extra, &type, sink, span)
+        var native = irParameterTypes(&plan)
+        var edits = irNativeTexts(&b, &native, &values, false)
+        const answer = irDirectCall(
+            &b, &machine, &program, entry, &values, &extra, &type, sink, span) else {
+            return .None
+        }
+        const kept = if edits.len() == 0 { answer } else { b.hold(answer) }
+        irTakeTexts(&b, &edits, &type, sink)
+        return .Some(kept)
     }
     const slot = match place {
         Memory(address): address

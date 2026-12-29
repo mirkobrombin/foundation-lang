@@ -187,6 +187,7 @@ fn llvmEmitClosureExpression(
 fn llvmEmitFunctionValueCall(
     &program firProgram,
     &builder text.Builder,
+    &module llvmModuleEmission,
     &function firFunction,
     &state llvmFunctionEmission,
     &call firCallExpression,
@@ -200,6 +201,9 @@ fn llvmEmitFunctionValueCall(
     var plan = firCallablePlan($callableType)
     if plan.borrowed {
         callable = llvmLoad(&program, &builder, &state, &plan.signature, callable)
+    }
+    if plan.external {
+        llvmNativeArguments(&program, &builder, &module, &state, &call, &types, &values, false)
     }
     var invocation = text.NewBuilder()
     const variadicValue = plan.variadic
@@ -246,12 +250,19 @@ fn llvmEmitFunctionValueCall(
     const callText = llvmFinish(&invocation)
     if valueType.kind == .Void || indirect {
         llvmInstruction(&builder, &state, callText)
+        if plan.external {
+            llvmNativeEdits(&builder, &module, &state, &call, &types, &values)
+        }
         if !indirect return llvmVoidValue()
+        llvmTurnText(&builder, &module, &state, resultAddress, "take")
         const loaded = llvmLoad(&program, &builder, &state, &valueType, resultAddress)
         return llvmEmitted(loaded, copySemanticType(&valueType), false, false)
     }
     const result = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, result + " = " + callText)
+    if plan.external {
+        llvmNativeEdits(&builder, &module, &state, &call, &types, &values)
+    }
     llvmEmitted(result, copySemanticType(&valueType), false, false)
 }
 

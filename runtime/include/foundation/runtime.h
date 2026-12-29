@@ -129,6 +129,18 @@ fdn_string foundation_runtime_format_u8(uint8_t value);
 fdn_string foundation_runtime_format_u16(uint16_t value);
 fdn_string foundation_runtime_format_u32(uint32_t value);
 fdn_string foundation_runtime_format_u64(uint64_t value);
+/* The same texts, written straight into the value that keeps them. */
+fdn_text foundation_text_bool(bool value);
+fdn_text foundation_text_i8(int8_t value);
+fdn_text foundation_text_i16(int16_t value);
+fdn_text foundation_text_i32(int32_t value);
+fdn_text foundation_text_i64(int64_t value);
+fdn_text foundation_text_isize(intptr_t value);
+fdn_text foundation_text_u8(uint8_t value);
+fdn_text foundation_text_u16(uint16_t value);
+fdn_text foundation_text_u32(uint32_t value);
+fdn_text foundation_text_u64(uint64_t value);
+fdn_text foundation_text_usize(size_t value);
 fdn_string foundation_runtime_format_usize(size_t value);
 fdn_string foundation_runtime_format_u64_base(uint64_t value, uint32_t base);
 fdn_string foundation_runtime_format_f32(float value);

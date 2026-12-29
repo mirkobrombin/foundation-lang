@@ -459,8 +459,7 @@ fn cEmitMeasure(
         Fixed(count): "((size_t)" + format.U64(count) + ")"
         Slice: operand.value + ".fdn_length"
         Text(loan): {
-            const member = if loan { "->" } else { "." }
-            operand.value + member + "length"
+            "fdn_text_length(" + if loan { "" } else { "&" } + operand.value + ")"
         }
     }
     const temporary = cNextTemporary(&state)
@@ -1029,8 +1028,8 @@ fn cEmitExpressionValue(
         StringValue(string): {
             const temporary = cNextTemporary(&state)
             const data = cStringStorage(&builder, temporary, string.value, depth)
-            cWrite(&builder, cIndent(depth) + "fdn_string " + temporary +
-                " = fdn_string_static(" + data + ", " +
+            cWrite(&builder, cIndent(depth) + "fdn_text " + temporary +
+                " = fdn_text_static(" + data + ", " +
                 format.U64(text.ByteLen(string.value)) + ");\n")
             cEmitted($temporary, false)
         }

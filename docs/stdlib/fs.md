@@ -7,6 +7,9 @@ runtime converts them to the native representation and never exposes native path
 fn Size(path String) Result<u64, Error>
 fn IsDirectory(path String) Result<bool, Error>
 fn Modified(path String) Result<u64, Error>
+fn ReadTextSync(path String, limit u64) Result<String, HostError>
+fn ReadBytesSync(path String, limit u64) Result<own bytes.Bytes, HostError>
+fn ReadArraySync(path String, limit u64) Result<array.Array<u8>, HostError>
 fn OpenLines(path String) Result<own LineReader, Error>
 fn OpenDir(path String) Result<own DirReader, Error>
 fn ReadLink(path String) Result<String, HostError>
@@ -56,6 +59,10 @@ executor. It validates UTF-8 and caps input at 16 MiB. `ReadTextLimited` uses a 
 byte cap and returns `TooLarge` before the file can grow the result beyond that cap. Regular files
 use the bounded blocking executor because portable readiness APIs do not make their reads
 non-blocking. Socket and watcher packages use callback reactor adapters instead.
+
+`ReadTextSync`, `ReadBytesSync` and `ReadArraySync` read a whole file on the calling thread and fail
+when it has more bytes than the limit. The first one also checks that the file is UTF-8, and the last
+one gives a list of bytes.
 
 `WatchNext` waits for one observed change at the supplied path through the callback reactor.
 It returns an `Event` with `Created`, `Modified`, or `Removed` and the observed path. The interval

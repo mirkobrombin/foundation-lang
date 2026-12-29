@@ -231,7 +231,7 @@ fn irEntryUnit(id u64, arguments bool, &tests wordTable, teardown bool) irUnit {
         discard asked.add(irPartParameter(&b))
         discard asked.add(irPartParameter(&b))
         discard asked.add(irAddress(&b, count))
-        discard words.add(b.hold(irRuntimeCall(&b, "fdn_program_arguments", &asked, true)))
+        discard words.add(b.hold(irRuntimeCall(&b, "fdn_text_arguments", &asked, true)))
         discard words.add(irLoad(&b, count, .U64))
     }
     const total = words.len()
@@ -325,6 +325,8 @@ fn irExportUnit(
     const sink = irResultSink(&b, &machine, &program, carrier, pointer, &slot) else {
         return .None
     }
+    var types = irFunctionTypes(&function)
+    var edits = irForeignTexts(&b, &types, &values)
     const entry = irCall { function = id leaf = !silent }
     var extra = irValues {}
     const answer = irDirectCall(&b, &machine, &program, entry, &values, &extra, &type, sink,
@@ -335,6 +337,8 @@ fn irExportUnit(
     }
     if !b.open return .Some(replace b.unit with irUnit {})
     const kept = b.hold(answer)
+    irTurnTexts(&b, &edits, "fdn_abi_text_give")
+    if type.kind == .StringValue { irTurnText(&b, slot, "fdn_abi_text_give") }
     if !silent { irLeaveExport(&b, frame) }
     if record && !pointed {
         const place = b.claim(32)

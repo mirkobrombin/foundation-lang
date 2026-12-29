@@ -639,10 +639,10 @@ fn irCallFunction(
             return irDirectCall(&b, &machine, &program, factory, &values, &extra, &type, sink, span)
         }
         Block: {
-            return irAwait(&b, &machine, &program, id, false, &values, &type, sink, span)
+            return irAwaitNative(&b, &machine, &program, id, false, &values, &type, sink, span)
         }
         React: {
-            return irAwait(&b, &machine, &program, id, true, &values, &type, sink, span)
+            return irAwaitNative(&b, &machine, &program, id, true, &values, &type, sink, span)
         }
     }
     match irVectorCall(&b, &machine, &program, id, &values, sink) {
@@ -718,6 +718,11 @@ fn irCallBody(
     const symbol = if boundary { irBoundaryName(&callee) } else { "" }
     const file = if boundary { text.Copy(callee.sourcePath) } else { "" }
     const position = callee.sourceSpan
+    const writes = callee.writesTexts
+    const reaches = entry.foreign && !writes
+    var types = if entry.foreign && !inlined { irFunctionTypes(&callee) } else {
+        newArena<semanticType>()
+    }
     program.functions.restore(id, $callee)
     if inlined return result
     if !known || (b.scope != 0 && body) return .None
@@ -726,8 +731,11 @@ fn irCallBody(
         irPromote(&b, &values, fixed)
         entry.variadic = true
     }
+    var edits = irNativeTexts(&b, &types, &values, writes)
     if !boundary {
-        return irDirectCall(&b, &machine, &program, entry, &values, &extra, &type, sink, span)
+        const answer = irDirectCall(
+            &b, &machine, &program, entry, &values, &extra, &type, sink, span)
+        return irFinishNative(&b, reaches, answer, &edits, &type, sink)
     }
     if b.unit.library {
         const frame = irEnterBoundary(&b, symbol, file, position, span) else { return .None }
@@ -738,7 +746,7 @@ fn irCallBody(
             discard words.add(irAddress(&b, frame))
             discard irRuntimeCall(&b, "fdn_frame_leave", &words, false)
         }
-        return returned
+        return irFinishNative(&b, reaches, returned, &edits, &type, sink)
     }
     const outer = b.scope
     const caller = b.site(span, "")
@@ -752,7 +760,43 @@ fn irCallBody(
     const returned = irDirectCall(
         &b, &machine, &program, entry, &values, &extra, &type, sink, position)
     b.scope = outer
-    returned
+    irFinishNative(&b, reaches, returned, &edits, &type, sink)
+}
+
+/// End a call of C, whose Strings belong to Foundation again.
+fn irFinishNative(
+    &b irBuilder,
+    reaches bool,
+    returned Option<irValue>,
+    &edits arena<irMemory>,
+    &type semanticType,
+    sink irSink
+) Option<irValue> {
+    if !reaches return returned
+    const answer = returned else { return .None }
+    const kept = if edits.len() == 0 || !b.open { answer } else { b.hold(answer) }
+    irTakeTexts(&b, &edits, &type, sink)
+    .Some(kept)
+}
+
+fn irAwaitNative(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    reacts bool,
+    &values arena<irPassed>,
+    &type semanticType,
+    sink irSink,
+    span sourceSpan
+) Option<irValue> {
+    const selected = program.functions.take(id) else { return .None }
+    var callee = selected
+    var types = irFunctionTypes(&callee)
+    program.functions.restore(id, $callee)
+    var edits = irNativeTexts(&b, &types, &values, false)
+    const answer = irAwait(&b, &machine, &program, id, reacts, &values, &type, sink, span)
+    irFinishNative(&b, true, answer, &edits, &type, sink)
 }
 
 /// Write the body of the function being compiled in place of a call to itself.

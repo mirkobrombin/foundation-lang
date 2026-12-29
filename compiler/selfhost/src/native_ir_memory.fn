@@ -228,8 +228,9 @@ fn irQueue(&b irBuilder, call irCall, &words irValues, span Option<sourceSpan>) 
 
 /// The functions of the runtime that use the addresses they get until they return, and no longer.
 fn irOnlyBorrows(symbol String) bool {
-    symbol == "fdn_abi_println" || symbol == "fdn_abi_panic" || symbol == "fdn_panic_cstr" ||
-        symbol == "fdn_abi_string_concat" || symbol == "fdn_abi_sum_i64" ||
+    symbol == "fdn_text_println" || symbol == "fdn_text_panic" || symbol == "fdn_panic_cstr" ||
+        symbol == "fdn_abi_text_concat" || symbol == "fdn_abi_text_take" ||
+        symbol == "fdn_abi_text_give" || symbol == "fdn_abi_sum_i64" ||
         symbol == "fdn_abi_sum_u64" || symbol == "memcmp" || symbol == "memcpy" ||
         symbol == "memset"
 }
@@ -524,8 +525,15 @@ fn irDropOne(
         }
         StringValue: {
             const done = b.reserve(weight, false)
-            const owned = irLoad(&b, irShifted(address, 16), .U8)
-            irWhenSet(&b, owned, false, done)
+            const marks = irTextMarks(&b, address)
+            const then = b.reserve(weight / 2, false)
+            irBranch(&b, irComparison {
+                condition = 0x84
+                wide = true
+                left = marks
+                right = irValue { literal = 1 }
+            }, then, done)
+            b.begin(then)
             const block = irLoad(&b, address, .U64)
             irReleaseBlock(&b, block, 0, 0)
             b.jump(done)

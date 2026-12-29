@@ -471,6 +471,19 @@ static size_t fdn_json_doc_encode_utf8(char *target, uint32_t codepoint) {
     return width;
 }
 
+/* Write a text whose escapes are resolved. */
+static void fdn_json_doc_decode(struct fdn_json_doc_scan *text, char *decoded, size_t length) {
+    size_t written = 0;
+    while (text->position < text->length) {
+        char bytes[4];
+        const size_t width = fdn_json_doc_encode_utf8(bytes, fdn_json_doc_key_codepoint(text));
+        if (width > length - written) fdn_panic_cstr("invalid JSON document token");
+        memcpy(decoded + written, bytes, width);
+        written += width;
+    }
+    if (written != length) fdn_panic_cstr("invalid JSON document token");
+}
+
 static fdn_string fdn_json_doc_copy_token(const struct fdn_json_doc_scan *document, struct fdn_json_doc_token token) {
     const enum fdn_json_doc_kind kind = token.kind_and_value >> fdn_json_doc_value_bits;
     const size_t length = kind == fdn_json_doc_tag_number ? token.extent : token.kind_and_value & fdn_json_doc_value_mask;
@@ -480,16 +493,19 @@ static fdn_string fdn_json_doc_copy_token(const struct fdn_json_doc_scan *docume
         return foundation_runtime_string_copy(&source);
     }
     char *decoded = fdn_alloc(length);
-    size_t written = 0;
-    while (text.position < text.length) {
-        char bytes[4];
-        const size_t width = fdn_json_doc_encode_utf8(bytes, fdn_json_doc_key_codepoint(&text));
-        if (width > length - written) fdn_panic_cstr("invalid JSON document token");
-        memcpy(decoded + written, bytes, width);
-        written += width;
-    }
-    if (written != length) fdn_panic_cstr("invalid JSON document token");
+    fdn_json_doc_decode(&text, decoded, length);
     return (fdn_string){decoded, length, 1};
+}
+
+static fdn_text fdn_json_doc_token_text(const struct fdn_json_doc_scan *document, struct fdn_json_doc_token token) {
+    const enum fdn_json_doc_kind kind = token.kind_and_value >> fdn_json_doc_value_bits;
+    const size_t length = kind == fdn_json_doc_tag_number ? token.extent : token.kind_and_value & fdn_json_doc_value_mask;
+    struct fdn_json_doc_scan text = fdn_json_doc_key_text(document, token);
+    if (text.length == length) return fdn_text_copy(text.input, length);
+    char *bytes;
+    fdn_text result = fdn_text_open(&bytes, length);
+    fdn_json_doc_decode(&text, bytes == NULL ? (char *)&result : bytes, length);
+    return result;
 }
 
 
@@ -532,6 +548,18 @@ bool foundation_runtime_json_document_text(uint64_t handle, uint64_t index, fdn_
     if (kind != fdn_json_doc_tag_number && kind != fdn_json_doc_tag_text && kind != fdn_json_doc_tag_key) return false;
     const fdn_string copy = fdn_json_doc_copy_token(&view->tape, token);
     fdn_string_drop(output);
+    *output = copy;
+    return true;
+}
+
+bool foundation_text_json(uint64_t handle, uint64_t index, fdn_text *output) {
+    const struct fdn_json_doc_owned *view = (const struct fdn_json_doc_owned *)(uintptr_t)handle;
+    if (view == NULL || output == NULL || index >= view->tape.used) return false;
+    const struct fdn_json_doc_token token = view->tape.tokens[index];
+    const enum fdn_json_doc_kind kind = token.kind_and_value >> fdn_json_doc_value_bits;
+    if (kind != fdn_json_doc_tag_number && kind != fdn_json_doc_tag_text && kind != fdn_json_doc_tag_key) return false;
+    const fdn_text copy = fdn_json_doc_token_text(&view->tape, token);
+    fdn_text_drop(output);
     *output = copy;
     return true;
 }

@@ -649,6 +649,17 @@ fn llvmEmitCallbackSuspension(
     llvmBlock(&builder, &state, pendingBlock)
     llvmEmitPendingTaskReturn(&builder, &module, &state)
     llvmBlock(&builder, &state, readyBlock)
+    var index u64 = 0
+    while index < storages.len() {
+        const storage = cU64At(&storages, index)
+        var type = llvmLocalTypeAt(&function, storage)
+        if cStringEdit(&type) {
+            const address = llvmLocal(&state, storage)
+            const place = llvmLoad(&program, &builder, &state, &type, address)
+            llvmTurnText(&builder, &module, &state, place, "take")
+        }
+        index += 1
+    }
     match resultLocal {
         None: {}
         Some(local): llvmMoveTaskLocal(&builder, &program,
@@ -1737,6 +1748,7 @@ fn llvmEmitBlockingWork(
     llvmEmitTaskLocation(&program, &builder, &module, &state, span)
     const symbol = llvmCallTargetSymbol(program.main, blocking.function, &target)
     const indirect = llvmUsesExternalResultPointer(&target)
+    var edits = newArena<String>()
     var invocation = "call " + if indirect { "void" } else {
         llvmTypeName(&program, &target.returnType)
     } + " @" + symbol + "("
@@ -1761,7 +1773,11 @@ fn llvmEmitBlockingWork(
         const storageAddress = llvmLocal(&state, storage)
         const value = llvmLoad(&program, &builder, &state, &valueType,
             storageAddress)
-        invocation = invocation + llvmTypeName(&program, &valueType) + " " + value
+        const native = if target.hasBody { "" + value } else {
+            llvmNativeArgument(&program, &builder, &module, &state, &valueType, value)
+        }
+        if !target.hasBody && cStringEdit(&valueType) { discard edits.add("" + value) }
+        invocation = invocation + llvmTypeName(&program, &valueType) + " " + native
         wrote = true
         parameter += 1
     }
@@ -1778,6 +1794,20 @@ fn llvmEmitBlockingWork(
         const storageAddress = llvmLocal(&state, storage)
         llvmStore(&program, &builder, &state, &target.returnType,
             result, storageAddress)
+    }
+    var changed u64 = 0
+    while changed < edits.len() {
+        llvmTurnText(&builder, &module, &state, cStringAt(&edits, changed), "take")
+        changed += 1
+    }
+    match blocking.resultStorage {
+        None: {}
+        Some(storage): {
+            if indirect {
+                const address = llvmLocal(&state, storage)
+                llvmTurnText(&builder, &module, &state, address, "take")
+            }
+        }
     }
     match blocking.resultStorage {
         None: {}
@@ -1824,6 +1854,7 @@ fn llvmEmitCallbackWork(
     llvmEmitFrameEnter(&builder, &module, &program, &function, &state, sourcePath)
     llvmEmitTaskLocation(&program, &builder, &module, &state, span)
     var invocation = "call void @" + symbol + "("
+    var room u64 = 0
     var parameter u64 = 0
     while parameter < callback.argumentStorages.len() {
         if parameter != 0 { invocation = invocation + ", " }
@@ -1832,7 +1863,14 @@ fn llvmEmitCallbackWork(
         const storageAddress = llvmLocal(&state, storage)
         const value = llvmLoad(&program, &builder, &state, &valueType,
             storageAddress)
-        invocation = invocation + llvmTypeName(&program, &valueType) + " " + value
+        const native = if firStringView(&valueType) {
+            const place = llvmLocal(&state, cU64At(&callback.rooms, room))
+            room += 1
+            llvmLendText(&program, &builder, &state, value, place)
+        } else {
+            llvmNativeArgument(&program, &builder, &module, &state, &valueType, value)
+        }
+        invocation = invocation + llvmTypeName(&program, &valueType) + " " + native
         parameter += 1
     }
     if callback.argumentStorages.len() != 0 {

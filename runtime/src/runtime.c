@@ -418,6 +418,8 @@ int32_t foundation_runtime_io_read_stdin_text(uint64_t limit, fdn_string *result
 
 void fdn_abi_println(const fdn_string *value) { fdn_println(*value); }
 
+void fdn_text_println(const fdn_text *value) { fdn_println(fdn_text_lend(value)); }
+
 int32_t fdn_bytes_adopt(uint8_t *data, size_t length, size_t capacity,
                         uint64_t *result) {
     fdn_bytes *value;
@@ -1018,6 +1020,10 @@ fdn_string foundation_runtime_format_bool(bool value) {
         &(fdn_string){text, value ? (size_t)4 : (size_t)5, 0});
 }
 
+fdn_text foundation_text_bool(bool value) {
+    return value ? fdn_text_copy("true", 4) : fdn_text_copy("false", 5);
+}
+
 /* Write a number from its last digit, two digits for each division. */
 #if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) && \
     __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
@@ -1033,7 +1039,7 @@ static uint64_t fdn_decimal_digits(uint64_t value) {
 
 /* Every group of eight digits is written with one store. A processor that reads the text right
    after waits when a read spans several stores. */
-static fdn_string fdn_format_integer(uint64_t value, bool negative) {
+static size_t fdn_write_integer(char *data, uint64_t value, bool negative) {
     const uint64_t zeros = UINT64_C(0x3030303030303030);
     const uint64_t group = UINT64_C(100000000);
     uint64_t rest[2];
@@ -1047,7 +1053,6 @@ static fdn_string fdn_format_integer(uint64_t value, bool negative) {
     const unsigned leading = (unsigned)__builtin_ctzll(digits | UINT64_C(1) << 56U) / 8U;
     uint64_t word = (digits | zeros) >> (8U * leading);
     size_t length = 8U - leading;
-    char *data = fdn_alloc(groups == 0 && !(negative && length == 8U) ? 8U : 24U);
     char last = 0;
     if (negative) {
         last = (char)(word >> 56U);
@@ -1061,7 +1066,27 @@ static fdn_string fdn_format_integer(uint64_t value, bool negative) {
         memcpy(data + length, &word, sizeof(word));
         length += 8U;
     }
+    return length;
+}
+
+static fdn_string fdn_format_integer(uint64_t value, bool negative) {
+    char *data = fdn_alloc(value < (negative ? UINT64_C(10000000) : UINT64_C(100000000)) ? 8U : 24U);
+    const size_t length = fdn_write_integer(data, value, negative);
     return (fdn_string){data, length, 1};
+}
+
+static fdn_text fdn_text_integer(uint64_t value, bool negative) {
+#if UINTPTR_MAX > 0xffffffffU
+    /* The longest number has 20 bytes, and the last byte of the value holds the length. */
+    fdn_text result = {NULL, 0, 0};
+    const size_t length = fdn_write_integer((char *)&result, value, negative);
+    result.state |= FDN_TEXT_MARK | (length << FDN_TEXT_SHIFT);
+    return result;
+#else
+    char bytes[24];
+    const size_t length = fdn_write_integer(bytes, value, negative);
+    return fdn_text_copy(bytes, length);
+#endif
 }
 #else
 static fdn_string fdn_format_integer(uint64_t value, bool negative) {
@@ -1089,17 +1114,28 @@ static fdn_string fdn_format_integer(uint64_t value, bool negative) {
     return foundation_runtime_string_copy(
         &(fdn_string){buffer + start, sizeof(buffer) - start, 0});
 }
+
+static fdn_text fdn_text_integer(uint64_t value, bool negative) {
+    return fdn_text_take(fdn_format_integer(value, negative));
+}
 #endif
 
 #define FDN_DEFINE_SIGNED_FORMAT(TYPE, NAME)                                              \
     fdn_string foundation_runtime_format_##NAME(TYPE value) {                            \
         const uint64_t bits = (uint64_t)(int64_t)value;                                  \
         return fdn_format_integer(value < 0 ? UINT64_C(0) - bits : bits, value < 0);      \
+    }                                                                                    \
+    fdn_text foundation_text_##NAME(TYPE value) {                                        \
+        const uint64_t bits = (uint64_t)(int64_t)value;                                  \
+        return fdn_text_integer(value < 0 ? UINT64_C(0) - bits : bits, value < 0);        \
     }
 
 #define FDN_DEFINE_UNSIGNED_FORMAT(TYPE, NAME)                                            \
     fdn_string foundation_runtime_format_##NAME(TYPE value) {                            \
         return fdn_format_integer((uint64_t)value, false);                                \
+    }                                                                                    \
+    fdn_text foundation_text_##NAME(TYPE value) {                                        \
+        return fdn_text_integer((uint64_t)value, false);                                  \
     }
 
 FDN_DEFINE_SIGNED_FORMAT(int8_t, i8)

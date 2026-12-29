@@ -1689,9 +1689,8 @@ static int32_t fdn_net_read_publish(fdn_net_request *request, size_t length,
     } else if (text_length == 0) {
         *request->value.read.text_result = fdn_string_static("", 0);
     } else {
-        request->value.read.text_result->data = data;
-        request->value.read.text_result->length = text_length;
-        request->value.read.text_result->owned = 1;
+        /* The task may end before it takes the text, so every byte of the string is written. */
+        *(fdn_text *)(void *)request->value.read.text_result = (fdn_text){data, text_length, 1};
     }
     return FDN_NET_OK;
 }

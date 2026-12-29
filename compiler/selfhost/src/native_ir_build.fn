@@ -233,10 +233,9 @@ fn irCopyValue(
     const place = irLocateAs(&b, &machine, &program, &function, id, &type) else { return false }
     match place {
         Memory(address): {
-            if lent { irCopyBytes(&b, address, target, 16) } else {
+            if lent { irLendText(&b, address, target) } else {
                 irCopyWhole(&b, address, target, storage)
             }
-            if lent { irStore(&b, irShifted(target, 16), 8, irValue {}) }
             true
         }
         Register(first): { discard first false }
@@ -535,8 +534,7 @@ fn irTextOperand(
         if last return .Some(address)
         // A later operand could replace the text, but not what this copy names.
         const slot = b.claim(24)
-        irCopyBytes(&b, address, slot, 16)
-        irStore(&b, irShifted(slot, 16), 8, irValue {})
+        irLendText(&b, address, slot)
         return .Some(slot)
     }
     irOwedValue(&b, &machine, &program, &function, id)
@@ -553,7 +551,7 @@ fn irJoinTexts(
     discard words.add(irAddress(&b, place))
     discard words.add(irAddress(&b, left))
     discard words.add(irAddress(&b, right))
-    match irTracedCall(&b, "fdn_abi_string_concat", &words, false, span) {
+    match irTracedCall(&b, "fdn_abi_text_concat", &words, false, span) {
         Some(found): { discard found true }
         None: false
     }
@@ -919,8 +917,8 @@ fn irTextTest(
     const same = b.reserve(b.weight / 2, false)
     const other = b.reserve(b.weight / 2, false)
     const alike = b.reserve(b.weight / 2, false)
-    const size = irLoad(&b, irShifted(left, 8), .U64)
-    const length = irLoad(&b, irShifted(right, 8), .U64)
+    const size = irTextLength(&b, left)
+    const length = irTextLength(&b, right)
     irBranch(&b, irComparison {
         condition = 0x84
         wide = true
@@ -928,8 +926,8 @@ fn irTextTest(
         right = length
     }, alike, other)
     b.begin(alike)
-    const first = irLoad(&b, left, .U64)
-    const second = irLoad(&b, right, .U64)
+    const first = irTextData(&b, left)
+    const second = irTextData(&b, right)
     irCompareBytes(&b, first, second, size, same, other)
     irSettleBranches(&b, &machine, mark, middle, equal, same, other, yes, no)
 }
@@ -992,7 +990,7 @@ fn irTextBits(value String, from u64, width u64) u64 {
 fn irMatchText(&b irBuilder, place irMemory, value String, same u64, other u64) void {
     const size = text.ByteLen(value)
     const alike = b.reserve(b.weight / 2, false)
-    const length = irLoad(&b, irShifted(place, 8), .U64)
+    const length = irTextLength(&b, place)
     irBranch(&b, irComparison {
         condition = 0x84
         wide = true
@@ -1002,7 +1000,7 @@ fn irMatchText(&b irBuilder, place irMemory, value String, same u64, other u64) 
     if size == 0 return
     b.begin(alike)
     if !b.open return
-    const address = irLoad(&b, place, .U64)
+    const address = b.hold(irTextData(&b, place))
     if size > 32 {
         const known = irTextAddress(&b, value)
         irCompareBytes(&b, address, known, irValue { literal = size }, same, other)

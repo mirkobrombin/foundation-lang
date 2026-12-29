@@ -224,7 +224,7 @@ fn cTypeName(&value semanticType) String {
         F32: "float"
         F64: "double"
         Bool: "bool"
-        StringValue: "fdn_string"
+        StringValue: "fdn_text"
         Raw: cPointerType(&value, false)
         RawConst: cPointerType(&value, true)
         Array: "fdn_" + cTypeTag(&value)
@@ -242,6 +242,70 @@ fn cTypeName(&value semanticType) String {
         Sender: "fdn_channel *"
         Receiver: "fdn_channel *"
         Invalid: "void"
+    }
+}
+
+/// The type of a value on the side of C, where a String is an fdn_string.
+fn cNativeTypeName(&value semanticType) String {
+    if value.kind == .StringValue return "fdn_string"
+    if firStringView(&value) return "const fdn_string *"
+    if cStringEdit(&value) return "fdn_string *"
+    cTypeName(&value)
+}
+
+/// The type of a value in the declaration of an import, which may write Strings of Foundation.
+fn cImportTypeName(writesTexts bool, &value semanticType) String {
+    if writesTexts && !firStringView(&value) return cTypeName(&value)
+    cNativeTypeName(&value)
+}
+
+fn cImportArgument(writesTexts bool, &type semanticType, value String) String {
+    if writesTexts && !firStringView(&type) return "" + value
+    cNativeArgument(&type, value)
+}
+
+/// Whether a value is a String that the callee may change.
+fn cStringEdit(&type semanticType) bool {
+    if type.kind != .Edit || type.arguments.len() != 1 return false
+    const target = semanticTypeArgument(&type, 0)
+    target.kind == .StringValue
+}
+
+/// An argument of Foundation as C takes it. The room of a text that C reads lasts as long as
+/// the block around the call.
+fn cNativeArgument(&type semanticType, value String) String {
+    if firStringView(&type) return "fdn_text_view(&(fdn_string){0}, " + value + ")"
+    if cStringEdit(&type) return "fdn_text_open_edit(" + value + ")"
+    "" + value
+}
+
+/// Make a String that C could change one of Foundation again.
+fn cNativeReturn(&builder text.Builder, &type semanticType, value String, depth u64) void {
+    if cStringEdit(&type) {
+        cWrite(&builder, cIndent(depth) + "fdn_abi_text_take(" + value + ");\n")
+    }
+}
+
+/// An argument of C as Foundation takes it.
+fn cForeignArgument(&type semanticType, value String) String {
+    if firStringView(&type) {
+        return "&(fdn_text){(" + value + ")->data, (" + value + ")->length, 0}"
+    }
+    if cStringEdit(&type) return "(fdn_text *)(void *)" + value
+    "" + value
+}
+
+/// Take a String that C lends before Foundation changes it, or give it back afterwards.
+fn cForeignEdit(
+    &builder text.Builder,
+    &type semanticType,
+    value String,
+    operation String,
+    depth u64
+) void {
+    if cStringEdit(&type) {
+        cWrite(&builder, cIndent(depth) + "fdn_abi_text_" + operation +
+            "((fdn_text *)(void *)" + value + ");\n")
     }
 }
 

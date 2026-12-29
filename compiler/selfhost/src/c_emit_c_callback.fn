@@ -18,7 +18,9 @@ fn cEmitCallbackThunk(
     const returnsVoid = result.kind == .Void
     const resultName = cTypeName(&result)
     const name = cCallbackThunkName(&nativeType, dataParameter, once)
-    cWrite(&builder, "static " + resultName + " " + name + "(")
+    cWrite(&builder, "static " + cNativeTypeName(&result) + " " + name + "(")
+    var opening = text.NewBuilder()
+    var closing = text.NewBuilder()
     var parameters = "void *"
     var arguments = "fdn_box->environment"
     var index u64 = 1
@@ -27,10 +29,12 @@ fn cEmitCallbackThunk(
         var parameter = semanticTypeArgument(&nativeType, index)
         const typeName = cTypeName(&parameter)
         const argument = "fdn_arg_" + format.U64(index)
-        cWrite(&builder, typeName + " " + argument)
+        cWrite(&builder, cNativeTypeName(&parameter) + " " + argument)
         if index != dataParameter + 1 {
             parameters += ", " + typeName
-            arguments += ", " + argument
+            arguments += ", " + cForeignArgument(&parameter, argument)
+            cForeignEdit(&opening, &parameter, argument, "take", 1)
+            cForeignEdit(&closing, &parameter, argument, "give", 1)
         }
         index += 1
     }
@@ -39,17 +43,23 @@ fn cEmitCallbackThunk(
     cWrite(&builder, "    fdn_frame fdn_boundary;\n")
     cWrite(&builder,
         "    fdn_frame_push_native(&fdn_boundary, \"cCallback\", \"<native>\", 0, 0);\n")
+    cWrite(&builder, cFinish(&opening))
     const call = "((" + resultName + " (*)(" + parameters + "))fdn_box->invoke)(" + arguments + ")"
     if returnsVoid {
         cWrite(&builder, "    " + call + ";\n")
     } else {
         cWrite(&builder, "    " + resultName + " fdn_result = " + call + ";\n")
     }
+    cWrite(&builder, cFinish(&closing))
     if once {
         cWrite(&builder, "    foundation_runtime_callback_box_destroy(fdn_box);\n")
     }
     cWrite(&builder, "    fdn_frame_pop(&fdn_boundary);\n")
-    if !returnsVoid { cWrite(&builder, "    return fdn_result;\n") }
+    if !returnsVoid {
+        cWrite(&builder, if result.kind == .StringValue {
+            "    return fdn_text_give(fdn_result);\n"
+        } else { "    return fdn_result;\n" })
+    }
     cWrite(&builder, "}\n\n")
 }
 

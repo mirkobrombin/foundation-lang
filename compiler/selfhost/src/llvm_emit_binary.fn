@@ -42,9 +42,9 @@ fn llvmEmitArithmetic(
         const resultAddress = llvmNextTemporary(&state)
         llvmStackSlot(&state, resultAddress, "%fdn.string")
         llvmRequireExternal(
-            &module, "fdn_abi_string_concat",
-            "void @fdn_abi_string_concat(ptr, ptr, ptr)")
-        llvmInstruction(&builder, &state, "call void @fdn_abi_string_concat(ptr " +
+            &module, "fdn_abi_text_concat",
+            "void @fdn_abi_text_concat(ptr, ptr, ptr)")
+        llvmInstruction(&builder, &state, "call void @fdn_abi_text_concat(ptr " +
             resultAddress + ", ptr " + leftAddress + ", ptr " +
             rightAddress + ")")
         return llvmLoad(&program, &builder, &state, &type, resultAddress)
@@ -132,11 +132,11 @@ fn llvmEmitComparison(
         const leftAddress = llvmEnsureAddress(&program, &builder, &state, &leftValue)
         const rightAddress = llvmEnsureAddress(&program, &builder, &state, &rightValue)
         llvmRequireExternal(
-            &module, "fdn_abi_string_equal",
-            "i32 @fdn_abi_string_equal(ptr, ptr)")
+            &module, "fdn_text_equal",
+            "i32 @fdn_text_equal(ptr, ptr)")
         const compared = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, compared +
-            " = call i32 @fdn_abi_string_equal(ptr " + leftAddress +
+            " = call i32 @fdn_text_equal(ptr " + leftAddress +
             ", ptr " + rightAddress + ")")
         const result = llvmNextTemporary(&state)
         const predicate = match operation {

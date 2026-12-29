@@ -153,7 +153,7 @@ fn cEmitAllFunctionPrototypes(
                         cWrite(&builder, ";\n")
                     } else {
                         // Keep function-like header macros out of the declaration.
-                        cWrite(&builder, cTypeName(&function.returnType) + " (" +
+                        cWrite(&builder, cImportTypeName(function.writesTexts, &function.returnType) + " (" +
                             symbol + ")(")
                         cEmitCParameters(&builder, &function, false)
                         cWrite(&builder, ");\n")
@@ -203,7 +203,7 @@ fn cEmitCParameters(
         }
         const local = cU64At(&function.parameters, index)
         var localType = cLocalTypeAt(&function, local)
-        cWrite(&builder, cTypeName(&localType))
+        cWrite(&builder, cImportTypeName(function.writesTexts, &localType))
         if includeNames {
             cWrite(&builder, " fdn_arg_" + format.U64(index))
         }
@@ -224,12 +224,36 @@ fn cEmitCallArguments(
         if index != 0 {
             cWrite(&builder, ", ")
         }
-        if abiNames {
-            cWrite(&builder, "fdn_arg_" + format.U64(index))
+        const local = cU64At(&function.parameters, index)
+        var type = cLocalTypeAt(&function, local)
+        cWrite(&builder, if abiNames {
+            cForeignArgument(&type, "fdn_arg_" + format.U64(index))
         } else {
-            const local = cU64At(&function.parameters, index)
-            cWrite(&builder, cLocalName(&function, local))
-        }
+            cImportArgument(function.writesTexts, &type, cLocalName(&function, local))
+        })
+        index += 1
+    }
+}
+
+/// Take over the Strings that a C function could change.
+fn cEmitImportedEdits(&builder text.Builder, &function firFunction) void {
+    if function.writesTexts return
+    var index u64 = 0
+    while index < function.parameters.len() {
+        const local = cU64At(&function.parameters, index)
+        var type = cLocalTypeAt(&function, local)
+        cNativeReturn(&builder, &type, cLocalName(&function, local), 1)
+        index += 1
+    }
+}
+
+/// Turn the Strings that C lets an exported function change.
+fn cEmitExportedEdits(&builder text.Builder, &function firFunction, operation String) void {
+    var index u64 = 0
+    while index < function.parameters.len() {
+        const local = cU64At(&function.parameters, index)
+        var type = cLocalTypeAt(&function, local)
+        cForeignEdit(&builder, &type, "fdn_arg_" + format.U64(index), operation, 1)
         index += 1
     }
 }
@@ -261,18 +285,23 @@ fn cEmitImportedFunction(
         cWrite(&builder, "    " + symbol + "(")
         cEmitCallArguments(&builder, &function, false)
         cWrite(&builder, ");\n    fdn_frame_pop(&fdn_frame_current);\n")
+        cEmitImportedEdits(&builder, &function)
         cWrite(&builder, "    return;\n}\n")
     } else {
         const header = hosted && cStringHeaderImport(&function, symbol)
         const cast = "(const uint8_t *)" if header && symbol == "strerror" else ""
-        cWrite(&builder, "    " + cTypeName(&function.returnType) +
+        const string = function.returnType.kind == .StringValue && !function.writesTexts
+        cWrite(&builder, "    " + cImportTypeName(function.writesTexts, &function.returnType) +
             " fdn_result = " + cast + symbol + "(")
         if header && symbol == "strlen" {
             cWrite(&builder, "(const char *)")
         }
         cEmitCallArguments(&builder, &function, false)
         cWrite(&builder, ");\n    fdn_frame_pop(&fdn_frame_current);\n")
-        cWrite(&builder, "    return fdn_result;\n}\n")
+        cEmitImportedEdits(&builder, &function)
+        cWrite(&builder, if string { "    return fdn_text_take(fdn_result);\n}\n" } else {
+            "    return fdn_result;\n}\n"
+        })
     }
 }
 
@@ -289,7 +318,7 @@ fn cEmitExportedWrapper(
         None: panic("exported function has no C symbol")
         Some(found): found
     }
-    cWrite(&builder, cTypeName(&function.returnType) + " " + symbol + "(")
+    cWrite(&builder, cNativeTypeName(&function.returnType) + " " + symbol + "(")
     cEmitCParameters(&builder, &function, true)
     cWrite(&builder, ") {\n    fdn_frame fdn_frame_current;\n")
     const traceSource = if function.sourcePath == "" {
@@ -302,19 +331,25 @@ fn cEmitExportedWrapper(
         format.U64(function.sourceSpan.line) + ", " +
         format.U64(function.sourceSpan.column) + ");\n")
     const target = cFunctionName(&program, id)
+    cEmitExportedEdits(&builder, &function, "take")
     if function.diverges || function.returnType.kind == .Void {
         cWrite(&builder, "    " + target + "(")
         cEmitCallArguments(&builder, &function, true)
         cWrite(&builder, ");\n")
         if !function.diverges {
+            cEmitExportedEdits(&builder, &function, "give")
             cWrite(&builder, "    fdn_frame_pop(&fdn_frame_current);\n    return;\n")
         }
     } else {
         cWrite(&builder, "    " + cTypeName(&function.returnType) + " fdn_result = " +
             target + "(")
         cEmitCallArguments(&builder, &function, true)
-        cWrite(&builder, ");\n    fdn_frame_pop(&fdn_frame_current);\n")
-        cWrite(&builder, "    return fdn_result;\n")
+        cWrite(&builder, ");\n")
+        cEmitExportedEdits(&builder, &function, "give")
+        cWrite(&builder, "    fdn_frame_pop(&fdn_frame_current);\n")
+        cWrite(&builder, if function.returnType.kind == .StringValue {
+            "    return fdn_text_give(fdn_result);\n"
+        } else { "    return fdn_result;\n" })
     }
     cWrite(&builder, "}\n")
 }
@@ -519,8 +554,8 @@ fn cEmitMainWrapper(
         const parameter = cU64At(&function.parameters, 0)
         var parameterType = cLocalTypeAt(&function, parameter)
         cWrite(&builder, "    size_t fdn_argument_count;\n")
-        cWrite(&builder, "    fdn_string *fdn_argument_values = " +
-            "fdn_program_arguments(fdn_argc, fdn_argv, &fdn_argument_count);\n")
+        cWrite(&builder, "    fdn_text *fdn_argument_values = " +
+            "fdn_text_arguments(fdn_argc, fdn_argv, &fdn_argument_count);\n")
         cWrite(&builder, "    const " + cTypeName(&parameterType) +
             " fdn_arguments = {fdn_argument_values, fdn_argument_count};\n")
     }

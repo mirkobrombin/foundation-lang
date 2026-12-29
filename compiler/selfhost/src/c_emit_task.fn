@@ -306,6 +306,14 @@ fn cEmitCallbackSuspension(
             &function, callback.resultStorage, true) + ")) {\n")
     cEmitPendingTaskReturn(&builder, depth + 1)
     cWrite(&builder, cIndent(depth) + "}\n")
+    index = 0
+    while index < storages.len() {
+        const storage = cU64At(&storages, index)
+        var type = cLocalTypeAt(&function, storage)
+        const place = cLocalValue(&function, storage, true)
+        cNativeReturn(&builder, &type, place, depth)
+        index += 1
+    }
     match resultLocal {
         None: cWrite(&builder, cIndent(depth) + "(void)" +
             cLocalValue(&function, callback.resultStorage, true) + ";\n")
@@ -1149,7 +1157,7 @@ fn cEmitCallbackStartParameters(
         }
         const local = cU64At(&function.parameters, index)
         var localType = cLocalTypeAt(&function, local)
-        cWrite(&builder, cTypeName(&localType))
+        cWrite(&builder, cNativeTypeName(&localType))
         if includeNames {
             cWrite(&builder, " fdn_arg_" + format.U64(index))
         }
@@ -1232,13 +1240,21 @@ fn cEmitCallbackWorkDefinitions(
                     format.U64(span.line) + ", " +
                     format.U64(span.column) + ");\n")
                 cWrite(&builder, "    " + symbol + "(")
+                var room u64 = 0
                 var index u64 = 0
                 while index < callback.argumentStorages.len() {
                     if index != 0 {
                         cWrite(&builder, ", ")
                     }
-                    cWrite(&builder, "fdn_frame->fdn_local_" + format.U64(
-                            cU64At(&callback.argumentStorages, index)))
+                    const storage = cU64At(&callback.argumentStorages, index)
+                    var type = cLocalTypeAt(&function, storage)
+                    const value = "fdn_frame->fdn_local_" + format.U64(storage)
+                    if firStringView(&type) {
+                        cWrite(&builder, "fdn_text_view((fdn_string *)(void *)" +
+                            "&fdn_frame->fdn_local_" +
+                            format.U64(cU64At(&callback.rooms, room)) + ", " + value + ")")
+                        room += 1
+                    } else { cWrite(&builder, cNativeArgument(&type, value)) }
                     index += 1
                 }
                 if callback.argumentStorages.len() != 0 {

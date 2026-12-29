@@ -28,12 +28,21 @@ fn llvmEmitCallbackThunk(
         var parameter = semanticTypeArgument(&nativeType, index)
         const argument = llvmTypeName(&program, &parameter) + " %fdn_arg_" + format.U64(index)
         llvmWrite(&builder, argument)
-        if index != dataParameter + 1 { arguments += ", " + argument }
         index += 1
     }
     const data = "%fdn_arg_" + format.U64(dataParameter + 1)
     llvmWrite(&builder, ") {\n")
     llvmBlock(&builder, &state, "entry")
+    index = 1
+    while index < nativeType.arguments.len() {
+        if index != dataParameter + 1 {
+            var parameter = semanticTypeArgument(&nativeType, index)
+            arguments += ", " + llvmTypeName(&program, &parameter) + " " +
+                llvmForeignArgument(&program, &builder, &module, &state, &parameter,
+                "%fdn_arg_" + format.U64(index))
+        }
+        index += 1
+    }
     const frame = llvmNextTemporary(&state)
     llvmStackSlot(&state, frame, "%fdn.frame")
     const symbol = llvmStringConstantName(&module, "cCallback")
@@ -56,6 +65,14 @@ fn llvmEmitCallbackThunk(
         value = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, value + " = " + call)
     }
+    index = 1
+    while index < nativeType.arguments.len() {
+        var parameter = semanticTypeArgument(&nativeType, index)
+        if cStringEdit(&parameter) {
+            llvmTurnText(&builder, &module, &state, "%fdn_arg_" + format.U64(index), "give")
+        }
+        index += 1
+    }
     if once {
         llvmRequireExternal(&module, "foundation_runtime_callback_box_destroy",
             "void @foundation_runtime_callback_box_destroy(ptr)")
@@ -64,6 +81,7 @@ fn llvmEmitCallbackThunk(
     llvmEmitFramePop(&builder, &module, &state, frame, "")
     if indirect {
         llvmStore(&program, &builder, &state, &result, value, "%fdn_result")
+        llvmTurnText(&builder, &module, &state, "%fdn_result", "give")
     }
     if returnsVoid || indirect {
         llvmInstruction(&builder, &state, "ret void")

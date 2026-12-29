@@ -155,6 +155,102 @@ fdn_string fdn_string_move(fdn_string *value) {
     return result;
 }
 
+/* A String as Foundation code keeps it. The state is 0 for bytes that live as long as the process
+   and 1 for a block of fdn_alloc, and both are an fdn_string bit by bit. With the highest bit of
+   the state set, the bytes are in the value itself, from its first byte on, and the last byte holds
+   that bit and the length. Such a value has no address in it, so it can be moved. C code never
+   meets it: the compiler converts it where a call leaves Foundation. */
+#if defined(__GNUC__) || defined(__clang__)
+#define FDN_TEXT_ALIAS __attribute__((may_alias))
+#else
+#define FDN_TEXT_ALIAS
+#endif
+typedef struct FDN_TEXT_ALIAS fdn_text {
+    const char *data;
+    size_t length;
+    size_t state;
+} fdn_text;
+
+#define FDN_TEXT_INSIDE (sizeof(fdn_text) - 1U)
+#define FDN_TEXT_SHIFT (8U * (sizeof(size_t) - 1U))
+#define FDN_TEXT_MARK ((size_t)0x80U << FDN_TEXT_SHIFT)
+
+#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__)
+#error "a short String needs a little-endian target"
+#endif
+
+static inline bool fdn_text_inside(const fdn_text *value) {
+    return (value->state & FDN_TEXT_MARK) != 0;
+}
+static inline size_t fdn_text_length(const fdn_text *value) {
+    return fdn_text_inside(value) ? (value->state >> FDN_TEXT_SHIFT) & 0x7fU : value->length;
+}
+static inline fdn_text fdn_text_static(const char *data, size_t length) {
+    const fdn_text value = {data, length, 0};
+    return value;
+}
+/* The same text for C code. It names the bytes of the value, which must stay where it is. */
+static inline fdn_string fdn_text_lend(const fdn_text *value) {
+    fdn_string result;
+    if (fdn_text_inside(value)) {
+        result.data = (const char *)value;
+        result.length = (value->state >> FDN_TEXT_SHIFT) & 0x7fU;
+        result.owned = 0;
+        return result;
+    }
+    result.data = value->data;
+    result.length = value->length;
+    result.owned = value->state != 0;
+    return result;
+}
+static inline fdn_text fdn_text_move(fdn_text *value) {
+    const fdn_text result = *value;
+    *value = fdn_text_static(NULL, 0);
+    return result;
+}
+/* A new text with the bytes, inside the value where they fit. */
+fdn_text fdn_text_copy(const char *data, size_t length);
+/* The functions of the runtime that write a short text straight into its value. The compiler
+   calls them instead of those that return an fdn_string. */
+fdn_text foundation_text_copy(const fdn_string *value);
+int32_t foundation_text_slice(const fdn_string *value, uint64_t start, uint64_t end,
+                              fdn_text *result);
+bool foundation_text_json(uint64_t handle, uint64_t index, fdn_text *output);
+/* Take over what C code returned. */
+fdn_text fdn_text_take(fdn_string value);
+void fdn_text_drop(fdn_text *value);
+fdn_text fdn_text_concat(const fdn_text *left, const fdn_text *right);
+int fdn_text_equal(const fdn_text *left, const fdn_text *right);
+/* A String that Foundation code hands to C for good. C releases it with fdn_string_drop. */
+fdn_string fdn_text_give(fdn_text value);
+void fdn_text_println(const fdn_text *value);
+
+/* The string that a C function reads. Only a text inside its value needs the room for it, which
+   has to last as long as the call. */
+static inline const fdn_string *fdn_text_view(fdn_string *room, const fdn_text *value) {
+    if (!fdn_text_inside(value)) return (const fdn_string *)(const void *)value;
+    *room = fdn_text_lend(value);
+    return room;
+}
+/* What C code lends to Foundation. */
+static inline fdn_text fdn_text_borrow(const fdn_string *value) {
+    return fdn_text_static(value->data, value->length);
+}
+
+/* Turn a value where it is: into the form of C before C code changes or receives it, and back. */
+void fdn_abi_text_give(fdn_text *value);
+void fdn_abi_text_take(fdn_text *value);
+static inline fdn_string *fdn_text_open_edit(fdn_text *value) {
+    if (fdn_text_inside(value)) fdn_abi_text_give(value);
+    return (fdn_string *)(void *)value;
+}
+/* The same for code that passes every aggregate by its address. */
+const fdn_string *fdn_abi_text_view(fdn_string *room, const fdn_text *value);
+void fdn_abi_text_concat(fdn_text *result, const fdn_text *left, const fdn_text *right);
+#if !defined(FOUNDATION_FREESTANDING)
+fdn_text *fdn_text_arguments(int32_t argc, char **argv, size_t *count);
+#endif
+
 void fdn_string_drop(fdn_string *value);
 fdn_string fdn_string_concat(fdn_string left, fdn_string right);
 int fdn_string_equal(fdn_string left, fdn_string right);
@@ -236,10 +332,12 @@ bool fdn_utf8_valid(const char *value, size_t length);
 #ifdef __cplusplus
 [[noreturn]] void fdn_panic(fdn_string message);
 [[noreturn]] void fdn_panic_cstr(const char *message);
+[[noreturn]] void fdn_text_panic(const fdn_text *message);
 [[noreturn]] void fdn_invalid_enum_tag(void);
 #else
 _Noreturn void fdn_panic(fdn_string message);
 _Noreturn void fdn_panic_cstr(const char *message);
+_Noreturn void fdn_text_panic(const fdn_text *message);
 _Noreturn void fdn_invalid_enum_tag(void);
 #endif
 

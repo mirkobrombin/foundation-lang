@@ -520,7 +520,7 @@ fn cCallInvocation(
     }
     if cCallKindFunctionValue(call.kind) {
         const callable = cLocalValue(&function, call.local, taskPoll)
-        const plan = firCallablePlan(cLocalTypeAt(&function, call.local))
+        var plan = firCallablePlan(cLocalTypeAt(&function, call.local))
         const pointer = plan.borrowed
         if plan.external {
             cWrite(&builder, if pointer { "(*" + callable + ")" } else {
@@ -532,7 +532,11 @@ fn cCallInvocation(
                 if index != 0 {
                     cWrite(&builder, ", ")
                 }
-                cWrite(&builder, cOrderedArgument(&call, &arguments, index))
+                const argument = cOrderedArgument(&call, &arguments, index)
+                if index < plan.fixed {
+                    var type = semanticTypeArgument(&plan.signature, index + 1)
+                    cWrite(&builder, cNativeArgument(&type, argument))
+                } else { cWrite(&builder, argument) }
                 index += 1
             }
             cWrite(&builder, ")")
@@ -549,14 +553,18 @@ fn cCallInvocation(
         cWrite(&builder, ")")
         return cFinish(&builder)
     }
+    var native = false
     match firMessageCall(call.kind) {
-        Some(message): cWrite(&builder, message.symbol)
+        Some(message): {
+            return message.symbol + "(&" + cOrderedArgument(&call, &arguments, 0) + ")"
+        }
         None: {
             const variadic = if cCallKindFunction(call.kind) {
                 cVariadicCallSymbol(&program, call.function, arguments.len())
             } else {
                 ""
             }
+            native = variadic != ""
             cWrite(&builder, if variadic == "" {
                 cFunctionName(&program, call.function)
             } else {
@@ -570,11 +578,34 @@ fn cCallInvocation(
         if index != 0 {
             cWrite(&builder, ", ")
         }
-        cWrite(&builder, cOrderedArgument(&call, &arguments, index))
+        const argument = cOrderedArgument(&call, &arguments, index)
+        if native {
+            var type = cArgumentType(&function, &call, index)
+            cWrite(&builder, cNativeArgument(&type, argument))
+        } else { cWrite(&builder, argument) }
         index += 1
     }
     cWrite(&builder, ")")
     cFinish(&builder)
+}
+
+fn cArgumentType(&function firFunction, &call firCallExpression, parameter u64) semanticType {
+    const source = firArgumentSource(&call, parameter)
+    cExpressionTypeAt(&function, cU64At(&call.arguments, source))
+}
+
+/// Whether a call reaches C without the function that converts for it.
+fn cCallsNative(
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression,
+    arguments u64
+) bool {
+    if cCallKindFunctionValue(call.kind) {
+        const plan = firCallablePlan(cLocalTypeAt(&function, call.local))
+        return plan.external
+    }
+    cCallKindFunction(call.kind) && cVariadicCallSymbol(&program, call.function, arguments) != ""
 }
 
 fn cCallKindCCallback(kind firCallKind) bool {
@@ -879,10 +910,24 @@ fn cEmitEvaluatedCall(
     }
     const returnsVoid = valueType.kind == .Void
     const temporary = if returnsVoid { "" } else { cNextTemporary(&state) }
+    const native = cCallsNative(&program, &function, &call, arguments.len())
+    const string = native && valueType.kind == .StringValue
     const assignment = if returnsVoid { "" } else {
-        cTypeName(&valueType) + " " + temporary + " = "
+        cTypeName(&valueType) + " " + temporary + " = " + if string { "fdn_text_take(" } else {
+            ""
+        }
     }
-    cWrite(&builder, cIndent(depth) + assignment + invocation + ";\n")
+    cWrite(&builder, cIndent(depth) + assignment + invocation + if string { ");\n" } else {
+        ";\n"
+    })
+    if native {
+        var index u64 = 0
+        while index < arguments.len() {
+            var type = cArgumentType(&function, &call, index)
+            cNativeReturn(&builder, &type, cOrderedArgument(&call, &arguments, index), depth)
+            index += 1
+        }
+    }
     if cCallKindFunctionValue(call.kind) {
         var callable = cLocalTypeAt(&function, call.local)
         if isOnceSemanticFunction(&callable) {

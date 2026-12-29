@@ -224,8 +224,9 @@ fn irBindPayload(
             const string = type.kind == .StringValue
             if !string && nativeManaged(&machine, storage.cleanup) return false
             const slot = b.claimFor(storage)
-            irCopyWhole(&b, address, slot, storage)
-            if string { irStore(&b, irShifted(slot, 16), 8, irValue {}) }
+            if string { irLendText(&b, address, slot) } else {
+                irCopyWhole(&b, address, slot, storage)
+            }
             b.bind(local, .Place(slot))
             true
         }

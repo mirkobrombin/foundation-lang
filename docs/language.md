@@ -635,12 +635,14 @@ fn bump<T Counter>(&counter T) void {
 
 `std.generic` has three contracts for the types of the language, which nobody implements:
 `generic.Equal` allows `==` and `!=`, `generic.Copy` allows a value to be copied out of a list, and
-`generic.Number` allows both, arithmetic, and the order of numbers.
+`generic.Number` allows both, arithmetic, and the order of numbers. A local of such a type can be
+used again after it was assigned or passed on. A plain parameter of type `T` is still a borrow, so a
+function that keeps the value takes it with `$`.
 
 ```foundation
 import std.generic
 
-fn largest<T generic.Number>(values [T], start T) T {
+fn largest<T generic.Number>(values [T], $start T) T {
     var best = start
     for value in values {
         if value > best { best = value }
@@ -686,6 +688,7 @@ preserve the same rules and require an editable place.
 
 Generic bodies are checked once with symbolic parameters. Operations that require a concrete
 capability, including arithmetic and equality, are unavailable on an unconstrained parameter.
+The contracts of `std.generic` allow them.
 Recursive generic calls must preserve their type arguments; polymorphic recursion is
 rejected.
 
@@ -756,11 +759,15 @@ NaN, and signed zero. Numeric operands must have identical types unless an expli
 conversion changes one side.
 
 `bool` contains `true` and `false`. Ordering is defined for numeric operands of the same type.
-Equality is available for every numeric type, `bool`, and `String`. Function values, structs,
-enums, and symbolic generic parameters do not have equality.
+Equality is available for every numeric type, `bool`, and `String`, and for structs as described
+with their literals. Function values do not have equality, and a type parameter has it only with
+`generic.Equal`.
 
 `String` is immutable valid UTF-8 with an explicit byte length. A literal points at static storage.
-`left + right` allocates a dynamic String, and `==` or `!=` compares exact bytes and lengths.
+`left + right` makes a dynamic String, and `==` or `!=` compares exact bytes and lengths.
+A dynamic String of up to 23 bytes, or 11 bytes on a 32-bit target, keeps its bytes inside the value
+and needs no allocation. A longer one allocates. A String takes 24 bytes in both cases, or 12 on a
+32-bit target. C code always receives an `fdn_string`, as described in the section on the C ABI.
 Dynamic storage moves with the String value and is released deterministically; assignment and
 argument passing never perform an implicit clone. Integer indexing is not defined for String
 because byte, Unicode scalar, and grapheme positions are different contracts.
@@ -1059,8 +1066,8 @@ owners and borrows as typed pointers; only owners release storage.
 
 ## Builtins
 
-`print(value) void` writes a `String`, a number, or a `bool` followed by one newline. It lowers to the
-stable runtime operation `fdn_println`.
+`print(value) void` writes a `String`, a number, a `bool`, or the name of a variant of an enum without
+payloads, followed by one newline. It lowers to the stable runtime operation `fdn_println`.
 
 When a binding or return expects an integer type, its `From` conversion can check an integer
 literal in that type at compile time. For example, `const value u8 = u8.From(255)` produces a
@@ -1965,6 +1972,9 @@ pointer. A plain `NativeStruct` parameter is a read-only call-scoped pointer. Th
 the checked C layout described below. An `&String` callee may replace the value but must preserve
 valid UTF-8, release the old owned value, use Foundation allocation for new owned storage, and never
 retain the pointer.
+For a String whose bytes are inside the value, the compiler passes a temporary `fdn_string` that
+names them. It lives as long as the borrow: until the call returns, or until the operation completes
+for an `@callback` import.
 A `String` return transfers one `fdn_string` by value. `owned = 0` denotes process-lifetime static
 storage; `owned = 1` denotes storage allocated with `fdn_alloc` that the receiving side releases
 exactly once with `fdn_string_drop`.

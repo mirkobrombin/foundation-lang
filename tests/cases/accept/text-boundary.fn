@@ -1,0 +1,122 @@
+import std.format
+import std.text
+
+extern c fn sum(value String) u64 as text_sum
+
+extern c fn make(length u64) String as text_make
+
+extern c fn fixed() String as text_fixed
+
+extern c fn grow(&value String) void as text_grow
+
+extern c fn pair(left String, &middle String, right String) u64 as text_pair
+
+extern c fn back(length u64) String as text_back
+
+extern c fn describe(
+    length u64,
+    data *void,
+    label extern c fn(String, &String, *void) String
+) String as text_describe
+
+@blocking
+extern c fn slowSum(value String) u64 as text_slow_sum
+
+@blocking
+extern c fn slowMake(length u64) String as text_slow_make
+
+@blocking
+extern c fn slowGrow(&value String) void as text_slow_grow
+
+@callback
+extern c fn later(value String, &result String) i32 as text_later
+
+extern c fn Measure(value String) usize as text_measure { len(value) }
+
+extern c fn Shout(&value String) void as text_shout { value += "!" }
+
+extern c fn Twice(value String) String as text_twice { value + value }
+
+struct Named {
+    name String
+    size u64
+}
+
+fn show(name String, value String) void {
+    print(name + " " + format.Usize(len(value)) + " " + value + " " + format.U64(sum(value)))
+}
+
+fn check(length u64) void {
+    const made = make(length)
+    show("made", made)
+    var grown = make(length)
+    grow(&grown)
+    grow(&grown)
+    show("grown", grown)
+    const kept = Named { name = make(length) size = length }
+    var middle = "m" + fixed()
+    print(format.U64(pair(kept.name, &middle, made)) + " " + middle)
+    show("back", back(length))
+    var i u64 = 0
+    var place = fixed()
+    while i < 3 {
+        place = place + format.U64(i)
+        grow(&place)
+        i += 1
+    }
+    show("place", place)
+}
+
+fn callbacks(length u64) void {
+    const prefix = "it is " + "really "
+    const callback = cCallback<extern c fn(String, &String, *void) String>(
+        fn(value String, &name String) String capture($prefix) {
+            name += "?"
+            const changed = text.Copy(name)
+            prefix + value + "/" + changed
+        })
+    // SAFETY: the box outlives the two calls.
+    unsafe {
+        show("callback", describe(length, callback.Data, callback.Function))
+        show("callback", describe(length + 1, callback.Data, callback.Function))
+    }
+}
+
+task waits(length u64) u64 {
+    const made = slowMake(length)
+    var grown = text.Copy(made)
+    slowGrow(&grown)
+    slowGrow(&grown)
+    show("slow", grown)
+    var answer = "none" + ""
+    const status = later(grown, &answer)
+    show("later " + format.I32(status), answer)
+    const total = slowSum(made)
+    total
+}
+
+fn many() u64 {
+    var total u64 = 0
+    var i u64 = 0
+    while i < 20000 {
+        const length = i % 40
+        var value = make(length)
+        grow(&value)
+        total = total ^ sum(back(length)) ^ (sum(value) >> (i % 7))
+        i += 1
+    }
+    total
+}
+
+fn main() i32 {
+    for length in [0, 1, 7, 8, 11, 12, 15, 16, 22, 23, 24, 25, 60] {
+        const size = u64.From(length) else { return 1 }
+        check(size)
+        callbacks(size)
+        const waiting = spawn waits(size)
+        const total = $waiting.wait()
+        print(format.U64(total))
+    }
+    print(format.U64(many()))
+    0
+}

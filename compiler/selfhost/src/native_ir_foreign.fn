@@ -164,6 +164,7 @@ fn irCallbackThunk(
         }
         i += 1
     }
+    var edits = irForeignTexts(&w, &types, &values)
     const frame = w.claim(48)
     var opening = irValues {}
     discard opening.add(irAddress(&w, frame))
@@ -181,6 +182,9 @@ fn irCallbackThunk(
     const answer = irPublicCall(&w, &machine, &program, irCall { entry = .Code leaf = true },
         .Some(environment), &types, &values, &extra, &result, sink, .None) else { return .None }
     if present && !indirect { returned = answer }
+    if present && !indirect && edits.len() != 0 { returned = w.hold(returned) }
+    irTurnTexts(&w, &edits, "fdn_abi_text_give")
+    if indirect { irTurnText(&w, irBehind(returned), "fdn_abi_text_give") }
     if once {
         var ending = irValues {}
         discard ending.add(box)

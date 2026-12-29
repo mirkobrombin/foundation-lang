@@ -291,6 +291,17 @@ fn irWriteMultiply(&w irWriter, &machine nativeMachine, item irInstruction) void
         irKeep(&w, &machine, item.target, target)
         return
     }
+    // An address adds a value to twice, four or eight times the same one, quicker than a product.
+    const factor = if item.right == 0 && item.trap == 0 {
+        irSumFactor(item.literal, 8)
+    } else { 0 }
+    if factor != 0 {
+        const left = irSource(&w, &machine, item.left, 0)
+        irMemoryOperand(&machine, item.wide, false, 0x8d, 1, target,
+            irLocation { base = left index = left scale = factor })
+        irKeep(&w, &machine, item.target, target)
+        return
+    }
     if item.right == 0 && irFitsImmediate(item.literal, item.wide) {
         const left = irSource(&w, &machine, item.left, 0)
         irRegisters(&machine, item.wide, false, 0x69, 1, target, left)

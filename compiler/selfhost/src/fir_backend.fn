@@ -1,5 +1,7 @@
 package foundation.compiler
 
+import std.text
+
 fn firExportedFunction(&program firProgram, id u64) bool {
     const function = match program.functions.take(id) {
         None: panic("FIR function slot is empty")
@@ -19,16 +21,104 @@ fn firBackendProgram(
     library Option<String>,
     firstLibraryRoot u64
 ) own firProgram {
-    match library {
-        Some(packageName): {
-            return monomorphizeLibraryProgram(
-                &source, packageName, firstLibraryRoot)
+    var program = match library {
+        Some(packageName): monomorphizeLibraryProgram(&source, packageName, firstLibraryRoot)
+        None: match testEntry {
+            None: monomorphizeProgram(&source)
+            Some(entry): monomorphizeProgramEntry(&source, entry)
         }
-        None: {}
     }
-    match testEntry {
-        None: monomorphizeProgram(&source)
-        Some(entry): monomorphizeProgramEntry(&source, entry)
+    firUseTexts(&program)
+    program
+}
+
+/// The function of the runtime that writes a short String straight into its value, where there
+/// is one for an import of the standard library.
+fn firTextWriter(symbol String) String {
+    if symbol == "foundation_runtime_string_copy" return "foundation_text_copy"
+    if symbol == "foundation_runtime_string_slice" return "foundation_text_slice"
+    if symbol == "foundation_runtime_json_document_text" return "foundation_text_json"
+    if symbol == "foundation_runtime_format_bool" return "foundation_text_bool"
+    if symbol == "foundation_runtime_format_i8" return "foundation_text_i8"
+    if symbol == "foundation_runtime_format_i16" return "foundation_text_i16"
+    if symbol == "foundation_runtime_format_i32" return "foundation_text_i32"
+    if symbol == "foundation_runtime_format_i64" return "foundation_text_i64"
+    if symbol == "foundation_runtime_format_isize" return "foundation_text_isize"
+    if symbol == "foundation_runtime_format_u8" return "foundation_text_u8"
+    if symbol == "foundation_runtime_format_u16" return "foundation_text_u16"
+    if symbol == "foundation_runtime_format_u32" return "foundation_text_u32"
+    if symbol == "foundation_runtime_format_u64" return "foundation_text_u64"
+    if symbol == "foundation_runtime_format_usize" return "foundation_text_usize"
+    ""
+}
+
+fn firUseTexts(&program firProgram) void {
+    var id u64 = 0
+    while id < program.functions.len() {
+        const found = program.functions.take(id) else { panic("missing FIR function") }
+        var function = found
+        if !function.hasBody && text.StartsWith(function.packageName, "std.") {
+            const symbol = copyFirStringOption(function.cSymbol) else { "" }
+            const writer = firTextWriter(symbol)
+            if writer != "" {
+                function.cSymbol = .Some(writer)
+                function.writesTexts = true
+            }
+        }
+        if function.taskFunction { firKeepLentTexts(&function) }
+        program.functions.restore(id, $function)
+        id += 1
+    }
+}
+
+/// C may read the Strings of an operation until it completes, long after the function that
+/// starts it has returned, so their form of C stays in the frame of the task.
+fn firKeepLentTexts(&function firFunction) void {
+    var id u64 = 0
+    while id < function.expressions.len() {
+        const reacts = match nativeOperand(&function, id) {
+            CallbackCall(found): {
+                discard found
+                true
+            }
+            _: false
+        }
+        if !reacts {
+            id += 1
+            continue
+        }
+        const taken = function.expressions.take(id) else { panic("FIR expression slot is empty") }
+        const firExpression { value type span } = taken
+        const kept = match value {
+            CallbackCall(found): {
+                var call = found
+                var rooms = newWordTable()
+                var i u64 = 0
+                while i < call.argumentStorages.len() {
+                    const storage = cU64At(&call.argumentStorages, i)
+                    i += 1
+                    var stored = cLocalTypeAt(&function, storage)
+                    if !firStringView(&stored) continue
+                    discard rooms.add(function.locals.add($firLocal {
+                        name = "$lent"
+                        type = newSemanticType(.StringValue)
+                        mutableBinding = true
+                        captured = false
+                        captureMode = .Copy
+                        borrowedClosure = false
+                    }))
+                }
+                call.rooms = rooms
+                firExpressionValue.CallbackCall(call)
+            }
+            _: panic("a callback operation changed its kind")
+        }
+        function.expressions.restore(id, $own firExpression {
+            value = kept
+            type = type
+            span = span
+        })
+        id += 1
     }
 }
 

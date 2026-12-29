@@ -40,8 +40,16 @@ fn TrailingZeros(value u64) u64
 fn Swap(value u64) u64
 fn Reverse(value u64) u64
 fn Log2(value u64) u64
+fn ReadU16(data [u8], at usize) u16
+fn ReadU32(data [u8], at usize) u32
+fn ReadU64(data [u8], at usize) u64
+fn ReadF32(data [u8], at usize) f32
+fn ReadF64(data [u8], at usize) f64
 ```
 
 `Add32`, `Mul32`, `Left32` and `Right32` work on the lowest 32 bits. `MulWide` returns the whole
 product, and `DivWide` divides 128 bits by 64. `Left` and `Right` rotate. `LeadingZeros` and
 `TrailingZeros` give 64 for zero. `Log2` is an estimate multiplied by 256.
+
+The `Read` functions take a number from its bytes, the lowest byte first, at any position of the
+data. They panic when the data ends before the number does.

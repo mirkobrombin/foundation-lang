@@ -15,3 +15,5 @@ void fdn_println(fdn_string value) {
 }
 
 void fdn_abi_println(const fdn_string *value) { fdn_println(*value); }
+
+void fdn_text_println(const fdn_text *value) { fdn_println(fdn_text_lend(value)); }

@@ -820,6 +820,122 @@ int fdn_abi_string_equal(const fdn_string *left, const fdn_string *right) {
     return fdn_string_equal(*left, *right);
 }
 
+_Static_assert(sizeof(fdn_text) == sizeof(fdn_string) &&
+                   offsetof(fdn_text, state) == offsetof(fdn_string, owned),
+               "a String takes the same place on both sides of a call");
+
+static inline fdn_text fdn_text_open(char **bytes, size_t length) {
+    fdn_text result = {NULL, 0, 0};
+    if (length <= FDN_TEXT_INSIDE) {
+        result.state = FDN_TEXT_MARK | (length << FDN_TEXT_SHIFT);
+        *bytes = NULL;
+        return result;
+    }
+    *bytes = fdn_alloc(length);
+    result.data = *bytes;
+    result.length = length;
+    result.state = 1;
+    return result;
+}
+
+/* Copy up to 23 bytes with two loads of a fixed width that may overlap. */
+static inline void fdn_text_fill(fdn_text *value, const char *data, size_t length) {
+    char *bytes = (char *)value;
+#if UINTPTR_MAX > 0xffffffffU
+    if (length >= 16U) {
+        (void)memcpy(bytes, data, 16U);
+        (void)memcpy(bytes + length - 8U, data + length - 8U, 8U);
+        return;
+    }
+#endif
+    if (length >= 8U) {
+        (void)memcpy(bytes, data, 8U);
+        (void)memcpy(bytes + length - 8U, data + length - 8U, 8U);
+    } else if (length >= 4U) {
+        (void)memcpy(bytes, data, 4U);
+        (void)memcpy(bytes + length - 4U, data + length - 4U, 4U);
+    } else if (length != 0) {
+        bytes[0] = data[0];
+        bytes[length / 2U] = data[length / 2U];
+        bytes[length - 1U] = data[length - 1U];
+    }
+}
+
+fdn_text fdn_text_copy(const char *data, size_t length) {
+    char *bytes;
+    fdn_text result = fdn_text_open(&bytes, length);
+    if (bytes == NULL) {
+        fdn_text_fill(&result, data, length);
+    } else {
+        (void)memcpy(bytes, data, length);
+    }
+    return result;
+}
+
+fdn_text fdn_text_take(fdn_string value) {
+    if (value.owned != 0 && value.length <= FDN_TEXT_INSIDE) {
+        const fdn_text result = fdn_text_copy(value.data, value.length);
+        fdn_dealloc((void *)value.data);
+        return result;
+    }
+    const fdn_text result = {value.data, value.length, value.owned != 0};
+    return result;
+}
+
+void fdn_text_drop(fdn_text *value) {
+    if (value->state == 1) fdn_dealloc((void *)value->data);
+    *value = fdn_text_static(NULL, 0);
+}
+
+fdn_text fdn_text_concat(const fdn_text *left, const fdn_text *right) {
+    const fdn_string first = fdn_text_lend(left);
+    const fdn_string second = fdn_text_lend(right);
+    char *bytes;
+    if (SIZE_MAX - first.length < second.length) {
+        fdn_panic_cstr("string length overflow");
+    }
+    fdn_text result = fdn_text_open(&bytes, first.length + second.length);
+    if (bytes == NULL) bytes = (char *)&result;
+    if (first.length != 0) (void)memcpy(bytes, first.data, first.length);
+    if (second.length != 0) (void)memcpy(bytes + first.length, second.data, second.length);
+    return result;
+}
+
+int fdn_text_equal(const fdn_text *left, const fdn_text *right) {
+    return fdn_string_equal(fdn_text_lend(left), fdn_text_lend(right));
+}
+
+fdn_string fdn_text_give(fdn_text value) {
+    if (fdn_text_inside(&value)) {
+        const fdn_string lent = fdn_text_lend(&value);
+        return fdn_string_concat(lent, fdn_string_static("", 0));
+    }
+    return fdn_text_lend(&value);
+}
+
+FDN_PANIC_PATH void fdn_text_panic(const fdn_text *message) {
+    fdn_panic(fdn_text_lend(message));
+}
+
+const fdn_string *fdn_abi_text_view(fdn_string *room, const fdn_text *value) {
+    return fdn_text_view(room, value);
+}
+
+void fdn_abi_text_take(fdn_text *value) {
+    fdn_string found;
+    (void)memcpy(&found, value, sizeof(found));
+    *value = fdn_text_take(found);
+}
+
+void fdn_abi_text_give(fdn_text *value) {
+    const fdn_string given = fdn_text_give(*value);
+    *value = (fdn_text){given.data, given.length, given.owned};
+}
+
+void fdn_abi_text_concat(fdn_text *result, const fdn_text *left, const fdn_text *right) {
+    *result = fdn_text_concat(left, right);
+}
+
 FDN_PANIC_PATH void fdn_abi_panic(const fdn_string *message) { fdn_panic(*message); }
 
 size_t fdn_bounds_check(size_t index, size_t length) {
@@ -1037,6 +1153,16 @@ fdn_string *fdn_program_arguments(int32_t argc, char **argv, size_t *count) {
         values[index] = fdn_string_static(argument, strlen(argument));
     }
     return values;
+}
+
+fdn_text *fdn_text_arguments(int32_t argc, char **argv, size_t *count) {
+    fdn_string *values = fdn_program_arguments(argc, argv, count);
+    for (size_t index = 0; index < *count; ++index) {
+        fdn_text *place = (fdn_text *)(void *)&values[index];
+        const fdn_text argument = {values[index].data, values[index].length, 0};
+        (void)memcpy(place, &argument, sizeof(argument));
+    }
+    return (fdn_text *)(void *)values;
 }
 #endif
 
@@ -2312,6 +2438,32 @@ int32_t foundation_runtime_string_slice(const fdn_string *value, uint64_t start,
     }
     *result = foundation_runtime_string_copy(
         &(fdn_string){value->data + native_start, native_end - native_start, 0});
+    return 0;
+}
+
+fdn_text foundation_text_copy(const fdn_string *value) {
+    if (value == NULL || (value->data == NULL && value->length != 0)) {
+        fdn_panic_cstr("invalid String value");
+    }
+    return fdn_text_copy(value->data, value->length);
+}
+
+int32_t foundation_text_slice(const fdn_string *value, uint64_t start, uint64_t end,
+                              fdn_text *result) {
+    if (value == NULL || result == NULL || (value->data == NULL && value->length != 0)) {
+        fdn_panic_cstr("invalid String slice arguments");
+    }
+    if (start > end || end > (uint64_t)value->length) {
+        fdn_text_drop(result);
+        return 1;
+    }
+    if (!fdn_string_boundary(value, (size_t)start) || !fdn_string_boundary(value, (size_t)end)) {
+        fdn_text_drop(result);
+        return 2;
+    }
+    const fdn_text part = fdn_text_copy(value->data + start, (size_t)(end - start));
+    fdn_text_drop(result);
+    *result = part;
     return 0;
 }
 

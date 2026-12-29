@@ -234,7 +234,9 @@ static void fdn_watch_run(fdn_watch_job *job) {
         *job->kind = !previous.exists && current.exists ? 1U
                      : previous.exists && !current.exists ? 3U
                                                           : 2U;
-        *job->event_path = foundation_runtime_string_copy(&job->path);
+        const fdn_string path = foundation_runtime_string_copy(&job->path);
+        /* The task may end before it takes the text, so every byte of the string is written. */
+        *(fdn_text *)(void *)job->event_path = (fdn_text){path.data, path.length, path.owned};
         fdn_watch_finish(job, 0);
         return;
     }

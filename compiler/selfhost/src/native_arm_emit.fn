@@ -318,6 +318,16 @@ fn armWriteLogic(&w armWriter, &machine nativeMachine, item irInstruction) void 
 fn armWriteMultiply(&w armWriter, &machine nativeMachine, item irInstruction) void {
     const target = armTarget(&w, item.target)
     const left = armSource(&w, &machine, item.left, 16)
+    // An addition can shift what it adds by up to four bits, quicker than a product.
+    const factor = if item.right == 0 && item.trap == 0 {
+        irSumFactor(item.literal, 16)
+    } else { 0 }
+    if factor != 0 {
+        arm(&machine, armAlu(.Add, item.wide, false, target, left, left) |
+            (irHalvings(factor) << 10))
+        armKeep(&w, &machine, item.target, target)
+        return
+    }
     const right = armOperand(&w, &machine, item, 17)
     if item.trap == 0 {
         arm(&machine, armMultiplyAdd(item.wide, false, target, left, right, 31))

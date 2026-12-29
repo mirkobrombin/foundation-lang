@@ -266,7 +266,12 @@ fn llvmEmitMeasure(
             const field = llvmNextTemporary(&state)
             llvmInstruction(&builder, &state, field + " = extractvalue " +
                 llvmTypeName(&program, &operandType) + " " + aggregate + ", 1")
-            field
+            if operandType.kind == .StringValue {
+                const marks = llvmNextTemporary(&state)
+                llvmInstruction(&builder, &state, marks + " = extractvalue %fdn.string " +
+                    aggregate + ", 2")
+                llvmTextLength(&program, &builder, &state, marks, field)
+            } else { field }
         }
     }
     const result = if query.empty {

@@ -1,0 +1,194 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+/// The length of a String, from its last word and from the one that counts longer texts.
+fn llvmTextLength(
+    &program firProgram,
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    marks String,
+    length String
+) String {
+    const size = llvmSizeType(&program)
+    const inside = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, inside + " = icmp slt " + size + " " + marks + ", 0")
+    const short = llvmTextInside(&program, &builder, &state, marks)
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, result + " = select i1 " + inside + ", " + size + " " +
+        short + ", " + size + " " + length)
+    result
+}
+
+/// The length that the last byte of a String holds when the bytes are in the value.
+fn llvmTextInside(
+    &program firProgram,
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    marks String
+) String {
+    const size = llvmSizeType(&program)
+    const shift = (llvmPointerBytes(&program) - 1) * 8
+    const last = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, last + " = lshr " + size + " " + marks + ", " +
+        format.U64(shift))
+    const short = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, short + " = and " + size + " " + last + ", 127")
+    short
+}
+
+/// Write the three words of a String.
+fn llvmStoreText(
+    &program firProgram,
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    place String,
+    data String,
+    length String
+) void {
+    const size = llvmSizeType(&program)
+    llvmInstruction(&builder, &state, "store ptr " + data + ", ptr " + place)
+    const second = llvmTextWord(&builder, &state, place, 1)
+    llvmInstruction(&builder, &state, "store " + size + " " + length + ", ptr " + second)
+    const third = llvmTextWord(&builder, &state, place, 2)
+    llvmInstruction(&builder, &state, "store " + size + " 0, ptr " + third)
+}
+
+fn llvmTextWord(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    place String,
+    word u64
+) String {
+    const address = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, address + " = getelementptr inbounds %fdn.string, ptr " +
+        place + ", i32 0, i32 " + format.U64(word))
+    address
+}
+
+/// An argument of Foundation as C takes it. A text inside its value gets a string that names
+/// its bytes, and one that C may change becomes a string of C where it is.
+fn llvmNativeArgument(
+    &program firProgram,
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    value String
+) String {
+    if cStringEdit(&type) {
+        llvmTurnText(&builder, &module, &state, value, "give")
+        return "" + value
+    }
+    if !firStringView(&type) return "" + value
+    const room = llvmNextTemporary(&state)
+    llvmStackSlot(&state, room, "%fdn.string")
+    llvmLendText(&program, &builder, &state, value, room)
+}
+
+/// The String that C reads. Only bytes that are in their value need the room, which has to last
+/// as long as C may read them.
+fn llvmLendText(
+    &program firProgram,
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    value String,
+    room String
+) String {
+    const size = llvmSizeType(&program)
+    const third = llvmTextWord(&builder, &state, value, 2)
+    const marks = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, marks + " = load " + size + ", ptr " + third)
+    const inside = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, inside + " = icmp slt " + size + " " + marks + ", 0")
+    const length = llvmTextInside(&program, &builder, &state, marks)
+    llvmStoreText(&program, &builder, &state, room, value, length)
+    const result = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, result + " = select i1 " + inside + ", ptr " + room +
+        ", ptr " + value)
+    result
+}
+
+/// Turn a String where it is: "give" makes it one of C, and "take" one of Foundation.
+fn llvmTurnText(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    place String,
+    operation String
+) void {
+    const symbol = "fdn_abi_text_" + operation
+    llvmRequireExternal(&module, symbol, "void @" + symbol + "(ptr)")
+    llvmInstruction(&builder, &state, "call void @" + symbol + "(ptr " + place + ")")
+}
+
+/// Convert the arguments of a call that reaches C. The types are in the order of the
+/// parameters and the values in the order of the source.
+fn llvmNativeArguments(
+    &program firProgram,
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    &call firCallExpression,
+    &types arena<semanticType>,
+    &values arena<String>,
+    writesTexts bool
+) void {
+    var parameter u64 = 0
+    while parameter < values.len() {
+        var type = semanticTypeArenaAt(&types, parameter)
+        const source = firArgumentSource(&call, parameter)
+        parameter += 1
+        if !firStringView(&type) && (writesTexts || !cStringEdit(&type)) continue
+        const value = values.take(source) else { panic("LLVM argument slot is empty") }
+        const native = llvmNativeArgument(&program, &builder, &module, &state, &type, value)
+        values.restore(source, $native)
+    }
+}
+
+/// Take over the Strings that C could change.
+fn llvmNativeEdits(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    &call firCallExpression,
+    &types arena<semanticType>,
+    &values arena<String>
+) void {
+    var parameter u64 = 0
+    while parameter < values.len() {
+        var type = semanticTypeArenaAt(&types, parameter)
+        if cStringEdit(&type) {
+            const place = llvmOrderedArgument(&call, &values, parameter)
+            llvmTurnText(&builder, &module, &state, place, "take")
+        }
+        parameter += 1
+    }
+}
+
+/// An argument of C as Foundation takes it.
+fn llvmForeignArgument(
+    &program firProgram,
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    value String
+) String {
+    if cStringEdit(&type) {
+        llvmTurnText(&builder, &module, &state, value, "take")
+        return "" + value
+    }
+    if !firStringView(&type) return "" + value
+    const data = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, data + " = load ptr, ptr " + value)
+    const second = llvmTextWord(&builder, &state, value, 1)
+    const length = llvmNextTemporary(&state)
+    llvmInstruction(&builder, &state, length + " = load " + llvmSizeType(&program) + ", ptr " +
+        second)
+    const room = llvmNextTemporary(&state)
+    llvmStackSlot(&state, room, "%fdn.string")
+    llvmStoreText(&program, &builder, &state, room, data, length)
+    room
+}

@@ -1,0 +1,195 @@
+package foundation.compiler
+
+/// The word of a String that says where its bytes are. It is negative when they are in the
+/// value, and its last byte holds the length then.
+fn irTextMarks(&b irBuilder, place irMemory) irValue { irLoad(&b, irShifted(place, 16), .U64) }
+
+/// The first value where the marks say that the bytes are in the value, and the second otherwise.
+fn irTextChoice(&b irBuilder, marks irValue, inside irValue, outside irValue) irValue {
+    b.define(irInstruction {
+        operation = .Choose
+        condition = 0x8c
+        left = inside.register
+        right = outside.register
+        index = marks.register
+    })
+}
+
+fn irTextInside(&b irBuilder, marks irValue) irValue {
+    const last = b.define(irInstruction {
+        operation = .ShiftRight
+        left = marks.register
+        literal = 56
+    })
+    b.define(irInstruction { operation = .And left = last.register literal = 127 })
+}
+
+fn irTextLength(&b irBuilder, place irMemory) irValue {
+    const marks = irTextMarks(&b, place)
+    const inside = irTextInside(&b, marks)
+    const outside = irLoad(&b, irShifted(place, 8), .U64)
+    irTextChoice(&b, marks, inside, outside)
+}
+
+/// The address of the first byte.
+fn irTextData(&b irBuilder, place irMemory) irValue {
+    const marks = irTextMarks(&b, place)
+    const inside = irPlainAddress(&b, place)
+    const outside = irLoad(&b, place, .U64)
+    irTextChoice(&b, marks, inside, outside)
+}
+
+/// An address in a register of its own.
+fn irPlainAddress(&b irBuilder, place irMemory) irValue {
+    const address = irAddress(&b, place)
+    if address.register != 0 return address
+    b.define(irInstruction { operation = .Copy literal = address.literal })
+}
+
+/// Copy a String that something else releases.
+fn irLendText(&b irBuilder, from irMemory, place irMemory) void {
+    const marks = irTextMarks(&b, from)
+    const sign = b.define(irInstruction {
+        operation = .ShiftRight
+        signed = true
+        left = marks.register
+        literal = 63
+    })
+    const kept = b.define(irInstruction {
+        operation = .And
+        left = marks.register
+        right = sign.register
+    })
+    irCopyBytes(&b, from, place, 16)
+    irStore(&b, irShifted(place, 16), 8, kept)
+}
+
+/// Give C the Strings of a call in its own form. What C may change turns where it is, and the
+/// result holds those places.
+fn irNativeTexts(
+    &b irBuilder,
+    &types arena<semanticType>,
+    &values arena<irPassed>,
+    writesTexts bool
+) own arena<irMemory> {
+    var edits = newArena<irMemory>()
+    var i u64 = 0
+    while i < types.len() && i < values.len() {
+        var type = semanticTypeArenaAt(&types, i)
+        const slot = i
+        i += 1
+        const read = firStringView(&type)
+        if !read && (writesTexts || !cStringEdit(&type)) continue
+        var passed = irReadPassed(&values, slot)
+        const place = irTextLoan(passed) else { continue }
+        const home = irHoldPlace(&b, place)
+        if read {
+            const room = b.claim(24)
+            const marks = irTextMarks(&b, home)
+            const inside = irTextInside(&b, marks)
+            const address = irPlainAddress(&b, home)
+            irStore(&b, room, 8, address)
+            irStore(&b, irShifted(room, 8), 8, inside)
+            irStore(&b, irShifted(room, 16), 8, irValue {})
+            const named = irPlainAddress(&b, room)
+            const chosen = b.hold(irTextChoice(&b, marks, named, address))
+            passed.argument = .Loan(.Memory(irBehind(chosen)))
+            irWritePassed(&values, slot, passed)
+        } else {
+            irTurnText(&b, home, "fdn_abi_text_give")
+            passed.argument = .Loan(.Memory(home))
+            irWritePassed(&values, slot, passed)
+            discard edits.add(home)
+        }
+    }
+    edits
+}
+
+fn irWritePassed(&values arena<irPassed>, index u64, passed irPassed) void {
+    const before = values.take(index) else { panic("lowered argument is missing") }
+    discard before
+    values.restore(index, passed)
+}
+
+fn irTextLoan(passed irPassed) Option<irMemory> {
+    match passed.argument {
+        Loan(place): match place {
+            Memory(address): .Some(address)
+            Register(first): {
+                discard first
+                .None
+            }
+        }
+        _: .None
+    }
+}
+
+fn irTurnText(&b irBuilder, place irMemory, symbol String) void {
+    var words = irValues {}
+    discard words.add(irAddress(&b, place))
+    discard irRuntimeCall(&b, symbol, &words, false)
+}
+
+/// Take over what C left in the Strings that it could change, and the String that it returned.
+fn irTakeTexts(&b irBuilder, &edits arena<irMemory>, &type semanticType, sink irSink) void {
+    if !b.open return
+    irTurnTexts(&b, &edits, "fdn_abi_text_take")
+    if type.kind != .StringValue return
+    match sink {
+        Memory(place): irTurnText(&b, place, "fdn_abi_text_take")
+        _: {}
+    }
+}
+
+fn irTurnTexts(&b irBuilder, &places arena<irMemory>, symbol String) void {
+    var i u64 = 0
+    while i < places.len() {
+        const place = places.take(i) else { panic("text place is missing") }
+        places.restore(i, place)
+        irTurnText(&b, place, symbol)
+        i += 1
+    }
+}
+
+/// Take the Strings that C passes to a function of Foundation. The result holds the places of
+/// those that go back to C.
+fn irForeignTexts(
+    &b irBuilder,
+    &types arena<semanticType>,
+    &values arena<irPassed>
+) own arena<irMemory> {
+    var edits = newArena<irMemory>()
+    var i u64 = 0
+    while i < types.len() && i < values.len() {
+        var type = semanticTypeArenaAt(&types, i)
+        const slot = i
+        i += 1
+        const read = firStringView(&type)
+        if !read && !cStringEdit(&type) continue
+        var passed = irReadPassed(&values, slot)
+        const place = irTextLoan(passed) else { continue }
+        if read {
+            const room = b.claim(24)
+            b.retain()
+            irCopyBytes(&b, place, room, 16)
+            irStore(&b, irShifted(room, 16), 8, irValue {})
+            passed.argument = .Loan(.Memory(room))
+            irWritePassed(&values, slot, passed)
+        } else {
+            irTurnText(&b, place, "fdn_abi_text_take")
+            discard edits.add(place)
+        }
+    }
+    edits
+}
+
+fn irFunctionTypes(&function firFunction) own arena<semanticType> {
+    var types = newArena<semanticType>()
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        discard types.add(cLocalTypeAt(&function, local))
+        i += 1
+    }
+    types
+}
