@@ -1,0 +1,23 @@
+fn spend(value u64, floor u64) u64 {
+    if value <= floor return floor
+    spend(value - 1, floor) + spend(floor, floor)
+}
+
+/// The sum overflows before the first way out.
+fn doubled(value u64, limit u64) u64 {
+    if value * 2 > limit return 0
+    const next = doubled(value + 1, limit)
+    next + spend(value, 1)
+}
+
+/// Its own frame lies between that of `main` and the one that fails.
+fn between(value u64) u64 {
+    if value == 3 return doubled(4, 20)
+    doubled(value, 20) + spend(value, 1)
+}
+
+fn main(args [String]) i32 {
+    if between(3) == 0 return 1
+    if between(9223372036854775808 + u64.From(len(args))) == 99 return 2
+    0
+}
