@@ -56,14 +56,15 @@ export async function film(canvas, width, height, tell, sounding, episode = 1) {
   }
   for (const name of ['sin', 'cos', 'tan', 'exp', 'atan2']) env[name] = Math[name]
   program = (await WebAssembly.instantiate(await (await fetch('game.wasm')).arrayBuffer(), { env })).instance.exports
-  const long = program.length(episode), from = program.opens(episode), last = episode > 1 ? 34 : 26
+  const long = program.length(episode), from = program.opens(episode), last = [0, 26, 34][episode]
   if (sounding) {
     const tape = await tapeOf(program, notes, sounds, i => tell({ part: i * .0029 }), episode); tell({ tape }, [...tape.dry, ...tape.wet].map(v => v.buffer))
   }
   for (let i = 0, left = 1; left > 0; i++) { const at = performance.now(); left = program.make(episode); costs.push(Math.round(performance.now() - at)); tell({ part: .24 + i * .62 / last }); await breath() }
   const me = {
-    film: program, from, gl, costs, width, sounds, notes,
-    fit(w) { me.width = w; canvas.width = w; canvas.height = Math.round(w * height / width) & ~1; program.fit(canvas.width, canvas.height, 1) },
+    film: program, from, gl, costs, width, share: 1, sounds, notes,
+    /* The size of the picture, and the share of it that every frame draws. The frames before fill in the rest. */
+    fit(w, share = 1) { me.width = w; me.share = share; canvas.width = w; canvas.height = Math.round(w * height / width) & ~1; program.fit(canvas.width, canvas.height, share) },
     show(time) { program.frame(from + time); tell({ drawn: time }) },
     /* Draws a frame and waits until the card is done with it. */
     async draw(time) {
@@ -74,7 +75,7 @@ export async function film(canvas, width, height, tell, sounding, episode = 1) {
   }
   program.fit(width, height, 1)
   /* The first frame of each kind compiles what it needs. That belongs to the loading. */
-  if (sounding) for (const [i, time] of (episode > 1 ? [1, 18, 52, 80, 100, 125, 158] : [1, 24, 45, 57, 75, 97, 109]).entries()) { await me.draw(time); tell({ part: .9 + i * .014 }) }
+  if (sounding) for (const [i, time] of [[], [1, 24, 45, 57, 75, 97, 109], [1, 18, 52, 80, 100, 125, 158]][episode].entries()) { await me.draw(time); tell({ part: .9 + Math.min(i, 7) * .014 }) }
   tell({ ready: long })
   return me
 }

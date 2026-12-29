@@ -1,6 +1,5 @@
 <!doctype html>
 <html lang="en">
-<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>Hold On</title>
@@ -22,9 +21,6 @@
   body.quiet #bar, body.quiet #full:not(:focus-visible) { opacity: 0 } body.quiet { cursor: none }
   [hidden] { display: none !important }
 </style>
-<link rel="icon" href="/strata/icon.svg" type="image/svg+xml">
-<meta name="robots" content="noindex">
-</head>
 <canvas id="view" aria-label="The first episode of Hold On"></canvas>
 <div id="start"><h1>Hold On</h1><p>Episode 1: The Shadow</p><button id="go" disabled>Loading</button></div>
 <button id="full" aria-label="Full screen" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z"/></svg></button>
@@ -37,11 +33,13 @@
 <script type="module">
 import { film, hear } from './film.js'
 
-const $ = id => document.getElementById(id), wanted = new URLSearchParams(location.search), still = wanted.get('still'), episode = wanted.get('episode') === '2' ? 2 : 1
+const $ = id => document.getElementById(id), wanted = new URLSearchParams(location.search), still = wanted.get('still'), episode = { 2: 2 }[wanted.get('episode')] || 1
 const view = $('view'), touch = matchMedia('(pointer: coarse)').matches
-const width = +(wanted.get('w') || (touch ? 960 : 1280)), height = +(wanted.get('h') || width * 0.42 & ~1)
+/* As many pixels as the screen has when the film fills it, up to full HD. */
+const pixels = Math.min(1920, Math.max(960, Math.round(Math.max(screen.width, screen.height) * devicePixelRatio))) & ~1
+const width = +(wanted.get('w') || pixels), height = +(wanted.get('h') || width * 0.42 & ~1)
 
-if (episode === 2) { document.querySelector('#start p').textContent = 'Episode 2: The Little Light'; view.ariaLabel = 'The second episode of Hold On' }
+if (episode > 1) { document.querySelector('#start p').textContent = 'Episode 2: The Little Light'; view.ariaLabel = `Episode ${episode} of Hold On` }
 
 /* The film is made and drawn beside the page, so that the page always answers. Old browsers draw it here. */
 async function open(tell) {
@@ -76,7 +74,7 @@ eye = await open(news => {
   if (news.broken) { $('go').disabled = true; $('go').textContent = 'This browser cannot show the film'; console.error(news.broken) }
   if (news.part !== undefined) $('go').textContent = `Loading ${Math.round(news.part * 100)}%`
   if (news.tape) mixing(hear(news.tape))
-  if (news.drawn !== undefined) { free++; drawn = news.drawn; frames.push(performance.now()) }
+  if (news.drawn !== undefined) { free++; drawn = news.drawn; window.drawing = [news.width, news.share]; frames.push(performance.now()) }
   if (news.ready) begin(news.ready)
 })
 if (still) {

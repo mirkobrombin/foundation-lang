@@ -55,6 +55,15 @@ export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT san
     return program
   }
   const final = link('screen and last', SCREEN, LAST), corner = gl.getUniformLocation(final, 'at')
+  let kept, keptIs = []
+
+  /* Draws a finished picture on the page. The first row of the picture is the top one, so it turns around here. Some phones turn a blit wrongly, a draw never. */
+  const present = (texture, x, y, w, h, much) => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(x, gl.drawingBufferHeight - y - h, w, h); gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE)
+    if (much < 1) { gl.enable(gl.BLEND); gl.blendColor(0, 0, 0, much); gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA) } else gl.disable(gl.BLEND)
+    gl.useProgram(final); gl.uniform2i(corner, x, gl.drawingBufferHeight - y - h); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texture); gl.bindVertexArray(empty); gl.drawArrays(gl.TRIANGLES, 0, 3)
+    gl.disable(gl.BLEND)
+  }
 
   /* The letters that were written so far lie next to each other in one picture. */
   const open = () => {
@@ -230,11 +239,14 @@ export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT san
       gl.bindVertexArray(paper.array); gl.bindBuffer(gl.ARRAY_BUFFER, paper.rows); gl.bufferData(gl.ARRAY_BUFFER, floats(at, count * 24), gl.STREAM_DRAW); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count)
     },
     js_triangle() { ready(); gl.bindVertexArray(empty); gl.drawArrays(gl.TRIANGLES, 0, 3) },
-    js_show(target, x, y, w, h) {
-      /* The first row of the picture is the top one, so it turns around here. Some phones turn a blit wrongly, a draw never. */
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(x, gl.drawingBufferHeight - y - h, w, h); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE)
-      gl.useProgram(final); gl.uniform2i(corner, x, gl.drawingBufferHeight - y - h); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, images[targets[target].first].texture); gl.bindVertexArray(empty); gl.drawArrays(gl.TRIANGLES, 0, 3)
-    }
+    js_show(target, x, y, w, h) { present(images[targets[target].first].texture, x, y, w, h, 1) },
+    /* Keeps a copy of a finished picture, and lays it over the next ones, so that one place can melt into another. */
+    js_keep(target, w, h) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, targets[target].frame); gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_2D, kept ||= gl.createTexture())
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
+      gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 0, 0, w, h, 0); keptIs = [w, h]
+    },
+    js_melt(x, y, w, h, much) { if (kept && keptIs[0] === w && keptIs[1] === h) present(kept, x, y, w, h, much) }
   }
 }
 
