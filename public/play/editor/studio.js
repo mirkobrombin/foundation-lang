@@ -1,3 +1,5 @@
+import { sharp } from './sharp.js'
+
 /* Runs the studio in a page: it brings the hand and the keys to the program, and does what only a page can do, such as saving files.
    With `scene`, the text of a project, it runs only the game. `reel` is a film in code that the program holds: what its host functions need,
    what has to be done before the editor starts, and its sound. */
@@ -21,13 +23,14 @@ export async function studio({ browser, shaders, program, picture, font, get, sc
   const read = () => new TextDecoder().decode(bytes().slice(0, app.save()))
   const write = text => { const data = new TextEncoder().encode(text); if (data.length > 1 << 20) return 0; bytes().set(data); return app.load(data.length) }
 
-  /* The picture gets fewer points when the machine cannot follow. */
-  let share = +query.get('share') || (small ? 0.6 : 0.8), filming = false
+  /* The picture gets fewer points when the machine cannot follow, and more when it has time left. */
+  let filming = false
   const fit = () => {
     if (filming) return
     const scale = Math.min(devicePixelRatio || 1, small ? 2 : 2.5)
-    view.width = Math.round(innerWidth * scale); view.height = Math.round(innerHeight * scale); app.size(innerWidth, innerHeight, scale, share)
+    view.width = Math.round(innerWidth * scale); view.height = Math.round(innerHeight * scale); app.size(innerWidth, innerHeight, scale, fine.step)
   }
+  const fine = query.get('share') ? sharp([+query.get('share')], 0, fit) : sharp(small ? [0.48, 0.6, 0.7, 0.8, 0.9, 1] : [0.44, 0.56, 0.68, 0.8, 0.9, 1], small ? 1 : 3, fit)
   addEventListener('resize', fit)
   fit()
 
@@ -224,7 +227,7 @@ export async function studio({ browser, shaders, program, picture, font, get, sc
   /* A game is one page with everything inside, so that it opens anywhere, also from a folder. */
   async function single(text, name) {
     const pack = async blob => { const data = new Uint8Array(await blob.arrayBuffer()); let all = ''; for (let i = 0; i < data.length; i += 32768) all += String.fromCharCode(...data.subarray(i, i + 32768)); return btoa(all) }
-    const source = async path => (await (await get(path)).text()).replace(/^export default /m, 'const shaders = ').replace(/^export (async )?function/gm, '$1function')
+    const source = async path => (await (await get(path)).text()).replace(/^import .*$/gm, '').replace(/^export default /m, 'const shaders = ').replace(/^export (async )?function/gm, '$1function')
     const files = {}
     files.program = await pack(await (await get('game.wasm')).blob())
     files.font = await pack(await (await get('type/outfit.woff2')).blob())
@@ -241,6 +244,7 @@ export async function studio({ browser, shaders, program, picture, font, get, sc
 <script type="module">
 ${await source('shaders.js')}
 ${await source('strata.js')}
+${await source('sharp.js')}
 ${await source('studio.js')}
 const files = ${safe(files)}, scene = ${safe(text)}
 const bytes = name => Uint8Array.from(atob(files[name]), c => c.charCodeAt(0)), note = document.getElementById('note')
@@ -254,7 +258,7 @@ note.onclick = () => {
 `
   }
 
-  let version = app.tell(0), last = performance.now(), slow = 0, drawn = 0, cursor
+  let version = app.tell(0), last = performance.now(), drawn = 0, lively = false, cursor
   const cursors = ['default', 'pointer', 'text', 'ew-resize', 'grabbing']
   function after() {
     const wish = app.wish()
@@ -273,13 +277,15 @@ note.onclick = () => {
     if (!busy && now - stirred > 2500 && drawn % 8) return
     last = now
     app.frame(Math.min(0.1, passed)); after(); listen()
-    if (now - stirred < 2500 && passed > 0.026 && passed < 0.2) slow++; else slow = Math.max(0, slow - 0.5)
-    if (slow > 45 && share > 0.45 && !filming && !query.has('share')) { share -= 0.12; slow = 0; fit() }
+    /* Only frames that follow each other tell how quick the machine is. */
+    const goes = (busy || now - stirred < 2500) && !filming
+    if (goes && lively) fine.tick(passed * 1000)
+    lively = goes
   }
   note.style.display = 'none'
   view.focus({ preventScroll: true })
   requestAnimationFrame(frame)
-  if (query.has('test')) globalThis.studioTest = { app, read, write, single, get share() { return share } }
+  if (query.has('test')) globalThis.studioTest = { app, read, write, single, get share() { return fine.step } }
 }
 
 /* The materials that are photographs. */

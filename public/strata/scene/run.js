@@ -1,5 +1,6 @@
 import shaders from './shaders.js'
 import { browser } from './strata.js'
+import { sharp } from './sharp.js'
 
 /* Without a graphics card a processor would draw a few pictures a second, so the page keeps the logo instead.
    Draws the blocks on a canvas, in a worker or in the page. Returns the function that takes what the page tells. */
@@ -17,10 +18,12 @@ export async function run(canvas, tell) {
   const film = { playing: true, zoom: 1, x: 0, y: 0 }
   const page = { film, width: 0, height: 0, progress: 0, x: 9, y: 9, held: -1, aside: 0, raise: 0, running: false, still: false }
   const next = globalThis.requestAnimationFrame ? call => requestAnimationFrame(call) : call => setTimeout(() => call(performance.now()), 16)
-  let share = 0.85, fitted = '', waiting = false, last = 0, spent = 0, counted = 0, shown = false, posed = '', told = -1
+  let fitted = '', waiting = false, last = 0, shown = false, posed = '', told = -1
 
+  /* A slow graphics card draws fewer points and a quick one more. The finished picture keeps its size. */
+  const fine = sharp([0.45, 0.54, 0.62, 0.7, 0.77, 0.85, 0.93, 1], 5, () => fit())
   const fit = () => {
-    const wanted = [page.width, page.height, share].join()
+    const share = fine.step, wanted = [page.width, page.height, share].join()
     if (wanted === fitted || !page.width || !page.height) return
     fitted = wanted
     canvas.width = page.width
@@ -40,9 +43,7 @@ export async function run(canvas, tell) {
     if (!page.running || gl.isContextLost()) return
     fit()
     const seconds = Math.min(0.05, (now - last) / 1000)
-    /* A slow graphics card draws fewer points. The finished picture keeps its size. */
-    if (last && now - last < 250) { spent += now - last; counted++ }
-    if (counted === 45) { if (spent / counted > 24 && share > 0.45) share = Math.max(0.45, share * 0.8); spent = counted = 0 }
+    if (last && now - last < 250) fine.tick(now - last)
     last = now
     direct()
     draw(seconds)

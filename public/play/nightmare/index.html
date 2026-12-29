@@ -43,6 +43,7 @@ import shaders from './shaders.js'
 import { browser } from './strata.js'
 import { fill, icons, size, touch } from './touch.js'
 import { maker, pour, dress, painter } from './make.js'
+import { sharp } from './sharp.js'
 import { cards, goals, acts, says, notes, page } from './words.js'
 const $ = id => document.getElementById(id), canvas = $('c'), query = new URLSearchParams(location.search), tongue = (query.get('lang') || navigator.language).startsWith('it') ? 0 : 1, t = w => w ? w[tongue] : ''
 document.documentElement.lang = tongue ? 'en' : 'it'
@@ -115,7 +116,7 @@ async function open(n, owned = -1) {
   const job = prepare(n); job.watch = progress; const got = await job.done; if (!editing) built.delete(n); progress(100)
   if (changes && !casts) { game.casts(); casts = true } // On the table that the chapter takes next.
   const [count, used] = pour(game, got), first = got[0]; if (changes) change()
-  game.turn(count, used, owned); fit()
+  game.turn(count, used, owned); fit(); fine.rest()
   const took = performance.now() - began; (window.opened ||= []).push({ n, wait: Math.round(took), built: Math.round(first.built), light: got.map(g => Math.round(g.took - g.built)), points: first.points.byteLength / 24, order: first.order.byteLength / 4 }); editing || store.set({ chapter: n > 5 ? 1 : n, owned: panel()[5] })
   await new Promise(r => setTimeout(r, Math.max(0, (query.has('test') || editing ? 0 : 2600) - took))); if (audio || query.has('test')) play(); else { $('keys').textContent = t(thumbs ? page.thumbs : page.keys); buttons(['start', play]); mode = 'ready' }
   if (n < 6 && !query.has('test') && !editing) setTimeout(() => prepare(n + 1).done.catch(() => built.delete(n + 1)), 4000)
@@ -123,8 +124,13 @@ async function open(n, owned = -1) {
 function dead() { mode = 'dead'; free(); quiet(); if (document.pointerLockElement) document.exitPointerLock(); sheet('', t(page.dead), '', false); buttons(['retry', () => { game.again(); play() }]) }
 function ending() { mode = 'ended'; free(); if (document.pointerLockElement) document.exitPointerLock(); $('dark').style.opacity = 1; const c = cards[7]; sheet('', c[tongue + 1], t(page.gone), false); setTimeout(quiet, 4000); buttons(['again', () => open(1, 0)]) }
 /* Picture */
-let share = query.has('share') ? +query.get('share') : thumbs ? .5 : .7, top = 1, slow = 0, easy = 0, last = 0, spent = 0, ticks = 0
-const fit = () => { const [wide, high] = size(), d = Math.min(devicePixelRatio || 1, 2), k = Math.min(1, (thumbs ? 1600 : 2560) / (Math.max(wide, high) * d)); canvas.width = wide * d * k & ~1; canvas.height = high * d * k & ~1; game.size(canvas.width, canvas.height, share) }
+/* Each step says how long the picture is at most, and which share of its dots is drawn anew in every frame. */
+let last = 0
+const steps = thumbs ? [.4, .45, .5, .55, .6, .66, .73, .8, .88, 1].map(share => [1600, share]) : [.4, .46, .53, .61, .7, .77, .85, .93, 1].map(share => [2560, share])
+if (thumbs && Math.max(screen.width, screen.height) * (devicePixelRatio || 1) > 1900) steps.push([2400, .8], [2400, 1])
+if (query.has('share')) steps.splice(0, 99, [thumbs ? 1600 : 2560, +query.get('share')])
+const fit = () => { const [wide, high] = size(), [most, share] = fine.step, d = Math.min(devicePixelRatio || 1, most === 2400 ? 3 : 2), k = Math.min(1, most / (Math.max(wide, high) * d)); canvas.width = wide * d * k & ~1; canvas.height = high * d * k & ~1; game.size(canvas.width, canvas.height, share) }
+const fine = sharp(steps, query.has('share') ? 0 : thumbs ? 2 : 4, fit, 17.8)
 addEventListener('resize', () => { clearTimeout(late); late = setTimeout(() => game && mode !== 'load' && fit(), 150) })
 const press = () => { let b = hand.run || pad?.stick[2] || keys.ShiftLeft || keys.ShiftRight ? 1 : 0; for (const [n, bit] of [['torch', 2], ['fire', 4], ['use', 8], ['load2', 16], ['swap', 32]]) { if (taps[n] > 0 || n === 'fire' && held.fire) b |= bit; if (taps[n] > 0) taps[n]-- } return b }
 const show = () => {
@@ -139,9 +145,7 @@ function frame(now) {
   requestAnimationFrame(frame); pad?.quiet(mode !== 'play'); const raw = Math.max(0, now - last) / 1000; last = now; if (mode !== 'play') return
   const k = c => keys[c] ? 1 : 0, x = hand.x + (pad?.stick[0] ?? 0) + (k('KeyD') || k('ArrowRight')) - (k('KeyA') || k('ArrowLeft')), y = hand.y + (pad?.stick[1] ?? 0) + (k('KeyW') || k('ArrowUp')) - (k('KeyS') || k('ArrowDown'))
   game.walk(Math.min(.05, raw), x, y, hand.turn, hand.look, press()); hand.turn = hand.look = 0; show()
-  if (query.has('share')) return; spent += raw; if (++ticks < 45) return
-  const ms = spent / 45 * 1000; (window.log ||= []).push([Math.round(ms * 10) / 10, +share.toFixed(2), chapter])
-  if (window.log.length > 6) { slow = ms > 21 ? slow + 1 : 0; easy = ms < 17.8 ? easy + 1 : 0; if (slow > 1 && share > .4) { top = share *= .88; slow = 0; fit() } else if (easy > 3 && share * 1.1 <= top) { share *= 1.1; easy = 0; fit() } } spent = ticks = 0
+  fine.tick(raw * 1000)
 }
 try {
   sheet('', 'NIGHTMARE', t(page.load), true)
@@ -157,7 +161,7 @@ try {
   const shapes = dress(game, env, { ask, photos, picture, thumbs, painted: query.has('painted'), step })
   const sounds = Array.from({ length: 49 }, (_, i) => step(ask({ kind: 'sound', which: i })).then(m => { if (m.samples) pcm[i] = new Float32Array(m.samples) }))
   await Promise.all([shapes, ...sounds])
-  Object.assign(window, { game, panel, prepare, open, play, gl, ready: 1, mode: () => mode, fit })
+  Object.assign(window, { game, panel, prepare, open, play, gl, ready: 1, mode: () => mode, fit, fine })
   const saved = store.get(), start = +query.get('chapter') || 0; requestAnimationFrame(frame); mode = 'title'
   if (editing) { sheet('', '', '', false); prepare(start).done.then(() => parent.postMessage({ nightmare: 'ready' }, location.origin)) } else if (start) open(start); else { sheet('', 'NIGHTMARE', '', false); $('keys').textContent = t(thumbs ? page.thumbs : page.keys); const go = (n, o) => () => { wake(); open(n, o) }; prepare(saved.chapter > 1 ? saved.chapter : 1); saved.chapter > 1 ? buttons(['more', go(saved.chapter, saved.owned)], ['fresh', go(1, 0)]) : buttons(['start', go(1, 0)]) }
 } catch (e) { console.error(e); window.failed = String(e.stack); sheet('', 'NIGHTMARE', e.message, false) }

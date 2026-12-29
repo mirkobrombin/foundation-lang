@@ -30,6 +30,7 @@
 <script type="module">
 import shaders from './shaders.js'
 import { browser } from './strata.js'
+import { sharp } from './sharp.js'
 import { sound } from './sound.js'
 import { coarse, gate, size, squares, touch } from './touch.js'
 
@@ -52,7 +53,7 @@ let ears = null
 /* A page may only make sounds after a touch or a key. */
 for (const name of ['pointerdown', 'keydown']) addEventListener(name, () => { ears ??= sound(); ears.wake() })
 document.addEventListener('visibilitychange', () => ears?.hush(document.hidden))
-let game, lastMood = -1, kept = 0, turn = 0, look = 0, last = 0, pad = null, begun = false, scale = 1
+let game, lastMood = -1, kept = 0, turn = 0, look = 0, last = 0, pad = null, begun = false, scale = 1, fine = null
 
 try {
   const gl = view.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' })
@@ -68,7 +69,11 @@ try {
     if (performance.now() - seen > 40) { note.textContent = `Building the world ${Math.floor(done * 100)}%`; await new Promise(go => setTimeout(go)); seen = performance.now() }
   }
   const small = coarse()
-  const fit = () => { const [wide, high] = size(); scale = Math.min(devicePixelRatio, 2); view.width = Math.round(wide * scale); view.height = Math.round(high * scale); game.fit(view.width, view.height, small ? 0.6 : 0.9) }
+  /* Each step says how many dots of the picture lie on one unit of the page at most, and which share of them is drawn anew in every frame. */
+  const steps = small ? [[2, .54], [2, .6], [2, .66], [2, .73], [2, .8], [2, .88], [2, 1]] : [[2, .8], [2, .9], [2, 1]]
+  if (small && devicePixelRatio > 2.2) steps.push([3, .85], [3, 1])
+  const fit = () => { const [wide, high] = size(), [dots, share] = fine.step; scale = Math.min(devicePixelRatio, dots); view.width = Math.round(wide * scale); view.height = Math.round(high * scale); game.fit(view.width, view.height, share) }
+  fine = sharp(steps, 1, fit)
   if (small) {
     fingersPlay(fit)
     note.hidden = true
@@ -105,6 +110,7 @@ function frame(now) {
   const mood = game.mood()
   lastMood = mood
   if (pad) show(mood)
+  if (begun) fine.tick(now - last)
   if (begun && now - kept > 3000) { kept = now; keep() }
   last = now
   turn = look = 0
