@@ -134,7 +134,7 @@ fn Run<S>(
         if stale {
             frame = arrange<S>(pane.handle, session)
             // The content can be shorter now, so it may have to come down.
-            session.Scroll(frame, 0.0)
+            discard session.Scroll(frame, 0.0)
             if !show(pane.handle, frame, session.Paper()) return .Err(failure())
             stale = false
         }
@@ -170,7 +170,7 @@ fn Page<S>($state S, $draw fn(&S, &ui.Screen) void) void {
             const frame = arrange<S>(0, session)
             if kind != 0 && answer<S>(&session, frame, 0, kind, x, y) { stale = true }
             if stale {
-                session.Scroll(arrange<S>(0, session), 0.0)
+                discard session.Scroll(arrange<S>(0, session), 0.0)
                 discard show(0, arrange<S>(0, session), session.Paper())
             }
             pauseNative(session.Pause())
@@ -196,7 +196,7 @@ fn answer<S>(
     }
     if kind == 3 return session.PointerMove(frame, x)
     if kind == 4 return session.PointerUp(frame, x, y)
-    if kind == 5 { session.Scroll(frame, y * -48.0) }
+    if kind == 5 return session.Scroll(frame, y * -48.0)
     if kind == 6 return session.Write(wordsNative(handle))
     if kind == 7 {
         const key = wordsNative(handle)

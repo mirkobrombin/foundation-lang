@@ -107,7 +107,8 @@ export async function show(canvas, source) {
     });
     tell(0);
     canvas.tabIndex = 0;
-    canvas.style.touchAction = 'none';
+    // A finger that goes up or down moves the page, and one that goes sideways moves a slider.
+    canvas.style.touchAction = 'pan-y';
     const at = (event) => [event.offsetX, event.offsetY];
     canvas.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
@@ -116,9 +117,12 @@ export async function show(canvas, source) {
     });
     canvas.addEventListener('pointermove', (event) => { if (event.buttons) tell(kinds.move, ...at(event)); });
     canvas.addEventListener('pointerup', (event) => { if (event.button === 0) tell(kinds.up, ...at(event)); });
+    canvas.addEventListener('pointercancel', () => tell(kinds.up, -1, -1));
     canvas.addEventListener('wheel', (event) => {
-        event.preventDefault();
+        const before = shown;
         tell(kinds.wheel, 0, -event.deltaY / (event.deltaMode ? 1 : 48));
+        // When the program has nothing to move, the page around it moves.
+        if (shown !== before) event.preventDefault();
     }, { passive: false });
     canvas.addEventListener('keydown', (event) => {
         if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;

@@ -64,10 +64,12 @@ methods Session<S> {
         true
     }
 
-    // Moves the content of a window up by some pixels.
-    fn Scroll(&self, frame Frame, pixels f32) void {
+    // Moves the content of a window up by some pixels. Returns false when it is already at its end.
+    fn Scroll(&self, frame Frame, pixels f32) bool {
         const most = larger(0.0, frame.Content - frame.Height)
-        self.hand.down = larger(0.0, smaller(most, self.hand.down + pixels))
+        const before = self.hand.down
+        self.hand.down = larger(0.0, smaller(most, before + pixels))
+        self.hand.down != before
     }
 
     // Adds a text to the field that was pressed. Returns false when there is none.
