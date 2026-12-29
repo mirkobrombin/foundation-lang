@@ -21,7 +21,7 @@ fn llvmLoopInteger(&function firFunction, id u64) Option<u64> {
     discard type
     discard span
     match value {
-        Integer(integer): if integer.negative {.None } else {.Some(integer.magnitude) }
+        Integer(integer): if integer.negative { .None } else { .Some(integer.magnitude) }
         _: .None
     }
 }
@@ -35,7 +35,7 @@ fn llvmLoopLocal(&function firFunction, id u64) Option<u64> {
     match value {
         Local(local): {
             const declaration = cLocalAt(&function, local.local)
-            if declaration.captured {.None } else {.Some(local.local) }
+            if declaration.captured { .None } else { .Some(local.local) }
         }
         _: .None
     }
@@ -113,7 +113,7 @@ fn llvmLoopAdditiveStep(
 ) Option<u64> {
     if depth == 0 return .None
     match llvmLoopLocal(&function, id) {
-        Some(found): { return if found == local {.Some(0) } else {.None } }
+        Some(found): { return if found == local { .Some(0) } else { .None } }
         None: {}
     }
     const expression = cExpressionAt(&function, id)
@@ -132,7 +132,7 @@ fn llvmLoopAdditiveStep(
                 Some(first): match right {
                     Some(second): if second <= 18446744073709551615 - first {
                         .Some(first + second)
-                    } else {.None }
+                    } else { .None }
                     None: .None
                 }
                 None: .None
@@ -527,7 +527,7 @@ fn llvmAccumulationStep(
             match llvmUnsignedMagnitude(&program, &function, assignment.value, 16) {
                 Some(step): if step != 0 {
                     .Some(llvmAccumulationUpdate { local = local step = step guarded = false })
-                } else {.None }
+                } else { .None }
                 None: .None
             }
         }
@@ -553,7 +553,7 @@ fn llvmUnsignedMagnitude(
     if !isUnsignedSemanticInteger(&type) return .None
     const maximum = llvmUnsignedMaximum(&program, &type)
     match llvmCountExpression(&function, id) {
-        Integer(value): if value.negative {.None } else {.Some(value.magnitude) }
+        Integer(value): if value.negative { .None } else { .Some(value.magnitude) }
         Call(payload): {
             var call = payload
             if !cCallKindNumericConversion(call.kind) || call.arguments.len() != 1 return .None
@@ -563,11 +563,11 @@ fn llvmUnsignedMagnitude(
                 return .None
             }
             const upper = llvmUnsignedMaximum(&program, &sourceType)
-            if upper <= maximum {.Some(upper) } else {.None }
+            if upper <= maximum { .Some(upper) } else { .None }
         }
         Binary(binary): {
             if !match binary.operation { Multiply: true _: false } {
-                return if llvmCountGuard(&function, id, depth) {.Some(maximum) } else {.None }
+                return if llvmCountGuard(&function, id, depth) { .Some(maximum) } else { .None }
             }
             const left = match llvmUnsignedMagnitude(&program, &function, binary.left, depth - 1) {
                 Some(value): value
@@ -578,9 +578,9 @@ fn llvmUnsignedMagnitude(
                 None: { return .None }
             }
             if right == 0 { return .Some(0) }
-            if left <= maximum / right {.Some(left * right) } else {.None }
+            if left <= maximum / right { .Some(left * right) } else { .None }
         }
-        _: { if llvmCountGuard(&function, id, depth) {.Some(maximum) } else {.None } }
+        _: { if llvmCountGuard(&function, id, depth) { .Some(maximum) } else { .None } }
     }
 }
 
@@ -641,7 +641,7 @@ fn llvmConstantLoopLimit(&function firFunction, expression u64) Option<u64> {
             Variable(variable): {
                 if variable.local == local {
                     return match llvmCountExpression(&function, variable.initializer) {
-                        Integer(integer): if integer.negative {.None } else {.Some(integer.magnitude) }
+                        Integer(integer): if integer.negative { .None } else { .Some(integer.magnitude) }
                         _: .None
                     }
                 }
