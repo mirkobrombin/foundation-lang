@@ -1,5 +1,6 @@
 # The comparison with stage0 leaves out the sources that need a newer language. Each of them has to
 # be one that stage0 refuses, and one that the self-hosted compiler accepts in its own format.
+# A library source is tried in its place, because it can be refused only for a package that is left out.
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 file(WRITE "${WORK}/main.fn" "fn main() i32 { 0 }\n")
@@ -22,13 +23,17 @@ foreach(source IN LISTS newer_sources)
         message(FATAL_ERROR "${source} is not a source that the comparison leaves out")
     endif()
     if(IS_DIRECTORY "${ROOT}/${source}")
-        file(COPY "${ROOT}/${source}" DESTINATION "${WORK}/sdk/std")
-        check_stage0("${source}" "${WORK}/sdk" 1 check "${WORK}/main.fn")
-        file(REMOVE_RECURSE "${WORK}/sdk/${source}")
         file(GLOB_RECURSE files "${ROOT}/${source}/*.fn")
     else()
-        check_stage0("${source}" "${STAGE0_ROOT}" 1 format --check "${ROOT}/${source}")
         set(files "${ROOT}/${source}")
+    endif()
+    if(source MATCHES "^std/")
+        cmake_path(GET source PARENT_PATH parent)
+        file(COPY "${ROOT}/${source}" DESTINATION "${WORK}/sdk/${parent}")
+        check_stage0("${source}" "${WORK}/sdk" 1 check "${WORK}/main.fn")
+        file(REMOVE_RECURSE "${WORK}/sdk/${source}")
+    else()
+        check_stage0("${source}" "${STAGE0_ROOT}" 1 format --check "${ROOT}/${source}")
     endif()
     foreach(file IN LISTS files)
         execute_process(COMMAND "${COMPILER}" format --check "${file}"
