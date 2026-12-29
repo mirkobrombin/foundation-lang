@@ -4,6 +4,7 @@
 #include <locale.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 static fdn_string text(const char *value) {
@@ -56,6 +57,89 @@ static bool rejects_duration(const char *source, int32_t status) {
     const fdn_string input = text(source);
     int64_t result = 0;
     return foundation_runtime_time_parse_duration(&input, &result) == status;
+}
+
+/* Read all records, a call takes as many as it likes. A wrong one ends the list with a status. */
+static bool reads_records(const char *data, size_t length, uint8_t separator,
+                          const uint64_t *expected, size_t count, int32_t last) {
+    char *block = malloc(length + (length == 0));
+    if (block == NULL) return false;
+    memcpy(block, data, length);
+    const fdn_string input = fdn_string_static(block, length);
+    uint64_t offset = 0;
+    size_t seen = 0;
+    int32_t status = 0;
+    bool same = true;
+    while (same && status == 0 && offset < length) {
+        uint64_t results[8];
+        size_t read = 0;
+        status = foundation_runtime_parse_u64_records(&input, separator, &offset, results, &read);
+        same = read <= 8 && read <= count - seen && (status == 0) == (read != 0) &&
+               memcmp(results, expected + seen, read * sizeof(*results)) == 0;
+        seen += read;
+    }
+    free(block);
+    return same && seen == count && status == last;
+}
+
+static bool check_records(void) {
+    /* Records that get longer and shorter: the first one gives the width that is tried. */
+    for (size_t first = 1; first <= 9; ++first) {
+        for (size_t other = 1; other <= 19; ++other) {
+            for (size_t place = 1; place < 10; ++place) {
+                char data[256];
+                uint64_t expected[10];
+                size_t length = 0;
+                for (size_t record = 0; record < 10; ++record) {
+                    const size_t width = record == place ? other : first;
+                    expected[record] = 0;
+                    for (size_t digit = 0; digit < width; ++digit) {
+                        const unsigned value = (unsigned)((record + digit) % 9U + 1U);
+                        data[length++] = (char)('0' + value);
+                        expected[record] = expected[record] * 10U + value;
+                    }
+                    data[length++] = ';';
+                }
+                if (!reads_records(data, length, ';', expected, 10, 0)) return false;
+            }
+        }
+    }
+    static const char wrong[] = {'/', ':', ' ', '-', '\0', '\x7f', '\x80', '\xff'};
+    for (size_t digits = 1; digits <= 20; ++digits) {
+        for (size_t count = 1; count <= 20; ++count) {
+            char data[512];
+            uint64_t expected[20];
+            size_t length = 0;
+            for (size_t record = 0; record < count; ++record) {
+                /* Every fifth record is shorter by a digit in every second list. */
+                const size_t width = digits - (digits > 1 && count % 2U && record % 5U == 4U);
+                expected[record] = 0;
+                for (size_t digit = 0; digit < width; ++digit) {
+                    const unsigned value = digit == 0 && width == 20
+                        ? 1U : (unsigned)((record * 7U + digit * 3U + count) % (width == 20 ? 8U : 10U));
+                    data[length++] = (char)('0' + value);
+                    expected[record] = expected[record] * 10U + value;
+                }
+                data[length++] = '\n';
+            }
+            if (!reads_records(data, length, '\n', expected, count, 0) ||
+                !reads_records(data, length - 1U, '\n', expected, count, 0)) {
+                return false;
+            }
+            size_t record = 0;
+            for (size_t place = 0; place < length; ++place) {
+                const char before = data[place];
+                if (before == '\n') {
+                    ++record;
+                    continue;
+                }
+                data[place] = wrong[(place + count) % sizeof(wrong)];
+                if (!reads_records(data, length, '\n', expected, record, 2)) return false;
+                data[place] = before;
+            }
+        }
+    }
+    return true;
 }
 
 int main(void) {
@@ -140,6 +224,9 @@ int main(void) {
         !rejects_duration("9223372036854775808ns", 3) ||
         !rejects_duration("-9223372036854775809ns", 3)) {
         return 11;
+    }
+    if (!check_records()) {
+        return 14;
     }
     return fdn_live_allocations() == 0 ? 0 : 12;
 }

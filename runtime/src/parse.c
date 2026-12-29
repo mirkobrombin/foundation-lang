@@ -30,6 +30,13 @@
 #include <emmintrin.h>
 #endif
 
+#if defined(__aarch64__) && defined(__ARM_NEON) && \
+    (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && \
+    defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define FDN_PARSE_NEON 1
+#include <arm_neon.h>
+#endif
+
 #if defined(__APPLE__)
 #include <xlocale.h>
 #endif
@@ -187,6 +194,51 @@ static size_t fdn_decimal_records_x86(const char *data, size_t length, uint8_t s
     *consumed = offset;
     return count;
 }
+#elif defined(FDN_PARSE_NEON)
+/* Read pairs of records as wide as the first one, which has at most seven digits. */
+static size_t fdn_decimal_records_neon(const char *data, size_t length, uint8_t separator,
+                                       uint64_t results[8], size_t *consumed) {
+    /* Find the first separator in a word, a loop would leave at another place in every list. */
+    uint64_t word;
+    memcpy(&word, data, sizeof(word));
+    const uint64_t low = UINT64_C(0x0101010101010101);
+    const uint64_t other = word ^ (low * separator);
+    const uint64_t same = (other - low) & ~other & (low << 7U);
+    const size_t digits = same == 0 ? 8U : (size_t)__builtin_ctzll(same) / 8U;
+    const size_t width = digits + 1;
+    if (digits == 0 || digits == 8 || length < width + 8 ||
+        (unsigned char)data[width + digits] != separator) {
+        return 0;
+    }
+    const int64x2_t shift = vdupq_n_s64((int64_t)(8 - digits) * 8);
+    const uint8x16_t tens = vreinterpretq_u8_u16(vdupq_n_u16(0x010a));
+    const uint16x8_t hundreds = vreinterpretq_u16_u32(vdupq_n_u32(UINT32_C(0x00010064)));
+    const uint32x4_t myriads =
+        vreinterpretq_u32_u64(vdupq_n_u64(UINT64_C(0x0000000100002710)));
+    size_t offset = 0;
+    size_t count = 0;
+    while (count < 8 && length - offset >= width + 8) {
+        const uint8_t *pair = (const uint8_t *)data + offset;
+        if (pair[digits] != separator || pair[width + digits] != separator) {
+            break;
+        }
+        const uint8x16_t bytes = vcombine_u8(vld1_u8(pair), vld1_u8(pair + width));
+        const uint8x16_t values = vsubq_u8(bytes, vdupq_n_u8('0'));
+        // The shift drops the bytes behind a record and puts zeros in front of it.
+        const uint8x16_t aligned =
+            vreinterpretq_u8_u64(vshlq_u64(vreinterpretq_u64_u8(values), shift));
+        if (vmaxvq_u8(aligned) > 9) {
+            break;
+        }
+        const uint16x8_t pairs = vpaddlq_u8(vmulq_u8(aligned, tens));
+        const uint32x4_t groups = vpaddlq_u16(vmulq_u16(pairs, hundreds));
+        vst1q_u64(results + count, vpaddlq_u32(vmulq_u32(groups, myriads)));
+        count += 2;
+        offset += width * 2;
+    }
+    *consumed = offset;
+    return count;
+}
 #endif
 
 int32_t foundation_runtime_parse_u64_records(const fdn_string *value, uint8_t separator,
@@ -218,6 +270,14 @@ int32_t foundation_runtime_parse_u64_records(const fdn_string *value, uint8_t se
     }
 #endif
     size_t parsed = 0;
+#if defined(FDN_PARSE_NEON)
+    if (value->length - index >= 10) {
+        size_t consumed = 0;
+        parsed = fdn_decimal_records_neon(value->data + index, value->length - index, separator,
+                                          results, &consumed);
+        index += consumed;
+    }
+#endif
     int32_t status = FDN_PARSE_OK;
     while (parsed < limit && index < value->length) {
         const char *start = value->data + index;
