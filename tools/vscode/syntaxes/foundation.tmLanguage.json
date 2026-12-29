@@ -200,18 +200,54 @@
         "strings": {
             "patterns": [
                 {
+                    "name": "string.quoted.triple.foundation",
+                    "begin": "\"\"\"",
+                    "end": "\"\"\"",
+                    "patterns": [
+                        {
+                            "name": "constant.character.escape.foundation",
+                            "match": "\\\\[0nrt$\"\\\\]"
+                        },
+                        {
+                            "name": "invalid.illegal.escape.foundation",
+                            "match": "\\\\."
+                        },
+                        { "include": "#textValues" }
+                    ]
+                },
+                {
                     "name": "string.quoted.double.foundation",
                     "begin": "\"",
                     "end": "\"",
                     "patterns": [
                         {
                             "name": "constant.character.escape.foundation",
-                            "match": "\\\\[0nrt\"\\\\]"
+                            "match": "\\\\[0nrt$\"\\\\]"
                         },
                         {
                             "name": "invalid.illegal.escape.foundation",
                             "match": "\\\\."
-                        }
+                        },
+                        { "include": "#textValues" }
+                    ]
+                }
+            ]
+        },
+        "textValues": {
+            "patterns": [
+                {
+                    "name": "meta.embedded.expression.foundation",
+                    "contentName": "source.foundation",
+                    "begin": "\\$\\{",
+                    "beginCaptures": {
+                        "0": { "name": "punctuation.definition.template-expression.begin.foundation" }
+                    },
+                    "end": "\\}",
+                    "endCaptures": {
+                        "0": { "name": "punctuation.definition.template-expression.end.foundation" }
+                    },
+                    "patterns": [
+                        { "include": "$self" }
                     ]
                 }
             ]
@@ -958,11 +994,11 @@
             "patterns": [
                 {
                     "name": "constant.numeric.float.foundation",
-                    "match": "\\b[0-9]+(?:\\.[0-9]+(?:[eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)\\b"
+                    "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*(?:[eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)\\b"
                 },
                 {
                     "name": "constant.numeric.integer.foundation",
-                    "match": "\\b[0-9]+\\b"
+                    "match": "\\b(?:0[xX][0-9A-Fa-f_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*)\\b"
                 }
             ]
         },
@@ -974,7 +1010,7 @@
                 },
                 {
                     "name": "keyword.operator.foundation",
-                    "match": "<<|>>|==|!=|<=|>=|&&|\\|\\||[+\\-*/%!<>&$|^~]"
+                    "match": "\\.\\.|<<|>>|==|!=|<=|>=|&&|\\|\\||[+\\-*/%!<>&$|^~?]"
                 }
             ]
         },

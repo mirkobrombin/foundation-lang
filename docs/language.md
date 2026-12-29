@@ -13,6 +13,25 @@ to valid UTF-8. A raw U+0000 byte is rejected in source, while `\0` represents a
 in the String value. `//` starts a line comment. `/* ... */` is a nested block comment. Statements
 do not use terminators.
 
+An underscore between two digits separates them, as in `50_000_000` and `0xFF_FF`, and does not
+change the number.
+
+`"hello ${name}"` holds the value of an expression between `${` and `}`. The value is a `String`, a
+number, a `bool`, or a value of an enum without payloads, which gives the name of its variant. The
+expression closes on the line that opens it. Values are read, not moved. `\$` writes the sign itself,
+and a `$` without `{` needs nothing.
+
+A text over lines stands between two `"""`. It starts on the line after the first mark. The spaces in
+front of the closing mark are removed from every line, and a line that starts before it is rejected
+with `FDN0010`. Escapes and values work as in a text on one line, and `"` needs no backslash.
+
+```foundation
+const Help = """
+    usage: copy FROM TO
+      -v  say what happens
+    """
+```
+
 A newline stops an infix or postfix operator placed at the start of the next line from extending
 the previous expression. A long expression continues when its operator appears before the newline.
 Indentation has no semantic meaning.
@@ -33,7 +52,8 @@ attribute-arguments = attribute-argument ("," attribute-argument)* ;
 attribute-argument = (identifier "=")? expression ;
 declaration      = struct | service | methods | enum | contract | attribute-declaration | function
                  | task | c-abi-function | state-machine | workflow | test-declaration
-                 | local-variable ;
+                 | local-variable | constant ;
+constant         = "const" identifier type? "=" expression ;
 local-variable   = "var" identifier type "=" expression ;
 attribute-declaration = "attribute" identifier "(" parameters? ")"
                         "targets" "(" attribute-target ("," attribute-target)* ")"
@@ -74,7 +94,7 @@ function-type-parameters = "<" constrained-type-parameter
                            ("," constrained-type-parameter)* ">" ;
 constrained-type-parameter = identifier "transferable"? type? ;
 parameters       = parameter ("," parameter)* ;
-parameter        = attribute-application* ("&" | "$")? identifier type ;
+parameter        = attribute-application* ("&" | "$")? identifier type ("=" expression)? ;
 type             = ownership? type-value ;
 type-value       = qualified-name type-arguments? | fixed-array | slice | function-type ;
 function-type    = "transferable"? "fn" "(" function-type-list? ")" type ;
@@ -90,7 +110,7 @@ function-block   = "{" statement* tail-expression? "}" ;
 statement        = binding | struct-destructure | assignment | return | discard | branch | loop
                  | result-else | expression-statement ;
 binding          = ("const" | "var") identifier type? "=" expression
-                 | "const" identifier type? "=" expression "else" identifier? block ;
+                 | "const" identifier type? "=" expression "else" (identifier? block | expression) ;
 struct-destructure = "const" qualified-name
                      "{" struct-pattern-field* "}" "=" expression ;
 struct-pattern-field = identifier ("as" identifier)? ","? ;
@@ -100,8 +120,12 @@ place            = identifier (("." identifier) | ("[" expression "]"))* ;
 return           = "return" expression? ;
 discard          = "discard" expression ;
 result-else      = expression "else" identifier? block ;
-branch           = "if" expression block ("else" block)? ;
-loop             = "while" expression block ;
+branch           = "if" condition block ("else" (branch | block))? ;
+condition        = expression | "const" identifier "=" expression ;
+loop             = (identifier ":")? (while-loop | for-loop) ;
+while-loop       = "while" expression block ;
+for-loop         = "for" "&"? identifier "in" expression (".." expression)? block ;
+loop-exit        = ("break" | "continue") identifier? ;
 expression-statement = expression ;
 tail-expression  = expression ;
 expression       = conditional ;
@@ -119,12 +143,14 @@ factor           = unary (("*" | "/" | "%") unary)* ;
 unary            = ("-" | "!" | "~" | "&" | "$" | "new" | "own" | "view" | "edit") unary
                  | postfix ;
 postfix          = primary (("." identifier type-arguments? ("(" arguments? ")")?)
-                 | ("[" expression "]"))* ;
+                 | ("[" expression (".." expression)? "]") | "?"
+                 | ("with" "{" field-initializer* "}"))* ;
 primary          = integer | boolean | string | identifier | call | struct-literal
                  | array-literal | contextual-enum-constructor | match-expression
                  | conditional-expression | function-expression | replace-expression
                  | "(" expression ")" ;
-conditional-expression = "if" expression value-block "else" value-block ;
+conditional-expression = "if" condition value-block
+                         "else" (conditional-expression | value-block) ;
 value-block      = "{" statement* tail-expression "}" ;
 call             = identifier type-arguments? "(" arguments? ")" ;
 function-expression = "fn" "(" closure-parameters? ")" type? capture-clause? function-block ;
@@ -135,12 +161,14 @@ capture-item     = ("&" | "$")? identifier ;
 arguments        = argument ("," argument)* ;
 argument         = identifier "=" expression | ("&" | "$")? expression ;
 struct-literal   = type "{" field-initializer* "}" ;
-field-initializer = identifier "=" expression ;
+field-initializer = identifier ("=" expression)? ;
 array-literal    = "[" arguments? "]" ;
 contextual-enum-constructor = "." identifier ("(" expression? ")")? ;
 match-expression = "match" expression "{" match-arm+ "}" ;
-match-arm        = identifier ("(" match-payload-pattern ")")? ":"
-                   (expression | match-arm-block) ;
+match-arm        = match-pattern ("if" expression)? ":" (expression | match-arm-block) ;
+match-pattern    = identifier ("(" match-payload-pattern ")")?
+                 | match-value ("|" match-value)* ;
+match-value      = ("-"? integer) | boolean | string | qualified-name ;
 match-arm-block  = "{" statement* tail-expression? "}" ;
 match-payload-pattern = identifier | ("-"? integer) | boolean | string ;
 replace-expression = "replace" primary "with" expression ;
@@ -286,6 +314,24 @@ early; a returned expression begins on the same line as `return`. Every path thr
 function must produce its declared type. A `void` result may be used only as an expression
 statement or a bare return. `main` cannot be called by source code, and `print` is reserved for the
 builtin.
+
+A parameter of a function or a method may have a default, as in `fn listen(port i32 = 8080)`. The call
+evaluates it when it leaves the parameter out. A default cannot name another parameter. A parameter
+marked with `&` has no default, and neither has one of an imported C function, of a contract method,
+or of a closure. A call by name can skip any parameter that has one: `listen(host = "example.org")`.
+
+A package may declare constants outside of its functions:
+
+```foundation
+const MostUsers = 10_000
+const Limit u64 = 1 << 20
+const Greeting = "hello"
+```
+
+The value is a number, a `bool`, a `String`, or a calculation with these and with other constants, and
+it takes the place of the name wherever a program writes it. A calculation needs the type after the
+name. A constant that needs its own value is rejected with `FDN2258`. A capital letter exports a
+constant, and another package reads it as `limits.MostUsers`.
 
 An `extern c` function cannot be `main` or generic. Its explicit name after `as` is the C symbol.
 A declaration without a body imports that symbol; a declaration with a body exports its Foundation
@@ -587,6 +633,22 @@ fn bump<T Counter>(&counter T) void {
 }
 ```
 
+`std.generic` has three contracts for the types of the language, which nobody implements:
+`generic.Equal` allows `==` and `!=`, `generic.Copy` allows a value to be copied out of a list, and
+`generic.Number` allows both, arithmetic, and the order of numbers.
+
+```foundation
+import std.generic
+
+fn largest<T generic.Number>(values [T], start T) T {
+    var best = start
+    for value in values {
+        if value > best { best = value }
+    }
+    best
+}
+```
+
 A nominally constrained generic uses static dispatch after specialization. The generic body may
 call the complete effective method set of the constraint, including inherited requirements,
 defaults, and an implementation reached through explicit delegation. This does not create an
@@ -642,12 +704,43 @@ rejected retired spelling.
 contains the `Err` payload. Use `const value = result else { ... }` when the failure payload is not
 needed; the compiler still destroys that payload before leaving the branch. Both forms require the
 failure block to exit with `return` or `panic`. `var` cannot use an `else` block. `discard
-expression` explicitly consumes a value whose result is not needed.
+expression` explicitly consumes a value whose result is not needed. After `else` a plain value may
+stand without braces, as in `const port = parse.I64(word) else 8080`.
+
+`value?` opens an `Option` or a `Result`. When there is no value, the function returns `.None` or the
+same error, and what it owns is dropped as with `return`. The function returns an `Option` for an
+`Option`, and a `Result` with the same error type for a `Result`.
+
+```foundation
+fn total(a String, b String) Result<i64, String> {
+    .Ok(half(a)? + half(b)?)
+}
+```
+
+`if const name = lookup() { ... } else { ... }` runs the first block with the value of an `Option` or a
+`Result`, and the other one when there is none.
 
 `if` and `while` require a `bool` condition. `&&` and `||` short-circuit and preserve left-to-right
 effects. A `while` condition is evaluated before every iteration. `for value in sequence` evaluates
 its sequence once, holds the required loan for the loop, and drops iteration-local owners before
 `break` or `continue` transfers control.
+
+`else if` continues a choice with another condition. The last `else` is required where the choice
+gives a value.
+
+`for index in first..end` counts from `first` up to `end`, which it does not reach. Both ends are
+integers of one type and are evaluated once. The counter is read-only, and a range that ends before
+it starts runs no iteration. `first..end` is available only here and between the brackets of a list.
+
+A loop may have a name, and `break` and `continue` may say which loop they mean:
+
+```foundation
+rows: for row in 0..9 {
+    for column in 0..9 {
+        if row * column == wanted { break rows }
+    }
+}
+```
 
 ## Machine and managed types
 
@@ -691,6 +784,20 @@ location. Writing an indexed place requires a `var` root or an `&` slice or arra
 drop-requiring element cannot move out independently, while replacement drops the old element before
 storing the new one.
 
+`values[first..end]` lends a part of an array, a slice, or a list of `std.array` to a call or to a loop.
+It panics unless `first <= end` and `end <= len(values)`. The whole list stays lent until the call or
+the loop ends, so nothing can edit or move it in the meantime. A part cannot be stored, returned, or
+bound to a name (`FDN2262`), and it is read-only.
+
+```foundation
+print(sum(values[2..5]))
+for value in values[1..len(values)] { print(value) }
+```
+
+A list of numbers or texts has `values.Sort()`. `values.Contains(value)` works for elements that `==`
+compares, and `values.First()` and `values.Last()` give an `Option` with a copy of the element, when its
+type is a `String` or copies. They work on arrays, slices, and `std.array`.
+
 The index is evaluated before the sequence opens. An index that gives the sequence another value
 selects from the new one, and an index cannot move it.
 
@@ -729,6 +836,18 @@ owner, String, or other drop-requiring field is move-only. Field mutation requir
 in a `var` binding or an `&` parameter. An owned field cannot be moved independently; the
 containing value must move as a whole or the field must receive a replacement through a mutable
 place.
+
+An initializer whose value has the name of the field may leave the value out: `Spot { x y = 2 }` is
+`Spot { x = x y = 2 }`.
+
+`value with { field = other }` gives a struct with the same fields except those that it names. When
+the struct copies, the first value stays usable. When it does not, its fields move to the new one,
+and the first value is gone.
+
+`==` and `!=` compare two values of a struct field by field. Every field must be a number, a `bool`, a
+`String`, an enum without payloads, a raw pointer, or a struct made of these. Any other field, or a
+private field of another package, is rejected with `FDN2012`, which names it. The comparison only
+reads.
 
 A complete struct pattern consumes a struct value or owner and creates immutable bindings for all
 of its fields:
@@ -847,6 +966,18 @@ match change {
 
 Enums with no payloads support `==` and `!=` between values of the same type.
 
+`match` also compares an integer, a `bool`, or a `String` with values. An arm may list several, and a
+constant may stand for a value. The same value cannot appear twice, and `_:` is required unless both
+`bool` values are there.
+
+```foundation
+match code {
+    200 | 204: "ok"
+    limits.Missing: "missing"
+    _: "unknown"
+}
+```
+
 Enums containing only copy payloads use copy semantics. An enum with a drop-requiring payload is
 move-only, and matching it moves that payload into the selected arm binding. Generic enums follow
 the same rules after type substitution. Matching an enum through a read or edit borrow does not
@@ -928,8 +1059,8 @@ owners and borrows as typed pointers; only owners release storage.
 
 ## Builtins
 
-`print(value String) void` writes the value followed by one newline. It lowers to the stable
-runtime operation `fdn_println`.
+`print(value) void` writes a `String`, a number, or a `bool` followed by one newline. It lowers to the
+stable runtime operation `fdn_println`.
 
 When a binding or return expects an integer type, its `From` conversion can check an integer
 literal in that type at compile time. For example, `const value u8 = u8.From(255)` produces a

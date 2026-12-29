@@ -1,0 +1,59 @@
+package main
+
+import std.array
+import std.format
+
+struct Item {
+    name String
+}
+
+fn end(&calls u64) u64 {
+    calls += 1
+    print("end")
+    4
+}
+
+fn first(limit usize) usize {
+    for i in 0..limit {
+        if i * i > 50 { return i }
+    }
+    limit
+}
+
+fn main() i32 {
+    var calls u64 = 0
+    for i in 1..end(&calls) { print(format.U64(i)) }
+    print(format.U64(calls))
+    for i in -2..2 { print(format.I32(i)) }
+    for i in 5..2 { print("never " + format.I32(i)) }
+    var skipped u64 = 0
+    for i in 0..10 {
+        if i % 2 == 0 { continue }
+        if i == 9 { break }
+        for j in 0..3 {
+            if j == 1 { continue }
+            skipped += 1
+        }
+        var k = 0
+        while k < 4 {
+            k += 1
+            if k == 2 { continue }
+            skipped += 1
+        }
+    }
+    print(format.U64(skipped))
+    const top u8 = 255
+    var last u8 = 0
+    for i in 250..top { last = i }
+    print(format.U64(u64.From(last)))
+    var items = array.New<Item>()
+    for i in 0..3 {
+        const item = Item { name = "item " + format.I32(i) }
+        if i == 1 { continue }
+        items.Push($item)
+    }
+    for i in 0..len(items) { print(items[i].name) }
+    for i in 1 + 1..2 * 2 { print(format.I32(i)) }
+    print(format.U64(u64.From(first(100))))
+    0
+}

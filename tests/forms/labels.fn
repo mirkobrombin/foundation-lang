@@ -1,0 +1,84 @@
+package main
+
+import std.array
+
+struct Loud {
+    name String
+
+    fn drop(&self) void {
+        print("drop " + self.name)
+    }
+}
+
+fn find(wanted i32) String {
+    var place = "nowhere"
+    rows: for row in 0..9 {
+        for column in 0..9 {
+            if row * column == wanted {
+                place = "${row} ${column}"
+                break rows
+            }
+        }
+    }
+    place
+}
+
+fn skip() i32 {
+    var total i32 = 0
+    outer: for a in 1..6 {
+        var b i32 = 0
+        while b < 5 {
+            b += 1
+            if b == a continue outer
+            for c in 0..3 {
+                if a == 5 && b == 3 && c == 1 break outer
+                if c == 2 && b == 2 continue outer
+                total += a * 100 + b * 10 + c
+            }
+        }
+        total += 100000
+    }
+    total
+}
+
+fn drops() void {
+    var i = 0
+    first: while i < 3 {
+        i += 1
+        const one = Loud { name = "one ${i}" }
+        for j in 0..3 {
+            const two = Loud { name = "two ${j}" }
+            if j == 1 && i == 1 { continue first }
+            if j == 1 { break first }
+            print(two.name + one.name)
+        }
+        print("never here")
+    }
+    print("end")
+}
+
+fn early(values [i32]) i32 {
+    scan: for value in values {
+        match value {
+            0: { break scan }
+            _: {
+                var n = value
+                while true {
+                    n -= 1
+                    if n == 0 { continue scan }
+                    if n == 50 { return n }
+                }
+            }
+        }
+    }
+    - 1
+}
+
+fn main() i32 {
+    print(find(42))
+    print(find(1000))
+    print(skip())
+    drops()
+    print("${early([3, 60, 1])} ${early([3, 0, 60])}")
+    0
+}

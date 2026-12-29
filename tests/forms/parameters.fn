@@ -1,0 +1,68 @@
+package main
+
+import std.collections
+import std.format
+
+struct Counter {
+    total i32
+
+    fn Add(&self, by i32 = 1, times i32 = 1) i32 {
+        self.total += by * times
+        self.total
+    }
+
+}
+
+struct Point {
+    x i32
+    y i32 = 2
+}
+
+fn stamp() i32 {
+    print("made")
+    5
+}
+
+fn listen(port i32 = 8080, host String = "localhost", fresh i32 = stamp()) String {
+    host + ":" + format.I32(port) + "/" + format.I32(fresh)
+}
+
+fn twice<T>(value T, times i32 = 2) i32 {
+    discard value
+    times
+}
+
+fn sum($items own collections.List<i32> = collections.NewList<i32>(), base i32 = 7) i32 {
+    var list = items
+    var total = base
+    while !list.IsEmpty() {
+        const next = list.PopFront() else 0
+        total += next
+    }
+    total
+}
+
+fn later(value i32, change fn(i32) i32 = fn(x i32) i32 { x * 3 }) i32 { change(value) }
+
+fn maybe(limit Option<i32> = .None, spot Point = Point { x = 1 }) i32 {
+    const top = limit else 9
+    top + spot.y
+}
+
+fn main() i32 {
+    print(listen())
+    print(listen(80))
+    print(listen(host = "here"))
+    print(listen(81, fresh = 6))
+    var counter = Counter { total = 0 }
+    print(format.I32(counter.Add()))
+    print(format.I32(counter.Add(5)))
+    print(format.I32(counter.Add(times = 4)))
+    print(format.I32(twice("a") + twice(3, 5)))
+    var items = collections.NewList<i32>()
+    items.PushFront(3)
+    print(format.I32(sum() + sum($items)))
+    print(format.I32(later(4) + later(4, fn(x i32) i32 { x })))
+    print(format.I32(maybe() + maybe(.Some(1))))
+    0
+}

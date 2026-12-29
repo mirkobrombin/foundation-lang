@@ -18,25 +18,6 @@ function(assert_parse_error name source code message)
     endif()
 endfunction()
 
-assert_parse_error(else-if [=[
-fn main() i32 {
-    var a = 1
-    if a == 1 { a = 2 } else if a == 2 { a = 3 } else { a = 4 }
-    0
-}
-]=] FDN1008 "Write else { if ... } or use match")
-
-assert_parse_error(else-if-value [=[
-fn sign(a i32) i32 {
-    const b = if a < 0 { 1 } else if a == 0 { 2 } else { 3 }
-    b
-}
-
-fn main() i32 {
-    0
-}
-]=] FDN1008 "Write else { if ... } or use match")
-
 assert_parse_error(arrow-return [=[
 fn main() -> i32 {
     0
@@ -123,13 +104,6 @@ fn main() i32 {
 }
 ]=] FDN1023 "Write += 1")
 
-assert_parse_error(range [=[
-fn main() i32 {
-    for i in 0..10 { print("x") }
-    0
-}
-]=] FDN1051 "there is no range operator")
-
 assert_parse_error(semicolon [=[
 fn main() i32 {
     const a = 1;
@@ -139,10 +113,28 @@ fn main() i32 {
 
 assert_parse_error(question [=[
 fn main() i32 {
-    const a = attempt()?
+    const a = 3?
     0
 }
-]=] FDN0001 "Use const value = result else { ... } or match")
+]=] FDN2254 "if const and ? open an Option or a Result, not i32")
+
+assert_parse_error(range-value [=[
+fn main() i32 {
+    const a = 0..10
+    0
+}
+]=] FDN1051 "a range is only available in for")
+
+assert_parse_error(print-struct [=[
+struct Point {
+    x i32
+}
+
+fn main() i32 {
+    print(Point { x = 1 })
+    0
+}
+]=] FDN2252 "")
 
 assert_parse_error(let-mut [=[
 fn main() i32 {
@@ -189,14 +181,6 @@ fn main() i32 {
     0
 }
 ]=] FDN3009 "Did you mean U64?")
-
-assert_parse_error(print-number [=[
-fn main() i32 {
-    const a u64 = 1
-    print(a)
-    0
-}
-]=] FDN2011 "Use std.format.U64(value)")
 
 assert_parse_error(mixed-numbers [=[
 fn main() i32 {

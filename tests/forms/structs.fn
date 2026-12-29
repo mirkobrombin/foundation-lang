@@ -1,0 +1,72 @@
+package main
+
+import std.array
+
+enum Color { Red Green Blue }
+
+struct Spot {
+    x i32
+    y i32
+}
+
+struct Card {
+    name String
+    place Spot
+    color Color
+}
+
+struct Pair<T> {
+    first T
+    second T
+}
+
+struct Deck {
+    items array.Array<i32>
+    title String
+    size i32
+}
+
+fn spot(x i32) Spot {
+    print("spot ${x}")
+    Spot { x = x y = 0 }
+}
+
+fn card(name String) Card { Card { name = name + "" place = Spot { x = 1 y = 2 } color = .Green } }
+
+fn same(left Card, right Card) bool { left == right }
+
+fn main() i32 {
+    const a = Spot { x = 1 y = 2 }
+    const b = Spot { x = 1 y = 2 }
+    print("${a == b} ${a != b} ${a == Spot { x = 1 y = 3 }} ${spot(4) == spot(4)}")
+    const one = card("ada")
+    const two = card("ada")
+    const three = card("bob")
+    print("${same(one, two)} ${one == three} ${one != three} ${one == card("ada")}")
+    print(one.name + two.name)
+    const spots = [a, Spot { x = 9 y = 9 }, b]
+    var i usize = 0
+    while i + 1 < len(spots) {
+        if spots[i] == spots[i + 1] { print("pair") } else { print("no pair") }
+        i += 1
+    }
+    const moved = a with { x = 9 }
+    print("${moved.x} ${moved.y} ${a.x}")
+    const far = spot(3) with { y = 7 }
+    print("${far.x} ${far.y}")
+    const renamed = two with { name = "zed" color = .Blue }
+    print(renamed.name + " ${renamed.place.y} ${renamed.color}")
+    const deeper = renamed with { place = Spot { x = 5 y = 6 } }
+    print(deeper.name + " ${deeper.place.x} ${deeper.color}")
+    var deck = Deck { items = array.New<i32>() title = "old" + "" size = 1 }
+    deck.items.Push(42)
+    const next = deck with { title = "new" + "" }
+    print(next.title + " ${next.items[0]} ${next.size}")
+    const pair = Pair<i32> { first = 1 second = 2 }
+    const other = pair with { second = 5 }
+    print("${other.first} ${other.second} ${pair == other}")
+    const two_ = Spot { x = 2 y = 2 }
+    if a with { x = 2 } == two_ { print("yes") }
+    for color in [Color.Red, Color.Blue] { print("color ${color}") }
+    0
+}

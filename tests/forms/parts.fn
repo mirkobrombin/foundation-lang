@@ -1,0 +1,45 @@
+package main
+
+import std.array
+
+struct Row { cells array.Array<i32> }
+
+fn sum(values [i32]) i32 {
+    var total = 0
+    for value in values { total += value }
+    total
+}
+
+fn join(names [String]) String {
+    var result = ""
+    for name in names { result += name }
+    result
+}
+
+fn both(left [i32], right [i32]) i32 { sum(left) * 100 + sum(right) }
+
+fn split(values [i32]) i32 {
+    if len(values) < 2 return sum(values)
+    const half = len(values) / 2
+    split(values[0..half]) + split(values[half..len(values)])
+}
+
+fn at(index usize) usize {
+    print("at ${index}")
+    index
+}
+
+fn main() i32 {
+    const fixed = [1, 2, 3, 4, 5]
+    var items = array.New<i32>()
+    for i in 0..10 { items.Push(i) }
+    const names = ["a", "b", "c"]
+    print("${sum(fixed[1..3])} ${sum(items[2..5])} ${join(names[1..3])} ${split(items)}")
+    print("${len(items[2..9])} ${sum(items[4..4])} ${both(items[0..3], items[3..5])}")
+    for item in items[7..10] { print("item ${item}") }
+    print("${items[2..5].Contains(4)} ${items[2..5].Contains(5)}")
+    const row = Row { cells = items }
+    print("${sum(row.cells[at(8)..at(10)])}")
+    print("${sum(row.cells[1 + 1..2 * 2])} ${!row.cells[3..3]}")
+    0
+}

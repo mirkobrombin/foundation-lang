@@ -9058,6 +9058,24 @@ if(BUILD_TESTING)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
     )
+    file(GLOB form_programs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/forms/*.fn")
+    set(form_names reject panic)
+    foreach(form_program IN LISTS form_programs)
+        get_filename_component(form_name "${form_program}" NAME_WE)
+        list(APPEND form_names "${form_name}")
+    endforeach()
+    foreach(form_name IN LISTS form_names)
+        add_test(
+            NAME compiler.forms.${form_name}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DFORMS=${CMAKE_CURRENT_SOURCE_DIR}/tests/forms
+                -DNAME=${form_name}
+                -DBACKENDS=${agreement_backends}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/forms-test-${form_name}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-forms.cmake
+        )
+    endforeach()
     string(REPLACE "," ";" library_backends "${agreement_backends}")
     file(GLOB library_tests CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/std/*.fn")
     foreach(library_test IN LISTS library_tests)

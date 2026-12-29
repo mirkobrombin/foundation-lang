@@ -1,0 +1,84 @@
+package main
+
+import std.array
+import std.math
+
+enum Color { Red Green Blue }
+
+struct Spot {
+    x i32
+    y i32
+}
+
+struct Bag {
+    items array.Array<i32>
+
+    fn Has(&self, value i32) bool { self.items.Contains(value) }
+
+    fn Order(&self) void { self.items.Sort() }
+}
+
+struct Pile {
+    count i32
+
+    fn First(&self) i32 { self.count }
+}
+
+fn biggest(values [f64]) f64 {
+    const last = values.Last() else { return 0.0 }
+    last
+}
+
+fn show(values [i32]) String {
+    var line = ""
+    for v in values { line = line + "${v} " }
+    line
+}
+
+fn main() i32 {
+    var items = array.New<i32>()
+    print("empty ${items.Contains(1)} ${items.First().IsNone()} ${items.Last().IsNone()}")
+    items.Sort()
+    for n in 0..40 { items.Push((n * 17) % 41 - 9) }
+    items.Sort()
+    print(show(items))
+    print("${items.Contains(7)} ${items.Contains(700)}")
+    const first = items.First() else { return 1 }
+    const last = items.Last() else { return 1 }
+    print("${first} ${last}")
+    var reals = [2.5, -1.0, 9.25, 0.0]
+    reals.Sort()
+    print("${reals[0]} ${reals[1]} ${reals[2]} ${reals[3]} ${biggest(reals)}")
+    var names = array.New<String>()
+    names.Push("pear")
+    names.Push("apple")
+    names.Push("fig")
+    names.Sort()
+    for name in names { print(name) }
+    const least = names.First() else { return 1 }
+    print(least + " ${names.Contains("fig")} ${names.Contains("kiwi")}")
+    const colors = [Color.Red, Color.Blue]
+    print("${colors.Contains(.Blue)} ${colors.Contains(.Green)}")
+    const spots = [Spot { x = 1 y = 2 }, Spot { x = 3 y = 4 }]
+    const end = spots.Last() else { return 1 }
+    print("${end.x} ${end.y}")
+    var bag = Bag { items = array.New<i32>() }
+    bag.items.Push(5)
+    bag.items.Push(2)
+    bag.Order()
+    print("${bag.Has(5)} ${bag.Has(6)} ${bag.items[0]}")
+    var pile = Pile { count = 77 }
+    print(pile.First())
+    const a u64 = 3
+    const b u64 = 1
+    const c u64 = 2
+    print("${math.Min(a, b, c)} ${math.Max(a, b, c)} ${math.Min(2, a)} ${math.Max(a, 10)}")
+    print("${math.Max(0, 1.5)} ${math.Min(1.5, 2)} ${math.Clamp(12, 0, 10)} ${math.Clamp(0.5, 0.0, 1.0)}")
+    const zero = 0.0
+    const nan = zero / zero
+    print("${math.Min(1.0, nan)} ${math.Max(a, b, c, 9, 4)}")
+    var odd = [nan, 2.0, 1.0]
+    odd.Sort()
+    print("${odd[0]} ${odd[1]} ${odd[2]}")
+    0
+}

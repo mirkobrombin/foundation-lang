@@ -1,0 +1,23 @@
+package main
+
+import std.fs
+
+test "a file is read into an array" {
+    const data = fs.ReadArraySync("fs.fn", 100000) else { panic("the file does not open") }
+    expect(len(data) > 100)
+    expect(data[0] == 112)
+    expect(data.Contains(10))
+}
+
+test "a file that is missing or too large is an error" {
+    const missing = match fs.ReadArraySync("missing.fn", 10) {
+        Ok(data): false
+        Err(problem): problem == .NotFound
+    }
+    expect(missing)
+    const large = match fs.ReadArraySync("fs.fn", 10) {
+        Ok(data): false
+        Err(problem): problem == .TooLarge
+    }
+    expect(large)
+}

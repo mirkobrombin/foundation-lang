@@ -40,16 +40,21 @@ foundationc guide verification   # requires, ensures and proofs of language 2
 | `const a = 1`, `var b u64 = 0` | `let a = 1`, `let mut b: u64 = 0` |
 | `Point { x = 1 y = 2 }` | `Point { x: 1, y: 2 }` |
 | struct fields on their own lines, `x i64` | `x: i64,` |
-| `else { if b { ... } }`, `match`, or an early return | `else if b { ... }` |
+| `if a { ... } else if b { ... } else { ... }` | `elif`, `elsif` |
 | `if a < 0 return 0` | `if a < 0 a = 0`: without braces only return, break and continue |
 | `const m = if a > b { a } else { b }` | `a > b ? a : b` |
 | `Some(value): value` in a `match` | `Some(value) => value` |
-| `const v = f() else { return 1 }` | `f()?` |
+| `const v = f()?`, or `const v = f() else { return 1 }` | `f().unwrap()` |
+| `if const v = f() { ... } else { ... }` | `if let Some(v) = f()` |
+| `200 \| 204: "ok"` and `_:` in a `match` on a number or a text | `case 200, 204:` |
+| `spot with { x = 9 }` | `Spot { x: 9, ..spot }` |
 | `u64.From(value)` | `value as u64` |
 | `i += 1` | `i++` |
-| `var i u64 = 0`, `while i < n { ... i += 1 }` | `for i in 0..n` |
+| `for i in 0..n { ... }` | `for (i = 0; i < n; i++)`, `0..=n` |
+| `sum(items[2..5])`: a part goes to a call or a loop | `const part = items[2..5]` |
 | `for item in items { ... }` | `items.iter()`, `items.forEach(...)` |
-| `print("n " + format.U64(n))` with `import std.format` | `println!("{}", n)` |
+| `print("n ${n}")`, `print(n)` | `println!("{}", n)` |
+| `const Limit = 40` outside of the functions | `static`, `#define` |
 | `Name` for what a package exports, `name` for the rest | `pub fn name` |
 | `fn larger<T Shape>(a T, b T)` | `<T: Shape>` |
 | `struct Square implements Shape` | matching methods alone |
@@ -95,7 +100,6 @@ with `u64`. The first literal decides the type: write `var total u64 = 0`.
 
 ```foundation
 import std.array
-import std.format
 import std.map
 import std.text
 
@@ -107,7 +111,7 @@ fn main() i32 {
     for name in names { discard ages.Set(text.Copy(name), text.ByteLen(name)) }
     if names.Len() != 2 return 1
     const age = ages.Get("ada", fn(n u64) u64 { n }) else { 0 }
-    print(names[0] + " " + format.U64(age))
+    print("${names[0]} ${age}")
     0
 }
 ```
@@ -118,7 +122,6 @@ parameter `values [T]` takes any of them.
 ## Failures
 
 ```foundation
-import std.format
 import std.parse
 
 fn half(source String) Result<i64, String> {
@@ -129,7 +132,7 @@ fn half(source String) Result<i64, String> {
 
 fn main() i32 {
     match half("84") {
-        Ok(value): print(format.I64(value))
+        Ok(value): print(value)
         Err(problem): print(problem)
     }
     0
