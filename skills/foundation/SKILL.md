@@ -53,7 +53,7 @@ foundationc guide verification   # requires, ensures and proofs of language 2
 | `for i in 0..n { ... }` | `for (i = 0; i < n; i++)`, `0..=n` |
 | `sum(items[2..5])`: a part goes to a call or a loop | `const part = items[2..5]` |
 | `for item in items { ... }` | `items.iter()`, `items.forEach(...)` |
-| `print("n ${n}")`, `print(n)` | `println!("{}", n)` |
+| `print(f"n ${n}")`, `print(n)` | `println!("{}", n)` |
 | `const Limit = 40` outside of the functions | `static`, `#define` |
 | `Name` for what a package exports, `name` for the rest | `pub fn name` |
 | `fn larger<T Shape>(a T, b T)` | `<T: Shape>` |
@@ -111,7 +111,7 @@ fn main() i32 {
     for name in names { discard ages.Set(text.Copy(name), text.ByteLen(name)) }
     if names.Len() != 2 return 1
     const age = ages.Get("ada", fn(n u64) u64 { n }) else { 0 }
-    print("${names[0]} ${age}")
+    print(f"${names[0]} ${age}")
     0
 }
 ```

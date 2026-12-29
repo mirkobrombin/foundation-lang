@@ -16,14 +16,16 @@ do not use terminators.
 An underscore between two digits separates them, as in `50_000_000` and `0xFF_FF`, and does not
 change the number.
 
-`"hello ${name}"` holds the value of an expression between `${` and `}`. The value is a `String`, a
-number, a `bool`, or a value of an enum without payloads, which gives the name of its variant. The
-expression closes on the line that opens it. Values are read, not moved. `\$` writes the sign itself,
-and a `$` without `{` needs nothing.
+An `f` right before the quotes lets a text hold values: `f"hello ${name}"` holds the value of the
+expression between `${` and `}`. The value is a `String`, a number, a `bool`, or a value of an enum
+without payloads, which gives the name of its variant. The expression closes on the line that opens
+it. Values are read, not moved. In such a text `\$` writes the sign itself, and a `$` without `{`
+needs nothing. A text without the `f` keeps `${` as it is written.
 
 A text over lines stands between two `"""`. It starts on the line after the first mark. The spaces in
 front of the closing mark are removed from every line, and a line that starts before it is rejected
-with `FDN0010`. Escapes and values work as in a text on one line, and `"` needs no backslash.
+with `FDN0010`. Escapes work as in a text on one line, `"` needs no backslash, and `f"""` lets it hold
+values.
 
 ```foundation
 const Help = """

@@ -128,9 +128,15 @@ fn next(&state scanner) token {
                 const margin = state.holeMargins.at(last)
                 state.holes.shrink(last)
                 state.holeMargins.shrink(last)
-                return textToken(&state, start, true, margin)
+                return textToken(&state, start, true, true, margin)
             }
             state.holes.set(last, depth + 1 if value == 123 else depth - 1)
+        }
+        if value == 102 && peek(state, 0) == 34 {
+            // Only a text with an f in front holds values.
+            discard advance(&state)
+            const margin = openTextMargin(&state, start)
+            return textToken(&state, start, false, true, margin)
         }
         if isIdentifierStart(value) {
             return identifier(&state, start)
@@ -140,7 +146,7 @@ fn next(&state scanner) token {
         }
         if value == 34 {
             const margin = openTextMargin(&state, start)
-            return textToken(&state, start, false, margin)
+            return textToken(&state, start, false, false, margin)
         }
         match punctuationToken(state, value, start) {
             None: {}
@@ -467,6 +473,7 @@ fn textToken(
     &state scanner,
     start tokenStart,
     continued bool,
+    values bool,
     margin u64
 ) token {
     var builder = newByteBuilder(state.length)
@@ -493,7 +500,7 @@ fn textToken(
             )
             continue
         }
-        if current == 36 && peek(state, 0) == 123 {
+        if values && current == 36 && peek(state, 0) == 123 {
             discard advance(&state)
             opened = true
             break
@@ -529,7 +536,7 @@ fn textToken(
             writeByte(&builder, 34)
             continue
         }
-        if escaped == 92 || escaped == 36 {
+        if escaped == 92 || values && escaped == 36 {
             writeByte(&builder, escaped)
             continue
         }
