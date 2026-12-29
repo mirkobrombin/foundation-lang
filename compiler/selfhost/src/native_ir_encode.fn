@@ -77,6 +77,14 @@ fn irPlaceOperand(&machine nativeMachine, register u64, address irLocation) void
     if mode == 0x80 { x64(&machine, address.displacement % 4294967296, 4) }
 }
 
+/// How often an addition takes a value besides once when it multiplies by a literal, or zero.
+fn irSumFactor(literal u64, most u64) u64 {
+    if literal == 0 return 0
+    const factor = literal - 1
+    if factor < 2 || factor > most || (factor & (factor - 1)) != 0 return 0
+    factor
+}
+
 fn irFitsImmediate(value u64, wide bool) bool {
     !wide || value <= 0x7fffffff || value >= 0xffffffff80000000
 }
