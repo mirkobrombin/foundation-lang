@@ -1206,6 +1206,8 @@ check_evaluation(vectorroom "")
 check_evaluation(onecaller "")
 check_evaluation(products "")
 check_listing(products 0 65 "mov ")
+check_evaluation(widedivisor "")
+check_listing(widedivisor 0 0 "idiv ")
 check_evaluation(literaldivisor "")
 # movabs of the inverse of ten
 check_code(literaldivisor "cdcccccccccccccc")

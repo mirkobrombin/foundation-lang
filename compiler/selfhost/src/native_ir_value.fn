@@ -445,7 +445,7 @@ fn irDivide(
     const signed = semanticSignedKind(kind) && proof.natural == 0
     const left = irMaterialize(&b, value)
     const amount = divisor.literal
-    if divisor.register == 0 && amount != 0 && (!signed || amount <= 0x7fffffff) {
+    if divisor.register == 0 && amount != 0 && (!signed || irPositiveDivisor(amount, wide)) {
         if signed || (amount & (amount - 1)) != 0 {
             const factor = irShortInverse(amount, proof.natural)
             if factor.shift != 0 {

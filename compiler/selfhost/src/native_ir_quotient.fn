@@ -9,6 +9,12 @@ struct irInverse {
     carried bool = false
 }
 
+/// Whether a literal divisor of signed numbers is positive. The upper half of a short one says
+/// nothing about its sign.
+fn irPositiveDivisor(divisor u64, wide bool) bool {
+    divisor <= 0x7fffffff || wide && divisor >> 63 == 0
+}
+
 /// How often a divisor can be halved.
 fn irHalvings(divisor u64) u64 {
     var count u64 = 0
@@ -52,7 +58,8 @@ fn irHalveSigned(&machine nativeMachine, wide bool, count u64) void {
     // Also a division by one leaves the upper half of a short quotient zero.
     irRegisters(&machine, wide, false, 0x8b, 1, 0, 1)
     if count == 0 return
-    irShiftBy(&machine, wide, 7, 0, bits - 1)
+    // Of a number that is halved once, the sign is all that counts.
+    if count != 1 { irShiftBy(&machine, wide, 7, 0, bits - 1) }
     irShiftBy(&machine, wide, 5, 0, bits - count)
     irRegisters(&machine, wide, false, 0x01, 1, 1, 0)
     irShiftBy(&machine, wide, 7, 0, count)
@@ -108,7 +115,8 @@ fn irDivideNatural(&machine nativeMachine, wide bool, divisor u64) void {
 /// Whether a division needs neither DIV nor IDIV. The front end turns the unsigned
 /// ones by a power of two into shifts and masks.
 fn irDividesByLiteral(item irInstruction) bool {
-    item.right == 0 && item.literal != 0 && (!item.signed || item.literal <= 0x7fffffff) &&
+    item.right == 0 && item.literal != 0 &&
+        (!item.signed || irPositiveDivisor(item.literal, item.wide)) &&
         (item.signed || (item.literal & (item.literal - 1)) != 0)
 }
 
@@ -131,7 +139,7 @@ fn irWriteQuotient(&w irWriter, &machine nativeMachine, item irInstruction) void
         irKeep(&w, &machine, item.target, quotient)
         return
     }
-    if item.wide && divisor > 0x7fffffff {
+    if item.wide && divisor > 0x7fffffff && !halves {
         irLoadLiteral(&machine, 0, divisor, true)
         irRegisters(&machine, true, false, 0xaf0f, 2, 0, quotient)
         irRegisters(&machine, true, false, 0x29, 1, 0, 1)
