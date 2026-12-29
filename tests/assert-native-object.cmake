@@ -1209,6 +1209,7 @@ if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "selected edge.*joinpanic.f
 endif()
 check_arithmetic_panic(widetrap "u64 overflow")
 check_arithmetic_panic(shiftloss "i32 overflow")
+check_arithmetic_panic(guardedshift "i32 overflow")
 check_arithmetic_panic(badshift "shift count out of range")
 check_arithmetic_panic(ushift "u64 overflow")
 check_arithmetic_panic(ushiftcount "shift count out of range")

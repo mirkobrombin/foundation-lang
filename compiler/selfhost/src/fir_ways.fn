@@ -23,6 +23,8 @@ struct firWayTrial {
     // Every operation fits, and at least one would be checked.
     fits bool = true
     checked bool = false
+    // The test of the inputs lets a negative one of a short type through.
+    loose bool = false
     // Something in a way can only run where it is written.
     plain bool = true
 
@@ -47,8 +49,9 @@ struct firWayTrial {
         firWriteInterval(&self.ranges, at * 4, value)
     }
 
-    fn read(&self, local u64) firInterval {
+    fn read(&self, local u64, type u64) firInterval {
         const at = self.slot(local) else {
+            if type > 64 && self.bits >= type - 64 { self.loose = true }
             discard self.inputs.add(local)
             const value = firIntervalUpTo(firBoundOf((irBit() << self.bits) - 1))
             self.write(local, value)
@@ -76,7 +79,7 @@ fn firWayValue(&function firFunction, &trial firWayTrial, id u64, depth u64) fir
         })
         Local(item): {
             match firPlainLocal(&function, id) {
-                Some(local): trial.read(local)
+                Some(local): trial.read(local, bits)
                 None: {
                     discard item
                     trial.plain = false
@@ -157,7 +160,7 @@ fn firWayBlock(&function firFunction, &trial firWayTrial, id u64) void {
         if !trial.plain return
         var result = value
         if !firPlainStore(item.operation) {
-            const held = trial.read(local)
+            const held = trial.read(local, bits)
             result = firWayOperation(&trial, firUpdateOperator(item.operation),
                 held, value, bits, firExpressionProved(&function, item.target))
         }
@@ -203,6 +206,7 @@ fn firTryWays(
     firWayBlock(&function, &second, other)
     second.fits = second.fits && first.fits
     second.checked = second.checked || first.checked
+    second.loose = second.loose || first.loose
     var i u64 = 0
     while i < first.inputs.len() {
         const local = first.inputs.at(i)
@@ -235,7 +239,7 @@ fn firTwoWaysOf(
         const most u64 = if trial.checked { 2 } else { 4 }
         if !trial.plain || trial.inputs.len() == 0 || trial.inputs.len() > most ||
             trial.outputs.len() > 2 || single && trial.checked return .None
-        if trial.fits {
+        if trial.fits && !(trial.checked && trial.loose) {
             if !trial.checked { bits = 64 }
             return .Some(firTwoWays {
                 inputs = trial.inputs.copy()
