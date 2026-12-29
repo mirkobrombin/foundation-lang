@@ -15,6 +15,15 @@ fn firFloatIntegerRange(&type semanticType, pointerBits u64) firFloatRange {
     firFloatRange { signed = signed exponent = if signed { bits - 1 } else { bits } }
 }
 
+/// The largest float that is too low for a target once its fraction is cut off, where a float
+/// between that number and the lowest integer exists.
+fn firFloatBelow(range firFloatRange) Option<String> {
+    if !range.signed return .Some("-1.0")
+    if range.exponent > 52 return .None
+    const one u64 = 1
+    .Some("-" + format.U64((one << range.exponent) + 1) + ".0")
+}
+
 fn firFloatLimit(range firFloatRange, lower bool) String {
     if lower && !range.signed return "0.0"
     if range.exponent == 64 return "18446744073709551616.0"

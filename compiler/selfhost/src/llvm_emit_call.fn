@@ -161,19 +161,45 @@ fn llvmEmitIntegerRangeCondition(
     result
 }
 
+/// The float whose fraction a conversion to an integer cuts off anyway, if its argument is a call
+/// of trunc. Without SSE4.1 that call stays one.
+fn llvmTruncatedOperand(
+    &program firProgram,
+    &function firFunction,
+    &call firCallExpression
+) Option<u64> {
+    if !cCallKindNumericConversion(call.kind) || call.typeArguments.len() != 2 return .None
+    var target = semanticTypeArenaAt(&call.typeArguments, 1)
+    if !isSemanticInteger(&target) return .None
+    match llvmCountExpression(&function, cU64At(&call.arguments, 0)) {
+        Call(found): {
+            var inner = found
+            if !cCallKindFunction(inner.kind) return .None
+            const operation = irMathOperation(&program, inner.function) else { return .None }
+            match operation { Truncate: .Some(cU64At(&inner.arguments, 0)) _: .None }
+        }
+        _: .None
+    }
+}
+
 fn llvmEmitFloatIntegerRangeCondition(
     &program firProgram,
     &builder text.Builder,
     &state llvmFunctionEmission,
     value String,
     &source semanticType,
-    &target semanticType
+    &target semanticType,
+    cuts bool
 ) String {
     const range = firFloatIntegerRange(&target, program.pointerBits)
+    const below Option<String> = if cuts { firFloatBelow(range) } else {.None }
     const lower = llvmNextTemporary(&state)
-    llvmInstruction(&builder, &state, lower + " = fcmp oge " +
-        llvmTypeName(&program, &source) + " " + value + ", " +
-        firFloatLimit(range, true))
+    const least = match below {
+        Some(limit): "ogt " + llvmTypeName(&program, &source) + " " + value + ", " + limit
+        None: "oge " + llvmTypeName(&program, &source) + " " + value + ", " +
+            firFloatLimit(range, true)
+    }
+    llvmInstruction(&builder, &state, lower + " = fcmp " + least)
     const upper = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, upper + " = fcmp olt " +
         llvmTypeName(&program, &source) + " " + value + ", " +
@@ -239,7 +265,8 @@ fn llvmEmitNumericConversion(
     &state llvmFunctionEmission,
     &call firCallExpression,
     &resultType semanticType,
-    value String
+    value String,
+    cuts bool
 ) llvmEmittedValue {
     if call.typeArguments.len() != 2 {
         panic("LLVM numeric conversion has invalid type metadata")
@@ -292,7 +319,7 @@ fn llvmEmitNumericConversion(
         llvmBlock(&builder, &state, range)
         const inRange = llvmEmitFloatIntegerRangeCondition(
             &program,
-            &builder, &state, value, &source, &target)
+            &builder, &state, value, &source, &target, cuts)
         const convert = llvmNextBlock(&state, "numeric.convert")
         const outOfRange = llvmNextBlock(&state, "numeric.out_of_range")
         llvmConditionalBranch(
@@ -304,6 +331,12 @@ fn llvmEmitNumericConversion(
         const converted = llvmUncheckedNumericConversion(
             &program,
             &builder, &state, value, &source, &target)
+        if cuts {
+            llvmEmitNumericSuccess(&program, &builder, &state, address, &resultType,
+                &target, converted, done)
+            llvmBlock(&builder, &state, done)
+            return llvmEmitted(address, copySemanticType(&resultType), true, false)
+        }
         const roundTrip = llvmUncheckedNumericConversion(
             &program,
             &builder, &state, converted, &target, &source)
@@ -357,7 +390,7 @@ fn llvmEmitNumericConversion(
     if isSemanticInteger(&source) {
         const representable = llvmEmitFloatIntegerRangeCondition(
             &program,
-            &builder, &state, converted, &target, &source)
+            &builder, &state, converted, &target, &source, false)
         const roundTripBlock = llvmNextBlock(&state, "numeric.round_trip")
         const precisionLoss = llvmNextBlock(&state, "numeric.precision_loss")
         llvmConditionalBranch(&builder, &state,
@@ -964,9 +997,14 @@ fn llvmEmitCallExpression(
     var types = emptyArena<semanticType>()
     var values = newArena<String>()
     var contractReceiverAddress = ""
+    const truncated = llvmTruncatedOperand(&program, &function, &call)
+    const cuts = match truncated { Some(found): { discard found true } None: false }
     var index u64 = 0
     while index < call.arguments.len() {
-        const expression = cU64At(&call.arguments, index)
+        const expression = match truncated {
+            Some(operand): operand
+            None: cU64At(&call.arguments, index)
+        }
         var emitted = llvmEmitExpression(&builder, &module, &program,
             &function, &state, expression)
         if emitted.diverges {
@@ -1012,7 +1050,7 @@ fn llvmEmitCallExpression(
     if cCallKindNumericConversion(call.kind) {
         const argument = llvmOrderedArgument(&call, &values, 0)
         var result = llvmEmitNumericConversion(&builder, &module, &program,
-            &state, &call, &valueType, argument)
+            &state, &call, &valueType, argument, cuts)
         llvmFinishArgumentLifetimes(&builder, &module, &program,
             &function, &state, &call, &emittedArguments, &result)
         return result
