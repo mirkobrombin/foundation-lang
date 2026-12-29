@@ -1,0 +1,86 @@
+import std.array
+
+/// Small letters stay, large ones become small: two literals, one comparison and no jump.
+fn lowered(text [u8]) u64 {
+    var hash u64 = 7
+    var i usize = 0
+    while i < len(text) {
+        const letter = u64.From(text[i])
+        const small = if letter >= 65 && letter <= 90 { letter + 32 } else { letter }
+        hash = (hash * 31 + small) % 1000003
+        i += 1
+    }
+    hash
+}
+
+/// The sum of the way that is not taken does not fit, and must not stop the program.
+fn raised(numbers [u64]) u64 {
+    var mixed u64 = 0
+    var i usize = 0
+    while i < len(numbers) {
+        const number = numbers[i]
+        mixed = mixed ^ if number > 9 && number < 100 { number + 1000 } else { number }
+        i += 1
+    }
+    mixed
+}
+
+fn inside(value i64) bool { value >= -5 && value < 5 }
+
+fn outside(value i32) bool { value < -2147483647 || 2147483646 < value }
+
+fn far(value u64) bool { value > 9223372036854775807 && value <= 18446744073709551614 }
+
+fn small(value i8) bool { !(value <= -127 || value > 126) }
+
+/// No number is inside, and every number is outside.
+fn empty(value u32) bool { value > 10 && value < 11 }
+
+fn full(value u32) bool { value < 11 || value > 10 }
+
+/// One comparison gives both ends, or neither.
+fn nested(value u16) bool { value >= 3 && value >= 7 && value <= 65535 }
+
+fn tested(numbers [i64]) u64 {
+    var found u64 = 0
+    var i usize = 0
+    while i < len(numbers) {
+        found = found * 2
+        if inside(numbers[i]) { found += 1 }
+        i += 1
+    }
+    found
+}
+
+fn main() i32 {
+    var text = array.New<u8>()
+    text.Push(64)
+    text.Push(65)
+    text.Push(90)
+    text.Push(91)
+    text.Push(255)
+    if lowered(text) != 518660 return 1
+    var numbers = array.New<u64>()
+    numbers.Push(18446744073709551615)
+    numbers.Push(9)
+    numbers.Push(10)
+    numbers.Push(99)
+    numbers.Push(100)
+    if raised(numbers) != 18446744073709549611 return 2
+    var signed = array.New<i64>()
+    signed.Push(-9223372036854775808)
+    signed.Push(-6)
+    signed.Push(-5)
+    signed.Push(4)
+    signed.Push(5)
+    signed.Push(9223372036854775807)
+    if tested(signed) != 12 return 3
+    if !outside(-2147483648) || outside(-2147483647) return 4
+    if outside(2147483646) || !outside(2147483647) return 5
+    if far(9223372036854775807) || !far(9223372036854775808) return 6
+    if !far(18446744073709551614) || far(18446744073709551615) || far(0) return 7
+    if small(-128) || small(-127) || !small(-126) || !small(126) || small(127) return 8
+    if empty(10) || empty(11) || !full(10) || !full(11) return 9
+    if nested(6) || !nested(7) || !nested(65535) return 10
+    0
+}

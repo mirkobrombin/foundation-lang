@@ -1,0 +1,189 @@
+package foundation.compiler
+
+/// A condition that keeps a whole number between two literals. It needs only one comparison: with
+/// the lower literal taken away, what lies below it wraps around to the largest numbers.
+struct irBetween {
+    // The expression that names the number.
+    number u64
+    lowest firBound
+    distance u64
+    // The condition asks for the numbers outside.
+    outside bool
+}
+
+fn irLiteralBound(&function firFunction, id u64) Option<firBound> {
+    match nativeOperand(&function, id) {
+        Integer(item): .Some(firBound {
+            negative = item.negative && item.magnitude != 0
+            magnitude = item.magnitude
+        })
+        _: .None
+    }
+}
+
+/// The local that a comparison with a literal reads and what the comparison leaves of its type,
+/// or what the opposite one does.
+fn irLimitedBy(
+    &function firFunction,
+    id u64,
+    opposite bool,
+    &number u64
+) Option<firInterval> {
+    const test = firComparisonOf(&function, id) else { return .None }
+    var operation = test.operation
+    var literal = test.right
+    number = test.left
+    if monomorphU64Present(firPlainLocal(&function, test.right)) {
+        operation = firRangeMirrored(operation)
+        literal = test.left
+        number = test.right
+    }
+    const bound = irLiteralBound(&function, literal) else { return .None }
+    if !monomorphU64Present(firPlainLocal(&function, number)) return .None
+    if opposite { operation = firRangeOpposite(operation) }
+    const orders = match operation {
+        Less: true
+        LessEqual: true
+        Greater: true
+        GreaterEqual: true
+        _: false
+    }
+    const type = firRangeTypeOf(&function, number, 64)
+    if type == 0 || !orders return .None
+    .Some(firRangeCompared(firRangeLimits(type), operation, firIntervalOf(bound)))
+}
+
+fn irSameBound(left firBound, right firBound) bool {
+    !firBoundBelow(left, right) && !firBoundBelow(right, left)
+}
+
+fn irFindBetween(&function firFunction, item firBinaryExpression) Option<irBetween> {
+    const outside = match item.operation { Or: true And: false _: { return .None } }
+    var number u64 = 0
+    var other u64 = 0
+    const first = irLimitedBy(&function, item.left, outside, &number) else { return .None }
+    const second = irLimitedBy(&function, item.right, outside, &other) else { return .None }
+    const local = firPlainLocal(&function, number) else { return .None }
+    // Checks of an index can use what two tests of a length say, but not what one says.
+    if !firNamesLocal(&function, other, local) ||
+        firExpressionTypeKind(&function, number) == .Usize return .None
+    // One comparison has to give the lower end and the other one the upper end.
+    if irSameBound(first.low, second.low) || irSameBound(first.high, second.high) return .None
+    const kept = firIntervalMeet(first, second)
+    if irSameBound(first.low, kept.low) != irSameBound(second.high, kept.high) ||
+        firIntervalEmpty(kept) return .None
+    const distance = firBoundAdd(kept.high, firBoundNegate(kept.low))
+    if distance.beyond return .None
+    .Some(irBetween {
+        number = number
+        lowest = kept.low
+        distance = distance.magnitude
+        outside = outside
+    })
+}
+
+/// Lower such a condition to its only comparison.
+fn irCompareBetween(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) Option<irComparison> {
+    const item = firComparisonOf(&function, id) else { return .None }
+    const found = irFindBetween(&function, item) else { return .None }
+    const wide = irWide(firExpressionTypeKind(&function, found.number))
+    const word = irWord(&b, &machine, &program, &function, found.number) else { return .None }
+    const number = irMaterialize(&b, word)
+    const lowest = found.lowest.magnitude
+    const moved = if lowest == 0 { number } else {
+        b.define(irInstruction {
+            operation = if found.lowest.negative { irOperation.Add } else { irOperation.Subtract }
+            wide = wide
+            left = number.register
+            literal = lowest
+        })
+    }
+    .Some(irComparison {
+        condition = if found.outside { 0x87 } else { 0x86 }
+        wide = wide
+        left = moved
+        right = irValue { literal = found.distance }
+    })
+}
+
+/// Whether a register holds what the code right before read from memory.
+fn irJustRead(&b irBuilder, register u64) bool {
+    var wanted = register
+    var at = b.unit.instructions.len()
+    var steps u64 = 64
+    while at > 0 && steps > 0 && wanted != 0 {
+        at -= 1
+        steps -= 1
+        if b.unit.instructions.target(at) != wanted continue
+        const item = irReadInstruction(&b.unit, at)
+        match item.operation {
+            Load: { return true }
+            Copy: { wanted = item.left }
+            Extend: { wanted = item.left }
+            _: { return false }
+        }
+    }
+    false
+}
+
+/// Whether a condition keeps a number between two literals that a loop reads anew in every round.
+/// Where one round hands the number to the next one, a jump that is guessed right lets the next
+/// round start earlier.
+fn irTestsFresh(&b irBuilder, &function firFunction, id u64) bool {
+    const item = firComparisonOf(&function, id) else { return false }
+    const found = irFindBetween(&function, item) else { return false }
+    const local = firPlainLocal(&function, found.number) else { return false }
+    const register = irNamedRegister(&b, local)
+    irJustRead(&b, register)
+}
+
+fn irEmptyBlock(&function firFunction, id u64) bool {
+    var block = firBlockAt(&function, id)
+    block.statements.len() == 0 && block.drops.len() == 0
+}
+
+/// Whether both values of a choice between two literals are cheap and nothing in them can stop the
+/// program, so that computing both costs less than guessing one wrong.
+fn irChoosesOnce(&b irBuilder, &function firFunction, choice firConditionalExpression) bool {
+    if !irEmptyBlock(&function, choice.thenBlock) || !irEmptyBlock(&function, choice.elseBlock) ||
+        !irTestsFresh(&b, &function, choice.condition) return false
+    var trial = firWayTrial {}
+    discard firWayValue(&function, &trial, choice.thenValue, 3)
+    discard firWayValue(&function, &trial, choice.elseValue, 3)
+    trial.plain && !trial.checked && trial.cost <= 2
+}
+
+/// Compute both values of a choice and take one of them without a jump.
+fn irChooseOnce(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    choice firConditionalExpression,
+    result u64
+) bool {
+    const truth = irWord(&b, &machine, &program, &function, choice.condition) else { return false }
+    const asked = irMaterialize(&b, truth)
+    // What is proved for one value must not count for the other.
+    const unchecked = replace b.unchecked with true
+    const first = irWord(&b, &machine, &program, &function, choice.thenValue)
+    const second = irWord(&b, &machine, &program, &function, choice.elseValue)
+    b.unchecked = unchecked
+    const yes = first else { return false }
+    const no = second else { return false }
+    b.emit(irInstruction {
+        operation = .Choose
+        condition = 0x85
+        target = result
+        left = irMaterialize(&b, yes).register
+        right = irMaterialize(&b, no).register
+        index = asked.register
+    })
+    true
+}
