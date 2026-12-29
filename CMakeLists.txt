@@ -1022,6 +1022,8 @@ install(DIRECTORY docs/ DESTINATION docs FILES_MATCHING PATTERN "*.md")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mcp-assets/reference.txt"
         DESTINATION share/foundation/mcp)
 install(DIRECTORY tools/mcp/templates/ DESTINATION share/foundation/mcp/templates)
+install(DIRECTORY tools/debugger/ DESTINATION share/foundation/debugger
+        FILES_MATCHING PATTERN "*.py")
 install(DIRECTORY tools/vite/ DESTINATION share/foundation/vite
         USE_SOURCE_PERMISSIONS PATTERN "node_modules" EXCLUDE)
 install(FILES tools/fnsh/src/prelude.fn DESTINATION share/foundation/fnsh)
@@ -9018,6 +9020,22 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-deterministic.cmake
     )
     if(FOUNDATION_GDB AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(backend IN ITEMS llvm forge)
+            if(backend STREQUAL "forge" AND
+               NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+                continue()
+            endif()
+            add_test(
+                NAME compiler.debug.values-${backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DBACKEND=${backend}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/debug/values.fn
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/debug-values-${backend}-test
+                    -DGDB=${FOUNDATION_GDB}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-debug-values.cmake
+            )
+        endforeach()
         add_test(
             NAME compiler.debug.gdb
             COMMAND ${CMAKE_COMMAND}
