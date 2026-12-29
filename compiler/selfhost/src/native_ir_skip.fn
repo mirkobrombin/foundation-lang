@@ -28,14 +28,40 @@ fn irPassage(&unit irUnit, &allocation irAllocation, id u64) u64 {
     last.taken
 }
 
-fn irPassageEnd(&passages wordTable, id u64) u64 {
-    var target = id
-    var steps u64 = 0
-    while steps < 32 && passages.at(target) != target {
-        target = passages.at(target)
-        steps += 1
+/// Give every block the place where its chain of passages ends, however long the chain is. Passages
+/// that only lead to each other never end, so one of them stays.
+fn irSettlePassages(&passages wordTable) void {
+    var walked = zeroWords(passages.len())
+    var i u64 = 0
+    while i < passages.len() {
+        const from = i
+        i += 1
+        var end = from
+        // The marks of this walk tell its own blocks from those of earlier ones.
+        while passages.at(end) != end && walked.at(end) == 0 {
+            walked.set(end, i)
+            end = passages.at(end)
+        }
+        if passages.at(end) != end {
+            if walked.at(end) == i {
+                var round = passages.at(end)
+                while round != end {
+                    const after = passages.at(round)
+                    passages.set(round, end)
+                    round = after
+                }
+                passages.set(end, end)
+            } else {
+                end = passages.at(end)
+            }
+        }
+        var at = from
+        while at != end && passages.at(at) != end {
+            const next = passages.at(at)
+            passages.set(at, end)
+            at = next
+        }
     }
-    target
 }
 
 /// Lead every jump past the blocks that shared homes left empty.
@@ -58,25 +84,49 @@ fn irSkipBlocks(&unit irUnit, &allocation irAllocation) void {
         i += 1
     }
     if !found return
+    irSettlePassages(&passages)
     var order = newWordTable()
     i = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
-        if passages.at(id) != id && irPassageEnd(&passages, id) != id continue
+        if passages.at(id) != id continue
         discard order.add(id)
         if block.end == block.start continue
         var last = irInstructionAt(&unit, block.end - 1)
         match last.operation {
-            Jump: { last.taken = irPassageEnd(&passages, last.taken) }
+            Jump: { last.taken = passages.at(last.taken) }
             Branch: {
-                last.taken = irPassageEnd(&passages, last.taken)
-                last.other = irPassageEnd(&passages, last.other)
+                last.taken = passages.at(last.taken)
+                last.other = passages.at(last.other)
             }
             _: { continue }
         }
         unit.instructions.set(block.end - 1, last)
     }
     unit.order = order
+    irCheckJumps(&unit)
+}
+
+/// A jump to a block that nobody writes would lead anywhere, so it stops the compiler.
+fn irCheckJumps(&unit irUnit) void {
+    var written = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < unit.order.len() {
+        written.set(unit.order.at(i), 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { break }
+            if written.at(next) == 0 { panic("a jump leads to a block without code") }
+            side += 1
+        }
+    }
 }
