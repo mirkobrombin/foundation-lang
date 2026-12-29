@@ -29,6 +29,7 @@ struct irAllocation {
     wides wordTable = newWordTable()
     // A number by the vector that repeats it, and the vector by its number.
     pairs wordTable = newWordTable()
+    twins irSame = irSame {}
     // Rows of physical registers: the vector registers follow the row that
     // stands for no register.
     rows u64 = 17
@@ -1143,6 +1144,8 @@ fn irPriorities(&unit irUnit, &allocation irAllocation, &demand irDemand) wordTa
 struct irOccupied {
     words u64
     bits wordTable
+    // What the twins of one register take of a home.
+    covers wordTable
 
     /// The part of a range that lies in one word.
     fn mask(self, word u64, start u64, end u64) u64 {
@@ -1170,6 +1173,31 @@ struct irOccupied {
         var word = start / 64
         while word * 64 < end {
             if (self.bits.at(base + word) & self.mask(word, start, end)) != 0 return true
+            word += 1
+        }
+        false
+    }
+
+    /// Mark a range that twins take, or clear it.
+    fn cover(&self, start u64, end u64, taken bool) void {
+        if start >= end return
+        var word = start / 64
+        while word * 64 < end {
+            const mask = self.mask(word, start, end)
+            const held = self.covers.at(word)
+            self.covers.set(word, if taken { held | mask } else { held & ~mask })
+            word += 1
+        }
+    }
+
+    /// Whether anything but the marked ranges is taken.
+    fn exposed(&self, row u64, start u64, end u64) bool {
+        if start >= end return false
+        const base = row * self.words
+        var word = start / 64
+        while word * 64 < end {
+            const held = self.bits.at(base + word) & ~self.covers.at(word)
+            if (held & self.mask(word, start, end)) != 0 return true
             word += 1
         }
         false
@@ -1239,6 +1267,7 @@ fn irAllocate(&unit irUnit) irAllocation {
     var links = if unit.arm || unit.resident { newWordTable() } else { irFindLinks(&unit) }
     irBuildSegments(&unit, &plan)
     irPairRepeats(&unit, &plan)
+    irFindSame(&unit, &plan)
     var busy = newWordTable()
     var known = newWordTable()
     var demand = irMeasureDemand(&unit, &busy, &known)
@@ -1257,7 +1286,11 @@ fn irAllocate(&unit irUnit) irAllocation {
             plan.homes.set(register, 1)
             link += 2
         }
-        var occupied = irOccupied { words = words bits = zeroWords(words * plan.rows) }
+        var occupied = irOccupied {
+            words = words
+            bits = zeroWords(words * plan.rows)
+            covers = zeroWords(words)
+        }
         irReserveClobbers(&occupied, &busy, &known)
         irAssignHomes(&unit, &plan, &demand, &sorted, &occupied,
             !arm && tries < 3)
@@ -1483,7 +1516,8 @@ fn irAssignHomes(
             const bonus = bonuses.at(physical)
             const extra u64 = if shuns == 0 { 0 } else { copies.at(physical) }
             const total = offset + cost + extra - (if bonus > offset { 0 } else { bonus })
-            if total >= bestCost || irOverlaps(&allocation, &occupied, physical, register) continue
+            if total >= bestCost || irOverlaps(&allocation, &occupied, physical, register) &&
+                !irSharesHome(&allocation, &occupied, register, physical) continue
             best = physical
             bestCost = total
         }
