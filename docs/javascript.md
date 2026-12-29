@@ -65,6 +65,42 @@ fn Main() void {
 The example expects a form with id `greet-form`, an input named `name`, and an
 element with id `greeting`.
 
+## Put components on a page
+
+`foundation.ui` draws components as HTML elements, with their values in CSS variables. `Mount` puts
+a program in the element that a selector finds. The program draws itself again after every click,
+key and change, and only what is different reaches the page.
+
+```foundation
+package counter
+
+import foundation.ui
+import std.format
+
+struct Counter {
+    many i32
+}
+
+fn draw(&counter Counter, &screen ui.Screen) void {
+    screen.Text("Pressed " + format.I32(counter.many) + " times")
+    if screen.Button("Press") { counter.many += 1 }
+}
+
+fn Main() void {
+    ui.Mount<Counter>("#counter", Counter { many = 0 }, draw)
+}
+```
+
+The plugin adds the style sheet of the package, `runtime/js/ui.css`, to the modules that call
+`Mount`. The colors follow the light or dark setting of the system. To use other colors, change
+the `--look-accent`, `--look-surface` and other `--look` variables in your CSS, or set
+`screen.Look` in the program. `screen.Key` gives the next component a `data-key` attribute that
+your CSS can select.
+
+`NewSession` runs the same program without a page. Its `Html` method returns the HTML of the
+components, so an Astro page can contain them before its scripts run. See
+[foundation.ui](framework/ui.md#components) for the list of components.
+
 ## Call JavaScript or TypeScript
 
 Declare a typed Foundation function and bind it to a named ESM export. Vite

@@ -1,0 +1,124 @@
+package ui.fixture
+
+import foundation.ui
+import std.format
+
+struct Items {
+    order [5]i32
+    wide bool
+}
+
+fn drawItems(&items Items, &screen ui.Screen) void {
+    if screen.Dark { screen.Look.Accent = ui.Rgb(0x112233) }
+    if items.wide { screen.Title("Before") }
+    screen.Row()
+    for value in items.order {
+        if value >= 0 {
+            screen.Key(format.I32(value))
+            screen.Text("item " + format.I32(value))
+        }
+    }
+    screen.End()
+    var index usize = 0
+    if screen.Button("next") {
+        items.wide = !items.wide
+        ui.Redraw()
+    }
+    while index < len(items.order) {
+        if screen.Button("swap " + format.Usize(index)) {
+            const other = (index * 3 + 1) % len(items.order)
+            const kept = items.order[index]
+            items.order[index] = items.order[other]
+            items.order[other] = kept
+        }
+        if screen.Button("hide " + format.Usize(index)) { items.order[index] = -1 - items.order[index] }
+        index += 1
+    }
+}
+
+enum BuyStyle {
+    Calm
+    Loud
+}
+
+fn buyTokens(style BuyStyle) ui.ButtonTokens {
+    match style {
+        Calm: ui.ButtonTokens { Height = 48 }
+        Loud: ui.ButtonTokens {
+            Fill = .Own(ui.Rgb(0xCF430C))
+            Radius = .Some(32)
+            Cut = .Some(0)
+            Effect = .Burst
+            Pad = 32
+            Height = 64
+        }
+    }
+}
+
+struct BuyButton implements ui.Component {
+    base ui.Button
+    delegate base as ui.Component
+}
+
+fn Buy(price i32, style BuyStyle) BuyButton {
+    BuyButton { base = ui.Button { Label = "Buy for $" + format.I32(price) Tokens = buyTokens(style) } }
+}
+
+struct Order {
+    many i32
+    wrapped bool
+    done bool
+    name String
+    volume i32
+    period usize
+}
+
+fn drawOrder(&order Order, &screen ui.Screen) void {
+    screen.Card("Your order")
+    screen.Line()
+    screen.Text("Bags")
+    if screen.Button("-") && order.many > 1 { order.many -= 1 }
+    screen.Status(format.I32(order.many))
+    if screen.Button("+") { order.many += 1 }
+    screen.End()
+    discard screen.Switch("Gift wrap", &order.wrapped)
+    discard screen.Slider("Volume", &order.volume, 0, 100)
+    discard screen.Choice("Period", ["Day", "Week"], &order.period)
+    discard screen.Field("Name", "Your name", &order.name)
+    if order.name != "" { screen.Note("Hello " + order.name) }
+    const total = order.many * 12 + (3 if order.wrapped else 0)
+    if screen.Add(Buy(total, .Loud if order.done else .Calm)) {
+        order.done = true
+        screen.Start("done", 1000)
+    }
+    if screen.Elapsed("done") { order.done = false }
+    screen.End()
+}
+
+fn newOrder() Order {
+    Order { many = 1 wrapped = false done = false name = "" volume = 60 period = 1 }
+}
+
+fn newItems() Items {
+    Items { order = [0, 1, 2, 3, 4] wide = false }
+}
+
+fn MountItems() void {
+    ui.Mount<Items>("#items", newItems(), drawItems)
+}
+
+fn MountOrder() void {
+    ui.Mount<Order>("#order", newOrder(), drawOrder)
+}
+
+// What the program shows after these buttons were pressed, made without a page.
+fn ItemsAfter(labels [String]) String {
+    var session = ui.NewSession<Items>(newItems(), false, drawItems)
+    for label in labels { discard session.Press(label) }
+    session.Html()
+}
+
+fn OrderHtml(dark bool) String {
+    var session = ui.NewSession<Order>(newOrder(), dark, drawOrder)
+    session.Html()
+}

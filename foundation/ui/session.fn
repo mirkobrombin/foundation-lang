@@ -1,0 +1,179 @@
+package foundation.ui
+
+import foundation.browser
+import std.array
+import std.format
+import std.text
+
+// A program that draws itself, with its values. It works without a screen, for tests and for
+// pages that are made ahead of time.
+struct Session<S> {
+    State S
+    screen Screen
+    draw fn(&S, &Screen) void
+
+    // Presses the component with this label or name, as a click does. Returns false when there is
+    // none on the screen.
+    fn Press(&self, label String) bool {
+        const element = self.find(label) else { return false }
+        discard self.update(event { kind = .Press element = element value = "" })
+        true
+    }
+
+    // Writes a value in the field or the slider with this name.
+    fn Type(&self, name String, value String) bool {
+        const element = self.find(name) else { return false }
+        discard self.update(event { kind = .Input element = element value = "" + value })
+        true
+    }
+
+    // Presses a key, by its name, as "Escape".
+    fn PressKey(&self, name String) void {
+        discard self.update(event { kind = .Key element = 0 value = "" + name })
+    }
+
+    // Lets the time pass that the program asked for with Start.
+    fn Elapse(&self, name String) void {
+        discard self.update(event { kind = .Timer element = 0 value = "" + name })
+    }
+
+    // Whether a text is on the screen.
+    fn Shows(self, words String) bool {
+        self.find(words).IsSome()
+    }
+
+    // The value of the component with this label or name: the text of a field, the number of a
+    // slider, and "true" or "false" for what is switched on or off.
+    fn Value(self, name String) Option<String> {
+        const element = self.find(name) else { return .None }
+        for item in self.screen.shown {
+            if item.element == element {
+                if item.role == .Field || item.role == .Slider || item.role == .Progress {
+                    return .Some("" + item.value)
+                }
+                return .Some(format.Bool(item.on))
+            }
+        }
+        .None
+    }
+
+    // What the program shows, as HTML.
+    fn Html(self) String {
+        var out = text.NewBuilder()
+        writeHtml(self.screen.shown, 0, &out)
+        const html = out.Finish() else { return "" }
+        html
+    }
+
+    fn find(self, label String) Option<i32> {
+        var fallback Option<i32> = .None
+        var hidden usize = missing()
+        var at usize = 0
+        while at < len(self.screen.shown) {
+            const parent = self.screen.shown[at].parent
+            const inside = parent != missing() && parent == hidden
+            if self.screen.shown[at].hidden { hidden = at }
+            if !inside && !self.screen.shown[at].hidden {
+                if self.screen.shown[at].name == label && tagOf(self.screen.shown[at].role) != "section" {
+                    return .Some(self.screen.shown[at].element)
+                }
+                if self.screen.shown[at].text == label {
+                    if tagOf(self.screen.shown[at].role) == "button" {
+                        return .Some(self.screen.shown[at].element)
+                    }
+                    if fallback.IsNone() { fallback = .Some(self.screen.shown[at].element) }
+                }
+            }
+            at += 1
+        }
+        fallback
+    }
+
+    fn pass(&self) void {
+        // The program edits its values and the screen at the same time, so one of them leaves the
+        // session until it is done.
+        const draw = replace self.draw with idle<S>
+        var screen = replace self.screen with newScreen(false)
+        screen.begin()
+        draw(&self.State, &screen)
+        screen.finish()
+        self.screen = screen
+        self.draw = draw
+    }
+
+    // Draws once with what happened, so that the program can answer it, and once more to show the
+    // answer. Returns what is different on the screen.
+    fn update(&self, $what event) array.Array<change> {
+        self.screen.timers.Clear()
+        if what.kind != .None {
+            self.screen.event = what
+            self.pass()
+            self.screen.event = noEvent()
+        }
+        self.pass()
+        const changes = differences(self.screen.shown, self.screen.nodes)
+        self.screen.shown = replace self.screen.nodes with array.New<node>()
+        changes
+    }
+}
+
+fn idle<S>(&state S, &screen Screen) void {
+    discard state
+    discard screen
+}
+
+// Starts a program without a screen.
+fn NewSession<S>($state S, dark bool, $draw fn(&S, &Screen) void) Session<S> {
+    var session = Session<S> { State = state screen = newScreen(dark) draw = draw }
+    discard session.update(noEvent())
+    session
+}
+
+// Puts a program in the element of a page that a CSS selector finds. The program draws itself
+// again after every click, key and change, and only what is different reaches the page.
+fn Mount<S>(selector String, $state S, $draw fn(&S, &Screen) void) void {
+    const dark = browser.MediaMatches("(prefers-color-scheme: dark)")
+    var session = Session<S> { State = state screen = newScreen(dark) draw = draw }
+    const page = browser.PageOpen(selector)
+    show(page, session.update(noEvent()))
+    startTimers(page, &session.screen)
+    browser.PageListen(page, fn(element i32, kind String, value String) void capture(page, var $session) {
+        const what = eventOf(element, kind, value)
+        if kind == "dark" {
+            session.screen.Dark = value == "true"
+            session.screen.Look = if session.screen.Dark { DarkLook() } else { LightLook() }
+        }
+        show(page, session.update($what))
+        startTimers(page, &session.screen)
+    })
+}
+
+// Draws every mounted program again, after something that they share has changed. It is safe to call
+// it from a program that is drawing.
+fn Redraw() void {
+    browser.PageRedraw()
+}
+
+fn eventOf(element i32, kind String, value String) event {
+    const found eventKind = if kind == "press" {.Press } else { if kind == "input" {.Input } else {
+        if kind == "key" {.Key } else { if kind == "timer" {.Timer } else {.None } }
+    } }
+    event { kind = found element = element value = "" + value }
+}
+
+fn startTimers(page i32, &screen Screen) void {
+    for item in screen.timers { browser.PageTimer(page, item.key, item.milliseconds) }
+}
+
+fn show(page i32, changes array.Array<change>) void {
+    for item in changes {
+        match item.kind {
+            Create: browser.PageCreate(page, item.element, item.name)
+            Place: browser.PagePlace(page, item.element, item.parent, item.after)
+            Remove: browser.PageRemove(page, item.element)
+            Attribute: browser.PageAttribute(page, item.element, item.name, item.value)
+            NoAttribute: browser.PageRemoveAttribute(page, item.element, item.name)
+            Text: browser.PageText(page, item.element, item.value)
+        }
+    }
+}

@@ -47,6 +47,76 @@ fn main() i32 {
 }
 ```
 
+## Components
+
+A program can also describe its components once and let the package keep them. This part of
+`foundation.ui` needs no provider. It makes web pages today; native windows still use `Window`,
+described below.
+
+A program is a struct with its values and a function that draws them. A component that can be used
+returns `true` in the drawing after somebody used it.
+
+```foundation
+fn draw(&order Order, &screen ui.Screen) void {
+    screen.Card("Your order")
+    discard screen.Switch("Gift wrap", &order.Wrapped)
+    if screen.Button("Buy") { order.Paid = true }
+    screen.End()
+}
+```
+
+`Card`, `Column`, `Row`, `Line`, `Grid`, `Tabs`, `Table`, `TableRow` and `Dialog` hold other
+components until `End`. `Button`, `Switch`, `Check`, `Slider`, `Field`, `Choice`, `Menu`, `Bars`,
+`Calendar`, `Item` and `Head` can be used. `Title`, `Text`, `Note`, `Status`, `Message`, `Progress`
+and `Cell` show something.
+
+The package matches each component with the one of the drawing before by its kind and its order.
+Give a name with `Key` to the components of a list that can change its order.
+
+### Tokens and looks
+
+`Look` holds the colors and the shape that all components share. The tokens of one component
+replace them for it.
+
+```foundation
+discard screen.Add(ui.Button {
+    Label = "Delete"
+    Tokens = ui.ButtonTokens { Fill = .Own(ui.Rgb(0xB3261E)) Effect = .Hold }
+})
+```
+
+A button with the `.Hold` effect acts after somebody held it for one second. `.Light` lights the
+place under the pointer. `.Wave`, `.Burst` and `.Fold` set the `data-effect` attribute, and the
+package does not draw them yet.
+
+An app makes its own component with the `Component` contract. `delegate` keeps what it does not
+change.
+
+```foundation
+struct BuyButton implements ui.Component {
+    base ui.Button
+    delegate base as ui.Component
+}
+```
+
+### Pages and tests
+
+`Mount` puts a program on a page, as [Foundation for the web](../javascript.md) explains.
+`NewSession` runs it without a screen. A test presses components by their label and reads the
+values.
+
+```foundation
+var session = ui.NewSession<Order>(newOrder(), false, draw)
+discard session.Press("Gift wrap")
+```
+
+`Type` writes in a field or moves a slider, `PressKey` presses a key, and `Elapse` ends a time that
+the program asked for with `Start`.
+
+A drawing after an event runs twice: once so that the program can answer the event, and once to
+show the answer. Change only the values of the program in the drawing function, or do other work
+inside the `if` of the component that asks for it.
+
 ## Windows and frames
 
 `Window` owns the native window, renderer, fonts, terminal state, edit buffers, textures, and input

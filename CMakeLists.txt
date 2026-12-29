@@ -1006,7 +1006,7 @@ if(TARGET foundation_wamr_provider)
     )
 endif()
 include(cmake/InstallLibrary.cmake)
-install(DIRECTORY runtime/js/ DESTINATION runtime/js FILES_MATCHING PATTERN "*.mjs")
+install(DIRECTORY runtime/js/ DESTINATION runtime/js FILES_MATCHING PATTERN "*.mjs" PATTERN "*.css")
 install(DIRECTORY "${FOUNDATION_LIBEXEC_DIRECTORY}/" DESTINATION libexec/foundation
         USE_SOURCE_PERMISSIONS)
 install(FILES
@@ -8238,6 +8238,14 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-allocations.cmake
     )
     add_test(
+        NAME foundation.ui.session
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-session.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-session.out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
         NAME compiler.run.map
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
@@ -11584,6 +11592,15 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:foundationc>
         )
         set_tests_properties(compiler.emit.js PROPERTIES
+            ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        )
+        add_test(
+            NAME foundation.ui.page
+            COMMAND ${FOUNDATION_NODE_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/javascript/ui.test.mjs
+                $<TARGET_FILE:foundationc>
+        )
+        set_tests_properties(foundation.ui.page PROPERTIES
             ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
         )
         add_test(

@@ -286,3 +286,148 @@ export function AnimateTransform(selector, from, to, milliseconds, easing, handl
 export function ValueAsNumber(selector, index) {
     return elementAt(selector, index).valueAsNumber;
 }
+
+const views = [];
+const viewOf = new WeakMap();
+const styles = new WeakMap();
+const holdTime = 1000;
+
+export function PageOpen(selector) {
+    const container = elementAt(selector, 0);
+    viewOf.get(container)?.close?.();
+    const root = document.createElement('div');
+    const view = { elements: new Map([[0, root]]), numbers: new WeakMap([[root, 0]]), timers: new Map() };
+    container.replaceChildren(root);
+    viewOf.set(container, view);
+    return views.push(view) - 1;
+}
+
+export function PageCreate(number, element, tag) {
+    const view = views[number], made = document.createElement(tag);
+    view.elements.set(element, made);
+    view.numbers.set(made, element);
+}
+
+export function PagePlace(number, element, parent, after) {
+    const { elements } = views[number];
+    const holder = elements.get(parent), child = elements.get(element);
+    const next = after < 0 ? holder.firstElementChild : elements.get(after).nextSibling;
+    if (next === child) return;
+    const focused = child.contains(document.activeElement) ? document.activeElement : null;
+    holder.insertBefore(child, next);
+    focused?.focus({ preventScroll: true });
+}
+
+export function PageRemove(number, element) {
+    const view = views[number], gone = view.elements.get(element);
+    for (const inner of [gone, ...gone.querySelectorAll('*')]) view.elements.delete(view.numbers.get(inner));
+    gone.remove();
+}
+
+export function PageAttribute(number, element, name, value) {
+    const target = views[number].elements.get(element);
+    if (name === 'style') return setStyle(target, value);
+    target.setAttribute(name, value);
+    if (name === 'value' && target.value !== value) target.value = value;
+}
+
+// Writes one property at a time, so that what a page adds on the same element stays.
+function setStyle(target, value) {
+    const wanted = new Map(value.split(';').filter(Boolean).map(item => {
+        const colon = item.indexOf(':');
+        return [item.slice(0, colon), item.slice(colon + 1)];
+    }));
+    for (const name of styles.get(target) ?? []) if (!wanted.has(name)) target.style.removeProperty(name);
+    for (const [name, text] of wanted) target.style.setProperty(name, text);
+    styles.set(target, [...wanted.keys()]);
+}
+
+export function PageRemoveAttribute(number, element, name) {
+    if (name === 'style') return setStyle(views[number].elements.get(element), '');
+    views[number].elements.get(element).removeAttribute(name);
+}
+
+export function PageText(number, element, value) {
+    views[number].elements.get(element).textContent = value;
+}
+
+export function PageTimer(number, key, milliseconds) {
+    const view = views[number];
+    clearTimeout(view.timers.get(key));
+    view.timers.set(key, setTimeout(() => {
+        view.timers.delete(key);
+        view.handler?.(0, 'timer', key);
+    }, milliseconds));
+}
+
+// A button with the hold effect acts after it was held, not when it is pressed.
+function listenHold(root, act, signal) {
+    let held, timer;
+    const release = () => {
+        clearTimeout(timer);
+        held?.classList.remove('holding');
+        held = undefined;
+    };
+    const begin = event => {
+        const button = event.target.closest?.('button[data-effect="hold"]');
+        if (!button || held) return;
+        held = button;
+        button.classList.add('holding');
+        timer = setTimeout(() => { release(); act(button); }, holdTime);
+    };
+    root.addEventListener('pointerdown', event => { if (event.button === 0) begin(event); }, { signal });
+    root.addEventListener('keydown', event => { if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) begin(event); }, { signal });
+    root.addEventListener('contextmenu', event => { if (held?.contains(event.target)) event.preventDefault(); }, { signal });
+    for (const name of ['pointerup', 'pointercancel', 'keyup', 'blur']) window.addEventListener(name, release, { signal });
+    return release;
+}
+
+// A program can ask for this while it draws, so the pages draw again when it is done.
+let redrawing = false;
+
+export function PageRedraw() {
+    if (redrawing) return;
+    redrawing = true;
+    queueMicrotask(() => {
+        redrawing = false;
+        for (const view of views) view.handler?.(0, 'draw', '');
+    });
+}
+
+export function PageListen(number, handler) {
+    const view = views[number], root = view.elements.get(0);
+    const stop = new AbortController(), { signal } = stop;
+    const numberOf = target => {
+        for (let at = target; at && at !== root; at = at.parentElement) {
+            const found = view.numbers.get(at);
+            if (found !== undefined) return found;
+        }
+        return 0;
+    };
+    view.handler = handler;
+    root.addEventListener('click', event => {
+        const pressed = event.target.closest?.('button');
+        if (pressed && root.contains(pressed) && pressed.dataset.effect !== 'hold') handler(numberOf(pressed), 'press', '');
+    }, { signal });
+    const release = listenHold(root, button => handler(numberOf(button), 'press', ''), signal);
+    root.addEventListener('pointermove', event => {
+        const button = event.pointerType !== 'touch' && event.target.closest?.('button[data-effect="light"]');
+        if (!button) return;
+        const box = button.getBoundingClientRect();
+        button.style.setProperty('--x', event.clientX - box.left + 'px');
+        button.style.setProperty('--y', event.clientY - box.top + 'px');
+    }, { signal, passive: true });
+    root.addEventListener('input', event => handler(numberOf(event.target), 'input', event.target.value), { signal });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' || root.contains(event.target)) handler(numberOf(event.target), 'key', event.key);
+    }, { signal });
+    window.matchMedia('(prefers-color-scheme: dark)')
+        .addEventListener('change', event => handler(0, 'dark', String(event.matches)), { signal });
+    view.close = () => {
+        stop.abort();
+        release();
+        for (const timer of view.timers.values()) clearTimeout(timer);
+        view.handler = undefined;
+        dropHandler(handler);
+    };
+}

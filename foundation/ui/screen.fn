@@ -1,0 +1,280 @@
+package foundation.ui
+
+import std.array
+
+// What one drawing puts on the screen. A program draws all of it every time, and the screen keeps
+// what it showed before, so that only the differences reach the screen.
+struct Screen {
+    // The values for every component. A program can set another look before it draws.
+    Look Look
+    // Whether the system asks for dark colors.
+    Dark bool
+    shown array.Array<node>
+    nodes array.Array<node>
+    levels array.Array<level>
+    event event
+    key String
+    timers array.Array<timer>
+    elements i32
+}
+
+enum role {
+    Root
+    Column
+    Row
+    Grid
+    Card
+    Title
+    Text
+    Note
+    Status
+    Button
+    Switch
+    Check
+    Slider
+    Field
+    Choice
+    Option
+    TabRow
+    Tab
+    Panel
+    MenuBox
+    Menu
+    MenuItem
+    Dialog
+    Progress
+    Table
+    TableRow
+    Head
+    Cell
+    Bars
+    Bar
+    Calendar
+    DayName
+    Day
+    Item
+    Hint
+    Link
+    Message
+}
+
+struct node {
+    role role
+    key String
+    text String
+    // What a screen reader says in place of the text.
+    name String
+    value String
+    style String
+    effect String
+    on bool
+    hidden bool
+    wrong bool
+    low i32
+    high i32
+    parent usize
+    first usize
+    last usize
+    next usize
+    previous usize
+    // The node of the drawing before that this one goes on from.
+    was usize
+    taken bool
+    element i32
+}
+
+struct level {
+    node usize
+    // The child of the drawing before that comes next.
+    cursor usize
+}
+
+enum eventKind {
+    None
+    Press
+    Input
+    Key
+    Timer
+}
+
+struct event {
+    kind eventKind
+    element i32
+    value String
+}
+
+struct timer {
+    key String
+    milliseconds i32
+}
+
+fn missing() usize {
+    18446744073709551615
+}
+
+fn noEvent() event {
+    event { kind = .None element = 0 value = "" }
+}
+
+fn newNode(role role) node {
+    node {
+        role = role
+        key = ""
+        text = ""
+        name = ""
+        value = ""
+        style = ""
+        effect = ""
+        on = false
+        hidden = false
+        wrong = false
+        low = 0
+        high = 0
+        parent = missing()
+        first = missing()
+        last = missing()
+        next = missing()
+        previous = missing()
+        was = missing()
+        taken = false
+        element = 0
+    }
+}
+
+fn newScreen(dark bool) Screen {
+    Screen {
+        Look = if dark { DarkLook() } else { LightLook() }
+        Dark = dark
+        shown = array.New<node>()
+        nodes = array.New<node>()
+        levels = array.New<level>()
+        event = noEvent()
+        key = ""
+        timers = array.New<timer>()
+        elements = 0
+    }
+}
+
+methods Screen {
+    // Gives a name to the next component. One that keeps its name keeps its place on the screen
+    // when others come before it, and a page can use the name in its own CSS.
+    fn Key(&self, name String) void {
+        self.key = "" + name
+    }
+
+    // Closes the last container that is open.
+    fn End(&self) void {
+        if len(self.levels) < 2 { panic("a program closes a container that it did not open") }
+        discard self.levels.Pop()
+    }
+
+    // Asks for another drawing after some time. Elapsed says when it has passed.
+    fn Start(&self, name String, milliseconds i32) void {
+        self.timers.Push(timer { key = "" + name milliseconds = milliseconds })
+    }
+
+    // Says whether the time that Start asked for has just passed.
+    fn Elapsed(self, name String) bool {
+        self.event.kind == .Timer && self.event.value == name
+    }
+
+    // Says whether a key was just pressed, by its name, as "Escape".
+    fn KeyPressed(self, name String) bool {
+        self.event.kind == .Key && self.event.value == name
+    }
+
+    fn begin(&self) void {
+        self.nodes.Clear()
+        self.levels.Clear()
+        self.key = ""
+        var index usize = 0
+        while index < len(self.shown) {
+            self.shown[index].taken = false
+            index += 1
+        }
+        var root = newNode(.Root)
+        var cursor = missing()
+        if len(self.shown) != 0 {
+            root.was = 0
+            self.shown[0].taken = true
+            cursor = self.shown[0].first
+        }
+        self.nodes.Push($root)
+        self.levels.Push(level { node = 0 cursor = cursor })
+    }
+
+    fn finish(&self) void {
+        if len(self.levels) != 1 { panic("a program left a container open") }
+        // The style sheet has the look of Foundation, light and dark, so the page needs only another.
+        const usual = if self.Dark { DarkLook() } else { LightLook() }
+        if !sameLook(self.Look, usual) { self.nodes[0].style = self.Look.Css() }
+    }
+
+    // Adds a component to the open container.
+    fn add(&self, $item node) usize {
+        const place = len(self.levels) - 1
+        const parent = self.levels[place].node
+        const at = len(self.nodes)
+        var added = $item
+        added.parent = parent
+        if self.key != "" { added.key = replace self.key with "" }
+        added.was = self.resume(added.role, added.key, place)
+        if added.was == missing() {
+            self.elements += 1
+            added.element = self.elements
+        } else {
+            added.element = self.shown[added.was].element
+        }
+        const before = self.nodes[parent].last
+        added.previous = before
+        self.nodes.Push($added)
+        if before == missing() { self.nodes[parent].first = at } else {
+            self.nodes[before].next = at
+        }
+        self.nodes[parent].last = at
+        at
+    }
+
+    // Adds a component that holds others.
+    fn open(&self, $item node) usize {
+        const at = self.add($item)
+        const was = self.nodes[at].was
+        const cursor = if was == missing() { missing() } else { self.shown[was].first }
+        self.levels.Push(level { node = at cursor = cursor })
+        at
+    }
+
+    // The component of the drawing before that this one goes on from.
+    fn resume(&self, role role, key String, place usize) usize {
+        const parent = self.nodes[self.levels[place].node].was
+        if parent == missing() return missing()
+        const cursor = self.levels[place].cursor
+        var found = missing()
+        if cursor != missing() && self.continues(cursor, role, key) { found = cursor }
+        if found == missing() {
+            var other = self.shown[parent].first
+            while other != missing() && found == missing() {
+                if self.continues(other, role, key) { found = other }
+                other = self.shown[other].next
+            }
+        }
+        if found == missing() return found
+        self.shown[found].taken = true
+        self.levels[place].cursor = self.shown[found].next
+        found
+    }
+
+    fn continues(self, at usize, role role, key String) bool {
+        !self.shown[at].taken && self.shown[at].role == role && self.shown[at].key == key
+    }
+
+    fn pressed(self, at usize) bool {
+        self.event.kind == .Press && self.nodes[at].was != missing() &&
+            self.nodes[at].element == self.event.element
+    }
+
+    fn typed(self, at usize) bool {
+        self.event.kind == .Input && self.nodes[at].was != missing() &&
+            self.nodes[at].element == self.event.element
+    }
+}

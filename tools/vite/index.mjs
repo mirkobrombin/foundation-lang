@@ -61,7 +61,10 @@ async function compile(source, id, project, compiler, repl = false, watch = () =
     } else if (map.sources.length === 1) {
       map.sources[0] = id ?? 'foundation-repl.fn';
     }
-    return { code: text.replace(/\/\/# sourceMappingURL=[^\n]*\n?$/, ''), map };
+    const code = text.replace(/\/\/# sourceMappingURL=[^\n]*\n?$/, '');
+    // The import goes after the code, so that the lines of the source map stay right.
+    const styled = code.includes('fdnBrowser.PageOpen(');
+    return { code: styled ? code + "\nimport '@foundation/ui.css';\n" : code, map };
   } catch (error) {
     throw new Error((error.stderr?.trim() || error.message).replaceAll(/[^\s]*[/\\]session\.fn/g, 'foundation-repl.fn'));
   } finally {
@@ -108,6 +111,10 @@ export function foundation({ compiler = process.env.FOUNDATIONC || 'foundationc'
     },
     resolveId(id) {
       if (id === '@foundation/browser') return '\0foundation:browser';
+      if (id === '@foundation/ui.css') {
+        if (!sdkRoot) this.error('Set FOUNDATION_SDK_ROOT to the SDK that provides the styles of Foundation UI.');
+        return join(sdkRoot, 'runtime/js/ui.css');
+      }
     },
     load(id) {
       if (id !== '\0foundation:browser') return null;

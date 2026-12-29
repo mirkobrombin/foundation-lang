@@ -1,0 +1,183 @@
+package foundation.ui
+
+import std.format
+import std.text
+
+// The values that components take when their own tokens leave them open. An app can change them
+// at every drawing.
+struct Look {
+    // Fills the main action and what is switched on.
+    Accent Color
+    // Writes on the accent.
+    OnAccent Color
+    // Lies under cards, menus and plain buttons.
+    Surface Color
+    // Writes on the surface.
+    Text Color
+    // Draws borders and what is switched off.
+    Line Color
+    // Rounds the corners, in pixels.
+    Radius i32 = 8
+    // Cuts the upper right corner, in pixels. Zero rounds it like the others.
+    Cut i32 = 18
+    // Leans switches and choices to the side.
+    Slant bool = true
+
+    // The values as CSS variables, for the parts of a page that are not components.
+    fn Css(self) String {
+        const round = self.Radius if self.Cut == 0 else 0
+        "--look-accent:" + cssColor(self.Accent) + ";--look-on-accent:" + cssColor(self.OnAccent) +
+            ";--look-surface:" + cssColor(self.Surface) + ";--look-text:" + cssColor(self.Text) +
+            ";--look-line:" + cssColor(self.Line) + ";--look-radius:" + format.I32(self.Radius) +
+            "px;--look-round:" + format.I32(round) + "px;--look-cut:" + format.I32(self.Cut) +
+            "px;--look-slant:" + ("1" if self.Slant else "0")
+    }
+}
+
+// Says what fills a component.
+enum Fill {
+    // Takes the accent of the look.
+    Accent
+    // Takes the surface of the look, with a border.
+    Plain
+    // Takes a color of its own and writes in white on it.
+    Own(Color)
+}
+
+// Names what a button shows when somebody uses it.
+enum Effect {
+    // Shows nothing.
+    None
+    // Lights the place under the pointer.
+    Light
+    // Sends a wave from the place that was pressed.
+    Wave
+    // Throws pieces of its color around.
+    Burst
+    // Folds the button away and back.
+    Fold
+    // Fills the button while it is held, and acts at the end.
+    Hold
+}
+
+// The values of one component after its look and its own tokens are put together.
+struct Paint {
+    Fill Color
+    Ink Color
+    Edge Color
+    Radius i32
+    Cut i32
+    Pad i32
+    Height i32
+    // Gives the component a side of this many pixels, as a block has.
+    Deep i32 = 0
+    Effect Effect = .None
+}
+
+// A color from its red, green and blue parts, as in Rgb(0xC10052).
+fn Rgb(value i32) Color {
+    Color {
+        Red = part(value / 65536 % 256)
+        Green = part(value / 256 % 256)
+        Blue = part(value % 256)
+        Alpha = 255
+    }
+}
+
+// The look of Foundation on a light ground.
+fn LightLook() Look {
+    Look {
+        Accent = Rgb(0xC10052)
+        OnAccent = Rgb(0xFFFFFF)
+        Surface = Rgb(0xFFFFFF)
+        Text = Rgb(0x241E25)
+        Line = Rgb(0xE6D8E0)
+    }
+}
+
+// The look of Foundation on a dark ground.
+fn DarkLook() Look {
+    Look {
+        Accent = Rgb(0xFF5FA2)
+        OnAccent = Rgb(0x1D0713)
+        Surface = Rgb(0x2D2632)
+        Text = Rgb(0xFDF4F8)
+        Line = Rgb(0x5A4A61)
+        Radius = 3
+        Cut = 12
+    }
+}
+
+fn part(value i32) u8 {
+    const found = u8.From(value) else { return 0 }
+    found
+}
+
+fn sameColor(left Color, right Color) bool {
+    left.Red == right.Red && left.Green == right.Green && left.Blue == right.Blue &&
+        left.Alpha == right.Alpha
+}
+
+fn cssColor(color Color) String {
+    var parts = "rgb(" + format.U8(color.Red) + " " + format.U8(color.Green) + " " +
+        format.U8(color.Blue)
+    if color.Alpha != 255 {
+        parts += " / " + format.Fixed(f64.From(i32.From(color.Alpha)) / 255.0, 3)
+    }
+    parts + ")"
+}
+
+fn sameLook(left Look, right Look) bool {
+    sameColor(left.Accent, right.Accent) && sameColor(left.OnAccent, right.OnAccent) &&
+        sameColor(left.Surface, right.Surface) && sameColor(left.Text, right.Text) &&
+        sameColor(left.Line, right.Line) && left.Radius == right.Radius && left.Cut == right.Cut &&
+        left.Slant == right.Slant
+}
+
+// The variable of the look that has this color, so that the component follows the page, or the
+// color itself. On an accent, writing takes the color that goes with it.
+fn cssShare(color Color, look Look, onAccent bool) String {
+    if onAccent && sameColor(color, look.OnAccent) return text.Copy("var(--look-on-accent)")
+    if sameColor(color, look.Accent) return text.Copy("var(--look-accent)")
+    if sameColor(color, look.Surface) return text.Copy("var(--look-surface)")
+    if sameColor(color, look.Text) return text.Copy("var(--look-text)")
+    if sameColor(color, look.Line) return text.Copy("var(--look-line)")
+    if sameColor(color, look.OnAccent) return text.Copy("var(--look-on-accent)")
+    cssColor(color)
+}
+
+// The four corners. A cut takes the place of the upper right one.
+fn cssCorners(radius i32, cut i32, look Look) String {
+    const side = if cut == look.Cut { text.Copy("var(--look-cut)") } else { format.I32(cut) + "px" }
+    cssRadius(radius, cut, look) + ";--cut:" + side
+}
+
+fn cssRadius(radius i32, cut i32, look Look) String {
+    const sameRadius = radius == look.Radius
+    const corner = if sameRadius { text.Copy("var(--look-radius)") } else { format.I32(radius) + "px" }
+    const rounded = if sameRadius && cut == look.Cut { text.Copy("var(--look-round)") } else {
+        if cut == 0 { "" + corner } else { text.Copy("0px") }
+    }
+    "--radius:" + corner + ";--round:" + rounded
+}
+
+fn cssPaint(paint Paint, look Look) String {
+    const onAccent = sameColor(paint.Fill, look.Accent)
+    var style = "--fill:" + cssShare(paint.Fill, look, false) + ";--ink:" +
+        cssShare(paint.Ink, look, onAccent) + ";--edge:" + cssShare(paint.Edge, look, false) + ";" +
+        cssCorners(paint.Radius, paint.Cut, look) + ";--pad:" + format.I32(paint.Pad) +
+        "px;--height:" + format.I32(paint.Height) + "px"
+    if paint.Deep != 0 { style += ";--deep:" + format.I32(paint.Deep) + "px" }
+    style
+}
+
+fn effectName(effect Effect) String {
+    match effect {
+        None: text.Copy("")
+        Light: text.Copy("light")
+        Wave: text.Copy("wave")
+        Burst: text.Copy("burst")
+        Fold: text.Copy("fold")
+        Hold: text.Copy("hold")
+    }
+}

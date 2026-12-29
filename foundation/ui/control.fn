@@ -1,0 +1,544 @@
+package foundation.ui
+
+import std.format
+import std.parse
+import std.text
+
+// Something that a view can draw. It returns true in the drawing after somebody used it.
+contract Component {
+    fn Draw(self, &screen Screen) bool
+}
+
+// The values that one button changes. Those left open come from the look.
+struct ButtonTokens {
+    Fill Fill = .Accent
+    Radius Option<i32> = .None
+    Cut Option<i32> = .None
+    Effect Effect = .Light
+    Pad i32 = 20
+    Height i32 = 44
+    Deep i32 = 0
+}
+
+struct Button implements Component {
+    Label String
+    Tokens ButtonTokens = ButtonTokens {}
+    // What a screen reader says in place of the label.
+    Name String = ""
+
+    fn Draw(self, &screen Screen) bool {
+        screen.Pressable(self.Label, self.Name, self.Paint(screen.Look))
+    }
+
+    // The values of this button in a look. A component that starts from a button can change them
+    // and draw with Pressable.
+    fn Paint(self, look Look) Paint {
+        const fill = match self.Tokens.Fill {
+            Accent: look.Accent
+            Plain: look.Surface
+            Own(color): color
+        }
+        const ink = match self.Tokens.Fill {
+            Accent: look.OnAccent
+            Plain: look.Text
+            Own(_): Rgb(0xFFFFFF)
+        }
+        const edge = match self.Tokens.Fill {
+            Accent: look.Accent
+            Plain: look.Line
+            Own(color): color
+        }
+        const radius = self.Tokens.Radius else { look.Radius }
+        const cut = self.Tokens.Cut else { look.Cut }
+        Paint {
+            Fill = fill
+            Ink = ink
+            Edge = edge
+            Radius = radius
+            Cut = cut
+            Pad = self.Tokens.Pad
+            Height = self.Tokens.Height
+            Deep = self.Tokens.Deep
+            Effect = self.Tokens.Effect
+        }
+    }
+}
+
+// The values that a control with one color changes: a switch, a check, a slider, a choice.
+struct ControlTokens {
+    Fill Fill = .Accent
+    Radius Option<i32> = .None
+    Cut Option<i32> = .None
+    Height Option<i32> = .None
+}
+
+// The values that one card changes.
+struct CardTokens {
+    Fill Fill = .Plain
+    Radius Option<i32> = .None
+    Cut Option<i32> = .None
+    Pad i32 = 24
+    Gap i32 = 16
+}
+
+struct Switch {
+    Label String
+    Tokens ControlTokens = ControlTokens {}
+
+    // Draws the label with the switch at its side. Returns true when somebody turned it.
+    fn Draw(self, &screen Screen, &on bool) bool {
+        screen.Line()
+        screen.Text(self.Label)
+        const used = screen.toggle(.Switch, "", self.Label, controlStyle(self.Tokens, screen.Look), &on)
+        screen.End()
+        used
+    }
+}
+
+struct Check {
+    Label String
+    Tokens ControlTokens = ControlTokens {}
+
+    // Returns true when somebody changed it.
+    fn Draw(self, &screen Screen, &on bool) bool {
+        screen.toggle(.Check, self.Label, "", controlStyle(self.Tokens, screen.Look), &on)
+    }
+}
+
+struct Slider {
+    Label String
+    Low i32 = 0
+    High i32 = 100
+    Tokens ControlTokens = ControlTokens {}
+
+    // Returns true when somebody moved it.
+    fn Draw(self, &screen Screen, &value i32) bool {
+        var item = newNode(.Slider)
+        item.name = "" + self.Label
+        item.low = self.Low
+        item.high = self.High
+        const at = screen.add($item)
+        var used = false
+        if screen.typed(at) {
+            const wanted = parse.I32(screen.event.value) else { value + 0 }
+            const inside = if wanted < self.Low { self.Low } else {
+                if wanted > self.High { self.High } else { wanted }
+            }
+            used = inside != value
+            value = inside
+        }
+        const width = self.High - self.Low
+        const share = if width == 0 { 0 } else { (value - self.Low) * 100 / width }
+        screen.nodes[at].value = format.I32(value)
+        screen.nodes[at].style = controlStyle(self.Tokens, screen.Look) + "--at:" +
+            format.I32(share) + "%"
+        used
+    }
+}
+
+struct Field {
+    Label String
+    Hint String = ""
+    // Says that the text cannot stay as it is.
+    Wrong bool = false
+    Tokens ControlTokens = ControlTokens {}
+
+    // Returns true when somebody changed the text.
+    fn Draw(self, &screen Screen, &value String) bool {
+        var item = newNode(.Field)
+        item.name = "" + self.Label
+        item.text = "" + self.Hint
+        item.wrong = self.Wrong
+        item.style = controlStyle(self.Tokens, screen.Look)
+        const at = screen.add($item)
+        const used = screen.typed(at) && screen.event.value != text.Copy(value)
+        if used { value = "" + screen.event.value }
+        screen.nodes[at].value = text.Copy(value)
+        used
+    }
+}
+
+// One of a few, all in view.
+struct Choice {
+    Label String
+    Tokens ControlTokens = ControlTokens {}
+
+    // Returns true when somebody chose another one.
+    fn Draw(self, &screen Screen, options [String], &chosen usize) bool {
+        screen.choose(.Choice, .Option, self.Label, controlStyle(self.Tokens, screen.Look), options,
+            &chosen)
+    }
+}
+
+struct Card {
+    Name String = ""
+    Tokens CardTokens = CardTokens {}
+
+    // Opens the card. End closes it.
+    fn Draw(self, &screen Screen) void {
+        const colors = match self.Tokens.Fill {
+            Accent: text.Copy("--surface:var(--look-accent);--text:var(--look-on-accent);")
+            Plain: text.Copy("")
+            Own(color): "--surface:" + cssColor(color) + ";--text:rgb(255 255 255);"
+        }
+        const radius = self.Tokens.Radius else { screen.Look.Radius }
+        const corners = match self.Tokens.Cut {
+            None: cssRadius(radius, screen.Look.Cut, screen.Look) + ";--cut:calc(var(--look-cut) * 2)"
+            Some(cut): cssCorners(radius, cut, screen.Look)
+        }
+        var item = newNode(.Card)
+        item.name = "" + self.Name
+        item.style = colors + corners + ";--pad:" + format.I32(self.Tokens.Pad) + "px;--gap:" +
+            format.I32(self.Tokens.Gap) + "px"
+        discard screen.open($item)
+    }
+}
+
+fn controlStyle(tokens ControlTokens, look Look) String {
+    var style = match tokens.Fill {
+        Accent: text.Copy("")
+        Plain: text.Copy("--accent:var(--look-text);--on-accent:var(--look-surface);")
+        Own(color): "--accent:" + cssColor(color) + ";--on-accent:rgb(255 255 255);"
+    }
+    if tokens.Radius.IsSome() || tokens.Cut.IsSome() {
+        const radius = tokens.Radius else { look.Radius }
+        const cut = tokens.Cut else { look.Cut }
+        style += cssCorners(radius, cut, look) + ";"
+    }
+    match tokens.Height {
+        None: {}
+        Some(height): { style += "--height:" + format.I32(height) + "px;" }
+    }
+    style
+}
+
+methods Screen {
+    // Draws any component, also one that an app made. Returns true when somebody used it.
+    fn Add(&self, item Component) bool {
+        item.Draw(&self)
+    }
+
+    fn Button(&self, label String) bool {
+        const item = Button { Label = "" + label }
+        item.Draw(&self)
+    }
+
+    // The part of every button. The name replaces the label for a screen reader, and can be empty.
+    fn Pressable(&self, label String, name String, paint Paint) bool {
+        var item = newNode(.Button)
+        item.text = "" + label
+        item.name = "" + name
+        item.style = cssPaint(paint, self.Look)
+        item.effect = effectName(paint.Effect)
+        const at = self.add($item)
+        self.pressed(at)
+    }
+
+    fn Switch(&self, label String, &on bool) bool {
+        const item = Switch { Label = "" + label }
+        item.Draw(&self, &on)
+    }
+
+    fn Check(&self, label String, &on bool) bool {
+        const item = Check { Label = "" + label }
+        item.Draw(&self, &on)
+    }
+
+    fn Slider(&self, label String, &value i32, low i32, high i32) bool {
+        const item = Slider { Label = "" + label Low = low High = high }
+        item.Draw(&self, &value)
+    }
+
+    fn Field(&self, label String, hint String, &value String) bool {
+        const item = Field { Label = "" + label Hint = "" + hint }
+        item.Draw(&self, &value)
+    }
+
+    fn Choice(&self, label String, options [String], &chosen usize) bool {
+        const item = Choice { Label = "" + label }
+        item.Draw(&self, options, &chosen)
+    }
+
+    // Opens the page of the chosen tab. End closes it.
+    fn Tabs(&self, label String, names [String], &chosen usize) bool {
+        const used = self.choose(.TabRow, .Tab, label, "", names, &chosen)
+        var panel = newNode(.Panel)
+        if chosen < len(names) { panel.name = "" + names[chosen] }
+        discard self.open($panel)
+        used
+    }
+
+    // Opens a card with the values of the look. End closes it.
+    fn Card(&self, name String) void {
+        const item = Card { Name = "" + name }
+        item.Draw(&self)
+    }
+
+    // Opens a container that puts one component under the other.
+    fn Column(&self) void {
+        discard self.open(newNode(.Column))
+    }
+
+    // Opens a container that puts components side by side.
+    fn Row(&self) void {
+        discard self.open(newNode(.Row))
+    }
+
+    // Opens a row that puts its first component at one end and the last at the other.
+    fn Line(&self) void {
+        var item = newNode(.Row)
+        item.on = true
+        discard self.open($item)
+    }
+
+    // Opens a container with columns of the same width.
+    fn Grid(&self, columns i32) void {
+        var item = newNode(.Grid)
+        item.style = "--columns:" + format.I32(columns)
+        discard self.open($item)
+    }
+
+    fn Title(&self, value String) void {
+        self.write(.Title, value)
+    }
+
+    fn Text(&self, value String) void {
+        self.write(.Text, value)
+    }
+
+    // Writes a short text that explains what is near it.
+    fn Note(&self, value String) void {
+        self.write(.Note, value)
+    }
+
+    // Writes a text that a screen reader says when it changes.
+    fn Status(&self, value String) void {
+        self.write(.Status, value)
+    }
+
+    // Shows how much is done, from 0 to 100.
+    fn Progress(&self, label String, share i32) void {
+        var item = newNode(.Progress)
+        item.name = "" + label
+        item.value = format.I32(share)
+        item.style = "--share:" + format.I32(share)
+        discard self.add($item)
+    }
+
+    // A button that opens a list of commands. Returns the one that somebody chose.
+    fn Menu(&self, label String, commands [String], &open bool) Option<usize> {
+        discard self.open(newNode(.MenuBox))
+        const button = Button { Label = "" + label Tokens = ButtonTokens { Fill = .Plain } }
+        if button.Draw(&self) { open = !open }
+        const at = len(self.nodes) - 1
+        if self.KeyPressed("Escape") { open = false }
+        var list = newNode(.Menu)
+        list.name = "" + label
+        const menu = self.open($list)
+        var chosen Option<usize> = .None
+        var index usize = 0
+        while index < len(commands) {
+            var item = newNode(.MenuItem)
+            item.text = "" + commands[index]
+            const command = self.add($item)
+            if self.pressed(command) {
+                chosen = .Some(index)
+                open = false
+            }
+            index += 1
+        }
+        self.End()
+        self.End()
+        self.nodes[menu].hidden = !open
+        self.nodes[at].value = "open" if open else "closed"
+        chosen
+    }
+
+    // Opens a window over the page while open is true. When it returns true, draw what is in it and
+    // close it with End.
+    fn Dialog(&self, title String, &open bool) bool {
+        if self.KeyPressed("Escape") { open = false }
+        if !open return false
+        var item = newNode(.Dialog)
+        item.name = "" + title
+        discard self.open($item)
+        self.Title(title)
+        true
+    }
+
+    // Opens a table. Draw a TableRow for its heads and one for every line. End closes it.
+    fn Table(&self, label String) void {
+        var item = newNode(.Table)
+        item.name = "" + label
+        discard self.open($item)
+    }
+
+    // Opens a row of a table. End closes it.
+    fn TableRow(&self) void {
+        discard self.open(newNode(.TableRow))
+    }
+
+    // Puts a head over a column. Returns true when somebody pressed it, to put the rows in order.
+    fn Head(&self, label String, sorted bool) bool {
+        discard self.open(newNode(.Head))
+        var item = newNode(.Link)
+        item.text = "" + label
+        item.on = sorted
+        const at = self.add($item)
+        self.End()
+        self.pressed(at)
+    }
+
+    fn Cell(&self, value String) void {
+        self.write(.Cell, value)
+    }
+
+    // Draws one bar for every value. Returns true when somebody chose another one.
+    fn Bars(
+        &self,
+        label String,
+        names [String],
+        values [i32],
+        &chosen usize
+    ) bool {
+        var list = newNode(.Bars)
+        list.name = "" + label
+        const first = self.open($list) + 1
+        var most i32 = 1
+        for value in values { if value > most { most = value } }
+        var used = false
+        var index usize = 0
+        while index < len(values) {
+            var item = newNode(.Bar)
+            if index < len(names) {
+                item.text = "" + names[index]
+                item.name = names[index] + ", " + format.I32(values[index])
+            }
+            item.style = "--share:" + format.I32(values[index] * 100 / most)
+            const at = self.add($item)
+            if self.pressed(at) && chosen != index {
+                chosen = index
+                used = true
+            }
+            index += 1
+        }
+        index = 0
+        while index < len(values) {
+            self.nodes[first + index].on = index == chosen
+            index += 1
+        }
+        self.End()
+        used
+    }
+
+    // Draws the days of a month. The week begins with the first name, and first is the place of
+    // day 1 in it, from 0. Returns true when somebody chose another day.
+    fn Calendar(
+        &self,
+        label String,
+        week [String],
+        first i32,
+        days i32,
+        &chosen i32
+    ) bool {
+        var list = newNode(.Calendar)
+        list.name = "" + label
+        const calendar = self.open($list)
+        for name in week { self.write(.DayName, name) }
+        var used = false
+        var day i32 = 1
+        while day <= days {
+            var item = newNode(.Day)
+            item.text = format.I32(day)
+            if day == 1 { item.style = "grid-column:" + format.I32(first + 1) }
+            const at = self.add($item)
+            if self.pressed(at) && chosen != day {
+                chosen = day
+                used = true
+            }
+            day += 1
+        }
+        day = 1
+        var at = self.nodes[calendar].first
+        while at != missing() {
+            if self.nodes[at].role == .Day {
+                self.nodes[at].on = day == chosen
+                day += 1
+            }
+            at = self.nodes[at].next
+        }
+        self.End()
+        used
+    }
+
+    // A line of a list, with a short text at its end. Returns true when somebody pressed it.
+    fn Item(&self, label String, hint String) bool {
+        var item = newNode(.Item)
+        item.name = "" + label
+        const at = self.open($item)
+        self.Text(label)
+        if hint != "" { self.write(.Hint, hint) }
+        self.End()
+        self.pressed(at)
+    }
+
+    // Keeps the place of a short message, and shows it while it is not empty.
+    fn Message(&self, value String) void {
+        var item = newNode(.Message)
+        item.text = "" + value
+        item.on = value != ""
+        discard self.add($item)
+    }
+
+    fn write(&self, role role, value String) void {
+        var item = newNode(role)
+        item.text = "" + value
+        discard self.add($item)
+    }
+
+    fn toggle(&self, role role, label String, name String, $style String, &on bool) bool {
+        var item = newNode(role)
+        item.text = "" + label
+        item.name = "" + name
+        item.style = style
+        const at = self.add($item)
+        const used = self.pressed(at)
+        if used { on = !on }
+        if on { self.nodes[at].on = true }
+        used
+    }
+
+    fn choose(
+        &self,
+        group role,
+        each role,
+        label String,
+        $style String,
+        options [String],
+        &chosen usize
+    ) bool {
+        var list = newNode(group)
+        list.name = "" + label
+        list.style = style
+        const first = self.open($list) + 1
+        var used = false
+        var index usize = 0
+        while index < len(options) {
+            var item = newNode(each)
+            item.text = "" + options[index]
+            const at = self.add($item)
+            if self.pressed(at) && chosen != index {
+                chosen = index
+                used = true
+            }
+            index += 1
+        }
+        index = 0
+        while index < len(options) {
+            self.nodes[first + index].on = index == chosen
+            index += 1
+        }
+        self.End()
+        used
+    }
+}

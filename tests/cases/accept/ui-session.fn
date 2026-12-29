@@ -1,0 +1,158 @@
+// Every component used without a window, as an app can test its own screens.
+package ui_session
+
+import foundation.ui
+import std.format
+
+struct App {
+    many i32
+    wrapped bool
+    paid bool
+    name String
+    volume i32
+    period usize
+    page usize
+    open bool
+    asked bool
+    order usize
+    day i32
+    bar usize
+    column usize
+    message String
+}
+
+enum BuyStyle {
+    Calm
+    Loud
+}
+
+fn buyTokens(style BuyStyle) ui.ButtonTokens {
+    match style {
+        Calm: ui.ButtonTokens { Height = 48 }
+        Loud: ui.ButtonTokens {
+            Fill = .Own(ui.Rgb(0xCF430C))
+            Radius = .Some(32)
+            Cut = .Some(0)
+            Effect = .Burst
+            Height = 64
+        }
+    }
+}
+
+struct BuyButton implements ui.Component {
+    base ui.Button
+    delegate base as ui.Component
+}
+
+fn Buy(price i32, style BuyStyle) BuyButton {
+    BuyButton { base = ui.Button { Label = "Buy for $" + format.I32(price) Tokens = buyTokens(style) } }
+}
+
+fn draw(&app App, &screen ui.Screen) void {
+    screen.Card("Order")
+    screen.Title("Your order")
+    if screen.Button("more") { app.many += 1 }
+    discard screen.Switch("Gift wrap", &app.wrapped)
+    discard screen.Check("Paid", &app.paid)
+    discard screen.Slider("Volume", &app.volume, 0, 100)
+    discard screen.Choice("Period", ["Day", "Week"], &app.period)
+    discard screen.Field("Name", "Your name", &app.name)
+    if app.name != "" { screen.Note("Hello " + app.name) }
+    screen.Progress("Done", app.many * 10)
+    if screen.Add(Buy(app.many * 12, .Loud if app.wrapped else .Calm)) {
+        app.message = "Ordered"
+        screen.Start("message", 1000)
+    }
+    if screen.Elapsed("message") { app.message = "" }
+    screen.Message(app.message)
+    screen.End()
+    discard screen.Tabs("Pages", ["One", "Two"], &app.page)
+    screen.Text("page two" if app.page == 1 else "page one")
+    screen.End()
+    const names = ["by name", "by date"]
+    const chosen = screen.Menu("Sort", names, &app.open)
+    match chosen {
+        None: {}
+        Some(index): { app.order = index }
+    }
+    if screen.Button("Delete") { app.asked = true }
+    if screen.Dialog("Are you sure?", &app.asked) {
+        if screen.Button("Yes") { app.asked = false }
+        screen.End()
+    }
+    screen.Grid(2)
+    discard screen.Calendar("January", ["M", "T", "W", "T", "F", "S", "S"], 4, 31, &app.day)
+    discard screen.Bars("Orders", ["M", "T"], [4, 8], &app.bar)
+    screen.End()
+    screen.Table("Goods")
+    screen.TableRow()
+    if screen.Head("Item", app.column == 0) { app.column = 0 }
+    if screen.Head("Price", app.column == 1) { app.column = 1 }
+    screen.End()
+    screen.TableRow()
+    screen.Cell("Tea")
+    screen.Cell("$9")
+    screen.End()
+    screen.End()
+    if screen.Item("Open a file", "Ctrl O") { app.name = "file" }
+}
+
+fn newApp() App {
+    App {
+        many = 1
+        wrapped = false
+        paid = false
+        name = ""
+        volume = 60
+        period = 1
+        page = 0
+        open = false
+        asked = false
+        order = 0
+        day = 14
+        bar = 0
+        column = 0
+        message = ""
+    }
+}
+
+fn check(ok bool, what String) void {
+    print(("ok " if ok else "wrong ") + what)
+}
+
+fn small(&app App, &screen ui.Screen) void {
+    screen.Look.Accent = ui.Rgb(0x112233)
+    if app.many == 1 { discard screen.Button("a < b & \"c\"") }
+    discard screen.Add(Buy(20, .Loud))
+}
+
+fn main() i32 {
+    var session = ui.NewSession<App>(newApp(), false, draw)
+    check(session.Press("more") && session.State.many == 2, "button")
+    check(session.Shows("Buy for $24"), "text follows the state")
+    check(session.Press("Gift wrap") && session.State.wrapped, "switch")
+    check(session.Press("Paid") && session.State.paid, "check")
+    check(session.Type("Volume", "250") && session.State.volume == 100, "slider stops at its end")
+    check(session.Type("Volume", "x") && session.State.volume == 100, "slider keeps its value")
+    check(session.Press("Day") && session.State.period == 0, "choice")
+    check(session.Type("Name", "Ada") && session.Shows("Hello Ada"), "field")
+    check(session.Press("Buy for $24") && session.Shows("Ordered"), "a component of the app")
+    session.Elapse("message")
+    check(!session.Shows("Ordered"), "timer")
+    check(session.Press("Two") && session.Shows("page two"), "tabs")
+    check(!session.Press("by date"), "a closed menu has no commands")
+    check(session.Press("Sort") && session.Press("by date"), "menu")
+    check(session.State.order == 1 && !session.State.open, "menu closes")
+    check(session.Press("Delete") && session.Press("Yes") && !session.State.asked, "dialog")
+    discard session.Press("Delete")
+    session.PressKey("Escape")
+    check(!session.State.asked, "dialog closes with Escape")
+    check(session.Press("21") && session.State.day == 21, "calendar")
+    check(session.Press("T, 8") && session.State.bar == 1, "bars")
+    check(session.Press("Price") && session.State.column == 1, "table")
+    check(session.Press("Open a file") && session.State.name == "file", "item")
+    check(!session.Press("nothing"), "a component that is not there")
+    var page = ui.NewSession<App>(newApp(), true, small)
+    print(page.Html())
+    0
+}
