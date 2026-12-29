@@ -1,0 +1,255 @@
+package foundation.compiler
+
+/// Totals in vector registers of thirty-two bytes on x86-64. A group of rounds becomes lanes of
+/// 32 bits, or of 64 for numbers of four bytes, and goes into one of two rows of partial sums.
+
+/// How many rounds one group takes.
+fn irGroupRounds(&total irTotal) u64 {
+    const width = total.packing.width
+    if width == 4 return 4
+    if width == 1 || irPairsWords(&total) return 16
+    8
+}
+
+fn irTotalGroups(&total irTotal) u64 { if total.packing.width == 4 { 4 } else { 2 } }
+
+/// Whether VPMADDWD adds up numbers of two bytes as they are in memory. Products of these can
+/// be too large for the sum of two.
+fn irPairsWords(&total irTotal) bool {
+    const term = total.read(total.term)
+    total.packing.width == 2 && term.other == 0 && term.signed
+}
+
+/// Write an instruction on whole registers. Return its result.
+fn irAddLanes(&unit irUnit, opcode u64, left u64, right u64, literal u64) u64 {
+    const target = irNewRegister(&unit)
+    unit.markWide(target)
+    irPutLanes(&unit, opcode, target, left, right, literal)
+    target
+}
+
+fn irPutLanes(
+    &unit irUnit,
+    opcode u64,
+    target u64,
+    left u64,
+    right u64,
+    literal u64
+) void {
+    // The upper half of the right operand is all that VPERM2F128 is for here.
+    const size u64 = if opcode == 0x06 { 256 + 17 } else { 0 }
+    discard unit.instructions.add(irInstruction {
+        operation = .Vector
+        real = true
+        condition = opcode
+        target = target
+        left = left
+        right = right
+        literal = literal
+        size = size
+    })
+}
+
+/// Load the numbers at a place for one group.
+fn irLoadGroup(&unit irUnit, &total irTotal, place u64, group u64, width u64) u64 {
+    const target = irNewRegister(&unit)
+    if width == 32 { unit.markWide(target) } else { unit.markPack(target) }
+    const size = total.packing.width
+    discard unit.instructions.add(irInstruction {
+        operation = .Load
+        real = true
+        target = target
+        left = total.packing.streams.at((place - 1) * 6 + 4)
+        index = total.packing.index
+        scale = size
+        displacement = group * irGroupRounds(&total) * size
+        width = width
+    })
+    target
+}
+
+/// Load numbers and give each of them twice the bytes.
+fn irWidenGroup(&unit irUnit, &total irTotal, place u64, group u64, signed bool) u64 {
+    const loaded = irLoadGroup(&unit, &total, place, group, 16)
+    // VPMOVSXBW, VPMOVSXWD, VPMOVSXDQ and the same without a sign.
+    const width = total.packing.width
+    const step u64 = if width == 1 { 0 } else { if width == 2 { 3 } else { 5 } }
+    irAddLanes(&unit, (if signed { 0x20 } else { 0x30 }) + step, 0, loaded, 0)
+}
+
+/// What one group of rounds adds, in lanes. The row of ones is for VPMADDWD.
+fn irWriteTerms(&unit irUnit, &total irTotal, group u64, ones u64) u64 {
+    const term = total.read(total.term)
+    if irPairsWords(&total) {
+        const words = irLoadGroup(&unit, &total, term.place, group, 32)
+        return irAddLanes(&unit, 0xf5, ones, words, 0)
+    }
+    const first = irWidenGroup(&unit, &total, term.place, group, term.signed)
+    if term.other == 0 {
+        return if total.packing.width == 1 { irAddLanes(&unit, 0xf5, ones, first, 0) } else {
+            first
+        }
+    }
+    const same = term.other == term.place && term.second == term.signed
+    const second = if same { first } else {
+        irWidenGroup(&unit, &total, term.other, group, term.second)
+    }
+    // VPMADDWD or VPMULLD.
+    irAddLanes(&unit, if total.packing.width == 1 { 0xf5 } else { 0x40 }, first, second, 0)
+}
+
+/// Add lanes of 32 bits to the two rows of partial sums, which have 64.
+fn irAddHalves(&unit irUnit, &total irTotal, lanes u64, &rows wordTable) void {
+    const term = total.read(total.term)
+    const opcode u64 = if term.negative() { 0x25 } else { 0x35 }
+    const low = irAddLanes(&unit, opcode, 0, lanes, 0)
+    irPutLanes(&unit, 0xd4, rows.at(0), rows.at(0), low, 0)
+    const upper = irAddLanes(&unit, 0x06, lanes, lanes, 0)
+    const high = irAddLanes(&unit, opcode, 0, upper, 0)
+    irPutLanes(&unit, 0xd4, rows.at(1), rows.at(1), high, 0)
+}
+
+/// Write the groups of one round of the new loop.
+fn irWriteSums(&unit irUnit, &total irTotal, ones u64, &rows wordTable) void {
+    const wide = total.sum.wide
+    // Lanes of 32 bits go into a total of 64 bits in pairs if two of them fit into one.
+    const pairs = wide && total.packing.width < 4 && total.read(total.term).bits < 30
+    var before u64 = 0
+    var group u64 = 0
+    while group < irTotalGroups(&total) {
+        var lanes = irWriteTerms(&unit, &total, group, ones)
+        const row = rows.at(group % 2)
+        group += 1
+        if !wide || total.packing.width == 4 {
+            // VPADDQ or VPADDD.
+            irPutLanes(&unit, if wide { 0xd4 } else { 0xfe }, row, row, lanes, 0)
+            continue
+        }
+        if pairs && group % 2 == 1 {
+            before = lanes
+            continue
+        }
+        if pairs { lanes = irAddLanes(&unit, 0xfe, before, lanes, 0) }
+        irAddHalves(&unit, &total, lanes, &rows)
+    }
+}
+
+/// Add both rows of partial sums to the total, and end the use of the wide registers.
+fn irFoldRowsInto(&unit irUnit, &total irTotal, &rows wordTable) void {
+    const wide = total.sum.wide
+    const add u64 = if wide { 0xd4 } else { 0xfe }
+    const both = irAddLanes(&unit, add, rows.at(0), rows.at(1), 0)
+    const upper = irAddLanes(&unit, 0x06, both, both, 0)
+    const half = irAddLanes(&unit, add, both, upper, 0)
+    // VPUNPCKHQDQ
+    const second = irAddLanes(&unit, 0x6d, half, half, 0)
+    const last = irAddLanes(&unit, add, half, second, 0)
+    discard unit.instructions.add(irInstruction { operation = .Narrow })
+    const word = irNewRegister(&unit)
+    discard unit.instructions.add(irInstruction { operation = .Copy target = word left = last })
+    irAddWord(&unit, &total, word)
+    if wide return
+    const high = irNewRegister(&unit)
+    discard unit.instructions.add(irInstruction {
+        operation = .ShiftRight
+        target = high
+        left = word
+        literal = 32
+    })
+    irAddWord(&unit, &total, high)
+}
+
+fn irAddWord(&unit irUnit, &total irTotal, word u64) void {
+    const register = total.packing.total
+    const wide = total.sum.wide
+    discard unit.instructions.add(irInstruction {
+        operation = .Add
+        wide = wide
+        target = register
+        left = register
+        right = word
+    })
+}
+
+/// Fill the registers of the new loop: partial sums of zero, and ones where VPMADDWD only adds.
+/// Return the register of these or zero.
+fn irOpenTotal(&unit irUnit, &total irTotal, &rows wordTable) u64 {
+    const bytes = total.packing.width == 1 && total.read(total.term).other == 0
+    const ones u64 = if !bytes && !irPairsWords(&total) { 0 } else {
+        irAddLanes(&unit, 0x19, 0, 0, 0x0001000100010001)
+    }
+    discard rows.add(irAddLanes(&unit, 0x19, 0, 0, 0))
+    discard rows.add(irAddLanes(&unit, 0x19, 0, 0, 0))
+    ones
+}
+
+/// Write the loop over groups of rounds between two blocks. The index stops at the last start.
+fn irWriteTotalLoop(
+    &unit irUnit,
+    &total irTotal,
+    before u64,
+    ones u64,
+    &rows wordTable,
+    last u64
+) u64 {
+    const body = irReadBlock(&unit, total.packing.head)
+    const parent = irLoopAt(&unit, total.packing.loop).parent
+    const loop = unit.loops.add(irLoopEdges { parent = parent before = before after = 0 }) + 1
+    const start = unit.instructions.len()
+    irWriteSums(&unit, &total, ones, &rows)
+    const index = total.packing.index
+    discard unit.instructions.add(irInstruction {
+        operation = .Add
+        target = index
+        left = index
+        literal = irTotalGroups(&total) * irGroupRounds(&total)
+    })
+    discard unit.instructions.add(irInstruction {
+        operation = .Branch
+        condition = 0x82
+        left = index
+        right = last
+    })
+    var many = body
+    many.loop = loop
+    const packed = irAddBlock(&unit, start, many, false)
+    discard unit.heads.add(packed)
+    packed
+}
+
+/// Write the tests, the loop over groups of rounds and the way back. Without the wide registers
+/// the loop runs as it was.
+fn irWriteTotal(&unit irUnit, &total irTotal, test irInstruction, last u64) void {
+    const edges = irLoopAt(&unit, total.packing.loop)
+    const outer = irReadBlock(&unit, edges.before)
+    var model = outer
+    model.kept = false
+    var added = newWordTable()
+    const plain = irWritePlain(&unit, &total.packing, outer)
+    const chain = irWriteTests(&unit, &total.packing, model, plain, &added)
+    var rows = newWordTable()
+    var start = unit.instructions.len()
+    const ones = irOpenTotal(&unit, &total, &rows)
+    const enter = unit.instructions.add(irInstruction { operation = .Jump })
+    model.kept = true
+    const opening = irAddBlock(&unit, start, model, false)
+    model.kept = false
+    const packed = irWriteTotalLoop(&unit, &total, opening, ones, &rows, last)
+    unit.instructions.set(enter, irInstruction { operation = .Jump taken = packed })
+    start = unit.instructions.len()
+    irFoldRowsInto(&unit, &total, &rows)
+    var rest = test
+    rest.taken = plain
+    discard unit.instructions.add(rest)
+    const after = irAddBlock(&unit, start, model, false)
+    const again = irReadBlock(&unit, packed)
+    irLinkTest(&unit, again.end - 1, packed, after)
+    var around = irLoopAt(&unit, again.loop)
+    around.after = after
+    unit.loops.set(again.loop - 1, around)
+    irLinkTest(&unit, chain.choice, opening, plain)
+    discard added.add(opening)
+    discard added.add(packed)
+    discard added.add(after)
+    irEnterPacked(&unit, &total.packing, chain.first, plain, &added)
+}

@@ -574,7 +574,7 @@ fn irReadsRow(item irInstruction, load irInstruction) bool {
         load.condition != 0 || load.left == 0 && !load.frame || item.condition == 0x50 return false
     const lane = item.condition == 0x14 || item.condition == 0x19 || item.condition == 0x22 ||
         item.condition == 0x31
-    load.width == (if lane { 8 } else { 32 })
+    load.width == (if lane { 8 } else { if irWidens(item.condition) { 16 } else { 32 } })
 }
 
 /// Whether an address serves only to move a value from or to it.
@@ -739,6 +739,13 @@ fn irWriteVector(
     }
 }
 
+/// The instructions that make numbers of 32 bytes from numbers of half the size: VPMOVSXBW,
+/// VPMOVSXWD, VPMOVSXDQ and the same three for numbers without a sign.
+fn irWidens(opcode u64) bool {
+    opcode == 0x20 || opcode == 0x23 || opcode == 0x25 || opcode == 0x30 || opcode == 0x33 ||
+        opcode == 0x35
+}
+
 /// The form of an instruction by its opcode and the size of its lanes.
 fn irLaneForm(opcode u64, width u64) irVex {
     // VMOVMSKPS and VPABSD take 128 bits, and VUNPCKLPD and VPINSRQ write as many.
@@ -746,9 +753,9 @@ fn irLaneForm(opcode u64, width u64) irVex {
     // VROUNDPD, VBLENDVPD, VPERM2F128, VINSERTF128 and VPINSRQ.
     const third = opcode == 0x09 || opcode == 0x4b || opcode == 0x06 || opcode == 0x18 ||
         opcode == 0x22
-    // VBROADCASTSD, VPABSD, VPMOVSXDQ, VPMOVZXBD and VPERMD.
-    const second = opcode == 0x19 || opcode == 0x1e || opcode == 0x25 || opcode == 0x31 ||
-        opcode == 0x36
+    // VBROADCASTSD, VPABSD, VPMOVZXBD, VPERMD and VPMULLD.
+    const second = opcode == 0x19 || opcode == 0x1e || opcode == 0x31 || opcode == 0x36 ||
+        opcode == 0x40 || irWidens(opcode)
     const map u64 = if third { 3 } else { if second { 2 } else { 1 } }
     const prefix u64 = if width == 4 { 0 } else { 0x66 }
     irVex { opcode = opcode map = map prefix = prefix wide = opcode == 0x22 full = !half }

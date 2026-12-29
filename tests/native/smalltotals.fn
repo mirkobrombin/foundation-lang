@@ -1,0 +1,291 @@
+import std.array
+
+fn bytesUp(values [u8], start u64) u64 {
+    var total = start
+    for value in values { total += u64.From(value) }
+    total
+}
+
+fn bytesDown(values [u8], start u64) u64 {
+    var total = start
+    var i = len(values)
+    while i > 0 {
+        i -= 1
+        total += u64.From(values[i])
+    }
+    total
+}
+
+fn shortsUp(values [i16], start i32) i32 {
+    var total = start
+    for value in values { total = i32.From(value) + total }
+    total
+}
+
+fn shortsDown(values [i16], start i32) i32 {
+    var total = start
+    var i = len(values)
+    while i > 0 {
+        i -= 1
+        total += i32.From(values[i])
+    }
+    total
+}
+
+fn halvesUp(values [u16], start i64) i64 {
+    var total = start
+    for value in values { total += i64.From(value) }
+    total
+}
+
+fn halvesDown(values [u16], start i64) i64 {
+    var total = start
+    var i = len(values)
+    while i > 0 {
+        i -= 1
+        total += i64.From(values[i])
+    }
+    total
+}
+
+fn wordsUp(values [i32], more [u32], start i64) i64 {
+    var total = start
+    for value in values { total += i64.From(value) }
+    for value in more { total += i64.From(value) }
+    total
+}
+
+fn wordsDown(values [i32], more [u32], start i64) i64 {
+    var total = start
+    var i = len(values)
+    while i > 0 {
+        i -= 1
+        total += i64.From(values[i])
+        total += i64.From(more[i])
+    }
+    total
+}
+
+fn dotUp(a [i8], b [i8], start i32) i32 {
+    var total = start
+    var i usize = 0
+    while i < len(a) {
+        total += i32.From(a[i]) * i32.From(b[i])
+        i += 1
+    }
+    total
+}
+
+fn dotDown(a [i8], b [i8], start i32) i32 {
+    var total = start
+    var i = len(a)
+    while i > 0 {
+        i -= 1
+        total += i32.From(a[i]) * i32.From(b[i])
+    }
+    total
+}
+
+fn mixedUp(a [i8], b [u8], start i64) i64 {
+    var total = start
+    var i usize = 0
+    while i < len(a) {
+        total += i64.From(i32.From(a[i]) * i32.From(b[i]))
+        i += 1
+    }
+    total
+}
+
+fn mixedDown(a [i8], b [u8], start i64) i64 {
+    var total = start
+    var i = len(a)
+    while i > 0 {
+        i -= 1
+        total += i64.From(i32.From(a[i]) * i32.From(b[i]))
+    }
+    total
+}
+
+fn squaresUp(a [i16], b [u16], start i64) i64 {
+    var total = start
+    var i usize = 0
+    while i < len(a) {
+        total += i64.From(a[i]) * i64.From(a[i])
+        i += 1
+    }
+    i = 0
+    while i < len(a) {
+        total += i64.From(a[i]) * i64.From(b[i])
+        i += 1
+    }
+    total
+}
+
+fn squaresDown(a [i16], b [u16], start i64) i64 {
+    var total = start
+    var i = len(a)
+    while i > 0 {
+        i -= 1
+        total += i64.From(a[i]) * i64.From(a[i])
+        total += i64.From(a[i]) * i64.From(b[i])
+    }
+    total
+}
+
+// Blocks of 32 numbers, each with a total of its own.
+fn blocks(a [i8], b [i8]) i64 {
+    var all i64 = 0
+    var at usize = 0
+    while at + 32 <= len(a) {
+        var total i32 = 0
+        var i usize = 0
+        while i < 32 {
+            total += i32.From(a[at + i]) * i32.From(b[at + i])
+            i += 1
+        }
+        all += i64.From(total)
+        at += 32
+    }
+    all
+}
+
+// The numbers behind the loop need all registers for floats.
+fn crowded(values [i8], x f64) f64 {
+    const a = x + 1.0
+    const b = x * 2.0
+    const c = x + 3.0
+    const d = x * 4.0
+    const e = x + 5.0
+    const f = x * 6.0
+    const g = x + 7.0
+    const h = x * 8.0
+    const i = x + 9.0
+    const j = x * 10.0
+    const k = x + 11.0
+    const l = x * 12.0
+    const m = x + 13.0
+    const n = x * 14.0
+    const o = x + 15.0
+    const p = x * 16.0
+    var total i32 = 0
+    for value in values { total += i32.From(value) }
+    const first = a * b - c * d + e * f - g * h
+    const second = i * j - k * l + m * n - o * p
+    const both = (a - b) * (c - d) * (e - f) * (g - h) + (i - j) * (k - l) * (m - n) * (o - p)
+    first + second + both + f64.From(total)
+}
+
+fn local(seed u8) u64 {
+    var bytes [40]u8 = [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
+    ]
+    bytes[33] = seed
+    var total u64 = 0
+    var i usize = 0
+    while i < 40 {
+        total += u64.From(bytes[i])
+        i += 1
+    }
+    total
+}
+
+fn lengths() i32 {
+    var a = array.New<i8>()
+    var b = array.New<i8>()
+    var c = array.New<u8>()
+    var d = array.New<i16>()
+    var e = array.New<u16>()
+    var f = array.New<i32>()
+    var g = array.New<u32>()
+    var n i32 = 0
+    while n < 150 {
+        if bytesUp(c, 5) != bytesDown(c, 5) return 1
+        if shortsUp(d, -5) != shortsDown(d, -5) return 2
+        if halvesUp(e, -5) != halvesDown(e, -5) return 3
+        if wordsUp(f, g, 5) != wordsDown(f, g, 5) return 4
+        if dotUp(a, b, 5) != dotDown(a, b, 5) return 5
+        if mixedUp(a, c, 5) != mixedDown(a, c, 5) return 6
+        if squaresUp(d, e, 5) != squaresDown(d, e, 5) return 7
+        const odd = n % 3 == 1
+        a.Push(if odd { 127 } else { -128 })
+        b.Push(if n % 5 == 1 { 127 } else { -128 })
+        c.Push(if odd { 128 } else { 255 })
+        d.Push(if odd { 32767 } else { -32768 })
+        e.Push(if odd { 32768 } else { 65535 })
+        f.Push(if odd { 2147483647 } else { -2147483648 })
+        g.Push(if odd { 2147483648 } else { 4294967295 })
+        n += 1
+    }
+    0
+}
+
+fn lowest(count i32) array.Array<i8> {
+    var values = array.New<i8>()
+    var i i32 = 0
+    while i < count {
+        values.Push(-128)
+        i += 1
+    }
+    values
+}
+
+// Totals on both sides of the bounds that allow several numbers at a time.
+fn starts() i32 {
+    const values = lowest(100)
+    const other = lowest(120)
+    if dotUp(values, other, 0) != 1638400 return 10
+    if dotUp(values, other, 1073741823) != 1075380223 return 11
+    if dotUp(values, other, 1073741824) != 1075380224 return 12
+    if dotUp(values, other, -1073741824) != -1072103424 return 13
+    if dotUp(values, other, -1073741825) != -1072103425 return 14
+    if dotUp(values, other, 2145845247) != 2147483647 return 15
+    if dotUp(values, other, -2147483648) != -2145845248 return 16
+    // As many rounds as fit, with the highest start.
+    const many = lowest(65536)
+    if dotUp(many, many, 1073741823) != 2147483647 return 24
+    if blocks(values, other) != 1572864 return 17
+    if blocks(other, values) != 1572864 return 18
+    var bytes = array.New<u8>()
+    while len(bytes) < 100 { bytes.Push(255) }
+    if bytesUp(bytes, 9223372036854775807) != 9223372036854801307 return 19
+    if bytesUp(bytes, 9223372036854775808) != 9223372036854801308 return 20
+    if bytesUp(bytes, 18446744073709526115) != 18446744073709551615 return 21
+    if crowded(values, 1.0) != -12944.0 return 22
+    if local(200) != 606 return 23
+    0
+}
+
+// The last numbers would bring the total back into its range.
+fn returning() i32 {
+    var up = array.New<i16>()
+    var i i32 = 0
+    while i < 100 {
+        up.Push(if i < 50 { 1000 } else { -1000 })
+        i += 1
+    }
+    shortsUp(up, 2147483000)
+}
+
+fn rising() u64 {
+    var bytes = array.New<u8>()
+    while len(bytes) < 100 { bytes.Push(255) }
+    bytesUp(bytes, 18446744073709526116)
+}
+
+fn main(args [String]) i32 {
+    if len(args) == 1 {
+        if args[0] == "returning" { return returning() }
+        if args[0] == "rising" { return if rising() == 0 { 1 } else { 2 } }
+        if args[0] == "long" {
+            const many = lowest(70000)
+            return dotUp(many, many, 1073741823)
+        }
+        const long = lowest(120)
+        const short = lowest(100)
+        return dotUp(long, short, 0)
+    }
+    const failed = lengths()
+    if failed != 0 return failed
+    starts()
+}

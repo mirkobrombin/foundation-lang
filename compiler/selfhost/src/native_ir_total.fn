@@ -1,0 +1,276 @@
+package foundation.compiler
+
+/// What a register of the body holds in a loop that adds up whole numbers: the number at a
+/// place, or the product of two.
+struct irTerm {
+    // One more than the place of the number, and of the second factor or zero.
+    place u64
+    other u64 = 0
+    // Whether each of them has a sign.
+    signed bool
+    second bool = false
+    // The number is below two to this power, with a sign or without.
+    bits u64
+    // Whether the register holds it in 64 bits. A negative number of 32 bits is another one there.
+    full bool
+
+    fn negative(self) bool { self.signed || self.second }
+}
+
+/// A loop that adds one number of each round to a total. The total is a word that the loop
+/// carries from round to round, and packing.total is its register.
+struct irTotal {
+    packing irPacking
+    terms own arena<irTerm> = newArena<irTerm>()
+    // How many rounds the loop does if that is known, or zero.
+    known u64 = 0
+    // What the loop adds, and the instruction that does it.
+    term u64 = 0
+    sum irInstruction = irInstruction { operation = .Empty }
+
+    fn read(&self, id u64) irTerm {
+        const found = self.terms.take(id) else { panic("a term of a loop is missing") }
+        self.terms.restore(id, found)
+        found
+    }
+
+    fn holds(&self, register u64) bool {
+        match self.packing.kind(register) { Term: true _: false }
+    }
+
+    fn of(&self, register u64) irTerm {
+        const id = self.packing.bases.at(register)
+        self.read(id)
+    }
+
+    fn keep(&self, register u64, term irTerm) bool {
+        const id = self.terms.add(term)
+        self.packing.hold(register, 4, id, 0)
+        true
+    }
+}
+
+/// The register that a body adds something to in every round, or zero.
+fn irTotalOf(&unit irUnit, block irBlock) u64 {
+    const index = irReadInstruction(&unit, block.end - 1).left
+    var at = block.start
+    while at < block.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        const adds = match item.operation { Add: !item.real && !item.memory _: false }
+        if adds && item.target != 0 && item.target != index && item.right != 0 &&
+            item.left != item.right &&
+            (item.target == item.left || item.target == item.right) return item.target
+    }
+    0
+}
+
+/// The index that a loop starts with, if one of the blocks before it sets it to a literal.
+fn irFirstIndex(&unit irUnit, &packing irPacking) Option<u64> {
+    var ways = irOnlyWays(&unit)
+    var id = irLoopAt(&unit, packing.loop).before
+    var steps u64 = 0
+    while steps < irFollowedBlocks() {
+        const block = irReadBlock(&unit, id)
+        var at = block.end
+        while at > block.start {
+            at -= 1
+            const item = irReadInstruction(&unit, at)
+            if item.target != packing.index continue
+            const literal = match item.operation { Copy: item.left == 0 _: false }
+            return if literal { .Some(item.literal) } else { .None }
+        }
+        const way = ways.at(id)
+        if way == 0 return .None
+        id = way - 1
+        steps += 1
+    }
+    .None
+}
+
+/// Find out how many rounds the loop does, or write a test for enough of them.
+fn irCountTotal(&unit irUnit, &total irTotal, test irInstruction) void {
+    const start = irFirstIndex(&unit, &total.packing) else {
+        irTestRounds(&unit, &total.packing)
+        return
+    }
+    if test.right == 0 && test.literal > start {
+        total.known = test.literal - start
+        return
+    }
+    if start != 0 {
+        irTestRounds(&unit, &total.packing)
+        return
+    }
+    total.packing.count = total.packing.limit
+    total.packing.short = total.packing.before.len()
+    total.packing.leave(0x82, total.packing.count, 0, 0)
+}
+
+fn irTotalLoad(&unit irUnit, &total irTotal, item irInstruction) bool {
+    if item.real || item.memory || item.trap != 0 || item.width > 4 return false
+    if total.packing.width == 0 { total.packing.width = item.width }
+    if total.packing.width != item.width return false
+    const place = irFindPlace(&unit, &total.packing, item)
+    if place == 0 return false
+    total.keep(item.target, irTerm {
+        place = place
+        signed = item.signed
+        bits = if item.signed { item.width * 8 - 1 } else { item.width * 8 }
+        full = item.wide || !item.signed
+    })
+}
+
+/// The product of two numbers that is exact in the register that takes it.
+fn irTotalProduct(&total irTotal, item irInstruction) bool {
+    if item.right == 0 || total.packing.width > 2 || !total.holds(item.right) return false
+    const left = total.of(item.left)
+    const right = total.of(item.right)
+    const bits = left.bits + right.bits
+    const negative = left.negative() || right.negative()
+    const fits = if item.wide { left.full && right.full } else {
+        bits < 32 || !negative && !item.signed
+    }
+    if left.other != 0 || right.other != 0 || !fits return false
+    total.keep(item.target, irTerm {
+        place = left.place
+        other = right.place
+        signed = left.signed
+        second = right.signed
+        bits = bits
+        full = item.wide || !negative
+    })
+}
+
+/// Follow a number of the round through one instruction.
+fn irTotalTerm(&total irTotal, item irInstruction) bool {
+    if item.real || item.memory return false
+    var term = total.of(item.left)
+    match item.operation {
+        Multiply: { return irTotalProduct(&total, item) }
+        Copy: { term.full = item.wide && term.full || !term.negative() }
+        Extend: {
+            // Only the step to 64 bits, which keeps the number.
+            if item.width != 4 || item.signed && !term.negative() && term.bits > 31 ||
+                !item.signed && term.negative() return false
+            term.full = item.wide || !term.negative()
+        }
+        _: { return false }
+    }
+    total.keep(item.target, term)
+}
+
+/// Study one instruction of the body. Return whether several rounds of it can run at once.
+fn irTotalStep(&unit irUnit, &total irTotal, item irInstruction) bool {
+    match item.operation {
+        Empty: { return true }
+        Check: { return irPackCheck(&unit, &total.packing, item) }
+        Load: { return irTotalLoad(&unit, &total, item) }
+        _: {}
+    }
+    if item.target == 0 || item.real return false
+    if item.target == total.packing.total {
+        const term = if item.left == item.target { item.right } else { item.left }
+        if !total.holds(term) return false
+        total.term = total.packing.bases.at(term)
+        total.sum = item
+        return true
+    }
+    if item.left != 0 && total.holds(item.left) return irTotalTerm(&total, item)
+    if match item.operation { Copy: item.left != 0 && item.wide _: false } {
+        return irPackCopy(&unit, &total.packing, item)
+    }
+    if irPackIndex(&unit, &total.packing, item) return true
+    item.target != total.packing.index && irComputes(item) &&
+        irLiftWord(&unit, &total.packing, item)
+}
+
+/// How many rounds keep every partial sum in range when the total starts in the middle half of
+/// its range: what they add fits in a quarter of it.
+fn irTotalRounds(&total irTotal) u64 {
+    const term = total.read(total.term)
+    if total.sum.trap == 0 return irBit() << 30
+    const room u64 = if total.sum.wide { 62 } else { 30 }
+    if term.bits >= room return 1
+    const spare = room - term.bits
+    irBit() << (if spare > 30 { 30 } else { spare })
+}
+
+/// Whether the loop adds a number that the total takes as it is.
+fn irTotalFits(&total irTotal) bool {
+    if !match total.sum.operation { Add: true _: false } return false
+    const term = total.read(total.term)
+    const trap = total.sum.trap
+    if total.sum.wide && !term.full return false
+    if !total.sum.wide && total.packing.width == 4 return false
+    trap == 0 || trap == 0x80 || trap == 0x82 && !term.negative()
+}
+
+/// Test that no partial sum of the loop leaves the range of the total.
+fn irGuardTotal(&unit irUnit, &total irTotal) void {
+    const wide = total.sum.wide
+    const register = total.packing.total
+    if total.known == 0 {
+        total.packing.leave(0x87, total.packing.count, 0, irTotalRounds(&total))
+    }
+    if total.sum.trap == 0 return
+    var tested = register
+    if total.sum.trap == 0x80 {
+        // The two highest bits are the same in the middle half.
+        const twice = irNewRegister(&unit)
+        tested = irNewRegister(&unit)
+        total.packing.emit(irInstruction {
+            operation = .Add
+            wide = wide
+            target = twice
+            left = register
+            right = register
+        })
+        total.packing.emit(irInstruction {
+            operation = .Xor
+            wide = wide
+            target = tested
+            left = twice
+            right = register
+        })
+    }
+    total.packing.emit(irInstruction {
+        operation = .Branch
+        wide = wide
+        condition = 0x8c
+        left = tested
+    })
+}
+
+/// Add up several numbers at once where the total cannot overflow on the way. Return whether the
+/// loop is one that allows it.
+fn irPackTotal(&unit irUnit, loop u64) bool {
+    const head = unit.heads.at(loop - 1)
+    const body = irReadBlock(&unit, head)
+    if body.loop != loop || body.cold || body.end - body.start < 4 ||
+        body.end - body.start > 40 return false
+    const register = irTotalOf(&unit, body)
+    if register == 0 return false
+    const opened = irOpenPacking(&unit, loop, register) else { return false }
+    var total = irTotal { packing = $opened }
+    const test = irReadInstruction(&unit, body.end - 1)
+    irCountTotal(&unit, &total, test)
+    var at = body.start
+    while at + 1 < body.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        if !irTotalStep(&unit, &total, item) return false
+    }
+    if !total.packing.stepped || !irTotalFits(&total) return false
+    const rounds = irTotalGroups(&total) * irGroupRounds(&total)
+    const most = irTotalRounds(&total)
+    // Loops that hardly ever pass the tests are better off without them.
+    if most < rounds * 8 return false
+    if total.known == 0 { irAskRounds(&total.packing, rounds) } else {
+        if total.known < rounds || total.known > most return false
+    }
+    irGuardTotal(&unit, &total)
+    const last = irLastStart(&unit, &total.packing, rounds)
+    irWriteTotal(&unit, &total, test, last)
+    true
+}

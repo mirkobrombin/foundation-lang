@@ -1468,7 +1468,8 @@ fn irWriteInstruction(
     item irInstruction,
     position u64
 ) void {
-    if machine.vex && irOnVectors(&unit, item) {
+    const lanes = match item.operation { Vector: true _: false }
+    if lanes || machine.vex && irOnVectors(&unit, item) {
         irWriteVector(&w, &machine, &unit, item)
         return
     }
@@ -1558,7 +1559,7 @@ fn irWriteInstruction(
         Ceiling: irWriteReal(&w, &machine, item)
         Truncate: irWriteReal(&w, &machine, item)
         Integer: irWriteReal(&w, &machine, item)
-        Vector: irWriteVector(&w, &machine, &unit, item)
+        Vector: {}
         Panic: irWritePanic(&w, &machine, &unit, &function, input, item.site)
     }
 }

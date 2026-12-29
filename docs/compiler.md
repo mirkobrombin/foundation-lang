@@ -421,7 +421,10 @@ copies words, runs several rounds at once. The checks of all rounds happen befor
 one could fail, or if two slices overlap, the plain loop runs and reports the same error at the same
 place. The binary holds a version of such a loop for registers of 16 bytes and one for registers of
 32 bytes. It asks the processor at startup which of them to use, so a program needs no option for
-the machine that runs it. Two quotients or two square roots that do not need each other share one
+the machine that runs it. A loop that adds up integers of up to 32 bits or products of integers of
+up to 16 bits in 64 bits, or integers of up to 16 bits or products of bytes in 32 bits, does the same
+with registers of 32 bytes. It first tests that the total cannot overflow in any round; otherwise the
+plain loop runs and fails where it always did. Two quotients or two square roots that do not need each other share one
 instruction, and a loop with one of them in each round runs two rounds at a time for that. Every
 result keeps the same bits.
 
