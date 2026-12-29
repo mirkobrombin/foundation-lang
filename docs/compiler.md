@@ -385,11 +385,15 @@ Each generated function that can appear in a panic trace links a source frame in
 thread-local chain on entry and unlinks it on exit, through the runtime's frame slot and without a
 call. A function whose body cannot call, panic, or fail omits its frame. With the LLVM backend, a
 function with scalar locals whose only other call sits on a branch outside loops links its frame
-around that call, and on the path to a panic or failed check. Other functions link it behind the
-leading statements that can return without a call that a trace shows, so a call that returns there
-links nothing. Line and column are written into the frame only before a call and on the failure path
-of a checked operation; checked integer arithmetic, shifts, negation, and index checks run inline
-and call the runtime only to report a failure, so traces keep the same locations.
+around that call, and on the path to a panic or failed check. A function that calls only small
+functions without calls of their own links its frame when it or one of them fails. Other functions
+link it behind the leading statements that can return without a call that a trace shows, so a call
+that returns there links nothing. Line and column are written into the frame only before a call and
+on the failure path of a checked operation; checked integer arithmetic, shifts, negation, and index
+checks run inline and call the runtime only to report a failure, so traces keep the same locations.
+In a Linux program that the LLVM backend emits as a whole, a frame points to one constant with the
+names of its function. Incremental builds, and libraries that do not use the shared runtime, keep the
+names in the frame.
 
 Forge links a frame only around calls into C. A call to Foundation code leaves a marker at its
 return address instead, and the runtime reads those markers when a panic walks the stack.

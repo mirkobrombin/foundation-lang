@@ -115,10 +115,15 @@ program: C, the runtime, and, in a program that uses a Foundation library, funct
 other call is followed by an instruction that does nothing and holds the distance to a description of
 the call in read-only data. When the runtime prints a trace, it follows the saved frame pointers and
 finds these descriptions behind the return addresses.
-A linked frame holds 3 in `native_boundary`, or 2 in the block of a task, whose callers are not on the
-stack. `fdn_frame_current` returns an expanded copy of the chain that stays valid until the next call
-on the same thread, so native code sees ordinary frames. Read the chain through `fdn_frame_current`
-instead of the slot. Libraries and ARM64 programs keep one linked frame for each call.
+A linked frame holds 3 in `native_boundary`, or 2 in the block of a task, whose callers are not on
+the stack. Forge libraries and ARM64 programs keep one linked frame for each call.
+
+Programs that the LLVM backend builds for Linux, and libraries for Linux that use the shared runtime,
+link frames with 4 in `native_boundary`, whose `package_name` is the address of the three names.
+
+When the chain holds one of these frames, `fdn_frame_current` returns an expanded copy of the chain
+that stays valid until the next call on the same thread, so native code sees ordinary frames. Read
+the chain through `fdn_frame_current` instead of the slot.
 
 PII minor 5 records the targets that the package manifest declares as a sorted `targets` array after
 `target`. An interface for a package without `target` directives omits the field and keeps its

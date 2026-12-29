@@ -243,6 +243,8 @@ struct llvmEmissionTarget {
     debugMetadata bool = true
     shortByteOperations bool
     sharedRuntime bool = false
+    // Whether the runtime reads frames that point to their names.
+    namedFrames bool = false
 }
 
 fn hostLlvmEmissionTarget() llvmEmissionTarget {
@@ -251,6 +253,7 @@ fn hostLlvmEmissionTarget() llvmEmissionTarget {
         platform = hostTargetPlatform()
         pointerBits = 64
         shortByteOperations = sameTarget(hostTargetPlatform(), .Linux)
+        namedFrames = sameTarget(hostTargetPlatform(), .Linux)
     }
 }
 
@@ -306,6 +309,10 @@ fn emitSelfHostedLlvmImpl(
     module.checkedShellEntry = text.Copy(target.checkedShellEntry)
     module.incremental = target.incremental ||
         (target.batchCandidate && program.functions.len() >= 4096)
+    // Names that all sources share would change the part of each when one gets a function.
+    // A static library can meet the runtime of another one, which reads only the older frames.
+    module.namedFrames = target.namedFrames && !module.incremental &&
+        (!libraryBuild || target.sharedRuntime)
     if module.incremental {
         llvmAssignPartitionSymbols(&program)
     }

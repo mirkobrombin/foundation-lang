@@ -864,9 +864,14 @@ set(program_backends native c)
 if(WITH_LLVM)
     list(APPEND program_backends llvm)
 endif()
+check_status(0 "${CC}" -std=c11 -O2 "-I${CMAKE_CURRENT_LIST_DIR}/../runtime/include"
+    -c "${cases}/namedframes.c" -o namedframes.o)
 foreach(backend IN LISTS program_backends)
     set(driver "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
         "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}")
+    check_status(0 ${driver} build "${cases}/namedframes.fn" --backend "${backend}"
+        --native "${WORK}/namedframes.o" -o program)
+    check_status(0 "${WORK}/program")
     check_status(0 ${driver} build "${cases}/forargs.fn" --backend "${backend}" -o program)
     execute_process(COMMAND "${WORK}/program" "été" skip "" stop "ignored"
         RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE trace TIMEOUT 10)

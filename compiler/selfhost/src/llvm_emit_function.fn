@@ -41,13 +41,29 @@ fn llvmEmitFramePush(
     llvmInstruction(&builder, &state,
         previous + " = load ptr, ptr @fdn_frame_current_slot")
     const filled = llvmNextTemporary(&state)
+    const names = packageName + ", ptr " + functionName + ", ptr " + sourceName
+    const shown = if module.namedFrames {
+        llvmFrameNames(&module, names) + ", ptr poison, ptr poison"
+    } else { text.Copy(names) }
+    const kind = if module.namedFrames { "4" } else { if native { "1" } else { "0" } }
     llvmInstruction(&builder, &state, filled + " = insertvalue %fdn.frame { ptr null, ptr " +
-        packageName + ", ptr " + functionName + ", ptr " + sourceName + ", i32 " +
-        format.U64(span.line) + ", i32 " + format.U64(span.column) + ", i8 " +
-        if native { "1" } else { "0" } + " }, ptr " + previous + ", 0")
+        shown + ", i32 " + format.U64(span.line) + ", i32 " + format.U64(span.column) +
+        ", i8 " + kind + " }, ptr " + previous + ", 0")
     llvmInstruction(&builder, &state, "store %fdn.frame " + filled + ", ptr " + frame)
     llvmInstruction(&builder, &state, "store ptr " + frame + ", ptr @fdn_frame_current_slot")
     previous
+}
+
+/// The constant with what a trace shows for a function. A native one has no package.
+fn llvmFrameNames(&module llvmModuleEmission, names String) String {
+    const known = module.frameNames.len()
+    const index = internSemanticName(&module.frameNames, names)
+    const constant = "@fdn.frame.names." + format.U64(index)
+    if index == known {
+        llvmWrite(&module.globals, constant +
+            " = private unnamed_addr constant { ptr, ptr, ptr } { ptr " + names + " }\n")
+    }
+    constant
 }
 
 // Unlinks a frame. A chain that does not end at this frame reaches a cold panic.

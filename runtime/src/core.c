@@ -445,6 +445,9 @@ fdn_frame **fdn_frame_open(fdn_frame *frame, const char *package_name, const cha
    distance that no table reaches, and a trace goes on with its caller. */
 #define FDN_FRAME_RECORDED 2
 #define FDN_FRAME_STACKED 3
+/* A frame with four holds its own place, and its package name is the address of three names: the
+   package, or null for a native function, the function and the source file. */
+#define FDN_FRAME_NAMED 4
 #define FDN_FRAME_PASSED UINT32_MAX
 
 typedef struct fdn_frame_place {
@@ -477,12 +480,17 @@ static const char *fdn_frame_entry(const fdn_frame *frame, uint32_t distance,
     return start + place->function;
 }
 
+static bool fdn_frame_tabled(const fdn_frame *frame) {
+    return frame->native_boundary == FDN_FRAME_RECORDED ||
+           frame->native_boundary == FDN_FRAME_STACKED;
+}
+
 static uint32_t fdn_frame_count(const fdn_frame *frame) {
     fdn_frame_place place;
     fdn_frame_function function;
     uint32_t distance = frame->line;
     uint32_t count = 1;
-    if (frame->native_boundary < FDN_FRAME_RECORDED) {
+    if (!fdn_frame_tabled(frame)) {
         return 1;
     }
     (void)fdn_frame_entry(frame, distance, &place, &function);
@@ -496,7 +504,14 @@ static uint32_t fdn_frame_count(const fdn_frame *frame) {
 /* What a trace shows for one of the calls behind a frame, the innermost first. */
 static fdn_frame fdn_frame_read(const fdn_frame *frame, uint32_t index) {
     fdn_frame shown = *frame;
-    if (frame->native_boundary >= FDN_FRAME_RECORDED) {
+    if (frame->native_boundary == FDN_FRAME_NAMED) {
+        const char *names[3];
+        (void)memcpy(names, frame->package_name, sizeof(names));
+        shown.package_name = names[0];
+        shown.function_name = names[1];
+        shown.source_file = names[2];
+        shown.native_boundary = names[0] == NULL;
+    } else if (fdn_frame_tabled(frame)) {
         fdn_frame_place place;
         fdn_frame_function function;
         const char *at = fdn_frame_entry(frame, frame->line, &place, &function);
