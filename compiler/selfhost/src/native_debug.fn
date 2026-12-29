@@ -30,6 +30,11 @@ struct nativeDebug {
     // Lists of places and of ranges, by the offset of each one.
     placeLists wordTable = newWordTable()
     rangeLists wordTable = newWordTable()
+    // The names of the functions with code, and for each one where its name, its code and
+    // the end of its code are.
+    names nativeBuffer = nativeDebugBuffer()
+    named wordTable = newWordTable()
+    firstName u64 = 0
 }
 
 struct nativeDebugSection {
@@ -209,13 +214,13 @@ fn nativeAbbreviations() nativeBuffer {
     nativeAbbreviate(&o, .Program, 0x11, true, [
             0x25, 8, 0x13, 5, 3, 8, 0x1b, 8, 0x10, 0x17, 0x11, 1, 0x12, 6, 0x8c, 0x17, 0x74, 0x17
         ])
-    // name, file, line, prototype, start, size, frame, no jumps to other functions
-    // and type
+    // name, file, line, prototype, start, size, frame, that the calls are described and type.
+    // lldb reads no call without the flag, though the ones that pass nothing known are left out.
     nativeAbbreviate(&o, .Function, 0x2e, true, [
-            3, 8, 0x3a, 15, 0x3b, 15, 0x27, 0x19, 0x11, 1, 0x12, 6, 0x40, 0x18, 0x7c, 0x19, 0x49, 0x13
+            3, 8, 0x3a, 15, 0x3b, 15, 0x27, 0x19, 0x11, 1, 0x12, 6, 0x40, 0x18, 0x7a, 0x19, 0x49, 0x13
         ])
     nativeAbbreviate(&o, .FunctionOfNothing, 0x2e, true, [
-            3, 8, 0x3a, 15, 0x3b, 15, 0x27, 0x19, 0x11, 1, 0x12, 6, 0x40, 0x18, 0x7c, 0x19, 0, 0
+            3, 8, 0x3a, 15, 0x3b, 15, 0x27, 0x19, 0x11, 1, 0x12, 6, 0x40, 0x18, 0x7a, 0x19, 0, 0
         ])
     // name, file, line, prototype, inlined and type
     nativeAbbreviate(&o, .Body, 0x2e, false, [

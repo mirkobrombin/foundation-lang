@@ -2,8 +2,10 @@ package foundation.compiler
 
 import std.text
 
-/// Sections that others name through a symbol: all but the information.
-fn nativeDebugSymbols(&machine nativeMachine) u64 { if machine.described { 5 } else { 0 } }
+/// Sections that others name through a symbol, which are all but the information, and functions.
+fn nativeDebugSymbols(&machine nativeMachine) u64 {
+    if machine.described { 5 + machine.named } else { 0 }
+}
 
 /// Give the sections their numbers and their names a place, and return how many
 /// sections the object has.
@@ -25,6 +27,8 @@ fn nativeDebugSections(&debug nativeDebug, first u64, &strings u64) u64 {
         debug.sections.restore(i, $section)
         i += 1
     }
+    debug.firstName = strings + 0
+    strings += debug.names.len()
     count
 }
 
@@ -53,6 +57,16 @@ fn nativeDebugSectionSymbols(&output nativeBuffer, &debug nativeDebug) bool {
         nativeSectionSymbol(&output, index)
         i += 1
     }
+    i = 0
+    while i < debug.named.len() {
+        const start = debug.named.at(i + 1)
+        nativeWord(&output, debug.firstName + debug.named.at(i), 4)
+        nativeWord(&output, 2, 2)
+        nativeWord(&output, 1, 2)
+        nativeWord(&output, start, 8)
+        nativeWord(&output, debug.named.at(i + 2) - start, 8)
+        i += 3
+    }
     !output.failed
 }
 
@@ -65,6 +79,8 @@ fn nativeDebugTexts(&output nativeBuffer, &debug nativeDebug) bool {
         debug.sections.restore(i, $section)
         i += 1
     }
+    const names = replace debug.names with nativeDebugBuffer()
+    nativeAppend(&output, $names)
     !output.failed
 }
 

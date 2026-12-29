@@ -123,6 +123,8 @@ if(DEFINED PANIC)
     file(WRITE "${WORK}/panic.gdb" [=[
 set pagination off
 set confirm off
+set backtrace past-main on
+start
 break fdn_abi_panic
 run
 backtrace
@@ -135,6 +137,7 @@ quit
         ERROR_VARIABLE gdb_error
     )
     foreach(expected IN ITEMS
+            "Temporary breakpoint 1, [^\n]* at [^\n]*badshift.fn"
             "#1  [^\n]*main.shift \\(bits=-1\\) at [^\n]*badshift.fn:2"
             "#2  [^\n]*main.main \\(\\) at [^\n]*badshift.fn:6"
             "#3  [^\n]*main \\(")
@@ -179,5 +182,19 @@ if(DEFINED READELF AND NOT READELF STREQUAL "")
     endif()
     if(NOT dwarf MATCHES "DW_TAG_inlined_subroutine")
         message(FATAL_ERROR "the debug info does not describe inlined calls")
+    endif()
+    if(BACKEND STREQUAL "forge")
+        # lldb reads no call without the first one, and finds the function by its symbol.
+        if(NOT dwarf MATCHES "DW_AT_call_all_calls")
+            message(FATAL_ERROR "the debug info does not say that it describes calls")
+        endif()
+        execute_process(
+            COMMAND "${READELF}" -sW "${executable}"
+            OUTPUT_VARIABLE symbols
+            COMMAND_ERROR_IS_FATAL ANY
+        )
+        if(NOT symbols MATCHES "FUNC +LOCAL +DEFAULT +[0-9]+ main\\.main\n")
+            message(FATAL_ERROR "the program does not name its functions:\n${symbols}")
+        endif()
     endif()
 endif()
