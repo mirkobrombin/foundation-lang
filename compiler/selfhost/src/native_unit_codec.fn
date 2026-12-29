@@ -69,6 +69,12 @@ fn nativeUnitOpcode(code bytes.Bytes, at u64, kind nativeUnitOperand) bool {
                 nativeUnitByte(code, at - 3) == 0xc7
         }
         Global: {
+            // On Windows the number of the image, and a place in the values of the thread.
+            if at >= 2 && last == 5 && nativeUnitByte(code, at - 2) == 0x8b return true
+            if at >= 3 && (last & 0xc0) == 0x80 && nativeUnitByte(code, at - 2) == 0x8d &&
+                (nativeUnitByte(code, at - 3) & 0xfa) == 0x48 return true
+            if at >= 4 && last == 0x24 && nativeUnitByte(code, at - 2) == 0xa4 &&
+                nativeUnitByte(code, at - 3) == 0x8d return true
             return at >= 3 && (last & 0xc7) == 5 && nativeUnitByte(code, at - 2) == 0x8b &&
                 (nativeUnitByte(code, at - 3) & 0xfb) == 0x48
         }

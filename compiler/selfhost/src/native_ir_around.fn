@@ -450,7 +450,7 @@ fn irPlanAround(&unit irUnit, &live irLiveness) irAround {
 }
 
 /// List the stores and loads that the homes of a function need by call.
-fn irListSaves(&allocation irAllocation) void {
+fn irListSaves(&unit irUnit, &allocation irAllocation) void {
     allocation.saveHeads = zeroWords(allocation.around.calls.len() * 2)
     var i = allocation.around.events.len()
     while i > 0 {
@@ -459,7 +459,7 @@ fn irListSaves(&allocation irAllocation) void {
         const event = allocation.around.events.at(i + 1)
         const home = allocation.homes.at(register)
         if home == 0 || allocation.slots.at(register) == 0 ||
-            irPreserved(allocation.arm, home - 1) continue
+            irOutlives(&unit, register, home - 1) continue
         const id = allocation.saves.add(register) / 2 + 1
         discard allocation.saves.add(allocation.saveHeads.at(event))
         allocation.saveHeads.set(event, id)

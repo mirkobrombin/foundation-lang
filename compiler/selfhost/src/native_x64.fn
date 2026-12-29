@@ -6,6 +6,7 @@ import std.text
 /// The kinds of objects that Forge writes.
 enum nativeFormat {
     Elf
+    Coff
     Macho
 }
 
@@ -38,6 +39,8 @@ struct nativeMachine {
     compact bool = false
     // Whether the code is for ARM64.
     arm bool = false
+    // Whether the code runs on Windows.
+    windows bool = false
     // Whether the code runs on macOS.
     apple bool = false
     format nativeFormat = .Elf
@@ -234,7 +237,8 @@ fn nativePointCall(&machine nativeMachine, at u64, target u64) void {
 fn x64Finish(
     &machine nativeMachine,
     mainSize u64,
-    &debug nativeDebug
+    &debug nativeDebug,
+    $notes coffNotes
 ) Option<own bytes.Bytes> {
     var offsets = newWordTable()
     var i u64 = 0
@@ -262,9 +266,11 @@ fn x64Finish(
     }
     x64RealPool(&machine)
     if machine.failed return .None
+    if machine.format == .Coff { coffSettleCode(&machine) }
     const code = machine.stream.data.bytes() else { return .None }
     match machine.format {
         Elf: nativeElfObject(code, mainSize, &machine, &debug)
+        Coff: nativeCoffObject(code, &machine, $notes)
         Macho: nativeMachoObject(code, &machine, &debug)
     }
 }

@@ -6,10 +6,13 @@
 #include "foundation/runtime_core.h"
 #include "core_internal.h"
 
-/* The native backend writes programs for Linux only. */
-#if defined(__linux__) && !defined(FOUNDATION_FREESTANDING)
+/* Forge on x86-64 keeps the places of calls in tables next to the code. */
+#if (defined(__linux__) || (defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)))) && \
+    !defined(_M_ARM64EC) && !defined(FOUNDATION_FREESTANDING)
 #define FDN_FRAME_RECORDS
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 #endif
 
 #include <limits.h>
@@ -72,6 +75,9 @@
 #include <immintrin.h>
 #include <stdatomic.h>
 #define FDN_UTF8_AVX2 1
+#elif defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
+#include <intrin.h>
+#define FDN_PROCESSOR_WIDE 1
 #endif
 
 #if defined(__linux__) && defined(__clang__)
@@ -198,6 +204,32 @@ static size_t fdn_ascii_prefix_avx2(const char *value, size_t length) {
     }
     return offset;
 }
+#endif
+
+#if defined(FDN_PROCESSOR_WIDE)
+/* Compiled loops read this to choose the size of their registers. */
+unsigned char fdn_processor_wide = 0;
+
+static void __cdecl fdn_find_processor_wide(void) {
+    int basic[4];
+    int extended[4];
+    __cpuid(basic, 0);
+    if (basic[0] < 7) {
+        return;
+    }
+    __cpuid(basic, 1);
+    __cpuidex(extended, 7, 0);
+    /* OSXSAVE, AVX2, and whether the system keeps the wide registers of a thread. */
+    if ((basic[2] & (1 << 27)) != 0 && (extended[1] & (1 << 5)) != 0 &&
+        (GetEnabledXStateFeatures() & XSTATE_MASK_AVX) != 0) {
+        fdn_processor_wide = 1;
+    }
+}
+
+/* The C library calls the functions that this section lists before main. */
+#pragma section(".CRT$XCU", read)
+__declspec(allocate(".CRT$XCU")) void(__cdecl *const fdn_find_processor_wide_first)(void) =
+    fdn_find_processor_wide;
 #endif
 
 #if defined(FDN_UTF8_AVX2)
@@ -530,6 +562,12 @@ typedef struct fdn_frame_walk {
     const char *base;
 } fdn_frame_walk;
 
+/* What a function leaves at the place that its RBP points to. */
+typedef struct fdn_frame_return {
+    const char *base;
+    const char *address;
+} fdn_frame_return;
+
 /* The distance that a caller left behind its call, or zero. Padding never holds one. */
 static uint32_t fdn_frame_returned(const char *address) {
     static const unsigned char mark[3] = {0x0f, 0x1f, 0x80};
@@ -559,15 +597,15 @@ static const fdn_frame *fdn_frame_first(fdn_frame_walk *walk) {
 static const fdn_frame *fdn_frame_next(fdn_frame_walk *walk) {
     const fdn_frame *previous = walk->linked->previous;
     while (walk->base != NULL) {
-        const char *words[2];
+        fdn_frame_return caller;
         fdn_frame_place place;
         uint32_t distance;
-        (void)memcpy(words, walk->base, sizeof(words));
-        distance = fdn_frame_returned(words[1]);
+        (void)memcpy(&caller, walk->base, sizeof(caller));
+        distance = fdn_frame_returned(caller.address);
         if (distance == 0) {
             break;
         }
-        walk->base = words[0];
+        walk->base = caller.base;
         /* The frame that this caller linked for other calls says less than its place. */
         if ((const char *)previous == walk->base - sizeof(*previous)) {
             walk->linked = previous;
@@ -576,9 +614,9 @@ static const fdn_frame *fdn_frame_next(fdn_frame_walk *walk) {
         if (distance == FDN_FRAME_PASSED) {
             continue;
         }
-        (void)memcpy(&place, words[1] + distance, sizeof(place));
+        (void)memcpy(&place, caller.address + distance, sizeof(place));
         memset(&walk->shown, 0, sizeof(walk->shown));
-        walk->shown.package_name = words[1] + distance - place.distance;
+        walk->shown.package_name = caller.address + distance - place.distance;
         walk->shown.line = place.distance;
         walk->shown.native_boundary = FDN_FRAME_STACKED;
         return &walk->shown;
@@ -592,14 +630,45 @@ typedef struct fdn_frame_copies {
 } fdn_frame_copies;
 
 static _Thread_local FDN_RUNTIME_TLS_MODEL fdn_frame_copies fdn_copied_frames;
+
+static void fdn_copied_frames_release(fdn_frame_copies *copies) {
+    free(copies->frames);
+    copies->frames = NULL;
+    copies->capacity = 0;
+}
+
+/* Free the copies when the thread ends. */
+#if defined(_WIN32)
+static INIT_ONCE fdn_copied_frames_once = INIT_ONCE_STATIC_INIT;
+static DWORD fdn_copied_frames_key = FLS_OUT_OF_INDEXES;
+
+static void WINAPI fdn_copied_frames_destroy(void *value) {
+    if (value != NULL) {
+        fdn_copied_frames_release(value);
+    }
+}
+
+static BOOL CALLBACK fdn_copied_frames_initialize(PINIT_ONCE once, void *parameter,
+                                                  void **context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    fdn_copied_frames_key = FlsAlloc(fdn_copied_frames_destroy);
+    return fdn_copied_frames_key != FLS_OUT_OF_INDEXES;
+}
+
+static void fdn_copied_frames_keep(fdn_frame_copies *copies) {
+    if (!InitOnceExecuteOnce(&fdn_copied_frames_once, fdn_copied_frames_initialize, NULL, NULL) ||
+        !FlsSetValue(fdn_copied_frames_key, copies)) {
+        fdn_panic_cstr("cannot create the key of the frame copies");
+    }
+}
+#else
 static pthread_once_t fdn_copied_frames_once = PTHREAD_ONCE_INIT;
 static pthread_key_t fdn_copied_frames_key;
 
 static void fdn_copied_frames_destroy(void *value) {
-    fdn_frame_copies *copies = value;
-    free(copies->frames);
-    copies->frames = NULL;
-    copies->capacity = 0;
+    fdn_copied_frames_release(value);
 }
 
 static void fdn_copied_frames_initialize(void) {
@@ -607,6 +676,12 @@ static void fdn_copied_frames_initialize(void) {
         fdn_panic_cstr("cannot create the key of the frame copies");
     }
 }
+
+static void fdn_copied_frames_keep(fdn_frame_copies *copies) {
+    (void)pthread_once(&fdn_copied_frames_once, fdn_copied_frames_initialize);
+    (void)pthread_setspecific(fdn_copied_frames_key, copies);
+}
+#endif
 
 /* A chain with one frame for every call, for native code that follows it. It lasts until the
    thread asks again. */
@@ -626,8 +701,7 @@ static fdn_frame *fdn_frame_copy(void) {
         }
         copies->frames = frames;
         copies->capacity = count;
-        (void)pthread_once(&fdn_copied_frames_once, fdn_copied_frames_initialize);
-        (void)pthread_setspecific(fdn_copied_frames_key, copies);
+        fdn_copied_frames_keep(copies);
     }
     for (frame = fdn_frame_first(&walk); frame != NULL; frame = fdn_frame_next(&walk)) {
         uint32_t index;

@@ -20,13 +20,20 @@ foreach(backend IN LISTS backends)
     set(sdk "${WORK}/${backend}")
     run_step("${backend} library" "${COMPILER}" build-library "${WORK}/project" --kind shared
         --backend ${backend} -o "${sdk}")
-    run_step("${backend} program" "${CC}" "-I${sdk}/include" "${PROJECT}/main.c"
-        "-L${sdk}/lib" -llibrary_frames "-Wl,-rpath,${sdk}/lib" -o "${WORK}/${backend}-program")
+    # The program lies beside the library, where Windows looks for it.
+    if(CC_ID STREQUAL "MSVC")
+        run_step("${backend} program" "${CC}" /nologo /std:c11 "/I${sdk}/include"
+            "${PROJECT}/main.c" "${sdk}/lib/library_frames.lib" "/Fo:${WORK}/${backend}.obj"
+            "/Fe:${sdk}/lib/program.exe")
+    else()
+        run_step("${backend} program" "${CC}" "-I${sdk}/include" "${PROJECT}/main.c"
+            "-L${sdk}/lib" -llibrary_frames "-Wl,-rpath,${sdk}/lib" -o "${sdk}/lib/program")
+    endif()
 endforeach()
 foreach(mode RANGE 0 5)
     set(expected "")
     foreach(backend IN LISTS backends)
-        execute_process(COMMAND "${WORK}/${backend}-program" ${mode}
+        execute_process(COMMAND "${WORK}/${backend}/lib/program" ${mode}
             RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 30)
         set(actual "exit ${status}\n${output}\n${errors}")
         if(expected STREQUAL "")

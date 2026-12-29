@@ -1,0 +1,98 @@
+package foundation.compiler
+
+/// Windows for ARM64 follows the convention of C elsewhere, but variadic functions get every
+/// value in general registers. The system finds the caller from a description that has one step
+/// for every instruction of an opening, so the code there stays simple: the registers of the
+/// caller lie at the end of the frame, and what calls pass on the stack comes after them.
+
+/// Bytes of the stack below the saved X29 and X30 that a function keeps for itself. The frame of
+/// a task that can wait is elsewhere, but the registers of the caller are on the stack.
+fn armKeptBytes(&w armWriter) u64 {
+    if !w.resident return w.size
+    firAlignUp(armSaved(&w).len() * 8, 16)
+}
+
+/// Store the registers of the caller while the stack pointer is at the end of the frame, or load
+/// them again with the words for calls below.
+fn armWindowsPreserve(&w armWriter, &machine nativeMachine, save bool) void {
+    var saved = armSaved(&w)
+    const below u64 = if save { 0 } else { w.outgoing }
+    var i u64 = 0
+    while i < saved.len() {
+        const slot = w.allocation.slotCount + i + 1
+        const inside = if w.resident { i * 8 } else {
+            irDisplace(w.size, irFrameOffset(w.storage + slot * 8))
+        }
+        const physical = saved.at(i)
+        const real = physical > 32
+        const register = if real { armVector(physical) } else { physical }
+        i += 1
+        armTouch(&machine, armAccess(8, !save, false, real), 8, register,
+            armPlace { base = 31 displacement = below + inside })
+    }
+}
+
+/// Touch every page of a large frame while the stack pointer stays where it is.
+fn armWindowsProbe(&machine nativeMachine, size u64) void {
+    if size < 4096 return
+    // sub x16, sp, pages; mov x17, sp
+    armLoadLiteral(&machine, 16, size - size % 4096)
+    arm(&machine, armTriple(0xcb206000, 16, 31, 16))
+    arm(&machine, armAddLiteral(true, false, false, 17, 31, 0))
+    // sub x17, x17, 4096; str xzr, [x17]; cmp x17, x16; b.ne
+    arm(&machine, armAddLiteral(true, true, false, 17, 17, 4096))
+    arm(&machine, armMemory(armWordAccess(false), 8, 31, 17, 0))
+    arm(&machine, armAlu(.Subtract, true, true, 31, 17, 16))
+    arm(&machine, armBranchIf(1, 0xfffffffffffffff4))
+}
+
+fn armWindowsOpen(&w armWriter, &machine nativeMachine, &unit irUnit) void {
+    // stp x29, x30, [sp, -16]!; mov x29, sp
+    arm(&machine, 0xa9bf7bfd)
+    if !w.resident { arm(&machine, 0x910003fd) }
+    const kept = armKeptBytes(&w)
+    armWindowsProbe(&machine, kept + w.outgoing)
+    armMoveStack(&machine, kept, true)
+    armWindowsPreserve(&w, &machine, true)
+    armMoveStack(&machine, w.outgoing, true)
+    if w.resident { armAddDistance(&machine, 29, 0, unit.header) }
+}
+
+/// Leave the frame. The steps from the note on are the last ones that the system describes.
+fn armWindowsClose(&w armWriter, &machine nativeMachine) void {
+    armWindowsPreserve(&w, &machine, false)
+    if w.framed {
+        const size = armKeptBytes(&w) + w.outgoing
+        const short = armFitsTwelve(size)
+        if w.resident && !short { armLoadLiteral(&machine, 16, size) }
+        nativeNoteMove(&machine, nativeClosed())
+        if w.resident {
+            if short { armMoveStack(&machine, size, false) } else {
+                arm(&machine, armTriple(0x8b206000, 31, 31, 16))
+            }
+        } else {
+            // mov sp, x29
+            arm(&machine, 0x910003bf)
+        }
+        // ldp x29, x30, [sp], 16
+        arm(&machine, 0xa8c17bfd)
+    }
+    arm(&machine, 0xd65f03c0)
+    if w.framed { nativeNoteMove(&machine, nativeReopened()) }
+}
+
+/// Load the address of a value of this thread.
+fn armWindowsThread(&machine nativeMachine, target u64, name String) void {
+    // ldr w16, [index of this image]; ldr x17, [x18, 88]; ldr x16, [x17, x16, lsl 3]
+    armReachSymbol(&machine, 16, nativeThreadIndex())
+    const load = machine.stream.len() - 4
+    x64PatchWord(&machine, load, 0xb9400210)
+    arm(&machine, armMemory(armWordAccess(true), 8, 17, 18, 88))
+    arm(&machine, armMemoryIndex(armWordAccess(true), 16, 17, 16, true))
+    // Add the distance in the section of the thread, first its upper twelve bits.
+    const at = machine.stream.len()
+    arm(&machine, 0x91400200 | target)
+    arm(&machine, 0x91000000 | (target << 5) | target)
+    const symbol = internSemanticName(&machine.sites.calls.names, name)
+    discard machine.sites.calls.uses.add(nativeReference { offset = at index = symbol got = true })
+}

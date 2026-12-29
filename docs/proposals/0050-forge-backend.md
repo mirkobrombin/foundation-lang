@@ -32,6 +32,7 @@ Forge writes for these systems:
 | System | Processor | Object format |
 | --- | --- | --- |
 | Linux | x86-64, ARM64 | ELF |
+| Windows | x86-64, ARM64 | COFF |
 | macOS | ARM64 | Mach-O |
 
 Any other target stops the command with a message that names the supported systems. The compiler
@@ -40,11 +41,16 @@ refused:
 
 ```text
 $ foundationc emit-native program.fn -o program.o --triple x86_64-apple-darwin
-foundationc-selfhost: emit-native requires Linux on x86-64 or ARM64, or macOS on ARM64
+foundationc-selfhost: emit-native requires Linux or Windows on x86-64 or ARM64, or macOS on ARM64
 ```
 
 On macOS Forge does not support shared Foundation packages (`--kind shared --abi fn`) or
-`@section`. It refuses both with a message.
+`@section`. It refuses both with a message. On Windows no backend builds shared Foundation packages:
+
+```text
+$ foundationc build-library . --backend forge --kind shared --abi fn -o build/package
+foundationc-selfhost: package shared libraries require an ELF target
+```
 
 `--cpu` names a processor level. Every target accepts `generic`, and x86-64 also accepts `x86-64`
 and `x86-64-v3`. Forge has no single features.
@@ -72,7 +78,8 @@ other backends.
 The code generator is in the `native_*.fn` files of the self-hosted compiler. `target.fn` decides
 in one place which systems and processors it supports and which object format each system has.
 `build`, `run`, `test` and `build-library` take `--backend forge`, and `emit-native` always uses
-Forge. Stage0 does not have it. Forge writes DWARF 5 for debuggers.
+Forge. Stage0 does not have it. For debuggers Forge writes DWARF 5 on Linux and macOS and CodeView on
+Windows.
 
 ## Tests
 
@@ -87,6 +94,9 @@ Forge. Stage0 does not have it. Forge writes DWARF 5 for debuggers.
 - `compiler.emit.native-macos` checks on every system except Windows that the objects for macOS are
   written and that Forge refuses what it does not support. On a Mac with Apple Silicon it also
   builds and runs programs.
+- `compiler.emit.native-windows` checks on every system that the objects for Windows are written, with
+  their unwind and debug sections. On Windows it also builds and runs programs. Two Windows jobs of the
+  CI, for x86-64 and ARM64, build the compiler with Forge and run its tests.
 
 ## Alternatives
 

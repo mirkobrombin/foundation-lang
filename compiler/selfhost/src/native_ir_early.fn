@@ -8,7 +8,7 @@ fn irStaysFree(&w irWriter, register u64) bool {
     if register == 0 return true
     const home = irHome(&w, register)
     if home == 16 return false
-    home > 16 || ((w.allocation.saved >> home) & 1) == 0
+    ((w.allocation.saved >> home) & 1) == 0
 }
 
 /// Whether an instruction works before the frame is open, if its registers do.
@@ -60,7 +60,7 @@ fn irArrivesFree(&w irWriter, &unit irUnit) bool {
 /// returns from them never opens it. Only they lead to the block behind them, where it opens.
 fn irEarlyBlocks(&w irWriter, &unit irUnit) u64 {
     if !w.framed || unit.arm || unit.resident || unit.library ||
-        irFrameBytes(&w) >= 4096 || irPassesOnStack(&unit) ||
+        irStackBytes(&w) >= 4096 || irPassesOnStack(&unit) ||
         !irArrivesFree(&w, &unit) return 0
     const count = unit.order.len()
     // The first block that needs the frame ends the search.

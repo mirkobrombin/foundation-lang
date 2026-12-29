@@ -78,6 +78,7 @@ fn nativeObject(
         arm = text.StartsWith(program.targetArchitecture, "aarch64")
         format = objects
     }
+    machine.windows = machine.format == .Coff
     machine.apple = machine.format == .Macho
     if !nativePlanData(&machine, &program) return .None
     nativeNoteExports(&machine, &program, &exports)
@@ -106,7 +107,11 @@ fn nativeObject(
     }
     if !nativeFinishData(&machine, &program) return .None
     machine.described = true
-    var debug = nativeDescribe(&machine, &program, input)
+    var debug = nativeDebug {}
+    var notes = coffNotes { types = nativeDebugBuffer() symbols = nativeDebugBuffer() }
+    if machine.format == .Coff { notes = coffDescribeCode(&machine, &program, input) } else {
+        debug = nativeDescribe(&machine, &program, input)
+    }
     machine.named = debug.named.len() / 3
-    x64Finish(&machine, mainSize, &debug)
+    x64Finish(&machine, mainSize, &debug, $notes)
 }
