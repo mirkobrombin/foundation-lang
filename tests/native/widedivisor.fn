@@ -1,0 +1,104 @@
+// Signed numbers of 64 bits and divisors that need more than 31. The quotients were worked out
+// elsewhere, and the numbers come from a list, so none is known before the program runs.
+fn split0(value i64, quotient i64) bool {
+    const whole = value / 2147483648
+    whole == quotient && value % 2147483648 == value - whole * 2147483648
+}
+
+fn split1(value i64, quotient i64) bool {
+    const whole = value / 2147483649
+    whole == quotient && value % 2147483649 == value - whole * 2147483649
+}
+
+fn split2(value i64, quotient i64) bool {
+    const whole = value / 4294967296
+    whole == quotient && value % 4294967296 == value - whole * 4294967296
+}
+
+fn split3(value i64, quotient i64) bool {
+    const whole = value / 10000000000
+    whole == quotient && value % 10000000000 == value - whole * 10000000000
+}
+
+fn split4(value i64, quotient i64) bool {
+    const whole = value / 4611686018427387904
+    whole == quotient && value % 4611686018427387904 == value - whole * 4611686018427387904
+}
+
+fn split5(value i64, quotient i64) bool {
+    const whole = value / 4611686018427387905
+    whole == quotient && value % 4611686018427387905 == value - whole * 4611686018427387905
+}
+
+fn split6(value i64, quotient i64) bool {
+    const whole = value / 9223372036854775807
+    whole == quotient && value % 9223372036854775807 == value - whole * 9223372036854775807
+}
+
+fn halved(value i64, quotient i64, short i32, other i32) bool {
+    value / 2 == quotient && short / 2 == other
+}
+
+fn main() i32 {
+    const values [11]i64 = [
+        0, -1, 2147483648, -2147483649,
+        9999999999, -10000000001, 9223372036854775807, -9223372036854775807,
+        -9223372036854775808, 4611686018427387904, -4611686018427387905
+    ]
+    const by0 [11]i64 = [
+        0, 0, 1, -1,
+        4, -4, 4294967295, -4294967295,
+        -4294967296, 2147483648, -2147483648
+    ]
+    const by1 [11]i64 = [
+        0, 0, 0, -1,
+        4, -4, 4294967294, -4294967294,
+        -4294967294, 2147483647, -2147483647
+    ]
+    const by2 [11]i64 = [
+        0, 0, 0, 0,
+        2, -2, 2147483647, -2147483647,
+        -2147483648, 1073741824, -1073741824
+    ]
+    const by3 [11]i64 = [
+        0, 0, 0, 0,
+        0, -1, 922337203, -922337203,
+        -922337203, 461168601, -461168601
+    ]
+    const by4 [11]i64 = [
+        0, 0, 0, 0,
+        0, 0, 1, -1,
+        -2, 1, -1
+    ]
+    const by5 [11]i64 = [
+        0, 0, 0, 0,
+        0, 0, 1, -1,
+        -1, 0, -1
+    ]
+    const by6 [11]i64 = [
+        0, 0, 0, 0,
+        0, 0, 1, -1,
+        -1, 0, 0
+    ]
+    var at usize = 0
+    while at < 11 {
+        if !split0(values[at], by0[at]) return 1
+        if !split1(values[at], by1[at]) return 2
+        if !split2(values[at], by2[at]) return 3
+        if !split3(values[at], by3[at]) return 4
+        if !split4(values[at], by4[at]) return 5
+        if !split5(values[at], by5[at]) return 6
+        if !split6(values[at], by6[at]) return 7
+        at += 1
+    }
+    var odd i64 = -7
+    var short i32 = -7
+    if !halved(odd, -3, short, -3) return 20
+    odd += 14
+    short += 14
+    if !halved(odd, 3, short, 3) return 21
+    odd = -9223372036854775808
+    short = -2147483648
+    if !halved(odd, -4611686018427387904, short, -1073741824) return 22
+    0
+}
