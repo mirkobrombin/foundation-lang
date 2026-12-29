@@ -1,0 +1,39 @@
+// The numbers come through a function of C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+/// More words than registers: some of the masks and of the chosen words wait in the frame.
+fn crowded(start u64, rounds u64, step u64) u64 {
+    const a = start ^ 21
+    const b = start ^ 42
+    const c = start ^ 84
+    const d = start ^ 168
+    const e = start ^ 336
+    const f = start ^ 672
+    var first u64 = 1
+    var second u64 = 2
+    var third u64 = 3
+    var fourth u64 = 4
+    var fifth u64 = 5
+    var sixth u64 = 6
+    var value = start
+    var i u64 = 0
+    while i < rounds {
+        value = (value * 5 + step) & 1048575
+        if (value & a) != 0 { first = value }
+        if (second & b) == 0 { second = value ^ first }
+        if (value & c) != 0 { third = second }
+        if (fourth & d) == 0 { fourth = value ^ third }
+        if (third & e) != 0 { fifth = fourth ^ i }
+        if (fifth & f) == 0 { sixth = value ^ fifth }
+        second = second >> 1
+        fourth = fourth >> 1
+        i += 1
+    }
+    first + second * 3 + third * 5 + fourth * 7 + fifth * 11 + sixth * 13 + (a ^ b ^ c ^ d ^ e ^ f)
+}
+
+fn main() i32 {
+    const one = u64.From(absolute(-1)) else { return 9 }
+    if crowded(one * 1027, one * 500, one * 77) != 6206024 return 1
+    0
+}

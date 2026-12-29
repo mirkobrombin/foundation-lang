@@ -166,7 +166,27 @@ fn irTrap(&w irWriter, &machine nativeMachine, instruction irInstruction) void {
     discard w.stubs.add(irStub { at = at site = instruction.site })
 }
 
+/// Set the flags of a mask that nothing else needs.
+fn irWriteMask(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    const left = irSource(&w, &machine, item.left, 0)
+    if item.right != 0 {
+        const right = irHome(&w, item.right)
+        // No other scratch register is free here.
+        if right < 16 { irRegisters(&machine, item.wide, false, 0x85, 1, right, left) } else {
+            irMemoryOperand(&machine, item.wide, false, 0x85, 1, left, irSlot(&w, item.right))
+        }
+        return
+    }
+    const byte = item.literal < 128
+    irRegisters(&machine, item.wide && !byte, byte, if byte { 0xf6 } else { 0xf7 }, 1, 0, left)
+    x64(&machine, item.literal % 4294967296, if byte { 1 } else { 4 })
+}
+
 fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    if item.target == 0 && match item.operation { And: true _: false } {
+        irWriteMask(&w, &machine, item)
+        return
+    }
     const code = irAluCode(item.operation)
     const home = irHome(&w, item.target)
     if home == 16 && item.target == item.left &&

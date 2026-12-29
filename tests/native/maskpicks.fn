@@ -1,0 +1,38 @@
+// The numbers come through a function of C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+/// The new number replaces the one that the choice asks about.
+fn steps(start i64) i64 {
+    var n = start
+    var count i64 = 0
+    while n != 1 {
+        if n % 2 == 0 { n = n / 2 } else { n = n * 3 + 1 }
+        count += 1
+    }
+    count
+}
+
+/// Masks of one bit, of some and of long ones, and between two registers.
+fn picked(value u64, mask u64) u64 {
+    var low = value
+    if (value & 128) == 0 { low = (value * 5) & 65535 }
+    var high = value
+    if (value & 1099511627776) != 0 { high = value >> 3 }
+    var both = value
+    if (value & mask) != 0 { both = mask }
+    low ^ high ^ both
+}
+
+fn main() i32 {
+    const one = absolute(-1)
+    const base = u64.From(one) else { return 9 }
+    var total i64 = 0
+    var i i64 = 1
+    while i <= 3000 {
+        total += steps(i)
+        i += 1
+    }
+    if total != 215063 return 1
+    if picked(base * 1099511627913, 8) != 1236950581392 || picked(base * 12, 4) != 52 return 2
+    0
+}
