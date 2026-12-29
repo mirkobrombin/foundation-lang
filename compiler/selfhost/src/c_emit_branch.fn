@@ -57,6 +57,10 @@ fn cEmitConditionalBranch(
     false
 }
 
+/// How deep a branch can be before its other side is written behind it and not inside it. C
+/// compilers limit how many braces stand inside each other, and a long chain has one for each test.
+fn cDeepBranch() u64 { 64 }
+
 fn cEmitConditionalExpression(
     &builder text.Builder,
     &program firProgram,
@@ -98,11 +102,15 @@ fn cEmitConditionalExpression(
     const thenExits = cEmitConditionalBranch(&builder, &program, &function,
         &state, thenPath.block, thenPath.argument,
         temporary, depth + 1)
-    cWrite(&builder, cIndent(depth) + "} else {\n")
+    const deep = depth >= cDeepBranch()
+    const done = if deep && !thenExits { "fdn_if_done_" + cNextTemporary(&state) } else { "" }
+    if done != "" { cWrite(&builder, cIndent(depth + 1) + "goto " + done + ";\n") }
+    cWrite(&builder, cIndent(depth) + if deep { "}\n" } else { "} else {\n" })
     const elseExits = cEmitConditionalBranch(&builder, &program, &function,
         &state, elsePath.block, elsePath.argument,
-        temporary, depth + 1)
-    cWrite(&builder, cIndent(depth) + "}\n")
+        temporary, if deep { depth } else { depth + 1 })
+    if !deep { cWrite(&builder, cIndent(depth) + "}\n") }
+    if done != "" { cWrite(&builder, done + ":;\n") }
     if thenExits && elseExits return cEmitted("", true)
     cEmitted($temporary, false)
 }
