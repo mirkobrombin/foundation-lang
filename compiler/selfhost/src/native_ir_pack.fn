@@ -50,6 +50,9 @@ struct irPacking {
     streams wordTable = newWordTable()
     // The place of every access, in the order of the body.
     accesses wordTable = newWordTable()
+    // Words of the frame that the body reads in every round, two words each: the displacement
+    // and the register that holds the word instead.
+    slots wordTable = newWordTable()
     // Sums that were tested already: base, literal and the end of the range.
     spans wordTable = newWordTable()
     // Tests of the block before the loop, each a branch to the loop as it was.
@@ -200,6 +203,77 @@ fn irLiftWord(&unit irUnit, &packing irPacking, item irInstruction) bool {
     }
     packing.hold(item.target, 2, target, 0)
     true
+}
+
+/// Read a word of the frame before the loop that the body reads in every round. Return whether it
+/// is one.
+fn irLiftSlot(&unit irUnit, &packing irPacking, item irInstruction) bool {
+    if !item.frame || item.left != 0 || item.index != 0 || item.condition != 0 || item.width != 8 ||
+        unit.isReal(item.target) return false
+    var i u64 = 0
+    while i < packing.slots.len() {
+        if packing.slots.at(i) == item.displacement {
+            packing.hold(item.target, 2, packing.slots.at(i + 1), 0)
+            return true
+        }
+        i += 2
+    }
+    var lifted = item
+    lifted.target = irNewRegister(&unit)
+    packing.emit(lifted)
+    discard packing.slots.add(item.displacement)
+    discard packing.slots.add(lifted.target)
+    packing.hold(item.target, 2, lifted.target, 0)
+    true
+}
+
+/// Test that no round writes to a word which was read before the loop. A word that no pointer
+/// leads to needs no test, and the address in a test would let pointers lead to it.
+fn irPackSlots(&unit irUnit, &packing irPacking, &pointed irReach) void {
+    if packing.slots.len() == 0 return
+    // The end of what a place reaches, seven bytes more, so that a part of a word counts too.
+    var reach u64 = 0
+    var i u64 = 0
+    while i < packing.streams.len() {
+        const start = packing.streams.at(i + 4)
+        const written = packing.streams.at(i + 5) != 0
+        const framed = packing.streams.at(i + 2) != 0
+        i += 6
+        if !written continue
+        var k u64 = 0
+        while k < packing.slots.len() {
+            if !framed && !pointed.covers(packing.slots.at(k), 8) {
+                k += 2
+                continue
+            }
+            if reach == 0 {
+                reach = irNewRegister(&unit)
+                packing.emit(irInstruction {
+                    operation = .Address
+                    target = reach
+                    index = packing.limit
+                    scale = packing.width
+                    displacement = 7
+                })
+            }
+            const distance = irNewRegister(&unit)
+            const slot = irNewRegister(&unit)
+            packing.emit(irInstruction {
+                operation = .Address
+                target = slot
+                frame = true
+                displacement = irDisplace(packing.slots.at(k), 7)
+            })
+            packing.emit(irInstruction {
+                operation = .Subtract
+                target = distance
+                left = slot
+                right = start
+            })
+            packing.leave(0x82, distance, reach, 0)
+            k += 2
+        }
+    }
 }
 
 /// Follow a sum of the index and something that the loop never changes.
@@ -416,6 +490,7 @@ fn irPackStep(&unit irUnit, &packing irPacking, item irInstruction) bool {
         Empty: { return true }
         Check: { return irPackCheck(&unit, &packing, item) }
         Load: {
+            if irLiftSlot(&unit, &packing, item) return true
             if !irPackPlace(&unit, &packing, item) return false
             if unit.isReal(item.target) { packing.hold(item.target, 3, 0, 0) } else {
                 packing.hold(item.target, 4, irLoadedForm(item), item.width * 8)
@@ -473,9 +548,34 @@ fn irPackCopy(&unit irUnit, &packing irPacking, item irInstruction) bool {
     true
 }
 
-/// Whether the values of a round stay in it: the body writes each register once
-/// and before it reads it, and nothing else reads it.
-fn irPackPrivate(&unit irUnit, &packing irPacking, block irBlock) bool {
+/// Mark the blocks that can run behind the last round before the loop starts again.
+fn irMarkFollowing(&unit irUnit, &packing irPacking, exit u64) wordTable {
+    var behind = zeroWords(unit.blocks.len())
+    var waiting = newWordTable()
+    discard waiting.add(exit)
+    var i u64 = 0
+    while i < waiting.len() {
+        const id = waiting.at(i)
+        i += 1
+        if behind.at(id) != 0 || irHolds(&packing.inside, id) continue
+        behind.set(id, 1)
+        const block = irReadBlock(&unit, id)
+        var side u64 = 0
+        while side < 2 {
+            match irSuccessor(&unit, block, side) {
+                Some(next): { discard waiting.add(next) }
+                None: {}
+            }
+            side += 1
+        }
+    }
+    behind
+}
+
+/// Whether the values of a round stay in it: the body writes each register once and before it
+/// reads it, and nothing behind the last round reads it. Blocks that only a round can lead to
+/// may do so, because only the loop as it was leaves in the middle.
+fn irPackPrivate(&unit irUnit, &packing irPacking, block irBlock, exit u64) bool {
     var operands = newWordTable()
     var seen = zeroWords(unit.registers + 1)
     var at = block.start
@@ -504,12 +604,13 @@ fn irPackPrivate(&unit irUnit, &packing irPacking, block irBlock) bool {
         if packing.written.at(target) != 1 return false
         seen.set(target, 1)
     }
+    var behind = irMarkFollowing(&unit, &packing, exit)
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
         const other = irReadBlock(&unit, id)
         i += 1
-        if irHolds(&packing.inside, id) continue
+        if behind.at(id) == 0 continue
         at = other.start
         while at < other.end {
             irOperandsAt(&unit, at, &operands)
@@ -580,6 +681,8 @@ fn irWriteGroup(&unit irUnit, &packing irPacking, block irBlock, group u64) void
         const source = item.left
         const loads = match item.operation { Load: true _: false }
         const stores = match item.operation { Store: true _: false }
+        // Words that were read before the loop.
+        if loads && !packing.varies(item.target) continue
         if loads || stores {
             const place = packing.accesses.at(access) - 1
             access += 1
@@ -672,10 +775,18 @@ fn irBringNumber(&unit irUnit, &packing irPacking, at u64) u64 {
 /// The most blocks that a body can have.
 fn irMostParts() u64 { 8 }
 
+/// Whether a block belongs to the rounds of a loop. Cold ones report a panic there.
+fn irGoesOn(&unit irUnit, loop u64, id u64) bool {
+    const block = irReadBlock(&unit, id)
+    block.loop == loop && !block.cold
+}
+
 /// List the blocks of a loop in the order of a round. Return whether each of them leads to the
 /// next one or out of the loop, and only the last one back to the first.
 fn irListRound(&unit irUnit, &ways wordTable, loop u64, &inside wordTable) bool {
     const head = unit.heads.at(loop - 1)
+    // One way in, and one from the end of a round.
+    if ways.at(head) != 2 return false
     var id = head
     var entries u64 = 1
     while true {
@@ -698,8 +809,8 @@ fn irListRound(&unit irUnit, &ways wordTable, loop u64, &inside wordTable) bool 
         const taken = irSuccessor(&unit, block, 0) else { return false }
         const other = irSuccessor(&unit, block, 1) else { taken }
         if taken == head || other == head return true
-        const stays = irReadBlock(&unit, taken).loop == loop
-        if taken != other && stays == (irReadBlock(&unit, other).loop == loop) return false
+        const stays = irGoesOn(&unit, loop, taken)
+        if taken != other && stays == irGoesOn(&unit, loop, other) return false
         id = if stays { taken } else { other }
     }
     false
@@ -726,7 +837,7 @@ fn irJoinRound(&unit irUnit, loop u64, &inside wordTable) irBlock {
                     i += 1
                     continue
                 }
-                const stays = irReadBlock(&unit, item.taken).loop == loop
+                const stays = irGoesOn(&unit, loop, item.taken)
                 item.operation = .Check
                 item.trap = if stays { item.condition ^ 1 } else { item.condition }
                 item.condition = 0
@@ -739,7 +850,7 @@ fn irJoinRound(&unit irUnit, loop u64, &inside wordTable) irBlock {
     body
 }
 
-fn irPackLoop(&unit irUnit, &ways wordTable, loop u64) bool {
+fn irPackLoop(&unit irUnit, &ways wordTable, &reach irReach, loop u64) bool {
     const head = unit.heads.at(loop - 1)
     var inside = newWordTable()
     if !irListRound(&unit, &ways, loop, &inside) return false
@@ -771,7 +882,7 @@ fn irPackLoop(&unit irUnit, &ways wordTable, loop u64) bool {
         packs = zeroWords(unit.registers + 1)
     }
     irFindTotals(&unit, &packing, body)
-    if !irPackPrivate(&unit, &packing, body) return false
+    if !irPackPrivate(&unit, &packing, body, test.other) return false
     if packing.written.at(packing.index) != 1 ||
         (test.right != 0 && packing.written.at(test.right) != 0) return false
     packing.limit = irNewRegister(&unit)
@@ -803,6 +914,7 @@ fn irPackLoop(&unit irUnit, &ways wordTable, loop u64) bool {
     if !packing.stepped || packing.width == 0 || packing.streams.len() == 0 ||
         packing.spread.len() > 24 return false
     irPackApart(&unit, &packing)
+    irPackSlots(&unit, &packing, &reach)
     const rounds = irPackGroups() * 16 / packing.width
     var few = packing.before.at(short)
     few.literal = rounds * 2
@@ -1032,9 +1144,10 @@ fn irPackLoops(&unit irUnit) bool {
     const count = unit.loops.len()
     if count == 0 return false
     var ways = irCountWays(&unit)
+    var reach = irFindReach(&unit, true)
     var loop u64 = 1
     while loop <= count {
-        if !irHasInner(&unit, loop) && irPackLoop(&unit, &ways, loop) { changed = true }
+        if !irHasInner(&unit, loop) && irPackLoop(&unit, &ways, &reach, loop) { changed = true }
         loop += 1
     }
     changed
