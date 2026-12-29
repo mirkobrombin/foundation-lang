@@ -381,6 +381,8 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:symbolize=0:quarantine_size_mb=32
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=0
         run: |
+          # The checks make every call several times larger on the stack than in a release.
+          ulimit -s 65536
           integration='^(tooling[.]lsp[.]selfhost([.][0-9]+)?|compiler[.]package[.]export-generators)$'
           ctest --test-dir build/fuzz --output-on-failure -R '^compiler[.]package[.]export-generators$'
           ctest --test-dir build/fuzz --output-on-failure --parallel 4 -E "$integration"
