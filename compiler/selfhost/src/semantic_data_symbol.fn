@@ -279,6 +279,13 @@ fn declareSemanticDataSymbolsFrom(
             Some(value): value
         }
         analyzer.state.currentPackageOverride = text.Copy(declaration.packageName)
+        if declaration.list {
+            discard analyzer.model.dataSymbols.add(
+                $declareConstantList(&analyzer, &source, &declaration))
+            source.dataSymbols.restore(index, $declaration)
+            index += 1
+            continue
+        }
         var type = resolveSemanticType(&analyzer, &source, &declaration.type)
         const key = semanticDataSymbolKey(declaration.packageName, declaration.name)
         var duplicate = false

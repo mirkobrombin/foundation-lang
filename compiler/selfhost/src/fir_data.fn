@@ -9,6 +9,8 @@ enum firConstantKind {
     Boolean
     Null
     CString
+    // A String that nothing releases.
+    Text
     Function
     Struct
     Array
@@ -23,6 +25,7 @@ methods firConstantKind {
             Boolean: "Boolean"
             Null: "Null"
             CString: "CString"
+            Text: "Text"
             Function: "Function"
             Struct: "Struct"
             Array: "Array"
@@ -55,6 +58,10 @@ struct firDataSymbol {
     section Option<String>
     initializer Option<firConstant>
     span sourceSpan
+    // A constant list, which C does not see.
+    list bool = false
+    // Whether some code reads such a list. Nothing writes the others.
+    used bool = true
 }
 
 fn newFirConstant(&type semanticType) firConstant {
@@ -114,6 +121,8 @@ fn copyFirDataSymbol(&source firDataSymbol) firDataSymbol {
         section = copyFirStringOption(source.section)
         initializer = initializer
         span = source.span
+        list = source.list
+        used = source.used
     }
 }
 
@@ -130,6 +139,13 @@ fn copyFirDataSymbolArena(&source arena<firDataSymbol>) own arena<firDataSymbol>
         index += 1
     }
     result
+}
+
+fn markFirDataSymbolUsed(&symbols arena<firDataSymbol>, index u64) void {
+    const held = symbols.take(index) else { return }
+    var symbol = held
+    symbol.used = true
+    symbols.restore(index, $symbol)
 }
 
 fn firDataSymbolAt(&symbols arena<firDataSymbol>, index u64) firDataSymbol {

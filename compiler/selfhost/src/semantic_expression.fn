@@ -560,6 +560,14 @@ fn semanticNameType(
         }
         None: {}
     }
+    match semanticExpressionDataSymbol(&analyzer, expression) {
+        None: {}
+        Some(symbol): {
+            // Whoever takes a constant list gets a copy of its bytes, which nothing releases.
+            if use == .Consume { setSemanticExpressionMove(&analyzer, expression, true) }
+            return semanticDataSymbolTypeAt(&analyzer, symbol)
+        }
+    }
     match findSemanticDataSymbol(&analyzer, &source, name.name) {
         None: {}
         Some(symbol): {

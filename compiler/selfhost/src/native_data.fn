@@ -92,6 +92,18 @@ fn nativeDataConstant(
             })
             return !machine.stream.failed
         }
+        Text: {
+            if width != 192 || start % 8 != 0 return false
+            const position = machine.stream.len()
+            nativeTerminatedText(&machine.stream, constant.text)
+            discard item.pointers.add(nativeDataPointer {
+                offset = start / 8
+                symbol = ""
+                addend = position
+            })
+            if machine.stream.failed return false
+            return nativeDataBits(&writer, start + 64, 64, text.ByteLen(constant.text))
+        }
         Function: {
             if width != 64 || start % 8 != 0 return false
             const name = cDataFunctionSymbol(&program, constant.function)
@@ -143,7 +155,7 @@ fn nativePlanData(&machine nativeMachine, &program firProgram) bool {
     var total u64 = 0
     while i < program.dataSymbols.len() {
         var symbol = firDataSymbolAt(&program.dataSymbols, i)
-        const size = firMemberSize(&program, &symbol.type)
+        const size = if symbol.used { firMemberSize(&program, &symbol.type) } else { 0 }
         const align = firMemberAlignment(&program, &symbol.type)
         const mutable = symbol.kind != .Constant
         var section = ""
@@ -214,7 +226,8 @@ fn nativeFinishData(&machine nativeMachine, &program firProgram) bool {
             var writer = nativeDataWriter { buffer = nativeBuffer { data = newByteTable() limit = item.size } }
             nativeWord(&writer.buffer, 0, item.size)
             if writer.buffer.failed return false
-            match replace symbol.initializer with .None {
+            const present = replace symbol.initializer with .None
+            match if symbol.used { present } else {.None } {
                 None: {}
                 Some(value): {
                     var constant = value

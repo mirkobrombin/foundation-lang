@@ -206,6 +206,12 @@ fn openSemanticConstant(
     })
     const span = semanticExpressionSpan(&source, expression)
     const constant = semanticConstantSource(&source, function)
+    if semanticExpressionTag(&source, constant.value) == "Array" {
+        const symbol = semanticConstantListNamed(&analyzer, &source, function) else { return .None }
+        var data Option<u64> = .Some(symbol)
+        analyzer.model.expressionDataSymbols.set(expression, data)
+        return .Some(semanticDataSymbolTypeAt(&analyzer, symbol))
+    }
     const constantValue { type as written value as origin packageName as home } = constant
     var type = written
     const resolved = resolveSemanticType(&analyzer, &source, &type)
@@ -365,6 +371,15 @@ fn openSemanticConstantArms(
 
 /// The names that the value of a constant reads.
 fn constantNames(&source program, expression u64, &names arena<String>) void {
+    const tag = semanticExpressionTag(&source, expression)
+    if tag == "Array" || tag == "StructValue" {
+        var probe = semanticConstantProbeAt(&source, expression)
+        while !probe.children.IsEmpty() {
+            const child = probe.children.PopFront() else { return }
+            constantNames(&source, child, &names)
+        }
+        return
+    }
     const probe = semanticNameAt(&source, expression)
     if probe.matched {
         discard names.add("" + probe.name)

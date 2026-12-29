@@ -525,6 +525,30 @@ fn lowerSemanticEmptyExpression(
     lowered
 }
 
+/// A call of the compiler with plain words as arguments.
+fn lowerPlainCall(kind firCallKind, target u64, &arguments wordTable) firExpressionValue {
+    var operands = newWordTable()
+    var drops = newFlagTable()
+    var i u64 = 0
+    while i < arguments.len() {
+        discard operands.add(arguments.at(i))
+        discard drops.add(false)
+        i += 1
+    }
+    .Call(firCallExpression {
+        kind = kind
+        function = target
+        typeArguments = emptyArena<semanticType>()
+        arguments = operands
+        argumentDrops = drops
+        contractID = 0
+        method = 0
+        local = 0
+        argumentParameters = newWordTable()
+        constrainedType = invalidSemanticType()
+    })
+}
+
 fn lowerSemanticDataSymbolName(
     &model semanticModel,
     &function firFunction,
@@ -533,23 +557,20 @@ fn lowerSemanticDataSymbolName(
     span sourceSpan
 ) u64 {
     var selected = firDataSymbolAt(&model.dataSymbols, symbol)
+    var none = newWordTable()
     const address = addFirExpression(
         &function,
-        $firExpressionValue.Call(firCallExpression {
-        kind = .DataAddress
-        function = symbol
-        typeArguments = emptyArena<semanticType>()
-        arguments = newWordTable()
-        argumentDrops = newFlagTable()
-        contractID = 0
-        method = 0
-        local = 0
-        argumentParameters = newWordTable()
-        constrainedType = invalidSemanticType()
-    }),
+        $lowerPlainCall(.DataAddress, symbol, &none),
         $unarySemanticType(.Raw, copySemanticType(&selected.type)),
         span
     )
+    if selected.list && lowerBoolValue(&model.expressionMoves, expression) {
+        var arguments = newWordTable()
+        discard arguments.add(address)
+        return addFirExpression(
+            &function, $lowerPlainCall(.MoveFrom, 0, &arguments),
+            lowerExpressionType(&model, expression), span)
+    }
     addFirExpression(
         &function,
         $firExpressionValue.Unary(firUnaryExpression {

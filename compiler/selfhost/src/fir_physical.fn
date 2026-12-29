@@ -82,7 +82,9 @@ fn firPhysicalMember(&program firProgram, &type semanticType) firMemberLayout {
         }
     }
     const width = program.pointerBits / 8
-    firMemberLayout { size = width alignment = width }
+    // The address of the bytes, the length, and who releases them.
+    const words u64 = if type.kind == .StringValue { 3 } else { 1 }
+    firMemberLayout { size = width * words alignment = width }
 }
 
 fn firMemberSize(&program firProgram, &type semanticType) u64 {

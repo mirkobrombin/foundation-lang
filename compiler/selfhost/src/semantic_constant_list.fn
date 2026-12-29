@@ -1,0 +1,253 @@
+package foundation.compiler
+
+import std.collections
+import std.text
+
+// A constant list is data of the program that every use of its name reads. Beside it stands the
+// hidden function that each constant has, which carries its type, its place and its value.
+
+/// Whether an expression is a list of plain values, calculations, value structs or such lists.
+fn constantList(&source program, expression u64, depth u64) bool {
+    if depth == 0 return false
+    var probe = semanticConstantProbeAt(&source, expression)
+    if probe.kind != "Array" && probe.kind != "Struct" {
+        return constantCalculation(&source, expression, 256)
+    }
+    while !probe.children.IsEmpty() {
+        const child = probe.children.PopFront() else { return false }
+        if !constantList(&source, child, depth - 1) return false
+    }
+    true
+}
+
+/// The type of a list whose first element says it, or nothing where the program has to write it.
+fn constantListType(&source program, expression u64, span sourceSpan) Option<typeSyntax> {
+    const tag = semanticExpressionTag(&source, expression)
+    if tag == "Integer" return .Some(namedType("i32", span))
+    if tag == "Floating" return .Some(namedType("f64", span))
+    if tag == "Boolean" return .Some(namedType("bool", span))
+    if tag == "StringValue" return .Some(namedType("String", span))
+    var probe = semanticConstantProbeAt(&source, expression)
+    if probe.kind == "Struct" return replace probe.structType with .None
+    if probe.kind != "Array" return .None
+    const length = listLength(&probe.children) * probe.count
+    const first = probe.children.PopFront() else { return .None }
+    const element = constantListType(&source, first, span) else { return .None }
+    var arguments = collections.NewList<typeSyntax>()
+    arguments.PushFront($element)
+    .Some(typeSyntax { name = "[array]" arguments = arguments span = span arrayLength = length })
+}
+
+/// The name of the data of a list in the object file. Two lists never share one.
+fn constantListSymbol(packageName String, name String) String {
+    const full = semanticDataSymbolKey(packageName, name)
+    "fdn_list_" + text.Replace(text.Replace(full, "_", "_u"), ".", "_d")
+}
+
+/// Say what a constant list holds. Its hidden function reports everything else that is wrong with
+/// the types, so only what no other check sees is an error here.
+fn declareConstantList(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &declaration dataSymbolDeclaration
+) firDataSymbol {
+    var type = resolveSemanticType(&analyzer, &source, &declaration.type)
+    var initializer Option<firConstant> = .None
+    const value = declaration.initializer else { panic("constant list has no value") }
+    if type.kind != .Invalid {
+        initializer = .Some(constantListValue(
+                &analyzer, &source, value, declaration.packageName, &type))
+    }
+    firDataSymbol {
+        name = "" + declaration.name
+        packageName = "" + declaration.packageName
+        cSymbol = constantListSymbol(declaration.packageName, declaration.name)
+        type = type
+        kind = .Constant
+        threadLocal = false
+        section = .None
+        initializer = initializer
+        span = declaration.span
+        list = true
+    }
+}
+
+fn constantListValue(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    packageName String,
+    &type semanticType
+) firConstant {
+    var result = newFirConstant(&type)
+    var probe = semanticConstantProbeAt(&source, expression)
+    if probe.kind == "Array" {
+        if type.kind != .Array || type.arguments.len() != 1 return result
+        result.kind = .Array
+        var element = semanticTypeArgument(&type, 0)
+        while !probe.children.IsEmpty() {
+            const child = probe.children.PopFront() else { break }
+            var held = constantListValue(&analyzer, &source, child, packageName, &element)
+            var copies u64 = 1
+            while copies < probe.count {
+                discard result.elements.add(copyFirConstant(&held))
+                copies += 1
+            }
+            discard result.elements.add($held)
+        }
+        return result
+    }
+    if probe.kind == "Struct" {
+        return constantListStruct(&analyzer, &source, &probe, packageName, &type)
+    }
+    if !isSemanticNumeric(&type) && type.kind != .Bool && type.kind != .StringValue {
+        analyzer.diagnostics.reportError(
+            "FDN2514",
+            "a constant list holds numbers, bools, texts, value structs and lists of them",
+            semanticExpressionSpan(&source, expression)
+        )
+        return result
+    }
+    var parts = mostConstantParts()
+    const copy = semanticConstantAgain(&analyzer, &source, expression, packageName, &parts) else {
+        analyzer.diagnostics.reportError(
+            "FDN2261", "the calculation of this element is too long",
+            semanticExpressionSpan(&source, expression))
+        return result
+    }
+    extendSemanticModel(&analyzer.model, &source)
+    constantListScalar(&analyzer, &source, copy, &type)
+}
+
+/// A number, a bool or a text after every name in it became its value.
+fn constantListScalar(
+    &analyzer semanticAnalyzer,
+    &source program,
+    expression u64,
+    &type semanticType
+) firConstant {
+    var result = newFirConstant(&type)
+    const probe = semanticConstantProbeAt(&source, expression)
+    const span = semanticExpressionSpan(&source, expression)
+    if probe.kind == "String" {
+        if type.kind != .StringValue return result
+        result.kind = .Text
+        result.text = "" + probe.text
+        return result
+    }
+    if probe.kind == "Boolean" {
+        if type.kind != .Bool return result
+        result.kind = .Boolean
+        result.boolean = probe.boolean
+        return result
+    }
+    if probe.kind == "Integer" || probe.kind == "Floating" || probe.kind == "Negate" {
+        if !isSemanticNumeric(&type) return result
+        var inner = probe.operand
+        var known = probe.kind != "Negate"
+        if !known {
+            const operand = semanticExpressionTag(&source, inner)
+            known = operand == "Integer" || operand == "Floating" && isSemanticFloating(&type)
+        }
+        if known return semanticConstantValue(&analyzer, &source, expression, &type)
+    }
+    analyzer.diagnostics.reportError(
+        "FDN2514",
+        "an element of a constant list is a value, or a sum, a difference or a product of integers",
+        span
+    )
+    result
+}
+
+fn constantListStruct(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &probe semanticConstantProbe,
+    packageName String,
+    &type semanticType
+) firConstant {
+    var result = newFirConstant(&type)
+    if type.kind != .StructValue || type.declaration >= source.structs.len() return result
+    result.kind = .Struct
+    var arguments = copySemanticTypeArena(&type.arguments)
+    const count = semanticStructFieldCount(&analyzer, type.declaration)
+    var written = newFlagTable()
+    var field u64 = 0
+    while field < count {
+        var fieldType = semanticStructFieldType(&analyzer, type.declaration, field, &arguments)
+        discard result.elements.add(newFirConstant(&fieldType))
+        discard written.add(false)
+        field += 1
+    }
+    while !probe.names.IsEmpty() {
+        const name = probe.names.PopFront() else { break }
+        const value = probe.children.PopFront() else { break }
+        const index = findSemanticField(&source, type.declaration, name) else { continue }
+        if index >= count || written.at(index) continue
+        written.set(index, true)
+        constantListField(&analyzer, &source, &result, index, value, packageName)
+    }
+    field = 0
+    while field < count {
+        const index = field
+        field += 1
+        if written.at(index) continue
+        const maker = constantFieldDefault(&source, type.declaration, index) else { continue }
+        const constant = semanticConstantSource(&source, maker)
+        if !constantList(&source, constant.value, 16) {
+            const name = semanticStructName(&source, type.declaration)
+            analyzer.diagnostics.reportError(
+                "FDN2514",
+                "write every field of " + name + " here, because a default of it is not a constant",
+                semanticExpressionSpan(&source, constant.value)
+            )
+            continue
+        }
+        constantListField(&analyzer, &source, &result, index, constant.value, constant.packageName)
+    }
+    result
+}
+
+fn constantListField(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &record firConstant,
+    index u64,
+    value u64,
+    packageName String
+) void {
+    const held = record.elements.take(index) else { panic("constant element slot is empty") }
+    var before = held
+    var type = copySemanticType(&before.type)
+    record.elements.restore(index, $before)
+    const next = constantListValue(&analyzer, &source, value, packageName, &type)
+    const old = record.elements.take(index) else { panic("constant element slot is empty") }
+    discard old
+    record.elements.restore(index, $next)
+}
+
+fn constantFieldDefault(&source program, record u64, index u64) Option<u64> {
+    const taken = source.structs.take(record) else { panic("struct slot is empty") }
+    var declaration = taken
+    if declaration.fieldInfo.len() == 0 { readSemanticFields(&declaration) }
+    var maker Option<u64> = .None
+    if index < declaration.fieldInfo.len() {
+        const field = declaration.fieldInfo.take(index) else { panic("struct field slot is empty") }
+        maker = field.defaultFunction
+        declaration.fieldInfo.restore(index, $field)
+    }
+    source.structs.restore(record, $declaration)
+    maker
+}
+
+/// The data of the list that a hidden function carries.
+fn semanticConstantListNamed(
+    &analyzer semanticAnalyzer,
+    &source program,
+    function u64
+) Option<u64> {
+    const declaration = source.functions.take(function) else { panic("function slot is empty") }
+    const name = "" + declaration.name
+    source.functions.restore(function, $declaration)
+    findSemanticDataSymbolKey(&analyzer, name)
+}

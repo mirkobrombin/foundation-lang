@@ -1068,20 +1068,41 @@ methods parser {
         const first = self.currentSpan()
         const value = self.parseExpression()
         const written = spanBetween(first, self.previousSpan())
-        const kind = self.constantKind(value)
-        if kind == "" {
-            self.diagnostics.reportError(
-                "FDN1077",
-                "a constant outside of the functions is a number, a bool or a text, " +
-                "or a calculation with other constants",
-                self.expressionSpan(value)
-            )
+        var kind = self.constantKind(value)
+        if semanticExpressionTag(&self.program, value) == "Array" {
+            kind = "?" if constantList(&self.program, value, 16) else ""
+            if kind == "" {
+                self.diagnostics.reportError(
+                    "FDN1077",
+                    "the elements of a constant list are numbers, bools, texts, structs or lists " +
+                    "of them, or calculations with other constants",
+                    self.expressionSpan(value)
+                )
+            }
+            if kind != "" && !typed {
+                match constantListType(&self.program, value, name.span) {
+                    Some(found): {
+                        type = found
+                        kind = "list"
+                    }
+                    None: {}
+                }
+            }
+        } else {
+            if kind == "" {
+                self.diagnostics.reportError(
+                    "FDN1077",
+                    "a constant outside of the functions is a number, a bool, a text or a list, " +
+                    "or a calculation with other constants",
+                    self.expressionSpan(value)
+                )
+            }
         }
         if kind == "?" && !typed {
             self.diagnostics.reportError(
                 "FDN1075", "write the type of this constant after its name", name.span)
         }
-        if kind != "" && kind != "?" && !typed { type.name = "" + kind }
+        if kind != "" && kind != "?" && kind != "list" && !typed { type.name = "" + kind }
         var none = parsedTypeParameters {
             names = collections.NewList<String>()
             transferable = collections.NewList<bool>()
@@ -1108,6 +1129,32 @@ methods parser {
         if tag == "Boolean" return "bool"
         if tag == "StringValue" return "String"
         "?" if constantCalculation(&self.program, expression, 256) else ""
+    }
+
+    /// Keep a constant list as data beside its hidden function.
+    fn addConstantList(&self, function u64) void {
+        const held = self.program.functions.take(function) else { panic("constant is missing") }
+        var declaration = held
+        const name = "" + declaration.name
+        const type = copyTypeSyntax(&declaration.returnType)
+        const span = declaration.span
+        const constant = declaration.constant
+        self.program.functions.restore(function, $declaration)
+        if !constant return
+        const value = semanticConstantSource(&self.program, function).value
+        if semanticExpressionTag(&self.program, value) != "Array" return
+        discard self.program.dataSymbols.add($dataSymbolDeclaration {
+            name = name
+            type = type
+            cSymbol = ""
+            kind = .Constant
+            initializer = .Some(value)
+            span = span
+            packageName = ""
+            sourcePath = ""
+            attributes = collections.NewList<attributeApplication>()
+            list = true
+        })
     }
 
     /// The hidden function that makes a default value again each time one is needed.

@@ -96,6 +96,13 @@ fn llvmCollectDataConstant(
             llvmAddDataLeaf(&leaves, offset, llvmPointerBytes(&program), "ptr",
                 llvmStringConstantName(&module, constant.text))
         }
+        Text: {
+            const bytes = llvmPointerBytes(&program)
+            llvmAddDataLeaf(&leaves, offset, bytes, "ptr",
+                llvmStringConstantName(&module, constant.text))
+            llvmAddDataLeaf(&leaves, offset + bytes, bytes, "i" + format.U64(bytes * 8),
+                format.U64(text.ByteLen(constant.text)))
+        }
         Function: {
             llvmAddDataLeaf(&leaves, offset, llvmPointerBytes(&program), "ptr",
                 "@" + cDataFunctionSymbol(&program, constant.function))
@@ -139,6 +146,14 @@ fn llvmCollectDataConstant(
     }
 }
 
+/// Whether an open leaf begins at a position.
+fn llvmDataLeafStands(&leaves arena<llvmDataLeaf>, index u64, position u64) bool {
+    const leaf = leaves.take(index) else { return false }
+    const stands = leaf.size != 0 && leaf.offset == position
+    leaves.restore(index, $leaf)
+    stands
+}
+
 fn llvmDataInitializer(
     &module llvmModuleEmission,
     &program firProgram,
@@ -151,11 +166,14 @@ fn llvmDataInitializer(
     var values = ""
     var position u64 = 0
     var remaining = leaves.len()
+    // Only bit fields leave the order, so most of the leaves stand where the last one ended.
+    var next u64 = 0
     while remaining != 0 {
         var best u64 = 0
         var bestOffset u64 = 0
-        var found = false
-        var index u64 = 0
+        var found = llvmDataLeafStands(&leaves, next, position)
+        if found { best = next }
+        var index = if found { leaves.len() } else { 0 }
         while index < leaves.len() {
             const leaf = match leaves.take(index) {
                 None: panic("LLVM data leaf slot is empty")
@@ -184,6 +202,7 @@ fn llvmDataInitializer(
         position = leaf.offset + leaf.size
         leaf.size = 0
         leaves.restore(best, $leaf)
+        next = best + 1
         remaining -= 1
     }
     if size > position {
@@ -206,6 +225,10 @@ fn llvmEmitDataSymbols(&module llvmModuleEmission, &program firProgram) void {
     var index u64 = 0
     while index < program.dataSymbols.len() {
         var symbol = firDataSymbolAt(&program.dataSymbols, index)
+        if !symbol.used {
+            index += 1
+            continue
+        }
         var storage = llvmTypeName(&program, &symbol.type)
         if symbol.type.kind == .Bool {
             storage = "i8"
@@ -234,8 +257,10 @@ fn llvmEmitDataSymbols(&module llvmModuleEmission, &program firProgram) void {
             const kind = "constant " if symbol.kind == .Constant else "global "
             llvmWrite(&module.globals, "@" + symbol.cSymbol + " = " + threadLocal + kind +
                 initializer + section + alignment + "\n")
-            used = used + (", " if usedCount != 0 else "") + "ptr @" + symbol.cSymbol
-            usedCount += 1
+            if !symbol.list {
+                used = used + (", " if usedCount != 0 else "") + "ptr @" + symbol.cSymbol
+                usedCount += 1
+            }
         }
         index += 1
     }

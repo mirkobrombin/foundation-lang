@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.format
 import std.text
 
 fn cDataFunctionSymbol(&program firProgram, function u64) String {
@@ -37,6 +38,8 @@ fn cDataConstant(&program firProgram, &constant firConstant) String {
         Boolean: "true" if constant.boolean else "false"
         Null: "NULL"
         CString: "(const uint8_t *)" + cStringLiteral(constant.text)
+        Text: "{ " + cStringLiteral(constant.text) + ", " +
+            format.U64(text.ByteLen(constant.text)) + ", 0 }"
         Function: "(" + cTypeName(&constant.type) + ")" +
             cDataFunctionSymbol(&program, constant.function)
         Array: {
@@ -98,6 +101,11 @@ fn cEmitDataSymbols(&builder text.Builder, &program firProgram) void {
             Some(value): value
         }
         const threadLocal = "FDN_DATA_THREAD_LOCAL " if symbol.threadLocal else ""
+        if !symbol.used {
+            program.dataSymbols.restore(index, $symbol)
+            index += 1
+            continue
+        }
         if symbol.kind == .Import {
             cWrite(&builder, "extern " + threadLocal + cTypeName(&symbol.type) + " " +
                 symbol.cSymbol + ";\n")
@@ -119,7 +127,7 @@ fn cEmitDataSymbols(&builder text.Builder, &program firProgram) void {
                 }
             }
             const qualifier = "const " if symbol.kind == .Constant else ""
-            cWrite(&builder, threadLocal + "FDN_DATA_USED " + qualifier +
+            cWrite(&builder, threadLocal + if symbol.list { "" } else { "FDN_DATA_USED " } + qualifier +
                 cTypeName(&symbol.type) + " " + symbol.cSymbol + " = " + initializer + ";\n")
         }
         program.dataSymbols.restore(index, $symbol)

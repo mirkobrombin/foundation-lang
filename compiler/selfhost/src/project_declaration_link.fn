@@ -604,9 +604,12 @@ fn linkProjectDataSymbols(
         linkProjectAttributes(
             &source, &declaration.attributes, currentPackage, &aliases, &symbols,
             &typeParameters, &diagnostics)
-        linkProjectOptionalExpression(
-            &source, declaration.initializer, currentPackage, &aliases, &symbols,
-            &typeParameters, &diagnostics)
+        // The hidden function of a list links the value that both share.
+        if !declaration.list {
+            linkProjectOptionalExpression(
+                &source, declaration.initializer, currentPackage, &aliases, &symbols,
+                &typeParameters, &diagnostics)
+        }
         source.dataSymbols.restore(index, $declaration)
         index += 1
     }
