@@ -3,14 +3,14 @@ package foundation.compiler
 /// Do the work of a function of the standard library in place. The result is nothing if the
 /// function is another one, or if an argument cannot be lowered. The first argument can be known
 /// to be above zero.
-fn irKnownCall(
+fn irNumberCall(
     &b irBuilder,
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
     &call firCallExpression,
-    work firKnownWork,
-    positive bool
+    operation firOperation,
+    proof firArithmeticProof
 ) Option<irValue> {
     var words = irValues {}
     var i u64 = 0
@@ -27,14 +27,75 @@ fn irKnownCall(
         i += 1
     }
     const value = words.at(0)
-    match work {
-        TrailingZeros: .Some(irBitWork(&b, value, 0, positive))
-        LeadingZeros: .Some(irBitWork(&b, value, 1, positive))
+    match operation.work {
+        Add: .Some(flowCompute(&b, .Add, value, words.at(1)))
+        Subtract: .Some(flowCompute(&b, .Subtract, value, words.at(1)))
+        Multiply: .Some(flowCompute(&b, .Multiply, value, words.at(1)))
+        Ones: .Some(irCountOnes(&b, &machine, value))
+        Convert: {
+            const fits = operation.shape.signed || proof.natural != 0 && proof.natural <= 64
+            .Some(irNearestFloat(&b, value, fits))
+        }
+        TrailingZeros: .Some(irBitWork(&b, value, 0, proof.fits))
+        LeadingZeros: .Some(irBitWork(&b, value, 1, proof.fits))
         Swap: .Some(irBitWork(&b, value, 2, false))
         HashWord: .Some(irHashWord(&b, value, words.at(1), words.at(2)))
         SameBytes: .Some(irSameBytes(&b, value, words.at(1)))
-        None: .None
+        _: .None
     }
+}
+
+/// The bits of a word that are one. Older processors add them up in ever larger groups.
+fn irCountOnes(&b irBuilder, &machine nativeMachine, value irValue) irValue {
+    const word = irMaterialize(&b, value)
+    if machine.wideRows {
+        // POPCNT
+        return b.define(irInstruction { operation = .Vector condition = 0xb8 right = word.register })
+    }
+    const every irValue = irValue { literal = 0x5555555555555555 }
+    const second = irValue { literal = 0x3333333333333333 }
+    const fourth = irValue { literal = 0x0F0F0F0F0F0F0F0F }
+    const halves = flowCompute(&b, .ShiftRight, word, irValue { literal = 1 })
+    const odd = flowCompute(&b, .And, halves, every)
+    const pairs = flowCompute(&b, .Subtract, word, odd)
+    const low = flowCompute(&b, .And, pairs, second)
+    const above = flowCompute(&b, .ShiftRight, pairs, irValue { literal = 2 })
+    const high = flowCompute(&b, .And, above, second)
+    const fours = flowCompute(&b, .Add, low, high)
+    const beside = flowCompute(&b, .ShiftRight, fours, irValue { literal = 4 })
+    const mixed = flowCompute(&b, .Add, fours, beside)
+    const bytes = flowCompute(&b, .And, mixed, fourth)
+    const sum = flowCompute(&b, .Multiply, bytes, irValue { literal = 0x0101010101010101 })
+    flowCompute(&b, .ShiftRight, sum, irValue { literal = 56 })
+}
+
+/// The nearest float of a word. Processors convert signed words only, so one that may be larger
+/// goes in two halves. Both are exact, and only their sum is rounded.
+fn irNearestFloat(&b irBuilder, value irValue, fits bool) irValue {
+    const word = irMaterialize(&b, value)
+    if fits return irSignedFloat(&b, word)
+    const upper = flowCompute(&b, .ShiftRight, word, irValue { literal = 32 })
+    const lower = b.define(irInstruction { operation = .Extend width = 4 left = word.register })
+    const high = irSignedFloat(&b, upper)
+    const low = irSignedFloat(&b, lower)
+    const bits = b.define(irInstruction { operation = .Copy literal = 0x41f0000000000000 })
+    const scale = b.defineReal(irInstruction { operation = .Copy wide = true left = bits.register })
+    const scaled = b.defineReal(irInstruction {
+        operation = .Multiply
+        real = true
+        left = high.register
+        right = scale.register
+    })
+    b.defineReal(irInstruction {
+        operation = .Add
+        real = true
+        left = scaled.register
+        right = low.register
+    })
+}
+
+fn irSignedFloat(&b irBuilder, word irValue) irValue {
+    b.defineReal(irInstruction { operation = .Convert left = word.register })
 }
 
 fn irBitWork(&b irBuilder, value irValue, work u64, positive bool) irValue {

@@ -1,11 +1,14 @@
 package std.bits
 
+import std.compiler
+
 // Returns the largest number of 64 bits.
 fn largest() u64 {
     0xFFFFFFFFFFFFFFFF
 }
 
 // Adds two numbers and keeps the lowest 64 bits.
+@compiler.Operation(.Add)
 fn Add(left u64, right u64) u64 {
     const low = (left & 0xFFFFFFFF) + (right & 0xFFFFFFFF)
     const high = (left >> 32) + (right >> 32) + (low >> 32)
@@ -13,12 +16,14 @@ fn Add(left u64, right u64) u64 {
 }
 
 // Takes a number from another and keeps the lowest 64 bits.
+@compiler.Operation(.Subtract)
 fn Sub(left u64, right u64) u64 {
     if left >= right return left - right
     largest() - (right - left) + 1
 }
 
 // Multiplies two numbers and keeps the lowest 64 bits.
+@compiler.Operation(.Multiply)
 fn Mul(left u64, right u64) u64 {
     const low = (left & 0xFFFFFFFF) * (right & 0xFFFFFFFF)
     const crossed = ((left >> 32) * (right & 0xFFFFFFFF) & 0xFFFFFFFF) +

@@ -414,7 +414,7 @@ fn irLargerLanes(&b irBuilder, row irRow, left irValue, right irValue) irValue {
 fn irTestFloats(
     &b irBuilder,
     row irRow,
-    work vectorWork,
+    work firWork,
     left irValue,
     right irValue
 ) irValue {
@@ -432,7 +432,7 @@ fn irTestFloats(
 fn irTestLanes(
     &b irBuilder,
     row irRow,
-    work vectorWork,
+    work firWork,
     left irValue,
     right irValue
 ) irValue {
@@ -445,7 +445,7 @@ fn irTestLanes(
 fn irTestGroup(
     &b irBuilder,
     row irRow,
-    work vectorWork,
+    work firWork,
     left irValue,
     right irValue
 ) irValue {
@@ -596,7 +596,7 @@ fn irSignLanes(&b irBuilder, row irRow, mask irValue) irValue {
 }
 
 /// The opcode of an operation on floats, or zero.
-fn irFloatsOpcode(work vectorWork) u64 {
+fn irFloatsOpcode(work firWork) u64 {
     match work {
         Add: 0x58
         Multiply: 0x59
@@ -612,7 +612,7 @@ fn irFloatsOpcode(work vectorWork) u64 {
 fn irPairGroup(
     &b irBuilder,
     row irRow,
-    work vectorWork,
+    work firWork,
     left irValue,
     right irValue
 ) irValue {
@@ -634,19 +634,19 @@ fn irPairGroup(
 }
 
 /// The method of a vector that a call names, if registers hold the vector.
-fn irMethodOf(&machine nativeMachine, &program firProgram, id u64) vectorMethod {
-    const none = vectorMethod { shape = vectorShape {} }
+fn irMethodOf(&machine nativeMachine, &program firProgram, id u64) firOperation {
+    const none = firOperation { shape = vectorShape {} }
     if machine.shapes.len() == 0 return none
     const selected = program.functions.take(id) else { return none }
-    const method = selected.vector
+    const method = selected.operation
     program.functions.restore(id, $selected)
     const row = irRowOf(&machine, method.shape)
-    if row.count == 0 || !irWorksHere(row, method.work) { none } else { method }
+    if method.shape.lanes < 2 || row.count == 0 || !irWorksHere(row, method.work) { none } else { method }
 }
 
 /// Whether instructions do the work of a method, at least in some calls. The other methods keep
 /// their bodies.
-fn irWorksHere(row irRow, work vectorWork) bool {
+fn irWorksHere(row irRow, work firWork) bool {
     const wide = row.size == 32 && row.width == 8
     match work {
         None: false
@@ -659,7 +659,7 @@ fn irWorksHere(row irRow, work vectorWork) bool {
 }
 
 /// The same for all calls.
-fn irAlwaysWorks(method vectorMethod) bool {
+fn irAlwaysWorks(method firOperation) bool {
     match method.work {
         None: false
         Shuffle: false
@@ -735,7 +735,7 @@ fn irMethodCall(
     sink irSink
 ) Option<irValue> {
     const method = irMethodOf(&machine, &program, id)
-    if !vectorWorks(method.work) return .None
+    if !firWorks(method.work) return .None
     const row = irRowOf(&machine, method.shape)
     var groups = irValues {}
     match method.work {
@@ -777,7 +777,7 @@ fn irMethodCall(
 fn irAnswerRows(
     &b irBuilder,
     row irRow,
-    work vectorWork,
+    work firWork,
     &values arena<irPassed>
 ) irValues {
     var first = irPassedRows(&b, &values, 0, row)
@@ -808,7 +808,7 @@ fn irAnswerRows(
 fn irAnswerAlone(
     &b irBuilder,
     row irRow,
-    work vectorWork,
+    work firWork,
     &given irValues
 ) irValues {
     var answer = irValues {}
@@ -924,7 +924,7 @@ fn irCountSigned(&b irBuilder, row irRow, &groups irValues) irValue {
 fn irMaskWork(
     &b irBuilder,
     row irRow,
-    work vectorWork,
+    work firWork,
     &values arena<irPassed>
 ) irValue {
     var groups = irPassedRows(&b, &values, 0, row)

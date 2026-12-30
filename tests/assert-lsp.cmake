@@ -30,7 +30,7 @@ send_message([=[{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","
 # from the comment behind it.
 file(MAKE_DIRECTORY "${WORK}/vectors")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../std/simd" "${CMAKE_CURRENT_LIST_DIR}/../std/bits"
-    DESTINATION "${WORK}/sdk/std")
+    "${CMAKE_CURRENT_LIST_DIR}/../std/compiler" DESTINATION "${WORK}/sdk/std")
 set(vectors "package sample\nimport std.simd\nfn keep(value Vector<f64, 4>) void {}\n// f64x4\n")
 file(WRITE "${WORK}/vectors/main.fn" "${vectors}")
 string(REPLACE "src/sample.fn" "vectors/main.fn" vectors_uri "${uri}")

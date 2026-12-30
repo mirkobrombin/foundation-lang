@@ -78,7 +78,7 @@ fn llvmEmitVectorMethod(
     var body = llvmVectorBody {}
     llvmEmitFunctionDefinitionSignature(
         &body.text, &program, &function, id, " alwaysinline", false, "")
-    const shape = function.vector.shape
+    const shape = function.operation.shape
     body.answer = llvmTypeName(&program, &function.returnType)
     var i u64 = 0
     while i < function.parameters.len() {
@@ -87,7 +87,7 @@ fn llvmEmitVectorMethod(
         discard body.types.add(llvmTypeName(&program, &type))
         i += 1
     }
-    match function.vector.work {
+    match function.operation.work {
         Splat: {
             const type = llvmVectorType(shape)
             const first = body.line("insertelement " + type + " poison, " +
@@ -126,7 +126,7 @@ fn llvmEmitVectorMethod(
         All: llvmVectorAnswer(&body, &module, &program, &function)
         Count: llvmVectorAnswer(&body, &module, &program, &function)
         First: llvmVectorAnswer(&body, &module, &program, &function)
-        _: llvmVectorPair(&body, shape, function.vector.work)
+        _: llvmVectorPair(&body, shape, function.operation.work)
     }
     llvmWrite(&body.text, "}\n\n")
     llvmWrite(&module.functions, llvmFinish(&body.text))
@@ -174,12 +174,12 @@ fn llvmVectorAnswer(
     &program firProgram,
     &function firFunction
 ) void {
-    const shape = function.vector.shape
+    const shape = function.operation.shape
     const mask = body.argument(shape, 0)
     const chosen = body.chosen(shape, mask)
     const word = "i" + format.U64(shape.lanes)
     const type = llvmTypeName(&program, &function.returnType)
-    match function.vector.work {
+    match function.operation.work {
         Any: {
             const answer = body.line("icmp ne " + word + " " + chosen + ", 0")
             body.give(type, answer)
@@ -224,7 +224,7 @@ fn llvmVectorNumberGiven(
 }
 
 /// What compares two numbers for a method, or nothing.
-fn llvmVectorOrder(shape vectorShape, work vectorWork) String {
+fn llvmVectorOrder(shape vectorShape, work firWork) String {
     const order = match work {
         Equal: if shape.real { "oeq" } else { "eq" }
         NotEqual: if shape.real { "une" } else { "ne" }
@@ -244,7 +244,7 @@ fn llvmVectorOrder(shape vectorShape, work vectorWork) String {
     "icmp " + if shape.signed { "s" } else { "u" } + order
 }
 
-fn llvmVectorOpcode(shape vectorShape, work vectorWork) String {
+fn llvmVectorOpcode(shape vectorShape, work firWork) String {
     const kind = if shape.real { "f" } else { "" }
     match work {
         Add: kind + "add"
@@ -259,7 +259,7 @@ fn llvmVectorOpcode(shape vectorShape, work vectorWork) String {
 }
 
 /// A method that joins two vectors lane by lane.
-fn llvmVectorPair(&body llvmVectorBody, shape vectorShape, work vectorWork) void {
+fn llvmVectorPair(&body llvmVectorBody, shape vectorShape, work firWork) void {
     const type = llvmVectorType(shape)
     const left = body.argument(shape, 0)
     const right = body.argument(shape, 1)

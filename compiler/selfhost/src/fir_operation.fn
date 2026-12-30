@@ -1,0 +1,182 @@
+package foundation.compiler
+
+import std.text
+
+/// The work of std.compiler.Work, under the same names.
+enum firWork {
+    None
+    Add
+    Subtract
+    Multiply
+    Divide
+    And
+    Or
+    Xor
+    Min
+    Max
+    Ones
+    LeadingZeros
+    TrailingZeros
+    Swap
+    Sqrt
+    Magnitude
+    Floor
+    Ceiling
+    Truncate
+    Convert
+    ToI64
+    Equal
+    NotEqual
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+    Splat
+    FromArray
+    ToArray
+    Load
+    Store
+    Select
+    Shuffle
+    SelectedFirst
+    Bits
+    Any
+    All
+    Count
+    First
+    HashWord
+    SameBytes
+}
+
+/// What a function does by its attribute std.compiler.Operation, and with which numbers. One lane
+/// stands for a plain number, and no work for a function that says nothing.
+struct firOperation {
+    shape vectorShape
+    work firWork = .None
+    // The place of the work in std.compiler.Work, from one on.
+    code u64 = 0
+}
+
+fn firWorkNamed(name String) firWork {
+    if name == "Add" return .Add
+    if name == "Subtract" return .Subtract
+    if name == "Multiply" return .Multiply
+    if name == "Divide" return .Divide
+    if name == "And" return .And
+    if name == "Or" return .Or
+    if name == "Xor" return .Xor
+    if name == "Min" return .Min
+    if name == "Max" return .Max
+    if name == "Ones" return .Ones
+    if name == "LeadingZeros" return .LeadingZeros
+    if name == "TrailingZeros" return .TrailingZeros
+    if name == "Swap" return .Swap
+    if name == "Sqrt" return .Sqrt
+    if name == "Magnitude" return .Magnitude
+    if name == "Floor" return .Floor
+    if name == "Ceiling" return .Ceiling
+    if name == "Truncate" return .Truncate
+    if name == "Convert" return .Convert
+    if name == "ToI64" return .ToI64
+    firSecondWorkNamed(name)
+}
+
+fn firSecondWorkNamed(name String) firWork {
+    if name == "Equal" return .Equal
+    if name == "NotEqual" return .NotEqual
+    if name == "Less" return .Less
+    if name == "LessEqual" return .LessEqual
+    if name == "Greater" return .Greater
+    if name == "GreaterEqual" return .GreaterEqual
+    if name == "Splat" return .Splat
+    if name == "FromArray" return .FromArray
+    if name == "ToArray" return .ToArray
+    if name == "Load" return .Load
+    if name == "Store" return .Store
+    if name == "Select" return .Select
+    if name == "Shuffle" return .Shuffle
+    if name == "SelectedFirst" return .SelectedFirst
+    if name == "Bits" return .Bits
+    if name == "Any" return .Any
+    if name == "All" return .All
+    if name == "Count" return .Count
+    if name == "First" return .First
+    if name == "HashWord" return .HashWord
+    if name == "SameBytes" return .SameBytes
+    .None
+}
+
+fn firWorks(work firWork) bool { match work { None: false _: true } }
+
+/// The operation of a function of a program.
+fn firOperationOf(&program firProgram, id u64) firOperation {
+    const none = firOperation { shape = vectorShape {} }
+    if id >= program.functions.len() return none
+    const selected = program.functions.take(id) else { return none }
+    const operation = selected.operation
+    program.functions.restore(id, $selected)
+    operation
+}
+
+/// The work of a function on plain numbers.
+fn firNumberWork(&program firProgram, id u64) firWork {
+    const operation = firOperationOf(&program, id)
+    if operation.shape.lanes == 1 { operation.work } else { firWork.None }
+}
+
+/// Whether work on plain numbers can neither fail nor call back.
+fn firNumberWorks(&program firProgram, id u64) bool {
+    const work = firNumberWork(&program, id)
+    firWorks(work)
+}
+
+/// The numbers that a signature has for some work, or no lanes if it does not fit.
+fn firWorkShape(work firWork, &takes arena<semanticType>, gives semanticTypeKind) vectorShape {
+    const none = vectorShape {}
+    if takes.len() == 0 return none
+    const first = firTakenKind(&takes, 0)
+    const word = vectorShape { lanes = 1 bits = 64 }
+    const float = vectorShape { lanes = 1 bits = 64 real = true }
+    const words = firAllTake(&takes, .U64) && gives == .U64
+    const floats = firAllTake(&takes, .F64) && gives == .F64
+    match work {
+        Ones: if words && takes.len() == 1 { word } else { none }
+        LeadingZeros: if words && takes.len() == 1 { word } else { none }
+        TrailingZeros: if words && takes.len() == 1 { word } else { none }
+        Swap: if words && takes.len() == 1 { word } else { none }
+        Add: if words && takes.len() == 2 { word } else { none }
+        Subtract: if words && takes.len() == 2 { word } else { none }
+        Multiply: if words && takes.len() == 2 { word } else { none }
+        Sqrt: if floats && takes.len() == 1 { float } else { none }
+        Magnitude: if floats && takes.len() == 1 { float } else { none }
+        Floor: if floats && takes.len() == 1 { float } else { none }
+        Ceiling: if floats && takes.len() == 1 { float } else { none }
+        Truncate: if floats && takes.len() == 1 { float } else { none }
+        Convert: if takes.len() == 1 && gives == .F64 && (first == .U64 || first == .I64) {
+            vectorShape { lanes = 1 bits = 64 signed = first == .I64 }
+        } else { none }
+        HashWord: if takes.len() == 3 && gives == .U64 && (first == .U64 || first == .I64) {
+            word
+        } else { none }
+        SameBytes: if takes.len() == 2 && gives == .U64 && (first == .Raw || first == .RawConst) {
+            word
+        } else { none }
+        _: none
+    }
+}
+
+fn firTakenKind(&takes arena<semanticType>, index u64) semanticTypeKind {
+    const type = takes.take(index) else { panic("parameter type slot is empty") }
+    const kind = type.kind
+    takes.restore(index, $type)
+    kind
+}
+
+fn firAllTake(&takes arena<semanticType>, kind semanticTypeKind) bool {
+    var i u64 = 0
+    while i < takes.len() {
+        if firTakenKind(&takes, i) != kind return false
+        i += 1
+    }
+    true
+}

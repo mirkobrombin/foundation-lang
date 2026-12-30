@@ -132,24 +132,16 @@ fn irBinaryReal(
     }))
 }
 
-/// The mathematical functions of C that one or a few instructions compute.
+/// The instruction for a mathematical function, if there is one.
 fn irMathOperation(&program firProgram, id u64) Option<irOperation> {
-    const taken = program.functions.take(id) else { return .None }
-    var function = taken
-    const plain = !function.hasBody && !function.variadic && function.returnType.kind == .F64 &&
-        function.parameters.len() == 1
-    const symbol = copyFirStringOption(function.cSymbol)
-    const local u64 = if plain { cU64At(&function.parameters, 0) } else { 0 }
-    const real = plain && cLocalTypeAt(&function, local).kind == .F64
-    program.functions.restore(id, $function)
-    if !real return .None
-    const name = symbol else { return .None }
-    if name == "sqrt" return .Some(.Root)
-    if name == "fabs" return .Some(.Magnitude)
-    if name == "floor" return .Some(.Floor)
-    if name == "ceil" return .Some(.Ceiling)
-    if name == "trunc" return .Some(.Truncate)
-    .None
+    match firNumberWork(&program, id) {
+        Sqrt: .Some(.Root)
+        Magnitude: .Some(.Magnitude)
+        Floor: .Some(.Floor)
+        Ceiling: .Some(.Ceiling)
+        Truncate: .Some(.Truncate)
+        _: .None
+    }
 }
 
 fn irPeel(&function firFunction, id u64) u64 {
@@ -976,8 +968,8 @@ fn irWord(
         }
         Call(item): {
             var call = item
-            const positive = firExpressionProved(&function, id)
-            irCallWord(&b, &machine, &program, &function, &call, &type, kind, span, positive)
+            const proof = firProofOf(&function, id)
+            irCallWord(&b, &machine, &program, &function, &call, &type, kind, span, proof)
         }
         _: .None
     }

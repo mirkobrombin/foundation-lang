@@ -99,10 +99,9 @@ fn firFrameHashCall(&program firProgram, id u64) bool {
 // These SDK ABI calls never panic or call back, so a trace never needs their frame.
 fn firFrameRuntimeLeaf(&program firProgram, id u64, callerPackage String) bool {
     if firFrameMemoryCall(&program, id) return true
-    if firKnown(firKnownWorkOf(&program, id)) || firQuiet(&program, id) return true
+    // Work that a backend has instructions for cannot fail either.
+    if firNumberWorks(&program, id) || firQuiet(&program, id) return true
     if firFrameHashCall(&program, id) return true
-    // Rounding, a root or a magnitude cannot fail either.
-    if irOperationPresent(irMathOperation(&program, id)) return true
     if callerPackage != "std.text" || id >= program.functions.len() return false
     const function = cFunctionAt(&program, id)
     if function.hasBody || function.packageName != "std.text" return false

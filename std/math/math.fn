@@ -1,5 +1,7 @@
 package std.math
 
+import std.compiler
+
 extern c fn sinNative(value f64) f64 as sin
 extern c fn cosNative(value f64) f64 as cos
 extern c fn tanNative(value f64) f64 as tan
@@ -21,10 +23,15 @@ extern c fn cbrtNative(value f64) f64 as cbrt
 extern c fn gammaNative(value f64) f64 as tgamma
 extern c fn erfNative(value f64) f64 as erf
 extern c fn erfcNative(value f64) f64 as erfc
+@compiler.Operation(.Sqrt)
 extern c fn sqrtNative(value f64) f64 as sqrt
+@compiler.Operation(.Magnitude)
 extern c fn fabsNative(value f64) f64 as fabs
+@compiler.Operation(.Floor)
 extern c fn floorNative(value f64) f64 as floor
+@compiler.Operation(.Ceiling)
 extern c fn ceilNative(value f64) f64 as ceil
+@compiler.Operation(.Truncate)
 extern c fn truncNative(value f64) f64 as trunc
 extern c fn roundNative(value f64) f64 as round
 extern c fn expNative(value f64) f64 as exp
@@ -36,7 +43,9 @@ extern c fn modNative(value f64, by f64) f64 as fmod
 extern c fn nextNative(value f64, towards f64) f64 as nextafter
 extern c fn mulAddNative(left f64, right f64, add f64) f64 as fma
 extern c fn toI64Native(value f64) i64 as foundation_runtime_f64_to_i64
+@compiler.Operation(.Convert)
 extern c fn fromI64Native(value i64) f64 as foundation_runtime_f64_from_i64
+@compiler.Operation(.Convert)
 extern c fn fromU64Native(value u64) f64 as foundation_runtime_f64_from_u64
 
 // The plain function writes the sign to a global, which threads would share.
@@ -91,6 +100,7 @@ fn Degrees(radians f64) f64 {
 }
 
 // Returns a number without its sign.
+@compiler.Operation(.Magnitude)
 fn Abs(value f64) f64 {
     fabsNative(value)
 }
@@ -101,21 +111,25 @@ fn Round(value f64) f64 {
 }
 
 // Returns the largest whole number that is not above the value.
+@compiler.Operation(.Floor)
 fn Floor(value f64) f64 {
     floorNative(value)
 }
 
 // Returns the smallest whole number that is not below the value.
+@compiler.Operation(.Ceiling)
 fn Ceil(value f64) f64 {
     ceilNative(value)
 }
 
 // Drops what follows the point.
+@compiler.Operation(.Truncate)
 fn Trunc(value f64) f64 {
     truncNative(value)
 }
 
 // Returns the square root. Not a number below 0.
+@compiler.Operation(.Sqrt)
 fn Sqrt(value f64) f64 {
     sqrtNative(value)
 }
@@ -137,11 +151,13 @@ fn ToI64(value f64) i64 {
 }
 
 // Returns the nearest binary64 number, which is the same one up to 2 to the 53rd.
+@compiler.Operation(.Convert)
 fn FromI64(value i64) f64 {
     fromI64Native(value)
 }
 
 // Returns the nearest binary64 number, which is the same one up to 2 to the 53rd.
+@compiler.Operation(.Convert)
 fn FromU64(value u64) f64 {
     fromU64Native(value)
 }

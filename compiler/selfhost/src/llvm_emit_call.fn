@@ -584,17 +584,29 @@ fn llvmCallerPlace(&builder text.Builder, &state llvmFunctionEmission) String {
         ", i32 " + format.U64(state.locationColumn) + ">, ptr null"
 }
 
+/// Whether LLVM has a form of its own for work on plain numbers. It knows the functions of C.
+fn llvmDoesWork(operation firOperation) bool {
+    if operation.shape.lanes != 1 return false
+    match operation.work {
+        Sqrt: false
+        Magnitude: false
+        Floor: false
+        Ceiling: false
+        Truncate: false
+        _: true
+    }
+}
+
 /// Do the work of a function of the standard library in place.
-fn llvmEmitKnownWork(
+fn llvmEmitNumberWork(
     &builder text.Builder,
     &module llvmModuleEmission,
-    &program firProgram,
     &state llvmFunctionEmission,
     &call firCallExpression,
     &values arena<String>,
-    work firKnownWork
+    operation firOperation
 ) String {
-    discard program
+    const work = operation.work
     const value = llvmOrderedArgument(&call, &values, 0)
     const counts = match work {
         TrailingZeros: "cttz"
@@ -609,12 +621,29 @@ fn llvmEmitKnownWork(
             count + " = call i64 @" + name + "(i64 " + value + ", i1 false)")
         return count
     }
-    if match work { Swap: true _: false } {
-        llvmRequireExternal(&module, "llvm.bswap.i64", "i64 @llvm.bswap.i64(i64)")
-        const swapped = llvmNextTemporary(&state)
+    const turns = match work { Swap: "bswap" Ones: "ctpop" _: "" }
+    if turns != "" {
+        const name = "llvm." + turns + ".i64"
+        llvmRequireExternal(&module, name, "i64 @" + name + "(i64)")
+        const turned = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state,
-            swapped + " = call i64 @llvm.bswap.i64(i64 " + value + ")")
-        return swapped
+            turned + " = call i64 @" + name + "(i64 " + value + ")")
+        return turned
+    }
+    const wraps = match work { Add: "add" Subtract: "sub" Multiply: "mul" _: "" }
+    if wraps != "" {
+        const other = llvmOrderedArgument(&call, &values, 1)
+        const wrapped = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state,
+            wrapped + " = " + wraps + " i64 " + value + ", " + other)
+        return wrapped
+    }
+    if match work { Convert: true _: false } {
+        const float = llvmNextTemporary(&state)
+        const form = if operation.shape.signed { "sitofp" } else { "uitofp" }
+        llvmInstruction(&builder, &state,
+            float + " = " + form + " i64 " + value + " to double")
+        return float
     }
     if match work { SameBytes: true _: false } {
         const byte = llvmOrderedArgument(&call, &values, 1)
@@ -711,9 +740,10 @@ fn llvmEmitDirectCall(
         return llvmEmitLocalCall(&builder, &module, &program, &state, &call,
             &types, &values, &valueType, localOperation)
     }
-    const work = firKnownWorkOf(&program, call.function)
-    if firKnown(work) {
-        const known = llvmEmitKnownWork(&builder, &module, &program, &state, &call, &values, work)
+    const operation = firOperationOf(&program, call.function)
+    if llvmDoesWork(operation) {
+        const known = llvmEmitNumberWork(
+            &builder, &module, &state, &call, &values, operation)
         return llvmEmitted(known, copySemanticType(&valueType), false, false)
     }
     const structResult = llvmCImportResult(&program, &target, true)

@@ -13,8 +13,8 @@ fn vectorSource(shape vectorShape) String {
     source += vectorCompared() + vectorOrdered(shape)
     if shape.signed { source += vectorMasks() }
     source += "}\n"
-    if !shape.real { source = text.Replace(source, "#import", "\nimport std.bits\n") }
-    source = text.Replace(source, "#import", "")
+    const words = if shape.real { "" } else { "import std.bits\n" }
+    source = text.Replace(source, "#import", "\n" + words + "import std.compiler\n")
     source = text.Replace(source, "#S", vectorStructName(shape))
     source = text.Replace(source, "#M", vectorStructName(vectorMask(shape)))
     source = text.Replace(source, "#T", vectorElementName(shape))
@@ -33,16 +33,19 @@ fn vectorFrame() String {
         "    lanes [#N]#T\n" +
         "\n" +
         "    // Puts one number in all lanes.\n" +
+        "    @compiler.Operation(.Splat)\n" +
         "    fn Splat(value #T) #S {\n" +
         "        #S { lanes = [value; #N] }\n" +
         "    }\n" +
         "\n" +
         "    // Takes the lanes from an array, the first element in lane 0.\n" +
+        "    @compiler.Operation(.FromArray)\n" +
         "    fn FromArray(values [#N]#T) #S {\n" +
         "        #S { lanes = values }\n" +
         "    }\n" +
         "\n" +
         "    // Gives the lanes as an array, lane 0 first.\n" +
+        "    @compiler.Operation(.ToArray)\n" +
         "    fn ToArray(self) [#N]#T {\n" +
         "        self.lanes\n" +
         "    }\n"
@@ -52,6 +55,7 @@ fn vectorTransfers() String {
     "\n" +
         "    // SAFETY: source must be readable for #N numbers during the call. It needs no\n" +
         "    // alignment.\n" +
+        "    @compiler.Operation(.Load)\n" +
         "    fn Load(source *const #T) #S {\n" +
         "        var lanes [#N]#T = [#0; #N]\n" +
         "        // SAFETY: lanes holds #B bytes and source follows the public contract.\n" +
@@ -61,6 +65,7 @@ fn vectorTransfers() String {
         "\n" +
         "    // SAFETY: target must be writable for #N numbers during the call. It needs no\n" +
         "    // alignment.\n" +
+        "    @compiler.Operation(.Store)\n" +
         "    fn Store(self, target *#T) void {\n" +
         "        var lanes = self.lanes\n" +
         "        // SAFETY: lanes holds #B bytes and target follows the public contract.\n" +
@@ -89,6 +94,7 @@ fn vectorTransfers() String {
 fn vectorChoice() String {
     "\n" +
         "    // Takes each lane from chosen where the mask is negative, else from other.\n" +
+        "    @compiler.Operation(.Select)\n" +
         "    fn Select(mask #M, chosen #S, other #S) #S {\n" +
         "        var lanes = other.lanes\n" +
         "        var lane usize = 0\n" +
@@ -109,6 +115,7 @@ fn vectorPaired(comment String, name String, value String) String {
     const lane = text.Replace(value, "#L", "lanes[lane]")
     "\n" +
         "    // " + comment + "\n" +
+        "    @compiler.Operation(." + name + ")\n" +
         "    fn " + name + "(self, other #S) #S {\n" +
         "        var lanes = self.lanes\n" +
         "        var lane usize = 0\n" +
@@ -166,6 +173,7 @@ fn vectorReals() String {
         vectorPaired("Divides these lanes by those of other.", "Divide", "#L / #R") +
         "\n" +
         "    // Takes the square root of each lane.\n" +
+        "    @compiler.Operation(.Sqrt)\n" +
         "    fn Sqrt(self) #S {\n" +
         "        var lanes = self.lanes\n" +
         "        var lane usize = 0\n" +
@@ -180,6 +188,7 @@ fn vectorReals() String {
 fn vectorWhole(shape vectorShape) String {
     const whole = "\n" +
         "    // Drops the fraction of each lane.\n" +
+        "    @compiler.Operation(.Truncate)\n" +
         "    fn Truncate(self) #S {\n" +
         "        var lanes = self.lanes\n" +
         "        var lane usize = 0\n" +
@@ -192,6 +201,7 @@ fn vectorWhole(shape vectorShape) String {
     if shape.bits != 64 return whole
     whole + "\n" +
         "    // Drops the fraction of each lane. Panics when a lane is NaN or does not fit in i32.\n" +
+        "    @compiler.Operation(.ToI64)\n" +
         "    fn ToI64(self) #M {\n" +
         "        var lanes = #M.Splat(0).lanes\n" +
         "        var lane usize = 0\n" +
@@ -210,6 +220,7 @@ fn vectorNamedLanes() u64 { 16 }
 fn vectorOrdered(shape vectorShape) String {
     var source = "\n" +
         "    // Puts the lanes that mask selects first, then the others, both in their old order.\n" +
+        "    @compiler.Operation(.SelectedFirst)\n" +
         "    fn SelectedFirst(self, mask #M) #S {\n" +
         "        var lanes = self.lanes\n" +
         "        var selected usize = 0\n" +
@@ -236,6 +247,7 @@ fn vectorOrdered(shape vectorShape) String {
         "\n" +
         "    // Picks each lane by index, first from the lanes of self and then from those of\n" +
         "    // other. A larger index panics.\n" +
+        "    @compiler.Operation(.Shuffle)\n" +
         "    fn Shuffle(self, other #S, " + vectorListed(shape.lanes, " usize") + ") #S {\n" +
         "        #S { lanes = [" + vectorPicked(shape.lanes) + "] }\n" +
         "    }\n" +
@@ -281,6 +293,7 @@ fn vectorCompared() String {
 fn vectorTested(comment String, name String, order String) String {
     "\n" +
         "    // Gives -1 in each lane that " + comment + " the lane of other, else 0.\n" +
+        "    @compiler.Operation(." + name + ")\n" +
         "    fn " + name + "(self, other #S) #M {\n" +
         "        var lanes = #M.Splat(0).lanes\n" +
         "        var lane usize = 0\n" +
@@ -295,6 +308,7 @@ fn vectorTested(comment String, name String, order String) String {
 fn vectorMasks() String {
     "\n" +
         "    // Gives one bit for each negative lane, lane 0 in bit 0.\n" +
+        "    @compiler.Operation(.Bits)\n" +
         "    fn Bits(self) #W {\n" +
         "        var found #W = 0\n" +
         "        var lane usize = #N\n" +
@@ -307,16 +321,19 @@ fn vectorMasks() String {
         "    }\n" +
         "\n" +
         "    // Reports whether any lane is negative.\n" +
+        "    @compiler.Operation(.Any)\n" +
         "    fn Any(self) bool {\n" +
         "        self.First() < #N\n" +
         "    }\n" +
         "\n" +
         "    // Reports whether every lane is negative.\n" +
+        "    @compiler.Operation(.All)\n" +
         "    fn All(self) bool {\n" +
         "        self.Count() == #N\n" +
         "    }\n" +
         "\n" +
         "    // Counts the negative lanes.\n" +
+        "    @compiler.Operation(.Count)\n" +
         "    fn Count(self) usize {\n" +
         "        var count usize = 0\n" +
         "        var lane usize = 0\n" +
@@ -328,6 +345,7 @@ fn vectorMasks() String {
         "    }\n" +
         "\n" +
         "    // Gives the index of the first negative lane, or #N when there is none.\n" +
+        "    @compiler.Operation(.First)\n" +
         "    fn First(self) usize {\n" +
         "        var lane usize = 0\n" +
         "        while lane < #N && self.lanes[lane] >= 0 { lane += 1 }\n" +

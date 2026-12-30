@@ -64,7 +64,7 @@ fn irCallWord(
     &type semanticType,
     kind semanticTypeKind,
     span sourceSpan,
-    positive bool
+    proof firArithmeticProof
 ) Option<irValue> {
     if cCallKindFunction(call.kind) {
         match irMathOperation(&program, call.function) {
@@ -84,11 +84,11 @@ fn irCallWord(
         }
     }
     if cCallKindFunction(call.kind) {
-        const work = firKnownWorkOf(&program, call.function)
+        const operation = firOperationOf(&program, call.function)
         // The runtime compares the bytes on ARM.
-        const plain = machine.arm && match work { SameBytes: true _: false }
-        if firKnown(work) && !plain {
-            return irKnownCall(&b, &machine, &program, &function, &call, work, positive)
+        const plain = machine.arm && match operation.work { SameBytes: true _: false }
+        if operation.shape.lanes == 1 && !plain {
+            return irNumberCall(&b, &machine, &program, &function, &call, operation, proof)
         }
     }
     if cCallKindFunction(call.kind) || cCallKindFunctionValue(call.kind) ||
@@ -168,8 +168,9 @@ fn irCallInto(
         Refused: { return false }
         Nothing: irSink.Nothing
         Word(kind): {
+            const unknown = firArithmeticProof {}
             const value = irCallWord(
-                &b, &machine, &program, &function, &call, &type, kind, span, false) else {
+                &b, &machine, &program, &function, &call, &type, kind, span, unknown) else {
                 return false
             }
             match sink {
