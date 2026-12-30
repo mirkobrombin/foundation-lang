@@ -54,10 +54,47 @@ fn firCallLends(&function firFunction, &arguments wordTable, foreign bool) bool 
         const id = cU64At(&arguments, i)
         i += 1
         if id >= function.expressions.len() return true
-        var type = cExpressionTypeAt(&function, id)
-        if firLends(&type) || (foreign && !firFrameFreeType(&type)) return true
+        const taken = function.expressions.take(id) else { panic("FIR expression slot is empty") }
+        var argument = taken
+        const lends = firLends(&argument.type) || (foreign && !firFrameFreeType(&argument.type))
+        function.expressions.restore(id, $argument)
+        if lends return true
     }
     false
+}
+
+/// Whether an expression needs a closer look. Most of them cannot leave an address behind.
+fn firMayKeep(&value firExpressionValue, raw bool) bool {
+    match value {
+        Closure(item): item.captures.len() != 0
+        ContractValue(_): true
+        Spawn(_): true
+        TaskWait(_): true
+        BlockingCall(_): true
+        CallbackCall(_): true
+        ChannelValue(_): true
+        ChannelSenderClone(_): true
+        ChannelSend(_): true
+        ChannelReceive(_): true
+        RawPointer(_): true
+        Ownership(_): raw
+        Call(item): match item.kind {
+            AddressOf: true
+            ContractValue: true
+            Constrained: true
+            FunctionValue: true
+            Function: true
+            _: false
+        }
+        _: false
+    }
+}
+
+fn firBodyAt(&program firProgram, id u64) bool {
+    const taken = program.functions.take(id) else { panic("FIR function slot is empty") }
+    const result = taken.hasBody
+    program.functions.restore(id, $taken)
+    result
 }
 
 /// Whether an expression can leave an address behind. Calls to other functions are noted.
@@ -68,6 +105,12 @@ fn firKeepsAddress(
     from u64,
     id u64
 ) bool {
+    const taken = function.expressions.take(id) else { panic("FIR expression slot is empty") }
+    var glance = taken
+    const raw = glance.type.kind == .Raw || glance.type.kind == .RawConst
+    const may = firMayKeep(&glance.value, raw)
+    function.expressions.restore(id, $glance)
+    if !may return false
     const firExpression { value type span } = cExpressionAt(&function, id)
     discard span
     match value {
@@ -96,7 +139,7 @@ fn firKeepsAddress(
                 Function: {
                     const target = call.function
                     if target == from || target >= program.functions.len() return target != from
-                    const body = cFunctionAt(&program, target).hasBody
+                    const body = firBodyAt(&program, target)
                     if !firCallLends(&function, &call.arguments, !body) return false
                     if !body return true
                     discard found.lends.add(from)
