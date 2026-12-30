@@ -116,6 +116,11 @@ fn bitcodeIntrinsic(
                 bitcodeGive(&c, &module, step, seen)
                 return
             }
+            if bitcodeIs(name, "modf") || bitcodeIs(name, "frexp") {
+                const seen = bitcodeTakeApart(&c, &module, step, name, type)
+                bitcodeGive(&c, &module, step, seen)
+                return
+            }
             if class.bits == 80 {
                 const seen = bitcodeOldFunction(&c, &module, step, name)
                 bitcodeGive(&c, &module, step, seen)
@@ -353,6 +358,7 @@ fn bitcodeWordFunction(
         bitcodeIgnore(&c, step)
         return seen
     }
+    if bitcodeIs(name, "is.fpclass") { return bitcodeRealClass(&c, &module, step, name) }
     if bitcodeIs(name, "ptrmask") {
         const word = bitcodeRegister(&c, &module, first, 0)
         const maskKnown = bitcodeArgument(&c, step, 1)
@@ -431,6 +437,9 @@ fn bitcodeWordFunction(
         const below u64 = if signed { 0x8c } else { 0x82 }
         const condition = if most { above } else { below }
         return bitcodeAsWord(bitcodePick(&c, condition, wide, left, right), upper)
+    }
+    if bitcodeIs(name, "scmp") || bitcodeIs(name, "ucmp") {
+        return bitcodeOrder(&c, &module, step, bitcodeIs(name, "scmp"))
     }
     if bitcodeIs(name, "fshl") || bitcodeIs(name, "fshr") {
         return bitcodeFunnel(&c, &module, step, bits, bitcodeIs(name, "fshl"))
@@ -700,4 +709,150 @@ fn bitcodeSignedHigh(&c bitcodeCoder, left irValue, right irValue, high u64) irV
     const more = bitcodeCompute(&c.b, .And, true, false, two, left)
     const rest = bitcodeCompute(&c.b, .Subtract, true, false, irValue { register = high }, less)
     bitcodeCompute(&c.b, .Subtract, true, false, rest, more)
+}
+
+/// Split a float into two parts with the function of the library, which gives the first one
+/// back and writes the second one.
+fn bitcodeTakeApart(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    name String,
+    type u64
+) bitcodeView {
+    const result = module.typeOf(type)
+    const width = module.typeOf(module.types.field(result, 0)).size
+    const first = bitcodeArgument(&c, step, 0)
+    if width != 4 && width != 8 {
+        c.fail(&module, name)
+        return bitcodeView { sight = .Slot frame = true }
+    }
+    const place = bitcodeClaim(&c, result.size)
+    var words = irValues {}
+    const real = bitcodeRealRegister(&c, &module, first)
+    discard words.add(irValue { register = real.register })
+    discard words.add(bitcodeAddress(&c, irShifted(place, module.types.offset(result, 1))))
+    const plain = if bitcodeIs(name, "modf") { "modf" } else { "frexp" }
+    const called = if width == 4 { plain + "f" } else { plain }
+    const part = bitcodeCallLibrary(&c, &module, called, &words, true)
+    bitcodeStoreTo(&c.b, place, width, part, false)
+    bitcodeView { sight = .Slot offset = place.displacement frame = true }
+}
+
+/// The kinds of floats in the order of their bits without the sign: where each one starts,
+/// and where the last one ends.
+fn bitcodeRealKind(index u64, wide bool) u64 {
+    if index == 0 { return 0 }
+    if index == 1 { return 1 }
+    if index == 2 { return if wide { 0x10000000000000 } else { 0x800000 } }
+    if index == 3 { return if wide { 0x7ff0000000000000 } else { 0x7f800000 } }
+    if index == 4 { return if wide { 0x7ff0000000000001 } else { 0x7f800001 } }
+    if index == 5 { return if wide { 0x7ff8000000000000 } else { 0x7fc00000 } }
+    if wide { 0x8000000000000000 } else { 0x80000000 }
+}
+
+/// Whether the bits of a float, taken without its sign, belong to one of the kinds of a mask.
+fn bitcodeInKinds(&c bitcodeCoder, bits irValue, kinds u64, wide bool, met irValue) irValue {
+    var found = met
+    var from u64 = 0
+    while from < 6 {
+        if (kinds >> from & 1) == 0 {
+            from += 1
+            continue
+        }
+        var to = from + 1
+        while to < 6 && (kinds >> to & 1) != 0 { to += 1 }
+        const start = bitcodeRealKind(from, wide)
+        const count = bitcodeRealKind(to, wide) - start
+        var word = bits
+        if start != 0 && count != 1 {
+            const least = irMaterialize(&c.b, irValue { literal = start })
+            word = bitcodeCompute(&c.b, .Subtract, wide, false, bits, least)
+        }
+        const other = irMaterialize(&c.b, irValue { literal = if count == 1 { start } else { count } })
+        const truth = c.b.define(irInstruction {
+            operation = .Set
+            wide = wide
+            condition = if count == 1 { 0x84 } else { 0x82 }
+            left = word.register
+            right = other.register
+        })
+        found = if found.register == 0 { truth } else {
+            bitcodeCompute(&c.b, .Or, false, false, found, truth)
+        }
+        from = to
+    }
+    found
+}
+
+/// Test what kind of float a value is. The mask names them: the two kinds of what is no number,
+/// then from the least to the greatest, with the negative ones first.
+fn bitcodeRealClass(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    name String
+) bitcodeView {
+    const first = bitcodeArgument(&c, step, 0)
+    const second = bitcodeArgument(&c, step, 1)
+    const type = module.values.at(first).type
+    const size = bitcodeClassOf(&module.types, type).size
+    const mask = match bitcodeNumberIn(bitcodeSee(&c, &module, second)) { Some(number): number None: 1024 }
+    c.spend(second)
+    if (size != 4 && size != 8) || mask > 1023 {
+        c.fail(&module, name)
+        return bitcodeLiteral(0)
+    }
+    const wide = size == 8
+    const above = (mask >> 6 & 15) | ((mask & 3) << 4)
+    const below = (mask >> 5 & 1) | (mask >> 3 & 2) | (mask >> 1 & 4) | ((mask & 4) << 1) |
+        ((mask & 3) << 4)
+    const real = bitcodeRealRegister(&c, &module, first)
+    const bits = c.b.define(irInstruction { operation = .Copy left = real.register })
+    const sign = irMaterialize(&c.b, irValue { literal = bitcodeRealKind(6, wide) })
+    var found = irValue {}
+    if above == below {
+        const all = irMaterialize(&c.b, irValue { literal = bitcodeRealKind(6, wide) - 1 })
+        const plain = bitcodeCompute(&c.b, .And, wide, false, bits, all)
+        found = bitcodeInKinds(&c, plain, above, wide, found)
+    } else {
+        found = bitcodeInKinds(&c, bits, above, wide, found)
+        const turned = bitcodeCompute(&c.b, .Xor, wide, false, bits, sign)
+        found = bitcodeInKinds(&c, turned, below, wide, found)
+    }
+    if found.register == 0 { bitcodeLiteral(0) } else { bitcodeAsWord(found, 1) }
+}
+
+/// Compare two numbers: one if the first is greater, minus one if it is less, and zero.
+fn bitcodeOrder(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    signed bool
+) bitcodeView {
+    const upper u64 = if signed { 2 } else { 1 }
+    const first = bitcodeArgument(&c, step, 0)
+    const second = bitcodeArgument(&c, step, 1)
+    const wide = bitcodeBitsOf(&module, first) > 32
+    const left = bitcodeRegister(&c, &module, first, upper)
+    const right = bitcodeRegister(&c, &module, second, upper)
+    var test = irInstruction {
+        operation = .Set
+        wide = wide
+        condition = if signed { 0x8f } else { 0x87 }
+        left = left.register
+        right = right.register
+    }
+    const above = c.b.define(test)
+    test.condition = if signed { 0x8c } else { 0x82 }
+    const below = c.b.define(test)
+    const answer = bitcodeCompute(&c.b, .Subtract, false, false, above, below)
+    const type = module.values.at(step.value - 1).type
+    if bitcodeClassOf(&module.types, type).bits <= 32 { return bitcodeAsWord(answer, 2) }
+    bitcodeAsWord(c.b.define(irInstruction {
+        operation = .Extend
+        signed = true
+        width = 4
+        left = answer.register
+    }), 2)
 }
