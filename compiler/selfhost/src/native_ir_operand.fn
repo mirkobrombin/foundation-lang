@@ -218,53 +218,6 @@ fn irWriterFor(
     .Some(from)
 }
 
-/// The bits of a register that an instruction looks at as its operand on the right, or on the
-/// left if it is a shift or a mask, or zero if that is not known.
-fn irBitsRead(item irInstruction) u64 {
-    if item.real || !item.wide || item.trap != 0 return 0
-    match item.operation {
-        Store: if item.width < 8 { irLowBytes(18446744073709551615, item.width) } else { 0 }
-        ShiftLeft: if item.right == 0 && item.literal != 0 && item.literal < 64 {
-            18446744073709551615 >> item.literal
-        } else { 0 }
-        And: if item.right == 0 { item.literal } else { 0 }
-        _: 0
-    }
-}
-
-/// Leave out a mask that only takes bits which the reader does not look at.
-fn irDropMasks(&unit irUnit) void {
-    var readers = irCountReaders(&unit)
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        var at = block.start
-        while at < block.end {
-            var item = irReadInstruction(&unit, at)
-            at += 1
-            const bits = irBitsRead(item)
-            if bits == 0 continue
-            const stores = match item.operation { Store: true _: false }
-            const register = if stores { item.right } else { item.left }
-            // An address that reads the same register keeps the mask.
-            if stores && (register == item.left || register == item.index) continue
-            const from = irWriterFor(&unit, &readers, block, at - 1, register) else { continue }
-            const mask = irReadInstruction(&unit, from)
-            const kept = match mask.operation {
-                And: if mask.right == 0 && mask.wide { mask.literal } else { 0 }
-                Extend: if mask.signed { 0 } else { irLowBytes(18446744073709551615, mask.width) }
-                _: 0
-            }
-            if mask.left == 0 || (kept & bits) != bits continue
-            if stores { item.right = mask.left } else { item.left = mask.left }
-            unit.instructions.set(at - 1, item)
-            unit.instructions.set(from, irInstruction { operation = .Empty })
-        }
-    }
-}
-
 /// Read the sixteen bytes of a group where their address says, without a register for it.
 fn irFoldGroups(&unit irUnit) void {
     var readers = newWordTable()

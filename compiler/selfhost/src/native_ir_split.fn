@@ -36,84 +36,8 @@ struct irRenames {
     }
 }
 
-fn irCollectSplit(
-    &unit irUnit,
-    &allocation irAllocation,
-    &renames irRenames,
-    register u64,
-    loop u64
-) void {
-    if register == 0 || allocation.homes.at(register) != 0 return
-    if renames.find(register, loop) != 0 return
-    discard irAddSplit(&unit, &renames, register, loop, false)
-}
-
-/// Give a register another one of its kind inside a loop.
-fn irAddSplit(
-    &unit irUnit,
-    &renames irRenames,
-    register u64,
-    loop u64,
-    aside bool
-) u64 {
-    unit.registers += 1
-    const split = unit.registers
-    if unit.isReal(register) { unit.markReal(split) }
-    if unit.isPack(register) { unit.markPack(split) }
-    if unit.isWide(register) { unit.markWide(split) }
-    if unit.isVector(register) { unit.markVector(split) }
-    const next = renames.heads.at(register)
-    const id = renames.entries.add(irRename {
-        loop = loop
-        original = register
-        split = split
-        next = next
-        changed = aside
-        aside = aside
-    })
-    renames.heads.set(register, id + 1)
-    split
-}
-
 /// A unit with more registers than this is allocated once.
 fn irSplitLimit() u64 { 1200 }
-
-/// Whether an allocation of the whole function can lead to splits.
-fn irSplits(&unit irUnit) bool { unit.loops.len() != 0 && unit.registers <= irSplitLimit() }
-
-/// Give every frame value used by an innermost loop its own register there.
-/// The copies at the edges vanish when the value does not cross them, and a
-/// value that the loop only reads is not copied back.
-fn irSplitLoops(&unit irUnit, &allocation irAllocation) bool {
-    var renames = irRenames { heads = zeroWords(unit.registers + 1) }
-    var operands = newWordTable()
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        i += 1
-        const block = irReadBlock(&unit, id)
-        if block.loop == 0 || block.cold continue
-        var at = block.start
-        while at < block.end {
-            irOperandsAt(&unit, at, &operands)
-            var k u64 = 0
-            while k < operands.len() {
-                const register = operands.at(k)
-                irCollectSplit(&unit, &allocation, &renames, register, block.loop)
-                k += 1
-            }
-            const target = unit.instructions.target(at)
-            irCollectSplit(&unit, &allocation, &renames, target, block.loop)
-            at += 1
-        }
-    }
-    if renames.entries.len() == 0 return false
-    irMarkChanges(&unit, &renames)
-    irMakeRoom(&unit, &allocation, &renames)
-    irClearLoops(&unit, &allocation, &renames)
-    irApplySplits(&unit, &renames)
-    true
-}
 
 /// Whether a value lives at a position of the code.
 fn irLivesAt(&allocation irAllocation, register u64, position u64) bool {
@@ -126,456 +50,8 @@ fn irLivesAt(&allocation irAllocation, register u64, position u64) bool {
     false
 }
 
-/// What every value of a loop costs while it lives in the frame, by its rename.
-fn irWeighRenames(&unit irUnit, &renames irRenames) wordTable {
-    var costs = zeroWords(renames.entries.len() + 1)
-    var operands = newWordTable()
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        if block.loop == 0 || block.cold continue
-        var at = block.start
-        while at < block.end {
-            const item = irReadInstruction(&unit, at)
-            at += 1
-            irOperands(&unit, item, &operands)
-            var k u64 = 0
-            while k < operands.len() {
-                const entry = renames.entry(operands.at(k), block.loop)
-                costs.set(entry, costs.at(entry) + block.weight)
-                k += 1
-            }
-            const entry = renames.entry(item.target, block.loop)
-            const copies u64 = if unit.isReal(item.target) { 2 } else { 1 }
-            costs.set(entry, costs.at(entry) + block.weight * copies)
-        }
-    }
-    costs
-}
-
-/// Whether a loop or one inside it uses a value that the first allocation left in the
-/// frame.
-fn irNeededInside(&unit irUnit, &renames irRenames, original u64, loop u64) bool {
-    var at = renames.heads.at(original)
-    while at != 0 {
-        const entry = renames.entries.take(at - 1) else { panic("register rename is missing") }
-        renames.entries.restore(at - 1, entry)
-        if !entry.aside && irInsideLoop(&unit, entry.loop, loop) return true
-        at = entry.next
-    }
-    false
-}
-
-/// A value of a loop that lives through an inner one, which does not use it, can wait
-/// in the frame there. It leaves its register to the values of the inner loop.
-fn irMakeRoom(&unit irUnit, &allocation irAllocation, &renames irRenames) void {
-    var costs = irWeighRenames(&unit, &renames)
-    const count = renames.entries.len()
-    var loop u64 = 1
-    while loop <= unit.loops.len() {
-        const inner = loop
-        const edges = irLoopAt(&unit, inner)
-        loop += 1
-        if edges.parent == 0 || edges.after >= unit.blocks.len() continue
-        const head = unit.heads.at(inner - 1)
-        const start = irReadBlock(&unit, head).start * 2
-        const around = irReadBlock(&unit, edges.before).weight + irReadBlock(&unit, edges.after).weight
-        var i u64 = 0
-        while i < count {
-            const found = renames.entries.take(i) else { panic("register rename is missing") }
-            renames.entries.restore(i, found)
-            i += 1
-            if found.loop != edges.parent || !found.changed ||
-                irNeededInside(&unit, &renames, found.original, inner) ||
-                !irLivesAt(&allocation, found.original, start) continue
-            const copies u64 = if unit.isReal(found.original) { 2 } else { 1 }
-            if costs.at(i) <= around * copies continue
-            const split = irAddSplit(&unit, &renames, found.original, inner, true)
-            discard unit.asides.add(split)
-        }
-    }
-}
-
-/// Mark the registers that the common blocks of a loop use.
-fn irUsedInside(&unit irUnit, loop u64) wordTable {
-    var used = zeroWords(unit.registers + 1)
-    var operands = newWordTable()
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        if block.loop == 0 || block.cold || !irInsideLoop(&unit, block.loop, loop) continue
-        var at = block.start
-        while at < block.end {
-            irOperandsAt(&unit, at, &operands)
-            var k u64 = 0
-            while k < operands.len() {
-                used.set(operands.at(k), 1)
-                k += 1
-            }
-            used.set(unit.instructions.target(at), 1)
-            at += 1
-        }
-    }
-    used
-}
-
-/// How many values of a loop stayed in the frame although they cost more there than a copy in
-/// front of the loop and one behind it.
-fn irWaiting(&renames irRenames, &costs wordTable, loop u64, around u64) u64 {
-    var count u64 = 0
-    var i u64 = 0
-    while i + 1 < costs.len() {
-        const found = renames.entries.take(i) else { panic("register rename is missing") }
-        renames.entries.restore(i, found)
-        i += 1
-        if found.loop == loop && !found.aside && costs.at(i) > around { count += 1 }
-    }
-    count
-}
-
-/// Values that have a register but only live through a loop wait in the frame there when the loop
-/// has values of its own without one.
-fn irClearLoops(&unit irUnit, &allocation irAllocation, &renames irRenames) void {
-    var costs = irWeighRenames(&unit, &renames)
-    var loop u64 = 1
-    while loop <= unit.loops.len() {
-        const inner = loop
-        const edges = irLoopAt(&unit, inner)
-        loop += 1
-        if edges.after >= unit.blocks.len() || edges.before >= unit.blocks.len() continue
-        const around = irReadBlock(&unit, edges.before).weight + irReadBlock(&unit, edges.after).weight
-        var waiting = irWaiting(&renames, &costs, inner, around)
-        if waiting == 0 continue
-        var used = irUsedInside(&unit, inner)
-        const head = unit.heads.at(inner - 1)
-        const start = irReadBlock(&unit, head).start * 2
-        var register u64 = 1
-        while waiting != 0 && register < allocation.homes.len() {
-            const value = register
-            register += 1
-            const home = allocation.homes.at(value)
-            if home == 0 || home > irNowhere(unit.arm) || used.at(value) != 0 ||
-                renames.entry(value, inner) != 0 ||
-                !irLivesAt(&allocation, value, start) continue
-            const split = irAddSplit(&unit, &renames, value, inner, true)
-            discard unit.asides.add(split)
-            waiting -= 1
-        }
-    }
-}
-
 fn irLoopAt(&unit irUnit, loop u64) irLoopEdges {
     unit.loops.at(loop - 1)
-}
-
-/// A definition changes the value of its loop and of every loop around it.
-fn irMarkChanged(&unit irUnit, &renames irRenames, register u64, loop u64) void {
-    if register == 0 || register >= renames.heads.len() return
-    var around = loop
-    while around != 0 {
-        var at = renames.heads.at(register)
-        while at != 0 {
-            const found = renames.entries.take(at - 1) else { panic("register rename is missing") }
-            var entry = found
-            if entry.loop == around { entry.changed = true }
-            renames.entries.restore(at - 1, entry)
-            at = entry.next
-        }
-        around = irLoopAt(&unit, around).parent
-    }
-}
-
-fn irMarkChanges(&unit irUnit, &renames irRenames) void {
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        i += 1
-        const block = irReadBlock(&unit, id)
-        if block.loop == 0 continue
-        var at = block.start
-        while at < block.end {
-            const target = irReadInstruction(&unit, at).target
-            irMarkChanged(&unit, &renames, target, block.loop)
-            at += 1
-        }
-    }
-}
-
-fn irRenameAt(&unit irUnit, &renames irRenames, register u64, loop u64) u64 {
-    // A nested loop keeps its own split and otherwise uses the one around it.
-    var at = loop
-    while at != 0 {
-        const split = renames.find(register, at)
-        if split != 0 return split
-        at = irLoopAt(&unit, at).parent
-    }
-    register
-}
-
-fn irEdgeCopies(
-    &unit irUnit,
-    &renames irRenames,
-    &output irInstructions,
-    id u64,
-    entering bool
-) void {
-    var i u64 = 0
-    while i < renames.entries.len() {
-        const entry = renames.entries.take(i) else { panic("register rename is missing") }
-        renames.entries.restore(i, entry)
-        i += 1
-        const loop = irLoopAt(&unit, entry.loop)
-        if entry.aside || (if entering { loop.before } else { loop.after }) != id continue
-        if !entering && !entry.changed continue
-        irEdgeCopy(&unit, &renames, &output, entry, entering)
-    }
-}
-
-fn irEdgeCopy(
-    &unit irUnit,
-    &renames irRenames,
-    &output irInstructions,
-    entry irRename,
-    entering bool
-) void {
-    const parent = irLoopAt(&unit, entry.loop).parent
-    const outside = irRenameAt(&unit, &renames, entry.original, parent)
-    if entering {
-        discard unit.splits.add(entry.split)
-        discard unit.splits.add(outside)
-    }
-    discard output.add(irInstruction {
-        operation = .Copy
-        target = if entering { entry.split } else { outside }
-        left = if entering { outside } else { entry.split }
-    })
-}
-
-/// A value that only makes room leaves its register behind its last use in front of the
-/// loop and comes back for the first one after it. The result has two words for each
-/// such copy in a block: the instruction that it goes in front of, and its rename.
-fn irPlaceAsides(&unit irUnit, &renames irRenames, id u64, block irBlock) wordTable {
-    var places = newWordTable()
-    if !irHoldsAsides(&unit, &renames, id) return $places
-    var first = zeroWords(unit.registers + 1)
-    var behind = zeroWords(unit.registers + 1)
-    var operands = newWordTable()
-    var at = block.start
-    while at < block.end {
-        const item = irReadInstruction(&unit, at)
-        at += 1
-        irOperands(&unit, item, &operands)
-        discard operands.add(item.target)
-        var k u64 = 0
-        while k < operands.len() {
-            const register = operands.at(k)
-            if first.at(register) == 0 { first.set(register, at) }
-            behind.set(register, at)
-            k += 1
-        }
-    }
-    const last = block.end - 1
-    var i u64 = 0
-    while i < renames.entries.len() {
-        const entry = renames.entries.take(i) else { panic("register rename is missing") }
-        renames.entries.restore(i, entry)
-        i += 1
-        if !entry.aside || irLoopAt(&unit, entry.loop).after != id continue
-        const use = first.at(entry.original)
-        const place = if use == 0 { last } else { use - 1 }
-        discard places.add(place)
-        discard places.add(i * 2)
-        // It has to be back before it can leave for the next loop.
-        if behind.at(entry.original) < place { behind.set(entry.original, place) }
-    }
-    i = 0
-    while i < renames.entries.len() {
-        const entry = renames.entries.take(i) else { panic("register rename is missing") }
-        renames.entries.restore(i, entry)
-        i += 1
-        if !entry.aside || irLoopAt(&unit, entry.loop).before != id continue
-        const use = behind.at(entry.original)
-        const early = if use == 0 { block.start } else { use }
-        discard places.add(if early > last { last } else { early })
-        discard places.add(i * 2 + 1)
-    }
-    $places
-}
-
-fn irHoldsAsides(&unit irUnit, &renames irRenames, id u64) bool {
-    var i u64 = 0
-    while i < renames.entries.len() {
-        const entry = renames.entries.take(i) else { panic("register rename is missing") }
-        renames.entries.restore(i, entry)
-        i += 1
-        const loop = irLoopAt(&unit, entry.loop)
-        if entry.aside && (loop.before == id || loop.after == id) return true
-    }
-    false
-}
-
-/// The copies that go in front of an instruction. Values that come back are first.
-fn irAsideCopies(
-    &unit irUnit,
-    &renames irRenames,
-    &output irInstructions,
-    &places wordTable,
-    at u64
-) void {
-    var i u64 = 0
-    while i < places.len() {
-        const found = places.at(i + 1)
-        if places.at(i) == at {
-            const from = found / 2 - 1
-            const entry = renames.entries.take(from) else { panic("register rename is missing") }
-            renames.entries.restore(from, entry)
-            irEdgeCopy(&unit, &renames, &output, entry, found % 2 == 1)
-        }
-        i += 2
-    }
-}
-
-/// Whether an edge out of a loop needs copies of its own. A return from an inlined
-/// body leaves its loops without passing through the block after them.
-fn irLeavesAside(&unit irUnit, &renames irRenames, from u64, id u64) bool {
-    var unused = irInstructions {}
-    irLeavingCopies(&unit, &renames, &unused, from, id)
-    unused.len() != 0
-}
-
-fn irLeavingCopies(
-    &unit irUnit,
-    &renames irRenames,
-    &output irInstructions,
-    from u64,
-    id u64
-) void {
-    const goal = irReadBlock(&unit, id).loop
-    var at = from
-    while at != 0 && !irInsideLoop(&unit, goal, at) {
-        const loop = irLoopAt(&unit, at)
-        var i u64 = 0
-        while loop.after != id && i < renames.entries.len() {
-            const entry = renames.entries.take(i) else { panic("register rename is missing") }
-            renames.entries.restore(i, entry)
-            i += 1
-            if entry.loop != at || !entry.changed continue
-            const outside = irRenameAt(&unit, &renames, entry.original, loop.parent)
-            discard output.add(irInstruction {
-                operation = .Copy
-                target = outside
-                left = entry.split
-            })
-        }
-        at = loop.parent
-    }
-}
-
-/// The block that holds the copies of an edge, or its target without any.
-fn irLeavingBlock(
-    &unit irUnit,
-    &renames irRenames,
-    &aside wordTable,
-    from u64,
-    id u64
-) u64 {
-    if !irLeavesAside(&unit, &renames, from, id) return id
-    var block = irReadBlock(&unit, id)
-    block.kept = false
-    const added = unit.blocks.add(block)
-    discard aside.add(added)
-    discard aside.add(id)
-    added
-}
-
-/// Marks the blocks where a renamed register is copied.
-fn irEdgeBlocks(&unit irUnit, &renames irRenames) wordTable {
-    var edges = zeroWords(unit.blocks.len())
-    var i u64 = 0
-    while i < renames.entries.len() {
-        const entry = renames.entries.take(i) else { panic("register rename is missing") }
-        renames.entries.restore(i, entry)
-        i += 1
-        const loop = irLoopAt(&unit, entry.loop)
-        if loop.before < edges.len() { edges.set(loop.before, 1) }
-        if loop.after < edges.len() { edges.set(loop.after, 1) }
-    }
-    edges
-}
-
-fn irApplySplits(&unit irUnit, &renames irRenames) void {
-    var output = irInstructions {}
-    var edges = irEdgeBlocks(&unit, &renames)
-    var order = newWordTable()
-    var aside = newWordTable()
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        discard order.add(id)
-        i += 1
-        var block = irReadBlock(&unit, id)
-        const start = output.len()
-        const loop = block.loop
-        const edge = edges.at(id) != 0
-        if edge { irEdgeCopies(&unit, &renames, &output, id, false) }
-        var places = if edge { irPlaceAsides(&unit, &renames, id, block) } else { newWordTable() }
-        var at = block.start
-        while at < block.end {
-            var instruction = irReadInstruction(&unit, at)
-            irAsideCopies(&unit, &renames, &output, &places, at)
-            at += 1
-            if edge && at == block.end { irEdgeCopies(&unit, &renames, &output, id, true) }
-            instruction.target = irRenameAt(&unit, &renames, instruction.target, loop)
-            instruction.left = irRenameAt(&unit, &renames, instruction.left, loop)
-            instruction.right = irRenameAt(&unit, &renames, instruction.right, loop)
-            instruction.index = irRenameAt(&unit, &renames, instruction.index, loop)
-            if match instruction.operation { Call: true _: false } {
-                const call = irReadCall(&unit, instruction.call)
-                var k u64 = 0
-                while k < irCallWords(call) {
-                    const slot = call.first + k
-                    var value = irReadArgument(&unit, slot)
-                    value.register = irRenameAt(&unit, &renames, value.register, loop)
-                    unit.arguments.set(slot, value)
-                    k += 1
-                }
-            }
-            match instruction.operation {
-                Jump: irLeavingCopies(&unit, &renames, &output, loop, instruction.taken)
-                Branch: {
-                    instruction.taken = irLeavingBlock(
-                        &unit, &renames, &aside, loop, instruction.taken)
-                    instruction.other = irLeavingBlock(
-                        &unit, &renames, &aside, loop, instruction.other)
-                }
-                _: {}
-            }
-            discard output.add(instruction)
-        }
-        block.start = start
-        block.end = output.len()
-        unit.blocks.set(id, block)
-        var k u64 = 0
-        while k < aside.len() {
-            const added = aside.at(k)
-            const target = aside.at(k + 1)
-            var between = irReadBlock(&unit, added)
-            between.start = output.len()
-            irLeavingCopies(&unit, &renames, &output, loop, target)
-            discard output.add(irInstruction { operation = .Jump taken = target })
-            between.end = output.len()
-            unit.blocks.set(added, between)
-            discard order.add(added)
-            k += 2
-        }
-        aside.clear()
-    }
-    unit.order = order
-    unit.instructions = output
 }
 
 fn irClean(&unit irUnit) void {
@@ -843,7 +319,6 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     }
     if irJoinEnds(&unit) { irArrange(&unit, true) }
     if irUnrollLoops(&unit) { irForwardCopies(&unit) }
-    irCheckEarly(&unit)
     if irDropChecks(&unit) {
         irMoveHeads(&unit)
         irArrange(&unit, true)
@@ -861,8 +336,6 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if !unit.arm { discard irDropNeedless(&unit) }
     irKnowCopies(&unit, &known)
     irJoinCopies(&unit, &known)
-    irForwardCopies(&unit)
-    irDropMasks(&unit)
     irClean(&unit)
     // The copies hid some tests from the blocks that know the answer.
     if irSkipTests(&unit) {
@@ -872,22 +345,6 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         discard irShareValues(&unit)
         irKnowCopies(&unit, &known)
         irJoinCopies(&unit, &known)
-        irClean(&unit)
-    }
-    if irDropShiftChecks(&unit) { irClean(&unit) }
-    if irDropBorrows(&unit) {
-        irArrange(&unit, true)
-        irClean(&unit)
-    }
-    if irJoinSums(&unit) {
-        irArrange(&unit, true)
-        irClean(&unit)
-        irForwardCopies(&unit)
-        irClean(&unit)
-    }
-    if irOrderSums(&unit) {
-        irArrange(&unit, true)
-        irForwardCopies(&unit)
         irClean(&unit)
     }
     if irFoldSets(&unit) { irClean(&unit) }
@@ -913,7 +370,6 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irForwardCopies(&unit)
         irClean(&unit)
     }
-    if irStartRows(&unit) { irClean(&unit) }
     if irPairRounds(&unit) {
         irArrange(&unit, true)
         irClean(&unit)
@@ -927,36 +383,11 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if irJoinTurns(&unit) { irClean(&unit) }
     // ARM64 compares registers only.
     if !unit.arm { irFoldCompares(&unit) }
-    if irSplits(&unit) {
-        if irOwnExits(&unit) { irArrange(&unit, true) }
-        const loops = unit.loops.len()
-        irFindDepartures(&unit)
-        var trial = irAllocate(&unit)
-        if irSplitLoops(&unit, &trial) { irClean(&unit) }
-        irReturnDepartures(&unit, loops)
-    }
     if !unit.arm { irHoistLiterals(&unit) }
     irArrange(&unit, false)
     if irCopyTails(&unit) { irArrange(&unit, false) }
     if irShareValues(&unit) { irArrange(&unit, false) }
     irClean(&unit)
-    const kept = irKeepPlaces(&unit, false) || lifted
-    if kept {
-        irReadCopies(&unit)
-        if irPartValues(&unit) {
-            irKnowCopies(&unit, &known)
-            irJoinCopies(&unit, &known)
-            irClean(&unit)
-        }
-    }
-    if irDropStores(&unit, kept) {
-        irClean(&unit)
-        if kept {
-            irKnowCopies(&unit, &known)
-            irJoinCopies(&unit, &known)
-            irClean(&unit)
-        }
-    }
     if irJoinBytes(&unit) { irClean(&unit) }
     if irDropUpper(&unit) {
         // The lower halves of a sum come without the upper one on x86-64.
@@ -981,7 +412,6 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if irFoldReturns(&unit) { irClean(&unit) }
     irDelayFrame(&unit)
     if irPeekCalls(&unit) { irArrange(&unit, false) }
-    if irPartEarly(&unit) { irArrange(&unit, false) }
     if !unit.arm { irFoldSums(&unit) }
     irFoldAnswers(&unit)
     // Nothing else looks at what the checks read from here on.

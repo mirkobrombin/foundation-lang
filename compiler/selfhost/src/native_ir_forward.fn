@@ -44,20 +44,6 @@ fn irSourceOf(&copies irCopies, register u64) u64 {
     source
 }
 
-/// The first register that holds the same as this one, also behind the copies that a debugger
-/// shows.
-fn irOriginOf(&copies irCopies, register u64) u64 {
-    var at = register
-    var steps u64 = 0
-    while at != 0 && steps < 8 {
-        const source = copies.sources.at(at)
-        if source == 0 || copies.changes.at(source) != copies.made.at(at) return at
-        at = source
-        steps += 1
-    }
-    at
-}
-
 fn irChanged(&copies irCopies, register u64) void {
     if register == 0 return
     copies.sources.set(register, 0)
@@ -219,64 +205,6 @@ fn irForwardCopies(&unit irUnit) void {
         }
         irForgetCopies(&copies, &touched)
     }
-}
-
-/// Read a copy that stays in place of its source, where the source gets other values later on. The
-/// source can then end at the copy, and both can have one register.
-fn irReadCopies(&unit irUnit) void {
-    var readers = irCountReaders(&unit)
-    var definitions = irCountDefinitions(&unit)
-    var copies = irNewCopies(&unit)
-    var touched = newWordTable()
-    var ways = irOnlyWays(&unit)
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        var before = irBlocksBefore(&unit, &ways, id)
-        var k = before.len()
-        while k > 0 {
-            k -= 1
-            const earlier = irReadBlock(&unit, before.at(k))
-            var step = earlier.start
-            while step < earlier.end {
-                const done = irReadInstruction(&unit, step)
-                irNoteTwin(&unit, &copies, &touched, &readers, &definitions, done)
-                step += 1
-            }
-        }
-        var at = block.start
-        while at < block.end {
-            const instruction = irReadSources(&unit, &copies, at)
-            irNoteTwin(&unit, &copies, &touched, &readers, &definitions, instruction)
-            at += 1
-        }
-        irForgetCopies(&copies, &touched)
-    }
-}
-
-/// Follow what an instruction writes, and remember the copy that stands for its source.
-fn irNoteTwin(
-    &unit irUnit,
-    &copies irCopies,
-    &touched wordTable,
-    &readers wordTable,
-    &definitions wordTable,
-    instruction irInstruction
-) void {
-    const target = instruction.target
-    irChanged(&copies, target)
-    const source = instruction.left
-    if !match instruction.operation { Copy: true _: false } || source == 0 ||
-        source == target || !instruction.wide || readers.at(target) == 0 ||
-        definitions.at(target) != 1 || definitions.at(source) < 2 ||
-        copies.fixed.at(source) != 0 || copies.fixed.at(target) != 0 ||
-        unit.isReal(source) != unit.isReal(target) return
-    copies.sources.set(source, target)
-    const version = copies.changes.at(target)
-    copies.made.set(source, version)
-    discard touched.add(source)
 }
 
 /// Drop every copy that holds the same as its source all its life: each of the

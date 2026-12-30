@@ -11,6 +11,8 @@ struct irLoopUse {
     starts wordTable
     ends wordTable
     count u64 = 0
+    // The words that live through the loop without a mention in it.
+    passing u64 = 0
     calls bool = false
 }
 
@@ -256,8 +258,60 @@ fn irHoistLoop(
 }
 
 /// So many words more than there are registers may move if each of them stands for several
-/// instructions. One that reads the word from the frame costs less than those.
+/// instructions. One that reads the word from the frame costs less than those. A word that takes a
+/// single instruction needs a register that no word around the loop holds, or both would wait in
+/// the frame. In a loop that does not count its rounds it needs one that the caller does not want
+/// back: such a loop often stops in its first round.
 fn irMostSpared() u64 { 6 }
+
+/// Whether a loop goes round until a number that it steps along gets somewhere.
+fn irCountsRounds(&unit irUnit, loop u64) bool {
+    const head = unit.heads.at(loop - 1)
+    var steps = flagTable { words = zeroWords(unit.registers + 1) }
+    var tests = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            match item.operation {
+                Add: { if item.right == 0 { steps.set(item.target, true) } }
+                Subtract: { if item.right == 0 { steps.set(item.target, true) } }
+                Branch: {
+                    if item.taken == head || item.other == head {
+                        discard tests.add(item.left)
+                        discard tests.add(item.right)
+                    }
+                }
+                _: {}
+            }
+        }
+    }
+    i = 0
+    while i < tests.len() {
+        const register = tests.at(i)
+        if register != 0 && steps.at(register) return true
+        i += 1
+    }
+    false
+}
+
+/// How many of the registers a function can change without keeping what the caller had there.
+fn irScratch(&unit irUnit, room u64) u64 {
+    var count u64 = 0
+    var rank u64 = 0
+    while rank < room {
+        const physical = irCandidate(unit.arm, unit.windows, rank)
+        if !irPreserved(unit.arm, unit.windows, physical) { count += 1 }
+        rank += 1
+    }
+    count
+}
 
 /// Choose what moves in front of a loop: one for every instruction that does. A value that only
 /// others in front of the loop read needs no register in it.
@@ -301,14 +355,18 @@ fn irChooseMoved(
             }
         }
     }
+    const alone = if irCountsRounds(&unit, loop) { room } else { irScratch(&unit, room) }
     var floats u64 = 0
     i = 0
     while i < steady.len() {
         const item = irReadInstruction(&unit, steady.at(i))
         const target = item.target
-        work.set(target, 1 + work.at(item.left) + work.at(item.right) + work.at(item.index))
+        // The address of a place in the frame becomes a part of what reads it.
+        const step u64 = match item.operation { Address: 0 _: 1 }
+        work.set(target, step + work.at(item.left) + work.at(item.right) + work.at(item.index))
         const fits = if item.real { floats < irMostSteadyFloats() } else {
-            use.count < room || work.at(target) > 1 && use.count < room + irMostSpared()
+            use.count + use.passing < alone ||
+                work.at(target) > 1 && use.count < room + irMostSpared()
         }
         // A check has to stay in front of all that comes behind it.
         if item.trap != 0 || readers.at(target) != 0 && fits {
@@ -427,14 +485,20 @@ fn irLoopPressure(&unit irUnit, &pressure irPressure, &use irLoopUse, loop u64) 
         if block.cold || !irInsideLoop(&unit, block.loop, loop) continue
         var count = pressure.moved.at(id)
         irListLive(&pressure.live, id, false, &registers)
+        var passing u64 = 0
         var k u64 = 0
         while k < registers.len() {
             const register = registers.at(k)
             k += 1
-            if unit.isReal(register) || use.homes.at(register) == 0 continue
+            if unit.isReal(register) continue
+            if use.homes.at(register) == 0 {
+                passing += 1
+                continue
+            }
             held.set(register, id + 1)
             count += 1
         }
+        if passing > use.passing { use.passing = passing }
         if count > most { most = count }
         var at = block.end
         while at > block.start {
@@ -588,74 +652,6 @@ fn irMostReadLiteral(&unit irUnit, &places wordTable) u64 {
         }
     }
     best
-}
-
-/// Whether a loop only lowers a register, by steps that stop at zero, or leaves it alone.
-fn irOnlyLowers(&unit irUnit, loop u64, register u64) bool {
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
-        var at = block.start
-        while at < block.end {
-            if unit.instructions.target(at) == register {
-                const item = irReadInstruction(&unit, at)
-                const lowers = match item.operation { Subtract: true _: false }
-                if !lowers || item.left != register || item.right != 0 || irKeptWithin(item) != 0x82 ||
-                    !item.wide return false
-            }
-            at += 1
-        }
-    }
-    true
-}
-
-/// Test an index before a loop that only lowers it, where the first round would test it first.
-/// This proves the tests of all rounds.
-fn irCheckEarly(&unit irUnit) void {
-    var loop = unit.loops.len()
-    while loop > 0 {
-        irCheckLoop(&unit, loop)
-        loop -= 1
-    }
-}
-
-fn irCheckLoop(&unit irUnit, loop u64) void {
-    const before = irLoopAt(&unit, loop).before
-    const head = unit.heads.at(loop - 1)
-    const entry = irReadBlock(&unit, before)
-    const first = irReadBlock(&unit, head)
-    if entry.cold || first.cold || entry.end == entry.start return
-    const last = irReadInstruction(&unit, entry.end - 1)
-    if !match last.operation { Jump: true _: false } || last.taken != head return
-    var moved = irInstructions {}
-    var written = newWordTable()
-    var at = first.start
-    while at < first.end {
-        const item = irReadInstruction(&unit, at)
-        at += 1
-        const limits = match item.operation { Check: true _: false } && item.trap == 0x83 &&
-            item.wide && !item.memory && !item.real && item.right == 0
-        if limits {
-            var k u64 = 0
-            while k < written.len() && written.at(k) != item.left { k += 1 }
-            if k < written.len() break
-            // The first round passes such a check.
-            const start = match irLiteralBefore(&unit, before, item.left) {
-                Some(value): value
-                None: item.literal
-            }
-            if start < item.literal continue
-            if !irOnlyLowers(&unit, loop, item.left) break
-            discard moved.add(item)
-            continue
-        }
-        if !irKeepsOrder(item) break
-        if item.target != 0 { discard written.add(item.target) }
-    }
-    irAppendMoved(&unit, before, &moved)
 }
 
 /// Whether two instructions do the same with the same operands.
