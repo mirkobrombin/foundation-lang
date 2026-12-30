@@ -1,5 +1,11 @@
 package foundation.compiler
 
+/// A number of 32 bits with copies of its sign above them.
+fn bitcodeSignedLow(value u64) u64 {
+    const low = irLow(value)
+    if low < 0x80000000 { low } else { low | 0xffffffff00000000 }
+}
+
 /// Turns one function of the module into a register unit.
 struct bitcodeCoder {
     b irBuilder
@@ -202,7 +208,7 @@ fn bitcodeSetTest(&c bitcodeCoder, seen bitcodeView) irValue {
 }
 
 /// The register or literal of a word. The bits above a narrow number hold what is asked for:
-/// anything, zeros or copies of the sign.
+/// anything, zeros or copies of the sign. With 3 a number of 32 bits has its sign in all 64.
 fn bitcodeWord(&c bitcodeCoder, &module bitcodeModule, value u64, upper u64) irValue {
     const seen = bitcodeSee(&c, &module, value)
     c.spend(value)
@@ -256,7 +262,17 @@ fn bitcodeWordOf(
     const bits = bitcodeBitsOf(&module, value)
     if word.register == 0 {
         if upper == 2 && bits != 32 { word.literal = bitcodeSpread(word.literal, bits) }
+        if upper == 3 { word.literal = bitcodeSignedLow(word.literal) }
         return word
+    }
+    if upper == 3 && known != 3 && bits == 32 {
+        word = c.b.define(irInstruction {
+            operation = .Extend
+            signed = true
+            width = 4
+            left = word.register
+        })
+        c.keep(value, bitcodeAsWord(word, 3))
     }
     if bits != 32 && bits != 64 && upper != 0 && known != upper {
         word = bitcodeExtend(&c, word, bits, upper)
@@ -503,8 +519,30 @@ fn bitcodeSettle(&c bitcodeCoder, &module bitcodeModule, value u64, given bitcod
     c.define(value, seen)
 }
 
-/// Give what still names a variable a copy of it before the variable changes.
-fn bitcodeDetach(&c bitcodeCoder, register u64) void {
+/// What names a variable of 64 bits after it grew by a distance, or nothing if that takes a copy.
+fn bitcodeStepBack(
+    &module bitcodeModule,
+    value u64,
+    seen bitcodeView,
+    register u64,
+    grown u64
+) Option<bitcodeView> {
+    if grown == 0 || seen.frame || bitcodeBitsOf(&module, value) != 64 return .None
+    const plain = match seen.sight { Word: true Place: false _: { return .None } }
+    var place = irMemory { base = irValue { register = register } }
+    if !plain { place = bitcodePlaceOf(seen) }
+    var back = if seen.base == register { grown } else { 0 }
+    if !plain && seen.index == register {
+        back = irDisplace(back, bitcodeProduct(grown, seen.scale))
+    }
+    place.displacement = irDisplace(place.displacement, irOpposite(back))
+    if !irFitsImmediate(place.displacement, true) return .None
+    .Some(bitcodeAsPlace(place))
+}
+
+/// Give what still names a variable a copy of it before the variable changes. If the variable
+/// only grows by a distance, its new value and the distance stand for the old one.
+fn bitcodeDetach(&c bitcodeCoder, &module bitcodeModule, register u64, grown u64) void {
     var kept u64 = 0
     var copy u64 = 0
     var i u64 = 0
@@ -520,6 +558,17 @@ fn bitcodeDetach(&c bitcodeCoder, register u64) void {
             c.borrowed.set(kept + 1, value)
             kept += 2
             continue
+        }
+        const followed = bitcodeStepBack(&module, value, seen, register, grown)
+        match followed {
+            Some(near): {
+                c.define(value, near)
+                c.borrowed.set(kept, from)
+                c.borrowed.set(kept + 1, value)
+                kept += 2
+                continue
+            }
+            None: {}
         }
         if copy == 0 {
             const item = irInstruction { operation = .Copy left = register }

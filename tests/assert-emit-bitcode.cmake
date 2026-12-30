@@ -28,7 +28,7 @@ function(check_program name)
     endif()
 endfunction()
 
-foreach(name values calls numbers jumps sections)
+foreach(name values calls numbers jumps sections widths)
     check_program(${name})
 endforeach()
 

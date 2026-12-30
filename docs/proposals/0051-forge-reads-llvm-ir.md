@@ -84,15 +84,16 @@ No language diagnostic changes. The command reports:
 The reader is part of the self-hosted compiler, in the files that start with `bitcode_`. It builds
 the register units that Forge already takes, so all later steps are shared. Forge gains two kinds
 of calls, one to a symbol of the module and one that stands for a short row of instructions, and
-jumps through a table for a choice between many numbers. Only bitcode uses them so far. The stage0
-compiler, the runtime, the packages and the language server do not change.
+jumps through a table for a choice between many numbers. Only bitcode uses them so far.
+
+The stage0 compiler, the runtime, the packages and the language server do not change.
 
 ## Tests
 
-`compiler.emit.native-bitcode` compiles C programs with Clang to bitcode, and the bitcode with
-Clang and with Forge. Both programs must print the same. The programs cover the conversions,
-calls, records, jumps, threads and sections from the list above. The test also checks the refusals
-and files that end too early.
+`compiler.emit.native-bitcode` compiles C programs with Clang to bitcode, and the bitcode with Clang
+and with Forge. Both programs must print the same. The programs cover the conversions, numbers that
+get wider, calls, records, jumps, threads and sections from the list above. The test also checks the
+refusals and files that end too early.
 
 The tests for native objects cover Foundation programs as before.
 

@@ -11,6 +11,17 @@ struct bitcodeRanges {
     fn last(&self, row u64) u64 { self.rows.at(row * 3 + 1) }
 
     fn block(&self, row u64) u64 { self.rows.at(row * 3 + 2) }
+
+    /// Whether two rows have a number in common.
+    fn repeats(&self) bool {
+        var row u64 = 1
+        while row < self.len() {
+            const next = self.first(row)
+            if self.last(row - 1) >= next return true
+            row += 1
+        }
+        false
+    }
 }
 
 /// Order the cases by their numbers, without signs, and join those that lie side by side.
@@ -59,7 +70,12 @@ fn bitcodeSortCases(&numbers wordTable, &blocks wordTable) bitcodeRanges {
         const block = blocks.at(order.at(i))
         i += 1
         const known = ranges.len()
-        if known != 0 && ranges.last(known - 1) + 1 == number && ranges.block(known - 1) == block {
+        // A jump to the address of a block can name the same block twice.
+        const again = known != 0 && ranges.last(known - 1) == number && ranges.block(known - 1) == block
+        if again continue
+        const follows = known != 0 && ranges.last(known - 1) < number &&
+            ranges.last(known - 1) + 1 == number
+        if follows && ranges.block(known - 1) == block {
             ranges.rows.set(known * 3 - 2, number)
             continue
         }
@@ -109,7 +125,11 @@ fn bitcodeSwitch(
         c.b.jump(other)
         return
     }
-    const ranges = bitcodeSortCases(&numbers, &blocks)
+    var ranges = bitcodeSortCases(&numbers, &blocks)
+    if ranges.repeats() {
+        c.fail(&module, "a choice with different numbers")
+        return
+    }
     const most u64 = if class.bits == 64 { 18446744073709551615 } else { (irBit() << class.bits) - 1 }
     var cases = bitcodeCases {
         word = irValue { register = word.register }

@@ -56,7 +56,15 @@ fn bitcodeCast(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcode
         }
         None: {}
     }
-    if into.bits == from.bits {
+    // The sum below this conversion got its 64 bits already.
+    const whole = signed && match seen.sight { Place: true _: false }
+    const spread = signed && from.bits == 32 && seen.upper == 3 && seen.base != 0 &&
+        match seen.sight { Word: true _: false }
+    if spread {
+        c.spend(step.a)
+        return bitcodeAsWord(irValue { register = seen.base }, 0)
+    }
+    if into.bits == from.bits || whole {
         c.spend(step.a)
         return seen
     }
@@ -289,6 +297,12 @@ fn bitcodeStorePieces(
     }
 }
 
+/// Whether a value is an argument of the function itself.
+fn bitcodeIsArgument(&c bitcodeCoder, &module bitcodeModule, value u64) bool {
+    const global = module.global(c.body.function)
+    value >= c.body.base && value - c.body.base < module.typeOf(global.type).count
+}
+
 fn bitcodeStore(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
     const class = bitcodeClassOf(&module.types, step.type)
     const variable = bitcodeVariable(&c, step.a)
@@ -296,13 +310,39 @@ fn bitcodeStore(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
     if variable != 0 {
         const home = c.at(step.a)
         c.spend(step.a)
-        const word = if real { bitcodeReal(&c, &module, step.b) } else {
+        const seen = bitcodeSee(&c, &module, step.b)
+        const grows = match seen.sight { Place: true _: false } && !seen.frame &&
+            seen.base == variable && seen.index == 0
+        const before = c.b.unit.instructions.len()
+        var word = if real { bitcodeReal(&c, &module, step.b) } else {
             bitcodeWord(&c, &module, step.b, home.upper)
+        }
+        const fresh = c.b.unit.instructions.len() > before && word.register > c.lasting &&
+            c.local(step.b) && !c.body.fact(step.b).crossing
+        // Only the lower half of an argument of 32 bits is defined. Its copy gets zeros above it
+        // where a use wants them.
+        const wants = class.bits == 32 && home.upper == 0 && word.register != 0 &&
+            c.body.fact(step.a).clean && bitcodeIsArgument(&c, &module, step.b)
+        if wants {
+            const whole = irInstruction { operation = .Extend width = 4 left = word.register }
+            word = c.b.define(whole)
         }
         // What reads the old value later gets it before the new one is there.
         const lines = c.borrowed.len()
-        if lines != 0 { bitcodeDetach(&c, variable) }
+        if lines != 0 { bitcodeDetach(&c, &module, variable, if grows { seen.offset } else { 0 }) }
+        // Nothing but this value names a register that was written just now.
+        if fresh && !c.split { word.temporary = true }
         c.b.move(variable, word)
+        // What reads the new value later finds it in the variable.
+        if word.register > c.lasting && c.local(step.b) && c.left(step.b) != 0 &&
+            !c.body.fact(step.b).crossing {
+            c.define(step.b, bitcodeView {
+                sight = if real { .Real } else { .Word }
+                base = variable
+                upper = home.upper
+            })
+            c.borrow(step.b, variable)
+        }
         return
     }
     const careful = step.flags != 0 || step.kind != 0 || c.careful()

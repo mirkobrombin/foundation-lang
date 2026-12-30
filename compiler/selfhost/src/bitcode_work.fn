@@ -66,14 +66,18 @@ fn bitcodeBinary(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitco
     // Two clean numbers give a clean one.
     if kind >= 10 && bits < 32 { upper = 1 }
     const known u64 = if bits < 32 { upper } else { 0 }
+    // Two numbers with their signs in 64 bits give another one where nothing overflows.
+    const grows = bits == 32 && kind < 3 && (step.flags & 2) != 0
+    const first = grows && bitcodeKeepsSign(&c, &module, step.a)
+    const spread = first && bitcodeKeepsSign(&c, &module, step.b)
     var left = bitcodeWord(&c, &module, step.a, upper)
     // A shift only looks at the lowest bits of its count.
     var right = bitcodeWord(&c, &module, step.b, if kind >= 7 && kind <= 9 { 0 } else { upper })
     const swaps = kind == 0 || kind == 2 || kind >= 10
     if swaps && left.register == 0 && right.register != 0 {
-        const first = left
+        const other = left
         left = right
-        right = first
+        right = other
     }
     if left.register == 0 && right.register == 0 {
         match bitcodeFold(kind, bits, left.literal, right.literal) {
@@ -110,9 +114,48 @@ fn bitcodeBinary(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitco
         }
         if kind >= 7 && kind <= 9 { right.literal = number & (if wide { 63 } else { 31 }) }
     }
+    if kind < 2 && bits == 32 && right.register == 0 && left.register != 0 &&
+        (step.flags & 2) != 0 && bitcodeWidensNext(&c, step) {
+        // The sum has no overflow, so the number can get wider before it. The address that
+        // comes next takes the distance.
+        const whole = if spread { irValue { register = left.register } } else {
+            c.b.define(irInstruction {
+                operation = .Extend
+                signed = true
+                width = 4
+                left = left.register
+            })
+        }
+        const number = bitcodeSignedLow(right.literal)
+        return bitcodeAsPlace(irMemory {
+            base = irValue { register = whole.register }
+            displacement = if kind == 0 { number } else { irOpposite(number) }
+        })
+    }
+    if spread && left.register == 0 { left.literal = bitcodeSignedLow(left.literal) }
     left = irMaterialize(&c.b, left)
     const operation irOperation = if kind == 0 { .Add } else { bitcodeOperation(kind) }
+    if spread {
+        if right.register == 0 { right.literal = bitcodeSignedLow(right.literal) }
+        return bitcodeAsWord(bitcodeCompute(&c.b, operation, true, signed, left, right), 3)
+    }
     bitcodeAsWord(bitcodeCompute(&c.b, operation, wide, signed, left, right), known)
+}
+
+/// Whether the register of a number of 32 bits holds it with its sign in all 64.
+fn bitcodeKeepsSign(&c bitcodeCoder, &module bitcodeModule, value u64) bool {
+    const seen = bitcodeSee(&c, &module, value)
+    if !match seen.sight { Word: true _: false } return false
+    seen.base == 0 || seen.upper == 3
+}
+
+/// Whether the next instruction gives the result of this one 64 bits with its sign, and nothing
+/// else reads it.
+fn bitcodeWidensNext(&c bitcodeCoder, step bitcodeStep) bool {
+    const fact = c.body.fact(step.value - 1)
+    if fact.uses != 1 || fact.crossing || c.careful() return false
+    const next = c.body.step(fact.step)
+    next.kind == 2 && next.a == step.value - 1 && match next.work { Cast: true _: false }
 }
 
 fn bitcodeOperation(kind u64) irOperation {
@@ -531,8 +574,17 @@ fn bitcodePlace(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcod
             }
             None: {
                 if stride != 0 {
+                    // The distance inside of an index goes into the address.
+                    const inner = bitcodeSee(&c, &module, index)
+                    const moved = match inner.sight { Place: true _: false } && !inner.frame &&
+                        inner.index == 0 && inner.base != 0
+                    if moved {
+                        c.spend(index)
+                        distance = irDisplace(distance, bitcodeProduct(inner.offset, stride))
+                    }
                     discard strides.add(index)
                     discard strides.add(stride)
+                    discard strides.add(if moved { inner.base } else { 0 })
                 }
             }
         }
@@ -546,9 +598,11 @@ fn bitcodePlace(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcod
     while i < strides.len() {
         const index = strides.at(i)
         const stride = strides.at(i + 1)
-        i += 2
+        const known = strides.at(i + 2)
+        i += 3
         const bits = bitcodeBitsOf(&module, index)
-        var word = bitcodeRegister(&c, &module, index, if bits < 32 { 2 } else { 0 })
+        var word = irValue { register = known }
+        if known == 0 { word = bitcodeRegister(&c, &module, index, if bits < 32 { 2 } else { 0 }) }
         if bits <= 32 {
             word = c.b.define(irInstruction {
                 operation = .Extend

@@ -67,11 +67,16 @@ fn bitcodeChooseVariables(&c bitcodeCoder, &module bitcodeModule) void {
         const register = c.b.register()
         if way >= 256 { c.b.unit.markReal(register) }
         const wide = way == 32 || way == 64 || way >= 256
-        const upper u64 = if wide { 0 } else { if fact.signed && way != 1 { 2 } else { 1 } }
+        const narrow u64 = if fact.signed && way != 1 { 2 } else { 1 }
+        const upper = if wide { bitcodeWhole(way, fact.signed) } else { narrow }
         c.define(value, bitcodeView { sight = .Twin base = register upper = upper })
     }
     c.variables = c.b.unit.registers
 }
+
+/// What the upper half of a register holds: copies of the sign of a number of 32 bits that the
+/// program extends that way, and anything otherwise.
+fn bitcodeWhole(bits u64, signed bool) u64 { if bits == 32 && signed { 3 } else { 0 } }
 
 /// Give the merges registers that the blocks before them fill.
 fn bitcodeOpenMerges(&c bitcodeCoder, &module bitcodeModule) void {
@@ -88,7 +93,8 @@ fn bitcodeOpenMerges(&c bitcodeCoder, &module bitcodeModule) void {
             if fact.uses == 0 || !match c.at(value).sight { Nothing: true _: false } continue
             const class = bitcodeClassOf(&module.types, step.type)
             const wide = class.bits == 32 || class.bits == 64
-            const upper u64 = if wide { 0 } else { if fact.signed && class.bits != 1 { 2 } else { 1 } }
+            const narrow u64 = if fact.signed && class.bits != 1 { 2 } else { 1 }
+            const upper = if wide { bitcodeWhole(class.bits, fact.signed) } else { narrow }
             const real = match class.sight { Real: true _: false }
             const word = match class.sight { Word: true _: false }
             if !real && !word {
@@ -583,7 +589,10 @@ fn bitcodeDo(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
         Freeze: {
             const same = bitcodeSee(&c, &module, step.a)
             c.spend(step.a)
-            same
+            var frozen = same
+            // All uses see one number from here on, whatever its upper half was.
+            if same.upper == 3 { frozen.upper = 0 }
+            frozen
         }
         Extract: bitcodePart(&c, &module, step, true)
         Insert: bitcodePart(&c, &module, step, false)
