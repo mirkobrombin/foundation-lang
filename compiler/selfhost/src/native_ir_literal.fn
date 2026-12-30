@@ -140,7 +140,15 @@ fn irFoldArguments(&unit irUnit, &constants irConstants, id u64) void {
 fn irFoldIndex(&constants irConstants, &item irInstruction) bool {
     if !constants.has(item.index) return false
     const steps = constants.values.at(item.index)
-    if steps >= 65536 || item.scale >= 65536 return false
+    if item.scale >= 65536 return false
+    const back = irOpposite(steps)
+    if steps >= 65536 && !item.frame && back < 65536 {
+        item.displacement = irDisplace(item.displacement, irOpposite(back * item.scale))
+        item.index = 0
+        item.scale = 1
+        return true
+    }
+    if steps >= 65536 return false
     // A check stops an index that leaves the frame, which has no name for such a place.
     if item.frame && steps * item.scale >= irFrameDepth(item.displacement) return false
     item.displacement = irDisplace(item.displacement, steps * item.scale)
@@ -205,6 +213,12 @@ fn irFoldLiteral(&constants irConstants, &item irInstruction) bool {
                 }
             }
             return changed
+        }
+        Negate: {
+            if !item.wide || item.trap != 0 || !constants.has(item.left) return changed
+            const value = constants.values.at(item.left)
+            irHoldLiteral(&item, irOpposite(value))
+            return true
         }
         Return: {
             if item.real || item.size != 0 || !constants.has(item.left) return changed
