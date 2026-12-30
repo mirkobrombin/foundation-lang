@@ -9460,7 +9460,7 @@ if(BUILD_TESTING)
             accept/function-options accept/raw-nodes accept/unicode
             accept/loop-jumps accept/float-loops accept/index-checks
             accept/large-divisors accept/call-words-floats accept/capture-large-enum accept/address-in-place accept/short-if-tail accept/wide-loops accept/word-loops accept/narrow-loops accept/short-rounds accept/shared-values accept/paired-rounds accept/known-choices accept/zero-factor accept/array-limits accept/counted-loops accept/text-lengths accept/falling-index accept/float-pairs accept/float-operands accept/own-options accept/frame-calls accept/compound-self accept/nested-indices accept/meeting-limits accept/marked-pages
-            accept/counted-answers accept/large-values-moved accept/copied-values accept/chosen-assignments accept/list-copies accept/captured-payload accept/captured-names accept/select-without-delay accept/range selfhost/once-closure selfhost/temporary-places
+            accept/calls-back accept/counted-answers accept/large-values-moved accept/copied-values accept/chosen-assignments accept/list-copies accept/captured-payload accept/captured-names accept/select-without-delay accept/range selfhost/once-closure selfhost/temporary-places
             selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable
             selfhost/vector-types selfhost/vector-declared selfhost/vector-function

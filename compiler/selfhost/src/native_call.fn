@@ -292,8 +292,10 @@ fn nativeResolveSite(
             callee = original
             machine.twin = .Some(value)
         }
+        machine.compiled = site.function + 1
         const ok = nativeReachTarget(
             &machine, &program, &callee, &target, site, external, bridge, input)
+        machine.compiled = 0
         machine.twin = .None
         const recovered = ok || nativeRejectFunction(&machine, &callee)
         program.functions.restore(site.function, $callee)
