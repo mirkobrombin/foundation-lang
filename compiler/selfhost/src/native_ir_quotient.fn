@@ -82,9 +82,10 @@ fn irDivideSigned(&machine nativeMachine, wide bool, divisor u64) void {
     irRegisters(&machine, wide, false, 0x01, 1, 0, 2)
 }
 
-/// The inverse for whole unsigned words.
-fn irNaturalInverse(divisor u64) irInverse {
-    const inverse = irInverseOf(divisor, 1)
+/// The inverse for unsigned words with a number of upper bits that are always zero. Each of them
+/// doubles what the rounding may add.
+fn irNaturalInverse(divisor u64, spare u64) irInverse {
+    const inverse = irInverseOf(divisor, irBit() << spare)
     const halvings = irHalvings(divisor)
     if !inverse.carried || halvings == 0 return inverse
     // Halving an even divisor and the number first leaves room for the factor.
@@ -98,7 +99,7 @@ fn irLongFactor(item irInstruction) u64 {
     const divides = match item.operation { Divide: true _: false }
     if !divides || item.signed || !item.wide || item.index != 0 ||
         !irDividesByLiteral(item) return 0
-    const inverse = irNaturalInverse(item.literal)
+    const inverse = irNaturalInverse(item.literal, item.condition)
     if inverse.carried { 0 } else { inverse.factor }
 }
 
@@ -107,6 +108,7 @@ fn irDivideNatural(
     &machine nativeMachine,
     wide bool,
     divisor u64,
+    spare u64,
     held u64,
     number u64
 ) void {
@@ -117,7 +119,7 @@ fn irDivideNatural(
         irRegisters(&machine, true, false, 0xf7, 1, 4, 1)
         return
     }
-    const inverse = irNaturalInverse(divisor)
+    const inverse = irNaturalInverse(divisor, spare)
     irMoveRegister(&machine, 0, number)
     irShiftBy(&machine, true, 5, 0, inverse.halvings)
     if held == 0 { irLoadLiteral(&machine, 2, inverse.factor, true) }
@@ -148,7 +150,7 @@ fn irWriteQuotient(&w irWriter, &machine nativeMachine, item irInstruction) void
     const halves = (divisor & (divisor - 1)) == 0
     // Only the product needs the number then.
     const once = !item.signed && item.wide && !item.remainder && !halves &&
-        !irNaturalInverse(divisor).carried
+        !irNaturalInverse(divisor, item.condition).carried
     const number u64 = if once { 0 } else { 1 }
     irFetch(&w, &machine, item.left, number)
     const quotient u64 = if halves { 0 } else { 2 }
@@ -161,7 +163,7 @@ fn irWriteQuotient(&w irWriter, &machine nativeMachine, item irInstruction) void
             const home u64 = if item.index == 0 { 0 } else { irHome(&w, item.index) }
             // The division writes the first three registers itself.
             const held u64 = if home > 2 && home < 16 { home } else { 0 }
-            irDivideNatural(&machine, item.wide, divisor, held, number)
+            irDivideNatural(&machine, item.wide, divisor, item.condition, held, number)
         }
     }
     if !item.remainder {
@@ -183,6 +185,12 @@ fn irWriteQuotient(&w irWriter, &machine nativeMachine, item irInstruction) void
     }
     irRegisters(&machine, item.wide, false, 0x29, 1, 0, 1)
     irKeep(&w, &machine, item.target, 1)
+}
+
+/// How many upper bits of a word are zero for a division that is told so, from the bits of the
+/// number with one for its sign. A divisor near the largest word has no use for it.
+fn irSpareBits(divisor u64, natural u64, wide bool) u64 {
+    if !wide || natural == 0 || natural > 64 || divisor >> 62 != 0 { 0 } else { 65 - natural }
 }
 
 /// The inverse of a divisor for numbers of few bits: the product fits in a register, so its

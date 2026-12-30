@@ -451,7 +451,8 @@ fn irDivide(
             if factor.shift != 0 {
                 return .Some(irScaleDown(&b, irWide(kind), remainder, left, amount, factor))
             }
-            return .Some(irQuotient(&b, kind, wide, signed, remainder, left, divisor))
+            return .Some(irQuotient(
+                    &b, kind, wide, signed, remainder, left, divisor, proof.natural))
         }
         if remainder {
             // Only a short mask fits into the instruction.
@@ -487,7 +488,7 @@ fn irDivide(
             site = site
         })
     }
-    if !signed return .Some(irQuotient(&b, kind, wide, signed, remainder, left, right))
+    if !signed return .Some(irQuotient(&b, kind, wide, signed, remainder, left, right, 0))
     // The minimum has no quotient by minus one, and the processor would stop there.
     const weight = b.weight
     const negated = b.reserve(weight / 64, true)
@@ -517,7 +518,7 @@ fn irDivide(
     }
     b.jump(done)
     b.begin(usual)
-    const quotient = irQuotient(&b, kind, wide, signed, remainder, left, right)
+    const quotient = irQuotient(&b, kind, wide, signed, remainder, left, right, 0)
     b.move(result, quotient)
     b.jump(done)
     b.begin(done)
@@ -531,7 +532,8 @@ fn irQuotient(
     signed bool,
     remainder bool,
     left irValue,
-    right irValue
+    right irValue,
+    natural u64
 ) irValue {
     const result = b.define(irInstruction {
         operation = .Divide
@@ -541,6 +543,7 @@ fn irQuotient(
         left = left.register
         right = right.register
         literal = right.literal
+        condition = if signed { 0 } else { irSpareBits(right.literal, natural, wide) }
     })
     irNormalize(&b, kind, result)
 }
