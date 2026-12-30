@@ -1,0 +1,139 @@
+import std.array
+
+// The end lies in the data in every function here, so no index needs a check.
+//
+// The program can stop in 23 places, and none is a check of an index: ten sums of `counted`, nine
+// sums and differences of sizes, and four in the entry and the library.
+fn above(data [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if end > len(data) return 1
+    while at < end {
+        sum = sum * 3 + u64.From(data[at]) & 65535
+        at += 1
+    }
+    sum
+}
+
+fn under(data [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if len(data) < end return 1
+    while at < end {
+        sum = sum * 3 + u64.From(data[at]) & 65535
+        at += 1
+    }
+    sum
+}
+
+fn within(data [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if end <= len(data) {
+        while at < end {
+            sum = sum * 3 + u64.From(data[at]) & 65535
+            at += 1
+        }
+    }
+    sum
+}
+
+fn covers(data [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if len(data) >= end {
+        while at < end {
+            sum = sum * 3 + u64.From(data[at]) & 65535
+            at += 1
+        }
+    }
+    sum
+}
+
+fn less(data [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if end < len(data) {
+        while at < end {
+            sum = sum * 3 + u64.From(data[at]) & 65535
+            at += 1
+        }
+    }
+    sum
+}
+
+fn more(data [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if len(data) > end {
+        while at < end {
+            sum = sum * 3 + u64.From(data[at]) & 65535
+            at += 1
+        }
+    }
+    sum
+}
+
+fn copied(data [u8], last usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if last > len(data) return 1
+    var end = last
+    while at < end {
+        sum = sum * 3 + u64.From(data[at]) & 65535
+        at += 1
+    }
+    sum
+}
+
+fn counted(end usize) u64 {
+    const table [8]u64 = [3, 1, 4, 1, 5, 9, 2, 6]
+    var sum u64 = 0
+    var at usize = 0
+    if end > 8 return 1
+    while at < end {
+        sum = sum * 3 + table[at] & 65535
+        at += 1
+    }
+    sum
+}
+
+fn turned(data [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if end > len(data) return 1
+    while end > at {
+        sum = sum * 3 + u64.From(data[at]) & 65535
+        at += 1
+    }
+    sum
+}
+
+fn part(data [u8], start usize, size usize) u64 {
+    var sum u64 = 0
+    var at = start
+    if start + size > len(data) return 1
+    const end = at + size
+    while at < end {
+        sum = sum * 3 + u64.From(data[at]) & 65535
+        at += 1
+    }
+    sum
+}
+
+fn main(args [String]) i32 {
+    const bytes = array.Filled<u8>(len(args) + 5, 7)
+    const size = len(bytes)
+    if above(bytes, size) != 847 || above(bytes, size + 1) != 1 || above(bytes, 0) != 0 return 1
+    if under(bytes, size) != 847 || under(bytes, size + 1) != 1 return 2
+    if within(bytes, size) != 847 || within(bytes, size + 1) != 0 return 3
+    if covers(bytes, size) != 847 || covers(bytes, size + 1) != 0 return 4
+    if less(bytes, size - 1) != 280 || less(bytes, size) != 0 return 5
+    if more(bytes, size - 1) != 280 || more(bytes, size) != 0 return 6
+    if copied(bytes, size) != 847 || copied(bytes, size + 1) != 1 return 7
+    if counted(size + 3) != 8571 || counted(size + 4) != 1 return 8
+    if turned(bytes, size) != 847 || turned(bytes, size + 1) != 1 return 9
+    if part(bytes, len(args) + 1, size - 1) != 280 return 10
+    if part(bytes, len(args) + 1, size) != 1 return 11
+    0
+}

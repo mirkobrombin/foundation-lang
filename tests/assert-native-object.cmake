@@ -1481,6 +1481,13 @@ check_listing(choicefit 0 6 "cmp +[$]0xa,")
 check_evaluation(choiceindex "")
 check_stops(choiceindex "index out of bounds" first:12:30 second:27:30 literal:42:30
     extended:54:30)
+check_evaluation(endloops "")
+check_listing(endloops 0 23 "ud2")
+check_evaluation(loopends "")
+check_stops(loopends "index out of bounds" moved:9:29 shrunk:21:29 other:33:29 beyond:44:29
+    opposite:55:29 reached:66:29 joined:79:29 exchanged:92:29 halved:104:29 signed:117:29
+    numbered:128:29 tabled:140:21)
+check_evaluation(loophead "")
 check_bounds(variantbounds "" "index out of bounds.*variantbounds.fn:7:27")
 check_bounds(guarded "24\n" "")
 check_bounds(constant "8\n" "")
