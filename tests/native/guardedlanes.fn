@@ -1,0 +1,422 @@
+/// Loops over raw pointers right behind and in front of pages that nobody may touch. A loop that
+/// looks at one number too many ends the program.
+extern c fn mapPages(place *u8, size usize, rights i32, flags i32, file i32, from i64) *u8 as mmap
+extern c fn openPage(place *u8, size usize, rights i32) i32 as mprotect
+
+const page usize = 4096
+
+fn guarded() *u8 {
+    // SAFETY: valid: the pages are new, and only the one in the middle opens.
+    unsafe {
+        const all = mapPages(null<*u8>(), page * 3, 0, 34, 0 - 1, 0)
+        if openPage(all + page, page, 3) != 0 { panic("the page stays closed") }
+        return all + page
+    }
+}
+
+fn low(value u64) u8 {
+    const short = u8.From(value % 256) else { return 0 }
+    short
+}
+
+fn fill(items *u8, seed u64) void {
+    const none usize = 0
+    var state = seed
+    // SAFETY: bounds: the page has so many bytes.
+    unsafe {
+        for at in none..page {
+            state = (state * 1103515245 + 12345) % 2147483648
+            *(items + at) = low(state / 65536 % 5 * 63)
+        }
+    }
+}
+
+fn mix(sum u64, value u64) u64 { (sum ^ value) % 1000000007 * 31 + 7 }
+
+fn digest(items *u8) u64 {
+    const none usize = 0
+    var sum u64 = 1
+    // SAFETY: bounds: the page has so many bytes.
+    unsafe {
+        const words = pointerCast<*const u64>(items)
+        for at in none..page / 8 { sum = mix(sum, *(words + at) % 1000003) }
+    }
+    sum
+}
+
+fn countU8(a *u8, count usize, key u8) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var many u64 = 0
+        var at usize = 0
+        while at < count {
+            if *(a + at) == key { many += 1 }
+            at += 1
+        }
+        return many
+    }
+}
+
+fn sumU8(a *u8, count usize, key u8) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var all u64 = u64.From(key)
+        var at usize = 0
+        while at < count {
+            all += u64.From(*(a + at))
+            at += 1
+        }
+        return all
+    }
+}
+
+fn findU8(a *u8, count usize, key u8) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var at usize = 0
+        while at < count {
+            if *(a + at) == key return u64.From(at)
+            at += 1
+        }
+        return 9999
+    }
+}
+
+fn mostU8(a *u8, count usize, key u8) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var best = key
+        var at usize = 0
+        while at < count {
+            const one = *(a + at)
+            if one > best { best = one }
+            at += 1
+        }
+        return u64.From(best)
+    }
+}
+
+fn dropU8(a *u8, count usize, key u8) void {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var at = count
+        while at > 0 {
+            at -= 1
+            const one = *(a + at)
+            *(a + at) = if one >= key { one - key } else { 0 }
+        }
+    }
+}
+
+fn backU8(a *u8, count usize, key u8) void {
+    // SAFETY: bounds: the pointer moves back to the first number.
+    unsafe {
+        var left = count
+        var place = a + count
+        while left != 0 {
+            place = place - 1
+            const one = *place
+            *place = if one >= key { one - key } else { key }
+            left -= 1
+        }
+    }
+}
+
+fn echoU8(a *u8, count usize, key u8) void {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        // What a later round reads was written by an earlier one.
+        if count < 65 return
+        var at = count - 64
+        while at > 0 {
+            at -= 1
+            *(a + at) = *(a + (at + 64)) ^ key
+        }
+    }
+}
+
+fn countU16(a *u16, count usize, key u16) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var many u64 = 0
+        var at usize = 0
+        while at < count {
+            if *(a + at) == key { many += 1 }
+            at += 1
+        }
+        return many
+    }
+}
+
+fn sumU16(a *u16, count usize, key u16) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var all u64 = u64.From(key)
+        var at usize = 0
+        while at < count {
+            all += u64.From(*(a + at))
+            at += 1
+        }
+        return all
+    }
+}
+
+fn findU16(a *u16, count usize, key u16) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var at usize = 0
+        while at < count {
+            if *(a + at) == key return u64.From(at)
+            at += 1
+        }
+        return 9999
+    }
+}
+
+fn mostU16(a *u16, count usize, key u16) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var best = key
+        var at usize = 0
+        while at < count {
+            const one = *(a + at)
+            if one > best { best = one }
+            at += 1
+        }
+        return u64.From(best)
+    }
+}
+
+fn dropU16(a *u16, count usize, key u16) void {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var at = count
+        while at > 0 {
+            at -= 1
+            const one = *(a + at)
+            *(a + at) = if one >= key { one - key } else { 0 }
+        }
+    }
+}
+
+fn backU16(a *u16, count usize, key u16) void {
+    // SAFETY: bounds: the pointer moves back to the first number.
+    unsafe {
+        var left = count
+        var place = a + count
+        while left != 0 {
+            place = place - 1
+            const one = *place
+            *place = if one >= key { one - key } else { key }
+            left -= 1
+        }
+    }
+}
+
+fn echoU16(a *u16, count usize, key u16) void {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        // What a later round reads was written by an earlier one.
+        if count < 65 return
+        var at = count - 64
+        while at > 0 {
+            at -= 1
+            *(a + at) = *(a + (at + 64)) ^ key
+        }
+    }
+}
+
+fn countU32(a *u32, count usize, key u32) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var many u64 = 0
+        var at usize = 0
+        while at < count {
+            if *(a + at) == key { many += 1 }
+            at += 1
+        }
+        return many
+    }
+}
+
+fn sumU32(a *u32, count usize, key u32) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var all u64 = u64.From(key)
+        var at usize = 0
+        while at < count {
+            all += u64.From(*(a + at))
+            at += 1
+        }
+        return all
+    }
+}
+
+fn findU32(a *u32, count usize, key u32) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var at usize = 0
+        while at < count {
+            if *(a + at) == key return u64.From(at)
+            at += 1
+        }
+        return 9999
+    }
+}
+
+fn mostU32(a *u32, count usize, key u32) u64 {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var best = key
+        var at usize = 0
+        while at < count {
+            const one = *(a + at)
+            if one > best { best = one }
+            at += 1
+        }
+        return u64.From(best)
+    }
+}
+
+fn dropU32(a *u32, count usize, key u32) void {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        var at = count
+        while at > 0 {
+            at -= 1
+            const one = *(a + at)
+            *(a + at) = if one >= key { one - key } else { 0 }
+        }
+    }
+}
+
+fn backU32(a *u32, count usize, key u32) void {
+    // SAFETY: bounds: the pointer moves back to the first number.
+    unsafe {
+        var left = count
+        var place = a + count
+        while left != 0 {
+            place = place - 1
+            const one = *place
+            *place = if one >= key { one - key } else { key }
+            left -= 1
+        }
+    }
+}
+
+fn echoU32(a *u32, count usize, key u32) void {
+    // SAFETY: bounds: every index stays below the count.
+    unsafe {
+        // What a later round reads was written by an earlier one.
+        if count < 65 return
+        var at = count - 64
+        while at > 0 {
+            at -= 1
+            *(a + at) = *(a + (at + 64)) ^ key
+        }
+    }
+}
+
+fn checkU8(items *u8) u64 {
+    const size usize = 1
+    var sum u64 = 1
+    var count usize = 0
+    while count <= 200 {
+        var place usize = 0
+        // Every place in 64 bytes, and last the one that ends with the page.
+        while place <= 64 {
+            const from = page - count * size if place == 64 else place * size
+            fill(items, u64.From(count * 7 + place))
+            // SAFETY: bounds: the list lies in the page.
+            unsafe {
+                const a = pointerCast<*u8>(items + from)
+                const key = *(pointerCast<*u8>(items) + (count % 7))
+                sum = mix(sum, countU8(a, count, key))
+                sum = mix(sum, sumU8(a, count, key))
+                sum = mix(sum, findU8(a, count, key))
+                sum = mix(sum, mostU8(a, count, key))
+                dropU8(a, count, key)
+                sum = mix(sum, digest(items))
+                backU8(a, count, key)
+                sum = mix(sum, digest(items))
+                echoU8(a, count, key)
+            }
+            sum = mix(sum, digest(items))
+            place += 4
+        }
+        count += 1
+    }
+    sum
+}
+
+fn checkU16(items *u8) u64 {
+    const size usize = 2
+    var sum u64 = 1
+    var count usize = 0
+    while count <= 200 {
+        var place usize = 0
+        // Every place in 64 bytes, and last the one that ends with the page.
+        while place <= 32 {
+            const from = page - count * size if place == 32 else place * size
+            fill(items, u64.From(count * 7 + place))
+            // SAFETY: bounds: the list lies in the page.
+            unsafe {
+                const a = pointerCast<*u16>(items + from)
+                const key = *(pointerCast<*u16>(items) + (count % 7))
+                sum = mix(sum, countU16(a, count, key))
+                sum = mix(sum, sumU16(a, count, key))
+                sum = mix(sum, findU16(a, count, key))
+                sum = mix(sum, mostU16(a, count, key))
+                dropU16(a, count, key)
+                sum = mix(sum, digest(items))
+                backU16(a, count, key)
+                sum = mix(sum, digest(items))
+                echoU16(a, count, key)
+            }
+            sum = mix(sum, digest(items))
+            place += 2
+        }
+        count += 1
+    }
+    sum
+}
+
+fn checkU32(items *u8) u64 {
+    const size usize = 4
+    var sum u64 = 1
+    var count usize = 0
+    while count <= 200 {
+        var place usize = 0
+        // Every place in 64 bytes, and last the one that ends with the page.
+        while place <= 16 {
+            const from = page - count * size if place == 16 else place * size
+            fill(items, u64.From(count * 7 + place))
+            // SAFETY: bounds: the list lies in the page.
+            unsafe {
+                const a = pointerCast<*u32>(items + from)
+                const key = *(pointerCast<*u32>(items) + (count % 7))
+                sum = mix(sum, countU32(a, count, key))
+                sum = mix(sum, sumU32(a, count, key))
+                sum = mix(sum, findU32(a, count, key))
+                sum = mix(sum, mostU32(a, count, key))
+                dropU32(a, count, key)
+                sum = mix(sum, digest(items))
+                backU32(a, count, key)
+                sum = mix(sum, digest(items))
+                echoU32(a, count, key)
+            }
+            sum = mix(sum, digest(items))
+            place += 1
+        }
+        count += 1
+    }
+    sum
+}
+
+fn main() i32 {
+    const items = guarded()
+    print(checkU8(items))
+    print(checkU16(items))
+    print(checkU32(items))
+    0
+}
