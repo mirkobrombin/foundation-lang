@@ -1,0 +1,1005 @@
+package foundation.compiler
+
+/// What two floats of a block become when one register holds both.
+enum irSideKind {
+    // One computation on both.
+    Work
+    // Eight bytes and the eight behind them.
+    Load
+    // Two numbers, two values of any origin, or one value twice.
+    Number
+    Join
+    Spread
+    // Two writes side by side. Nothing reads the result.
+    Store
+}
+
+/// Two values of a block by the instructions that make them, and where one instruction makes both.
+struct irSide {
+    kind irSideKind
+    // One more than the place in the block of the lower and the upper value. For numbers these
+    // are the bits, and a value from outside of the block is a register behind all places.
+    low u64
+    high u64
+    // One more than the pairs of the operands.
+    left u64 = 0
+    right u64 = 0
+    // It stands behind this instruction, counted from one, or in front of the block.
+    place u64 = 0
+    pack u64 = 0
+}
+
+/// The most instructions of a block and the most starts in it that are worth the search.
+fn irSideLength() u64 { 700 }
+
+fn irSideStarts() u64 { 24 }
+
+/// How many operations a pair goes back from its result.
+fn irSideDepth() u64 { 12 }
+
+/// How far two slow instructions stand from each other at most.
+fn irSideFar() u64 { 96 }
+
+struct irSideSearch {
+    start u64
+    count u64
+    // For each instruction one more than those that wrote its base or left operand, its right one
+    // and its index last, or zero where that was before the block.
+    lefts wordTable = newWordTable()
+    rights wordTable = newWordTable()
+    indexes wordTable = newWordTable()
+    // The operands of each instruction in the same way, and where its list begins.
+    heads wordTable = newWordTable()
+    links wordTable = newWordTable()
+    // How many read what an instruction makes, and one more than the last of them.
+    readers wordTable = newWordTable()
+    reader wordTable = newWordTable()
+    // One bit for every instruction whose value lives behind the block.
+    escapes wordTable = newWordTable()
+    sides irSideList = irSideList {}
+    // The pairs that begin a search, and whether each one is wanted.
+    starts wordTable = newWordTable()
+    wanted wordTable = newWordTable()
+    // What they save together.
+    score u64 = 0
+
+    /// One instruction by its place in the block, which counts from one.
+    fn item(&self, &unit irUnit, place u64) irInstruction {
+        irReadInstruction(&unit, self.start + place - 1)
+    }
+
+    /// The register that holds a value: what an instruction writes, or one from in front.
+    fn register(&self, &unit irUnit, value u64) u64 {
+        if value > self.count return value - self.count
+        unit.instructions.target(self.start + value - 1)
+    }
+}
+
+struct irSideList {
+    words wordTable = newWordTable()
+
+    fn len(&self) u64 { self.words.len() / 7 }
+
+    fn add(&self, side irSide) u64 {
+        discard self.words.add(irSideCode(side.kind))
+        discard self.words.add(side.low)
+        discard self.words.add(side.high)
+        discard self.words.add(side.left)
+        discard self.words.add(side.right)
+        discard self.words.add(side.place)
+        discard self.words.add(side.pack)
+        self.len()
+    }
+
+    /// The pair with a number, which counts from one.
+    fn at(&self, id u64) irSide {
+        const base = (id - 1) * 7
+        irSide {
+            kind = irSideNamed(self.words.at(base))
+            low = self.words.at(base + 1)
+            high = self.words.at(base + 2)
+            left = self.words.at(base + 3)
+            right = self.words.at(base + 4)
+            place = self.words.at(base + 5)
+            pack = self.words.at(base + 6)
+        }
+    }
+
+    fn name(&self, id u64, pack u64) void { self.words.set((id - 1) * 7 + 6, pack) }
+
+    fn find(&self, low u64, high u64) u64 {
+        var id u64 = 1
+        while id <= self.len() {
+            const base = (id - 1) * 7
+            if self.words.at(base + 1) == low && self.words.at(base + 2) == high &&
+                self.words.at(base) != 2 && self.words.at(base) != 5 return id
+            id += 1
+        }
+        0
+    }
+}
+
+fn irSideCode(kind irSideKind) u64 {
+    match kind {
+        Work: 0
+        Load: 1
+        Number: 2
+        Join: 3
+        Spread: 4
+        Store: 5
+    }
+}
+
+fn irSideNamed(code u64) irSideKind {
+    if code == 0 return .Work
+    if code == 1 return .Load
+    if code == 2 return .Number
+    if code == 3 return .Join
+    if code == 4 { .Spread } else { .Store }
+}
+
+fn irSideCopies(item irInstruction) bool {
+    match item.operation { Copy: item.left != 0 && item.wide _: false }
+}
+
+/// The value of an operand behind all copies: the place that makes it, or its register behind the
+/// places of the block.
+fn irSideValue(&unit irUnit, &search irSideSearch, from u64, name u64) u64 {
+    var place = from
+    var register = name
+    while place != 0 {
+        const item = search.item(&unit, place)
+        if !irSideCopies(item) || !unit.isReal(item.left) || unit.isPack(item.left) return place
+        register = item.left
+        place = search.lefts.at(place - 1)
+    }
+    search.count + register
+}
+
+/// The value of the left operand of an instruction, and that of the right one.
+fn irSideLeft(&unit irUnit, &search irSideSearch, place u64) u64 {
+    const from = search.lefts.at(place - 1)
+    const item = search.item(&unit, place)
+    irSideValue(&unit, &search, from, item.left)
+}
+
+fn irSideRight(&unit irUnit, &search irSideSearch, place u64) u64 {
+    const from = search.rights.at(place - 1)
+    const item = search.item(&unit, place)
+    irSideValue(&unit, &search, from, item.right)
+}
+
+/// Whether nothing writes a register behind one place up to another.
+fn irSideKeeps(&unit irUnit, &search irSideSearch, register u64, from u64, to u64) bool {
+    var place = from + 1
+    while place <= to {
+        if unit.instructions.target(search.start + place - 1) == register return false
+        place += 1
+    }
+    true
+}
+
+/// Find out who wrote every operand of a block.
+fn irSideScan(
+    &unit irUnit,
+    &live irLiveness,
+    &last wordTable,
+    id u64,
+    block irBlock
+) irSideSearch {
+    const count = block.end - block.start
+    var search = irSideSearch { start = block.start count = count }
+    search.readers = zeroWords(count)
+    search.reader = zeroWords(count)
+    search.escapes = zeroWords(count / 64 + 1)
+    var operands = newWordTable()
+    var place u64 = 1
+    while place <= count {
+        const at = block.start + place - 1
+        const item = irReadInstruction(&unit, at)
+        discard search.lefts.add(irSideWriter(&last, block, item.left))
+        discard search.rights.add(irSideWriter(&last, block, item.right))
+        discard search.indexes.add(irSideWriter(&last, block, item.index))
+        discard search.heads.add(search.links.len())
+        irOperandsAt(&unit, at, &operands)
+        var i u64 = 0
+        while i < operands.len() {
+            const writer = irSideWriter(&last, block, operands.at(i))
+            i += 1
+            if writer == 0 continue
+            discard search.links.add(writer)
+            search.readers.set(writer - 1, search.readers.at(writer - 1) + 1)
+            search.reader.set(writer - 1, place)
+        }
+        if item.target != 0 {
+            while item.target >= last.len() { discard last.add(0) }
+            last.set(item.target, at + 1)
+        }
+        place += 1
+    }
+    discard search.heads.add(search.links.len())
+    irListLive(&live, id, false, &operands)
+    var i u64 = 0
+    while i < operands.len() {
+        const writer = irSideWriter(&last, block, operands.at(i))
+        i += 1
+        if writer != 0 { irSetBit(&search.escapes, 0, writer - 1) }
+    }
+    $search
+}
+
+fn irSideWriter(&last wordTable, block irBlock, register u64) u64 {
+    if register == 0 || register >= last.len() return 0
+    const at = last.at(register)
+    if at > block.start && at <= block.end { at - block.start } else { 0 }
+}
+
+/// Whether two instructions name their places in memory from the same registers with the same
+/// values in them.
+fn irSideSameBase(&unit irUnit, &search irSideSearch, one u64, two u64) bool {
+    const first = search.item(&unit, one)
+    const second = search.item(&unit, two)
+    if first.frame != second.frame || first.left != second.left || first.index != second.index ||
+        first.index != 0 && first.scale != second.scale return false
+    (first.frame || first.left != 0) &&
+        search.lefts.at(one - 1) == search.lefts.at(two - 1) &&
+        search.indexes.at(one - 1) == search.indexes.at(two - 1)
+}
+
+/// Whether two instructions on memory surely share no byte.
+fn irSideApart(&unit irUnit, &search irSideSearch, one u64, two u64) bool {
+    const first = search.item(&unit, one)
+    const second = search.item(&unit, two)
+    if irPlacesApart(first, second) return true
+    if !irSideMoves(first) || !irSideMoves(second) || !irSideSameBase(&unit, &search, one, two) {
+        return false
+    }
+    const ahead = irDisplace(second.displacement, irOpposite(first.displacement))
+    const behind = irDisplace(first.displacement, irOpposite(second.displacement))
+    if ahead == 0 return false
+    if ahead >> 63 == 0 { ahead >= first.width } else { behind >= second.width }
+}
+
+fn irSideMoves(item irInstruction) bool {
+    match item.operation {
+        Load: item.condition == 0
+        Store: item.condition == 0
+        _: false
+    }
+}
+
+/// Whether an instruction moves one float between a register and memory.
+fn irSideFloat(&unit irUnit, item irInstruction, register u64) bool {
+    irSideMoves(item) && item.real && item.width == 8 && item.trap == 0 && register != 0 &&
+        unit.isReal(register) && !unit.isPack(register)
+}
+
+/// Whether the second of two places in memory begins where the first one ends.
+fn irSideFollows(&unit irUnit, &search irSideSearch, one u64, two u64) bool {
+    irSideSameBase(&unit, &search, one, two) &&
+        search.item(&unit, two).displacement ==
+        irDisplace(search.item(&unit, one).displacement, 8)
+}
+
+/// Whether the later of two loads can run where the earlier one does.
+fn irSideLoads(&unit irUnit, &search irSideSearch, low u64, high u64) bool {
+    const first = search.item(&unit, low)
+    const second = search.item(&unit, high)
+    const loads = match first.operation { Load: true _: false } &&
+        match second.operation { Load: true _: false }
+    if !loads || !irSideFloat(&unit, first, first.target) ||
+        !irSideFloat(&unit, second, second.target) ||
+        !irSideFollows(&unit, &search, low, high) return false
+    const later = if low > high { low } else { high }
+    var place = (if low > high { high } else { low }) + 1
+    while place < later {
+        const item = search.item(&unit, place)
+        place += 1
+        const checks = item.trap != 0 || match item.operation { Check: true _: false }
+        if !irGoesAhead(item) || checks && !first.frame return false
+        const reads = match item.operation { Load: true _: false }
+        if !reads && irTouchesMemory(item) && !irSideApart(&unit, &search, place - 1, later) {
+            return false
+        }
+    }
+    true
+}
+
+/// The nearest store in front of another one that writes the eight bytes beside its own and can
+/// wait for it, or zero.
+fn irSideStore(&unit irUnit, &search irSideSearch, second u64) u64 {
+    var first = second - 1
+    while first > 0 && second - first <= irTwinDistance() {
+        const item = search.item(&unit, first)
+        const stores = match item.operation { Store: true _: false }
+        if stores && irSideFloat(&unit, item, item.right) &&
+            (irSideFollows(&unit, &search, first, second) ||
+            irSideFollows(&unit, &search, second, first)) {
+            return if irSideWaits(&unit, &search, first, second) { first } else { 0 }
+        }
+        if !irGoesAhead(item) return 0
+        first -= 1
+    }
+    0
+}
+
+/// Whether nothing between two stores needs the first one to be done.
+fn irSideWaits(&unit irUnit, &search irSideSearch, first u64, second u64) bool {
+    var place = first + 1
+    while place < second {
+        const item = search.item(&unit, place)
+        if !irGoesAhead(item) || item.trap != 0 ||
+            match item.operation { Check: true _: false } return false
+        if irTouchesMemory(item) && !irSideApart(&unit, &search, place, first) return false
+        place += 1
+    }
+    true
+}
+
+/// Whether an instruction computes one float from others, and so can compute two.
+fn irSideWorks(&unit irUnit, item irInstruction) bool {
+    if !item.real || item.memory || item.width != 8 || item.scale > 1 || item.size != 0 ||
+        item.trap != 0 || item.left == 0 || item.target == 0 ||
+        !unit.isReal(item.target) || unit.isPack(item.target) || unit.isPack(item.left) {
+        return false
+    }
+    match item.operation {
+        Add: true
+        Subtract: true
+        Multiply: true
+        Divide: true
+        Least: true
+        Most: true
+        Root: true
+        _: false
+    }
+}
+
+/// How well two values go together.
+fn irSideFits(&unit irUnit, &search irSideSearch, low u64, high u64) u64 {
+    if low == high return 1
+    if search.sides.find(low, high) != 0 return 3
+    if low > search.count || high > search.count return 0
+    const first = search.item(&unit, low)
+    const second = search.item(&unit, high)
+    if irOperationCode(first.operation) != irOperationCode(second.operation) return 0
+    if irSideWorks(&unit, first) && irSideWorks(&unit, second) return 2
+    if irSideLoads(&unit, &search, low, high) { 2 } else { 0 }
+}
+
+/// The pair of two values, by a number, or zero where one register cannot hold both.
+fn irSidePair(&unit irUnit, &search irSideSearch, low u64, high u64, depth u64) u64 {
+    const known = search.sides.find(low, high)
+    if known != 0 return known
+    if search.sides.len() >= irSideLength() return 0
+    if low == high {
+        return search.sides.add(irSide {
+            kind = .Spread
+            low = low
+            high = high
+            place = if low > search.count { 0 } else { low }
+        })
+    }
+    if low <= search.count && high <= search.count {
+        if irSideLoads(&unit, &search, low, high) {
+            return search.sides.add(irSide {
+                kind = .Load
+                low = low
+                high = high
+                place = (if low < high { low } else { high }) - 1
+            })
+        }
+        if depth != 0 {
+            const both = irSideWork(&unit, &search, low, high, depth - 1)
+            if both != 0 return both
+        }
+    }
+    const first u64 = if low > search.count { 0 } else { low }
+    const second u64 = if high > search.count { 0 } else { high }
+    const place = if first > second { first } else { second }
+    const lower = search.register(&unit, low)
+    const upper = search.register(&unit, high)
+    if !irSideKeeps(&unit, &search, lower, first, place) ||
+        !irSideKeeps(&unit, &search, upper, second, place) return 0
+    search.sides.add(irSide { kind = .Join low = low high = high place = place })
+}
+
+/// The pair of two results of the same operation, if their operands make pairs.
+fn irSideWork(&unit irUnit, &search irSideSearch, low u64, high u64, depth u64) u64 {
+    const first = search.item(&unit, low)
+    const second = search.item(&unit, high)
+    if !irSideWorks(&unit, first) || !irSideWorks(&unit, second) ||
+        irOperationCode(first.operation) != irOperationCode(second.operation) ||
+        (first.right == 0) != (second.right == 0) return 0
+    const left = irSideLeft(&unit, &search, low)
+    var other = irSideLeft(&unit, &search, high)
+    var right u64 = 0
+    const roots = match first.operation { Root: true _: false }
+    if first.right != 0 {
+        if unit.isPack(first.right) || unit.isPack(second.right) return 0
+        right = irSideRight(&unit, &search, low)
+        var last = irSideRight(&unit, &search, high)
+        const swaps = match first.operation { Add: true Multiply: true _: false }
+        if swaps && irSideFits(&unit, &search, left, last) +
+            irSideFits(&unit, &search, right, other) >
+            irSideFits(&unit, &search, left, other) +
+            irSideFits(&unit, &search, right, last) {
+            const moved = other
+            other = last
+            last = moved
+        }
+        right = irSidePair(&unit, &search, right, last, depth)
+        if right == 0 return 0
+    }
+    if first.right == 0 && !roots {
+        right = search.sides.add(irSide {
+            kind = .Number
+            low = first.literal
+            high = second.literal
+            place = if low > high { low - 1 } else { high - 1 }
+        })
+    }
+    const base = irSidePair(&unit, &search, left, other, depth)
+    if base == 0 return 0
+    search.sides.add(irSide {
+        kind = .Work
+        low = low
+        high = high
+        left = base
+        right = right
+        place = irSideReady(&search, base, right, if low < high { low } else { high })
+    })
+}
+
+/// The first place from one on where both operands are there.
+fn irSideReady(&search irSideSearch, left u64, right u64, from u64) u64 {
+    var place = search.sides.at(left).place
+    if right != 0 && search.sides.at(right).place > place { place = search.sides.at(right).place }
+    if place > from { place } else { from }
+}
+
+/// Begin with every two stores side by side.
+fn irSideBegin(&unit irUnit, &search irSideSearch) void {
+    var used = zeroWords(search.count + 1)
+    var place u64 = 1
+    while place <= search.count && search.starts.len() < irSideStarts() {
+        const second = place
+        place += 1
+        const item = search.item(&unit, second)
+        const stores = match item.operation { Store: true _: false }
+        if !stores || !irSideFloat(&unit, item, item.right) continue
+        const first = irSideStore(&unit, &search, second)
+        if first == 0 || used.at(first) != 0 continue
+        const rises = irSideFollows(&unit, &search, first, second)
+        const low = if rises { first } else { second }
+        const high = if rises { second } else { first }
+        const lower = irSideRight(&unit, &search, low)
+        const upper = irSideRight(&unit, &search, high)
+        const pair = irSidePair(&unit, &search, lower, upper, irSideDepth())
+        if pair == 0 continue
+        used.set(first, 1)
+        used.set(second, 1)
+        irSideStart(&search, irSide {
+            kind = .Store
+            low = low
+            high = high
+            left = pair
+            place = second
+        })
+    }
+}
+
+/// Then go on with the slow work: two divisions, or two roots, that follow each other.
+fn irSideSlow(&unit irUnit, &search irSideSearch) void {
+    var used = zeroWords(search.count + 1)
+    var id u64 = 1
+    while id <= search.sides.len() {
+        const side = search.sides.at(id)
+        id += 1
+        if !match side.kind { Work: true _: false } continue
+        used.set(side.low, 1)
+        used.set(side.high, 1)
+    }
+    var division u64 = 0
+    var root u64 = 0
+    var place u64 = 1
+    while place <= search.count {
+        const second = place
+        place += 1
+        const item = search.item(&unit, second)
+        const code = match item.operation { Divide: 1 Root: 2 _: 0 }
+        if code == 0 || used.at(second) != 0 || !irSideWorks(&unit, item) continue
+        const first = if code == 1 { division } else { root }
+        var both u64 = 0
+        if first != 0 && second - first <= irSideFar() {
+            both = irSideWork(&unit, &search, first, second, irSideDepth())
+        }
+        if both != 0 {
+            discard search.starts.add(both)
+            discard search.wanted.add(1)
+        }
+        const waits = if both == 0 { second } else { 0 }
+        if code == 1 { division = waits } else { root = waits }
+    }
+}
+
+fn irSideStart(&search irSideSearch, side irSide) void {
+    discard search.starts.add(search.sides.add(side))
+    discard search.wanted.add(1)
+}
+
+/// Add the work that takes nothing but pairs that are there.
+fn irSideGrow(&unit irUnit, &search irSideSearch) void {
+    var id u64 = 1
+    while id <= search.sides.len() && search.starts.len() < irSideStarts() * 2 {
+        const side = search.sides.at(id)
+        id += 1
+        const makes = match side.kind { Work: true Load: true _: false }
+        if !makes continue
+        var place = side.low + 1
+        while place <= search.count {
+            const low = place
+            place += 1
+            const first = search.item(&unit, low)
+            if !irSideWorks(&unit, first) || !irSideTakes(&unit, &search, low, side.low) continue
+            const high = irSideMate(&unit, &search, low, side.high)
+            if high != 0 {
+                const pair = irSideWork(&unit, &search, low, high, 0)
+                if pair != 0 {
+                    discard search.starts.add(pair)
+                    discard search.wanted.add(1)
+                }
+            }
+        }
+    }
+}
+
+fn irSideTakes(&unit irUnit, &search irSideSearch, place u64, value u64) bool {
+    const item = search.item(&unit, place)
+    irSideLeft(&unit, &search, place) == value ||
+        item.right != 0 &&
+        irSideRight(&unit, &search, place) == value
+}
+
+/// The instruction that does with the upper value what another one does with the lower, and has a
+/// pair for each operand, or zero.
+fn irSideMate(&unit irUnit, &search irSideSearch, low u64, value u64) u64 {
+    const first = search.item(&unit, low)
+    if first.right == 0 return 0
+    const left = irSideLeft(&unit, &search, low)
+    const right = irSideRight(&unit, &search, low)
+    var place = value + 1
+    while place <= search.count {
+        const high = place
+        place += 1
+        const second = search.item(&unit, high)
+        if high == low || second.right == 0 || !irSideWorks(&unit, second) ||
+            irOperationCode(first.operation) != irOperationCode(second.operation) ||
+            !irSideTakes(&unit, &search, high, value) ||
+            search.sides.find(low, high) != 0 continue
+        const other = irSideLeft(&unit, &search, high)
+        const last = irSideRight(&unit, &search, high)
+        if search.sides.find(left, other) != 0 && search.sides.find(right, last) != 0 return high
+    }
+    0
+}
+
+/// Take back a store that would wait behind a pair of loads whose later one reads its bytes.
+fn irSideCross(&unit irUnit, &search irSideSearch) void {
+    var i u64 = 0
+    while i < search.starts.len() {
+        const side = search.sides.at(search.starts.at(i))
+        i += 1
+        if !match side.kind { Store: true _: false } continue
+        const first = if side.low < side.high { side.low } else { side.high }
+        var id u64 = 1
+        while id <= search.sides.len() {
+            const load = search.sides.at(id)
+            id += 1
+            if !match load.kind { Load: true _: false } continue
+            const early = if load.low < load.high { load.low } else { load.high }
+            const late = if load.low < load.high { load.high } else { load.low }
+            if first < early && early < side.place && side.place < late &&
+                !irSideApart(&unit, &search, late, first) { search.wanted.set(i - 1, 0) }
+        }
+    }
+}
+
+/// One bit for every pair that the wanted ones need. Those of the operands have lower numbers.
+fn irSideNeeded(&search irSideSearch) wordTable {
+    var needed = zeroWords(search.sides.len() + 1)
+    var i u64 = 0
+    while i < search.starts.len() {
+        if search.wanted.at(i) != 0 { needed.set(search.starts.at(i), 1) }
+        i += 1
+    }
+    var id = search.sides.len()
+    while id > 0 {
+        if needed.at(id) != 0 {
+            const side = search.sides.at(id)
+            if side.left != 0 { needed.set(side.left, 1) }
+            if side.right != 0 { needed.set(side.right, 1) }
+        }
+        id -= 1
+    }
+    needed
+}
+
+/// The pair that takes the place of each instruction, or zero.
+fn irSideOwners(&search irSideSearch, &needed wordTable) wordTable {
+    var owners = zeroWords(search.count + 1)
+    var id u64 = 1
+    while id <= search.sides.len() {
+        const side = search.sides.at(id)
+        const owns = match side.kind { Work: true Load: true Store: true _: false }
+        if needed.at(id) != 0 && owns {
+            if owners.at(side.low) == 0 { owners.set(side.low, id) }
+            if owners.at(side.high) == 0 { owners.set(side.high, id) }
+        }
+        id += 1
+    }
+    owners
+}
+
+/// The pairs that stand behind each place, in the order of their numbers.
+struct irSideStands {
+    heads wordTable
+    nexts wordTable
+}
+
+fn irSideStand(&search irSideSearch, &needed wordTable) irSideStands {
+    var stands = irSideStands {
+        heads = zeroWords(search.count + 1)
+        nexts = zeroWords(search.sides.len() + 1)
+    }
+    var id = search.sides.len()
+    while id > 0 {
+        if needed.at(id) != 0 {
+            const place = search.sides.at(id).place
+            stands.nexts.set(id, stands.heads.at(place))
+            stands.heads.set(place, id)
+        }
+        id -= 1
+    }
+    $stands
+}
+
+/// Which values somebody still reads one by one: before their pair is there, and behind it.
+struct irSideUses {
+    early wordTable
+    late wordTable
+
+    fn add(&self, &search irSideSearch, &owners wordTable, value u64, at u64) void {
+        if value == 0 || value > search.count return
+        const owner = owners.at(value)
+        if owner == 0 {
+            self.early.set(value, 1)
+            return
+        }
+        const side = search.sides.at(owner)
+        if value > side.place || at > side.place { self.late.set(value, 1) } else {
+            self.early.set(value, 1)
+        }
+    }
+}
+
+fn irSideWeight(item irInstruction) u64 {
+    match item.operation {
+        Divide: 8
+        Root: 8
+        _: 1
+    }
+}
+
+/// Whether a load goes into the instruction that reads it, and so costs nothing by itself.
+fn irSideFolds(&unit irUnit, &search irSideSearch, place u64) bool {
+    if search.readers.at(place - 1) != 1 || irHasBit(&search.escapes, 0, place - 1) return false
+    const reader = search.reader.at(place - 1)
+    const item = search.item(&unit, reader)
+    irComputesFloat(item) && (search.rights.at(reader - 1) == place || irSwapsFloats(item))
+}
+
+/// What the wanted pairs save, in instructions above a number that stands for nothing.
+fn irSideScore(&unit irUnit, &search irSideSearch) u64 {
+    var needed = irSideNeeded(&search)
+    var owners = irSideOwners(&search, &needed)
+    var stands = irSideStand(&search, &needed)
+    var uses = irSideUses {
+        early = zeroWords(search.count + 1)
+        late = zeroWords(search.count + 1)
+    }
+    var score u64 = 100000
+    var place = search.count
+    while place > 0 {
+        var id = stands.heads.at(place)
+        while id != 0 {
+            const side = search.sides.at(id)
+            id = stands.nexts.at(id)
+            if match side.kind { Join: true Spread: true _: false } {
+                uses.add(&search, &owners, side.low, place)
+                uses.add(&search, &owners, side.high, place)
+            }
+        }
+        const item = search.item(&unit, place)
+        const owner = owners.at(place)
+        const later = uses.late.at(place) != 0 || irHasBit(&search.escapes, 0, place - 1)
+        var stays = uses.early.at(place) != 0 || later || !irPure(item)
+        if owner != 0 {
+            const side = search.sides.at(owner)
+            stays = match side.kind { Work: uses.early.at(place) != 0 _: false }
+            const free = match side.kind {
+                Load: irSideFolds(&unit, &search, place)
+                _: false
+            }
+            if !stays && !free { score += irSideWeight(item) }
+            if !stays && later && side.high == place { score -= 1 }
+        }
+        if stays {
+            var i = search.heads.at(place - 1)
+            while i < search.heads.at(place) {
+                const value = search.links.at(i)
+                uses.add(&search, &owners, value, place)
+                i += 1
+            }
+        }
+        place -= 1
+    }
+    var id u64 = 1
+    while id <= search.sides.len() {
+        if needed.at(id) != 0 {
+            const side = search.sides.at(id)
+            score -= match side.kind {
+                Work: irSideWeight(search.item(&unit, side.low))
+                Number: 2
+                _: 1
+            }
+        }
+        id += 1
+    }
+    score
+}
+
+/// Leave out what saves nothing. Return whether anything is left that does.
+fn irSideChoose(&unit irUnit, &search irSideSearch) bool {
+    var best = irSideScore(&unit, &search)
+    var again = true
+    while again {
+        again = false
+        var i u64 = 0
+        while i < search.starts.len() {
+            if search.wanted.at(i) != 0 {
+                search.wanted.set(i, 0)
+                const score = irSideScore(&unit, &search)
+                if score >= best {
+                    best = score
+                    again = true
+                } else { search.wanted.set(i, 1) }
+            }
+            i += 1
+        }
+    }
+    search.score = best
+    best > 100000
+}
+
+/// Find the pairs of a block that save something.
+fn irSideFind(
+    &unit irUnit,
+    &live irLiveness,
+    &last wordTable,
+    id u64,
+    block irBlock
+) irSideSearch {
+    var search = irSideScan(&unit, &live, &last, id, block)
+    irSideBegin(&unit, &search)
+    irSideSlow(&unit, &search)
+    if search.starts.len() != 0 {
+        irSideGrow(&unit, &search)
+        irSideCross(&unit, &search)
+        discard irSideChoose(&unit, &search)
+    }
+    $search
+}
+
+/// Take one of two floats out of their register, if that of the float is still its own.
+fn irSideTake(
+    &unit irUnit,
+    &search irSideSearch,
+    &output irInstructions,
+    side irSide,
+    pack u64,
+    value u64
+) void {
+    const item = search.item(&unit, value)
+    if value < side.place && !irSideKeeps(&unit, &search, item.target, value, side.place) return
+    const upper = value == side.high
+    discard output.add(irInstruction {
+        operation = if upper { .Upper } else { .Copy }
+        real = upper
+        target = item.target
+        left = pack
+        spot = item.spot
+    })
+}
+
+fn irSideNumber(&unit irUnit, &output irInstructions, bits u64) u64 {
+    const register = irNewRegister(&unit)
+    unit.markReal(register)
+    discard output.add(irInstruction { operation = .Copy target = register literal = bits })
+    register
+}
+
+fn irSideSpread(&unit irUnit, &output irInstructions, register u64) u64 {
+    const pack = irNewPack(&unit)
+    discard output.add(irInstruction {
+        operation = .Spread
+        real = true
+        target = pack
+        left = register
+    })
+    pack
+}
+
+/// Write one pair.
+fn irSideEmit(
+    &unit irUnit,
+    &search irSideSearch,
+    &owners wordTable,
+    &output irInstructions,
+    id u64
+) void {
+    const side = search.sides.at(id)
+    var pack u64 = 0
+    match side.kind {
+        Join: {
+            const low = search.register(&unit, side.low)
+            const high = search.register(&unit, side.high)
+            pack = irJoinTwins(&unit, &output, low, high)
+        }
+        Spread: {
+            const register = search.register(&unit, side.low)
+            pack = irSideSpread(&unit, &output, register)
+        }
+        Number: {
+            const low = irSideNumber(&unit, &output, side.low)
+            if side.low == side.high { pack = irSideSpread(&unit, &output, low) } else {
+                const high = irSideNumber(&unit, &output, side.high)
+                pack = irJoinTwins(&unit, &output, low, high)
+            }
+        }
+        Load: {
+            var both = search.item(&unit, side.low)
+            pack = irNewPack(&unit)
+            both.target = pack
+            both.width = 16
+            discard output.add(both)
+        }
+        Store: {
+            var both = search.item(&unit, side.low)
+            both.right = search.sides.at(side.left).pack
+            both.width = 16
+            discard output.add(both)
+        }
+        Work: {
+            var both = search.item(&unit, side.low)
+            pack = irNewPack(&unit)
+            both.target = pack
+            both.left = search.sides.at(side.left).pack
+            both.right = if side.right == 0 { 0 } else { search.sides.at(side.right).pack }
+            both.literal = 0
+            both.scale = 2
+            discard output.add(both)
+            if owners.at(side.low) == id && side.low <= side.place {
+                irSideTake(&unit, &search, &output, side, pack, side.low)
+            }
+            if owners.at(side.high) == id && side.high <= side.place {
+                irSideTake(&unit, &search, &output, side, pack, side.high)
+            }
+        }
+    }
+    search.sides.name(id, pack)
+}
+
+/// Write a block with its pairs. What they replace stays where something else reads it, and goes
+/// with the next look at what nobody reads.
+fn irSideWrite(&unit irUnit, &search irSideSearch, &output irInstructions) void {
+    var needed = irSideNeeded(&search)
+    var owners = irSideOwners(&search, &needed)
+    var stands = irSideStand(&search, &needed)
+    var place u64 = 0
+    while place <= search.count {
+        const owner = owners.at(place)
+        if place != 0 && owner == 0 {
+            const item = search.item(&unit, place)
+            discard output.add(item)
+        }
+        if owner != 0 {
+            const side = search.sides.at(owner)
+            const stores = match side.kind { Store: true _: false }
+            if place > side.place && !stores {
+                irSideTake(&unit, &search, &output, side, side.pack, place)
+            }
+            if place <= side.place && !stores {
+                const item = search.item(&unit, place)
+                discard output.add(item)
+            }
+        }
+        var id = stands.heads.at(place)
+        while id != 0 {
+            irSideEmit(&unit, &search, &owners, &output, id)
+            id = stands.nexts.at(id)
+        }
+        place += 1
+    }
+}
+
+/// Whether a block writes two floats, or has two slow instructions, as far as that is quick to
+/// tell.
+fn irSideCould(&unit irUnit, block irBlock) bool {
+    if block.cold || block.end - block.start > irSideLength() || irHoldsVectors(&unit, block) {
+        return false
+    }
+    var stores u64 = 0
+    var slow u64 = 0
+    var at = block.start
+    while at < block.end {
+        const code = match unit.instructions.operation(at) {
+            Store: 1
+            Divide: 2
+            Root: 2
+            _: 0
+        }
+        at += 1
+        if code == 0 continue
+        const item = irReadInstruction(&unit, at - 1)
+        if code == 1 && irSideFloat(&unit, item, item.right) { stores += 1 }
+        if code == 2 && irSideWorks(&unit, item) { slow += 1 }
+    }
+    stores > 1 || slow > 1
+}
+
+/// Do the same work on two floats at once where they lie side by side in memory, like the first
+/// two numbers of a point, or where a division or a root would wait for another one. Every result
+/// has the same bits as before. Return whether there was one.
+fn irPairSides(&unit irUnit) bool {
+    if unit.reals.len() == 0 || unit.registers > 20000 return false
+    var could = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        if irSideCould(&unit, block) { could = true }
+        i += 1
+    }
+    if !could return false
+    var live = irComputeLiveness(&unit)
+    var last = zeroWords(unit.registers + 1)
+    var output = irInstructions {}
+    var changed = false
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        const start = output.len()
+        var paired = false
+        if irSideCould(&unit, block) {
+            var search = irSideFind(&unit, &live, &last, id, block)
+            paired = search.score > 100000
+            if paired { irSideWrite(&unit, &search, &output) }
+        }
+        if paired { changed = true } else {
+            var at = block.start
+            while at < block.end {
+                const item = irReadInstruction(&unit, at)
+                discard output.add(item)
+                at += 1
+            }
+        }
+        block.start = start
+        block.end = output.len()
+        unit.blocks.set(id, block)
+    }
+    unit.instructions = output
+    changed
+}

@@ -1,0 +1,440 @@
+package foundation.compiler
+
+/// Sums in loops that run several rounds at once. Each lane of eight bytes has a part of the sum
+/// until the loop ends. A test before the loop proves that the sum of all rounds has room, so no
+/// round has to check it.
+
+fn irIsTotal(&packing irPacking, register u64) bool {
+    register != 0 && match packing.kind(register) { Total: true _: false }
+}
+
+/// Whether an instruction adds to an integer that it reads.
+fn irAddsOn(item irInstruction) bool {
+    match item.operation { Add: true _: false } && !item.real && !item.memory && item.target != 0 &&
+        (item.left == item.target) != (item.right == item.target)
+}
+
+/// Whether an instruction joins something with an integer that it reads: a sum, bits, or the
+/// least or the most so far.
+fn irGathers(item irInstruction) bool {
+    const joins = match item.operation {
+        Add: true
+        And: true
+        Or: true
+        Xor: true
+        Least: true
+        Most: true
+        _: false
+    }
+    joins && !item.real && !item.memory && item.target != 0 && item.right != 0 &&
+        (item.left == item.target) != (item.right == item.target)
+}
+
+fn irGathersLane(&unit irUnit, block irBlock) bool {
+    var at = block.start
+    while at < block.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        if irGathers(item) return true
+    }
+    false
+}
+
+/// A block that does nothing but add one to an integer, or take over a number that is more or less
+/// than the one so far, between the two ways of the one before it.
+/// Return its number plus one, or zero.
+fn irAddsBetween(&unit irUnit, &ways wordTable, block irBlock) u64 {
+    const test = irReadInstruction(&unit, block.end - 1)
+    if !match test.operation { Branch: true _: false } return 0
+    if ways.at(test.taken) == 1 && irJoinsBefore(&unit, test, test.taken) return test.taken + 1
+    if ways.at(test.other) == 1 && irJoinsBefore(&unit, test, test.other) return test.other + 1
+    0
+}
+
+fn irJoinsBefore(&unit irUnit, test irInstruction, id u64) bool {
+    irAddsBefore(&unit, test, id) || irPicksBefore(&unit, test, id)
+}
+
+fn irAddsBefore(&unit irUnit, test irInstruction, id u64) bool {
+    if test.memory || test.real || test.left == 0 ||
+        test.condition != 0x84 && test.condition != 0x85 && !irTestsOrder(test.condition) ||
+        id != test.taken && id != test.other {
+        return false
+    }
+    const block = irReadBlock(&unit, id)
+    if block.cold || block.end - block.start != 2 return false
+    const adds = irReadInstruction(&unit, block.start)
+    const jump = irReadInstruction(&unit, block.end - 1)
+    const past = if id == test.taken { test.other } else { test.taken }
+    irAddsOn(adds) && adds.right == 0 && adds.literal == 1 && jump.taken == past &&
+        match jump.operation { Jump: true _: false }
+}
+
+/// Write such a test and the block that adds as a sum with the answer of the test.
+fn irJoinSum(&unit irUnit, test irInstruction, id u64) void {
+    const answer = irNewRegister(&unit)
+    var item = test
+    item.operation = .Set
+    item.target = answer
+    item.condition = if id == test.taken { test.condition } else { test.condition ^ 1 }
+    item.taken = 0
+    item.other = 0
+    discard unit.instructions.add(item)
+    const block = irReadBlock(&unit, id)
+    var adds = irReadInstruction(&unit, block.start)
+    adds.right = answer
+    adds.literal = 0
+    discard unit.instructions.add(adds)
+}
+
+/// Find the registers that the body only adds to, or joins bits with.
+fn irFindTotals(&unit irUnit, &packing irPacking, body irBlock) void {
+    const test = irReadInstruction(&unit, body.end - 1)
+    var at = body.start
+    while at < body.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        if !irGathers(item) || item.target == packing.index ||
+            item.target == test.right || irIsTotal(&packing, item.target) continue
+        packing.hold(item.target, 5, 0, 0)
+        const narrow = irNewRegister(&unit)
+        unit.markPack(narrow)
+        const wide = irNewRegister(&unit)
+        unit.markWide(wide)
+        discard packing.totals.add(item.target)
+        discard packing.totals.add(narrow)
+        discard packing.totals.add(wide)
+    }
+}
+
+/// Leave for the loop as it was unless a word is below a power of two.
+fn irLeaveAbove(&unit irUnit, &packing irPacking, register u64, bits u64, wide bool) void {
+    const upper = irNewRegister(&unit)
+    packing.emit(irInstruction {
+        operation = .ShiftRight
+        wide = wide
+        signed = false
+        target = upper
+        left = register
+        literal = bits
+    })
+    packing.leave(0x85, upper, 0, 0)
+}
+
+/// Study an instruction that adds to a sum.
+fn irPackTotal(&unit irUnit, &packing irPacking, item irInstruction) bool {
+    const other = if item.left == item.target { item.right } else { item.left }
+    if !irIsNumber(&packing, other) || item.trap != 0 && item.trap != 0x82 && item.trap != 0x80 {
+        return false
+    }
+    if irIsPick(item) return irPackPick(&unit, &packing, item)
+    if !match item.operation { Add: true _: false } {
+        if item.trap != 0 || packing.width != 8 && packing.bases.at(other) != irFormPlain() {
+            return false
+        }
+        const first = irFirstPart(&packing, item)
+        irSpreadFloat(&unit, &packing, 0, first)
+        return true
+    }
+    const bits = packing.offsets.at(other)
+    if packing.width != 8 && packing.bases.at(other) != irFormPlain() return false
+    irSpreadFloat(&unit, &packing, 0, 0)
+    if item.trap == 0 return true
+    // The sum before the loop and what the loop adds to it have half of the range each.
+    const room u64 = if item.wide { 62 } else { 30 }
+    if bits >= room return false
+    if packing.roomTo == 0 { packing.roomFrom = packing.before.len() }
+    irLeaveAbove(&unit, &packing, item.target, room, item.wide)
+    if packing.roomTo == 0 && item.trap == 0x82 { packing.roomTo = packing.before.len() }
+    const rounds = packing.count
+    irLeaveAbove(&unit, &packing, rounds, room - bits, true)
+    true
+}
+
+/// Test a sum of words without a sign once, behind the loop. No round makes it less, so it has room
+/// at the end only if every round had. Nothing else may happen in the rounds before the one that
+/// fails, and the parts must have room for all of them.
+fn irTestLate(&unit irUnit, &packing irPacking) void {
+    if packing.roomTo == 0 || packing.totals.len() != 3 || packing.width == 8 ||
+        irStoresLane(&unit, packing.body) return
+    var output = irInstructions {}
+    var i u64 = 0
+    while i < packing.before.len() {
+        if i < packing.roomFrom || i >= packing.roomTo { discard output.add(packing.before.at(i)) }
+        i += 1
+    }
+    packing.before = output
+    packing.late = true
+}
+
+/// What the parts of a sum hold before the first round, or those of joined bits.
+fn irFirstPart(&packing irPacking, item irInstruction) u64 {
+    if irIsPick(item) return irPickStart(&packing, item)
+    match item.operation {
+        And: irLaneLiteral(&packing, 0xffffffffffffffff)
+        _: 0
+    }
+}
+
+fn irTotalOf(&packing irPacking, register u64) u64 {
+    var i u64 = 0
+    while i < packing.totals.len() {
+        if packing.totals.at(i) == register {
+            return packing.totals.at(if packing.size == 32 { i + 2 } else { i + 1 })
+        }
+        i += 3
+    }
+    0
+}
+
+/// Add the integers of a group of rounds to the parts of a sum.
+fn irWriteTotal(&unit irUnit, &packing irPacking, item irInstruction) void {
+    const other = if item.left == item.target { item.right } else { item.left }
+    const total = irTotalOf(&packing, item.target)
+    const lanes = irLaneOf(&unit, &packing, other, 0)
+    if irIsPick(item) {
+        const picked = irPickLanes(&unit, &packing, item, total, lanes)
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = total
+            left = picked
+        })
+        return
+    }
+    if !match item.operation { Add: true _: false } {
+        const opcode = irLaneOpcode(item.operation, packing.width)
+        irJoinPart(&unit, &packing, opcode, total, lanes)
+        return
+    }
+    const zero = irPackOf(&packing, 0, 0)
+    if packing.width == 8 {
+        irAddPart(&unit, &packing, total, lanes)
+        return
+    }
+    if unit.arm {
+        irPairLanesOnto(&unit, &packing, total, lanes)
+        return
+    }
+    if packing.offsets.at(other) <= 8 {
+        // PSADBW adds the bytes of each word.
+        irAddLanes(&unit, &packing, total, 0xf6, lanes, zero)
+        return
+    }
+    var longer = lanes
+    if packing.width == 2 {
+        // PUNPCKLWD and PUNPCKHWD make lanes of 32 bits, where PADDD has room for two numbers.
+        const low = irAddLane(&unit, &packing, 0x61, lanes, zero)
+        const high = irAddLane(&unit, &packing, 0x69, lanes, zero)
+        longer = irAddLane(&unit, &packing, 0xfe, low, high)
+    }
+    // PUNPCKLDQ and PUNPCKHDQ with zeros make words of the lanes.
+    irAddLanes(&unit, &packing, total, 0x62, longer, zero)
+    irAddLanes(&unit, &packing, total, 0x6a, longer, zero)
+}
+
+/// Add neighbouring lanes until they are words of 32 bits, and those to the parts of a sum.
+fn irPairLanesOnto(&unit irUnit, &packing irPacking, total u64, lanes u64) void {
+    var longer = lanes
+    if packing.width == 1 { longer = irPairLonger(&unit, &packing, armPairsBytes(), longer) }
+    if packing.width <= 2 { longer = irPairLonger(&unit, &packing, armPairsShorts(), longer) }
+    var item = irLanes(&unit, &packing, armPairsOnto(), total, longer)
+    item.target = total
+    discard unit.instructions.add(item)
+}
+
+fn irPairLonger(&unit irUnit, &packing irPacking, opcode u64, lanes u64) u64 {
+    const item = irLanes(&unit, &packing, opcode, lanes, lanes)
+    discard unit.instructions.add(item)
+    item.target
+}
+
+fn irAddLanes(
+    &unit irUnit,
+    &packing irPacking,
+    total u64,
+    opcode u64,
+    lanes u64,
+    zero u64
+) void {
+    const part = irLanes(&unit, &packing, opcode, lanes, zero)
+    discard unit.instructions.add(part)
+    irAddPart(&unit, &packing, total, part.target)
+}
+
+fn irAddPart(&unit irUnit, &packing irPacking, total u64, part u64) void {
+    irJoinPart(&unit, &packing, 0xd4, total, part)
+}
+
+fn irJoinPart(
+    &unit irUnit,
+    &packing irPacking,
+    opcode u64,
+    total u64,
+    part u64
+) void {
+    discard unit.instructions.add(irInstruction {
+        operation = .Lanes
+        real = true
+        condition = opcode
+        target = total
+        left = total
+        right = part
+        width = 8
+        scale = packing.size / 8
+    })
+}
+
+fn irClearTotals(&unit irUnit, &packing irPacking) void {
+    var i u64 = 0
+    while i < packing.totals.len() {
+        const total = packing.totals.at(if packing.size == 32 { i + 2 } else { i + 1 })
+        const register = packing.totals.at(i)
+        const item = irTotalItem(&unit, &packing, register)
+        const first = irFirstPart(&packing, item)
+        const start = irPackOf(&packing, 0, first)
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = total
+            left = start
+        })
+        i += 3
+    }
+}
+
+/// Join both halves of a wide register with an opcode, or take one of them. Return its register.
+fn irWriteHalf(&unit irUnit, wide u64, opcode u64, half u64) u64 {
+    const part = irNewRegister(&unit)
+    unit.markPack(part)
+    discard unit.instructions.add(irInstruction {
+        operation = .Halve
+        real = true
+        condition = opcode
+        target = part
+        left = wide
+        literal = half
+    })
+    part
+}
+
+/// Add the parts to the sums behind a loop over groups of rounds. No older instruction may run
+/// before the upper halves are clear.
+fn irSettleTotals(&unit irUnit, &packing irPacking) void {
+    var parts = newWordTable()
+    // The other halves of those that are not joined yet.
+    var uppers = newWordTable()
+    var i u64 = 0
+    while i < packing.totals.len() {
+        var part = packing.totals.at(i + 1)
+        if packing.size == 32 {
+            const total = packing.totals.at(i)
+            const item = irTotalItem(&unit, &packing, total)
+            const opcode u64 = match item.operation {
+                Add: 0xd4
+                _: irLaneOpcode(item.operation, 8)
+            }
+            part = irWriteHalf(&unit, packing.totals.at(i + 2), opcode, 0)
+            // The least and the most take more than one instruction, so they wait.
+            const above = if opcode == 0 {
+                irWriteHalf(&unit, packing.totals.at(i + 2), 0, 1)
+            } else { 0 }
+            discard uppers.add(above)
+        }
+        discard parts.add(part)
+        i += 3
+    }
+    if packing.size == 32 { discard unit.instructions.add(irInstruction { operation = .Narrow }) }
+    i = 0
+    while i < parts.len() {
+        const part = parts.at(i)
+        const total = packing.totals.at(i * 3)
+        i += 1
+        const item = irTotalItem(&unit, &packing, total)
+        if irIsPick(item) {
+            const above u64 = if uppers.len() == 0 { 0 } else { uppers.at(i - 1) }
+            irSettlePick(&unit, &packing, item, part, above)
+            continue
+        }
+        const adds = match item.operation { Add: true _: false }
+        const upper = irNewRegister(&unit)
+        unit.markPack(upper)
+        discard unit.instructions.add(irInstruction {
+            operation = .Upper
+            real = true
+            target = upper
+            left = part
+        })
+        const whole = irNewRegister(&unit)
+        unit.markPack(whole)
+        discard unit.instructions.add(irInstruction {
+            operation = .Lanes
+            real = true
+            condition = if adds { 0xd4 } else { irLaneOpcode(item.operation, 8) }
+            target = whole
+            left = part
+            right = upper
+            scale = 2
+        })
+        const word = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = word
+            left = whole
+        })
+        discard unit.instructions.add(irInstruction {
+            operation = item.operation
+            wide = item.wide
+            trap = if packing.late { item.trap } else { 0 }
+            site = if packing.late { item.site } else { 0 }
+            spot = item.spot
+            target = total
+            left = total
+            right = if adds { word } else { irJoinHalves(&unit, &packing, item, word) }
+        })
+    }
+}
+
+/// Join the bits of the lanes in a word, until the lowest lane has all of them.
+fn irJoinHalves(&unit irUnit, &packing irPacking, item irInstruction, word u64) u64 {
+    if packing.width == 8 return word
+    var joined = word
+    var bits u64 = 32
+    while bits >= packing.width * 8 {
+        const upper = irNewRegister(&unit)
+        const both = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .ShiftRight
+            signed = false
+            target = upper
+            left = joined
+            literal = bits
+        })
+        discard unit.instructions.add(irInstruction {
+            operation = item.operation
+            target = both
+            left = joined
+            right = upper
+        })
+        joined = both
+        bits = bits / 2
+    }
+    const lowest = irNewRegister(&unit)
+    discard unit.instructions.add(irInstruction {
+        operation = .Extend
+        signed = false
+        target = lowest
+        left = joined
+        width = packing.width
+    })
+    lowest
+}
+
+/// The instruction of the body that adds to a sum.
+fn irTotalItem(&unit irUnit, &packing irPacking, total u64) irInstruction {
+    var at = packing.body.start
+    while at < packing.body.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        if item.target == total return item
+    }
+    panic("a sum without an addition")
+}

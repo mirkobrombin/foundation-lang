@@ -336,13 +336,31 @@ fn irConstructArray(
     while i < literal.elements.len() {
         const id = cU64At(&literal.elements, i)
         const target = irShifted(place, i * stride)
+        const start = b.unit.instructions.len()
         if !irConstruct(&b, &machine, &program, &function, id, target) return false
         irOweTransfer(&b, &machine, target, storage)
         i += 1
+        if literal.repeated && irStoredZero(&b, start, place, stride) {
+            irHandOver(&b, mark)
+            irClearBytes(&b, place, stride * type.declaration)
+            return true
+        }
     }
     irHandOver(&b, mark)
     if literal.repeated && b.open { irRepeatFirst(&b, place, stride, type.declaration) }
     true
+}
+
+/// Whether all that the builder wrote since then is a zero for the whole first element.
+fn irStoredZero(&b irBuilder, start u64, place irMemory, stride u64) bool {
+    if !b.open || b.unit.instructions.len() != start + 1 || stride > 8 return false
+    const item = irReadInstruction(&b.unit, start)
+    match item.operation {
+        Store: item.width == stride && item.right == 0 && irLowBytes(item.literal, stride) == 0 &&
+            item.frame == place.frame && item.displacement == place.displacement &&
+            item.left == place.base.register && item.index == place.index.register
+        _: false
+    }
 }
 
 /// Fill an array from its first element. Every copy doubles what is there.

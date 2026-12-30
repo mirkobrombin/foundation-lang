@@ -1,0 +1,67 @@
+package foundation.compiler
+
+/// What a register saves in a home, against an offset: the copies that go away there, less the
+/// waits that it causes.
+fn irHomeWorth(&bonuses wordTable, &losses wordTable, physical u64, shuns bool) u64 {
+    const loss u64 = if shuns { losses.at(physical) } else { 0 }
+    (1 << 40) + bonuses.at(physical) - loss
+}
+
+/// Look at the homes again once all of them are known. A short value chooses before the ones that
+/// come out of it, and the place next to them can still be free. No value loses its home, and one
+/// that lives across a call stays where it is.
+fn irReviseHomes(
+    &unit irUnit,
+    &allocation irAllocation,
+    &demand irDemand,
+    &sorted wordTable,
+    &occupied irOccupied
+) void {
+    const arm = allocation.arm
+    var bonuses = zeroWords(allocation.rows)
+    var losses = zeroWords(allocation.rows)
+    var i u64 = 0
+    while i < sorted.len() {
+        const register = sorted.at(i)
+        i += 1
+        const home = allocation.homes.at(register)
+        if home == 0 || demand.heads.at(register) == 0 ||
+            allocation.around.costs.at(register) != 0 ||
+            allocation.twins.heads.at(register) != 0 ||
+            (allocation.pairs.len() != 0 && allocation.pairs.at(register) != 0) ||
+            (allocation.kept.len() != 0 && irHasBit(&allocation.kept, 0, register)) continue
+        // The first two registers of x86-64 are for the emitter.
+        if !arm && home < 3 continue
+        irHintBonuses(&allocation, &demand, register, &bonuses)
+        const shuns = demand.shuns.at(register)
+        if shuns != 0 { irSumHints(&allocation, &demand.hints, shuns, &losses) }
+        const real = unit.isReal(register)
+        const ranks = if real { irVectorCandidates(arm) } else { irCandidates(arm) }
+        var best = home - 1
+        var most = irHomeWorth(&bonuses, &losses, best, shuns != 0)
+        var rank u64 = 0
+        while rank < ranks {
+            const physical = if real { irVectorCandidate(arm, rank) } else {
+                irCandidate(arm, allocation.windows, rank)
+            }
+            rank += 1
+            if bonuses.at(physical) == 0 continue
+            const worth = irHomeWorth(&bonuses, &losses, physical, shuns != 0)
+            if worth <= most ||
+                (irPreserved(arm, allocation.windows, physical) &&
+                ((allocation.saved >> physical) & 1) == 0) ||
+                irOverlaps(&allocation, &occupied, physical, register) continue
+            best = physical
+            most = worth
+        }
+        if best == home - 1 continue
+        var at = allocation.heads.at(register)
+        while at != 0 {
+            const segment = irSegmentAt(&allocation.segments, at - 1)
+            at = segment.next
+            occupied.free(home - 1, segment.start, segment.end)
+        }
+        allocation.homes.set(register, best + 1)
+        irReserveAll(&allocation, &occupied, register, best)
+    }
+}

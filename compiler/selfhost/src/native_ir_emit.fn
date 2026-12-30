@@ -57,6 +57,11 @@ struct irWriter {
     kept u64 = 0
     keptFrom u64 = 0
     keptAt u64 = 0
+    // The long literal that RCX still holds, or zero.
+    held u64 = 0
+    // Registers whose upper half can hold something, if work on a lower half in the frame has to
+    // know that.
+    rough wordTable = newWordTable()
 }
 
 struct irTransfer {
@@ -154,7 +159,8 @@ fn irAlu(
             irAluLiteral(&machine, code, wide, target, literal)
             return
         }
-        irLoadLiteral(&machine, 1, literal, true)
+        if w.held != literal { irLoadLiteral(&machine, 1, literal, true) }
+        w.held = if target == 1 { 0 } else { literal }
         irRegisters(&machine, wide, false, code, 1, 1, target)
         return
     }
@@ -188,14 +194,57 @@ fn irWriteMask(&w irWriter, &machine nativeMachine, item irInstruction) void {
     x64(&machine, item.literal % 4294967296, if byte { 1 } else { 4 })
 }
 
+/// Compute a word from a register and a word in memory, whose address is that of a float operand.
+fn irWriteAluMemory(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    const code = irAluCode(item.operation)
+    var place = item
+    place.left = item.right
+    place.scale = item.size
+    const address = irAddressOf(&w, &machine, place)
+    var target u64 = 0
+    if irReadsDirect(&w.allocation, item) {
+        if irSparesAddress(&w.allocation, item) { target = irTarget(&w, item.target) }
+        irFetch(&w, &machine, item.left, target)
+        irMemoryOperand(&machine, item.wide, false, code + 2, 1, target, address)
+    } else {
+        // The address can take both scratch registers, and gives them back with the word.
+        irMemoryOperand(&machine, item.wide, false, 0x8b, 1, 1, address)
+        irFetch(&w, &machine, item.left, target)
+        irRegisters(&machine, item.wide, false, code, 1, 1, target)
+    }
+    irTrap(&w, &machine, item)
+    irKeep(&w, &machine, item.target, target)
+    irShow(&w, item)
+}
+
+/// Whether a sum of lower halves stays in the frame.
+fn irWorksOnHalves(&w irWriter, &unit irUnit) bool {
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const target = unit.instructions.target(i)
+        if target != 0 && target == unit.instructions.left(i) && irHome(&w, target) == 16 {
+            const item = irReadInstruction(&unit, i)
+            if !item.wide && !item.real return true
+        }
+        i += 1
+    }
+    false
+}
+
 fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
     if item.target == 0 && match item.operation { And: true _: false } {
         irWriteMask(&w, &machine, item)
         return
     }
+    if item.memory {
+        irWriteAluMemory(&w, &machine, item)
+        return
+    }
     const code = irAluCode(item.operation)
     const home = irHome(&w, item.target)
-    if home == 16 && item.target == item.left &&
+    // In the frame, work on a lower half leaves the upper one as it is.
+    const clean = item.wide || w.rough.len() == 0 || w.rough.at(item.target) == 0
+    if home == 16 && item.target == item.left && clean &&
         w.allocation.slots.at(item.target) != 0 {
         const right u64 = if item.right == 0 { 16 } else { irHome(&w, item.right) }
         const slot = irSlot(&w, item.target)
@@ -662,7 +711,7 @@ fn irAcross(
         }
         if home > 16 {
             const opcode u64 = if save { 0x110f } else { 0x100f }
-            irVectorMemory(&machine, opcode, irVectorOf(home), slot)
+            irVectorSlot(&w, &machine, opcode, irVectorOf(home), register)
         } else {
             irMemoryOperand(&machine, true, false, if save { 0x89 } else { 0x8b }, 1, home, slot)
         }
@@ -1459,6 +1508,27 @@ fn irWriteFill(&w irWriter, &machine nativeMachine, item irInstruction) void {
     irShortHere(&machine, end)
 }
 
+/// Whether an instruction leaves the literal in RCX alone, or adds one of its own.
+fn irLeavesHeld(&w irWriter, item irInstruction) bool {
+    if item.real || item.memory || item.frame || item.target == 0 || irHome(&w, item.target) == 1 {
+        return false
+    }
+    match item.operation {
+        Copy: true
+        Extend: true
+        Add: true
+        Subtract: true
+        And: true
+        Or: true
+        Xor: true
+        Not: true
+        Negate: true
+        ShiftLeft: item.right == 0
+        ShiftRight: item.right == 0
+        _: false
+    }
+}
+
 fn irWriteInstruction(
     &w irWriter,
     &machine nativeMachine,
@@ -1548,6 +1618,8 @@ fn irWriteInstruction(
         Spread: irWriteReal(&w, &machine, item)
         Join: irWriteReal(&w, &machine, item)
         Upper: irWriteReal(&w, &machine, item)
+        Lanes: irWriteReal(&w, &machine, item)
+        Halve: irWriteReal(&w, &machine, item)
         // vzeroupper
         Narrow: x64(&machine, 0x77f8c5, 3)
         Root: irWriteReal(&w, &machine, item)
@@ -1796,13 +1868,17 @@ fn irWriteBody(
         }
         w.shown = 0
         w.kept = 0
+        w.held = 0
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)
             if !irSpares(&w, item) { w.shown = 0 }
+            const leaves = irLeavesHeld(&w, item)
+            if !leaves { w.held = 0 }
             const before = machine.stream.len()
             if w.final { nativeNoteSpot(&machine, &unit, item.spot, item.site) }
             irWriteInstruction(&w, &machine, &unit, &function, input, item, at * 2 + 1)
+            if !leaves { w.held = 0 }
             if named { irNoteTrail(&machine, item, at, before, w.stubs.len()) }
             at += 1
         }
@@ -1919,6 +1995,7 @@ fn irEmitPart(
     }
     w.heads = irLoopHeads(&unit)
     w.early = irEarlyBlocks(&w, &unit)
+    if irWorksOnHalves(&w, &unit) { w.rough = irFindRough(&unit) }
     machine.lined = irHasLoops(&unit)
     const stream = replace machine.stream with nativeBuffer { data = newByteTable() limit = 1 << 24 }
     const sites = replace machine.sites with nativeSites {

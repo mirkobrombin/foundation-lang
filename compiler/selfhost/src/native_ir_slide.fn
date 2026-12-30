@@ -1,0 +1,146 @@
+package foundation.compiler
+
+/// Steps of a register between the rounds of a loop that stand in a row. Where only addresses count
+/// with the register, they take the distance into themselves, and one step does the work of all.
+
+/// How far a step moves its own register, or zero if an instruction is no such step.
+fn irSelfStep(item irInstruction) u64 {
+    if item.target == 0 || item.target != item.left { 0 } else { irStepFrom(item) }
+}
+
+/// The instruction with an address that starts so far behind a register, if the address is all that
+/// reads the register.
+fn irSlidAddress(arm bool, item irInstruction, register u64, distance u64) Option<irInstruction> {
+    const names = match item.operation { Address: true _: irAccesses(item) }
+    if !names || item.frame || item.memory || item.left == 0 || item.right == register {
+        return .None
+    }
+    var slid = item
+    if item.left == register { slid.displacement = irDisplace(slid.displacement, distance) }
+    if item.index == register {
+        // An index counts by one, two, four or eight bytes.
+        var way = distance
+        var scale = item.scale
+        while scale > 1 {
+            way = irDisplace(way, way)
+            scale /= 2
+        }
+        slid.displacement = irDisplace(slid.displacement, way)
+    }
+    // ARM64 has no address of two registers and a distance.
+    if arm && (item.index != 0 || slid.displacement > 255) return .None
+    if !irFitsImmediate(slid.displacement, true) return .None
+    .Some(slid)
+}
+
+fn irSlideLimit() u64 { 64 }
+
+/// The next step of the register that a step moves, if only addresses read it before that.
+fn irNextStep(&unit irUnit, block irBlock, at u64, distance u64) Option<u64> {
+    const register = unit.instructions.target(at)
+    const arm = unit.arm
+    var operands = newWordTable()
+    var next = at + 1
+    while next < block.end && next - at < irSlideLimit() {
+        irOperandsAt(&unit, next, &operands)
+        var reads = false
+        var k u64 = 0
+        while k < operands.len() {
+            if operands.at(k) == register { reads = true }
+            k += 1
+        }
+        const writes = unit.instructions.target(next) == register
+        if reads || writes {
+            const item = irReadInstruction(&unit, next)
+            if irSelfStep(item) != 0 return .Some(next)
+            if writes || irSlidAddress(arm, item, register, distance).IsNone() return .None
+        }
+        next += 1
+    }
+    .None
+}
+
+/// Join the steps of a register in every block. Return whether there were some.
+fn irSlideSteps(&unit irUnit) bool {
+    var joined = false
+    const arm = unit.arm
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            const step = irReadInstruction(&unit, place)
+            const distance = irSelfStep(step)
+            if distance == 0 continue
+            const next = irNextStep(&unit, block, place, distance) else { continue }
+            var last = irReadInstruction(&unit, next)
+            const whole = irDisplace(distance, irSelfStep(last))
+            const back = whole > 1048576
+            const size = if back { irOpposite(whole) } else { whole }
+            if size == 0 || size > 1048576 continue
+            var k = place + 1
+            while k < next {
+                const item = irReadInstruction(&unit, k)
+                if item.left == step.target || item.index == step.target {
+                    match irSlidAddress(arm, item, step.target, distance) {
+                        Some(slid): unit.instructions.set(k, slid)
+                        None: {}
+                    }
+                }
+                k += 1
+            }
+            last.operation = if back { .Subtract } else { .Add }
+            last.literal = size
+            if step.kept != last.kept { last.kept = 0 }
+            unit.instructions.set(next, last)
+            unit.instructions.set(place, irInstruction { operation = .Empty })
+            joined = true
+        }
+    }
+    joined
+}
+
+/// An answer that asks whether another answer is zero is that one, or its opposite. Return whether
+/// there was one.
+fn irFoldSets(&unit irUnit) bool {
+    var changed = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            if !match unit.instructions.operation(place) { Set: true _: false } continue
+            const item = irReadInstruction(&unit, place)
+            const asks = (item.condition == 0x84 || item.condition == 0x85) && item.literal == 0 &&
+                item.left != 0 && item.right == 0 && !item.real && !item.memory
+            if !asks continue
+            const from = irWrittenBefore(&unit, block, place, item.left) else { continue }
+            var answer = irReadInstruction(&unit, from)
+            const turned = item.condition == 0x84
+            // A float that is no number answers a question and its opposite with no.
+            if !match answer.operation { Set: true _: false } || answer.memory ||
+                answer.trap != 0 || turned && answer.real continue
+            var same = true
+            var next = from
+            while next < place {
+                const target = unit.instructions.target(next)
+                next += 1
+                if target != 0 && (target == answer.left || target == answer.right) { same = false }
+            }
+            if !same continue
+            if turned { answer.condition = answer.condition ^ 1 }
+            answer.target = item.target
+            unit.instructions.set(place, answer)
+            changed = true
+        }
+    }
+    changed
+}

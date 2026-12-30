@@ -1,0 +1,126 @@
+package foundation.compiler
+
+/// Differences of two registers behind a comparison of the same two. Where that found that the
+/// first number is not less, no such difference goes below zero, and nothing has to check it.
+
+/// Whether every instruction that writes a register leaves a number without a sign in it that fits
+/// into so many bytes.
+fn irFitsBytes(&unit irUnit, register u64, width u64) bool {
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        if unit.parameters.at(i).register == register return false
+        i += 1
+    }
+    if unit.environment == register return false
+    var written = false
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            if unit.instructions.target(place) != register continue
+            const item = irReadInstruction(&unit, place)
+            const fits = match item.operation {
+                Load: !item.signed && !item.real && item.width <= width
+                Extend: !item.signed && item.width <= width
+                Copy: item.left == 0 && item.literal >> (width * 8) == 0
+                _: false
+            }
+            if !fits return false
+            written = true
+        }
+    }
+    written
+}
+
+/// Take the checks away from the differences of two registers in a block that starts with the first
+/// one not less than the second. Return whether there was one.
+fn irDropBorrow(
+    &unit irUnit,
+    block irBlock,
+    first u64,
+    second u64,
+    wide bool,
+    strict bool
+) bool {
+    var dropped = false
+    // A difference of short numbers, and what it is when it is cut to their size.
+    var rest u64 = 0
+    var cut u64 = 0
+    var width u64 = 0
+    var stays = true
+    var at = block.start
+    while at < block.end {
+        const place = at
+        at += 1
+        var item = irReadInstruction(&unit, place)
+        const checks = match item.operation { Check: true _: false }
+        const takes = match item.operation { Subtract: true _: false }
+        const cuts = match item.operation { Extend: true _: false }
+        if checks && cut != 0 && item.trap == 0x85 && !item.memory && !item.real &&
+            item.left == cut && item.right == rest {
+            unit.instructions.set(place, irInstruction { operation = .Empty })
+            dropped = true
+            continue
+        }
+        // The rest of a number that is more than the other one is not zero.
+        const decides = strict && match item.operation { Branch: true _: false } && !item.memory &&
+            !item.real && item.right == 0 && item.literal == 0 && item.left != 0 &&
+            (item.left == cut || item.left == rest && item.wide == wide)
+        if decides && (item.condition == 0x84 || item.condition == 0x85) {
+            irAlways(&unit, place, if item.condition == 0x85 { item.taken } else { item.other })
+            dropped = true
+            continue
+        }
+        if item.target == 0 continue
+        const found = stays && takes && !item.real && !item.memory && item.wide == wide &&
+            item.left == first && item.right == second
+        if found && item.trap == 0x82 {
+            item.trap = 0
+            item.site = 0
+            unit.instructions.set(place, item)
+            dropped = true
+        }
+        const short = cuts && !item.signed && rest != 0 && item.left == rest && item.target != rest &&
+            item.width <= 2
+        if short {
+            cut = item.target
+            width = item.width
+            if !irFitsBytes(&unit, first, width) { cut = 0 }
+        } else { if item.target == cut || item.target == rest { cut = 0 } }
+        if found { rest = item.target } else { if item.target == rest { rest = 0 } }
+        if item.target == first || item.target == second { stays = false }
+    }
+    dropped
+}
+
+fn irDropBorrows(&unit irUnit) bool {
+    var ways = irOnlyWays(&unit)
+    var dropped = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if ways.at(id) == 0 continue
+        const before = irReadBlock(&unit, ways.at(id) - 1)
+        const test = irReadInstruction(&unit, before.end - 1)
+        if !match test.operation { Branch: true _: false } || test.memory || test.real ||
+            test.left == 0 || test.right == 0 || test.taken == test.other continue
+        const condition = if test.taken == id { test.condition } else { test.condition ^ 1 }
+        const block = irReadBlock(&unit, id)
+        // Not below, or above, and the same with the numbers in the other order.
+        const holds = condition == 0x83 || condition == 0x87
+        const turned = condition == 0x82 || condition == 0x86
+        const strict = condition == 0x87 || condition == 0x82
+        const first = if holds { test.left } else { test.right }
+        const second = if holds { test.right } else { test.left }
+        if (holds || turned) && irDropBorrow(&unit, block, first, second, test.wide, strict) {
+            dropped = true
+        }
+    }
+    dropped
+}

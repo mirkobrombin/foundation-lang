@@ -1,0 +1,188 @@
+import std.array
+
+/// Write one of two values in place, in loops that go up and down. The amount can be more than a
+/// number of the list holds, and the numbers around the list stay as they are.
+
+fn lessU8(&list [u8], from usize, until usize, amount u8) void {
+    var at = from
+    while at < until {
+        const one = list[at]
+        list[at] = if one >= amount { one - amount } else { 0 }
+        at += 1
+    }
+}
+
+fn downU8(&list [u8], from usize, until usize, amount u8) void {
+    var at = until
+    while at > from {
+        at -= 1
+        const one = list[at]
+        list[at] = if one < amount { amount } else { one ^ 1 }
+    }
+}
+
+fn cappedU8(&list [u8], from usize, until usize, amount u32) void {
+    var at = from
+    while at < until {
+        if u32.From(list[at]) >= amount { list[at] = 7 }
+        at += 1
+    }
+}
+
+fn checkU8(amount u8, large u32) bool {
+    const size usize = 220
+    var list = array.New<u8>()
+    var copy = array.New<u8>()
+    const step u8 = 37
+    var next u8 = 5
+    while len(list) < size {
+        next = next ^ step ^ (next >> 3) ^ ((next & 15) << 4)
+        list.Push(next)
+        copy.Push(next)
+    }
+    var count usize = 0
+    while count <= 200 {
+        const from = count % 17
+        lessU8(&list, from, from + count, amount)
+        downU8(&list, from, from + count, amount)
+        cappedU8(&list, from, from + count, large)
+        for at, old in copy {
+            var want = old
+            if at >= from && at < from + count {
+                want = if old >= amount { old - amount } else { 0 }
+                want = if want < amount { amount } else { want ^ 1 }
+                if u32.From(want) >= large { want = 7 }
+            }
+            if list[at] != want return false
+            list[at] = old
+        }
+        count += 1
+    }
+    true
+}
+
+fn lessU16(&list [u16], from usize, until usize, amount u16) void {
+    var at = from
+    while at < until {
+        const one = list[at]
+        list[at] = if one >= amount { one - amount } else { 0 }
+        at += 1
+    }
+}
+
+fn downU16(&list [u16], from usize, until usize, amount u16) void {
+    var at = until
+    while at > from {
+        at -= 1
+        const one = list[at]
+        list[at] = if one < amount { amount } else { one ^ 1 }
+    }
+}
+
+fn cappedU16(&list [u16], from usize, until usize, amount u32) void {
+    var at = from
+    while at < until {
+        if u32.From(list[at]) >= amount { list[at] = 7 }
+        at += 1
+    }
+}
+
+fn checkU16(amount u16, large u32) bool {
+    const size usize = 220
+    var list = array.New<u16>()
+    var copy = array.New<u16>()
+    const step u16 = 37
+    var next u16 = 5
+    while len(list) < size {
+        next = next ^ step ^ (next >> 3) ^ ((next & 15) << 4)
+        list.Push(next)
+        copy.Push(next)
+    }
+    var count usize = 0
+    while count <= 200 {
+        const from = count % 17
+        lessU16(&list, from, from + count, amount)
+        downU16(&list, from, from + count, amount)
+        cappedU16(&list, from, from + count, large)
+        for at, old in copy {
+            var want = old
+            if at >= from && at < from + count {
+                want = if old >= amount { old - amount } else { 0 }
+                want = if want < amount { amount } else { want ^ 1 }
+                if u32.From(want) >= large { want = 7 }
+            }
+            if list[at] != want return false
+            list[at] = old
+        }
+        count += 1
+    }
+    true
+}
+
+fn lessU32(&list [u32], from usize, until usize, amount u32) void {
+    var at = from
+    while at < until {
+        const one = list[at]
+        list[at] = if one >= amount { one - amount } else { 0 }
+        at += 1
+    }
+}
+
+fn downU32(&list [u32], from usize, until usize, amount u32) void {
+    var at = until
+    while at > from {
+        at -= 1
+        const one = list[at]
+        list[at] = if one < amount { amount } else { one ^ 1 }
+    }
+}
+
+fn cappedU32(&list [u32], from usize, until usize, amount u32) void {
+    var at = from
+    while at < until {
+        if u32.From(list[at]) >= amount { list[at] = 7 }
+        at += 1
+    }
+}
+
+fn checkU32(amount u32, large u32) bool {
+    const size usize = 220
+    var list = array.New<u32>()
+    var copy = array.New<u32>()
+    const step u32 = 37
+    var next u32 = 5
+    while len(list) < size {
+        next = next ^ step ^ (next >> 3) ^ ((next & 15) << 4)
+        list.Push(next)
+        copy.Push(next)
+    }
+    var count usize = 0
+    while count <= 200 {
+        const from = count % 17
+        lessU32(&list, from, from + count, amount)
+        downU32(&list, from, from + count, amount)
+        cappedU32(&list, from, from + count, large)
+        for at, old in copy {
+            var want = old
+            if at >= from && at < from + count {
+                want = if old >= amount { old - amount } else { 0 }
+                want = if want < amount { amount } else { want ^ 1 }
+                if u32.From(want) >= large { want = 7 }
+            }
+            if list[at] != want return false
+            list[at] = old
+        }
+        count += 1
+    }
+    true
+}
+
+fn main() i32 {
+    if !checkU8(0, 0) || !checkU16(0, 0) || !checkU32(0, 0) return 1
+    if !checkU8(1, 255) || !checkU16(1, 255) || !checkU32(1, 255) return 2
+    if !checkU8(100, 90) || !checkU16(100, 90) || !checkU32(100, 90) return 3
+    if !checkU8(255, 256) || !checkU16(255, 256) || !checkU32(255, 256) return 4
+    if !checkU8(128, 65536) || !checkU16(128, 65536) || !checkU32(128, 65536) return 5
+    if !checkU8(37, 4294967295) || !checkU16(37, 4294967295) || !checkU32(37, 4294967295) return 6
+    0
+}

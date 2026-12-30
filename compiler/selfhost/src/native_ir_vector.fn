@@ -662,6 +662,18 @@ fn irOnVectors(&unit irUnit, item irInstruction) bool {
     unit.isVector(item.target) || unit.isVector(item.left) || unit.isVector(item.right)
 }
 
+/// Whether a block works on whole vectors. What pairs single floats leaves it alone.
+fn irHoldsVectors(&unit irUnit, block irBlock) bool {
+    if unit.vectors.len() == 0 return false
+    var at = block.start
+    while at < block.end {
+        const item = irReadInstruction(&unit, at)
+        if irOnVectors(&unit, item) return true
+        at += 1
+    }
+    false
+}
+
 /// VMOVUPS and VMOVAPS on all 256 bits.
 fn irWholeMove(opcode u64) irVex { irVex { opcode = opcode full = true } }
 

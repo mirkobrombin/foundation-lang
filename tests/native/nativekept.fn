@@ -1,0 +1,32 @@
+import std.format
+
+// C keeps the address of the state, and every later number changes it there.
+extern c fn keepState(seed u32, state *u8, size usize) *u8 as initstate
+
+extern c fn backTo(state *u8) *u8 as setstate
+
+extern c fn nextNumber() i64 as random
+
+// A raw pointer stays behind, so a call that gets nothing can still write there.
+fn kept() bool {
+    var state [4]u64 = [0, 0, 0, 0]
+    var changes = 0
+    // SAFETY: C goes back to its own state before this one ends.
+    unsafe {
+        const before = keepState(7, pointerCast<*u8>(addressOf(state[0])), 32)
+        var round = 0
+        while round < 20 {
+            const old = state[2]
+            discard nextNumber()
+            if state[2] != old { changes += 1 }
+            round += 1
+        }
+        discard backTo(before)
+    }
+    changes > 0
+}
+
+fn main() i32 {
+    print(format.Bool(kept()))
+    0
+}

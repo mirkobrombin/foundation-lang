@@ -20,6 +20,11 @@ fn irStretchRounds(size u64) u64 {
     if size <= 24 { 2 } else { 0 }
 }
 
+/// Whether an instruction reads or writes a place of the frame that a wide register can keep.
+fn irKeepsPack(item irInstruction) bool {
+    item.frame && item.width == 16 && item.index == 0 && item.left == 0
+}
+
 fn irFindStretch(&unit irUnit, loop u64) Option<irStretch> {
     if !irHasEntry(&unit, loop) || irHasInner(&unit, loop) return .None
     const head = unit.heads.at(loop - 1)
@@ -55,7 +60,14 @@ fn irFindStretch(&unit irUnit, loop u64) Option<irStretch> {
             if !irRepeats(item) return .None
             // Beside a quotient or a root the test costs nothing.
             if irTakesLong(item) return .None
-            const counts = match item.operation { Empty: false Jump: false _: !block.cold }
+            const counts = match item.operation {
+                Empty: false
+                Jump: false
+                // Such a place lives in a register by the time the loop runs.
+                Load: !block.cold && !irKeepsPack(item)
+                Store: !block.cold && !irKeepsPack(item)
+                _: !block.cold
+            }
             if counts { size += 1 }
         }
     }
@@ -286,7 +298,7 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
 /// Run several rounds in a row in short loops. Return whether there was one.
 fn irStretchLoops(&unit irUnit) bool {
     // The parts of a task continue in the middle of a loop.
-    if unit.resident || unit.resumes.len() != 0 || unit.registers > 4000 return false
+    if unit.resident || unit.resumes.len() != 0 || unit.registers > 20000 return false
     var changed = false
     const count = unit.loops.len()
     var loop u64 = 1

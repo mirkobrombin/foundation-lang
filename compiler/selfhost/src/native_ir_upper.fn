@@ -1,0 +1,181 @@
+package foundation.compiler
+
+/// Zeros in the upper half of a word that nothing looks at. A sum of two short numbers is made with
+/// whole words and cut to its lower half, and what reads it next often takes the lower half alone.
+/// The numbers of such a sum fit into an instruction when it works on lower halves.
+
+/// Whether an instruction looks at the upper half of what it reads on the left, or on the right.
+/// The lowest bits of a sum come from the lowest bits of its parts, so a sum looks at them only for
+/// its own readers.
+fn irReadsUpper(item irInstruction, needed bool, right bool) bool {
+    if item.real || item.memory || item.frame || item.trap != 0 {
+        return !irComparesHalves(item)
+    }
+    const literal = item.right == 0
+    match item.operation {
+        Add: item.wide && needed
+        Subtract: item.wide && needed
+        Multiply: item.wide && needed
+        Or: item.wide && needed
+        Xor: item.wide && needed
+        And: item.wide && needed && (!literal || item.literal >> 32 != 0)
+        ShiftLeft: !literal || item.literal == 0 || item.wide && needed
+        ShiftRight: !literal || item.literal == 0 || item.wide
+        Copy: needed
+        Extend: item.width > 4
+        Store: !right || item.width > 4
+        Branch: item.wide
+        Set: item.wide
+        Bits: item.condition != 5 || item.wide
+        _: true
+    }
+}
+
+/// A check that compares two lower halves.
+fn irComparesHalves(item irInstruction) bool {
+    const checks = match item.operation { Check: true _: false }
+    checks && !item.wide && !item.real && !item.memory && !item.frame
+}
+
+/// Whether an instruction only takes the upper half of a word away.
+fn irCutsUpper(item irInstruction) bool {
+    match item.operation {
+        Extend: !item.signed && item.width == 4 && item.left != 0
+        And: item.wide && item.right == 0 && item.left != 0 && item.literal == 0xffffffff &&
+            !item.memory && !item.real
+        _: false
+    }
+}
+
+/// Which registers hold an upper half that something looks at.
+struct irUpper {
+    // At the start of some block, which stands for the end of every block.
+    entry wordTable
+    // In the block that is read from its end, for the registers with its mark.
+    held wordTable
+    marks wordTable
+    mark u64 = 0
+    touched wordTable = newWordTable()
+    operands wordTable = newWordTable()
+
+    fn wanted(&self, register u64) bool {
+        if self.marks.at(register) == self.mark { self.held.at(register) != 0 } else {
+            self.entry.at(register) != 0
+        }
+    }
+
+    fn note(&self, register u64, wanted u64) void {
+        if self.marks.at(register) != self.mark {
+            self.marks.set(register, self.mark)
+            discard self.touched.add(register)
+        }
+        self.held.set(register, wanted)
+    }
+
+    /// Go to the next block. Return whether the one before needs more than was known.
+    fn turn(&self) bool {
+        var more = false
+        var i u64 = 0
+        while i < self.touched.len() {
+            const register = self.touched.at(i)
+            i += 1
+            if self.held.at(register) == 0 || self.entry.at(register) != 0 continue
+            self.entry.set(register, 1)
+            more = true
+        }
+        self.touched.clear()
+        self.mark += 1
+        more
+    }
+}
+
+/// Note what an instruction needs of its operands.
+fn irNoteUpper(&unit irUnit, &upper irUpper, at u64, item irInstruction) void {
+    const wanted = item.target != 0 && upper.wanted(item.target)
+    if item.target != 0 { upper.note(item.target, 0) }
+    irOperandsAt(&unit, at, &upper.operands)
+    var i u64 = 0
+    while i < upper.operands.len() {
+        const register = upper.operands.at(i)
+        i += 1
+        const reads = i > 2 || register == item.index ||
+            register == item.left && irReadsUpper(item, wanted, false) ||
+            register == item.right && irReadsUpper(item, wanted, true) ||
+            register != item.left && register != item.right
+        if reads { upper.note(register, 1) }
+    }
+}
+
+/// An instruction whose upper half nothing looks at, on lower halves alone.
+fn irLowerHalf(item irInstruction) irInstruction {
+    if irCutsUpper(item) {
+        return irInstruction {
+            operation = .Copy
+            target = item.target
+            left = item.left
+            spot = item.spot
+        }
+    }
+    if item.real || item.memory || item.frame || item.trap != 0 || !item.wide return item
+    const short = match item.operation {
+        Add: true
+        Subtract: true
+        Multiply: true
+        And: true
+        Or: true
+        Xor: true
+        ShiftLeft: item.right == 0 && item.literal != 0 && item.literal < 32
+        _: false
+    }
+    var half = item
+    // Its parts can have more bits now, so nothing says any more that the sum has no overflow.
+    half.kept = 0
+    if !short || item.left == 0 return half
+    half.wide = false
+    if item.right == 0 { half.literal = item.literal & 0xffffffff }
+    half
+}
+
+/// Work with the lower half of a word alone where nobody looks at the upper one. Return whether
+/// there was such a word.
+fn irDropUpper(&unit irUnit) bool {
+    var cuts = false
+    var i u64 = 0
+    while i < unit.instructions.len() && !cuts {
+        cuts = irCutsUpper(irReadInstruction(&unit, i))
+        i += 1
+    }
+    if !cuts return false
+    var upper = irUpper {
+        entry = zeroWords(unit.registers + 1)
+        held = zeroWords(unit.registers + 1)
+        marks = zeroWords(unit.registers + 1)
+    }
+    discard upper.turn()
+    var changed = true
+    // The last time around everything is known.
+    var last = false
+    while changed || !last {
+        last = !changed
+        changed = false
+        i = unit.order.len()
+        while i != 0 {
+            i -= 1
+            const id = unit.order.at(i)
+            const block = irReadBlock(&unit, id)
+            var at = block.end
+            while at > block.start {
+                at -= 1
+                var item = irReadInstruction(&unit, at)
+                if last && item.target != 0 && !upper.wanted(item.target) {
+                    item = irLowerHalf(item)
+                    unit.instructions.set(at, item)
+                }
+                irNoteUpper(&unit, &upper, at, item)
+            }
+            if upper.turn() { changed = true }
+        }
+        if last return true
+    }
+    true
+}

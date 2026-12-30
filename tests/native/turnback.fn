@@ -1,0 +1,31 @@
+import std.format
+
+// The upper index only falls, and never below the lower one, so its first value decides for all.
+fn turned(from usize, to usize) u64 {
+    var row [8]u64 = [1, 2, 3, 4, 5, 6, 7, 8]
+    var left = from
+    var right = to
+    while left < right {
+        const value = row[left]
+        row[left] = row[right]
+        row[right] = value
+        left += 1
+        right -= 1
+    }
+    var shown u64 = 0
+    for value in row { shown = shown * 10 + value }
+    shown
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 0 {
+        print(format.U64(turned(6, 8)))
+        return 0
+    }
+    print(format.U64(turned(0, 7)))
+    print(format.U64(turned(2, 5)))
+    print(format.U64(turned(3, 3)))
+    // No round runs, so nobody asks for the ninth element.
+    print(format.U64(turned(9, 8)))
+    0
+}

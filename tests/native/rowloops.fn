@@ -1,0 +1,75 @@
+import std.array
+
+fn filled(size usize, step f64) array.Array<f64> {
+    var values = array.New<f64>()
+    var value f64 = 0.0
+    for at in 0..size {
+        values.Push(if at % 2 == 0 { value } else { value + 1.0 })
+        value += step
+    }
+    values
+}
+
+/// The lists and their lengths stay in the frame, and the row starts at a product.
+fn multiplied(n usize) f64 {
+    const a = filled(n * n, 0.5)
+    const b = filled(n * n, 0.25)
+    var c = filled(n * n, 0.0)
+    var i usize = 0
+    while i < n {
+        var k usize = 0
+        while k < n {
+            const x = a[i * n + k]
+            var j usize = 0
+            while j < n {
+                c[i * n + j] = c[i * n + j] + x * b[k * n + j]
+                j += 1
+            }
+            k += 1
+        }
+        i += 1
+    }
+    var sum f64 = 0.0
+    for value in c { sum += value }
+    sum
+}
+
+/// A round reads what an earlier one wrote if the distance is short.
+fn shifted(n usize, distance usize) u64 {
+    var values = array.New<u64>()
+    for at in 0..n * 2 + distance { values.Push(u64.From(at * at % 97)) }
+    var row usize = 0
+    while row < 2 {
+        var j usize = 0
+        while j < n {
+            values[row * n + j + distance] = values[row * n + j] ^ values[row * n + j + distance]
+            j += 1
+        }
+        row += 1
+    }
+    var sum u64 = 0
+    for value in values { sum = (sum & 0xffffffffffff) * 31 + value }
+    sum
+}
+
+/// The last rows do not fit, so the loop stops where the list ends.
+fn past(n usize) f64 {
+    var values = filled(n * 2, 1.0)
+    var row usize = 0
+    while row < 3 {
+        var j usize = 0
+        while j < n {
+            values[row * n + j] = values[row * n + j] * 2.0
+            j += 1
+        }
+        row += 1
+    }
+    values[0]
+}
+
+fn main(args [String]) i32 {
+    if len(args) == 1 { return if past(40) == 0.0 { 3 } else { 4 } }
+    print(f"${multiplied(3)} ${multiplied(17)} ${multiplied(40)}")
+    print(f"${shifted(50, 1)} ${shifted(50, 3)} ${shifted(50, 4)} ${shifted(50, 40)}")
+    0
+}

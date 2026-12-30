@@ -1,0 +1,173 @@
+package foundation.compiler
+
+/// Registers that hold the same whenever both live, two words for each: the other one and
+/// the next pair of the register. Such twins can have one home while both live.
+struct irSame {
+    heads wordTable = newWordTable()
+    others wordTable = newWordTable()
+
+    fn add(&self, register u64, other u64) void {
+        const next = self.heads.at(register)
+        const id = self.others.add(other) / 2
+        discard self.others.add(next)
+        self.heads.set(register, id + 1)
+    }
+
+    fn has(&self, register u64, other u64) bool {
+        var at = self.heads.at(register)
+        while at != 0 {
+            if self.others.at(at * 2 - 2) == other return true
+            at = self.others.at(at * 2 - 1)
+        }
+        false
+    }
+}
+
+/// How often a register gets a value at most to be a twin.
+fn irSameWrites() u64 { 8 }
+
+/// Whether a register lives at a position. Count the steps in the work.
+fn irHoldsAt(&allocation irAllocation, register u64, position u64, &work u64) bool {
+    var at = allocation.heads.at(register)
+    while at != 0 {
+        const segment = irSegmentAt(&allocation.segments, at - 1)
+        work += 1
+        if segment.start > position return false
+        if segment.end > position return true
+        at = segment.next
+    }
+    false
+}
+
+/// Whether an instruction gives a whole value a second name. The lower half of a pair is another
+/// value: reading it back from the frame clears the upper one.
+fn irNamesSame(&unit irUnit, item irInstruction) bool {
+    match item.operation { Copy: true _: false } && item.wide && item.left != 0 &&
+        item.left != item.target && !unit.isVector(item.left) && !unit.isVector(item.target) &&
+        unit.isReal(item.left) == unit.isReal(item.target) &&
+        unit.isPack(item.left) == unit.isPack(item.target) &&
+        unit.isWide(item.left) == unit.isWide(item.target)
+}
+
+/// Whether no write to a register changes it while the other one lives, apart from the
+/// copies of that one.
+fn irKeepsSame(
+    &unit irUnit,
+    &allocation irAllocation,
+    &writes wordTable,
+    first u64,
+    other u64,
+    &work u64
+) bool {
+    const register = irReadInstruction(&unit, writes.at(first * 2 - 2)).target
+    var write = first
+    while write != 0 {
+        const at = writes.at(write * 2 - 2)
+        const item = irReadInstruction(&unit, at)
+        write = writes.at(write * 2 - 1)
+        if irNamesSame(&unit, item) && item.left == other continue
+        if irHoldsAt(&allocation, other, at * 2 + 1, &work) return false
+    }
+    register != other
+}
+
+/// Find the twins among the registers that a copy names.
+fn irFindSame(&unit irUnit, &allocation irAllocation) void {
+    var twins = irSame { heads = zeroWords(unit.registers + 1) }
+    // The writes of each register, as links from one to the one before it.
+    var counts = zeroWords(unit.registers + 1)
+    var heads = zeroWords(unit.registers + 1)
+    var writes = newWordTable()
+    var copies = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const target = unit.instructions.target(at)
+            if target != 0 {
+                counts.set(target, counts.at(target) + 1)
+                if counts.at(target) <= irSameWrites() {
+                    discard writes.add(at)
+                    discard writes.add(heads.at(target))
+                    heads.set(target, writes.len() / 2)
+                }
+                const item = irReadInstruction(&unit, at)
+                if irNamesSame(&unit, item) { discard copies.add(at) }
+            }
+            at += 1
+        }
+    }
+    const entry = unit.order.at(0)
+    const start = irReadBlock(&unit, entry).start * 2
+    const limit = unit.instructions.len() * 32
+    var work u64 = 0
+    i = 0
+    while i < copies.len() && work < limit {
+        const item = irReadInstruction(&unit, copies.at(i))
+        i += 1
+        const target = item.target
+        const source = item.left
+        if counts.at(target) > irSameWrites() || counts.at(source) > irSameWrites() ||
+            twins.has(target, source) continue
+        // Both come with a value of their own.
+        if irHoldsAt(&allocation, target, start, &work) &&
+            irHoldsAt(&allocation, source, start, &work) continue
+        if !irKeepsSame(&unit, &allocation, &writes, heads.at(target), source, &work) continue
+        // A register that only the caller writes stays the same.
+        if heads.at(source) != 0 &&
+            !irKeepsSame(&unit, &allocation, &writes, heads.at(source), target, &work) continue
+        twins.add(target, source)
+        twins.add(source, target)
+    }
+    allocation.twins = $twins
+}
+
+/// Reserve or free what the twins of a register take of a home in a row of their own.
+fn irCoverSame(
+    &allocation irAllocation,
+    &occupied irOccupied,
+    register u64,
+    physical u64,
+    cover bool
+) bool {
+    var found = false
+    var at = allocation.twins.heads.at(register)
+    while at != 0 {
+        const other = allocation.twins.others.at(at * 2 - 2)
+        at = allocation.twins.others.at(at * 2 - 1)
+        if allocation.homes.at(other) != physical + 1 continue
+        found = true
+        var piece = allocation.heads.at(other)
+        while piece != 0 {
+            const segment = irSegmentAt(&allocation.segments, piece - 1)
+            piece = segment.next
+            occupied.cover(segment.start, segment.end, cover)
+        }
+    }
+    found
+}
+
+/// Whether a register can have a home that is taken, because only its twins hold it while the
+/// register lives. Twins of twins hold the same too where all of them live.
+fn irSharesHome(
+    &allocation irAllocation,
+    &occupied irOccupied,
+    register u64,
+    physical u64
+) bool {
+    // The emitter and long products write these two registers of x86-64.
+    if !allocation.arm && physical < 3 ||
+        !irCoverSame(&allocation, &occupied, register, physical, true) return false
+    var free = true
+    var at = allocation.heads.at(register)
+    while at != 0 && free {
+        const segment = irSegmentAt(&allocation.segments, at - 1)
+        at = segment.next
+        free = !occupied.exposed(physical, segment.start, segment.end)
+    }
+    discard irCoverSame(&allocation, &occupied, register, physical, false)
+    free
+}

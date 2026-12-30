@@ -30,11 +30,49 @@ fn irFindStep(
     .None
 }
 
-/// Whether a loop multiplies by a number that a shift cannot stand for.
-fn irScales(item irInstruction) bool {
-    match item.operation { Multiply: true _: false } && item.right == 0 && item.left != 0 &&
-        item.left != item.target && item.trap == 0 && !item.real && !item.memory &&
-        item.literal != 0 && !firPowerOfTwo(item.literal)
+/// The number that an instruction multiplies a word by, or zero where that costs nothing: an address
+/// counts by up to eight bytes, and ARM64 adds a word with any shift.
+fn irFactor(item irInstruction, arm bool) u64 {
+    if item.right != 0 || item.left == 0 || item.left == item.target || item.trap != 0 ||
+        item.real || item.memory return 0
+    match item.operation {
+        Multiply: if firPowerOfTwo(item.literal) && (arm || item.literal <= 8) { 0 } else {
+            item.literal
+        }
+        ShiftLeft: if arm || item.literal <= 3 || item.literal > 30 { 0 } else {
+            irBit() << item.literal
+        }
+        _: 0
+    }
+}
+
+/// The instruction of a block that adds a word from outside of the loop to a product, where nothing
+/// else reads the product.
+fn irAddsBase(
+    &unit irUnit,
+    &use irLoopUse,
+    &readers wordTable,
+    block irBlock,
+    place u64,
+    product u64
+) Option<u64> {
+    if readers.at(product) != 1 return .None
+    var at = place + 1
+    while at < block.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        const second = match item.operation {
+            Add: item.right
+            Address: if item.frame || item.scale != 1 { 0 } else { item.index }
+            _: 0
+        }
+        if item.left != product && second != product continue
+        const base = if item.left == product { second } else { item.left }
+        const fits = base != 0 && base != product && use.written.at(base) == 0 && item.wide &&
+            item.trap == 0 && !item.real && !item.memory && item.target != product
+        return if fits { .Some(at - 1) } else { .None }
+    }
+    .None
 }
 
 /// Follow the multiple of a counter with a sum of its own. A processor multiplies once in each
@@ -45,6 +83,7 @@ fn irStepLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) bool {
     var use = irMeasureLoop(&unit, loop)
     if use.calls return false
     var moved = irInstructions {}
+    var readers = newWordTable()
     // Three words each: the step of the counter, the sum that follows it and what it adds.
     var steps = newWordTable()
     var i u64 = 0
@@ -58,29 +97,56 @@ fn irStepLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) bool {
             const item = irReadInstruction(&unit, at)
             const place = at
             at += 1
-            if use.count >= room || !irScales(item) ||
-                definitions.at(item.target) != 1 continue
+            const factor = irFactor(item, unit.arm)
+            if use.count >= room || factor == 0 || definitions.at(item.target) != 1 continue
             const step = irFindStep(&unit, loop, &use.written, item.left, item.wide) else {
                 continue
             }
-            const amount = irMultiple(item.literal, irReadInstruction(&unit, step).literal, item.wide)
-            if !irFitsImmediate(item.literal, item.wide) ||
+            const amount = irMultiple(factor, irReadInstruction(&unit, step).literal, item.wide)
+            if !irFitsImmediate(factor, item.wide) ||
                 !irFitsImmediate(amount, item.wide) continue
             const sum = irNewRegister(&unit)
             discard use.written.add(1)
             discard definitions.add(2)
-            discard moved.add(irInstruction {
-                operation = .Multiply
-                wide = item.wide
-                target = sum
-                left = item.left
-                literal = item.literal
-            })
-            unit.instructions.set(place, irInstruction {
-                operation = .Copy
-                target = item.target
-                left = sum
-            })
+            if readers.len() == 0 { readers = irCountReaders(&unit) }
+            const known = item.target < readers.len() && item.wide
+            const adds = if known {
+                irAddsBase(&unit, &use, &readers, block, place, item.target)
+            } else { .None }
+            var first = item
+            first.target = sum
+            discard moved.add(first)
+            var joined = false
+            match adds {
+                Some(found): {
+                    // The address itself takes the steps.
+                    var address = irReadInstruction(&unit, found)
+                    // It has to see the counter as the product did.
+                    if definitions.at(address.target) == 1 && (step < place || step > found) {
+                        const target = address.target
+                        if address.left == item.target { address.left = sum }
+                        if address.right == item.target { address.right = sum }
+                        if address.index == item.target { address.index = sum }
+                        address.target = sum
+                        discard moved.add(address)
+                        unit.instructions.set(place, irInstruction { operation = .Empty })
+                        unit.instructions.set(found, irInstruction {
+                            operation = .Copy
+                            target = target
+                            left = sum
+                        })
+                        joined = true
+                    }
+                }
+                None: {}
+            }
+            if !joined {
+                unit.instructions.set(place, irInstruction {
+                    operation = .Copy
+                    target = item.target
+                    left = sum
+                })
+            }
             discard steps.add(step)
             discard steps.add(sum)
             discard steps.add(amount)

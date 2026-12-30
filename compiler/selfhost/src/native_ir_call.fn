@@ -451,8 +451,9 @@ fn irHandOver(&b irBuilder, mark u64) void {
 /// a path that hardly runs, and grows a long function only where it repeats.
 fn irWorthInlining(&b irBuilder, &callee firFunction) bool {
     const length = b.unit.instructions.len()
-    if length >= 6000 return false
-    if callee.expressions.len() <= 24 return true
+    const short = callee.expressions.len() <= 24
+    if length >= (if short && b.loop != 0 { 40000 } else { 6000 }) return false
+    if short return true
     !b.cold && (length < 1500 || b.loop != 0)
 }
 

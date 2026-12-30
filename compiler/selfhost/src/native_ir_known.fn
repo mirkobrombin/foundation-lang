@@ -113,6 +113,13 @@ fn irSkipTests(&unit irUnit) bool {
     skipped
 }
 
+/// Whether the result can take a whole word, as that of the bytes turned around, of a hash and of a
+/// turned word does.
+fn irFillsWord(instruction irInstruction) bool {
+    const work = instruction.condition
+    work == 2 || work == 4 || work == 5 && instruction.wide
+}
+
 /// Whether an instruction leaves the upper half of its register zero, as every
 /// result of 32 bits does on x86-64. One that works in place in the frame keeps the
 /// zeros that are there. A shift by a register can leave the upper half alone.
@@ -132,7 +139,7 @@ fn irClearsUpper(instruction irInstruction) bool {
         Xor: !instruction.wide
         Negate: !instruction.wide
         Not: !instruction.wide
-        Bits: instruction.condition != 2 && instruction.condition != 4
+        Bits: !irFillsWord(instruction)
         ShiftLeft: !instruction.wide && instruction.right == 0
         ShiftRight: !instruction.wide && instruction.right == 0
         _: false

@@ -44,7 +44,8 @@ fn irTakesOver(instruction irInstruction) bool {
         Set: true
         Check: true
         Branch: true
-        _: irLinkable(instruction)
+        // An address can take RAX before the left operand is read.
+        _: irLinkable(instruction) && !instruction.memory
     }
 }
 
@@ -96,7 +97,7 @@ fn irFindLinks(&unit irUnit) wordTable {
             at += 1
             if match instruction.operation { Empty: true _: false } continue
             if last != 0 && instruction.right == last && irSwaps(instruction.operation) &&
-                !instruction.real {
+                !instruction.real && !instruction.memory {
                 instruction.right = instruction.left
                 instruction.left = last
                 unit.instructions.set(at - 1, instruction)

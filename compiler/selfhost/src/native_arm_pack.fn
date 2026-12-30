@@ -1,0 +1,174 @@
+package foundation.compiler
+
+/// ARM64 code for vector registers of sixteen bytes, which only packed loops use. The names of
+/// the operations on lanes are the opcodes on x86-64, and what no processor of that kind has in
+/// one instruction gets a small number that is none of them.
+fn armPairsBytes() u64 { 0x01 }
+
+fn armPairsShorts() u64 { 0x02 }
+
+/// Add neighbouring words of 32 bits to the words of 64 bits in the left operand.
+fn armPairsOnto() u64 { 0x03 }
+
+/// Fill lanes of floats with ones where the left one is more.
+fn armMoreFloats(width u64) u64 { if width == 8 { 0x04 } else { 0x05 } }
+
+/// Whether an instruction reads or writes sixteen bytes of a register.
+fn armOnPack(&unit irUnit, item irInstruction) bool {
+    if item.target != 0 && unit.isPack(item.target) return true
+    match item.operation {
+        Store: item.right != 0 && unit.isPack(item.right)
+        Upper: true
+        Lanes: true
+        _: false
+    }
+}
+
+fn armSourcePack(&w armWriter, &machine nativeMachine, register u64, scratch u64) u64 {
+    const home = armHome(&w, register)
+    if home > 32 return armVector(home)
+    armTouch(&machine, armAccess(16, true, false, true), 16, scratch, armSlot(&w, register))
+    scratch
+}
+
+fn armMovePack(&machine nativeMachine, target u64, source u64) void {
+    // orr target.16b, source.16b, source.16b
+    if target != source { arm(&machine, armTriple(0x4ea01c00, target, source, source)) }
+}
+
+fn armKeepPack(&w armWriter, &machine nativeMachine, register u64, source u64) void {
+    const home = armHome(&w, register)
+    if home > 32 {
+        armMovePack(&machine, armVector(home), source)
+        return
+    }
+    if w.allocation.slots.at(register) == 0 return
+    armTouch(&machine, armAccess(16, false, false, true), 16, source, armSlot(&w, register))
+}
+
+/// The instruction on lanes of integers, without its registers.
+fn armLaneWord(opcode u64) u64 {
+    // cmgt, cmeq and the like count the size of a lane in two bits.
+    if opcode >= 0xfc && opcode <= 0xfe return 0x4e208400 | ((opcode - 0xfc) << 22)
+    if opcode == 0xd4 return 0x4ee08400
+    if opcode >= 0xf8 && opcode <= 0xfb return 0x6e208400 | ((opcode - 0xf8) << 22)
+    if opcode >= 0x74 && opcode <= 0x76 return 0x6e208c00 | ((opcode - 0x74) << 22)
+    if opcode == 0x29 return 0x6ee08c00
+    if opcode == 0xdb return 0x4e201c00
+    if opcode == 0xeb return 0x4ea01c00
+    if opcode == 0xef return 0x6e201c00
+    // bic, whose operands change places
+    if opcode == 0xdf return 0x4e601c00
+    // uqsub
+    if opcode == 0xd8 return 0x6e202c00
+    if opcode == 0xd9 return 0x6e602c00
+    const order = armOrderWord(opcode)
+    if order != 0 return order
+    if opcode == armMoreFloats(8) return 0x6ee0e400
+    if opcode == armMoreFloats(4) return 0x6ea0e400
+    panic("these lanes have no ARM64 form")
+}
+
+fn armWriteLanes(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    if item.condition == 0xd7 {
+        // umaxp v30.4s, source.4s, source.4s, whose low half is zero if all of the source is
+        const source = armSourcePack(&w, &machine, item.left, 30)
+        arm(&machine, armTriple(0x6ea0a400, 30, source, source))
+        const answer = armTarget(&w, item.target)
+        // fmov answer, d30
+        arm(&machine, 0x9e660000 | (30 << 5) | answer)
+        armKeep(&w, &machine, item.target, answer)
+        return
+    }
+    const home = armHome(&w, item.target)
+    var target u64 = if home > 32 { armVector(home) } else { 30 }
+    const opcode = item.condition
+    if opcode == armPairsBytes() || opcode == armPairsShorts() {
+        const source = armSourcePack(&w, &machine, item.left, 30)
+        // uaddlp target.8h, source.16b or target.4s, source.8h
+        const base u64 = if opcode == armPairsBytes() { 0x6e202800 } else { 0x6e602800 }
+        arm(&machine, base | (source << 5) | target)
+        armKeepPack(&w, &machine, item.target, target)
+        return
+    }
+    const left = armSourcePack(&w, &machine, item.left, 30)
+    const right = armSourcePack(&w, &machine, item.right, 31)
+    if opcode == armPairsOnto() {
+        if target == right { target = 30 }
+        armMovePack(&machine, target, left)
+        // uadalp target.2d, right.4s
+        arm(&machine, 0x6ea06800 | (right << 5) | target)
+        armKeepPack(&w, &machine, item.target, target)
+        return
+    }
+    const turned = opcode == 0xdf
+    arm(&machine, armTriple(armLaneWord(opcode), target, if turned { right } else { left },
+            if turned { left } else { right }))
+    armKeepPack(&w, &machine, item.target, target)
+}
+
+/// Operations on two or four floats at once.
+fn armFloatsWord(operation irOperation, width u64) u64 {
+    const base u64 = match operation {
+        Add: 0x4e60d400
+        Subtract: 0x4ee0d400
+        Multiply: 0x6e60dc00
+        Divide: 0x6e60fc00
+        Root: 0x6ee1f800
+        Negate: 0x6ee0f800
+        Magnitude: 0x4ee0f800
+        _: panic("these floats have no ARM64 form")
+    }
+    base ^ armPrecision(width)
+}
+
+/// Write an instruction that reads or writes sixteen bytes of a register.
+fn armWritePack(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const home u64 = if item.target == 0 { 32 } else { armHome(&w, item.target) }
+    const target u64 = if home > 32 { armVector(home) } else { 30 }
+    match item.operation {
+        Copy: {
+            const source = armSourcePack(&w, &machine, item.left, target)
+            armKeepPack(&w, &machine, item.target, source)
+        }
+        Load: {
+            const place = armAddressOf(&w, &machine, item, 16)
+            armTouch(&machine, armAccess(16, true, false, true), 16, target, place)
+            armKeepPack(&w, &machine, item.target, target)
+        }
+        Store: {
+            const source = armSourcePack(&w, &machine, item.right, 30)
+            const place = armAddressOf(&w, &machine, item, 16)
+            armTouch(&machine, armAccess(16, false, false, true), 16, source, place)
+        }
+        Spread: {
+            const source = armSourceReal(&w, &machine, item.left, 30)
+            // dup target.2d, source.d[0] or target.4s, source.s[0]
+            const base u64 = if item.width == 4 { 0x4e040400 } else { 0x4e080400 }
+            arm(&machine, base | (source << 5) | target)
+            armKeepPack(&w, &machine, item.target, target)
+        }
+        Upper: {
+            const source = armSourcePack(&w, &machine, item.left, 30)
+            // dup target.2d, source.d[1]
+            arm(&machine, 0x4e180400 | (source << 5) | target)
+            armKeepPack(&w, &machine, item.target, target)
+        }
+        Lanes: armWriteLanes(&w, &machine, item)
+        _: {
+            const left = armSourcePack(&w, &machine, item.left, 30)
+            const word = armFloatsWord(item.operation, item.width)
+            const one = match item.operation {
+                Root: true
+                Negate: true
+                Magnitude: true
+                _: false
+            }
+            if one { arm(&machine, word | (left << 5) | target) } else {
+                const right = armSourcePack(&w, &machine, item.right, 31)
+                arm(&machine, armTriple(word, target, left, right))
+            }
+            armKeepPack(&w, &machine, item.target, target)
+        }
+    }
+}

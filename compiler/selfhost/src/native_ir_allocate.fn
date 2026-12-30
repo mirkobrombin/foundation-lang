@@ -29,6 +29,7 @@ struct irAllocation {
     wides wordTable = newWordTable()
     // A number by the vector that repeats it, and the vector by its number.
     pairs wordTable = newWordTable()
+    twins irSame = irSame {}
     // Rows of physical registers: the vector registers follow the row that
     // stands for no register.
     rows u64 = 17
@@ -651,6 +652,11 @@ fn irClobbersCounter(instruction irInstruction) bool {
     }
 }
 
+/// Whether a sum or a difference with an operand in memory needs RCX.
+fn irAluCounter(&allocation irAllocation, item irInstruction, index bool) bool {
+    if item.real { index } else { !irReadsDirect(&allocation, item) }
+}
+
 /// Whether an index or a stored value in the frame passes through RCX.
 fn irLoadsCounter(&allocation irAllocation, instruction irInstruction) bool {
     const index = instruction.index != 0 && allocation.homes.at(instruction.index) == 0
@@ -661,10 +667,13 @@ fn irLoadsCounter(&allocation irAllocation, instruction irInstruction) bool {
         Branch: (index || second) && instruction.memory
         Check: (index || second) && instruction.memory
         Vector: index && instruction.memory
-        Add: index && instruction.memory
-        Subtract: index && instruction.memory
+        Add: instruction.memory && irAluCounter(&allocation, instruction, index)
+        Subtract: instruction.memory && irAluCounter(&allocation, instruction, index)
         Multiply: index && instruction.memory
         Divide: index && instruction.memory
+        And: instruction.memory && !irReadsDirect(&allocation, instruction)
+        Or: instruction.memory && !irReadsDirect(&allocation, instruction)
+        Xor: instruction.memory && !irReadsDirect(&allocation, instruction)
         Store: index || second
         Transfer: second
         Bits: index || second || allocation.homes.at(instruction.left) == 0
@@ -773,6 +782,8 @@ fn irOutlives(&unit irUnit, register u64, physical u64) bool {
     if physical > 16 && unit.windows && !unit.arm && (unit.isWide(register) || unit.isVector(register)) {
         return false
     }
+    // A call keeps eight bytes of a vector register on ARM64.
+    if unit.arm && unit.isPack(register) return false
     irPreserved(unit.arm, unit.windows, physical)
 }
 
@@ -1036,6 +1047,11 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
                         if !unit.arm && irWaitsForLeft(instruction) {
                             demand.part(instruction.target, instruction.right, weight)
                         }
+                        // A sum or a product of floats can end in either operand.
+                        if !unit.arm && instruction.real && irSwapsFloats(instruction) &&
+                            instruction.right != instruction.left {
+                            demand.pair(instruction.target, instruction.right, weight)
+                        }
                     }
                 }
             }
@@ -1087,15 +1103,20 @@ fn irDensity(&allocation irAllocation, register u64, weight u64) u64 {
 /// Sort registers by the weight they save. Long values come before the short
 /// ones around them, which fit into what is left. Floats go by their density: a
 /// long one that is only read costs little in the frame, where instructions find
-/// it, and a short one has to be stored and waited for.
-fn irPriorities(&unit irUnit, &allocation irAllocation, &demand irDemand) wordTable {
+/// it, and a short one has to be stored and waited for. Dense integers do as well.
+fn irPriorities(
+    &unit irUnit,
+    &allocation irAllocation,
+    &demand irDemand,
+    dense bool
+) wordTable {
     var keys = zeroWords(unit.registers + 1)
     var sorted = newWordTable()
     var register u64 = 1
     while register <= unit.registers {
         if allocation.heads.at(register) != 0 {
             const weight = demand.weights.at(register)
-            const key = if unit.isReal(register) {
+            const key = if dense || unit.isReal(register) {
                 irDensity(&allocation, register, weight)
             } else { weight }
             keys.set(register, key + 1)
@@ -1135,6 +1156,8 @@ fn irPriorities(&unit irUnit, &allocation irAllocation, &demand irDemand) wordTa
 struct irOccupied {
     words u64
     bits wordTable
+    // What the twins of one register take of a home.
+    covers wordTable
 
     /// The part of a range that lies in one word.
     fn mask(self, word u64, start u64, end u64) u64 {
@@ -1162,6 +1185,43 @@ struct irOccupied {
         var word = start / 64
         while word * 64 < end {
             if (self.bits.at(base + word) & self.mask(word, start, end)) != 0 return true
+            word += 1
+        }
+        false
+    }
+
+    /// Give back a range that one register took.
+    fn free(&self, row u64, start u64, end u64) void {
+        if start >= end return
+        const base = row * self.words
+        var word = start / 64
+        while word * 64 < end {
+            const held = self.bits.at(base + word)
+            self.bits.set(base + word, held & ~self.mask(word, start, end))
+            word += 1
+        }
+    }
+
+    /// Mark a range that twins take, or clear it.
+    fn cover(&self, start u64, end u64, taken bool) void {
+        if start >= end return
+        var word = start / 64
+        while word * 64 < end {
+            const mask = self.mask(word, start, end)
+            const held = self.covers.at(word)
+            self.covers.set(word, if taken { held | mask } else { held & ~mask })
+            word += 1
+        }
+    }
+
+    /// Whether anything but the marked ranges is taken.
+    fn exposed(&self, row u64, start u64, end u64) bool {
+        if start >= end return false
+        const base = row * self.words
+        var word = start / 64
+        while word * 64 < end {
+            const held = self.bits.at(base + word) & ~self.covers.at(word)
+            if (held & self.mask(word, start, end)) != 0 return true
             word += 1
         }
         false
@@ -1216,6 +1276,57 @@ fn irSumHints(&allocation irAllocation, &hints wordTable, first u64, &bonuses wo
     }
 }
 
+/// Give every register a home or a place in the frame, in the order of a list.
+fn irFindHomes(
+    &unit irUnit,
+    &plan irAllocation,
+    &demand irDemand,
+    &sorted wordTable,
+    &busy wordTable,
+    &known wordTable,
+    &links wordTable,
+    exchange bool
+) irOccupied {
+    const words = unit.instructions.len() / 32 + 1
+    plan.homes = zeroWords(unit.registers + 1)
+    plan.slots = zeroWords(unit.registers + 1)
+    plan.slotCount = 0
+    plan.saved = 0
+    var link u64 = 0
+    while link < links.len() {
+        const register = links.at(link)
+        plan.homes.set(register, 1)
+        link += 2
+    }
+    var occupied = irOccupied {
+        words = words
+        bits = zeroWords(words * plan.rows)
+        covers = zeroWords(words)
+    }
+    irReserveClobbers(&occupied, &busy, &known)
+    irAssignHomes(&unit, &plan, &demand, &sorted, &occupied, exchange)
+    irReviseHomes(&unit, &plan, &demand, &sorted, &occupied)
+    occupied
+}
+
+/// What the integers cost that live in the frame, or go there around a call.
+fn irFrameWeight(&unit irUnit, &plan irAllocation, &demand irDemand) u64 {
+    var weight u64 = 0
+    var register u64 = 1
+    while register <= unit.registers {
+        const home = plan.homes.at(register)
+        if plan.heads.at(register) != 0 && !unit.isReal(register) {
+            if home == 0 { weight += demand.weights.at(register) } else {
+                if !irOutlives(&unit, register, home - 1) {
+                    weight += plan.around.costs.at(register)
+                }
+            }
+        }
+        register += 1
+    }
+    weight
+}
+
 /// Give each register one home. The most valuable registers choose first,
 /// and a home pays for every call that it has to survive.
 fn irAllocate(&unit irUnit) irAllocation {
@@ -1231,28 +1342,36 @@ fn irAllocate(&unit irUnit) irAllocation {
     var links = if unit.arm || unit.resident { newWordTable() } else { irFindLinks(&unit) }
     irBuildSegments(&unit, &plan)
     irPairRepeats(&unit, &plan)
+    irFindSame(&unit, &plan)
     var busy = newWordTable()
     var known = newWordTable()
     var demand = irMeasureDemand(&unit, &busy, &known)
-    var sorted = irPriorities(&unit, &plan, &demand)
-    const words = unit.instructions.len() / 32 + 1
+    var sorted = irPriorities(&unit, &plan, &demand, false)
     const arm = unit.arm
     var tries u64 = 0
     while true {
-        plan.homes = zeroWords(unit.registers + 1)
-        plan.slots = zeroWords(unit.registers + 1)
-        plan.slotCount = 0
-        plan.saved = 0
-        var link u64 = 0
-        while link < links.len() {
-            const register = links.at(link)
-            plan.homes.set(register, 1)
-            link += 2
+        const exchange = !arm && tries < 3
+        var occupied = irFindHomes(&unit, &plan, &demand, &sorted, &busy, &known, &links, exchange)
+        const weight = if tries == 0 { irFrameWeight(&unit, &plan, &demand) } else { 0 }
+        if weight >= irWeightUnit() * 16 {
+            // Many short values around a few long ones do better when they come first.
+            const homes = plan.homes.copy()
+            const slots = plan.slots.copy()
+            const slotCount = plan.slotCount
+            const saved = plan.saved
+            var other = irPriorities(&unit, &plan, &demand, true)
+            const tried = irFindHomes(
+                &unit, &plan, &demand, &other, &busy, &known, &links, exchange)
+            if irFrameWeight(&unit, &plan, &demand) < weight {
+                sorted = other
+                occupied = tried
+            } else {
+                plan.homes = homes
+                plan.slots = slots
+                plan.slotCount = slotCount
+                plan.saved = saved
+            }
         }
-        var occupied = irOccupied { words = words bits = zeroWords(words * plan.rows) }
-        irReserveClobbers(&occupied, &busy, &known)
-        irAssignHomes(&unit, &plan, &demand, &sorted, &occupied,
-            !arm && tries < 3)
         if arm || tries == 3 || !irCounterConflicts(&unit, &plan, &known) {
             irForward(&plan, &occupied, &links)
             return plan
@@ -1429,6 +1548,35 @@ fn irExchange(
     best
 }
 
+/// The heaviest value without a home yet that would like to share the one of a register and never
+/// lives at the same time, or zero. The wish has to weigh more than the least one.
+fn irFollower(
+    &allocation irAllocation,
+    &demand irDemand,
+    register u64,
+    least u64,
+    &weight wordTable
+) u64 {
+    var best u64 = 0
+    weight.set(0, least)
+    var at = demand.heads.at(register)
+    while at != 0 {
+        const hint = at * 3 - 3
+        const other = demand.hints.at(hint)
+        const wish = demand.hints.at(hint + 1)
+        at = demand.hints.at(hint + 2)
+        if other % 2 == 1 || wish <= weight.at(0) continue
+        const value = other / 2
+        // The few registers that outlive a call are for long values.
+        if value == register || allocation.homes.at(value) != 0 ||
+            allocation.around.costs.at(value) != 0 ||
+            irMeets(&allocation, register, value) continue
+        best = value
+        weight.set(0, wish)
+    }
+    best
+}
+
 /// Assign homes. With exchange, RCX takes over values where it is free.
 fn irAssignHomes(
     &unit irUnit,
@@ -1442,6 +1590,7 @@ fn irAssignHomes(
     const nowhere = irNowhere(arm)
     var bonuses = zeroWords(allocation.rows)
     var copies = zeroWords(allocation.rows)
+    var wish = zeroWords(1)
     var i u64 = 0
     while i < sorted.len() {
         const register = sorted.at(i)
@@ -1461,6 +1610,13 @@ fn irAssignHomes(
         const ranks u64 = if kept { 0 } else {
             if real { irVectorCandidates(arm) } else { irCandidates(arm) }
         }
+        // Short values often choose first, so one leaves the long one that comes out of it a place.
+        // For an integer that pays in a loop alone, where one copy less counts in every round.
+        const least u64 = if real { 0 } else { irWeightUnit() }
+        const follower = if !kept {
+            irFollower(&allocation, &demand, register, least, &wish)
+        } else { 0 }
+        const later = wish.at(0)
         var rank u64 = 0
         while rank < ranks {
             const physical = if real { irVectorCandidate(arm, rank) } else {
@@ -1472,10 +1628,14 @@ fn irAssignHomes(
             const saving u64 = if saves { irWeightUnit() * 2 } else { 0 }
             const lost = crossed != 0 && !irOutlives(&unit, register, physical)
             const cost = saving + (if lost { crossed } else { 0 })
-            const bonus = bonuses.at(physical)
+            var bonus = bonuses.at(physical)
+            if follower != 0 && !irOverlaps(&allocation, &occupied, physical, follower) {
+                bonus += later
+            }
             const extra u64 = if shuns == 0 { 0 } else { copies.at(physical) }
             const total = offset + cost + extra - (if bonus > offset { 0 } else { bonus })
-            if total >= bestCost || irOverlaps(&allocation, &occupied, physical, register) continue
+            if total >= bestCost || irOverlaps(&allocation, &occupied, physical, register) &&
+                !irSharesHome(&allocation, &occupied, register, physical) continue
             best = physical
             bestCost = total
         }

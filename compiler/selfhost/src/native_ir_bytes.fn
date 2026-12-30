@@ -1,0 +1,247 @@
+package foundation.compiler
+
+/// Bytes of a list that an instruction puts beside each other.
+struct irBytes {
+    // One more than the place of the read of each byte, by its place in the result.
+    reads wordTable = zeroWords(8)
+    count u64 = 0
+    // The first of the reads, one more than its place.
+    first u64 = 0
+    fits bool = true
+}
+
+fn irTakesByte(item irInstruction) bool {
+    match item.operation {
+        Load: item.width == 1 && !item.signed && !item.real && !item.frame &&
+            item.condition == 0 && item.trap == 0 && item.left != 0
+        _: false
+    }
+}
+
+/// Whether a value has one reader, the next instruction of the pattern.
+fn irReadOnce(&search irSideSearch, place u64) bool {
+    search.readers.at(place - 1) == 1 && !irHasBit(&search.escapes, 0, place - 1)
+}
+
+/// Add what one operand holds: a byte, a byte that is shifted, or several of both.
+fn irGatherBytes(
+    &unit irUnit,
+    &search irSideSearch,
+    &bytes irBytes,
+    place u64,
+    shift u64,
+    wide bool
+) void {
+    if place == 0 || bytes.count == 8 || !irReadOnce(&search, place) {
+        bytes.fits = false
+        return
+    }
+    const item = search.item(&unit, place)
+    if irTakesByte(item) {
+        const at = shift / 8
+        if shift % 8 != 0 || at > (if wide { 7 } else { 3 }) || bytes.reads.at(at) != 0 {
+            bytes.fits = false
+            return
+        }
+        bytes.reads.set(at, place)
+        bytes.count += 1
+        if bytes.first == 0 || place < bytes.first { bytes.first = place }
+        return
+    }
+    const left = search.lefts.at(place - 1)
+    const plain = item.trap == 0 && !item.memory && item.wide == wide
+    match item.operation {
+        ShiftLeft: {
+            if !plain || item.right != 0 {
+                bytes.fits = false
+                return
+            }
+            irGatherBytes(&unit, &search, &bytes, left, shift + item.literal, wide)
+        }
+        Or: {
+            if !plain || item.right == 0 {
+                bytes.fits = false
+                return
+            }
+            const right = search.rights.at(place - 1)
+            irGatherBytes(&unit, &search, &bytes, left, shift, wide)
+            if bytes.fits { irGatherBytes(&unit, &search, &bytes, right, shift, wide) }
+        }
+        _: { bytes.fits = false }
+    }
+}
+
+/// Where the index of a read comes from: a value, and what is added to it.
+struct irStep {
+    // The value like in a pair of floats: a place, or a register behind all of them.
+    value u64
+    register u64
+    distance u64
+}
+
+fn irStepOf(&unit irUnit, &search irSideSearch, place u64) irStep {
+    const read = search.item(&unit, place)
+    var step = irStep {
+        value = search.indexes.at(place - 1)
+        register = read.index
+        distance = read.displacement
+    }
+    while step.value != 0 {
+        const item = search.item(&unit, step.value)
+        const adds = match item.operation {
+            Add: item.wide && !item.memory && !item.real && item.left != 0 && item.right == 0 &&
+                item.index == 0 && read.scale == 1
+            _: false
+        }
+        if !adds return step
+        step.distance = irDisplace(step.distance, item.literal)
+        step.register = item.left
+        step.value = search.lefts.at(step.value - 1)
+    }
+    step
+}
+
+/// How the bytes lie in memory: zero when they do not follow each other, one when the lowest
+/// comes first, and two when it comes last.
+fn irOrderOfBytes(&unit irUnit, &search irSideSearch, &bytes irBytes) u64 {
+    const lowest = bytes.reads.at(0)
+    const second = bytes.reads.at(1)
+    if lowest == 0 || second == 0 return 0
+    const start = irStepOf(&unit, &search, lowest)
+    const next = irStepOf(&unit, &search, second)
+    const rises = next.distance == irDisplace(start.distance, 1)
+    if !rises && start.distance != irDisplace(next.distance, 1) return 0
+    const base = search.item(&unit, lowest)
+    var i u64 = 1
+    while i < bytes.count {
+        const place = bytes.reads.at(i)
+        if place == 0 return 0
+        const read = search.item(&unit, place)
+        const step = irStepOf(&unit, &search, place)
+        const wanted = irDisplace(start.distance, if rises { i } else { irOpposite(i) })
+        if read.left != base.left || read.scale != base.scale ||
+            search.lefts.at(place - 1) != search.lefts.at(lowest - 1) ||
+            step.value != start.value || step.register != start.register ||
+            step.distance != wanted return 0
+        i += 1
+    }
+    if rises { 1 } else { 2 }
+}
+
+/// Whether nothing between two places writes memory or leaves the block.
+fn irOnlyReadsUntil(&unit irUnit, &search irSideSearch, first u64, last u64) bool {
+    var place = first + 1
+    while place < last {
+        const item = search.item(&unit, place)
+        place += 1
+        const reads = match item.operation { Load: true _: false }
+        if !irGoesAhead(item) || !reads && irTouchesMemory(item) return false
+    }
+    true
+}
+
+/// Replace the last of the instructions that put bytes beside each other. Return whether it did.
+fn irJoinBytesAt(
+    &unit irUnit,
+    &search irSideSearch,
+    &output irInstructions,
+    place u64
+) bool {
+    const item = search.item(&unit, place)
+    const joins = match item.operation {
+        Or: item.right != 0 && item.trap == 0 && !item.memory && !item.real
+        _: false
+    }
+    if !joins return false
+    var bytes = irBytes {}
+    const left = search.lefts.at(place - 1)
+    const right = search.rights.at(place - 1)
+    irGatherBytes(&unit, &search, &bytes, left, 0, item.wide)
+    if bytes.fits { irGatherBytes(&unit, &search, &bytes, right, 0, item.wide) }
+    if !bytes.fits || bytes.count != 2 && bytes.count != 4 && bytes.count != 8 return false
+    const order = irOrderOfBytes(&unit, &search, &bytes)
+    // Two bytes the other way around take as many instructions as before.
+    if order == 0 || order == 2 && bytes.count == 2 return false
+    const lowest = bytes.reads.at(if order == 1 { 0 } else { bytes.count - 1 })
+    var read = search.item(&unit, lowest)
+    // Every check of the bytes has passed here, and the registers of the address are the same.
+    const from = bytes.first
+    if !irOnlyReadsUntil(&unit, &search, from, place) ||
+        !irSideKeeps(&unit, &search, read.left, lowest, place - 1) ||
+        read.index != 0 && !irSideKeeps(&unit, &search, read.index, lowest, place - 1) return false
+    read.width = bytes.count
+    read.wide = true
+    read.spot = item.spot
+    read.target = if order == 1 { item.target } else { irNewRegister(&unit) }
+    discard output.add(read)
+    if order == 1 return true
+    discard output.add(irInstruction {
+        operation = .Bits
+        condition = 2
+        wide = bytes.count == 8
+        target = item.target
+        left = read.target
+    })
+    true
+}
+
+/// Whether a block could put bytes beside each other, as far as that is quick to tell.
+fn irCouldJoinBytes(&unit irUnit, block irBlock) bool {
+    if block.end - block.start > irSideLength() return false
+    var reads u64 = 0
+    var joins u64 = 0
+    var at = block.start
+    while at < block.end {
+        const code = match unit.instructions.operation(at) {
+            Load: 1
+            Or: 2
+            _: 0
+        }
+        at += 1
+        if code == 2 { joins += 1 }
+        if code == 1 && irTakesByte(irReadInstruction(&unit, at - 1)) { reads += 1 }
+    }
+    reads > 1 && joins != 0
+}
+
+/// Read a number at once that the source puts together from the bytes of a list, in either order.
+/// Every byte keeps its check. Return whether there was one.
+fn irJoinBytes(&unit irUnit) bool {
+    var could = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        if irCouldJoinBytes(&unit, block) { could = true }
+        i += 1
+    }
+    if !could return false
+    var live = irComputeLiveness(&unit)
+    var last = zeroWords(unit.registers + 1)
+    var output = irInstructions {}
+    var changed = false
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        const start = output.len()
+        const tries = irCouldJoinBytes(&unit, block)
+        var search = irSideSearch { start = block.start count = block.end - block.start }
+        if tries { search = $irSideScan(&unit, &live, &last, id, block) }
+        var place u64 = 1
+        while place <= search.count {
+            const joined = tries && irJoinBytesAt(&unit, &search, &output, place)
+            if joined { changed = true } else {
+                const item = search.item(&unit, place)
+                discard output.add(item)
+            }
+            place += 1
+        }
+        block.start = start
+        block.end = output.len()
+        unit.blocks.set(id, block)
+    }
+    unit.instructions = output
+    changed
+}

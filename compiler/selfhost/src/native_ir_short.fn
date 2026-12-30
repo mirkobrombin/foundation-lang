@@ -1,0 +1,339 @@
+package foundation.compiler
+
+/// Loops with a number of rounds that is known and small: all rounds become one row of
+/// instructions on registers of sixteen bytes, without a loop. The arrays of the frame that such
+/// rows work on can live in registers, so a loop around them keeps them there.
+
+/// The most bytes and instructions of such a row.
+fn irWholeBytes() u64 { 128 }
+
+fn irWholeSize() u64 { 128 }
+
+/// So many numbers from outside can stay in registers all through the loops around.
+fn irManySpread() u64 { 6 }
+
+/// Which of the words before a loop are known, one after the other: a register and its value.
+struct irKnownWords {
+    pairs wordTable = newWordTable()
+
+    fn note(&self, register u64, value u64) void {
+        discard self.pairs.add(register)
+        discard self.pairs.add(value)
+    }
+
+    fn at(&self, register u64) Option<u64> {
+        var i u64 = 0
+        while i < self.pairs.len() {
+            if self.pairs.at(i) == register return .Some(self.pairs.at(i + 1))
+            i += 2
+        }
+        .None
+    }
+
+    /// The second operand of an instruction.
+    fn right(&self, item irInstruction) Option<u64> {
+        if item.right == 0 { .Some(item.literal) } else { self.at(item.right) }
+    }
+}
+
+fn irKnownResult(item irInstruction, left u64, right u64) Option<u64> {
+    if !item.wide || item.trap != 0 return .None
+    match item.operation {
+        Add: .Some(irDisplace(left, right))
+        Subtract: .Some(irDisplace(left, irOpposite(right)))
+        Or: .Some(left | right)
+        Copy: .Some(left)
+        ShiftRight: if item.signed || right > 63 { .None } else { .Some(left >> right) }
+        _: .None
+    }
+}
+
+/// Answer the tests before a loop that starts with a known index. Return whether the packed loop
+/// can run at all.
+fn irAnswerTests(&packing irPacking, start u64) bool {
+    var known = irKnownWords {}
+    known.note(packing.index, start)
+    var output = irInstructions {}
+    var i u64 = 0
+    while i < packing.before.len() {
+        const item = packing.before.at(i)
+        i += 1
+        const plain = item.left == 0 && match item.operation { Copy: !item.real _: false }
+        if plain {
+            known.note(item.target, item.literal)
+            discard output.add(item)
+            continue
+        }
+        const left = known.at(item.left) else {
+            discard output.add(item)
+            continue
+        }
+        const right = known.right(item) else {
+            discard output.add(item)
+            continue
+        }
+        if match item.operation { Branch: true _: false } {
+            const holds = irCompares(item.condition, left, right) else {
+                discard output.add(item)
+                continue
+            }
+            if holds return false
+            continue
+        }
+        match irKnownResult(item, left, right) {
+            Some(value): known.note(item.target, value)
+            None: {}
+        }
+        discard output.add(item)
+    }
+    packing.before = output
+    true
+}
+
+/// Whether a loop has no calls and never writes a register, so that a value which depends on it
+/// can stay in another one all through the loop.
+fn irLeavesAlone(&unit irUnit, loop u64, register u64) bool {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var at = block.start
+        while at < block.end {
+            if register != 0 && unit.instructions.target(at) == register return false
+            const calls = match unit.instructions.operation(at) {
+                Call: true
+                Enter: true
+                _: false
+            }
+            if calls && !block.cold return false
+            at += 1
+        }
+    }
+    true
+}
+
+/// Whether a word is one that the tests before the loop compute.
+fn irMadeBefore(&packing irPacking, register u64) bool {
+    if register == 0 return false
+    var i u64 = 0
+    while i < packing.before.len() {
+        if packing.before.at(i).target == register return true
+        i += 1
+    }
+    false
+}
+
+/// Fill the registers with numbers from outside in front of the outermost loop that allows it.
+fn irSpreadEarly(&unit irUnit, &packing irPacking) void {
+    const edges = irLoopAt(&unit, packing.loop)
+    const many = packing.spread.len() / 4 > irManySpread()
+    var i u64 = 0
+    while i < packing.spread.len() {
+        const word = packing.spread.at(i)
+        if irMadeBefore(&packing, word) {
+            i += 4
+            continue
+        }
+        var before = edges.before
+        var loop = edges.parent
+        while loop != 0 && !many && irHasEntry(&unit, loop) &&
+            irLeavesAlone(&unit, loop, word) {
+            before = irLoopAt(&unit, loop).before
+            loop = irLoopAt(&unit, loop).parent
+        }
+        const start = unit.instructions.len()
+        const source = irBringNumber(&unit, &packing, i)
+        irFillPack(&unit, &packing, i, source)
+        i += 4
+        var moved = irInstructions {}
+        var at = start
+        while at < unit.instructions.len() {
+            discard moved.add(irReadInstruction(&unit, at))
+            unit.instructions.set(at, irInstruction { operation = .Empty })
+            at += 1
+        }
+        irAppendMoved(&unit, before, &moved)
+    }
+}
+
+/// Write all rounds of a loop in a row behind its tests. The loop as it was runs those that do
+/// not fill a register.
+fn irWriteWhole(&unit irUnit, &packing irPacking, test irInstruction, rounds u64) void {
+    irSpreadEarly(&unit, &packing)
+    const edges = irLoopAt(&unit, packing.loop)
+    const outer = irReadBlock(&unit, edges.before)
+    var model = outer
+    model.kept = false
+    var added = newWordTable()
+    const plain = irWritePlain(&unit, &packing, model)
+    const gate = irWriteTests(&unit, &packing, model, plain, &added)
+    var i u64 = 0
+    while i < packing.spread.len() {
+        const word = packing.spread.at(i)
+        if irMadeBefore(&packing, word) {
+            const source = irBringNumber(&unit, &packing, i)
+            irFillPack(&unit, &packing, i, source)
+        }
+        i += 4
+    }
+    irClearTotals(&unit, &packing)
+    const lanes u64 = 16 / packing.width
+    const groups = rounds / lanes
+    const body = packing.body
+    var group u64 = 0
+    while group < groups {
+        irWriteGroup(&unit, &packing, body, group)
+        group += 1
+    }
+    irSettleTotals(&unit, &packing)
+    discard unit.instructions.add(irInstruction {
+        operation = .Copy
+        target = packing.index
+        literal = packing.first + groups * lanes
+    })
+    const all = groups * lanes == rounds
+    discard unit.instructions.add(irInstruction {
+        operation = .Jump
+        taken = if all { test.other } else { plain }
+    })
+    const whole = irAddBlock(&unit, gate.start, model, false)
+    const first = irCloseTests(&unit, gate, plain, whole)
+    discard added.add(whole)
+    discard added.add(plain)
+    irInsertBlocks(&unit, edges.before, &added)
+    unit.instructions.set(outer.end - 1, irInstruction { operation = .Jump taken = first })
+    irMarkSeldom(&unit, &packing, outer.weight)
+    var moved = edges
+    moved.before = plain
+    // Nothing of the loop is left inside the one around it.
+    if all { moved.parent = 0 }
+    unit.loops.set(packing.loop - 1, moved)
+}
+
+/// Read and write the frame by name where an instruction does so through a register that never
+/// holds anything but an address in it.
+fn irNameFrame(&unit irUnit) void {
+    if unit.resident || unit.anchors.len() != 0 return
+    var places = newWordTable()
+    var i u64 = 0
+    // Only an address that something still computes counts.
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var from = block.start
+        while from < block.end {
+            const item = irReadInstruction(&unit, from)
+            from += 1
+            if !match item.operation { Address: item.frame && item.index == 0 _: false } continue
+            if item.left != 0 || item.size != 0 continue
+            if places.len() == 0 { places = zeroWords(unit.registers + 1) }
+            places.set(item.target, from)
+        }
+    }
+    if places.len() == 0 return
+    var definitions = irCountDefinitions(&unit)
+    i = 0
+    while i < unit.instructions.len() {
+        var item = irReadInstruction(&unit, i)
+        const at = i
+        i += 1
+        const touches = match item.operation {
+            Load: true
+            Store: true
+            Branch: item.memory
+            _: false
+        }
+        if !touches || item.frame || item.left == 0 || item.left >= places.len() continue
+        const place = places.at(item.left)
+        if place == 0 || definitions.at(item.left) != 1 continue
+        const address = irReadInstruction(&unit, place - 1)
+        // A check stops an index that leaves the frame, which has no name for such a place.
+        if item.displacement >= irFrameDepth(address.displacement) continue
+        item.left = 0
+        item.frame = true
+        item.displacement = irDisplace(item.displacement, address.displacement)
+        unit.instructions.set(at, item)
+    }
+}
+
+/// Write zeros to the frame in parts that a register holds where it is read in such parts.
+fn irOpenClears(&unit irUnit) void {
+    var reads = newWordTable()
+    var clears = false
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        if !item.frame || item.index != 0 || item.left != 0 continue
+        match item.operation {
+            Load: { if item.width == 16 { discard reads.add(irFrameDepth(item.displacement)) } }
+            Clear: { clears = true }
+            _: {}
+        }
+    }
+    if !clears || reads.len() == 0 return
+    var output = irInstructions {}
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        const start = output.len()
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            if irOpensClear(&reads, item) { irWriteZeros(&unit, &output, item) } else {
+                discard output.add(item)
+            }
+        }
+        block.start = start
+        block.end = output.len()
+        unit.blocks.set(id, block)
+    }
+    unit.instructions = output
+}
+
+fn irOpensClear(&reads wordTable, item irInstruction) bool {
+    if !match item.operation { Clear: true _: false } return false
+    if !item.frame || item.index != 0 || item.left != 0 || item.size % 16 != 0 ||
+        item.size > irWholeBytes() return false
+    const depth = irFrameDepth(item.displacement)
+    var i u64 = 0
+    while i < reads.len() {
+        const read = reads.at(i)
+        i += 1
+        if read <= depth && depth - read < item.size && (depth - read) % 16 == 0 return true
+    }
+    false
+}
+
+fn irWriteZeros(&unit irUnit, &output irInstructions, item irInstruction) void {
+    const number = irNewRegister(&unit)
+    unit.markReal(number)
+    const zero = irNewRegister(&unit)
+    unit.markPack(zero)
+    discard output.add(irInstruction { operation = .Copy target = number })
+    discard output.add(irInstruction {
+        operation = .Spread
+        real = true
+        target = zero
+        left = number
+    })
+    var at u64 = 0
+    while at < item.size {
+        discard output.add(irInstruction {
+            operation = .Store
+            real = true
+            right = zero
+            width = 16
+            frame = true
+            displacement = irDisplace(item.displacement, at)
+            spot = item.spot
+        })
+        at += 16
+    }
+}

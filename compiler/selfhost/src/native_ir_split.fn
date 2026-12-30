@@ -864,11 +864,28 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irJoinCopies(&unit, &known)
         irClean(&unit)
     }
+    if irDropShiftChecks(&unit) { irClean(&unit) }
+    if irDropBorrows(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+    }
+    if irJoinSums(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+        irForwardCopies(&unit)
+        irClean(&unit)
+    }
+    if irOrderSums(&unit) {
+        irArrange(&unit, true)
+        irForwardCopies(&unit)
+        irClean(&unit)
+    }
+    if irFoldSets(&unit) { irClean(&unit) }
     irHoist(&unit)
     // A mask that stays the same in a loop is in front of it by now.
     if !unit.arm && irFoldBits(&unit) { irClean(&unit) }
     // A packed loop ends by clearing the upper halves, where a vector can live.
-    if !unit.arm && unit.vectors.len() == 0 && irPackLoops(&unit) {
+    if unit.vectors.len() == 0 && irPackLoops(&unit) {
         irArrange(&unit, true)
         irClean(&unit)
     }
@@ -887,6 +904,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
         irClean(&unit)
     }
+    if irJoinTurns(&unit) { irClean(&unit) }
     // ARM64 compares registers only.
     if !unit.arm { irFoldCompares(&unit) }
     if irSplits(&unit) {
@@ -925,16 +943,27 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, false)
         irClean(&unit)
     }
+    if irJoinBytes(&unit) { irClean(&unit) }
+    if irDropUpper(&unit) {
+        // The lower halves of a sum come without the upper one on x86-64.
+        if !unit.arm { irDropExtends(&unit) }
+        irKnowCopies(&unit, &known)
+        irJoinCopies(&unit, &known)
+        irClean(&unit)
+    }
     irFoldRows(&unit)
-    // These two know single floats only.
-    if !unit.arm && unit.vectors.len() == 0 {
+    // These two know single floats only and leave out the blocks with vectors.
+    if !unit.arm {
         if irTwinLoops(&unit) {
             irArrange(&unit, false)
             irClean(&unit)
         }
+        if irPairSides(&unit) { irClean(&unit) }
         irPairFloats(&unit)
-        irFoldFloats(&unit)
     }
+    if !unit.arm && irFoldSteps(&unit) { irClean(&unit) }
+    if irSlideSteps(&unit) { irClean(&unit) }
+    if !unit.arm { irFoldFloats(&unit) }
     if irFoldReturns(&unit) { irClean(&unit) }
     irDelayFrame(&unit)
     if irPeekCalls(&unit) { irArrange(&unit, false) }
@@ -945,9 +974,11 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if !unit.arm {
         irFoldChecks(&unit)
         irFoldGroups(&unit)
+        irFoldWords(&unit)
     }
     var allocation = irAllocate(&unit)
     if irRejoin(&unit, &allocation) { allocation = irAllocate(&unit) }
+    if irJoinChains(&unit, &allocation) { allocation = irAllocate(&unit) }
     irListSaves(&unit, &allocation)
     irSkipBlocks(&unit, &allocation)
     allocation

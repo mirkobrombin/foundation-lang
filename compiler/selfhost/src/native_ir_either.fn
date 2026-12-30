@@ -1,0 +1,520 @@
+package foundation.compiler
+
+/// A choice between two values in loops that run several rounds at once. The loop as it was takes
+/// one way or the other. A group of rounds computes both and keeps in each lane the one that the
+/// comparison asks for, which is right as long as neither way does more than compute.
+
+/// So many instructions of each way are worth it.
+fn irMostChosen() u64 { 4 }
+
+/// Whether a block only computes words, and goes on.
+fn irOnlyChooses(&unit irUnit, block irBlock, loop u64) bool {
+    if block.cold || block.loop != loop || block.end == block.start ||
+        block.end - block.start > irMostChosen() + 1 return false
+    var at = block.start
+    while at + 1 < block.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        if match item.operation { Empty: true _: false } continue
+        if item.real || item.memory || item.frame || item.trap != 0 || item.target == 0 ||
+            unit.isReal(item.target) return false
+        const fine = match item.operation {
+            Copy: true
+            Extend: true
+            Add: true
+            Subtract: true
+            And: true
+            Or: true
+            Xor: true
+            Not: true
+            _: false
+        }
+        if !fine return false
+    }
+    match irReadInstruction(&unit, block.end - 1).operation { Jump: true _: false }
+}
+
+/// The two ways behind a comparison and the block where they meet. A way without
+/// a block leads there at once.
+struct irChoice {
+    first u64
+    second u64
+    meet u64
+}
+
+fn irNoBlock() u64 { 18446744073709551615 }
+
+fn irFindChoice(&unit irUnit, &ways wordTable, block irBlock, loop u64) Option<irChoice> {
+    const test = irReadInstruction(&unit, block.end - 1)
+    if !match test.operation { Branch: true _: false } || test.memory || test.real ||
+        test.left == 0 || test.taken == test.other return .None
+    const first = irReadBlock(&unit, test.taken)
+    const second = irReadBlock(&unit, test.other)
+    const head = unit.heads.at(loop - 1)
+    const one = ways.at(test.taken) == 1 && test.taken != head && irOnlyChooses(&unit, first, loop)
+    const two = ways.at(test.other) == 1 && test.other != head && irOnlyChooses(&unit, second, loop)
+    var meet = irNoBlock()
+    if one { meet = irReadInstruction(&unit, first.end - 1).taken }
+    if two {
+        const other = irReadInstruction(&unit, second.end - 1).taken
+        if one && other != meet {
+            // One of them can lead to the other one only if it is where they meet.
+            return .None
+        }
+        meet = other
+    }
+    if meet == irNoBlock() || meet == head || ways.at(meet) != 2 return .None
+    if !one && test.taken != meet || !two && test.other != meet return .None
+    .Some(irChoice {
+        first = if one { test.taken } else { irNoBlock() }
+        second = if two { test.other } else { irNoBlock() }
+        meet = meet
+    })
+}
+
+/// Write one of the ways with new registers.
+fn irWriteWay(&unit irUnit, id u64, &names irKnownWords) void {
+    if id == irNoBlock() return
+    const block = irReadBlock(&unit, id)
+    var at = block.start
+    while at + 1 < block.end {
+        var item = irReadInstruction(&unit, at)
+        at += 1
+        if item.target == 0 continue
+        item.left = irNameIn(&names, item.left)
+        item.right = irNameIn(&names, item.right)
+        const fresh = irNewRegister(&unit)
+        names.note(item.target, fresh)
+        item.target = fresh
+        discard unit.instructions.add(item)
+    }
+}
+
+fn irNameIn(&names irKnownWords, register u64) u64 {
+    if register == 0 return 0
+    // The last name is the one that counts.
+    var i = names.pairs.len()
+    while i != 0 {
+        i -= 2
+        if names.pairs.at(i) == register return names.pairs.at(i + 1)
+    }
+    register
+}
+
+/// Whether anything but a way itself reads what the way writes to a register. The way of the next
+/// round counts too, if it reads the register before it writes it.
+fn irOutlivesWay(&unit irUnit, id u64, register u64) bool {
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const other = unit.order.at(i)
+        i += 1
+        const block = irReadBlock(&unit, other)
+        var at = block.start
+        while at < block.end {
+            irOperandsAt(&unit, at, &operands)
+            var k u64 = 0
+            while k < operands.len() {
+                if operands.at(k) == register return true
+                k += 1
+            }
+            if other == id && unit.instructions.target(at) == register break
+            at += 1
+        }
+    }
+    false
+}
+
+/// Write a comparison, both ways behind it, and a choice for each register that they leave.
+fn irJoinChoice(&unit irUnit, test irInstruction, choice irChoice) void {
+    const answer = irNewRegister(&unit)
+    var asks = test
+    asks.operation = .Set
+    asks.target = answer
+    asks.taken = 0
+    asks.other = 0
+    discard unit.instructions.add(asks)
+    var left = irKnownWords {}
+    var right = irKnownWords {}
+    irWriteWay(&unit, choice.first, &left)
+    irWriteWay(&unit, choice.second, &right)
+    var done = newWordTable()
+    var side u64 = 0
+    while side < 2 {
+        const way = if side == 0 { choice.first } else { choice.second }
+        var i u64 = 0
+        while i < (if side == 0 { left.pairs.len() } else { right.pairs.len() }) {
+            const register = if side == 0 { left.pairs.at(i) } else { right.pairs.at(i) }
+            i += 2
+            if irHasWord(&done, register) || !irOutlivesWay(&unit, way, register) continue
+            discard done.add(register)
+            discard unit.instructions.add(irInstruction {
+                operation = .Choose
+                wide = true
+                condition = 0x85
+                target = register
+                left = irNameIn(&left, register)
+                right = irNameIn(&right, register)
+                index = answer
+                spot = test.spot
+            })
+        }
+        side += 1
+    }
+}
+
+fn irHasWord(&words wordTable, word u64) bool {
+    var i u64 = 0
+    while i < words.len() {
+        if words.at(i) == word return true
+        i += 1
+    }
+    false
+}
+
+/// Give a register that a round writes more than once another name from the second time on, in the
+/// instructions of the joined round. One that the round reads first keeps what the round before
+/// left, and its name.
+fn irRenameRound(&unit irUnit, body irBlock) void {
+    var names = irKnownWords {}
+    var written = zeroWords(unit.registers + 1)
+    var carried = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var at = body.start
+    while at < body.end {
+        irOperandsAt(&unit, at, &operands)
+        var item = irReadInstruction(&unit, at)
+        var k u64 = 0
+        while k < operands.len() {
+            const operand = operands.at(k)
+            if operand < written.len() && written.at(operand) == 0 { carried.set(operand, 1) }
+            k += 1
+        }
+        item.left = irNameIn(&names, item.left)
+        item.right = irNameIn(&names, item.right)
+        item.index = irNameIn(&names, item.index)
+        const target = item.target
+        if target != 0 && target < written.len() {
+            if written.at(target) != 0 && carried.at(target) == 0 {
+                if !unit.isReal(target) {
+                    const fresh = irNewRegister(&unit)
+                    names.note(target, fresh)
+                    item.target = fresh
+                }
+            }
+            written.set(target, 1)
+        }
+        unit.instructions.set(at, item)
+        at += 1
+    }
+}
+
+/// Study such a choice. The comparison it asks has all bits of a lane.
+fn irPackChoice(&unit irUnit, &packing irPacking, item irInstruction) bool {
+    if item.trap != 0 || item.memory || item.condition != 0x85 ||
+        !irIsNumber(&packing, item.index) || packing.asked.at(item.index) == 0 return false
+    const left = irPackOperand(&unit, &packing, item.left, 0)
+    const right = irPackOperand(&unit, &packing, item.right, item.literal)
+    if left == 0 || right == 0 return false
+    irSpreadFloat(&unit, &packing, 0, 0)
+    const first = irOperandBits(&packing, item.left, 0)
+    const second = irOperandBits(&packing, item.right, item.literal)
+    const form = if left == right { left } else { irFormLow() }
+    const bits = if form != irFormPlain() { packing.width * 8 } else {
+        if first > second { first } else { second }
+    }
+    packing.hold(item.target, 4, irLongForm(&packing, form), bits)
+    true
+}
+
+/// What a comparison left in a register of ones and zeros: the register with all bits of the same
+/// lanes, whether those are the lanes with zeros, and the two numbers. The order says that the
+/// first number is not less where there is a one, with 1, or where there is a zero, with 2.
+struct irAnswer {
+    mask u64
+    turned bool = false
+    left u64 = 0
+    right u64 = 0
+    order u64 = 0
+}
+
+fn irNoteAnswer(&packing irPacking, answer u64, note irAnswer) void {
+    discard packing.masks.add(answer)
+    discard packing.masks.add(note.mask)
+    discard packing.masks.add(if note.turned { 1 } else { 0 })
+    discard packing.masks.add(note.left)
+    discard packing.masks.add(note.right)
+    discard packing.masks.add(note.order)
+}
+
+fn irAnswerOf(&packing irPacking, answer u64) Option<irAnswer> {
+    var i = packing.masks.len()
+    while i != 0 {
+        i -= 6
+        if packing.masks.at(i) == answer {
+            return .Some(irAnswer {
+                mask = packing.masks.at(i + 1)
+                turned = packing.masks.at(i + 2) != 0
+                left = packing.masks.at(i + 3)
+                right = packing.masks.at(i + 4)
+                order = packing.masks.at(i + 5)
+            })
+        }
+    }
+    .None
+}
+
+/// The register with all bits of the lanes in which this one has ones, or zero.
+fn irMaskOf(&packing irPacking, answer u64) u64 {
+    const note = irAnswerOf(&packing, answer) else { return 0 }
+    if note.turned { 0 } else { note.mask }
+}
+
+/// Which way an unsigned comparison goes, as an answer keeps it.
+fn irOrderAnswer(condition u64) u64 {
+    if condition == 0x83 || condition == 0x87 return 1
+    if condition == 0x82 || condition == 0x86 { 2 } else { 0 }
+}
+
+/// The instruction that made the lanes of a register, seen through copies. Return its place plus
+/// one, or zero.
+fn irLanesFrom(&unit irUnit, register u64) u64 {
+    var wanted = register
+    var at = unit.instructions.len()
+    var steps u64 = 0
+    while at != 0 && steps < 64 {
+        at -= 1
+        steps += 1
+        if unit.instructions.target(at) != wanted continue
+        const item = irReadInstruction(&unit, at)
+        if !match item.operation { Copy: true _: false } return at + 1
+        wanted = item.left
+    }
+    0
+}
+
+/// A difference that stays at zero where the second number is more takes one instruction for
+/// numbers of one or two bytes. Return its lanes, or zero.
+fn irWriteDrop(
+    &unit irUnit,
+    &packing irPacking,
+    note irAnswer,
+    one u64,
+    two u64,
+    zero u64
+) irInstruction {
+    const none = irInstruction { operation = .Empty }
+    if note.order == 0 || packing.width > 2 return none
+    const less = if note.order == 1 { two } else { one }
+    if less != zero return none
+    const from = irLanesFrom(&unit, if note.order == 1 { one } else { two })
+    if from == 0 return none
+    const drop = irReadInstruction(&unit, from - 1)
+    const takes = match drop.operation { Lanes: true _: false } &&
+        drop.condition == irLaneOpcode(.Subtract, packing.width) && drop.left == note.left &&
+        drop.right == note.right
+    if !takes return none
+    // PSUBUSB and PSUBUSW
+    const drops u64 = 0xd8 + packing.width / 2
+    irLanes(&unit, &packing, drops, note.left, note.right)
+}
+
+/// The last instruction of a choice: the lanes of one register where the mask has ones, and those
+/// of the other one where it has none.
+fn irWriteChosen(&unit irUnit, &packing irPacking, item irInstruction) irInstruction {
+    const answer = irLaneOf(&unit, &packing, item.index, 0)
+    const note = irAnswerOf(&packing, answer) else { panic("a choice without an answer") }
+    const one = irLaneOf(&unit, &packing, item.left, 0)
+    const two = irLaneOf(&unit, &packing, item.right, item.literal)
+    const zero = irPackOf(&packing, 0, 0)
+    const drop = irWriteDrop(&unit, &packing, note, one, two, zero)
+    if drop.target != 0 return drop
+    const holds = if note.turned { two } else { one }
+    const fails = if note.turned { one } else { two }
+    // PAND keeps the lanes with ones, and PANDN those without.
+    if fails == zero return irLanes(&unit, &packing, 0xdb, note.mask, holds)
+    if holds == zero return irLanes(&unit, &packing, 0xdf, note.mask, fails)
+    const first = irAddLane(&unit, &packing, 0xdb, note.mask, holds)
+    const second = irAddLane(&unit, &packing, 0xdf, note.mask, fails)
+    irLanes(&unit, &packing, 0xeb, first, second)
+}
+
+/// A sum that one way leaves alone, or the more or the less of two numbers. The two ways of a short
+/// branch are computed one after the other and end in a choice, which a total of the round cannot
+/// be: it has to be an instruction that joins the total with a number.
+
+/// The last write of a round to a register before a place, as that place plus one, or zero.
+fn irWrittenAt(&unit irUnit, body irBlock, before u64, register u64) u64 {
+    var at = before
+    while register != 0 && at > body.start {
+        at -= 1
+        if unit.instructions.target(at) == register return at + 1
+    }
+    0
+}
+
+/// Whether nothing between two places of a round writes to a register.
+fn irKeepsWord(&unit irUnit, from u64, to u64, register u64) bool {
+    var at = from + 1
+    while at < to {
+        if register != 0 && unit.instructions.target(at) == register return false
+        at += 1
+    }
+    true
+}
+
+/// Whether only one place reads a register, which the round writes before it.
+fn irReadHere(&unit irUnit, &inside wordTable, body irBlock, place u64, register u64) bool {
+    var operands = newWordTable()
+    var at = body.start
+    while at < body.end {
+        irOperandsAt(&unit, at, &operands)
+        if at != place && irHasWord(&operands, register) return false
+        at += 1
+    }
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if irHasWord(&inside, id) continue
+        const block = irReadBlock(&unit, id)
+        at = block.start
+        while at < block.end {
+            irOperandsAt(&unit, at, &operands)
+            if irHasWord(&operands, register) return false
+            at += 1
+        }
+    }
+    true
+}
+
+/// The instructions that stand for a choice, and the place plus one of the instruction before
+/// it that they replace.
+struct irChosenSum {
+    output irInstructions = irInstructions {}
+    gone u64 = 0
+}
+
+/// An instruction that leaves one where the total changes and zero where it stays.
+fn irAnswerFor(&unit irUnit, body irBlock, place u64, item irInstruction, holds bool) irInstruction {
+    const answer = irNewRegister(&unit)
+    const asked = irWrittenAt(&unit, body, place, item.index)
+    if asked != 0 {
+        var test = irReadInstruction(&unit, asked - 1)
+        const sets = match test.operation { Set: !test.memory && !test.real _: false }
+        if sets && irKeepsWord(&unit, asked - 1, place, test.left) &&
+            irKeepsWord(&unit, asked - 1, place, test.right) {
+            test.target = answer
+            if !holds { test.condition = test.condition ^ 1 }
+            return test
+        }
+    }
+    irInstruction {
+        operation = .Set
+        target = answer
+        left = item.index
+        condition = if holds { 0x85 } else { 0x84 }
+    }
+}
+
+/// Write a choice that keeps a total or changes it without the choice.
+fn irOpenChoice(&unit irUnit, &inside wordTable, body irBlock, place u64) irChosenSum {
+    var opened = irChosenSum {}
+    const item = irReadInstruction(&unit, place)
+    const total = item.target
+    if item.condition != 0x84 && item.condition != 0x85 || unit.isReal(total) ||
+        (item.left == total) == (item.right == total) return opened
+    const other = if item.right == total { item.left } else { item.right }
+    if other == 0 return opened
+    // Whether the total changes where the condition is not zero.
+    const holds = (item.condition == 0x85) == (item.right == total)
+    const asked = irWrittenAt(&unit, body, place, item.index)
+    if asked != 0 {
+        const test = irReadInstruction(&unit, asked - 1)
+        const orders = match test.operation {
+            Set: !test.memory && !test.real && irTestsOrder(test.condition)
+            _: false
+        }
+        const both = test.left == total && test.right == other ||
+            test.left == other && test.right == total
+        const alone = irReadHere(&unit, &inside, body, place, item.index)
+        if orders && both && alone && irKeepsWord(&unit, asked - 1, place, total) &&
+            irKeepsWord(&unit, asked - 1, place, other) {
+            const condition = if holds { test.condition } else { test.condition ^ 1 }
+            discard opened.output.add(irPickOf(test, condition, total, other))
+            opened.gone = asked
+            return opened
+        }
+    }
+    const made = irWrittenAt(&unit, body, place, other)
+    if made == 0 return opened
+    var sum = irReadInstruction(&unit, made - 1)
+    const joins = match sum.operation {
+        Add: true
+        Or: true
+        Xor: true
+        _: false
+    }
+    if !joins || sum.real || sum.memory || sum.frame || sum.trap != 0 ||
+        (sum.left == total) == (sum.right == total) return opened
+    const part = if sum.left == total { sum.right } else { sum.left }
+    if !irKeepsWord(&unit, made - 1, place, total) || !irKeepsWord(&unit, made - 1, place, part) ||
+        !irReadHere(&unit, &inside, body, place, other) return opened
+    const adds = match sum.operation { Add: true _: false }
+    const counts = adds && part == 0 && sum.literal == 1
+    // A literal has its place behind the answer that is zero.
+    const straight = part != 0 || counts
+    const answer = irAnswerFor(&unit, body, place, item, holds == straight)
+    discard opened.output.add(answer)
+    var number = answer.target
+    if !counts {
+        number = irNewRegister(&unit)
+        discard opened.output.add(irInstruction {
+            operation = .Choose
+            condition = 0x85
+            target = number
+            left = part
+            index = answer.target
+            literal = if part == 0 { sum.literal } else { 0 }
+        })
+    }
+    sum.target = total
+    sum.left = total
+    sum.right = number
+    sum.literal = 0
+    discard opened.output.add(sum)
+    opened.gone = made
+    opened
+}
+
+/// Write the choices of a round that keep a total or change it as totals, for the study of it only.
+fn irOpenChoices(&unit irUnit, &inside wordTable, given irBlock) irBlock {
+    var body = given
+    var place = body.start
+    while place < body.end {
+        const at = place
+        place += 1
+        if !match unit.instructions.operation(at) { Choose: true _: false } continue
+        var opened = irOpenChoice(&unit, &inside, body, at)
+        if opened.output.len() == 0 continue
+        const start = unit.instructions.len()
+        var from = body.start
+        while from < body.end {
+            if from + 1 != opened.gone && from != at {
+                const same = irReadInstruction(&unit, from)
+                discard unit.instructions.add(same)
+            }
+            var i u64 = 0
+            while from == at && i < opened.output.len() {
+                const next = opened.output.at(i)
+                discard unit.instructions.add(next)
+                i += 1
+            }
+            from += 1
+        }
+        body.start = start
+        body.end = unit.instructions.len()
+        place = start
+    }
+    body
+}

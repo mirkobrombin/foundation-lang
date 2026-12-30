@@ -1,0 +1,68 @@
+import std.array
+import std.format
+
+// The last byte in memory is the lowest one.
+fn big(data [u8], at usize) u32 {
+    (u32.From(data[at]) << 24) | (u32.From(data[at + 1]) << 16) | (u32.From(data[at + 2]) << 8) |
+        u32.From(data[at + 3])
+}
+
+fn bigWord(data [u8], at usize) u64 {
+    const high = (u64.From(data[at]) << 56) | (u64.From(data[at + 1]) << 48) |
+        (u64.From(data[at + 2]) << 40) | (u64.From(data[at + 3]) << 32)
+    high | (u64.From(data[at + 4]) << 24) | (u64.From(data[at + 5]) << 16) |
+        (u64.From(data[at + 6]) << 8) | u64.From(data[at + 7])
+}
+
+// The first byte in memory is the lowest one.
+fn little(data [u8], at usize) u64 {
+    u64.From(data[at]) | (u64.From(data[at + 1]) << 8) | (u64.From(data[at + 2]) << 16) |
+        (u64.From(data[at + 3]) << 24)
+}
+
+fn short(data [u8], at usize) u32 { u32.From(data[at]) | (u32.From(data[at + 1]) << 8) }
+
+// A byte twice, one that is missing, and one from elsewhere.
+fn twice(data [u8], at usize) u32 {
+    (u32.From(data[at]) << 24) | (u32.From(data[at + 1]) << 16) | (u32.From(data[at + 1]) << 8) |
+        u32.From(data[at + 3])
+}
+
+fn missing(data [u8], at usize) u32 {
+    (u32.From(data[at]) << 24) | (u32.From(data[at + 1]) << 16) | u32.From(data[at + 3])
+}
+
+fn mixed(data [u8], other [u8], at usize) u32 {
+    (u32.From(data[at]) << 24) | (u32.From(other[at + 1]) << 16) |
+        (u32.From(data[at + 2]) << 8) | u32.From(data[at + 3])
+}
+
+// A byte changes between two of the reads.
+fn changed(&data array.Array<u8>, at usize) u32 {
+    const low = u32.From(data[at]) | (u32.From(data[at + 1]) << 8)
+    data[at + 2] = 1
+    data[at] = 2
+    low | (u32.From(data[at + 2]) << 16) | (u32.From(data[at + 3]) << 24)
+}
+
+fn main(args [String]) i32 {
+    var data = array.New<u8>()
+    var i u64 = 0
+    while i < 16 {
+        const value = u8.From((i * 53 + 130) & 255) else { return 2 }
+        data.Push(value)
+        i += 1
+    }
+    const other = array.Filled<u8>(16, 9)
+    if len(args) == 1 { print(format.U64(little(data, 13))) }
+    if len(args) == 2 { print(format.U64(bigWord(data, 9))) }
+    var at usize = 0
+    while at < 4 {
+        const word = big(data, at)
+        print(f"${word} ${bigWord(data, at)} ${little(data, at)} ${short(data, at)}")
+        const wrong = twice(data, at)
+        print(f"${wrong} ${missing(data, at)} ${mixed(data, other, at)} ${changed(&data, at)}")
+        at += 1
+    }
+    0
+}

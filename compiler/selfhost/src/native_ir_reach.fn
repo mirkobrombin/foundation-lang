@@ -45,6 +45,8 @@ fn irListNamed(&unit irUnit, item irInstruction, &named wordTable) void {
         Transfer: {}
         Clear: {}
         Fill: { if item.frame { discard named.add(item.displacement) } }
+        // The size of a shuffle is its pattern.
+        Lanes: { if item.frame { discard named.add(item.displacement) } }
         _: { if item.frame || item.size != 0 { discard named.add(item.displacement) } }
     }
     if !match item.operation { Call: true _: false } return
@@ -57,15 +59,24 @@ fn irListNamed(&unit irUnit, item irInstruction, &named wordTable) void {
     }
 }
 
+/// Whether an instruction only hands one of its words on.
+fn irHandsOn(item irInstruction) bool {
+    if item.real || item.memory || item.target == 0 return false
+    match item.operation { Copy: true Choose: true _: false }
+}
+
 /// The registers with more use than to lend what they hold to calls that keep no address.
 fn irListLoose(&unit irUnit) wordTable {
     var loose = zeroWords(unit.registers + 1)
+    var handing = newWordTable()
     var i u64 = 0
     while i < unit.instructions.len() {
         const item = irReadInstruction(&unit, i)
         i += 1
-        loose.set(item.left, 1)
-        loose.set(item.right, 1)
+        if irHandsOn(item) { discard handing.add(i - 1) } else {
+            loose.set(item.left, 1)
+            loose.set(item.right, 1)
+        }
         loose.set(item.index, 1)
         if !match item.operation { Call: true _: false } continue
         const call = irReadCall(&unit, item.call)
@@ -75,6 +86,21 @@ fn irListLoose(&unit irUnit) wordTable {
         while j < irCallWords(call) {
             loose.set(irReadArgument(&unit, call.first + j).register, 1)
             j += 1
+        }
+    }
+    // What is handed on goes where its next holder goes.
+    var changed = handing.len() != 0
+    while changed {
+        changed = false
+        i = handing.len()
+        while i != 0 {
+            i -= 1
+            const item = irReadInstruction(&unit, handing.at(i))
+            if loose.at(item.target) == 0 ||
+                loose.at(item.left) != 0 && loose.at(item.right) != 0 continue
+            loose.set(item.left, 1)
+            loose.set(item.right, 1)
+            changed = true
         }
     }
     loose
@@ -97,8 +123,14 @@ fn irFindReach(&unit irUnit, after bool) irReach {
     while i < unit.instructions.len() {
         const item = irReadInstruction(&unit, i)
         i += 1
-        const lent = after && item.frame && item.index == 0 &&
-            match item.operation { Address: loose.at(item.target) == 0 _: false }
+        // An index stays inside its value, so such an access gives nobody an address.
+        const lent = after && item.frame && match item.operation {
+            Address: item.index == 0 && loose.at(item.target) == 0
+            Load: true
+            Store: true
+            Branch: item.memory
+            _: false
+        }
         if !lent { irListNamed(&unit, item, &named) }
     }
     i = 0

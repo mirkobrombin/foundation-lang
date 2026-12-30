@@ -1,0 +1,85 @@
+import std.format
+import std.memory
+
+extern c fn parse(value String, &result u64) i32 as foundation_runtime_parse_u64
+
+struct Numbers {
+    block *u64
+    count usize
+
+    fn At(self, index usize) u64 {
+        if index >= self.count { panic("past the end") }
+        // SAFETY: the position is below the count and the block holds that many numbers.
+        unsafe {
+            return *(self.block + index)
+        }
+    }
+
+    fn Set(&self, index usize, value u64) void {
+        if index >= self.count { panic("past the end") }
+        // SAFETY: the position is below the count and the block holds that many numbers.
+        unsafe {
+            *(self.block + index) = value
+        }
+    }
+
+    fn drop(&self) void {
+        // SAFETY: the block is released once with the size that it was allocated with.
+        unsafe {
+            memory.Release(self.block, self.count * sizeOf<u64>())
+        }
+    }
+}
+
+fn numbers(count usize) Numbers {
+    // SAFETY: a new block comes from no block and the loop writes every number of it.
+    unsafe {
+        const block = pointerCast<*u64>(memory.Resize(null<*u64>(), 0, count * sizeOf<u64>()))
+        var made = Numbers { block = block count = count }
+        var i usize = 0
+        while i < count {
+            made.Set(i, 1)
+            i += 1
+        }
+        return made
+    }
+}
+
+// The loan of the first call ends with it, so the writes below cannot reach the count.
+fn sieve(size String) u64 {
+    var limit u64 = 0
+    if parse(size, &limit) != 0 { return 0 }
+    var marks = numbers(1000)
+    var total u64 = 0
+    var number usize = 2
+    while number < 1000 {
+        if marks.At(number) == 1 {
+            total += limit
+            var multiple = number * number
+            while multiple < 1000 {
+                marks.Set(multiple, 0)
+                multiple += number
+            }
+        }
+        number += 1
+    }
+    total
+}
+
+// Every call can change what it is lent again.
+fn again() u64 {
+    var value u64 = 5
+    var sum = value
+    discard parse("7", &value)
+    sum = sum * 10 + value
+    discard parse("x", &value)
+    sum = sum * 10 + value
+    discard parse("12", &value)
+    sum * 10 + value
+}
+
+fn main() i32 {
+    print(format.U64(sieve("3")))
+    print(format.U64(again()))
+    0
+}

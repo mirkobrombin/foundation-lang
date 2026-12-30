@@ -1,0 +1,87 @@
+import std.array
+
+const LIMIT usize = 4096
+
+// The length reaches the number, so every index below the number lies in the list.
+fn sieve() u64 {
+    var marks = array.New<u8>()
+    while len(marks) < LIMIT { marks.Push(0) }
+    var step usize = 2
+    while step * step < LIMIT {
+        if marks[step] == 0 {
+            var at = step * step
+            while at < LIMIT {
+                marks[at] = 1
+                at += step
+            }
+        }
+        step += 1
+    }
+    var count u64 = 0
+    for mark in marks { if mark == 0 { count += 1 } }
+    count + u64.From(marks[LIMIT - 1])
+}
+
+fn beyond(from usize) u64 {
+    var list = array.New<u64>()
+    while len(list) < LIMIT { list.Push(1) }
+    var sum u64 = 0
+    var at = from
+    while at <= LIMIT {
+        sum += list[at]
+        at += 3
+    }
+    sum
+}
+
+fn shorter(from usize) u64 {
+    var list = array.New<u64>()
+    while len(list) < LIMIT - 1 { list.Push(1) }
+    var sum u64 = 0
+    var at = from
+    while at < LIMIT {
+        sum += list[at]
+        at += 3
+    }
+    sum
+}
+
+fn removed(from usize) u64 {
+    var list = array.New<u64>()
+    while len(list) < LIMIT { list.Push(1) }
+    if from == 0 { discard list.Pop() }
+    var sum u64 = 0
+    var at = from
+    while at < LIMIT {
+        sum += list[at]
+        at += 3
+    }
+    sum
+}
+
+fn moved(from usize) u64 {
+    var list = array.New<u64>()
+    while len(list) < LIMIT { list.Push(1) }
+    var sum u64 = 0
+    var at = from
+    while at < LIMIT {
+        at += 3
+        sum += list[at]
+    }
+    sum
+}
+
+fn last() u64 {
+    var list = array.New<u64>()
+    while len(list) < LIMIT { list.Push(1) }
+    list[LIMIT]
+}
+
+fn main(args [String]) i32 {
+    if args[0] == "exact" { return if sieve() == 567 { 0 } else { 3 } }
+    if args[0] == "beyond" { return if beyond(1) == 0 { 4 } else { 5 } }
+    if args[0] == "shorter" { return if shorter(0) == 0 { 4 } else { 5 } }
+    if args[0] == "removed" { return if removed(0) == 0 { 4 } else { 5 } }
+    if args[0] == "moved" { return if moved(1) == 0 { 4 } else { 5 } }
+    if last() == 0 { 4 } else { 5 }
+}

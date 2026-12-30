@@ -46,6 +46,7 @@ fn irLoadFrom(address irMemory, kind semanticTypeKind) irInstruction {
         wide = irWide(kind)
         signed = semanticSignedKind(kind)
         width = irWidth(kind)
+        remainder = address.checked
         left = address.base.register
         literal = address.base.literal
         index = address.index.register
@@ -938,6 +939,7 @@ fn irWord(
                         const held = irMaterialize(&b, word)
                         return .Some(b.define(irInstruction {
                             operation = .Bits
+                            wide = false
                             left = held.register
                             literal = places.literal % 32
                             condition = 5

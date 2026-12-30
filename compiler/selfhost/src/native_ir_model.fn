@@ -46,6 +46,11 @@ enum irOperation {
     // size is 256 plus the byte behind it, or zero, and its index the mask of a choice. If
     // it reads memory, its right operand is the base of an address and its index the index.
     Vector
+    // An instruction on all the integers of a pack, which its condition names by the opcode on
+    // x86-64. Its size is 256 plus the byte behind it, or zero.
+    Lanes
+    // Add the upper half of thirty-two bytes to the lower one, as two words each.
+    Halve
     Load
     Store
     // Write its literal to every byte of a range of eight byte elements.
@@ -218,6 +223,8 @@ enum irPurpose {
 
 /// An address in registers: base + index * scale + displacement.
 struct irMemory {
+    // Whether it is an element whose index was tested or proved.
+    checked bool = false
     base irValue = irValue {}
     index irValue = irValue {}
     scale u64 = 1
@@ -333,7 +340,7 @@ struct irUnit {
     names wordTable = newWordTable()
     // One bit for every register that holds a float.
     reals wordTable = newWordTable()
-    // One bit for every one of them that holds sixteen bytes of floats.
+    // One bit for every one of them that holds sixteen bytes of numbers.
     packs wordTable = newWordTable()
     // One bit for every one of these that holds thirty-two bytes.
     wides wordTable = newWordTable()
@@ -410,6 +417,8 @@ struct irBuilder {
     // Bytes of the frame in use, and what stays in use after the statement.
     top u64 = 0
     floor u64 = 0
+    // Storage that no other value shares, in pairs of a start and an end.
+    alone wordTable = newWordTable()
     pending own arena<irOwned> = newArena<irOwned>()
     // What a return and a jump out of a loop leave alone.
     barrier u64 = 0
@@ -451,8 +460,36 @@ struct irBuilder {
         register
     }
 
+    /// Go past the storage that a value has for itself.
+    fn pass(&self, size u64) void {
+        var i u64 = 0
+        while i < self.alone.len() {
+            const end = self.alone.at(i + 1)
+            if self.top < end && self.top + size > self.alone.at(i) {
+                self.top = end
+                i = 0
+                continue
+            }
+            i += 2
+        }
+    }
+
+    /// Take storage that no other value of the function ever has. A pointer to one of those says
+    /// nothing about it then, so a loop can keep it in registers.
+    fn claimAlone(&self, size u64) irMemory {
+        const first = self.unit.storage
+        if self.alone.len() >= irMostAlone() * 2 || first > irReachLimit() return self.claim(size)
+        if self.top < first { self.top = first }
+        const start = self.top
+        const place = self.claim(size)
+        discard self.alone.add(start)
+        discard self.alone.add(self.top)
+        place
+    }
+
     /// Take aligned storage in the frame until the end of the statement.
     fn claim(&self, size u64) irMemory {
+        self.pass(size)
         const from = self.top / 16
         // A frame is addressed with thirty-one bits.
         const fits = size <= 0x3fffffff && self.top + size <= 0x3fffffff
@@ -469,6 +506,7 @@ struct irBuilder {
     /// Take storage for a value. The frame itself keeps sixteen bytes aligned.
     fn claimAligned(&self, size u64, alignment u64) irMemory {
         if alignment <= 16 return self.claim(size)
+        self.pass(size + alignment * 2)
         // The base lies less than one alignment below the storage.
         const distance = firAlignUp(self.top + size, alignment)
         const used = distance + alignment - self.top
