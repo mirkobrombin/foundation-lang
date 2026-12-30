@@ -4,6 +4,8 @@ package foundation.compiler
 /// no read, one for reads that differ, and otherwise the one form that every read has.
 struct irReadForms {
     words wordTable = newWordTable()
+    // Which word of a vector this is for the loads of 32 bytes, from one, or five if they differ.
+    rows wordTable = newWordTable()
 
     fn at(&self, displacement u64) u64 { self.words.at(irFrameDepth(displacement) / 8) }
 
@@ -12,6 +14,32 @@ struct irReadForms {
         const known = self.words.at(word)
         if known == 0 { self.words.set(word, form) }
         if known != 0 && known != form { self.words.set(word, 1) }
+    }
+
+    /// Note a load of a vector.
+    fn readRow(&self, displacement u64) void {
+        const depth = irFrameDepth(displacement)
+        var lane u64 = 0
+        while lane < 4 && depth >= 32 {
+            const word = depth / 8 - lane
+            lane += 1
+            if word >= self.rows.len() continue
+            const known = self.rows.at(word)
+            const fits = depth % 8 == 0 && (known == 0 || known == lane)
+            self.rows.set(word, if fits { lane } else { 5 })
+        }
+    }
+
+    /// Whether a whole vector starts at a word: one, or zero for no vector there, or two for a
+    /// part of one.
+    fn rowAt(&self, displacement u64, rest u64) u64 {
+        const word = irFrameDepth(displacement) / 8
+        const first = self.rows.at(word)
+        if first == 0 return 0
+        if first != 1 || rest < 32 return 2
+        if self.rows.at(word - 1) == 2 && self.rows.at(word - 2) == 3 &&
+            self.rows.at(word - 3) == 4 return 1
+        2
     }
 
     /// Note a read of some bytes. Only a plain one inside a single word has a form.
@@ -40,14 +68,18 @@ fn irReadForm(offset u64, width u64, real bool) u64 {
 fn irPartLimit() u64 { 8 }
 
 fn irListReads(&unit irUnit) irReadForms {
-    var forms = irReadForms { words = zeroWords(unit.storage / 8 + 1) }
+    const words = unit.storage / 8 + 1
+    var forms = irReadForms { words = zeroWords(words) rows = zeroWords(words) }
     var i u64 = 0
     while i < unit.instructions.len() {
         const item = irReadInstruction(&unit, i)
         i += 1
         if !item.frame continue
         match item.operation {
-            Load: forms.read(item.displacement, item.width, true, item.real)
+            Load: {
+                forms.read(item.displacement, item.width, true, item.real)
+                if item.width == 32 { forms.readRow(item.displacement) }
+            }
             Branch: {
                 if item.memory { forms.read(item.displacement, item.width, true, item.real) }
             }
@@ -59,6 +91,7 @@ fn irListReads(&unit irUnit) irReadForms {
 }
 
 /// Whether a transfer fills words of the frame that only plain reads use, at least one of them.
+/// A vector would wait for words that are written one by one, so it is copied whole or not at all.
 fn irComesApart(&reach irReach, &forms irReadForms, item irInstruction) bool {
     if !match item.operation { Transfer: item.right == 0 _: false } return false
     if item.size == 0 || item.size % 8 != 0 || item.size > irPartLimit() * 8 return false
@@ -70,15 +103,56 @@ fn irComesApart(&reach irReach, &forms irReadForms, item irInstruction) bool {
         const apart = if from > into { from - into } else { into - from }
         if apart < item.size return false
     }
+    var plain = false
     var at u64 = 0
     while at < item.size {
-        if forms.at(irDisplace(item.literal, at)) > 1 return true
-        at += 8
+        const place = irDisplace(item.literal, at)
+        const row = forms.rowAt(place, item.size - at)
+        if row == 2 return false
+        if row == 1 || forms.at(place) > 1 { plain = true }
+        at += if row == 1 { 32 } else { 8 }
     }
-    false
+    plain
 }
 
-/// Copy the words of a transfer one by one, each in the form that its reads have.
+/// Copy one word of a transfer, or one vector, through a register of its own.
+fn irCopyPart(
+    &unit irUnit,
+    &output irInstructions,
+    item irInstruction,
+    offset u64,
+    width u64,
+    real bool
+) void {
+    unit.registers += 1
+    const word = unit.registers
+    if real { unit.markReal(word) }
+    if width == 32 { unit.markVector(word) }
+    discard output.add(irInstruction {
+        operation = .Load
+        real = real
+        wide = width >= 8
+        width = width
+        target = word
+        left = item.left
+        frame = item.frame
+        displacement = irDisplace(item.displacement, offset)
+        spot = item.spot
+    })
+    discard output.add(irInstruction {
+        operation = .Store
+        real = real
+        wide = width >= 8
+        width = width
+        right = word
+        frame = true
+        displacement = irDisplace(item.literal, offset)
+        spot = item.spot
+    })
+}
+
+/// Copy the words of a transfer one by one, each in the form that its reads have, and vectors
+/// whole.
 fn irTakeApart(
     &unit irUnit,
     &forms irReadForms,
@@ -87,36 +161,19 @@ fn irTakeApart(
 ) void {
     var at u64 = 0
     while at < item.size {
-        const form = forms.at(irDisplace(item.literal, at))
+        const place = irDisplace(item.literal, at)
+        if forms.rowAt(place, item.size - at) == 1 {
+            irCopyPart(&unit, &output, item, at, 32, true)
+            at += 32
+            continue
+        }
+        const form = forms.at(place)
         const single = form > 1
         const real = single && form % 2 == 1
         const offset = at + if single { (form - 2) % 16 / 2 } else { 0 }
         const width = if single { (form - 2) / 16 } else { 8 }
+        irCopyPart(&unit, &output, item, offset, width, real)
         at += 8
-        unit.registers += 1
-        const word = unit.registers
-        if real { unit.markReal(word) }
-        discard output.add(irInstruction {
-            operation = .Load
-            real = real
-            wide = width == 8
-            width = width
-            target = word
-            left = item.left
-            frame = item.frame
-            displacement = irDisplace(item.displacement, offset)
-            spot = item.spot
-        })
-        discard output.add(irInstruction {
-            operation = .Store
-            real = real
-            wide = width == 8
-            width = width
-            right = word
-            frame = true
-            displacement = irDisplace(item.literal, offset)
-            spot = item.spot
-        })
     }
 }
 

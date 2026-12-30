@@ -217,7 +217,7 @@ function(check_listing name least most pattern)
         return()
     endif()
     find_program(objdump NAMES objdump REQUIRED)
-    check_status(0 "${COMPILER}" emit-native "${cases}/${name}.fn" -o listing.o)
+    check_status(0 "${COMPILER}" emit-native "${cases}/${name}.fn" -o listing.o ${ARGN})
     execute_process(COMMAND "${CMAKE_COMMAND}" -E env LC_ALL=C
         "${objdump}" -dr --no-show-raw-insn listing.o WORKING_DIRECTORY "${WORK}"
         RESULT_VARIABLE status OUTPUT_VARIABLE listing TIMEOUT 10)
@@ -1274,6 +1274,7 @@ check_listing(resultflags 0 50 "test ")
 check_evaluation(inlinedanswers "")
 check_evaluation(innerroom "")
 check_evaluation(vectorroom "")
+check_evaluation(vectorcopy "")
 check_evaluation(onecaller "")
 check_evaluation(products "")
 check_listing(products 0 65 "mov ")
@@ -1689,11 +1690,14 @@ function(check_wide_vectors)
     endif()
     check_wide_code(vectors 500 1)
     check_wide_code(vectorlife 1500 0 vpabsd vpmovsxdq popcnt tzcnt vpermd)
+    # A vector that is read whole is not copied word by word.
+    check_listing(vectorcopy 0 8 "mov +%r[a-z0-9]+,-0x[0-9a-f]+\\(%rbp\\)"
+        --triple x86_64-unknown-linux-gnu --cpu x86-64-v3)
     file(STRINGS /proc/cpuinfo flags REGEX "^flags.* avx2( |$)" LIMIT_COUNT 1)
     if(NOT flags)
         return()
     endif()
-    foreach(name IN ITEMS vectors vectorlife vectorpanic vectorroom)
+    foreach(name IN ITEMS vectors vectorlife vectorpanic vectorroom vectorcopy)
         check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
             "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/${name}.fn"
             --backend forge --cpu x86-64-v3 -o ${name})
