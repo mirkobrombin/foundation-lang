@@ -1,0 +1,75 @@
+import std.simd
+
+extern c fn scaled(value f64, exponent i32) f64 as ldexp
+
+struct Line {
+    from [3]f64
+    to [3]f64
+    step f64
+    shift f64
+}
+
+// A number that only the running program knows.
+fn number(value f64) f64 {
+    scaled(value, 0)
+}
+
+fn line(start f64) Line {
+    Line {
+        from = [number(start), number(start + 1.0), number(start + 2.0)]
+        to = [number(start + 3.0), number(start + 4.0), number(start + 5.0)]
+        step = number(0.5)
+        shift = number(0.25)
+    }
+}
+
+fn total(row Vector<f64, 4>) f64 {
+    const lanes = row.ToArray()
+    lanes[0] + lanes[1] + lanes[2] + lanes[3]
+}
+
+fn rounded(way Line) f64 {
+    const from = Vector<f64, 4>.Splat(way.from[0] + way.from[1] * way.from[2])
+    const to = Vector<f64, 4>.Splat(way.to[0] + way.to[1] * way.to[2])
+    const steps = Vector<f64, 4>.Of(way.step, way.shift, way.step + 1.0, way.shift + 2.0)
+    total(from.Add(to.Multiply(steps)).Truncate())
+}
+
+/// Every call copies a record. Rounding a vector points at no part of the frame, so the
+/// copies go away.
+fn sum(&ways [4]Line, rounds usize) f64 {
+    var result f64 = 0.0
+    var i usize = 0
+    while i < rounds {
+        result += rounded(ways[i])
+        i += 1
+    }
+    result
+}
+
+/// An array that a changing index writes stays in the frame beside the vectors.
+fn pick(&ways [4]Line, places usize) f64 {
+    var result f64 = 0.0
+    var i usize = 0
+    while i < places {
+        const way = ways[i]
+        var parts = [way.from[0], way.from[1], way.to[0], way.to[1]]
+        parts[i] = way.step
+        const row = Vector<f64, 4>.Of(parts[0], parts[1], parts[2], parts[3])
+        result = result * 100.0 + total(row.Truncate()) + parts[i]
+        i += 1
+    }
+    result
+}
+
+fn main() i32 {
+    var ways = [line(1.0), line(-3.0), line(1.0), line(1.0)]
+    // From 1: 7 + 34 * step is 24, 15, 58 and 83 without fractions, 180 in all.
+    // From -3: -1 + 2 * step is 0, 0, 2 and 3.
+    if sum(&ways, 1) != 180.0 || sum(&ways, 2) != 185.0 return 1
+    if sum(&ways, 4) != 545.0 return 2
+    // 1, 2, 4 and 5 or -3, -2, 0 and 1 with 0.5 in place of one of them.
+    if pick(&ways, 1) != 11.5 || pick(&ways, 2) != 1148.5 return 3
+    if pick(&ways, 4) != 11485857.5 return 4
+    0
+}

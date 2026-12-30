@@ -45,6 +45,8 @@ fn irListNamed(&unit irUnit, item irInstruction, &named wordTable) void {
         Transfer: {}
         Clear: {}
         Fill: { if item.frame { discard named.add(item.displacement) } }
+        // The size of an instruction on vectors is the byte behind it, not a place.
+        Vector: { if item.frame { discard named.add(item.displacement) } }
         _: { if item.frame || item.size != 0 { discard named.add(item.displacement) } }
     }
     if !match item.operation { Call: true _: false } return

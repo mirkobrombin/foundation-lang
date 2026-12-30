@@ -1274,6 +1274,7 @@ check_listing(resultflags 0 50 "test ")
 check_evaluation(inlinedanswers "")
 check_evaluation(innerroom "")
 check_evaluation(vectorroom "")
+check_evaluation(vectorframe "")
 check_evaluation(vectorcopy "")
 check_evaluation(onecaller "")
 check_evaluation(products "")
@@ -1690,6 +1691,8 @@ function(check_wide_vectors)
     endif()
     check_wide_code(vectors 500 1)
     check_wide_code(vectorlife 1500 0 vpabsd vpmovsxdq popcnt tzcnt vpermd)
+    # Copies of records go away beside vectors that are rounded.
+    check_listing(vectorframe 100 360 "\\(%rbp" --triple x86_64-unknown-linux-gnu --cpu x86-64-v3)
     # A vector that is read whole is not copied word by word.
     check_listing(vectorcopy 0 8 "mov +%r[a-z0-9]+,-0x[0-9a-f]+\\(%rbp\\)"
         --triple x86_64-unknown-linux-gnu --cpu x86-64-v3)
@@ -1697,7 +1700,8 @@ function(check_wide_vectors)
     if(NOT flags)
         return()
     endif()
-    foreach(name IN ITEMS vectors vectorlife vectorpanic vectorroom vectorcopy)
+    foreach(name IN ITEMS vectors vectorlife vectorpanic vectorroom vectorcopy
+            vectorframe)
         check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
             "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/${name}.fn"
             --backend forge --cpu x86-64-v3 -o ${name})
