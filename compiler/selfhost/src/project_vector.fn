@@ -1,10 +1,11 @@
 package foundation.compiler
 
 import std.collections
+import std.format
 import std.text
 
-// Vector<f64, 4> and Vector<i64, 4> spell two structs of std.simd. Linking
-// puts the struct in their place, so later stages see nothing but a struct.
+// Vector<u8, 16> spells a struct of std.simd that the project gets as a source of its own.
+// Linking puts the struct in its place. Its shape stays with it in the program representation.
 struct vectorArguments {
     structName String
     sized bool
@@ -12,7 +13,7 @@ struct vectorArguments {
 }
 
 // Reads the arguments of a written Vector. The struct name stays empty
-// unless they are f64 or i64 and the width 4.
+// unless there is a vector of that type and width.
 fn readVectorArguments(&syntax typeSyntax) vectorArguments {
     var element = ""
     var width u64 = 0
@@ -39,18 +40,16 @@ fn readVectorArguments(&syntax typeSyntax) vectorArguments {
     }
     syntax.arguments = reverseList($arguments)
     var structName = ""
-    if count == 2 && width == 4 {
-        if element == "f64" { structName = "std.simd.f64x4" }
-        if element == "i64" { structName = "std.simd.i64x4" }
-    }
+    const shape = vectorShapeFor(element, width)
+    if count == 2 && shape.lanes != 0 { structName = "std.simd." + vectorStructName(shape) }
     vectorArguments { structName = structName sized = sized integer = integer }
 }
 
 // The spelling of a linked struct name that stands for a vector, or empty.
 fn vectorSpelling(name String) String {
-    if name == "std.simd.f64x4" return "Vector<f64, 4>"
-    if name == "std.simd.i64x4" return "Vector<i64, 4>"
-    ""
+    const shape = vectorShapeOf(name)
+    if shape.lanes == 0 return ""
+    "Vector<" + vectorElementName(shape) + ", " + format.U64(shape.lanes) + ">"
 }
 
 // The name that source gives a linked type, without its package.
@@ -124,7 +123,7 @@ fn linkProjectVector(
     if text.IsEmpty(written.structName) {
         diagnostics.reportError(
             "FDN2541",
-            "Vector takes f64 or i64 and the width 4, as in Vector<f64, 4>",
+            "Vector takes a number type of 8 to 64 bits and 2, 4, 8, 16, 32 or 64 lanes",
             syntax.span)
         return true
     }

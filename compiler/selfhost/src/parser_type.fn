@@ -301,20 +301,36 @@ methods parser {
         discard self.expectToken(
             .Less, "FDN1063", "expected < before type arguments")
         var arguments = collections.NewList<typeSyntax>()
+        var element = ""
         var more = true
         while more {
             if vector && self.matchToken(.Integer) {
                 const width = self.previousToken()
+                self.noteVector(element, width.text)
                 arguments.PushFront($namedType(width.text, width.span))
             } else {
-                arguments.PushFront($self.parseTypeSyntax(
-                        "FDN1063", "expected type argument"))
+                const argument = self.parseTypeSyntax("FDN1063", "expected type argument")
+                element = text.Copy(argument.name)
+                arguments.PushFront($argument)
             }
             more = self.matchToken(.Comma)
         }
         discard self.expectToken(
             .Greater, "FDN1064", "expected > after type arguments")
         reverseList($arguments)
+    }
+
+    /// Keep the struct that Vector<element, width> stands for, which the project gets as a
+    /// source of its own.
+    fn noteVector(&self, element String, width String) void {
+        const lanes = parseUnsigned(text.Copy(width))
+        if !lanes.valid return
+        const shape = vectorShapeFor(element, lanes.value)
+        if shape.lanes == 0 return
+        const name = vectorStructName(shape)
+        if !arenaContainsString(&self.program.vectors, name) {
+            discard self.program.vectors.add($name)
+        }
     }
 
     fn startsGenericPrimary(&self) bool {

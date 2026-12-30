@@ -1,0 +1,100 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+/// The type of the lanes that an instruction works on. Integers wrap without a sign.
+fn cVectorNumber(shape vectorShape) String {
+    if shape.real return if shape.bits == 32 { "float" } else { "double" }
+    const kind = if shape.signed { "int" } else { "uint" }
+    kind + format.U64(shape.bits) + "_t"
+}
+
+fn cVectorType(name String, shape vectorShape) String {
+    "    typedef " + cVectorNumber(shape) + " " + name + " __attribute__((vector_size(" +
+        format.U64(vectorBytes(shape)) + ")));\n"
+}
+
+fn cVectorTaken(name String, type String, local String) String {
+    "    " + type + " " + name + ";\n" +
+        "    __builtin_memcpy(&" + name + ", &" + local + ", sizeof(" + name + "));\n"
+}
+
+/// The operator between two vectors, or nothing for a method that has none.
+fn cVectorOperator(work vectorWork) String {
+    match work {
+        Add: "+"
+        Subtract: "-"
+        Multiply: "*"
+        Divide: "/"
+        And: "&"
+        Or: "|"
+        Xor: "^"
+        Equal: "=="
+        NotEqual: "!="
+        Less: "<"
+        LessEqual: "<="
+        Greater: ">"
+        GreaterEqual: ">="
+        Min: "<"
+        Max: ">"
+        _: ""
+    }
+}
+
+fn cVectorWraps(work vectorWork) bool {
+    match work {
+        Add: true
+        Subtract: true
+        Multiply: true
+        _: false
+    }
+}
+
+/// Write a method of a vector with the vectors that GCC and Clang add to C. What follows is its
+/// body for other compilers. Return whether there is such a form.
+fn cEmitVectorMethod(&builder text.Builder, &function firFunction) bool {
+    const shape = function.vector.shape
+    const work = function.vector.work
+    const sign = cVectorOperator(work)
+    const selects = match work { Select: true _: false }
+    if text.IsEmpty(sign) && !selects return false
+    const mask = vectorMask(shape)
+    var numbers = shape
+    if !shape.real && cVectorWraps(work) { numbers.signed = false }
+    const picks = selects || match work { Min: true Max: true _: false }
+    cWrite(&builder, "#if defined(__GNUC__)\n" + cVectorType("fdn_lanes", numbers) +
+        cVectorType("fdn_masks", mask))
+    const first u64 = if selects { 1 } else { 0 }
+    const left = cU64At(&function.parameters, first)
+    const right = cU64At(&function.parameters, first + 1)
+    cWrite(&builder, cVectorTaken("fdn_left", "fdn_lanes", cLocalName(&function, left)))
+    cWrite(&builder, cVectorTaken("fdn_right", "fdn_lanes", cLocalName(&function, right)))
+    var answer = "fdn_left " + sign + " fdn_right"
+    if picks {
+        var truth = "(fdn_masks)(" + answer + ")"
+        if selects {
+            const local = cU64At(&function.parameters, 0)
+            cWrite(&builder, cVectorTaken("fdn_mask", "fdn_masks", cLocalName(&function, local)))
+            truth = "(fdn_masks)(fdn_mask < 0)"
+        }
+        cWrite(&builder, "    const fdn_masks fdn_chosen = " + truth + ";\n")
+        answer = "(fdn_lanes)((fdn_chosen & (fdn_masks)fdn_left) | " +
+            "(~fdn_chosen & (fdn_masks)fdn_right))"
+    }
+    const tests = !picks && match work {
+        Equal: true
+        NotEqual: true
+        Less: true
+        LessEqual: true
+        Greater: true
+        GreaterEqual: true
+        _: false
+    }
+    if tests { answer = "(fdn_masks)(" + answer + ")" }
+    cWrite(&builder, "    const " + if tests { "fdn_masks" } else { "fdn_lanes" } +
+        " fdn_found = " + answer + ";\n    " + cTypeName(&function.returnType) +
+        " fdn_answer;\n    __builtin_memcpy(&fdn_answer, &fdn_found, sizeof(fdn_answer));\n" +
+        "    return fdn_answer;\n#else\n")
+    true
+}

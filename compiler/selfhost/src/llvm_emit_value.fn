@@ -40,6 +40,8 @@ fn llvmTransferWidth(&program firProgram, &type semanticType) u64 {
     var index u64 = 0
     if record {
         var declaration = cStructAt(&program, type.declaration)
+        // A vector travels as one value.
+        if declaration.vector.lanes != 0 return 1
         while index < declaration.fields.len() && width <= 64 {
             var field = match declaration.fields.take(index) {
                 None: panic("missing struct field")

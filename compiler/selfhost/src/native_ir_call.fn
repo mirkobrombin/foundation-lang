@@ -249,10 +249,8 @@ fn irAllocateRecord(
     // An enum keeps a register for its payload, also when it never has one.
     if shape > irPairShape(&program) return irAllocatePair(&b)
     const first = b.unit.registers + 1
-    if irVectorShape(&machine, shape) {
-        b.unit.markVector(b.register())
-        return first
-    }
+    const row = irRowsOf(&machine, shape)
+    if row.count != 0 return irAllocateRows(&b, row)
     var i u64 = 0
     while i < count {
         discard b.registerFor(irFieldKind(&machine, &program, shape, i))
@@ -647,7 +645,7 @@ fn irCallFunction(
             return irAwaitNative(&b, &machine, &program, id, true, &values, &type, sink, span)
         }
     }
-    match irVectorCall(&b, &machine, &program, id, &values, sink) {
+    match irMethodCall(&b, &machine, &program, id, &values, sink) {
         Some(value): { return .Some(value) }
         None: {}
     }

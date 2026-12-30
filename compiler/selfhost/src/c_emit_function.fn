@@ -371,6 +371,7 @@ fn cEmitFunctionBody(
     }
     cEmitFunctionSignature(&builder, &program, id)
     cWrite(&builder, " {\n")
+    const lanes = cEmitVectorMethod(&builder, &function)
     const framing = cFramingOf(&program, &function, id)
     cEmitFrameEntry(&builder, &function, framing, sourcePath)
     if function.closure {
@@ -442,6 +443,7 @@ fn cEmitFunctionBody(
     if function.returnType.kind == .Void && !exits {
         cEmitFrameExit(&builder, framing, 1)
     }
+    if lanes { cWrite(&builder, "#endif\n") }
     cWrite(&builder, "}\n")
 }
 

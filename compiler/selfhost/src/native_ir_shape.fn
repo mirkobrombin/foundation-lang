@@ -72,7 +72,10 @@ fn irUnsignedKind(width u64) semanticTypeKind {
 
 fn irFieldAt(&machine nativeMachine, plan nativeRecordPlan, field u64) nativeStorage {
     if plan.start == irPairStart() return nativeStorage { offset = field * 8 stride = 8 }
-    if plan.start == irVectorStart() return nativeStorage { stride = 32 }
+    if plan.start == irRowsBase() {
+        const size = plan.size / plan.count
+        return nativeStorage { offset = field * size stride = size }
+    }
     if plan.start > irPairStart() {
         if field == 0 return nativeStorage { stride = 4 }
         const declaration = plan.start - irPairStart() - 1
@@ -121,7 +124,8 @@ fn irShapePlan(
     shape u64
 ) Option<nativeRecordPlan> {
     if shape == irPairShape(&program) return .Some(irPairPlan())
-    if irVectorShape(&machine, shape) return .Some(irVectorPlan())
+    const row = irRowsOf(&machine, shape)
+    if row.count != 0 return .Some(irRowPlan(row))
     if shape > irPairShape(&program) {
         return .Some(irVariantPlan(&machine, shape - irPairShape(&program) - 1))
     }
