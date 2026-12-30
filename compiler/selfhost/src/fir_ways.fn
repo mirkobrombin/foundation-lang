@@ -277,8 +277,23 @@ fn firLeavesLocals(&function firFunction, id u64, depth u64) bool {
     }
 }
 
+/// Whether a condition stops early at one of its parts, which takes a jump of its own.
+fn firStopsEarly(&function firFunction, id u64) bool {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Binary(item): match item.operation {
+            And: true
+            Or: true
+            _: false
+        }
+        _: false
+    }
+}
+
 /// Find a branch with two short ways. One without a second way is worth it only alone, where
-/// nothing in the first way needs a check.
+/// nothing in the first way needs a check and the condition takes no jump.
 fn firTwoWaysOf(
     &function firFunction,
     branch firIfStatement,
@@ -286,7 +301,7 @@ fn firTwoWaysOf(
     alone bool
 ) Option<firTwoWays> {
     const single = !monomorphU64Present(branch.elseBlock)
-    if single && !alone return .None
+    if single && (!alone || firStopsEarly(&function, branch.condition)) return .None
     var bits u64 = 62
     while bits >= 14 {
         var trial = firTryWays(&function, branch, bits, pointerBits)
