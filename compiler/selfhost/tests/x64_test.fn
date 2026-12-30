@@ -179,8 +179,9 @@ test "x86-64 vectors match the GNU assembler" {
     const far = irLocation { base = 4 index = 1 scale = 4 displacement = 256 }
     // vmovupd ymm9,YMMWORD PTR [rsp+rcx*4+256]
     expect(x64VexAt(load, 9, 0, far) == "c57d108c8c00010000")
-    // vzeroupper
+    // vzeroupper, which only code with whole registers needs
     var machine = x64Blank(true)
+    machine.upper = true
     x64ClearUpper(&machine)
     expect(x64Digits(&machine) == "c5f877")
 }
