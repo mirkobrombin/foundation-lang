@@ -23,6 +23,8 @@ struct irShare {
     // value of a register can be.
     tops wordTable = newWordTable()
     most wordTable
+    // The least that it can be.
+    floors wordTable = newWordTable()
     // Rows of eight words: the next row of its chain, its chain, what it holds, and five words that
     // tell what it is.
     rows wordTable = newWordTable()
@@ -30,6 +32,8 @@ struct irShare {
     // Triples of a table, a place in it and what it held before.
     changes wordTable = newWordTable()
     meetings irMeetings
+    // For each register that meets, the most that the ways behind the walk bring.
+    brought wordTable = newWordTable()
     // How often each eight bytes of the frame were written, counted down from its start.
     slots wordTable = newWordTable()
     // How often each class of memory was written, before and behind every block.
@@ -60,6 +64,7 @@ struct irShare {
         discard self.wholes.add(0)
         discard self.shifts.add(0)
         discard self.tops.add(if register == 0 { irAllOnes(true) } else { self.most.at(register) })
+        discard self.floors.add(0)
         self.homes.add(register)
     }
 
@@ -106,6 +111,21 @@ struct irShare {
         self.tops.set(value, top)
     }
 
+    /// The least that a value can be here.
+    fn floor(&self, value u64) u64 {
+        if self.known.at(value) != 0 { self.numbers.at(value) } else { self.floors.at(value) }
+    }
+
+    /// Note that a value is no less than a number from here on.
+    fn raise(&self, value u64, floor u64) void {
+        const before = self.floors.at(value)
+        if value == 0 || floor <= before return
+        discard self.changes.add(4)
+        discard self.changes.add(value)
+        discard self.changes.add(before)
+        self.floors.set(value, floor)
+    }
+
     fn undo(&self, changes u64, rows u64) void {
         while self.changes.len() > changes {
             const at = self.changes.len() - 3
@@ -115,6 +135,7 @@ struct irShare {
             if table == 0 { self.current.set(place, before) }
             if table == 1 { self.homes.set(place, before) }
             if table == 2 { self.tops.set(place, before) }
+            if table == 4 { self.floors.set(place, before) }
             if table == 3 { self.slots.set(place, before) }
             self.changes.shrink(at)
         }
@@ -232,6 +253,7 @@ fn irShares(&unit irUnit, item irInstruction) bool {
         Subtract: item.scale == 1
         Multiply: item.scale == 1
         Negate: item.scale == 1
+        Choose: irPicksWord(item)
         _: irComputes(item) && item.target != 0
     }
 }
@@ -377,7 +399,15 @@ fn irAnswer(
             if left == right return irNumbersMeet(condition, wide, 0, 0)
             const key = irTestKey(&share, condition, wide, left, right, 0)
             const found = share.find(key)
-            return if found == 0 { .None } else { .Some(found == 2) }
+            if found != 0 return .Some(found == 2)
+            const first = share.top(left)
+            match irFloorAnswer(&share, condition, wide, first, right) {
+                Some(holds): { return .Some(holds) }
+                None: {}
+            }
+            const turned = irTurnedCondition(condition)
+            const last = share.top(right)
+            return irFloorAnswer(&share, turned, wide, last, left)
         }
         share.numbers.at(right)
     }
@@ -385,6 +415,10 @@ fn irAnswer(
         return irNumbersMeet(condition, wide, share.numbers.at(left), second)
     }
     match irTopAnswer(condition, wide, share.top(left), second) {
+        Some(holds): { return .Some(holds) }
+        None: {}
+    }
+    match irFloorAnswer(&share, irTurnedCondition(condition), wide, second, left) {
         Some(holds): { return .Some(holds) }
         None: {}
     }
@@ -552,15 +586,143 @@ fn irFollowWrites(&unit irUnit, &share irShare, at u64) void {
 
 /// Start a block: give new values to the registers that ways leave different, and find what memory
 /// holds.
+/// The test that a way into a block has passed, as it holds there. It may stand some blocks
+/// before, as long as nothing in between has another way in or writes what it compared.
+fn irPassedTest(&unit irUnit, &share irShare, block u64, way u64) Option<irInstruction> {
+    var from = share.tree.way(block, way)
+    var next = block
+    var steps u64 = 0
+    while from != 0 && steps < 4 {
+        const id = share.tree.blocks.at(from)
+        const before = irReadBlock(&unit, id)
+        if before.end == before.start return .None
+        var last = irReadInstruction(&unit, before.end - 1)
+        const splits = match last.operation { Branch: true _: false }
+        if splits {
+            if last.memory || last.real || last.left == 0 || last.taken == last.other ||
+                !irKnowsTest(last.condition) return .None
+            if last.taken != share.tree.blocks.at(next) { last.condition = last.condition ^ 1 }
+            return .Some(last)
+        }
+        if before.end != before.start + 1 || !match last.operation { Jump: true _: false } ||
+            share.tree.ways(from) != 1 return .None
+        next = from
+        from = share.tree.way(next, 0)
+        steps += 1
+    }
+    .None
+}
+
+/// The most that a number can be which has passed a test against a limit.
+fn irMostPassed(test irInstruction, held u64, limit u64) u64 {
+    const all = irAllOnes(test.wide)
+    // The upper half of a short number means nothing.
+    if held > all || limit > all return held
+    var most = held
+    if test.condition == 0x82 && limit != 0 { most = limit - 1 }
+    if test.condition == 0x86 || test.condition == 0x84 { most = limit }
+    if most < held { most } else { held }
+}
+
+/// Note at the end of a block how large the registers can be that meet others behind it.
+fn irBringTops(&unit irUnit, &share irShare, from u64) void {
+    const last = irReadBlock(&unit, share.tree.blocks.at(from))
+    if last.end == last.start return
+    const ending = irReadInstruction(&unit, last.end - 1)
+    var goals = newWordTable()
+    match ending.operation {
+        Jump: { discard goals.add(ending.taken) }
+        Branch: {
+            discard goals.add(ending.taken)
+            if ending.other != ending.taken { discard goals.add(ending.other) }
+        }
+        _: {}
+    }
+    var i u64 = 0
+    while i < goals.len() {
+        const block = share.tree.numbers.at(goals.at(i))
+        i += 1
+        var way u64 = 0
+        while way < share.tree.ways(block) && share.tree.way(block, way) != from { way += 1 }
+        if way == share.tree.ways(block) || way > 0 && share.tree.ways(block) == 1 continue
+        var join = share.meetings.firsts.at(block)
+        while join != 0 {
+            const register = share.meetings.joins.at(join * 2 - 2)
+            const value = share.value(register)
+            var most = share.top(value)
+            match irPassedTest(&unit, &share, block, way) {
+                Some(test): {
+                    if share.value(test.left) == value {
+                        const right = share.value(test.right)
+                        const limit = if right == 0 { test.literal } else { share.top(right) }
+                        most = irMostPassed(test, most, limit)
+                    }
+                }
+                None: {}
+            }
+            if most > share.brought.at(join) { share.brought.set(join, most) }
+            join = share.meetings.joins.at(join * 2 - 1)
+        }
+    }
+}
+
+/// The most that a register can be where ways meet. The way back of a loop has not been walked
+/// yet, but its test says how far the loop counts.
+fn irMostBrought(
+    &unit irUnit,
+    &share irShare,
+    block u64,
+    entry u64,
+    register u64
+) u64 {
+    var most = share.brought.at(entry)
+    var way u64 = 0
+    while way < share.tree.ways(block) {
+        const from = share.tree.way(block, way)
+        way += 1
+        if from == 0 return irAllOnes(true)
+        if share.behind.at(from * irWrittenWords()) != 0 continue
+        const test = irPassedTest(&unit, &share, block, way - 1) else { return irAllOnes(true) }
+        if test.left != register return irAllOnes(true)
+        const limit = if test.right == 0 { test.literal } else { share.most.at(test.right) }
+        const passed = irMostPassed(test, share.most.at(register), limit)
+        if passed > most { most = passed }
+    }
+    most
+}
+
+/// What every way into a block has tested about the same registers holds in it, whatever they
+/// were on each of them. The last round of a loop leaves by the test that its first one passed.
+fn irNoteCommonTest(&unit irUnit, &share irShare, block u64) void {
+    const first = irPassedTest(&unit, &share, block, 0) else { return }
+    var way u64 = 1
+    while way < share.tree.ways(block) {
+        const other = irPassedTest(&unit, &share, block, way) else { return }
+        if other.condition != first.condition || other.left != first.left ||
+            other.right != first.right || other.literal != first.literal ||
+            other.wide != first.wide return
+        way += 1
+    }
+    const left = share.value(first.left)
+    const right = share.value(first.right)
+    irNoteTest(&share, first.condition, first.wide, left, right, first.literal, true)
+}
+
 fn irEnterShared(&unit irUnit, &share irShare, block u64) void {
     var join = share.meetings.firsts.at(block)
     while join != 0 {
+        const entry = join
         const register = share.meetings.joins.at(join * 2 - 2)
         join = share.meetings.joins.at(join * 2 - 1)
         const value = share.fresh(register)
         share.hold(register, value)
+        share.lower(value, irMostBrought(&unit, &share, block, entry, register))
     }
     irMeetMemory(&share, block)
+    if share.tree.ways(block) > 1 {
+        irNoteCommonTest(&unit, &share, block)
+        return
+    }
     // The only way here can be one side of a test.
     if share.tree.ways(block) != 1 return
     const from = share.tree.way(block, 0)
@@ -941,6 +1103,7 @@ fn irShareValues(&unit irUnit) bool {
     discard share.fresh(0)
     irNoteLoopWrites(&unit, &share)
     share.meetings = irFindMeetings(&unit, &share.tree)
+    share.brought = zeroWords(share.meetings.joins.len() / 2 + 1)
     var decided = false
     // The blocks on the way down, each with how much was noted before it.
     var path = newWordTable()
@@ -963,6 +1126,7 @@ fn irShareValues(&unit irUnit) bool {
         share.behind.set(row + 2, share.memory.apartParts)
         share.behind.set(row + 3, share.memory.apartItems)
         share.behind.set(row + 4, share.memory.frame)
+        irBringTops(&unit, &share, at)
         var next = share.tree.below.at(at)
         while next == 0 && path.len() != 0 {
             const top = path.len() - 3

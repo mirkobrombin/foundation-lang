@@ -353,7 +353,13 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irClean(&unit)
     }
     irHoist(&unit)
-    discard irPartLoops(&unit)
+    // A limit that every round computed is a single value now.
+    if irDropBounds(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+    }
+    // Each copy has fewer values of its own that stay the same.
+    if irPartLoops(&unit) { irHoist(&unit) }
     if !unit.arm { irLiftVectors(&unit) }
     // A mask that stays the same in a loop is in front of it by now.
     if !unit.arm && irFoldBits(&unit) { irClean(&unit) }

@@ -224,7 +224,8 @@ fn irHoistLoop(
             if reads && writes == 0 { writes = irLoopWrites(&unit, loop) + 1 }
             const lasts = reads && irReadsApart(instruction, writes - 1) &&
                 use.written.at(instruction.index) == 0
-            const free = (lasts || irComputes(instruction)) && (instruction.trap == 0 || first) &&
+            const picks = irPicksWord(instruction) && use.written.at(instruction.index) == 0
+            const free = (lasts || picks || irComputes(instruction)) && (instruction.trap == 0 || first) &&
                 definitions.at(instruction.target) == 1 &&
                 use.written.at(instruction.left) == 0 &&
                 (instruction.right == 0 || use.written.at(instruction.right) == 0)
@@ -263,6 +264,14 @@ fn irHoistLoop(
 /// the frame. In a loop that does not count its rounds it needs one that the caller does not want
 /// back: such a loop often stops in its first round.
 fn irMostSpared() u64 { 6 }
+
+/// Whether an instruction only picks one of two words that are there.
+fn irPicksWord(item irInstruction) bool {
+    match item.operation {
+        Choose: !item.real && !item.memory && item.target != 0 && item.index != 0
+        _: false
+    }
+}
 
 /// Whether a loop goes round until a number that it steps along gets somewhere.
 fn irCountsRounds(&unit irUnit, loop u64) bool {
@@ -327,6 +336,8 @@ fn irChooseMoved(
     // reads it, and the instructions that it takes.
     var places = zeroWords(unit.registers + 1)
     var readers = zeroWords(unit.registers + 1)
+    // How often anything in the loop reads a register.
+    var mentions = zeroWords(unit.registers + 1)
     var work = zeroWords(unit.registers + 1)
     var operands = newWordTable()
     var i u64 = 0
@@ -346,11 +357,11 @@ fn irChooseMoved(
             const moves = place != 0 && steady.at(place - 1) == at
             irOperandsAt(&unit, at, &operands)
             at += 1
-            if moves continue
             var k u64 = 0
             while k < operands.len() {
                 const operand = operands.at(k)
-                readers.set(operand, readers.at(operand) + 1)
+                mentions.set(operand, mentions.at(operand) + 1)
+                if !moves { readers.set(operand, readers.at(operand) + 1) }
                 k += 1
             }
         }
@@ -364,15 +375,19 @@ fn irChooseMoved(
         // The address of a place in the frame becomes a part of what reads it.
         const step u64 = match item.operation { Address: 0 _: 1 }
         work.set(target, step + work.at(item.left) + work.at(item.right) + work.at(item.index))
+        // The result can take the place of a word that nothing else in the loop reads.
+        const trades = !item.real && item.left != 0 && !unit.isReal(item.left) &&
+            places.at(item.left) == 0 && mentions.at(item.left) == 1
         const fits = if item.real { floats < irMostSteadyFloats() } else {
-            use.count + use.passing < alone ||
+            trades || use.count + use.passing < alone ||
                 work.at(target) > 1 && use.count < room + irMostSpared()
         }
         // A check has to stay in front of all that comes behind it.
         if item.trap != 0 || readers.at(target) != 0 && fits {
             chosen.set(i, 1)
             if readers.at(target) != 0 {
-                if item.real { floats += 1 } else { use.count += 1 }
+                if item.real { floats += 1 }
+                if !item.real && !trades { use.count += 1 }
             }
         }
         i += 1

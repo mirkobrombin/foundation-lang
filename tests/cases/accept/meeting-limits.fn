@@ -1,0 +1,88 @@
+import std.text
+
+// What every way into a block has tested, and how large or small a number is where ways meet. The
+// loops read right up to the end of what they have, and one element past it in the mode past.
+
+const three usize = 3
+
+fn neighbours(cells [bool], w usize, h usize) u64 {
+    var sum u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            var n u64 = 0
+            for dy in 0..three {
+                for dx in 0..three {
+                    const nx = (x + dx + w - 1) % w
+                    const ny = (y + dy + h - 1) % h
+                    if cells[ny * w + nx] { n += 1 }
+                }
+            }
+            if n == 3 || (n == 2 && cells[y * w + x]) { sum += n * u64.From(y * w + x + 1) }
+        }
+    }
+    sum
+}
+
+fn vowels(source String) u64 {
+    var count u64 = 0
+    for i in 0..text.ByteLen(source) {
+        const byte = text.ByteAt(source, i) else { break }
+        if byte == 97 || byte == 101 || byte == 105 || byte == 111 || byte == 117 { count += 1 }
+    }
+    count
+}
+
+// The second loop starts where the first one stopped, so its first round may not run.
+fn twice(values [u32], stop usize) u64 {
+    var i usize = 0
+    var sum u64 = 0
+    while i < stop && values[i] != 0 {
+        sum += u64.From(values[i])
+        i += 1
+    }
+    while i < stop {
+        sum += u64.From(values[i]) * 3
+        i += 1
+    }
+    sum
+}
+
+// Behind the choice the number is one of two, and only one of them is a valid index.
+fn chosen(values [u32], asks bool, step usize) u32 {
+    var at usize = 1
+    if asks { at = 3 }
+    values[at + step]
+}
+
+fn atLeast(values [u32], count usize) u64 {
+    if count < 4 return 0
+    var sum u64 = 0
+    var i usize = 0
+    while i < 4 {
+        if i < count { sum += u64.From(values[i]) } else { sum += 1000 }
+        i += 1
+    }
+    sum
+}
+
+fn main(args [String]) i32 {
+    const past usize = if len(args) == 0 { 0 } else { 1 }
+    var cells [64]bool = [false; 64]
+    var i usize = 0
+    var x u64 = 13
+    while i < 64 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        cells[i] = (x >> 9) % 3 == 0
+        i += 1
+    }
+    print(neighbours(cells, 8, 8))
+    print(vowels("") + vowels("one") * 10 + vowels("a text that needs a place outside") * 100)
+    const values [5]u32 = [7, 9, 0, 4, 5]
+    print(twice(values, 5) + twice(values, 0) + twice(values, 1))
+    print(atLeast(values, 5) + atLeast(values, 3))
+    print(chosen(values, false, 3))
+    print(chosen(values, true, 1 + past))
+    print(twice(values, 5 + past))
+    print(neighbours(cells, 8, 8 + past))
+    0
+}

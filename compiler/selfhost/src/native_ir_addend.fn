@@ -19,12 +19,49 @@ fn irKeepsWithZero(item irInstruction) bool {
     }
 }
 
+/// The sum that a block makes which only gives a register one number in the place of another. The
+/// block that leads there knows the first one.
+fn irReadChange(&unit irUnit, id u64, from u64, last irInstruction) Option<irAside> {
+    const block = irReadBlock(&unit, id)
+    var change = irInstruction { operation = .Empty }
+    var at = block.start
+    while at + 1 < block.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        match item.operation {
+            Empty: { continue }
+            Copy: {
+                if change.target != 0 || item.left != 0 || item.real || item.memory ||
+                    item.target == 0 return .None
+                change = item
+            }
+            _: { return .None }
+        }
+    }
+    if change.target == 0 return .None
+    const before = irLiteralBefore(&unit, from, change.target) else { return .None }
+    if before >= change.literal || change.literal > irAllOnes(false) return .None
+    const sum = irInstruction {
+        operation = .Add
+        wide = true
+        target = change.target
+        left = change.target
+        literal = change.literal - before
+        spot = change.spot
+    }
+    .Some(irAside { sum = sum target = change.target meets = last.taken })
+}
+
 /// Read a block that adds something to one register and does nothing else.
-fn irReadAside(&unit irUnit, id u64, &readers wordTable) Option<irAside> {
+fn irReadAside(&unit irUnit, id u64, from u64, &readers wordTable) Option<irAside> {
     const block = irReadBlock(&unit, id)
     if block.cold || block.end == block.start return .None
     const last = irReadInstruction(&unit, block.end - 1)
     if !match last.operation { Jump: true _: false } return .None
+    match irReadChange(&unit, id, from, last) {
+        Some(aside): { return .Some(aside) }
+        None: {}
+    }
     var sum = irInstruction { operation = .Empty }
     var target u64 = 0
     var at = block.start
@@ -117,7 +154,7 @@ fn irJoinAside(
     const side = if taken { test.taken } else { test.other }
     const rest = if taken { test.other } else { test.taken }
     if ways.at(side) != 1 return false
-    const aside = irReadAside(&unit, side, &readers) else { return false }
+    const aside = irReadAside(&unit, side, id, &readers) else { return false }
     const one = aside.sum.right == 0 && aside.sum.literal == 1
     if aside.meets != rest || (aside.sum.right == 0 && !irFitsImmediate(aside.sum.literal, true)) {
         return false

@@ -21,6 +21,21 @@ fn irTopAnswer(condition u64, wide bool, top u64, number u64) Option<bool> {
     .Some(false)
 }
 
+/// The same where the other value is no less than a number.
+fn irFloorAnswer(
+    &share irShare,
+    condition u64,
+    wide bool,
+    top u64,
+    other u64
+) Option<bool> {
+    const floor = share.floor(other)
+    const limit = irAllOnes(wide)
+    const most = if condition >= 0x8c { limit / 2 } else { limit }
+    if floor == 0 || share.top(other) > most return .None
+    irTopAnswer(condition, wide, top, floor)
+}
+
 /// Learn from a comparison that holds how large its numbers can be.
 fn irLowerTops(
     &share irShare,
@@ -37,7 +52,13 @@ fn irLowerTops(
     if first > limit || second > limit return
     if met == 0x82 && second != 0 { share.lower(left, second - 1) }
     if met == 0x86 || met == 0x84 { share.lower(left, second) }
+    const least = if right == 0 { literal } else { share.floor(right) }
+    if met == 0x83 || met == 0x84 { share.raise(left, least) }
+    if met == 0x87 && least != limit { share.raise(left, least + 1) }
     if right == 0 return
+    const lowest = share.floor(left)
+    if met == 0x86 || met == 0x84 { share.raise(right, lowest) }
+    if met == 0x82 && lowest != limit { share.raise(right, lowest + 1) }
     if met == 0x87 && first != 0 { share.lower(right, first - 1) }
     if met == 0x83 || met == 0x84 { share.lower(right, first) }
 }
