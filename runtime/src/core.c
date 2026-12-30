@@ -2009,6 +2009,10 @@ static bool fdn_memory_zero(const void *value, size_t size) {
     return true;
 }
 
+void foundation_runtime_memory_copy(void *to, const void *from, size_t size) {
+    if (size != 0) (void)memcpy(to, from, size);
+}
+
 static void *fdn_memory_fill(const void *value, size_t size, size_t count, bool dense) {
     if (size != 0 && count > SIZE_MAX / size) return NULL;
     const size_t length = size * count;

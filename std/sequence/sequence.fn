@@ -40,6 +40,32 @@ fn ContainsValue<T generic.Equal>(values [T], wanted T) bool {
     false
 }
 
+// The position of the first value that equals the wanted one. None in an empty list.
+fn FindValue<T generic.Equal>(values [T], wanted T) Option<usize> {
+    for index in 0..len(values) {
+        if values[index] == wanted return .Some(index)
+    }
+    .None
+}
+
+// How many values equal the wanted one.
+fn CountValue<T generic.Equal>(values [T], wanted T) usize {
+    var count usize = 0
+    for item in values {
+        if item == wanted { count += 1 }
+    }
+    count
+}
+
+// Whether both lists have the same length and equal values in the same order. Two empty lists do.
+fn SameValues<T generic.Equal>(left [T], right [T]) bool {
+    if len(left) != len(right) return false
+    for index in 0..len(left) {
+        if left[index] != right[index] return false
+    }
+    true
+}
+
 fn FirstValue<T generic.Copy>(values [T]) Option<T> {
     if len(values) == 0 return .None
     .Some(values[0])

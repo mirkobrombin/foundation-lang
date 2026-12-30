@@ -19,6 +19,8 @@ The public surface is:
 fn New<T>() Array<T>
 fn Filled<T>(count usize, $value T) Array<T>
 fn Dense<T>(count usize, $value T) Array<T>
+fn CopyOf<T generic.Copy>(values [T]) Array<T>
+fn Append<T generic.Copy>(&to Array<T>, values [T]) void
 fn Len(self) usize
 fn IsEmpty(self) bool
 fn Reserve(&self, more usize) void
@@ -45,12 +47,33 @@ around it, often 2 MB. A table with few places in use, far from each other, can 
 that way: use `Filled` for it. An array that outgrows its block asks by itself when the new one has
 4 MB or more.
 
+`Append` adds all values of a list at the end with one copy, and `CopyOf` makes a new list with the
+values of another one. An empty list adds nothing, and its copy takes no memory. An array cannot
+lend its own values to `Append`, because they move when it grows: the compiler reports FDN2073, and
+`array.CopyOf` makes the list to add. A part such as `values[2..5]` panics when it goes past the end.
+
+`Reserve` makes room for more values. When it needs a larger block, that block has at least twice the
+room, so many small calls stay cheap.
+
 An index past the end panics. `Push` is amortized constant time. `Insert` and `Remove` move the
 values after the position, while `SwapRemove` puts the last value in the free place.
 
 A list, a fixed array or a slice of numbers or texts also has `values.Sort()`, without a function that
 compares. `values.Contains(value)` tells whether an element equals the value. `values.First()` and
 `values.Last()` give an `Option` with a copy of the element, empty when there is none.
+
+`std.sequence` has more for a list, a fixed array or a slice:
+
+```foundation
+fn FindValue<T generic.Equal>(values [T], wanted T) Option<usize>
+fn CountValue<T generic.Equal>(values [T], wanted T) usize
+fn SameValues<T generic.Equal>(left [T], right [T]) bool
+```
+
+`FindValue` gives the position of the first equal value, or `.None`, also for an empty list.
+`SameValues` is true when both lists have the same length and equal values in the same order, so two
+empty lists are the same. Both lists can be the same one. A number that is not a number (NaN) equals
+nothing, not even itself.
 
 `Sort` works on every slice, a fixed array included. Values that compare equal keep their order. It
 takes O(n log n) comparisons and a spare block as large as the values.

@@ -1,7 +1,10 @@
 package std.array
 
 import std.concurrent
+import std.generic
 import std.memory
+
+extern c fn copyBytes(to *void, from *const void, size usize) void as foundation_runtime_memory_copy
 
 // Values in order, one after the other in a single block of memory that grows. An array works as
 // a fixed one: values[index], len(values), for, and a loan to a [T] parameter.
@@ -21,13 +24,13 @@ struct Array<T> {
         self.count == 0
     }
 
-    // Makes room for more values, so that adding them does not move the block again.
+    // Makes room for more values, so that adding them does not move the block again. A block that
+    // grows at least doubles, so a call before every few values does not copy them all each time.
     fn Reserve(&self, more usize) void {
         const wanted = self.count + more
-        if wanted > self.room {
-            self.items = move(self.items, self.room, wanted)
-            self.room = wanted
-        }
+        if wanted <= self.room return
+        const double = self.room * 2
+        self.resize(if wanted > double { wanted } else { double })
     }
 
     // Adds a value at the end.
@@ -205,4 +208,26 @@ fn repeated<T>(count usize, $value T, dense bool) Array<T> {
         if isNull(items) { panic("out of memory") }
         return Array<T> { items = pointerCast<*T>(items) count = count room = count }
     }
+}
+
+// Adds all values of a list at the end. An empty list changes nothing. The list cannot lend its own
+// values here, because it changes; CopyOf makes the list to add then.
+fn Append<T generic.Copy>(&to Array<T>, values [T]) void {
+    const more = len(values)
+    if more == 0 return
+    to.Reserve(more)
+    // SAFETY: bounds: the block has room for the values past the count, and a value that copies is
+    // nothing more than its bytes.
+    unsafe {
+        copyBytes(pointerCast<*void>(to.items + to.count),
+            pointerCast<*const void>(addressOf(values[0])), more * sizeOf<T>())
+    }
+    to.count = to.count + more
+}
+
+// A new list with the values of another one. An empty list takes no memory.
+fn CopyOf<T generic.Copy>(values [T]) Array<T> {
+    var result = New<T>()
+    Append(&result, values)
+    result
 }

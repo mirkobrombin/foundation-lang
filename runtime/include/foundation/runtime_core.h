@@ -308,6 +308,8 @@ void fdn_dealloc_aligned(void *value, size_t alignment);
 void *foundation_runtime_memory_allocate(size_t size);
 void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size);
 void foundation_runtime_memory_release(void *value, size_t size);
+/* Copies bytes between two blocks that share none. */
+void foundation_runtime_memory_copy(void *to, const void *from, size_t size);
 /* A block that holds the bytes of a value count times, one after the other. */
 void *foundation_runtime_memory_fill(const void *value, size_t size, size_t count);
 /* The same for a block that the program goes on to write almost everywhere. */

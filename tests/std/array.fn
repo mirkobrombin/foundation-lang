@@ -2,6 +2,7 @@ package main
 
 import std.array
 import std.format
+import std.sequence
 
 struct dot {
     x i32
@@ -51,4 +52,76 @@ test "a filled array grows and shrinks" {
     expect(len(words) == 4 && words[0] == 4 && words[2] == 5 && words[3] == 6)
     const last = words.Pop() else { 0 }
     expect(last == 6 && len(words) == 3)
+}
+
+test "a list adds all values of another one" {
+    const lengths [9]usize = [0, 1, 3, 15, 16, 17, 64, 65, 1000]
+    for first in lengths {
+        for second in lengths {
+            var words = array.New<i64>()
+            var next i64 = 0
+            while len(words) < first {
+                words.Push(next)
+                next += 1
+            }
+            const more = array.Filled<i64>(second, -7)
+            array.Append(&words, more)
+            expect(len(words) == first + second && len(more) == second)
+            next = 0
+            for at in 0..len(words) {
+                const wanted = if at < first { next } else { -7 }
+                expect(words[at] == wanted)
+                next += 1
+            }
+        }
+    }
+}
+
+test "a list is added to itself through a copy" {
+    var dots = array.Filled<dot>(3, dot { x = 70000 y = 9 })
+    const copy = array.CopyOf(dots)
+    array.Append(&dots, copy)
+    dots[0].x = 1
+    expect(len(dots) == 6 && len(copy) == 3 && copy[0].x == 70000 && dots[3].x == 70000)
+    expect(dots[5].y == 9)
+    const none = array.New<u8>()
+    expect(len(array.CopyOf(none)) == 0)
+    const some [3]u8 = [1, 2, 3]
+    const part = array.CopyOf(some[1..3])
+    expect(len(part) == 2 && part[0] == 2)
+}
+
+test "making room often keeps the values" {
+    var words = array.New<usize>()
+    const count usize = 5000
+    for at in 0..count {
+        words.Reserve(1)
+        words.Push(at)
+    }
+    for at in 0..count { expect(words[at] == at) }
+}
+
+test "values are found, counted and compared" {
+    const lengths [8]usize = [0, 1, 15, 16, 17, 33, 64, 65]
+    for length in lengths {
+        const left = array.Filled<u8>(length, 4)
+        expect(sequence.CountValue(left, 4) == length && sequence.CountValue(left, 5) == 0)
+        const nothing = sequence.FindValue(left, 5) else { length }
+        expect(nothing == length)
+        for at in 0..length {
+            var right = array.CopyOf(left)
+            expect(sequence.SameValues(left, right))
+            right[at] = 5
+            const found = sequence.FindValue(right, 5) else { length }
+            expect(found == at && sequence.CountValue(right, 5) == 1)
+            expect(!sequence.SameValues(left, right))
+            discard right.Pop()
+            expect(!sequence.SameValues(left, right))
+        }
+    }
+    const names [3]String = ["a", "a text that is longer than its variable", "a"]
+    const place = sequence.FindValue(names, "a text that is longer than its variable") else { 9 }
+    expect(place == 1 && sequence.CountValue(names, "a") == 2)
+    const numbers [2]f64 = [0.0, 0.0 / 0.0]
+    expect(!sequence.SameValues(numbers, numbers) && sequence.CountValue(numbers, -0.0) == 1)
 }
