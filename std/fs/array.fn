@@ -2,16 +2,25 @@ package std.fs
 
 import std.array
 
+extern c fn readIntoSyncLimitedNative(path String, limit u64, data *void, room usize, &length usize) i32 as foundation_runtime_fs_read_into_sync_limited
+
 // Reads one bounded binary regular file into an array, without following its final link.
 fn ReadArraySync(path String, limit u64) Result<array.Array<u8>, HostError> {
-    const held = ReadBytesSync(path, limit) else error { return .Err(error) }
-    const size = held.Len() else { return .Err(.Io) }
-    const room = usize.From(size)
-    var data = array.Filled<u8>(room, 0)
-    if room == 0 return .Ok(data)
-    // SAFETY: bounds: data holds exactly size bytes.
-    unsafe {
-        held.CopyToRaw(addressOf(data[0]), size) else { return .Err(.Io) }
+    var data = array.New<u8>()
+    var length usize = 0
+    while true {
+        const room = len(data)
+        var status i32 = 0
+        // SAFETY: bounds: data has room for that many bytes, and any byte is a value.
+        unsafe {
+            const start = if room == 0 { null<*void>() } else { pointerCast<*void>(addressOf(data[0])) }
+            status = readIntoSyncLimitedNative(path, limit, start, room, &length)
+        }
+        if status != 0 return .Err(readHostErrorFor(status))
+        if length <= room break
+        // The first round only measures, and the file may have grown since.
+        data = array.Filled<u8>(length, 0)
     }
+    data.Truncate(length)
     .Ok(data)
 }

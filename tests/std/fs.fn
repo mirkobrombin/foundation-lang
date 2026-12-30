@@ -21,3 +21,28 @@ test "a file that is missing or too large is an error" {
     }
     expect(large)
 }
+
+test "an array has the bytes of the file and no others" {
+    const whole = fs.ReadArraySync("fs.fn", 100000) else { panic("the file does not open") }
+    const held = fs.ReadBytesSync("fs.fn", 100000) else { panic("the file does not open") }
+    const size = held.Len() else { panic("the bytes are gone") }
+    expect(u64.From(len(whole)) == size)
+    var last u8 = 0
+    for i in 0..len(whole) { last = whole[i] }
+    expect(last == 10)
+    const exact = match fs.ReadArraySync("fs.fn", size) {
+        Ok(data): len(data) == len(whole)
+        Err(problem): false
+    }
+    expect(exact)
+    const short = match fs.ReadArraySync("fs.fn", size - 1) {
+        Ok(data): false
+        Err(problem): problem == .TooLarge
+    }
+    expect(short)
+    const folder = match fs.ReadArraySync(".", 10) {
+        Ok(data): false
+        Err(problem): problem == .IsDirectory
+    }
+    expect(folder)
+}

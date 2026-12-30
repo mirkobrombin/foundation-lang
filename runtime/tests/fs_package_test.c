@@ -279,6 +279,30 @@ static int run_test(int argc, char **argv) {
         return 4;
     }
     foundation_runtime_bytes_close(&read);
+    {
+        uint8_t room[sizeof(payload_data) + 4];
+        size_t length = 0;
+        (void)memset(room, 0x5a, sizeof(room));
+        /* Too little room: only the size. */
+        if (foundation_runtime_fs_read_into_sync_limited(
+                &payload_path_value, sizeof(payload_data), NULL, 0, &length) != 0 ||
+            length != sizeof(payload_data) ||
+            foundation_runtime_fs_read_into_sync_limited(
+                &payload_path_value, sizeof(payload_data), room,
+                sizeof(payload_data) - 1, &length) != 0 ||
+            length != sizeof(payload_data) || room[0] != 0x5a ||
+            foundation_runtime_fs_read_into_sync_limited(
+                &payload_path_value, sizeof(payload_data) - 1, room,
+                sizeof(room), &length) != 5 ||
+            foundation_runtime_fs_read_into_sync_limited(
+                &payload_path_value, sizeof(payload_data), room, sizeof(room),
+                &length) != 0 ||
+            length != sizeof(payload_data) ||
+            memcmp(room, payload_data, sizeof(payload_data)) != 0 ||
+            room[sizeof(payload_data)] != 0x5a) {
+            return 18;
+        }
+    }
     if (foundation_runtime_fs_file_open(&payload_path_value, 1, &file) != 0 ||
         foundation_runtime_fs_file_size(file, &size) != 0 ||
         size != sizeof(payload_data) ||

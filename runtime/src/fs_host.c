@@ -292,17 +292,29 @@ int32_t foundation_runtime_fs_read_text_sync_limited(const fdn_string *path,
     return foundation_runtime_fs_read_text_limited(path, max_length, result);
 }
 
-int32_t foundation_runtime_fs_read_bytes_sync_limited(const fdn_string *path,
-                                                      uint64_t max_length,
-                                                      uint64_t *result) {
-    uint8_t *data = NULL;
+/* Where a whole file goes: the room that the caller has, or a new block when it
+   has none. A file that does not fit is measured and not read. */
+typedef struct {
+    uint8_t *data;
+    size_t room;
+    size_t length;
+    int is_new;
+} fdn_host_file;
+
+static int fdn_host_file_has_room(fdn_host_file *file, size_t length) {
+    if (file->is_new && length != 0) {
+        file->data = fdn_alloc(length);
+        file->room = length;
+    }
+    file->length = length;
+    return length <= file->room;
+}
+
+static int32_t fdn_host_read_file(const fdn_string *path, uint64_t max_length,
+                                  fdn_host_file *result) {
     size_t length = 0;
     size_t offset = 0;
     int32_t status = 0;
-    if (result == NULL) {
-        fdn_panic_cstr("file bytes output is null");
-    }
-    *result = 0;
 #if defined(_WIN32)
     {
         wchar_t *native_path = fdn_host_windows_path(path);
@@ -350,8 +362,8 @@ int32_t foundation_runtime_fs_read_bytes_sync_limited(const fdn_string *path,
             goto windows_cleanup;
         }
         length = (size_t)native_length;
-        if (length != 0) {
-            data = fdn_alloc(length);
+        if (!fdn_host_file_has_room(result, length)) {
+            goto windows_cleanup;
         }
         while (offset < length) {
             const size_t remaining = length - offset;
@@ -359,7 +371,7 @@ int32_t foundation_runtime_fs_read_bytes_sync_limited(const fdn_string *path,
                                         ? UINT32_MAX
                                         : (DWORD)remaining;
             DWORD count = 0;
-            if (ReadFile(file, data + offset, requested, &count, NULL) == 0) {
+            if (ReadFile(file, result->data + offset, requested, &count, NULL) == 0) {
                 status = fdn_host_windows_status(GetLastError());
                 goto windows_cleanup;
             }
@@ -368,6 +380,7 @@ int32_t foundation_runtime_fs_read_bytes_sync_limited(const fdn_string *path,
             }
             offset += (size_t)count;
         }
+        result->length = offset;
         if (offset == length) {
             uint8_t probe;
             DWORD count = 0;
@@ -414,11 +427,11 @@ windows_cleanup:
             goto posix_cleanup;
         }
         length = (size_t)info.st_size;
-        if (length != 0) {
-            data = fdn_alloc(length);
+        if (!fdn_host_file_has_room(result, length)) {
+            goto posix_cleanup;
         }
         while (offset < length) {
-            const ssize_t count = read(file, data + offset, length - offset);
+            const ssize_t count = read(file, result->data + offset, length - offset);
             if (count < 0) {
                 if (errno == EINTR) {
                     continue;
@@ -431,6 +444,7 @@ windows_cleanup:
             }
             offset += (size_t)count;
         }
+        result->length = offset;
         if (offset == length) {
             uint8_t probe;
             ssize_t count;
@@ -450,14 +464,41 @@ posix_cleanup:
         }
     }
 #endif
+    return status;
+}
+
+int32_t foundation_runtime_fs_read_bytes_sync_limited(const fdn_string *path,
+                                                      uint64_t max_length,
+                                                      uint64_t *result) {
+    fdn_host_file file = {NULL, 0, 0, 1};
+    int32_t status;
+    if (result == NULL) {
+        fdn_panic_cstr("file bytes output is null");
+    }
+    *result = 0;
+    status = fdn_host_read_file(path, max_length, &file);
     if (status == 0 &&
-        fdn_bytes_adopt(data, offset, length, result) == 0) {
+        fdn_bytes_adopt(file.data, file.length, file.room, result) == 0) {
         return 0;
     }
-    if (data != NULL) {
-        fdn_dealloc(data);
+    if (file.data != NULL) {
+        fdn_dealloc(file.data);
     }
     return status == 0 ? FDN_FS_IO : status;
+}
+
+int32_t foundation_runtime_fs_read_into_sync_limited(const fdn_string *path,
+                                                     uint64_t max_length,
+                                                     void *data, size_t room,
+                                                     size_t *length) {
+    fdn_host_file file = {data, room, 0, 0};
+    int32_t status;
+    if (length == NULL || (data == NULL && room != 0)) {
+        fdn_panic_cstr("file room is null");
+    }
+    status = fdn_host_read_file(path, max_length, &file);
+    *length = file.length;
+    return status;
 }
 
 #if !defined(_WIN32)

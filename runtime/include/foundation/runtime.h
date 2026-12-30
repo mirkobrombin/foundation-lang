@@ -292,6 +292,11 @@ int32_t foundation_runtime_fs_read_text_sync_limited(const fdn_string *path,
 int32_t foundation_runtime_fs_read_bytes_sync_limited(const fdn_string *path,
                                                       uint64_t max_length,
                                                       uint64_t *result);
+/* Reads into the room that data has. A longer file is not read, and length tells its size. */
+int32_t foundation_runtime_fs_read_into_sync_limited(const fdn_string *path,
+                                                     uint64_t max_length,
+                                                     void *data, size_t room,
+                                                     size_t *length);
 int32_t foundation_runtime_fs_write_text_atomic(const fdn_string *path,
                                                 const fdn_string *value,
                                                 uint64_t max_length);
