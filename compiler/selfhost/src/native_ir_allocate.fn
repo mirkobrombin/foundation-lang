@@ -1471,10 +1471,16 @@ fn irExchange(
 }
 
 /// The heaviest value without a home yet that would like to share the one of a register and never
-/// lives at the same time, or zero.
-fn irFollower(&allocation irAllocation, &demand irDemand, register u64, &weight wordTable) u64 {
+/// lives at the same time, or zero. The wish has to weigh more than the least one.
+fn irFollower(
+    &allocation irAllocation,
+    &demand irDemand,
+    register u64,
+    least u64,
+    &weight wordTable
+) u64 {
     var best u64 = 0
-    weight.set(0, 0)
+    weight.set(0, least)
     var at = demand.heads.at(register)
     while at != 0 {
         const hint = at * 3 - 3
@@ -1483,7 +1489,9 @@ fn irFollower(&allocation irAllocation, &demand irDemand, register u64, &weight 
         at = demand.hints.at(hint + 2)
         if other % 2 == 1 || wish <= weight.at(0) continue
         const value = other / 2
+        // The few registers that outlive a call are for long values.
         if value == register || allocation.homes.at(value) != 0 ||
+            allocation.around.costs.at(value) != 0 ||
             irMeets(&allocation, register, value) continue
         best = value
         weight.set(0, wish)
@@ -1524,9 +1532,11 @@ fn irAssignHomes(
         const ranks u64 = if kept { 0 } else {
             if real { irVectorCandidates(arm) } else { irCandidates(arm) }
         }
-        // Short floats choose first, so one leaves the long one that comes out of it a place.
-        const follower = if real && !kept {
-            irFollower(&allocation, &demand, register, &wish)
+        // Short values often choose first, so one leaves the long one that comes out of it a place.
+        // For an integer that pays in a loop alone, where one copy less counts in every round.
+        const least u64 = if real { 0 } else { irWeightUnit() }
+        const follower = if !kept {
+            irFollower(&allocation, &demand, register, least, &wish)
         } else { 0 }
         const later = wish.at(0)
         var rank u64 = 0
