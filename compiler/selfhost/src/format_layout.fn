@@ -112,12 +112,11 @@ fn formatContinuesExpression(kind tokenKind, genericDelimiter bool) bool {
         (formatComparisonDelimiter(kind) && !genericDelimiter)
 }
 
+// A minus at the start of a line never continues the line before it.
 fn formatUnaryMinus(&tokens arena<formatToken>, index u64) bool {
     if !formatTokenIs(&tokens, index, .Minus) return false
     if index == 0 || !formatEndsExpression(formatTokenKind(&tokens, index - 1)) return true
-    // A value on the line after a block is a new one.
-    formatTokenIs(&tokens, index - 1, .RightBrace) &&
-        formatTokenLine(&tokens, index - 1) != formatTokenLine(&tokens, index)
+    formatTokenLine(&tokens, index - 1) != formatTokenLine(&tokens, index)
 }
 
 // A prefix star or ampersand begins a type, starts its line, or follows a
