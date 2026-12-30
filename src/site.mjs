@@ -1,9 +1,9 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.7.9',
+  version: '1.7.10',
   date: '2026-12-31',
-  description: 'Windows and macOS builds with Forge or C are much shorter, and two errors that could give a wrong result are fixed.',
+  description: 'Packages can be downloaded on Windows, where the tool did not find Git. On Linux and macOS nothing changes.',
 };
 export const runtimePost = {
   path: '/foundation-1-7-9/',
@@ -152,6 +152,7 @@ export const latestSdkRelease = {
 
 export const sdkReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.7.9', url: repository + '/releases/tag/v1.7.9', date: '2026-12-31', description: 'Windows and macOS builds with Forge or C are much shorter, and two errors that could give a wrong result are fixed.' },
   { title: 'Foundation SDK 1.7.8', url: repository + '/releases/tag/v1.7.8', date: '2026-12-30', description: 'Forge, the backend that builds programs quickly, now works on Windows. JSON and SHA-256 are faster on ARM64, and large lists grow faster on Linux.' },
   { title: 'Foundation SDK 1.7.7', url: repository + '/releases/tag/v1.7.7', date: '2026-12-30', description: 'Your values in gdb and lldb, Forge on the Mac, and fixes for nine compiler bugs. Please update and build your programs again.' },
   { title: 'Foundation SDK 1.7.6', url: repository + '/releases/tag/v1.7.6', date: '2026-12-29', description: 'New syntax, short strings that need no memory of their own, and fixes for eleven compiler bugs.' },
