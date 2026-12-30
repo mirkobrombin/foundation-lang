@@ -1045,6 +1045,11 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
                         if !unit.arm && irWaitsForLeft(instruction) {
                             demand.part(instruction.target, instruction.right, weight)
                         }
+                        // A sum or a product of floats can end in either operand.
+                        if !unit.arm && instruction.real && irSwapsFloats(instruction) &&
+                            instruction.right != instruction.left {
+                            demand.pair(instruction.target, instruction.right, weight)
+                        }
                     }
                 }
             }
@@ -1178,6 +1183,18 @@ struct irOccupied {
         false
     }
 
+    /// Give back a range that one register took.
+    fn free(&self, row u64, start u64, end u64) void {
+        if start >= end return
+        const base = row * self.words
+        var word = start / 64
+        while word * 64 < end {
+            const held = self.bits.at(base + word)
+            self.bits.set(base + word, held & ~self.mask(word, start, end))
+            word += 1
+        }
+    }
+
     /// Mark a range that twins take, or clear it.
     fn cover(&self, start u64, end u64, taken bool) void {
         if start >= end return
@@ -1294,6 +1311,7 @@ fn irAllocate(&unit irUnit) irAllocation {
         irReserveClobbers(&occupied, &busy, &known)
         irAssignHomes(&unit, &plan, &demand, &sorted, &occupied,
             !arm && tries < 3)
+        irReviseHomes(&unit, &plan, &demand, &sorted, &occupied)
         if arm || tries == 3 || !irCounterConflicts(&unit, &plan, &known) {
             irForward(&plan, &occupied, &links)
             return plan
