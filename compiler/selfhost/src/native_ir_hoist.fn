@@ -589,11 +589,19 @@ fn irHoist(&unit irUnit) void {
     }
 }
 
+/// Whether a word needs instructions of its own before another one can read it. ARM64 puts twelve
+/// bits into a sum or a comparison, and masks of repeated bits into the others.
+fn irLongWord(value u64, arm bool) bool {
+    if !arm return !irFitsImmediate(value, true)
+    !armFitsTwelve(value) && !armFitsTwelve(irOpposite(value)) && armPattern(value, true) == 0
+}
+
 /// Whether an instruction reads a literal that is too long for it and can come from a register.
-fn irReadsLongLiteral(item irInstruction) bool {
+/// ARM64 divides without a factor.
+fn irReadsLongLiteral(item irInstruction, arm bool) bool {
     const factor = irLongFactor(item)
     if item.real || item.memory || item.right != 0 || !item.wide ||
-        irFitsImmediate(if factor == 0 { item.literal } else { factor }, true) return false
+        !irLongWord(if factor == 0 { item.literal } else { factor }, arm) return false
     match item.operation {
         Check: true
         Branch: item.left != 0 && !irTestsLowest(item)
@@ -602,8 +610,44 @@ fn irReadsLongLiteral(item irInstruction) bool {
         And: true
         Or: true
         Xor: true
-        Divide: factor != 0
+        // Without a trap a power of two is a shift.
+        Multiply: item.trap != 0 || irPowerOf(item.literal) == 0
+        Divide: factor != 0 && !arm
         _: false
+    }
+}
+
+/// Whether an instruction only puts a long literal into a register.
+fn irCopiesLongLiteral(&unit irUnit, item irInstruction) bool {
+    const copies = match item.operation { Copy: true _: false }
+    copies && item.left == 0 && !item.real && item.target != 0 && !unit.isReal(item.target) &&
+        item.literal > 0xffff && irLongWord(item.literal, unit.arm)
+}
+
+/// Leave the places of the copies whose register never holds anything else. Rounds that were
+/// joined give it the same literal more than once.
+fn irKeepSoleLiterals(&unit irUnit, &places wordTable, &definitions wordTable) void {
+    var copies = zeroWords(unit.registers + 1)
+    var first = zeroWords(unit.registers + 1)
+    var turn u64 = 0
+    while turn < 2 {
+        var i u64 = 0
+        while i < places.len() {
+            const at = places.at(i)
+            i += 1
+            const item = irReadInstruction(&unit, at - 1)
+            if !irCopiesLongLiteral(&unit, item) continue
+            if turn == 1 {
+                if copies.at(item.target) != definitions.at(item.target) { places.set(i - 1, 0) }
+                continue
+            }
+            if first.at(item.target) == 0 { first.set(item.target, at) }
+            const earlier = irReadInstruction(&unit, first.at(item.target) - 1)
+            if earlier.literal == item.literal {
+                copies.set(item.target, copies.at(item.target) + 1)
+            }
+        }
+        turn += 1
     }
 }
 
@@ -620,6 +664,7 @@ fn irHoistLiterals(&unit irUnit) void {
 
 fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
     var places = newWordTable()
+    var copies = false
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -629,16 +674,22 @@ fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
         var at = block.start
         while at < block.end {
             at += 1
-            if places.len() < irMostPlaces() &&
-                irReadsLongLiteral(irReadInstruction(&unit, at - 1)) {
-                discard places.add(at)
-            }
+            if places.len() == irMostPlaces() continue
+            const item = irReadInstruction(&unit, at - 1)
+            const copied = irCopiesLongLiteral(&unit, item)
+            if copied { copies = true }
+            if copied || irReadsLongLiteral(item, unit.arm) { discard places.add(at) }
         }
     }
     if places.len() == 0 return
+    if copies {
+        var definitions = irCountDefinitions(&unit)
+        irKeepSoleLiterals(&unit, &places, &definitions)
+    }
     var use = irMeasureLoop(&unit, loop)
     if use.calls return
     var moved = irInstructions {}
+    var joined = newWordTable()
     // The literal that most instructions read comes first.
     while use.count < room {
         const literal = irMostReadLiteral(&unit, &places)
@@ -653,17 +704,24 @@ fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
             if at == 0 || irLongLiteral(irReadInstruction(&unit, at - 1)) != literal continue
             places.set(i - 1, 0)
             var item = irReadInstruction(&unit, at - 1)
-            if irLongFactor(item) == 0 {
-                item.right = register
-                item.literal = 0
+            if irCopiesLongLiteral(&unit, item) {
+                while joined.len() <= item.target { discard joined.add(0) }
+                joined.set(item.target, register)
+                item = irInstruction { operation = .Empty }
             } else {
-                item.index = register
+                if irLongFactor(item) == 0 {
+                    item.right = register
+                    item.literal = 0
+                } else { item.index = register }
             }
             unit.instructions.set(at - 1, item)
         }
     }
     const before = irLoopAt(&unit, loop).before
     irAppendMoved(&unit, before, &moved)
+    if joined.len() == 0 return
+    while joined.len() <= unit.registers { discard joined.add(0) }
+    irJoin(&unit, &joined)
 }
 
 /// Comparing the readers of more literals than this takes too long.

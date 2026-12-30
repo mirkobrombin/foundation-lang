@@ -386,7 +386,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irClean(&unit)
     }
     // Rounds in a row share the long literals.
-    if !unit.arm { irHoistLiterals(&unit) }
+    irHoistLiterals(&unit)
     if irStretchLoops(&unit) {
         irArrange(&unit, true)
         irClean(&unit)
@@ -394,7 +394,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if irJoinTurns(&unit) { irClean(&unit) }
     // ARM64 compares registers only.
     if !unit.arm { irFoldCompares(&unit) }
-    if !unit.arm { irHoistLiterals(&unit) }
+    irHoistLiterals(&unit)
     irArrange(&unit, false)
     if irCopyTails(&unit) { irArrange(&unit, false) }
     if irJoinBytes(&unit) { irClean(&unit) }
