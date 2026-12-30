@@ -1336,6 +1336,35 @@ function(check_total_panics)
     endforeach()
 endfunction()
 check_total_panics()
+check_evaluation(packedloops "")
+# For registers of 16 and of 32 bytes.
+check_listing(packedloops 1200 3000 "[^v]movupd ")
+check_listing(packedloops 1200 3000 "vmovupd ")
+# fadd of two floats, fsub of four, and stores of 16 bytes behind an index
+check_code(packedloops "d[4-7][67][0-9a-f]4e" --triple aarch64-unknown-linux-gnu)
+check_code(packedloops "d[4-7][ab][0-9a-f]4e" --triple aarch64-unknown-linux-gnu)
+check_code(packedloops "6[89ab][ab][0-9a-f]3c" --triple aarch64-unknown-linux-gnu)
+function(check_packed_panics)
+    foreach(backend IN ITEMS forge c)
+        check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+            "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/packedloops.fn"
+            --backend "${backend}" -o program)
+        foreach(place IN ITEMS limit:wordsUp:14:26 start:wordsUp:14:26 source:copyUp:19:41
+                push:pushUp:54:26 pull:pullUp:59:35 row:rowFillUp:66:28
+                scale:scaleUp:24:36)
+            string(REGEX MATCH "^([a-z]+):([a-zA-Z]+):(.*)$" matched "${place}")
+            set(mode "${CMAKE_MATCH_1}")
+            set(pattern "main[.]${CMAKE_MATCH_2} .*fn:${CMAKE_MATCH_3}.*main[.]main ")
+            set(pattern "index out of bounds.*${pattern}")
+            execute_process(COMMAND "${WORK}/program" "${mode}" RESULT_VARIABLE status
+                ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+            if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES "${pattern}")
+                message(FATAL_ERROR "incorrect ${mode} loop (${backend}): ${status}, ${trace}")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+check_packed_panics()
 check_evaluation(literaldivisor "")
 # movabs of the inverse of ten
 check_code(literaldivisor "cdcccccccccccccc" --triple x86_64-unknown-linux-gnu)

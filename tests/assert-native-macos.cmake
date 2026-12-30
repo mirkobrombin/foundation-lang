@@ -51,9 +51,9 @@ foreach(name stack kinds)
     run(0 "${WORK}/program")
 endforeach()
 foreach(name alignedtasks bitops closurestore contractdispatch division dynamicfill
-    edgecounter floatround literaldivisor loopbounds realtests recordstride resultflags selfcalls
-    suspendlive tailcalls taskrecord threaddata turnedloops variantalign vectorroom widebits
-    workflowtag)
+    edgecounter floatround liftedwords literaldivisor loopbounds packedloops realtests
+    recordstride resultflags selfcalls suspendlive tailcalls taskrecord threaddata turnedloops
+    variantalign vectorroom widebits workflowtag)
     run(0 ${driver} build "${cases}/${name}.fn" --backend forge -o program)
     run(0 "${WORK}/program")
 endforeach()
@@ -62,6 +62,16 @@ run(1 "${WORK}/program")
 if(NOT errors MATCHES "index out of bounds.*rawbounds.fn:10:22")
     message(FATAL_ERROR "wrong trace: ${errors}")
 endif()
+
+run(0 ${driver} build "${cases}/packedloops.fn" --backend forge -o program)
+foreach(place limit:14:26 source:19:41 push:54:26 row:66:28 scale:24:36)
+    string(REGEX MATCH "^([a-z]+):(.*)$" matched "${place}")
+    set(line "${CMAKE_MATCH_2}")
+    run(1 "${WORK}/program" "${CMAKE_MATCH_1}")
+    if(NOT errors MATCHES "index out of bounds.*packedloops.fn:${line}")
+        message(FATAL_ERROR "wrong trace of packed rounds: ${errors}")
+    endif()
+endforeach()
 
 run(0 ${driver} run "${cases}/threaddata.fn" --backend forge)
 run(0 ${driver} test "${CMAKE_CURRENT_LIST_DIR}/cases/accept/test-declarations.fn" --backend forge)

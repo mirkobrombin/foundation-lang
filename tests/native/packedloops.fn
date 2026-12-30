@@ -1,0 +1,697 @@
+import std.array
+import std.math
+
+fn least(a f64, b f64) f64 { a if a < b else b }
+fn leastSmall(a f32, b f32) f32 { a if a < b else b }
+
+fn fillUp(&row [f64], value f64) void {
+    var i usize = 0
+    while i < len(row) { row[i] = value i += 1 }
+}
+
+fn wordsUp(&row [u32], value u32, from usize, until usize) void {
+    var i = from
+    while i < until { row[i] = value i += 1 }
+}
+
+fn copyUp(&target [i64], source [i64], from usize, until usize) void {
+    var i = from
+    while i < until { target[i] = source[i] i += 1 }
+}
+
+fn scaleUp(&y [f64], x [f64], a f64) void {
+    var i usize = 0
+    while i < len(y) { y[i] = a * x[i] + y[i] i += 1 }
+}
+
+fn smallUp(&y [f32], x [f32], a f32, from usize, until usize) void {
+    var i = from
+    while i < until { y[i] = (x[i] - a) / y[i] i += 1 }
+}
+
+fn chooseUp(&y [f64], x [f64], limit f64) void {
+    var i usize = 0
+    while i < len(y) {
+        const low = least(x[i], y[i])
+        y[i] = low if low > limit else limit
+        i += 1
+    }
+}
+
+fn smallChooseUp(&y [f32], x [f32]) void {
+    var i usize = 0
+    while i < len(y) { y[i] = leastSmall(x[i], y[i]) i += 1 }
+}
+
+fn shapeUp(&y [f64], x [f64]) void {
+    var i usize = 0
+    while i < len(y) { y[i] = math.Sqrt(math.Abs(x[i])) - (-y[i]) i += 1 }
+}
+
+// Each round can read what an earlier one wrote.
+fn pushUp(&row [f64], by usize, until usize) void {
+    var i usize = 0
+    while i < until { row[i + by] = row[i] i += 1 }
+}
+
+fn pullUp(&row [u32], by usize, until usize) void {
+    var i usize = 0
+    while i < until { row[i] = row[i + by] i += 1 }
+}
+
+// The sums of the row and the counter need no test.
+fn rowFillUp(&table [i64], row usize, until usize, value i64) void {
+    if row > 64 || until > 64 { return }
+    var i usize = 0
+    while i < until { table[row + i] = value i += 1 }
+}
+
+fn rowCopyUp(&table [i64], source [i64], row usize, from usize, until usize) void {
+    if row > 64 || from > 64 || until > 64 { return }
+    var i usize = 0
+    while i < until { table[row + i] = source[from + i] i += 1 }
+}
+
+fn rowMoveUp(&table [f64], row usize, from usize, until usize) void {
+    if row > 64 || from > 64 || until > 64 { return }
+    var i usize = 0
+    while i < until { table[row + i] = table[from + i] i += 1 }
+}
+
+// Both rows start at their own place of the same table.
+fn rowShiftUp(&table [i64], row usize, from usize, until usize) void {
+    if row > 64 || from > 64 || until > 64 { return }
+    var i usize = 0
+    while i < until { table[row + i] = table[from + i] i += 1 }
+}
+
+fn pushWordsUp(&row [u32], by usize, until usize) void {
+    var i usize = 0
+    while i < until { row[i + by] = row[i] i += 1 }
+}
+
+// Literals say where the rounds start or end.
+fn lateStartUp(&row [u32], value u32, until usize) void {
+    var i usize = 3
+    while i < until { row[i] = value i += 1 }
+}
+
+fn setEndUp(&row [u32], value u32, from usize) void {
+    var i usize = from
+    while i < 37 { row[i] = value i += 1 }
+}
+
+fn setBothUp(&row [u32], value u32) void {
+    var i usize = 5
+    while i < 38 { row[i] = value i += 1 }
+}
+
+fn flipUp(&y [f64], x [f64]) void {
+    var i usize = 0
+    while i < len(y) { y[i] = -x[i] i += 1 }
+}
+
+fn bareUp(&y [f64], x [f64]) void {
+    var i usize = 0
+    while i < len(y) { y[i] = math.Abs(x[i]) i += 1 }
+}
+
+fn smallMixUp(&y [f32], x [f32], a f32) void {
+    var i usize = 0
+    while i < len(y) { y[i] = -(x[i] * a + y[i]) i += 1 }
+}
+
+fn threeUp(&y [f64], x [f64], z [f64]) void {
+    var i usize = 0
+    while i < len(y) { y[i] = x[i] * z[i] - y[i] i += 1 }
+}
+
+// One of the places is the same in all rounds.
+fn gatherUp(&total [f64], x [f64]) void {
+    var i usize = 0
+    while i < len(x) { total[0] = total[0] + x[i] i += 1 }
+}
+
+/// Rows in the frame, with a literal for each end.
+fn framedUp(seed f64) f64 {
+    var x [24]f64 = [0.5; 24]
+    var y [24]f64 = [0.25; 24]
+    x[3] = seed
+    y[20] = seed
+    var i usize = 0
+    while i < 23 { y[i] = x[i + 1] * seed + y[i] i += 1 }
+    var total = 0.0
+    for value in y { total = total * 1.5 + value }
+    total
+}
+
+/// Another loop needs most registers for floats, so that the packed rounds wait in the frame.
+fn crowdUp(&y [f64], x [f64], z [f64], k [f64]) f64 {
+    var h0 = k[0]
+    var h1 = k[1]
+    var h2 = k[2]
+    var h3 = k[3]
+    var h4 = k[4]
+    var h5 = k[5]
+    var h6 = k[6]
+    var h7 = k[7]
+    var h8 = k[8]
+    var h9 = k[9]
+    var h10 = k[10]
+    var h11 = k[11]
+    var h12 = k[12]
+    var h13 = k[13]
+    var h14 = k[14]
+    var h15 = k[15]
+    var h16 = k[16]
+    var h17 = k[17]
+    var h18 = k[18]
+    var h19 = k[19]
+    var h20 = k[20]
+    var h21 = k[21]
+    var h22 = k[22]
+    var h23 = k[23]
+    var h24 = k[24]
+    var h25 = k[25]
+    var turn usize = 0
+    while turn < 3 {
+        const end = len(y) - 2
+        var i usize = 0
+        while i < end {
+            const p = x[i]
+            const q = x[i + 1]
+            const r = z[i]
+            const s = z[i + 1]
+            const t = y[i]
+            const p1 = p * h0
+            const q1 = q * h1
+            const r1 = r * h2
+            const s1 = s * h3
+            const t1 = t * h4
+            const p2 = p - q
+            const q2 = q - r
+            const r2 = r - s
+            const low = least(p1, q2) + least(q1, r2) + least(r1, s - t)
+            y[i] = low + least(s1, p2) + t1 + (p + q) * (r + s) - t
+            i += 1
+        }
+        for times in 0..len(k) {
+            var m usize = 0
+            while m < turn + times % 2 {
+                h0 = h0 * 0.5 + h7 * 0.25
+                h1 = h1 * 0.5 + h8 * 0.25
+                h2 = h2 * 0.5 + h9 * 0.25
+                h3 = h3 * 0.5 + h10 * 0.25
+                h4 = h4 * 0.5 + h11 * 0.25
+                h5 = h5 * 0.5 + h12 * 0.25
+                h6 = h6 * 0.5 + h13 * 0.25
+                h7 = h7 * 0.5 + h14 * 0.25
+                h8 = h8 * 0.5 + h15 * 0.25
+                h9 = h9 * 0.5 + h16 * 0.25
+                h10 = h10 * 0.5 + h17 * 0.25
+                h11 = h11 * 0.5 + h18 * 0.25
+                h12 = h12 * 0.5 + h19 * 0.25
+                h13 = h13 * 0.5 + h20 * 0.25
+                h14 = h14 * 0.5 + h21 * 0.25
+                h15 = h15 * 0.5 + h22 * 0.25
+                h16 = h16 * 0.5 + h23 * 0.25
+                h17 = h17 * 0.5 + h24 * 0.25
+                h18 = h18 * 0.5 + h25 * 0.25
+                h19 = h19 * 0.5 + h0 * 0.25
+                h20 = h20 * 0.5 + h1 * 0.25
+                h21 = h21 * 0.5 + h2 * 0.25
+                h22 = h22 * 0.5 + h3 * 0.25
+                h23 = h23 * 0.5 + h4 * 0.25
+                h24 = h24 * 0.5 + h5 * 0.25
+                h25 = h25 * 0.5 + h6 * 0.25
+                m += 1
+            }
+        }
+        turn += 1
+    }
+    const first = h0 + h1 + h2 + h3 + h4 + h5 + h6 + h7 + h8
+    const second = h9 + h10 + h11 + h12 + h13 + h14 + h15 + h16 + h17
+    first + second + (h18 + h19 + h20 + h21 + h22 + h23 + h24 + h25)
+}
+
+// A step that is no literal keeps the rounds apart.
+fn fillOne(&row [f64], value f64, step usize) void {
+    var i usize = 0
+    while i < len(row) { row[i] = value i += step }
+}
+
+fn wordsOne(&row [u32], value u32, from usize, until usize, step usize) void {
+    var i = from
+    while i < until { row[i] = value i += step }
+}
+
+fn copyOne(&target [i64], source [i64], from usize, until usize, step usize) void {
+    var i = from
+    while i < until { target[i] = source[i] i += step }
+}
+
+fn scaleOne(&y [f64], x [f64], a f64, step usize) void {
+    var i usize = 0
+    while i < len(y) { y[i] = a * x[i] + y[i] i += step }
+}
+
+fn smallOne(&y [f32], x [f32], a f32, from usize, until usize, step usize) void {
+    var i = from
+    while i < until { y[i] = (x[i] - a) / y[i] i += step }
+}
+
+fn chooseOne(&y [f64], x [f64], limit f64, step usize) void {
+    var i usize = 0
+    while i < len(y) {
+        const low = least(x[i], y[i])
+        y[i] = low if low > limit else limit
+        i += step
+    }
+}
+
+fn smallChooseOne(&y [f32], x [f32], step usize) void {
+    var i usize = 0
+    while i < len(y) { y[i] = leastSmall(x[i], y[i]) i += step }
+}
+
+fn shapeOne(&y [f64], x [f64], step usize) void {
+    var i usize = 0
+    while i < len(y) { y[i] = math.Sqrt(math.Abs(x[i])) - (-y[i]) i += step }
+}
+
+fn pushOne(&row [f64], by usize, until usize, step usize) void {
+    var i usize = 0
+    while i < until { row[i + by] = row[i] i += step }
+}
+
+fn pullOne(&row [u32], by usize, until usize, step usize) void {
+    var i usize = 0
+    while i < until { row[i] = row[i + by] i += step }
+}
+
+fn rowFillOne(&table [i64], row usize, until usize, value i64, step usize) void {
+    if row > 64 || until > 64 { return }
+    var i usize = 0
+    while i < until { table[row + i] = value i += step }
+}
+
+fn rowCopyOne(&table [i64], source [i64], row usize, from usize, until usize, step usize) void {
+    if row > 64 || from > 64 || until > 64 { return }
+    var i usize = 0
+    while i < until { table[row + i] = source[from + i] i += step }
+}
+
+fn rowMoveOne(&table [f64], row usize, from usize, until usize, step usize) void {
+    if row > 64 || from > 64 || until > 64 { return }
+    var i usize = 0
+    while i < until { table[row + i] = table[from + i] i += step }
+}
+
+fn rowShiftOne(&table [i64], row usize, from usize, until usize, step usize) void {
+    if row > 64 || from > 64 || until > 64 { return }
+    var i usize = 0
+    while i < until { table[row + i] = table[from + i] i += step }
+}
+
+fn pushWordsOne(&row [u32], by usize, until usize, step usize) void {
+    var i usize = 0
+    while i < until { row[i + by] = row[i] i += step }
+}
+
+fn lateStartOne(&row [u32], value u32, until usize, step usize) void {
+    var i usize = 3
+    while i < until { row[i] = value i += step }
+}
+
+fn setEndOne(&row [u32], value u32, from usize, step usize) void {
+    var i usize = from
+    while i < 37 { row[i] = value i += step }
+}
+
+fn setBothOne(&row [u32], value u32, step usize) void {
+    var i usize = 5
+    while i < 38 { row[i] = value i += step }
+}
+
+fn flipOne(&y [f64], x [f64], step usize) void {
+    var i usize = 0
+    while i < len(y) { y[i] = -x[i] i += step }
+}
+
+fn bareOne(&y [f64], x [f64], step usize) void {
+    var i usize = 0
+    while i < len(y) { y[i] = math.Abs(x[i]) i += step }
+}
+
+fn smallMixOne(&y [f32], x [f32], a f32, step usize) void {
+    var i usize = 0
+    while i < len(y) { y[i] = -(x[i] * a + y[i]) i += step }
+}
+
+fn threeOne(&y [f64], x [f64], z [f64], step usize) void {
+    var i usize = 0
+    while i < len(y) { y[i] = x[i] * z[i] - y[i] i += step }
+}
+
+fn gatherOne(&total [f64], x [f64], step usize) void {
+    var i usize = 0
+    while i < len(x) { total[0] = total[0] + x[i] i += step }
+}
+
+fn framedOne(seed f64, step usize) f64 {
+    var x [24]f64 = [0.5; 24]
+    var y [24]f64 = [0.25; 24]
+    x[3] = seed
+    y[20] = seed
+    var i usize = 0
+    while i < 23 { y[i] = x[i + 1] * seed + y[i] i += step }
+    var total = 0.0
+    for value in y { total = total * 1.5 + value }
+    total
+}
+
+fn crowdRounds(&y [f64], x [f64], z [f64], h [f64], step usize) void {
+    const h0 = h[0]
+    const h1 = h[1]
+    const h2 = h[2]
+    const h3 = h[3]
+    const h4 = h[4]
+    const end = len(y) - 2
+    var i usize = 0
+    while i < end {
+        const p = x[i]
+        const q = x[i + 1]
+        const r = z[i]
+        const s = z[i + 1]
+        const t = y[i]
+        const p1 = p * h0
+        const q1 = q * h1
+        const r1 = r * h2
+        const s1 = s * h3
+        const t1 = t * h4
+        const p2 = p - q
+        const q2 = q - r
+        const r2 = r - s
+        const low = least(p1, q2) + least(q1, r2) + least(r1, s - t)
+        y[i] = low + least(s1, p2) + t1 + (p + q) * (r + s) - t
+        i += step
+    }
+}
+
+fn crowdMix(&h [f64], step usize) void {
+    var j usize = 0
+    while j < 26 { h[j] = h[j] * 0.5 + h[(j + 7) % 26] * 0.25 j += step }
+}
+
+fn crowdOne(&y [f64], x [f64], z [f64], k [f64], step usize) f64 {
+    var h [26]f64 = [0.0; 26]
+    var j usize = 0
+    while j < 26 { h[j] = k[j] j += step }
+    var turn usize = 0
+    while turn < 3 {
+        crowdRounds(&y, x, z, h, step)
+        for times in 0..len(k) {
+            for m in 0..turn + times % 2 { crowdMix(&h, step) }
+        }
+        turn += 1
+    }
+    var sums [3]f64 = [0.0; 3]
+    j = 0
+    while j < 26 { sums[j / 9] = sums[j / 9] + h[j] j += step }
+    sums[0] + sums[1] + sums[2]
+}
+
+fn numbers(count usize, turn usize) array.Array<f64> {
+    const zero = 0.0
+    const values [7]f64 = [1.5, -zero, 0.1, zero / zero, -2.25, zero, 1.0 / zero]
+    var list = array.New<f64>()
+    while len(list) < count { list.Push(values[(len(list) + turn) % 7]) }
+    list
+}
+
+fn tenths(count usize) array.Array<f64> {
+    var list = array.New<f64>()
+    var next = 0.3
+    while len(list) < count { list.Push(next) next = next * -1.1 }
+    list
+}
+
+fn smalls(count usize, turn usize) array.Array<f32> {
+    const zero f32 = 0.0
+    const values [5]f32 = [0.1, -zero, 3.5, zero, -7.25]
+    var list = array.New<f32>()
+    while len(list) < count { list.Push(values[(len(list) * 2 + turn) % 5]) }
+    list
+}
+
+fn words(count usize) array.Array<u32> {
+    var list = array.New<u32>()
+    var last u32 = 7
+    while len(list) < count {
+        last = last % 65521 * 48271
+        list.Push(last)
+    }
+    list
+}
+
+fn longs(count usize, by i64) array.Array<i64> {
+    var list = array.New<i64>()
+    var next i64 = -3
+    while len(list) < count { list.Push(next) next += by }
+    list
+}
+
+/// Equal numbers have the same sign, and what is no number equals its kind.
+fn same(a [f64], b [f64]) bool {
+    for i in 0..len(a) {
+        if a[i] != a[i] && b[i] != b[i] { continue }
+        if a[i] != b[i] || a[i] == 0.0 && 1.0 / a[i] != 1.0 / b[i] { return false }
+    }
+    true
+}
+
+fn sameSmall(a [f32], b [f32]) bool {
+    const one f32 = 1.0
+    for i in 0..len(a) {
+        if a[i] != a[i] && b[i] != b[i] { continue }
+        if a[i] != b[i] || a[i] == 0.0 && one / a[i] != one / b[i] { return false }
+    }
+    true
+}
+
+fn sameWords(a [u32], b [u32]) bool {
+    for i in 0..len(a) { if a[i] != b[i] { return false } }
+    true
+}
+
+/// Signs and what is no number count too.
+fn sameBits(a [f64], b [f64]) bool {
+    for i in 0..len(a) {
+        const first = a[i]
+        const second = b[i]
+        var left u64 = 0
+        var right u64 = 0
+        // SAFETY: Each pair is two separate values of eight bytes.
+        unsafe {
+            copyMemory(addressOf(left), addressOf(first), 8)
+            copyMemory(addressOf(right), addressOf(second), 8)
+        }
+        if left != right { return false }
+    }
+    true
+}
+
+fn sameLongs(a [i64], b [i64]) bool {
+    for i in 0..len(a) { if a[i] != b[i] { return false } }
+    true
+}
+
+fn whole(n usize, one usize) i32 {
+    const x = numbers(n, 3)
+    const small = smalls(n, 1)
+    var y = numbers(n, 0)
+    var z = numbers(n, 0)
+    scaleUp(&y, x, -1.75)
+    scaleOne(&z, x, -1.75, one)
+    if !same(y, z) { return 1 }
+    chooseUp(&y, x, -0.5)
+    chooseOne(&z, x, -0.5, one)
+    if !same(y, z) { return 2 }
+    shapeUp(&y, x)
+    shapeOne(&z, x, one)
+    if !same(y, z) { return 3 }
+    fillUp(&y, 0.3)
+    fillOne(&z, 0.3, one)
+    if !same(y, z) { return 4 }
+    var narrow = smalls(n, 0)
+    var other = smalls(n, 0)
+    smallChooseUp(&narrow, small)
+    smallChooseOne(&other, small, one)
+    if !sameSmall(narrow, other) { return 5 }
+    smallMixUp(&narrow, small, 1.3)
+    smallMixOne(&other, small, 1.3, one)
+    if !sameSmall(narrow, other) { return 12 }
+    flipUp(&y, x)
+    flipOne(&z, x, one)
+    if !sameBits(y, z) { return 13 }
+    bareUp(&y, x)
+    bareOne(&z, x, one)
+    if !sameBits(y, z) { return 14 }
+    const w = numbers(n, 5)
+    threeUp(&y, x, w)
+    threeOne(&z, x, w, one)
+    if !same(y, z) { return 15 }
+    var total [1]f64 = [0.5]
+    var sum [1]f64 = [0.5]
+    const plain = tenths(n)
+    gatherUp(&total, plain)
+    gatherOne(&sum, plain, one)
+    if total[0] != sum[0] { return 16 }
+    0
+}
+
+/// The rows of a table, up to its last word.
+fn rows(n usize, row usize, from usize, one usize) i32 {
+    var a = longs(row + 64, 3)
+    var b = longs(row + 64, 3)
+    var i usize = 0
+    while i < 2 {
+        // The second table is long enough for all rows that pass the test.
+        rowFillUp(&a, row, n, -9)
+        rowFillOne(&b, row, n, -9, one)
+        if !sameLongs(a, b) { return 17 }
+        const source = longs(130, 1000000007)
+        rowCopyUp(&a, source, row, from, n)
+        rowCopyOne(&b, source, row, from, n, one)
+        if !sameLongs(a, b) { return 18 }
+        a = longs(130, 5)
+        b = longs(130, 5)
+        i += 1
+    }
+    var c = numbers(130, 2)
+    var d = numbers(130, 2)
+    rowMoveUp(&c, row, from, n)
+    rowMoveOne(&d, row, from, n, one)
+    if !same(c, d) { return 19 }
+    rowShiftUp(&a, row, from, n)
+    rowShiftOne(&b, row, from, n, one)
+    if !sameLongs(a, b) { return 31 }
+    0
+}
+
+/// Literals for one end or both.
+fn literals(n usize, one usize) i32 {
+    var a = words(48)
+    var b = words(48)
+    lateStartUp(&a, 11, n)
+    lateStartOne(&b, 11, n, one)
+    if !sameWords(a, b) { return 20 }
+    setEndUp(&a, 22, n)
+    setEndOne(&b, 22, n, one)
+    if !sameWords(a, b) { return 21 }
+    setBothUp(&a, 33)
+    setBothOne(&b, 33, one)
+    if !sameWords(a, b) { return 22 }
+    var y = tenths(n + 2)
+    var z = tenths(n + 2)
+    const x = numbers(n + 3, 1)
+    const w = tenths(n + 3)
+    const k = tenths(41)
+    if framedUp(k[n]) != framedOne(k[n], one) { return 23 }
+    if crowdUp(&y, x, w, k) != crowdOne(&z, x, w, k, one) { return 24 }
+    if !same(y, z) { return 25 }
+    0
+}
+
+/// The words around the rounds must stay as they were.
+fn parts(n usize, from usize, one usize) i32 {
+    var a = words(48)
+    var b = words(48)
+    wordsUp(&a, 305419896, from, from + n)
+    wordsOne(&b, 305419896, from, from + n, one)
+    if !sameWords(a, b) { return 6 }
+    const source = longs(48, 1000000007)
+    var target = longs(48, 3)
+    var other = longs(48, 3)
+    copyUp(&target, source, from, from + n)
+    copyOne(&other, source, from, from + n, one)
+    if !sameLongs(target, other) { return 7 }
+    const x = smalls(48, 2)
+    var y = smalls(48, 0)
+    var z = smalls(48, 0)
+    smallUp(&y, x, 0.7, from, from + n)
+    smallOne(&z, x, 0.7, from, from + n, one)
+    if !sameSmall(y, z) { return 8 }
+    0
+}
+
+fn overlaps(n usize, by usize, one usize) i32 {
+    var a = numbers(64, 1)
+    var b = numbers(64, 1)
+    pushUp(&a, by, n)
+    pushOne(&b, by, n, one)
+    if !same(a, b) { return 9 }
+    var c = words(64)
+    var d = words(64)
+    pullUp(&c, by, n)
+    pullOne(&d, by, n, one)
+    if !sameWords(c, d) { return 10 }
+    pushWordsUp(&c, by, n)
+    pushWordsOne(&d, by, n, one)
+    if !sameWords(c, d) { return 26 }
+    0
+}
+
+/// No index is below the limit, however far the start is behind it.
+fn behind(one usize) i32 {
+    var a = words(48)
+    const b = words(48)
+    wordsUp(&a, 1, 18446744073709551600, 16)
+    wordsUp(&a, 1, 18446744073709551614 + one, 47 + one)
+    wordsUp(&a, 1, 20 + one, 20)
+    if sameWords(a, b) { 0 } else { 11 }
+}
+
+fn failing(mode String) i32 {
+    var row = numbers(40, 0)
+    var many = words(40)
+    if mode == "limit" { wordsUp(&many, 9, 0, 41) }
+    if mode == "start" { wordsUp(&many, 9, 3, 18446744073709551615) }
+    if mode == "source" {
+        const short = longs(33, 1)
+        var long = longs(40, 1)
+        copyUp(&long, short, 1, 40)
+    }
+    if mode == "push" { pushUp(&row, 9, 32) }
+    if mode == "pull" { pullUp(&many, 18446744073709551600, 40) }
+    if mode == "row" {
+        var table = longs(63, 1)
+        rowFillUp(&table, 5, 60, 2)
+    }
+    if mode == "scale" { scaleUp(&row, numbers(39, 1), 2.0) }
+    2
+}
+
+fn main(args [String]) i32 {
+    if len(args) == 1 { return failing(args[0]) }
+    const one = len(args) + 1
+    var n usize = 0
+    while n <= 40 {
+        const failed = whole(n, one)
+        if failed != 0 { return failed }
+        const literal = literals(n, one)
+        if literal != 0 { return literal }
+        var by usize = 0
+        while by < 24 {
+            const part = parts(n, by % 6, one)
+            if part != 0 { return part }
+            const over = overlaps(n, by, one)
+            if over != 0 { return over }
+            const row = rows(n, by, by * 5 % 7, one)
+            if row != 0 { return row }
+            by += 1
+        }
+        n += 1
+    }
+    behind(one)
+}

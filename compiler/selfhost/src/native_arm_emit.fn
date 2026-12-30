@@ -1642,6 +1642,10 @@ fn armWriteInstruction(
     item irInstruction,
     position u64
 ) void {
+    if armWritesPack(&w, item) {
+        armWritePack(&w, &machine, item)
+        return
+    }
     if item.real && armWriteReal(&w, &machine, item) return
     match item.operation {
         Empty: {}
@@ -1813,6 +1817,7 @@ fn armEmitPart(
         storage = unit.storage
         windows = unit.windows
     }
+    w.allocation.packs = unit.packs.copy()
     w.outgoing = armOutgoing(&unit)
     const saved = armSaved(&w).len()
     w.size = firAlignUp(96 + w.storage + (w.allocation.slotCount + saved) * 8, 16)

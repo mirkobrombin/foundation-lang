@@ -170,6 +170,23 @@ test "ARM64 floats match the GNU assembler" {
     expect(armRealInteger(1, 2) == 0x9e780041)
 }
 
+test "ARM64 packed floats match the GNU assembler" {
+    // fadd v1.2d,v2.2d,v3.2d
+    expect(armTriple(armPackAlu(.Add) | armLanes(8), 1, 2, 3) == 0x4e63d441)
+    // fsub v1.4s,v2.4s,v3.4s
+    expect(armTriple(armPackAlu(.Subtract) | armLanes(4), 1, 2, 3) == 0x4ea3d441)
+    // fmul v31.2d,v16.2d,v8.2d
+    expect(armTriple(armPackAlu(.Multiply) | armLanes(8), 31, 16, 8) == 0x6e68de1f)
+    // fdiv v1.4s,v2.4s,v3.4s
+    expect(armTriple(armPackAlu(.Divide) | armLanes(4), 1, 2, 3) == 0x6e23fc41)
+    // fneg v1.2d,v2.2d
+    expect(armTriple(armPackAlu(.Negate) | armLanes(8), 1, 2, 0) == 0x6ee0f841)
+    // fabs v1.4s,v2.4s
+    expect(armTriple(armPackAlu(.Magnitude) | armLanes(4), 1, 2, 0) == 0x4ea0f841)
+    // fsqrt v1.2d,v2.2d
+    expect(armTriple(armPackAlu(.Root) | armLanes(8), 1, 2, 0) == 0x6ee1f841)
+}
+
 test "cached code names its own parts wherever it lands" {
     var made = nativeMachine { stream = nativeBuffer { data = newByteTable() limit = 65536 } arm = true }
     // adrp x16,0; add x2,x16,0; ret; ret

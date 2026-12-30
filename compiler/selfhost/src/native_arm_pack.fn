@@ -1,0 +1,150 @@
+package foundation.compiler
+
+/// Code for sixteen bytes of floats in one vector register. No call happens while such a register
+/// is in use, so V8 to V15 serve too, although a call keeps only half of them.
+fn armHoldsPack(&w armWriter, register u64) bool {
+    register / 64 < w.allocation.packs.len() && irHasBit(&w.allocation.packs, 0, register)
+}
+
+fn armWritesPack(&w armWriter, item irInstruction) bool {
+    if match item.operation { Store: true _: false } return armHoldsPack(&w, item.right)
+    item.target != 0 && armHoldsPack(&w, item.target)
+}
+
+fn armLoadPack(&w armWriter, &machine nativeMachine, register u64, target u64) void {
+    armTouch(&machine, armWideAccess(true), 16, target, armSlot(&w, register))
+}
+
+fn armSourcePack(&w armWriter, &machine nativeMachine, register u64, scratch u64) u64 {
+    const home = armHome(&w, register)
+    if home > 32 return armVector(home)
+    armLoadPack(&w, &machine, register, scratch)
+    scratch
+}
+
+fn armKeepPack(&w armWriter, &machine nativeMachine, register u64, source u64) void {
+    const home = armHome(&w, register)
+    if home > 32 {
+        // mov target.16b, source.16b
+        if armVector(home) != source {
+            arm(&machine, armTriple(0x4ea01c00, armVector(home), source, source))
+        }
+        return
+    }
+    if w.allocation.slots.at(register) == 0 return
+    armTouch(&machine, armWideAccess(false), 16, source, armSlot(&w, register))
+}
+
+/// The bit that turns four floats of 32 bits into two of 64.
+fn armLanes(width u64) u64 { if width == 8 { 0x400000 } else { 0 } }
+
+/// Take the left float where the comparison holds and the right one elsewhere, as the ordinary
+/// form does: FMIN and FMAX treat zeros and what is no number in another way.
+fn armPackChoice(
+    &w armWriter,
+    &machine nativeMachine,
+    item irInstruction,
+    left u64,
+    right u64
+) void {
+    const target = armTargetReal(&w, item.target)
+    const least = match item.operation { Least: true _: false }
+    // fcmgt
+    const compare u64 = armTriple(0x6ea0e400 | armLanes(item.width), 0,
+        if least { right } else { left }, if least { left } else { right })
+    if target != left && target != right {
+        arm(&machine, compare | target)
+        // bsl
+        arm(&machine, armTriple(0x6e601c00, target, left, right))
+        armKeepPack(&w, &machine, item.target, target)
+        return
+    }
+    if left == 30 && right == 31 {
+        armPackSpilled(&w, &machine, item, compare)
+        return
+    }
+    const mask u64 = if left == 30 || right == 30 || target == 30 { 31 } else { 30 }
+    arm(&machine, compare | mask)
+    // bif target, right, mask or bit target, left, mask
+    arm(&machine, if target == left { armTriple(0x6ee01c00, target, right, mask) } else {
+        armTriple(0x6ea01c00, target, left, mask)
+    })
+    armKeepPack(&w, &machine, item.target, target)
+}
+
+/// The same with both operands and the result in the frame, where V30 and V31 have to do.
+fn armPackSpilled(
+    &w armWriter,
+    &machine nativeMachine,
+    item irInstruction,
+    compare u64
+) void {
+    if w.allocation.slots.at(item.target) == 0 return
+    arm(&machine, compare | 30)
+    armLoadPack(&w, &machine, item.left, 31)
+    // and v31, v31, v30
+    arm(&machine, armTriple(0x4e201c00, 31, 31, 30))
+    armKeepPack(&w, &machine, item.target, 31)
+    armLoadPack(&w, &machine, item.right, 31)
+    // bic v31, v31, v30
+    arm(&machine, armTriple(0x4e601c00, 31, 31, 30))
+    armLoadPack(&w, &machine, item.target, 30)
+    // orr v30, v30, v31
+    arm(&machine, armTriple(0x4ea01c00, 30, 30, 31))
+    armKeepPack(&w, &machine, item.target, 30)
+}
+
+fn armPackAlu(operation irOperation) u64 {
+    match operation {
+        Add: 0x4e20d400
+        Subtract: 0x4ea0d400
+        Multiply: 0x6e20dc00
+        Divide: 0x6e20fc00
+        Negate: 0x6ea0f800
+        Magnitude: 0x4ea0f800
+        Root: 0x6ea1f800
+        _: panic("this operation has no form of sixteen bytes")
+    }
+}
+
+fn armWritePack(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    match item.operation {
+        Load: {
+            const place = armAddressOf(&w, &machine, item, 16)
+            const target = armTargetReal(&w, item.target)
+            armTouch(&machine, armWideAccess(true), 16, target, place)
+            armKeepPack(&w, &machine, item.target, target)
+            return
+        }
+        Store: {
+            const source = armSourcePack(&w, &machine, item.right, 30)
+            const place = armAddressOf(&w, &machine, item, 16)
+            armTouch(&machine, armWideAccess(false), 16, source, place)
+            return
+        }
+        Spread: {
+            const source = armSourceReal(&w, &machine, item.left, 30)
+            const target = armTargetReal(&w, item.target)
+            // dup target, source[0]
+            const base u64 = if item.width == 8 { 0x4e080400 } else { 0x4e040400 }
+            arm(&machine, armTriple(base, target, source, 0))
+            armKeepPack(&w, &machine, item.target, target)
+            return
+        }
+        _: {}
+    }
+    const left = armSourcePack(&w, &machine, item.left, 30)
+    if match item.operation { Copy: true _: false } {
+        armKeepPack(&w, &machine, item.target, left)
+        return
+    }
+    const right u64 = if item.right == 0 { 0 } else { armSourcePack(&w, &machine, item.right, 31) }
+    if match item.operation { Least: true Most: true _: false } {
+        armPackChoice(&w, &machine, item, left, right)
+        return
+    }
+    const target = armTargetReal(&w, item.target)
+    const base = armPackAlu(item.operation) | armLanes(item.width)
+    arm(&machine, armTriple(base, target, left, right))
+    armKeepPack(&w, &machine, item.target, target)
+}
