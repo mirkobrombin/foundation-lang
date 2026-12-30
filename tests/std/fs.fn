@@ -46,3 +46,35 @@ test "an array has the bytes of the file and no others" {
     }
     expect(folder)
 }
+
+test "a part of a file" {
+    const whole = fs.ReadArraySync("fs.fn", 100000) else { panic("the file does not open") }
+    const size = u64.From(len(whole))
+    const starts [6]u64 = [0, 1, 100, size - 1, size, size + 5000]
+    const lengths [5]u64 = [0, 1, 50, size, 18446744073709551615]
+    for start in starts {
+        for length in lengths {
+            const part = fs.ReadPartSync("fs.fn", start, length) else { panic("no part") }
+            const left = if start < size { size - start } else { 0 }
+            const wanted = if length < left { length } else { left }
+            expect(u64.From(len(part)) == wanted)
+            var place = start
+            for value in part {
+                expect(value == whole[usize.From(place)])
+                place += 1
+            }
+        }
+    }
+}
+
+test "a part of what is not a file is an error" {
+    const missing = match fs.ReadPartSync("missing.fn", 0, 0) {
+        Ok(data): false
+        Err(problem): problem == .NotFound
+    }
+    const folder = match fs.ReadPartSync(".", 0, 10) {
+        Ok(data): false
+        Err(problem): problem == .IsDirectory
+    }
+    expect(missing && folder)
+}

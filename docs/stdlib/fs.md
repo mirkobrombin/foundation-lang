@@ -10,6 +10,7 @@ fn Modified(path String) Result<u64, Error>
 fn ReadTextSync(path String, limit u64) Result<String, HostError>
 fn ReadBytesSync(path String, limit u64) Result<own bytes.Bytes, HostError>
 fn ReadArraySync(path String, limit u64) Result<array.Array<u8>, HostError>
+fn ReadPartSync(path String, offset u64, length u64) Result<array.Array<u8>, HostError>
 fn OpenLines(path String) Result<own LineReader, Error>
 fn OpenDir(path String) Result<own DirReader, Error>
 fn ReadLink(path String) Result<String, HostError>
@@ -63,6 +64,11 @@ non-blocking. Socket and watcher packages use callback reactor adapters instead.
 `ReadTextSync`, `ReadBytesSync` and `ReadArraySync` read a whole file on the calling thread and fail
 when it has more bytes than the limit. The first one also checks that the file is UTF-8, and the last
 one gives a list of bytes.
+
+`ReadPartSync` reads the bytes of a regular file from an offset on. The list is shorter than `length`
+when the file ends before, and empty when the file ends at or before the offset. A length of zero
+still reports a missing file or a directory. No size is too large for it: ask only for what fits in
+memory.
 
 `WatchNext` waits for one observed change at the supplied path through the callback reactor.
 It returns an `Event` with `Created`, `Modified`, or `Removed` and the observed path. The interval

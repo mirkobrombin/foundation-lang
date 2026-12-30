@@ -297,6 +297,10 @@ int32_t foundation_runtime_fs_read_into_sync_limited(const fdn_string *path,
                                                      uint64_t max_length,
                                                      void *data, size_t room,
                                                      size_t *length);
+/* The same for a part that starts at a position and ends with the file or after max_length bytes. */
+int32_t foundation_runtime_fs_read_part_sync(const fdn_string *path, uint64_t start,
+                                             uint64_t max_length, void *data, size_t room,
+                                             size_t *length);
 int32_t foundation_runtime_fs_write_text_atomic(const fdn_string *path,
                                                 const fdn_string *value,
                                                 uint64_t max_length);

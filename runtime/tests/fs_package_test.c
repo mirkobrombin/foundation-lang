@@ -303,6 +303,27 @@ static int run_test(int argc, char **argv) {
             return 18;
         }
     }
+    {
+        uint8_t room[4] = {0x5a, 0x5a, 0x5a, 0x5a};
+        size_t length = 9;
+        const size_t whole = sizeof(payload_data);
+        /* A part starts in the file and ends with it. */
+        if (foundation_runtime_fs_read_part_sync(&payload_path_value, 1, 2, NULL, 0, &length) != 0 ||
+            length != 2 || foundation_runtime_fs_read_part_sync(&payload_path_value, 1, 2, room,
+                                                                sizeof(room), &length) != 0 ||
+            length != 2 || memcmp(room, payload_data + 1, 2) != 0 || room[2] != 0x5a ||
+            foundation_runtime_fs_read_part_sync(&payload_path_value, whole - 1, UINT64_MAX, room,
+                                                 sizeof(room), &length) != 0 ||
+            length != 1 || room[0] != payload_data[whole - 1] ||
+            foundation_runtime_fs_read_part_sync(&payload_path_value, whole, 2, room,
+                                                 sizeof(room), &length) != 0 ||
+            length != 0 ||
+            foundation_runtime_fs_read_part_sync(&payload_path_value, UINT64_MAX, UINT64_MAX, room,
+                                                 sizeof(room), &length) != 0 ||
+            length != 0) {
+            return 20;
+        }
+    }
     if (foundation_runtime_fs_file_open(&payload_path_value, 1, &file) != 0 ||
         foundation_runtime_fs_file_size(file, &size) != 0 ||
         size != sizeof(payload_data) ||

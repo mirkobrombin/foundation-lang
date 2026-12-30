@@ -3,9 +3,20 @@ package std.fs
 import std.array
 
 extern c fn readIntoSyncLimitedNative(path String, limit u64, data *void, room usize, &length usize) i32 as foundation_runtime_fs_read_into_sync_limited
+extern c fn readPartSyncNative(path String, start u64, limit u64, data *void, room usize, &length usize) i32 as foundation_runtime_fs_read_part_sync
 
 // Reads one bounded binary regular file into an array, without following its final link.
 fn ReadArraySync(path String, limit u64) Result<array.Array<u8>, HostError> {
+    readArray(path, .None, limit)
+}
+
+// Reads the bytes of a regular file from a position on, without following its final link. The list
+// is shorter than the length when the file ends before, and empty when it ends before the position.
+fn ReadPartSync(path String, offset u64, length u64) Result<array.Array<u8>, HostError> {
+    readArray(path, .Some(offset), length)
+}
+
+fn readArray(path String, part Option<u64>, limit u64) Result<array.Array<u8>, HostError> {
     var data = array.New<u8>()
     var length usize = 0
     while true {
@@ -14,7 +25,10 @@ fn ReadArraySync(path String, limit u64) Result<array.Array<u8>, HostError> {
         // SAFETY: bounds: data has room for that many bytes, and any byte is a value.
         unsafe {
             const start = if room == 0 { null<*void>() } else { pointerCast<*void>(addressOf(data[0])) }
-            status = readIntoSyncLimitedNative(path, limit, start, room, &length)
+            status = match part {
+                None: readIntoSyncLimitedNative(path, limit, start, room, &length)
+                Some(offset): readPartSyncNative(path, offset, limit, start, room, &length)
+            }
         }
         if status != 0 return .Err(readHostErrorFor(status))
         if length <= room break
