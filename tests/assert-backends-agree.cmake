@@ -9,12 +9,6 @@ list(PREPEND modes plain)
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 
-# STACK is the size in KiB that a program needs.
-set(launcher "")
-if(STACK AND NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
-    set(launcher sh -c "ulimit -s ${STACK} && exec \"$0\" \"$@\"")
-endif()
-
 function(check_program source)
     get_filename_component(name "${source}" NAME_WE)
     foreach(backend IN LISTS backends)
@@ -33,7 +27,7 @@ function(check_program source)
         endif()
         set(expected "")
         foreach(backend IN LISTS backends)
-            execute_process(COMMAND ${launcher} "${WORK}/${name}-${backend}" ${arguments}
+            execute_process(COMMAND "${WORK}/${name}-${backend}" ${arguments}
                 RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 30)
             math(EXPR runs "${runs} + 1")
             set(actual "exit ${status}\n${output}\n${errors}")

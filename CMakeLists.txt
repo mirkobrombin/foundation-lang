@@ -9169,7 +9169,7 @@ if(BUILD_TESTING)
             accept/array-repeat accept/raw-values accept/sequence
             accept/raw-value-inference accept/sequence-read-only
             accept/function-fields accept/array accept/map
-            accept/large-values
+            accept/large-values accept/large-literals
             accept/sequence-temporaries accept/text-parts
             accept/function-options accept/raw-nodes accept/unicode
             accept/loop-jumps accept/float-loops accept/index-checks
@@ -9185,11 +9185,6 @@ if(BUILD_TESTING)
         else()
             set(program_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/${program}")
         endif()
-        # C and LLVM build an owned array on the stack before they move it to its place.
-        set(program_stack "")
-        if(program STREQUAL "accept/array-repeat")
-            set(program_stack 16384)
-        endif()
         add_test(
             NAME compiler.run.backends-agree.${program_name}
             COMMAND ${CMAKE_COMMAND}
@@ -9197,7 +9192,6 @@ if(BUILD_TESTING)
                 -DSOURCES=${program_source}
                 -DBACKENDS=${agreement_backends}
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/${program_name}
-                -DSTACK=${program_stack}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
         )
     endforeach()

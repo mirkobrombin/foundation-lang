@@ -199,6 +199,25 @@ fn firArgumentEdge(&function firFunction, id u64, depth u64) bool {
     }
 }
 
+/// Whether the expression is an array or a struct that lists its parts.
+fn firListsParts(&function firFunction, id u64) bool {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Array(item): { discard item true }
+        StructValue(item): { discard item true }
+        _: false
+    }
+}
+
+/// A large literal goes straight to its own memory. In a task a part can wait, and
+/// the block would have to live in the frame until then.
+fn firBuiltInPlace(&function firFunction, id u64) bool {
+    firListsParts(&function, id) &&
+        !(function.taskFunction && firArgumentEdge(&function, id, 0))
+}
+
 /// Arguments before this source index can still be abandoned. Index zero
 /// also represents a call that cannot abandon any evaluated argument.
 fn firLastArgumentEdge(
