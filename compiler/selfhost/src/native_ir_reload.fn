@@ -78,6 +78,14 @@ struct irPlaces {
         self.words.set(id * 6 + 1, self.words.at(id * 6 + 1) + reads)
     }
 
+    /// Leave the class of memory open where one that names the place says another one.
+    fn widen(&self, id u64, class u64) void {
+        var sample = self.samples.at(id)
+        if (sample.other & 3) == class return
+        sample.other -= sample.other & 3
+        self.samples.set(id, sample)
+    }
+
     fn bit(&self, id u64) u64 { self.words.at(id * 6 + 2) }
 
     fn next(&self, id u64) u64 { self.words.at(id * 6 + 3) }
@@ -100,11 +108,13 @@ fn irKeyPlace(item irInstruction) irPlaceKey {
     const grows u64 = if item.width >= 8 { 0 } else { irExtends(item) }
     const base u64 = if item.frame { 1 } else { 0 }
     const real u64 = if item.real { 2 } else { 0 }
+    // What a place of the frame holds is the same for all that name it.
+    const class u64 = if item.frame { 0 } else { irClassTouched(item) }
     irPlaceKey {
         left = item.left
         displacement = item.displacement
         form = (item.index << 32) | (scale << 16) | (item.width << 8) | (grows << 2) | base |
-            real | (irClassTouched(item) << 4)
+            real | (class << 4)
     }
 }
 
@@ -200,6 +210,7 @@ fn irGatherReloads(&unit irUnit, &reloads irReloads, alone bool) void {
             if instruction.index != 0 { reloads.indexes.set(instruction.index, id) }
         }
         reloads.places.count(id - 1, reads)
+        reloads.places.widen(id - 1, irClassTouched(instruction))
         reloads.uses.set(at, id)
     }
     i = 0
