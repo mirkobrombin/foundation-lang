@@ -13,12 +13,14 @@ out vec2 at;
 flat out vec4 a;
 flat out vec4 b;
 flat out vec4 c;
+flat out vec4 d;
+layout(location = 3) in vec4 inD;
 flat out vec4 color;
-layout(location = 3) in vec4 inColor;
+layout(location = 4) in vec4 inColor;
 flat out vec4 fold;
-layout(location = 4) in vec4 inFold;
+layout(location = 5) in vec4 inFold;
 flat out vec4 sheen;
-layout(location = 5) in vec4 inSheen;
+layout(location = 6) in vec4 inSheen;
 
 void main()
 {
@@ -45,6 +47,7 @@ void main()
     a = inA;
     b = inB;
     c = inC;
+    d = inD;
     color = inColor;
     fold = inFold;
     sheen = inSheen;
@@ -63,47 +66,81 @@ flat in highp vec4 a;
 flat in highp vec4 b;
 flat in highp vec4 color;
 flat in highp vec4 c;
+flat in highp vec4 d;
 flat in highp vec4 sheen;
 flat in highp vec4 fold;
 layout(location = 0) out highp vec4 result;
 
-highp vec4 glyph()
+highp vec2 inside()
 {
-    highp vec2 q = vec2(at.x + (c.y * (at.y - c.z)), at.y);
-    highp vec2 inside = q - a.xy;
-    bool _172 = inside.x < 0.0;
-    bool _179;
-    if (!_172)
-    {
-        _179 = inside.y < 0.0;
-    }
-    else
-    {
-        _179 = _172;
-    }
-    bool _188;
+    highp vec2 q = vec2(at.x + (c.y * (at.y - c.z)), at.y) - a.xy;
+    bool _179 = q.x < 0.0;
+    bool _186;
     if (!_179)
     {
-        _188 = inside.x > a.z;
+        _186 = q.y < 0.0;
     }
     else
     {
-        _188 = _179;
+        _186 = _179;
     }
-    bool _197;
-    if (!_188)
+    bool _195;
+    if (!_186)
     {
-        _197 = inside.y > a.w;
+        _195 = q.x > a.z;
     }
     else
     {
-        _197 = _188;
+        _195 = _186;
     }
-    if (_197)
+    bool _204;
+    if (!_195)
+    {
+        _204 = q.y > a.w;
+    }
+    else
+    {
+        _204 = _195;
+    }
+    bvec2 _208 = bvec2(_204);
+    return vec2(_208.x ? vec2(-1.0).x : q.x, _208.y ? vec2(-1.0).y : q.y);
+}
+
+highp float letter(highp vec2 from)
+{
+    return textureLod(letters, from / vec2(1024.0), 0.0).x;
+}
+
+highp vec4 picture()
+{
+    highp vec2 q = inside();
+    if (q.x < 0.0)
     {
         return vec4(0.0);
     }
-    return vec4(color.xyz, color.w * textureLod(letters, (b.xy + inside) / vec2(1024.0), 0.0).x);
+    highp vec2 way = vec2(c.w, 0.0);
+    highp vec2 from = b.xy + q;
+    highp vec2 param = from;
+    highp vec2 param_1 = from + way;
+    highp vec2 param_2 = from + (way * 2.0);
+    highp vec2 param_3 = from + (way * 3.0);
+    return vec4(letter(param), letter(param_1), letter(param_2), letter(param_3)) * color.w;
+}
+
+highp vec4 glyph()
+{
+    highp vec2 q = inside();
+    highp vec4 _231;
+    if (q.x < 0.0)
+    {
+        _231 = vec4(0.0);
+    }
+    else
+    {
+        highp vec2 param = b.xy + q;
+        _231 = vec4(color.xyz, color.w * letter(param));
+    }
+    return _231;
 }
 
 highp float side(highp vec2 from, highp vec2 to)
@@ -139,26 +176,26 @@ highp vec4 box()
     highp vec2 q = vec2(at.x + (b.w * (at.y - middle.y)), at.y);
     highp vec2 out4 = abs(q - middle) - (a.zw * 0.5);
     highp float far = max(out4.x * inversesqrt(1.0 + (b.w * b.w)), out4.y);
-    bool _277 = q.x > middle.x;
-    bool _285;
-    if (_277)
+    bool _349 = q.x > middle.x;
+    bool _357;
+    if (_349)
     {
-        _285 = q.y < middle.y;
+        _357 = q.y < middle.y;
     }
     else
     {
-        _285 = _277;
+        _357 = _349;
     }
-    highp float _286;
-    if (_285)
+    highp float _358;
+    if (_357)
     {
-        _286 = b.y;
+        _358 = b.y;
     }
     else
     {
-        _286 = b.x;
+        _358 = b.x;
     }
-    highp float radius = _286;
+    highp float radius = _358;
     if (radius > 0.0)
     {
         highp vec2 v = out4 + vec2(radius);
@@ -169,23 +206,44 @@ highp vec4 box()
     {
         far = max(far, ((q.x - corner.x) - (q.y - corner.y)) * 0.707106769084930419921875);
     }
-    highp vec3 shade = color.xyz;
-    if (sheen.w > 0.0)
+    bool _426 = d.w > 0.0;
+    bool _432;
+    if (_426)
     {
-        highp float reach = ((a.z * 0.88294756412506103515625) + (a.w * 0.46947157382965087890625)) * 0.5;
-        shade = mix(shade, sheen.xyz, vec3(sheen.w * clamp((dot(q - middle, vec2(0.88294756412506103515625, 0.46947157382965087890625)) - (0.23999999463558197021484375 * reach)) + 0.5, 0.0, 1.0)));
-    }
-    bool _393 = b.z > 0.0;
-    bool _400;
-    if (_393)
-    {
-        _400 = fold.w > 0.0;
+        _432 = d.z >= 0.0;
     }
     else
     {
-        _400 = _393;
+        _432 = _426;
     }
-    if (_400)
+    if (_432)
+    {
+        far = max(far, (-far) - d.w);
+    }
+    highp vec3 shade = color.xyz;
+    if (sheen.w > 0.0)
+    {
+        shade = mix(shade, sheen.xyz, vec3(sheen.w * clamp((dot(q - middle, c.yz) - c.w) + 0.5, 0.0, 1.0)));
+    }
+    if (d.z > 0.0)
+    {
+        shade = mix(shade, vec3(1.0), vec3(0.3400000035762786865234375 * clamp(1.0 - (distance(at, d.xy) / d.z), 0.0, 1.0)));
+    }
+    if (d.z < 0.0)
+    {
+        shade = mix(shade, sheen.xyz, vec3(d.w * clamp((0.5 - d.z) - distance(at, d.xy), 0.0, 1.0)));
+    }
+    bool _515 = b.z > 0.0;
+    bool _522;
+    if (_515)
+    {
+        _522 = fold.w > 0.0;
+    }
+    else
+    {
+        _522 = _515;
+    }
+    if (_522)
     {
         highp float under = clamp((q.x - corner.x) + 0.5, 0.0, 1.0) * clamp(((corner.y + b.z) - q.y) + 0.5, 0.0, 1.0);
         shade = mix(shade, fold.xyz, vec3(fold.w * under));
@@ -195,25 +253,30 @@ highp vec4 box()
 
 void main()
 {
-    highp vec4 _450;
+    if (c.x > 2.5)
+    {
+        result = picture();
+        return;
+    }
+    highp vec4 _581;
     if (c.x > 1.5)
     {
-        _450 = glyph();
+        _581 = glyph();
     }
     else
     {
-        highp vec4 _458;
+        highp vec4 _589;
         if (c.x > 0.5)
         {
-            _458 = quad();
+            _589 = quad();
         }
         else
         {
-            _458 = box();
+            _589 = box();
         }
-        _450 = _458;
+        _581 = _589;
     }
-    highp vec4 shown = _450;
+    highp vec4 shown = _581;
     result = vec4(shown.xyz * shown.w, shown.w);
 }
 

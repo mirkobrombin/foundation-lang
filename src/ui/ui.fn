@@ -116,6 +116,22 @@ struct Example {
     height i32 = 72
     pad i32 = 40
     fill usize = 0
+    lamp f64 = 1.6
+    color ui.PickedColor
+    letter usize = 2
+    source bool = true
+    file String
+    note String
+    program String
+    month usize = 4
+    waiting array.Array<String>
+    finished array.Array<String>
+}
+
+fn listOf(names [String]) array.Array<String> {
+    var list = array.New<String>()
+    for name in names { list.Push("" + name) }
+    list
 }
 
 fn newExample(name String, live bool) Example {
@@ -124,7 +140,22 @@ fn newExample(name String, live bool) Example {
     tasks.Push(Duty { Name = "Tickets" Done = false })
     tasks.Push(Duty { Name = "Charger" Done = false })
     tasks.Push(Duty { Name = "Water the plants" Done = false })
-    Example { name = "" + name live = live mail = "" find = "" message = "" tasks = tasks }
+    var color = ui.PickColor(ui.Rgb(0x2F6FDE))
+    color.Open = true
+    Example {
+        name = "" + name
+        live = live
+        mail = ""
+        find = ""
+        message = ""
+        tasks = tasks
+        color = color
+        file = "app.fn"
+        note = "Leave the parcel with the neighbour."
+        program = "fn double(value i32) i32 {\n    // Runs in a window and on a page.\n    value * 2\n}"
+        waiting = listOf(["Write the text", "Choose a picture", "Check the links"])
+        finished = listOf(["Pick a title"])
+    }
 }
 
 fn draw(&state Example, &screen ui.Screen) void {
@@ -161,6 +192,111 @@ fn draw(&state Example, &screen ui.Screen) void {
         drawEffect(&state, &screen, "Hold to delete", "Deleted", .Hold, .Plain)
     }
     if state.name == "strata" { drawStrata(&screen) }
+    if state.name == "number" { drawNumber(&state, &screen) }
+    if state.name == "color" { drawColor(&state, &screen) }
+    if state.name == "list" { drawList(&state, &screen) }
+    if state.name == "tree" { drawTree(&state, &screen) }
+    if state.name == "area" { discard screen.TextArea("Note", "Write here", 4, &state.note) }
+    if state.name == "code" {
+        discard screen.Code("Program", 6, "fn const var for in return", &state.program)
+    }
+    if state.name == "curve" { drawCurve(&state, &screen) }
+    if state.name == "drag" { drawDrag(&state, &screen) }
+    if state.name == "tip" {
+        screen.Tip("Sends the message to everybody in the group")
+        discard screen.Button("Send to all")
+    }
+}
+
+fn drawNumber(&state Example, &screen ui.Screen) void {
+    const height = ui.Number { Label = "Height" Low = 0.0 High = 4.0 Step = 0.1 Digits = 1 }
+    discard height.Draw(&screen, &state.lamp)
+}
+
+fn drawColor(&state Example, &screen ui.Screen) void {
+    const color = ui.ColorField { Label = "Light" }
+    discard color.Draw(&screen, &state.color)
+}
+
+fn drawList(&state Example, &screen ui.Screen) void {
+    const rows = screen.List("Letters", 100000, 6)
+    for row in rows.First..rows.Last {
+        screen.Chosen(row == state.letter)
+        const day = i32.From(row % 28 + 1) else { 1 }
+        if screen.Item("Letter " + format.Usize(row + 1), "Day " + format.I32(day)) {
+            state.letter = row
+        }
+    }
+    screen.End()
+}
+
+fn drawTree(&state Example, &screen ui.Screen) void {
+    const inside = ["app.fn", "order.fn", "list.fn"]
+    discard screen.Tree("Files", 5 if state.source else 2, 5)
+    if screen.TreeItem("src", 0, if state.source {.Open } else {.Closed }) {
+        state.source = !state.source
+    }
+    if state.source {
+        for name in inside {
+            screen.Chosen(state.file == name)
+            if screen.TreeItem(name, 1, .Leaf) { state.file = "" + name }
+        }
+    }
+    screen.Chosen(state.file == "README.md")
+    if screen.TreeItem("README.md", 0, .Leaf) { state.file = "README.md" }
+    screen.End()
+}
+
+fn drawCurve(&state Example, &screen ui.Screen) void {
+    const names = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"]
+    const visits = [12, 18, 25, 22, 40, 46, 38, 30, 44, 58, 64, 71]
+    screen.Line()
+    screen.Text("Visits")
+    screen.Status(format.I32(visits[state.month]))
+    screen.End()
+    discard screen.Curve("Visits", names, visits, &state.month)
+}
+
+fn without(list array.Array<String>, name String) array.Array<String> {
+    var kept = array.New<String>()
+    for one in list { if one != name { kept.Push("" + one) } }
+    kept
+}
+
+fn drawDrag(&state Example, &screen ui.Screen) void {
+    screen.Row()
+    const back = screen.Drop("waiting")
+    if back.IsSome() {
+        const name = back else { "" }
+        state.finished = without(state.finished, name)
+        state.waiting = without(state.waiting, name)
+        state.waiting.Push("" + name)
+    }
+    drawPile("To do", state.waiting, &screen)
+    const came = screen.Drop("finished")
+    if came.IsSome() {
+        const name = came else { "" }
+        state.waiting = without(state.waiting, name)
+        state.finished = without(state.finished, name)
+        state.finished.Push("" + name)
+    }
+    drawPile("Done", state.finished, &screen)
+    screen.End()
+}
+
+fn drawPile(title String, names array.Array<String>, &screen ui.Screen) void {
+    screen.Glide()
+    screen.Card(title)
+    screen.Title(title)
+    for name in names {
+        screen.Key(name)
+        screen.Drag(name)
+        discard screen.Add(ui.Button {
+            Label = "" + name
+            Tokens = ui.ButtonTokens { Fill = .Plain Cut = .Some(0) Pad = 16 }
+        })
+    }
+    screen.End()
 }
 
 fn total(state Example) i32 {
