@@ -16,7 +16,11 @@ endfunction()
 
 # The same bitcode through both compilers makes programs with the same output.
 function(check_program name)
-    check_success(${bitcode} ${ARGN} "${cases}/${name}.c" -o "${name}.bc")
+    set(source "${cases}/${name}.c")
+    if(EXISTS "${cases}/${name}.ll")
+        set(source "${cases}/${name}.ll")
+    endif()
+    check_success(${bitcode} ${ARGN} "${source}" -o "${name}.bc")
     check_success("${CC}" -w -O0 "${name}.bc" -o expected -pthread -lm)
     check_success("${COMPILER}" emit-native "${name}.bc" -o "${name}.o")
     check_success("${CC}" "${name}.o" -o actual -pthread -lm)
@@ -28,7 +32,7 @@ function(check_program name)
     endif()
 endfunction()
 
-foreach(name values calls numbers jumps sections widths merges)
+foreach(name values calls numbers jumps sections widths merges turned)
     check_program(${name})
 endforeach()
 # Optimized bitcode keeps its numbers in merges instead of variables.
@@ -76,6 +80,14 @@ foreach(row "text.bc|1|the file holds no bitcode of LLVM" "text.ll|2|turn the te
         message(FATAL_ERROR "${input}: expected ${expected} and '${reason}', got ${status}: ${errors}")
     endif()
 endforeach()
+
+# In this file a function jumps to its first block, which no compiler writes: entry.ll without the
+# check of llvm-as.
+execute_process(COMMAND "${COMPILER}" emit-native "${cases}/entry.bc" -o "${WORK}/entry.o"
+    RESULT_VARIABLE status ERROR_VARIABLE errors TIMEOUT 30)
+if(NOT status EQUAL 1 OR NOT errors MATCHES "the function again has no way through it")
+    message(FATAL_ERROR "a jump to the first block gave ${status}: ${errors}")
+endif()
 
 # A damaged file is refused at every length and never read past its end.
 file(SIZE "${WORK}/jumps.bc" size)
