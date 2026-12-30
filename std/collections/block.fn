@@ -3,8 +3,6 @@ package std.collections
 import std.concurrent
 import std.memory
 
-extern c fn copyBytes(to *void, from *const void, size usize) void as foundation_runtime_memory_copy
-
 // Values in one piece of memory that grows. The first one can be anywhere in it, and the values go
 // on at its start when they reach its end, so both ends take a value without moving the others.
 @concurrent.Transferable()
@@ -66,14 +64,16 @@ struct block<T> {
     // Moves the values to memory with another room, with the first one at its start.
     fn arrange(&self, room usize) void {
         const items = reserve<T>(room)
-        // The values before the end of the memory, and those that go on at its start.
-        const ahead = smaller(self.count, self.room - self.first)
-        // SAFETY: bounds: every value moves once, and the new memory has room for all of them.
-        unsafe {
-            copyBytes(pointerCast<*void>(items),
-                pointerCast<*const void>(self.items + self.first), ahead * sizeOf<T>())
-            copyBytes(pointerCast<*void>(items + ahead),
-                pointerCast<*const void>(self.items), (self.count - ahead) * sizeOf<T>())
+        if self.count > 0 {
+            // The values before the end of the memory, and those that go on at its start.
+            const ahead = smaller(self.count, self.room - self.first)
+            // SAFETY: bounds: every value moves once, and the new memory has room for all of them.
+            unsafe {
+                copyMemory(pointerCast<*void>(items),
+                    pointerCast<*void>(self.items + self.first), ahead * sizeOf<T>())
+                copyMemory(pointerCast<*void>(items + ahead),
+                    pointerCast<*void>(self.items), (self.count - ahead) * sizeOf<T>())
+            }
         }
         self.replaceItems(items, room)
     }

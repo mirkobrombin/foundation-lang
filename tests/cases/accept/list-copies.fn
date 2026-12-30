@@ -1,0 +1,32 @@
+package main
+
+import std.array
+import std.collections
+
+struct Point {
+    x i32
+    y i32
+}
+
+fn main() i32 {
+    var from = array.New<Point>()
+    from.Push(Point { x = 1 y = 2 })
+    from.Push(Point { x = 3 y = 4 })
+    var to = array.CopyOf(from)
+    from[0].x = 9
+    array.Append(&to, from)
+    from[1].y = 8
+    for point in to { print(f"${point.x} ${point.y}") }
+    var queue = collections.NewQueue<Point>()
+    var turn = 0
+    while turn < 20 {
+        queue.Enqueue(Point { x = turn y = -turn })
+        if turn % 3 == 2 {
+            const first = queue.Dequeue() else { return 1 }
+            print(f"${first.x} ${first.y}")
+        }
+        turn += 1
+    }
+    print(f"${queue.Len()}")
+    0
+}

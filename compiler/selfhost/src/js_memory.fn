@@ -7,6 +7,7 @@ import std.text
 fn jsMemoryNative(symbol String) String {
     if symbol == "foundation_runtime_memory_allocate" return "fdnMemoryAllocate"
     if symbol == "foundation_runtime_memory_resize" return "fdnMemoryResize"
+    if symbol == "foundation_runtime_memory_copy" return "fdnCopyValues"
     if symbol == "foundation_runtime_memory_fill" return "fdnMemoryFill"
     if symbol == "foundation_runtime_memory_fill_dense" return "fdnMemoryFill"
     if symbol == "foundation_runtime_memory_release" return "fdnMemoryRelease"
@@ -69,6 +70,12 @@ fn jsMemoryRuntime() String {
         "}\n" +
         "function fdnCopyMemory(to, from, count) {\n" +
         "    for (let i = 0; i < count; ++i) to.cells[to.at + i] = from.cells[from.at + i];\n" +
+        "}\n" +
+        "function fdnCopyValues(to, from, count) {\n" +
+        "    for (let i = 0; i < count; ++i) {\n" +
+        "        const value = from.cells[from.at + i];\n" +
+        "        to.cells[to.at + i] = Array.isArray(value) ? fdnClone(value) : value;\n" +
+        "    }\n" +
         "}\n" +
         "function fdnSetMemory(pointer, value, count) {\n" +
         "    if (value != 0) throw new Error('Foundation memory is only set to zero');\n" +

@@ -123,7 +123,7 @@ try {
             'aggregate-call-temporary', 'array', 'array-limits', 'branch-values', 'call-words-floats',
             'compound-self', 'counted-loops', 'errors', 'float-loops', 'float-operands',
             'float-pairs', 'frame-calls', 'index-opens-late', 'known-choices', 'loan-choice',
-            'loop-stack-slots', 'map', 'paired-rounds', 'process-command-line',
+            'list-copies', 'loop-stack-slots', 'map', 'paired-rounds', 'process-command-line',
             'raw-pointer-field', 'shared-values', 'text-builder-format', 'text-lengths',
             'text-parts', 'text-path', 'wide-loops', 'word-loops',
         ].map(name => [
