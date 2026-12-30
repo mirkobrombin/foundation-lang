@@ -709,6 +709,23 @@ function listenTip(root, signal) {
     return hide;
 }
 
+// A finger that begins to scroll on a slider leaves its value alone. The browser moves it as soon as the finger is down.
+function listenSlide(root, signal) {
+    let slider, value;
+    root.addEventListener('pointerdown', event => {
+        slider = event.pointerType === 'touch' ? event.target.closest?.('input[type="range"]') : undefined;
+        value = slider?.value;
+    }, { signal, capture: true });
+    window.addEventListener('pointerup', () => { slider = undefined; }, { signal });
+    window.addEventListener('pointercancel', () => {
+        const moved = slider;
+        slider = undefined;
+        if (!moved?.isConnected || moved.value === value) return;
+        moved.value = value;
+        moved.dispatchEvent(new Event('input', { bubbles: true }));
+    }, { signal });
+}
+
 // Somebody pulls a number to the side, or presses it to write in it.
 function listenPull(root, act, signal) {
     let pulled, from, steps;
@@ -862,6 +879,7 @@ export function PageListen(number, handler) {
     }, { signal });
     const drop = listenDrag(root, (target, value) => handler(numberOf(target), 'drop', value), signal);
     const quiet = listenTip(root, signal);
+    listenSlide(root, signal);
     listenPull(root, (field, steps) => handler(numberOf(field), 'step', steps), signal);
     const release = listenHold(root, button => handler(numberOf(button), 'press', ''), signal);
     root.addEventListener('pointermove', event => {

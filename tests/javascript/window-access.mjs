@@ -108,6 +108,21 @@ for (const [kind, read] of Object.entries(pages)) {
                 return menu ? [menu.left >= 8, menu.right <= innerWidth - 8, menu.top >= 8, menu.bottom < button.top].join() : '';
             })()`;
             await wait('html: a menu in the corner', () => evaluate(where), 'true,true,true,true');
+            // A finger that goes up on a slider scrolls the page and leaves the value alone.
+            const slider = `document.querySelector('#app input[type="range"]')`;
+            await evaluate(`document.body.style.paddingBottom = '2000px'; ${slider}.scrollIntoView({ block: 'center' })`);
+            const [x, y, before, top] = await evaluate(`(() => {
+                const box = ${slider}.getBoundingClientRect();
+                return [box.x + box.width * (${slider}.value > 50 ? .2 : .8), box.y + box.height / 2, ${slider}.value, scrollY];
+            })()`);
+            await ask('Emulation.setTouchEmulationEnabled', { enabled: true });
+            const finger = (type, ...touchPoints) => ask('Input.dispatchTouchEvent', { type, touchPoints });
+            await finger('touchStart', { x, y });
+            for (let step = 1; step <= 12; step++) await finger('touchMove', { x, y: y - step * 15 });
+            await finger('touchEnd');
+            await ask('Emulation.setTouchEmulationEnabled', { enabled: false });
+            await wait('html: a finger scrolls the page', () => evaluate(`scrollY > ${top}`), true);
+            await wait('html: the slider under the finger', () => evaluate(`${slider}.value`), before);
         }
         assert.deepEqual(errors, []);
     } catch (error) {
