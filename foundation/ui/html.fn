@@ -215,6 +215,8 @@ fn attributesOf(item node, around Look) array.Array<mark> {
     addFilled(&list, "data-lit", "true" if item.lit else "")
     addFilled(&list, "data-drag", item.carries)
     addFilled(&list, "data-drop", item.accepts)
+    addFilled(&list, "data-tip", item.tip)
+    addFilled(&list, "aria-description", item.tip)
     // Tells a screen reader which keys do the same as dragging.
     addFilled(&list, "aria-keyshortcuts", "" if item.carries == "" else "Alt+ArrowUp Alt+ArrowDown")
     if tagOf(item.role) == "button" {
@@ -278,6 +280,8 @@ fn attributesOf(item node, around Look) array.Array<mark> {
             add(&list, "autocomplete", "off")
             addFilled(&list, "placeholder", item.text)
             add(&list, "aria-invalid", format.Bool(item.wrong))
+            addFilled(&list, "inputmode", "decimal" if item.number else "")
+            addFilled(&list, "data-number", "true" if item.number else "")
             add(&list, "value", item.value)
         }
         Code: {
@@ -417,7 +421,7 @@ fn sameNode(left node, right node) bool {
         left.low == right.low && left.high == right.high && left.apart == right.apart &&
         left.carries == right.carries && left.accepts == right.accepts &&
         left.row == right.row && left.now == right.now && left.marked == right.marked &&
-        left.lit == right.lit && left.from == right.from && left.to == right.to &&
+        left.tip == right.tip && left.number == right.number && left.lit == right.lit && left.from == right.from && left.to == right.to &&
         samePaint(left.paint, right.paint)
 }
 
@@ -425,7 +429,8 @@ fn samePaint(left Paint, right Paint) bool {
     sameColor(left.Fill, right.Fill) && sameColor(left.Ink, right.Ink) &&
         sameColor(left.Edge, right.Edge) && left.Radius == right.Radius && left.Cut == right.Cut &&
         left.Pad == right.Pad && left.Height == right.Height && left.Deep == right.Deep &&
-        left.Gap == right.Gap
+        left.Gap == right.Gap && sameSide(left.Upper, right.Upper) &&
+        sameSide(left.Side, right.Side)
 }
 
 // Whether a component has another one before it than the last time.

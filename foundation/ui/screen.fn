@@ -34,9 +34,15 @@ struct Screen {
     // What the next component carries when somebody drags it, and its name when it takes things.
     carries String
     accepts String
+    // What the next component explains.
+    tip String
     // Whether the next line of a list has a mark, and whether it is the one that is chosen.
     marks bool
     chosen bool
+    // The number that somebody has just changed, or 0, with its text as they wrote it.
+    wroteIn i32
+    wrote String
+    wroteWrong bool
     // The springs of the program, and whether nothing is allowed to move.
     springs array.Array<namedSpring>
     calm bool
@@ -156,6 +162,11 @@ struct node {
     // Whether it is one of the tools, and whether the tools show it.
     tools bool
     lit bool
+    // What it explains when somebody rests on it.
+    tip String
+    // Whether a field takes only numbers, and the one that the program had in the last drawing.
+    number bool
+    told String
 }
 
 struct level {
@@ -171,6 +182,8 @@ enum eventKind {
     Key
     Timer
     Drop
+    // A number goes up or down by as many steps as the value says.
+    Step
 }
 
 struct event {
@@ -237,6 +250,9 @@ fn newNode(role role) node {
         glides = false
         tools = false
         lit = false
+        tip = ""
+        number = false
+        told = ""
     }
 }
 
@@ -262,8 +278,12 @@ fn newScreen(dark bool) Screen {
         asked = array.New<asked>()
         carries = ""
         accepts = ""
+        tip = ""
         marks = false
         chosen = false
+        wroteIn = 0
+        wrote = ""
+        wroteWrong = false
         springs = array.New<namedSpring>()
         calm = false
         glides = false
@@ -288,6 +308,12 @@ methods Screen {
     // when others come before it, and a page can use the name in its own CSS.
     fn Key(&self, name String) void {
         self.key = "" + name
+    }
+
+    // Explains the next component in a few words. They show when the pointer or the keyboard rests on
+    // it, and a screen reader says them after its name.
+    fn Tip(&self, words String) void {
+        self.tip = "" + words
     }
 
     // Closes the last container that is open.
@@ -360,6 +386,7 @@ methods Screen {
         added.tools = self.nodes[parent].tools || self.nodes[parent].role == .Tools
         added.carries = replace self.carries with ""
         added.accepts = replace self.accepts with ""
+        added.tip = replace self.tip with ""
         added.glides = replace self.glides with false
         if self.key != "" { added.key = replace self.key with "" }
         if rolls(self.nodes[parent].role) {

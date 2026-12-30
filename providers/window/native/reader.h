@@ -46,6 +46,8 @@ typedef struct reads_node {
     enum reads reads;
     uint32_t flags;
     char *name, *value;
+    /* What explains it, or NULL. */
+    char* help;
     /* The place in the window. */
     float x, y, width, height;
     int32_t low, high, now;
@@ -92,6 +94,8 @@ bool reader_listens(reader* self);
 void reader_begin(reader* self);
 void reader_add(reader* self, const reads_node* node, const char* name, size_t name_size,
                 const char* value, size_t value_size);
+/* Explains the component that was added last. */
+void reader_help(reader* self, const char* help, size_t size);
 void reader_break(reader* self, enum reads_unit unit, size_t end);
 void reader_end(reader* self, int32_t field, size_t caret, size_t anchor);
 void reader_active(reader* self, bool active);

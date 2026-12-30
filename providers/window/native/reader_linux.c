@@ -459,8 +459,12 @@ static bool put_property(const reader* self, const reads_node* node, const char*
     if (IS("Name"))
         WRAP("s", put_text(&value, node == NULL || node->element == 0 ? self->title : node->name));
     if (IS("Description"))
-        WRAP("s", put_text(&value, node != NULL && has_words(node) ? node->value : ""));
-    if (IS("Locale") || IS("HelpText"))
+        WRAP("s", put_text(&value, node != NULL && has_words(node)       ? node->value
+                                 : node != NULL && node->help != NULL ? node->help
+                                                                      : ""));
+    if (IS("HelpText"))
+        WRAP("s", put_text(&value, node != NULL && node->help != NULL ? node->help : ""));
+    if (IS("Locale"))
         WRAP("s", put_text(&value, ""));
     if (IS("AccessibleId")) {
         char id[16] = "";

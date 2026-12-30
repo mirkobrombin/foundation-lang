@@ -238,6 +238,11 @@ static id element_label(id self, selector name) {
     return node == NULL || is_text(node) ? NULL : words(node->name);
 }
 
+static id element_help(id self, selector name) {
+    NODE;
+    return node == NULL || node->help == NULL ? NULL : words(node->help);
+}
+
 static id element_value(id self, selector name) {
     NODE;
     if (node == NULL)
@@ -725,6 +730,7 @@ static void element_class(void) {
         {"accessibilityRole", (method)element_role, "@@:"},
         {"accessibilitySubrole", (method)element_part, "@@:"},
         {"accessibilityLabel", (method)element_label, "@@:"},
+        {"accessibilityHelp", (method)element_help, "@@:"},
         {"accessibilityValue", (method)element_value, "@@:"},
         {"setAccessibilityValue:", (method)element_write, "v@:@"},
         {"accessibilityMinValue", (method)element_low, "@@:"},

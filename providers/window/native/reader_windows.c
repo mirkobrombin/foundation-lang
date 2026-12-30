@@ -385,6 +385,9 @@ static HRESULT STDMETHODCALLTYPE simple_property(IRawElementProviderSimple* This
     case UIA_NamePropertyId:
         *result = variant_words(node->element == 0 ? self->own->reader->title : node->name);
         break;
+    case UIA_HelpTextPropertyId:
+        *result = variant_words(node->help == NULL ? "" : node->help);
+        break;
     case UIA_AutomationIdPropertyId:
         SDL_snprintf(number, sizeof number, "%d", (int)node->element);
         *result = variant_words(number);

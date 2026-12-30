@@ -5,6 +5,7 @@ static void tree_clear(reads_tree* tree) {
     for (size_t at = 0; at < tree->count; at++) {
         SDL_free(tree->nodes[at].name);
         SDL_free(tree->nodes[at].value);
+        SDL_free(tree->nodes[at].help);
     }
     tree->count = 0;
     for (size_t unit = 0; unit < SDL_arraysize(tree->ends); unit++)
@@ -78,12 +79,22 @@ void reader_add(reader* self, const reads_node* node, const char* name, size_t n
     reads_node added = *node;
     added.name = SDL_strndup(name, name_size);
     added.value = SDL_strndup(value, value_size);
+    added.help = NULL;
     if (added.name == NULL || added.value == NULL) {
         SDL_free(added.name);
         SDL_free(added.value);
         return;
     }
     tree->nodes[tree->count++] = added;
+}
+
+void reader_help(reader* self, const char* help, size_t size) {
+    reads_tree* tree = &self->next;
+    if (tree->count == 0)
+        return;
+    reads_node* last = &tree->nodes[tree->count - 1];
+    SDL_free(last->help);
+    last->help = SDL_strndup(help, size);
 }
 
 void reader_break(reader* self, enum reads_unit unit, size_t end) {

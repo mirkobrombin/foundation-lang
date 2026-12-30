@@ -57,11 +57,24 @@ fn cssRadius(radius i32, cut i32, look Look) String {
 
 fn cssPaint(paint Paint, look Look) String {
     const onAccent = sameColor(paint.Fill, look.Accent)
-    var style = "--fill:" + cssShare(paint.Fill, look, false) + ";--ink:" +
+    const style = "--fill:" + cssShare(paint.Fill, look, false) + ";--ink:" +
         cssShare(paint.Ink, look, onAccent) + ";--edge:" + cssShare(paint.Edge, look, false) + ";" +
         cssCorners(paint.Radius, paint.Cut, look) + ";--pad:" + format.I32(paint.Pad) +
         "px;--height:" + format.I32(paint.Height) + "px"
-    if paint.Deep != 0 { style += ";--deep:" + format.I32(paint.Deep) + "px" }
+    style + cssSides(paint)
+}
+
+fn cssSides(paint Paint) String {
+    if paint.Deep == 0 return ""
+    var style = ";--deep:" + format.I32(paint.Deep) + "px"
+    match paint.Upper {
+        Some(color): { style += ";--upper:" + cssColor(color) }
+        None: {}
+    }
+    match paint.Side {
+        Some(color): { style += ";--side:" + cssColor(color) }
+        None: {}
+    }
     style
 }
 
@@ -73,7 +86,7 @@ fn cssCard(paint Paint, look Look) String {
             cssShare(paint.Ink, look, onAccent) + ";"
     }
     colors + cssCorners(paint.Radius, paint.Cut, look) + ";--pad:" + format.I32(paint.Pad) +
-        "px;--gap:" + format.I32(paint.Gap) + "px"
+        "px;--gap:" + format.I32(paint.Gap) + "px" + cssSides(paint)
 }
 
 // Only what is not in the look, because the style sheet has the rest.

@@ -318,7 +318,23 @@ export function PagePlace(number, element, parent, after) {
     holder.insertBefore(child, next);
     if (child.dataset.now === 'true') pointTo(child);
     if (codes.has(child)) showCode(child);
+    if (child.classList.contains('ui-menu')) queueMicrotask(() => fitMenu(child));
     focused?.focus({ preventScroll: true });
+}
+
+// Keeps an open menu inside the window: to the side, and above its button when there is no room under it.
+function fitMenu(menu) {
+    if (menu.hidden || !menu.isConnected) return;
+    menu.style.translate = '';
+    const button = menu.parentElement.getBoundingClientRect(), { offsetWidth: wide, offsetHeight: tall } = menu;
+    const left = button.left + menu.offsetLeft, top = button.top + menu.offsetTop;
+    const x = Math.max(8, Math.min(document.documentElement.clientWidth - wide - 8, left));
+    let y = top;
+    if (button.top < innerHeight && button.bottom > 0 && top + tall > innerHeight - 8) {
+        const above = button.top - (top - button.bottom) - tall;
+        y = above >= 8 ? above : Math.max(8, innerHeight - tall - 8);
+    }
+    if (x !== left || y !== top) menu.style.translate = `${x - left}px ${y - top}px`;
 }
 
 // A long list has the focus itself, and says which of its rows the keyboard is on.
@@ -474,7 +490,9 @@ function setStyle(target, value) {
 
 export function PageRemoveAttribute(number, element, name) {
     if (name === 'style') return setStyle(views[number].elements.get(element), '');
-    views[number].elements.get(element).removeAttribute(name);
+    const target = views[number].elements.get(element);
+    target.removeAttribute(name);
+    if (name === 'hidden' && target.classList.contains('ui-menu')) queueMicrotask(() => fitMenu(target));
 }
 
 export function PageText(number, element, value) {
@@ -640,6 +658,75 @@ function listenHold(root, act, signal) {
     return release;
 }
 
+// Shows what a component explains when the pointer or the keyboard rests on it.
+function listenTip(root, signal) {
+    let about, timer, shown;
+    const hide = () => {
+        clearTimeout(timer);
+        shown?.remove();
+        about = shown = undefined;
+    };
+    const show = () => {
+        if (!about.isConnected) return hide();
+        shown = document.createElement('div');
+        shown.className = 'ui-tip';
+        shown.setAttribute('aria-hidden', 'true');
+        shown.textContent = about.dataset.tip;
+        root.append(shown);
+        const near = about.getBoundingClientRect(), own = shown.getBoundingClientRect();
+        const left = near.left + near.width / 2 - own.width / 2, under = near.bottom + 8;
+        shown.style.left = `${Math.max(8, Math.min(document.documentElement.clientWidth - own.width - 8, left))}px`;
+        shown.style.top = `${under + own.height > innerHeight ? near.top - own.height - 8 : under}px`;
+    };
+    const aim = next => {
+        if (next === about) return;
+        hide();
+        about = next;
+        if (about) timer = setTimeout(show, 500);
+    };
+    const find = event => event.target.closest?.('[data-tip]') ?? undefined;
+    root.addEventListener('pointerover', event => { if (event.pointerType !== 'touch') aim(find(event)); }, { signal });
+    root.addEventListener('pointerleave', hide, { signal });
+    root.addEventListener('pointerdown', () => { clearTimeout(timer); shown?.remove(); shown = undefined; }, { signal });
+    root.addEventListener('focusin', event => { if (event.target.matches(':focus-visible')) aim(find(event)); }, { signal });
+    root.addEventListener('focusout', hide, { signal });
+    window.addEventListener('scroll', hide, { signal, capture: true, passive: true });
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || !shown) return;
+        shown.remove();
+        shown = undefined;
+        event.stopImmediatePropagation();
+    }, { signal, capture: true });
+    return hide;
+}
+
+// Somebody pulls a number to the side, or presses it to write in it.
+function listenPull(root, act, signal) {
+    let pulled, from, steps;
+    const over = event => {
+        const field = event.target.closest?.('input[data-number]');
+        return field && field !== document.activeElement ? field : undefined;
+    };
+    root.addEventListener('mousedown', event => { if (event.button === 0 && over(event)) event.preventDefault(); }, { signal });
+    root.addEventListener('pointerdown', event => {
+        pulled = event.button === 0 ? over(event) : undefined;
+        from = event.clientX;
+        steps = 0;
+    }, { signal });
+    window.addEventListener('pointermove', event => {
+        if (!pulled) return;
+        const wanted = Math.round((event.clientX - from) / 4), more = wanted - steps;
+        if (!more) return;
+        steps = wanted;
+        act(pulled, String(more));
+    }, { signal });
+    window.addEventListener('pointerup', () => {
+        if (pulled && !steps) { pulled.focus(); pulled.select(); }
+        pulled = undefined;
+    }, { signal });
+    window.addEventListener('pointercancel', () => { pulled = undefined; }, { signal });
+}
+
 // Somebody drags a component that has data-drag to one that has data-drop: a pointer takes it when it
 // moves, and a finger when it rests on it first.
 function listenDrag(root, act, signal) {
@@ -765,6 +852,8 @@ export function PageListen(number, handler) {
         if (effect === 'fold') showFold(pressed, before);
     }, { signal });
     const drop = listenDrag(root, (target, value) => handler(numberOf(target), 'drop', value), signal);
+    const quiet = listenTip(root, signal);
+    listenPull(root, (field, steps) => handler(numberOf(field), 'step', steps), signal);
     const release = listenHold(root, button => handler(numberOf(button), 'press', ''), signal);
     root.addEventListener('pointermove', event => {
         const button = event.pointerType !== 'touch' && event.target.closest?.('button[data-effect="light"]');
@@ -800,12 +889,14 @@ export function PageListen(number, handler) {
         if (!root.querySelector('.ui-menu:not([hidden])') || event.target.closest?.('.ui-menu-box')) return;
         if (!root.contains(event.target.closest('button'))) handler(0, 'press', '');
     }, { signal });
+    window.addEventListener('resize', () => root.querySelectorAll('.ui-menu').forEach(fitMenu), { signal });
     window.matchMedia('(prefers-color-scheme: dark)')
         .addEventListener('change', event => handler(0, 'dark', String(event.matches)), { signal });
     calm.addEventListener('change', event => handler(0, 'calm', String(event.matches)), { signal });
     view.close = () => {
         stop.abort();
         release();
+        quiet();
         drop();
         for (const timer of view.timers.values()) clearTimeout(timer);
         if (view.frame !== undefined) cancelAnimationFrame(view.frame);

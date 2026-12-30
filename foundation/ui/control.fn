@@ -79,6 +79,7 @@ struct CardTokens {
     Cut Option<i32> = .None
     Pad i32 = 24
     Gap i32 = 16
+    Deep i32 = 0
 }
 
 struct Switch {
@@ -204,21 +205,25 @@ struct Card {
 
     // Opens the card. End closes it.
     fn Draw(self, &screen Screen) void {
+        screen.Holder(self.Name, self.Paint(screen.LookNow()))
+    }
+
+    // The values of this card in a look. A component that starts from a card can change them and
+    // draw with Holder.
+    fn Paint(self, look Look) Paint {
         const fill = match self.Tokens.Fill {
-            Accent: screen.LookNow().Accent
-            Plain: screen.LookNow().Surface
+            Accent: look.Accent
+            Plain: look.Surface
             Own(color): color
         }
         const ink = match self.Tokens.Fill {
-            Accent: screen.LookNow().OnAccent
-            Plain: screen.LookNow().Text
+            Accent: look.OnAccent
+            Plain: look.Text
             Own(_): Rgb(0xFFFFFF)
         }
-        const radius = self.Tokens.Radius else { screen.LookNow().Radius }
-        const cut = self.Tokens.Cut else { screen.LookNow().Cut * 2 }
-        var item = newNode(.Card)
-        item.name = "" + self.Name
-        item.paint = Paint {
+        const radius = self.Tokens.Radius else { look.Radius }
+        const cut = self.Tokens.Cut else { look.Cut * 2 }
+        Paint {
             Fill = fill
             Ink = ink
             Edge = fill
@@ -226,9 +231,9 @@ struct Card {
             Cut = cut
             Pad = self.Tokens.Pad
             Height = 0
+            Deep = self.Tokens.Deep
             Gap = self.Tokens.Gap
         }
-        discard screen.open($item)
     }
 }
 
@@ -270,6 +275,14 @@ methods Screen {
         item.effect = effectName(paint.Effect)
         const at = self.add($item)
         self.pressed(at)
+    }
+
+    // The part of every card. The name is for a screen reader, and can be empty. End closes it.
+    fn Holder(&self, name String, paint Paint) void {
+        var item = newNode(.Card)
+        item.name = "" + name
+        item.paint = paint
+        discard self.open($item)
     }
 
     // A label with a switch at its side. Returns true when somebody turned it.
@@ -381,9 +394,20 @@ methods Screen {
 
     // A button that opens a list of commands. Returns the one that somebody chose.
     fn Menu(&self, label String, commands [String], &open bool) Option<usize> {
-        discard self.open(newNode(.MenuBox))
         const button = Button { Label = "" + label Tokens = ButtonTokens { Fill = .Plain } }
-        if button.Draw(&self) { open = !open }
+        self.MenuUnder(label, button.Paint(self.LookNow()), commands, &open)
+    }
+
+    // The part of every menu, with the values of its button.
+    fn MenuUnder(
+        &self,
+        label String,
+        paint Paint,
+        commands [String],
+        &open bool
+    ) Option<usize> {
+        discard self.open(newNode(.MenuBox))
+        if self.Pressable(label, "", paint) { open = !open }
         const at = len(self.nodes) - 1
         var list = newNode(.Menu)
         list.name = "" + label

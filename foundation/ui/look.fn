@@ -20,7 +20,7 @@ struct Look {
     Radius i32 = 8
     // Cuts the upper right corner, in pixels. Zero rounds it like the others.
     Cut i32 = 18
-    // Leans switches and choices to the side.
+    // Leans switches, choices and the light on buttons to the side.
     Slant bool = true
 
     // The values as CSS variables, for the parts of a page that are not components.
@@ -71,6 +71,9 @@ struct Paint {
     Height i32
     // Gives the component a side of this many pixels, as a block has.
     Deep i32 = 0
+    // The colors of the upper side and of the right one. Without them they come from the fill.
+    Upper Option<Color> = .None
+    Side Option<Color> = .None
     // The room between the components in it.
     Gap i32 = 0
     Effect Effect = .None
@@ -123,6 +126,12 @@ fn noPaint() Paint {
 fn sameColor(left Color, right Color) bool {
     left.Red == right.Red && left.Green == right.Green && left.Blue == right.Blue &&
         left.Alpha == right.Alpha
+}
+
+fn sameSide(left Option<Color>, right Option<Color>) bool {
+    const one = left else { return right.IsNone() }
+    const two = right else { return false }
+    sameColor(one, two)
 }
 
 fn sameLook(left Look, right Look) bool {

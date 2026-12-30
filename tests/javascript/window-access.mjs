@@ -95,6 +95,20 @@ for (const [kind, read] of Object.entries(pages)) {
         for (let turn = 0; turn < 40 && await focused() !== 'Buy'; turn++) await press('Tab', 's');
         await press('Tab', 's');
         await wait(`${kind}: Shift and Tab leave`, focused, 'Before');
+        // An open menu stays in the window: moved to the side, and above its button when it is at the end.
+        if (kind === 'html') {
+            const more = `[...document.querySelectorAll('#app button')].find((one) => one.firstChild?.data === 'More')`;
+            await evaluate(`(() => {
+                const box = ${more}.parentElement;
+                box.style.cssText = 'position:fixed;right:0;bottom:0;z-index:9';
+                ${more}.click();
+            })()`);
+            const where = `(() => {
+                const menu = document.querySelector('.ui-menu:not([hidden])')?.getBoundingClientRect(), button = ${more}.getBoundingClientRect();
+                return menu ? [menu.left >= 8, menu.right <= innerWidth - 8, menu.top >= 8, menu.bottom < button.top].join() : '';
+            })()`;
+            await wait('html: a menu in the corner', () => evaluate(where), 'true,true,true,true');
+        }
         assert.deepEqual(errors, []);
     } catch (error) {
         await finish(1, String(error));

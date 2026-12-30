@@ -109,6 +109,8 @@ fn mixPaint(first Paint, second Paint, share i32) Paint {
         Pad = second.Pad
         Height = second.Height
         Deep = second.Deep
+        Upper = second.Upper
+        Side = second.Side
         Gap = second.Gap
         Effect = second.Effect
     }
@@ -140,6 +142,7 @@ methods Session<S> {
     fn SetMotion(&self, moves bool) void {
         self.hand.moves = moves
         self.screen.calm = !moves
+        if !moves { self.hand.lookPassed = flowTime() }
     }
 
     // The new drawing goes on from what every component looks like now.
@@ -167,7 +170,9 @@ methods Session<S> {
         }
         if !sameLook(self.screen.Look, self.screen.shownLook) {
             self.hand.lookBefore = self.look()
-            self.hand.lookPassed = if self.hand.moves { 0 } else { flowTime() }
+            // The first drawing has its own look at once.
+            const flows = self.hand.moves && self.drawings > 1
+            self.hand.lookPassed = if flows { 0 } else { flowTime() }
         }
     }
 

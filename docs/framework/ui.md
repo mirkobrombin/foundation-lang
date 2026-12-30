@@ -73,6 +73,35 @@ and `Cell` show something.
 The package matches each component with the one of the drawing before by its kind and its order.
 Give a name with `Key` to the components of a list that can change its order.
 
+### Numbers, colors and tips
+
+`Number` is a field for a number. Somebody writes it, goes up and down with the arrows, or presses it
+and pulls to the side. A number outside of `Low` and `High` stays in the field in red, and the program
+keeps the last good one:
+
+```foundation
+const height = ui.Number { Label = "Height" Low = 0.0 High = 4.0 Step = 0.1 Digits = 1 }
+if height.Draw(&screen, &state.height) { move(&state) }
+```
+
+`ColorField` shows a color, and opens sliders for its hue, its saturation and its brightness and a field
+for its code. The program keeps a `PickedColor`, made with `PickColor`, and reads its `Value`. `Words`
+changes the labels, for a program in another language.
+
+```foundation
+const color = ui.ColorField { Label = "Light" }
+if color.Draw(&screen, &state.color) { paint(state.color.Value) }
+```
+
+`Tip` explains the next component. The words show when the pointer or the keyboard rests on it for half
+a second, and a screen reader says them after its name. Do not put there what somebody needs to go on: a
+finger does not see it.
+
+```foundation
+screen.Tip("Puts another lamp in the room")
+if screen.Button("Add") { add(&state) }
+```
+
 ### Long lists, tables and trees
 
 `List`, `LongTable` and `Tree` can have a hundred thousand rows. They take the number of all the rows
@@ -175,6 +204,20 @@ change.
 struct BuyButton implements ui.Component {
     base ui.Button
     delegate base as ui.Component
+}
+```
+
+For another shape, it changes the `Paint` of a button and draws with `Pressable`, or that of a card and
+opens it with `Holder`. The button of a menu has its paint in `MenuUnder`. `Deep` gives both an upper
+side and a right side of this many pixels, as a block has. They are lighter and darker than the front,
+or have the colors in `Upper` and `Side`:
+
+```foundation
+fn Draw(self, &screen ui.Screen) bool {
+    var paint = self.base.Paint(screen.LookNow())
+    paint.Deep = 6
+    paint.Side = .Some(ui.Rgb(0xB34A08))
+    screen.Pressable(self.base.Label, "", paint)
 }
 ```
 
@@ -304,12 +347,13 @@ Everything can be done without a pointer, with the same keys in a window, on a c
 | Arrows, Home, End | go from one part to another in these. In tabs, a choice and bars they also choose it. |
 | Enter, space | use what has the keyboard. |
 | Arrows, Page Up, Page Down, Home, End | move a slider. |
+| Up, Down, Page Up, Page Down in a number | make it larger or smaller by one step. With Shift, and with the page keys, by ten. |
 | Down or Up on the button of a menu | opens it, at its first or last command. |
 | Arrows, Page Up, Page Down, Home, End in a list, a long table or a tree | go from row to row. The whole list is one stop. |
 | Left and Right in a tree | close and open a line, or go to the one that it is under. |
 | Alt+Up, Alt+Down | take what can be dragged to the place before or after. |
 | A letter in a menu | goes to the next command that starts with it. |
-| Escape | closes the menu or the dialog on top, and the keyboard goes back to where it was. |
+| Escape | hides a tip, or closes the menu or the dialog on top, and the keyboard goes back to where it was. |
 
 A dialog keeps the keyboard until it closes. A button with the effect `.Hold` acts after somebody has
 held Enter or the space bar for one second.
@@ -324,7 +368,7 @@ The name of a component is its label. Give `Field`, `Slider` and the others a la
 are for, because a hint disappears when somebody writes. A `Status` is read aloud when its text changes.
 
 `Session.Read` gives the same list for tests and for your own window. Each `Reading` has what the
-component is, its name and value, its place, and whether it is active, focused or on:
+component is, its name and value, the words of its tip, its place, and whether it is active, focused or on:
 
 ```foundation
 const frame = session.Arrange(720.0, 640.0, measure)
@@ -387,10 +431,10 @@ for shape in frame.Shapes { paint(shape) }
 ```
 
 `PointerDown`, `PointerExtend`, `PointerMove`, `PointerUp`, `PointerLeave`, `Scroll`, `Write` and
-`KeyDown` tell the session what somebody does. `PointerExtend` is a press with the key Shift. `KeyUp` says that a key goes up, which ends a hold. `Drag` is
-for a finger, which is never over a component without pressing it. After a new frame, `Follow` finds
-what is under the pointer and brings the caret in sight, and says whether the frame has to be made
-again.
+`KeyDown` tell the session what somebody does. `PointerExtend` is a press with the key Shift, and `KeyUp`
+says that a key goes up, which ends a hold. `Drag` is for a finger, which is never over a component
+without pressing it. After a new frame, `Follow` finds what is under the pointer and brings the caret in
+sight, and says whether the frame has to be made again.
 
 `Caret` gives the place of the caret, for an input method. `Compose` shows its draft, `Selected` gives
 the text to copy, `Cursor` what the pointer looks like, and `SetActive` says whether the window has the

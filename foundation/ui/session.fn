@@ -116,6 +116,11 @@ struct Session<S> {
             out.shapes.Push($above)
             late += 1
         }
+        const about = self.nodeOf(self.tipped()) else { missing() }
+        if about != missing() {
+            const words = "" + self.screen.shown[about].tip
+            paintTip(&out, words, areas[about], width, height, measure)
+        }
         const shapes = replace out.shapes with array.New<Shape>()
         const places = replace out.places with array.New<Place>()
         Frame {
@@ -209,6 +214,7 @@ struct Session<S> {
     fn update(&self, $what event) void {
         self.screen.timers.Clear()
         self.drawings += 1
+        self.screen.wroteIn = 0
         if what.kind == .Press { self.beginEffect(what.element) }
         if what.kind != .None {
             self.screen.event = what
@@ -355,7 +361,7 @@ methods Session<S> {
     // them. Returns false when the key is for the program.
     fn pageKey(&self, key String) bool {
         const chord = readKey(key)
-        if self.carryKey(chord) || self.longKey(chord) {
+        if self.numberKey(chord) || self.carryKey(chord) || self.longKey(chord) {
             browser.PageKeep(self.page)
             return true
         }
@@ -409,7 +415,7 @@ fn Redraw() void {
 fn eventOf(element i32, kind String, value String) event {
     const found eventKind = if kind == "press" {.Press } else { if kind == "input" {.Input } else {
         if kind == "key" {.Key } else { if kind == "timer" {.Timer } else {
-            if kind == "drop" {.Drop } else {.None }
+            if kind == "drop" {.Drop } else { if kind == "step" {.Step } else {.None } }
         } }
     } }
     event { kind = found element = element value = "" + value }

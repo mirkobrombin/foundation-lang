@@ -1,0 +1,215 @@
+package foundation.ui
+
+import std.format
+import std.text
+
+// A field for a number. Somebody writes it, goes up and down with the arrows, or presses it and
+// pulls to the side.
+struct Number {
+    Label String
+    Low f64 = -1000000.0
+    High f64 = 1000000.0
+    // How much one step adds. Shift and an arrow, or a page key, go ten steps.
+    Step f64 = 1.0
+    // How many digits come after the point.
+    Digits i32 = 0
+    Tokens ControlTokens = ControlTokens {}
+
+    // Returns true when somebody changed the number.
+    fn Draw(self, &screen Screen, &value f64) bool {
+        var item = newNode(.Field)
+        item.name = "" + self.Label
+        item.number = true
+        item.paint = controlPaint(self.Tokens, screen.LookNow())
+        const at = screen.add($item)
+        const was = screen.nodes[at].was
+        const before = value + 0.0
+        var shown = numberText(before, self.Digits)
+        var wrong = false
+        // What somebody writes stays as it is for as long as the program does not change the number.
+        if was != missing() && screen.shown[was].told == shown {
+            wrong = screen.shown[was].wrong
+            shown = "" + screen.shown[was].value
+        }
+        // The second drawing after they wrote it does not know the first one.
+        const element = screen.nodes[at].element
+        if screen.wroteIn == element {
+            wrong = screen.wroteWrong
+            shown = "" + screen.wrote
+        }
+        if screen.typed(at) {
+            shown = "" + screen.event.value
+            const wanted = readNumber(shown) else { self.High + 1.0 }
+            wrong = wanted < self.Low || wanted > self.High
+            if !wrong { value = wanted }
+        }
+        if screen.stepped(at) {
+            const steps f64 = f64.From(parseNumber(screen.event.value, 0))
+            const wanted = roundTo(before + steps * self.Step, self.Digits)
+            value = if wanted < self.Low { self.Low } else {
+                if wanted > self.High { self.High } else { wanted }
+            }
+            shown = numberText(value, self.Digits)
+            wrong = false
+        }
+        if screen.typed(at) || screen.stepped(at) {
+            screen.wroteIn = element
+            screen.wrote = "" + shown
+            screen.wroteWrong = wrong
+        }
+        screen.nodes[at].value = shown
+        screen.nodes[at].wrong = wrong
+        screen.nodes[at].told = numberText(value, self.Digits)
+        value != before
+    }
+}
+
+methods Screen {
+    // A whole number between two others that somebody can write. Returns true when it changed.
+    fn Number(&self, label String, &value f64, low f64, high f64) bool {
+        const item = Number { Label = "" + label Low = low High = high }
+        item.Draw(&self, &value)
+    }
+
+    fn stepped(self, at usize) bool {
+        self.event.kind == .Step && self.nodes[at].was != missing() &&
+            self.nodes[at].element == self.event.element
+    }
+}
+
+// How far the pointer goes for one step.
+fn pullsFor() f32 {
+    4.0
+}
+
+methods Session<S> {
+    fn isNumber(self, element i32) bool {
+        const node = self.nodeOf(element) else { return false }
+        self.screen.shown[node].number
+    }
+
+    fn stepBy(&self, element i32, steps i32) void {
+        self.update(event { kind = .Step element = element value = format.I32(steps) })
+    }
+
+    // The keys that make the number with the focus larger or smaller.
+    fn numberKey(&self, chord chord) bool {
+        if chord.control || chord.alt || chord.meta || !self.isNumber(self.hand.focus) return false
+        var steps i32 = 0
+        if chord.name == "ArrowUp" { steps = if chord.shift { 10 } else { 1 } }
+        if chord.name == "ArrowDown" { steps = if chord.shift { -10 } else { -1 } }
+        if chord.name == "PageUp" { steps = 10 }
+        if chord.name == "PageDown" { steps = -10 }
+        if steps == 0 return false
+        const element = self.hand.focus
+        self.stepBy(element, steps)
+        true
+    }
+
+    // The pointer goes down on a number that nobody writes in.
+    fn startPull(&self, element i32) bool {
+        if self.hand.pen.field == element || !self.isNumber(element) return false
+        self.hand.pulls = element
+        self.hand.pulled = 0
+        self.hand.pressed = element
+        self.settle(false)
+        true
+    }
+
+    fn pullNumber(&self, x f32) bool {
+        const way = x - self.hand.startX
+        const steps = nearest(apart(way, 0.0) / pullsFor(), 100000)
+        const wanted = if way < 0.0 { 0 - steps } else { steps }
+        const more = wanted - self.hand.pulled
+        if more == 0 return false
+        self.hand.pulled = wanted
+        const element = self.hand.pulls
+        self.stepBy(element, more)
+        true
+    }
+
+    // The pointer goes up. When it did not pull, somebody wants to write.
+    fn endPull(&self) void {
+        const element = replace self.hand.pulls with 0
+        if self.hand.pulled != 0 return
+        self.focus(element, false)
+        self.hand.pen.anchor = 0
+    }
+}
+
+// A number with some digits after the point.
+fn numberText(value f64, digits i32) String {
+    const below = value < 0.0
+    var scaled = if below { 0.0 - value } else { value }
+    if scaled > 1000000000000.0 { scaled = 1000000000000.0 }
+    var index i32 = 0
+    while index < digits {
+        scaled = scaled * 10.0
+        index += 1
+    }
+    var rest f64 = scaled + 0.5
+    var unit f64 = 1.0
+    var places i32 = 1
+    while unit * 10.0 <= rest {
+        unit = unit * 10.0
+        places += 1
+    }
+    while places <= digits {
+        unit = unit * 10.0
+        places += 1
+    }
+    var words = ""
+    var something = false
+    while places > 0 {
+        var digit i32 = 0
+        while rest >= unit {
+            rest -= unit
+            digit += 1
+        }
+        if digit != 0 { something = true }
+        words += format.I32(digit)
+        places -= 1
+        if places == digits && digits > 0 { words += "." }
+        unit = unit / 10.0
+    }
+    // A number that rounds to zero has no sign.
+    if below && something { return "-" + words }
+    words
+}
+
+// Reads a number as "-1.5", also with a comma.
+fn readNumber(words String) Option<f64> {
+    const size = text.ByteLen(words)
+    var at u64 = 0
+    var below = false
+    if size != 0 && byteOf(words, 0) == 45 {
+        below = true
+        at = 1
+    }
+    var value f64 = 0.0
+    var share f64 = 1.0
+    var point = false
+    var digits i32 = 0
+    while at < size {
+        const letter = byteOf(words, at)
+        if letter == 46 || letter == 44 {
+            if point return .None
+            point = true
+        } else {
+            if letter < 48 || letter > 57 || digits == 15 return .None
+            const digit = i32.From(letter - 48) else { return .None }
+            value = value * 10.0 + f64.From(digit)
+            digits += 1
+            if point { share = share * 10.0 }
+        }
+        at += 1
+    }
+    if digits == 0 return .None
+    const found = value / share
+    .Some(0.0 - found if below else found)
+}
+
+fn roundTo(value f64, digits i32) f64 {
+    const found = readNumber(numberText(value, digits)) else { return value }
+    found
+}

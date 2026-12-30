@@ -96,6 +96,15 @@ fn sideOf(item node) f32 {
     }
 }
 
+// The room that the sides of a block take above it and on its right.
+fn sidesOf(item node) f32 {
+    match item.role {
+        Button: pixels(item.paint.Deep)
+        Card: pixels(item.paint.Deep)
+        _: 0.0
+    }
+}
+
 fn leastHeight(item node) f32 {
     const wanted = pixels(item.paint.Height)
     match item.role {
@@ -177,8 +186,9 @@ fn naturalWidth(
         Menu: larger(192.0, most + sides)
         _: larger(letters, most) + sides
     }
-    areas[at].natural = natural
-    natural
+    const whole = natural + sidesOf(nodes[at])
+    areas[at].natural = whole
+    whole
 }
 
 // The width under which a component would lose something.
@@ -199,12 +209,12 @@ fn leastWidth(nodes [node], at usize, measure fn(String, TextStyle) f32) f32 {
     }
     match nodes[at].role {
         Switch: 62.4
-        Button: larger(44.0, word + sides)
+        Button: larger(44.0, word + sides) + sidesOf(nodes[at])
         Check: word + 38.4
         TableRow: sum
         Choice: sum
         Row: sizeIf(nodes[at].on, sum, most)
-        _: larger(word, most) + sides
+        _: larger(word, most) + sides + sidesOf(nodes[at])
     }
 }
 
@@ -218,7 +228,8 @@ fn move(nodes [node], &areas array.Array<area>, at usize, dx f32, dy f32) void {
     }
 }
 
-// Puts a component and all that is in it at a place, in a width. Returns its height.
+// Puts a component and all that is in it at a place, in a width. Returns its height. The sides of a
+// block are in both, and not in its area.
 fn place(
     nodes [node],
     &areas array.Array<area>,
@@ -228,9 +239,10 @@ fn place(
     width f32,
     measure fn(String, TextStyle) f32
 ) f32 {
+    const deep = sidesOf(nodes[at])
     areas[at].x = x
-    areas[at].y = y
-    areas[at].width = width
+    areas[at].y = y + deep
+    areas[at].width = width - deep
     const height = match nodes[at].role {
         Row: placeRow(nodes, &areas, at, measure)
         Item: placeLine(nodes, &areas, at, 41.6, measure)
@@ -251,7 +263,7 @@ fn place(
         _: placeColumn(nodes, &areas, at, measure)
     }
     areas[at].height = height
-    height
+    height + deep
 }
 
 // One component under the other, or a text with its lines.
@@ -374,7 +386,7 @@ fn center(nodes [node], &areas array.Array<area>, from usize, to usize, y f32, t
     var child = from
     while child != to && child != missing() {
         if !floats(nodes[child]) {
-            const wanted = y + (tall - areas[child].height) / 2.0
+            const wanted = y + (tall - areas[child].height + sidesOf(nodes[child])) / 2.0
             const now = areas[child].y
             move(nodes, &areas, child, 0.0, wanted - now)
         }
@@ -513,7 +525,7 @@ fn placeShared(
     }
     child = nodes[at].first
     while child != missing() {
-        areas[child].height = tall
+        areas[child].height = tall - sidesOf(nodes[child])
         child = nodes[child].next
     }
     tall
@@ -583,7 +595,9 @@ fn placeGrid(
 fn stretch(nodes [node], &areas array.Array<area>, from usize, to usize, tall f32) void {
     var child = from
     while child != to && child != missing() {
-        if nodes[child].role != .Bars && nodes[child].role != .Curve { areas[child].height = tall }
+        if nodes[child].role != .Bars && nodes[child].role != .Curve {
+            areas[child].height = tall - sidesOf(nodes[child])
+        }
         child = nodes[child].next
     }
 }
@@ -688,7 +702,8 @@ fn placeTools(
     }
 }
 
-// Puts a menu under its button, and a dialog over the whole window.
+// Puts a menu under its button, or above it when there is no room, and a dialog over the whole
+// window.
 fn placeOver(
     nodes [node],
     &areas array.Array<area>,
@@ -699,11 +714,17 @@ fn placeOver(
     var at usize = 0
     while at < len(nodes) {
         if !nodes[at].hidden && nodes[at].role == .Menu {
-            const parent = nodes[at].parent
-            const x = areas[parent].x
-            const y = areas[parent].y + areas[parent].height + 6.4
-            const wanted = naturalWidth(nodes, &areas, at, measure)
-            discard place(nodes, &areas, at, x, y, wanted, measure)
+            const button = areas[nodes[at].parent]
+            const wanted = smaller(width - 16.0, naturalWidth(nodes, &areas, at, measure))
+            const x = larger(8.0, smaller(width - wanted - 8.0, button.x))
+            const y = button.y + button.height + 6.4
+            const tall = place(nodes, &areas, at, x, y, wanted, measure)
+            const seen = button.y < height && button.y + button.height > 0.0
+            if seen && y + tall > height - 8.0 {
+                const above = button.y - 6.4 - tall
+                const fits = larger(8.0, height - tall - 8.0)
+                move(nodes, &areas, at, 0.0, (above if above >= 8.0 else fits) - y)
+            }
         }
         if nodes[at].role == .Dialog { placeDialog(nodes, &areas, at, width, height, measure) }
         at += 1

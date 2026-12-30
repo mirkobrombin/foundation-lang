@@ -1,0 +1,38 @@
+package ui.number.example
+
+import foundation.ui
+import std.format
+
+// A lamp with numbers and a color that somebody sets, in a card that looks like a block.
+struct app {
+    high f64
+    color ui.PickedColor
+    lamps i32
+}
+
+fn newApp() app {
+    app { high = 1.5 color = ui.PickColor(ui.Rgb(0xF47A20)) lamps = 0 }
+}
+
+fn draw(&app app, &screen ui.Screen) void {
+    const room = ui.Card { Tokens = ui.CardTokens { Cut = .Some(0) } }
+    room.Draw(&screen)
+    screen.Note("A lamp for the room")
+    const card = ui.Card { Name = "Lamp" }
+    var paint = card.Paint(screen.LookNow())
+    paint.Deep = 10
+    paint.Upper = .Some(ui.Rgb(0xE6D8E0))
+    paint.Side = .Some(ui.Rgb(0xB9A3B0))
+    screen.Holder("Lamp", paint)
+    screen.Title("Lamp")
+    screen.Text("Height")
+    const high = ui.Number { Label = "Height" Low = 0.0 High = 4.0 Step = 0.1 Digits = 1 }
+    discard high.Draw(&screen, &app.high)
+    const color = ui.ColorField { Label = "Color" }
+    discard color.Draw(&screen, &app.color)
+    screen.Tip("Puts another lamp with this color in the room")
+    if screen.Button("Add") { app.lamps += 1 }
+    screen.Status("Lamps: " + format.I32(app.lamps))
+    screen.End()
+    screen.End()
+}

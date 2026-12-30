@@ -1,0 +1,48 @@
+package ui.number.example
+
+import foundation.ui
+import foundation.ui.window
+import std.format
+
+@target(freestanding)
+extern c fn Page() void as foundation_page {
+    window.Page<app>(newApp(), draw)
+}
+
+// Shows the program in a window. With two files it writes a picture with the parts of the color to
+// the first one, and one with a tip to the second one.
+@target(hosted)
+fn main(args [String]) i32 {
+    if len(args) < 2 {
+        match window.Run<app>("Lamp", 460, 640, newApp(), draw) {
+            Ok(last): { print("lamps " + format.I32(last.State.lamps)) }
+            Err(error): {
+                print(error.Words)
+                return 1
+            }
+        }
+        return 0
+    }
+    var session = ui.NewSession<app>(newApp(), false, draw)
+    session.SetMotion(false)
+    discard session.Press("Color #F47A20")
+    discard session.Type("Hue", "200")
+    if !save(session, args[0]) return 77
+    discard session.Press("Color #20AEF5")
+    const frame = session.Arrange(460.0, 640.0, window.Measure)
+    for one in session.Read(frame) {
+        if one.Name == "Add" { discard session.PointerMove(frame, one.X + 30.0, one.Y + 10.0) }
+    }
+    discard session.Advance(1000)
+    if !save(session, args[1]) return 77
+    0
+}
+
+@target(hosted)
+fn save(session ui.Session<app>, path String) bool {
+    window.Picture<app>(session, 460, 640, 1, path) else error {
+        print(error.Words)
+        return false
+    }
+    true
+}

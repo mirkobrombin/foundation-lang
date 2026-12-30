@@ -1,0 +1,85 @@
+package foundation.ui
+
+import std.text
+
+// How long somebody rests on a component before its tip shows.
+fn tipTime() i32 {
+    500
+}
+
+methods Session<S> {
+    // The component whose tip somebody could want to read: the one under the pointer, or the one
+    // that the keyboard has come to.
+    fn tipTarget(self) i32 {
+        if self.hand.near && self.hasTip(self.hand.over) return self.hand.over
+        if self.hand.ring && !self.hand.away && self.hasTip(self.hand.focus) {
+            return self.hand.focus
+        }
+        0
+    }
+
+    fn hasTip(self, element i32) bool {
+        if element == 0 return false
+        const node = self.nodeOf(element) else { return false }
+        self.screen.shown[node].tip != ""
+    }
+
+    // Begins to wait when it is another component now.
+    fn aimTip(&self) void {
+        const about = self.tipTarget()
+        if about == self.hand.tipOver return
+        self.hand.tipOver = about
+        self.hand.tipFor = 0
+    }
+
+    // Takes the tip away until somebody rests on another component.
+    fn hideTip(&self) bool {
+        const shows = self.hand.tipOver != 0 && self.hand.tipFor == tipTime()
+        self.hand.tipFor = tipTime() + 1
+        shows
+    }
+
+    fn passTip(&self, milliseconds i32) bool {
+        self.aimTip()
+        if self.hand.tipOver == 0 || self.hand.tipFor >= tipTime() return false
+        const passed = self.hand.tipFor + milliseconds
+        self.hand.tipFor = if passed < tipTime() { passed } else { tipTime() }
+        self.hand.tipFor == tipTime()
+    }
+
+    // The component whose tip shows now, or 0.
+    fn tipped(self) i32 {
+        const about = self.tipTarget()
+        if about != self.hand.tipOver || self.hand.tipFor != tipTime() return 0
+        about
+    }
+}
+
+// Draws a tip under its component, or over it when there is no room.
+fn paintTip(
+    &out painter,
+    words String,
+    near area,
+    width f32,
+    height f32,
+    measure fn(String, TextStyle) f32
+) void {
+    if words == "" return
+    const style = TextStyle { Size = 14.4 }
+    const line f32 = 20.0
+    const most = smaller(280.0, width - 16.0)
+    var where = area { x = 0.0 y = 0.0 width = most - 22.0 height = line natural = line }
+    const sheet = newSheet(words, style, line, where, false, measure)
+    if len(sheet.lines) == 1 {
+        where.width = smaller(where.width, measure(text.Copy(words), style) + 1.0)
+    }
+    const wide = where.width + 22.0
+    const tall = line * countOf(len(sheet.lines)) + 14.0
+    const middle = near.x + near.width / 2.0 - wide / 2.0
+    const left = larger(8.0, smaller(width - wide - 8.0, middle))
+    const under = near.y + near.height + 8.0
+    const top = if under + tall > height { near.y - tall - 8.0 } else { under }
+    const box = area { x = left y = top width = wide height = tall natural = tall }
+    out.box(plainBox(box, out.look.Text))
+    out.words(words, style, line, inner(box, 11.0, 11.0), out.look.Surface, 0, 0.0, measure)
+}

@@ -43,7 +43,7 @@ typedef struct window {
     /* Whether a field receives the text, and where its caret is. */
     bool writes, lines;
     SDL_Rect caret;
-    SDL_Cursor* cursors[3];
+    SDL_Cursor* cursors[4];
     int32_t cursor;
     reader* reader;
 } window;
@@ -535,6 +535,11 @@ void foundation_window_read_one(uint64_t handle, int32_t element, int32_t parent
                value->length);
 }
 
+/* What explains the component of the last call. */
+void foundation_window_read_help(uint64_t handle, const fdn_string* help) {
+    reader_help(window_from(handle)->reader, help->data, help->length);
+}
+
 /* Where a character, a word or a line of the field that somebody writes in ends: 0, 1 or 2. */
 void foundation_window_read_break(uint64_t handle, int32_t unit, uint64_t end) {
     reader_break(window_from(handle)->reader, (enum reads_unit)unit, (size_t)end);
@@ -544,12 +549,12 @@ void foundation_window_read_end(uint64_t handle, int32_t field, uint64_t caret, 
     reader_end(window_from(handle)->reader, field, (size_t)caret, (size_t)anchor);
 }
 
-/* The arrow is 0, the hand 1 and the line of a text 2. */
+/* The arrow is 0, the hand 1, the line of a text 2 and two arrows to the sides 3. */
 void foundation_window_cursor(uint64_t handle, int32_t cursor) {
     static const SDL_SystemCursor names[] = {SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER,
-                                             SDL_SYSTEM_CURSOR_TEXT};
+                                             SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_EW_RESIZE};
     window* self = window_from(handle);
-    if (cursor == self->cursor || cursor < 0 || cursor > 2)
+    if (cursor == self->cursor || cursor < 0 || cursor > 3)
         return;
     self->cursor = cursor;
     if (self->cursors[cursor] == NULL)

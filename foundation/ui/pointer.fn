@@ -71,6 +71,12 @@ struct hand {
     // The part of the program that the tools would choose now, and how far they are scrolled.
     aimed i32
     slipped f32
+    // The number that the pointer pulls to the side, or 0, and how many steps it has gone.
+    pulls i32
+    pulled i32
+    // The component whose tip somebody waits for, or 0, and for how long they have.
+    tipOver i32
+    tipFor i32
 }
 
 fn newHand() hand {
@@ -114,14 +120,20 @@ fn newHand() hand {
         effects = array.New<running>()
         aimed = 0
         slipped = 0.0
+        pulls = 0
+        pulled = 0
+        tipOver = 0
+        tipFor = 0
     }
 }
 
-// What the pointer looks like: an arrow, a hand on what can be pressed, or the line of a text.
+// What the pointer looks like: an arrow, a hand on what can be pressed, the line of a text, or two
+// arrows to the sides on a number that somebody can pull.
 enum Cursor {
     Arrow
     Hand
     Text
+    Sides
 }
 
 // How long a button with the hold effect has to be pressed.
@@ -144,6 +156,8 @@ methods Session<S> {
     fn down(&self, frame Frame, x f32, y f32, extend bool) void {
         self.hand.pressed = 0
         self.hand.pressedFor = 0
+        self.hand.pulls = 0
+        discard self.hideTip()
         self.hand.x = x
         self.hand.y = y
         self.hand.held = ""
@@ -171,6 +185,7 @@ methods Session<S> {
             return
         }
         const element = frame.Places[at].Element
+        if self.startPull(element) return
         self.focus(element, false)
         if frame.Places[at].grips {
             self.hand.grip = element
@@ -230,6 +245,7 @@ methods Session<S> {
 
     // Whether what is pressed follows the pointer: a slider, or a field that chooses its text.
     fn pulled(self) bool {
+        if self.hand.pulls != 0 return true
         const node = self.nodeOf(self.hand.pressed) else { return false }
         self.screen.shown[node].role == .Slider || self.hand.pressed == self.hand.pen.field
     }
@@ -246,6 +262,7 @@ methods Session<S> {
         if self.hand.grip != 0 return self.gripTo(frame, y, false)
         if self.hand.carried != 0 return self.carryTo(frame, x, y)
         if self.hand.pressed == 0 return false
+        if self.hand.pulls != 0 return self.pullNumber(x)
         if self.hand.pressed == self.hand.pen.field return self.penDrag(frame, x, y)
         self.slide(frame, x)
     }
@@ -255,6 +272,7 @@ methods Session<S> {
         self.hand.near = false
         if self.hand.over == 0 return false
         self.hand.over = 0
+        self.aimTip()
         self.settle(false)
         true
     }
@@ -272,6 +290,8 @@ methods Session<S> {
     fn Cursor(self) Cursor {
         const node = self.nodeOf(self.hand.over) else { return .Arrow }
         if rolls(self.screen.shown[node].role) return .Arrow
+        const pulls = self.screen.shown[node].number && self.hand.pen.field != self.hand.over
+        if pulls return .Sides
         .Text if writable(self.screen.shown[node].role) else .Hand
     }
 
@@ -297,6 +317,7 @@ methods Session<S> {
         const over = under if self.hand.near else 0
         if over == self.hand.over return false
         self.hand.over = over
+        self.aimTip()
         self.settle(false)
         true
     }
@@ -307,6 +328,10 @@ methods Session<S> {
         const held = replace self.hand.grip with 0
         self.settle(false)
         if held != 0 return true
+        if self.hand.pulls != 0 {
+            self.endPull()
+            return true
+        }
         if self.hand.carried != 0 {
             discard self.carryTo(frame, x, y)
             self.letGo(true)
@@ -348,6 +373,7 @@ methods Session<S> {
     fn Advance(&self, milliseconds i32) bool {
         var happened = self.move(milliseconds)
         if self.passSlides(milliseconds) { happened = true }
+        if self.passTip(milliseconds) { happened = true }
         if self.passEffects(milliseconds) { happened = true }
         if self.screen.passSprings(milliseconds) {
             self.update(noEvent())
@@ -409,6 +435,10 @@ methods Session<S> {
         var least i32 = -1
         if self.blinks() {
             least = blinkTime() - self.hand.pen.still % blinkTime()
+        }
+        if self.hand.tipOver != 0 && self.hand.tipFor < tipTime() {
+            const left = tipTime() - self.hand.tipFor
+            if least < 0 || left < least { least = left }
         }
         for item in self.hand.clocks {
             const left = item.left if item.left > 0 else 0

@@ -96,6 +96,7 @@ methods painter {
             grips = false
             low = item.low
             high = item.high
+            holds = 0
         })
     }
 
@@ -174,6 +175,7 @@ fn paintAll(
                 grips = false
                 low = 0
                 high = 0
+                holds = 0
             })
             out.box(plainBox(areas[at], faded(out.look.Surface, 92)))
             paintChildren(&out, nodes, areas, at, ink, 0, measure)
@@ -208,6 +210,7 @@ fn paintTools(
         grips = false
         low = 0
         high = nearest(areas[at].natural, 100000)
+        holds = 0
     })
     out.box(plainBox(areas[at], look.Surface))
     paintChildren(&out, nodes, areas, at, look.Text, 0, measure)
@@ -263,6 +266,7 @@ fn paintMenu(
         grips = false
         low = 0
         high = 0
+        holds = nodes[at].element
     })
     out.box(shaped(areas[at], look.Text, look.Radius, look.Cut))
     paintChildren(&out, nodes, areas, at, look.Surface, 0, measure)
@@ -507,6 +511,11 @@ fn paintUnder(&out painter, where area) void {
 }
 
 fn paintCard(&out painter, paint Paint, where area) void {
+    if paint.Deep > 0 {
+        paintSides(&out, paint, where)
+        out.box(plainBox(where, paint.Fill))
+        return
+    }
     var box = shaped(where, paint.Fill, paint.Radius, paint.Cut)
     if paint.Cut > 0 { box.Fold = mixColor(paint.Fill, out.look.Accent, 55) }
     out.box(box)
@@ -540,7 +549,7 @@ fn paintButton(
         face.height = where.height - 3.0
         var box = shaped(face, paint.Fill, paint.Radius, paint.Cut)
         if paint.Cut > 0 { box.Fold = mixColor(paint.Fill, paint.Ink, 26) }
-        box.Sheen = faded(paint.Ink, 9)
+        if out.look.Slant { box.Sheen = faded(paint.Ink, 9) }
         box.SheenAt = 0.12 * (box.Width * box.SheenX + box.Height * box.SheenY)
         out.effect(&box, item)
         out.wave(&box, item, paint)
@@ -563,8 +572,10 @@ fn paintButton(
     out.burst(item, where)
 }
 
-// The upper side and the right side of a button that looks like a block.
+// The upper side and the right side of what looks like a block.
 fn paintSides(&out painter, paint Paint, where area) void {
+    const upper = paint.Upper else { mixColor(paint.Fill, Rgb(0xFFFFFF), 45) }
+    const side = paint.Side else { mixColor(paint.Fill, Rgb(0x000000), 45) }
     const deep = pixels(paint.Deep)
     const right = where.x + where.width
     const bottom = where.y + where.height
@@ -577,7 +588,7 @@ fn paintSides(&out painter, paint Paint, where area) void {
         Y3 = where.y - deep
         X4 = right
         Y4 = where.y
-        Color = mixColor(paint.Fill, Rgb(0xFFFFFF), 45)
+        Color = upper
     }))
     out.shapes.Push(Shape.Quad(Quad {
         X1 = right
@@ -588,7 +599,7 @@ fn paintSides(&out painter, paint Paint, where area) void {
         Y3 = bottom - deep
         X4 = right
         Y4 = bottom
-        Color = mixColor(paint.Fill, Rgb(0x000000), 45)
+        Color = side
     }))
 }
 

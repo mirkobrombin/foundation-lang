@@ -5,7 +5,7 @@ const kinds = {
     down: 2, move: 3, up: 4, wheel: 5, key: 7, changed: 8, theme: 9, leave: 10, drag: 11, extend: 12,
     active: 14, away: 15, write: 16, mark: 17, keyUp: 18, press: 19, focus: 20, value: 21,
 };
-const atlas = 1024, stride = 76, cursors = ['default', 'pointer', 'text'];
+const atlas = 1024, stride = 76, cursors = ['default', 'pointer', 'text', 'ew-resize'];
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 
 function program(gl) {
@@ -301,8 +301,9 @@ function mirror(canvas, tell) {
         return made;
     };
     const fill = (made, one) => {
-        const { kind, name, value, on, wrong, low, high, now, at, of } = one;
+        const { kind, name, value, help, on, wrong, low, high, now, at, of } = one;
         const writes = kind === line || kind === area, listed = kind === item || kind === option || kind === branch;
+        set(made, 'aria-description', help || null);
         const holds = !listed && kind !== cell && (kind === slider || writes || made.localName === 'div' || made.localName === 'section');
         if (holds) set(made, 'aria-label', name || null);
         else if (listed) {
@@ -352,7 +353,7 @@ function mirror(canvas, tell) {
         has: (element) => over.contains(element),
         // Makes the elements equal to the components of the program.
         follow(page, box) {
-            const count = page.readingCount(), view = new DataView(page.memory.buffer, page.readings(), count * 68);
+            const count = page.readingCount(), view = new DataView(page.memory.buffer, page.readings(), count * 76);
             const wordsAt = (at) => decoder.decode(new Uint8Array(page.memory.buffer, page.spoken() + view.getUint32(at, true), view.getUint32(at + 4, true)));
             if (!over.isConnected) canvas.after(over);
             over.style.left = `${canvas.offsetLeft}px`;
@@ -362,7 +363,7 @@ function mirror(canvas, tell) {
             const seen = new Set(), last = new Map(), places = new Map([[0, [0, 0]]]), field = page.field();
             let focused;
             quiet = true;
-            for (let at = 0; at < count * 68; at += 68) {
+            for (let at = 0; at < count * 76; at += 76) {
                 const [element, parent, kind, flags] = [0, 4, 8, 12].map((part) => view.getInt32(at + part, true));
                 const [x, y, width, height] = [16, 20, 24, 28].map((part) => view.getFloat32(at + part, true));
                 const [low, high, now, spot, of] = [32, 36, 40, 44, 48].map((part) => view.getInt32(at + part, true));
@@ -379,7 +380,7 @@ function mirror(canvas, tell) {
                 }
                 seen.add(element);
                 places.set(element, [x, y]);
-                const one = { kind, name: wordsAt(at + 52), value: wordsAt(at + 60), on: (flags & 4) !== 0, wrong: (flags & 8) !== 0, low, high, now, at: spot, of };
+                const one = { kind, name: wordsAt(at + 52), value: wordsAt(at + 60), help: wordsAt(at + 68), on: (flags & 4) !== 0, wrong: (flags & 8) !== 0, low, high, now, at: spot, of };
                 fill(made, one);
                 const [left, top] = places.get(parent) ?? [0, 0];
                 made.style.left = `${x - left}px`;
@@ -390,6 +391,7 @@ function mirror(canvas, tell) {
                 made.hidden = element === field;
                 if (element === field) {
                     set(box, 'aria-label', one.name || null);
+                    set(box, 'aria-description', one.help || null);
                     set(box, 'aria-invalid', one.wrong);
                     set(box, 'aria-multiline', kind === area);
                 }

@@ -368,7 +368,7 @@ typedef struct page_reading {
     uint32_t flags;
     float x, y, width, height;
     int32_t low, high, now, at, of;
-    uint32_t name, name_size, value, value_size;
+    uint32_t name, name_size, value, value_size, help, help_size;
 } page_reading;
 
 static struct {
@@ -577,6 +577,15 @@ void foundation_window_read_one(uint64_t handle, int32_t element, int32_t parent
         .value = speak(value),
         .value_size = (uint32_t)value->length,
     };
+}
+
+void foundation_window_read_help(uint64_t handle, const fdn_string* help) {
+    (void)handle;
+    if (page.reading_count == 0)
+        return;
+    page_reading* last = &page.readings[page.reading_count - 1];
+    last->help = speak(help);
+    last->help_size = (uint32_t)help->length;
 }
 
 /* The field of the page finds its words and its lines by itself. */

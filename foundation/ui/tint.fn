@@ -1,0 +1,169 @@
+package foundation.ui
+
+import std.format
+import std.text
+
+// A color as its place in the rainbow from 0 to 359, how strong it is and how bright it is, both
+// from 0 to 100.
+struct Tint {
+    Hue i32
+    Strength i32
+    Light i32
+
+    fn Color(self) Color {
+        const most = self.Light * 255
+        const least = most * (100 - self.Strength) / 100
+        const turn = (self.Hue % 360 + 360) % 360
+        const way = (most - least) * (turn % 60) / 60
+        const up = least + way
+        const down = most - way
+        const sixth = turn / 60
+        if sixth == 0 return mixed(most, up, least)
+        if sixth == 1 return mixed(down, most, least)
+        if sixth == 2 return mixed(least, most, up)
+        if sixth == 3 return mixed(least, down, most)
+        if sixth == 4 return mixed(up, least, most)
+        mixed(most, least, down)
+    }
+}
+
+fn mixed(red i32, green i32, blue i32) Color {
+    Color {
+        Red = part((red + 50) / 100)
+        Green = part((green + 50) / 100)
+        Blue = part((blue + 50) / 100)
+        Alpha = 255
+    }
+}
+
+// The tint of a color. A grey has no place in the rainbow, so it takes the one in other.
+fn TintOf(color Color, other i32) Tint {
+    const red = i32.From(color.Red)
+    const green = i32.From(color.Green)
+    const blue = i32.From(color.Blue)
+    var most = if red > green { red } else { green }
+    if blue > most { most = blue }
+    var least = if red < green { red } else { green }
+    if blue < least { least = blue }
+    const room = most - least
+    const light = (most * 100 + 127) / 255
+    if room == 0 { return Tint { Hue = other Strength = 0 Light = light } }
+    var turn = 240 + turned(red - green, room)
+    if most == green { turn = 120 + turned(blue - red, room) }
+    if most == red { turn = (360 + turned(green - blue, room)) % 360 }
+    Tint { Hue = turn Strength = (room * 100 + most / 2) / most Light = light }
+}
+
+fn turned(way i32, room i32) i32 {
+    const whole = way * 60
+    const half = room / 2
+    if whole < 0 { (whole - half) / room } else { (whole + half) / room }
+}
+
+// A color that somebody chooses. The program keeps it between two drawings.
+struct PickedColor {
+    Value Color
+    // Whether its sliders are in sight.
+    Open bool = false
+    // The color that the tint and the text belong to.
+    last Color
+    tint Tint
+    words String = ""
+}
+
+fn PickColor(value Color) PickedColor {
+    PickedColor { Value = value last = value words = ColorText(value) tint = TintOf(value, 0) }
+}
+
+// The labels of the parts of a ColorField.
+struct ColorWords {
+    Hue String = "Hue"
+    Strength String = "Saturation"
+    Light String = "Brightness"
+    Code String = "Code"
+}
+
+// A label with a button in the color at its side, which opens three sliders and a field for the
+// code of the color.
+struct ColorField {
+    Label String
+    Words ColorWords = ColorWords {}
+    // Gives the button the sides of a block, this many pixels wide.
+    Deep i32 = 0
+    Tokens ControlTokens = ControlTokens {}
+
+    // Returns true when somebody changed the color.
+    fn Draw(self, &screen Screen, &picked PickedColor) bool {
+        const before = picked.Value
+        if !sameColor(picked.last, before) {
+            // The program has set another one.
+            picked.tint = TintOf(before, picked.tint.Hue)
+            picked.words = ColorText(before)
+        }
+        screen.Column()
+        screen.Line()
+        screen.Text(self.Label)
+        const code = ColorText(before)
+        var paint = swatchPaint(self.Tokens, screen.LookNow(), before)
+        paint.Deep = self.Deep
+        if screen.Pressable(code, self.Label + " " + code, paint) {
+            picked.Open = !picked.Open
+            picked.words = "" + code
+        }
+        screen.End()
+        if picked.Open {
+            var moved = false
+            var hue = picked.tint.Hue
+            var strength = picked.tint.Strength
+            var light = picked.tint.Light
+            if self.slide(self.Words.Hue, 359, &screen, &hue) { moved = true }
+            if self.slide(self.Words.Strength, 100, &screen, &strength) { moved = true }
+            if self.slide(self.Words.Light, 100, &screen, &light) { moved = true }
+            if moved {
+                picked.tint = Tint { Hue = hue Strength = strength Light = light }
+                picked.Value = picked.tint.Color()
+                picked.words = ColorText(picked.Value)
+            }
+            const known = ReadColor(picked.words)
+            screen.Text(self.Words.Code)
+            const field = Field {
+                Label = self.Words.Code + ""
+                Wrong = known.IsNone()
+                Tokens = self.Tokens
+            }
+            if field.Draw(&screen, &picked.words) {
+                match ReadColor(picked.words) {
+                    Some(color): {
+                        picked.Value = color
+                        picked.tint = TintOf(color, picked.tint.Hue)
+                    }
+                    None: {}
+                }
+            }
+        }
+        screen.End()
+        const now = picked.Value
+        picked.last = now
+        !sameColor(now, before)
+    }
+
+    fn slide(self, label String, high i32, &screen Screen, &value i32) bool {
+        screen.Text(label)
+        const slider = Slider { Label = "" + label High = high Tokens = self.Tokens }
+        slider.Draw(&screen, &value)
+    }
+}
+
+// Writes on a color in black or in white, whichever is easier to read.
+fn swatchPaint(tokens ControlTokens, look Look, color Color) Paint {
+    const light = i32.From(color.Red) * 299 + i32.From(color.Green) * 587 +
+        i32.From(color.Blue) * 114
+    var paint = controlPaint(tokens, look)
+    paint.Fill = color
+    paint.Ink = if light > 140000 { Rgb(0x000000) } else { Rgb(0xFFFFFF) }
+    paint.Edge = look.Line
+    paint.Cut = 0
+    paint.Pad = 16
+    paint.Height = 36
+    paint
+}

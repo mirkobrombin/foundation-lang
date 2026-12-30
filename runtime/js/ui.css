@@ -40,14 +40,16 @@
 .ui-view .ui-button { font: 680 1rem/1.1 system-ui, sans-serif; }
 .ui-view .ui-button::before, .ui-view .ui-button::after { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: var(--corners); clip-path: var(--shape); }
 .ui-view .ui-button::before { background: var(--edge); }
-.ui-view .ui-button::after { inset: 1.5px; background: linear-gradient(45deg, var(--flap) 50%, transparent 50.5%) top right / var(--cut) var(--cut) no-repeat, linear-gradient(118deg, transparent 0 62%, color-mix(in srgb, var(--ink) 9%, transparent) 62.2%) 0 0 / 100% 100% no-repeat, var(--fill); }
-.ui-view .ui-button[data-effect="light"]::after { background: linear-gradient(45deg, var(--flap) 50%, transparent 50.5%) top right / var(--cut) var(--cut) no-repeat, radial-gradient(9rem circle at var(--x, -10rem) var(--y, -10rem), color-mix(in srgb, #fff 34%, transparent), transparent) no-repeat, linear-gradient(118deg, transparent 0 62%, color-mix(in srgb, var(--ink) 9%, transparent) 62.2%) 0 0 / 100% 100% no-repeat, var(--fill); }
+.ui-view .ui-button::after { inset: 1.5px; background: linear-gradient(45deg, var(--flap) 50%, transparent 50.5%) top right / var(--cut) var(--cut) no-repeat, linear-gradient(118deg, transparent 0 calc(102% - 40% * var(--slant)), color-mix(in srgb, var(--ink) 9%, transparent) calc(102.2% - 40% * var(--slant))) 0 0 / 100% 100% no-repeat, var(--fill); }
+.ui-view .ui-button[data-effect="light"]::after { background: linear-gradient(45deg, var(--flap) 50%, transparent 50.5%) top right / var(--cut) var(--cut) no-repeat, radial-gradient(9rem circle at var(--x, -10rem) var(--y, -10rem), color-mix(in srgb, #fff 34%, transparent), transparent) no-repeat, linear-gradient(118deg, transparent 0 calc(102% - 40% * var(--slant)), color-mix(in srgb, var(--ink) 9%, transparent) calc(102.2% - 40% * var(--slant))) 0 0 / 100% 100% no-repeat, var(--fill); }
 .ui-view .ui-button[data-effect="light"]:not(:hover)::after { --x: -10rem; }
 .ui-view .ui-button:hover { translate: 0 -2px; }
 .ui-view .ui-button:active { translate: 0 2px; }
 .ui-view .ui-button[data-effect="hold"] { touch-action: manipulation; }
 .ui-view .ui-button[data-effect="hold"]::after { background: linear-gradient(105deg, #e53950 50%, transparent 50.2%) 100% 0 / 210% 100% no-repeat, var(--fill); transition: background-position .25s; }
 .ui-view .ui-button.holding::after { background-position: 0 0; transition: background-position 1s linear; }
+
+.ui-tip { position: fixed; z-index: 40; width: max-content; max-width: 17.5rem; padding: 7px 11px; color: var(--surface); background: var(--text); font-size: .9rem; line-height: 20px; pointer-events: none; }
 
 /* The tools next to a program. */
 .ui-tools { position: fixed; z-index: 30; inset: 0 0 0 auto; width: 380px; align-content: start; gap: .9rem; padding: 1.25rem; overflow: auto; background: var(--surface); }
@@ -63,11 +65,14 @@ body:has(.ui-tools) { margin-inline-end: 380px; }
 .ui-view .ui-button[data-folds] { color: transparent; }
 .ui-was { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink); font-style: normal; }
 
-/* A button with a side, as a block has. */
+/* What has a side, as a block. */
+/* The sides of a block are outside of its box, so it leaves room for them. */
+.ui-view :is(.ui-button, .ui-card)[style*="--deep"] { margin: var(--deep) var(--deep) 0 0; }
 .ui-view .ui-button[style*="--deep"] { background: var(--fill); }
-.ui-view .ui-button[style*="--deep"]::before, .ui-view .ui-button[style*="--deep"]::after { z-index: auto; inset: auto; clip-path: none; border-radius: 0; }
-.ui-view .ui-button[style*="--deep"]::before { left: 0; right: 0; bottom: 100%; height: var(--deep); background: color-mix(in srgb, var(--fill), #fff 45%); transform: skewX(-45deg); transform-origin: bottom; }
-.ui-view .ui-button[style*="--deep"]::after { top: 0; bottom: 0; left: 100%; width: var(--deep); background: color-mix(in srgb, var(--fill), #000 45%); transform: skewY(-45deg); transform-origin: left; }
+.ui-card[style*="--deep"] { background: var(--surface); }
+.ui-view :is(.ui-button, .ui-card)[style*="--deep"]::before, .ui-view :is(.ui-button, .ui-card)[style*="--deep"]::after { content: ""; position: absolute; z-index: auto; inset: auto; clip-path: none; border-radius: 0; }
+.ui-view :is(.ui-button, .ui-card)[style*="--deep"]::before { left: 0; right: 0; bottom: 100%; height: var(--deep); background: var(--upper, color-mix(in srgb, var(--fill, var(--surface)), #fff 45%)); transform: skewX(-45deg); transform-origin: bottom; }
+.ui-view :is(.ui-button, .ui-card)[style*="--deep"]::after { top: 0; bottom: 0; left: 100%; width: var(--deep); background: var(--side, color-mix(in srgb, var(--fill, var(--surface)), #000 45%)); transform: skewY(-45deg); transform-origin: left; }
 .ui-view .ui-button[style*="--deep"]:hover { translate: 4px -4px; }
 .ui-view .ui-button[style*="--deep"]:active { translate: -3px 3px; }
 
@@ -89,6 +94,8 @@ body:has(.ui-tools) { margin-inline-end: 380px; }
 
 .ui-field { width: 100%; min-height: var(--height, 3rem); margin: 0; padding: 0 .9rem; color: var(--text); background: color-mix(in srgb, var(--surface), var(--line) 28%); border: 0; border-bottom: 3px solid var(--text); border-radius: var(--round) var(--round) 0 0; font: 500 1.05rem system-ui, sans-serif; }
 .ui-writing { display: block; min-height: 0; padding: .7rem .9rem; line-height: 1.4; resize: vertical; }
+.ui-field[data-number] { font-variant-numeric: tabular-nums; touch-action: pan-y; }
+.ui-field[data-number]:not(:focus) { cursor: ew-resize; }
 .ui-field::placeholder { color: color-mix(in srgb, var(--text) 68%, var(--surface)); opacity: 1; }
 .ui-field[aria-invalid="true"] { border-color: #c62828; }
 
@@ -104,7 +111,7 @@ body:has(.ui-tools) { margin-inline-end: 380px; }
 .ui-panel { display: grid; gap: .6rem; }
 
 .ui-menu-box { position: relative; width: max-content; }
-.ui-menu { position: absolute; z-index: 5; top: calc(100% + .4rem); left: 0; display: grid; width: max-content; min-width: 12rem; padding: .3rem; background: var(--text); clip-path: var(--shape); border-radius: var(--corners); }
+.ui-menu { position: absolute; z-index: 5; top: calc(100% + .4rem); left: 0; display: grid; width: max-content; min-width: 12rem; max-width: calc(100vw - 16px); padding: .3rem; background: var(--text); clip-path: var(--shape); border-radius: var(--corners); }
 .ui-view .ui-command { min-height: 2.75rem; padding: 0 1rem; color: var(--surface); background: none; border: 0; font-weight: 600; text-align: left; }
 .ui-view .ui-command:is(:hover, :focus-visible) { color: var(--on-accent); background: var(--accent); }
 

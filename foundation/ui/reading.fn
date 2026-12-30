@@ -52,6 +52,8 @@ struct Reading {
     Name String
     // The text of a field, and the text beside an item.
     Value String
+    // What Tip explains about it.
+    Help String
     X f32
     Y f32
     Width f32
@@ -153,7 +155,8 @@ methods Session<S> {
             number += 1
         }
         while place < len(frame.Places) {
-            const element = usize.From(frame.Places[place].Element) else { 0 }
+            const whose = frame.Places[place].Element + frame.Places[place].holds
+            const element = usize.From(whose) else { 0 }
             // The bar at the side of a list has its number too.
             if element != 0 && !frame.Places[place].grips { byElement[element] = place }
             place += 1
@@ -239,7 +242,7 @@ methods Session<S> {
     }
 
     // Whether another component has this text as its name: the line of a list has its own, and a
-    // switch that of the label beside it.
+    // switch, a slider or a field that of the label before it.
     fn saidAlready(self, at usize) bool {
         const role = self.screen.shown[at].role
         const parent = self.screen.shown[at].parent
@@ -247,7 +250,7 @@ methods Session<S> {
         const holder = self.screen.shown[parent].role
         if holder == .Item || holder == .LongItem return true
         const next = self.screen.shown[at].next
-        next != missing() && self.screen.shown[next].role == .Switch &&
+        next != missing() && usable(self.screen.shown[next].role) &&
             self.screen.shown[next].name == self.screen.shown[at].text
     }
 
@@ -328,6 +331,7 @@ methods Session<S> {
             Reads = reads
             Name = name
             Value = value
+            Help = "" + self.screen.shown[at].tip
             X = 0.0
             Y = 0.0
             Width = 0.0

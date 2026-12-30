@@ -54,6 +54,7 @@ extern c fn readOneNative(
     at i32,
     of i32
 ) void as foundation_window_read_one
+extern c fn readHelpNative(handle u64, help String) void as foundation_window_read_help
 extern c fn readBreakNative(handle u64, unit i32, end u64) void as foundation_window_read_break
 extern c fn readEndNative(
     handle u64,
@@ -309,6 +310,7 @@ fn read<S>(handle u64, session ui.Session<S>, frame ui.Frame) void {
             one.At,
             one.Of
         )
+        if one.Help != "" { readHelpNative(handle, one.Help) }
     }
     for end in session.CharacterEnds() { readBreakNative(handle, 0, end) }
     for end in session.WordEnds() { readBreakNative(handle, 1, end) }
@@ -359,6 +361,7 @@ fn tell<S>(handle u64, session ui.Session<S>, frame ui.Frame) void {
     match session.Cursor() {
         Arrow: {}
         Hand: { cursor = 1 }
+        Sides: { cursor = 3 }
         Text: { cursor = 2 }
     }
     cursorNative(handle, cursor)

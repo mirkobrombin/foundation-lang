@@ -1,0 +1,213 @@
+package main
+
+import foundation.ui
+import std.format
+import std.text
+
+struct lamp {
+    high f64
+    turn f64
+    color ui.PickedColor
+    presses i32
+}
+
+fn draw(&state lamp, &screen ui.Screen) void {
+    screen.Column()
+    const height = ui.Number { Label = "Height" Low = -2.0 High = 9.5 Step = 0.25 Digits = 2 }
+    discard height.Draw(&screen, &state.high)
+    discard screen.Number("Turn", &state.turn, -180.0, 180.0)
+    const color = ui.ColorField { Label = "Light" }
+    discard color.Draw(&screen, &state.color)
+    screen.Tip("Puts the lamp in the room")
+    if screen.Button("Add") { state.presses += 1 }
+    screen.Button("Leave")
+    screen.End()
+}
+
+fn wide(words String, style ui.TextStyle) f32 {
+    const letters = i32.From(text.ByteLen(words)) else { 0 }
+    var whole f32 = 0.0
+    var at i32 = 0
+    while at < letters {
+        whole += style.Size * 0.5
+        at += 1
+    }
+    whole
+}
+
+fn frameOf(session ui.Session<lamp>) ui.Frame {
+    session.Arrange(400.0, 700.0, wide)
+}
+
+fn shows(session ui.Session<lamp>, name String) String {
+    const value = session.Value(name) else { return "nothing" }
+    value
+}
+
+fn tell(what String, session ui.Session<lamp>) void {
+    print(what + ": " + format.Fixed(session.State.high, 2) + " as " + shows(session, "Height") +
+        ", " + format.Fixed(session.State.turn, 0) + " as " + shows(session, "Turn"))
+}
+
+// The place of the component with this name.
+fn placeOf(session ui.Session<lamp>, name String) ui.Area {
+    var found = ui.Area { X = 0.0 Y = 0.0 Width = 0.0 Height = 0.0 }
+    for one in session.Read(frameOf(session)) {
+        if one.Name == name {
+            found = ui.Area { X = one.X Y = one.Y Width = one.Width Height = one.Height }
+        }
+    }
+    found
+}
+
+// Whether the last words that a frame draws are those of the tip.
+fn tipIn(frame ui.Frame) bool {
+    var last = ""
+    for shape in frame.Shapes {
+        match shape {
+            Words(line): { last = "" + line.Text }
+            _: {}
+        }
+    }
+    last == "Puts the lamp in the room"
+}
+
+// A block with a button that is one too, and one beside it that is not.
+fn drawBlocks(&open bool, &screen ui.Screen) void {
+    screen.Look.Surface = ui.Rgb(0x102030)
+    screen.Look.Cut = 0
+    const card = ui.Card {}
+    var paint = card.Paint(screen.LookNow())
+    paint.Deep = 10
+    paint.Upper = .Some(ui.Rgb(0x405060))
+    paint.Side = .Some(ui.Rgb(0x010203))
+    screen.Holder("Block", paint)
+    const button = ui.Button { Label = "Face" }
+    var face = button.Paint(screen.LookNow())
+    face.Deep = 6
+    screen.Pressable("Face", "", face)
+    discard screen.MenuUnder("More", face, ["One", "Two"], &open)
+    screen.End()
+}
+
+fn round(value f32) String {
+    format.Fixed(f64.From(value), 0)
+}
+
+fn showBlocks() void {
+    const session = ui.NewSession<bool>(false, false, drawBlocks)
+    const frame = session.Arrange(400.0, 300.0, wide)
+    for one in session.Read(frame) {
+        if one.Name != "" {
+            print(one.Name + " " + round(one.X) + " " + round(one.Y) + " " + round(one.Width) +
+                " " + round(one.Height))
+        }
+    }
+    for shape in frame.Shapes {
+        match shape {
+            Box(box): { print("box " + ui.ColorText(box.Color) + " to " + round(box.X + box.Width)) }
+            Quad(quad): { print("side " + ui.ColorText(quad.Color) + " to " + round(quad.X3)) }
+            _: {}
+        }
+    }
+}
+
+fn drawEdge(&open bool, &screen ui.Screen) void {
+    screen.Column()
+    for name in ["First", "Second", "Third", "Fourth"] { screen.Button(name) }
+    screen.Row()
+    screen.Title("A name that is long")
+    discard screen.Menu("More", ["One", "Two", "Three"], &open)
+    screen.End()
+    screen.End()
+}
+
+// An open menu stays in the window: moved to the left, and above its button when it is at the end.
+fn showEdge(height f32) void {
+    const session = ui.NewSession<bool>(true, false, drawEdge)
+    for one in session.Read(session.Arrange(400.0, height, wide)) {
+        if one.Name == "More" || one.Name == "One" || one.Name == "Three" {
+            const inside = one.X >= 8.0 && one.X + one.Width <= 392.0 && one.Y >= 0.0 &&
+                one.Y + one.Height <= height
+            print(one.Name + " " + round(one.X) + " " + round(one.Y) + " " +
+                ("inside" if inside else "outside"))
+        }
+    }
+}
+
+fn main() i32 {
+    showBlocks()
+    showEdge(600.0)
+    showEdge(280.0)
+    const start = lamp {
+        high = 1.5
+        turn = 0.0
+        color = ui.PickColor(ui.Rgb(0xF47A20))
+        presses = 0
+    }
+    var session = ui.NewSession<lamp>($start, false, draw)
+    session.SetMotion(false)
+    tell("start", session)
+    discard session.Type("Height", "2.")
+    tell("half a number", session)
+    discard session.Type("Height", "2.7")
+    tell("written", session)
+    discard session.Type("Height", "27")
+    tell("too large", session)
+    discard session.Type("Height", "-1,25")
+    tell("with a comma", session)
+    session.State.high = 3.0
+    session.Refresh()
+    tell("from the program", session)
+    discard session.Focus("Height")
+    discard session.KeyDown(frameOf(session), "ArrowUp")
+    tell("a step up", session)
+    discard session.KeyDown(frameOf(session), "Shift+ArrowDown")
+    tell("ten steps down", session)
+    discard session.KeyDown(frameOf(session), "PageDown")
+    tell("as far as it goes", session)
+
+    // The pointer goes 41 pixels to the left.
+    const frame = frameOf(session)
+    const turn = placeOf(session, "Turn")
+    const y = turn.Y + 10.0
+    session.PointerDown(frame, 200.0, y)
+    discard session.PointerMove(frame, 180.0, y)
+    discard session.PointerMove(frame, 159.0, y)
+    discard session.PointerUp(frame, 159.0, y)
+    tell("pulled", session)
+    const writes = session.Focused() else { "nothing" }
+    print("the keyboard after a pull: " + writes)
+    session.PointerDown(frame, 200.0, y)
+    discard session.PointerUp(frame, 200.0, y)
+    discard session.Write("45")
+    tell("pressed and written", session)
+
+    discard session.Press("Light #F47A20")
+    print("open: " + shows(session, "Hue") + " " + shows(session, "Saturation") + " " +
+        shows(session, "Brightness") + " " + shows(session, "Code"))
+    discard session.Type("Hue", "200")
+    print("hue: " + ui.ColorText(session.State.color.Value))
+    discard session.Type("Brightness", "0")
+    discard session.Type("Brightness", "100")
+    print("dark and back: " + ui.ColorText(session.State.color.Value))
+    discard session.Type("Code", "#0B66")
+    print("half a code: " + ui.ColorText(session.State.color.Value))
+    discard session.Type("Code", "#0B66C3")
+    print("code: " + shows(session, "Hue") + " " + ui.ColorText(session.State.color.Value))
+    discard session.Press("Light #0B66C3")
+
+    var there = frameOf(session)
+    const add = placeOf(session, "Add")
+    discard session.PointerMove(there, add.X + 5.0, add.Y + 5.0)
+    print("waits " + format.I32(session.Pause()) + ", tip " + format.Bool(tipIn(there)))
+    discard session.Advance(500)
+    there = frameOf(session)
+    print("waits " + format.I32(session.Pause()) + ", tip " + format.Bool(tipIn(there)))
+    print("Escape " + format.Bool(session.KeyDown(there, "Escape")) + ", tip " +
+        format.Bool(tipIn(frameOf(session))))
+    for reading in session.Read(there) {
+        if reading.Help != "" { print(reading.Name + ": " + reading.Help) }
+    }
+    0
+}
