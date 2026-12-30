@@ -22,6 +22,11 @@ fn flowOpenTotals(
     while i < round.totals() {
         const total = round.total(i)
         i += 1
+        const adds = flowSums(total.fold) && (total.value != 0 || total.mask != flowAlways())
+        const widens = round.width < flowSumWidth(&round, total) || total.noted && round.signed
+        if adds && widens && group.zero.register == 0 {
+            group.zero = irValue { register = flowNoLanes(&b, row) }
+        }
         var part u64 = 0
         while part < group.parts {
             part += 1
@@ -113,6 +118,10 @@ fn flowAddTotal(&b irBuilder, &round flowRound, &group flowGroup, index u64) voi
     const total = round.total(index)
     if total.value == 0 && total.mask == flowAlways() return
     const wanted = flowSumWidth(&round, total)
+    var needed = flowNeeded(&round)
+    var against = flowAgainst(&round, row, &needed)
+    // PAND or PANDN
+    const keep u64 = if against.at(total.mask) == 0 { 0xdb } else { 0xdf }
     var ones = irValue {}
     if total.value == 0 && round.width < 8 { ones = irFillGroup(&b, row, 1, round.width) }
     var part u64 = 0
@@ -129,13 +138,12 @@ fn flowAddTotal(&b irBuilder, &round flowRound, &group flowGroup, index u64) voi
         var lanes = if total.value == 0 { ones } else { group.value(total.value, part) }
         if total.mask != flowAlways() {
             const mask = group.value(total.mask, part)
-            lanes = irGroup(&b, row, 0xdb, lanes, mask)
+            lanes = irGroup(&b, row, keep, mask, lanes)
         }
         if total.noted {
             var size = lanes
             if round.signed {
-                const zero = irNoLanes(&b, row)
-                const signs = irMoreLanes(&b, row, zero, lanes)
+                const signs = irMoreLanes(&b, row, group.zero, lanes)
                 size = irGroup(&b, row, 0xef, lanes, signs)
             }
             const known = irValue { register = group.bits.at(index) }
@@ -145,7 +153,7 @@ fn flowAddTotal(&b irBuilder, &round flowRound, &group flowGroup, index u64) voi
         var width = round.width
         const signed = round.signed && total.value != 0
         while width < wanted {
-            lanes = flowWiden(&b, row, lanes, width, signed)
+            lanes = flowWiden(&b, row, group.zero, lanes, width, signed)
             width = if width == 1 && !signed { 8 } else { width * 2 }
         }
         const more = irGroup(&b, row, flowOpcode(.Add, wanted), sums, lanes)
@@ -155,8 +163,14 @@ fn flowAddTotal(&b irBuilder, &round flowRound, &group flowGroup, index u64) voi
 }
 
 /// The sums of neighbouring lanes in lanes of twice the width, or of eight bytes at once.
-fn flowWiden(&b irBuilder, row irRow, lanes irValue, width u64, signed bool) irValue {
-    const zero = irNoLanes(&b, row)
+fn flowWiden(
+    &b irBuilder,
+    row irRow,
+    zero irValue,
+    lanes irValue,
+    width u64,
+    signed bool
+) irValue {
     // PSADBW
     if width == 1 && !signed return irGroup(&b, row, 0xf6, lanes, zero)
     var upper = zero

@@ -53,6 +53,25 @@ fn smallest(values [f64]) f64 {
     least
 }
 
+fn copy(&out [u32], values [u32]) void {
+    for i in 0..len(values) { out[i] = values[i] }
+}
+
+fn fill(&bytes [u8], byte u8) void {
+    var i usize = 0
+    while i < len(bytes) {
+        bytes[i] = byte
+        i += 1
+    }
+}
+
+// The total starts so close to its end that the groups cannot know whether it has room.
+fn descend(start i64, steps [i64]) i64 {
+    var rest = start
+    for i in 0..len(steps) { rest -= steps[i] }
+    rest
+}
+
 fn lower(&bytes [u8]) void {
     for i in 0..len(bytes) {
         if bytes[i] >= 65 && bytes[i] <= 90 { bytes[i] += 32 }
@@ -69,6 +88,11 @@ fn word(value u64) u32 {
     kept
 }
 
+fn natural(value i64) u64 {
+    const kept = u64.From(value) else { panic("negative") }
+    kept
+}
+
 fn main() i32 {
     var bytes = array.New<u8>()
     var left = array.New<u32>()
@@ -76,6 +100,8 @@ fn main() i32 {
     var out = array.New<u32>()
     var values = array.New<f64>()
     var scaled = array.New<f64>()
+    var steps = array.New<i64>()
+    var plain = array.New<u8>()
     var state u64 = 7
     var random u64 = 1
     for size in 0..71 {
@@ -87,6 +113,12 @@ fn main() i32 {
         for value in out { state = mix(state, u64.From(value)) }
         scale(&scaled, values, 0.25)
         state = mix(state, math.Bits(smallest(scaled)))
+        copy(&out, right)
+        for value in out { state = mix(state, u64.From(value)) }
+        fill(&plain, short(random >> 20))
+        for byte in plain { state = mix(state, u64.From(byte)) }
+        const rest = descend(9223372036854775000, steps)
+        state = mix(state, natural(rest))
         lower(&bytes)
         for byte in bytes { state = mix(state, u64.From(byte)) }
         random = mix(random, 11)
@@ -97,6 +129,8 @@ fn main() i32 {
         out.Push(0)
         values.Push(f64.From(word(random >> 40)) - 8388608.0)
         scaled.Push(0.0)
+        steps.Push(if size % 2 == 0 { 4611686018427387000 } else { -4611686018427387000 })
+        plain.Push(1)
     }
     print(state)
     0

@@ -27,6 +27,29 @@ fn flowPays(&round flowRound, row irRow) bool {
     grouped * 5 <= single * row.lanes * 4
 }
 
+/// What one register of a group costs in each round of its loop.
+fn flowRowCost(&round flowRound, row irRow) u64 {
+    var needed = flowNeeded(&round)
+    var cost u64 = 0
+    var i u64 = 1
+    while i <= round.len() {
+        if needed.at(i) != 0 { cost += flowGroupCost(row, round.step(i)) }
+        i += 1
+    }
+    i = 0
+    while i < round.totals() {
+        const total = round.total(i)
+        cost += flowTotalCost(&round, row, total)
+        i += 1
+    }
+    i = 0
+    while i < round.sequences.len() {
+        i += 1
+        if round.stored(i) != 0 { cost += 1 }
+    }
+    cost
+}
+
 fn flowSingleCost(step flowStep) u64 {
     match step.work {
         Outside: 0

@@ -14,12 +14,16 @@ struct flowGroup {
     rest u64
     // The places of the first element of each sequence in the group.
     first own arena<irMemory> = newArena<irMemory>()
+    // How often the group has run already before the counter moves on.
+    turn u64 = 0
     // Every step has a value for each part.
     values irValues = irValues {}
     // For each total and each part the register of its sums, or none.
     sums wordTable = newWordTable()
     // For each total all bits of its elements, or none.
     bits wordTable = newWordTable()
+    // Zeros for the totals that need them.
+    zero irValue = irValue {}
 
     fn value(&self, step u64, part u64) irValue { self.values.at((step - 1) * self.parts + part) }
 }
@@ -84,7 +88,8 @@ fn flowRunGroups(
     const narrow = flowRowOf(&round, 16)
     const widePays = flowPays(&round, wide)
     const narrowPays = flowPays(&round, narrow)
-    if !widePays && !narrowPays return true
+    const moved = flowMoved(&round)
+    if !widePays && !narrowPays && moved == 0 return true
     grouped = true
     const rest = b.reserve(b.weight, false)
     irKeepBlock(&b, rest)
@@ -95,7 +100,7 @@ fn flowRunGroups(
         index = flowHeld(&b, round.counter)
         rest = rest
     }
-    if !narrowPays { group.rounds = wide.lanes }
+    if !narrowPays && moved == 0 { group.rounds = wide.lanes }
     var limit = irValue {}
     match round.limit {
         Some(id): {
@@ -138,6 +143,13 @@ fn flowRunGroups(
         discard words.add(word)
         i += 1
     }
+    if moved != 0 {
+        const value = words.at(round.stored(moved) - 1)
+        flowMove(&b, &round, &group, &places, value, limit, moved)
+        b.jump(rest)
+        b.begin(rest)
+        return true
+    }
     if widePays {
         const next = b.reserve(b.weight, false)
         irKeepBlock(&b, next)
@@ -170,6 +182,64 @@ fn flowRunGroups(
     } else { b.jump(rest) }
     b.begin(rest)
     true
+}
+
+/// The only sequence that the rounds write, if they do nothing else than copy the elements of
+/// another one or write the same byte everywhere.
+fn flowMoved(&round flowRound) u64 {
+    if round.leaves != 0 || round.totals() != 0 return 0
+    var moved u64 = 0
+    var i u64 = 0
+    while i < round.sequences.len() {
+        i += 1
+        if round.stored(i) == 0 continue
+        if moved != 0 return 0
+        moved = i
+    }
+    if moved == 0 return 0
+    const step = round.step(round.stored(moved))
+    const moves = match step.work {
+        Element: step.a != moved
+        Outside: round.width == 1
+        Number: round.width == 1
+        _: false
+    }
+    if moves { moved } else { 0 }
+}
+
+/// Let the C library do all rounds that are left.
+fn flowMove(
+    &b irBuilder,
+    &round flowRound,
+    &group flowGroup,
+    &places irValues,
+    value irValue,
+    limit irValue,
+    moved u64
+) void {
+    const index = group.index
+    flowNeed(&b, &group, flowAtLeast(limit, index))
+    const left = flowCompute(&b, .Subtract, limit, index)
+    const size = flowCompute(&b, .Multiply, left, irValue { literal = round.width })
+    const step = round.step(round.stored(moved))
+    const target = irElement(&b, irBehind(places.at(moved - 1)), index, round.width)
+    var name = "memset"
+    var second = value
+    match step.work {
+        Element: {
+            name = "memcpy"
+            const source = irElement(&b, irBehind(places.at(step.a - 1)), index, round.width)
+            second = irAddress(&b, source)
+        }
+        Number: { second = irValue { literal = flowBits(step.a, 1) } }
+        _: {}
+    }
+    var words = irValues {}
+    discard words.add(irAddress(&b, target))
+    discard words.add(second)
+    discard words.add(size)
+    discard irRuntimeCall(&b, name, &words, false)
+    b.move(index.register, limit)
 }
 
 /// Write a loop over groups of rounds with registers of one size, and go on elsewhere. Registers
@@ -222,6 +292,59 @@ fn flowLoop(
         i += 1
     }
     flowOpenTotals(&b, &function, &round, &group)
+    const end = b.reserve(weight, false)
+    irKeepBlock(&b, end)
+    const turns = flowTurns(&round, &group)
+    if turns > 1 {
+        // Most rounds run in a loop with several groups in each of its own rounds.
+        const some = b.reserve(weight, false)
+        irKeepBlock(&b, some)
+        group.rest = some
+        const many = irValue { literal = group.rounds * turns }
+        flowNeed(&b, &group, flowAtLeast(limit, many))
+        const most = flowCompute(&b, .Subtract, limit, many)
+        const more = irComparison { condition = 0x86 wide = true left = index right = most }
+        flowNeed(&b, &group, more)
+        flowRepeat(&b, &function, &round, &group, &places, &steady, more, turns, some)
+        b.begin(some)
+        group.rest = end
+        flowNeed(&b, &group, enter)
+    }
+    flowRepeat(&b, &function, &round, &group, &places, &steady, enter, 1, end)
+    b.begin(end)
+    // Totals that may have become too large send the rounds back to the loop as it was.
+    group.rest = done
+    flowCloseTotals(&b, &function, &round, &group)
+    b.jump(done)
+    if !frees return
+    b.begin(done)
+    b.emit(irInstruction { operation = .Narrow })
+    b.jump(next)
+}
+
+/// How many groups a round of the loop runs, by what they cost. More than one only pays because
+/// the counter and its test stay the same.
+fn flowTurns(&round flowRound, &group flowGroup) u64 {
+    if round.leaves != 0 return 1
+    const cost = flowRowCost(&round, group.row)
+    var turns u64 = 1
+    while turns * group.parts < 8 && turns * group.parts * cost <= 32 { turns *= 2 }
+    turns
+}
+
+/// Write the loop itself, which runs as long as a test holds.
+fn flowRepeat(
+    &b irBuilder,
+    &function firFunction,
+    &round flowRound,
+    &group flowGroup,
+    &places irValues,
+    &steady irValues,
+    enter irComparison,
+    turns u64,
+    end u64
+) void {
+    const weight = b.weight
     const inner = if weight >= 16777216 { weight } else { weight * 8 }
     const before = b.reserve(weight, false)
     const after = b.reserve(weight, false)
@@ -235,22 +358,26 @@ fn flowLoop(
     discard b.unit.heads.add(body)
     b.jump(body)
     b.begin(body)
-    i = 0
+    group.first = newArena<irMemory>()
+    var i u64 = 0
     while i < places.len() {
-        discard group.first.add(irElement(&b, irBehind(places.at(i)), index, round.width))
+        const place = irBehind(places.at(i))
+        discard group.first.add(irElement(&b, place, group.index, round.width))
         i += 1
     }
-    flowSteps(&b, &round, &group, &steady)
-    flowCommit(&b, &function, &round, &group, after)
+    group.turn = 0
+    while group.turn < turns {
+        group.values = irValues {}
+        flowSteps(&b, &round, &group, &steady)
+        flowCommit(&b, &function, &round, &group, after)
+        group.turn += 1
+    }
+    const step = flowCompute(&b, .Add, group.index, irValue { literal = group.rounds * turns })
+    b.move(group.index.register, step)
     irBranch(&b, enter, body, after)
     b.loop = outer
     b.begin(after)
-    flowCloseTotals(&b, &function, &round, &group)
-    b.jump(done)
-    if !frees return
-    b.begin(done)
-    b.emit(irInstruction { operation = .Narrow })
-    b.jump(next)
+    b.jump(end)
 }
 
 /// Whether no sequence that the rounds write shares elements with another one, which the group
@@ -364,21 +491,21 @@ fn flowBits(number u64, width u64) u64 {
     if width >= 8 { number } else { number & ((irBit() << (width * 8)) - 1) }
 }
 
-/// The steps that something reads. The reader gives up some ways after it has added steps.
+/// How many read each step. The reader gives up some ways after it has added steps.
 fn flowNeeded(&round flowRound) wordTable {
     var needed = zeroWords(round.len() + 1)
-    needed.set(round.leaves, 1)
+    flowReadsStep(&needed, round.leaves)
     var i u64 = 0
     while i < round.totals() {
         const total = round.total(i)
-        needed.set(total.value, 1)
-        needed.set(total.mask, 1)
+        flowReadsStep(&needed, total.value)
+        flowReadsStep(&needed, total.mask)
         i += 1
     }
     i = 1
     while i <= round.sequences.len() {
         const stored = round.stored(i)
-        needed.set(stored, 1)
+        flowReadsStep(&needed, stored)
         i += 1
     }
     i = round.len()
@@ -386,19 +513,22 @@ fn flowNeeded(&round flowRound) wordTable {
         const step = round.step(i)
         const joins = match step.work { Outside: false Number: false Element: false _: true }
         if joins && needed.at(i) != 0 {
-            needed.set(step.a, 1)
-            if !flowShifts(step.work) { needed.set(step.b, 1) }
+            flowReadsStep(&needed, step.a)
+            if !flowShifts(step.work) { flowReadsStep(&needed, step.b) }
         }
         i -= 1
     }
     needed
 }
 
+fn flowReadsStep(&needed wordTable, step u64) void { needed.set(step, needed.at(step) + 1) }
+
 fn flowShifts(work flowWork) bool { match work { ShiftLeft: true ShiftRight: true _: false } }
 
 fn flowSteps(&b irBuilder, &round flowRound, &group flowGroup, &steady irValues) void {
     const row = group.row
     var needed = flowNeeded(&round)
+    var against = flowAgainst(&round, row, &needed)
     var i u64 = 1
     while i <= round.len() {
         const step = round.step(i)
@@ -415,7 +545,8 @@ fn flowSteps(&b irBuilder, &round flowRound, &group flowGroup, &steady irValues)
                     Compare: {
                         const left = group.value(step.a, part)
                         const right = group.value(step.b, part)
-                        irTestLanes(&b, row, flowTestOf(step.kind), left, right)
+                        const turned = against.at(i) != 0
+                        irTestLanes(&b, row, flowTestOf(step.kind, turned), left, right)
                     }
                     Multiply: {
                         const left = group.value(step.a, part)
@@ -453,11 +584,38 @@ fn flowSteps(&b irBuilder, &round flowRound, &group flowGroup, &steady irValues)
     }
 }
 
-fn flowTestOf(kind u64) firWork {
-    if kind == 0 { return .Equal }
-    if kind == 1 { return .Less }
-    if kind == 2 { return .NotEqual }
-    if kind == 3 { firWork.GreaterEqual } else { firWork.LessEqual }
+/// The test for a kind, or the one that holds where it does not.
+fn flowTestOf(kind u64, turned bool) firWork {
+    if kind == 0 { return if turned { .NotEqual } else { .Equal } }
+    if kind == 1 { return if turned { .GreaterEqual } else { .Less } }
+    if kind == 2 { return if turned { .Equal } else { .NotEqual } }
+    if kind == 3 { return if turned { .Less } else { .GreaterEqual } }
+    if turned { firWork.Greater } else { firWork.LessEqual }
+}
+
+/// The tests that only one sum reads and that take less work the other way around. The sum then
+/// leaves out the lanes where the opposite holds.
+fn flowAgainst(&round flowRound, row irRow, &needed wordTable) wordTable {
+    var against = zeroWords(round.len() + 1)
+    if row.real { return against }
+    var i u64 = 0
+    while i < round.totals() {
+        const total = round.total(i)
+        i += 1
+        const masks = total.mask != flowAlways() && needed.at(total.mask) == 1
+        if !masks || !flowSums(total.fold) || total.value == 0 && row.width == 8 continue
+        const step = round.step(total.mask)
+        const compares = match step.work { Compare: true _: false }
+        if compares && flowTurnsOver(row, step.kind) { against.set(total.mask, 1) }
+    }
+    against
+}
+
+/// Whether a test of integers has to turn over what the processor gives for the opposite.
+fn flowTurnsOver(row irRow, kind u64) bool {
+    if kind == 0 || kind == 2 return kind == 2
+    const most = !row.signed && (row.width <= 2 || irPickOpcode(row, false) != 0)
+    if most { kind == 1 } else { kind != 1 }
 }
 
 /// PSRLW to PSRLQ and PSLLW to PSLLQ take the count from the lowest eight bytes.
@@ -512,7 +670,7 @@ fn flowSizeOf(&b irBuilder, row irRow, value irValue) irValue {
 fn flowPlace(&group flowGroup, sequence u64, part u64) irMemory {
     const place = group.first.take(sequence - 1) else { panic("a sequence has no place") }
     group.first.restore(sequence - 1, place)
-    irShifted(place, part * group.row.size)
+    irShifted(place, (group.turn * group.parts + part) * group.row.size)
 }
 
 /// PAND, POR, PXOR, PADDB to PADDQ and PSUBB to PSUBQ
@@ -585,6 +743,4 @@ fn flowCommit(
             part += 1
         }
     }
-    const step = flowCompute(&b, .Add, group.index, irValue { literal = group.rounds })
-    b.move(group.index.register, step)
 }
