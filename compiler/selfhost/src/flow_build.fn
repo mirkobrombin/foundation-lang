@@ -782,6 +782,7 @@ fn flowFinish(&reader flowReader, &function firFunction) Option<flowRound> {
         reader.round.leaves != 0
     if !works || reader.round.width == 0 || reader.round.len() > flowMostSteps() ||
         reader.round.sequences.len() == 0 && !monomorphU64Present(reader.round.limit) return .None
+    if !flowVaries(&reader.round) return .None
     var i u64 = 0
     while i < reader.round.totals() {
         // Only a round that writes nothing can run again if a total turns out too large.
@@ -797,6 +798,20 @@ fn flowFinish(&reader flowReader, &function firFunction) Option<flowRound> {
         if reader.grows(local) return .None
     }
     .Some(replace reader.round with flowRound {})
+}
+
+/// Whether the rounds change anything, or not all of them leave for the same reason. Without an
+/// element or the counter in it, a test has one answer for the whole loop, and a group would only
+/// ask it again.
+fn flowVaries(&round flowRound) bool {
+    if round.totals() + round.stores.len() != 0 return true
+    var i u64 = 1
+    while i <= round.len() {
+        const step = round.step(i)
+        i += 1
+        if match step.work { Element: true Counter: true _: false } return true
+    }
+    false
 }
 
 /// Read a loop that counts up by one and stays below a limit.
