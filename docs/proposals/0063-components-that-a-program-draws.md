@@ -7,7 +7,7 @@ Status: proposed
 An editor or a game has parts that no package draws: a tile with the picture of a material, a key on a
 time line, the line of a menu that leans with the scene. Until now such a program had to do everything
 by itself: find what is under the pointer, move the keyboard from part to part, write in fields and
-answer a screen reader. Most programs leave the last ones out.
+answer a screen reader.
 
 ## Design
 
@@ -50,7 +50,7 @@ over a canvas.
 
 A game draws in every picture. `foundation/ui/again.fn` goes over the last drawing while each component is
 the same, and builds only from the first one that is different. `Session.Drawings` counts a drawing of
-`Refresh` only when something was, so a program can keep its frame until then.
+`Refresh` only when something changed, so a program can keep its frame until then.
 
 ## Tests
 

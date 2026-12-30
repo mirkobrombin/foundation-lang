@@ -12,8 +12,7 @@ cannot see which component is where in a window.
 ## Design
 
 `Screen.Glide()` belongs to the next container, as `Key` belongs to the next component. The package
-compares the place of each component in two frames and lets a spring take it from one to the other. The
-program describes only the result, and its values do not know about the movement.
+compares the place of each component in two frames and lets a spring take it from one to the other.
 
 `Screen.Spring(name, target) f32` and `Screen.SpringCount(name, target) i32` are for the values that a
 program draws itself. The spring lives in the screen under its name for as long as each drawing asks for
