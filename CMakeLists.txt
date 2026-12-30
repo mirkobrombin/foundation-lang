@@ -3056,6 +3056,15 @@ if(BUILD_TESTING)
                 -DBACKEND=${backend}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
         )
+        add_test(
+            NAME compiler.run.process-output.${backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/process-output.fn
+                -DBACKEND=${backend}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/process-output-${backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-process-output.cmake
+        )
     endforeach()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         math(EXPR pipeline_timeout "${FOUNDATION_COMPILE_RUN_TIMEOUT} + 20")
