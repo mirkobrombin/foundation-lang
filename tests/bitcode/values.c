@@ -180,7 +180,7 @@ int main(int argc, char**argv) {
     for (int i = 1; i < 1000; i++) d += 1.0 / i * (i&1 ? 1:-1);
     printf("%.17g %d %u %lld\n", d, (int)(d * 1000), (unsigned)(d * 3e9), (long long)(d * 1e12));
     printf("%llu\n", (unsigned long long)(d * 2e19));
-    __int128 q = (__int128)h * h;
+    __int128 q = (__int128)(h >> 2) * -(long long)(h >> 3);
     printf("%llx %llx\n", (unsigned long long)(q >> 64), (unsigned long long)(q % 1000007));
     long double ld = 1.0L / 3;
     ld = ld * 7 + argc;
