@@ -1,0 +1,222 @@
+package foundation.compiler
+
+/// What a register holds while a block runs: a multiple of what another one held at some place, and
+/// a number more. The lowest bits of both are the same, and where the word is cut off there are no
+/// others.
+struct irAhead {
+    // The place of the origin among the origins plus one, or zero where nothing is known.
+    origin u64 = 0
+    factor u64 = 1
+    addend u64 = 0
+    bits u64 = 64
+    // How many products lie between the two, and whether one of them came out of a cut word.
+    products u64 = 0
+    cut bool = false
+}
+
+struct irAheads {
+    known own arena<irAhead>
+    // One more than the place among the known ones, for every register.
+    places wordTable
+    // Pairs of the place in the new block where an origin has its value and the register it has it
+    // in, and the register that keeps it, if a later one wants it.
+    origins wordTable = newWordTable()
+    keepers wordTable = newWordTable()
+
+    fn of(&self, register u64) irAhead {
+        const place = self.places.at(register)
+        if place == 0 return irAhead {}
+        const found = self.known.take(place - 1) else { return irAhead {} }
+        self.known.restore(place - 1, found)
+        found
+    }
+
+    fn set(&self, register u64, value irAhead) void {
+        self.places.set(register, if value.origin == 0 { 0 } else { self.known.add(value) + 1 })
+    }
+
+    /// What a register holds, seen from itself where nothing else is known about it.
+    fn from(&self, register u64, at u64) irAhead {
+        const found = self.of(register)
+        if found.origin != 0 return found
+        discard self.origins.add(at)
+        discard self.origins.add(register)
+        const fresh = irAhead { origin = self.keepers.add(0) + 1 }
+        self.set(register, fresh)
+        fresh
+    }
+
+    /// The register that keeps an origin.
+    fn keeper(&self, &unit irUnit, origin u64) u64 {
+        const held = self.keepers.at(origin - 1)
+        if held != 0 return held
+        const register = irNewRegister(&unit)
+        self.keepers.set(origin - 1, register)
+        register
+    }
+}
+
+/// How many of the lowest bits a mask leaves, if it leaves those and no others.
+fn irBitsKept(mask u64) u64 {
+    if mask == 0 || (mask & (mask + 1)) != 0 return 0
+    irBitCount(mask)
+}
+
+/// The number with the same lowest bits that is closest to zero.
+fn irNearZero(value u64, bits u64) u64 {
+    if bits >= 64 return value
+    const low = value & ((irBit() << bits) - 1)
+    if (low >> (bits - 1)) == 0 { low } else { low | ~((irBit() << bits) - 1) }
+}
+
+/// What a sum or a product with a literal makes of a word.
+fn irAheadOf(held irAhead, item irInstruction) irAhead {
+    var next = held
+    match item.operation {
+        Multiply: {
+            next.factor = irMultiple(held.factor, item.literal, true)
+            next.addend = irMultiple(held.addend, item.literal, true)
+            next.products += 1
+        }
+        Add: { next.addend = irDisplace(held.addend, item.literal) }
+        Subtract: { next.addend = irDisplace(held.addend, irOpposite(item.literal)) }
+        _: {}
+    }
+    if !item.wide && next.bits > 32 { next.bits = 32 }
+    next
+}
+
+fn irIsAhead(item irInstruction) bool {
+    if item.real || item.memory || item.trap != 0 || item.right != 0 || item.index != 0 ||
+        item.left == 0 return false
+    match item.operation {
+        Multiply: true
+        Add: true
+        Subtract: true
+        _: false
+    }
+}
+
+/// Compute a cut word from the origin of its chain. Return whether that waits for fewer products.
+fn irReachAhead(&unit irUnit, &aheads irAheads, held irAhead, bits u64, item irInstruction) bool {
+    if held.origin == 0 || !held.cut || held.products < 2 || bits > held.bits return false
+    const factor = irNearZero(held.factor, bits)
+    const addend = irNearZero(held.addend, bits)
+    if !irFitsImmediate(factor, true) || !irFitsImmediate(addend, true) return false
+    const product = irNewRegister(&unit)
+    const sum = irNewRegister(&unit)
+    const keeper = aheads.keeper(&unit, held.origin)
+    discard unit.instructions.add(irInstruction {
+        operation = .Multiply
+        target = product
+        left = keeper
+        literal = factor
+        spot = item.spot
+    })
+    discard unit.instructions.add(irInstruction {
+        operation = .Add
+        target = sum
+        left = product
+        literal = addend
+        spot = item.spot
+    })
+    var last = item
+    last.left = sum
+    discard unit.instructions.add(last)
+    true
+}
+
+/// Whether a block cuts a product off at least twice.
+fn irCutsTwice(&unit irUnit, block irBlock) bool {
+    var cuts u64 = 0
+    var products u64 = 0
+    var at = block.start
+    while at < block.end {
+        match unit.instructions.operation(at) {
+            Multiply: { products += 1 }
+            And: { cuts += 1 }
+            _: {}
+        }
+        at += 1
+    }
+    cuts > 1 && products > 1
+}
+
+/// Rounds that turn a number into the next one with a product and a sum wait for each other. Where
+/// only the lowest bits stay, every one of them follows from the first number in one step, because
+/// the products of the factors have the same lowest bits.
+fn irLeapAhead(&unit irUnit) bool {
+    var found = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop == 0 || block.cold || !irCutsTwice(&unit, block) continue
+        if irLeapInBlock(&unit, id, block) { found = true }
+    }
+    found
+}
+
+fn irLeapInBlock(&unit irUnit, id u64, block irBlock) bool {
+    var aheads = irAheads {
+        known = newArena<irAhead>()
+        places = zeroWords(unit.registers + 1)
+    }
+    const start = unit.instructions.len()
+    var found = false
+    var at = block.start
+    while at < block.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        var next = irAhead {}
+        var leaps = false
+        if irIsAhead(item) { next = irAheadOf(aheads.from(item.left, unit.instructions.len()), item) }
+        const cuts = match item.operation { And: true _: false } && item.right == 0 &&
+            !item.real && !item.memory && item.left != 0
+        const bits = if cuts { irBitsKept(item.literal) } else { 0 }
+        if bits != 0 && bits < 64 {
+            const held = aheads.of(item.left)
+            leaps = irReachAhead(&unit, &aheads, held, bits, item)
+            if held.origin != 0 && bits <= held.bits {
+                next = held
+                next.bits = bits
+                next.cut = true
+            }
+        }
+        if match item.operation { Copy: true _: false } && item.left != 0 && !item.real {
+            next = aheads.of(item.left)
+        }
+        if leaps { found = true } else { discard unit.instructions.add(item) }
+        if item.target != 0 && !unit.isReal(item.target) { aheads.set(item.target, next) }
+    }
+    if !found return false
+    irKeepOrigins(&unit, &aheads, id, start)
+    true
+}
+
+/// Write the block with the copies of the origins that something leaps from.
+fn irKeepOrigins(&unit irUnit, &aheads irAheads, id u64, start u64) void {
+    const end = unit.instructions.len()
+    var renewed = irReadBlock(&unit, id)
+    renewed.start = end
+    var at = start
+    var origin u64 = 0
+    while at < end {
+        while origin < aheads.keepers.len() && aheads.origins.at(origin * 2) == at {
+            const keeper = aheads.keepers.at(origin)
+            if keeper != 0 {
+                discard unit.instructions.add(irInstruction {
+                    operation = .Copy
+                    target = keeper
+                    left = aheads.origins.at(origin * 2 + 1)
+                })
+            }
+            origin += 1
+        }
+        discard unit.instructions.add(irReadInstruction(&unit, at))
+        at += 1
+    }
+    renewed.end = unit.instructions.len()
+    unit.blocks.set(id, renewed)
+}
