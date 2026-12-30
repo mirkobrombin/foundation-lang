@@ -6,9 +6,9 @@ import std.text
 test "texts are joined" {
     const none [1]String = [""]
     expect(split.Join(none, "") == "" && split.Join(none, ", ") == "")
-    const some [4]String = ["a", "", "a part that is longer than its variable", "\u{20ac}"]
-    expect(split.Join(some, ", ") == "a, , a part that is longer than its variable, \u{20ac}")
-    expect(split.Join(some, "") == "aa part that is longer than its variable\u{20ac}")
+    const some [4]String = ["a", "", "a part that is longer than its variable", "€"]
+    expect(split.Join(some, ", ") == "a, , a part that is longer than its variable, €")
+    expect(split.Join(some, "") == "aa part that is longer than its variable€")
     const empty = split.Fields("  ")
     expect(split.Join(empty, "-") == "")
     const parts = split.Split("one,two,,three", ",")
@@ -17,7 +17,7 @@ test "texts are joined" {
 
 test "parts are replaced and repeated" {
     expect(text.Replace("a-b--c", "-", "") == "abc" && text.Replace("abc", "x", "y") == "abc")
-    expect(text.Replace("\u{20ac}1\u{20ac}", "\u{20ac}", "EUR ") == "EUR 1EUR ")
+    expect(text.Replace("€1€", "€", "EUR ") == "EUR 1EUR ")
     expect(text.Replace("aaaa", "aa", "b") == "bb" && text.Replace("", "a", "b") == "")
     expect(text.Repeat("ab", 0) == "" && text.Repeat("", 5) == "" && text.Repeat("ab", 3) == "ababab")
     const wide = text.Repeat("long enough to grow ", 1000)
