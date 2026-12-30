@@ -1,0 +1,44 @@
+// Two shifts and a mask that turn a number of 32 bits stop the program where a shift loses bits.
+fn turned(value i64, count i64) i64 {
+    const low = value & 4294967295
+    const places = count & 31
+    ((low >> places) | (low << (32 - places))) & 4294967295
+}
+
+fn turnedWord(value u64, count u64) u64 {
+    const low = value & 4294967295
+    const places = count & 31
+    ((low >> places) | (low << (32 - places))) & 4294967295
+}
+
+/// The same, one place at a time.
+fn stepped(value u64, places u64) u64 {
+    var word = value
+    var i u64 = 0
+    while i < places {
+        word = word / 2 + word % 2 * 2147483648
+        i += 1
+    }
+    word
+}
+
+fn main(args [String]) i32 {
+    const words [4]u64 = [4294967294, 1, 2147483648, 3735928559]
+    for word in words {
+        const number = i64.From(word) else { return 1 }
+        var places u64 = 0
+        while places < 32 {
+            const wanted = stepped(word, places)
+            if turnedWord(word, places) != wanted { return 2 }
+            if places != 0 {
+                const count = i64.From(places) else { return 3 }
+                const found = u64.From(turned(number, count)) else { return 4 }
+                if found != wanted { return 5 }
+            }
+            places += 1
+        }
+        // Without places to turn, the highest bit of a half leaves an i64.
+        if len(args) > 0 && turned(number, 32) != 0 { return 6 }
+    }
+    0
+}

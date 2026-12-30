@@ -199,6 +199,8 @@ fn firRangeKept(&ranges firRanges, id u64, left firInterval, right firInterval) 
     }
     if !match down.operation { ShiftRight: true _: false } ||
         !match up.operation { ShiftLeft: true _: false } return 0
+    // A turn never stops the program, but a shift that loses bits does.
+    if !ranges.proved.at(joined.right) return 0
     const slot = firRangeNamed(&ranges.code, down.left)
     if slot == 0 || slot != firRangeNamed(&ranges.code, up.left) return 0
     const value = ranges.state.at(slot - 1)
