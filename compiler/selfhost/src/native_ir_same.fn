@@ -39,11 +39,14 @@ fn irHoldsAt(&allocation irAllocation, register u64, position u64, &work u64) bo
     false
 }
 
-/// Whether an instruction gives a whole word a second name.
+/// Whether an instruction gives a whole value a second name. The lower half of a pair is another
+/// value: reading it back from the frame clears the upper one.
 fn irNamesSame(&unit irUnit, item irInstruction) bool {
     match item.operation { Copy: true _: false } && item.wide && item.left != 0 &&
         item.left != item.target && !unit.isVector(item.left) && !unit.isVector(item.target) &&
-        unit.isReal(item.left) == unit.isReal(item.target)
+        unit.isReal(item.left) == unit.isReal(item.target) &&
+        unit.isPack(item.left) == unit.isPack(item.target) &&
+        unit.isWide(item.left) == unit.isWide(item.target)
 }
 
 /// Whether no write to a register changes it while the other one lives, apart from the

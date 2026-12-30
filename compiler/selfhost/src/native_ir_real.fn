@@ -307,9 +307,9 @@ fn irWriteReal(&w irWriter, &machine nativeMachine, item irInstruction) void {
             const target = irTargetReal(&w, item.target)
             irFetchReal(&w, &machine, item.left, target)
             // unpcklpd target, target; shufps target, target, 0
-            if item.width == 8 { x64(&machine, 0x66, 1) }
+            const prefix u64 = if item.width == 8 { 0x66 } else { 0 }
             const opcode u64 = if item.width == 8 { 0x140f } else { 0xc60f }
-            irRegisters(&machine, false, false, opcode, 2, target, target)
+            irVectorPair(&machine, prefix, opcode, target, target)
             if item.width == 4 { x64(&machine, 0, 1) }
             irKeepReal(&w, &machine, item.target, target)
         }
