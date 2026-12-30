@@ -203,6 +203,8 @@ fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
     bounds.constants = irFindNumbers(&unit)
     var sources = irPartners { heads = zeroWords(unit.registers + 1) }
     var rivals = irPartners { heads = zeroWords(unit.registers + 1) }
+    // The numbers that something asks a register to lie below, by name.
+    var tops = irPartners { heads = zeroWords(unit.registers + 1) }
     // One bit for every register that something could say about: it is compared or copied to.
     var known = zeroWords(unit.registers / 64 + 1)
     var i u64 = 0
@@ -226,8 +228,9 @@ fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
             if irBranchesOver(item) { bounds.add(item.right, item.left, false) }
         }
         if irCopiesWhole(item) { sources.add(item.target, item.left) }
-        const orders = irChecksBelow(item) || irBranchesBelow(item)
-        if orders && bounds.limit(item) <= unit.registers {
+        if !irChecksBelow(item) && !irBranchesBelow(item) continue
+        const limit = bounds.limit(item)
+        if limit > unit.registers { tops.add(item.left, limit) } else {
             rivals.add(item.left, item.right)
             rivals.add(item.right, item.left)
         }
@@ -248,6 +251,47 @@ fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
         }
     }
     discard irSpreadBounds(&unit, &bounds, &sources, &rivals, checked)
+    irBridgeBounds(&unit, &bounds, &sources, &rivals, &tops)
+}
+
+/// Number the facts that prove one register below another with a number between them, and which
+/// copies learn a number together.
+fn irBridgeBounds(
+    &unit irUnit,
+    &bounds irBounds,
+    &sources irPartners,
+    &rivals irPartners,
+    &tops irPartners
+) void {
+    const count = bounds.len()
+    var id u64 = 0
+    while id < count {
+        const first = bounds.first(id)
+        const second = bounds.second(id)
+        const plain = !bounds.same(id) && first <= unit.registers && second <= unit.registers
+        id += 1
+        var at u64 = if plain { tops.heads.at(first) } else { 0 }
+        while at != 0 {
+            const top = bounds.numbers.at(tops.partner(at) - unit.registers - 1)
+            at = tops.before(at)
+            if top == 0 continue
+            const lower = bounds.numbered(top - 1)
+            bounds.add(lower, second, false)
+        }
+    }
+    const all = irSpreadBounds(&unit, &bounds, &sources, &rivals, count)
+    id = 0
+    while id < all {
+        const second = bounds.second(id)
+        const counts = !bounds.same(id) && bounds.first(id) > unit.registers &&
+            second <= unit.registers
+        id += 1
+        var at u64 = if counts { sources.heads.at(second) } else { 0 }
+        while at != 0 {
+            bounds.add(second, sources.partner(at), true)
+            at = sources.before(at)
+        }
+    }
 }
 
 /// Number the facts that prove those from a place on, and return how many there are then.
@@ -292,7 +336,9 @@ fn irLearnBelow(&bounds irBounds, first u64, second u64) void {
         at = bounds.next(id, first)
         if bounds.same(id) || bounds.first(id) != first continue
         const limit = bounds.second(id)
-        if bounds.reaches(second, limit) || bounds.proven(second, limit, true) { irSetBit(&bounds.state, 0, id) }
+        const reaches = bounds.reaches(second, limit) || bounds.proven(second, limit, true) ||
+            irNumberBetween(&bounds, second, limit)
+        if reaches { irSetBit(&bounds.state, 0, id) }
     }
     // Nothing lies below zero, so zero lies below every limit that something else does.
     const zero = bounds.nothing
@@ -304,6 +350,22 @@ fn irLearnBelow(&bounds irBounds, first u64, second u64) void {
         const limit = bounds.second(id)
         if limit == second || bounds.proven(second, limit, true) { irSetBit(&bounds.state, 0, id) }
     }
+}
+
+/// Whether the highest value below a number lies below a register too.
+fn irNumberBetween(&bounds irBounds, limit u64, register u64) bool {
+    if limit <= bounds.registers || register > bounds.registers return false
+    const top = bounds.numbers.at(limit - bounds.registers - 1)
+    if top == 0 return false
+    var at = bounds.heads.at(register)
+    while at != 0 {
+        const id = at - 1
+        at = bounds.next(id, register)
+        if bounds.same(id) || bounds.second(id) != register ||
+            bounds.first(id) <= bounds.registers || !bounds.holds(id) continue
+        if bounds.numbers.at(bounds.first(id) - bounds.registers - 1) >= top - 1 return true
+    }
+    false
 }
 
 /// Follow what an instruction does to the facts.
@@ -336,8 +398,21 @@ fn irFollowBounds(&bounds irBounds, item irInstruction) void {
     if sets && bounds.numbers.len() != 0 { irLearnNumber(&bounds, target, item.literal) }
 }
 
-/// Record the numbers that lie below a register once it holds this one or more.
+/// Record the numbers that lie below a register once it holds this one or more, and below the
+/// registers that hold the same.
 fn irLearnLeast(&bounds irBounds, register u64, least u64) void {
+    irLearnLeastOf(&bounds, register, least)
+    var at = bounds.heads.at(register)
+    while at != 0 {
+        const id = at - 1
+        at = bounds.next(id, register)
+        if !bounds.same(id) || !bounds.holds(id) continue
+        const other = if bounds.first(id) == register { bounds.second(id) } else { bounds.first(id) }
+        irLearnLeastOf(&bounds, other, least)
+    }
+}
+
+fn irLearnLeastOf(&bounds irBounds, register u64, least u64) void {
     var at = bounds.heads.at(register)
     while at != 0 {
         const id = at - 1
