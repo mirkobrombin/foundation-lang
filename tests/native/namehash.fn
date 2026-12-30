@@ -1,0 +1,139 @@
+import std.array
+
+fn mix(hash u64, value u64) u64 { (hash ^ value) * 16777619 & 4294967295 }
+
+// The product fits its type: both sides of the mix are small.
+fn name(data [u8], start usize, size usize) u64 {
+    var at = start
+    var hash u64 = 2166136261
+    if at + size > len(data) return 1
+    const end = at + size
+    while at < end {
+        const letter = u64.From(data[at])
+        const small = if letter >= 65 && letter <= 90 { letter + 32 } else { letter }
+        hash = mix(hash, small)
+        at += 1
+    }
+    mix(hash, 46)
+}
+
+fn united(data [u8], end usize) u64 {
+    var hash u64 = 7
+    var at usize = 0
+    if len(data) < end return 1
+    while at < end {
+        hash = (hash | u64.From(data[at])) * 16777619 & 4294967295
+        at += 1
+    }
+    hash
+}
+
+fn wide(data [u8], first u64) u64 {
+    var hash = first
+    var at usize = 0
+    while at < len(data) {
+        hash = mix(hash, u64.From(data[at]))
+        at += 1
+    }
+    hash
+}
+
+fn word(data [u8], other u64) u64 {
+    var hash u64 = 7
+    var at usize = 0
+    while at < len(data) {
+        hash = mix(hash, other)
+        at += 1
+    }
+    hash
+}
+
+fn choice(data [u8], other u64) u64 {
+    var hash u64 = 7
+    var at usize = 0
+    while at < len(data) {
+        const letter = u64.From(data[at])
+        var small = letter
+        if letter >= 65 && letter <= 90 { small = letter } else { small = other }
+        hash = mix(hash, small)
+        at += 1
+    }
+    hash
+}
+
+fn taken(data [u8], other u64) u64 {
+    var hash u64 = 7
+    var at usize = 0
+    while at < len(data) {
+        const letter = u64.From(data[at])
+        var small = letter
+        if letter >= 65 && letter <= 90 { small = other } else { small = letter }
+        hash = mix(hash, small)
+        at += 1
+    }
+    hash
+}
+
+fn joined(data [u8], other u64) u64 {
+    var hash u64 = 7
+    var at usize = 0
+    while at < len(data) {
+        hash = (hash | other) * 16777619 & 4294967295
+        at += 1
+    }
+    hash
+}
+
+fn literal(data [u8]) u64 {
+    var hash u64 = 7
+    var at usize = 0
+    while at < len(data) {
+        const letter = u64.From(data[at])
+        var small = letter
+        if letter >= 65 && letter <= 90 { small = 2199023255552 } else { small = letter }
+        hash = mix(hash, small)
+        at += 1
+    }
+    hash
+}
+
+fn otherwise(data [u8]) u64 {
+    var hash u64 = 7
+    var at usize = 0
+    while at < len(data) {
+        const letter = u64.From(data[at])
+        var small = letter
+        if letter >= 65 && letter <= 90 { small = letter } else { small = 2199023255552 }
+        hash = mix(hash, small)
+        at += 1
+    }
+    hash
+}
+
+fn code(value u64) i32 {
+    if value == 7 { 3 } else { 4 }
+}
+
+fn main(args [String]) i32 {
+    var bytes = array.Filled<u8>(5, 7)
+    bytes[1] = 65
+    bytes[2] = 97
+    bytes[3] = 90
+    bytes[4] = 122
+    if len(args) == 0 {
+        if name(bytes, 1, 1) != name(bytes, 2, 1) || name(bytes, 3, 1) != name(bytes, 4, 1) return 1
+        if name(bytes, 0, 5) != 332606418 || name(bytes, 5, 0) != 722245873 return 2
+        if united(bytes, 5) != 1314041453 || wide(bytes, 5) == 0 || word(bytes, 5) == 0 return 3
+        if choice(bytes, 5) == 0 || taken(bytes, 5) == 0 || joined(bytes, 5) == 0 return 4
+        return 0
+    }
+    const large = u64.From(len(args)) << 41
+    if args[0] == "wide" { return code(wide(bytes, large)) }
+    if args[0] == "word" { return code(word(bytes, large)) }
+    if args[0] == "choice" { return code(choice(bytes, large)) }
+    if args[0] == "joined" { return code(joined(bytes, large)) }
+    if args[0] == "literal" { return code(literal(bytes)) }
+    if args[0] == "otherwise" { return code(otherwise(bytes)) }
+    if args[0] == "taken" { return code(taken(bytes, large)) }
+    2
+}
