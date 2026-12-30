@@ -1,0 +1,445 @@
+package main
+
+// Sums that start again at zero behind the largest number, written with a test because a plain sum
+// stops there, and sums that look the same but are not. Each answer is compared with another way
+// to work it out.
+
+fn wrapped_u8(a u8, b u8) u8 {
+    const room = ~b
+    if room >= a return ~(room - a)
+    const over = a - room
+    if over == 0 return 0
+    over - 1
+}
+
+fn turned_u8(a u8, b u8) u8 {
+    const room = ~a
+    var sum u8 = 0
+    if b > room { sum = b - room - 1 } else { sum = ~(room - b) }
+    sum
+}
+
+fn oneMore_u8(a u8, b u8) u8 {
+    const room = ~b
+    if room >= a return ~(room - a)
+    a - room
+}
+
+fn rest_u8(a u8, b u8) u8 {
+    const room = ~b
+    if room >= a return room - a
+    a - room - 1
+}
+
+fn limited_u8(a u8, b u8) u8 {
+    const room = ~b
+    if room >= a return a + b
+    255
+}
+
+// The same sum bit by bit.
+fn slow_u8(a u8, b u8) u8 {
+    var sum = a
+    var carry = b
+    var turn i32 = 0
+    while turn < 8 {
+        const both = sum & carry
+        sum = sum ^ carry
+        // The highest bit has no place to go.
+        carry = (both & 127) << 1
+        turn += 1
+    }
+    sum
+}
+
+fn check_u8(a u8, b u8) bool {
+    const sum = slow_u8(a, b)
+    const fits = sum >= a
+    if wrapped_u8(a, b) != sum || turned_u8(a, b) != sum return false
+    if limited_u8(a, b) != (if fits { sum } else { 255 }) return false
+    if rest_u8(a, b) != (if fits { ~sum } else { sum }) return false
+    fits && oneMore_u8(a, b) == sum || !fits && oneMore_u8(a, b) == sum + 1
+}
+
+fn lanes_u8(&sums [64]u8, from [u8], more u8) void {
+    var turn usize = 0
+    while turn + 64 <= len(from) {
+        var lane usize = 0
+        while lane < 64 {
+            const one = from[turn + lane]
+            sums[lane] = wrapped_u8(sums[lane], one)
+            sums[lane] = wrapped_u8(sums[lane], if one == more { 1 } else { 0 })
+            lane += 1
+        }
+        turn += 64
+    }
+}
+
+fn rows_u8() bool {
+    var from [320]u8 = [0; 320]
+    var i usize = 0
+    var next u8 = 250
+    while i < 320 {
+        from[i] = next
+        next = slow_u8(next, 37)
+        i += 1
+    }
+    var sums [64]u8 = [254; 64]
+    lanes_u8(&sums, from, from[70])
+    i = 0
+    while i < 64 {
+        var sum u8 = 254
+        var turn usize = 0
+        while turn < 5 {
+            const one = from[turn * 64 + i]
+            sum = slow_u8(sum, one)
+            if one == from[70] { sum = slow_u8(sum, 1) }
+            turn += 1
+        }
+        if sums[i] != sum return false
+        i += 1
+    }
+    true
+}
+
+fn all_u8() bool {
+    const list [12]u8 = [0, 1, 2, 3, 85, 127, 128, 129, 252, 253, 254, 255]
+    for a in list { for b in list { if !check_u8(a, b) return false } }
+    rows_u8()
+}
+
+fn wrapped_u16(a u16, b u16) u16 {
+    const room = ~b
+    if room >= a return ~(room - a)
+    const over = a - room
+    if over == 0 return 0
+    over - 1
+}
+
+fn turned_u16(a u16, b u16) u16 {
+    const room = ~a
+    var sum u16 = 0
+    if b > room { sum = b - room - 1 } else { sum = ~(room - b) }
+    sum
+}
+
+fn oneMore_u16(a u16, b u16) u16 {
+    const room = ~b
+    if room >= a return ~(room - a)
+    a - room
+}
+
+fn rest_u16(a u16, b u16) u16 {
+    const room = ~b
+    if room >= a return room - a
+    a - room - 1
+}
+
+fn limited_u16(a u16, b u16) u16 {
+    const room = ~b
+    if room >= a return a + b
+    65535
+}
+
+// The same sum bit by bit.
+fn slow_u16(a u16, b u16) u16 {
+    var sum = a
+    var carry = b
+    var turn i32 = 0
+    while turn < 16 {
+        const both = sum & carry
+        sum = sum ^ carry
+        // The highest bit has no place to go.
+        carry = (both & 32767) << 1
+        turn += 1
+    }
+    sum
+}
+
+fn check_u16(a u16, b u16) bool {
+    const sum = slow_u16(a, b)
+    const fits = sum >= a
+    if wrapped_u16(a, b) != sum || turned_u16(a, b) != sum return false
+    if limited_u16(a, b) != (if fits { sum } else { 65535 }) return false
+    if rest_u16(a, b) != (if fits { ~sum } else { sum }) return false
+    fits && oneMore_u16(a, b) == sum || !fits && oneMore_u16(a, b) == sum + 1
+}
+
+fn lanes_u16(&sums [64]u16, from [u16], more u16) void {
+    var turn usize = 0
+    while turn + 64 <= len(from) {
+        var lane usize = 0
+        while lane < 64 {
+            const one = from[turn + lane]
+            sums[lane] = wrapped_u16(sums[lane], one)
+            sums[lane] = wrapped_u16(sums[lane], if one == more { 1 } else { 0 })
+            lane += 1
+        }
+        turn += 64
+    }
+}
+
+fn rows_u16() bool {
+    var from [320]u16 = [0; 320]
+    var i usize = 0
+    var next u16 = 65530
+    while i < 320 {
+        from[i] = next
+        next = slow_u16(next, 40503)
+        i += 1
+    }
+    var sums [64]u16 = [65534; 64]
+    lanes_u16(&sums, from, from[70])
+    i = 0
+    while i < 64 {
+        var sum u16 = 65534
+        var turn usize = 0
+        while turn < 5 {
+            const one = from[turn * 64 + i]
+            sum = slow_u16(sum, one)
+            if one == from[70] { sum = slow_u16(sum, 1) }
+            turn += 1
+        }
+        if sums[i] != sum return false
+        i += 1
+    }
+    true
+}
+
+fn all_u16() bool {
+    const list [12]u16 = [0, 1, 2, 3, 21845, 32767, 32768, 32769, 65532, 65533, 65534, 65535]
+    for a in list { for b in list { if !check_u16(a, b) return false } }
+    rows_u16()
+}
+
+fn wrapped_u32(a u32, b u32) u32 {
+    const room = ~b
+    if room >= a return ~(room - a)
+    const over = a - room
+    if over == 0 return 0
+    over - 1
+}
+
+fn turned_u32(a u32, b u32) u32 {
+    const room = ~a
+    var sum u32 = 0
+    if b > room { sum = b - room - 1 } else { sum = ~(room - b) }
+    sum
+}
+
+fn oneMore_u32(a u32, b u32) u32 {
+    const room = ~b
+    if room >= a return ~(room - a)
+    a - room
+}
+
+fn rest_u32(a u32, b u32) u32 {
+    const room = ~b
+    if room >= a return room - a
+    a - room - 1
+}
+
+fn limited_u32(a u32, b u32) u32 {
+    const room = ~b
+    if room >= a return a + b
+    4294967295
+}
+
+// The same sum bit by bit.
+fn slow_u32(a u32, b u32) u32 {
+    var sum = a
+    var carry = b
+    var turn i32 = 0
+    while turn < 32 {
+        const both = sum & carry
+        sum = sum ^ carry
+        // The highest bit has no place to go.
+        carry = (both & 2147483647) << 1
+        turn += 1
+    }
+    sum
+}
+
+fn check_u32(a u32, b u32) bool {
+    const sum = slow_u32(a, b)
+    const fits = sum >= a
+    if wrapped_u32(a, b) != sum || turned_u32(a, b) != sum return false
+    if limited_u32(a, b) != (if fits { sum } else { 4294967295 }) return false
+    if rest_u32(a, b) != (if fits { ~sum } else { sum }) return false
+    fits && oneMore_u32(a, b) == sum || !fits && oneMore_u32(a, b) == sum + 1
+}
+
+fn lanes_u32(&sums [64]u32, from [u32], more u32) void {
+    var turn usize = 0
+    while turn + 64 <= len(from) {
+        var lane usize = 0
+        while lane < 64 {
+            const one = from[turn + lane]
+            sums[lane] = wrapped_u32(sums[lane], one)
+            sums[lane] = wrapped_u32(sums[lane], if one == more { 1 } else { 0 })
+            lane += 1
+        }
+        turn += 64
+    }
+}
+
+fn rows_u32() bool {
+    var from [320]u32 = [0; 320]
+    var i usize = 0
+    var next u32 = 4294967290
+    while i < 320 {
+        from[i] = next
+        next = slow_u32(next, 2654435761)
+        i += 1
+    }
+    var sums [64]u32 = [4294967294; 64]
+    lanes_u32(&sums, from, from[70])
+    i = 0
+    while i < 64 {
+        var sum u32 = 4294967294
+        var turn usize = 0
+        while turn < 5 {
+            const one = from[turn * 64 + i]
+            sum = slow_u32(sum, one)
+            if one == from[70] { sum = slow_u32(sum, 1) }
+            turn += 1
+        }
+        if sums[i] != sum return false
+        i += 1
+    }
+    true
+}
+
+fn all_u32() bool {
+    const list [12]u32 = [0, 1, 2, 3, 1431655765, 2147483647, 2147483648, 2147483649, 4294967292, 4294967293, 4294967294, 4294967295]
+    for a in list { for b in list { if !check_u32(a, b) return false } }
+    rows_u32()
+}
+
+fn wrapped_u64(a u64, b u64) u64 {
+    const room = ~b
+    if room >= a return ~(room - a)
+    const over = a - room
+    if over == 0 return 0
+    over - 1
+}
+
+fn turned_u64(a u64, b u64) u64 {
+    const room = ~a
+    var sum u64 = 0
+    if b > room { sum = b - room - 1 } else { sum = ~(room - b) }
+    sum
+}
+
+fn oneMore_u64(a u64, b u64) u64 {
+    const room = ~b
+    if room >= a return ~(room - a)
+    a - room
+}
+
+fn rest_u64(a u64, b u64) u64 {
+    const room = ~b
+    if room >= a return room - a
+    a - room - 1
+}
+
+fn limited_u64(a u64, b u64) u64 {
+    const room = ~b
+    if room >= a return a + b
+    18446744073709551615
+}
+
+// The same sum bit by bit.
+fn slow_u64(a u64, b u64) u64 {
+    var sum = a
+    var carry = b
+    var turn i32 = 0
+    while turn < 64 {
+        const both = sum & carry
+        sum = sum ^ carry
+        // The highest bit has no place to go.
+        carry = (both & 9223372036854775807) << 1
+        turn += 1
+    }
+    sum
+}
+
+fn check_u64(a u64, b u64) bool {
+    const sum = slow_u64(a, b)
+    const fits = sum >= a
+    if wrapped_u64(a, b) != sum || turned_u64(a, b) != sum return false
+    if limited_u64(a, b) != (if fits { sum } else { 18446744073709551615 }) return false
+    if rest_u64(a, b) != (if fits { ~sum } else { sum }) return false
+    fits && oneMore_u64(a, b) == sum || !fits && oneMore_u64(a, b) == sum + 1
+}
+
+fn lanes_u64(&sums [64]u64, from [u64], more u64) void {
+    var turn usize = 0
+    while turn + 64 <= len(from) {
+        var lane usize = 0
+        while lane < 64 {
+            const one = from[turn + lane]
+            sums[lane] = wrapped_u64(sums[lane], one)
+            sums[lane] = wrapped_u64(sums[lane], if one == more { 1 } else { 0 })
+            lane += 1
+        }
+        turn += 64
+    }
+}
+
+fn rows_u64() bool {
+    var from [320]u64 = [0; 320]
+    var i usize = 0
+    var next u64 = 18446744073709551610
+    while i < 320 {
+        from[i] = next
+        next = slow_u64(next, 11400714819323198485)
+        i += 1
+    }
+    var sums [64]u64 = [18446744073709551614; 64]
+    lanes_u64(&sums, from, from[70])
+    i = 0
+    while i < 64 {
+        var sum u64 = 18446744073709551614
+        var turn usize = 0
+        while turn < 5 {
+            const one = from[turn * 64 + i]
+            sum = slow_u64(sum, one)
+            if one == from[70] { sum = slow_u64(sum, 1) }
+            turn += 1
+        }
+        if sums[i] != sum return false
+        i += 1
+    }
+    true
+}
+
+fn all_u64() bool {
+    const list [12]u64 = [0, 1, 2, 3, 6148914691236517205, 9223372036854775807, 9223372036854775808, 9223372036854775809, 18446744073709551612, 18446744073709551613, 18446744073709551614, 18446744073709551615]
+    for a in list { for b in list { if !check_u64(a, b) return false } }
+    rows_u64()
+}
+
+fn everyByte() bool {
+    var a u8 = 0
+    while true {
+        var b u8 = 0
+        while true {
+            if !check_u8(a, b) return false
+            if b == 255 break
+            b += 1
+        }
+        if a == 255 break
+        a += 1
+    }
+    true
+}
+
+fn main() i32 {
+    if !all_u8() return 1
+    if !all_u16() return 2
+    if !all_u32() return 3
+    if !all_u64() return 4
+    if !everyByte() return 5
+    0
+}
