@@ -212,6 +212,9 @@ fn irSelectedFirst(&b irBuilder, row irRow, lanes irValue, mask irValue) irValue
     irVector(&b, 0x36, order, lanes, 0)
 }
 
+/// Whether an instruction takes four floats of four bytes.
+fn irTakesHalf(item irInstruction) bool { item.width == 4 && item.scale != 8 }
+
 /// Whether the last operand of an instruction can be the value of a load.
 fn irReadsRow(item irInstruction, load irInstruction) bool {
     const vector = match item.operation { Vector: true _: false }
@@ -220,7 +223,7 @@ fn irReadsRow(item irInstruction, load irInstruction) bool {
         load.condition != 0 || load.left == 0 && !load.frame || irGivesSigns(item) return false
     const lane = item.condition == 0x14 || item.condition == 0x19 || item.condition == 0x22 ||
         item.condition == 0x31
-    load.width == (if lane { 8 } else { 32 })
+    load.width == (if lane { 8 } else { 32 }) && !irTakesHalf(item)
 }
 
 /// Whether an address serves only to move a value from or to it.
@@ -373,6 +376,15 @@ fn irWriteVector(
         irWriteCount(&w, &machine, item)
         return
     }
+    const copies = match item.operation { Copy: true _: false }
+    if copies && !unit.isReal(item.target) {
+        // The lowest lane goes to a word.
+        const source = irSourceVector(&w, &machine, &unit, item.left, 0)
+        const word = irTarget(&w, item.target)
+        irVectorWord(&machine, 0x7e0f, source, word)
+        irKeep(&w, &machine, item.target, word)
+        return
+    }
     const target = irTargetReal(&w, item.target)
     match item.operation {
         Copy: {
@@ -402,7 +414,9 @@ fn irLaneForm(item irInstruction) irVex {
     const opcode = item.condition
     // VMOVMSKPS and VPABSD take 128 bits, and VUNPCKLPD and VPINSRQ write as many.
     const single = item.width == 4
-    const half = single && item.scale != 8 || opcode == 0x1e || opcode == 0x14 || opcode == 0x22
+    // With an operand in memory the scale is that of its address, and the operand is a whole one.
+    const half = !item.memory && irTakesHalf(item) || opcode == 0x1e || opcode == 0x14 ||
+        opcode == 0x22
     // VPERMQ, VROUNDPD, the blends, VPERM2F128, VINSERTF128 and VPINSRQ.
     const third = opcode == 0 || opcode == 0x09 || opcode >= 0x4a && opcode <= 0x4c ||
         opcode == 0x06 || opcode == 0x18 || opcode == 0x22

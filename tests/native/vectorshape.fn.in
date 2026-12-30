@@ -104,4 +104,26 @@ fn check#S(&state u64) void {
         expect((least[i] == -1) == (x >= y), "GreaterEqual", "#S")
         i += 1
     }
+    // Here an instruction can read the row from memory itself.
+    var long [#D]#T = [#0; #D]
+    i = 0
+    while i < #D {
+        long[i] = b[i % #N]
+        i += 1
+    }
+    i = 0
+    while i <= #N {
+        const under = left.Less(Vector<#T, #N>.Read(long, i)).ToArray()
+        const larger = left.Max(Vector<#T, #N>.Read(long, #N - i)).ToArray()
+        var lane usize = 0
+        while lane < #N {
+            const x = a[lane]
+            const y = long[i + lane]
+            const z = long[#N - i + lane]
+            expect((under[lane] == -1) == (x < y), "Less with a row", "#S")
+            expect(larger[lane] == (if x > z { x } else { z }), "Max with a row", "#S")
+            lane += 1
+        }
+        i += 1
+    }
 }
