@@ -1099,7 +1099,7 @@ fn firNarrowLoops(
         var found = firNarrowLoop { head = firStateFrom(&ranges.loops, first + size, size) }
         if !firCopiesTree(&function, loop.condition, &found.places, 16) ||
             !firCopiesBlock(&function, loop.body, &found.places) ||
-            firSumsBlock(&function, loop) continue
+            firRunsGroups(&function, loop) continue
         var before = ranges.proved.copy()
         var natural = ranges.natural.copy()
         var arguments = ranges.arguments.copy()
@@ -1126,8 +1126,9 @@ fn firNarrowLoops(
     split
 }
 
-fn firSumsBlock(&function firFunction, loop firWhileStatement) bool {
-    match firBlockSumOf(&function, loop) { Some(_): true None: false }
+/// Groups of rounds make copies of a loop for small numbers useless.
+fn firRunsGroups(&function firFunction, loop firWhileStatement) bool {
+    match flowOfWhile(&function, loop) { Some(_): true None: false }
 }
 
 /// A number of 32 bits that a mask and a pair of shifts turn to the right by some places. Both

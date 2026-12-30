@@ -154,7 +154,7 @@ fn flowAddTotal(&b irBuilder, &round flowRound, &group flowGroup, index u64) voi
         const signed = round.signed && total.value != 0
         while width < wanted {
             lanes = flowWiden(&b, row, group.zero, lanes, width, signed)
-            width = if width == 1 && !signed { 8 } else { width * 2 }
+            width = if width == 1 && !signed && !row.arm { 8 } else { width * 2 }
         }
         const more = irGroup(&b, row, flowOpcode(.Add, wanted), sums, lanes)
         b.move(sums.register, more)
@@ -171,6 +171,9 @@ fn flowWiden(
     width u64,
     signed bool
 ) irValue {
+    if row.arm {
+        return armLaneGroup(&b, row, if signed { .PairsSigned } else { .Pairs }, lanes, zero, width)
+    }
     // PSADBW
     if width == 1 && !signed return irGroup(&b, row, 0xf6, lanes, zero)
     var upper = zero
@@ -199,7 +202,13 @@ fn flowJoinLanes(
         const turned = irGroupOf(&b, row, 0x00, whole, 256 + 0x4e)
         whole = flowJoinGroups(&b, row, fold, width, whole, turned)
     }
-    const upper = irTurnGroup(&b, row, whole, 0xee)
+    const upper = if row.arm {
+        irDefineRow(&b, row.size, irInstruction {
+            operation = .Upper
+            real = true
+            left = whole.register
+        })
+    } else { irTurnGroup(&b, row, whole, 0xee) }
     flowJoinGroups(&b, row, fold, width, whole, upper)
 }
 
@@ -305,8 +314,9 @@ fn flowFoldLanes(
     var width u64 = 8
     while width > row.width {
         width /= 2
-        const by = irFillGroup(&b, row, width * 8, 8)
-        const upper = irGroup(&b, row, 0xd3, whole, by)
+        var words = row
+        words.width = 8
+        const upper = flowShiftLanes(&b, words, whole, width * 8, false)
         whole = flowJoinGroups(&b, row, total.fold, row.width, whole, upper)
     }
     row.real = false

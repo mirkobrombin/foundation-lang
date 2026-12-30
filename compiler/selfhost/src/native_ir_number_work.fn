@@ -52,6 +52,9 @@ fn irCountOnes(&b irBuilder, &machine nativeMachine, value irValue) irValue {
         // POPCNT
         return b.define(irInstruction { operation = .Vector condition = 0xb8 right = word.register })
     }
+    if machine.arm {
+        return b.define(irInstruction { operation = .Bits left = word.register condition = 7 })
+    }
     const every irValue = irValue { literal = 0x5555555555555555 }
     const second = irValue { literal = 0x3333333333333333 }
     const fourth = irValue { literal = 0x0F0F0F0F0F0F0F0F }
@@ -239,6 +242,15 @@ fn armWriteBits(&w armWriter, &machine nativeMachine, item irInstruction) void {
         armKeep(&w, &machine, item.target, target)
         return
     }
+    if item.condition == 7 {
+        // fmov d30, source; cnt v30.8b, v30.8b; addv b30, v30.8b; fmov target, s30
+        arm(&machine, 0x9e670000 | (source << 5) | 30)
+        arm(&machine, 0x0e205bde)
+        arm(&machine, 0x0e31bbde)
+        arm(&machine, 0x1e2603c0 | target)
+        armKeep(&w, &machine, item.target, target)
+        return
+    }
     if item.condition == 5 {
         // EXTR of the same half twice.
         const extract u64 = if item.wide { 0x93c00000 } else { 0x13800000 }
@@ -255,6 +267,8 @@ fn armWriteBits(&w armWriter, &machine nativeMachine, item irInstruction) void {
         if item.condition == 0 { arm(&machine, 0xdac00000 | (source << 5) | target) }
         const turned = if item.condition == 0 { target } else { source }
         arm(&machine, 0xdac01000 | (turned << 5) | target)
+        // The place of the highest bit is the zeros above it from 63, or all of them turned over.
+        if item.condition == 6 { arm(&machine, 0xd2401400 | (target << 5) | target) }
     }
     armKeep(&w, &machine, item.target, target)
 }

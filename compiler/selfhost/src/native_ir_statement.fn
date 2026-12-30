@@ -941,52 +941,6 @@ fn irZeroTest(
     })
 }
 
-/// Let the runtime add the numbers that it can take in blocks before a loop adds the rest.
-fn irBlockSum(
-    &b irBuilder,
-    &machine nativeMachine,
-    &program firProgram,
-    &function firFunction,
-    sum firBlockSum
-) bool {
-    const index = match b.binding(sum.index) { Word(found): found _: { return true } }
-    const total = match b.binding(sum.total) { Word(found): found _: { return true } }
-    if index.register == 0 || total.register == 0 return true
-    const found = irWord(&b, &machine, &program, &function, sum.limit) else { return false }
-    const limit = irMaterialize(&b, found)
-    const blocks = b.reserve(b.weight, false)
-    const rest = b.reserve(b.weight, false)
-    const distance = b.define(irInstruction {
-        operation = .Subtract
-        left = limit.register
-        right = index.register
-    })
-    irBranch(&b, irComparison {
-        condition = 0x83
-        wide = true
-        left = distance
-        right = irValue { literal = firBlockSumLeast() }
-    }, blocks, rest)
-    b.begin(blocks)
-    const sequence = irSequenceAt(&b, &machine, &program, &function, sum.sequence) else {
-        return false
-    }
-    const slot = b.claim(8)
-    irStore(&b, slot, 8, total)
-    var words = irValues {}
-    discard words.add(irAddress(&b, sequence.first))
-    discard words.add(sequence.count)
-    discard words.add(index)
-    discard words.add(limit)
-    discard words.add(irAddress(&b, slot))
-    const next = irRuntimeCall(&b, firBlockSumRoutine(sum.kind), &words, true)
-    b.move(total.register, irLoad(&b, slot, sum.kind))
-    b.move(index.register, next)
-    b.jump(rest)
-    b.begin(rest)
-    true
-}
-
 /// Test once before the loop and once at the end of every iteration.
 fn irLoop(
     &b irBuilder,
@@ -995,18 +949,11 @@ fn irLoop(
     &function firFunction,
     loop firWhileStatement
 ) bool {
-    var grouped = false
     match flowOfWhile(&function, loop) {
         Some(found): {
             var round = found
-            if !flowRunGroups(&b, &machine, &program, &function, &round, &grouped) {
-                return false
-            }
+            if !flowRunGroups(&b, &machine, &program, &function, &round) return false
         }
-        None: {}
-    }
-    match firBlockSumOf(&function, loop) {
-        Some(sum): { if !grouped && !irBlockSum(&b, &machine, &program, &function, sum) return false }
         None: {}
     }
     const weight = b.weight

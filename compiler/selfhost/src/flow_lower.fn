@@ -30,8 +30,8 @@ struct flowGroup {
 
 /// Whether the numbers of a loop are in registers here, so that groups can work on them.
 fn flowHolds(&b irBuilder, &machine nativeMachine, &round flowRound) bool {
-    const narrow = flowRowOf(&round, 16)
-    if !b.open || machine.arm || narrow.lanes < 2 return false
+    const narrow = flowRowOf(&round, 16, machine.arm)
+    if !b.open || narrow.lanes < 2 || machine.arm && !flowFitsArm(&round) return false
     var i u64 = 0
     while i <= round.totals() {
         const local = if i == 0 { round.counter } else { round.total(i - 1).local }
@@ -42,7 +42,18 @@ fn flowHolds(&b irBuilder, &machine nativeMachine, &round flowRound) bool {
     true
 }
 
-fn flowRowOf(&round flowRound, size u64) irRow {
+/// ARM64 multiplies no lanes of eight bytes.
+fn flowFitsArm(&round flowRound) bool {
+    if round.width != 8 || round.real return true
+    var i u64 = 0
+    while i < round.len() {
+        i += 1
+        if match round.step(i).work { Multiply: true _: false } return false
+    }
+    true
+}
+
+fn flowRowOf(&round flowRound, size u64, arm bool) irRow {
     irRow {
         size = size
         width = round.width
@@ -50,6 +61,7 @@ fn flowRowOf(&round flowRound, size u64) irRow {
         signed = round.signed
         lanes = size / round.width
         count = 1
+        arm = arm
     }
 }
 
@@ -74,23 +86,21 @@ fn flowCompute(&b irBuilder, operation irOperation, left irValue, right irValue)
 }
 
 /// Run groups of rounds of a loop, as long as nothing special happens in them. Return whether
-/// this went well, and set `grouped` if there are any.
+/// this went well.
 fn flowRunGroups(
     &b irBuilder,
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
-    &round flowRound,
-    &grouped bool
+    &round flowRound
 ) bool {
     if !flowHolds(&b, &machine, &round) return true
-    const wide = flowRowOf(&round, 32)
-    const narrow = flowRowOf(&round, 16)
-    const widePays = flowPays(&round, wide)
+    const wide = flowRowOf(&round, 32, false)
+    const narrow = flowRowOf(&round, 16, machine.arm)
+    const widePays = !machine.arm && flowPays(&round, wide)
     const narrowPays = flowPays(&round, narrow)
     const moved = flowMoved(&round)
     if !widePays && !narrowPays && moved == 0 return true
-    grouped = true
     const rest = b.reserve(b.weight, false)
     irKeepBlock(&b, rest)
     var group = flowGroup {
@@ -171,13 +181,16 @@ fn flowRunGroups(
             }, go, next)
             b.begin(go)
         }
-        const parts u64 = if round.len() <= 2 { 4 } else { if round.len() <= 8 { 2 } else { 1 } }
+        const parts = flowParts(&round)
         flowLoop(&b, &function, &round, &places, &words, limit, wide, parts, next, asks)
         b.begin(next)
     }
     if narrowPays {
         // What is left behind wide groups is little on most processors.
-        const parts u64 = if machine.wideRows || round.len() > 8 { 1 } else { 2 }
+        const most = flowParts(&round)
+        const parts u64 = if machine.arm { most } else {
+            if machine.wideRows || most == 1 { 1 } else { 2 }
+        }
         flowLoop(&b, &function, &round, &places, &words, limit, narrow, parts, rest, false)
     } else { b.jump(rest) }
     b.begin(rest)
@@ -320,6 +333,11 @@ fn flowLoop(
     b.begin(done)
     b.emit(irInstruction { operation = .Narrow })
     b.jump(next)
+}
+
+/// The registers for each step. Several of them keep a processor from waiting for its last sums.
+fn flowParts(&round flowRound) u64 {
+    if round.len() <= 2 { 4 } else { if round.len() <= 8 { 2 } else { 1 } }
 }
 
 /// How many groups a round of the loop runs, by what they cost. More than one only pays because
@@ -613,7 +631,7 @@ fn flowAgainst(&round flowRound, row irRow, &needed wordTable) wordTable {
 
 /// Whether a test of integers has to turn over what the processor gives for the opposite.
 fn flowTurnsOver(row irRow, kind u64) bool {
-    if kind == 0 || kind == 2 return kind == 2
+    if kind == 0 || kind == 2 || row.arm return kind == 2
     const most = !row.signed && (row.width <= 2 || irPickOpcode(row, false) != 0)
     if most { kind == 1 } else { kind != 1 }
 }
@@ -621,6 +639,7 @@ fn flowTurnsOver(row irRow, kind u64) bool {
 /// PSRLW to PSRLQ and PSLLW to PSLLQ take the count from the lowest eight bytes.
 fn flowShiftLanes(&b irBuilder, row irRow, value irValue, count u64, up bool) irValue {
     if count == 0 return value
+    if row.arm return armShiftLanes(&b, row, value, count, up)
     const by = irFillGroup(&b, row, count, 8)
     const base u64 = if up { 0xf0 } else { 0xd0 }
     const kind u64 = if row.width == 8 { 3 } else { row.width / 2 }
@@ -630,13 +649,15 @@ fn flowShiftLanes(&b irBuilder, row irRow, value irValue, count u64, up bool) ir
 /// Ones in the lanes where the product of two numbers can need more bits than they have.
 fn flowExcess(&b irBuilder, row irRow, left irValue, right irValue) irValue {
     const zero = irNoLanes(&b, row)
-    if row.width == 2 {
+    if row.width == 2 || row.arm {
         // PMULHW and PMULHUW
-        const upper = irGroup(&b, row, if row.signed { 0xe5 } else { 0xe4 }, left, right)
+        const upper = if row.arm { armUpperProducts(&b, row, left, right) } else {
+            irGroup(&b, row, if row.signed { 0xe5 } else { 0xe4 }, left, right)
+        }
         var fits = zero
         if row.signed {
             // Then the upper half has copies of the sign of the lower one.
-            const low = irGroup(&b, row, 0xd5, left, right)
+            const low = irMultiplyGroup(&b, row, left, right)
             fits = irMoreLanes(&b, row, zero, low)
         }
         return irTestLanes(&b, row, .NotEqual, upper, fits)
@@ -712,11 +733,13 @@ fn flowCommit(
             any = irGroup(&b, row, 0xeb, any, second)
             part += 1
         }
-        const signs = irSignsOf(&b, row.size, 1, any)
+        const signs = if row.arm { armAnyBit(&b, row, any) } else {
+            irSignsOf(&b, row.size, 1, any)
+        }
         const next = b.reserve(b.weight, false)
         irBranch(&b, irComparison {
             condition = 0x84
-            wide = false
+            wide = row.arm
             left = signs
             right = irValue {}
         }, next, after)

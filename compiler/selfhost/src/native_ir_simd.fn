@@ -13,6 +13,7 @@ struct irRow {
     // The lanes of the whole vector, and the registers that it takes.
     lanes u64
     count u64
+    arm bool = false
 }
 
 /// Note the shapes of the vectors of a program by their structs.
@@ -39,6 +40,7 @@ fn irRowOf(&machine nativeMachine, shape vectorShape) irRow {
         real = shape.real
         signed = shape.signed
         lanes = shape.lanes
+        arm = machine.arm
         count = if machine.arm || bytes < 16 || bytes > 64 { 0 } else { bytes / size }
     }
 }
@@ -336,6 +338,7 @@ fn irWordLane(&b irBuilder, word irValue) irValue {
 /// Ones in the lanes where two numbers are the same.
 fn irSameLanes(&b irBuilder, row irRow, left irValue, right irValue) irValue {
     if row.width < 8 return irGroup(&b, row, 0x74 + row.width / 2, left, right)
+    if row.arm return irGroup(&b, row, 0x29, left, right)
     // SSE2 compares no 64 bits, so both halves have to be the same.
     const halves = irGroup(&b, row, 0x76, left, right)
     const others = irTurnGroup(&b, row, halves, 0xb1)
@@ -344,6 +347,7 @@ fn irSameLanes(&b irBuilder, row irRow, left irValue, right irValue) irValue {
 
 /// Ones in the lanes where the left number with a sign is larger.
 fn irMoreLanes(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    if row.arm return irGroup(&b, row, armMoreLanes(true, row.width), left, right)
     if row.width < 8 return irGroup(&b, row, 0x64 + row.width / 2, left, right)
     // VPCMPGTQ
     if row.size == 32 return irGroup(&b, row, 0x37, left, right)
@@ -370,6 +374,12 @@ fn irTurnLanes(&b irBuilder, row irRow, value irValue) irValue {
 
 /// The opcode for the smaller or the larger integers of two groups, or zero.
 fn irPickOpcode(row irRow, most bool) u64 {
+    if row.arm {
+        // ARM64 picks no lanes of eight bytes.
+        if row.width == 8 return 0
+        const signed = row.signed
+        return if most { armMostLanes(signed, row.width) } else { armLeastLanes(signed, row.width) }
+    }
     // PMINUB, PMAXUB, PMINSW and PMAXSW
     if row.width == 1 && !row.signed return if most { 0xde } else { 0xda }
     if row.width == 2 && row.signed return if most { 0xee } else { 0xea }
@@ -383,6 +393,10 @@ fn irPickOpcode(row irRow, most bool) u64 {
 
 /// Ones in the lanes where the left number is at most the right one.
 fn irMostLanes(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    if row.arm {
+        const work armLane = if row.signed { .AtLeastSigned } else { .AtLeast }
+        return armLaneGroup(&b, row, work, right, left, row.width)
+    }
     const least = irPickOpcode(row, false)
     if !row.signed && least != 0 {
         const smaller = irGroup(&b, row, least, left, right)
@@ -400,6 +414,7 @@ fn irMostLanes(&b irBuilder, row irRow, left irValue, right irValue) irValue {
 
 /// Ones in the lanes where the left number is larger.
 fn irLargerLanes(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    if row.arm return irGroup(&b, row, armMoreLanes(row.signed, row.width), left, right)
     if row.signed return irMoreLanes(&b, row, left, right)
     if row.width <= 2 {
         const most = irMostLanes(&b, row, left, right)
@@ -418,6 +433,20 @@ fn irTestFloats(
     left irValue,
     right irValue
 ) irValue {
+    if row.arm {
+        const width = row.width
+        return match work {
+            Equal: armLaneGroup(&b, row, .SameFloats, left, right, width)
+            NotEqual: {
+                const same = armLaneGroup(&b, row, .SameFloats, left, right, width)
+                irTurnLanes(&b, row, same)
+            }
+            Less: irGroup(&b, row, armMoreFloats(width), right, left)
+            LessEqual: armLaneGroup(&b, row, .AtLeastFloats, right, left, width)
+            Greater: irGroup(&b, row, armMoreFloats(width), left, right)
+            _: armLaneGroup(&b, row, .AtLeastFloats, left, right, width)
+        }
+    }
     match work {
         Equal: irGroupBy(&b, row, 0xc2, left, right, 256)
         NotEqual: irGroupBy(&b, row, 0xc2, left, right, 256 + 4)
@@ -532,6 +561,7 @@ fn irPickGroup(
 
 /// The lowest bits of the product of each pair of lanes.
 fn irMultiplyGroup(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    if row.arm return armLaneGroup(&b, row, .Product, left, right, row.width)
     // PMULLW
     if row.width == 2 return irGroup(&b, row, 0xd5, left, right)
     if row.width == 1 {

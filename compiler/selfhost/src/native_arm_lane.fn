@@ -1,0 +1,116 @@
+package foundation.compiler
+
+/// Instructions of ARM64 on the lanes of sixteen bytes that x86-64 has no opcode for. The size of
+/// an instruction holds the bytes of a lane, or the immediate field of a shift.
+enum armLane {
+    None
+    // Ones where the left number is at least the right one.
+    AtLeast
+    AtLeastSigned
+    AtLeastFloats
+    SameFloats
+    Product
+    // The sums of neighbouring lanes in lanes of twice the width.
+    Pairs
+    PairsSigned
+    ShiftUp
+    ShiftDown
+    // The products of the lower and of the upper half in lanes of twice the width.
+    LowProducts
+    HighProducts
+    LowProductsSigned
+    HighProductsSigned
+    // The upper halves of the lanes of two registers of twice the width.
+    UpperParts
+    // The larger number of neighbouring lanes of four bytes.
+    Largest
+}
+
+/// The codes stay clear of the opcodes that groups of both processors share.
+fn armLaneCode(work armLane) u64 {
+    match work {
+        None: 0
+        AtLeast: 0x30
+        AtLeastSigned: 0x31
+        AtLeastFloats: 0x32
+        SameFloats: 0x33
+        Product: 0x34
+        Pairs: 0x35
+        PairsSigned: 0x36
+        ShiftUp: 0x37
+        ShiftDown: 0x38
+        LowProducts: 0x39
+        HighProducts: 0x3a
+        LowProductsSigned: 0x3b
+        HighProductsSigned: 0x3c
+        UpperParts: 0x3d
+        Largest: 0x3e
+    }
+}
+
+/// The instruction for a code without its registers, or zero.
+fn armOwnLaneWord(code u64, size u64) u64 {
+    if code < 0x30 || code > 0x3e return 0
+    // cmhs, cmge and the like count the size of a lane in two bits.
+    const lane u64 = if size == 8 { 0xc00000 } else { size / 2 << 22 }
+    const double u64 = if size == 8 { 0x400000 } else { 0 }
+    if code == 0x30 return 0x6e203c00 | lane
+    if code == 0x31 return 0x4e203c00 | lane
+    // fcmge and fcmeq
+    if code == 0x32 return 0x6e20e400 | double
+    if code == 0x33 return 0x4e20e400 | double
+    // mul
+    if code == 0x34 return 0x4e209c00 | lane
+    // uaddlp and saddlp
+    if code == 0x35 return 0x6e202800 | lane
+    if code == 0x36 return 0x4e202800 | lane
+    // shl and ushr
+    if code == 0x37 return 0x4f005400 | size << 16
+    if code == 0x38 return 0x6f000400 | size << 16
+    // umull, umull2, smull and smull2
+    if code == 0x39 return 0x2e20c000 | lane
+    if code == 0x3a return 0x6e20c000 | lane
+    if code == 0x3b return 0x0e20c000 | lane
+    if code == 0x3c return 0x4e20c000 | lane
+    // uzp2
+    if code == 0x3d return 0x4e005800 | lane
+    // umaxp
+    0x6ea0a400
+}
+
+/// Whether the instruction for a code reads one register.
+fn armTakesOne(code u64) bool { code >= 0x35 && code <= 0x38 }
+
+fn armLaneGroup(
+    &b irBuilder,
+    row irRow,
+    work armLane,
+    left irValue,
+    right irValue,
+    size u64
+) irValue {
+    irGroupBy(&b, row, armLaneCode(work), left, right, size)
+}
+
+/// Shift the lanes by a number that is less than their bits.
+fn armShiftLanes(&b irBuilder, row irRow, value irValue, count u64, up bool) irValue {
+    const bits = row.width * 8
+    const field u64 = if up { bits + count } else { bits * 2 - count }
+    armLaneGroup(&b, row, if up { .ShiftUp } else { .ShiftDown }, value, irValue {}, field)
+}
+
+/// The upper halves of the products of two groups.
+fn armUpperProducts(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    const width = row.width
+    const below armLane = if row.signed { .LowProductsSigned } else { .LowProducts }
+    const above armLane = if row.signed { .HighProductsSigned } else { .HighProducts }
+    const low = armLaneGroup(&b, row, below, left, right, width)
+    const high = armLaneGroup(&b, row, above, left, right, width)
+    armLaneGroup(&b, row, .UpperParts, low, high, width)
+}
+
+/// A word that is zero if all bits of a group are.
+fn armAnyBit(&b irBuilder, row irRow, group irValue) irValue {
+    const joined = armLaneGroup(&b, row, .Largest, group, group, 4)
+    b.define(irInstruction { operation = .Copy wide = true left = joined.register })
+}

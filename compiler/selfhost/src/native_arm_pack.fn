@@ -92,7 +92,20 @@ fn armWriteLanes(&w armWriter, &machine nativeMachine, item irInstruction) void 
         return
     }
     const left = armSourcePack(&w, &machine, item.left, 30)
+    const lone = armOwnLaneWord(opcode, item.size)
+    if armTakesOne(opcode) {
+        arm(&machine, lone | (left << 5) | target)
+        armKeepPack(&w, &machine, item.target, target)
+        return
+    }
     const right = armSourcePack(&w, &machine, item.right, 31)
+    const floats = armFloatsOf(opcode)
+    if lone != 0 || floats != 0 {
+        const word = if lone != 0 { lone } else { floats ^ armPrecision(item.width) }
+        arm(&machine, armTriple(word, target, left, right))
+        armKeepPack(&w, &machine, item.target, target)
+        return
+    }
     if opcode == armPairsOnto() {
         if target == right { target = 30 }
         armMovePack(&machine, target, left)
@@ -105,6 +118,15 @@ fn armWriteLanes(&w armWriter, &machine nativeMachine, item irInstruction) void 
     arm(&machine, armTriple(armLaneWord(opcode), target, if turned { right } else { left },
             if turned { left } else { right }))
     armKeepPack(&w, &machine, item.target, target)
+}
+
+/// fadd, fmul, fsub and fdiv on two floats, or zero
+fn armFloatsOf(opcode u64) u64 {
+    if opcode == 0x58 return armFloatsWord(.Add, 8)
+    if opcode == 0x59 return armFloatsWord(.Multiply, 8)
+    if opcode == 0x5c return armFloatsWord(.Subtract, 8)
+    if opcode == 0x5e return armFloatsWord(.Divide, 8)
+    0
 }
 
 /// Operations on two or four floats at once.
@@ -128,6 +150,12 @@ fn armWritePack(&w armWriter, &machine nativeMachine, item irInstruction) void {
     const target u64 = if home > 32 { armVector(home) } else { 30 }
     match item.operation {
         Copy: {
+            if item.left == 0 {
+                // movi target.2d, 0
+                arm(&machine, 0x6f00e400 | target)
+                armKeepPack(&w, &machine, item.target, target)
+                return
+            }
             const source = armSourcePack(&w, &machine, item.left, target)
             armKeepPack(&w, &machine, item.target, source)
         }
