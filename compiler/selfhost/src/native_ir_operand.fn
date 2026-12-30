@@ -2,7 +2,9 @@ package foundation.compiler
 
 /// Whether an instruction computes one float from two and can read the second one in memory.
 fn irComputesFloat(item irInstruction) bool {
-    if !item.real || item.memory || item.scale != 1 || item.left == 0 || item.right == 0 {
+    const several = item.scale == 2 && item.width == 8
+    if !item.real || item.memory || (item.scale != 1 && !several) || item.left == 0 ||
+        item.right == 0 {
         return false
     }
     match item.operation {
@@ -66,6 +68,27 @@ fn irLoadedFor(
     .Some(from)
 }
 
+/// The load of a float, or of two where they lie at a multiple of sixteen in the frame, which
+/// starts at one. The frame of a task lies elsewhere.
+fn irLoadedFloat(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    register u64,
+    item irInstruction
+) Option<u64> {
+    const width = item.width * item.scale
+    const found = irLoadedFor(&unit, &readers, block, at, register, width, true)
+    if width <= 8 return found
+    const from = found else { return .None }
+    const load = irReadInstruction(&unit, from)
+    if !load.frame || load.index != 0 || load.displacement % 16 != 0 || unit.resident {
+        return .None
+    }
+    .Some(from)
+}
+
 /// A float that is loaded for one computation needs no register. The base takes the place of the
 /// second operand, and the size keeps the scale of the index.
 fn irFoldFloats(&unit irUnit) void {
@@ -82,9 +105,9 @@ fn irFoldFloats(&unit irUnit) void {
             var item = irReadInstruction(&unit, at)
             at += 1
             if !irComputesFloat(item) continue
-            var found = irLoadedFor(&unit, &readers, block, at - 1, item.right, item.width, true)
+            var found = irLoadedFloat(&unit, &readers, block, at - 1, item.right, item)
             if found.IsNone() && irSwapsFloats(item) {
-                found = irLoadedFor(&unit, &readers, block, at - 1, item.left, item.width, true)
+                found = irLoadedFloat(&unit, &readers, block, at - 1, item.left, item)
                 if found.IsSome() { item.left = item.right }
             }
             const from = found else { continue }
