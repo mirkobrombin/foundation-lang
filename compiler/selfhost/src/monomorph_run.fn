@@ -29,6 +29,14 @@ fn finishMonomorphizer(
     result
 }
 
+/// The last step of every program that goes to a backend.
+fn finishProgram($state own monomorphizer) own firProgram {
+    var result = finishMonomorphizer($state)
+    markFirDivergingFunctions(&result)
+    firUseTexts(&result)
+    result
+}
+
 fn monomorphizeProgramEntry(
     &source firProgram,
     entry u64
@@ -55,8 +63,7 @@ fn monomorphizeProgramEntry(
         source.contracts = newArena<firContract>()
         source.dataSymbols = newArena<firDataSymbol>()
     }
-    var result = finishMonomorphizer($state)
-    markFirDivergingFunctions(&result)
+    var result = finishProgram($state)
     if source.emitNativeHeader {
         source.nativeHeader = cProgramHeader(&result)
     }
@@ -95,9 +102,8 @@ fn monomorphizeTestProgram(
         }
         index += 1
     }
-    var result = finishMonomorphizer($state)
+    var result = finishProgram($state)
     result.main = result.functions.len()
-    markFirDivergingFunctions(&result)
     if source.emitNativeHeader {
         source.nativeHeader = cProgramHeader(&result)
     }
@@ -148,9 +154,8 @@ fn monomorphizeSharedPackageProgram(
         }
         index += 1
     }
-    var result = finishMonomorphizer($state)
+    var result = finishProgram($state)
     result.main = result.functions.len()
-    markFirDivergingFunctions(&result)
     result
 }
 
@@ -162,6 +167,7 @@ fn monomorphizeLibraryProgram(
 ) own firProgram {
     var result = monomorphizePackageInterface(&source, packageName, firstRoot)
     result.main = result.functions.len()
+    firUseTexts(&result)
     result
 }
 

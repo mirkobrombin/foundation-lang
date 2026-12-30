@@ -4,6 +4,9 @@ extern c fn connect(&failed bool) void as test_connect
 
 extern c fn signal() void as test_signal
 
+@callback
+extern c fn later(value String) i32 as test_later
+
 fn Connect(&failed bool) void { connect(&failed) }
 
 fn Signal() void { signal() }
@@ -13,4 +16,16 @@ fn Run(work fn(&bool) void) bool {
     work(&failed)
     signal()
     failed
+}
+
+task reads($name String) i32 {
+    const sum = later(name)
+    sum
+}
+
+/// C reads the name after the call that starts the operation has returned.
+fn Read(name String) i32 {
+    const made = name + "!"
+    const reading = spawn reads($made)
+    $reading.wait()
 }
