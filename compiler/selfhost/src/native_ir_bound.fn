@@ -207,10 +207,12 @@ fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
     var tops = irPartners { heads = zeroWords(unit.registers + 1) }
     // One bit for every register that something could say about: it is compared or copied to.
     var known = zeroWords(unit.registers / 64 + 1)
+    const telling = irOperationBit(.Check) | irOperationBit(.Branch) | irOperationBit(.Copy)
     var i u64 = 0
     while i < unit.instructions.len() {
-        const item = irReadInstruction(&unit, i)
         i += 1
+        if !unit.instructions.among(i - 1, telling) continue
+        const item = irReadInstruction(&unit, i - 1)
         const compares = match item.operation {
             Check: true
             Branch: true
@@ -239,8 +241,9 @@ fn irGatherBounds(&unit irUnit, &bounds irBounds) void {
     // The facts of the checks come first, because their number has an end.
     i = 0
     while i < unit.instructions.len() {
-        const item = irReadInstruction(&unit, i)
         i += 1
+        if unit.instructions.trap(i - 1) != 0x82 continue
+        const item = irReadInstruction(&unit, i - 1)
         if !irCarries(item) || !irHasBit(&known, 0, item.left) continue
         if match item.operation { Add: true _: false } {
             const limit = bounds.numbered(irOpposite(item.literal))

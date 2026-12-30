@@ -154,6 +154,8 @@ fn irJoinAside(
     const side = if taken { test.taken } else { test.other }
     const rest = if taken { test.other } else { test.taken }
     if ways.at(side) != 1 return false
+    const reached = irReadBlock(&unit, side)
+    if reached.end == reached.start || unit.instructions.taken(reached.end - 1) != rest return false
     const aside = irReadAside(&unit, side, id, &readers) else { return false }
     const one = aside.sum.right == 0 && aside.sum.literal == 1
     if aside.meets != rest || (aside.sum.right == 0 && !irFitsImmediate(aside.sum.literal, true)) {
