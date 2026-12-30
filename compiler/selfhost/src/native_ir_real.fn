@@ -427,15 +427,19 @@ fn irWriteReal(&w irWriter, &machine nativeMachine, item irInstruction) void {
             if !machine.vex && target == right && apart { target = 0 }
             const scratch u64 = if target == right { 0 } else { target }
             const left = irSourceReal(&w, &machine, item.left, scratch)
-            // unpcklpd target, right
-            irJoinVectors(&machine, 0x66, 0x140f, target, left, right)
+            // unpcklpd target, right; or unpcklps
+            const prefix u64 = if item.width == 8 { 0x66 } else { 0 }
+            irJoinVectors(&machine, prefix, 0x140f, target, left, right)
             irKeepReal(&w, &machine, item.target, target)
         }
         Upper: {
             const target = irTargetReal(&w, item.target)
             const source = irSourceReal(&w, &machine, item.left, target)
-            // unpckhpd target, source
-            irRepeatVector(&machine, 0x66, 0x150f, target, source)
+            // unpckhpd target, source; or shufps target, source, 0x55 for the second of four
+            const prefix u64 = if item.width == 8 { 0x66 } else { 0 }
+            const opcode u64 = if item.width == 8 { 0x150f } else { 0xc60f }
+            irRepeatVector(&machine, prefix, opcode, target, source)
+            if item.width == 4 { x64(&machine, 0x55, 1) }
             irKeepReal(&w, &machine, item.target, target)
         }
         Resize: {

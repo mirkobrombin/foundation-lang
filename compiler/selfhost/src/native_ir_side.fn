@@ -4,7 +4,7 @@ package foundation.compiler
 enum irSideKind {
     // One computation on both.
     Work
-    // Eight bytes and the eight behind them.
+    // The bytes of one number and those behind them.
     Load
     // Two numbers, two values of any origin, or one value twice.
     Number
@@ -27,6 +27,9 @@ struct irSide {
     // It stands behind this instruction, counted from one, or in front of the block.
     place u64 = 0
     pack u64 = 0
+    // The bytes of each of the two. Two of four bytes are together as long as one of eight, and
+    // their register is an ordinary one.
+    width u64 = 8
 }
 
 /// The most instructions of a block and the most starts in it that are worth the search.
@@ -78,7 +81,7 @@ struct irSideSearch {
 struct irSideList {
     words wordTable = newWordTable()
 
-    fn len(&self) u64 { self.words.len() / 7 }
+    fn len(&self) u64 { self.words.len() / 8 }
 
     fn add(&self, side irSide) u64 {
         discard self.words.add(irSideCode(side.kind))
@@ -88,12 +91,13 @@ struct irSideList {
         discard self.words.add(side.right)
         discard self.words.add(side.place)
         discard self.words.add(side.pack)
+        discard self.words.add(side.width)
         self.len()
     }
 
     /// The pair with a number, which counts from one.
     fn at(&self, id u64) irSide {
-        const base = (id - 1) * 7
+        const base = (id - 1) * 8
         irSide {
             kind = irSideNamed(self.words.at(base))
             low = self.words.at(base + 1)
@@ -102,15 +106,16 @@ struct irSideList {
             right = self.words.at(base + 4)
             place = self.words.at(base + 5)
             pack = self.words.at(base + 6)
+            width = self.words.at(base + 7)
         }
     }
 
-    fn name(&self, id u64, pack u64) void { self.words.set((id - 1) * 7 + 6, pack) }
+    fn name(&self, id u64, pack u64) void { self.words.set((id - 1) * 8 + 6, pack) }
 
     fn find(&self, low u64, high u64) u64 {
         var id u64 = 1
         while id <= self.len() {
-            const base = (id - 1) * 7
+            const base = (id - 1) * 8
             if self.words.at(base + 1) == low && self.words.at(base + 2) == high &&
                 self.words.at(base) != 2 && self.words.at(base) != 5 return id
             id += 1
@@ -268,17 +273,20 @@ fn irSideMoves(item irInstruction) bool {
     }
 }
 
+fn irSideWidth(item irInstruction) bool { item.width == 8 || item.width == 4 }
+
 /// Whether an instruction moves one float between a register and memory.
 fn irSideFloat(&unit irUnit, item irInstruction, register u64) bool {
-    irSideMoves(item) && item.real && item.width == 8 && item.trap == 0 && register != 0 &&
+    irSideMoves(item) && item.real && irSideWidth(item) && item.trap == 0 && register != 0 &&
         unit.isReal(register) && !unit.isPack(register)
 }
 
 /// Whether the second of two places in memory begins where the first one ends.
 fn irSideFollows(&unit irUnit, &search irSideSearch, one u64, two u64) bool {
-    irSideSameBase(&unit, &search, one, two) &&
-        search.item(&unit, two).displacement ==
-        irDisplace(search.item(&unit, one).displacement, 8)
+    const first = search.item(&unit, one)
+    const second = search.item(&unit, two)
+    first.width == second.width && irSideSameBase(&unit, &search, one, two) &&
+        second.displacement == irDisplace(first.displacement, first.width)
 }
 
 /// Whether the later of two loads can run where the earlier one does.
@@ -305,7 +313,7 @@ fn irSideLoads(&unit irUnit, &search irSideSearch, low u64, high u64) bool {
     true
 }
 
-/// The nearest store in front of another one that writes the eight bytes beside its own and can
+/// The nearest store in front of another one that writes the bytes beside its own and can
 /// wait for it, or zero.
 fn irSideStore(&unit irUnit, &search irSideSearch, second u64) u64 {
     var first = second - 1
@@ -338,7 +346,7 @@ fn irSideWaits(&unit irUnit, &search irSideSearch, first u64, second u64) bool {
 
 /// Whether an instruction computes one float from others, and so can compute two.
 fn irSideWorks(&unit irUnit, item irInstruction) bool {
-    if !item.real || item.memory || item.width != 8 || item.scale > 1 || item.size != 0 ||
+    if !item.real || item.memory || !irSideWidth(item) || item.scale > 1 || item.size != 0 ||
         item.trap != 0 || item.left == 0 || item.target == 0 ||
         !unit.isReal(item.target) || unit.isPack(item.target) || unit.isPack(item.left) {
         return false
@@ -362,13 +370,21 @@ fn irSideFits(&unit irUnit, &search irSideSearch, low u64, high u64) u64 {
     if low > search.count || high > search.count return 0
     const first = search.item(&unit, low)
     const second = search.item(&unit, high)
-    if irOperationCode(first.operation) != irOperationCode(second.operation) return 0
+    if irOperationCode(first.operation) != irOperationCode(second.operation) ||
+        first.width != second.width return 0
     if irSideWorks(&unit, first) && irSideWorks(&unit, second) return 2
     if irSideLoads(&unit, &search, low, high) { 2 } else { 0 }
 }
 
 /// The pair of two values, by a number, or zero where one register cannot hold both.
-fn irSidePair(&unit irUnit, &search irSideSearch, low u64, high u64, depth u64) u64 {
+fn irSidePair(
+    &unit irUnit,
+    &search irSideSearch,
+    low u64,
+    high u64,
+    width u64,
+    depth u64
+) u64 {
     const known = search.sides.find(low, high)
     if known != 0 return known
     if search.sides.len() >= irSideLength() return 0
@@ -378,6 +394,7 @@ fn irSidePair(&unit irUnit, &search irSideSearch, low u64, high u64, depth u64) 
             low = low
             high = high
             place = if low > search.count { 0 } else { low }
+            width = width
         })
     }
     if low <= search.count && high <= search.count {
@@ -387,6 +404,7 @@ fn irSidePair(&unit irUnit, &search irSideSearch, low u64, high u64, depth u64) 
                 low = low
                 high = high
                 place = (if low < high { low } else { high }) - 1
+                width = width
             })
         }
         if depth != 0 {
@@ -401,7 +419,7 @@ fn irSidePair(&unit irUnit, &search irSideSearch, low u64, high u64, depth u64) 
     const upper = search.register(&unit, high)
     if !irSideKeeps(&unit, &search, lower, first, place) ||
         !irSideKeeps(&unit, &search, upper, second, place) return 0
-    search.sides.add(irSide { kind = .Join low = low high = high place = place })
+    search.sides.add(irSide { kind = .Join low = low high = high place = place width = width })
 }
 
 /// The pair of two results of the same operation, if their operands make pairs.
@@ -410,7 +428,7 @@ fn irSideWork(&unit irUnit, &search irSideSearch, low u64, high u64, depth u64) 
     const second = search.item(&unit, high)
     if !irSideWorks(&unit, first) || !irSideWorks(&unit, second) ||
         irOperationCode(first.operation) != irOperationCode(second.operation) ||
-        (first.right == 0) != (second.right == 0) return 0
+        first.width != second.width || (first.right == 0) != (second.right == 0) return 0
     const left = irSideLeft(&unit, &search, low)
     var other = irSideLeft(&unit, &search, high)
     var right u64 = 0
@@ -428,7 +446,7 @@ fn irSideWork(&unit irUnit, &search irSideSearch, low u64, high u64, depth u64) 
             other = last
             last = moved
         }
-        right = irSidePair(&unit, &search, right, last, depth)
+        right = irSidePair(&unit, &search, right, last, first.width, depth)
         if right == 0 return 0
     }
     if first.right == 0 && !roots {
@@ -437,9 +455,10 @@ fn irSideWork(&unit irUnit, &search irSideSearch, low u64, high u64, depth u64) 
             low = first.literal
             high = second.literal
             place = if low > high { low - 1 } else { high - 1 }
+            width = first.width
         })
     }
-    const base = irSidePair(&unit, &search, left, other, depth)
+    const base = irSidePair(&unit, &search, left, other, first.width, depth)
     if base == 0 return 0
     search.sides.add(irSide {
         kind = .Work
@@ -448,6 +467,7 @@ fn irSideWork(&unit irUnit, &search irSideSearch, low u64, high u64, depth u64) 
         left = base
         right = right
         place = irSideReady(&search, base, right, if low < high { low } else { high })
+        width = first.width
     })
 }
 
@@ -475,7 +495,8 @@ fn irSideBegin(&unit irUnit, &search irSideSearch) void {
         const high = if rises { second } else { first }
         const lower = irSideRight(&unit, &search, low)
         const upper = irSideRight(&unit, &search, high)
-        const pair = irSidePair(&unit, &search, lower, upper, irSideDepth())
+        const pair = irSidePair(
+            &unit, &search, lower, upper, item.width, irSideDepth())
         if pair == 0 continue
         used.set(first, 1)
         used.set(second, 1)
@@ -485,6 +506,7 @@ fn irSideBegin(&unit irUnit, &search irSideSearch) void {
             high = high
             left = pair
             place = second
+            width = item.width
         })
     }
 }
@@ -750,7 +772,7 @@ fn irSideScore(&unit irUnit, &search irSideSearch) u64 {
             const side = search.sides.at(id)
             score -= match side.kind {
                 Work: irSideWeight(search.item(&unit, side.low))
-                Number: 2
+                Number: if side.width == 4 { 1 } else { 2 }
                 _: 1
             }
         }
@@ -816,6 +838,7 @@ fn irSideTake(
     discard output.add(irInstruction {
         operation = if upper { .Upper } else { .Copy }
         real = upper
+        width = if upper { side.width } else { 8 }
         target = item.target
         left = pack
         spot = item.spot
@@ -829,11 +852,20 @@ fn irSideNumber(&unit irUnit, &output irInstructions, bits u64) u64 {
     register
 }
 
-fn irSideSpread(&unit irUnit, &output irInstructions, register u64) u64 {
-    const pack = irNewPack(&unit)
+/// A register for two numbers.
+fn irSideRegister(&unit irUnit, width u64) u64 {
+    if width == 8 return irNewPack(&unit)
+    const register = irNewRegister(&unit)
+    unit.markReal(register)
+    register
+}
+
+fn irSideSpread(&unit irUnit, &output irInstructions, register u64, width u64) u64 {
+    const pack = irSideRegister(&unit, width)
     discard output.add(irInstruction {
         operation = .Spread
         real = true
+        width = width
         target = pack
         left = register
     })
@@ -854,40 +886,56 @@ fn irSideEmit(
         Join: {
             const low = search.register(&unit, side.low)
             const high = search.register(&unit, side.high)
-            pack = irJoinTwins(&unit, &output, low, high)
+            if side.width == 8 { pack = irJoinTwins(&unit, &output, low, high) } else {
+                pack = irSideRegister(&unit, side.width)
+                discard output.add(irInstruction {
+                    operation = .Join
+                    real = true
+                    width = side.width
+                    target = pack
+                    left = low
+                    right = high
+                })
+            }
         }
         Spread: {
             const register = search.register(&unit, side.low)
-            pack = irSideSpread(&unit, &output, register)
+            pack = irSideSpread(&unit, &output, register, side.width)
         }
         Number: {
-            const low = irSideNumber(&unit, &output, side.low)
-            if side.low == side.high { pack = irSideSpread(&unit, &output, low) } else {
+            const short = side.width == 4
+            const bits = if short { side.low % 4294967296 | side.high << 32 } else { side.low }
+            const low = irSideNumber(&unit, &output, bits)
+            if short { pack = low }
+            if !short && side.low == side.high {
+                pack = irSideSpread(&unit, &output, low, side.width)
+            }
+            if !short && side.low != side.high {
                 const high = irSideNumber(&unit, &output, side.high)
                 pack = irJoinTwins(&unit, &output, low, high)
             }
         }
         Load: {
             var both = search.item(&unit, side.low)
-            pack = irNewPack(&unit)
+            pack = irSideRegister(&unit, side.width)
             both.target = pack
-            both.width = 16
+            both.width = side.width * 2
             discard output.add(both)
         }
         Store: {
             var both = search.item(&unit, side.low)
             both.right = search.sides.at(side.left).pack
-            both.width = 16
+            both.width = side.width * 2
             discard output.add(both)
         }
         Work: {
             var both = search.item(&unit, side.low)
-            pack = irNewPack(&unit)
+            pack = irSideRegister(&unit, side.width)
             both.target = pack
             both.left = search.sides.at(side.left).pack
             both.right = if side.right == 0 { 0 } else { search.sides.at(side.right).pack }
             both.literal = 0
-            both.scale = 2
+            both.scale = 16 / side.width
             discard output.add(both)
             if owners.at(side.low) == id && side.low <= side.place {
                 irSideTake(&unit, &search, &output, side, pack, side.low)
