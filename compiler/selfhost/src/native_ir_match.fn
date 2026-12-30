@@ -1036,6 +1036,13 @@ fn irFor(
     const index = b.register()
     b.move(index, irValue {})
     b.bind(loop.index, .Word(irValue { register = index }))
+    match flowOfFor(&function, loop) {
+        Some(found): {
+            var round = found
+            if !flowRunGroups(&b, &machine, &program, &function, &round) return false
+        }
+        None: {}
+    }
     const weight = b.weight
     const inner = if weight >= 16777216 { weight } else { weight * 8 }
     const before = b.reserve(weight, false)

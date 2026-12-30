@@ -1,5 +1,7 @@
 package std.bits
 
+import std.compiler
+
 // Turns the bits to the left: those that leave at the top come back at the
 // bottom. `by` is taken modulo 64.
 fn Left(value u64, by u64) u64 {
@@ -29,6 +31,7 @@ fn Right32(value u64, by u64) u64 {
 }
 
 // Counts the bits that are one.
+@compiler.Operation(.Ones)
 fn Ones(value u64) u64 {
     const pairs = value - ((value >> 1) & 0x5555555555555555)
     const fours = (pairs & 0x3333333333333333) +
@@ -41,6 +44,7 @@ fn Ones(value u64) u64 {
 }
 
 // Counts the zeros above the highest bit that is one, 64 when there is none.
+@compiler.Operation(.LeadingZeros)
 fn LeadingZeros(value u64) u64 {
     var filled = value
     filled = filled | (filled >> 1)
@@ -53,12 +57,14 @@ fn LeadingZeros(value u64) u64 {
 }
 
 // Counts the zeros below the lowest bit that is one, 64 when there is none.
+@compiler.Operation(.TrailingZeros)
 fn TrailingZeros(value u64) u64 {
     if value == 0 return 64
     Ones((value ^ (value - 1)) >> 1)
 }
 
 // Turns the order of the eight bytes around.
+@compiler.Operation(.Swap)
 fn Swap(value u64) u64 {
     var out = ((value & 0x00FF00FF00FF00FF) << 8) |
         ((value >> 8) & 0x00FF00FF00FF00FF)

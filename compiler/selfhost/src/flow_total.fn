@@ -1,0 +1,351 @@
+package foundation.compiler
+
+/// Totals of loops that run in groups of rounds. The lanes of a register hold parts of the sum of
+/// all rounds until the loop ends. Either the total had room for the largest sum that the rounds
+/// could give, or a register has all bits of the elements, and the loop runs again as it was if
+/// these say that the total could have become too large in between.
+
+/// The bytes of the lanes that hold the sums of a total.
+fn flowSumWidth(&round flowRound, total flowTotal) u64 {
+    // Where the total is as wide as the elements, only its own bits count.
+    if total.noted && round.width == 4 { 4 } else { 8 }
+}
+
+fn flowOpenTotals(
+    &b irBuilder,
+    &function firFunction,
+    &round flowRound,
+    &group flowGroup
+) void {
+    const row = group.row
+    var i u64 = 0
+    while i < round.totals() {
+        const total = round.total(i)
+        i += 1
+        const adds = flowSums(total.fold) && (total.value != 0 || total.mask != flowAlways())
+        const widens = round.width < flowSumWidth(&round, total) || total.noted && round.signed
+        if adds && widens && group.zero.register == 0 {
+            group.zero = irValue { register = flowNoLanes(&b, row) }
+        }
+        var part u64 = 0
+        while part < group.parts {
+            part += 1
+            discard group.sums.add(if total.value == 0 && total.mask == flowAlways() { 0 } else {
+                flowNoLanes(&b, row)
+            })
+            if flowSums(total.fold) continue
+            const type = cLocalTypeAt(&function, total.local)
+            const start = irFillGroup(&b, row, flowNothing(total.fold, type.kind), row.width)
+            b.move(group.sums.at(group.sums.len() - 1), start)
+        }
+        discard group.bits.add(if total.noted { flowNoLanes(&b, row) } else { 0 })
+    }
+}
+
+/// The number that changes nothing when it is joined with another one.
+fn flowNothing(fold flowFold, type semanticTypeKind) u64 {
+    const signed = semanticSignedKind(type)
+    const top = irBit() << (firIntegerBits(type, 64) - 1)
+    match fold {
+        And: irAllOnes(true)
+        Least: if signed { top - 1 } else { irAllOnes(true) }
+        Most: if signed { top } else { 0 }
+        _: 0
+    }
+}
+
+fn flowJoinGroups(
+    &b irBuilder,
+    row irRow,
+    fold flowFold,
+    width u64,
+    first irValue,
+    second irValue
+) irValue {
+    match fold {
+        Sum: irGroup(&b, row, flowOpcode(.Add, width), first, second)
+        And: irGroup(&b, row, 0xdb, first, second)
+        Or: irGroup(&b, row, 0xeb, first, second)
+        Xor: irGroup(&b, row, 0xef, first, second)
+        Least: irPickGroup(&b, row, false, first, second)
+        Most: irPickGroup(&b, row, true, first, second)
+    }
+}
+
+/// Join the elements of a group with the lanes of a total.
+fn flowFoldTotal(
+    &b irBuilder,
+    &function firFunction,
+    &round flowRound,
+    &group flowGroup,
+    index u64
+) void {
+    const row = group.row
+    const total = round.total(index)
+    const type = cLocalTypeAt(&function, total.local)
+    const nothing = flowNothing(total.fold, type.kind)
+    var part u64 = 0
+    while part < group.parts {
+        const held = irValue { register = group.sums.at(index * group.parts + part) }
+        var lanes = group.value(total.value, part)
+        if total.mask != flowAlways() {
+            const mask = group.value(total.mask, part)
+            lanes = irGroup(&b, row, 0xdb, mask, lanes)
+            if nothing != 0 {
+                const other = irFillGroup(&b, row, nothing, row.width)
+                const rest = irGroup(&b, row, 0xdf, mask, other)
+                lanes = irGroup(&b, row, 0xeb, lanes, rest)
+            }
+        }
+        const joined = flowJoinGroups(&b, row, total.fold, row.width, held, lanes)
+        b.move(held.register, joined)
+        part += 1
+    }
+}
+
+/// A register that rounds change, with zeros.
+fn flowNoLanes(&b irBuilder, row irRow) u64 {
+    const register = b.register()
+    irMarkRow(&b, register, row.size)
+    const zero = irNoLanes(&b, row)
+    b.move(register, zero)
+    register
+}
+
+/// Add what the rounds of a group have for a total to its lanes.
+fn flowAddTotal(&b irBuilder, &round flowRound, &group flowGroup, index u64) void {
+    const row = group.row
+    const total = round.total(index)
+    if total.value == 0 && total.mask == flowAlways() return
+    const wanted = flowSumWidth(&round, total)
+    var needed = flowNeeded(&round)
+    var against = flowAgainst(&round, row, &needed)
+    // PAND or PANDN
+    const keep u64 = if against.at(total.mask) == 0 { 0xdb } else { 0xdf }
+    var ones = irValue {}
+    if total.value == 0 && round.width < 8 { ones = irFillGroup(&b, row, 1, round.width) }
+    var part u64 = 0
+    while part < group.parts {
+        const sums = irValue { register = group.sums.at(index * group.parts + part) }
+        if total.value == 0 && round.width == 8 {
+            // A mask is one less than zero in the rounds that count.
+            const mask = group.value(total.mask, part)
+            const more = irGroup(&b, row, 0xfb, sums, mask)
+            b.move(sums.register, more)
+            part += 1
+            continue
+        }
+        var lanes = if total.value == 0 { ones } else { group.value(total.value, part) }
+        if total.mask != flowAlways() {
+            const mask = group.value(total.mask, part)
+            lanes = irGroup(&b, row, keep, mask, lanes)
+        }
+        if total.noted {
+            var size = lanes
+            if round.signed {
+                const signs = irMoreLanes(&b, row, group.zero, lanes)
+                size = irGroup(&b, row, 0xef, lanes, signs)
+            }
+            const known = irValue { register = group.bits.at(index) }
+            const all = irGroup(&b, row, 0xeb, known, size)
+            b.move(known.register, all)
+        }
+        var width = round.width
+        const signed = round.signed && total.value != 0
+        while width < wanted {
+            lanes = flowWiden(&b, row, group.zero, lanes, width, signed)
+            width = if width == 1 && !signed && !row.arm { 8 } else { width * 2 }
+        }
+        const more = irGroup(&b, row, flowOpcode(.Add, wanted), sums, lanes)
+        b.move(sums.register, more)
+        part += 1
+    }
+}
+
+/// The sums of neighbouring lanes in lanes of twice the width, or of eight bytes at once.
+fn flowWiden(
+    &b irBuilder,
+    row irRow,
+    zero irValue,
+    lanes irValue,
+    width u64,
+    signed bool
+) irValue {
+    if row.arm {
+        return armLaneGroup(&b, row, if signed { .PairsSigned } else { .Pairs }, lanes, zero, width)
+    }
+    // PSADBW
+    if width == 1 && !signed return irGroup(&b, row, 0xf6, lanes, zero)
+    var upper = zero
+    if signed {
+        var short = row
+        short.width = width
+        upper = irMoreLanes(&b, short, zero, lanes)
+    }
+    // PUNPCKLBW to PUNPCKLDQ and PUNPCKHBW to PUNPCKHDQ
+    const low = irGroup(&b, row, 0x60 + width / 2, lanes, upper)
+    const high = irGroup(&b, row, 0x68 + width / 2, lanes, upper)
+    irGroup(&b, row, flowOpcode(.Add, width * 2), low, high)
+}
+
+/// Join the lanes of a register until one word is left.
+fn flowJoinLanes(
+    &b irBuilder,
+    row irRow,
+    fold flowFold,
+    width u64,
+    first irValue
+) irValue {
+    var whole = first
+    if row.size == 32 {
+        // VPERMQ
+        const turned = irGroupOf(&b, row, 0x00, whole, 256 + 0x4e)
+        whole = flowJoinGroups(&b, row, fold, width, whole, turned)
+    }
+    const upper = if row.arm {
+        irDefineRow(&b, row.size, irInstruction {
+            operation = .Upper
+            real = true
+            left = whole.register
+        })
+    } else { irTurnGroup(&b, row, whole, 0xee) }
+    flowJoinGroups(&b, row, fold, width, whole, upper)
+}
+
+fn flowLowWord(&b irBuilder, group irValue) irValue {
+    b.define(irInstruction { operation = .Copy wide = true left = group.register })
+}
+
+/// Give the totals what all groups have added.
+fn flowCloseTotals(
+    &b irBuilder,
+    &function firFunction,
+    &round flowRound,
+    &group flowGroup
+) void {
+    if round.totals() == 0 return
+    const row = group.row
+    const reached = b.define(irInstruction { operation = .Copy left = group.index.register })
+    const rounds = flowCompute(&b, .Subtract, reached, group.start)
+    // The rounds are done only if all totals had room for them.
+    b.move(group.index.register, group.start)
+    var i u64 = 0
+    while i < round.totals() {
+        const total = round.total(i)
+        i += 1
+        if !total.noted continue
+        const known = irValue { register = group.bits.at(i - 1) }
+        const joined = flowJoinLanes(&b, row, .Or, 8, known)
+        var word = flowLowWord(&b, joined)
+        var width u64 = 8
+        while width > round.width {
+            width /= 2
+            const upper = flowCompute(&b, .ShiftRight, word, irValue { literal = width * 8 })
+            word = flowCompute(&b, .Or, word, upper)
+        }
+        if round.width == 4 {
+            word = b.define(irInstruction { operation = .Extend width = 4 left = word.register })
+        }
+        // A number of so many bits, and one more, since a sum of these has at least one round.
+        const some = flowCompute(&b, .Or, word, irValue { literal = 1 })
+        const highest = b.define(irInstruction {
+            operation = .Bits
+            left = some.register
+            condition = 6
+        })
+        const twice = flowCompute(&b, .Add, rounds, rounds)
+        flowTestTotal(&b, &function, &round, &group, total, highest, twice)
+    }
+    var sums = irValues {}
+    i = 0
+    while i < round.totals() {
+        const total = round.total(i)
+        const type = cLocalTypeAt(&function, total.local)
+        if !flowSums(total.fold) {
+            discard sums.add(flowFoldLanes(&b, &group, i, total, type.kind))
+            i += 1
+            continue
+        }
+        const wide = irWide(type.kind)
+        var grown = rounds
+        if group.sums.at(i * group.parts) != 0 {
+            grown = flowSumLanes(&b, &round, &group, i)
+        }
+        if total.factor != 1 {
+            grown = flowCompute(&b, .Multiply, grown, irValue { literal = total.factor })
+        }
+        const held = flowHeld(&b, total.local)
+        discard sums.add(b.define(irInstruction {
+            operation = if total.less { .Subtract } else { .Add }
+            wide = wide
+            left = held.register
+            right = grown.register
+        }))
+        i += 1
+    }
+    i = 0
+    while i < sums.len() {
+        const held = flowHeld(&b, round.total(i).local)
+        b.move(held.register, sums.at(i))
+        i += 1
+    }
+    b.move(group.index.register, reached)
+}
+
+/// The total with what the groups had for it.
+fn flowFoldLanes(
+    &b irBuilder,
+    &group flowGroup,
+    index u64,
+    total flowTotal,
+    type semanticTypeKind
+) irValue {
+    var row = group.row
+    const held = flowHeld(&b, total.local)
+    var whole = irValue { register = group.sums.at(index * group.parts) }
+    var part u64 = 1
+    while part < group.parts {
+        const next = irValue { register = group.sums.at(index * group.parts + part) }
+        whole = flowJoinGroups(&b, row, total.fold, row.width, whole, next)
+        part += 1
+    }
+    whole = flowJoinLanes(&b, row, total.fold, row.width, whole)
+    // The lanes below a word come to its lowest one, one half after the other.
+    var width u64 = 8
+    while width > row.width {
+        width /= 2
+        var words = row
+        words.width = 8
+        const upper = flowShiftLanes(&b, words, whole, width * 8, false)
+        whole = flowJoinGroups(&b, row, total.fold, row.width, whole, upper)
+    }
+    row.real = false
+    const before = irSpreadGroup(&b, row, held)
+    whole = flowJoinGroups(&b, row, total.fold, row.width, whole, before)
+    const word = flowLowWord(&b, whole)
+    if row.width == 8 return word
+    b.define(irInstruction {
+        operation = .Extend
+        signed = semanticSignedKind(type)
+        width = row.width
+        left = word.register
+    })
+}
+
+fn flowSumLanes(&b irBuilder, &round flowRound, &group flowGroup, index u64) irValue {
+    const row = group.row
+    const total = round.total(index)
+    const width = flowSumWidth(&round, total)
+    var whole = irValue { register = group.sums.at(index * group.parts) }
+    var part u64 = 1
+    while part < group.parts {
+        const next = irValue { register = group.sums.at(index * group.parts + part) }
+        whole = flowJoinGroups(&b, row, .Sum, width, whole, next)
+        part += 1
+    }
+    const joined = flowJoinLanes(&b, row, .Sum, width, whole)
+    const word = flowLowWord(&b, joined)
+    if width == 8 return word
+    const upper = flowCompute(&b, .ShiftRight, word, irValue { literal = 32 })
+    flowCompute(&b, .Add, word, upper)
+}

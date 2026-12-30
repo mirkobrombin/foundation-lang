@@ -281,7 +281,7 @@ fn firRangeStepValue(&ranges firRanges, id u64) firInterval {
             if firIntervalEmpty(met) { any } else { met }
         }
         Call(call): {
-            const positive = firRangeCallArguments(&ranges, call)
+            const positive = firRangeCallArguments(&ranges, id, call)
             // The count of zeros is short when some bit is one.
             ranges.proved.set(id, positive)
             if type == 0 || ranges.code.results.at(call.result) == 0 { return any }
@@ -387,8 +387,9 @@ fn firRangeMatch(
     result
 }
 
-/// Follow the arguments of a call. Return whether the first one is a number above zero.
-fn firRangeCallArguments(&ranges firRanges, call firRangeCall) bool {
+/// Follow the arguments of a call. Return whether the first one is a number above zero, and note how
+/// many bits it needs where the result is no whole number.
+fn firRangeCallArguments(&ranges firRanges, id u64, call firRangeCall) bool {
     var positive = false
     var i u64 = 0
     while i < call.parts.count {
@@ -399,7 +400,13 @@ fn firRangeCallArguments(&ranges firRanges, call firRangeCall) bool {
         firWriteInterval(&ranges.arguments, (call.record + i) * 4,
             if known { value } else { firWidestInterval() })
         ranges.called.set(call.record + i, ranges.state.reachable)
-        if i == 0 { positive = known && !value.low.negative && value.low.magnitude != 0 }
+        if i == 0 {
+            const natural = known && !value.low.negative
+            positive = natural && value.low.magnitude != 0
+            if ranges.code.types.at(id) == 0 {
+                ranges.natural.set(id, if natural { firBoundBits(value.high) + 1 } else { 0 })
+            }
+        }
         i += 1
     }
     positive

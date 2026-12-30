@@ -28,7 +28,7 @@ fn cVectorTaken(&function firFunction, name String, type String, index u64) Stri
 }
 
 /// The operator between two vectors, or nothing for a method that has none.
-fn cVectorOperator(work vectorWork) String {
+fn cVectorOperator(work firWork) String {
     match work {
         Add: "+"
         Subtract: "-"
@@ -49,7 +49,7 @@ fn cVectorOperator(work vectorWork) String {
     }
 }
 
-fn cVectorWraps(work vectorWork) bool {
+fn cVectorWraps(work firWork) bool {
     match work {
         Add: true
         Subtract: true
@@ -61,8 +61,8 @@ fn cVectorWraps(work vectorWork) bool {
 /// Write a method of a vector with the vectors that GCC and Clang add to C. What follows is its
 /// body for other compilers. Return whether there is such a form.
 fn cEmitVectorMethod(&builder text.Builder, &function firFunction) bool {
-    const shape = function.vector.shape
-    const work = function.vector.work
+    const shape = function.operation.shape
+    const work = function.operation.work
     const sign = cVectorOperator(work)
     const selects = match work { Select: true _: false }
     if text.IsEmpty(sign) && !selects return false

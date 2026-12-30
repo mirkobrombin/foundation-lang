@@ -12,42 +12,6 @@ struct vectorShape {
     signed bool = false
 }
 
-/// What a method of a vector does, for backends that have instructions for it.
-enum vectorWork {
-    None
-    Splat
-    FromArray
-    ToArray
-    Load
-    Store
-    Select
-    Add
-    Subtract
-    Multiply
-    Divide
-    Sqrt
-    Truncate
-    ToI64
-    Min
-    Max
-    And
-    Or
-    Xor
-    Equal
-    NotEqual
-    Less
-    LessEqual
-    Greater
-    GreaterEqual
-    Bits
-    Any
-    All
-    Count
-    First
-    Shuffle
-    SelectedFirst
-}
-
 fn vectorBytes(shape vectorShape) u64 {
     shape.lanes * shape.bits / 8
 }
@@ -101,78 +65,21 @@ fn vectorShapeOf(name String) vectorShape {
     vectorShapeFor(projectSlice(name, start, at), lanes.value)
 }
 
-/// What a method of a vector does, by its name without the package and the type.
-fn vectorWorkNamed(name String) vectorWork {
-    if name == "Splat" return .Splat
-    if name == "FromArray" return .FromArray
-    if name == "ToArray" return .ToArray
-    if name == "Load" return .Load
-    if name == "Store" return .Store
-    if name == "Select" return .Select
-    if name == "Add" return .Add
-    if name == "Subtract" return .Subtract
-    if name == "Multiply" return .Multiply
-    if name == "Divide" return .Divide
-    if name == "Sqrt" return .Sqrt
-    if name == "Truncate" return .Truncate
-    if name == "ToI64" return .ToI64
-    if name == "Shuffle" return .Shuffle
-    if name == "SelectedFirst" return .SelectedFirst
-    if name == "Min" return .Min
-    if name == "Max" return .Max
-    if name == "And" return .And
-    if name == "Or" return .Or
-    if name == "Xor" return .Xor
-    vectorTestNamed(name)
-}
-
-fn vectorTestNamed(name String) vectorWork {
-    if name == "Equal" return .Equal
-    if name == "NotEqual" return .NotEqual
-    if name == "Less" return .Less
-    if name == "LessEqual" return .LessEqual
-    if name == "Greater" return .Greater
-    if name == "GreaterEqual" return .GreaterEqual
-    if name == "Bits" return .Bits
-    if name == "Any" return .Any
-    if name == "All" return .All
-    if name == "Count" return .Count
-    if name == "First" return .First
-    .None
-}
-
-/// A method of a vector as the program representation keeps it: the shape of its type and
-/// what it does.
-struct vectorMethod {
-    shape vectorShape
-    work vectorWork = .None
-}
-
-/// Read a linked function name such as std.simd.u8x16.Add.
-fn vectorMethodOf(name String) vectorMethod {
-    const none = vectorMethod { shape = vectorShape {} }
-    if !text.StartsWith(name, "std.simd.") return none
-    const dot = projectLastDot(name) else { return none }
-    const shape = vectorShapeOf(projectSlice(name, 0, dot))
-    if shape.lanes == 0 return none
-    const work = vectorWorkNamed(projectSlice(name, dot + 1, text.ByteLen(name)))
-    vectorMethod { shape = shape work = work }
-}
-
-fn vectorWorks(work vectorWork) bool {
-    match work {
-        None: false
-        _: true
-    }
-}
-
 /// Whether a method does one simple thing with every vector and cannot fail.
-fn vectorPlain(work vectorWork) bool {
-    match work {
+fn vectorPlain(method firOperation) bool {
+    if method.shape.lanes < 2 return false
+    match method.work {
         None: false
         ToI64: false
         Shuffle: false
         SelectedFirst: false
         _: true
     }
+}
+
+/// The shape of the vector whose method has a linked name such as std.simd.u8x16.Add.
+fn vectorOwnerShape(name String) vectorShape {
+    if !text.StartsWith(name, "std.simd.") return vectorShape {}
+    const dot = projectLastDot(name) else { return vectorShape {} }
+    vectorShapeOf(projectSlice(name, 0, dot))
 }

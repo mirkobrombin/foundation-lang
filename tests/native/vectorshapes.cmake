@@ -1,4 +1,5 @@
-# Writes a program that compares every operation of every shape of Vector with loops over lanes.
+# Writes a program that compares every operation of every shape of Vector of the given types with
+# loops over lanes.
 function(write_vector_shapes target)
     file(STRINGS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/vectorshape.fn.in" lines)
     set(source "import std.bits\nimport std.simd\n
@@ -27,7 +28,7 @@ fn truncated${width}(value f${width}) f${width} {
 ")
     endforeach()
     set(calls "")
-    foreach(type IN ITEMS u8 i8 u16 i16 u32 i32 u64 i64 f32 f64)
+    foreach(type IN LISTS ARGN)
         string(SUBSTRING "${type}" 0 1 kind)
         string(SUBSTRING "${type}" 1 -1 width)
         math(EXPR digits "${width} / 4")

@@ -5906,7 +5906,8 @@ if(BUILD_TESTING)
             "attribute-reserved-target;FDN2150"
             "attribute-duplicate-schema;FDN2151"
             "attribute-target-member;FDN1146"
-            "attribute-type-mismatch;FDN2011")
+            "attribute-type-mismatch;FDN2011"
+            "attribute-operation;FDN2553")
         list(GET attribute_case 0 attribute_name)
         list(GET attribute_case 1 attribute_code)
         add_test(

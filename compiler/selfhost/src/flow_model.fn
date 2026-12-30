@@ -1,0 +1,226 @@
+package foundation.compiler
+
+/// One round of a loop as values that never change. A branch does not split it: what stands in
+/// one of its ways has a mask, which says in which rounds it happens.
+enum flowWork {
+    // A number that the loop never changes, by its expression.
+    Outside
+    Number
+    // The element of a sequence at the counter.
+    Element
+    // All ones where a comparison holds. The next three are for masks and numbers.
+    Compare
+    And
+    Or
+    Xor
+    // A sum or difference that wraps around.
+    Add
+    Subtract
+    // The lowest bits of a product, and ones where it can be too large.
+    Multiply
+    Excess
+    Divide
+    ShiftLeft
+    ShiftRight
+}
+
+fn flowWorkCode(work flowWork) u64 {
+    match work {
+        Outside: 0
+        Number: 1
+        Element: 2
+        Compare: 3
+        And: 4
+        Or: 5
+        Xor: 6
+        Add: 7
+        Subtract: 8
+        Multiply: 9
+        Excess: 10
+        Divide: 11
+        ShiftLeft: 12
+        ShiftRight: 13
+    }
+}
+
+fn flowWorkOf(code u64) flowWork {
+    if code == 0 { return .Outside }
+    if code == 1 { return .Number }
+    if code == 2 { return .Element }
+    if code == 3 { return .Compare }
+    if code == 4 { return .And }
+    if code == 5 { return .Or }
+    if code == 6 { return .Xor }
+    if code == 7 { return .Add }
+    if code == 8 { return .Subtract }
+    if code == 9 { return .Multiply }
+    if code == 10 { return .Excess }
+    if code == 11 { return .Divide }
+    if code == 12 { flowWork.ShiftLeft } else { flowWork.ShiftRight }
+}
+
+struct flowStep {
+    work flowWork
+    // The condition of a comparison: zero for the same and one for less, or two more for what
+    // is not so. Floats have four for less or the same.
+    kind u64 = 0
+    // The operands, which count from one, or an expression, a number or a sequence.
+    a u64 = 0
+    b u64 = 0
+}
+
+/// A mask that holds in every round.
+fn flowAlways() u64 { 0 }
+
+/// What the rounds do to a local that no other of their steps reads. The order of the rounds does
+/// not count for the result.
+enum flowFold {
+    Sum
+    And
+    Or
+    Xor
+    Least
+    Most
+}
+
+fn flowFoldCode(fold flowFold) u64 {
+    match fold { Sum: 0 And: 1 Or: 2 Xor: 3 Least: 4 Most: 5 }
+}
+
+fn flowFoldOf(code u64) flowFold {
+    if code == 0 { return .Sum }
+    if code == 1 { return .And }
+    if code == 2 { return .Or }
+    if code == 3 { return .Xor }
+    if code == 4 { flowFold.Least } else { flowFold.Most }
+}
+
+fn flowSums(fold flowFold) bool { match fold { Sum: true _: false } }
+
+/// A local that each round adds to or takes from, or joins with an element.
+struct flowTotal {
+    local u64
+    // The elements that it grows by, or zero for one in each round.
+    value u64 = 0
+    mask u64 = 0
+    // What the sum of all rounds is multiplied by.
+    factor u64 = 1
+    less bool = false
+    // The bits that hold what one round adds.
+    bits u64
+    // Whether the rounds have to note how large the elements are, since any few of them could be
+    // too much for the total.
+    noted bool = false
+    fold flowFold = .Sum
+}
+
+/// What the rounds of a loop do. Several of them can run at once because nothing in here depends
+/// on the round before, but for the counter and for totals that only grow.
+struct flowRound {
+    steps wordTable = newWordTable()
+    // The local that counts, and the expression that it stays below. A loop over a sequence has
+    // the first of the sequences instead of that limit.
+    counter u64 = 0
+    limit Option<u64> = .None
+    // The sequences by the expressions that name them.
+    sequences wordTable = newWordTable()
+    // The bytes of an element. All of them have the same size.
+    width u64 = 0
+    signed bool = false
+    real bool = false
+    // Eight words for each total.
+    sums wordTable = newWordTable()
+    // Two words for each write, the sequence and the value. The last one for a sequence counts.
+    stores wordTable = newWordTable()
+    // The rounds that do something else. The loop as it was runs those.
+    leaves u64 = 0
+
+    fn step(&self, id u64) flowStep {
+        const row = id * 4 - 4
+        flowStep {
+            work = flowWorkOf(self.steps.at(row))
+            kind = self.steps.at(row + 1)
+            a = self.steps.at(row + 2)
+            b = self.steps.at(row + 3)
+        }
+    }
+
+    fn len(&self) u64 { self.steps.len() / 4 }
+
+    /// The number of a step. One that is there already serves again.
+    fn add(&self, step flowStep) u64 {
+        const code = flowWorkCode(step.work)
+        var row u64 = 0
+        while row < self.steps.len() {
+            if self.steps.at(row) == code && self.steps.at(row + 1) == step.kind &&
+                self.steps.at(row + 2) == step.a && self.steps.at(row + 3) == step.b {
+                return row / 4 + 1
+            }
+            row += 4
+        }
+        discard self.steps.add(code)
+        discard self.steps.add(step.kind)
+        discard self.steps.add(step.a)
+        discard self.steps.add(step.b)
+        self.len()
+    }
+
+    /// The rounds of two masks at once.
+    fn both(&self, first u64, second u64) u64 {
+        if first == flowAlways() return second
+        if second == flowAlways() return first
+        self.add(flowStep { work = .And a = first b = second })
+    }
+
+    /// One of two values, by a mask.
+    fn choose(&self, mask u64, first u64, second u64) u64 {
+        if mask == flowAlways() || first == second return first
+        const other = self.add(flowStep { work = .Xor a = first b = second })
+        const taken = self.add(flowStep { work = .And a = mask b = other })
+        self.add(flowStep { work = .Xor a = second b = taken })
+    }
+
+    fn totals(&self) u64 { self.sums.len() / 8 }
+
+    fn total(&self, index u64) flowTotal {
+        const row = index * 8
+        flowTotal {
+            local = self.sums.at(row)
+            value = self.sums.at(row + 1)
+            mask = self.sums.at(row + 2)
+            factor = self.sums.at(row + 3)
+            less = self.sums.at(row + 4) != 0
+            bits = self.sums.at(row + 5)
+            noted = self.sums.at(row + 6) != 0
+            fold = flowFoldOf(self.sums.at(row + 7))
+        }
+    }
+
+    fn addTotal(&self, total flowTotal) void {
+        discard self.sums.add(total.local)
+        discard self.sums.add(total.value)
+        discard self.sums.add(total.mask)
+        discard self.sums.add(total.factor)
+        discard self.sums.add(if total.less { 1 } else { 0 })
+        discard self.sums.add(total.bits)
+        discard self.sums.add(if total.noted { 1 } else { 0 })
+        discard self.sums.add(flowFoldCode(total.fold))
+    }
+
+    /// What the round wrote last into a sequence, or zero.
+    fn stored(&self, sequence u64) u64 {
+        var i = self.stores.len()
+        while i > 0 {
+            i -= 2
+            if self.stores.at(i) == sequence return self.stores.at(i + 1)
+        }
+        0
+    }
+
+    fn leave(&self, mask u64) void {
+        self.leaves = if self.leaves == 0 { mask } else {
+            const known = self.leaves
+            self.add(flowStep { work = .Or a = known b = mask })
+        }
+    }
+}

@@ -75,8 +75,17 @@ fn irCountVectors(&unit irUnit, loop u64) u64 {
     lasting + most
 }
 
+/// Whether a loop works on wide registers in every round. If only one inside of it does, that one
+/// may have asked first whether the processor has them.
+fn irWidens(&unit irUnit, loop u64) bool {
+    const id = unit.heads.at(loop - 1)
+    const head = irReadBlock(&unit, id)
+    irHoldsVectors(&unit, head)
+}
+
 fn irLiftLoop(&unit irUnit, loop u64, &definitions wordTable) void {
     if !irHasEntry(&unit, loop) return
+    const widens = irWidens(&unit, loop)
     var places = newWordTable()
     var written = zeroWords(unit.registers + 1)
     var i u64 = 0
@@ -117,7 +126,7 @@ fn irLiftLoop(&unit irUnit, loop u64, &definitions wordTable) void {
         const number = numbers.at(item.left)
         const steady = irSteady(&written, item.left) && irSteady(&written, item.right) &&
             irSteady(&written, item.index) || number != 0 && item.right == 0 && item.index == 0
-        if !steady continue
+        if !steady || unit.isVector(item.target) && !widens continue
         if number != 0 && written.at(item.left) != 0 {
             // The number gets a register of its own there, for others may read the one here.
             var literal = irReadInstruction(&unit, number - 1)

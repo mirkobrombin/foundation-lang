@@ -1,0 +1,67 @@
+package foundation.compiler
+
+import std.text
+
+/// The work that an attribute std.compiler.Operation names, if a function has one.
+fn semanticDeclaredWork(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &uses arena<firAttributeUse>
+) firOperation {
+    var found = firOperation { shape = vectorShape {} }
+    if uses.len() == 0 ||
+        !semanticHasResolvedAttribute(&analyzer, &uses, "std.compiler.Operation") return found
+    var index u64 = 0
+    while index < uses.len() {
+        const taken = uses.take(index) else { panic("attribute use slot is empty") }
+        var use = taken
+        // No other attribute of a function takes a value of this enum.
+        if use.arguments.len() == 1 {
+            const argument = use.arguments.take(0) else {
+                panic("attribute argument slot is empty")
+            }
+            if argument.value.kind == .EnumValue && argument.value.type.kind == .EnumValue {
+                const name = semanticEnumVariantName(
+                    &source, argument.value.type.declaration, argument.value.variant)
+                if !firWorks(found.work) {
+                    found.work = firWorkNamed(name)
+                    found.code = argument.value.variant + 1
+                }
+            }
+            use.arguments.restore(0, $argument)
+        }
+        uses.restore(index, $use)
+        index += 1
+    }
+    found
+}
+
+/// What a function says that it does. The compiler trusts that the body and the instructions of a
+/// backend give the same results, so only the standard library can say it.
+fn semanticOperationOf(
+    &analyzer semanticAnalyzer,
+    &source program,
+    &declaration functionDeclaration,
+    &target semanticFunction
+) firOperation {
+    const none = firOperation { shape = vectorShape {} }
+    var operation = semanticDeclaredWork(&analyzer, &source, &target.attributes)
+    if !firWorks(operation.work) return none
+    if !text.StartsWith(declaration.packageName, "std.") {
+        analyzer.diagnostics.reportError(
+            "FDN2553", "only the standard library can use @Operation", declaration.span)
+        return none
+    }
+    const gives = target.returnType.kind
+    var shape = vectorOwnerShape(declaration.name)
+    if shape.lanes == 0 {
+        shape = firWorkShape(operation.work, &target.parameterTypes, gives)
+    }
+    if shape.lanes == 0 {
+        analyzer.diagnostics.reportError(
+            "FDN2554", "the signature does not fit the work of @Operation", declaration.span)
+        return none
+    }
+    operation.shape = shape
+    operation
+}

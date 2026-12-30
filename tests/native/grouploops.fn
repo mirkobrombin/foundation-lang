@@ -1,0 +1,137 @@
+package main
+
+import std.array
+import std.bits
+import std.math
+
+// Loops whose rounds can run in groups, on lists of every length up to 70. The numbers that they
+// give are mixed into one.
+
+fn mix(state u64, value u64) u64 {
+    bits.Add(bits.Mul(state ^ (state >> 29), 6364136223846793005), value)
+}
+
+fn count(bytes [u8], wanted u8) u64 {
+    var found u64 = 0
+    for byte in bytes {
+        if byte == wanted { found += 1 }
+    }
+    found
+}
+
+fn find(bytes [u8], wanted u8) usize {
+    var i usize = 0
+    while i < len(bytes) && bytes[i] != wanted { i += 1 }
+    i
+}
+
+fn total(bytes [u8]) u64 {
+    var sum u64 = 0
+    for byte in bytes { sum += u64.From(byte) }
+    sum
+}
+
+fn blend(&out [u32], left [u32], right [u32], limit u32) u32 {
+    var most u32 = 0
+    for i in 0..len(left) {
+        const low = left[i] & 65535
+        out[i] = if low > limit { low * 3 + (right[i] >> 7) } else { right[i] ^ low }
+        if out[i] > most { most = out[i] }
+    }
+    most
+}
+
+fn scale(&out [f64], values [f64], by f64) void {
+    for i in 0..len(values) { out[i] = values[i] * by + 0.5 }
+}
+
+fn smallest(values [f64]) f64 {
+    var least = 1.0
+    for value in values {
+        if value < least { least = value }
+    }
+    least
+}
+
+fn copy(&out [u32], values [u32]) void {
+    for i in 0..len(values) { out[i] = values[i] }
+}
+
+fn fill(&bytes [u8], byte u8) void {
+    var i usize = 0
+    while i < len(bytes) {
+        bytes[i] = byte
+        i += 1
+    }
+}
+
+// The total starts so close to its end that the groups cannot know whether it has room.
+fn descend(start i64, steps [i64]) i64 {
+    var rest = start
+    for i in 0..len(steps) { rest -= steps[i] }
+    rest
+}
+
+fn lower(&bytes [u8]) void {
+    for i in 0..len(bytes) {
+        if bytes[i] >= 65 && bytes[i] <= 90 { bytes[i] += 32 }
+    }
+}
+
+fn short(value u64) u8 {
+    const kept = u8.From(value % 128) else { panic("no byte") }
+    kept
+}
+
+fn word(value u64) u32 {
+    const kept = u32.From(value) else { panic("no word") }
+    kept
+}
+
+fn natural(value i64) u64 {
+    const kept = u64.From(value) else { panic("negative") }
+    kept
+}
+
+fn main() i32 {
+    var bytes = array.New<u8>()
+    var left = array.New<u32>()
+    var right = array.New<u32>()
+    var out = array.New<u32>()
+    var values = array.New<f64>()
+    var scaled = array.New<f64>()
+    var steps = array.New<i64>()
+    var plain = array.New<u8>()
+    var state u64 = 7
+    var random u64 = 1
+    for size in 0..71 {
+        state = mix(state, count(bytes, 10))
+        state = mix(state, u64.From(find(bytes, 10)))
+        state = mix(state, u64.From(find(bytes, 200)))
+        state = mix(state, total(bytes))
+        state = mix(state, u64.From(blend(&out, left, right, 30000)))
+        for value in out { state = mix(state, u64.From(value)) }
+        scale(&scaled, values, 0.25)
+        state = mix(state, math.Bits(smallest(scaled)))
+        copy(&out, right)
+        for value in out { state = mix(state, u64.From(value)) }
+        fill(&plain, short(random >> 20))
+        for byte in plain { state = mix(state, u64.From(byte)) }
+        const rest = descend(9223372036854775000, steps)
+        state = mix(state, natural(rest))
+        lower(&bytes)
+        for byte in bytes { state = mix(state, u64.From(byte)) }
+        random = mix(random, 11)
+        const next = random >> 40
+        bytes.Push(if next % 9 == 0 { 10 } else { short(next) })
+        left.Push(word(next))
+        right.Push(word(random >> 33))
+        out.Push(0)
+        values.Push(f64.From(word(random >> 40)) - 8388608.0)
+        scaled.Push(0.0)
+        steps.Push(if size % 2 == 0 { 4611686018427387000 } else { -4611686018427387000 })
+        plain.Push(1)
+    }
+    print(state)
+    0
+}
