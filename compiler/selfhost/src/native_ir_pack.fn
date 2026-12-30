@@ -540,7 +540,11 @@ fn irPackApart(&unit irUnit, &packing irPacking) void {
 
 /// The register that stands for a float of the body in the group being written.
 fn irPackOf(&packing irPacking, register u64, literal u64) u64 {
-    if register != 0 && packing.packs.at(register) != 0 return packing.packs.at(register)
+    // A word computed before the loop has a register that is newer than this table.
+    if register != 0 && register < packing.packs.len() {
+        const pack = packing.packs.at(register)
+        if pack != 0 return pack
+    }
     irSpreadAt(&packing, register, literal)
 }
 
