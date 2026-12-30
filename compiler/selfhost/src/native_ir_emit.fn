@@ -48,6 +48,8 @@ struct irWriter {
     targets wordTable = newWordTable()
     savings wordTable = newWordTable()
     final bool = false
+    // Whether an instruction names a place in the source.
+    spotted bool = false
     trace irTraceTable = irTraceTable {}
     // The register whose sign the flags show, or zero, and how much of it.
     shown u64 = 0
@@ -1916,6 +1918,7 @@ fn irWriteBody(
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)
+            w.spotted = w.spotted || item.spot != 0 || item.site != 0
             if !irSpares(&w, item) { w.shown = 0 }
             const leaves = irLeavesHeld(&w, item)
             if !leaves { w.held = 0 }
@@ -1934,7 +1937,18 @@ fn irWriteBody(
         irWriteStubs(&w, &machine, &unit, &function, input)
         return
     }
-    i = 0
+    irCloseBody(&w, &machine, &unit, &function, input)
+}
+
+/// Fill in the jumps once every block has its place, and write what follows the code.
+fn irCloseBody(
+    &w irWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    &function firFunction,
+    input String
+) void {
+    var i u64 = 0
     while i < w.fixups.len() {
         const fixup = w.fixups.take(i) else { panic("register jump is missing") }
         i += 1
@@ -2056,21 +2070,28 @@ fn irEmitPart(
     if !unit.leaping { w.early = irEarlyBlocks(&w, &unit) }
     if irWorksOnHalves(&w, &unit) { w.rough = irFindRough(&unit) }
     machine.lined = irHasLoops(&unit)
-    const stream = replace machine.stream with nativeBuffer { data = newByteTable() limit = 1 << 24 }
+    var data = newByteTable()
+    data.reserve(unit.instructions.len() * 4)
+    const stream = replace machine.stream with nativeBuffer { data = data limit = 1 << 24 }
     const sites = replace machine.sites with nativeSites {
         lineOrigin = function.sourceSpan.line
     }
     const uses = machine.partUses.len()
     irWriteBody(&w, &machine, &unit, &function, input)
-    machine.partUses.shrink(uses)
     w.estimates = replace w.offsets with zeroWords(unit.blocks.len())
     w.measured = replace w.jumps with newWordTable()
     if machine.lined { w.placement = irMeasurePlaces(&w, &unit) }
     w.final = true
-    discard replace machine.stream with $stream
-    discard replace machine.sites with $sites
+    var rough = replace machine.stream with $stream
+    var marks = replace machine.sites with $sites
     if machine.failed return 0
-    irWriteBody(&w, &machine, &unit, &function, input)
+    if machine.partUses.len() == uses && irCopies(&w, &machine, &unit, &marks) {
+        irCopyBody(&w, &machine, &unit, &rough, &marks)
+        irCloseBody(&w, &machine, &unit, &function, input)
+    } else {
+        machine.partUses.shrink(uses)
+        irWriteBody(&w, &machine, &unit, &function, input)
+    }
     if unit.leaping { irNoteLeaps(&w, &machine, &unit) }
     machine.wideRows = wideRows
     var form u64 = 0

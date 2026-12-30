@@ -1,0 +1,151 @@
+package foundation.compiler
+
+/// The code of a unit is written once to learn how far its jumps go. The final code differs only
+/// in jumps that fit into a byte and in the bytes in front of loops. Where nothing else depends
+/// on the place, the bytes between those are copied instead of being written again.
+
+/// Pairs of a place in the first code and its place in the final code. What follows moves along.
+struct irShifts {
+    rows wordTable = newWordTable()
+    next u64 = 0
+
+    fn note(&self, from u64, into u64) void {
+        discard self.rows.add(from)
+        discard self.rows.add(into)
+    }
+
+    /// Where a place of the first code went. The places mostly come in order.
+    fn moved(&self, place u64) u64 {
+        if self.rows.at(self.next) > place { self.next = 0 }
+        while self.next + 2 < self.rows.len() && self.rows.at(self.next + 2) <= place {
+            self.next += 2
+        }
+        self.rows.at(self.next + 1) + place - self.rows.at(self.next)
+    }
+}
+
+/// Whether the first code names only what can move along with it.
+fn irCopies(&w irWriter, &machine nativeMachine, &unit irUnit, &marks nativeSites) bool {
+    !machine.arm && !w.spotted && !w.resident && unit.names.len() == 0 && w.stubs.len() == 0 &&
+        w.trace.uses.len() == 0 && w.trace.returns.len() == 0 && w.trace.links.len() == 0 &&
+        w.trace.entries.len() == 0 && marks.lines.len() == 0 && marks.direct.len() == 0 &&
+        marks.calls.uses.len() == 0 && marks.literals.uses.len() == 0 &&
+        marks.dropCalls.len() == 0 && marks.tables.len() == 0 && marks.parts.len() == 0 &&
+        marks.records.len() == 0 && marks.notes.rows.len() == 0 && marks.notes.parts.len() == 0 &&
+        marks.notes.places.len() == 0 && marks.notes.passed.len() == 0
+}
+
+/// Copy the bytes of the first code up to a place.
+fn irCopyCode(&machine nativeMachine, &rough nativeBuffer, from u64, end u64) void {
+    if end > from && machine.stream.accepts(end - from) {
+        machine.stream.data.appendRange(&rough.data, from, end - from)
+    }
+}
+
+/// Write the final code from the first one.
+fn irCopyBody(
+    &w irWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    &rough nativeBuffer,
+    &marks nativeSites
+) void {
+    const origin = machine.stream.len()
+    var shifts = irShifts {}
+    shifts.note(0, origin)
+    // The addresses of blocks stay with the code around them.
+    var held = newWordTable()
+    var jump u64 = 0
+    var i u64 = 0
+    while i < w.fixups.len() {
+        const fixup = w.fixups.take(i) else { panic("register jump is missing") }
+        i += 1
+        if jump < w.measured.len() {
+            const from = w.measured.at(jump)
+            if fixup.at > from && fixup.at - from < 3 {
+                jump += 1
+                continue
+            }
+        }
+        discard held.add(fixup.at)
+        discard held.add(fixup.block)
+    }
+    const opening = w.opening
+    w.origin = origin
+    w.jumps.clear()
+    w.fixups.clear()
+    jump = 0
+    var done u64 = 0
+    i = 0
+    while i <= unit.order.len() {
+        const last = i == unit.order.len()
+        const id u64 = if last { 0 } else { unit.order.at(i) }
+        const head = !last && w.heads.at(id) != 0
+        const start = if last { w.finish } else { w.estimates.at(id) }
+        const end = if head { start - 63 } else { start }
+        while jump < w.measured.len() && w.measured.at(jump) < end {
+            const from = w.measured.at(jump)
+            irCopyCode(&machine, &rough, done, from)
+            const first = rough.data.at(from)
+            const opcode = if first == 0xe9 { first } else { rough.data.at(from + 1) }
+            done = from + (if first == 0xe9 { 5 } else { 6 })
+            const target = w.targets.at(jump)
+            irWriteJump(&w, &machine, opcode, target)
+            shifts.note(done, machine.stream.len())
+            jump += 1
+        }
+        irCopyCode(&machine, &rough, done, end)
+        done = start
+        if last break
+        if head {
+            const at = machine.stream.len()
+            const count = irPlacePadding(&unit, &w.placement, i, at)
+            irPad(&machine, count)
+            shifts.note(start, machine.stream.len())
+        }
+        w.offsets.set(id, machine.stream.len() - origin)
+        if w.early != 0 && i == w.early { w.late = machine.stream.len() }
+        i += 1
+    }
+    w.opening = shifts.moved(opening)
+    i = 0
+    while i < held.len() {
+        const at = shifts.moved(held.at(i))
+        discard w.fixups.add(irFixup { at = at block = held.at(i + 1) short = false })
+        i += 2
+    }
+    i = 0
+    while i < w.ladders.places.len() {
+        const at = shifts.moved(w.ladders.places.at(i))
+        w.ladders.places.set(i, at)
+        i += 2
+    }
+    irMoveMarks(&machine, &marks, &shifts)
+}
+
+/// Note the places of the first code that need something from outside where they are now.
+fn irMoveMarks(&machine nativeMachine, &marks nativeSites, &shifts irShifts) void {
+    var i u64 = 0
+    while i < marks.outer.len() {
+        discard machine.sites.outer.add(shifts.moved(marks.outer.at(i)))
+        discard machine.sites.outer.add(marks.outer.at(i + 1))
+        discard machine.sites.outer.add(marks.outer.at(i + 2))
+        discard machine.sites.outer.add(marks.outer.at(i + 3))
+        i += 4
+    }
+    i = 0
+    while i < marks.reals.len() {
+        const site = marks.reals.take(i) else { panic("float constant is missing") }
+        i += 1
+        discard machine.sites.reals.add(nativeRealSite {
+            offset = shifts.moved(site.offset)
+            bits = site.bits
+        })
+    }
+    i = 0
+    while i < marks.notes.moves.len() {
+        discard machine.sites.notes.moves.add(shifts.moved(marks.notes.moves.at(i)))
+        discard machine.sites.notes.moves.add(marks.notes.moves.at(i + 1))
+        i += 2
+    }
+}
