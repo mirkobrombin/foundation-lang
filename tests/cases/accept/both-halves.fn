@@ -1,0 +1,84 @@
+/// A quotient and the remainder of the same numbers, in both orders and with every kind of divisor.
+fn over(value u64, divisor u64) u64 { value / divisor }
+
+fn left(value u64, divisor u64) u64 { value % divisor }
+
+fn digits(value u64, base u64) u64 {
+    var rest = value
+    var sum u64 = 0
+    while rest > 0 {
+        sum = sum * 3 % 1000003 + rest % base
+        rest = rest / base
+    }
+    sum
+}
+
+fn tens(value u64) u64 {
+    var rest = value
+    var sum u64 = 0
+    while rest > 0 {
+        sum = sum * 3 % 1000003 + rest % 10
+        rest = rest / 10
+    }
+    sum
+}
+
+fn backward(value u64) u64 {
+    var rest = value
+    var sum u64 = 0
+    while rest > 0 {
+        const next = rest / 10
+        sum = sum * 3 % 1000003 + rest % 10
+        rest = next
+    }
+    sum
+}
+
+/// The number changes between the two.
+fn apart(value u64) u64 {
+    var x = value
+    const first = x / 7
+    x = x >> 1
+    first + x % 7
+}
+
+fn signed(value i64) i64 {
+    const minutes = value / 60
+    const seconds = value % 60
+    minutes * 100 + seconds
+}
+
+fn short(value i32) i32 {
+    const last = value % 1000
+    const first = value / 1000
+    first - last
+}
+
+fn narrow(value u32, by u32) u32 { value / by + value % by }
+
+fn main() i32 {
+    var wrong u64 = 0
+    var x u64 = 88172645463325252
+    var sum i64 = 0
+    var i u64 = 0
+    while i < 5000 {
+        x = x ^ (x & 2251799813685247) << 13
+        x = x ^ x >> 7
+        x = x ^ (x & 140737488355327) << 17
+        const value = x >> (i % 64)
+        if tens(value) != digits(value, 10) { wrong += 1 }
+        if tens(value) != backward(value) { wrong += 1 }
+        if apart(value) != over(value, 7) + left(value >> 1, 7) { wrong += 1 }
+        const half = i64.From(value >> 2) else { return 1 }
+        sum = (sum + signed(half) + signed(-half)) % 1000003
+        const few = i32.From(value % 2147483647) else { return 1 }
+        sum = (sum + i64.From(short(few)) + i64.From(short(-few)) * 3) % 1000003
+        const small = u32.From(value % 4294967295) else { return 1 }
+        const by = u32.From(i % 97 + 1) else { return 1 }
+        sum = (sum + i64.From(narrow(small, by))) % 1000003
+        i += 1
+    }
+    print(wrong)
+    print(sum)
+    0
+}

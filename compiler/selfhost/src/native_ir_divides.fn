@@ -163,3 +163,133 @@ fn irWriteDivides(&unit irUnit, &pairs wordTable, at u64) void {
     }
     discard unit.instructions.add(item)
 }
+
+/// How far a quotient and the remainder of the same numbers may stand from each other.
+fn irQuotientDistance() u64 { 64 }
+
+/// Whether an instruction divides words. One by a power of two needs no quotient for the rest.
+fn irDividesWords(item irInstruction) bool {
+    match item.operation { Divide: true _: false } && !item.real && !item.memory &&
+        item.trap == 0 && item.index == 0 && item.target != 0 &&
+        (item.right != 0 || (item.literal & (item.literal - 1)) != 0)
+}
+
+/// The place, plus one, of the division behind one that has the other half of its result.
+fn irOtherHalf(&unit irUnit, at u64, end u64) u64 {
+    const first = irReadInstruction(&unit, at)
+    if first.target == first.left || first.target == first.right return 0
+    var next = at + 1
+    while next < end && next - at <= irQuotientDistance() {
+        const target = unit.instructions.target(next)
+        const divides = match unit.instructions.operation(next) { Divide: true _: false }
+        if divides {
+            const item = irReadInstruction(&unit, next)
+            if irDividesWords(item) && item.left == first.left && item.right == first.right &&
+                item.literal == first.literal && item.wide == first.wide &&
+                item.signed == first.signed && item.condition == first.condition &&
+                item.remainder != first.remainder return next + 1
+        }
+        if target != 0 && (target == first.left || target == first.right) return 0
+        // A quotient that is gone does not help the remainder.
+        if target == first.target && !first.remainder return 0
+        next += 1
+    }
+    0
+}
+
+/// Take the product of a quotient and its divisor away from the number.
+fn irTakeProduct(&unit irUnit, item irInstruction, quotient u64) void {
+    const product = irNewRegister(&unit)
+    discard unit.instructions.add(irInstruction {
+        operation = .Multiply
+        wide = item.wide
+        target = product
+        left = quotient
+        right = item.right
+        literal = item.literal
+        spot = item.spot
+    })
+    discard unit.instructions.add(irInstruction {
+        operation = .Subtract
+        wide = item.wide
+        target = item.target
+        left = item.left
+        right = product
+        spot = item.spot
+    })
+}
+
+/// A remainder next to the quotient of the same numbers needs no division of its own.
+fn irShareQuotients(&unit irUnit) bool {
+    var found = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        // Triples of the places of two divisions and the register of their quotient.
+        var pairs = newWordTable()
+        var at = block.start
+        while at < block.end {
+            const divides = match unit.instructions.operation(at) { Divide: true _: false }
+            at += 1
+            if !divides || irPairedAt(&pairs, at - 1) < pairs.len() continue
+            const first = irReadInstruction(&unit, at - 1)
+            if !irDividesWords(first) continue
+            const other = irOtherHalf(&unit, at - 1, block.end)
+            if other == 0 || irPairedAt(&pairs, other - 1) < pairs.len() continue
+            discard pairs.add(at - 1)
+            discard pairs.add(other - 1)
+            const quotient = if first.remainder { irNewRegister(&unit) } else { first.target }
+            discard pairs.add(quotient)
+        }
+        if pairs.len() == 0 continue
+        found = true
+        var renewed = block
+        renewed.start = unit.instructions.len()
+        at = block.start
+        while at < block.end {
+            irWriteHalves(&unit, &pairs, at)
+            at += 1
+        }
+        renewed.end = unit.instructions.len()
+        unit.blocks.set(id, renewed)
+    }
+    found
+}
+
+/// Where a division stands among the pairs, or their end.
+fn irPairedAt(&pairs wordTable, at u64) u64 {
+    var k u64 = 0
+    while k < pairs.len() && pairs.at(k) != at && pairs.at(k + 1) != at { k += 3 }
+    k
+}
+
+/// Write an instruction again, or what a half of a pair becomes.
+fn irWriteHalves(&unit irUnit, &pairs wordTable, at u64) void {
+    var item = irReadInstruction(&unit, at)
+    const k = irPairedAt(&pairs, at)
+    if k >= pairs.len() {
+        discard unit.instructions.add(item)
+        return
+    }
+    const quotient = pairs.at(k + 2)
+    if pairs.at(k) == at {
+        const half = item
+        item.remainder = false
+        item.target = quotient
+        discard unit.instructions.add(item)
+        if half.remainder { irTakeProduct(&unit, half, quotient) }
+        return
+    }
+    if item.remainder {
+        irTakeProduct(&unit, item, quotient)
+        return
+    }
+    discard unit.instructions.add(irInstruction {
+        operation = .Copy
+        target = item.target
+        left = quotient
+        spot = item.spot
+    })
+}
