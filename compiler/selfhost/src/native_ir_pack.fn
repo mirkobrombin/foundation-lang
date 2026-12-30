@@ -513,39 +513,61 @@ fn irPackPrivate(&unit irUnit, &packing irPacking, block irBlock) bool {
     true
 }
 
-/// Test that every place which the loop writes is far from all the others.
-fn irPackApart(&unit irUnit, &packing irPacking) void {
+/// Whether two places count from the same word, so that their distance is the same in all runs.
+fn irPlacesAlike(&packing irPacking, first u64, second u64) bool {
+    packing.streams.at(first) == packing.streams.at(second) &&
+        packing.streams.at(first + 1) == packing.streams.at(second + 1) &&
+        packing.streams.at(first + 2) == packing.streams.at(second + 2)
+}
+
+/// Test before the loop that two places are far from each other.
+fn irTestApart(
+    &unit irUnit,
+    &packing irPacking,
+    first u64,
+    second u64,
+    reach u64
+) void {
+    const distance = irNewRegister(&unit)
+    const moved = irNewRegister(&unit)
+    packing.emit(irInstruction {
+        operation = .Subtract
+        target = distance
+        left = packing.streams.at(first + 4)
+        right = packing.streams.at(second + 4)
+    })
+    packing.emit(irInstruction {
+        operation = .Add
+        target = moved
+        left = distance
+        literal = reach - 1
+    })
+    packing.leave(0x86, moved, 0, reach * 2 - 2)
+}
+
+/// Test that every place which the loop writes is far from all the others. Return whether that can
+/// hold.
+fn irPackApart(&unit irUnit, &packing irPacking) bool {
     const reach u64 = irPackGroups() * (if unit.arm { 16 } else { 32 })
     var i u64 = 0
     while i < packing.streams.len() {
-        var k u64 = 0
-        while k < packing.streams.len() {
-            const written = packing.streams.at(i + 5) != 0
+        var next u64 = if packing.streams.at(i + 5) == 0 { packing.streams.len() } else { 0 }
+        while next < packing.streams.len() {
+            const k = next
+            next += 6
             // Two places that are both written need one test only.
-            const again = packing.streams.at(k + 5) != 0 && k < i
-            if written && k != i && !again {
-                const first = packing.streams.at(i + 4)
-                const second = packing.streams.at(k + 4)
-                const distance = irNewRegister(&unit)
-                const moved = irNewRegister(&unit)
-                packing.emit(irInstruction {
-                    operation = .Subtract
-                    target = distance
-                    left = first
-                    right = second
-                })
-                packing.emit(irInstruction {
-                    operation = .Add
-                    target = moved
-                    left = distance
-                    literal = reach - 1
-                })
-                packing.leave(0x86, moved, 0, reach * 2 - 2)
+            if k == i || packing.streams.at(k + 5) != 0 && k < i continue
+            if !unit.arm || !irPlacesAlike(&packing, i, k) {
+                irTestApart(&unit, &packing, i, k, reach)
+                continue
             }
-            k += 6
+            const back = irOpposite(packing.streams.at(k + 3))
+            const distance = irDisplace(packing.streams.at(i + 3), back)
+            if irDisplace(distance, reach - 1) <= reach * 2 - 2 return false
         }
         i += 6
     }
+    true
 }
 
 /// The register that stands for a float of the body in the group being written.
@@ -767,7 +789,7 @@ fn irPackLoop(&unit irUnit, loop u64) bool {
     }
     if !packing.stepped || packing.width == 0 || packing.streams.len() == 0 ||
         packing.spread.len() > 24 return false
-    irPackApart(&unit, &packing)
+    if !irPackApart(&unit, &packing) return false
     const rounds = irPackGroups() * 16 / packing.width
     // Two of these at once take as long as one after the other on some processors of ARM64.
     const least = if unit.arm && !packing.long { rounds } else { rounds * 2 }

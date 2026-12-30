@@ -145,6 +145,79 @@ fn framedUp(seed f64) f64 {
     total
 }
 
+// Two places a literal apart. The other version takes the distance from its caller.
+fn nearAhead(&row [f64], by usize, until usize) void {
+    if by == 1 {
+        var i usize = 0
+        while i < until { row[i + 1] = row[i] i += 1 }
+    }
+    if by == 2 {
+        var i usize = 0
+        while i < until { row[i + 2] = row[i] i += 1 }
+    }
+    if by == 3 {
+        var i usize = 0
+        while i < until { row[i + 3] = row[i] i += 1 }
+    }
+    if by == 4 {
+        var i usize = 0
+        while i < until { row[i + 4] = row[i] i += 1 }
+    }
+}
+
+fn nearBehind(&row [f64], by usize, until usize) void {
+    if by == 1 {
+        var i usize = 0
+        while i < until { row[i] = row[i + 1] i += 1 }
+    }
+    if by == 2 {
+        var i usize = 0
+        while i < until { row[i] = row[i + 2] i += 1 }
+    }
+    if by == 3 {
+        var i usize = 0
+        while i < until { row[i] = row[i + 3] i += 1 }
+    }
+    if by == 4 {
+        var i usize = 0
+        while i < until { row[i] = row[i + 4] i += 1 }
+    }
+}
+
+fn wordsAhead(&row [u32], by usize, until usize) void {
+    if by == 1 {
+        var i usize = 0
+        while i < until { row[i + 1] = row[i] i += 1 }
+    }
+    if by == 3 {
+        var i usize = 0
+        while i < until { row[i + 3] = row[i] i += 1 }
+    }
+    if by == 4 {
+        var i usize = 0
+        while i < until { row[i + 4] = row[i] i += 1 }
+    }
+    if by == 7 {
+        var i usize = 0
+        while i < until { row[i + 7] = row[i] i += 1 }
+    }
+    if by == 8 {
+        var i usize = 0
+        while i < until { row[i + 8] = row[i] i += 1 }
+    }
+}
+
+fn wordsBehind(&row [u32], by usize, until usize) void {
+    if by == 1 {
+        var i usize = 0
+        while i < until { row[i] = row[i + 1] i += 1 }
+    }
+    if by == 4 {
+        var i usize = 0
+        while i < until { row[i] = row[i + 4] i += 1 }
+    }
+}
+
 /// Another loop needs most registers for floats, so that the packed rounds wait in the frame.
 fn crowdUp(&y [f64], x [f64], z [f64], k [f64]) f64 {
     var h0 = k[0]
@@ -642,6 +715,31 @@ fn overlaps(n usize, by usize, one usize) i32 {
     0
 }
 
+/// The same with literals, for the distances that have a loop.
+fn apart(n usize, by usize, one usize) i32 {
+    var a = numbers(64, 1)
+    var b = numbers(64, 1)
+    nearAhead(&a, by, n)
+    if by > 0 && by < 5 { pushOne(&b, by, n, one) }
+    if !same(a, b) { return 27 }
+    a = numbers(64, 1)
+    b = numbers(64, 1)
+    nearBehind(&a, by, n)
+    if by > 0 && by < 5 { rowMoveOne(&b, 0, by, n, one) }
+    if !same(a, b) { return 28 }
+    var c = words(64)
+    var d = words(64)
+    wordsAhead(&c, by, n)
+    if by == 1 || by == 3 || by == 4 || by == 7 || by == 8 { pushWordsOne(&d, by, n, one) }
+    if !sameWords(c, d) { return 29 }
+    c = words(64)
+    d = words(64)
+    wordsBehind(&c, by, n)
+    if by == 1 || by == 4 { pullOne(&d, by, n, one) }
+    if !sameWords(c, d) { return 30 }
+    0
+}
+
 /// No index is below the limit, however far the start is behind it.
 fn behind(one usize) i32 {
     var a = words(48)
@@ -687,6 +785,8 @@ fn main(args [String]) i32 {
             if part != 0 { return part }
             const over = overlaps(n, by, one)
             if over != 0 { return over }
+            const near = apart(n, by, one)
+            if near != 0 { return near }
             const row = rows(n, by, by * 5 % 7, one)
             if row != 0 { return row }
             by += 1
