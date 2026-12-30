@@ -840,8 +840,13 @@ require_same_file("emit-metadata project fixture"
 require_rejected_parity("emit-metadata target" 2 "emit-metadata <source-or-project>"
     emit-metadata "${ROOT}/tests/cases/accept/workflows.fn"
     -o "${PARITY_DIRECTORY}/invalid.json" --target plan9)
-require_emit_parity("emit-metadata freestanding" "freestanding.metadata.json" emit-metadata
-    "${ROOT}/tests/projects/freestanding-library" --target freestanding)
+# Stage0 keeps std.bytes and std.concurrent out of freestanding programs, so its file has no entries.
+run_checked("emit-metadata freestanding with the whole library" ${WITH_WHOLE_LIBRARY} "${COMPILER}"
+    emit-metadata "${ROOT}/tests/projects/freestanding-library"
+    -o "${PARITY_DIRECTORY}/freestanding.metadata.json" --target freestanding)
+require_same_file("emit-metadata freestanding fixture"
+    "${ROOT}/tests/projects/freestanding-library/expected.metadata.json"
+    "${PARITY_DIRECTORY}/freestanding.metadata.json")
 
 set(imports_source "${ROOT}/tests/imports/messy.fn")
 set(imports_expected "${ROOT}/tests/imports/expected.fn")
