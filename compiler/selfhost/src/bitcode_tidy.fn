@@ -415,12 +415,19 @@ fn bitcodeTidy(
         flow.listEntries()
         flow.dominate()
     }
-    bitcodeSettleStorage(&module, &body, &rest, &flow, grown)
-    var round u64 = 0
-    while round < 4 && bitcodeFoldBlocks(&module, &body, &rest) {
-        rest.changed = true
-        bitcodeReach(&module, &body, &rest)
-        round += 1
+    // What constants decide in the first pass shows more in the second one.
+    var pass u64 = if grown { 0 } else { 1 }
+    var found = true
+    while pass < 2 && found {
+        pass += 1
+        bitcodeSettleStorage(&module, &body, &rest, &flow, grown)
+        var round u64 = 0
+        while round < 4 && bitcodeFoldBlocks(&module, &body, &rest) {
+            rest.changed = true
+            bitcodeReach(&module, &body, &rest)
+            round += 1
+        }
+        found = round != 0
     }
     if !rest.changed && !closing && body.blocks() == 1 return true
     bitcodeRewrite(&module, &body, &rest, closing)
