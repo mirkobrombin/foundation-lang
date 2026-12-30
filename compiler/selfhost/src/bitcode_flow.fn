@@ -501,13 +501,19 @@ fn bitcodeSpreadReturns(&body bitcodeBody, &flow bitcodeFlow) bool {
 
 /// Find whether a loop has one way out to a node, and the code behind its other ways belongs to
 /// it alone and ends there or in a return. Such code becomes a part of the loop.
-fn bitcodeCloseLoop(&flow bitcodeFlow, loop u64, after u64, &marks wordTable, stamp u64) bool {
+fn bitcodeCloseLoop(
+    &flow bitcodeFlow,
+    loop u64,
+    after u64,
+    &members wordTable,
+    &marks wordTable,
+    stamp u64
+) bool {
     var pending = newWordTable()
     var i u64 = 0
-    while i < flow.order.len() {
-        const node = flow.order.at(i)
+    while i < members.len() {
+        const node = members.at(i)
         i += 1
-        if !flow.within(flow.inside.at(node), loop) continue
         var edge = flow.first(node)
         const end = edge + flow.ways(node)
         while edge < end {
@@ -576,14 +582,22 @@ fn bitcodeShapeLoops(&flow bitcodeFlow) void {
         loop += 1
         var tried = newWordTable()
         const head = flow.head(current)
+        // The nodes of the loop, which stay the same until it closes.
+        var members = newWordTable()
+        var i u64 = 0
+        while i < flow.order.len() {
+            const node = flow.order.at(i)
+            i += 1
+            if flow.within(flow.inside.at(node), current) { discard members.add(node) }
+        }
         // The ways out at the end of a round come first, then those of the first node.
         var pass u64 = 0
         while pass < 3 && !flow.regular(current) {
-            var i u64 = 0
-            while i < flow.order.len() && !flow.regular(current) {
-                const node = flow.order.at(i)
+            i = 0
+            while i < members.len() && !flow.regular(current) {
+                const node = members.at(i)
                 i += 1
-                if !flow.within(flow.inside.at(node), current) || pass == 1 && node != head continue
+                if pass == 1 && node != head continue
                 var edge = flow.first(node)
                 const end = edge + flow.ways(node)
                 var closes = false
@@ -600,14 +614,14 @@ fn bitcodeShapeLoops(&flow bitcodeFlow) void {
                         irHolds(&tried, target) || tried.len() > 8 continue
                     discard tried.add(target)
                     stamp += 1
-                    discard bitcodeCloseLoop(&flow, current, target + 1, &marks, stamp)
+                    discard bitcodeCloseLoop(&flow, current, target + 1, &members, &marks, stamp)
                 }
             }
             pass += 1
         }
         if tried.len() == 0 {
             stamp += 1
-            discard bitcodeCloseLoop(&flow, current, 0, &marks, stamp)
+            discard bitcodeCloseLoop(&flow, current, 0, &members, &marks, stamp)
         }
     }
 }
