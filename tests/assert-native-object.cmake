@@ -1149,6 +1149,15 @@ foreach(backend IN LISTS program_backends)
         "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/packedstack.fn"
         --backend "${backend}" --native "${cases}/packedstack.c" -o packed)
     check_status(0 "${WORK}/packed")
+    check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/nativeheld.fn"
+        --backend "${backend}" --native "${cases}/nativeheld.c" -o held)
+    execute_process(COMMAND "${WORK}/held" RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+    if(NOT status STREQUAL "0" OR trace OR
+       NOT output STREQUAL "621\n6\n567\ntrue\n103\n103\n133\n55\n6\n6\n6\n9\n6\n")
+        message(FATAL_ERROR "${backend}: native code that keeps a loan: ${output}${trace}")
+    endif()
 endforeach()
 check_evaluation(threaddata "")
 function(check_native_callbacks)

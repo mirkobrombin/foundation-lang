@@ -187,6 +187,18 @@ foreach(producer IN LISTS backends)
     endforeach()
 endforeach()
 
+# The code of the library is out of sight, so what it is lent can still change later.
+build_shared_pairs(shared-loans)
+foreach(producer IN LISTS backends)
+    foreach(consumer IN LISTS backends)
+        run_shared_pair(shared-loans ${producer} ${consumer} status output errors)
+        if(NOT status STREQUAL "0" OR errors OR NOT output STREQUAL "true true true true\n")
+            message(FATAL_ERROR
+                "Shared loans ${producer}-${consumer}: ${status}: ${output}${errors}")
+        endif()
+    endforeach()
+endforeach()
+
 build_shared_pairs(shared-panics)
 foreach(sample IN ITEMS
         "read-shared:division by zero:producer_Read"

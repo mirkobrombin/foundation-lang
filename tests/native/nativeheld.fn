@@ -1,0 +1,184 @@
+import std.format
+
+@layout(c)
+struct Pair {
+    First i64
+    Second i64
+}
+
+// C keeps what these lend it, against the rules, and `bump` changes it there. LLVM and C hand out
+// the address of the value itself, so every backend shows the change.
+extern c fn keep(&value i64) i32 as test_keep
+
+@blocking
+extern c fn keepLater(&value i64) i32 as test_keep_later
+
+extern c fn keepPair(&value Pair) i32 as test_keep_pair
+
+extern c fn readPair(value Pair) i32 as test_read_pair
+
+extern c fn bump() i32 as test_bump
+
+extern c fn look() i64 as test_look
+
+extern c fn marked(failed *bool) void as test_marked {
+    // SAFETY: C calls this with the flag of `signalled`, which is still there.
+    unsafe {
+        *failed = true
+    }
+}
+
+extern c fn connect(handler extern c fn(*bool) void, &failed bool) i32 as test_connect
+
+extern c fn fire() void as test_fire
+
+extern c fn pick() extern c fn(&i64) i32 as test_pick
+
+fn lend(&value i64) void { discard keep(&value) }
+
+fn further(&value i64) void {
+    var i = 0
+    while i < 3 {
+        lend(&value)
+        i += 1
+    }
+}
+
+fn plain() i64 {
+    var value i64 = 5
+    discard keep(&value)
+    discard bump()
+    var sum = value
+    value = 20
+    discard bump()
+    sum * 100 + value
+}
+
+fn handed() i64 {
+    var value i64 = 5
+    further(&value)
+    discard bump()
+    value
+}
+
+fn inside(&value i64) i64 {
+    discard keep(&value)
+    const before = value + 0
+    discard bump()
+    before * 10 + value
+}
+
+fn within() i64 {
+    var value i64 = 5
+    const seen = inside(&value)
+    discard bump()
+    seen * 10 + value
+}
+
+fn signal(&failed bool) void {
+    // SAFETY: the flag lives until the last signal.
+    unsafe {
+        discard connect(marked, &failed)
+    }
+    fire()
+}
+
+fn signalled() bool {
+    var failed = false
+    signal(&failed)
+    failed
+}
+
+fn field() i64 {
+    var pair = Pair { First = 1 Second = 2 }
+    discard keep(&pair.Second)
+    discard bump()
+    pair.First * 100 + pair.Second
+}
+
+fn whole() i64 {
+    var pair = Pair { First = 1 Second = 2 }
+    discard keepPair(&pair)
+    discard bump()
+    pair.First * 100 + pair.Second
+}
+
+fn element() i64 {
+    var row [3]i64 = [1, 2, 3]
+    discard keep(&row[1])
+    discard bump()
+    row[0] * 100 + row[1] * 10 + row[2]
+}
+
+fn looped() i64 {
+    var value i64 = 0
+    discard keep(&value)
+    var sum i64 = 0
+    var i = 0
+    while i < 10 {
+        discard bump()
+        sum += value
+        i += 1
+    }
+    sum
+}
+
+fn chosen(work fn(&i64) void) i64 {
+    var value i64 = 5
+    work(&value)
+    discard bump()
+    value
+}
+
+task later() i64 {
+    var value i64 = 5
+    discard keepLater(&value)
+    discard bump()
+    value
+}
+
+fn pointed() i64 {
+    var value i64 = 5
+    // SAFETY: C gives the address of a function of this type.
+    unsafe {
+        const work = pick()
+        discard work(&value)
+    }
+    discard bump()
+    value
+}
+
+fn once(work fn() void) void { work() }
+
+fn captured() i64 {
+    var value i64 = 5
+    once(fn() void capture(&value) { discard keep(&value) })
+    discard bump()
+    value
+}
+
+fn seen() i64 {
+    var pair = Pair { First = 1 Second = 2 }
+    discard readPair(pair)
+    pair.First = 9
+    look()
+}
+
+fn main() i32 {
+    print(format.I64(plain()))
+    print(format.I64(handed()))
+    print(format.I64(within()))
+    print(format.Bool(signalled()))
+    print(format.I64(field()))
+    print(format.I64(whole()))
+    print(format.I64(element()))
+    print(format.I64(looped()))
+    print(format.I64(chosen(lend)))
+    print(format.I64(pointed()))
+    print(format.I64(captured()))
+    print(format.I64(seen()))
+    const job = spawn later()
+    const last = $job.wait()
+    print(format.I64(last))
+    0
+}
