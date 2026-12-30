@@ -136,10 +136,12 @@ fn irWriteBitWork(&w irWriter, &machine nativeMachine, item irInstruction) void 
     }
     const source = irSource(&w, &machine, item.left, 1)
     const home = irTarget(&w, item.target)
-    const target u64 = if home == source { 0 } else { home }
+    // BSWAP turns the bytes around in place, the others write before they are done reading.
+    const target u64 = if home == source && item.condition != 2 { 0 } else { home }
     if item.condition == 2 {
         irMoveRegister(&machine, target, source)
-        x64(&machine, 0x48 + target / 8, 1)
+        // BSWAP, of the lower half alone where that is all.
+        x64(&machine, (if item.wide { 0x48 } else { 0x40 }) + target / 8, 1)
         x64(&machine, 0x0f, 1)
         x64(&machine, 0xc8 + target % 8, 1)
         irKeep(&w, &machine, item.target, target)
@@ -178,7 +180,8 @@ fn armWriteBits(&w armWriter, &machine nativeMachine, item irInstruction) void {
     }
     if item.condition == 2 {
         // REV.
-        arm(&machine, 0xdac00c00 | (source << 5) | target)
+        const reverse u64 = if item.wide { 0xdac00c00 } else { 0x5ac00800 }
+        arm(&machine, reverse | (source << 5) | target)
     } else {
         // The zeros below are those above once RBIT turned the word around. CLZ counts them.
         if item.condition == 0 { arm(&machine, 0xdac00000 | (source << 5) | target) }
