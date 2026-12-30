@@ -454,7 +454,9 @@ sight, and says whether the frame has to be made again.
 `Caret` gives the place of the caret, for an input method. `Compose` shows its draft, `Selected` gives
 the text to copy, `Cursor` what the pointer looks like, and `SetActive` says whether the window has the
 keyboard. `Advance` lets time pass, and `Pause` says how long nothing will happen: zero
-while something moves, and -1 when the program waits for somebody.
+while something moves, and -1 when the program waits for somebody. A game calls `Refresh` in each picture. It
+can keep its frame while `Advance` returns `false` and `Drawings` gives the same number, because then
+nothing in it has changed.
 
 ### What moves
 

@@ -120,6 +120,14 @@ struct Slider {
 
     // Returns true when somebody moved it.
     fn Draw(self, &screen Screen, &value i32) bool {
+        const paint = controlPaint(self.Tokens, screen.LookNow())
+        const next = screen.next(.Slider)
+        if screen.repeats(next, "", self.Label, paint) && screen.shown[next].low == self.Low &&
+            screen.shown[next].high == self.High &&
+            screen.shown[next].value == format.I32(value) {
+            screen.keep(next)
+            return false
+        }
         var item = newNode(.Slider)
         item.name = "" + self.Label
         item.low = self.Low
@@ -137,7 +145,7 @@ struct Slider {
         const width = self.High - self.Low
         const share = if width == 0 { 0 } else { (value - self.Low) * 100 / width }
         screen.nodes[at].value = format.I32(value)
-        screen.nodes[at].paint = controlPaint(self.Tokens, screen.LookNow())
+        screen.nodes[at].paint = paint
         screen.nodes[at].share = share
         used
     }
@@ -152,11 +160,19 @@ struct Field {
 
     // Returns true when somebody changed the text.
     fn Draw(self, &screen Screen, &value String) bool {
+        const paint = controlPaint(self.Tokens, screen.LookNow())
+        const next = screen.next(.Field)
+        if screen.repeats(next, self.Hint, self.Label, paint) && !screen.shown[next].number &&
+            screen.shown[next].wrong == self.Wrong &&
+            screen.shown[next].value == text.Copy(value) {
+            screen.keep(next)
+            return false
+        }
         var item = newNode(.Field)
         item.name = "" + self.Label
         item.text = "" + self.Hint
         item.wrong = self.Wrong
-        item.paint = controlPaint(self.Tokens, screen.LookNow())
+        item.paint = paint
         const at = screen.add($item)
         const used = screen.typed(at) && screen.event.value != text.Copy(value)
         if used { value = "" + screen.event.value }
@@ -278,12 +294,18 @@ methods Screen {
 
     // Returns true when somebody pressed it.
     fn Button(&self, label String) bool {
-        const item = Button { Label = "" + label }
-        item.Draw(&self)
+        const item = Button { Label = "" }
+        self.Pressable(label, "", item.Paint(self.LookNow()))
     }
 
     // The part of every button. The name replaces the label for a screen reader, and can be empty.
     fn Pressable(&self, label String, name String, paint Paint) bool {
+        const next = self.next(.Button)
+        if self.repeats(next, label, name, paint) &&
+            self.shown[next].effect == effectName(paint.Effect) {
+            self.keep(next)
+            return false
+        }
         var item = newNode(.Button)
         item.text = "" + label
         item.name = "" + name
@@ -459,6 +481,7 @@ methods Screen {
             self.forgo()
             return false
         }
+        self.part()
         const was = self.search(.Dialog, self.key, -1, len(self.levels) - 1)
         if self.escaped(was) {
             self.answered = true
@@ -660,6 +683,11 @@ methods Screen {
     }
 
     fn toggle(&self, role role, label String, name String, paint Paint, &on bool) bool {
+        const next = self.next(role)
+        if self.repeats(next, label, name, paint) && self.shown[next].on == on {
+            self.keep(next)
+            return false
+        }
         var item = newNode(role)
         item.text = "" + label
         item.name = "" + name

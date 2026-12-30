@@ -1,0 +1,97 @@
+package foundation.ui
+
+import std.array
+
+// A game draws its components in every picture, and most of the time nothing is different. A drawing
+// goes over the components of the one before for as long as they are the same, and builds nothing.
+// It covers the components that hold no others and are in no container.
+methods Screen {
+    // The component that comes next in the drawing before, when the next one can be the same.
+    fn next(self, role role) usize {
+        const at = self.again
+        if at == 0 || at >= len(self.shown) || len(self.levels) != 1 return missing()
+        if self.shown[at].role != role || self.shown[at].parent != 0 || self.shown[at].tools {
+            return missing()
+        }
+        const alone = self.shown[at].first == missing() && !self.shown[at].hidden
+        const moves = self.glides || self.shown[at].glides || self.carries != "" ||
+            self.accepts != "" || self.shown[at].carries != "" || self.shown[at].accepts != ""
+        if !alone || moves || self.shown[at].key != self.key || self.shown[at].tip != self.tip {
+            return missing()
+        }
+        at if sameOwn(self.shown[at].spot, self.spot) else missing()
+    }
+
+    // Whether the next component shows these words in this paint.
+    fn repeats(self, at usize, words String, name String, paint Paint) bool {
+        at != missing() && self.shown[at].text == words && self.shown[at].name == name &&
+            samePaint(self.shown[at].paint, paint)
+    }
+
+    // The component is the same, so it stays.
+    fn keep(&self, at usize) void {
+        self.again = at + 1
+        self.forgo()
+    }
+
+    // From here on something is different. The components until here go into the new drawing.
+    fn part(&self) void {
+        if self.again == 0 return
+        const had = replace self.again with 0
+        var at usize = 0
+        while at < len(self.shown) {
+            self.shown[at].taken = at < had
+            at += 1
+        }
+        at = 1
+        while at < had {
+            const item = repeated(self.shown[at], at)
+            self.nodes.Push($item)
+            if at > 1 { self.nodes[at - 1].next = at }
+            at += 1
+        }
+        if had > 1 {
+            self.nodes[0].first = 1
+            self.nodes[0].last = had - 1
+            self.levels[0].cursor = self.shown[had - 1].next
+        }
+    }
+
+    // Whether the whole drawing was the same as the one before.
+    fn stays(self, on bool) bool {
+        self.again == len(self.shown) && self.again != 0 && self.lit == 0 && self.tools == "" &&
+            self.shown[0].value == "" && self.shown[0].on == on &&
+            sameLook(self.Look, self.shownLook)
+    }
+
+    // The number of the component that was added last.
+    fn latest(self) i32 {
+        if self.again != 0 return self.shown[self.again - 1].element
+        self.nodes[len(self.nodes) - 1].element
+    }
+}
+
+// The same component in the next drawing.
+fn repeated(item node, at usize) node {
+    var made = newNode(item.role)
+    made.key = "" + item.key
+    made.text = "" + item.text
+    made.name = "" + item.name
+    made.value = "" + item.value
+    made.paint = item.paint
+    made.share = item.share
+    made.effect = "" + item.effect
+    made.on = item.on
+    made.wrong = item.wrong
+    made.low = item.low
+    made.high = item.high
+    made.parent = 0
+    made.previous = at - 1 if at > 1 else missing()
+    made.was = at
+    made.element = item.element
+    made.tip = "" + item.tip
+    made.number = item.number
+    made.told = "" + item.told
+    made.spot = item.spot
+    made
+}

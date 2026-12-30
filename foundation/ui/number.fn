@@ -17,10 +17,18 @@ struct Number {
 
     // Returns true when somebody changed the number.
     fn Draw(self, &screen Screen, &value f64) bool {
+        const paint = controlPaint(self.Tokens, screen.LookNow())
+        const next = screen.next(.Field)
+        if screen.wroteIn == 0 && screen.repeats(next, "", self.Label, paint) &&
+            screen.shown[next].number &&
+            screen.shown[next].told == numberText(value, self.Digits) {
+            screen.keep(next)
+            return false
+        }
         var item = newNode(.Field)
         item.name = "" + self.Label
         item.number = true
-        item.paint = controlPaint(self.Tokens, screen.LookNow())
+        item.paint = paint
         const at = screen.add($item)
         const was = screen.nodes[at].was
         const before = value + 0.0

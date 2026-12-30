@@ -1,0 +1,181 @@
+package main
+
+import foundation.ui
+import std.array
+import std.format
+
+// A program that draws all of its components by itself, as a game does. Whatever changes between two
+// drawings, the session has to show the same as one that starts with these values.
+struct part {
+    kind i32
+    name i32
+    x i32
+    amount i32
+    on bool
+    named bool
+}
+
+struct parts {
+    list array.Array<part>
+    title bool = false
+    open bool = false
+    used i32 = 0
+    drawn i32 = 0
+    touched i32 = 0
+}
+
+fn newParts() parts {
+    parts { list = array.New<part>() }
+}
+
+fn draw(&state parts, &screen ui.Screen) void {
+    state.drawn += 1
+    for index in 0..len(state.list) {
+        const one = state.list[index]
+        const row = i32.From(index) else { 0 }
+        const y = f32.From(row * 20) else { 0.0 }
+        const x = f32.From(one.x) else { 0.0 }
+        const name = "part " + format.I32(one.name)
+        if one.named { screen.Key(name) }
+        screen.Own(ui.Area { X = x Y = y Width = 80.0 Height = 18.0 })
+        var amount = one.amount
+        var on = one.on
+        var exact = f64.From(one.amount) / 4.0
+        var words = "text " + format.I32(one.amount)
+        if one.kind == 0 && screen.Button(name) { state.used += 1 }
+        if one.kind == 1 && screen.Switch(name, &on) { state.used += 1 }
+        if one.kind == 2 && screen.Slider(name, &amount, 0, 40) { state.used += 1 }
+        if one.kind == 3 {
+            const field = ui.Number { Label = "" + name Digits = 2 }
+            if field.Draw(&screen, &exact) { state.used += 1 }
+        }
+        if one.kind == 4 && screen.Field(name, "hint", &words) { state.used += 1 }
+        const touch = screen.Touched()
+        if touch.Over { state.touched = row + 1 }
+    }
+    if state.title { screen.Text("A title") }
+    if screen.Dialog("More", &state.open) {
+        discard screen.Button("Inside")
+        screen.End()
+    }
+}
+
+fn told(session ui.Session<parts>) String {
+    const frame = session.Arrange(400.0, 400.0, fn(words String, style ui.TextStyle) f32 {
+        discard words
+        style.Size
+    })
+    var all = ""
+    for one in session.Read(frame) {
+        const x = i32.From(one.X) else { -1 }
+        all += one.Name + "|" + one.Value + "|" + format.Bool(one.On) + "|" + format.I32(x) + "\n"
+    }
+    all
+}
+
+fn copied(state parts) parts {
+    var made = newParts()
+    for one in state.list { made.list.Push(one) }
+    made.title = state.title
+    made.open = state.open
+    made
+}
+
+// The next number of a row that is the same on every system.
+fn roll(&seed i32, most i32) i32 {
+    seed = (seed * 1103 + 12345) % 1000003
+    seed % most
+}
+
+fn change(&state parts, &seed i32) void {
+    const what = roll(&seed, 10)
+    const count = i32.From(len(state.list)) else { 0 }
+    const at = usize.From(roll(&seed, count + 1)) else { 0 }
+    if what < 3 || count == 0 {
+        const fresh = part {
+            kind = roll(&seed, 5)
+            name = roll(&seed, 6)
+            x = roll(&seed, 100)
+            amount = roll(&seed, 40)
+            on = roll(&seed, 2) == 1
+            named = roll(&seed, 2) == 1
+        }
+        state.list.Insert(at, fresh)
+        return
+    }
+    if what == 3 { state.title = !state.title }
+    if what == 4 { state.open = !state.open }
+    if at >= len(state.list) return
+    if what == 5 { discard state.list.Remove(at) }
+    if what == 6 { state.list[at].x = roll(&seed, 100) }
+    if what == 7 { state.list[at].amount = roll(&seed, 40) }
+    if what == 8 { state.list[at].on = !state.list[at].on }
+    if what == 9 { state.list[at].name = roll(&seed, 6) }
+}
+
+fn main() i32 {
+    var session = ui.NewSession<parts>(newParts(), false, draw)
+    var seed i32 = 7
+    var wrong i32 = 0
+    var turn i32 = 0
+    while turn < 400 {
+        change(&session.State, &seed)
+        session.Refresh()
+        var state = copied(session.State)
+        const other = ui.NewSession<parts>($state, false, draw)
+        const mine = told(session)
+        if mine != told(other) {
+            wrong += 1
+            if wrong == 1 { print("different in turn " + format.I32(turn)) }
+        }
+        // Nothing has changed now.
+        const before = session.State.drawn
+        session.Refresh()
+        session.Refresh()
+        if session.State.drawn != before + 2 || told(session) != mine { wrong += 1 }
+        turn += 1
+    }
+    const left = i32.From(len(session.State.list)) else { 0 }
+    print("parts " + format.I32(left))
+    print("wrong " + format.I32(wrong))
+
+    // The components stay the same ones: the pointer and the keyboard are still on them.
+    var few = newParts()
+    for name in 0..6 {
+        few.list.Push(part { kind = 0 name = name x = 10 amount = 0 on = false named = false })
+    }
+    var steady = ui.NewSession<parts>($few, false, draw)
+    const frame = steady.Arrange(400.0, 400.0, fn(words String, style ui.TextStyle) f32 {
+        discard words
+        style.Size
+    })
+    discard steady.PointerMove(frame, 20.0, 45.0)
+    steady.Refresh()
+    print("over " + format.I32(steady.State.touched))
+    steady.State.list[4].x = 30
+    steady.State.touched = 0
+    steady.Refresh()
+    print("over " + format.I32(steady.State.touched))
+    discard steady.Press("part 5")
+    print("used " + format.I32(steady.State.used))
+    steady.Refresh()
+    discard steady.Press("part 1")
+    print("used " + format.I32(steady.State.used))
+
+    // What somebody wrote in a number stays there while other components change.
+    var numbers = newParts()
+    for name in 0..3 {
+        const kind = 3 if name == 1 else 0
+        numbers.list.Push(part { kind = kind name = name x = 10 amount = 4 on = false named = false })
+    }
+    var writing = ui.NewSession<parts>($numbers, false, draw)
+    discard writing.Type("part 1", "1.")
+    discard writing.Type("part 1", "1.x")
+    for x in 20..23 {
+        writing.State.list[2].x = x
+        writing.Refresh()
+    }
+    const shown = writing.Value("part 1") else { "nothing" }
+    print("number " + shown)
+    0
+}

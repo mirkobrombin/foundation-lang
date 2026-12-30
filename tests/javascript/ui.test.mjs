@@ -153,7 +153,7 @@ try {
     assert.notEqual(places['#order'].firstElementChild, order);
 
     // Programs without a page do the same as natively, letter by letter.
-    for (const name of ['ui-session', 'ui-writing', 'ui-keys', 'ui-long', 'ui-drag', 'ui-code', 'ui-spring', 'ui-tools', 'ui-number']) {
+    for (const name of ['ui-session', 'ui-writing', 'ui-keys', 'ui-long', 'ui-drag', 'ui-code', 'ui-spring', 'ui-tools', 'ui-number', 'ui-own', 'ui-again']) {
         const source = join(here, '../cases/accept', name), made = join(directory, `${name}.mjs`);
         execFileSync(compiler, ['emit-js', `${source}.fn`, '-o', made], { stdio: ['ignore', 'pipe', 'inherit'] });
         writeFileSync(made, readFileSync(made, 'utf8').replace(/(['"])@foundation\/browser\1/, JSON.stringify(adapter)));

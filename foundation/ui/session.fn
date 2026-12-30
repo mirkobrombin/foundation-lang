@@ -197,12 +197,12 @@ struct Session<S> {
         fallback
     }
 
-    fn pass(&self) void {
+    fn pass(&self, over bool) void {
         // The program edits its values and the screen at the same time, so one of them leaves the
         // session until it is done.
         const draw = replace self.draw with idle<S>
         var screen = replace self.screen with newScreen(false)
-        screen.begin()
+        screen.begin(over)
         draw(&self.State, &screen)
         screen.finish()
         self.screen = screen
@@ -217,13 +217,21 @@ struct Session<S> {
         self.screen.wroteIn = 0
         self.screen.hands = self.handled()
         if what.kind == .Press { self.beginEffect(what.element) }
-        if what.kind != .None {
+        const happened = what.kind != .None
+        if happened {
             self.screen.event = what
-            self.pass()
+            self.pass(false)
             self.screen.event = noEvent()
         }
-        self.pass()
+        self.pass(true)
         self.screen.asked.Clear()
+        if self.screen.same {
+            // Nobody has to read it again.
+            if !happened { self.drawings -= 1 }
+            self.settle(false)
+            self.startClocks()
+            return
+        }
         if self.page >= 0 {
             const changes = differences(
                 self.screen.shown,

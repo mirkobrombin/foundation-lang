@@ -20,6 +20,10 @@ struct Screen {
     shownLook Look
     nodes array.Array<node>
     levels array.Array<level>
+    // How many components of the drawing before are the same so far, or 0 when one was different,
+    // and whether all of them were.
+    again usize
+    same bool
     event event
     key String
     timers array.Array<timer>
@@ -274,6 +278,8 @@ fn newScreen(dark bool) Screen {
         shownLook = if dark { DarkLook() } else { LightLook() }
         nodes = array.New<node>()
         levels = array.New<level>()
+        again = 0
+        same = false
         event = noEvent()
         key = ""
         timers = array.New<timer>()
@@ -354,14 +360,17 @@ methods Screen {
         pressed
     }
 
-    fn begin(&self) void {
+    // Starts a drawing. With `over` it can go over the one before.
+    fn begin(&self, over bool) void {
         self.nodes.Clear()
         self.levels.Clear()
         self.key = ""
         self.spot = .None
         self.reveal = -1
+        self.same = false
+        self.again = 1 if over && len(self.shown) != 0 && self.lit == 0 else 0
         var index usize = 0
-        while index < len(self.shown) {
+        while self.again == 0 && index < len(self.shown) {
             self.shown[index].taken = false
             index += 1
         }
@@ -379,7 +388,14 @@ methods Screen {
     fn finish(&self) void {
         if len(self.levels) != 1 { panic("a program left a container open") }
         const usual = if self.Dark { DarkLook() } else { LightLook() }
-        self.nodes[0].on = self.Dark == self.system && sameLook(self.Look, usual)
+        const on = self.Dark == self.system && sameLook(self.Look, usual)
+        if self.stays(on) {
+            self.same = true
+            self.keepSprings()
+            return
+        }
+        self.part()
+        self.nodes[0].on = on
         self.nodes[0].value = "" + self.tools
         if self.lit != 0 {
             var index usize = 0
@@ -394,6 +410,7 @@ methods Screen {
 
     // Adds a component to the open container.
     fn add(&self, $item node) usize {
+        self.part()
         const place = len(self.levels) - 1
         const parent = self.levels[place].node
         const at = len(self.nodes)

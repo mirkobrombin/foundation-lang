@@ -48,9 +48,15 @@ No new compiler diagnostics.
 there. In HTML the element has the same place with `position: absolute` and is transparent, so it works
 over a canvas.
 
+A game draws in every picture. `foundation/ui/again.fn` goes over the last drawing while each component is
+the same, and builds only from the first one that is different. `Session.Drawings` counts a drawing of
+`Refresh` only when something was, so a program can keep its frame until then.
+
 ## Tests
 
 `ui-own.fn` in `tests/cases/accept` presses, writes, uses the keyboard and opens a dialog.
+`ui-again.fn` changes a program 400 times and compares it each time with one that starts with the same
+values.
 
 ## Alternatives
 
