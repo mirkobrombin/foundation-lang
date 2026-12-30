@@ -1,0 +1,36 @@
+import std.format
+
+// A struct that holds an array of many numbers. Reading or clearing it as one value takes the
+// optimizer minutes.
+struct Grid {
+    cells [20000]f64
+    name String
+}
+
+struct Plain {
+    cells [20000]i64
+    last i64
+}
+
+enum Shape {
+    Full(Plain)
+    Empty
+}
+
+fn total(grid Grid) f64 { grid.cells[0] + grid.cells[19999] }
+
+fn main() i32 {
+    const first = Grid { cells = [1.25; 20000] name = "first" }
+    print(first.name + " " + format.F64(total(first)))
+    var plain = Plain { cells = [3; 20000] last = 4 }
+    plain.cells[19999] = 5
+    var copy = plain
+    copy.cells[0] = 6
+    plain = copy
+    print(format.I64(plain.cells[0] + plain.cells[1] + plain.cells[19999] + plain.last))
+    match Shape.Full(Plain { cells = [7; 20000] last = 8 }) {
+        Full(value): print(format.I64(value.cells[19999] + value.last))
+        Empty: print("empty")
+    }
+    0
+}

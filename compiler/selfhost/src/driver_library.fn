@@ -459,11 +459,16 @@ fn extractCompilerRuntimeObjects(
     &objects arena<String>
 ) bool {
     if target.toolchain || target.cross || !text.IsEmpty(compilerSanitizer()) return false
-    var name = "libfoundation_runtime.a"
-    if build.positionIndependent { name = "libfoundation_runtime_pic.a" }
-    if target.sharedRuntime { name = "libfoundation_runtime_shared.a" }
-    const archive = compilerShippedRuntime(build.compiler, build.sdkRoot, &target, name)
+    var purpose runtimePurpose = .Program
+    if build.positionIndependent { purpose = .Library }
+    if target.sharedRuntime { purpose = .Shared }
+    const archive = compilerShippedRuntime(build.compiler, build.sdkRoot, &target, purpose)
     if text.IsEmpty(archive) return false
+    // The librarian and the linker of Windows take the objects out of an archive themselves.
+    if sameTarget(target.platform, .Windows) {
+        discard objects.add(text.Copy(archive))
+        return true
+    }
     const directory = path.Join(build.temporary, "runtime")
     fs.CreateDirectory(directory) else error {
         discard error

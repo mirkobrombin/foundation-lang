@@ -15,6 +15,12 @@ fn llvmMoveCleanups(&target llvmEmittedValue, &source llvmEmittedValue) void {
     }
 }
 
+/// Whether a value goes from one place to another without being read as a whole. For the
+/// optimizer such a value is one register for every element.
+fn llvmMovesInMemory(&program firProgram, &type semanticType) bool {
+    type.kind == .Array || llvmTransferWidth(&program, &type) > 64
+}
+
 fn llvmInitializeStorage(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -23,6 +29,8 @@ fn llvmInitializeStorage(
     &emitted llvmEmittedValue,
     target String
 ) void {
+    // A literal that was built in place is already there.
+    if emitted.address && emitted.value == target return
     if emitted.address && !module.freestanding && llvmTransferWidth(&program, &emitted.type) > 64 {
         const width = llvmSizeType(&program)
         const name = "llvm.memmove.p0.p0." + width
@@ -36,6 +44,69 @@ fn llvmInitializeStorage(
     llvmStore(&program, &builder, &state, &emitted.type, value, target)
 }
 
+/// The storage of a literal: the place that waits for it, or a slot of the function.
+fn llvmLiteralStorage(
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    place String
+) String {
+    if place != "" return text.Copy(place)
+    const address = llvmNextTemporary(&state)
+    llvmStackSlot(&state, address, llvmTypeName(&program, &type))
+    address
+}
+
+/// Emit an expression. An array or a struct literal goes straight to the place, if there is one.
+fn llvmEmitPlaced(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    &state llvmFunctionEmission,
+    id u64,
+    place String
+) llvmEmittedValue {
+    if place == "" || !firListsParts(&function, id) {
+        return llvmEmitExpression(&builder, &module, &program, &function, &state, id)
+    }
+    const firExpression { value type span } = llvmExpressionAt(&function, id)
+    const line = state.locationLine
+    const column = state.locationColumn
+    llvmSetLocation(&state, span)
+    var valueType = type
+    const result = match value {
+        Array(item): {
+            var array = item
+            llvmEmitArrayExpression(&builder, &module, &program, &function, &state, &array,
+                &valueType, place)
+        }
+        StructValue(item): {
+            var literal = item
+            llvmEmitStructExpression(
+                &builder, &module, &program, &function, &state, &literal, place)
+        }
+        _: panic("only a literal is built in place")
+    }
+    state.locationLine = line
+    state.locationColumn = column
+    result
+}
+
+/// Copy a value from one place to another.
+fn llvmTransfer(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    source String,
+    target String
+) void {
+    var value = llvmEmitted(source, copySemanticType(&type), true, false)
+    llvmInitializeStorage(&builder, &module, &program, &state, &value, target)
+}
+
 fn llvmEmitArrayExpression(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -43,13 +114,13 @@ fn llvmEmitArrayExpression(
     &function firFunction,
     &state llvmFunctionEmission,
     &array firArrayExpression,
-    &valueType semanticType
+    &valueType semanticType,
+    place String
 ) llvmEmittedValue {
-    const address = llvmNextTemporary(&state)
+    const address = llvmLiteralStorage(&program, &state, &valueType, place)
     var result = llvmEmitted(address, copySemanticType(&valueType), true, false)
-    llvmStackSlot(&state, address, llvmTypeName(&program, &valueType))
     if !array.repeated {
-        llvmStore(&program, &builder, &state, &valueType, "zeroinitializer", address)
+        llvmClear(&builder, &module, &program, &state, &valueType, address)
     }
     if valueType.arguments.len() != 1 {
         panic("LLVM array has no element type")
@@ -61,8 +132,14 @@ fn llvmEmitArrayExpression(
             None: panic("FIR array element slot is empty")
             Some(found): found
         }
-        var emitted = llvmEmitExpression(&builder, &module, &program,
-            &function, &state, expression)
+        const inner = if place != "" && firListsParts(&function, expression) {
+            llvmArrayElementAddress(
+                &builder, &program, &state, address, &valueType, format.U64(index))
+        } else {
+            ""
+        }
+        var emitted = llvmEmitPlaced(
+            &builder, &module, &program, &function, &state, expression, inner)
         array.elements.restore(index, expression)
         if emitted.diverges {
             state.construction.complete(mark)
@@ -71,8 +148,12 @@ fn llvmEmitArrayExpression(
         state.construction.argument(
             &emitted.cleanups, array.elements.len() - index - 1, false)
         llvmMoveCleanups(&result, &emitted)
-        const target = llvmArrayElementAddress(&builder, &program, &state, address,
-            &valueType, format.U64(index))
+        const target = if inner != "" {
+            inner
+        } else {
+            llvmArrayElementAddress(
+                &builder, &program, &state, address, &valueType, format.U64(index))
+        }
         llvmInitializeStorage(&builder, &module, &program, &state, &emitted, target)
         state.construction.initialized(
             expression, target, array.elements.len() - index - 1)
@@ -129,12 +210,12 @@ fn llvmEmitStructExpression(
     &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
-    &literal firStructExpression
+    &literal firStructExpression,
+    place String
 ) llvmEmittedValue {
-    const address = llvmNextTemporary(&state)
+    const address = llvmLiteralStorage(&program, &state, &literal.type, place)
     var result = llvmEmitted(address, copySemanticType(&literal.type), true, false)
-    llvmStackSlot(&state, address, llvmTypeName(&program, &literal.type))
-    llvmStore(&program, &builder, &state, &literal.type, "zeroinitializer", address)
+    llvmClear(&builder, &module, &program, &state, &literal.type, address)
     if llvmStructHasDrop(&program, literal.type.declaration) {
         const active = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, active + " = getelementptr inbounds " +
@@ -150,8 +231,14 @@ fn llvmEmitStructExpression(
             None: panic("FIR struct field value slot is empty")
             Some(found): found
         }
-        var emitted = llvmEmitExpression(&builder, &module, &program,
-            &function, &state, field.value)
+        const inner = if place != "" && firListsParts(&function, field.value) {
+            llvmStructFieldAddress(
+                &builder, &program, &state, address, &literal.type, field.field)
+        } else {
+            ""
+        }
+        var emitted = llvmEmitPlaced(
+            &builder, &module, &program, &function, &state, field.value, inner)
         literal.fields.restore(index, field)
         if emitted.diverges {
             state.construction.complete(mark)
@@ -160,8 +247,12 @@ fn llvmEmitStructExpression(
         state.construction.argument(
             &emitted.cleanups, literal.fields.len() - index - 1, false)
         llvmMoveCleanups(&result, &emitted)
-        const target = llvmStructFieldAddress(&builder, &program, &state,
-            address, &literal.type, field.field)
+        const target = if inner != "" {
+            inner
+        } else {
+            llvmStructFieldAddress(
+                &builder, &program, &state, address, &literal.type, field.field)
+        }
         var bitfield = llvmStructBitfield(&program, &literal.type, field.field)
         if bitfield.bits != 0 {
             const value = llvmEnsureValue(&program, &builder, &state, &emitted)
@@ -196,7 +287,7 @@ fn llvmEmitEnumExpression(
     const address = llvmNextTemporary(&state)
     var result = llvmEmitted(address, copySemanticType(&constructor.type), true, false)
     llvmStackSlot(&state, address, llvmTypeName(&program, &constructor.type))
-    llvmStore(&program, &builder, &state, &constructor.type, "zeroinitializer", address)
+    llvmClear(&builder, &module, &program, &state, &constructor.type, address)
     match constructor.payload {
         None: {}
         Some(expression): {
@@ -360,10 +451,27 @@ fn llvmEmitOwnershipExpression(
     &ownership firOwnershipExpression,
     &valueType semanticType
 ) llvmEmittedValue {
+    var operandType = llvmExpressionTypeAt(&function, ownership.operand)
+    if firOwnershipOwn(ownership.operation) && firBuiltInPlace(&function, ownership.operand) &&
+        llvmTransferWidth(&program, &operandType) > 64 {
+        const storage = llvmAllocate(&program, &builder, &module, &state, &operandType)
+        const mark = state.construction.mark()
+        state.construction.remember($firPendingField {
+            expression = ownership.operand
+            address = text.Copy(storage)
+            block = true
+        })
+        var built = llvmEmitPlaced(
+            &builder, &module, &program, &function, &state, ownership.operand, storage)
+        state.construction.complete(mark)
+        if built.diverges return built
+        built.type = copySemanticType(&valueType)
+        built.address = false
+        return built
+    }
     var operand = llvmEmitExpression(&builder, &module, &program,
         &function, &state, ownership.operand)
     if operand.diverges return operand
-    var operandType = llvmExpressionTypeAt(&function, ownership.operand)
     if firOwnershipOwn(ownership.operation) {
         if operand.address && (module.freestanding || llvmTransferWidth(&program, &operandType) <= 64) {
             discard llvmEnsureValue(&program, &builder, &state, &operand)
@@ -797,7 +905,7 @@ fn llvmEmitExpressionValue(
         Array(array): {
             var selected = array
             llvmEmitArrayExpression(&builder, &module, &program,
-                &function, &state, &selected, &valueType)
+                &function, &state, &selected, &valueType, "")
         }
         Local(local): llvmEmitted(
             llvmLocal(&state, local.local), copySemanticType(&valueType), true,
@@ -854,7 +962,7 @@ fn llvmEmitExpressionValue(
         StructValue(literal): {
             var selected = literal
             llvmEmitStructExpression(&builder, &module, &program,
-                &function, &state, &selected)
+                &function, &state, &selected, "")
         }
         Field(field): llvmEmitFieldExpression(&builder, &module, &program,
             &function, &state, field, &valueType)

@@ -46,8 +46,7 @@ fn llvmEmitStateTransitionBody(
         &builder, &state, &receiverType, receiverAddress)
     const result = llvmNextTemporary(&state)
     llvmStackSlot(&state, result, llvmTypeName(&program, &function.returnType))
-    llvmStore(&program, &builder, &state, &function.returnType,
-        "zeroinitializer", result)
+    llvmClear(&builder, &module, &program, &state, &function.returnType, result)
     const machineTagAddress = llvmEnumTagAddress(
         &program,
         &builder, &state, receiver, &machineType)
@@ -120,8 +119,7 @@ fn llvmEmitStateTransitionBody(
     llvmEmitDrops(&builder, &module, &program, &function, &state, &rejected)
     const errorPayload = llvmEnumPayloadAddress(&program, &builder, &state,
         result, &function.returnType, 1)
-    llvmStore(&program, &builder, &state, &errorType,
-        "zeroinitializer", errorPayload)
+    llvmClear(&builder, &module, &program, &state, &errorType, errorPayload)
     const errorTag = llvmEnumTagAddress(
         &program,
         &builder, &state, errorPayload, &errorType)
@@ -178,8 +176,7 @@ fn llvmEmitStateTimeoutBody(
     }
     const result = llvmNextTemporary(&state)
     llvmStackSlot(&state, result, llvmTypeName(&program, &function.returnType))
-    llvmStore(&program, &builder, &state, &function.returnType,
-        "zeroinitializer", result)
+    llvmClear(&builder, &module, &program, &state, &function.returnType, result)
     const timeoutBlock = llvmNextBlock(&state, "timeout.some")
     const noneBlock = llvmNextBlock(&state, "timeout.none")
     const endBlock = llvmNextBlock(&state, "timeout.end")
@@ -236,8 +233,7 @@ fn llvmEmitWorkflowCall(
     var parameterType = llvmLocalTypeAt(&target, parameter)
     const result = llvmNextTemporary(&state)
     llvmStackSlot(&state, result, llvmTypeName(&program, &target.returnType))
-    llvmStore(&program, &builder, &state, &target.returnType,
-        "zeroinitializer", result)
+    llvmClear(&builder, &module, &program, &state, &target.returnType, result)
     const attempt = llvmNextTemporary(&state)
     llvmStackSlot(&state, attempt, "i32")
     var attemptType = i32SemanticType()
@@ -360,8 +356,7 @@ fn llvmWorkflowReturnResult(
 ) void {
     const result = llvmNextTemporary(&state)
     llvmStackSlot(&state, result, llvmTypeName(&program, &function.returnType))
-    llvmStore(&program, &builder, &state, &function.returnType,
-        "zeroinitializer", result)
+    llvmClear(&builder, &module, &program, &state, &function.returnType, result)
     const variant u64 = if success { 0 } else { 1 }
     llvmMoveEnumPayload(&builder, &program, &state,
         stepResult, &stepType, variant,
@@ -483,8 +478,7 @@ fn llvmEmitSagaFailure(
         &originalType, failedPayload, original)
     const details = llvmNextTemporary(&state)
     llvmStackSlot(&state, details, llvmTypeName(&program, &workflow.failureDetailsType))
-    llvmStore(&program, &builder, &state, &workflow.failureDetailsType,
-        "zeroinitializer", details)
+    llvmClear(&builder, &module, &program, &state, &workflow.failureDetailsType, details)
     const count = llvmNextTemporary(&state)
     llvmStackSlot(&state, count, llvmSizeType(&program))
     var usizeType = usizeSemanticType()
@@ -547,8 +541,7 @@ fn llvmEmitSagaFailure(
     }
     const failure = llvmNextTemporary(&state)
     llvmStackSlot(&state, failure, llvmTypeName(&program, &workflow.failureType))
-    llvmStore(&program, &builder, &state, &workflow.failureType,
-        "zeroinitializer", failure)
+    llvmClear(&builder, &module, &program, &state, &workflow.failureType, failure)
     const failureCount = llvmLoad(
         &program,
         &builder, &state, &usizeType, count)
@@ -593,8 +586,7 @@ fn llvmEmitSagaFailure(
     llvmBlock(&builder, &state, failureEnd)
     const result = llvmNextTemporary(&state)
     llvmStackSlot(&state, result, llvmTypeName(&program, &function.returnType))
-    llvmStore(&program, &builder, &state, &function.returnType,
-        "zeroinitializer", result)
+    llvmClear(&builder, &module, &program, &state, &function.returnType, result)
     const resultPayload = llvmEnumPayloadAddress(&program, &builder, &state,
         result, &function.returnType, 1)
     llvmMoveAddressValue(&builder, &program, &state,

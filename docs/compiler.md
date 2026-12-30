@@ -151,13 +151,21 @@ as `runtime/bitcode/<triple>/foundation-runtime.bc`; a compiler run from its bui
 next to its executable. Without bitcode for the triple, the runtime C sources join the same
 link. An unavailable explicitly selected Clang is reported as `FDN8014`.
 
-On Linux x86-64 and ARM64, the SDK also holds the runtime as native code, in
-`runtime/native/<processor>-linux-gnu/libfoundation_runtime.a`. Forge and the C backend link it when
-the C compiler is the one of the system. With another C compiler or for another system, the C
-runtime sources join the build. `FOUNDATION_C_RUNTIME_ARCHIVE` names another archive.
-`build-library` takes the same objects, and those of `libfoundation_runtime_pic.a` beside it for a
-shared library or `--pic`. A package library with `--abi fn` links the runtime it shares from
-`libfoundation_runtime_shared.a`.
+The SDK also holds the runtime as native code for its own system:
+
+| System | Archive in `runtime/native` |
+| --- | --- |
+| Linux x86-64 and ARM64 | `<processor>-linux-gnu/libfoundation_runtime.a` |
+| macOS x86-64 and ARM64 | `<processor>-macos/libfoundation_runtime.a` |
+| Windows x86-64 and ARM64 | `<processor>-windows-msvc/foundation_runtime.lib` |
+
+Forge and the C backend link it, and so does LLVM when Clang cannot read the bitcode. The C runtime
+sources join the build instead with another C compiler than Clang, or than the one of the system on
+Linux and macOS, with `--target` or `--triple`, and with a sanitizer. `FOUNDATION_C_RUNTIME_ARCHIVE`
+names another archive.
+`build-library` takes the same objects. On Linux, a shared library or `--pic` takes those of
+`libfoundation_runtime_pic.a` beside it, and a package library with `--abi fn` links the runtime it
+shares from `libfoundation_runtime_shared.a`.
 
 On Linux and macOS, the SDK also builds `foundation-runtime.thin.bc` when a matching
 LLVM `opt` is available. The module summary and hash let ThinLTO cache the runtime

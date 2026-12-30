@@ -631,6 +631,14 @@ fn irOwe(&b irBuilder, &machine nativeMachine, address irMemory, storage nativeS
     discard b.pending.add(irOwned { place = address storage = storage })
 }
 
+fn irEndOwned(&b irBuilder, &machine nativeMachine, owed irOwned) bool {
+    if !owed.block return irDropAt(&b, &machine, owed.place, owed.storage)
+    const size = owed.storage.stride * owed.storage.count
+    const block = irAddress(&b, owed.place)
+    irReleaseBlock(&b, block, size, owed.storage.alignment)
+    true
+}
+
 /// Release what is unfinished since this mark, on a path that leaves it for good.
 fn irAbandon(&b irBuilder, &machine nativeMachine, mark u64) bool {
     var i = b.pending.len()
@@ -638,7 +646,7 @@ fn irAbandon(&b irBuilder, &machine nativeMachine, mark u64) bool {
         i -= 1
         const owed = b.pending.take(i) else { return false }
         b.pending.restore(i, owed)
-        if !irDropAt(&b, &machine, owed.place, owed.storage) return false
+        if !irEndOwned(&b, &machine, owed) return false
     }
     true
 }
@@ -650,7 +658,7 @@ fn irSettleOwed(&b irBuilder, &machine nativeMachine, mark u64) bool {
         const owed = b.pending.take(last) else { return false }
         b.pending.restore(last, owed)
         b.pending.truncate(last)
-        if !irDropAt(&b, &machine, owed.place, owed.storage) return false
+        if !irEndOwned(&b, &machine, owed) return false
     }
     true
 }
@@ -662,7 +670,7 @@ fn irShowsDrops(&b irBuilder, &machine nativeMachine, mark u64) bool {
         i -= 1
         const owed = b.pending.take(i) else { panic("missing owned temporary") }
         b.pending.restore(i, owed)
-        if nativeDropsCode(&machine, owed.storage.cleanup) return true
+        if !owed.block && nativeDropsCode(&machine, owed.storage.cleanup) return true
     }
     false
 }
@@ -684,7 +692,7 @@ fn irAbandonSides(&b irBuilder, &machine nativeMachine, mark u64, middle u64) bo
         i -= 1
         const owed = b.pending.take(i) else { return false }
         b.pending.restore(i, owed)
-        if !irDropAt(&b, &machine, owed.place, owed.storage) return false
+        if !irEndOwned(&b, &machine, owed) return false
     }
     irAbandon(&b, &machine, middle)
 }

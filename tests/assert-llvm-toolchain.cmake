@@ -96,7 +96,10 @@ execute_process(COMMAND "${COMPILER}" emit-llvm "${WORK}/wide.fn" -o "${WORK}/wi
     COMMAND_ERROR_IS_FATAL ANY)
 file(STRINGS "${WORK}/wide.ll" transfers REGEX "call void @llvm[.]memmove[.]")
 list(LENGTH transfers transfer_count)
-if(transfer_count LESS 5)
+# Block is returned by value, so one load and one store of it remain.
+file(STRINGS "${WORK}/wide.ll" values REGEX "call .*@fdn[.](load|store)[.]fdn[.](struct|enum)")
+list(LENGTH values value_count)
+if(transfer_count LESS 3 OR value_count GREATER 2)
     message(FATAL_ERROR "wide initializers still pass aggregates by value")
 endif()
 execute_process(COMMAND "${COMPILER}" build "${WORK}/wide.fn" --backend llvm

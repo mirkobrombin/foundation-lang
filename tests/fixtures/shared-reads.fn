@@ -1,0 +1,19 @@
+package reads
+
+@callback
+extern c fn later(value String) i32 as test_later
+
+task reads($name String) i32 {
+    const sum = later(name)
+    sum
+}
+
+fn read(name String) i32 {
+    const made = name + "!"
+    const reading = spawn reads($made)
+    $reading.wait()
+}
+
+test "a short name" { if read("short") != 593 { panic("short") } }
+
+test "a long name" { if read("a name that has no room in the variable") != 3592 { panic("long") } }

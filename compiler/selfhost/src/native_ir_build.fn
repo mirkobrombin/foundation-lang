@@ -512,9 +512,19 @@ fn irOwn(
     var type = cExpressionTypeAt(&function, operand)
     const storage = nativeStorageFor(&machine, &program, &type, 0) else { return false }
     const size = storage.stride * storage.count
-    if !firArgumentEdge(&function, operand, 0) {
+    const edge = firArgumentEdge(&function, operand, 0)
+    if !edge || firBuiltInPlace(&function, operand) {
         const block = irAllocateBytes(&b, size, storage.alignment, span) else { return false }
+        const mark = b.pending.len()
+        if edge {
+            discard b.pending.add(
+                irOwned { place = irBehind(block) storage = storage transfer = true block = true })
+        }
         if !irConstruct(&b, &machine, &program, &function, operand, irBehind(block)) return false
+        if edge {
+            irHandOver(&b, mark)
+            if !b.open return true
+        }
         irStore(&b, place, 8, block)
         return true
     }

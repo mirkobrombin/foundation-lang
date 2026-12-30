@@ -385,6 +385,39 @@ fn llvmSizeOf(
     size
 }
 
+/// Clear so many bytes. The optimizer splits a store of a whole value into one store for every
+/// element, which takes minutes for an array of some thousand.
+fn llvmClearBytes(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    address String,
+    size String
+) void {
+    const width = llvmSizeType(&program)
+    const name = "llvm.memset.p0." + width
+    llvmRequireExternal(&module, name, "void @" + name + "(ptr, i8, " + width + ", i1)")
+    llvmInstruction(&builder, &state, "call void @" + name + "(ptr " + address + ", i8 0, " +
+        width + " " + size + ", i1 false)")
+}
+
+fn llvmClear(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    address String
+) void {
+    if module.freestanding || llvmTransferWidth(&program, &type) <= 64 {
+        llvmStore(&program, &builder, &state, &type, "zeroinitializer", address)
+        return
+    }
+    const size = llvmSizeOf(&program, &builder, &state, &type)
+    llvmClearBytes(&builder, &module, &program, &state, address, size)
+}
+
 fn llvmAlignOf(
     &program firProgram,
     &builder text.Builder,

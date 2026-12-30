@@ -3126,6 +3126,15 @@ if(BUILD_TESTING)
                 -DBACKEND=${backend}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
         )
+        add_test(
+            NAME compiler.run.process-output.${backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/process-output.fn
+                -DBACKEND=${backend}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/process-output-${backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-process-output.cmake
+        )
     endforeach()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         math(EXPR pipeline_timeout "${FOUNDATION_COMPILE_RUN_TIMEOUT} + 20")
@@ -3629,6 +3638,23 @@ if(BUILD_TESTING)
                 -DREADELF=${CMAKE_READELF}
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/forge-library-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-forge-library.cmake
+        )
+    endif()
+    if(TARGET foundation_native_runtime AND NOT CMAKE_CROSSCOMPILING)
+        set(shipped_backends c llvm)
+        if(forge_programs)
+            list(APPEND shipped_backends forge)
+        endif()
+        add_test(
+            NAME compiler.build.shipped-runtime
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+                -DARCHIVES=${CMAKE_CURRENT_BINARY_DIR}/runtime/native
+                "-DBACKENDS=${shipped_backends}"
+                -DOTHER_CLANG=${FOUNDATION_SELFHOST_CLANG}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/shipped-runtime-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-shipped-runtime.cmake
         )
     endif()
     if(forge_programs AND NOT CMAKE_CROSSCOMPILING)
@@ -5535,7 +5561,7 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-application-reject.cmake
         )
     endforeach()
-    foreach(action_case IN ITEMS action-owner action-receiver)
+    foreach(action_case IN ITEMS action-owner action-receiver c-function-pointer-plain)
         add_test(
             NAME compiler.check.${action_case}
             COMMAND ${CMAKE_COMMAND}
@@ -9418,7 +9444,8 @@ if(BUILD_TESTING)
             accept/float-order accept/loop-memory accept/operand-order
             accept/array-repeat accept/raw-values accept/sequence
             accept/raw-value-inference accept/sequence-read-only
-            accept/function-fields accept/array accept/map
+            accept/function-fields accept/function-types accept/array accept/map
+            accept/large-values accept/large-literals accept/last-steps
             accept/sequence-temporaries accept/text-parts
             accept/function-options accept/raw-nodes accept/unicode
             accept/loop-jumps accept/float-loops accept/index-checks
@@ -9427,18 +9454,23 @@ if(BUILD_TESTING)
             selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable
             selfhost/vector-types selfhost/vector-declared selfhost/vector-function
-            projects/vectors)
-        get_filename_component(program_name "${program}" NAME)
+            projects/vectors native/composedmask.fn)
+        get_filename_component(program_name "${program}" NAME_WE)
         if(program MATCHES "^(accept|selfhost)/")
             set(program_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
         else()
             set(program_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/${program}")
+        endif()
+        set(program_unchecked OFF)
+        if(program_name MATCHES "^(address-in-place|float-conversions|unicode)$")
+            set(program_unchecked ON)
         endif()
         add_test(
             NAME compiler.run.backends-agree.${program_name}
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
                 -DSOURCES=${program_source}
+                -DUNCHECKED=${program_unchecked}
                 -DBACKENDS=${agreement_backends}
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/${program_name}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake

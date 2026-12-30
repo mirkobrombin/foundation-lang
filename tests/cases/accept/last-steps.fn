@@ -1,0 +1,67 @@
+package main
+
+import std.format
+
+/// The last statement counts with a variable of the same round.
+fn inside(words [u64], start u8) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < len(words) {
+        const word = words[i]
+        i += 1
+        const first = (word << 7) & 0xffffffff
+        const second = (word << 12) & 0xffffffff
+        const third = (word << 17) & 0xffffffff
+        sum = sum ^ first ^ second ^ third
+        var small u8 = start
+        small += 1
+    }
+    sum
+}
+
+/// The same with a variable that starts in front of the element.
+fn early(words [u64], start u8) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < len(words) {
+        var small u8 = start
+        const word = words[i]
+        i += 1
+        const first = (word << 7) & 0xffffffff
+        const second = (word << 12) & 0xffffffff
+        const third = (word << 17) & 0xffffffff
+        sum = sum ^ first ^ second ^ third ^ u64.From(small)
+        small += 1
+    }
+    sum
+}
+
+/// The last statement moves the counter of the loop.
+fn outside(words [u64]) u64 {
+    var sum u64 = 0
+    var i usize = 0
+    while i < len(words) {
+        const word = words[i]
+        const first = (word << 7) & 0xffffffff
+        const second = (word << 12) & 0xffffffff
+        const third = (word << 17) & 0xffffffff
+        sum = sum ^ first ^ second ^ third
+        i += 1
+    }
+    sum
+}
+
+fn main() i32 {
+    const words [6]u64 = [1, 2, 3, 4294967295, 77, 5000000000]
+    const wanted = outside(words)
+    var round u8 = 0
+    while round < 3 {
+        // Two rounds of 254 would pass the end of the type if one saw the variable of the other.
+        if inside(words, 254) != wanted return 1
+        if inside(words, 0) != wanted return 2
+        if early(words, 254) != wanted return 3
+        round += 1
+    }
+    print(format.U64(wanted))
+    0
+}

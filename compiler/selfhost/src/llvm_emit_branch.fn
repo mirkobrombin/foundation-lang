@@ -161,6 +161,7 @@ fn llvmMatchSourceAddress(
 
 fn llvmEmitMatchBinding(
     &builder text.Builder,
+    &module llvmModuleEmission,
     &program firProgram,
     &function firFunction,
     &state llvmFunctionEmission,
@@ -174,17 +175,25 @@ fn llvmEmitMatchBinding(
         llvmInstruction(&builder, &state, "store ptr " + payload +
             ", ptr " + localAddress)
     } else {
-        var value = llvmLoad(&program, &builder, &state, &payloadType, payload)
-        if firMatchContractLoan(&localType, &payloadType) {
-            value = llvmLoad(&program, &builder, &state, &localType, value)
-        }
-        const localAddress = llvmLocal(&state, local)
-        llvmStore(&program, &builder, &state, &localType, value,
-            localAddress)
-        if llvmTypeRequiresDrop(&program, &localType) {
-            const empty = llvmZeroValue(&payloadType)
-            llvmStore(&program, &builder, &state, &payloadType,
-                empty, payload)
+        if llvmMovesInMemory(&program, &localType) {
+            const place = llvmLocal(&state, local)
+            llvmTransfer(&builder, &module, &program, &state, &localType, payload, place)
+            if llvmTypeRequiresDrop(&program, &localType) {
+                llvmClear(&builder, &module, &program, &state, &payloadType, payload)
+            }
+        } else {
+            var value = llvmLoad(&program, &builder, &state, &payloadType, payload)
+            if firMatchContractLoan(&localType, &payloadType) {
+                value = llvmLoad(&program, &builder, &state, &localType, value)
+            }
+            const localAddress = llvmLocal(&state, local)
+            llvmStore(&program, &builder, &state, &localType, value,
+                localAddress)
+            if llvmTypeRequiresDrop(&program, &localType) {
+                const empty = llvmZeroValue(&payloadType)
+                llvmStore(&program, &builder, &state, &payloadType,
+                    empty, payload)
+            }
         }
     }
     llvmActivateLocal(&builder, &program, &function, &state, local)
@@ -241,7 +250,7 @@ fn llvmEmitMatchGuard(
     match arm.guardBinding {
         None: {}
         Some(local): {
-            discard llvmEmitMatchBinding(&builder, &program, &function,
+            discard llvmEmitMatchBinding(&builder, &module, &program, &function,
                 &state, local, payload, &payloadType)
         }
     }
@@ -479,7 +488,7 @@ fn llvmEmitMatchExpression(
             &sourceType, &enumType, &subject, arm.variant, payload)
         const movedPayload = match arm.binding {
             None: false
-            Some(local): llvmEmitMatchBinding(&builder, &program, &function,
+            Some(local): llvmEmitMatchBinding(&builder, &module, &program, &function,
                 &state, local, payload, &payloadType)
         }
         match arm.valueStorage {

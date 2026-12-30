@@ -1,0 +1,85 @@
+import std.format
+
+// Types of functions that name every other kind of type, before and after those are declared.
+struct Pair {
+    left i32
+    right i32
+}
+
+struct Rule {
+    name String
+    apply fn([i32], Option<Pair>, Pair) Result<i32, String>
+    more [2] fn([i32]) i32
+}
+
+enum Step {
+    Call(fn([Pair], [2]Pair) Pair)
+    Stop
+}
+
+fn scale(values [f64], &into [f64]) f64 {
+    var total = 0.0
+    var i usize = 0
+    while i < len(values) {
+        into[i] = values[i] * 2.0
+        total += into[i]
+        i += 1
+    }
+    total
+}
+
+fn measure(step fn([f64], &[f64]) f64, values [f64], &into [f64]) f64 { step(values, &into) }
+
+fn apply(values [i32], extra Option<Pair>, base Pair) Result<i32, String> {
+    if len(values) == 0 return .Err("nothing")
+    const more = match extra {
+        Some(pair): pair.left
+        None: 0
+    }
+    .Ok(values[0] + more + base.right)
+}
+
+fn use(rule fn([i32], Option<Pair>, Pair) Result<i32, String>, values [i32]) String {
+    const extra = Option<Pair>.Some(Pair { left = 20 right = 0 })
+    match rule(values, extra, Pair { left = 1 right = 10 }) {
+        Ok(value): format.I32(value)
+        Err(reason): reason
+    }
+}
+
+fn first(values [i32]) i32 { values[0] }
+
+fn last(values [i32]) i32 { values[len(values) - 1] }
+
+fn join(values [Pair], pair [2]Pair) Pair {
+    Pair { left = values[0].left + pair[0].left right = values[1].right + pair[1].right }
+}
+
+fn twice(outer fn(fn([i32]) i32, [i32]) i32, inner fn([i32]) i32, values [i32]) i32 {
+    outer(inner, values) * 2
+}
+
+fn through(inner fn([i32]) i32, values [i32]) i32 { inner(values) + 1 }
+
+fn main() i32 {
+    const source = [1.0, 2.0, 3.5]
+    var into = [0.0; 3]
+    print(format.F64(measure(scale, source, &into)) + " " + format.F64(into[2]))
+    const rule = Rule { name = "rule" apply = apply more = [first, last] }
+    const numbers = [3, 4, 5]
+    print(rule.name + " " + use(rule.apply, numbers) + " " + use(rule.apply, numbers[0..0]))
+    print(format.I32(through(rule.more[0], numbers) + through(rule.more[1], numbers)))
+    const base = Pair { left = 1 right = 10 }
+    match Step.Call(join) {
+        Call(run): {
+            const made = run([base, base], [base, Pair { left = 7 right = 8 }])
+            print(format.I32(made.left) + " " + format.I32(made.right))
+        }
+        Stop: print("stop")
+    }
+    print(format.I32(twice(through, last, numbers)))
+    const seen = numbers[1]
+    const local = fn(values [i32]) i32 capture(seen) { values[2] * seen }
+    print(format.I32(local(numbers)))
+    0
+}

@@ -373,6 +373,106 @@ fn cEmitMoveExpression(
     result
 }
 
+/// Fill an array from its first element.
+fn cEmitArrayFill(&builder text.Builder, place String, count u64, depth u64) void {
+    cWrite(&builder, cIndent(depth) + "for (size_t fdn_index = 1; fdn_index < " +
+        format.U64(count) + "; ++fdn_index) " + place +
+        ".fdn_data[fdn_index] = " + place + ".fdn_data[0];\n")
+}
+
+/// Write an expression to its place. The parts of a literal go straight to theirs, and
+/// an exit from a later part releases the ones before it.
+fn cEmitPlaced(
+    &builder text.Builder,
+    &program firProgram,
+    &function firFunction,
+    &state cFunctionEmissionState,
+    id u64,
+    place String,
+    depth u64
+) cEmittedExpression {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard span
+    const mark = state.construction.mark()
+    var result = cEmitted(text.Copy(place), false)
+    match value {
+        Array(item): {
+            var array = item
+            var index u64 = 0
+            while index < array.elements.len() {
+                const element = cU64At(&array.elements, index)
+                const target = place + ".fdn_data[" + format.U64(index) + "]"
+                var emitted = cEmitPlaced(
+                    &builder, &program, &function, &state, element, target, depth)
+                if emitted.diverges {
+                    state.construction.complete(mark)
+                    return emitted
+                }
+                index += 1
+                cEmitPlacedPart(&state, &result, &emitted, element,
+                    array.elements.len() - index)
+            }
+            if array.repeated { cEmitArrayFill(&builder, place, type.declaration, depth) }
+        }
+        StructValue(item): {
+            var literal = item
+            cWrite(&builder, cIndent(depth) + "fdn_memory_set((void *)&" + place +
+                ", 0, sizeof(" + place + "));\n")
+            cEmitStructFlags(&builder, &program, &literal.type, place, depth)
+            var index u64 = 0
+            while index < literal.fields.len() {
+                const field = literal.fields.take(index) else {
+                    panic("FIR struct field value slot is empty")
+                }
+                literal.fields.restore(index, field)
+                const target = place + "." + cFieldName(field.field)
+                const bits = cStructFieldBits(&program, &literal.type, field.field)
+                var emitted = if bits == 0 {
+                    cEmitPlaced(
+                        &builder, &program, &function, &state, field.value, target, depth)
+                } else {
+                    cEmitExpression(&builder, &program, &function, &state, field.value, depth)
+                }
+                if emitted.diverges {
+                    state.construction.complete(mark)
+                    return emitted
+                }
+                if bits != 0 {
+                    var fieldType = firStructFieldType(&program, &literal.type, field.field)
+                    cEmitBitfieldCheck(&builder, &state, &fieldType, bits, emitted.value,
+                        firExpressionSpan(&function, field.value), depth)
+                    cWrite(&builder, cIndent(depth) + target + " = " + emitted.value + ";\n")
+                    emitted.value = target
+                }
+                index += 1
+                cEmitPlacedPart(&state, &result, &emitted, field.value,
+                    literal.fields.len() - index)
+            }
+        }
+        _: {
+            var emitted = cEmitExpression(&builder, &program, &function, &state, id, depth)
+            if emitted.diverges return emitted
+            cWrite(&builder, cIndent(depth) + place + " = " + emitted.value + ";\n")
+            cMoveCleanups(&result, &emitted)
+        }
+    }
+    state.construction.complete(mark)
+    result
+}
+
+/// A part that is in its place waits there for the parts after it.
+fn cEmitPlacedPart(
+    &state cFunctionEmissionState,
+    &result cEmittedExpression,
+    &emitted cEmittedExpression,
+    id u64,
+    remaining u64
+) void {
+    state.construction.argument(&emitted.cleanups, remaining, false)
+    state.construction.initialized(id, emitted.value, remaining)
+    cMoveCleanups(&result, &emitted)
+}
+
 fn cEmitArrayExpression(
     &builder text.Builder,
     &program firProgram,
@@ -429,9 +529,7 @@ fn cEmitArrayExpression(
         index += 1
     }
     if array.repeated {
-        cWrite(&builder, cIndent(depth) + "for (size_t fdn_index = 1; fdn_index < " +
-            format.U64(valueType.declaration) + "; ++fdn_index) " + temporary +
-            ".fdn_data[fdn_index] = " + temporary + ".fdn_data[0];\n")
+        cEmitArrayFill(&builder, temporary, valueType.declaration, depth)
     }
     result.value = temporary
     result
@@ -544,10 +642,28 @@ fn cEmitOwnershipExpression(
     span sourceSpan,
     depth u64
 ) cEmittedExpression {
+    var operandType = cExpressionTypeAt(&function, ownership.operand)
+    if firOwnershipOwn(ownership.operation) && firBuiltInPlace(&function, ownership.operand) &&
+        llvmTransferWidth(&program, &operandType) > 64 {
+        const temporary = cNextTemporary(&state)
+        cEmitLocation(&builder, &state, span, depth)
+        cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary +
+            " = " + cAllocate(temporary, firBlockAlignment(&program, &operandType)) + ";\n")
+        const mark = state.construction.mark()
+        state.construction.remember($firPendingField {
+            expression = ownership.operand
+            address = text.Copy(temporary)
+            block = true
+        })
+        var built = cEmitPlaced(&builder, &program, &function, &state, ownership.operand,
+            "(*" + temporary + ")", depth)
+        state.construction.complete(mark)
+        built.value = temporary
+        return built
+    }
     var operand = cEmitExpression(
         &builder, &program, &function, &state, ownership.operand, depth)
     if operand.diverges return operand
-    var operandType = cExpressionTypeAt(&function, ownership.operand)
     if firOwnershipOwn(ownership.operation) {
         const temporary = cNextTemporary(&state)
         cEmitLocation(&builder, &state, span, depth)
@@ -678,6 +794,32 @@ fn cEmitBitfieldCheck(
     cWrite(&builder, cIndent(depth) + "}\n")
 }
 
+/// Clear a union as a whole and arm the flag of a struct that has a drop function.
+fn cEmitStructFlags(
+    &builder text.Builder,
+    &program firProgram,
+    &type semanticType,
+    place String,
+    depth u64
+) void {
+    if type.kind == .StructValue &&
+        type.declaration < program.structs.len() {
+        var declaration = match program.structs.take(type.declaration) {
+            None: panic("FIR struct slot is empty")
+            Some(found): found
+        }
+        if declaration.cUnion {
+            cWrite(&builder, cIndent(depth) + "fdn_memory_set((void *)&" + place +
+                ", 0, sizeof(" + place + "));\n")
+        }
+        if monomorphU64Present(declaration.dropFunction) {
+            cWrite(&builder, cIndent(depth) + place +
+                ".fdn_drop_active = true;\n")
+        }
+        program.structs.restore(type.declaration, $declaration)
+    }
+}
+
 fn cEmitStructExpression(
     &builder text.Builder,
     &program firProgram,
@@ -726,22 +868,7 @@ fn cEmitStructExpression(
     const temporary = cNextTemporary(&state)
     cWrite(&builder, cIndent(depth) + cTypeName(&literal.type) + " " +
         temporary + " = {0};\n")
-    if literal.type.kind == .StructValue &&
-        literal.type.declaration < program.structs.len() {
-        var declaration = match program.structs.take(literal.type.declaration) {
-            None: panic("FIR struct slot is empty")
-            Some(found): found
-        }
-        if declaration.cUnion {
-            cWrite(&builder, cIndent(depth) + "fdn_memory_set((void *)&" + temporary +
-                ", 0, sizeof(" + temporary + "));\n")
-        }
-        if monomorphU64Present(declaration.dropFunction) {
-            cWrite(&builder, cIndent(depth) + temporary +
-                ".fdn_drop_active = true;\n")
-        }
-        program.structs.restore(literal.type.declaration, $declaration)
-    }
+    cEmitStructFlags(&builder, &program, &literal.type, temporary, depth)
     index = 0
     while index < values.len() {
         const field = fields.at(index)
@@ -940,6 +1067,13 @@ fn cEmitReplaceExpression(
     result
 }
 
+/// A value followed by what leads to its members. An arrow would bind more tightly than the address
+/// of a borrowed value.
+fn cReach(value String, indirect bool) String {
+    if !indirect return value + "."
+    if text.StartsWith(value, "&") { "(" + value + ")->" } else { value + "->" }
+}
+
 fn cEmitFieldExpression(
     &builder text.Builder,
     &program firProgram,
@@ -954,8 +1088,7 @@ fn cEmitFieldExpression(
     if base.diverges return base
     var baseType = cExpressionTypeAt(&function, field.base)
     const plan = firFieldAccess(&program, &function, field, &baseType, &valueType)
-    const access = base.value + if plan.indirect { "->" } else { "." } +
-        cFieldName(field.field)
+    const access = cReach(base.value, plan.indirect) + cFieldName(field.field)
     if match plan.operation { Address: true _: false } {
         base.value = access
         return base

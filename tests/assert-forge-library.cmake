@@ -192,11 +192,16 @@ build_shared_pairs(shared-loans)
 foreach(producer IN LISTS backends)
     foreach(consumer IN LISTS backends)
         run_shared_pair(shared-loans ${producer} ${consumer} status output errors)
-        if(NOT status STREQUAL "0" OR errors OR NOT output STREQUAL "true true true true\n")
+        if(NOT status STREQUAL "0" OR errors OR NOT output STREQUAL
+            "true true true true\n593 3592\n")
             message(FATAL_ERROR
                 "Shared loans ${producer}-${consumer}: ${status}: ${output}${errors}")
         endif()
     endforeach()
+endforeach()
+foreach(backend IN LISTS backends ITEMS c)
+    check_library_step("${COMPILER}" test "${CMAKE_CURRENT_LIST_DIR}/fixtures/shared-reads.fn" --backend "${backend}"
+        --native "${WORK}/shared-loans/producer/native/keep/keep.c")
 endforeach()
 
 build_shared_pairs(shared-panics)
