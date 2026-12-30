@@ -1067,6 +1067,13 @@ fn cEmitReplaceExpression(
     result
 }
 
+/// A value followed by what leads to its members. An arrow would bind more tightly than the address
+/// of a borrowed value.
+fn cReach(value String, indirect bool) String {
+    if !indirect return value + "."
+    if text.StartsWith(value, "&") { "(" + value + ")->" } else { value + "->" }
+}
+
 fn cEmitFieldExpression(
     &builder text.Builder,
     &program firProgram,
@@ -1081,8 +1088,7 @@ fn cEmitFieldExpression(
     if base.diverges return base
     var baseType = cExpressionTypeAt(&function, field.base)
     const plan = firFieldAccess(&program, &function, field, &baseType, &valueType)
-    const access = base.value + if plan.indirect { "->" } else { "." } +
-        cFieldName(field.field)
+    const access = cReach(base.value, plan.indirect) + cFieldName(field.field)
     if match plan.operation { Address: true _: false } {
         base.value = access
         return base
