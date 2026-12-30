@@ -141,7 +141,6 @@ fn firKeepsAddress(
                     if target == from || target >= program.functions.len() return target != from
                     const body = firBodyAt(&program, target)
                     if !firCallLends(&function, &call.arguments, !body) return false
-                    if !body return true
                     discard found.lends.add(from)
                     discard found.lends.add(target)
                     false
@@ -153,13 +152,38 @@ fn firKeepsAddress(
     }
 }
 
+/// Whether a function of the runtime gets addresses as loans alone. Those end with the call, while
+/// a raw pointer can stay behind. Other native code may keep a loan against the rules of the
+/// boundary, and nothing here can tell.
+fn firTakesLoans(&function firFunction) bool {
+    if !firRuntimeImport(&function) || function.typeParameterCount != 0 || function.closure ||
+        function.taskFunction || function.blocking || function.callback ||
+        function.sharedImport || function.sessionImport || function.variadic ||
+        firMayBeAddress(&function.returnType) return false
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, local)
+        i += 1
+        if firMayBeAddress(&type) return false
+    }
+    true
+}
+
+/// Whether a value of this type can be an address other than that of a loan.
+fn firMayBeAddress(&type semanticType) bool {
+    if type.kind == .Raw || type.kind == .RawConst return true
+    type.kind != .StringValue && type.kind != .StructValue && !firFrameFreeType(&type)
+}
+
 fn firKeepsAnything(
     &program firProgram,
     &function firFunction,
     &found firSettling,
     from u64
 ) bool {
-    if !function.hasBody || function.typeParameterCount != 0 || function.closure ||
+    if !function.hasBody return !firTakesLoans(&function)
+    if function.typeParameterCount != 0 || function.closure ||
         function.taskFunction ||
         function.blocking || function.callback || function.sharedImport ||
         function.sessionImport || function.variadic || !firHasEntryBlock(&function) return true

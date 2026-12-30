@@ -277,12 +277,27 @@ fn irForgetAll(&reloads irReloads) void {
 fn irFindLends(&unit irUnit) wordTable {
     var lends = zeroWords(unit.instructions.len())
     var lent = zeroWords(unit.registers + 1)
+    var handing = newWordTable()
     var i u64 = 0
     while i < unit.instructions.len() {
         const item = irReadInstruction(&unit, i)
+        if irHandsOn(item) { discard handing.add(i) }
         i += 1
         if item.frame && match item.operation { Address: true _: false } {
             lent.set(item.target, 1)
+        }
+    }
+    var changed = handing.len() != 0
+    while changed {
+        changed = false
+        i = 0
+        while i < handing.len() {
+            const item = irReadInstruction(&unit, handing.at(i))
+            i += 1
+            if lent.at(item.target) != 0 ||
+                lent.at(item.left) == 0 && lent.at(item.right) == 0 continue
+            lent.set(item.target, 1)
+            changed = true
         }
     }
     i = 0
