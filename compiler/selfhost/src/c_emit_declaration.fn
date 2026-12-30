@@ -7,8 +7,10 @@ fn cArrayName(&value semanticType) String {
     "fdn_" + cTypeTag(&value)
 }
 
+/// A slice that a function type names is the same C type as a slice elsewhere.
 fn cSliceName(&value semanticType) String {
-    "fdn_" + cTypeTag(&value)
+    var slice = semanticTypeArgument(&value, 0)
+    ("fdn_edit_" if value.kind == .Edit else "fdn_view_") + cTypeTag(&slice)
 }
 
 fn cChannelDropName(&value semanticType) String {
@@ -111,6 +113,18 @@ fn cEmitTypeForwards(
         collected.arrays.restore(index, $value)
         index += 1
     }
+    // A function type names its parameters and its result before they are complete.
+    index = 0
+    while index < collected.slices.len() {
+        var value = match collected.slices.take(index) {
+            None: panic("C slice type slot is empty")
+            Some(found): found
+        }
+        const name = cSliceName(&value)
+        cWrite(&builder, "typedef struct " + name + " " + name + ";\n")
+        collected.slices.restore(index, $value)
+        index += 1
+    }
     index = 0
     while index < collected.functions.len() {
         var value = match collected.functions.take(index) {
@@ -126,7 +140,7 @@ fn cEmitTypeForwards(
     }
     if program.structs.len() != 0 || program.enums.len() != 0 ||
         program.contracts.len() != 0 || collected.arrays.len() != 0 ||
-        collected.functions.len() != 0 {
+        collected.slices.len() != 0 || collected.functions.len() != 0 {
         cWrite(&builder, "\n")
     }
 }
@@ -204,10 +218,10 @@ fn cEmitSliceDefinitions(
         var slice = semanticTypeArgument(&value, 0)
         var element = semanticTypeArgument(&slice, 0)
         const name = cSliceName(&value)
-        cWrite(&builder, "typedef struct " + name + " {\n    ")
+        cWrite(&builder, "struct " + name + " {\n    ")
         const qualifier = " const" if value.kind == .View else ""
         cWrite(&builder, cTypeName(&element) + qualifier + " *fdn_data;\n")
-        cWrite(&builder, "    size_t fdn_length;\n} " + name + ";\n\n")
+        cWrite(&builder, "    size_t fdn_length;\n};\n\n")
         collected.slices.restore(index, $value)
         index += 1
     }

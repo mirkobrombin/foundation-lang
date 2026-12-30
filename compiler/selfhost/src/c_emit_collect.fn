@@ -71,9 +71,12 @@ fn cCollectType(
     if (value.kind == .View || value.kind == .Edit) &&
         value.arguments.len() == 1 {
         var target = semanticTypeArgument(&value, 0)
-        if target.kind == .Slice &&
-            !cTypeArenaContains(&collected.slices, &value) {
-            discard collected.slices.add(copySemanticType(&value))
+        if target.kind == .Slice {
+            var slice = copySemanticType(&value)
+            slice.declaration = 0
+            if !cTypeArenaContains(&collected.slices, &slice) {
+                discard collected.slices.add($slice)
+            }
         }
     }
 }
