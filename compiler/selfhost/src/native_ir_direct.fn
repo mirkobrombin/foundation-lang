@@ -6,9 +6,6 @@ package foundation.compiler
 
 /// What is known about the registers of a unit while copies go away.
 struct irDirect {
-    // One more than the block that wrote a register last while the unit was read.
-    written wordTable
-    // Registers that a block reads without writing them first.
     outside wordTable
     // Registers that can become one with another later, by the number of that one.
     groups wordTable
@@ -41,8 +38,7 @@ fn irWriteDirect(&unit irUnit) void {
     if places.len() == 0 return
     const count = unit.registers + 1
     var direct = irDirect {
-        written = zeroWords(count)
-        outside = zeroWords(count)
+        outside = irFindOutside(&unit)
         groups = zeroWords(count)
     }
     i = 0
@@ -52,7 +48,6 @@ fn irWriteDirect(&unit irUnit) void {
         direct.groups.set(outside, outside)
         i += 2
     }
-    irFindOutside(&unit, &direct)
     i = 0
     while i < places.len() {
         const id = places.at(i + 1)
@@ -63,8 +58,13 @@ fn irWriteDirect(&unit irUnit) void {
     }
 }
 
-/// Find the registers that carry a value from one block to another.
-fn irFindOutside(&unit irUnit, &direct irDirect) void {
+/// Mark every register that some block reads before it writes it. The other ones hold nothing at
+/// the end of a block.
+fn irFindOutside(&unit irUnit) wordTable {
+    var outside = zeroWords(unit.registers + 1)
+    // The last block that wrote a register, counted from one.
+    var written = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -72,17 +72,19 @@ fn irFindOutside(&unit irUnit, &direct irDirect) void {
         i += 1
         var at = block.start
         while at < block.end {
-            irOperandsAt(&unit, at, &direct.operands)
+            irOperandsAt(&unit, at, &operands)
+            const target = unit.instructions.target(at)
+            at += 1
             var k u64 = 0
-            while k < direct.operands.len() {
-                const operand = direct.operands.at(k)
-                if direct.written.at(operand) != i { direct.outside.set(operand, 1) }
+            while k < operands.len() {
+                const operand = operands.at(k)
+                if written.at(operand) != i { outside.set(operand, 1) }
                 k += 1
             }
-            direct.written.set(unit.instructions.target(at), i)
-            at += 1
+            written.set(target, i)
         }
     }
+    outside
 }
 
 /// Whether an instruction names a register in one of its own fields only.

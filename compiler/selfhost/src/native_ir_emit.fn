@@ -283,16 +283,17 @@ fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
         }
     }
     // An address can add a distance, and take one away, without a copy.
-    const distance = match item.operation {
+    const added = match item.operation {
         Add: item.literal
         Subtract: irOpposite(item.literal)
         _: 0
     }
-    if distance != 0 && item.trap == 0 && right == 0 && irFitsImmediate(distance, true) &&
-        item.wide {
+    // The upper half of the address goes away with the one of the sum.
+    const distance = if item.wide || added == 0 { added } else { bitcodeSignedLow(added) }
+    if distance != 0 && item.trap == 0 && right == 0 && irFitsImmediate(distance, true) {
         const base = irSource(&w, &machine, left, 0)
         if base != target {
-            irMemoryOperand(&machine, true, false, 0x8d, 1, target,
+            irMemoryOperand(&machine, item.wide, false, 0x8d, 1, target,
                 irLocation { base = base displacement = distance })
             irKeep(&w, &machine, item.target, target)
             return
@@ -1353,7 +1354,9 @@ fn irWriteMemoryCompare(&w irWriter, &machine nativeMachine, item irInstruction)
             irFetch(&w, &machine, item.right, 1)
             source = 1
         }
-        irMemoryOperand(&machine, item.wide, false, 0x39, 1, source, address)
+        if item.width == 2 { x64(&machine, 0x66, 1) }
+        const byte = item.width == 1
+        irMemoryOperand(&machine, item.wide, byte, if byte { 0x38 } else { 0x39 }, 1, source, address)
         return
     }
     if item.width == 1 {

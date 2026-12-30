@@ -274,9 +274,33 @@ fn irJoined(&joined wordTable, register u64) u64 {
     at
 }
 
+/// Whether a comparison reads a loaded number in another place too.
+fn irNamesTwice(load irInstruction, branch irInstruction) bool {
+    (branch.left == load.target && branch.right == load.target) || branch.index == load.target
+}
+
+/// What the numbers in registers cannot be larger than, found once a comparison asks.
+struct irComparing {
+    limits irLimits = irLimits { most = newWordTable() grown = newWordTable() }
+    outside wordTable = newWordTable()
+
+    /// Whether a number has zeros above that many bytes.
+    fn narrow(&self, &unit irUnit, register u64, width u64) bool {
+        if self.limits.most.len() == 0 { self.limits = irFindLimits(&unit) }
+        self.limits.most.at(register) >> (width * 8) == 0
+    }
+
+    /// Whether a number can be read in another block than the one that made it.
+    fn leaves(&self, &unit irUnit, register u64) bool {
+        if self.outside.len() == 0 { self.outside = irFindOutside(&unit) }
+        self.outside.at(register) != 0
+    }
+}
+
 /// A word that is loaded only to be compared needs no register.
 fn irFoldCompares(&unit irUnit) void {
     if !unit.instructions.holds(.Load) return
+    var comparing = irComparing {}
     var readers = irCountReaders(&unit)
     const tests = irOperationCode(.Branch)
     const loads = irOperationCode(.Load)
@@ -297,13 +321,25 @@ fn irFoldCompares(&unit irUnit) void {
         const second = branch.right != 0 && load.target == branch.right
         if load.real || load.target == 0 ||
             (load.target != branch.left && !second) || branch.left == branch.right ||
-            readers.at(load.target) != 1 ||
-            (load.width != width && (branch.right != 0 || !irComparesByte(load, branch))) ||
             (!load.frame && load.left == 0) continue
+        if load.width != width && branch.right == 0 && !irComparesByte(load, branch) continue
+        // The copies of a tail give one name several values.
+        if readers.at(load.target) != 1 &&
+            (irNamesTwice(load, branch) || comparing.leaves(&unit, load.target)) continue
+        // Two numbers of a byte or two compare as such if both have zeros above them.
+        const other = if second { branch.left } else { branch.right }
+        const narrow = load.width != width && branch.right != 0
+        if narrow && (load.width >= 4 || load.signed ||
+            !comparing.narrow(&unit, other, load.width)) continue
         var fused = branch
+        if narrow {
+            fused.wide = false
+            // Neither has a sign.
+            if fused.condition >= 0x8c { fused.condition = irUnsignedCondition(branch.condition) }
+        }
         if second {
             fused.right = branch.left
-            fused.condition = irSwapCondition(branch.condition)
+            fused.condition = irSwapCondition(fused.condition)
         }
         fused.memory = true
         fused.width = load.width
