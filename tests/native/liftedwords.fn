@@ -1,0 +1,73 @@
+// The numbers come through a function of C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+// Each round stores a word that all rounds compute alike.
+fn products(&row [u64], left u64, right u64, until usize) void {
+    var i usize = 0
+    while i < until { row[i] = left * right i += 1 }
+}
+
+fn scaled(&row [u64], left u64, until usize) void {
+    var i usize = 0
+    while i < until { row[i] = left * 3 i += 1 }
+}
+
+fn differences(&row [u64], left u64, right u64, until usize) void {
+    var i usize = 0
+    while i < until { row[i] = left - right i += 1 }
+}
+
+fn sums(&row [u64], left u64, right u64, until usize) void {
+    var i usize = 0
+    while i < until { row[i] = left + right i += 1 }
+}
+
+fn filled(row [u64], value u64, until usize) bool {
+    var i usize = 0
+    while i < len(row) {
+        if row[i] != (if i < until { value } else { 7 }) return false
+        i += 1
+    }
+    true
+}
+
+// Calls from a straight line, as the counter of a loop around them would change the code.
+fn work(one u64, until usize) i32 {
+    const large = one * 6000000000
+    var a [41]u64 = [7; 41]
+    var b [41]u64 = [7; 41]
+    var c [41]u64 = [7; 41]
+    var d [41]u64 = [7; 41]
+    products(&a, one * 4294967295, one * 4294967291, until)
+    scaled(&b, large * 1000000000, until)
+    differences(&c, large, one * 5999999999, until)
+    sums(&d, large * 1500000000, large * 1500000000, until)
+    if !filled(a, 18446744047939747845, until) return 2
+    if !filled(b, 18000000000000000000, until) return 3
+    if !filled(c, 1, until) return 4
+    if !filled(d, 18000000000000000000, until) return 5
+    // Factors of more than 32 bits take the loop as it was.
+    products(&d, large, one * 3000000000, until)
+    if !filled(d, 18000000000000000000, until) return 7
+    0
+}
+
+fn main(args [String]) i32 {
+    const one = u64.From(absolute(-1)) else { return 1 }
+    const none = len(args)
+    const long = work(one, none + 40)
+    if long != 0 return long
+    const odd = work(one, none + 29)
+    if odd != 0 return odd + 10
+    const short = work(one, none + 3)
+    if short != 0 return short + 20
+    // No round runs, so nothing overflows.
+    const large = one * 6000000000
+    var e [41]u64 = [7; 41]
+    products(&e, large, large, none)
+    scaled(&e, large * 3000000000, none)
+    differences(&e, one, large, none)
+    sums(&e, large * 3000000000, large * 3000000000, none)
+    if !filled(e, 0, 0) return 6
+    0
+}
