@@ -1467,10 +1467,11 @@ fn irAssignHomes(
                 irCandidate(arm, allocation.windows, rank)
             }
             rank += 1
-            const preserved = irPreserved(arm, allocation.windows, physical)
             const used = (allocation.saved >> physical) & 1
-            const saving u64 = if preserved && used == 0 { irWeightUnit() * 2 } else { 0 }
-            const cost = saving + (if irOutlives(&unit, register, physical) { 0 } else { crossed })
+            const saves = used == 0 && irPreserved(arm, allocation.windows, physical)
+            const saving u64 = if saves { irWeightUnit() * 2 } else { 0 }
+            const lost = crossed != 0 && !irOutlives(&unit, register, physical)
+            const cost = saving + (if lost { crossed } else { 0 })
             const bonus = bonuses.at(physical)
             const extra u64 = if shuns == 0 { 0 } else { copies.at(physical) }
             const total = offset + cost + extra - (if bonus > offset { 0 } else { bonus })
