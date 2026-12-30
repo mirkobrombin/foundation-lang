@@ -1021,9 +1021,13 @@ fn firGuessLoop(
     }
     var body = cBlockAt(&function, loop.body)
     var last = body.statements.len()
-    // The step of the counter stays outside.
+    // The step of the counter stays outside, unless the rest defines what it counts.
     match firPlainUpdate(&function, cU64At(&body.statements, last - 1)) {
-        Some(item): { if firPlainStep(&function, item) { last -= 1 } }
+        Some(item): {
+            const counter = firPlainLocal(&function, item.target)
+            if firPlainStep(&function, item) &&
+                !firDefinesLocal(&ranges, &body.statements, behind, counter) { last -= 1 }
+        }
         None: {}
     }
     if last <= behind return false
@@ -1060,6 +1064,26 @@ fn firGuessLoop(
     block.statements = statements
     function.blocks.restore(loop.body, $block)
     true
+}
+
+/// Whether one of the statements from a place on defines a local.
+fn firDefinesLocal(
+    &ranges firRanges,
+    &statements wordTable,
+    from u64,
+    local Option<u64>
+) bool {
+    const wanted = local else { return false }
+    var i = from
+    while i < statements.len() {
+        const defines = match firRangeActionAt(&ranges, statements.at(i)) {
+            Define(item): item.local == wanted
+            _: false
+        }
+        if defines return true
+        i += 1
+    }
+    false
 }
 
 /// Whether an update adds a number to a local.

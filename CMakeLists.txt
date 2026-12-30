@@ -9169,7 +9169,7 @@ if(BUILD_TESTING)
             accept/array-repeat accept/raw-values accept/sequence
             accept/raw-value-inference accept/sequence-read-only
             accept/function-fields accept/function-types accept/array accept/map
-            accept/large-values accept/large-literals
+            accept/large-values accept/large-literals accept/last-steps
             accept/sequence-temporaries accept/text-parts
             accept/function-options accept/raw-nodes accept/unicode
             accept/loop-jumps accept/float-loops accept/index-checks
