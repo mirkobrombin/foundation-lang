@@ -176,7 +176,13 @@ fn nativeUnitWords(code bytes.Bytes, at u64, kind nativeUnitOperand) u64 {
     if first == 0x90000000 && second == 0xf9400000 {
         return match kind { Global: 2 _: 0 }
     }
+    // On Windows the number of the image, and the distance in the section of the thread.
+    const target = first & 0x1f
+    if first == (0x91400200 | target) && second == (0x91000000 | (target << 5) | target) {
+        return match kind { Global: 2 _: 0 }
+    }
     if first != 0x90000010 return 0
+    if second == 0xb9400210 { return match kind { Global: 2 _: 0 } }
     const base u64 = match kind {
         Global: 0xf9400200
         Real: 0xfd400200
