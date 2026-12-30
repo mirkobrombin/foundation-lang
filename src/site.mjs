@@ -21,7 +21,7 @@ export const sciencePost = {
   path: '/strata-science/',
   title: 'Strata for scientific calculations',
   date: '2026-12-31',
-  description: 'Units, exact sums, charts and records for calculations in Foundation, with a tsunami, an asteroid and a solar eclipse to run in the browser.',
+  description: 'Units, exact sums, charts and records for calculations in Foundation, with two tsunamis, an asteroid and a solar eclipse to run in the browser.',
 };
 export const debuggerPost = {
   path: '/foundation-1-7-7/',
@@ -55,8 +55,8 @@ export const verificationPost = {
 };
 export const sdkVersion = latestSdkNews.version;
 const strataSource = 'https://github.com/mirkobrombin/strata';
-const strataVersion = '0.6.0';
-export const strata = { version: strataVersion, day: '28 December 2026', source: strataSource, release: strataSource + '/releases/tag/v' + strataVersion };
+const strataVersion = '0.7.0';
+export const strata = { version: strataVersion, day: '31 December 2026', source: strataSource, release: strataSource + '/releases/tag/v' + strataVersion };
 export const author = { '@type': 'Person', name: 'Mirko Brombin', url: 'https://github.com/mirkobrombin' };
 
 export const javascriptLaunchPost = {

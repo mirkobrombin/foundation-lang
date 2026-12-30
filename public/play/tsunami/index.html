@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="robots" content="noindex">
+<title>Tsunami of 11 March 2011</title>
+<meta name="description" content="The tsunami of 11 March 2011 computed over the Pacific and compared with deep-ocean buoys.">
+<link rel="stylesheet" href="page.css">
+<link rel="preload" href="coast.png" as="fetch" crossorigin>
+<header>
+  <h1 id="title">Tsunami of 11 March 2011</h1>
+  <p>The tsunami over the Pacific, computed with the shallow water equations from the USGS model of the rupture and compared with the deep-ocean buoys of NOAA. <b>Calculate</b> repeats the calculation in the browser. The program is written in <a href="https://lang.foundation">Foundation</a>, a programming language, with its package <a href="https://github.com/mirkobrombin/strata/tree/main/science/guide">strata.science</a>.</p>
+  <p data-event="2011">The earthquake and the tsunami killed 19,787 people, and 2,549 are missing. <a href="https://www.fdma.go.jp/disaster/higashinihon/items/166.pdf">Fire and Disaster Management Agency of Japan, 1 March 2026</a>.</p>
+  <p data-event="2010" hidden>The earthquake and the tsunami killed 521 people, and 56 were missing. <a href="https://www.memoriachilena.gob.cl/602/w3-article-93853.html">Memoria Chilena, National Library of Chile</a>.</p>
+</header>
+<main>
+  <section id="work" aria-label="Ocean and buoys">
+    <figure id="map">
+      <div id="tools">
+        <label>Event <select id="event"><option value="2011">Japan, 2011</option><option value="2010">Chile, 2010</option></select></label>
+        <label>Show <select id="what"><option value="level">Level</option><option value="highest">Highest level</option><option value="arrival">Arrival</option></select></label>
+        <label id="both" hidden>Calculation <select id="which"><option value="stored">stored</option><option value="browser" selected>this browser</option></select></label>
+        <span id="closer"><button id="in" type="button" aria-label="Zoom in">+</button><button id="out" type="button" aria-label="Zoom out">&minus;</button><button id="home" type="button">Reset</button></span>
+      </div>
+      <div id="stage"><canvas id="globe" tabindex="0" aria-label="Globe with the level of the ocean. Arrow keys turn it, plus and minus zoom, 0 resets it."></canvas><div id="buoys"></div><p id="under" aria-live="off"></p></div>
+      <p id="source"></p>
+      <div id="clock"><button id="play" type="button">Play</button><input id="time" type="range" min="0" max="1560" step="1" value="240" aria-label="Time after the earthquake"><output id="now">4:00</output></div>
+    </figure>
+    <div id="side">
+      <div class="row"><label>Buoy <select id="buoy"></select></label><span id="where"></span><label><input id="span" type="checkbox"> 26 hours</label></div>
+      <div id="chart"><div id="drawing"></div><i id="line" hidden></i></div>
+      <p id="reading" aria-live="off"></p>
+      <p class="note" id="early">Before <span id="quake">0:30</span> the records contain the pressure of seismic waves in the sea floor.</p>
+      <table id="numbers"></table>
+      <p class="note">Error: 0 is a level equal to the record, 1 is an error as large as the wave.</p>
+      <p class="note" id="made"></p>
+      <div class="row files"><button id="svg" type="button">Chart (SVG)</button><button id="csv" type="button">Levels (CSV)</button></div>
+      <form id="settings">
+        <h2>Calculation</h2>
+        <label>Cells <select id="grid"></select></label>
+        <label>Hours <select id="hours"><option>6</option><option>12</option><option selected>26</option></select></label>
+        <label>Rupture to the north, km <input id="north" type="number" value="0" min="-400" max="400" step="10"></label>
+        <label>Rupture to the east, km <input id="east" type="number" value="0" min="-400" max="400" step="10"></label>
+        <label>Slip, times <input id="slip" type="number" value="1" min="0.1" max="3" step="0.1"></label>
+        <div class="row"><button id="run" type="submit">Calculate</button><button id="stop" type="button" disabled>Stop</button></div>
+        <progress id="progress" value="0" max="1" aria-label="Progress" hidden></progress>
+        <p id="state" role="status"></p>
+      </form>
+      <div class="row files" id="made-files" hidden><button id="record" type="button">Record</button><button id="netcdf" type="button">Highest level and arrival (NetCDF)</button></div>
+    </div>
+  </section>
+  <section id="text">
+    <h2>Results</h2>
+    <p id="medians"></p>
+    <p>First crest, ratio: computed over measured. Error: root mean square of the difference over that of the record, from 30 minutes before the arrival to 60 minutes after it. Shifted: after the shift in time that makes the error smallest.</p>
+    <div class="wide"><table id="results"></table></div>
+    <p data-event="2011">Buoy 46413 has no record in the archive of NOAA for these hours. The first wave at 55013 is outside of its record, and at 55023 it is below four times the noise.</p>
+    <p data-event="2010" hidden>Buoys 21418, 46408, 52404 and 55023 have less than 45 minutes of record in the minutes of the first wave, and 46402 has no level above zero. At 46403, 46410, 51425, 55013 and 55015 the first wave is below four times the noise. 16 of the 32 records are those sent by satellite, with one level every 15 minutes outside of an event.</p>
+    <h3>Both events</h3>
+    <p>The model was finished with the event of 2011. The event of 2010 was computed afterwards by the same program with the same values, and its buoy records were downloaded after the result was committed. Medians of the buoys.</p>
+    <div class="wide"><table id="blind"></table></div>
+    <h3>Effect of each part of the model, 2011</h3>
+    <div class="wide"><table id="stages"></table></div>
+    <h3>GeoClaw with a USGS rupture of 2011</h3>
+    <p>MacInnes, Gusman, LeVeque and Tanioka, 2013, table 2, simulation 2: GeoClaw with the USGS rupture of March 2011, 325 rectangles of 25 by 20 km. This model has the USGS rupture in its version of October 2018, 325 rectangles of 25 by 16.6 km. Error as in that table: 480 levels, one every 15 seconds, from just before the arrival.</p>
+    <div class="wide"><table id="study"></table></div>
+    <h2>Data</h2>
+    <ul>
+      <li>Sea floor and land: <a href="https://doi.org/10.25921/fd45-gt74">ETOPO 2022</a>, NOAA, 60 arc-seconds. Public domain.</li>
+      <li data-event="2011">Rupture: <a href="https://earthquake.usgs.gov/earthquakes/eventpage/official20110311054624120_30/finite-fault">finite fault of the USGS</a>, &ldquo;Preliminary, Version 1&rdquo;, from seismic waves. Public domain.</li>
+      <li data-event="2010" hidden>Rupture: <a href="https://earthquake.usgs.gov/earthquakes/eventpage/official20100227063411530_30/finite-fault">finite fault of the USGS</a>, &ldquo;Preliminary&rdquo;, &ldquo;Version 1&rdquo;, 17 October 2018, from seismic waves. Public domain.</li>
+      <li data-event="2011">Buoys: <a href="https://www.ngdc.noaa.gov/hazard/dart/2011honshu_dart.html">DART records of NOAA</a>, with the tide that NOAA fits to them taken away. Public domain.</li>
+      <li data-event="2010" hidden>Buoys: <a href="https://www.ncei.noaa.gov/products/natural-hazards/tsunamis-earthquakes-volcanoes/tsunamis/recent-significant-events/chile-feb-2010-dart-summary">DART records of NOAA</a>, with the tide that NOAA fits to them taken away. Public domain.</li>
+      <li>Phase speeds of the stored calculation: Sandanbata, Watada, Ho and Satake, <a href="https://doi.org/10.1093/gji/ggab192">2021</a>. Phase speeds in the browser: <code>modes.py</code>, from the model of the Earth of Dziewonski and Anderson, 1981, and the equation of state of sea water of UNESCO, 1980.</li>
+      <li>Colours of the land and of the sea floor: ETOPO 2022. Coasts: <a href="https://www.naturalearthdata.com">Natural Earth</a>.</li>
+    </ul>
+    <h2>Method</h2>
+    <ul>
+      <li>Shallow water equations with rotation and friction, scheme of Stelling and Duinmeijer, 2003. Manning number 0.025.</li>
+      <li>Ground: Okada, 1985, for each rectangle of the rupture at its time. The rupture lasts 204 seconds.</li>
+      <li>Cells of 5 arc-minutes over the Pacific and 1 arc-minute near <span class="place">Japan</span>. Land gets wet and dry.</li>
+      <li>Delay of the solid Earth and of the compressible sea water: Watada, Kusumoto and Satake, 2014. It changes the levels at the buoys. The globe has the levels before the delay.</li>
+      <li>64-bit numbers on the processor. Graphics cards have 32-bit numbers in a browser.</li>
+      <li>The levels at the buoys are read by the comparison after the calculation. No value is fitted to them.</li>
+    </ul>
+    <h2>Accuracy</h2>
+    <ul>
+      <li>Ground: table 2 of Okada (1985) to its last digit. Difference from the displacement that the USGS publishes for the rupture of 2011: 12 percent, and 1.4 percent after a shift by 3.8 km.</li>
+      <li>Wave on a beach, NOAA benchmark: runup 2.9 percent below the exact solution.</li>
+      <li>Delay: 5.6 percent from the published example.</li>
+      <li>Digits: the same SHA-256 of the levels from the native program and from the browser.</li>
+    </ul>
+    <h3>Waves around a conical island</h3>
+    <p>Error of the runup at 24 places around the island. Limit of NOAA: 20 percent (OAR PMEL-135, 2007). Other programs: NTHMP workshop of 2011, table 1-10. NTHMP definition: highest wet ground, over the range of the measured runup. First definition, in use until 30 December 2026: water level at the shore, over the root mean square of the runup.</p>
+    <div class="wide"><table id="island"></table></div>
+    <h2>Limits</h2>
+    <ul id="limits">
+      <li>Tsunami warnings come from the <a href="https://www.tsunami.gov">warning centers</a>. This program computes a past event from a rupture that the USGS published in its present form in 2018.</li>
+      <li>Heights on the coast: cells of 1 arc-minute are 1.5 by 1.9 km near <span class="place">Japan</span>. Harbours, walls and streets are smaller than a cell.</li>
+      <li>The equations have no dispersion: short waves are as fast as long ones. The delay corrects this at the buoys.</li>
+    </ul>
+    <h2>Files</h2>
+    <ul>
+      <li><a href="https://github.com/mirkobrombin/strata/tree/main/demos/tsunami">Program, data and tables</a>, MIT or Apache 2.0 license.</li>
+      <li><a href="https://github.com/mirkobrombin/strata/tree/main/science/guide">Guide of strata.science</a></li>
+      <li><a class="data" href="data/levels.csv">Computed levels at all buoys (CSV)</a>, <a class="data" href="data/records.csv">records of NOAA (CSV)</a></li>
+    </ul>
+  </section>
+</main>
+<script type="module" src="page.js"></script>
+</html>
