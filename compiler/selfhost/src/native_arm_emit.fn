@@ -1769,8 +1769,11 @@ fn armWriteBody(
         i += 1
         w.next = if i < unit.order.len() { unit.order.at(i) } else { unit.blocks.len() }
         if w.heads.at(id) != 0 {
-            const inside = machine.stream.len() % 16
-            if inside != 0 { irPad(&machine, 16 - inside) }
+            // The short rounds of a total take longer across two lines of 32 bytes.
+            const loop = irReadBlock(&unit, id).loop
+            const line u64 = if irHolds(&unit.totals, loop) { 32 } else { 16 }
+            const inside = machine.stream.len() % line
+            if inside != 0 { irPad(&machine, line - inside) }
         }
         w.offsets.set(id, machine.stream.len())
         const block = irReadBlock(&unit, id)

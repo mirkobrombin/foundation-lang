@@ -103,6 +103,19 @@ fn irFindStretch(&unit irUnit, loop u64) Option<irStretch> {
     })
 }
 
+/// The registers with other names in a round. In every second one, those of each pair with partial
+/// sums change places. A round that adds to one of them only then does not wait for the last one.
+fn irTakeTurns(&unit irUnit, count u64, second bool) wordTable {
+    var registers = zeroWords(count)
+    var i u64 = if second { 0 } else { unit.turns.len() }
+    while i < unit.turns.len() {
+        registers.set(unit.turns.at(i), unit.turns.at(i + 1) + 1)
+        registers.set(unit.turns.at(i + 1), unit.turns.at(i) + 1)
+        i += 2
+    }
+    registers
+}
+
 /// Write one of the rounds. Its last block goes on with the next one.
 fn irStretchRound(
     &unit irUnit,
@@ -110,9 +123,10 @@ fn irStretchRound(
     &homes wordTable,
     &named wordTable,
     &blocks wordTable,
-    end irInstruction
+    end irInstruction,
+    second bool
 ) void {
-    var registers = zeroWords(homes.len())
+    var registers = irTakeTurns(&unit, homes.len(), second)
     var i u64 = 0
     while i < stretch.inside.len() {
         const id = stretch.inside.at(i)
@@ -128,7 +142,8 @@ fn irStretchRound(
             item.left = irRenewed(&registers, item.left)
             item.right = irRenewed(&registers, item.right)
             item.index = irRenewed(&registers, item.index)
-            if item.target != 0 && homes.at(item.target) == id + 1 {
+            if item.target != 0 &&
+                (homes.at(item.target) == id + 1 || registers.at(item.target) != 0) {
                 if registers.at(item.target) == 0 {
                     const register = irCloneRegister(&unit, item.target, &named)
                     registers.set(item.target, register + 1)
@@ -273,7 +288,7 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
             end = many
             end.other = after
         }
-        irStretchRound(&unit, &stretch, &homes, &named, &blocks, end)
+        irStretchRound(&unit, &stretch, &homes, &named, &blocks, end, round % 2 == 1)
         if round + 1 == stretch.rounds {
             const copy = irRenewed(&blocks, stretch.latch)
             again = irReadBlock(&unit, copy).end - 1
@@ -319,7 +334,7 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
     moved.before = plain
     moved.after = behind
     unit.loops.set(stretch.loop - 1, moved)
-    const total = irHolds(&unit.totals, stretch.loop)
+    const total = !unit.arm && irHolds(&unit.totals, stretch.loop)
     if total && test.right != 0 { irAskFewFirst(&unit, edges.before, guard, choose) }
     if test.right != 0 { irKnowRest(&unit, &stretch, edges.before, guard, choose, plain) }
 }

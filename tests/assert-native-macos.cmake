@@ -52,8 +52,8 @@ foreach(name stack kinds)
 endforeach()
 foreach(name alignedtasks bitops closurestore contractdispatch division dynamicfill
     edgecounter floatround liftedwords literaldivisor loopbounds packedloops realtests
-    recordstride resultflags selfcalls suspendlive tailcalls taskrecord threaddata turnedloops
-    variantalign vectorroom widebits workflowtag)
+    recordstride resultflags selfcalls smalltotals suspendlive tailcalls taskrecord threaddata
+    turnedloops variantalign vectorroom widebits workflowtag)
     run(0 ${driver} build "${cases}/${name}.fn" --backend forge -o program)
     run(0 "${WORK}/program")
 endforeach()
@@ -70,6 +70,23 @@ foreach(place limit:14:26 source:19:41 push:54:26 row:66:28 scale:24:36)
     run(1 "${WORK}/program" "${CMAKE_MATCH_1}")
     if(NOT errors MATCHES "index out of bounds.*packedloops.fn:${line}")
         message(FATAL_ERROR "wrong trace of packed rounds: ${errors}")
+    endif()
+endforeach()
+
+run(0 ${driver} build "${cases}/smalltotals.fn" --backend forge -o program)
+foreach(place "returning:i32 overflow:shortsUp:21:39" "rising:u64 overflow:bytesUp:5:27"
+    "long:i32 overflow:dotUp:73:9" "short:index out of bounds:dotUp:73:45"
+    "limit:index out of bounds:partUp:258:33" "head:index out of bounds:headUp:288:33"
+    "wrapped:index out of bounds:onceUp:299:33" "late:index out of bounds:onceUp:299:33"
+    "past:index out of bounds:pastUp:321:33" "from:index out of bounds:fromUp:331:33"
+    "high:i32 overflow:highUp:352:27" "top:u32 overflow:topUp:364:27"
+    "low:i32 overflow:lowUp:370:27" "deep:i64 overflow:deepUp:376:27"
+    "edge:i32 overflow:edgeUp:395:9" "unsigned:u32 overflow:pixelsUp:217:9")
+    string(REGEX MATCH "^([a-z]+):([^:]+):([a-zA-Z]+):(.*)$" matched "${place}")
+    set(message "${CMAKE_MATCH_2}.*main[.]${CMAKE_MATCH_3} [^\n]*smalltotals.fn:${CMAKE_MATCH_4}[)]")
+    run(1 "${WORK}/program" "${CMAKE_MATCH_1}")
+    if(NOT errors MATCHES "${message}")
+        message(FATAL_ERROR "wrong trace of a total: ${errors}")
     endif()
 endforeach()
 

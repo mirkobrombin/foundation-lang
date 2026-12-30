@@ -13,6 +13,12 @@ fn irGroupRounds(&total irTotal) u64 {
 
 fn irTotalGroups(&total irTotal) u64 { if total.packing.width == 4 { 4 } else { 2 } }
 
+/// How many rounds one round of the new loop stands for.
+fn irTotalStride(&unit irUnit, &total irTotal) u64 {
+    if unit.arm return 16 / total.packing.width
+    irTotalGroups(&total) * irGroupRounds(&total)
+}
+
 /// Whether VPMADDWD adds up numbers of two bytes as they are in memory. Products of these can
 /// be too large for the sum of two.
 fn irPairsWords(&total irTotal) bool {
@@ -136,6 +142,10 @@ fn irWriteSums(&unit irUnit, &total irTotal, ones u64, &rows wordTable) void {
 
 /// Add both rows of partial sums to the total, and end the use of the wide registers.
 fn irFoldRowsInto(&unit irUnit, &total irTotal, &rows wordTable) void {
+    if unit.arm {
+        irFoldArmRows(&unit, &total, &rows)
+        return
+    }
     const wide = total.sum.wide
     const add u64 = if wide { 0xd4 } else { 0xfe }
     const both = irAddLanes(&unit, add, rows.at(0), rows.at(1), 0)
@@ -174,6 +184,10 @@ fn irAddWord(&unit irUnit, &total irTotal, word u64) void {
 /// Fill the registers of the new loop: partial sums of zero, and ones where VPMADDWD only adds.
 /// Return the register of these or zero.
 fn irOpenTotal(&unit irUnit, &total irTotal, &rows wordTable) u64 {
+    if unit.arm {
+        irOpenArmTotal(&unit, &rows)
+        return 0
+    }
     const bytes = total.packing.width == 1 && total.read(total.term).other == 0
     const ones u64 = if !bytes && !irPairsWords(&total) { 0 } else {
         irAddLanes(&unit, 0x19, 0, 0, 0x0001000100010001)
@@ -196,13 +210,15 @@ fn irWriteTotalLoop(
     const parent = irLoopAt(&unit, total.packing.loop).parent
     const loop = unit.loops.add(irLoopEdges { parent = parent before = before after = 0 }) + 1
     const start = unit.instructions.len()
-    irWriteSums(&unit, &total, ones, &rows)
+    if unit.arm { irWriteArmSums(&unit, &total, &rows) } else {
+        irWriteSums(&unit, &total, ones, &rows)
+    }
     const index = total.packing.index
     discard unit.instructions.add(irInstruction {
         operation = .Add
         target = index
         left = index
-        literal = irTotalGroups(&total) * irGroupRounds(&total)
+        literal = irTotalStride(&unit, &total)
     })
     discard unit.instructions.add(irInstruction {
         operation = .Branch
@@ -247,7 +263,9 @@ fn irWriteTotal(&unit irUnit, &total irTotal, test irInstruction, last u64) void
     var around = irLoopAt(&unit, again.loop)
     around.after = after
     unit.loops.set(again.loop - 1, around)
-    irLinkTest(&unit, chain.choice, opening, plain)
+    // Nothing asks the processor on ARM64.
+    const other u64 = if unit.arm { 0 } else { plain }
+    irLinkTest(&unit, chain.choice, opening, other)
     discard added.add(opening)
     discard added.add(packed)
     discard added.add(after)

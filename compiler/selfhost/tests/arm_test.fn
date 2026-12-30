@@ -187,6 +187,27 @@ test "ARM64 packed floats match the GNU assembler" {
     expect(armTriple(armPackAlu(.Root) | armLanes(8), 1, 2, 0) == 0x6ee1f841)
 }
 
+test "ARM64 packed totals match the GNU assembler" {
+    // saddlp v1.8h,v2.16b; uaddlp v1.4s,v2.8h
+    expect(armTriple(armAddPairs(1, true, false), 1, 2, 0) == 0x4e202841)
+    expect(armTriple(armAddPairs(2, false, false), 1, 2, 0) == 0x6e602841)
+    // sadalp v1.4s,v2.8h; uadalp v1.2d,v2.4s
+    expect(armTriple(armAddPairs(2, true, true), 1, 2, 0) == 0x4e606841)
+    expect(armTriple(armAddPairs(4, false, true), 1, 2, 0) == 0x6ea06841)
+    // smull v1.8h,v2.8b,v3.8b; umull2 v1.4s,v2.8h,v3.8h
+    expect(armTriple(armLongProducts(1, true, false), 1, 2, 3) == 0x0e23c041)
+    expect(armTriple(armLongProducts(2, false, true), 1, 2, 3) == 0x6e63c041)
+    // sxtl v1.8h,v2.8b; uxtl2 v1.4s,v2.8h
+    expect(armTriple(armLongLanes(1, true, false), 1, 2, 0) == 0x0f08a441)
+    expect(armTriple(armLongLanes(2, false, true), 1, 2, 0) == 0x6f10a441)
+    // mul v1.8h,v2.8h,v3.8h; mul v1.4s,v2.4s,v3.4s
+    expect(armTriple(armLaneProducts(2), 1, 2, 3) == 0x4e639c41)
+    expect(armTriple(armLaneProducts(4), 1, 2, 3) == 0x4ea39c41)
+    // add v1.4s,v2.4s,v3.4s; add v1.2d,v2.2d,v3.2d
+    expect(armTriple(armLaneSums(4), 1, 2, 3) == 0x4ea38441)
+    expect(armTriple(armLaneSums(8), 1, 2, 3) == 0x4ee38441)
+}
+
 test "cached code names its own parts wherever it lands" {
     var made = nativeMachine { stream = nativeBuffer { data = newByteTable() limit = 65536 } arm = true }
     // adrp x16,0; add x2,x16,0; ret; ret

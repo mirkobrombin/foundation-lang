@@ -80,6 +80,7 @@ fn irEntersBelow(&unit irUnit, loop u64, test irInstruction) bool {
 
 /// The literal that a register holds when the loop starts.
 fn irLiteralAtStart(&unit irUnit, &total irTotal, register u64) Option<u64> {
+    if unit.arm && (unit.resident || unit.resumes.len() != 0) return .None
     const before = irLoopAt(&unit, total.packing.loop).before
     irLiteralBefore(&unit, before, register)
 }
@@ -197,12 +198,13 @@ fn irTotalRounds(&total irTotal) u64 {
 }
 
 /// Whether the loop adds a number that the total takes as it is.
-fn irTotalFits(&total irTotal) bool {
+fn irTotalFits(&unit irUnit, &total irTotal) bool {
     if !match total.sum.operation { Add: true _: false } return false
     const term = total.read(total.term)
     const trap = total.sum.trap
-    // Sums of unsigned bytes stay as they are: PSADBW does them faster than these lanes.
-    if total.packing.width == 1 && term.other == 0 && !term.signed return false
+    // On x86-64 sums of unsigned bytes stay as they are: PSADBW does them faster than these lanes.
+    const plain = total.packing.width == 1 && term.other == 0 && !term.signed
+    if plain && !unit.arm return false
     if total.sum.wide && !term.full return false
     if !total.sum.wide && total.packing.width == 4 return false
     trap == 0 || trap == 0x80 || trap == 0x82 && !term.negative()
@@ -276,8 +278,8 @@ fn irPackTotal(&unit irUnit, loop u64) bool {
         at += 1
         if !irTotalStep(&unit, &total, item) return false
     }
-    if !total.packing.stepped || !irTotalFits(&total) return false
-    const rounds = irTotalGroups(&total) * irGroupRounds(&total)
+    if !total.packing.stepped || !irTotalFits(&unit, &total) return false
+    const rounds = irTotalStride(&unit, &total)
     const most = irTotalRounds(&total)
     // Loops that hardly ever pass the tests are better off without them.
     if most < rounds * 8 return false
@@ -288,5 +290,10 @@ fn irPackTotal(&unit irUnit, loop u64) bool {
     const last = irLastStart(&unit, &total.packing, rounds)
     irWriteTotal(&unit, &total, test, last)
     discard unit.totals.add(loop)
+    if unit.arm && total.packing.count != 0 {
+        discard unit.counts.add(loop)
+        discard unit.counts.add(total.packing.count)
+        discard unit.counts.add(rounds)
+    }
     true
 }

@@ -605,6 +605,325 @@ fn others() i32 {
     0
 }
 
+// Parts of lists whose numbers are all different, with others in front of and behind them.
+fn partsUp(
+    a [i8],
+    b [u8],
+    c [i16],
+    d [u16],
+    e [i32],
+    from usize,
+    end usize
+) i64 {
+    var all i64 = 0
+    var i usize = 0
+    var small0 i32 = 0
+    i = from
+    while i < end {
+        small0 += i32.From(a[i]) * i32.From(b[i])
+        i += 1
+    }
+    all = all * 3 + i64.From(small0)
+    var small1 i32 = 0
+    i = from
+    while i < end {
+        small1 += i32.From(c[i])
+        i += 1
+    }
+    all = all * 3 + i64.From(small1)
+    var large2 i64 = 0
+    i = from
+    while i < end {
+        large2 += i64.From(c[i]) * i64.From(d[i])
+        i += 1
+    }
+    all = all * 3 + large2
+    var large3 i64 = 0
+    i = from
+    while i < end {
+        large3 += i64.From(e[i])
+        i += 1
+    }
+    all = all * 3 + large3
+    var small4 i32 = 0
+    i = from
+    while i < end {
+        small4 += i32.From(b[i])
+        i += 1
+    }
+    all = all * 3 + i64.From(small4)
+    var large5 i64 = 0
+    i = from
+    while i < end {
+        large5 += i64.From(a[i])
+        i += 1
+    }
+    all = all * 3 + large5
+    var large6 i64 = 0
+    i = from
+    while i < end {
+        large6 += i64.From(c[i]) * i64.From(c[i])
+        i += 1
+    }
+    all = all * 3 + large6
+    var small7 i32 = 0
+    i = from
+    while i < end {
+        small7 += i32.From(b[i]) * i32.From(a[i])
+        i += 1
+    }
+    all = all * 3 + i64.From(small7)
+    var large8 i64 = 0
+    i = from
+    while i < end {
+        large8 += i64.From(d[i]) * i64.From(c[i])
+        i += 1
+    }
+    all = all * 3 + large8
+    all
+}
+
+fn partsDown(
+    a [i8],
+    b [u8],
+    c [i16],
+    d [u16],
+    e [i32],
+    from usize,
+    end usize
+) i64 {
+    var all i64 = 0
+    var i usize = 0
+    var small0 i32 = 0
+    i = end
+    while i > from {
+        i -= 1
+        small0 += i32.From(a[i]) * i32.From(b[i])
+    }
+    all = all * 3 + i64.From(small0)
+    var small1 i32 = 0
+    i = end
+    while i > from {
+        i -= 1
+        small1 += i32.From(c[i])
+    }
+    all = all * 3 + i64.From(small1)
+    var large2 i64 = 0
+    i = end
+    while i > from {
+        i -= 1
+        large2 += i64.From(c[i]) * i64.From(d[i])
+    }
+    all = all * 3 + large2
+    var large3 i64 = 0
+    i = end
+    while i > from {
+        i -= 1
+        large3 += i64.From(e[i])
+    }
+    all = all * 3 + large3
+    var small4 i32 = 0
+    i = end
+    while i > from {
+        i -= 1
+        small4 += i32.From(b[i])
+    }
+    all = all * 3 + i64.From(small4)
+    var large5 i64 = 0
+    i = end
+    while i > from {
+        i -= 1
+        large5 += i64.From(a[i])
+    }
+    all = all * 3 + large5
+    var large6 i64 = 0
+    i = end
+    while i > from {
+        i -= 1
+        large6 += i64.From(c[i]) * i64.From(c[i])
+    }
+    all = all * 3 + large6
+    var small7 i32 = 0
+    i = end
+    while i > from {
+        i -= 1
+        small7 += i32.From(b[i]) * i32.From(a[i])
+    }
+    all = all * 3 + i64.From(small7)
+    var large8 i64 = 0
+    i = end
+    while i > from {
+        i -= 1
+        large8 += i64.From(d[i]) * i64.From(c[i])
+    }
+    all = all * 3 + large8
+    all
+}
+
+fn parts() i32 {
+    var a = array.New<i8>()
+    var b = array.New<u8>()
+    var c = array.New<i16>()
+    var d = array.New<u16>()
+    var e = array.New<i32>()
+    var n i32 = 0
+    while n < 90 {
+        // One of seven is the lowest or the highest number.
+        const edge = n % 7 == 3
+        const first = i8.From(n * 37 % 255 - 127) else { return 80 }
+        a.Push(if edge { -128 } else { first })
+        const second = u8.From(n * 73 % 251) else { return 81 }
+        b.Push(if edge { 255 } else { second })
+        const third = i16.From(n * 7919 % 65521 - 32760) else { return 82 }
+        c.Push(if edge { -32768 } else { third })
+        const fourth = u16.From(n * 10007 % 65521) else { return 83 }
+        d.Push(if edge { 65535 } else { fourth })
+        e.Push(if edge { -2147483648 } else { n * 21474836 - 1000000007 })
+        n += 1
+    }
+    var from usize = 0
+    while from < 6 {
+        var end = from
+        while end <= 84 {
+            const up = partsUp(a, b, c, d, e, from, end)
+            if up != partsDown(a, b, c, d, e, from, end) return 84
+            end += 1
+        }
+        from += 1
+    }
+    0
+}
+
+// The loops at the end of each turn need all registers for floats of ARM64, so partial sums of the
+// first ones live in the frame.
+fn fullUp(values [i8], more [i32], marks [f64], turns usize) i64 {
+    var h0 = marks[0]
+    var h1 = marks[1]
+    var h2 = marks[2]
+    var h3 = marks[3]
+    var h4 = marks[4]
+    var h5 = marks[5]
+    var h6 = marks[6]
+    var h7 = marks[7]
+    var h8 = marks[8]
+    var h9 = marks[9]
+    var h10 = marks[10]
+    var h11 = marks[11]
+    var h12 = marks[12]
+    var h13 = marks[13]
+    var h14 = marks[14]
+    var h15 = marks[15]
+    var h16 = marks[16]
+    var h17 = marks[17]
+    var h18 = marks[18]
+    var h19 = marks[19]
+    var h20 = marks[20]
+    var h21 = marks[21]
+    var h22 = marks[22]
+    var h23 = marks[23]
+    var h24 = marks[24]
+    var h25 = marks[25]
+    var h26 = marks[26]
+    var h27 = marks[27]
+    var all i64 = 0
+    var turn usize = 0
+    while turn < turns {
+        var total i32 = 0
+        for value in values { total += i32.From(value) * i32.From(value) }
+        var large i64 = 0
+        for value in more { large += i64.From(value) }
+        all = all * 3 + i64.From(total) + large
+        var j usize = 0
+        while j < turns + 3 {
+            var m usize = 0
+            while m < turn + 2 {
+                h0 = (h0 + h7) * 0.5
+                h1 = (h1 + h8) * 0.5
+                h2 = (h2 + h9) * 0.5
+                h3 = (h3 + h10) * 0.5
+                h4 = (h4 + h11) * 0.5
+                h5 = (h5 + h12) * 0.5
+                h6 = (h6 + h13) * 0.5
+                h7 = (h7 + h14) * 0.5
+                h8 = (h8 + h15) * 0.5
+                h9 = (h9 + h16) * 0.5
+                h10 = (h10 + h17) * 0.5
+                h11 = (h11 + h18) * 0.5
+                h12 = (h12 + h19) * 0.5
+                h13 = (h13 + h20) * 0.5
+                h14 = (h14 + h21) * 0.5
+                h15 = (h15 + h22) * 0.5
+                h16 = (h16 + h23) * 0.5
+                h17 = (h17 + h24) * 0.5
+                h18 = (h18 + h25) * 0.5
+                h19 = (h19 + h26) * 0.5
+                h20 = (h20 + h27) * 0.5
+                h21 = (h21 + h0) * 0.5
+                h22 = (h22 + h1) * 0.5
+                h23 = (h23 + h2) * 0.5
+                h24 = (h24 + h3) * 0.5
+                h25 = (h25 + h4) * 0.5
+                h26 = (h26 + h5) * 0.5
+                h27 = (h27 + h6) * 0.5
+                m += 1
+            }
+            j += 1
+        }
+        turn += 1
+    }
+    const sum = h0 + h1 + h2 + h3 + h4 + h5 + h6 + h7 + h8 + h9 + h10 + h11 + h12 + h13
+    const rest = h14 + h15 + h16 + h17 + h18 + h19 + h20 + h21 + h22 + h23 + h24 + h25 + h26 + h27
+    if sum != 28.0 || rest != 28.0 return 0
+    all
+}
+
+fn full() i32 {
+    const values = lowest(70)
+    var words = array.New<i32>()
+    while len(words) < 70 { words.Push(-2147483648) }
+    var marks = array.New<f64>()
+    while len(marks) < 28 { marks.Push(2.0) }
+    if fullUp(values, words, marks, 3) != -1954195210240 return 90
+    0
+}
+
+fn powersUp(values [i8], from usize) i32 {
+    var total i32 = 0
+    var i = from
+    while i < len(values) {
+        total += i32.From(values[i]) * i32.From(values[i])
+        i += 1
+    }
+    total
+}
+
+task feed($sender Sender<usize>) i32 {
+    sender.send(1) else error { discard error return 1 }
+    sender.send(2) else error { discard error return 2 }
+    0
+}
+
+// The loops run before the task waits, between and after that.
+task waiting($receiver Receiver<usize>, count i32) i64 {
+    const values = lowest(count)
+    const early = powersUp(values, 0)
+    const first = receiver.receive() else error { discard error return 1 }
+    const late = powersUp(values, first) + powersUp(values, 0)
+    const second = receiver.receive() else error { discard error return 2 }
+    const last = powersUp(values, second)
+    i64.From(early) + i64.From(late) * 3 + i64.From(last) * 5 + partUp(values, 0, 70, 0)
+}
+
+fn resumed() i32 {
+    const Channel { sender receiver } = channel<usize>(0)
+    const feeding = spawn feed($sender)
+    const working = spawn waiting($receiver, 70)
+    const result = $working.wait()
+    if $feeding.wait() != 0 return 91
+    if result != 13540608 return 92
+    0
+}
+
 // The last numbers would bring the total back into its range.
 fn returning() i32 {
     var up = array.New<i16>()
@@ -684,5 +1003,11 @@ fn main(args [String]) i32 {
     if started != 0 return started
     const placed = places()
     if placed != 0 return placed
+    const parted = parts()
+    if parted != 0 return parted
+    const filled = full()
+    if filled != 0 return filled
+    const waited = resumed()
+    if waited != 0 return waited
     others()
 }

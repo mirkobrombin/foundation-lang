@@ -1292,6 +1292,25 @@ check_listing(smalltotals 28 72 "vpmovzxdq ")
 check_listing(smalltotals 20 60 "vpmovzxbw ")
 check_listing(smalltotals 18 60 "vpmovzxwd ")
 check_listing(smalltotals 275 660 "vpmovsxbw ")
+# sadalp and uadalp into lanes of 32 and of 64 bits, the same behind smull2 and umull2 of bytes and
+# of halves, mul for factors of which one has a sign, and addv and addp for the sum of all lanes
+foreach(pattern IN ITEMS "6[89ab]604e" "6[89ab]a04e" "6[89ab]606e" "6[89ab]a06e"
+        "c[0-3][23][0-9a-f]4e[0-9a-f][0-9a-f]6[89ab]604e"
+        "c[0-3][23][0-9a-f]6e[0-9a-f][0-9a-f]6[89ab]606e"
+        "c[0-3][67][0-9a-f]4e[0-9a-f][0-9a-f]6[89ab]a04e"
+        "c[0-3][67][0-9a-f]6e[0-9a-f][0-9a-f]6[89ab]a06e" "9[c-f][67][0-9a-f]4e"
+        "9[c-f][ab][0-9a-f]4e" "b[89ab]b14e" "b[89ab]f15e")
+    check_code(smalltotals "${pattern}" --triple aarch64-unknown-linux-gnu)
+endforeach()
+# ldr of 16 bytes and at once sadalp or uadalp, which only sums of 32-bit numbers do into 64 bits
+# and those of 16-bit ones into 32
+foreach(pattern IN ITEMS a04e a06e 604e)
+    check_code(smalltotals "0[0-3]c03d[0-9a-f][0-9a-f]6[89ab]${pattern}"
+        --triple aarch64-unknown-linux-gnu)
+endforeach()
+# sadalp onto v30, and from v31, where the partial sums and the products are in the frame
+check_code(smalltotals "[13579bdf]e6[89ab]604e" --triple aarch64-unknown-linux-gnu)
+check_code(smalltotals "[ef][0-9a-f]6b604e" --triple aarch64-unknown-linux-gnu)
 function(check_total_panics)
     foreach(backend IN ITEMS forge c)
         check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"

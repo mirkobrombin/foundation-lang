@@ -422,14 +422,15 @@ checks of all rounds happen before the first one; if one could fail, or if two s
 plain loop runs and reports the same error at the same place. On ARM64 such a loop uses registers of
 16 bytes, which every processor has. On x86-64 the binary holds a version for registers of 16 bytes
 and one for registers of 32 bytes. It asks the processor at startup which of them to use, so a
-program needs no option for the machine that runs it. On x86-64, a loop of one block that adds up
-integers of up to 32 bits or products of integers of up to 16 bits in 64 bits, or integers of up to
-16 bits or products of bytes in 32 bits, has a version for registers of 32 bytes only, so a
-processor without AVX2 runs the plain loop. So does a sum of unsigned bytes. Where the total starts
-and how many rounds there are decide whether that version runs: tests before the first round prove
-that no partial sum can overflow. Otherwise the plain loop runs and fails where it always did. Two
-quotients or two square roots that do not need each other share one instruction, and a loop with one
-of them in each round runs two rounds at a time for that. Every result keeps the same bits.
+program needs no option for the machine that runs it. A loop of one block that adds up integers of
+up to 32 bits or products of integers of up to 16 bits in 64 bits, or integers of up to 16 bits or
+products of bytes in 32 bits, also runs several rounds at once. On x86-64 it has a version for
+registers of 32 bytes only, so a processor without AVX2 runs the plain loop. There, a sum of
+unsigned bytes always runs the plain loop. Where the total starts and how many rounds there are
+decide whether the rounds run together: tests before the first round prove that no partial sum can
+overflow. Otherwise the plain loop runs and fails where it always did. Two quotients or two square
+roots that do not need each other share one instruction, and a loop with one of them in each round
+runs two rounds at a time for that. Every result keeps the same bits.
 
 The compiler emits calls through the stable C runtime ABI. Standard-library and Foundation
 packages implement data-format and application policy in Foundation source. Detailed package
