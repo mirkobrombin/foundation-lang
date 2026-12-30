@@ -15,6 +15,12 @@ fn llvmMoveCleanups(&target llvmEmittedValue, &source llvmEmittedValue) void {
     }
 }
 
+/// Whether a value goes from one place to another without being read as a whole. For the
+/// optimizer such a value is one register for every element.
+fn llvmMovesInMemory(&program firProgram, &type semanticType) bool {
+    type.kind == .Array || llvmTransferWidth(&program, &type) > 64
+}
+
 fn llvmInitializeStorage(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -36,6 +42,20 @@ fn llvmInitializeStorage(
     llvmStore(&program, &builder, &state, &emitted.type, value, target)
 }
 
+/// Copy a value from one place to another.
+fn llvmTransfer(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &state llvmFunctionEmission,
+    &type semanticType,
+    source String,
+    target String
+) void {
+    var value = llvmEmitted(source, copySemanticType(&type), true, false)
+    llvmInitializeStorage(&builder, &module, &program, &state, &value, target)
+}
+
 fn llvmEmitArrayExpression(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -49,7 +69,7 @@ fn llvmEmitArrayExpression(
     var result = llvmEmitted(address, copySemanticType(&valueType), true, false)
     llvmStackSlot(&state, address, llvmTypeName(&program, &valueType))
     if !array.repeated {
-        llvmStore(&program, &builder, &state, &valueType, "zeroinitializer", address)
+        llvmClear(&builder, &module, &program, &state, &valueType, address)
     }
     if valueType.arguments.len() != 1 {
         panic("LLVM array has no element type")
@@ -134,7 +154,7 @@ fn llvmEmitStructExpression(
     const address = llvmNextTemporary(&state)
     var result = llvmEmitted(address, copySemanticType(&literal.type), true, false)
     llvmStackSlot(&state, address, llvmTypeName(&program, &literal.type))
-    llvmStore(&program, &builder, &state, &literal.type, "zeroinitializer", address)
+    llvmClear(&builder, &module, &program, &state, &literal.type, address)
     if llvmStructHasDrop(&program, literal.type.declaration) {
         const active = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state, active + " = getelementptr inbounds " +
@@ -196,7 +216,7 @@ fn llvmEmitEnumExpression(
     const address = llvmNextTemporary(&state)
     var result = llvmEmitted(address, copySemanticType(&constructor.type), true, false)
     llvmStackSlot(&state, address, llvmTypeName(&program, &constructor.type))
-    llvmStore(&program, &builder, &state, &constructor.type, "zeroinitializer", address)
+    llvmClear(&builder, &module, &program, &state, &constructor.type, address)
     match constructor.payload {
         None: {}
         Some(expression): {
