@@ -102,7 +102,8 @@ endforeach()
 # The structs behind vectors are private, their operations are not.
 run_guide(vectors std.simd)
 foreach(expected IN ITEMS "struct Vector<f64, 4>" "struct Vector<i64, 4>"
-        "fn Splat(value f64) Vector<f64, 4>" "fn Less(self, other Vector<f64, 4>) Vector<i64, 4>")
+        "fn Splat(value f64) Vector<f64, 4>" "fn Less(self, other Vector<f64, 4>) Vector<i64, 4>"
+        "struct Vector<u8, 16>" "fn Splat(value u8) Vector<u8, 16>")
     string(FIND "${vectors}" "${expected}\n" found)
     if(found EQUAL -1)
         message(SEND_ERROR "std.simd does not list ${expected}:\n${vectors}")
