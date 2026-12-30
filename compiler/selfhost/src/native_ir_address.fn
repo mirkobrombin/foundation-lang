@@ -105,6 +105,22 @@ fn irComputesWord(item irInstruction) bool {
     }
 }
 
+/// An address that moves its own register by another one, as a sum.
+fn irMovedBy(item irInstruction) irInstruction {
+    const moves = item.target == item.left || item.target == item.index
+    if !moves || item.frame || item.scale != 1 || item.displacement != 0 || item.literal != 0 {
+        return item
+    }
+    irInstruction {
+        operation = .Add
+        target = item.target
+        left = item.target
+        right = if item.target == item.left { item.index } else { item.left }
+        spot = item.spot
+        site = item.site
+    }
+}
+
 /// A word that is loaded for one computation needs no register. The operands are those of a float
 /// in memory.
 fn irFoldWords(&unit irUnit) void {
@@ -118,9 +134,16 @@ fn irFoldWords(&unit irUnit) void {
         while at < block.end {
             const place = at
             at += 1
-            if !irCommutes(unit.instructions.operation(place)) &&
-                !match unit.instructions.operation(place) { Subtract: true _: false } continue
+            const reads = match unit.instructions.operation(place) {
+                Subtract: true
+                Address: true
+                _: irCommutes(unit.instructions.operation(place))
+            }
+            if !reads continue
             var item = irReadInstruction(&unit, place)
+            if match item.operation { Address: true _: false } {
+                item = irMovedBy(item)
+            }
             if !irComputesWord(item) continue
             if readers.len() == 0 { readers = irCountReaders(&unit) }
             const width u64 = if item.wide { 8 } else { 4 }

@@ -875,6 +875,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irForwardCopies(&unit)
         irClean(&unit)
     }
+    if irFoldSets(&unit) { irClean(&unit) }
     irHoist(&unit)
     // A mask that stays the same in a loop is in front of it by now.
     if !unit.arm && irFoldBits(&unit) { irClean(&unit) }
@@ -954,6 +955,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irPairFloats(&unit)
     }
     if !unit.arm && irFoldSteps(&unit) { irClean(&unit) }
+    if irSlideSteps(&unit) { irClean(&unit) }
     if !unit.arm { irFoldFloats(&unit) }
     if irFoldReturns(&unit) { irClean(&unit) }
     irDelayFrame(&unit)
