@@ -140,6 +140,7 @@ fn bitcodeKeepPattern(&module bitcodeModule, &body bitcodeBody, always bool) u64
         i += 1
         match body.work(at) {
             Storage: {}
+            Fresh: {}
             Room: { fits = false }
             Return: { returns += 1 }
             Call: {
@@ -239,6 +240,7 @@ fn bitcodeMarkNamed(&body bitcodeBody, &named wordTable, at u64) void {
         Storage: { operands = 0 }
         Return: { operands = if step.flags != 0 { 1 } else { 0 } }
         Room: { operands = 1 }
+        Fresh: { operands = 1 }
         Load: { operands = 1 }
         Cast: { operands = 1 }
         Negate: { operands = 1 }
@@ -521,7 +523,13 @@ fn bitcodeSpliceBody(
             const step = from.step(at)
             at += 1
             match step.work {
-                Storage: { continue }
+                Storage: {
+                    // The caller keeps it, and it starts anew with every call.
+                    const kind = module.typeOf(step.type).kind
+                    if match kind { Record: true Array: true _: false } {
+                        into.add(bitcodeStep { work = .Fresh a = names.find(step.value - 1) })
+                    }
+                }
                 Return: {
                     if single continue
                     into.add(bitcodeStep { work = .Jump a = first + blocks })

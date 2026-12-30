@@ -27,6 +27,8 @@ enum bitcodeWork {
     Swap
     Change
     Room
+    // Storage holds nothing that anybody may read from here on.
+    Fresh
 }
 
 fn bitcodeWorkCode(work bitcodeWork) u64 {
@@ -54,14 +56,15 @@ fn bitcodeWorkCode(work bitcodeWork) u64 {
         Swap: 20
         Change: 21
         Room: 22
+        Fresh: 23
     }
 }
 
-fn bitcodeWorkNames() [23]bitcodeWork {
+fn bitcodeWorkNames() [24]bitcodeWork {
     [
         .Binary, .Negate, .Cast, .Place, .Choose, .Compare, .Return, .Jump, .Branch, .Switch,
         .Stop, .Merge, .Storage, .Load, .Store, .Call, .Fence, .Freeze, .Extract, .Insert,
-        .Swap, .Change, .Room
+        .Swap, .Change, .Room, .Fresh
     ]
 }
 
@@ -120,7 +123,7 @@ struct bitcodeBody {
     starts wordTable = newWordTable()
     lists wordTable = newWordTable()
     facts wordTable = newWordTable()
-    names [23]bitcodeWork = bitcodeWorkNames()
+    names [24]bitcodeWork = bitcodeWorkNames()
     // Uses are counted from the last step to the first. The steps from here on are done, and these
     // of their values had no use until then.
     passed u64 = 0

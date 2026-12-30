@@ -74,6 +74,8 @@ fn bitcodeFoldStep(
         }
         Cast: {
             const value = names.find(step.a)
+            if step.kind == 11 && value < module.values.len() &&
+                module.values.at(value).type == step.type return .Some(value)
             const into = bitcodeNumberBits(&module, step.type)
             if step.kind > 2 && (step.kind < 9 || step.kind > 11) || into == 0 return .None
             const type = module.values.at(value).type
