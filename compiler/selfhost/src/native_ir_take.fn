@@ -1,0 +1,189 @@
+package foundation.compiler
+
+/// What a way of a branch gives to registers: pairs of a register and the one it is a copy of, or
+/// zero for the number in the third word.
+struct irTaken {
+    words wordTable = newWordTable()
+    // Whether there are copies only.
+    plain bool = false
+    meets u64 = 0
+
+    fn len(&self) u64 { self.words.len() / 3 }
+
+    /// Where the way writes a register, or how many it writes.
+    fn find(&self, register u64) u64 {
+        var i u64 = 0
+        while i < self.len() && self.words.at(i * 3) != register { i += 1 }
+        i
+    }
+}
+
+/// The most registers that a branch gives values to.
+fn irMostTaken() u64 { 2 }
+
+fn irReadTaken(&unit irUnit, id u64, loop u64) irTaken {
+    const block = irReadBlock(&unit, id)
+    var taken = irTaken {}
+    if block.cold || block.kept || block.loop != loop || block.end == block.start return taken
+    const last = irReadInstruction(&unit, block.end - 1)
+    if !match last.operation { Jump: true _: false } return taken
+    var at = block.start
+    while at + 1 < block.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        const copies = match item.operation {
+            Empty: { continue }
+            Copy: true
+            _: false
+        }
+        if !copies || !item.wide || item.real || item.memory || item.target == 0 ||
+            unit.isReal(item.target) || item.left != 0 && unit.isReal(item.left) ||
+            taken.len() == irMostTaken() || taken.find(item.target) != taken.len() return taken
+        discard taken.words.add(item.target)
+        discard taken.words.add(item.left)
+        discard taken.words.add(item.literal)
+    }
+    taken.plain = taken.len() != 0
+    taken.meets = last.taken
+    taken
+}
+
+fn irListTaken(&taken irTaken, &written wordTable) void {
+    var i u64 = 0
+    while i < taken.len() {
+        discard written.add(taken.words.at(i * 3))
+        i += 1
+    }
+}
+
+/// Whether a copy reads what another one of either way writes, so that their order matters.
+fn irReadsOthers(&taken irTaken, &written wordTable) bool {
+    var i u64 = 0
+    while i < taken.len() {
+        const from = taken.words.at(i * 3 + 1)
+        const to = taken.words.at(i * 3)
+        i += 1
+        if from != 0 && from != to && irLists(&written, from) return true
+    }
+    false
+}
+
+/// Where the ways of a branch in a loop only copy, choose between the copies without a jump. The
+/// processor cannot guess wrong then. Return whether there was such a branch.
+fn irTakeWords(&unit irUnit) bool {
+    if unit.loops.len() == 0 return false
+    var ways = irCountWays(&unit)
+    var named = irNamedBlocks(&unit)
+    var found = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold || block.loop == 0 || block.end == block.start continue
+        const test = irReadInstruction(&unit, block.end - 1)
+        if !match test.operation { Branch: true _: false } || test.memory || test.real ||
+            test.left == 0 || test.taken == test.other || !irKnowsTest(test.condition) continue
+        var first = irTaken {}
+        var second = irTaken {}
+        if ways.at(test.taken) == 1 && named.at(test.taken) == 0 {
+            first = irReadTaken(&unit, test.taken, block.loop)
+        }
+        if ways.at(test.other) == 1 && named.at(test.other) == 0 {
+            second = irReadTaken(&unit, test.other, block.loop)
+        }
+        if first.plain && first.meets == test.other { second = irTaken {} } else {
+            if second.plain && second.meets == test.taken { first = irTaken {} } else {
+                if !first.plain || !second.plain || first.meets != second.meets continue
+            }
+        }
+        var written = newWordTable()
+        irListTaken(&first, &written)
+        irListTaken(&second, &written)
+        if irReadsOthers(&first, &written) || irReadsOthers(&second, &written) continue
+        irTakeBranch(&unit, id, test, &first, &second)
+        found = true
+    }
+    found
+}
+
+fn irTakeBranch(
+    &unit irUnit,
+    id u64,
+    test irInstruction,
+    &first irTaken,
+    &second irTaken
+) void {
+    const meets = if first.plain { first.meets } else { second.meets }
+    const block = irReadBlock(&unit, id)
+    var renewed = block
+    renewed.start = unit.instructions.len()
+    var at = block.start
+    while at + 1 < block.end {
+        discard unit.instructions.add(irReadInstruction(&unit, at))
+        at += 1
+    }
+    var asks = test
+    asks.operation = .Set
+    asks.taken = 0
+    asks.other = 0
+    asks.target = irNewRegister(&unit)
+    discard unit.instructions.add(asks)
+    var i u64 = 0
+    while i < first.len() {
+        const target = first.words.at(i * 3)
+        const place = second.find(target)
+        const other = place != second.len()
+        irTakeWord(&unit, asks, target, first.words.at(i * 3 + 1), first.words.at(i * 3 + 2),
+            if other { second.words.at(place * 3 + 1) } else { target },
+            if other { second.words.at(place * 3 + 2) } else { 0 })
+        i += 1
+    }
+    i = 0
+    while i < second.len() {
+        const target = second.words.at(i * 3)
+        if first.find(target) == first.len() {
+            irTakeWord(&unit, asks, target, target, 0, second.words.at(i * 3 + 1),
+                second.words.at(i * 3 + 2))
+        }
+        i += 1
+    }
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = meets })
+    renewed.end = unit.instructions.len()
+    unit.blocks.set(id, renewed)
+}
+
+/// Give a register one of two words, each a register or a number.
+fn irTakeWord(
+    &unit irUnit,
+    asks irInstruction,
+    target u64,
+    left u64,
+    number u64,
+    right u64,
+    literal u64
+) void {
+    var item = irInstruction {
+        operation = .Choose
+        condition = 0x85
+        target = target
+        left = left
+        right = right
+        literal = literal
+        index = asks.target
+        spot = asks.spot
+    }
+    if left == 0 && right != 0 {
+        item.condition = 0x84
+        item.left = right
+        item.right = 0
+        item.literal = number
+    }
+    if left == 0 && right == 0 {
+        item.left = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy target = item.left literal = number spot = asks.spot
+        })
+    }
+    discard unit.instructions.add(item)
+}
