@@ -8,6 +8,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 
+#include "foundation/process_internal.h"
 #include "foundation/runtime.h"
 #include "bytes_internal.h"
 #include "core_internal.h"
@@ -123,6 +124,16 @@ void fdn_println(fdn_string value) {
     ReleaseSRWLockExclusive(&fdn_stdout_lock);
 #else
     funlockfile(stdout);
+#endif
+}
+
+void fdn_flush_output(void) {
+#if defined(_WIN32)
+    AcquireSRWLockExclusive(&fdn_stdout_lock);
+    (void)fflush(stdout);
+    ReleaseSRWLockExclusive(&fdn_stdout_lock);
+#else
+    (void)fflush(stdout);
 #endif
 }
 

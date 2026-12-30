@@ -1168,6 +1168,9 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
             goto cleanup;
         }
     }
+    if (foreground) {
+        fdn_flush_output();
+    }
     created = CreateProcessW(program, command, NULL, NULL, TRUE,
                              CREATE_UNICODE_ENVIRONMENT | (foreground ? 0 : CREATE_NO_WINDOW) |
                                  EXTENDED_STARTUPINFO_PRESENT |
@@ -1955,6 +1958,7 @@ int32_t foundation_runtime_process_replace(uint64_t handle) {
     if (arguments == NULL) {
         return FDN_PROCESS_RESOURCE_LIMIT;
     }
+    fdn_flush_output();
     const int32_t status = fdn_process_has_redirections(process)
         ? fdn_process_exec_redirected(&process->redirections, arguments)
         : fdn_process_posix_status(fdn_process_exec_search(arguments));
@@ -1979,6 +1983,9 @@ static int32_t fdn_process_start_foreground(const fdn_process *process, int inpu
     }
     int spawned = ENOMEM;
     if (arguments != NULL && environment != NULL) {
+        if (output < 0) {
+            fdn_flush_output();
+        }
         spawned = fdn_process_spawn_inherited(
             child, arguments, environment, working_directory, input, output, error, grouped);
     }

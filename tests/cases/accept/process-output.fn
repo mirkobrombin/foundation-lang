@@ -1,0 +1,64 @@
+import std.collections
+import std.format
+import std.process
+import std.text
+
+fn child() own process.Command {
+    const program = process.Executable() else { panic("the program has no path") }
+    const opened = process.Open(program, process.DefaultOptions()) else {
+        panic("the child cannot start")
+    }
+    var command = opened
+    command.AddArgument("child") else { panic("the child takes no argument") }
+    command
+}
+
+/// Print some lines and let another program continue on the same output.
+fn main(args [String]) i32 {
+    if len(args) != 1 return 1
+    const mode = text.Copy(args[0])
+    if mode == "child" {
+        print("child")
+        return 0
+    }
+    var line i32 = 1
+    while line <= 20 {
+        print("line " + format.I32(line))
+        line += 1
+    }
+    if mode == "foreground" {
+        var command = child()
+        const status = command.RunForeground() else { return 2 }
+        if status != 0 return 3
+    }
+    if mode == "pipeline" {
+        var stages = collections.NewQueue<own process.Command>()
+        stages.Enqueue(child())
+        stages.Enqueue(child())
+        const statuses = process.Pipeline($stages) else { return 4 }
+        discard statuses
+    }
+    if mode == "capture" {
+        var command = child()
+        const output = command.Capture() else { return 5 }
+        discard output
+    }
+    if mode == "replace" {
+        var command = child()
+        command.Replace() else { return 6 }
+        return 7
+    }
+    if mode == "missing" {
+        const opened = process.Open("/missing/program", process.DefaultOptions()) else { return 8 }
+        var command = opened
+        match command.Replace() {
+            Ok: { return 9 }
+            Err(error): {
+                discard error
+                print("missing")
+            }
+        }
+    }
+    print("end")
+    0
+}
