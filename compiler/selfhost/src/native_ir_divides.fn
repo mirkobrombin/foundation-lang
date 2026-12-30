@@ -13,11 +13,47 @@ fn irOddInverse(odd u64) u64 {
     inverse
 }
 
-/// Whether an instruction asks if a word is zero and does nothing else with it.
-fn irAsksZero(item irInstruction) bool {
+/// Whether an instruction asks if a word is a number and does nothing else with it.
+fn irAsksNumber(item irInstruction) bool {
     if item.real || item.memory || item.index != 0 || item.left == 0 || item.right != 0 ||
-        item.literal != 0 || item.condition != 0x84 && item.condition != 0x85 return false
+        item.condition != 0x84 && item.condition != 0x85 return false
     match item.operation { Branch: true Set: true _: false }
+}
+
+fn irAsksZero(item irInstruction) bool { item.literal == 0 && irAsksNumber(item) }
+
+/// Whether the mask of a single bit made a word in the instructions before a place.
+fn irMasksOneBit(&unit irUnit, start u64, test irInstruction, place u64) bool {
+    var at = place
+    while at > start {
+        at -= 1
+        if unit.instructions.target(at) != test.left continue
+        const item = irReadInstruction(&unit, at)
+        return match item.operation { And: true _: false } && !item.real && !item.memory &&
+            item.right == 0 && item.literal == test.literal && item.wide == test.wide
+    }
+    false
+}
+
+/// A single bit is what its mask is when it is not zero, which needs no number to compare with.
+fn irAskOneBit(&unit irUnit) void {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            var test = irReadInstruction(&unit, at)
+            at += 1
+            if !irAsksNumber(test) || test.literal == 0 ||
+                (test.literal & (test.literal - 1)) != 0 ||
+                !irMasksOneBit(&unit, block.start, test, at - 1) continue
+            test.literal = 0
+            test.condition = test.condition ^ 1
+            unit.instructions.set(at - 1, test)
+        }
+    }
 }
 
 /// The place, plus one, of the remainder that a test at the end of a row of instructions reads.

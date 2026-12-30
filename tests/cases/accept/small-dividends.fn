@@ -1,0 +1,72 @@
+/// Divisions of numbers that stay below a limit, against the same ones by a number that the
+/// compiler does not know, and tests of a single bit.
+fn over(value u64, divisor u64) u64 { value / divisor }
+
+fn left(value u64, divisor u64) u64 { value % divisor }
+
+fn powers(base u64, exponent u64) u64 {
+    var out u64 = 1
+    var b = base % 1000003
+    var e = exponent
+    while e > 0 {
+        if (e & 1) == 1 { out = out * b % 1000003 }
+        b = b * b % 1000003
+        e = e >> 1
+    }
+    out
+}
+
+fn slowly(base u64, exponent u64, m u64) u64 {
+    var out u64 = 1
+    var b = left(base, m)
+    var e = exponent
+    while e > 0 {
+        if left(e, 2) != 0 { out = left(out * b, m) }
+        b = left(b * b, m)
+        e = over(e, 2)
+    }
+    out
+}
+
+fn masked(value u64) u64 {
+    var wrong u64 = 0
+    const long = value >> 1
+    const forty = value >> 24
+    if long / 7 != over(long, 7) { wrong += 1 }
+    if long % 7 != left(long, 7) { wrong += 1 }
+    if long / 14 != over(long, 14) { wrong += 1 }
+    if long / 1000003 != over(long, 1000003) { wrong += 1 }
+    if long / 4611686018427387903 != over(long, 4611686018427387903) { wrong += 1 }
+    if long / 9223372036854775807 != over(long, 9223372036854775807) { wrong += 1 }
+    if forty / 641 != over(forty, 641) { wrong += 1 }
+    if forty % 1000003 != left(forty, 1000003) { wrong += 1 }
+    if forty / 1099511627775 != over(forty, 1099511627775) { wrong += 1 }
+    if forty / 4294967297 != over(forty, 4294967297) { wrong += 1 }
+    if ((value & 8) == 8) != (left(over(value, 8), 2) == 1) { wrong += 1 }
+    if ((value & 8) != 8) == (left(over(value, 8), 2) == 1) { wrong += 1 }
+    if ((value & 9223372036854775808) == 9223372036854775808) != (value >> 63 == 1) { wrong += 1 }
+    wrong
+}
+
+fn main() i32 {
+    var wrong u64 = 0
+    var x u64 = 88172645463325252
+    var i u64 = 0
+    while i < 20000 {
+        x = x ^ (x & 2251799813685247) << 13
+        x = x ^ x >> 7
+        x = x ^ (x & 140737488355327) << 17
+        wrong += masked(x) + masked(x >> (i % 64)) + masked(18446744073709551615 - i)
+        if powers(x, i) != slowly(x, i, 1000003) { wrong += 1 }
+        i += 1
+    }
+    // The numbers around multiples are the ones that a wrong inverse gets wrong first.
+    i = 1
+    while i < 5000 {
+        const top u64 = 9223372036854775807 / i * i
+        wrong += masked(top) + masked(top - 1) + masked(top * 2) + masked(top * 2 - 1)
+        i += 1
+    }
+    print(wrong)
+    0
+}
