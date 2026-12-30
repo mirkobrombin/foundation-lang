@@ -392,12 +392,13 @@ fn irUnfolds(
 fn irLongestBody() u64 { 160 }
 
 /// A short body takes hardly more room than its call, and the shortest ones take less. A longer
-/// one must not grow a path that hardly runs, and grows a long function only where it repeats.
-fn irWorthBody(size u64, length u64, cold bool, repeats bool) bool {
+/// one must not grow a path that hardly runs, grows a long function only where it repeats, and never
+/// makes much more than twice of what the function started with.
+fn irWorthBody(started u64, size u64, length u64, cold bool, repeats bool) bool {
     if size <= 12 return true
     if length >= 6000 return false
     if size <= 24 return true
-    !cold && (length < 1500 || repeats)
+    !cold && (length < 1500 || repeats) && length < started * 2 + 200
 }
 
 fn irTooLong(&function firFunction, times u64) bool {
