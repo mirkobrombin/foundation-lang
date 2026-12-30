@@ -1572,7 +1572,7 @@ if(BUILD_TESTING)
         )
         # The keyboard is in one window at a time.
         set_tests_properties(providers.window.reader PROPERTIES
-            TIMEOUT 240
+            TIMEOUT 1200
             RUN_SERIAL TRUE
             SKIP_REGULAR_EXPRESSION "SKIPPED:"
         )

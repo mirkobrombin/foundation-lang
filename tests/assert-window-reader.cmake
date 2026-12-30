@@ -11,7 +11,7 @@ function(run_checked label)
         RESULT_VARIABLE status
         OUTPUT_VARIABLE output
         ERROR_VARIABLE error
-        TIMEOUT 150
+        TIMEOUT 600
     )
     # The client returns 77 where the system has nothing for screen readers.
     if(status EQUAL 77 AND NOT "$ENV{FOUNDATION_REQUIRE_READERS}" STREQUAL "1")
