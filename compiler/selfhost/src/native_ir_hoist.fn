@@ -157,28 +157,55 @@ fn irReadsWord(item irInstruction) bool {
         (item.frame || item.left != 0) && item.right == 0 && item.trap == 0 && item.target != 0
 }
 
-/// The classes of memory that something in a loop may write, or that others may who it waits for.
-fn irLoopWrites(&unit irUnit, loop u64) u64 {
-    var classes u64 = 0
+/// What the instructions of a loop write.
+struct irLoopMemory {
+    // The classes of memory, and whether places of the frame that no kept pointer leads to can
+    // change without a write that names them.
+    classes u64 = 0
+    private bool = false
+    // The places that a write names, by their words from the start of the frame.
+    slots wordTable = newWordTable()
+}
+
+fn irLoopWrites(&unit irUnit, &lends wordTable, loop u64) irLoopMemory {
+    var memory = irLoopMemory {}
     var i u64 = 0
-    while i < unit.order.len() && classes != 3 {
+    while i < unit.order.len() {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
         if !irInsideLoop(&unit, block.loop, loop) continue
         var at = block.start
         while at < block.end {
-            classes = classes | irClassesWritten(&unit, at)
+            const classes = irClassesWritten(&unit, at)
             at += 1
+            if classes == 0 continue
+            memory.classes = memory.classes | classes
+            const slots = irSlotsAt(&unit, at - 1)
+            var slot = slots.first
+            while slot < slots.end {
+                while memory.slots.len() <= slot { discard memory.slots.add(0) }
+                memory.slots.set(slot, 1)
+                slot += 1
+            }
+            if slots.end == 0 && irWritesOwn(&unit, &lends, at - 1) { memory.private = true }
         }
     }
-    classes
+    memory
 }
 
-/// Whether a load reads nothing that belongs to some classes of memory.
-fn irReadsApart(item irInstruction, classes u64) bool {
+/// Whether a load reads nothing that the instructions of a loop write.
+fn irReadsApart(&memory irLoopMemory, &reach irReach, item irInstruction) bool {
     const class = irClassTouched(item)
-    classes == 0 || class != 0 && (classes & class) == 0
+    if memory.classes == 0 || class != 0 && (memory.classes & class) == 0 return true
+    const slots = irSlotsOf(item)
+    if memory.private || slots.end == 0 || reach.covers(item.displacement, item.width) return false
+    var slot = slots.first
+    while slot < slots.end {
+        if slot < memory.slots.len() && memory.slots.at(slot) != 0 return false
+        slot += 1
+    }
+    true
 }
 
 /// How many floats a loop can keep in registers besides its own.
@@ -192,6 +219,8 @@ fn irHoistLoop(
     loop u64,
     &definitions wordTable,
     &pressure irPressure,
+    &reach irReach,
+    &lends wordTable,
     room u64
 ) void {
     const before = irLoopAt(&unit, loop).before
@@ -204,8 +233,9 @@ fn irHoistLoop(
     var moved = irInstructions {}
     // The registers that hold the same as an earlier one of them.
     var joined = newWordTable()
-    // One more than the classes of memory that the loop writes, once a load asks.
-    var writes u64 = 0
+    // What the loop writes, once a load asks.
+    var memory = irLoopMemory {}
+    var asked = false
     // The instructions that can move.
     var steady = newWordTable()
     var i u64 = 0
@@ -221,8 +251,11 @@ fn irHoistLoop(
             // A word that every round reads and none can change needs one read. One that is there
             // as long as the function runs can come early even if not every round reads it.
             const reads = (first || (instruction.other & 4) != 0) && irReadsWord(instruction)
-            if reads && writes == 0 { writes = irLoopWrites(&unit, loop) + 1 }
-            const lasts = reads && irReadsApart(instruction, writes - 1) &&
+            if reads && !asked {
+                memory = irLoopWrites(&unit, &lends, loop)
+                asked = true
+            }
+            const lasts = reads && irReadsApart(&memory, &reach, instruction) &&
                 use.written.at(instruction.index) == 0
             const picks = irPicksWord(instruction) && use.written.at(instruction.index) == 0
             const free = (lasts || picks || irComputes(instruction)) && (instruction.trap == 0 || first) &&
@@ -547,9 +580,11 @@ fn irHoist(&unit irUnit) void {
         moved = zeroWords(unit.blocks.len())
     }
     const room = irCandidates(unit.arm)
+    var reach = irFindReach(&unit, true)
+    var lends = irFindLends(&unit)
     var loop = unit.loops.len()
     while loop > 0 {
-        irHoistLoop(&unit, loop, &definitions, &pressure, room)
+        irHoistLoop(&unit, loop, &definitions, &pressure, &reach, &lends, room)
         loop -= 1
     }
 }

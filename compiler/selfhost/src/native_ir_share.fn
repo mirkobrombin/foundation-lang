@@ -38,6 +38,9 @@ struct irShare {
     slots wordTable = newWordTable()
     // How often each class of memory was written, before and behind every block.
     memory irWritten = irWritten {}
+    // What a pointer that is kept somewhere can lead to, and the calls that get an address.
+    reach irReach
+    lends wordTable
     behind wordTable
     // The classes that a loop writes, by its first block.
     loops wordTable
@@ -191,10 +194,13 @@ struct irWritten {
     apartItems u64 = 0
     // How often the frame was written that way.
     frame u64 = 0
+    // How often anything could write the places of the frame that no kept pointer leads to, apart
+    // from the writes that name them.
+    private u64 = 0
 }
 
 /// The words of a block that say so.
-fn irWrittenWords() u64 { 5 }
+fn irWrittenWords() u64 { 6 }
 
 /// The places of the frame, in words of eight bytes from its start, that an instruction reads or
 /// writes: the first one and the one behind the last. Both are zero for any other memory.
@@ -292,10 +298,15 @@ fn irKeyOf(&share irShare, item irInstruction, left u64, right u64, index u64) i
                 slot += 1
             }
         }
-        if class != 1 {
+        const private = slots.end != 0 && !share.reach.covers(item.displacement, item.width)
+        if private {
+            flags = flags | irBit() << 44
+            second = share.memory.private
+        }
+        if !private && class != 1 {
             second = if slots.end != 0 { share.memory.apartItems } else { share.memory.items }
         }
-        if class != 2 {
+        if !private && class != 2 {
             parts = if slots.end != 0 { share.memory.apartParts } else { share.memory.parts }
         }
     }
@@ -443,7 +454,8 @@ fn irNoteLoopWrites(&unit irUnit, &share irShare) void {
             const classes = irClassesWritten(&unit, at)
             if classes != 0 {
                 const apart u64 = if slots.end != 0 { 16 } else { classes * 4 }
-                writes.set(i, writes.at(i) | classes | apart)
+                const private = irFlag(irWritesOwn(&unit, &share.lends, at), 5)
+                writes.set(i, writes.at(i) | classes | apart | private)
             }
             at += 1
         }
@@ -507,6 +519,19 @@ fn irClassesWritten(&unit irUnit, at u64) u64 {
     }
 }
 
+/// Whether an instruction that writes memory could write a place of the frame that no kept pointer
+/// leads to, without naming that place alone. A call can if it gets an address of the frame.
+fn irWritesOwn(&unit irUnit, &lends wordTable, at u64) bool {
+    match unit.instructions.operation(at) {
+        Store: {
+            const item = irReadInstruction(&unit, at)
+            item.frame && irSlotsOf(item).end == 0
+        }
+        Call: lends.at(at) != 0
+        _: true
+    }
+}
+
 fn irFreshVersion(&share irShare) u64 {
     share.versions += 1
     share.versions
@@ -525,7 +550,7 @@ fn irMeetMemory(&share irShare, block u64) void {
         const row = from * words
         const before = share.behind.at(row)
         if from == 0 || before == 0 && !share.tree.leads(block, from) {
-            fresh = 31
+            fresh = 63
             continue
         }
         // What this way back writes is known already.
@@ -536,17 +561,18 @@ fn irMeetMemory(&share irShare, block u64) void {
             apartParts = share.behind.at(row + 2)
             apartItems = share.behind.at(row + 3)
             frame = share.behind.at(row + 4)
+            private = share.behind.at(row + 5)
         }
         if meet.parts != 0 {
             fresh = fresh | irFlag(meet.parts != next.parts, 0) |
                 irFlag(meet.items != next.items, 1) |
                 irFlag(meet.apartParts != next.apartParts, 2) |
                 irFlag(meet.apartItems != next.apartItems, 3) |
-                irFlag(meet.frame != next.frame, 4)
+                irFlag(meet.frame != next.frame, 4) | irFlag(meet.private != next.private, 5)
         }
         meet = next
     }
-    if meet.parts == 0 { fresh = 31 }
+    if meet.parts == 0 { fresh = 63 }
     share.memory = meet
     irChangeMemory(&share, fresh)
 }
@@ -559,6 +585,7 @@ fn irChangeMemory(&share irShare, written u64) void {
     if (written & 2) != 0 { share.memory.items = irFreshVersion(&share) }
     if all || (written & 4) != 0 { share.memory.apartParts = irFreshVersion(&share) }
     if all || (written & 8) != 0 { share.memory.apartItems = irFreshVersion(&share) }
+    if all || (written & 32) != 0 { share.memory.private = irFreshVersion(&share) }
     if all { share.memory.frame = irFreshVersion(&share) }
 }
 
@@ -568,7 +595,8 @@ fn irFollowWrites(&unit irUnit, &share irShare, at u64) void {
     if classes == 0 return
     const slots = irSlotsAt(&unit, at)
     if slots.end == 0 {
-        irChangeMemory(&share, classes | classes * 4)
+        const private = irFlag(irWritesOwn(&unit, &share.lends, at), 5)
+        irChangeMemory(&share, classes | classes * 4 | private)
         return
     }
     irChangeMemory(&share, classes)
@@ -1095,6 +1123,8 @@ fn irShareValues(&unit irUnit) bool {
         behind = newWordTable()
         loops = newWordTable()
         reads = irCountReads(&unit)
+        reach = irFindReach(&unit, true)
+        lends = irFindLends(&unit)
     }
     const count = share.tree.blocks.len()
     share.behind = zeroWords(count * irWrittenWords())
@@ -1126,6 +1156,7 @@ fn irShareValues(&unit irUnit) bool {
         share.behind.set(row + 2, share.memory.apartParts)
         share.behind.set(row + 3, share.memory.apartItems)
         share.behind.set(row + 4, share.memory.frame)
+        share.behind.set(row + 5, share.memory.private)
         irBringTops(&unit, &share, at)
         var next = share.tree.below.at(at)
         while next == 0 && path.len() != 0 {
