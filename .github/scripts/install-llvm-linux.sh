@@ -8,7 +8,8 @@ for source in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; 
     fi
 done
 
-wget -qO "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
+retry() { sh "$(dirname "$0")/retry.sh" "$@"; }
+retry wget -qO "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
 chmod +x "$RUNNER_TEMP/llvm.sh"
-sudo "$RUNNER_TEMP/llvm.sh" 21
-sudo apt-get install --no-install-recommends -y llvm-21-dev "$@"
+retry sudo "$RUNNER_TEMP/llvm.sh" 21
+retry sudo apt-get install --no-install-recommends -y llvm-21-dev "$@"

@@ -199,6 +199,35 @@ test "cached code names its own parts wherever it lands" {
     expect(nativeUnitWord(placed, 4092) == 0x91001202)
 }
 
+/// Whether the cache knows every use of a name in the code that reaches a value of the thread.
+fn threadKept(format nativeFormat, target u64) bool {
+    var machine = nativeMachine {
+        stream = nativeBuffer { data = newByteTable() limit = 65536 }
+        arm = true
+        format = format
+    }
+    armReachThread(&machine, target, "value")
+    const code = machine.stream.data.bytes() else { panic("the buffer failed") }
+    var layout = nativeUnitLayout { size = machine.stream.len() arm = true }
+    var i u64 = 0
+    while i < machine.sites.calls.uses.len() {
+        const site = machine.sites.calls.uses.take(i) else { return false }
+        machine.sites.calls.uses.restore(i, site)
+        if !site.got || !layout.operand(code, site.offset, .Global) return false
+        i += 1
+    }
+    i > 0
+}
+
+test "cached code finds the values of its thread on every system" {
+    for target in [0, 9, 16] {
+        const register = u64.From(target) else { panic("the register is negative") }
+        expect(threadKept(.Elf, register))
+        expect(threadKept(.Macho, register))
+        expect(threadKept(.Coff, register))
+    }
+}
+
 fn tableWord(&table byteTable, value u64) void { table.word(value, 4) }
 
 /// Three texts, the caller and whether the function enters C.

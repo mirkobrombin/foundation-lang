@@ -7,6 +7,9 @@ extern c fn sort(
     compare extern c fn(*void, *void) i32
 ) void as qsort
 
+@threadlocal
+var Kept u64 = 5
+
 struct Wide {
     a u64
     b u64
@@ -122,6 +125,12 @@ fn main(args [String]) i32 {
     var step = fn(value u64) u64 capture(extra) { down(value - extra, 4) }
     sum += lend(3, &step)
     sum += arranged(if mode == "callback" { 79 } else { 7 }, 2)
+    const visited u64 = if mode == "local" { 80 } else { 2 }
+    sum += Kept.With(fn(kept u64) u64 capture(visited) { down(kept + visited, 3) })
+    sum += Kept.Edit(fn(&kept u64) u64 capture(visited) {
+        kept = visited + 4
+        down(kept, 3)
+    })
     const pending = spawn work(if mode == "task" { 80 } else { 5 })
     sum += $pending.wait()
     if sum == 0 return 3

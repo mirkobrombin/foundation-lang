@@ -329,7 +329,10 @@ fn firComposeLoop(
         const term = firAddNumber(&function, &ranges, chain.steps.at(i * 2 + 1), item.target)
         const sum = firAddPair(&function, &ranges, product, .Add, term, 0)
         const divisor = firAddNumber(&function, &ranges, literal, item.target)
-        const result = firAddPair(&function, &ranges, sum, rest.operation, divisor, 65)
+        // The sum is not negative, which a remainder can use. For a mask, that number would say
+        // that it takes nothing away.
+        const natural u64 = match rest.operation { Remainder: 65 _: 0 }
+        const result = firAddPair(&function, &ranges, sum, rest.operation, divisor, natural)
         discard statements.add(addFirStatement(&function, .Assignment(firAssignmentStatement {
             target = target
             operation = item.operation

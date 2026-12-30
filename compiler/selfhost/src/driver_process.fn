@@ -470,6 +470,7 @@ fn compilerShippedRuntime(
     &target compilerBuildTarget,
     name String
 ) String {
+    if !sameTarget(target.platform, .Linux) return ""
     const processor = nativeBuildArchitecture(&target) else { return "" }
     if !systemCompiler(compiler) return ""
     const relative = path.Join(path.Join("runtime/native", processor + "-linux-gnu"), name)
@@ -521,6 +522,7 @@ fn linkerDirect(
     &options compilerNativeOptions
 ) bool {
     if !match options.backend { Native: true _: false } || target.toolchain ||
+        !sameTarget(target.platform, .Linux) ||
         !match nativeBuildArchitecture(&target) {
         Some(name): name == "x86_64"
         None: false

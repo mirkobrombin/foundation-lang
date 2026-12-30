@@ -1,5 +1,5 @@
-if(NOT COMPILER OR NOT CC OR NOT WORK)
-    message(FATAL_ERROR "Forge library assertion requires COMPILER, CC and WORK")
+if(NOT COMPILER OR NOT CC OR NOT READELF OR NOT WORK)
+    message(FATAL_ERROR "Forge library assertion requires COMPILER, CC, READELF and WORK")
 endif()
 
 set(project "${WORK}/project")
@@ -67,6 +67,14 @@ endforeach()
 set(bundle "${shared}/bundle")
 check_library_step("${COMPILER}" build-library "${shared}/producer" --backend forge
     --kind shared --abi fn -o "${bundle}")
+execute_process(COMMAND "${READELF}" -sW "${bundle}/lib/libproducer.so"
+    OUTPUT_VARIABLE symbols COMMAND_ERROR_IS_FATAL ANY)
+if(NOT symbols MATCHES " FUNC +LOCAL +DEFAULT +[0-9]+ producer\\.")
+    message(FATAL_ERROR "the library does not name its functions:\n${symbols}")
+endif()
+if(symbols MATCHES " 0 FUNC +LOCAL +DEFAULT +[0-9]+ [^\n]*callable")
+    message(FATAL_ERROR "the library names an entry without code: ${CMAKE_MATCH_0}")
+endif()
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef suffix)
 foreach(pass IN ITEMS cold warm)
     execute_process(COMMAND "${CMAKE_COMMAND}" -E env FOUNDATION_BUILD_TIMINGS=1
@@ -175,6 +183,18 @@ foreach(producer IN LISTS backends)
         if(NOT status STREQUAL "0" OR NOT output STREQUAL expected)
             message(FATAL_ERROR
                 "Shared values ${producer}-${consumer}: ${status}: ${output}${errors}")
+        endif()
+    endforeach()
+endforeach()
+
+# The code of the library is out of sight, so what it is lent can still change later.
+build_shared_pairs(shared-loans)
+foreach(producer IN LISTS backends)
+    foreach(consumer IN LISTS backends)
+        run_shared_pair(shared-loans ${producer} ${consumer} status output errors)
+        if(NOT status STREQUAL "0" OR errors OR NOT output STREQUAL "true true true true\n")
+            message(FATAL_ERROR
+                "Shared loans ${producer}-${consumer}: ${status}: ${output}${errors}")
         endif()
     endforeach()
 endforeach()

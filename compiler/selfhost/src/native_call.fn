@@ -139,7 +139,8 @@ fn nativeLinkExternal(
     if fixed > site.count || (!callee.variadic && fixed != site.count) {
         return false
     }
-    if !machine.arm && site.indirect != nativeIndirectResult(&machine, &callee.returnType) {
+    if !machine.arm && !armRecordResult(&machine, true, &callee.returnType) &&
+        site.indirect != nativeIndirectResult(&machine, &callee.returnType) {
         return false
     }
     const name = if callee.sharedImport {
@@ -256,7 +257,14 @@ fn nativeReachTarget(
     if external && site.taskFactory return false
     if external return nativeLinkExternal(&machine, &program, &callee, site)
     if site.callable {
-        return nativeDefineCallable(&machine, &program, &callee, &target, site.function)
+        const start = machine.stream.len()
+        const ok = nativeDefineCallable(&machine, &program, &callee, &target, site.function)
+        if ok && machine.stream.len() != start {
+            discard machine.sites.notes.gates.add(site.function)
+            discard machine.sites.notes.gates.add(start)
+            discard machine.sites.notes.gates.add(machine.stream.len())
+        }
+        return ok
     }
     if bridge return nativeImportBridge(&machine, &program, &callee, &target)
     nativeDefineTarget(&machine, &program, &callee, &target, site.function, input)

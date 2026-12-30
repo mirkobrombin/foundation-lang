@@ -55,6 +55,47 @@ static void assert_sha256_split_blocks(void) {
     foundation_runtime_bytes_close(&full);
 }
 
+/* The hash over the hashes of every length up to some blocks, each taken whole and in two parts. */
+static void assert_sha256_lengths(void) {
+    static const uint8_t expected[32] = {
+        0xb2, 0x61, 0xe5, 0x47, 0xf6, 0x64, 0xb5, 0x23,
+        0xff, 0xa6, 0x91, 0xd1, 0xde, 0x51, 0xb4, 0x85,
+        0xa4, 0x49, 0x10, 0xd0, 0x54, 0x3b, 0x50, 0x0e,
+        0xe9, 0xc4, 0xf3, 0xad, 0x8f, 0x79, 0x88, 0x93,
+    };
+    uint8_t input[260];
+    uint8_t digests[261 * 32];
+    uint8_t actual[32];
+    for (size_t index = 0; index < sizeof(input); ++index) {
+        input[index] = (uint8_t)(index * 151 + 7);
+    }
+    for (size_t length = 0; length <= sizeof(input); ++length) {
+        uint64_t whole = 0;
+        uint64_t parts[2] = {0, 0};
+        uint64_t digest = 0;
+        const size_t cut = length * 5 / 7;
+        uint64_t hash = foundation_runtime_sha256_open();
+        assert(foundation_runtime_bytes_copy_from_raw(input, length, &whole) == 0);
+        assert(foundation_runtime_bytes_copy_from_raw(input, cut, &parts[0]) == 0);
+        assert(foundation_runtime_bytes_copy_from_raw(input + cut, length - cut, &parts[1]) == 0);
+        assert(foundation_runtime_sha256_sum(whole, digests + length * 32) == 0);
+        assert(foundation_runtime_sha256_update_bytes(hash, parts[0]) == 0);
+        assert(foundation_runtime_sha256_update_bytes(hash, parts[1]) == 0);
+        assert(foundation_runtime_sha256_finish(&hash, &digest) == 0);
+        assert(foundation_runtime_bytes_copy_to_raw(digest, actual, sizeof(actual)) == 0);
+        assert(memcmp(actual, digests + length * 32, sizeof(actual)) == 0);
+        foundation_runtime_bytes_close(&whole);
+        foundation_runtime_bytes_close(&parts[0]);
+        foundation_runtime_bytes_close(&parts[1]);
+        foundation_runtime_bytes_close(&digest);
+    }
+    uint64_t all = 0;
+    assert(foundation_runtime_bytes_copy_from_raw(digests, sizeof(digests), &all) == 0);
+    assert(foundation_runtime_sha256_sum(all, actual) == 0);
+    assert(memcmp(expected, actual, sizeof(expected)) == 0);
+    foundation_runtime_bytes_close(&all);
+}
+
 int main(void) {
     static const char hmac_key[20] = {
         '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b', '\x0b',
@@ -277,6 +318,7 @@ int main(void) {
     assert(stored == 0);
 
     assert_sha256_split_blocks();
+    assert_sha256_lengths();
     sha256 = foundation_runtime_sha256_open();
     assert(sha256 != 0);
     assert(foundation_runtime_sha256_update_text(sha256, &sha256_prefix) == 0);

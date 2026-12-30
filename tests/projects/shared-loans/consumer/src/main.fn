@@ -1,0 +1,31 @@
+package consumer
+
+import producer
+
+fn direct() bool {
+    var failed = false
+    producer.Connect(&failed)
+    producer.Signal()
+    failed
+}
+
+fn further(&failed bool) void { producer.Connect(&failed) }
+
+fn handed() bool {
+    var failed = false
+    further(&failed)
+    producer.Signal()
+    failed
+}
+
+fn chosen(work fn(&bool) void) bool {
+    var failed = false
+    work(&failed)
+    producer.Signal()
+    failed
+}
+
+fn main() i32 {
+    print(f"${direct()} ${handed()} ${chosen(further)} ${producer.Run(further)}")
+    0
+}

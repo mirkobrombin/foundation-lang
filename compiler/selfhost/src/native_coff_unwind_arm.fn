@@ -1,0 +1,252 @@
+package foundation.compiler
+
+/// How Windows finds the caller of ARM64 code. The steps of an opening are read back from its
+/// instructions, one for each, so that the two cannot disagree. The text of a panic moves the
+/// stack pointer again, and is a piece of its own that starts where the frame around it stands.
+
+struct coffArmSteps {
+    // The steps of the opening, the last one first, one word for each: its bytes and their number
+    // above them.
+    steps wordTable = newWordTable()
+}
+
+fn coffArmStep(value u64, width u64) u64 { (width << 32) | value }
+
+/// Say that the stack pointer moves by a multiple of sixteen bytes.
+fn coffArmMove(size u64) u64 {
+    const units = size / 16
+    if units < 32 return coffArmStep(units, 1)
+    if units < 2048 return coffArmStep(0xc000 | units, 2)
+    if units < 1 << 24 return coffArmStep(0xe0000000 | units, 4)
+    // Larger ones end at a frame pointer, which says all.
+    coffArmStep(0xe3, 1)
+}
+
+fn coffArmWord(&machine nativeMachine, at u64) u64 {
+    machine.stream.data.at(at) | (machine.stream.data.at(at + 1) << 8) |
+        (machine.stream.data.at(at + 2) << 16) | (machine.stream.data.at(at + 3) << 24)
+}
+
+/// What one instruction of an opening does. MOVED counts those that moved the stack pointer by a
+/// register: first the frame, then the words for calls.
+fn coffArmStepOf(word u64, &sizes wordTable, &moved u64) u64 {
+    // stp x29, x30, [sp, -16]!; mov x29, sp
+    if word == 0xa9bf7bfd return coffArmStep(0x81, 1)
+    if word == 0x910003fd return coffArmStep(0xe1, 1)
+    const place = (word >> 10) & 0xfff
+    const register = word & 31
+    if (word & 0xffc003e0) == 0xf90003e0 && register >= 19 && place < 64 {
+        return coffArmStep(0xd000 | ((register - 19) << 6) | place, 2)
+    }
+    if (word & 0xffc003e0) == 0xfd0003e0 && register >= 8 && place < 64 {
+        return coffArmStep(0xdc00 | ((register - 8) << 6) | place, 2)
+    }
+    const literal = (word & 0xff8003ff) == 0xd10003ff
+    if literal || word == 0xcb3063ff {
+        while moved < sizes.len() && sizes.at(moved) == 0 { moved += 1 }
+        if moved == sizes.len() { panic("the stack pointer moves once too often") }
+        moved += 1
+        return coffArmMove(sizes.at(moved - 1))
+    }
+    coffArmStep(0xe3, 1)
+}
+
+/// A step takes one instruction of the opening.
+fn coffArmRead(
+    &machine nativeMachine,
+    start u64,
+    end u64,
+    &sizes wordTable
+) wordTable {
+    var forward = newWordTable()
+    var moved u64 = 0
+    var at = start
+    while at < end {
+        discard forward.add(coffArmStepOf(coffArmWord(&machine, at), &sizes, &moved))
+        at += 4
+    }
+    // What follows the last change of the frame needs no step.
+    var count = forward.len()
+    while count > 0 && forward.at(count - 1) == coffArmStep(0xe3, 1) { count -= 1 }
+    var steps = newWordTable()
+    while count > 0 {
+        count -= 1
+        discard steps.add(forward.at(count))
+    }
+    steps
+}
+
+/// The pieces of a function as they are being described.
+struct coffArmWalk {
+    form u64
+    // The steps of the opening, and the bytes that the function takes behind its saved pair.
+    opening wordTable
+    size u64
+    start u64
+    // Frames that a panic added.
+    nested u64 = 0
+    // The first piece starts with the opening of the function.
+    opened bool = false
+    // Where the current piece leaves the frame.
+    exits wordTable = newWordTable()
+}
+
+fn coffArmPut(&bytes nativeBuffer, step u64) void {
+    // The first byte of a step holds the highest bits.
+    var width = step >> 32
+    while width > 0 {
+        width -= 1
+        nativeWord(&bytes, (step >> (width * 8)) & 255, 1)
+    }
+}
+
+/// Describe the code from the last change of the frame up to here.
+fn coffArmClose(&object coffObject, &walk coffArmWalk, end u64) void {
+    const start = walk.start
+    walk.start = end
+    const exits = replace walk.exits with newWordTable()
+    if end <= start return
+    if walk.form == 0 && walk.nested == 0 return
+    // A description reaches one megabyte. The next ones start inside of the function.
+    var at = start
+    var listed = exits
+    while at < end {
+        var stop = end
+        if end - at > 0xffffc {
+            stop = at + 0xffffc
+            var i u64 = 0
+            while i < listed.len() {
+                const exit = listed.at(i)
+                if exit < stop && exit + 12 > stop { stop = exit }
+                i += 1
+            }
+        }
+        coffArmPiece(&object, &walk, &listed, at, stop)
+        walk.opened = true
+        at = stop
+    }
+}
+
+fn coffArmPiece(
+    &object coffObject,
+    &walk coffArmWalk,
+    &exits wordTable,
+    start u64,
+    end u64
+) void {
+    var steps = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    // A piece without an opening says so in front.
+    if walk.opened { nativeWord(&steps, 0xe5, 1) }
+    var i u64 = 0
+    if walk.nested != 0 && walk.form != 0 {
+        coffArmPut(&steps, coffArmMove(walk.nested * 48))
+    }
+    var closing u64 = 0
+    while i < walk.opening.len() {
+        const step = walk.opening.at(i)
+        // The steps of an end: mov sp, x29; ldp x29, x30, [sp], 16.
+        if step == coffArmStep(0xe1, 1) { closing = steps.len() }
+        coffArmPut(&steps, step)
+        i += 1
+    }
+    nativeWord(&steps, 0xe4, 1)
+    var scopes = newWordTable()
+    i = 0
+    while i < exits.len() {
+        const exit = exits.at(i)
+        if exit >= start && exit < end { discard scopes.add(exit - start) }
+        i += 1
+    }
+    if walk.form == 2 && scopes.len() != 0 {
+        // The frame of a waiting task ends with add sp, sp, size.
+        closing = steps.len()
+        if walk.size != 0 { coffArmPut(&steps, coffArmMove(walk.size)) }
+        coffArmPut(&steps, coffArmStep(0x81, 1))
+        nativeWord(&steps, 0xe4, 1)
+    }
+    while steps.len() % 4 != 0 { nativeWord(&steps, 0xe3, 1) }
+    const words = steps.len() / 4
+    const texts = coffSectionFor(&object, ".xdata", coffConstantFlags(), 4)
+    var section = coffTake(&object, texts)
+    const place = section.buffer.len()
+    const length = (end - start) / 4
+    if words > 255 || scopes.len() > 0xffff || closing > 1023 { object.failed = true }
+    if words < 32 && scopes.len() < 32 {
+        nativeWord(&section.buffer, length | (scopes.len() << 22) | (words << 27), 4)
+    } else {
+        nativeWord(&section.buffer, length, 4)
+        nativeWord(&section.buffer, scopes.len() | ((words & 255) << 16), 4)
+    }
+    i = 0
+    while i < scopes.len() {
+        nativeWord(&section.buffer, (scopes.at(i) / 4) | (closing << 22), 4)
+        i += 1
+    }
+    nativeAppend(&section.buffer, $steps)
+    coffAppend(&object, texts, $section)
+    const table = coffSectionFor(&object, ".pdata", coffConstantFlags(), 4)
+    var list = coffTake(&object, table)
+    const entry = list.buffer.len()
+    nativeWord(&list.buffer, start, 4)
+    nativeWord(&list.buffer, place, 4)
+    coffLink(&list, entry, .Section(1), coffImageDistance())
+    coffLink(&list, entry + 4, .Section(texts), coffImageDistance())
+    coffAppend(&object, table, $list)
+}
+
+/// The opening that a panic writes in a function without a frame.
+fn coffArmPlainSteps() wordTable {
+    var steps = newWordTable()
+    discard steps.add(coffArmMove(48))
+    discard steps.add(coffArmStep(0xe1, 1))
+    discard steps.add(coffArmStep(0x81, 1))
+    steps
+}
+
+/// Write the tables for all code of the object.
+fn coffArmUnwind(&machine nativeMachine, &object coffObject) bool {
+    var move u64 = 0
+    var part u64 = 0
+    while part < machine.sites.notes.parts.len() {
+        const start = machine.sites.notes.parts.at(part)
+        const end = machine.sites.notes.parts.at(part + 1)
+        const opening = machine.sites.notes.parts.at(part + 2)
+        const form = machine.sites.notes.parts.at(part + 3)
+        const kept = machine.sites.notes.parts.at(part + 5)
+        const outgoing = machine.sites.notes.parts.at(part + 6)
+        part += 8
+        var sizes = newWordTable()
+        discard sizes.add(kept)
+        discard sizes.add(outgoing)
+        const steps = if form == 0 { coffArmPlainSteps() } else {
+            coffArmRead(&machine, start, opening, &sizes)
+        }
+        var walk = coffArmWalk { form = form opening = steps size = kept + outgoing start = start }
+        while move < machine.sites.notes.moves.len() {
+            const place = machine.sites.notes.moves.at(move)
+            const change = machine.sites.notes.moves.at(move + 1)
+            // The end of a part is the start of the next one.
+            if place > end || place == end && change != nativeReopened() break
+            move += 2
+            if place < start continue
+            if change == nativeClosed() {
+                discard walk.exits.add(place)
+                continue
+            }
+            if change >> 8 == 0xffff00 {
+                const plain = form == 0 && walk.nested == 0
+                // stp x29, x30, [sp, -16]!; mov x29, sp; sub sp, sp, 48
+                coffArmClose(&object, &walk, if plain { place - 12 } else { place })
+                walk.nested += 1
+                if plain { walk.opened = false }
+                continue
+            }
+            if change == nativeReopened() && walk.nested != 0 {
+                coffArmClose(&object, &walk, place)
+                walk.nested = 0
+            }
+        }
+        coffArmClose(&object, &walk, end)
+    }
+    !object.failed
+}

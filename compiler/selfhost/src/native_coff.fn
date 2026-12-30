@@ -1,0 +1,654 @@
+package foundation.compiler
+
+import std.bytes
+import std.text
+
+/// One section of a COFF object, with a link for every place that needs an address: the offset,
+/// the symbol and the kind of the relocation.
+struct coffSection {
+    name String
+    flags u64
+    buffer nativeBuffer
+    links wordTable = newWordTable()
+}
+
+struct coffObject {
+    sections own arena<coffSection> = newArena<coffSection>()
+    // Names of more than eight bytes.
+    strings nativeBuffer
+    // One more than the record of every name that the code uses, or zero for one that this
+    // object defines under the same name.
+    names wordTable = newWordTable()
+    functions own arena<String> = newArena<String>()
+    // The entries for function values, by their names.
+    gates own arena<String> = newArena<String>()
+    // Places that ARM64 code names from: a section and an offset in it.
+    marks wordTable = newWordTable()
+    failed bool = false
+}
+
+/// What an address stands for: a section, a name that the code uses, an exported function, the
+/// entry of the program, a function that only this object knows or a place in a section. The
+/// number of its record is known once all sections are.
+enum coffSymbol {
+    Section(u64)
+    Name(u64)
+    Export(u64)
+    Entry
+    Function(u64)
+    Mark(u64)
+}
+
+fn coffSymbolWord(symbol coffSymbol) u64 {
+    match symbol {
+        Section(index): index * 8
+        Name(index): index * 8 + 1
+        Export(index): index * 8 + 2
+        Entry: 3
+        Function(index): index * 8 + 4
+        Mark(index): index * 8 + 5
+    }
+}
+
+/// Kinds of relocations, with the numbers for x86-64.
+fn coffAddress() u64 { 1 }
+
+fn coffImageDistance() u64 { 3 }
+
+fn coffCodeDistance() u64 { 4 }
+
+fn coffSectionNumber() u64 { 10 }
+
+fn coffSectionDistance() u64 { 11 }
+
+/// Kinds that only ARM64 has, with 256 in front: a call, the page of an address, the rest of it in
+/// an addition or a load, and the two halves of a distance in the section of a thread.
+fn coffArmCall() u64 { 0x103 }
+
+fn coffArmPage() u64 { 0x104 }
+
+fn coffArmInside(load bool) u64 { if load { 0x107 } else { 0x106 } }
+
+fn coffArmLow() u64 { 0x109 }
+
+fn coffArmHigh() u64 { 0x10a }
+
+fn coffKind(arm bool, kind u64) u64 {
+    if !arm return kind
+    if kind == coffAddress() return 14
+    if kind == coffImageDistance() return 2
+    if kind == coffSectionNumber() return 13
+    if kind == coffSectionDistance() return 8
+    kind & 255
+}
+
+fn coffCodeFlags() u64 { 0x60000020 }
+
+fn coffDataFlags() u64 { 0xc0000040 }
+
+fn coffConstantFlags() u64 { 0x40000040 }
+
+/// Bytes that a linker drops after it has read them, which debuggers want.
+fn coffDebugFlags() u64 { 0x42000040 }
+
+/// The number of a section, which is added when it is new. The largest alignment holds.
+fn coffSectionFor(&object coffObject, name String, flags u64, alignment u64) u64 {
+    var steps u64 = 1
+    while steps < 14 && (alignment >> steps) != 0 { steps += 1 }
+    var i u64 = 0
+    while i < object.sections.len() {
+        const found = object.sections.take(i) else { panic("missing section") }
+        var section = found
+        const same = section.name == name
+        if same && ((section.flags >> 20) & 15) < steps {
+            section.flags = flags | (steps << 20)
+        }
+        object.sections.restore(i, $section)
+        i += 1
+        if same return i
+    }
+    object.sections.add(coffSection {
+        name = text.Copy(name)
+        flags = flags | (steps << 20)
+        buffer = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    }) + 1
+}
+
+fn coffLink(&section coffSection, offset u64, symbol coffSymbol, kind u64) void {
+    discard section.links.add(offset)
+    discard section.links.add(coffSymbolWord(symbol))
+    discard section.links.add(kind)
+}
+
+fn coffAppend(&object coffObject, number u64, $section coffSection) void {
+    if section.buffer.failed { object.failed = true }
+    object.sections.restore(number - 1, $section)
+}
+
+fn coffTake(&object coffObject, number u64) coffSection {
+    const found = object.sections.take(number - 1) else { panic("missing section") }
+    found
+}
+
+/// Where a name of the program leads.
+fn coffNamed(&machine nativeMachine, name String) Option<coffSymbol> {
+    if name == "" return .Some(.Section(1))
+    if !machine.library && name == "main" return .Some(.Entry)
+    var i u64 = 0
+    while i < machine.exports.len() {
+        const item = machine.exports.take(i) else { return .None }
+        const same = name == item.name
+        machine.exports.restore(i, $item)
+        if same return .Some(.Export(i))
+        i += 1
+    }
+    const index = findSemanticTableSymbol(&machine.sites.calls.names, name) else { return .None }
+    .Some(.Name(index))
+}
+
+/// Whether a use of a symbol reads the address of data that another file defines, which can be
+/// a library that the system loads later.
+fn coffDistant(&machine nativeMachine, index u64) bool {
+    if index >= machine.globalIds.len() return false
+    const id = cU64At(&machine.globalIds, index)
+    if id == 0 return false
+    const item = machine.globals.take(id - 1) else { return false }
+    const distant = item.section == "" && !item.tls
+    machine.globals.restore(id - 1, $item)
+    distant
+}
+
+/// Turn a load of an address into a computation of it where the symbol lies in the same image,
+/// and write the distances that a relocation adds to.
+fn coffSettleCode(&machine nativeMachine) void {
+    var i u64 = 0
+    while i < machine.sites.calls.uses.len() {
+        const site = machine.sites.calls.uses.take(i) else { return }
+        machine.sites.calls.uses.restore(i, site)
+        i += 1
+        if !site.got || nativeGlobalTLS(&machine, site.index) || coffDistant(&machine, site.index) ||
+            nativeSymbolName(&machine.sites.calls.names, site.index) == nativeThreadIndex() continue
+        if machine.arm {
+            // An addition to the page takes the place of the load.
+            machine.stream.data.setLow(site.offset + 6, 0)
+            machine.stream.data.setLow(site.offset + 7, 0x91)
+            continue
+        }
+        machine.stream.data.setLow(site.offset - 2, 0x8d)
+    }
+    if machine.arm return
+    i = 0
+    while i < machine.sites.tables.len() {
+        const site = machine.sites.tables.take(i) else { return }
+        machine.sites.tables.restore(i, site)
+        x64PatchWord(&machine, site.offset, site.place)
+        i += 1
+    }
+}
+
+/// Link the uses of names in the code.
+fn coffLinkCode(&machine nativeMachine, &object coffObject, &code coffSection) void {
+    // The place of the address of every name that needs one.
+    var known = newWordTable()
+    var i u64 = 0
+    while i < machine.sites.calls.uses.len() {
+        const site = machine.sites.calls.uses.take(i) else { return }
+        machine.sites.calls.uses.restore(i, site)
+        i += 1
+        const name = nativeSymbolName(&machine.sites.calls.names, site.index)
+        const named = coffNamed(&machine, name) else {
+            object.failed = true
+            return
+        }
+        if machine.arm && !coffDistant(&machine, site.index) {
+            coffArmLink(&code, site, named, nativeGlobalTLS(&machine, site.index),
+                name == nativeThreadIndex())
+            continue
+        }
+        if nativeGlobalTLS(&machine, site.index) {
+            coffLink(&code, site.offset, named, coffSectionDistance())
+            continue
+        }
+        if !site.got || !coffDistant(&machine, site.index) {
+            coffLink(&code, site.offset, named, coffCodeDistance())
+            continue
+        }
+        const constants = coffSectionFor(&object, ".rdata", coffConstantFlags(), 8)
+        var section = coffTake(&object, constants)
+        while known.len() <= site.index { discard known.add(0) }
+        var place = known.at(site.index)
+        if place == 0 {
+            while section.buffer.len() % 8 != 0 { nativeWord(&section.buffer, 0, 1) }
+            place = section.buffer.len() + 1
+            known.set(site.index, place)
+            coffLink(&section, place - 1, named, coffAddress())
+            nativeWord(&section.buffer, 0, 8)
+        }
+        coffAppend(&object, constants, $section)
+        if machine.arm {
+            coffArmReach(&object, &code, site.offset, constants, place - 1, true)
+            continue
+        }
+        coffPatch(&code.buffer, site.offset, place - 1, 4)
+        coffLink(&code, site.offset, .Section(constants), coffCodeDistance())
+    }
+}
+
+/// Link a call, the two instructions of an address or those of a distance from the thread.
+fn coffArmLink(
+    &code coffSection,
+    site nativeReference,
+    named coffSymbol,
+    thread bool,
+    load bool
+) void {
+    if !site.got {
+        coffLink(&code, site.offset, named, coffArmCall())
+        return
+    }
+    coffLink(&code, site.offset, named, if thread { coffArmHigh() } else { coffArmPage() })
+    coffLink(&code, site.offset + 4, named,
+        if thread { coffArmLow() } else { coffArmInside(load) })
+}
+
+/// Let the two instructions of an address lead to a place of a section. They hold a distance of
+/// less than a megabyte from what they name, so that further places need a name of their own.
+fn coffArmReach(
+    &object coffObject,
+    &code coffSection,
+    at u64,
+    section u64,
+    place u64,
+    load bool
+) void {
+    const reach u64 = 0x100000
+    var symbol = coffSymbol.Section(section)
+    const inside = place % reach
+    if place >= reach {
+        var i u64 = 0
+        while i < object.marks.len() {
+            if object.marks.at(i) == section && object.marks.at(i + 1) == place - inside break
+            i += 2
+        }
+        if i == object.marks.len() {
+            discard object.marks.add(section)
+            discard object.marks.add(place - inside)
+        }
+        symbol = .Mark(i / 2)
+    }
+    coffPatch(&code.buffer, at,
+        0x90000010 | ((inside & 3) << 29) | (((inside >> 2) & 0x7ffff) << 5), 4)
+    const rest = if load { inside % 4096 / 8 } else { inside % 4096 }
+    // The base X16 puts a two into the bits below the literal.
+    code.buffer.data.setLow(at + 5, 2 | ((rest & 63) << 2))
+    code.buffer.data.setLow(at + 6, (if load { 0x40 } else { 0 }) | (rest >> 6))
+    coffLink(&code, at, symbol, coffArmPage())
+    coffLink(&code, at + 4, symbol, coffArmInside(load))
+}
+
+fn coffPatch(&buffer nativeBuffer, at u64, value u64, width u64) void {
+    var word = value
+    var i u64 = 0
+    while i < width {
+        buffer.data.setLow(at + i, word % 256)
+        word = word / 256
+        i += 1
+    }
+}
+
+/// Put a value of the program into the section of its kind, and keep its place there.
+fn coffPlaceData(&machine nativeMachine, &object coffObject) bool {
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const selected = machine.globals.take(i) else { return false }
+        var item = selected
+        if item.section != "" {
+            const name = coffDataSection(&item)
+            const flags = if (item.flags & 1) != 0 && name != ".rdata" { coffDataFlags() } else {
+                coffConstantFlags()
+            }
+            const alignment u64 = if item.alignment == 0 { 1 } else { item.alignment }
+            const number = coffSectionFor(&object, name, flags, alignment)
+            var section = coffTake(&object, number)
+            const padding = firAlignUp(section.buffer.len(), alignment) - section.buffer.len()
+            nativeWord(&section.buffer, 0, padding)
+            item.sectionIndex = number
+            item.offset = section.buffer.len()
+            const image = replace item.image with .None else { return false }
+            section.buffer.append(image)
+            coffAppend(&object, number, $section)
+        }
+        machine.globals.restore(i, $item)
+        i += 1
+    }
+    !object.failed
+}
+
+fn coffDataSection(&item nativeGlobal) String {
+    if item.tls return ".tls$"
+    if item.section == ".rodata" || item.section == ".data.rel.ro" return ".rdata"
+    text.Copy(item.section)
+}
+
+/// Link the addresses inside the values. All of them have a place now.
+fn coffLinkData(&machine nativeMachine, &object coffObject) bool {
+    var i u64 = 0
+    while i < machine.globals.len() {
+        const selected = machine.globals.take(i) else { return false }
+        var item = selected
+        if item.section != "" && item.pointers.len() != 0 {
+            var section = coffTake(&object, item.sectionIndex)
+            var k u64 = 0
+            while k < item.pointers.len() {
+                const link = item.pointers.take(k) else { return false }
+                k += 1
+                const symbol = coffNamed(&machine, link.symbol) else { return false }
+                coffPatch(&section.buffer, item.offset + link.offset, link.addend, 8)
+                coffLink(&section, item.offset + link.offset, symbol, coffAddress())
+            }
+            coffAppend(&object, item.sectionIndex, $section)
+        }
+        machine.globals.restore(i, $item)
+        i += 1
+    }
+    true
+}
+
+/// Link the addresses of tables, which follow the values of the program.
+fn coffLinkTables(&machine nativeMachine, &object coffObject, &code coffSection) bool {
+    if machine.sites.tables.len() == 0 return true
+    const last = machine.globals.len() - 1
+    const tables = machine.globals.take(last) else { return false }
+    const number = tables.sectionIndex
+    const start = tables.offset
+    machine.globals.restore(last, $tables)
+    var i u64 = 0
+    while i < machine.sites.tables.len() {
+        const site = machine.sites.tables.take(i) else { return false }
+        machine.sites.tables.restore(i, site)
+        i += 1
+        if machine.arm {
+            coffArmReach(&object, &code, site.offset, number, start + site.place, false)
+            continue
+        }
+        if start != 0 { coffPatch(&code.buffer, site.offset, start + site.place, 4) }
+        coffLink(&code, site.offset, .Section(number), coffCodeDistance())
+    }
+    true
+}
+
+/// A name of a section or a symbol: up to eight bytes, or its place among the longer ones.
+fn coffName(&object coffObject, &output nativeBuffer, name String, section bool) void {
+    const size = text.ByteLen(name)
+    if size <= 8 {
+        output.append(bytes.FromText(name))
+        nativeWord(&output, 0, 8 - size)
+        return
+    }
+    const place = object.strings.len() + 4
+    nativeTerminatedText(&object.strings, name)
+    if section {
+        // A slash and up to seven digits. The names of sections come first.
+        var digits = newWordTable()
+        var rest = place
+        while rest != 0 {
+            discard digits.add(48 + rest % 10)
+            rest = rest / 10
+        }
+        if digits.len() > 7 { object.failed = true }
+        nativeWord(&output, 47, 1)
+        var i = digits.len()
+        while i > 0 {
+            i -= 1
+            nativeWord(&output, digits.at(i), 1)
+        }
+        nativeWord(&output, 0, 7 - digits.len())
+        return
+    }
+    nativeWord(&output, 0, 4)
+    nativeWord(&output, place, 4)
+}
+
+fn coffRecord(
+    &object coffObject,
+    &output nativeBuffer,
+    name String,
+    value u64,
+    section u64,
+    code bool,
+    hidden bool
+) void {
+    coffName(&object, &output, name, false)
+    nativeWord(&output, value, 4)
+    nativeWord(&output, section, 2)
+    nativeWord(&output, if code { 32 } else { 0 }, 2)
+    nativeWord(&output, if hidden { 3 } else { 2 }, 1)
+    nativeWord(&output, 0, 1)
+}
+
+/// Write the table of symbols: two records for every section, the entry of the program, the names
+/// that the code uses, the exported functions and those that debuggers find by their name.
+fn coffSymbols(&machine nativeMachine, &object coffObject, &output nativeBuffer) bool {
+    var i u64 = 0
+    while i < object.sections.len() {
+        const section = object.sections.take(i) else { return false }
+        coffName(&object, &output, section.name, false)
+        nativeWord(&output, 0, 4)
+        nativeWord(&output, i + 1, 2)
+        nativeWord(&output, 0, 2)
+        nativeWord(&output, 0x0103, 2)
+        const links = section.links.len() / 3
+        nativeWord(&output, section.buffer.len(), 4)
+        nativeWord(&output, if links > 0xffff { 0xffff } else { links }, 2)
+        nativeWord(&output, 0, 12)
+        object.sections.restore(i, $section)
+        i += 1
+    }
+    var next = object.sections.len() * 2
+    if !machine.library {
+        coffRecord(&object, &output, "main", 0, 1, true, false)
+        next += 1
+    }
+    i = 0
+    while i < machine.sites.calls.names.len() {
+        const name = nativeSymbolName(&machine.sites.calls.names, i)
+        const symbol = coffNamed(&machine, name) else { return false }
+        const defined = match symbol { Name(index): { discard index false } _: true }
+        discard object.names.add(if defined { 0 } else { next + 1 })
+        if !defined {
+            if !coffKnownName(&machine, &object, &output, name, i) return false
+            next += 1
+        }
+        i += 1
+    }
+    discard object.names.add(next)
+    i = 0
+    while i < machine.exports.len() {
+        const symbol = machine.exports.take(i) else { return false }
+        coffRecord(&object, &output, symbol.name, symbol.offset, 1, true, false)
+        machine.exports.restore(i, $symbol)
+        i += 1
+    }
+    i = 0
+    while i < object.functions.len() {
+        const name = cStringAt(&object.functions, i)
+        const start = machine.sites.notes.units.at(i * 9 + 1)
+        coffRecord(&object, &output, name, start, 1, true, true)
+        i += 1
+    }
+    i = 0
+    while i < object.marks.len() {
+        const section = object.marks.at(i)
+        const place = object.marks.at(i + 1)
+        coffRecord(&object, &output, "$place", place, section, false, true)
+        i += 2
+    }
+    // No link names these, so they come last.
+    i = 0
+    while i < object.gates.len() {
+        const name = cStringAt(&object.gates, i)
+        coffRecord(&object, &output, name, machine.sites.notes.gates.at(i * 3 + 1), 1, true, true)
+        i += 1
+    }
+    !output.failed
+}
+
+fn coffKnownName(
+    &machine nativeMachine,
+    &object coffObject,
+    &output nativeBuffer,
+    name String,
+    index u64
+) bool {
+    if index < machine.globalIds.len() {
+        const id = cU64At(&machine.globalIds, index)
+        if id != 0 {
+            const item = machine.globals.take(id - 1) else { return false }
+            const place u64 = if item.section == "" { 0 } else { item.offset }
+            const number u64 = if item.section == "" { 0 } else { item.sectionIndex }
+            machine.globals.restore(id - 1, $item)
+            coffRecord(&object, &output, name, place, number, false, false)
+            return true
+        }
+    }
+    coffRecord(&object, &output, name, 0, 0, name != nativeThreadIndex(), false)
+    true
+}
+
+/// The number of the record that a link names.
+fn coffRecordOf(&machine nativeMachine, &object coffObject, word u64) u64 {
+    const index = word / 8
+    const kind = word % 8
+    if kind == 0 return (index - 1) * 2
+    if kind == 3 return object.sections.len() * 2
+    if kind == 1 return object.names.at(index) - 1
+    const exports = object.names.at(object.names.len() - 1)
+    const functions = exports + machine.exports.len()
+    if kind == 5 return functions + object.functions.len() + index
+    if kind == 4 { functions + index } else { exports + index }
+}
+
+/// Write the object: its header, the headers of the sections, their bytes and links, the symbols
+/// and the longer names.
+fn coffWrite(&machine nativeMachine, &object coffObject) Option<own bytes.Bytes> {
+    const count = object.sections.len()
+    var headers = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    var place u64 = 20 + count * 40
+    var i u64 = 0
+    while i < count {
+        const found = object.sections.take(i) else { return .None }
+        var section = found
+        const links = section.links.len() / 3
+        const start = place
+        place += section.buffer.len()
+        const many = links >= 0xffff
+        const listed = if many { links + 1 } else { links }
+        coffName(&object, &headers, section.name, true)
+        nativeWord(&headers, 0, 8)
+        nativeWord(&headers, section.buffer.len(), 4)
+        nativeWord(&headers, start, 4)
+        nativeWord(&headers, if links == 0 { 0 } else { place }, 4)
+        nativeWord(&headers, 0, 4)
+        nativeWord(&headers, if many { 0xffff } else { links }, 2)
+        nativeWord(&headers, 0, 2)
+        nativeWord(&headers, section.flags | (if many { 0x01000000 } else { 0 }), 4)
+        place += listed * 10
+        object.sections.restore(i, $section)
+        i += 1
+    }
+    var symbols = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    if !coffSymbols(&machine, &object, &symbols) return .None
+    var output = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    nativeWord(&output, if machine.arm { 0xaa64 } else { 0x8664 }, 2)
+    nativeWord(&output, count, 2)
+    nativeWord(&output, 0, 4)
+    nativeWord(&output, place, 4)
+    nativeWord(&output, symbols.len() / 18, 4)
+    nativeWord(&output, 0, 4)
+    nativeAppend(&output, $headers)
+    i = 0
+    while i < count {
+        const found = object.sections.take(i) else { return .None }
+        const coffSection { name as name flags as flags buffer as buffer links as listed } = found
+        var links = listed
+        discard name
+        discard flags
+        nativeAppend(&output, $buffer)
+        if links.len() / 3 >= 0xffff {
+            nativeWord(&output, links.len() / 3 + 1, 4)
+            nativeWord(&output, 0, 6)
+        }
+        var k u64 = 0
+        while k < links.len() {
+            nativeWord(&output, links.at(k), 4)
+            nativeWord(&output, coffRecordOf(&machine, &object, links.at(k + 1)), 4)
+            nativeWord(&output, coffKind(machine.arm, links.at(k + 2)), 2)
+            k += 3
+        }
+        i += 1
+    }
+    if output.len() != place return .None
+    nativeAppend(&output, $symbols)
+    nativeWord(&output, object.strings.len() + 4, 4)
+    const strings = replace object.strings with nativeBuffer { data = newByteTable() limit = 0 }
+    nativeAppend(&output, $strings)
+    if output.failed || object.failed return .None
+    const result = output.data.bytes() else { return .None }
+    .Some(result)
+}
+
+/// Add the sections that debuggers read.
+fn coffAddNotes(&object coffObject, $notes coffNotes) void {
+    var made = notes
+    object.functions = replace made.names with newArena<String>()
+    object.gates = replace made.gates with newArena<String>()
+    discard coffSectionFor(&object, ".debug$S", coffDebugFlags(), 4)
+    const first = object.sections.len()
+    discard coffTake(&object, first)
+    coffAppend(&object, first, coffSection {
+        name = ".debug$S"
+        flags = coffDebugFlags() | (3 << 20)
+        buffer = replace made.symbols with nativeDebugBuffer()
+        links = replace made.links with newWordTable()
+    })
+    discard coffSectionFor(&object, ".debug$T", coffDebugFlags(), 4)
+    discard coffTake(&object, first + 1)
+    coffAppend(&object, first + 1, coffSection {
+        name = ".debug$T"
+        flags = coffDebugFlags() | (3 << 20)
+        buffer = replace made.types with nativeDebugBuffer()
+    })
+}
+
+/// Write the code and the data of a program as an object for Windows.
+fn nativeCoffObject(
+    code bytes.Bytes,
+    &machine nativeMachine,
+    $notes coffNotes
+) Option<own bytes.Bytes> {
+    var object = coffObject {
+        strings = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    }
+    // ARM64 code finds the places of its own section by their page.
+    const alignment u64 = if machine.arm { 4096 } else { 64 }
+    const first = coffSectionFor(&object, ".text", coffCodeFlags(), alignment)
+    var section = coffTake(&object, first)
+    section.buffer.append(code)
+    coffAppend(&object, first, coffSection {
+        name = ""
+        flags = 0
+        buffer = nativeBuffer { data = newByteTable() limit = 0 }
+    })
+    if !coffPlaceData(&machine, &object) return .None
+    coffLinkCode(&machine, &object, &section)
+    if !coffLinkTables(&machine, &object, &section) || !coffLinkData(&machine, &object) return .None
+    discard coffTake(&object, first)
+    coffAppend(&object, first, $section)
+    if object.failed return .None
+    const known = if machine.arm { coffArmUnwind(&machine, &object) } else {
+        coffUnwind(&machine, &object)
+    }
+    if !known return .None
+    coffAddNotes(&object, $notes)
+    coffWrite(&machine, &object)
+}

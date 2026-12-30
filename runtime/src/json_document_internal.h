@@ -258,6 +258,51 @@ static void fdn_json_doc_read_number_prefix(struct fdn_json_doc_scan *document) 
         ++document->position;
     }
 }
+#elif defined(FDN_NEON)
+/* Whether the next eight bytes may be numbers of a longer list. None of the bytes that numbers and
+   commas are made of has the bit of 0x40, or the bit of 0x02 without that of 0x10. A bracket, a
+   quote, a letter and a point do. */
+static FDN_ALWAYS_INLINE bool fdn_json_doc_at_numbers(const struct fdn_json_doc_scan *document) {
+    if (document->length - document->position < 16) return false;
+    uint64_t word;
+    memcpy(&word, document->input + document->position, sizeof(word));
+    return ((word & UINT64_C(0x4040404040404040)) |
+            (word & ~(word >> 3U) & UINT64_C(0x0202020202020202))) == 0;
+}
+
+/* Read integers as long as each has a comma right behind it. The rest is left to the caller. */
+__attribute__((noinline))
+static void fdn_json_doc_read_number_prefix(struct fdn_json_doc_scan *document) {
+    const uint32_t tag = (uint32_t)fdn_json_doc_tag_number << fdn_json_doc_value_bits;
+    const char *input = document->input;
+    size_t position = document->position;
+    uint8x16_t before = vdupq_n_u8(0xff);
+    while (document->length - position >= 16) {
+        const uint8x16_t bytes = vld1q_u8((const uint8_t *)input + position);
+        const uint8x16_t digits = vcleq_u8(vsubq_u8(bytes, vdupq_n_u8('0')), vdupq_n_u8(9));
+        const uint8x16_t commas = vceqq_u8(bytes, vdupq_n_u8(','));
+        const uint8x16_t signs = vandq_u8(vceqq_u8(bytes, vdupq_n_u8('-')),
+                                          vextq_u8(before, commas, 15));
+        const uint64_t invalid = ~fdn_neon_mask(vorrq_u8(vorrq_u8(digits, commas), signs));
+        /* One bit for each comma in front of the first byte that does not belong here. */
+        uint64_t separators = fdn_neon_mask(commas) & UINT64_C(0x8888888888888888) &
+                              ~invalid & (invalid - 1U);
+        if (separators != 0 && !fdn_json_doc_reserve(document, document->used + 16)) return;
+        while (separators != 0) {
+            const size_t start = document->position;
+            const size_t end = position + (unsigned)__builtin_ctzll(separators) / 4U;
+            const size_t first = start + (input[start] == '-');
+            if (first >= end || (end - first > 1 && input[first] == '0')) return;
+            document->tokens[document->used++] =
+                (struct fdn_json_doc_token){(uint32_t)start, (uint32_t)(end - start), tag};
+            document->position = end + 1;
+            separators &= separators - 1U;
+        }
+        if (invalid != 0) return;
+        before = commas;
+        position += 16;
+    }
+}
 #endif
 
 static bool fdn_json_doc_read_value(struct fdn_json_doc_scan *document) {
@@ -282,6 +327,10 @@ static bool fdn_json_doc_read_value(struct fdn_json_doc_scan *document) {
                 }
 #if !defined(FOUNDATION_FREESTANDING) && defined(__SSE2__) && (defined(__GNUC__) || defined(__clang__))
                 else {
+                    fdn_json_doc_read_number_prefix(document);
+                }
+#elif defined(FDN_NEON)
+                else if (fdn_json_doc_at_numbers(document)) {
                     fdn_json_doc_read_number_prefix(document);
                 }
 #endif

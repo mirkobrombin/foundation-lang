@@ -33,6 +33,7 @@ struct irAllocation {
     // stands for no register.
     rows u64 = 17
     arm bool = false
+    windows bool = false
 }
 
 /// Bit tables with a row per block. Only registers that some block reads before
@@ -746,18 +747,33 @@ fn irCandidates(arm bool) u64 { if arm { 25 } else { 12 } }
 /// The emitter keeps RAX and RCX free as scratch registers. RCX can still take
 /// over values where the emitter does not need it. On ARM64 it keeps X15 to X17,
 /// and X18 belongs to the platform.
-fn irCandidate(arm bool, rank u64) u64 {
+fn irCandidate(arm bool, windows bool, rank u64) u64 {
     if arm {
         if rank < 7 return 8 + rank
         return if rank < 15 { rank - 7 } else { rank + 4 }
+    }
+    if windows {
+        // One digit for each: RDX, R8 to R11, then RBX, RSI, RDI, R14, R15, R12 and R13.
+        return (0xdcfe763ba982 >> (rank * 4)) & 15
     }
     const registers [12]u64 = [6, 7, 2, 8, 9, 10, 11, 3, 14, 15, 12, 13]
     registers[usize.From(rank)]
 }
 
-fn irPreserved(arm bool, physical u64) bool {
+fn irPreserved(arm bool, windows bool, physical u64) bool {
     if arm return physical >= 19 && physical < 29 || physical >= 41 && physical < 49
+    // Windows adds RSI, RDI and the lower half of XMM6 and all behind it.
+    if windows && (physical == 6 || physical == 7 || physical >= 23 && physical < 33) return true
     physical == 3 || physical >= 12 && physical < 16
+}
+
+/// Whether a value stays in a register that a call preserves. On Windows only the lower half of a
+/// vector register does.
+fn irOutlives(&unit irUnit, register u64, physical u64) bool {
+    if physical > 16 && unit.windows && !unit.arm && (unit.isWide(register) || unit.isVector(register)) {
+        return false
+    }
+    irPreserved(unit.arm, unit.windows, physical)
 }
 
 /// The row of the first vector register.
@@ -775,9 +791,14 @@ fn irVectorCandidate(arm bool, rank u64) u64 {
 fn irStackPlace() u64 { 65 }
 
 /// Where the C convention passes values: six general registers, or eight on
-/// ARM64, eight vector registers and then the stack.
+/// ARM64, eight vector registers and then the stack. On Windows each of the first
+/// four values has a general and a vector register that only it can take.
 struct irPassing {
     arm bool = false
+    // The convention of Windows for x86-64.
+    windows bool = false
+    // Whether general registers take the floats too, as variadic functions want on Windows for ARM64.
+    general bool = false
     // Whether the values are for C on macOS, which packs them on the stack.
     packs bool = false
     words u64 = 0
@@ -811,8 +832,19 @@ struct irPassing {
     /// The row of the physical register, or a place on the stack.
     fn next(&self, real bool, stacked bool) u64 { self.seat(real, stacked, 0) }
 
-    fn seat(&self, real bool, stacked bool, bytes u64) u64 {
+    fn seat(&self, float bool, stacked bool, bytes u64) u64 {
+        const real = float && !self.general
         if stacked return self.room(bytes)
+        if self.windows {
+            const position = self.words + self.reals
+            if position >= 4 return self.room(bytes)
+            if real {
+                self.reals += 1
+                return irVectorRow(false) + position
+            }
+            self.words += 1
+            return irWindowsArgument(position)
+        }
         if real && self.reals < 8 {
             self.reals += 1
             return irVectorRow(self.arm) + self.reals - 1
@@ -823,6 +855,36 @@ struct irPassing {
         }
         self.room(bytes)
     }
+
+    /// Whether that many more values find registers.
+    fn fits(&self, words u64, reals u64) bool {
+        if self.windows return self.words + self.reals + words + reals <= 4
+        self.words + words <= irWordRegisters(self.arm) && self.reals + reals <= 8
+    }
+}
+
+/// How functions of a machine pass values, and how C does.
+fn irPassingOf(&machine nativeMachine, foreign bool) irPassing {
+    irPassing {
+        arm = machine.arm
+        windows = machine.windows && !machine.arm
+        packs = machine.apple && foreign
+    }
+}
+
+fn irPassingFor(&unit irUnit, variadic bool) irPassing {
+    irPassing {
+        arm = unit.arm
+        windows = unit.windows && !unit.arm
+        general = unit.windows && unit.arm && variadic
+    }
+}
+
+/// The general register of one of the first four values on Windows: RCX, RDX, R8 and R9.
+fn irWindowsArgument(position u64) u64 {
+    if position == 0 return 1
+    if position == 1 return 2
+    position + 6
 }
 
 fn irWordRegisters(arm bool) u64 { if arm { 8 } else { 6 } }
@@ -925,7 +987,7 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
     }
     var operands = newWordTable()
     var i u64 = 0
-    var passing = irPassing { arm = unit.arm }
+    var passing = irPassingFor(&unit, false)
     while i < unit.parameters.len() {
         const value = unit.parameters.at(i)
         const register = value.register
@@ -984,7 +1046,7 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
             if match instruction.operation { Call: true _: false } {
                 const call = irReadCall(&unit, instruction.call)
                 k = 0
-                passing = irPassing { arm = unit.arm }
+                passing = irPassingFor(&unit, call.variadic)
                 while k < call.count {
                     const value = irReadArgument(&unit, call.first + k)
                     const named = unit.arm && call.foreign && call.indirect && k == 0
@@ -1164,6 +1226,7 @@ fn irAllocate(&unit irUnit) irAllocation {
         heads = zeroWords(unit.registers + 1)
         rows = irNowhere(unit.arm) * (if unit.reals.len() == 0 { 1 } else { 2 }) + 1
         arm = unit.arm
+        windows = unit.windows
     }
     var links = if unit.arm || unit.resident { newWordTable() } else { irFindLinks(&unit) }
     irBuildSegments(&unit, &plan)
@@ -1341,9 +1404,9 @@ fn irExchange(
     const fixed = irMoveCosts(&allocation, &demand, &occupied, register, &costs)
     var rank u64 = 0
     while rank < 12 {
-        const physical = irCandidate(false, rank)
+        const physical = irCandidate(false, allocation.windows, rank)
         rank += 1
-        const crossing u64 = if irPreserved(false, physical) { 0 } else { crossed }
+        const crossing u64 = if irPreserved(false, allocation.windows, physical) { 0 } else { crossed }
         if crossing >= bestCost continue
         if physical == 2 && irOverlaps(&allocation, &occupied, 16, register) continue
         if ((fixed >> physical) & 1) != 0 continue
@@ -1401,14 +1464,14 @@ fn irAssignHomes(
         var rank u64 = 0
         while rank < ranks {
             const physical = if real { irVectorCandidate(arm, rank) } else {
-                irCandidate(arm, rank)
+                irCandidate(arm, allocation.windows, rank)
             }
             rank += 1
-            const preserved = irPreserved(arm, physical)
             const used = (allocation.saved >> physical) & 1
-            const cost = if preserved {
-                if used == 0 { irWeightUnit() * 2 } else { 0 }
-            } else { crossed }
+            const saves = used == 0 && irPreserved(arm, allocation.windows, physical)
+            const saving u64 = if saves { irWeightUnit() * 2 } else { 0 }
+            const lost = crossed != 0 && !irOutlives(&unit, register, physical)
+            const cost = saving + (if lost { crossed } else { 0 })
             const bonus = bonuses.at(physical)
             const extra u64 = if shuns == 0 { 0 } else { copies.at(physical) }
             const total = offset + cost + extra - (if bonus > offset { 0 } else { bonus })
@@ -1421,10 +1484,12 @@ fn irAssignHomes(
         }
         if best != nowhere {
             allocation.homes.set(register, best + 1)
-            if irPreserved(arm, best) { allocation.saved = allocation.saved | (irBit() << best) }
+            if irPreserved(arm, allocation.windows, best) {
+                allocation.saved = allocation.saved | (irBit() << best)
+            }
             irReserveAll(&allocation, &occupied, register, best)
         }
-        if best == nowhere || (crossed != 0 && !irPreserved(arm, best)) {
+        if best == nowhere || (crossed != 0 && !irOutlives(&unit, register, best)) {
             const pack = unit.isPack(register)
             const wide = unit.isWide(register) || unit.isVector(register)
             // The last of several slots is the lowest.

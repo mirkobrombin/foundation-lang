@@ -1,0 +1,215 @@
+package foundation.compiler
+
+/// How Windows finds the caller of code: a function that has a frame, or changes a register that
+/// it keeps for its caller, says what its opening does. The text of a panic opens frames of its
+/// own, each of which starts where the one around it stands still.
+
+/// A piece of code in the table of functions, with the place of its description.
+struct coffPiece {
+    start u64 = 0
+    end u64 = 0
+    description u64 = 0
+}
+
+/// The steps of an opening, the last one first, in words of sixteen bits.
+struct coffSteps {
+    words wordTable = newWordTable()
+
+    fn step(&self, after u64, code u64, detail u64) void {
+        discard self.words.add(after | ((code | (detail << 4)) << 8))
+    }
+
+    fn long(&self, value u64) void {
+        discard self.words.add(value & 0xffff)
+        discard self.words.add(value >> 16)
+    }
+
+    /// Say where a register of the caller lies above the stack pointer.
+    fn keep(&self, after u64, physical u64, offset u64) void {
+        const vector = physical > 16
+        const number = if vector { irVectorOf(physical) } else { physical }
+        const unit u64 = if vector { 16 } else { 8 }
+        if offset / unit <= 0xffff {
+            self.step(after, if vector { 8 } else { 4 }, number)
+            discard self.words.add(offset / unit)
+            return
+        }
+        self.step(after, if vector { 9 } else { 5 }, number)
+        self.long(offset)
+    }
+
+    /// Say how far the stack pointer moves.
+    fn move(&self, after u64, size u64) void {
+        if size == 0 return
+        if size <= 128 {
+            self.step(after, 2, size / 8 - 1)
+            return
+        }
+        if size / 8 <= 0xffff {
+            self.step(after, 1, 0)
+            discard self.words.add(size / 8)
+            return
+        }
+        self.step(after, 1, 1)
+        self.long(size)
+    }
+}
+
+/// Describe a piece of code and list it. A piece inside of another one names that one.
+fn coffDescribe(
+    &object coffObject,
+    start u64,
+    end u64,
+    opening u64,
+    register u64,
+    &steps coffSteps,
+    outer Option<coffPiece>
+) coffPiece {
+    const texts = coffSectionFor(&object, ".xdata", coffConstantFlags(), 4)
+    var section = coffTake(&object, texts)
+    const place = section.buffer.len()
+    if opening > 255 || steps.words.len() > 255 { object.failed = true }
+    var flags u64 = 1
+    match outer {
+        Some(piece): {
+            discard piece
+            flags = 0x21
+        }
+        None: {}
+    }
+    nativeWord(&section.buffer, flags, 1)
+    nativeWord(&section.buffer, opening & 255, 1)
+    nativeWord(&section.buffer, steps.words.len() & 255, 1)
+    nativeWord(&section.buffer, register, 1)
+    var i u64 = 0
+    while i < steps.words.len() {
+        nativeWord(&section.buffer, steps.words.at(i), 2)
+        i += 1
+    }
+    if i % 2 != 0 { nativeWord(&section.buffer, 0, 2) }
+    match outer {
+        Some(piece): coffListed(&section, piece, texts)
+        None: {}
+    }
+    coffAppend(&object, texts, $section)
+    const piece = coffPiece { start = start end = end description = place }
+    const table = coffSectionFor(&object, ".pdata", coffConstantFlags(), 4)
+    var list = coffTake(&object, table)
+    coffListed(&list, piece, texts)
+    coffAppend(&object, table, $list)
+    piece
+}
+
+fn coffListed(&section coffSection, piece coffPiece, texts u64) void {
+    const at = section.buffer.len()
+    nativeWord(&section.buffer, piece.start, 4)
+    nativeWord(&section.buffer, piece.end, 4)
+    nativeWord(&section.buffer, piece.description, 4)
+    coffLink(&section, at, .Section(1), coffImageDistance())
+    coffLink(&section, at + 4, .Section(1), coffImageDistance())
+    coffLink(&section, at + 8, .Section(texts), coffImageDistance())
+}
+
+/// The state of the code of a function at some place.
+enum coffState {
+    // In the frame of the function.
+    Body
+    // In a frame that a panic added.
+    Nested
+    // In code that only moves the stack pointer by its return address.
+    Plain
+}
+
+struct coffWalk {
+    form u64
+    start u64
+    opening u64
+    state coffState = .Body
+    // The function itself, and the frame around the current one.
+    whole Option<coffPiece> = .None
+    outer Option<coffPiece> = .None
+}
+
+/// Describe the code since the last change of the frame.
+fn coffClose(&object coffObject, &walk coffWalk, &steps coffSteps, end u64) void {
+    const start = walk.start
+    walk.start = end
+    if end == start return
+    var none = coffSteps {}
+    match walk.state {
+        Plain: {}
+        Body: {
+            if walk.form == 0 return
+            match walk.whole {
+                None: {
+                    const piece = coffDescribe(&object, start, end, walk.opening - start, 0, &steps, .None)
+                    walk.whole = .Some(piece)
+                }
+                Some(piece): { discard coffDescribe(&object, start, end, 0, 0, &none, .Some(piece)) }
+            }
+        }
+        Nested: {
+            // push rbp; mov rbp, rsp
+            none.step(4, 3, 0)
+            none.step(1, 0, 5)
+            const piece = coffDescribe(&object, start, end, 4, 5, &none, walk.outer)
+            walk.outer = .Some(piece)
+        }
+    }
+}
+
+/// Write the tables for all code of the object.
+fn coffUnwind(&machine nativeMachine, &object coffObject) bool {
+    var move u64 = 0
+    var part u64 = 0
+    while part < machine.sites.notes.parts.len() {
+        const start = machine.sites.notes.parts.at(part)
+        const end = machine.sites.notes.parts.at(part + 1)
+        const opening = machine.sites.notes.parts.at(part + 2)
+        const form = machine.sites.notes.parts.at(part + 3)
+        const saved = machine.sites.notes.parts.at(part + 4)
+        const size = machine.sites.notes.parts.at(part + 5)
+        const outgoing = machine.sites.notes.parts.at(part + 6)
+        const moved = machine.sites.notes.parts.at(part + 7)
+        part += 8
+        var steps = coffSteps {}
+        var places = irKeptPlaces(saved, size, outgoing, form == 2)
+        var i u64 = 0
+        while i < places.len() {
+            steps.keep(opening - start, places.at(i), places.at(i + 1))
+            i += 2
+        }
+        steps.move(moved, size)
+        steps.step(1, 0, 5)
+        var walk = coffWalk { form = form start = start opening = opening }
+        while move < machine.sites.notes.moves.len() {
+            const place = machine.sites.notes.moves.at(move)
+            const change = machine.sites.notes.moves.at(move + 1)
+            // The end of a part is the start of the next one.
+            if place > end || place == end && change != nativeReopened() break
+            move += 2
+            if place < start || place >= end continue
+            if change >> 8 == 0xffff00 {
+                const first = change == nativeNested(1)
+                coffClose(&object, &walk, &steps, place - 4)
+                if first { walk.outer = walk.whole }
+                walk.state = .Nested
+                continue
+            }
+            if change == nativeReopened() {
+                const nested = match walk.state { Nested: true _: false }
+                if nested {
+                    coffClose(&object, &walk, &steps, place)
+                    walk.state = .Body
+                }
+                continue
+            }
+            if change == nativeLinking() {
+                coffClose(&object, &walk, &steps, place)
+                walk.state = .Plain
+            }
+        }
+        coffClose(&object, &walk, &steps, end)
+    }
+    !object.failed
+}

@@ -1,0 +1,116 @@
+import std.array
+
+fn pair(data [u8]) u64 {
+    if len(data) < 2 return 0
+    u64.From(data[0]) * 256 + u64.From(data[1])
+}
+
+fn exact(data [u8]) u64 {
+    if len(data) == 3 {
+        return u64.From(data[0]) + u64.From(data[1]) + u64.From(data[2])
+    }
+    0
+}
+
+fn first(data [u8]) u64 {
+    if len(data) == 0 return 0
+    u64.From(data[0])
+}
+
+fn both(data [u8]) u64 {
+    if len(data) >= 4 || len(data) <= 1 return 0
+    u64.From(data[1]) + u64.From(data[0])
+}
+
+fn backward(data [u8]) u64 {
+    u64.From(data[1]) * 256 + u64.From(data[0])
+}
+
+fn above(data [u8], test bool) u64 {
+    if len(data) > 1 {
+        if test return u64.From(data[0]) + u64.From(data[1])
+        return u64.From(data[2])
+    }
+    0
+}
+
+fn beyond(data [u8]) u64 {
+    if len(data) < 2 return 0
+    u64.From(data[2])
+}
+
+fn other(data [u8]) u64 {
+    if len(data) == 3 return 0
+    u64.From(data[2])
+}
+
+fn empty(data [u8]) u64 {
+    if len(data) != 0 return 0
+    u64.From(data[0])
+}
+
+fn moved(&data array.Array<u8>) u64 {
+    if data.Len() < 2 return 0
+    data.Truncate(1)
+    u64.From(data[1])
+}
+
+fn joined(data [u8], test bool) u64 {
+    if test {
+        if len(data) < 3 return 0
+    }
+    u64.From(data[2])
+}
+
+fn forward(data [u8]) u64 {
+    u64.From(data[1]) * 256 + u64.From(data[2])
+}
+
+fn shrinking(&data array.Array<u8>) u64 {
+    var sum u64 = 0
+    if data.Len() < 2 return 0
+    var i u64 = 0
+    while i < 3 {
+        sum += u64.From(data[1])
+        data.Truncate(data.Len() - 1)
+        i += 1
+    }
+    sum
+}
+
+fn largest(data [u8]) u64 {
+    const index usize = 18446744073709551615
+    u64.From(data[index])
+}
+
+fn code(value u64) i32 {
+    if value == 7 { 3 } else { 4 }
+}
+
+fn main(args [String]) i32 {
+    var bytes = array.Filled<u8>(len(args) + 2, 7)
+    if len(args) == 0 {
+        const single = array.Filled<u8>(len(args) + 1, 9)
+        const none = array.Filled<u8>(len(args), 9)
+        if pair(bytes) != 7 * 257 || pair(single) != 0 return 1
+        if exact(bytes) != 0 return 2
+        if first(single) != 9 || first(none) != 0 return 3
+        if joined(bytes, true) != 0 return 4
+        if both(bytes) != 14 || both(single) != 0 || backward(bytes) != 7 * 257 return 5
+        if above(bytes, true) != 14 || above(single, false) != 0 return 6
+        return 0
+    }
+    if args[0] == "exact" && exact(bytes) == 21 return 0
+    bytes.Truncate(2)
+    if args[0] == "beyond" { return code(beyond(bytes)) }
+    if args[0] == "other" { return code(other(bytes)) }
+    if args[0] == "above" { return code(above(bytes, false)) }
+    if args[0] == "forward" { return code(forward(bytes)) }
+    if args[0] == "shrinking" { return code(shrinking(&bytes)) }
+    if args[0] == "largest" { return code(largest(bytes)) }
+    if args[0] == "moved" { return code(moved(&bytes)) }
+    if args[0] == "joined" { return code(joined(bytes, len(args) == 2)) }
+    bytes.Clear()
+    if args[0] == "empty" { return code(empty(bytes)) }
+    2
+}

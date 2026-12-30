@@ -72,6 +72,51 @@ fn nativeDebugKind(kind semanticTypeKind) u64 {
     }
 }
 
+/// A number for the shape of a type, which differs for almost all types that differ.
+fn nativeDebugShape(&type semanticType) u64 {
+    var shape = (type.declaration & 0xffffffff) * 32 + nativeDebugKind(type.kind)
+    var i u64 = 0
+    while i < type.arguments.len() {
+        const taken = type.arguments.take(i) else { panic("semantic type argument slot is empty") }
+        var argument = taken
+        shape = (shape * 1021 + nativeDebugShape(&argument) + 1) & 0xffffffff
+        type.arguments.restore(i, $argument)
+        i += 1
+    }
+    shape
+}
+
+/// Whether a number stands for this type. Only function values need more than their key.
+fn nativeDebugIs(&debug nativeDebug, id u64, &type semanticType) bool {
+    if type.kind != .Function return true
+    const taken = debug.typeValues.take(id - 1) else { return false }
+    var known = taken
+    const same = sameSemanticType(&known, &type)
+    debug.typeValues.restore(id - 1, $known)
+    same
+}
+
+/// The one of so many chains, a power of two, that a type belongs to.
+fn nativeDebugChain(chains u64, kind u64, declaration u64, child u64) u64 {
+    (kind + (declaration & 0xffffffff) * 31 + child * 1021) & (chains - 1)
+}
+
+/// Keep the chains short, however many types there are.
+fn nativeDebugWiden(&debug nativeDebug) void {
+    if debug.typeValues.len() < debug.typeChains.len() return
+    const chains = debug.typeChains.len() * 2
+    debug.typeChains = zeroWords(chains)
+    var i u64 = 0
+    while i < debug.typeValues.len() {
+        const at = i * 4
+        const chain = nativeDebugChain(
+            chains, debug.types.at(at), debug.types.at(at + 1), debug.types.at(at + 2))
+        debug.types.set(at + 3, debug.typeChains.at(chain))
+        i += 1
+        debug.typeChains.set(chain, i)
+    }
+}
+
 /// Number a type. Zero stands for no value.
 fn nativeDebugType(&debug nativeDebug, &type semanticType) u64 {
     const kind = nativeDebugKind(type.kind)
@@ -87,6 +132,8 @@ fn nativeDebugType(&debug nativeDebug, &type semanticType) u64 {
             child = nativeDebugType(&debug, &target)
         }
     }
+    // The key of a function value has its shape instead.
+    if type.kind == .Function { child = nativeDebugShape(&type) }
     const declaration = match type.kind {
         StructValue: type.declaration
         EnumValue: type.declaration
@@ -94,14 +141,16 @@ fn nativeDebugType(&debug nativeDebug, &type semanticType) u64 {
         Array: type.declaration
         _: 0
     }
-    const chain = (kind + declaration * 31 + child * 1021) % 1024
-    var id = debug.typeChains.at(chain)
+    const near = nativeDebugChain(debug.typeChains.len(), kind, declaration, child)
+    var id = debug.typeChains.at(near)
     while id != 0 {
         const at = (id - 1) * 4
         if debug.types.at(at) == kind && debug.types.at(at + 1) == declaration &&
-            debug.types.at(at + 2) == child return id
+            debug.types.at(at + 2) == child && nativeDebugIs(&debug, id, &type) return id
         id = debug.types.at(at + 3)
     }
+    nativeDebugWiden(&debug)
+    const chain = nativeDebugChain(debug.typeChains.len(), kind, declaration, child)
     discard debug.types.add(kind)
     discard debug.types.add(declaration)
     discard debug.types.add(child)
@@ -363,6 +412,19 @@ fn nativeDebugDescribe(
             nativeDebugRecord(&output, name, 16)
             nativeDebugMember(&debug, &output, "data", &data, 0)
             nativeDebugMember(&debug, &output, "methods", &data, 8)
+            nativeWord(&output, 0, 1)
+            return
+        }
+        Function: {
+            if isCSemanticFunction(&type) {
+                nativeDebugPointer(&debug, &output, name, 0)
+                return
+            }
+            var data = newSemanticType(.Raw)
+            nativeDebugRecord(&output, name, 24)
+            nativeDebugMember(&debug, &output, "captures", &data, 0)
+            nativeDebugMember(&debug, &output, "code", &data, 8)
+            nativeDebugMember(&debug, &output, "drop", &data, 16)
             nativeWord(&output, 0, 1)
             return
         }

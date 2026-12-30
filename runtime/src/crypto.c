@@ -19,6 +19,29 @@
 #include <stdatomic.h>
 #endif
 
+/* The instructions for SHA-256 are optional on ARM64. A build that cannot count on them asks the
+   system, which needs a compiler that offers them to a single function. */
+#if defined(__aarch64__) && defined(__ARM_NEON) && \
+    (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && \
+    defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && \
+    !defined(FOUNDATION_FREESTANDING) && !defined(FDN_SHA256_SCALAR_ONLY)
+#if defined(__ARM_FEATURE_SHA2)
+#define FDN_SHA256_ARM 1
+#define FDN_SHA256_ARM_TARGET
+#elif defined(__linux__) && ((defined(__clang__) && __clang_major__ >= 17) || \
+                             (!defined(__clang__) && __GNUC__ >= 9))
+#include <sys/auxv.h>
+#if defined(HWCAP_SHA2)
+#define FDN_SHA256_ARM 1
+#define FDN_SHA256_ARM_DETECT 1
+#define FDN_SHA256_ARM_TARGET __attribute__((target("+sha2")))
+#endif
+#endif
+#if defined(FDN_SHA256_ARM)
+#include <arm_neon.h>
+#endif
+#endif
+
 #if defined(__APPLE__)
 extern void arc4random_buf(void *buffer, size_t length);
 #endif
@@ -857,10 +880,62 @@ static void fdn_sha256_blocks_x86(fdn_sha256 *context, const uint8_t *value, siz
 }
 #endif
 
+#if defined(FDN_SHA256_ARM)
+static bool fdn_sha256_has_arm(void) {
+#if defined(FDN_SHA256_ARM_DETECT)
+    return (getauxval(AT_HWCAP) & HWCAP_SHA2) != 0;
+#else
+    return true;
+#endif
+}
+
+FDN_SHA256_ARM_TARGET
+static void fdn_sha256_blocks_arm(fdn_sha256 *context, const uint8_t *value, size_t count) {
+    uint32x4_t abcd = vld1q_u32(context->state);
+    uint32x4_t efgh = vld1q_u32(context->state + 4);
+    uint32x4_t words[4];
+    for (size_t block = 0; block < count; ++block) {
+        const uint32x4_t previous_abcd = abcd;
+        const uint32x4_t previous_efgh = efgh;
+        for (size_t group = 0; group < 4; ++group) {
+            words[group] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(value + group * 16)));
+        }
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#else
+#pragma GCC unroll 16
+#endif
+        for (size_t group = 0; group < 16; ++group) {
+            const size_t slot = group & 3;
+            if (group >= 4) {
+                words[slot] = vsha256su1q_u32(vsha256su0q_u32(words[slot], words[(slot + 1) & 3]),
+                                              words[(slot + 2) & 3], words[(slot + 3) & 3]);
+            }
+            const uint32x4_t rounds =
+                vaddq_u32(words[slot], vld1q_u32(fdn_sha256_constants + group * 4));
+            const uint32x4_t before = abcd;
+            abcd = vsha256hq_u32(abcd, efgh, rounds);
+            efgh = vsha256h2q_u32(efgh, before, rounds);
+        }
+        abcd = vaddq_u32(abcd, previous_abcd);
+        efgh = vaddq_u32(efgh, previous_efgh);
+        value += 64;
+    }
+    vst1q_u32(context->state, abcd);
+    vst1q_u32(context->state + 4, efgh);
+    fdn_secure_zero(words, sizeof(words));
+}
+#endif
+
 static void fdn_sha256_blocks(fdn_sha256 *context, const uint8_t *value, size_t count) {
 #if defined(FDN_SHA256_X86)
     if (fdn_sha256_has_x86()) {
         fdn_sha256_blocks_x86(context, value, count, NULL);
+        return;
+    }
+#elif defined(FDN_SHA256_ARM)
+    if (fdn_sha256_has_arm()) {
+        fdn_sha256_blocks_arm(context, value, count);
         return;
     }
 #endif
@@ -917,6 +992,12 @@ static void fdn_sha256_final_block(fdn_sha256 *context, uint8_t output[32]) {
     if (fdn_sha256_has_x86()) {
         fdn_sha256_blocks_x86(context, context->block, 1, output);
         fdn_secure_zero(context, sizeof(*context));
+        return;
+    }
+#elif defined(FDN_SHA256_ARM)
+    if (fdn_sha256_has_arm()) {
+        fdn_sha256_blocks_arm(context, context->block, 1);
+        fdn_sha256_store_digest(context, output);
         return;
     }
 #endif

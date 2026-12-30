@@ -1,0 +1,1175 @@
+package foundation.compiler
+
+import std.text
+
+/// CodeView, the notes for debuggers on Windows. The notes about lines, scopes and values are
+/// the same that DWARF gets, and so is the numbering of types and files.
+struct coffNotes {
+    types nativeBuffer
+    symbols nativeBuffer
+    links wordTable = newWordTable()
+    // The next number of a type.
+    next u64 = 0x1000
+    // By the number of a type: its description, the one of a pointer to it, and whether the
+    // description of a record is only announced so far.
+    known wordTable = newWordTable()
+    pointers wordTable = newWordTable()
+    references wordTable = newWordTable()
+    full wordTable = newWordTable()
+    // One more than the number of a function among the descriptions, by its place in the program.
+    functions wordTable = newWordTable()
+    // Functions that others inline, which need the line that they start on.
+    inlined wordTable = newWordTable()
+    marked wordTable = newWordTable()
+    // The names of the functions with code. The current one and where it starts.
+    names own arena<String> = newArena<String>()
+    // The names of the entries for function values.
+    gates own arena<String> = newArena<String>()
+    current u64 = 0
+    origin u64 = 0
+}
+
+fn coffPad(&output nativeBuffer, start u64) void {
+    while (output.len() - start) % 4 != 0 { nativeWord(&output, 0, 1) }
+}
+
+/// Add a description of a type and return its number.
+fn coffType(&notes coffNotes, kind u64, $body nativeBuffer) u64 {
+    const size = firAlignUp(body.len() + 4, 4)
+    nativeWord(&notes.types, size - 2, 2)
+    nativeWord(&notes.types, kind, 2)
+    const padding = size - 4 - body.len()
+    nativeAppend(&notes.types, $body)
+    var left = padding
+    while left > 0 {
+        nativeWord(&notes.types, 0xf0 + left, 1)
+        left -= 1
+    }
+    notes.next += 1
+    notes.next - 1
+}
+
+/// Write a size or an offset, which has a mark in front if it takes more than 15 bits.
+fn coffNumber(&output nativeBuffer, value u64) void {
+    if value < 0x8000 {
+        nativeWord(&output, value, 2)
+        return
+    }
+    if value <= 0xffffffff {
+        nativeWord(&output, 0x8004, 2)
+        nativeWord(&output, value, 4)
+        return
+    }
+    nativeWord(&output, 0x800a, 2)
+    nativeWord(&output, value, 8)
+}
+
+/// Types that every reader knows by their number.
+fn coffScalar(kind semanticTypeKind) u64 {
+    match kind {
+        I8: 0x10
+        I16: 0x11
+        I32: 0x74
+        I64: 0x13
+        Isize: 0x13
+        U8: 0x20
+        U16: 0x21
+        U32: 0x75
+        U64: 0x23
+        Usize: 0x23
+        F32: 0x40
+        F64: 0x41
+        Bool: 0x30
+        _: 0
+    }
+}
+
+fn coffPointerTo(&notes coffNotes, target u64, reference bool) u64 {
+    if target < 0x1000 && !reference return target | 0x600
+    var body = nativeDebugBuffer()
+    nativeWord(&body, target, 4)
+    nativeWord(&body, if reference { 0x1002c } else { 0x1000c }, 4)
+    coffType(&notes, 0x1002, $body)
+}
+
+/// A record by its name, whose fields may follow later.
+fn coffRecordType(
+    &notes coffNotes,
+    name String,
+    size u64,
+    count u64,
+    fields u64,
+    union bool
+) u64 {
+    var body = nativeDebugBuffer()
+    nativeWord(&body, count, 2)
+    nativeWord(&body, if fields == 0 { 0x80 } else { 0 }, 2)
+    nativeWord(&body, fields, 4)
+    if !union { nativeWord(&body, 0, 8) }
+    coffNumber(&body, size)
+    nativeTerminatedText(&body, name)
+    coffType(&notes, if union { 0x1506 } else { 0x1505 }, $body)
+}
+
+/// Fields of a record. A list that grows too long continues in another one, which has to come
+/// first, so the lists are written from the last field to the first.
+struct coffFields {
+    entries own arena<nativeBuffer> = newArena<nativeBuffer>()
+}
+
+fn coffField(&fields coffFields, name String, type u64, offset u64) void {
+    var entry = nativeDebugBuffer()
+    nativeWord(&entry, 0x150d, 2)
+    nativeWord(&entry, 3, 2)
+    nativeWord(&entry, type, 4)
+    coffNumber(&entry, offset)
+    coffKeepEntry(&fields, $entry, name)
+}
+
+/// A name for a value of an enum.
+fn coffValueName(&fields coffFields, name String, value u64) void {
+    var entry = nativeDebugBuffer()
+    nativeWord(&entry, 0x1502, 2)
+    nativeWord(&entry, 3, 2)
+    coffNumber(&entry, value)
+    coffKeepEntry(&fields, $entry, name)
+}
+
+/// Close an entry of a list with its name.
+fn coffKeepEntry(&fields coffFields, $entry nativeBuffer, name String) void {
+    var whole = entry
+    nativeTerminatedText(&whole, name)
+    var left = firAlignUp(whole.len(), 4) - whole.len()
+    while left > 0 {
+        nativeWord(&whole, 0xf0 + left, 1)
+        left -= 1
+    }
+    discard fields.entries.add($whole)
+}
+
+fn coffFieldList(&notes coffNotes, &fields coffFields) u64 {
+    // The first field of every list, from the last list to the first.
+    var starts = newWordTable()
+    var size u64 = 0
+    var i u64 = 0
+    discard starts.add(0)
+    while i < fields.entries.len() {
+        const entry = fields.entries.take(i) else { return 0 }
+        const length = entry.len()
+        fields.entries.restore(i, $entry)
+        if size + length > 60000 {
+            discard starts.add(i)
+            size = 0
+        }
+        size += length
+        i += 1
+    }
+    var following u64 = 0
+    var end = fields.entries.len()
+    var list = starts.len()
+    while list > 0 {
+        list -= 1
+        var body = nativeDebugBuffer()
+        i = starts.at(list)
+        while i < end {
+            const entry = fields.entries.take(i) else { return 0 }
+            nativeAppend(&body, $entry)
+            i += 1
+        }
+        if following != 0 {
+            nativeWord(&body, 0x1404, 4)
+            nativeWord(&body, following, 4)
+        }
+        following = coffType(&notes, 0x1203, $body)
+        end = starts.at(list)
+    }
+    following
+}
+
+/// The description of a numbered type. A record is only announced, and a pass over all types
+/// writes its fields.
+fn coffTypeOf(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    number u64
+) u64 {
+    if number == 0 return 3
+    while notes.known.len() <= number { discard notes.known.add(0) }
+    const known = notes.known.at(number)
+    if known != 0 return known
+    const taken = debug.typeValues.take(number - 1) else { return 3 }
+    var held = taken
+    var type = copySemanticType(&held)
+    debug.typeValues.restore(number - 1, $held)
+    const child = debug.types.at((number - 1) * 4 + 2)
+    var found = coffScalar(type.kind)
+    if found == 0 && nativeDebugPoints(type.kind) {
+        found = coffTypePointer(&notes, &debug, &machine, &program, child, false)
+    }
+    if isCSemanticFunction(&type) { found = 0x603 }
+    if found == 0 && type.kind == .Array && child != 0 {
+        const element = coffValueType(&notes, &debug, &machine, &program, child)
+        const inner = debug.typeValues.take(child - 1) else { return 3 }
+        var part = inner
+        const size = firMemberSize(&program, &part) * type.declaration
+        debug.typeValues.restore(child - 1, $part)
+        var body = nativeDebugBuffer()
+        nativeWord(&body, element, 4)
+        nativeWord(&body, 0x23, 4)
+        coffNumber(&body, size)
+        nativeWord(&body, 0, 1)
+        found = coffType(&notes, 0x1503, $body)
+    }
+    if found == 0 {
+        found = coffRecordType(&notes, llvmDebugTypeName(&program, &type), 0, 0, 0, false)
+    }
+    notes.known.set(number, found)
+    found
+}
+
+/// The description of the type of a value, which knows the fields of a record. One that is being
+/// described right now only has its name.
+fn coffValueType(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    number u64
+) u64 {
+    if number == 0 return 3
+    if !coffIsRecord(&debug, number) return coffTypeOf(&notes, &debug, &machine, &program, number)
+    while notes.full.len() <= number { discard notes.full.add(0) }
+    if notes.full.at(number) == 0 {
+        notes.full.set(number, 1)
+        coffComplete(&notes, &debug, &machine, &program, number)
+    }
+    const found = notes.full.at(number)
+    if found > 1 { found } else { coffTypeOf(&notes, &debug, &machine, &program, number) }
+}
+
+/// Whether a number stands for a type with fields. A function of C is only an address.
+fn coffIsRecord(&debug nativeDebug, number u64) bool {
+    const kind = debug.types.at((number - 1) * 4)
+    if kind != 29 return kind == 14 || kind == 18 || kind >= 22 && kind <= 24
+    const taken = debug.typeValues.take(number - 1) else { return false }
+    var type = taken
+    const record = !isCSemanticFunction(&type)
+    debug.typeValues.restore(number - 1, $type)
+    record
+}
+
+fn coffTypePointer(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    number u64,
+    reference bool
+) u64 {
+    while notes.pointers.len() <= number { discard notes.pointers.add(0) }
+    while notes.references.len() <= number { discard notes.references.add(0) }
+    const known = if reference { notes.references.at(number) } else { notes.pointers.at(number) }
+    if known != 0 return known
+    const target = coffTypeOf(&notes, &debug, &machine, &program, number)
+    const found = coffPointerTo(&notes, target, reference)
+    if reference { notes.references.set(number, found) } else { notes.pointers.set(number, found) }
+    found
+}
+
+fn coffMember(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    &fields coffFields,
+    name String,
+    &type semanticType,
+    offset u64
+) void {
+    const number = nativeDebugType(&debug, &type)
+    if number == 0 return
+    coffField(&fields, name, coffValueType(&notes, &debug, &machine, &program, number), offset)
+}
+
+/// The type of the tag of an enum, whose values have the names of the variants.
+fn coffTag(&notes coffNotes, &declaration firEnum, name String) u64 {
+    var names = coffFields {}
+    var i u64 = 0
+    while i < declaration.variants.len() {
+        const variant = declaration.variants.take(i) else { return 0x75 }
+        coffValueName(&names, variant.name, i)
+        declaration.variants.restore(i, $variant)
+        i += 1
+    }
+    const list = coffFieldList(&notes, &names)
+    var body = nativeDebugBuffer()
+    nativeWord(&body, i, 2)
+    nativeWord(&body, 0, 2)
+    nativeWord(&body, 0x75, 4)
+    nativeWord(&body, list, 4)
+    nativeTerminatedText(&body, name + ".tag")
+    coffType(&notes, 0x1507, $body)
+}
+
+/// Fields that several bits of a word hold.
+fn coffBits(&notes coffNotes, type u64, count u64, start u64) u64 {
+    var body = nativeDebugBuffer()
+    nativeWord(&body, type, 4)
+    nativeWord(&body, count, 1)
+    nativeWord(&body, start, 1)
+    coffType(&notes, 0x1205, $body)
+}
+
+/// Write the fields of a record, and the record again with its size.
+fn coffComplete(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    number u64
+) void {
+    const taken = debug.typeValues.take(number - 1) else { return }
+    var held = taken
+    var type = copySemanticType(&held)
+    debug.typeValues.restore(number - 1, $held)
+    var fields = coffFields {}
+    var size u64 = 0
+    match type.kind {
+        StringValue: {
+            size = 24
+            coffPair(&notes, &debug, &machine, &program, &fields, newSemanticType(.U8))
+            var length = newSemanticType(.Usize)
+            coffMember(&notes, &debug, &machine, &program, &fields, "state", &length, 16)
+        }
+        Slice: {
+            size = 16
+            const element = if type.arguments.len() == 1 { semanticTypeArgument(&type, 0) } else {
+                newSemanticType(.U8)
+            }
+            coffPair(&notes, &debug, &machine, &program, &fields, $element)
+        }
+        ContractValue: {
+            size = 16
+            coffField(&fields, "data", 0x603, 0)
+            coffField(&fields, "methods", 0x603, 8)
+        }
+        Function: {
+            size = 24
+            coffField(&fields, "captures", 0x603, 0)
+            coffField(&fields, "code", 0x603, 8)
+            coffField(&fields, "drop", 0x603, 16)
+        }
+        StructValue: {
+            const plan = nativeRecordLayout(&machine, &program, type.declaration, 0) else { return }
+            var declaration = cStructAt(&program, type.declaration)
+            if declaration.fields.len() != plan.count return
+            size = plan.size
+            var i u64 = 0
+            while i < plan.count {
+                const found = declaration.fields.take(i) else { return }
+                var field = found
+                const storage = irFieldAt(&machine, plan, i)
+                var member = copySemanticType(&field.type)
+                if storage.bits == 0 {
+                    coffMember(&notes, &debug, &machine, &program, &fields, field.name, &member, storage.offset)
+                } else {
+                    const base = nativeDebugType(&debug, &member)
+                    const whole = coffTypeOf(&notes, &debug, &machine, &program, base)
+                    // A debugger reads a whole value of the type and takes its bits out.
+                    const width = firMemberSize(&program, &member)
+                    const inside u64 = if width == 0 { 0 } else { storage.offset % width }
+                    const first = inside * 8 + storage.bitOffset
+                    if first + storage.bits <= width * 8 {
+                        const bits = coffBits(&notes, whole, storage.bits, first)
+                        coffField(&fields, field.name, bits, storage.offset - inside)
+                    } else {
+                        const bits = coffBits(&notes, whole, storage.bits, storage.bitOffset)
+                        coffField(&fields, field.name, bits, storage.offset)
+                    }
+                }
+                declaration.fields.restore(i, $field)
+                i += 1
+            }
+        }
+        EnumValue: {
+            const id = type.declaration
+            if id >= machine.variantOffsets.len() return
+            const storage = nativeStorageFor(&machine, &program, &type, 0) else { return }
+            const offset = cU64At(&machine.variantOffsets, id)
+            size = storage.stride
+            var declaration = cEnumAt(&program, id)
+            const tagged = nativeBareTag(&machine, id) == 0
+            if tagged {
+                const tag = coffTag(&notes, &declaration, llvmDebugTypeName(&program, &type))
+                coffField(&fields, "tag", tag, 0)
+            }
+            var i u64 = 0
+            while i < declaration.variants.len() {
+                const found = declaration.variants.take(i) else { return }
+                var variant = found
+                match replace variant.payload with .None {
+                    None: {
+                        // Without a tag the other variant is null for this one.
+                        if !tagged {
+                            var nothing = coffFields {}
+                            const list = coffFieldList(&notes, &nothing)
+                            const empty = coffRecordType(&notes, "<empty>", 0, 0, list, false)
+                            coffField(&fields, variant.name, empty, 0)
+                        }
+                    }
+                    Some(value): {
+                        var payload = value
+                        coffMember(
+                            &notes, &debug, &machine, &program, &fields, variant.name, &payload, offset)
+                        variant.payload = .Some(payload)
+                    }
+                }
+                declaration.variants.restore(i, $variant)
+                i += 1
+            }
+        }
+        _: {}
+    }
+    const count = fields.entries.len()
+    const list = coffFieldList(&notes, &fields)
+    const name = llvmDebugTypeName(&program, &type)
+    const found = coffRecordType(&notes, name, size, count, list, false)
+    notes.full.set(number, found)
+}
+
+/// An address and a length.
+fn coffPair(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    &fields coffFields,
+    $element semanticType
+) void {
+    var data = newSemanticType(.Raw)
+    var length = newSemanticType(.Usize)
+    discard data.arguments.add($element)
+    coffMember(&notes, &debug, &machine, &program, &fields, "data", &data, 0)
+    coffMember(&notes, &debug, &machine, &program, &fields, "length", &length, 8)
+}
+
+/// Describe a function by its name and what it takes and returns.
+fn coffFunction(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) u64 {
+    while notes.functions.len() <= id { discard notes.functions.add(0) }
+    const known = notes.functions.at(id)
+    if known != 0 return known
+    const returned = nativeDebugResult(&debug, &function)
+    const result = coffValueType(&notes, &debug, &machine, &program, returned)
+    var arguments = nativeDebugBuffer()
+    var count u64 = 0
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, local)
+        i += 1
+        const number = nativeDebugType(&debug, &type)
+        if number == 0 continue
+        nativeWord(&arguments, coffValueType(&notes, &debug, &machine, &program, number), 4)
+        count += 1
+    }
+    var list = nativeDebugBuffer()
+    nativeWord(&list, count, 4)
+    nativeAppend(&list, $arguments)
+    const taken = coffType(&notes, 0x1201, $list)
+    var body = nativeDebugBuffer()
+    nativeWord(&body, result, 4)
+    nativeWord(&body, 0, 2)
+    nativeWord(&body, count, 2)
+    nativeWord(&body, taken, 4)
+    const form = coffType(&notes, 0x1008, $body)
+    var named = nativeDebugBuffer()
+    nativeWord(&named, 0, 4)
+    nativeWord(&named, form, 4)
+    nativeTerminatedText(&named, llvmDebugFunctionName(&function))
+    const found = coffType(&notes, 0x1601, $named)
+    notes.functions.set(id, found)
+    found
+}
+
+fn coffText(&notes coffNotes, value String) u64 {
+    var body = nativeDebugBuffer()
+    nativeWord(&body, 0, 4)
+    nativeTerminatedText(&body, value)
+    coffType(&notes, 0x1605, $body)
+}
+
+/// Start a record about the code. The place of its length is returned.
+fn coffOpen(&output nativeBuffer, kind u64) u64 {
+    const at = output.len()
+    nativeWord(&output, 0, 2)
+    nativeWord(&output, kind, 2)
+    at
+}
+
+fn coffShut(&output nativeBuffer, at u64) void {
+    coffPad(&output, at)
+    const size = output.len() - at - 2
+    if size > 0xffff { output.reject() }
+    coffPatch(&output, at, size, 2)
+}
+
+/// Leave room for a place in the current function: its distance in the section and the number of
+/// that.
+fn coffPlace(&notes coffNotes, offset u64) void {
+    const at = notes.symbols.len()
+    discard notes.links.add(at)
+    discard notes.links.add(coffSymbolWord(.Function(notes.current)))
+    discard notes.links.add(coffSectionDistance())
+    discard notes.links.add(at + 4)
+    discard notes.links.add(coffSymbolWord(.Function(notes.current)))
+    discard notes.links.add(coffSectionNumber())
+    const distance = offset - notes.origin
+    nativeWord(&notes.symbols, distance, 4)
+    nativeWord(&notes.symbols, 0, 2)
+}
+
+/// Start a part of the section, and close it.
+fn coffPart(&output nativeBuffer, kind u64) u64 {
+    nativeWord(&output, kind, 4)
+    nativeWord(&output, 0, 4)
+    output.len()
+}
+
+fn coffPartEnd(&output nativeBuffer, start u64) void {
+    const size = output.len() - start
+    coffPatch(&output, start - 4, size, 4)
+    coffPad(&output, 0)
+}
+
+/// The number of a register that holds a value of some bytes.
+fn coffRegister(arm bool, home u64, size u64) u64 {
+    if arm {
+        // Floats of four and eight bytes, then words of the same two sizes.
+        if home > 32 return (if size > 4 { 140 } else { 100 }) + armVector(home)
+        return (if size > 4 { 50 } else { 10 }) + home
+    }
+    if home > 16 {
+        const vector = irVectorOf(home)
+        return if vector < 8 { 154 + vector } else { 244 + vector }
+    }
+    if size > 4 {
+        if home >= 8 return 328 + home
+        // One digit each for RAX, RCX, RDX, RBX, RSP, RBP, RSI and RDI.
+        return 328 + ((0x54671320 >> (home * 4)) & 15)
+    }
+    if home >= 8 {
+        if size == 4 return 352 + home
+        return if size == 2 { 344 + home } else { 336 + home }
+    }
+    if size == 4 return 17 + home
+    if size == 2 return 9 + home
+    if home < 4 return 1 + home
+    // SPL, BPL, SIL and DIL.
+    324 + ((0x1023 >> ((home - 4) * 4)) & 15)
+}
+
+/// The register that leads to the frame: X29 or RBP.
+fn coffFrameRegister(arm bool) u64 { coffRegister(arm, if arm { 29 } else { 5 }, 8) }
+
+/// The pieces of a function in which RBP belongs to a frame that a panic added. X29 stays.
+fn coffHolesOf(&machine nativeMachine, start u64, end u64, &next u64) wordTable {
+    var holes = newWordTable()
+    if machine.arm return holes
+    var open = false
+    while next < machine.sites.notes.moves.len() {
+        const place = machine.sites.notes.moves.at(next)
+        if place >= end break
+        const change = machine.sites.notes.moves.at(next + 1)
+        next += 2
+        if place < start continue
+        if change >> 8 == 0xffff00 && !open {
+            discard holes.add(place - 4)
+            open = true
+        }
+        if open && (change == nativeReopened() || change == nativeLinking()) {
+            discard holes.add(place)
+            open = false
+        }
+    }
+    if open { discard holes.add(end) }
+    holes
+}
+
+/// How a debugger reaches a value: in a register, or at a distance from one.
+struct coffWay {
+    register u64
+    memory bool = false
+    distance u64 = 0
+    // Whether the value is only a part of a record, and where the part lies in it.
+    part bool = false
+    inside u64 = 0
+}
+
+/// Say where a value lives in a part of the code.
+fn coffRange(&notes coffNotes, way coffWay, from u64, to u64) void {
+    var at = from
+    while at < to {
+        const size u64 = if to - at > 0xf000 { 0xf000 } else { to - at }
+        const kind u64 = if way.memory { 0x1145 } else { if way.part { 0x1143 } else { 0x1141 } }
+        const opened = coffOpen(&notes.symbols, kind)
+        nativeWord(&notes.symbols, way.register, 2)
+        if way.memory {
+            nativeWord(&notes.symbols, if way.part { way.inside * 16 + 1 } else { 0 }, 2)
+            nativeWord(&notes.symbols, way.distance & 0xffffffff, 4)
+        } else {
+            nativeWord(&notes.symbols, 0, 2)
+            if way.part { nativeWord(&notes.symbols, way.inside, 4) }
+        }
+        coffPlace(&notes, at)
+        nativeWord(&notes.symbols, size, 2)
+        coffShut(&notes.symbols, opened)
+        at += size
+    }
+}
+
+/// The same without the pieces in which RBP belongs to another frame.
+fn coffSteadyRange(
+    &notes coffNotes,
+    way coffWay,
+    from u64,
+    to u64,
+    &holes wordTable
+) void {
+    var at = from
+    var i u64 = 0
+    while i < holes.len() {
+        const start = holes.at(i)
+        const end = holes.at(i + 1)
+        i += 2
+        if end <= at continue
+        if start >= to break
+        if start > at { coffRange(&notes, way, at, start) }
+        at = end
+    }
+    if at < to { coffRange(&notes, way, at, to) }
+}
+
+/// Write a value that never changes, or fail for one that this form does not know.
+fn coffConstant(&notes coffNotes, &type semanticType, code u64, bits u64, name String) bool {
+    if code >= 0x1000 || firFloatingKind(type.kind) || !nativeScalar(type.kind) return false
+    const width = irWidth(type.kind)
+    const mask u64 = if width == 8 { irOpposite(1) } else { (1 << (width * 8)) - 1 }
+    const value = bits & mask
+    const signed = semanticSignedKind(type.kind)
+    const at = coffOpen(&notes.symbols, 0x1107)
+    nativeWord(&notes.symbols, code, 4)
+    if signed && ((value >> (width * 8 - 1)) & 1) != 0 {
+        nativeWord(&notes.symbols, 0x8009, 2)
+        nativeWord(&notes.symbols, value | ~mask, 8)
+    } else { coffNumber(&notes.symbols, value) }
+    nativeTerminatedText(&notes.symbols, name)
+    coffShut(&notes.symbols, at)
+    true
+}
+
+/// Turn a note about a place into what this form can say, or nothing.
+fn coffWayOf(
+    &machine nativeMachine,
+    &named nativeNamed,
+    place u64,
+    reference bool
+) Option<coffWay> {
+    const at = place * 6
+    const way = machine.sites.notes.places.at(at + 2)
+    const where = machine.sites.notes.places.at(at + 3)
+    const field = machine.sites.notes.places.at(at + 4)
+    const displacement = machine.sites.notes.places.at(at + 5)
+    const base = coffFrameRegister(machine.arm)
+    if reference {
+        // Only the address counts, which must be there as it is.
+        if displacement != 0 return .None
+        if way == 3 return .Some(coffWay { register = coffRegister(machine.arm, where, 8) })
+        if way == 4 return .Some(coffWay { register = base memory = true distance = where })
+        return .None
+    }
+    var found = coffWay { register = base }
+    var size = named.size
+    if named.fields.len() != 0 && field * 2 < named.fields.len() {
+        found.part = named.fields.len() > 2
+        found.inside = named.fields.at(field * 2)
+        size = named.fields.at(field * 2 + 1)
+        if found.inside >= 4096 return .None
+    }
+    if way == 1 {
+        found.register = coffRegister(machine.arm, where, size)
+        return .Some(found)
+    }
+    if way == 3 { found.register = coffRegister(machine.arm, where, 8) }
+    if way != 2 && way != 3 return .None
+    found.memory = true
+    found.distance = if way == 2 { where } else { displacement }
+    .Some(found)
+}
+
+/// Write the names of a scope and where their values are.
+fn coffNames(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    &reach nativeReach,
+    &holes wordTable,
+    unit u64,
+    scope u64
+) void {
+    var seen = zeroWords(function.locals.len() / 64 + 1)
+    const values = machine.sites.notes.units.at(unit + 7)
+    const start = machine.sites.notes.units.at(unit + 1)
+    const end = machine.sites.notes.units.at(unit + 2)
+    var next = reach.names.at(scope)
+    while next != 0 {
+        const local = machine.sites.notes.values.at(values + (next - 1) * 4 + 1)
+        const from = next
+        next = reach.following.at(next - 1)
+        if local >= function.locals.len() || irHasBit(&seen, 0, local) continue
+        irSetBit(&seen, 0, local)
+        var declared = cLocalAt(&function, local)
+        if declared.name == "" || !nativeSourceName(declared.name) continue
+        var named = nativeNamed { type = newSemanticType(.Void) }
+        nativeNamedPlaces(&named, &machine.sites.notes, &reach, unit, scope, from, local)
+        nativeNamedType(&named, &machine, &program, &declared.type)
+        var value = irValueType(&declared.type)
+        const number = nativeDebugType(&debug, &value)
+        if number == 0 continue
+        // An address in the frame needs a type that leads to the value.
+        var reference = false
+        var i u64 = 0
+        while i < named.places.len() {
+            if machine.sites.notes.places.at(named.places.at(i) * 6 + 2) == 4 { reference = true }
+            i += 1
+        }
+        const type = if reference {
+            coffTypePointer(&notes, &debug, &machine, &program, number, true)
+        } else { coffValueType(&notes, &debug, &machine, &program, number) }
+        const parameter = llvmDebugArgument(&function, local) != 0
+        if named.places.len() == 1 && named.fields.len() <= 2 && !reference {
+            const only = named.places.at(0) * 6
+            if machine.sites.notes.places.at(only + 1) == 0 &&
+                machine.sites.notes.places.at(only + 2) == 0 &&
+                coffConstant(&notes, &value, type,
+                machine.sites.notes.places.at(only + 3), declared.name) continue
+        }
+        const opened = coffOpen(&notes.symbols, 0x113e)
+        nativeWord(&notes.symbols, type, 4)
+        const flags = notes.symbols.len()
+        nativeWord(&notes.symbols, 0, 2)
+        nativeTerminatedText(&notes.symbols, declared.name)
+        coffShut(&notes.symbols, opened)
+        const before = notes.symbols.len()
+        i = 0
+        while i < named.places.len() {
+            const place = named.places.at(i)
+            i += 1
+            const way = coffWayOf(&machine, &named, place, reference) else { continue }
+            const bounded = machine.sites.notes.places.at(place * 6 + 1) != 0
+            const first = if bounded { machine.sites.notes.places.at(place * 6) } else { start }
+            const last = if bounded { machine.sites.notes.places.at(place * 6 + 1) } else { end }
+            if way.memory && way.register == coffFrameRegister(machine.arm) {
+                coffSteadyRange(&notes, way, first, last, &holes)
+            } else { coffRange(&notes, way, first, last) }
+        }
+        const lost u64 = if notes.symbols.len() == before { 0x100 } else { 0 }
+        coffPatch(&notes.symbols, flags, lost + (if parameter { 1 } else { 0 }), 2)
+    }
+}
+
+/// Write a number in one, two or four bytes, the first of which says how many.
+fn coffShort(&output nativeBuffer, value u64) void {
+    if value < 0x80 {
+        nativeWord(&output, value, 1)
+        return
+    }
+    if value < 0x4000 {
+        nativeWord(&output, 0x80 | (value >> 8), 1)
+        nativeWord(&output, value & 255, 1)
+        return
+    }
+    if value >= 0x20000000 { output.reject() }
+    nativeWord(&output, 0xc0 | (value >> 24), 1)
+    nativeWord(&output, (value >> 16) & 255, 1)
+    nativeWord(&output, (value >> 8) & 255, 1)
+    nativeWord(&output, value & 255, 1)
+}
+
+/// The scope of a row as seen from another one: itself, or the one that lies directly in it and
+/// leads there. One more than all scopes stands for a row outside.
+fn coffSeen(&machine nativeMachine, first u64, count u64, scope u64, from u64) u64 {
+    var at = scope
+    var inner = scope
+    while at != from {
+        if at == 0 || at > count return count + 1
+        inner = at
+        at = machine.sites.notes.scopes.at(first + (at - 1) * 4)
+    }
+    inner
+}
+
+/// The line and the column that a scope shows for a row.
+fn coffShown(&machine nativeMachine, first u64, seen u64, from u64, spot u64) u64 {
+    if seen == from return irSpotLine(spot) << 32 | irSpotColumn(spot)
+    const at = first + (seen - 1) * 4
+    machine.sites.notes.scopes.at(at + 1) << 32 | machine.sites.notes.scopes.at(at + 2)
+}
+
+/// Write the lines of an inlined body as steps from its first line and the start of the function.
+fn coffInlinedLines(
+    &notes coffNotes,
+    &machine nativeMachine,
+    unit u64,
+    scope u64,
+    origin u64
+) void {
+    const first = machine.sites.notes.units.at(unit + 5)
+    const count = (machine.sites.notes.units.at(unit + 6) - first) / 4
+    var row = machine.sites.notes.units.at(unit + 3)
+    const last = machine.sites.notes.units.at(unit + 4)
+    var at = machine.sites.notes.units.at(unit + 1)
+    var line = origin
+    var open = false
+    while row < last {
+        const place = machine.sites.notes.rows.at(row)
+        const spot = machine.sites.notes.rows.at(row + 1)
+        row += 2
+        if row < last && machine.sites.notes.rows.at(row) == place continue
+        const seen = coffSeen(&machine, first, count, irSpotScope(spot), scope)
+        if seen > count {
+            if open {
+                coffShort(&notes.symbols, 4)
+                coffShort(&notes.symbols, place - at)
+                at = place
+                open = false
+            }
+            continue
+        }
+        const shown = coffShown(&machine, first, seen, scope, spot) >> 32
+        if open && (shown == line || shown == 0) continue
+        const next = if shown == 0 { line } else { shown }
+        const step = if next >= line { (next - line) * 2 } else { (line - next) * 2 + 1 }
+        const distance = place - at
+        if distance == 0 && step != 0 {
+            coffShort(&notes.symbols, 6)
+            coffShort(&notes.symbols, step)
+        } else {
+            if step < 8 && distance < 16 {
+                coffShort(&notes.symbols, 11)
+                coffShort(&notes.symbols, step * 16 + distance)
+            } else {
+                if step != 0 {
+                    coffShort(&notes.symbols, 6)
+                    coffShort(&notes.symbols, step)
+                }
+                coffShort(&notes.symbols, 3)
+                coffShort(&notes.symbols, distance)
+            }
+        }
+        at = place
+        line = next
+        open = true
+    }
+    if open {
+        coffShort(&notes.symbols, 4)
+        coffShort(&notes.symbols, machine.sites.notes.units.at(unit + 2) - at)
+    }
+}
+
+/// Write the inlined bodies in a scope, each with its names and the bodies inside of it.
+fn coffScopes(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    &reach nativeReach,
+    &holes wordTable,
+    unit u64,
+    scope u64
+) void {
+    const first = machine.sites.notes.units.at(unit + 5)
+    var child = reach.children.at(scope)
+    while child != 0 {
+        const inner = child
+        const function = machine.sites.notes.scopes.at(first + (child - 1) * 4 + 3)
+        child = reach.siblings.at(child)
+        if function == 0 || reach.heads.at(inner) == 0 continue
+        const taken = program.functions.take(function - 1) else { continue }
+        var body = taken
+        const id = coffFunction(&notes, &debug, &machine, &program, &body, function - 1)
+        while notes.marked.len() <= function { discard notes.marked.add(0) }
+        if notes.marked.at(function) == 0 {
+            notes.marked.set(function, 1)
+            discard notes.inlined.add(function - 1)
+        }
+        const opened = coffOpen(&notes.symbols, 0x114d)
+        nativeWord(&notes.symbols, 0, 8)
+        nativeWord(&notes.symbols, id, 4)
+        coffInlinedLines(&notes, &machine, unit, inner, body.sourceSpan.line)
+        coffShut(&notes.symbols, opened)
+        coffNames(&notes, &debug, &machine, &program, &body, &reach, &holes, unit, inner)
+        program.functions.restore(function - 1, $body)
+        coffScopes(&notes, &debug, &machine, &program, &reach, &holes, unit, inner)
+        const closed = coffOpen(&notes.symbols, 0x114e)
+        coffShut(&notes.symbols, closed)
+    }
+}
+
+/// Write the lines of a function without the ones of bodies inside of it, whose calls count.
+fn coffLines(&notes coffNotes, &machine nativeMachine, unit u64, file u64, origin u64) void {
+    const start = machine.sites.notes.units.at(unit + 1)
+    const end = machine.sites.notes.units.at(unit + 2)
+    const first = machine.sites.notes.units.at(unit + 5)
+    const count = (machine.sites.notes.units.at(unit + 6) - first) / 4
+    var row = machine.sites.notes.units.at(unit + 3)
+    const last = machine.sites.notes.units.at(unit + 4)
+    var lines = nativeDebugBuffer()
+    var columns = nativeDebugBuffer()
+    var shown = origin << 32
+    nativeWord(&lines, 0, 4)
+    nativeWord(&lines, origin | 0x80000000, 4)
+    nativeWord(&columns, 0, 4)
+    while row < last {
+        const place = machine.sites.notes.rows.at(row)
+        const spot = machine.sites.notes.rows.at(row + 1)
+        row += 2
+        if row < last && machine.sites.notes.rows.at(row) == place continue
+        const seen = coffSeen(&machine, first, count, irSpotScope(spot), 0)
+        if seen > count continue
+        const next = coffShown(&machine, first, seen, 0, spot)
+        if next == shown || next >> 32 == 0 || next >> 32 > 0xffffff continue
+        shown = next
+        nativeWord(&lines, place - start, 4)
+        nativeWord(&lines, (next >> 32) | 0x80000000, 4)
+        const column = next & 0xffffffff
+        nativeWord(&columns, if column > 0xffff { 0 } else { column }, 4)
+    }
+    const part = coffPart(&notes.symbols, 0xf2)
+    coffPlace(&notes, start)
+    nativeWord(&notes.symbols, 1, 2)
+    nativeWord(&notes.symbols, end - start, 4)
+    nativeWord(&notes.symbols, file * 8, 4)
+    nativeWord(&notes.symbols, lines.len() / 8, 4)
+    nativeWord(&notes.symbols, 12 + lines.len() + columns.len(), 4)
+    nativeAppend(&notes.symbols, $lines)
+    nativeAppend(&notes.symbols, $columns)
+    coffPartEnd(&notes.symbols, part)
+}
+
+/// Whether other files can enter a function by its name.
+fn coffPublic(&function firFunction) bool {
+    function.sharedExport || optionStringPresent(function.cSymbol)
+}
+
+fn coffDescribeFunction(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    unit u64,
+    &move u64,
+    size u64
+) void {
+    const id = machine.sites.notes.units.at(unit) - 1
+    const start = machine.sites.notes.units.at(unit + 1)
+    const end = machine.sites.notes.units.at(unit + 2)
+    var holes = coffHolesOf(&machine, start, end, &move)
+    const taken = program.functions.take(id) else { return }
+    var function = taken
+    notes.origin = start
+    notes.current = notes.names.add(llvmDebugFunctionName(&function))
+    const file = nativeDebugFile(&debug, &program, function.sourceSpan.source, function.sourcePath)
+    const described = coffFunction(&notes, &debug, &machine, &program, &function, id)
+    const part = coffPart(&notes.symbols, 0xf1)
+    const opened = coffOpen(&notes.symbols, if coffPublic(&function) { 0x1147 } else { 0x1146 })
+    nativeWord(&notes.symbols, 0, 12)
+    nativeWord(&notes.symbols, end - start, 4)
+    nativeWord(&notes.symbols, 0, 8)
+    nativeWord(&notes.symbols, described, 4)
+    coffPlace(&notes, start)
+    // The code is optimized and keeps a frame pointer.
+    nativeWord(&notes.symbols, 0x81, 1)
+    nativeTerminatedText(&notes.symbols, llvmDebugFunctionName(&function))
+    coffShut(&notes.symbols, opened)
+    const frame = coffOpen(&notes.symbols, 0x1012)
+    nativeWord(&notes.symbols, size, 4)
+    nativeWord(&notes.symbols, 0, 18)
+    // Values and parameters are found from RBP.
+    nativeWord(&notes.symbols, 0x12a000, 4)
+    coffShut(&notes.symbols, frame)
+    var reach = nativeReachOf(&machine.sites.notes, unit)
+    coffNames(&notes, &debug, &machine, &program, &function, &reach, &holes, unit, 0)
+    const line = function.sourceSpan.line
+    program.functions.restore(id, $function)
+    coffScopes(&notes, &debug, &machine, &program, &reach, &holes, unit, 0)
+    const closed = coffOpen(&notes.symbols, 0x114f)
+    coffShut(&notes.symbols, closed)
+    coffPartEnd(&notes.symbols, part)
+    if file != 0 { coffLines(&notes, &machine, unit, file - 1, line) }
+}
+
+/// Name the object and what wrote it.
+fn coffProducer(&notes coffNotes, arm bool) void {
+    const part = coffPart(&notes.symbols, 0xf1)
+    const name = coffOpen(&notes.symbols, 0x1101)
+    nativeWord(&notes.symbols, 0, 5)
+    coffShut(&notes.symbols, name)
+    const tool = coffOpen(&notes.symbols, 0x113c)
+    nativeWord(&notes.symbols, 0, 4)
+    nativeWord(&notes.symbols, if arm { 0xf6 } else { 0xd0 }, 2)
+    const version = packageSDKVersion()
+    var i u64 = 0
+    while i < 2 {
+        nativeWord(&notes.symbols, version.major, 2)
+        nativeWord(&notes.symbols, version.minor, 2)
+        nativeWord(&notes.symbols, version.patch, 2)
+        nativeWord(&notes.symbols, 0, 2)
+        i += 1
+    }
+    nativeTerminatedText(&notes.symbols, "Foundation Lang " + packageVersionString(packageSDKVersion()))
+    coffShut(&notes.symbols, tool)
+    coffPartEnd(&notes.symbols, part)
+}
+
+/// Say on which line every inlined function starts.
+fn coffInlinees(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &program firProgram
+) void {
+    if notes.inlined.len() == 0 return
+    const part = coffPart(&notes.symbols, 0xf6)
+    nativeWord(&notes.symbols, 0, 4)
+    var i u64 = 0
+    while i < notes.inlined.len() {
+        const id = notes.inlined.at(i)
+        i += 1
+        const taken = program.functions.take(id) else { continue }
+        const file = nativeDebugFile(&debug, &program, taken.sourceSpan.source, taken.sourcePath)
+        const line = taken.sourceSpan.line
+        program.functions.restore(id, $taken)
+        const described = notes.functions.at(id)
+        nativeWord(&notes.symbols, described, 4)
+        nativeWord(&notes.symbols, if file == 0 { 0 } else { (file - 1) * 8 }, 4)
+        nativeWord(&notes.symbols, line, 4)
+    }
+    coffPartEnd(&notes.symbols, part)
+}
+
+/// A path as programs on Windows write it, unless it is one of another system.
+fn coffPath(name String) String {
+    if text.StartsWith(name, "/") return text.Copy(name)
+    text.Replace(name, "/", "\\")
+}
+
+fn coffFiles(&notes coffNotes, &debug nativeDebug) void {
+    var names = nativeDebugBuffer()
+    nativeWord(&names, 0, 1)
+    const files = coffPart(&notes.symbols, 0xf4)
+    var i u64 = 0
+    while i < debug.files.len() {
+        nativeWord(&notes.symbols, names.len(), 8)
+        nativeTerminatedText(&names, coffPath(cStringAt(&debug.files, i)))
+        i += 1
+    }
+    coffPartEnd(&notes.symbols, files)
+    const texts = coffPart(&notes.symbols, 0xf3)
+    nativeAppend(&notes.symbols, $names)
+    coffPartEnd(&notes.symbols, texts)
+}
+
+/// Give every record a name that a debugger can look up, and say how the object was made.
+fn coffClosing(
+    &notes coffNotes,
+    &debug nativeDebug,
+    &machine nativeMachine,
+    &program firProgram,
+    input String
+) void {
+    var number u64 = 1
+    var part u64 = 0
+    while number <= debug.typeValues.len() {
+        if coffIsRecord(&debug, number) {
+            const found = coffValueType(&notes, &debug, &machine, &program, number)
+            const taken = debug.typeValues.take(number - 1) else { return }
+            var type = taken
+            const name = llvmDebugTypeName(&program, &type)
+            debug.typeValues.restore(number - 1, $type)
+            if part == 0 { part = coffPart(&notes.symbols, 0xf1) }
+            const opened = coffOpen(&notes.symbols, 0x1108)
+            nativeWord(&notes.symbols, found, 4)
+            nativeTerminatedText(&notes.symbols, name)
+            coffShut(&notes.symbols, opened)
+        }
+        number += 1
+    }
+    const directory = coffText(&notes, coffPath(llvmDebugDirectory(input)))
+    const nothing = coffText(&notes, "")
+    const source = coffText(&notes, llvmDebugFilename(input))
+    var made = nativeDebugBuffer()
+    nativeWord(&made, 5, 2)
+    nativeWord(&made, directory, 4)
+    nativeWord(&made, nothing, 4)
+    nativeWord(&made, source, 4)
+    nativeWord(&made, nothing, 4)
+    nativeWord(&made, nothing, 4)
+    const build = coffType(&notes, 0x1603, $made)
+    if part == 0 { part = coffPart(&notes.symbols, 0xf1) }
+    const opened = coffOpen(&notes.symbols, 0x114c)
+    nativeWord(&notes.symbols, build, 4)
+    coffShut(&notes.symbols, opened)
+    coffPartEnd(&notes.symbols, part)
+}
+
+/// Name the entries for function values.
+fn coffGates(&notes coffNotes, &machine nativeMachine, &program firProgram) void {
+    var i u64 = 0
+    while i < machine.sites.notes.gates.len() {
+        const id = machine.sites.notes.gates.at(i)
+        const taken = program.functions.take(id) else { return }
+        var function = taken
+        discard notes.gates.add(nativeGateName(&function))
+        program.functions.restore(id, $function)
+        i += 3
+    }
+}
+
+/// Describe the code for debuggers in two sections: the types, and all that names code.
+fn coffDescribeCode(&machine nativeMachine, &program firProgram, input String) coffNotes {
+    var notes = coffNotes { types = nativeDebugBuffer() symbols = nativeDebugBuffer() }
+    var debug = nativeDebug {}
+    nativeWord(&notes.types, 4, 4)
+    nativeWord(&notes.symbols, 4, 4)
+    coffProducer(&notes, machine.arm)
+    var move u64 = 0
+    var part u64 = 0
+    var unit u64 = 0
+    while unit < machine.sites.notes.units.len() {
+        const start = machine.sites.notes.units.at(unit + 1)
+        const end = machine.sites.notes.units.at(unit + 2)
+        var size u64 = 0
+        while part < machine.sites.notes.parts.len() && machine.sites.notes.parts.at(part) < end {
+            const held = machine.sites.notes.parts.at(part + 5)
+            if machine.sites.notes.parts.at(part) >= start && held > size { size = held }
+            part += 8
+        }
+        coffDescribeFunction(&notes, &debug, &machine, &program, unit, &move, size)
+        unit += 9
+    }
+    coffGates(&notes, &machine, &program)
+    coffInlinees(&notes, &debug, &program)
+    coffFiles(&notes, &debug)
+    coffClosing(&notes, &debug, &machine, &program, input)
+    notes
+}

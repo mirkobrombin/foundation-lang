@@ -1,0 +1,295 @@
+package foundation.compiler
+
+import std.text
+
+/// The convention of Windows for x86-64. The caller leaves room for the first four words in front
+/// of the ones on the stack. The stack pointer stays where it is between the start and the end of
+/// a function, so that the system can find the caller from the size of the frame alone.
+fn irHomeSpace() u64 { 32 }
+
+/// Where a word on the stack lies above the frame pointer of the called function.
+fn irArrivalPlace(windows bool, offset u64) u64 {
+    16 + offset + (if windows { irHomeSpace() } else { 0 })
+}
+
+/// Bytes at the end of the frame for what the calls of a unit, and its panics, pass on the stack.
+fn irOutgoingBytes(&unit irUnit) u64 {
+    // A frame of a library is linked with six words, and a panic passes a String.
+    const linking u64 = if unit.library { 48 } else { irHomeSpace() }
+    var most u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            const needed = match item.operation {
+                Call: irCallBytes(&unit, item)
+                Enter: linking
+                Leave: linking
+                Panic: if item.site == 0 { 0 } else { 64 }
+                _: if item.trap == 0 { 0 } else { linking }
+            }
+            if needed > most { most = needed }
+        }
+    }
+    firAlignUp(most, 16)
+}
+
+fn irCallBytes(&unit irUnit, item irInstruction) u64 {
+    const call = irReadCall(&unit, item.call)
+    var passing = irPassing { windows = true }
+    var i u64 = 0
+    while i < call.count {
+        const source = irReadArgument(&unit, call.first + i)
+        discard passing.place(&unit, source)
+        i += 1
+    }
+    const words = irHomeSpace() + passing.stack
+    // The frame of a library is linked in front of its first call.
+    if unit.library && words < 48 { 48 } else { words }
+}
+
+/// One of the registers that a function keeps for its caller: RBX, R14, R15, R12 and R13, which
+/// have a place in every frame, then RSI, RDI and the ten vector registers.
+fn irWindowsKept(rank u64) u64 {
+    if rank < 7 return (0x76dcfe3 >> (rank * 4)) & 15
+    rank + 16
+}
+
+fn irWindowsKeptCount() u64 { 17 }
+
+/// The registers that a function keeps, each with the distance of its place from the stack pointer.
+/// The frame of a task that can wait is not on the stack, but these places are.
+fn irKeptPlaces(saved u64, size u64, outgoing u64, resident bool) wordTable {
+    var places = newWordTable()
+    var next = outgoing
+    var rank = irWindowsKeptCount()
+    while rank > 0 {
+        rank -= 1
+        const physical = irWindowsKept(rank)
+        if ((saved >> physical) & 1) == 0 continue
+        discard places.add(physical)
+        if rank < 5 && !resident {
+            discard places.add(size - 56 - rank * 8)
+            continue
+        }
+        discard places.add(next)
+        next += if physical > 16 { 16 } else { 8 }
+    }
+    places
+}
+
+/// Bytes of the stack below the frame: the registers without a place in it, and what calls pass.
+fn irWindowsBytes(&w irWriter) u64 {
+    var bytes = w.outgoing
+    var rank u64 = 0
+    while rank < irWindowsKeptCount() {
+        const physical = irWindowsKept(rank)
+        if ((w.allocation.saved >> physical) & 1) != 0 && (rank >= 5 || w.resident) {
+            bytes += if physical > 16 { 16 } else { 8 }
+        }
+        rank += 1
+    }
+    firAlignUp(bytes, 16)
+}
+
+/// Bytes of the stack below the frame pointer that a function keeps for itself.
+fn irStackBytes(&w irWriter) u64 {
+    const frame u64 = if w.resident { 0 } else { irFrameBytes(&w) }
+    if w.windows { frame + irWindowsBytes(&w) } else { frame }
+}
+
+/// Store the registers of the caller, or load them again.
+fn irWindowsPreserve(&w irWriter, &machine nativeMachine, save bool) void {
+    const size = irStackBytes(&w)
+    var places = irKeptPlaces(w.allocation.saved, size, w.outgoing, w.resident)
+    var i u64 = 0
+    while i < places.len() {
+        const physical = places.at(i)
+        const offset = places.at(i + 1)
+        i += 2
+        const slot = if w.resident { irLocation { base = 4 displacement = offset } } else {
+            irLocation { base = 5 displacement = irOpposite(size - offset) }
+        }
+        if physical > 16 {
+            irVectorOperand(&machine, 0, if save { 0x290f } else { 0x280f },
+                irVectorOf(physical), slot)
+        } else {
+            irMemoryOperand(&machine, true, false, if save { 0x89 } else { 0x8b }, 1, physical, slot)
+        }
+    }
+}
+
+/// Open the frame. The probes of a large one leave the stack pointer alone, so that the system
+/// still finds the caller where one of them ends the stack.
+fn irWindowsOpen(&w irWriter, &machine nativeMachine, &unit irUnit) void {
+    const size = irStackBytes(&w)
+    const start = machine.stream.len()
+    x64(&machine, 0x55, 1)
+    if !unit.resident { x64(&machine, 0xe58948, 3) }
+    if size >= 4096 {
+        // lea r11, [rsp - pages]; mov rax, rsp
+        x64(&machine, 0x249c8d4c, 4)
+        x64(&machine, 4294967296 - size / 4096 * 4096, 4)
+        x64(&machine, 0xe08948, 3)
+        // sub rax, 4096; or qword [rax], 0; cmp rax, r11; jne
+        x64(&machine, 0x10002d48, 6)
+        x64(&machine, 0x00088348, 4)
+        x64(&machine, 0xd8394c, 3)
+        x64(&machine, 0xf175, 2)
+    }
+    if size != 0 { irAluLiteral(&machine, 0x29, true, 4, size) }
+    w.moved = machine.stream.len() - start
+    if unit.resident {
+        // lea rbp, [rcx + end of the block]
+        x64(&machine, 0xa98d48, 3)
+        x64(&machine, unit.header + irFrameBytes(&w), 4)
+    }
+    irPreserveAll(&w, &machine, true)
+}
+
+/// Leave the frame in a form that the system knows as the end of a function.
+fn irWindowsClose(&w irWriter, &machine nativeMachine) void {
+    x64ClearUpper(&machine)
+    if w.resident {
+        const size = irStackBytes(&w)
+        if size != 0 { irAluLiteral(&machine, 0x01, true, 4, size) }
+        x64(&machine, 0x5d, 1)
+    } else { x64(&machine, 0xc9, 1) }
+    x64(&machine, 0xc3, 1)
+}
+
+/// Variadic code reads floats from the general registers of their positions.
+fn irRepeatReals(&machine nativeMachine, &places wordTable) void {
+    var i u64 = 0
+    while i < places.len() {
+        const place = places.at(i)
+        i += 1
+        if place <= 16 || place >= irStackPlace() continue
+        const vector = irVectorOf(place)
+        irVectorWord(&machine, 0x7e0f, vector, irWindowsArgument(vector))
+    }
+}
+
+/// Load the address of a value of this thread. Only RAX, or for RAX itself RCX, changes besides.
+fn irReachThread(&machine nativeMachine, target u64, name String) void {
+    // mov eax, [_tls_index]
+    x64(&machine, 0x058b, 2)
+    irUseSymbol(&machine, nativeThreadIndex())
+    if target == 0 {
+        // shl rax, 3; add rax, gs:[88]; mov rax, [rax]
+        x64(&machine, 0x03e0c148, 4)
+        x64(&machine, 0x2504034865, 5)
+        x64(&machine, 88, 4)
+        x64(&machine, 0x008b48, 3)
+    } else {
+        // mov target, gs:[88]; mov target, [target + rax * 8]
+        x64(&machine, 0x65, 1)
+        x64(&machine, if target >= 8 { 0x8b4c } else { 0x8b48 }, 2)
+        x64(&machine, 0x2504 + target % 8 * 8, 2)
+        x64(&machine, 88, 4)
+        irMemoryOperand(&machine, true, false, 0x8b, 1, target,
+            irLocation { base = target index = 0 scale = 8 })
+    }
+    // lea target, [target + distance in the section of the thread]
+    x64(&machine, if target >= 8 { 0x8d4d } else { 0x8d48 }, 2)
+    x64(&machine, 0x80 + target % 8 * 9, 1)
+    if target % 8 == 4 { x64(&machine, 0x24, 1) }
+    irUseSymbol(&machine, name)
+}
+
+/// The number of this image among those that have values for every thread.
+fn nativeThreadIndex() String { "_tls_index" }
+
+/// Leave room for the place of a symbol.
+fn irUseSymbol(&machine nativeMachine, name String) void {
+    const at = machine.stream.len()
+    x64(&machine, 0, 4)
+    const symbol = internSemanticName(&machine.sites.calls.names, name)
+    discard machine.sites.calls.uses.add(nativeReference { offset = at index = symbol got = true })
+}
+
+/// Work on the word that RAX leads to, which on Linux lies at a distance from the thread.
+fn irThreadWord(&machine nativeMachine, code u64) void {
+    if machine.windows { x64(&machine, code, 3) } else { x64(&machine, 0x64 + code * 256, 4) }
+}
+
+/// Report a chain of frames that does not end at the one of this function.
+fn irCompareChain(&machine nativeMachine) void {
+    // lea rcx, [rbp - 48]; cmp [rax], rcx; je
+    x64(&machine, 0xd04d8d48, 4)
+    irThreadWord(&machine, 0x083948)
+    const unbroken = irShortJump(&machine, 0x74)
+    x64Call(&machine, "fdn_frame_leave")
+    irShortHere(&machine, unbroken)
+}
+
+fn irWindowsEnter(
+    &machine nativeMachine,
+    module String,
+    name String,
+    file String,
+    position sourceSpan,
+    entry String
+) void {
+    x64(&machine, 0xd04d8d48, 4)
+    x64String(&machine, 0x158d48, if module == "" { "main" } else { text.Copy(module) })
+    x64String(&machine, 0x058d4c, name)
+    x64String(&machine, 0x0d8d4c, file)
+    // mov dword [rsp + 32], line; mov dword [rsp + 40], column
+    x64(&machine, 0x202444c7, 4)
+    x64SourceLine(&machine, position.line)
+    x64(&machine, 0x282444c7, 4)
+    x64(&machine, position.column, 4)
+    x64Call(&machine, entry)
+}
+
+/// Pass the message of a panic as a String that lies behind the words of the call.
+fn irWindowsPanic(&machine nativeMachine, message String) void {
+    x64String(&machine, 0x058d48, message)
+    x64(&machine, 0x2024448948, 5)
+    x64LoadConstant(&machine, 0, text.ByteLen(message))
+    x64(&machine, 0x2824448948, 5)
+    x64(&machine, 0x302444c6, 4)
+    x64(&machine, 0, 1)
+    x64(&machine, 0x244c8d48, 4)
+    x64(&machine, irHomeSpace(), 1)
+    x64Call(&machine, "fdn_abi_panic")
+    x64(&machine, 0x0b0f, 2)
+    nativeNoteMove(&machine, nativeReopened())
+}
+
+/// Whether a function of a library gets a vector by its address, which holds sixteen bytes.
+fn irLendsPacked(scalar irScalar, &passing irPassing) bool {
+    passing.windows && match scalar.class { Packed: true _: false }
+}
+
+fn irSendPacked(
+    &b irBuilder,
+    scalar irScalar,
+    slot irMemory,
+    &words irValues,
+    &crossing irCrossing
+) void {
+    const cell = b.claimAligned(16, 16)
+    irCopyBytes(&b, irShifted(slot, scalar.offset), cell, scalar.width)
+    var word = irAddress(&b, cell)
+    word.stacked = crossing.next(false)
+    discard words.add(word)
+}
+
+fn irTakePacked(
+    &b irBuilder,
+    scalar irScalar,
+    slot irMemory,
+    &crossing irCrossing
+) void {
+    const register = b.register()
+    irReceiveWord(&b, irValue { register = register stacked = crossing.next(false) })
+    const place = irBehind(irValue { register = register })
+    irCopyBytes(&b, place, irShifted(slot, scalar.offset), scalar.width)
+}

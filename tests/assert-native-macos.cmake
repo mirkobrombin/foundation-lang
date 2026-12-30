@@ -21,7 +21,7 @@ if(NOT header MATCHES "^cffaedfe0c000001000000000100000004000000[0-9a-f]+0000000
     message(FATAL_ERROR "wrong Mach-O header: ${header}")
 endif()
 run(2 "${COMPILER}" emit-native "${cases}/packedstack.fn" -o packed.o --triple x86_64-apple-darwin)
-if(NOT errors MATCHES "emit-native requires Linux on x86-64 or ARM64, or macOS on ARM64")
+if(NOT errors MATCHES "emit-native requires Linux or Windows on x86-64 or ARM64, or macOS on ARM64")
     message(FATAL_ERROR "wrong refusal: ${errors}")
 endif()
 # The system of the target and that of the triple have to agree.

@@ -321,6 +321,10 @@ fn irRecord(
 ) bool {
     const firExpression { value type as source span } = firExpressionAt(&function, id)
     var type = source
+    if type.kind == .Never {
+        // The value never arrives, so nothing after it is written.
+        return irEffect(&b, &machine, &program, &function, id) && !b.open
+    }
     if nativeSliceType(&type) {
         const sequence = irSequenceAt(&b, &machine, &program, &function, id) else { return false }
         b.move(first, irAddress(&b, sequence.first))
@@ -1297,7 +1301,7 @@ fn irOnStack(storage nativeStorage, string bool, &passing irPassing) bool {
     const reals = (storage.vectors & 1) + ((storage.vectors >> 1) & 1)
     const lanes = firAlignUp(storage.stride, 8) / 8
     if string || storage.memory || lanes > 2 return true
-    passing.words + (lanes - reals) > irWordRegisters(passing.arm) || passing.reals + reals > 8
+    !passing.fits(lanes - reals, reals)
 }
 
 /// Whether a word of the stack stays unused in front of an argument.
@@ -1312,7 +1316,7 @@ fn irArrival(&b irBuilder, &passing irPassing) irMemory {
     if b.holder != 0 {
         irShifted(irBehind(irValue { register = b.holder }), b.unit.header)
     } else {
-        irMemory { frame = true displacement = 16 + passing.stack }
+        irMemory { frame = true displacement = irArrivalPlace(passing.windows, passing.stack) }
     }
 }
 
@@ -1411,9 +1415,10 @@ fn irLowerWhole(
     b.unit.library = machine.library
     b.unit.alone = machine.alone
     b.unit.arm = machine.arm
+    b.unit.windows = machine.windows
     irOpenLocals(&b, &function)
     irOpenUnit(&b)
-    var passing = irPassing { arm = machine.arm }
+    var passing = irPassingOf(&machine, false)
     if !function.taskFunction && nativeIndirectResult(&machine, &function.returnType) {
         const pointer = b.register()
         b.result = .Word(pointer)

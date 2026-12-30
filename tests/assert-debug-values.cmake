@@ -47,6 +47,12 @@ execute_process(
 if(BACKEND STREQUAL "forge")
     set(argument [[name = 0x[0-9a-f]+ "quoted \\"name\\""]])
 endif()
+set(prices [[prices = length 2 = {Some\(5\), None}]])
+# The code generator of LLVM for ARM64 drops the pointer, which its optimized module still has.
+cmake_host_system_information(RESULT host_processor QUERY OS_PLATFORM)
+if(BACKEND STREQUAL "llvm" AND host_processor MATCHES "^(aarch64|arm64|ARM64)$")
+    set(prices "prices = length 2(, items <optimized out>| = {Some\\(5\\), None})\n")
+endif()
 foreach(expected IN ITEMS
         ${argument}
         "items = length 2 = {{name = \"lamp\", price = 30}, \
@@ -54,9 +60,10 @@ foreach(expected IN ITEMS
         [[stock = length 2 = {\["lamp"\] = 4, \["chair"\] = 7}]]
         "states = length 4 = {Waiting, Sold\\(80\\), Missing\\(\"table\"\\), \
 Found = {value = {name = \"bed\", price = 9}}}"
-        [[prices = length 2 = {Some\(5\), None}]]
+        "${prices}"
         "nothing = length 0\n"
         "last = End\n"
+        "steps = length 2 = {main\\.[^ ]+, main\\.double}\n"
         "label = tag\\(12\\)\n"
         "= tag\\(12\\)\n"
         "= Next\\(0x[0-9a-f]+\\)\n"

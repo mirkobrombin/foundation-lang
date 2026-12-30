@@ -164,7 +164,7 @@ jobs:
           SEED_SHA256: ${{ matrix.seed-sha256 }}
         run: |
           archive="$RUNNER_TEMP/$SEED_ARCHIVE"
-          curl -fsSL -o "$archive" "https://github.com/${{ github.repository }}/releases/download/v1.7.5/$SEED_ARCHIVE"
+          sh .github/scripts/retry.sh curl -fsSL -o "$archive" "https://github.com/${{ github.repository }}/releases/download/v1.7.5/$SEED_ARCHIVE"
           if [ "$(cmake -E sha256sum "$archive" | cut -d ' ' -f 1)" != "$SEED_SHA256" ]; then
             echo "previous SDK checksum mismatch" >&2
             exit 1
@@ -183,7 +183,7 @@ jobs:
         run: |
           $archive = Join-Path $env:RUNNER_TEMP $env:SEED_ARCHIVE
           $seed = Join-Path $env:RUNNER_TEMP "seed"
-          Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/releases/download/v1.7.5/$env:SEED_ARCHIVE" -OutFile $archive
+          Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/releases/download/v1.7.5/$env:SEED_ARCHIVE" -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 10
           $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($digest -ne $env:SEED_SHA256) {
             throw "previous SDK checksum mismatch"
@@ -226,7 +226,7 @@ jobs:
           fi
           archive="$RUNNER_TEMP/$LLVM_ARCHIVE"
           root="$RUNNER_TEMP/llvm-21.1.8"
-          curl -fsSL -o "$archive" "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$LLVM_ARCHIVE"
+          sh .github/scripts/retry.sh curl -fsSL -o "$archive" "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$LLVM_ARCHIVE"
           if [ "$(cmake -E sha256sum "$archive" | cut -d ' ' -f 1)" != "$LLVM_SHA256" ]; then
             echo "LLVM archive checksum mismatch" >&2
             exit 1
@@ -262,7 +262,7 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP "llvm-21.1.8-windows.tar.xz"
           $root = Join-Path $env:RUNNER_TEMP "llvm-21.1.8"
           $name = $env:LLVM_ARCHIVE.Replace("+", "%2B")
-          Invoke-WebRequest -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$name" -OutFile $archive
+          Invoke-WebRequest -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$name" -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 10
           $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($digest -ne $env:LLVM_SHA256) {
             throw "LLVM archive checksum mismatch"

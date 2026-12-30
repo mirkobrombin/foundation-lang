@@ -1,0 +1,288 @@
+import std.array
+import std.parse
+import std.text
+
+// Print a program for the seed in the first argument. Its functions hold many values that live
+// long, in loops inside loops with breaks, copies of counters, lists and calls, and they print all
+// of the values at the end. Seeds from 10000 on also have records whose neighbouring decimal numbers
+// change together, often with a call in between. Every operand is cut to a few bits first, so
+// nothing overflows.
+
+// A name is its number plus a thousand for its kind.
+const VARIABLE u64 = 0
+const CONSTANT u64 = 1000
+const COUNTER u64 = 2000
+const PARAMETER u64 = 3000
+
+fn name(code u64) String {
+    const number = code % 1000
+    if code >= PARAMETER { return f"p${number}" }
+    if code >= COUNTER { return f"i${number}" }
+    if code >= CONSTANT { return f"c${number}" }
+    f"v${number}"
+}
+
+/// One of the four neighbours of a record.
+fn field(number u64) String {
+    if number == 0 { return "x" }
+    if number == 1 { return "y" }
+    if number == 2 { "z" } else { "w" }
+}
+
+struct Writer {
+    state u64
+    depth u64 = 0
+    // How many variables hold integers and decimal numbers, and how many other names there are.
+    integers u64 = 0
+    decimals u64 = 0
+    made u64 = 0
+    // Whether there are records.
+    records bool = false
+    // What a line may read.
+    scope array.Array<u64> = array.New<u64>()
+    // The counters of the loops around a line, the innermost last.
+    counters array.Array<u64> = array.New<u64>()
+
+    /// The next random number below a limit.
+    fn pick(&self, limit u64) u64 {
+        self.state = self.state * 48271 % 2147483647
+        self.state / 8 % limit
+    }
+
+    fn line(&self, words String) void { print(text.Repeat("    ", self.depth) + words) }
+
+    fn open(&self, words String) void {
+        self.line(words + " {")
+        self.depth += 1
+    }
+
+    fn close(&self) void {
+        self.depth -= 1
+        self.line("}")
+    }
+
+    fn fresh(&self, kind u64) u64 {
+        self.made += 1
+        kind + self.made
+    }
+
+    /// Leave a block, with the names that it added.
+    fn leave(&self, names usize) void {
+        self.scope.Truncate(names)
+        self.close()
+    }
+
+    fn variable(&self) String { name(self.pick(self.integers)) }
+
+    fn decimal(&self) String { f"d${self.pick(self.decimals)}" }
+
+    /// A value that can be read here.
+    fn value(&self) String {
+        const at = self.pick(u64.From(len(self.scope)))
+        name(self.scope[usize.From(at)])
+    }
+
+    /// The counter of one of the two innermost loops in most cases, or another value.
+    fn near(&self) String {
+        const count = u64.From(len(self.counters))
+        if count == 0 || self.pick(5) > 2 { return self.value() }
+        const back = self.pick(if count < 2 { count } else { 2 })
+        name(self.counters[usize.From(count - 1 - back)])
+    }
+
+    fn small(&self) String { f"(${self.value()} & 65535)" }
+
+    fn sum(&self) String {
+        const operation = self.pick(4)
+        const sign = if operation == 0 { "+" } else {
+            if operation == 1 { "*" } else { if operation == 2 { "^" } else { "|" } }
+        }
+        f"${self.small()} ${sign} ${self.small()}"
+    }
+
+    fn assignDecimal(&self) void {
+        const target = self.decimal()
+        const kind = self.pick(4)
+        if kind == 0 { self.line(f"${target} = ${self.decimal()}") }
+        if kind == 1 {
+            self.line(f"${target} = ${self.decimal()} * 0.5 - ${self.decimal()} * 0.25")
+        }
+        if kind == 2 { self.line(f"${target} = half(${self.decimal()}, ${self.decimal()})") }
+        if kind == 3 {
+            self.open(f"if ${self.decimal()} < ${self.decimal()}")
+            self.line(f"${target} = ${self.decimal()} + 1.0")
+            self.close()
+        }
+    }
+
+    /// Change two neighbours of a record in the same way, often with a call before both are stored.
+    fn pair(&self) void {
+        const from = self.pick(3)
+        const target = self.pick(3)
+        const first = self.pick(3)
+        const left = name(self.fresh(CONSTANT))
+        const right = name(self.fresh(CONSTANT))
+        const step = if self.decimals == 0 { "* 0.75" } else {
+            f"${if self.pick(2) == 0 { "+" } else { "-" }} ${self.decimal()}"
+        }
+        self.line(f"const ${left} = (points[${from}].${field(first)} ${step}) * 0.5")
+        self.line(f"const ${right} = (points[${from}].${field(first + 1)} ${step}) * 0.5")
+        if self.pick(3) != 0 {
+            const other = field(self.pick(4))
+            self.line(f"points[${self.pick(3)}].${other} = signed(points[${from}].${other}, ${left})")
+        }
+        self.line(f"points[${target}].${field(first)} = ${left}")
+        self.line(f"points[${target}].${field(first + 1)} = ${right}")
+    }
+
+    fn choice(&self, nesting u64, breaks bool) void {
+        const names = len(self.scope)
+        self.open(f"if ${self.value()} % ${self.pick(4) + 2} == ${self.pick(2)}")
+        self.statements(self.pick(2) + 1, nesting, breaks)
+        self.leave(names)
+        if self.pick(2) != 0 { return }
+        self.open(f"if ${self.value()} % 3 != 1")
+        self.statements(self.pick(2) + 1, nesting, breaks)
+        self.leave(names)
+    }
+
+    fn loop(&self, nesting u64) void {
+        const names = len(self.scope)
+        const counter = self.fresh(COUNTER)
+        const shown = name(counter)
+        const rounds = self.pick(6) + 1
+        const falls = self.pick(4) == 0
+        self.line(f"var ${shown} u64 = ${if falls { rounds } else { 0 }}")
+        self.open(if falls { f"while ${shown} > 0" } else { f"while ${shown} < ${rounds}" })
+        // A step at the end would be passed over by a break only, never by another round.
+        const early = falls || self.pick(4) == 0
+        if early { self.line(f"${shown} ${if falls { "-" } else { "+" }}= 1") }
+        self.scope.Push(counter)
+        self.counters.Push(counter)
+        self.statements(self.pick(5) + 1, nesting, true)
+        self.counters.Truncate(len(self.counters) - 1)
+        if !early { self.line(f"${shown} += 1") }
+        self.leave(names)
+        if self.pick(2) == 0 { self.line(f"${self.variable()} = ${shown}") }
+    }
+
+    fn statement(&self, nesting u64, breaks bool) void {
+        if self.records && self.pick(9) == 0 {
+            self.pair()
+            return
+        }
+        const kind = self.pick(100)
+        if kind < 24 { self.line(f"${self.variable()} = ${self.near()}") } else if kind < 32 {
+            const constant = self.fresh(CONSTANT)
+            self.line(f"const ${name(constant)} = ${self.near()}")
+            self.scope.Push(constant)
+        } else if kind < 48 { self.line(f"${self.variable()} = ${self.sum()}") } else if kind < 56 {
+            self.line(f"${self.variable()} = hard(${self.small()}, ${self.small()})")
+        } else if kind < 61 { self.line(f"list.Push(${self.near()})") } else if kind < 65 {
+            self.line(f"if len(list) > 0 { ${self.variable()} = list[len(list) - 1] }")
+        } else if kind < 68 {
+            self.line(f"${self.variable()} = table[usize.From(${self.value()} & 7)]")
+        } else if kind < 71 {
+            self.line(f"table[usize.From(${self.value()} & 7)] = ${self.value()}")
+        } else if kind < 80 && self.decimals != 0 { self.assignDecimal() } else if kind < 84 && breaks {
+            self.line(f"if ${self.small()} % 7 == ${self.pick(5)} { break }")
+        } else if kind < 92 && nesting != 0 { self.choice(nesting - 1, breaks) } else if nesting != 0 {
+            self.loop(nesting - 1)
+        } else { self.line(f"${self.variable()} = ${self.value()}") }
+    }
+
+    fn statements(&self, count u64, nesting u64, breaks bool) void {
+        var i u64 = 0
+        while i < count {
+            self.statement(nesting, breaks)
+            i += 1
+        }
+    }
+
+    /// One function with its values, what it does with them and what it prints.
+    fn work(&self, number u64) void {
+        const decimals = self.pick(4) * 6
+        self.integers = self.pick(18) + 6
+        self.decimals = decimals
+        self.open(f"fn work${number}(p0 u64, p1 u64, p2 u64) void")
+        self.line("var list = array.New<u64>()")
+        self.line("var table [8]u64 = [1, 2, 3, 4, 5, 6, 7, 8]")
+        var i u64 = 0
+        while i < 3 {
+            self.scope.Push(PARAMETER + i)
+            i += 1
+        }
+        i = 0
+        while i < self.integers {
+            self.line(f"var ${name(i)} u64 = p${self.pick(3)}")
+            self.scope.Push(VARIABLE + i)
+            i += 1
+        }
+        i = 0
+        while i < decimals {
+            self.line(f"var d${i} = ${i}.25")
+            i += 1
+        }
+        if self.records {
+            const point = "Point { x = 1.5 y = 0.25 z = 3.0 w = 7.125 }"
+            self.line(f"var points [3]Point = [${point}, ${point}, ${point}]")
+        }
+        self.line("var round u64 = 0")
+        self.open(f"while round < ${self.pick(12) + 2}")
+        const names = len(self.scope)
+        self.statements(self.pick(5) + 3, 3, false)
+        self.loop(2)
+        self.line("round += 1")
+        self.leave(names)
+        self.line("var sum u64 = 0")
+        self.line("for value in list { sum = (sum & 1048575) * 3 + (value & 65535) }")
+        self.line("for value in table { sum = (sum & 1048575) * 3 + (value & 65535) }")
+        self.line("print(f\"${sum}\")")
+        i = 0
+        while i < self.integers {
+            self.line("print(f\"${" + name(i) + "}\")")
+            i += 1
+        }
+        i = 0
+        while i < decimals {
+            self.line("print(f\"${" + f"d${i}" + "}\")")
+            i += 1
+        }
+        i = 0
+        while self.records && i < 3 {
+            const at = "${" + f"points[${i}]"
+            self.line("print(f\"" + at + ".x} " + at + ".y} " + at + ".z} " + at + ".w}\")")
+            i += 1
+        }
+        self.scope.Clear()
+        self.close()
+        print("")
+    }
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 1 { return 2 }
+    const seed = parse.U64(args[0]) else { return 2 }
+    var writer = Writer { state = seed * 7919 + 1 records = seed >= 10000 }
+    print("import std.array\n")
+    if writer.records {
+        print("extern c fn signed(value f64, sign f64) f64 as copysign\n")
+        print("struct Point {\n    x f64\n    y f64\n    z f64\n    w f64\n}\n")
+    }
+    print("fn hard(a u64, b u64) u64 {\n    if a > 1000000 { return hard(a / 7, b) }\n    a + b\n}\n")
+    print("fn half(a f64, b f64) f64 {\n    if a > 1000.0 { return half(a / 8.0, b) }\n    a * 0.5 + b\n}\n")
+    var i u64 = 0
+    while i < 6 {
+        writer.work(i)
+        i += 1
+    }
+    writer.open("fn main() i32")
+    i = 0
+    while i < 18 {
+        writer.line(f"work${i % 6}(${writer.pick(9)}, ${writer.pick(100)}, ${writer.pick(9999999)})")
+        i += 1
+    }
+    writer.line("0")
+    writer.close()
+    0
+}

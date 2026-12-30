@@ -11,12 +11,12 @@ if(FOUNDATION_WITH_LLVM AND FOUNDATION_HOST_BOOTSTRAP_BACKEND STREQUAL "native")
     message(FATAL_ERROR "Native host bootstrap requires FOUNDATION_WITH_LLVM=OFF")
 endif()
 set(FOUNDATION_COMPILER_BACKEND "c" CACHE STRING
-    "Backend that translates the installed compiler: c, or forge on Linux")
+    "Backend that translates the installed compiler: c, or forge on Linux and Windows")
 set_property(CACHE FOUNDATION_COMPILER_BACKEND PROPERTY STRINGS c forge)
 if(NOT FOUNDATION_COMPILER_BACKEND MATCHES "^(c|forge)$")
     message(FATAL_ERROR "FOUNDATION_COMPILER_BACKEND must be c or forge")
 endif()
-project(foundation_lang VERSION 1.7.7 LANGUAGES C)
+project(foundation_lang VERSION 1.7.8 LANGUAGES C)
 if(FOUNDATION_WITH_LLVM)
     enable_language(CXX)
 endif()
@@ -695,13 +695,21 @@ add_custom_command(
     VERBATIM
 )
 if(FOUNDATION_COMPILER_BACKEND STREQUAL "forge")
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
-       NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
-        message(FATAL_ERROR "Forge translates the compiler on Linux for x86-64 and ARM64 only")
+    set(forge_host OFF)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+        set(forge_host ON)
+    elseif(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|ARM64|aarch64)$")
+        set(forge_host ON)
+    endif()
+    if(NOT forge_host)
+        message(FATAL_ERROR
+            "Forge translates the compiler only on Linux and Windows for x86-64 and ARM64")
     endif()
     # The C of the second stage still comes from the first one, and has to match what this
     # compiler emits.
-    set(FOUNDATION_SELFHOST_OBJECT "${FOUNDATION_SELFHOST_DIRECTORY}/foundationc.o")
+    set(FOUNDATION_SELFHOST_OBJECT
+        "${FOUNDATION_SELFHOST_DIRECTORY}/foundationc${CMAKE_C_OUTPUT_EXTENSION}")
     add_custom_command(
         OUTPUT "${FOUNDATION_SELFHOST_OBJECT}"
         COMMAND ${CMAKE_COMMAND} -E env
@@ -772,8 +780,28 @@ add_custom_command(
     DEPENDS foundationc "${FOUNDATION_SELFHOST_STAGE2}"
     VERBATIM
 )
+set(FOUNDATION_SELFHOST_STAMPS "${FOUNDATION_SELFHOST_STAMP}")
+if(FOUNDATION_COMPILER_BACKEND STREQUAL "forge")
+    # The compiler that Forge built has to build itself the way the compiler in C did.
+    set(forge_stamp "${FOUNDATION_SELFHOST_DIRECTORY}/forge.stamp")
+    set(forge_next "${FOUNDATION_SELFHOST_DIRECTORY}/foundationc-next${CMAKE_C_OUTPUT_EXTENSION}")
+    add_custom_command(
+        OUTPUT "${forge_stamp}"
+        BYPRODUCTS "${forge_next}"
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            $<TARGET_FILE:foundationc> emit-native
+            "${FOUNDATION_SELFHOST_PROJECT}"
+            -o "${forge_next}"
+        COMMAND ${CMAKE_COMMAND} -E compare_files "${FOUNDATION_SELFHOST_OBJECT}" "${forge_next}"
+        COMMAND ${CMAKE_COMMAND} -E touch "${forge_stamp}"
+        DEPENDS foundationc "${FOUNDATION_SELFHOST_OBJECT}"
+        VERBATIM
+    )
+    list(APPEND FOUNDATION_SELFHOST_STAMPS "${forge_stamp}")
+endif()
 add_custom_target(foundation_selfhost_bootstrap
-    DEPENDS "${FOUNDATION_SELFHOST_STAMP}"
+    DEPENDS ${FOUNDATION_SELFHOST_STAMPS}
 )
 find_program(FOUNDATION_GST_INSPECT gst-inspect-1.0)
 # Hosted cross builds for Linux on ARM64 need the target C library: a configured sysroot, or the
@@ -1646,9 +1674,11 @@ if(BUILD_TESTING)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/retired-source-extension
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-retired-source-extension.cmake
     )
-    set(verification_forge OFF)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
-        set(verification_forge ON)
+    # Where the tests also run programs that Forge builds.
+    set(forge_programs OFF)
+    if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$" AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64|ARM64)$")
+        set(forge_programs ON)
     endif()
     add_test(
         NAME compiler.verification
@@ -1656,7 +1686,7 @@ if(BUILD_TESTING)
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/verification
-            -DFORGE=${verification_forge}
+            -DFORGE=${forge_programs}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-verification.cmake
     )
     if(FOUNDATION_V2_SOURCE)
@@ -3358,6 +3388,24 @@ if(BUILD_TESTING)
             -DREADELF=${CMAKE_READELF}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-library-artifacts.cmake
     )
+    if(forge_programs)
+        add_test(
+            NAME compiler.build.library-artifacts-forge
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/native-interface
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-library-forge-test
+                -DSHARED_BACKEND=forge
+                -DSTATIC_BACKEND=forge
+                -DC_COMPILER=${CMAKE_C_COMPILER}
+                -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+                -DC_COMPILER_ID=${CMAKE_C_COMPILER_ID}
+                -DSYSTEM_NAME=${CMAKE_SYSTEM_NAME}
+                -DNM=${CMAKE_NM}
+                -DREADELF=${CMAKE_READELF}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-library-artifacts.cmake
+        )
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(
             NAME compiler.build.library-dependency-link
@@ -3520,6 +3568,15 @@ if(BUILD_TESTING)
             -DBACKEND=llvm
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
+    if(NOT CMAKE_CROSSCOMPILING)
+        add_test(
+            NAME compiler.emit.native-windows
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-windows-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-windows.cmake
+        )
+    endif()
     if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
         set(native_macos_runtime "")
         if(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
@@ -3536,7 +3593,7 @@ if(BUILD_TESTING)
         )
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
-       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64)$")
         add_test(
             NAME compiler.emit.native-object
             COMMAND ${CMAKE_COMMAND}
@@ -3563,6 +3620,18 @@ if(BUILD_TESTING)
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-runtime.cmake
             )
         endif()
+        add_test(
+            NAME compiler.build.forge-library
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DLLVM_COMPILER=$<TARGET_FILE:foundationc>
+                -DCC=${CMAKE_C_COMPILER}
+                -DREADELF=${CMAKE_READELF}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/forge-library-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-forge-library.cmake
+        )
+    endif()
+    if(forge_programs AND NOT CMAKE_CROSSCOMPILING)
         foreach(temporary_case loop-return-temporaries loop-temporary-order
             expression-temporary-order task-temporary-order)
             foreach(temporary_backend forge llvm c)
@@ -3587,15 +3656,6 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-tests.cmake
         )
         add_test(
-            NAME compiler.build.forge-library
-            COMMAND ${CMAKE_COMMAND}
-                -DCOMPILER=$<TARGET_FILE:foundationc>
-                -DLLVM_COMPILER=$<TARGET_FILE:foundationc>
-                -DCC=${CMAKE_C_COMPILER}
-                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/forge-library-test
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-forge-library.cmake
-        )
-        add_test(
             NAME compiler.run.loop-steps
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
@@ -3611,6 +3671,13 @@ if(BUILD_TESTING)
                 -DBACKENDS=c,llvm,forge
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/copied-loops-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-copied-loops.cmake
+        )
+        add_test(
+            NAME compiler.run.long-lives
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/long-lives-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-long-lives.cmake
         )
         add_test(
             NAME compiler.run.slow-calls
@@ -3656,7 +3723,7 @@ if(BUILD_TESTING)
         ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
     )
     set(small_value_backends llvm c)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64)$")
+    if(forge_programs)
         list(APPEND small_value_backends forge)
     endif()
     foreach(small_value_backend IN LISTS small_value_backends)
@@ -9288,14 +9355,27 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/deferred-calls.fn
+            -DLATE=push,reserve,increment,check,both,scaled
+            -DGUARDED=reserve
+            -DMODES=after,overflow,callee,capacity,allocation,increment,check,first,second,between,scaled
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/deferred-frames-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-deferred-frames.cmake
     )
+    add_test(
+        NAME compiler.emit.early-returns
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/early-returns.fn
+            -DLATE=build,count,doubled,listed,emptied,shaped,passed,named
+            -DEAGER=asked,held
+            -DMODES=built,counted,doubled,listed,past,shaped,emptied,asked,held,passed,ended,named
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/early-returns-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-deferred-frames.cmake
+    )
     set(agreement_backends c,llvm)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    if(forge_programs)
         string(APPEND agreement_backends ",forge")
     endif()
-    set(agreement_sources "")
     foreach(program IN ITEMS accept/value-places accept/generic-void
             accept/record-values accept/float-conversions accept/float-rounding
             accept/float-order accept/loop-memory accept/operand-order
@@ -9309,20 +9389,24 @@ if(BUILD_TESTING)
             accept/captured-payload accept/captured-names accept/select-without-delay accept/range selfhost/once-closure selfhost/temporary-places
             selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable
-            selfhost/vector-types selfhost/vector-declared selfhost/vector-function)
-        list(APPEND agreement_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
+            selfhost/vector-types selfhost/vector-declared selfhost/vector-function
+            projects/vectors)
+        get_filename_component(program_name "${program}" NAME)
+        if(program MATCHES "^(accept|selfhost)/")
+            set(program_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
+        else()
+            set(program_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/${program}")
+        endif()
+        add_test(
+            NAME compiler.run.backends-agree.${program_name}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCES=${program_source}
+                -DBACKENDS=${agreement_backends}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/${program_name}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+        )
     endforeach()
-    list(APPEND agreement_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/vectors")
-    string(REPLACE ";" "," agreement_sources "${agreement_sources}")
-    add_test(
-        NAME compiler.run.backends-agree
-        COMMAND ${CMAKE_COMMAND}
-            -DCOMPILER=$<TARGET_FILE:foundationc>
-            -DSOURCES=${agreement_sources}
-            -DBACKENDS=${agreement_backends}
-            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
-    )
     file(GLOB form_programs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/forms/*.fn")
     set(form_names reject panic)
     foreach(form_program IN LISTS form_programs)
@@ -9390,7 +9474,7 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>
             -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/callers.fn
-            -DMODES=deep,turns,stack,wide,text,drop,closure,callback
+            -DMODES=deep,turns,stack,wide,text,drop,closure,callback,local
             -DBACKENDS=${agreement_backends}
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/caller-traces-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
@@ -9425,12 +9509,23 @@ if(BUILD_TESTING)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/inlined-frame-traces-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
     )
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(
+        NAME compiler.run.turned-numbers
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/turned.fn
+            -DMODES=lost
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/turned-numbers-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$")
         add_test(
             NAME compiler.build.library-frames
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
                 -DCC=${CMAKE_C_COMPILER}
+                -DCC_ID=${CMAKE_C_COMPILER_ID}
                 -DPROJECT=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/library-frames
                 -DBACKENDS=${agreement_backends}
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/library-frames-test

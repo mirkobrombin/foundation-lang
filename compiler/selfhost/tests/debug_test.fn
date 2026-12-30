@@ -1,0 +1,65 @@
+package foundation.compiler
+
+/// A function type whose arguments spell a number in base eight.
+fn debugFunction(number u64) semanticType {
+    const kinds = [
+        semanticTypeKind.I8, .I16, .I32, .I64, .U8, .U16, .U32, .U64
+    ]
+    var type = newSemanticType(.Function)
+    var rest = number
+    var i u64 = 0
+    while i < 5 {
+        discard type.arguments.add(newSemanticType(kinds[usize.From(rest % 8)]))
+        rest = rest / 8
+        i += 1
+    }
+    type
+}
+
+fn debugLongestChain(&debug nativeDebug) u64 {
+    var longest u64 = 0
+    var i u64 = 0
+    while i < debug.typeChains.len() {
+        var length u64 = 0
+        var id = debug.typeChains.at(i)
+        while id != 0 {
+            length += 1
+            id = debug.types.at((id - 1) * 4 + 3)
+        }
+        if length > longest { longest = length }
+        i += 1
+    }
+    longest
+}
+
+test "every function type gets a number without a look at all the others" {
+    var debug = nativeDebug {}
+    var i u64 = 0
+    while i < 20000 {
+        var type = debugFunction(i)
+        i += 1
+        expect(nativeDebugType(&debug, &type) == i)
+    }
+    i = 0
+    while i < 20000 {
+        var type = debugFunction(i)
+        i += 1
+        expect(nativeDebugType(&debug, &type) == i)
+    }
+    expect(debugLongestChain(&debug) <= 16)
+}
+
+test "function types of the same shape number stay apart" {
+    var first = newSemanticType(.Function)
+    discard first.arguments.add(newSemanticType(.I8))
+    discard first.arguments.add(declaredSemanticType(.StructValue, 351))
+    var second = newSemanticType(.Function)
+    discard second.arguments.add(newSemanticType(.F64))
+    discard second.arguments.add(declaredSemanticType(.EnumValue, 0))
+    expect(nativeDebugShape(&first) == nativeDebugShape(&second))
+    var debug = nativeDebug {}
+    expect(nativeDebugType(&debug, &first) == 1)
+    expect(nativeDebugType(&debug, &second) == 2)
+    expect(nativeDebugType(&debug, &first) == 1)
+    expect(nativeDebugType(&debug, &second) == 2)
+}

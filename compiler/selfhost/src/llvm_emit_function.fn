@@ -93,6 +93,49 @@ fn llvmEmitFramePop(
     llvmInstruction(&builder, &state, "store ptr " + previous + ", ptr @fdn_frame_current_slot")
 }
 
+/// When a function links its frame. Without bodies that get the place of their caller, no called
+/// function can link it.
+fn llvmFramePolicy(
+    &module llvmModuleEmission,
+    &program firProgram,
+    id u64
+) firFramePolicy {
+    const policy = firFunctionFramePolicy(&program, id, !module.freestanding, true)
+    const leaves = match policy { OnLeafCalls: true _: false }
+    if leaves && (module.externalFrameCalls || module.incremental) return .Eager
+    policy
+}
+
+/// Link the frame of the caller, unless it is linked, which a missing site says.
+fn llvmEmitFrameLink(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &state llvmFunctionEmission
+) void {
+    if !module.frameLink {
+        module.frameLink = true
+        module.frameSlot = true
+        llvmWrite(&module.functions,
+            "define internal void @fdn.frame.link(ptr %place, ptr %site) cold noinline {\n" +
+            "  %linked = icmp eq ptr %site, null\n" +
+            "  br i1 %linked, label %done, label %link\n" +
+            "link:\n" +
+            "  %frame = getelementptr i8, ptr %place, i64 sub (i64 0, i64 ptrtoint (ptr " +
+            "getelementptr (%fdn.frame, ptr null, i32 0, i32 4) to i64))\n" +
+            "  %names = load %fdn.frame, ptr %site\n" +
+            "  store %fdn.frame %names, ptr %frame\n" +
+            "  %previous = load ptr, ptr @fdn_frame_current_slot\n" +
+            "  store ptr %previous, ptr %frame\n" +
+            "  store ptr %frame, ptr @fdn_frame_current_slot\n" +
+            "  br label %done\n" +
+            "done:\n" +
+            "  ret void\n" +
+            "}\n\n")
+    }
+    llvmInstruction(&builder, &state,
+        "call void @fdn.frame.link(ptr %fdn_caller_place, ptr %fdn_caller_site)")
+}
+
 fn llvmEmitFrameEnter(
     &builder text.Builder,
     &module llvmModuleEmission,
@@ -101,10 +144,9 @@ fn llvmEmitFrameEnter(
     &state llvmFunctionEmission,
     sourcePath String
 ) void {
-    const policy = firFunctionFramePolicy(
-        &program, state.function, !module.freestanding, true)
+    const policy = llvmFramePolicy(&module, &program, state.function)
     llvmEnterWithPolicy(
-        &builder, &module, policy, &function, &state, sourcePath)
+        &builder, &module, policy, &function, &state, sourcePath, 0)
 }
 
 fn llvmEnterWithPolicy(
@@ -113,7 +155,8 @@ fn llvmEnterWithPolicy(
     policy firFramePolicy,
     &function firFunction,
     &state llvmFunctionEmission,
-    sourcePath String
+    sourcePath String,
+    after u64
 ) void {
     if match policy { Omitted: true _: false } return
     const frame = llvmNextTemporary(&state)
@@ -132,26 +175,67 @@ fn llvmEnterWithPolicy(
         "" + function.sourcePath
     })
     const guarded Option<u64> = match policy { OnGuardedCall(id): .Some(id) _: .None }
-    if match policy { OnGuardedCall(id): { discard id true } OnCheckFailure: true _: false } {
+    const leaves = match policy { OnLeafCalls: true _: false }
+    const late = after != 0 ||
+        match policy { OnGuardedCall(_): true OnCheckFailure: true _: leaves }
+    if late {
+        var site = ""
+        if leaves {
+            site = "@fdn.frame.site." + format.U64(state.function)
+            llvmWrite(&module.globals, site + " = private unnamed_addr constant %fdn.frame { " +
+                "ptr null, ptr " + packageName + ", ptr " + functionName + ", ptr " + sourceName +
+                ", i32 0, i32 0, i8 0 }\n")
+            llvmSetLocation(&state, function.sourceSpan)
+        }
         state.deferredFrame = llvmDeferredFrame {
             address = frame
             packageName = packageName
             functionName = functionName
             sourceName = sourceName
             guardedCallee = guarded
+            leaves = leaves
+            site = site
+            after = after
         }
+        if after != 0 { llvmSetLocation(&state, function.sourceSpan) }
         return
     }
-    state.frame = "" + frame
     discard llvmEmitFramePush(&builder, &module, &state, frame, packageName, functionName,
         sourceName, function.sourceSpan, false)
+    llvmHoldFrame(&builder, &state, frame, function.sourceSpan)
+    llvmSetLocation(&state, function.sourceSpan)
+}
+
+/// The frame of a function is linked until it returns, with this place in it.
+fn llvmHoldFrame(
+    &builder text.Builder,
+    &state llvmFunctionEmission,
+    frame String,
+    span sourceSpan
+) void {
+    state.frame = "" + frame
     const location = llvmNextTemporary(&state)
     llvmInstruction(&builder, &state, location +
         " = getelementptr inbounds %fdn.frame, ptr " + frame + ", i32 0, i32 4")
     state.frameLocation = location
-    state.storedLine = function.sourceSpan.line
-    state.storedColumn = function.sourceSpan.column
-    llvmSetLocation(&state, function.sourceSpan)
+    state.storedLine = span.line
+    state.storedColumn = span.column
+}
+
+/// Links the frame of a function behind the leading statements that do without it. A debugger
+/// shows the line of the function there, as for a frame that is linked on entry.
+fn llvmEmitLateEntry(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &function firFunction,
+    &state llvmFunctionEmission
+) void {
+    const span = function.sourceSpan
+    llvmSetLocation(&state, span)
+    discard llvmEmitDeferredFrame(&builder, &module, &state)
+    const frame = "" + state.deferredFrame.address
+    state.deferredFrame = llvmDeferredFrame {}
+    llvmHoldFrame(&builder, &state, frame, span)
 }
 
 fn llvmEmitDeferredFrame(
@@ -161,6 +245,10 @@ fn llvmEmitDeferredFrame(
 ) String {
     if state.deferredFrame.address == "" return ""
     if state.placed {
+        // A function that calls others gets no frame of its caller to link.
+        if state.deferredFrame.guardedCallee.IsNone() {
+            llvmEmitFrameLink(&builder, &module, &state)
+        }
         llvmInstruction(&builder, &state,
             "store <2 x i32> %fdn_caller_line, ptr %fdn_caller_place, align 4")
     }
@@ -455,7 +543,8 @@ fn llvmEmitFunctionDefinitionSignature(
         llvmWrite(&builder, "ptr nonnull %fdn_owner_slot")
     }
     if placed {
-        llvmWrite(&builder, "ptr %fdn_caller_place, <2 x i32> %fdn_caller_line")
+        llvmWrite(&builder,
+            "ptr %fdn_caller_place, <2 x i32> %fdn_caller_line, ptr %fdn_caller_site")
     }
     if function.closure {
         llvmWrite(&builder, "ptr %fdn_env")
@@ -790,7 +879,7 @@ fn llvmEmitPlacedWrapper(
     const typeName = llvmTypeName(&program, &function.returnType)
     const empty = function.returnType.kind == .Void
     const target = "call " + typeName + " @" + llvmFunctionName(&program, id) +
-        llvmPlacedSuffix() + "(ptr %place, <2 x i32> zeroinitializer" + arguments + ")"
+        llvmPlacedSuffix() + "(ptr %place, <2 x i32> zeroinitializer, ptr null" + arguments + ")"
     llvmInstruction(&builder, &state, if empty { text.Copy(target) } else {
         "%result = " + target
     })
@@ -836,8 +925,7 @@ fn llvmEmitFunctionBody(
         llvmEmitSha256Wrapper(&module, &program, &function, id)
     }
     const attachment = llvmDebugBeginFunction(&module, &program, &function, &state, sourcePath)
-    const policy = firFunctionFramePolicy(
-        &program, id, !module.freestanding, true)
+    const policy = llvmFramePolicy(&module, &program, id)
     const guarded = !ownerSlot && !module.freestanding &&
         llvmInlineGuarded(&program, &function, policy)
     state.rareGuard = guarded
@@ -874,8 +962,12 @@ fn llvmEmitFunctionBody(
     }
     llvmPrepareLocals(&builder, &module, &program, &function, &state)
     llvmDebugDeclareLocals(&builder, &module, &program, &function, &state)
+    const eager = match policy { Eager: true _: false }
+    const after = if eager && !ownerSlot && !module.freestanding && !module.externalFrameCalls {
+        firFrameEntryAfter(&program, &function, id)
+    } else { 0 }
     llvmEnterWithPolicy(
-        &builder, &module, policy, &function, &state, sourcePath)
+        &builder, &module, policy, &function, &state, sourcePath, after)
     var synthetic = false
     match replace function.stateTransition with .None {
         None: {}
@@ -1072,7 +1164,8 @@ fn llvmCStringResult(&function firFunction) llvmCResult {
 fn llvmEmitFunctionValueAdapter(
     &module llvmModuleEmission,
     &program firProgram,
-    id u64
+    id u64,
+    sourcePath String
 ) void {
     var function = cFunctionSignatureAt(&program, id)
     var builder = text.NewBuilder()
@@ -1089,7 +1182,10 @@ fn llvmEmitFunctionValueAdapter(
             " %fdn_arg_" + format.U64(parameter))
         parameter += 1
     }
-    llvmWrite(&builder, ") {\nentry:\n")
+    const node = llvmDebugEntry(&module, &function, sourcePath)
+    const attachment = if node == "" { "" } else { " !dbg " + node }
+    const place = if node == "" { "" } else { ", !dbg !DILocation(line: 0, scope: " + node + ")" }
+    llvmWrite(&builder, ")" + attachment + " {\nentry:\n")
     var invocation = "call " +
         if function.diverges { "void" } else {
         llvmTypeName(&program, &function.returnType)
@@ -1105,20 +1201,19 @@ fn llvmEmitFunctionValueAdapter(
             " %fdn_arg_" + format.U64(parameter)
         parameter += 1
     }
-    invocation = invocation + ")"
+    invocation = invocation + ")" + place
     if function.diverges {
-        llvmWrite(&builder, "  " + invocation + "\n  unreachable\n")
+        llvmWrite(&builder, "  " + invocation + "\n  unreachable" + place + "\n")
     } else {
         if function.returnType.kind == .Void {
-            llvmWrite(&builder, "  " + invocation + "\n  ret void\n")
+            llvmWrite(&builder, "  " + invocation + "\n  ret void" + place + "\n")
         } else {
             llvmWrite(&builder, "  %result = " + invocation + "\n  ret " +
-                llvmTypeName(&program, &function.returnType) + " %result\n")
+                llvmTypeName(&program, &function.returnType) + " %result" + place + "\n")
         }
     }
     llvmWrite(&builder, "}\n\n")
     llvmWrite(&module.functions, llvmFinish(&builder))
-    discard module
 }
 
 fn llvmEmitFunctions(
@@ -1134,7 +1229,7 @@ fn llvmEmitFunctions(
         const selected = cU64At(&uses, use)
         const function = cFunctionSignatureAt(&program, selected)
         if !function.sharedImport {
-            llvmEmitFunctionValueAdapter(&module, &program, selected)
+            llvmEmitFunctionValueAdapter(&module, &program, selected, sourcePath)
         }
         use += 1
     }
@@ -1144,7 +1239,7 @@ fn llvmEmitFunctions(
         const needed = function.sharedExport && !function.closure &&
             !cU64ArenaContains(&uses, exported)
         if needed {
-            llvmEmitFunctionValueAdapter(&module, &program, exported)
+            llvmEmitFunctionValueAdapter(&module, &program, exported, sourcePath)
         }
         exported += 1
     }

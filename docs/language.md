@@ -1993,6 +1993,8 @@ pointer. A plain `NativeStruct` parameter is a read-only call-scoped pointer. Th
 the checked C layout described below. An `&String` callee may replace the value but must preserve
 valid UTF-8, release the old owned value, use Foundation allocation for new owned storage, and never
 retain the pointer.
+The address that a call lends to native code is valid until that call returns, or until the operation
+completes for an `@callback` import. Native code must not keep it for later.
 For a String whose bytes are inside the value, the compiler passes a temporary `fdn_string` that
 names them. It lives as long as the borrow: until the call returns, or until the operation completes
 for an `@callback` import.

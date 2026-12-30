@@ -1,0 +1,16 @@
+package producer
+
+extern c fn connect(&failed bool) void as test_connect
+
+extern c fn signal() void as test_signal
+
+fn Connect(&failed bool) void { connect(&failed) }
+
+fn Signal() void { signal() }
+
+fn Run(work fn(&bool) void) bool {
+    var failed = false
+    work(&failed)
+    signal()
+    failed
+}

@@ -32,6 +32,9 @@ fn emitSelfHostedCImpl(
     // GCC takes a counter that checked arithmetic guards for one that overflows.
     cWrite(&builder, "#if defined(__GNUC__) && !defined(__clang__)\n" +
         "#pragma GCC diagnostic ignored \"-Waggressive-loop-optimizations\"\n#endif\n\n")
+    // A function may call itself on every way that does not stop the program.
+    cWrite(&builder, "#if defined(__clang__) || defined(__GNUC__) && __GNUC__ >= 12\n" +
+        "#pragma GCC diagnostic ignored \"-Winfinite-recursion\"\n#endif\n\n")
     // MSVC calls code unreachable when it inlines a call that always panics.
     cWrite(&builder, "#if defined(_MSC_VER)\n#pragma warning(disable : 4702)\n#endif\n\n")
     if freestanding {

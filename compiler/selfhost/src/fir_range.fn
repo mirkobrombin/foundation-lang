@@ -66,7 +66,8 @@ struct firRanges {
     // What holds at the heads of short loops: the statement, and four words for every slot.
     heads wordTable = newWordTable()
     proved flagTable = newFlagTable()
-    // One more than the bits of the operands of a division that are not negative.
+    // One more than the bits of the operands of a division that are not negative. For a mask, what
+    // firRangeKept says about it.
     natural wordTable = newWordTable()
     // Whether loops can be copied: two for whole loops, one for the bodies. For each loop follow
     // the statement and four words for every slot in front of it and at its head.
@@ -198,6 +199,8 @@ fn firRangeKept(&ranges firRanges, id u64, left firInterval, right firInterval) 
     }
     if !match down.operation { ShiftRight: true _: false } ||
         !match up.operation { ShiftLeft: true _: false } return 0
+    // A turn never stops the program, but a shift that loses bits does.
+    if !ranges.proved.at(joined.right) return 0
     const slot = firRangeNamed(&ranges.code, down.left)
     if slot == 0 || slot != firRangeNamed(&ranges.code, up.left) return 0
     const value = ranges.state.at(slot - 1)

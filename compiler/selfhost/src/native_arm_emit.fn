@@ -25,6 +25,7 @@ struct armWriter {
     unwound bool = false
     // Conditions cannot reach every place of the code.
     far bool = false
+    windows bool = false
 }
 
 /// An address that one instruction can take: a base with a displacement, or
@@ -646,25 +647,29 @@ fn armReachThrough(&machine nativeMachine, page u64, target u64, name String) vo
 
 /// Put the address that a value has for this thread into a register. Only X16 and X17 change.
 fn armReachThread(&machine nativeMachine, target u64, name String) void {
-    if !machine.apple {
-        // Linkers rewrite the load of a thread offset only within one register.
-        armReachSymbol(&machine, 16, name)
-        // mrs x17, tpidr_el0
-        arm(&machine, 0xd53bd051)
-        arm(&machine, armAlu(.Add, true, false, target, 16, 17))
-        return
+    match machine.format {
+        Elf: {
+            // Linkers rewrite the load of a thread offset only within one register.
+            armReachSymbol(&machine, 16, name)
+            // mrs x17, tpidr_el0
+            arm(&machine, 0xd53bd051)
+            arm(&machine, armAlu(.Add, true, false, target, 16, 17))
+        }
+        Coff: { armWindowsThread(&machine, target, name) }
+        Macho: {
+            // The descriptor of the value starts with a function that takes it in X0 and answers
+            // there. It keeps all but X0, X16, X17 and the return address.
+            // stp x0, x30, [sp, #-16]!
+            arm(&machine, 0xa9bf7be0)
+            armReachThrough(&machine, 0, 0, name)
+            // ldr x16, [x0]; blr x16; mov x16, x0; ldp x0, x30, [sp], #16
+            arm(&machine, 0xf9400010)
+            arm(&machine, 0xd63f0200)
+            arm(&machine, armMove(16, 0))
+            arm(&machine, 0xa8c17be0)
+            if target != 16 { arm(&machine, armMove(target, 16)) }
+        }
     }
-    // The descriptor of the value starts with a function that takes it in X0 and answers there.
-    // It keeps all but X0, X16, X17 and the return address.
-    // stp x0, x30, [sp, #-16]!
-    arm(&machine, 0xa9bf7be0)
-    armReachThrough(&machine, 0, 0, name)
-    // ldr x16, [x0]; blr x16; mov x16, x0; ldp x0, x30, [sp], #16
-    arm(&machine, 0xf9400010)
-    arm(&machine, 0xd63f0200)
-    arm(&machine, armMove(16, 0))
-    arm(&machine, 0xa8c17be0)
-    if target != 16 { arm(&machine, armMove(target, 16)) }
 }
 
 /// Put the address of the innermost frame of this thread into X16.
@@ -762,7 +767,7 @@ fn armCloseFrames(&w armWriter, &machine nativeMachine, &unit irUnit, count u64)
 /// Where the words of a call go: registers, X8 for a result in memory that C
 /// writes and for the operation of the kernel, and the stack.
 fn armPlaces(&unit irUnit, call irCall, &places wordTable) irPassing {
-    var passing = irPassing { arm = true }
+    var passing = irPassingFor(&unit, call.variadic)
     const kernel = match call.entry { Kernel: call.symbol == 0 _: false }
     var i u64 = 0
     while i < call.count {
@@ -1336,7 +1341,11 @@ fn armWritePanic(
     nativeNoteAside(&machine)
     armUnwind(&w, &machine, &unit, &function, input, site)
     w.unwound = false
-    arm(&machine, armAddLiteral(true, true, false, 31, 31, 32))
+    if w.windows {
+        // As much as another frame, so that the system knows how far the stack moved.
+        arm(&machine, armAddLiteral(true, true, false, 31, 31, 48))
+        nativeNoteNested(&machine)
+    } else { arm(&machine, armAddLiteral(true, true, false, 31, 31, 32)) }
     armText(&machine, 15, message)
     armLoadLiteral(&machine, 17, text.ByteLen(message))
     arm(&machine, armPair(false, false, 15, 17, 31, 0))
@@ -1471,6 +1480,10 @@ fn armWriteReturn(&w armWriter, &machine nativeMachine, item irInstruction) void
         armFetchResult(&w, &machine, place, first)
     }
     if item.right != 0 { armFetchResult(&w, &machine, other, second) }
+    if w.windows {
+        armWindowsClose(&w, &machine)
+        return
+    }
     armPreserveAll(&w, &machine, false)
     if w.framed {
         if w.resident {
@@ -1520,6 +1533,10 @@ fn armMoveStack(&machine nativeMachine, distance u64, down bool) void {
 
 fn armWriteOpening(&w armWriter, &machine nativeMachine, &unit irUnit) void {
     if !w.framed return
+    if w.windows {
+        armWindowsOpen(&w, &machine, &unit)
+        return
+    }
     // stp x29, x30, [sp, -16]!
     arm(&machine, 0xa9bf7bfd)
     if unit.resident {
@@ -1794,6 +1811,7 @@ fn armEmitPart(
         framed = framed
         resident = unit.resident
         storage = unit.storage
+        windows = unit.windows
     }
     w.outgoing = armOutgoing(&unit)
     const saved = armSaved(&w).len()
@@ -1805,8 +1823,8 @@ fn armEmitPart(
     var form u64 = 0
     if framed { form = if unit.resident { 2 } else { 1 } }
     const first = irFrameOffset(w.storage + (w.allocation.slotCount + 1) * 8)
-    nativeNotePart(&machine, w.origin, w.opening, form, w.allocation.saved,
-        irOpposite(first), w.outgoing)
+    const distance = if w.windows { armKeptBytes(&w) } else { irOpposite(first) }
+    nativeNotePart(&machine, w.origin, w.opening, form, w.allocation.saved, distance, w.outgoing)
     const size = w.size
     if unit.names.len() != 0 {
         var placer = nativePlacer {

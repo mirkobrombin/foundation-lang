@@ -1,0 +1,227 @@
+package foundation.compiler
+
+import std.text
+
+/// Calls that lend an address to native code outside of the runtime. The rules of the boundary end
+/// such a loan with the call, but nothing checks that, so what was lent stays in memory, where a
+/// later call can still change it. A function of another library may do the same with its loans.
+struct firHolding {
+    // Whether a function hands what it is lent to such native code.
+    holds flagTable = newFlagTable()
+    // The functions whose callers have not been looked at since they are known to hold.
+    waiting wordTable = newWordTable()
+    // Three words for every call with arguments: the caller, the expression, and one more than
+    // the next call of the same function.
+    sites wordTable = newWordTable()
+    // One more than the first call of every function, and of those that are only known when the
+    // program runs, which come last.
+    first wordTable = newWordTable()
+
+    fn hold(&self, id u64) void {
+        if self.holds.at(id) return
+        self.holds.set(id, true)
+        discard self.waiting.add(id)
+    }
+}
+
+/// The function of a call that is only known when the program runs.
+fn firAnyTarget() u64 { 18446744073709551615 }
+
+/// Whether an argument of this type leaves as an address. C gets a String in a form of its own.
+fn firLeavesAddress(&type semanticType) bool {
+    match type.kind {
+        View: true
+        Edit: true
+        StructValue: true
+        _: false
+    }
+}
+
+/// Whether a native function is part of the runtime, where every loan ends with the call.
+fn firRuntimeImport(&function firFunction) bool {
+    match copyFirStringOption(function.cSymbol) {
+        Some(symbol): !function.hasBody && text.StartsWith(symbol, "foundation_runtime_")
+        None: false
+    }
+}
+
+/// Whether functions that nobody sees here can be called as values: those of C, and those that
+/// come from another library.
+fn firMeetsStrangers(&function firFunction) bool {
+    if function.sharedImport || function.sharedExport || function.sessionImport ||
+        function.sessionDefinition return true
+    var i u64 = 0
+    while function.hasBody && i < function.locals.len() {
+        const taken = function.locals.take(i) else { panic("FIR local slot is empty") }
+        var local = taken
+        const native = local.type.kind == .Function && isCSemanticFunction(&local.type)
+        function.locals.restore(i, $local)
+        if native return true
+        i += 1
+    }
+    false
+}
+
+/// Whether a function without a body here, other than those of the runtime, gets addresses that
+/// are loans.
+fn firForeignLoans(&function firFunction) bool {
+    if function.hasBody || firRuntimeImport(&function) return false
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, local)
+        i += 1
+        if firLeavesAddress(&type) return true
+    }
+    false
+}
+
+/// The function that an expression calls with arguments.
+fn firLendingTarget(&value firExpressionValue) Option<u64> {
+    match value {
+        Call(item): {
+            if item.arguments.len() == 0 return .None
+            match item.kind {
+                Function: .Some(item.function)
+                FunctionValue: .Some(firAnyTarget())
+                ContractValue: .Some(firAnyTarget())
+                Constrained: .Some(firAnyTarget())
+                _: .None
+            }
+        }
+        BlockingCall(item): if item.arguments.len() == 0 { .None } else { .Some(item.function) }
+        CallbackCall(item): if item.arguments.len() == 0 { .None } else { .Some(item.function) }
+        _: .None
+    }
+}
+
+fn firListCalls(&function firFunction, &found firHolding, from u64) void {
+    const strangers = found.first.len() - 1
+    var i u64 = 0
+    while i < function.expressions.len() {
+        const taken = function.expressions.take(i) else { panic("FIR expression slot is empty") }
+        var expression = taken
+        const called = firLendingTarget(&expression.value)
+        function.expressions.restore(i, $expression)
+        i += 1
+        const target = called else { continue }
+        const slot = if target == firAnyTarget() { strangers } else { target }
+        if slot > strangers continue
+        discard found.sites.add(from)
+        discard found.sites.add(i - 1)
+        discard found.sites.add(found.first.at(slot))
+        found.first.set(slot, found.sites.len() / 3)
+    }
+}
+
+/// Note what a call lends to a function that holds it.
+fn firHoldCall(&function firFunction, &found firHolding, from u64, id u64) void {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Call(item): {
+            var call = item
+            firHoldArguments(&function, &found, from, &call.arguments)
+        }
+        BlockingCall(item): {
+            var call = item
+            firHoldArguments(&function, &found, from, &call.arguments)
+        }
+        CallbackCall(item): {
+            var call = item
+            firHoldArguments(&function, &found, from, &call.arguments)
+        }
+        _: {}
+    }
+}
+
+fn firHoldArguments(
+    &function firFunction,
+    &found firHolding,
+    from u64,
+    &arguments wordTable
+) void {
+    var i u64 = 0
+    while i < arguments.len() {
+        const id = cU64At(&arguments, i)
+        i += 1
+        if id >= function.expressions.len() continue
+        var type = cExpressionTypeAt(&function, id)
+        if !firLeavesAddress(&type) continue
+        const local = irRootOf(&function, id) else { continue }
+        var owner = cLocalTypeAt(&function, local)
+        if owner.kind == .StringValue || owner.kind == .Raw || owner.kind == .RawConst continue
+        const lent = irLoaned(&owner)
+        if lent { found.hold(from) }
+        firHoldLocal(&function, local, lent)
+    }
+}
+
+/// Note the locals that native code outside of the runtime may keep. Most programs lend nothing
+/// to such code and end after one look at their functions. The others only look at the arguments
+/// of calls that lead there.
+fn firNoteHeld(&program firProgram) void {
+    var found = firHolding {}
+    const count = program.functions.len()
+    var any = false
+    var i u64 = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        const foreign = firForeignLoans(&function)
+        any = any || foreign || firMeetsStrangers(&function)
+        program.functions.restore(i, $function)
+        discard found.holds.add(foreign)
+        if foreign { discard found.waiting.add(i) }
+        i += 1
+    }
+    if !any return
+    discard found.holds.add(true)
+    discard found.waiting.add(count)
+    found.first = zeroWords(count + 1)
+    i = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        if function.hasBody { firListCalls(&function, &found, i) }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    i = 0
+    while i < found.waiting.len() {
+        var site = found.first.at(found.waiting.at(i))
+        i += 1
+        while site != 0 {
+            const at = (site - 1) * 3
+            const from = found.sites.at(at)
+            const taken = program.functions.take(from) else { panic("FIR function slot is empty") }
+            var function = taken
+            const call = found.sites.at(at + 1)
+            firHoldCall(&function, &found, from, call)
+            program.functions.restore(from, $function)
+            site = found.sites.at(at + 2)
+        }
+    }
+}
+
+/// A loan that is no parameter leads into a local of the function, and nobody notes which one.
+fn firHoldLocal(&function firFunction, local u64, lent bool) void {
+    if !lent {
+        discard function.heldLocals.add(local)
+        return
+    }
+    var i u64 = 0
+    while i < function.parameters.len() {
+        if cU64At(&function.parameters, i) == local return
+        i += 1
+    }
+    i = 0
+    while i < function.locals.len() {
+        var type = cLocalTypeAt(&function, i)
+        if type.kind == .StructValue || type.kind == .EnumValue || type.kind == .Array {
+            discard function.heldLocals.add(i)
+        }
+        i += 1
+    }
+}

@@ -6,10 +6,13 @@
 #include "foundation/runtime_core.h"
 #include "core_internal.h"
 
-/* The native backend writes programs for Linux only. */
-#if defined(__linux__) && !defined(FOUNDATION_FREESTANDING)
+/* Forge on x86-64 keeps the places of calls in tables next to the code. */
+#if (defined(__linux__) || (defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)))) && \
+    !defined(_M_ARM64EC) && !defined(FOUNDATION_FREESTANDING)
 #define FDN_FRAME_RECORDS
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 #endif
 
 #include <limits.h>
@@ -51,6 +54,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__linux__)
+#include <errno.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 #if defined(__GLIBC__)
 #if __GLIBC_PREREQ(2, 34)
 #include <dlfcn.h>
@@ -66,6 +75,15 @@
 #include <immintrin.h>
 #include <stdatomic.h>
 #define FDN_UTF8_AVX2 1
+#elif defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
+#include <intrin.h>
+#define FDN_PROCESSOR_WIDE 1
+#endif
+#if defined(__aarch64__) && defined(__ARM_NEON) && \
+    (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && \
+    defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#include <arm_neon.h>
+#define FDN_NEON 1
 #endif
 
 #if defined(__linux__) && defined(__clang__)
@@ -139,6 +157,14 @@ static const char *fdn_trace_value(const char *value) {
 }
 #endif
 
+#if defined(FDN_NEON)
+/* Four bits for each of sixteen bytes, all of them set where the byte of the flags is. */
+static FDN_ALWAYS_INLINE uint64_t fdn_neon_mask(uint8x16_t flags) {
+    return vget_lane_u64(
+        vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(flags), 4)), 0);
+}
+#endif
+
 static unsigned fdn_utf8_common_three(const unsigned char *value) {
     return (value[0] >= 0xe1) & (value[0] <= 0xec) &
            ((((value[1] ^ 0x80) | (value[2] ^ 0x80)) & 0xc0) == 0);
@@ -194,9 +220,81 @@ static size_t fdn_ascii_prefix_avx2(const char *value, size_t length) {
 }
 #endif
 
+#if defined(FDN_PROCESSOR_WIDE)
+/* Compiled loops read this to choose the size of their registers. */
+unsigned char fdn_processor_wide = 0;
+
+static void __cdecl fdn_find_processor_wide(void) {
+    int basic[4];
+    int extended[4];
+    __cpuid(basic, 0);
+    if (basic[0] < 7) {
+        return;
+    }
+    __cpuid(basic, 1);
+    __cpuidex(extended, 7, 0);
+    /* OSXSAVE, AVX2, and whether the system keeps the wide registers of a thread. */
+    if ((basic[2] & (1 << 27)) != 0 && (extended[1] & (1 << 5)) != 0 &&
+        (GetEnabledXStateFeatures() & XSTATE_MASK_AVX) != 0) {
+        fdn_processor_wide = 1;
+    }
+}
+
+/* The C library calls the functions that this section lists before main. */
+#pragma section(".CRT$XCU", read)
+__declspec(allocate(".CRT$XCU")) void(__cdecl *const fdn_find_processor_wide_first)(void) =
+    fdn_find_processor_wide;
+#endif
+
+#if defined(FDN_NEON)
+static size_t fdn_ascii_prefix_neon(const char *value, size_t length) {
+    const uint8_t *bytes = (const uint8_t *)value;
+    size_t offset = 0;
+    while (length - offset >= 128) {
+        const uint8x16_t first = vorrq_u8(vld1q_u8(bytes + offset), vld1q_u8(bytes + offset + 16));
+        const uint8x16_t second =
+            vorrq_u8(vld1q_u8(bytes + offset + 32), vld1q_u8(bytes + offset + 48));
+        const uint8x16_t third =
+            vorrq_u8(vld1q_u8(bytes + offset + 64), vld1q_u8(bytes + offset + 80));
+        const uint8x16_t fourth =
+            vorrq_u8(vld1q_u8(bytes + offset + 96), vld1q_u8(bytes + offset + 112));
+        const uint8x16_t combined = vorrq_u8(vorrq_u8(first, second), vorrq_u8(third, fourth));
+        if (vmaxvq_u8(combined) > 0x7f) {
+            break;
+        }
+        offset += 128;
+    }
+    return offset;
+}
+
+static size_t fdn_utf8_three_byte_prefix_neon(const char *value, size_t length) {
+    const uint8x16_t top = vdupq_n_u8(0x80);
+    size_t offset = 0;
+    while (length - offset >= 48) {
+        const uint8x16x3_t lanes = vld3q_u8((const uint8_t *)value + offset);
+        const uint8x16_t lead = veorq_u8(lanes.val[0], vdupq_n_u8(0xe0));
+        const uint8x16_t second = veorq_u8(lanes.val[1], top);
+        const uint8x16_t third = veorq_u8(lanes.val[2], top);
+        /* The second byte starts at a0 behind e0 and ends at 9f behind ed. */
+        const uint8x16_t low = vandq_u8(vceqzq_u8(lead), vcltq_u8(second, vdupq_n_u8(0x20)));
+        const uint8x16_t surrogate =
+            vandq_u8(vceqq_u8(lead, vdupq_n_u8(0x0d)), vcgtq_u8(second, vdupq_n_u8(0x1f)));
+        const uint8x16_t range = vorrq_u8(vcgtq_u8(lead, vdupq_n_u8(0x0f)),
+                                          vcgtq_u8(vorrq_u8(second, third), vdupq_n_u8(0x3f)));
+        if (vmaxvq_u8(vorrq_u8(range, vorrq_u8(low, surrogate))) != 0) {
+            break;
+        }
+        offset += 48;
+    }
+    return offset;
+}
+#endif
+
 #if defined(FDN_UTF8_AVX2)
 __attribute__((noinline))
 static bool fdn_utf8_valid_tail(const char *value, size_t length) {
+#elif defined(FDN_NEON)
+static FDN_ALWAYS_INLINE bool fdn_utf8_valid_tail(const char *value, size_t length) {
 #else
 bool fdn_utf8_valid(const char *value, size_t length) {
 #endif
@@ -386,6 +484,32 @@ bool fdn_utf8_valid(const char *value, size_t length) {
     }
     return fdn_utf8_valid_tail(value, length);
 }
+#elif defined(FDN_NEON)
+__attribute__((noinline))
+static bool fdn_utf8_valid_wide(const char *value, size_t length) {
+    size_t offset = fdn_ascii_prefix_neon(value, length);
+    /* Runs of three-byte characters with a few ASCII bytes between them. Short runs do not pay,
+       so the rest goes to the plain loop once some of them came in a row. */
+    unsigned misses = 0;
+    while (misses < 4 && length - offset >= 48 && ((unsigned char)value[offset] & 0xf0) == 0xe0) {
+        const size_t run = fdn_utf8_three_byte_prefix_neon(value + offset, length - offset);
+        misses = run == 0 ? misses + 1U : 0U;
+        offset += run;
+        while (length - offset >= 3 &&
+               fdn_utf8_common_three((const unsigned char *)value + offset)) {
+            offset += 3;
+        }
+        for (unsigned count = 0; count < 4 && offset < length && (value[offset] & 0x80) == 0;
+             ++count) {
+            ++offset;
+        }
+    }
+    return fdn_utf8_valid_tail(value + offset, length - offset);
+}
+
+bool fdn_utf8_valid(const char *value, size_t length) {
+    return length < 128 ? fdn_utf8_valid_tail(value, length) : fdn_utf8_valid_wide(value, length);
+}
 #endif
 
 #if defined(FOUNDATION_FREESTANDING)
@@ -524,6 +648,12 @@ typedef struct fdn_frame_walk {
     const char *base;
 } fdn_frame_walk;
 
+/* What a function leaves at the place that its RBP points to. */
+typedef struct fdn_frame_return {
+    const char *base;
+    const char *address;
+} fdn_frame_return;
+
 /* The distance that a caller left behind its call, or zero. Padding never holds one. */
 static uint32_t fdn_frame_returned(const char *address) {
     static const unsigned char mark[3] = {0x0f, 0x1f, 0x80};
@@ -553,15 +683,15 @@ static const fdn_frame *fdn_frame_first(fdn_frame_walk *walk) {
 static const fdn_frame *fdn_frame_next(fdn_frame_walk *walk) {
     const fdn_frame *previous = walk->linked->previous;
     while (walk->base != NULL) {
-        const char *words[2];
+        fdn_frame_return caller;
         fdn_frame_place place;
         uint32_t distance;
-        (void)memcpy(words, walk->base, sizeof(words));
-        distance = fdn_frame_returned(words[1]);
+        (void)memcpy(&caller, walk->base, sizeof(caller));
+        distance = fdn_frame_returned(caller.address);
         if (distance == 0) {
             break;
         }
-        walk->base = words[0];
+        walk->base = caller.base;
         /* The frame that this caller linked for other calls says less than its place. */
         if ((const char *)previous == walk->base - sizeof(*previous)) {
             walk->linked = previous;
@@ -570,9 +700,9 @@ static const fdn_frame *fdn_frame_next(fdn_frame_walk *walk) {
         if (distance == FDN_FRAME_PASSED) {
             continue;
         }
-        (void)memcpy(&place, words[1] + distance, sizeof(place));
+        (void)memcpy(&place, caller.address + distance, sizeof(place));
         memset(&walk->shown, 0, sizeof(walk->shown));
-        walk->shown.package_name = words[1] + distance - place.distance;
+        walk->shown.package_name = caller.address + distance - place.distance;
         walk->shown.line = place.distance;
         walk->shown.native_boundary = FDN_FRAME_STACKED;
         return &walk->shown;
@@ -586,14 +716,45 @@ typedef struct fdn_frame_copies {
 } fdn_frame_copies;
 
 static _Thread_local FDN_RUNTIME_TLS_MODEL fdn_frame_copies fdn_copied_frames;
+
+static void fdn_copied_frames_release(fdn_frame_copies *copies) {
+    free(copies->frames);
+    copies->frames = NULL;
+    copies->capacity = 0;
+}
+
+/* Free the copies when the thread ends. */
+#if defined(_WIN32)
+static INIT_ONCE fdn_copied_frames_once = INIT_ONCE_STATIC_INIT;
+static DWORD fdn_copied_frames_key = FLS_OUT_OF_INDEXES;
+
+static void WINAPI fdn_copied_frames_destroy(void *value) {
+    if (value != NULL) {
+        fdn_copied_frames_release(value);
+    }
+}
+
+static BOOL CALLBACK fdn_copied_frames_initialize(PINIT_ONCE once, void *parameter,
+                                                  void **context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    fdn_copied_frames_key = FlsAlloc(fdn_copied_frames_destroy);
+    return fdn_copied_frames_key != FLS_OUT_OF_INDEXES;
+}
+
+static void fdn_copied_frames_keep(fdn_frame_copies *copies) {
+    if (!InitOnceExecuteOnce(&fdn_copied_frames_once, fdn_copied_frames_initialize, NULL, NULL) ||
+        !FlsSetValue(fdn_copied_frames_key, copies)) {
+        fdn_panic_cstr("cannot create the key of the frame copies");
+    }
+}
+#else
 static pthread_once_t fdn_copied_frames_once = PTHREAD_ONCE_INIT;
 static pthread_key_t fdn_copied_frames_key;
 
 static void fdn_copied_frames_destroy(void *value) {
-    fdn_frame_copies *copies = value;
-    free(copies->frames);
-    copies->frames = NULL;
-    copies->capacity = 0;
+    fdn_copied_frames_release(value);
 }
 
 static void fdn_copied_frames_initialize(void) {
@@ -601,6 +762,12 @@ static void fdn_copied_frames_initialize(void) {
         fdn_panic_cstr("cannot create the key of the frame copies");
     }
 }
+
+static void fdn_copied_frames_keep(fdn_frame_copies *copies) {
+    (void)pthread_once(&fdn_copied_frames_once, fdn_copied_frames_initialize);
+    (void)pthread_setspecific(fdn_copied_frames_key, copies);
+}
+#endif
 
 /* A chain with one frame for every call, for native code that follows it. It lasts until the
    thread asks again. */
@@ -620,8 +787,7 @@ static fdn_frame *fdn_frame_copy(void) {
         }
         copies->frames = frames;
         copies->capacity = count;
-        (void)pthread_once(&fdn_copied_frames_once, fdn_copied_frames_initialize);
-        (void)pthread_setspecific(fdn_copied_frames_key, copies);
+        fdn_copied_frames_keep(copies);
     }
     for (frame = fdn_frame_first(&walk); frame != NULL; frame = fdn_frame_next(&walk)) {
         uint32_t index;
@@ -758,6 +924,10 @@ FDN_PANIC_PATH _Noreturn void fdn_panic(fdn_string message) {
         }
     }
     fflush(stderr);
+#if defined(_WIN32)
+    /* _Exit still runs the cleanup of this thread, which would find the values in use and panic. */
+    TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
+#endif
     _Exit(EXIT_FAILURE);
 }
 #endif
@@ -1087,7 +1257,42 @@ static bool fdn_record_deallocation(void) {
 }
 
 #if !defined(FOUNDATION_FREESTANDING)
-enum { FDN_CACHE_LINE = 64, FDN_LARGE_BLOCK = 4096 };
+enum { FDN_CACHE_LINE = 64, FDN_LARGE_BLOCK = 4096, FDN_HUGE_BLOCK = 4194304,
+       FDN_PAGE_STEP = 65536 };
+
+/* The size to ask the C library for. A large block of whole pages has a part of itself on the last
+   page of its mapping, whatever the library adds in front of it. The step holds whole pages of
+   every size. A sanitizer needs the exact end. */
+static size_t fdn_block_room(size_t size) {
+#if defined(__linux__) && !defined(FDN_MEMORY_SANITIZED)
+    if (size >= FDN_HUGE_BLOCK && size <= SIZE_MAX - FDN_PAGE_STEP) {
+        return (size + FDN_PAGE_STEP - 1) / FDN_PAGE_STEP * FDN_PAGE_STEP;
+    }
+#endif
+    return size;
+}
+
+/* Many systems hand out huge pages only on request. A new block then costs one fault for each 2 MB
+   instead of one for each 4 KB. A system without them refuses, and nothing changes. The request
+   covers every page with a part of the block: a mapping with two kinds of pages cannot move, and
+   realloc would copy it.
+   A large block of which a program uses few places takes more memory and time with them, so only
+   blocks that grow ask. */
+static void *fdn_block_advise(void *value, size_t size) {
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    if (value != NULL && size >= FDN_HUGE_BLOCK) {
+        const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+        const uintptr_t start = (uintptr_t)value / page * page;
+        const uintptr_t end = ((uintptr_t)value + size + page - 1) / page * page;
+        const int error = errno;
+        (void)madvise((void *)start, end - start, MADV_HUGEPAGE);
+        errno = error;
+    }
+#else
+    (void)size;
+#endif
+    return value;
+}
 
 /* malloc starts a large block 16 bytes into a line, and then half of the vectors in it lie on two
    lines. free takes both kinds of blocks. */
@@ -1103,19 +1308,23 @@ static void *fdn_block_alloc(size_t size) {
 
 /* realloc keeps the place in the line only while the block stays where it is. The way of the small
    blocks has no use for what this keeps on the stack. */
-FDN_COLD_PATH static void *fdn_block_resize(void *value, size_t size) {
+FDN_COLD_PATH static void *fdn_block_resize(void *value, size_t previous, size_t size) {
+    const bool grows = fdn_block_room(size) > fdn_block_room(previous);
+    if (size > previous) size = fdn_block_room(size);
     void *moved = realloc(value, size);
 #if defined(__linux__)
     if (moved != NULL && size >= FDN_LARGE_BLOCK && (uintptr_t)moved % FDN_CACHE_LINE != 0) {
         void *placed = fdn_block_alloc(size);
         if (placed != NULL) {
-            (void)memcpy(placed, moved, size);
+            /* The copy takes the first pages, so the request comes before it. */
+            if (grows) (void)fdn_block_advise(placed, size);
+            (void)memcpy(placed, moved, previous < size ? previous : size);
             free(moved);
             return placed;
         }
     }
 #endif
-    return moved;
+    return grows ? fdn_block_advise(moved, size) : moved;
 }
 #endif
 
@@ -1759,7 +1968,7 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
     }
 #if !defined(FOUNDATION_FREESTANDING)
     if (previous > FDN_MEMORY_LARGEST && size > FDN_MEMORY_LARGEST) {
-        return fdn_block_resize(value, size);
+        return fdn_block_resize(value, previous, size);
     }
 #endif
 #if defined(FDN_MEMORY_THREAD_CACHE)
@@ -1768,7 +1977,16 @@ void *foundation_runtime_memory_resize(void *value, size_t previous, size_t size
         if (FDN_LIKELY(exchanged != NULL)) return exchanged;
     }
 #endif
-    void *replacement = fdn_memory_allocate(size);
+    void *replacement;
+#if !defined(FOUNDATION_FREESTANDING)
+    if (size >= FDN_HUGE_BLOCK) {
+        const size_t room = fdn_block_room(size);
+        replacement = fdn_block_advise(fdn_memory_allocate(room), room);
+    } else
+#endif
+    {
+        replacement = fdn_memory_allocate(size);
+    }
     if (replacement == NULL) return NULL;
     memcpy(replacement, value, previous < size ? previous : size);
     fdn_memory_release(value, previous);
@@ -2054,6 +2272,15 @@ uint64_t foundation_runtime_same_bytes(const void *bytes, uint64_t byte) {
     const __m128i group = _mm_load_si128((const __m128i *)bytes);
     const __m128i same = _mm_cmpeq_epi8(group, _mm_set1_epi8((char)(unsigned char)byte));
     return (uint64_t)(unsigned)_mm_movemask_epi8(same);
+#elif defined(FDN_NEON)
+    static const uint8_t places[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    const uint8x16_t same = vceqq_u8(vld1q_u8(bytes), vdupq_n_u8((uint8_t)byte));
+    /* Three sums of neighbors gather the bits of each half in one byte. */
+    uint8x16_t bits = vandq_u8(same, vld1q_u8(places));
+    bits = vpaddq_u8(bits, bits);
+    bits = vpaddq_u8(bits, bits);
+    bits = vpaddq_u8(bits, bits);
+    return vgetq_lane_u16(vreinterpretq_u16_u8(bits), 0);
 #else
     const uint64_t low = UINT64_C(0x0101010101010101);
     const uint64_t high = UINT64_C(0x8080808080808080);
@@ -2242,6 +2469,18 @@ uint64_t foundation_runtime_string_next_json_byte(const fdn_string *value, uint6
     return UINT64_C(256);
 }
 
+#if defined(FDN_NEON)
+/* The highest bit of each byte that ends a run of plain characters in a JSON string. Only the
+   lowest one that is set is sure. */
+static FDN_ALWAYS_INLINE uint64_t fdn_json_string_stops(uint64_t word) {
+    const uint64_t low = UINT64_C(0x0101010101010101);
+    const uint64_t quote = word ^ (low * '"');
+    const uint64_t slash = word ^ (low * '\\');
+    return (((quote - low) & ~quote) | ((slash - low) & ~slash) | ((word - low * 32U) & ~word)) &
+           (low << 7U);
+}
+#endif
+
 uint64_t foundation_runtime_string_next_json_string_byte(const fdn_string *value,
                                                           uint64_t *offset) {
     if (value == NULL || offset == NULL) {
@@ -2269,6 +2508,43 @@ uint64_t foundation_runtime_string_next_json_string_byte(const fdn_string *value
             return (unsigned char)value->data[index];
         }
         index += 16;
+    }
+#elif defined(FDN_NEON)
+    /* Most strings end within a few bytes. A word tells the place sooner than a vector does, so
+       two words come before the blocks. */
+    if (value->length - index >= 40) {
+        const size_t bytes_end = index + 8;
+        const size_t words_end = index + 24;
+        for (; index < bytes_end; ++index) {
+            const unsigned char byte = (unsigned char)value->data[index];
+            if (byte == '"' || byte == '\\' || byte < 32) {
+                *offset = (uint64_t)index;
+                return byte;
+            }
+        }
+        for (; index < words_end; index += 8) {
+            uint64_t word;
+            memcpy(&word, value->data + index, sizeof(word));
+            const uint64_t stops = fdn_json_string_stops(word);
+            if (stops != 0) {
+                index += (unsigned)__builtin_ctzll(stops) / 8U;
+                *offset = (uint64_t)index;
+                return (unsigned char)value->data[index];
+            }
+        }
+        while (value->length - index >= 16) {
+            const uint8x16_t bytes = vld1q_u8((const uint8_t *)value->data + index);
+            const uint8x16_t delimiters = vorrq_u8(vceqq_u8(bytes, vdupq_n_u8('"')),
+                                                   vceqq_u8(bytes, vdupq_n_u8('\\')));
+            const uint64_t mask =
+                fdn_neon_mask(vorrq_u8(delimiters, vcltq_u8(bytes, vdupq_n_u8(32))));
+            if (mask != 0) {
+                index += (unsigned)__builtin_ctzll(mask) / 4U;
+                *offset = (uint64_t)index;
+                return (unsigned char)value->data[index];
+            }
+            index += 16;
+        }
     }
 #endif
     while (index < value->length) {

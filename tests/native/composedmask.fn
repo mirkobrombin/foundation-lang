@@ -1,0 +1,107 @@
+// Sixty-four rounds of these loops are done in one, whose mask or remainder has to stay. What the
+// compiler notes about masks and divisions counts only where a function has another one of them.
+fn masked(start u64, count u64) u64 {
+    const share = start / (count + 1)
+    var number u64 = start & 1023
+    var i u64 = 0
+    while i < count {
+        number = (number * 5 + 3) & 1023
+        i += 1
+    }
+    number + share
+}
+
+fn plainMasked(start u64, count u64) u64 {
+    var number u64 = start & 1023
+    var i u64 = 0
+    while i < count {
+        number = number * 5 + 3
+        while number > 1023 { number -= 1024 }
+        i += 1
+    }
+    number + start / (count + 1)
+}
+
+fn divided(start i64, count i64) i64 {
+    const kept = (start & 255) & 1023
+    var number i64 = kept
+    var i i64 = 0
+    while i < count {
+        number = (number * 7 + 11) % 1000
+        i += 1
+    }
+    number + kept
+}
+
+fn plainDivided(start i64, count i64) i64 {
+    var number i64 = start & 255
+    var i i64 = 0
+    while i < count {
+        number = number * 7 + 11
+        while number > 999 { number -= 1000 }
+        i += 1
+    }
+    number + (start & 255)
+}
+
+/// Both kinds in one loop, that counts down.
+fn together(start u64, count u64) u64 {
+    const third = start / 3
+    var first u64 = start & 4095
+    var second u64 = start % 9973
+    var left = count
+    while left > 0 {
+        first = (first * 13 + 1) & 4095
+        second = (second * 31 + 7) % 9973
+        left -= 1
+    }
+    first * 10000 + second + third
+}
+
+fn plainTogether(start u64, count u64) u64 {
+    var first u64 = start & 4095
+    var second u64 = start % 9973
+    var left = count
+    while left > 0 {
+        first = first * 13 + 1
+        while first > 4095 { first -= 4096 }
+        second = second * 31 + 7
+        while second > 9972 { second -= 9973 }
+        left -= 1
+    }
+    first * 10000 + second + start / 3
+}
+
+/// Add four numbers of a list where the number of such a loop says.
+fn read(&table [u64], start u64, count u64) u64 {
+    const share = start / (count + 1000)
+    var number u64 = start & 1023
+    var i u64 = 0
+    while i < count {
+        number = (number * 5 + 3) & 1023
+        i += 1
+    }
+    const place = u8.From(number >> 2) else { return 0 }
+    const first = usize.From(place)
+    var sum u64 = share
+    var k usize = 0
+    while k < 4 {
+        sum += table[first + k]
+        k += 1
+    }
+    sum
+}
+
+fn main() i32 {
+    var table [260]u64 = [7; 260]
+    var count u64 = 0
+    while count < 200 {
+        const rounds = i64.From(count) else { return 1 }
+        if masked(77, count) != plainMasked(77, count) return 2
+        if divided(77, rounds) != plainDivided(77, rounds) return 3
+        if together(77, count) != plainTogether(77, count) return 4
+        if read(&table, 77, count) != 28 return 5
+        count += 1
+    }
+    0
+}
