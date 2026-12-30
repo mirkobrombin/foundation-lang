@@ -1,0 +1,109 @@
+import std.format
+
+extern c fn squareRoot(value f64) f64 as sqrt
+
+extern c fn signed(value f64, sign f64) f64 as copysign
+
+struct Point {
+    x f64
+    y f64
+    z f64
+    dx f64
+    dy f64
+    dz f64
+    mass f64
+}
+
+// Both points change, and the results of the first two fields meet in the length.
+fn pull(&points [3]Point, a usize, b usize) f64 {
+    const x = points[a].x - points[b].x
+    const y = points[a].y - points[b].y
+    const z = points[a].z - points[b].z
+    const squared = x * x + y * y + z * z + 0.5
+    const factor = 0.01 / (squared * squareRoot(squared))
+    const left = points[b].mass * factor
+    const right = points[a].mass * factor
+    points[a].dx -= x * left
+    points[a].dy -= y * left
+    points[a].dz -= z * left
+    points[b].dx += x * right
+    points[b].dy += y * right
+    points[b].dz += z * right
+    squared
+}
+
+// The second field reads what the first one wrote, by the same index or by another one.
+fn chain(&points [3]Point, a usize, b usize) f64 {
+    points[a].x = points[a].y * 2.0 + 1.0
+    points[a].y = points[b].x * 2.0 + 1.0
+    const early = points[b].y
+    points[b].y = points[a].dx / 3.0
+    points[b].x = points[a].dy / 3.0
+    early
+}
+
+// The upper field comes first, a read stands between the writes, and a result is used twice.
+fn turn(&points [3]Point, a usize, b usize) f64 {
+    const high = squareRoot(points[a].y * points[a].y + 4.0)
+    const low = squareRoot(points[a].x * points[a].x + 9.0)
+    points[a].y = high
+    const between = points[b].x
+    points[a].x = low
+    between + high * 3.0 - low
+}
+
+// Different numbers, a product with the operands the other way, and one difference among sums.
+fn mixed(&points [3]Point, a usize, scale f64) void {
+    points[a].dx = points[a].x * scale + 0.25
+    points[a].dy = scale * points[a].y + 0.75
+    points[a].x = points[a].dx + points[a].x
+    points[a].y = points[a].dy - points[a].y
+}
+
+// Both fields live across a call in one register.
+fn across(&points [3]Point, a usize, b usize) f64 {
+    const x = points[a].x * 0.25
+    const y = points[a].y * 0.25
+    const middle = signed(points[b].z, x)
+    points[b].x = x
+    points[b].y = y
+    middle
+}
+
+// The first of them is also read by itself behind the call.
+fn halves(&points [3]Point, a usize, b usize) f64 {
+    const x = points[a].x * 0.75
+    const y = points[a].y * 0.75
+    const middle = signed(points[b].z, x)
+    points[b].x = x
+    points[b].y = y
+    middle + x
+}
+
+fn show(points [3]Point) void {
+    for point in points {
+        print(f"${point.x} ${point.y} ${point.z} ${point.dx} ${point.dy} ${point.dz}")
+    }
+}
+
+fn main() i32 {
+    var points [3]Point = [
+        Point { x = 1.5 y = 2.25 z = 0.5 dx = 0.0 dy = 0.125 dz = 1.0 mass = 3.0 },
+        Point { x = 0.75 y = 4.5 z = 1.5 dx = 1.0 dy = 0.5 dz = 0.0 mass = 2.0 },
+        Point { x = 6.5 y = 0.125 z = 2.0 dx = 0.25 dy = 0.0 dz = 0.5 mass = 1.0 }
+    ]
+    var step usize = 0
+    while step < 9 {
+        const a = step % 3
+        const b = step / 3
+        print(format.F64(pull(&points, a, b)))
+        print(format.F64(chain(&points, a, b)))
+        print(format.F64(turn(&points, a, b)))
+        mixed(&points, b, 0.5)
+        print(format.F64(across(&points, a, b)))
+        print(format.F64(halves(&points, b, a)))
+        step += 1
+    }
+    show(points)
+    0
+}
