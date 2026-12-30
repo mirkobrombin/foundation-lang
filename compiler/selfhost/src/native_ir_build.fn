@@ -2,9 +2,11 @@ package foundation.compiler
 
 import std.text
 
-/// Whether an expression is a function that captured nothing, which leaves nothing to release.
+/// Whether an expression leaves nothing to release: a text that the program has in its code, or a
+/// function that captured nothing.
 fn irHoldsNothing(&function firFunction, id u64) bool {
     match nativeOperand(&function, id) {
+        StringValue(item): { discard item true }
         FunctionValue(item): { discard item true }
         Closure(item): item.captures.len() == 0
         _: false

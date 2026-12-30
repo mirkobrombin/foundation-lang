@@ -348,6 +348,10 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irJoinCopies(&unit, &known)
         irClean(&unit)
     }
+    // Numbers came out of memory meanwhile, and what they settle can leave more of it unread.
+    if irFoldLiterals(&unit) { irArrange(&unit, true) }
+    irClean(&unit)
+    if irDropStores(&unit, lifted) { irClean(&unit) }
     if irFoldSets(&unit) { irClean(&unit) }
     if irDropBounds(&unit) {
         irArrange(&unit, true)

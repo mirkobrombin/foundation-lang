@@ -136,9 +136,37 @@ fn irTakeTexts(&b irBuilder, &edits arena<irMemory>, &type semanticType, sink ir
     irTurnTexts(&b, &edits, "fdn_abi_text_take")
     if type.kind != .StringValue return
     match sink {
-        Memory(place): irTurnText(&b, place, "fdn_abi_text_take")
+        Memory(place): irTakeText(&b, place)
         _: {}
     }
+}
+
+/// Take over one String. Only a short one in a block of its own moves, into the value.
+fn irTakeText(&b irBuilder, place irMemory) void {
+    const state = irShifted(place, 16)
+    const owned = irLoad(&b, state, .U8)
+    const length = irLoad(&b, irShifted(place, 8), .U64)
+    const marks = b.define(irInstruction {
+        operation = .Set
+        wide = false
+        left = owned.register
+        condition = 0x85
+    })
+    irStore(&b, state, 8, marks)
+    const weight = b.weight
+    const held = b.reserve(weight, false)
+    const short = b.reserve(weight / 4, false)
+    const done = b.reserve(weight, false)
+    irBranch(&b, irComparison { condition = 0x85 wide = false left = marks right = irValue {} },
+        held, done)
+    b.begin(held)
+    irBranch(&b,
+        irComparison { condition = 0x86 wide = true left = length right = irValue { literal = 23 } },
+        short, done)
+    b.begin(short)
+    irTurnText(&b, place, "fdn_abi_text_take")
+    b.jump(done)
+    b.begin(done)
 }
 
 fn irTurnTexts(&b irBuilder, &places arena<irMemory>, symbol String) void {

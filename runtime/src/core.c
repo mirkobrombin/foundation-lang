@@ -985,9 +985,45 @@ fdn_string fdn_string_concat(fdn_string left, fdn_string right) {
     return result;
 }
 
+/* The first bytes of a text as a little-endian number, up to eight of them. */
+static FDN_ALWAYS_INLINE uint64_t fdn_load_few(const char *data, size_t length) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    uint64_t word = 0;
+    for (size_t index = 0; index < length; index += 1U) {
+        word |= (uint64_t)(unsigned char)data[index] << (8U * index);
+    }
+    return word;
+#else
+    if (length == 8U) {
+        uint64_t word = 0;
+        memcpy(&word, data, sizeof(word));
+        return word;
+    }
+    if (length >= 4U) {
+        uint32_t low = 0;
+        uint32_t high = 0;
+        memcpy(&low, data, sizeof(low));
+        memcpy(&high, data + length - 4U, sizeof(high));
+        return (uint64_t)low | ((uint64_t)high << (8U * (length - 4U)));
+    }
+    if (length == 0U) return 0;
+    const size_t middle = length >> 1U;
+    return (uint64_t)(unsigned char)data[0] |
+           ((uint64_t)(unsigned char)data[middle] << (8U * middle)) |
+           ((uint64_t)(unsigned char)data[length - 1U] << (8U * (length - 1U)));
+#endif
+}
+
 int fdn_string_equal(fdn_string left, fdn_string right) {
-    return left.length == right.length &&
-           (left.length == 0 || memcmp(left.data, right.data, left.length) == 0);
+    const size_t length = left.length;
+    if (length != right.length) return 0;
+    if (length <= 8U) return fdn_load_few(left.data, length) == fdn_load_few(right.data, length);
+    if (length <= 16U) {
+        return fdn_load_few(left.data, 8U) == fdn_load_few(right.data, 8U) &&
+               fdn_load_few(left.data + length - 8U, 8U) ==
+                   fdn_load_few(right.data + length - 8U, 8U);
+    }
+    return memcmp(left.data, right.data, length) == 0;
 }
 
 void fdn_abi_string_concat(fdn_string *result, const fdn_string *left,
@@ -1017,16 +1053,10 @@ static inline fdn_text fdn_text_open(char **bytes, size_t length) {
     return result;
 }
 
-/* Copy up to 23 bytes with two loads of a fixed width that may overlap. */
+#if UINTPTR_MAX <= 0xffffffffU
+/* Copy up to 11 bytes with two loads of a fixed width that may overlap. */
 static inline void fdn_text_fill(fdn_text *value, const char *data, size_t length) {
     char *bytes = (char *)value;
-#if UINTPTR_MAX > 0xffffffffU
-    if (length >= 16U) {
-        (void)memcpy(bytes, data, 16U);
-        (void)memcpy(bytes + length - 8U, data + length - 8U, 8U);
-        return;
-    }
-#endif
     if (length >= 8U) {
         (void)memcpy(bytes, data, 8U);
         (void)memcpy(bytes + length - 8U, data + length - 8U, 8U);
@@ -1039,15 +1069,51 @@ static inline void fdn_text_fill(fdn_text *value, const char *data, size_t lengt
         bytes[length - 1U] = data[length - 1U];
     }
 }
+#else
+/* The bytes of a text that a value holds as its three words, with zeros behind them. Whoever reads
+   the value next waits for nothing then, as it would for words that were written in pieces. */
+static FDN_ALWAYS_INLINE void fdn_text_words(uint64_t words[3], const char *data, size_t length) {
+    words[1] = 0;
+    words[2] = 0;
+    if (length <= 8U) {
+        words[0] = fdn_load_few(data, length);
+        return;
+    }
+    words[0] = fdn_load_few(data, 8U);
+    const uint64_t last = fdn_load_few(data + length - 8U, 8U);
+    if (length <= 16U) {
+        words[1] = last >> (8U * (16U - length));
+        return;
+    }
+    words[1] = fdn_load_few(data + 8U, 8U);
+    words[2] = last >> (8U * (24U - length));
+}
+
+static FDN_ALWAYS_INLINE fdn_text fdn_text_short(const uint64_t words[3], size_t length) {
+    const fdn_text result = {(const char *)(uintptr_t)words[0], (size_t)words[1],
+                             (size_t)words[2] | FDN_TEXT_MARK | (length << FDN_TEXT_SHIFT)};
+    return result;
+}
+#endif
 
 fdn_text fdn_text_copy(const char *data, size_t length) {
     char *bytes;
+#if UINTPTR_MAX > 0xffffffffU
+    if (length <= FDN_TEXT_INSIDE) {
+        uint64_t words[3];
+        fdn_text_words(words, data, length);
+        return fdn_text_short(words, length);
+    }
+    const fdn_text result = fdn_text_open(&bytes, length);
+    (void)memcpy(bytes, data, length);
+#else
     fdn_text result = fdn_text_open(&bytes, length);
     if (bytes == NULL) {
         fdn_text_fill(&result, data, length);
     } else {
         (void)memcpy(bytes, data, length);
     }
+#endif
     return result;
 }
 
@@ -1073,6 +1139,27 @@ fdn_text fdn_text_concat(const fdn_text *left, const fdn_text *right) {
     if (SIZE_MAX - first.length < second.length) {
         fdn_panic_cstr("string length overflow");
     }
+#if UINTPTR_MAX > 0xffffffffU
+    if (first.length + second.length <= FDN_TEXT_INSIDE) {
+        uint64_t words[3];
+        uint64_t behind[3];
+        const size_t bits = 8U * (first.length % 8U);
+        size_t to = first.length / 8U;
+        fdn_text_words(words, first.data, first.length);
+        if (second.length <= 8U) {
+            const uint64_t word = fdn_load_few(second.data, second.length);
+            words[to] |= word << bits;
+            if (bits != 0 && to != 2U) words[to + 1U] |= word >> (64U - bits);
+            return fdn_text_short(words, first.length + second.length);
+        }
+        fdn_text_words(behind, second.data, second.length);
+        for (size_t from = 0; to < 3U; ++from, ++to) {
+            words[to] |= behind[from] << bits;
+            if (bits != 0 && to != 2U) words[to + 1U] |= behind[from] >> (64U - bits);
+        }
+        return fdn_text_short(words, first.length + second.length);
+    }
+#endif
     fdn_text result = fdn_text_open(&bytes, first.length + second.length);
     if (bytes == NULL) bytes = (char *)&result;
     if (first.length != 0) (void)memcpy(bytes, first.data, first.length);
@@ -2257,53 +2344,24 @@ static FDN_ALWAYS_INLINE uint64_t fdn_hash_close(fdn_hash_state *state) {
     return state->v0 ^ state->v1 ^ state->v2 ^ state->v3;
 }
 
-/* The first bytes of a text as a little-endian number, up to eight of them. */
-static FDN_ALWAYS_INLINE uint64_t fdn_hash_load(const char *data, size_t length) {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    uint64_t word = 0;
-    for (size_t index = 0; index < length; index += 1U) {
-        word |= (uint64_t)(unsigned char)data[index] << (8U * index);
-    }
-    return word;
-#else
-    if (length == 8U) {
-        uint64_t word = 0;
-        memcpy(&word, data, sizeof(word));
-        return word;
-    }
-    if (length >= 4U) {
-        uint32_t low = 0;
-        uint32_t high = 0;
-        memcpy(&low, data, sizeof(low));
-        memcpy(&high, data + length - 4U, sizeof(high));
-        return (uint64_t)low | ((uint64_t)high << (8U * (length - 4U)));
-    }
-    if (length == 0U) return 0;
-    const size_t middle = length >> 1U;
-    return (uint64_t)(unsigned char)data[0] |
-           ((uint64_t)(unsigned char)data[middle] << (8U * middle)) |
-           ((uint64_t)(unsigned char)data[length - 1U] << (8U * (length - 1U)));
-#endif
-}
-
 uint64_t foundation_runtime_hash_text(const fdn_string *value, uint64_t first, uint64_t second) {
     fdn_hash_state state = fdn_hash_open(first, second);
     const char *data = value->data;
     size_t left = value->length;
     const uint64_t length = (uint64_t)left << 56U;
     while (left >= 8U) {
-        fdn_hash_take(&state, fdn_hash_load(data, 8U));
+        fdn_hash_take(&state, fdn_load_few(data, 8U));
         data += 8;
         left -= 8U;
     }
-    fdn_hash_take(&state, length | fdn_hash_load(data, left));
+    fdn_hash_take(&state, length | fdn_load_few(data, left));
     return fdn_hash_close(&state);
 }
 
 uint64_t foundation_runtime_text_word(const fdn_string *value) {
     const size_t length = value->length;
     if (length > 7U) return UINT64_MAX;
-    return ((uint64_t)length << 56U) | fdn_hash_load(value->data, length);
+    return ((uint64_t)length << 56U) | fdn_load_few(value->data, length);
 }
 
 #if defined(FOUNDATION_FREESTANDING)
@@ -3019,23 +3077,38 @@ fdn_string foundation_runtime_string_change_case(const fdn_string *value, bool u
         return fdn_string_static("", 0);
     }
     char *data = fdn_alloc(length);
+    const char *text = value->data;
     size_t index = 0;
     uint64_t bytes = 0;
+#if !defined(FOUNDATION_FREESTANDING) && \
+    (defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC)))
+    /* The letters move to the lowest signed numbers, where one comparison finds them. */
+    const __m128i down = _mm_set1_epi8((char)(0x80U - first));
+    const __m128i behind = _mm_set1_epi8((char)(0x80U + 26U));
+    const __m128i other = _mm_set1_epi8(0x20);
+    for (; length - index >= sizeof(__m128i); index += sizeof(__m128i)) {
+        __m128i block;
+        (void)memcpy(&block, text + index, sizeof(block));
+        const __m128i letters = _mm_cmpgt_epi8(behind, _mm_add_epi8(block, down));
+        block = _mm_xor_si128(block, _mm_and_si128(letters, other));
+        (void)memcpy(data + index, &block, sizeof(block));
+    }
+#endif
     for (; length - index >= sizeof(bytes); index += sizeof(bytes)) {
-        (void)memcpy(&bytes, value->data + index, sizeof(bytes));
+        (void)memcpy(&bytes, text + index, sizeof(bytes));
         bytes = fdn_change_eight(bytes, first);
         (void)memcpy(data + index, &bytes, sizeof(bytes));
     }
     if (index != length && length >= sizeof(bytes)) {
         /* The last eight bytes are there again in part. */
         index = length - sizeof(bytes);
-        (void)memcpy(&bytes, value->data + index, sizeof(bytes));
+        (void)memcpy(&bytes, text + index, sizeof(bytes));
         bytes = fdn_change_eight(bytes, first);
         (void)memcpy(data + index, &bytes, sizeof(bytes));
         index = length;
     }
     for (; index < length; index += 1U) {
-        data[index] = (char)fdn_change_eight((unsigned char)value->data[index], first);
+        data[index] = (char)fdn_change_eight((unsigned char)text[index], first);
     }
     return (fdn_string){data, length, 1};
 }
