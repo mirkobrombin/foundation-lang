@@ -248,7 +248,7 @@ fn vectorOrdered(shape vectorShape) String {
         "    // Picks each lane by index, first from the lanes of self and then from those of\n" +
         "    // other. A larger index panics.\n" +
         "    @compiler.Operation(.Shuffle)\n" +
-        "    fn Shuffle(self, other #S, " + vectorListed(shape.lanes, " usize") + ") #S {\n" +
+        "    fn Shuffle(self, other #S, " + vectorPicks(shape.lanes) + ") #S {\n" +
         "        #S { lanes = [" + vectorPicked(shape.lanes) + "] }\n" +
         "    }\n" +
         "\n" +
@@ -276,10 +276,30 @@ fn vectorPicked(lanes u64) String {
     var i u64 = 0
     while i < lanes {
         if i != 0 { list += ", " }
-        list += "self.pickLane(other, " + projectSlice("abcdefghijklmnop", i, i + 1) + ")"
+        list += "self.pickLane(other, " + vectorPick(lanes, i) + ")"
         i += 1
     }
     list
+}
+
+fn vectorPicks(lanes u64) String {
+    var list = ""
+    var i u64 = 0
+    while i < lanes {
+        if i != 0 { list += ", " }
+        list += vectorPick(lanes, i) + " usize"
+        i += 1
+    }
+    list
+}
+
+/// The name of an index of Shuffle. Those of four lanes are older than the other vectors, and
+/// programs name them in their calls.
+fn vectorPick(lanes u64, i u64) String {
+    if lanes != 4 return projectSlice("abcdefghijklmnop", i, i + 1)
+    if i == 0 { return "first" }
+    if i == 1 { return "second" }
+    if i == 2 { "third" } else { "fourth" }
 }
 
 fn vectorCompared() String {

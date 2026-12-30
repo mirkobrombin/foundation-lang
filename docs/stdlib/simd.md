@@ -61,7 +61,9 @@ Vectors of up to 16 lanes also have these, with one argument for each lane. For 
 ```foundation
 methods Vector<T, 4> {
     fn Of(a T, b T, c T, d T) Vector<T, 4>
-    fn Shuffle(self, other Vector<T, 4>, a usize, b usize, c usize, d usize) Vector<T, 4>
+    fn Shuffle(
+        self, other Vector<T, 4>, first usize, second usize, third usize, fourth usize
+    ) Vector<T, 4>
 }
 ```
 
