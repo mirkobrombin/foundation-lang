@@ -698,7 +698,8 @@ less than the width of the operand type. Left shift is checked arithmetic and pa
 mathematical result is outside the operand type. Right shift is arithmetic for signed integers and
 logical for unsigned integers. Addition binds more tightly than shift; shift binds more tightly
 than comparison. The integer operators `&`, `^`, and `|` bind between equality and logical `&&`, in
-that order from tighter to looser. Unary `~` complements every bit. Compound `<<=` and `>>=`
+that order from tighter to looser. Unary `~` complements every bit, and a number written after it has
+the integer type that is expected there: `const most u64 = ~0`. Compound `<<=` and `>>=`
 preserve the same rules and require an editable place.
 
 Generic bodies are checked once with symbolic parameters. Operations that require a concrete
