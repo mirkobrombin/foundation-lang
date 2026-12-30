@@ -67,6 +67,56 @@ static int check_texts(void) {
     return fdn_total_allocations() - fdn_total_deallocations() == before;
 }
 
+/* Adding at the end gives what a new text would give, for a text of any origin. */
+static int check_append(void) {
+    static char letters[5000];
+    for (size_t at = 0; at < sizeof(letters); ++at) letters[at] = (char)('a' + at % 23U);
+    static const size_t lengths[] = {0, 1, 11, 12, 22, 23, 24, 25, 39, 40, 41, 100, 4095, 4500};
+    const size_t count = sizeof(lengths) / sizeof(lengths[0]);
+    const size_t before = fdn_total_allocations() - fdn_total_deallocations();
+    for (size_t at = 0; at < count * count * 3U; ++at) {
+        const size_t first = lengths[at / 3U / count];
+        const size_t second = lengths[at / 3U % count];
+        const fdn_text more = fdn_text_static(letters + 7, second);
+        fdn_text text = fdn_text_copy(letters, first);
+        if (at % 3U == 1U) {
+            fdn_text_drop(&text);
+            text = fdn_text_static(letters, first);
+        } else if (at % 3U == 2U) {
+            fdn_text_drop(&text);
+            text = fdn_text_take(fdn_string_concat(
+                fdn_string_static(letters, first), fdn_string_static("", 0)));
+        }
+        fdn_text expected = fdn_text_concat(&text, &more);
+        fdn_text_append(&text, &more);
+        if (!fdn_text_equal(&text, &expected)) return 0;
+        /* The whole text once more, and then a part of it. */
+        fdn_text twice = fdn_text_concat(&expected, &expected);
+        fdn_text_append(&text, &text);
+        if (!fdn_text_equal(&text, &twice)) return 0;
+        const size_t length = fdn_text_length(&twice);
+        if (!fdn_text_inside(&text) && length != 0) {
+            const fdn_text part = fdn_text_static(text.data + length / 3U, length - length / 3U);
+            fdn_text longer = fdn_text_concat(&text, &part);
+            fdn_text_append(&text, &part);
+            if (!fdn_text_equal(&text, &longer)) return 0;
+            fdn_text_drop(&longer);
+        }
+        fdn_text_drop(&text);
+        fdn_text_drop(&expected);
+        fdn_text_drop(&twice);
+    }
+    fdn_text text = fdn_text_static("", 0);
+    for (size_t at = 0; at < sizeof(letters); ++at) {
+        const fdn_text more = fdn_text_static(letters + at, 1);
+        fdn_text_append(&text, &more);
+    }
+    const fdn_text whole = fdn_text_static(letters, sizeof(letters));
+    const int same = fdn_text_equal(&text, &whole);
+    fdn_text_drop(&text);
+    return same && fdn_total_allocations() - fdn_total_deallocations() == before;
+}
+
 static int number_is(fdn_text text, const char *expected) {
     fdn_string room;
     const fdn_string *seen = fdn_text_view(&room, &text);
@@ -338,6 +388,7 @@ int main(void) {
     fdn_string formatted_u64;
 
     if (!check_texts()) return 60;
+    if (!check_append()) return 80;
     if (!check_numbers()) return 61;
     if (joined.length != sizeof(expected_data) || joined.owned == 0 ||
         memcmp(joined.data, expected_data, sizeof(expected_data)) != 0) {

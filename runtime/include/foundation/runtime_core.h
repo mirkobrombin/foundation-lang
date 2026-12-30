@@ -246,6 +246,8 @@ bool foundation_text_json(uint64_t handle, uint64_t index, fdn_text *output);
 fdn_text fdn_text_take(fdn_string value);
 void fdn_text_drop(fdn_text *value);
 fdn_text fdn_text_concat(const fdn_text *left, const fdn_text *right);
+/* Adds the bytes of another text at the end, or its own once more. */
+void fdn_text_append(fdn_text *value, const fdn_text *more);
 int fdn_text_equal(const fdn_text *left, const fdn_text *right);
 /* A String that Foundation code hands to C for good. C releases it with fdn_string_drop. */
 fdn_string fdn_text_give(fdn_text value);

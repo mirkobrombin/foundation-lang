@@ -86,16 +86,11 @@ fn firUpdateOperator(operation firAssignmentOperator) firBinaryOperator {
     }
 }
 
-struct firUpdatePlan {
-    operation firBinaryOperator
-    releaseCurrent bool
-}
-
-fn firPlanUpdate(operation firAssignmentOperator, kind semanticTypeKind) firUpdatePlan {
-    const binary = firUpdateOperator(operation)
-    const release = kind == .StringValue
-    if release && !match binary { Add: true _: false } {
+/// Whether an update adds to the end of a text. The text grows where it is.
+fn firGrowsText(operation firAssignmentOperator, kind semanticTypeKind) bool {
+    if firPlainStore(operation) || kind != .StringValue return false
+    if !match firUpdateOperator(operation) { Add: true _: false } {
         panic("invalid string update")
     }
-    firUpdatePlan { operation = binary releaseCurrent = release }
+    true
 }

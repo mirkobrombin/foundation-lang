@@ -385,27 +385,32 @@ fn cEmitAssignmentStatement(
         cWrite(&builder, cIndent(depth) + "(void)" + address + ";\n")
         return true
     }
+    if firGrowsText(assignment.operation, valueType.kind) {
+        cEmitLocation(&builder, &state, span, depth)
+        cWrite(&builder, cIndent(depth) + "fdn_text_append(" + address + ", &" + value.value +
+            ");\n")
+        cEmitDropInspectedTemporary(&builder, &program, &function, &state,
+            assignment.value, &value, depth)
+        cEmitCleanups(&builder, &program, &state, &target, depth)
+        return false
+    }
     if !firPlainStore(assignment.operation) {
-        const update = firPlanUpdate(assignment.operation, valueType.kind)
-        if cArithmeticCalls(update.operation, &valueType) {
+        const operation = firUpdateOperator(assignment.operation)
+        if cArithmeticCalls(operation, &valueType) {
             cEmitLocation(&builder, &state, span, depth)
         }
         const result = cNextTemporary(&state)
         var arithmetic = cArithmeticValue(
-            update.operation, &valueType, "*" + address, value.value, cLocationArguments(&state, span))
+            operation, &valueType, "*" + address, value.value, cLocationArguments(&state, span))
         if firProofOf(&function, assignment.target).fits {
             const unchecked = cArithmeticUnchecked(
-                update.operation, &valueType, "*" + address, value.value)
+                operation, &valueType, "*" + address, value.value)
             if !text.IsEmpty(unchecked) {
                 arithmetic = unchecked
             }
         }
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + result +
             " = " + arithmetic + ";\n")
-        if update.releaseCurrent {
-            cEmitFunctionDrop(
-                &builder, &program, &state, &valueType, "*" + address, depth)
-        }
         cWrite(&builder, cIndent(depth) + "*" + address + " = " + result +
             ";\n")
         cEmitDropInspectedTemporary(&builder, &program, &function, &state,

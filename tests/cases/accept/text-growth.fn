@@ -1,0 +1,171 @@
+package main
+
+import std.text
+
+struct page {
+    title String
+    body String
+}
+
+enum failure { Late }
+
+fn long(mark String) String {
+    mark + "-a text that does not fit inside its variable"
+}
+
+fn sizeOfText(value String) String {
+    if text.ByteLen(value) > 30 { "long" } else { "short" }
+}
+
+fn part(value String, end u64) String {
+    const found = text.Slice(value, 0, end) else { panic("part") }
+    found
+}
+
+fn change(&value String) String {
+    value = "changed"
+    "+"
+}
+
+fn fails(late bool) Result<String, failure> {
+    if late return .Err(.Late)
+    .Ok("fine")
+}
+
+fn growOrFail(&value String, late bool) Result<bool, failure> {
+    value += "1" + fails(late)? + "2"
+    .Ok(true)
+}
+
+fn same(first String, second String) void {
+    if first != second { panic(first + " is not " + second) }
+}
+
+fn itself(start String) void {
+    var value = text.Copy(start)
+    value = value + value
+    same(value, "" + start + start)
+    value = value + value
+    same(value, "" + start + start + start + start)
+    value = value + value + value
+    same(value, "" + start + start + start + start + start + start + start + start + start + start +
+        start + start)
+}
+
+fn parts(start String) void {
+    var value = text.Copy(start)
+    value = value + part(value, 2)
+    same(value, "" + start + part(start, 2))
+    value = "<" + value
+    same(value, "<" + start + part(start, 2))
+    value = "<" + value + ">"
+    same(value, "<<" + start + part(start, 2) + ">")
+    const other = text.Copy(value)
+    value = other + value
+    same(value, "" + other + other)
+}
+
+fn places() void {
+    var sheet = page { title = "t" body = long("b") }
+    sheet.title = sheet.title + sheet.body
+    sheet.body = sheet.body + sheet.title
+    same(sheet.title, "t" + long("b"))
+    same(sheet.body, long("b") + "t" + long("b"))
+    sheet.title = sheet.body + "x"
+    same(sheet.title, "" + sheet.body + "x")
+    var names [3]String = ["a", long("b"), "c"]
+    var at usize = 0
+    while at < 3 {
+        names[at] = names[at] + "!" + names[1]
+        at += 1
+    }
+    same(names[0], "a!" + long("b"))
+    same(names[1], long("b") + "!" + long("b"))
+    same(names[2], "c!" + names[1])
+    names[0] = names[2] + "?"
+    same(names[0], "" + names[2] + "?")
+}
+
+fn readers(start String) void {
+    var value = text.Copy(start)
+    value = value + sizeOfText(value) + sizeOfText(value)
+    const word = sizeOfText(start)
+    same(value, "" + start + word + word)
+    var changed = text.Copy(start)
+    changed = changed + change(&changed)
+    same(changed, "" + start + "+")
+}
+
+fn errors(start String) void {
+    var value = text.Copy(start)
+    match growOrFail(&value, true) { Ok(_): panic("no error") Err(_): {} }
+    same(value, start)
+    match growOrFail(&value, false) { Ok(_): {} Err(_): panic("error") }
+    same(value, "" + start + "1fine2")
+}
+
+fn captured(start String) void {
+    var value = text.Copy(start)
+    grow(start, fn(more String) void capture(&value) { value = value + more })
+    same(value, "" + start + "1" + start)
+}
+
+fn grow(more String, add fn(String) void) void {
+    add("1")
+    add(more)
+}
+
+fn steps() void {
+    var value = ""
+    var count u64 = 0
+    while count < 3000 {
+        value = value + "x"
+        count += 1
+        if text.ByteLen(value) != count { panic("length") }
+    }
+    const kept = text.Copy(value)
+    value = value + "y"
+    if text.ByteLen(kept) != 3000 { panic("the copy grew") }
+    var constant = "a constant that is longer than a variable"
+    constant = constant + "!"
+    same(constant, "a constant that is longer than a variable!")
+}
+
+task mark(count i32) String {
+    if count % 2 == 0 { "," } else { ";" }
+}
+
+task build($start String) String {
+    var value = start
+    var count = 0
+    while count < 40 {
+        const next = spawn mark(count)
+        const sign = $next.wait()
+        value = value + sign + long("t")
+        count += 1
+    }
+    value
+}
+
+fn main() i32 {
+    const starts [4]String = ["ab", "twenty-two letters he", "twenty-four letters here", long("s")]
+    for start in starts {
+        itself(start)
+        parts(start)
+        readers(start)
+        errors(start)
+        captured(start)
+    }
+    places()
+    steps()
+    const left = spawn build("l")
+    const right = spawn build(long("r"))
+    const one = $left.wait()
+    const two = $right.wait()
+    if text.ByteLen(two) - text.ByteLen(one) != text.ByteLen(long("r")) - 1 { panic("tasks") }
+    var expected = "l"
+    for count in 0..40 { expected += (if count % 2 == 0 { "," } else { ";" }) + long("t") }
+    same(one, expected)
+    print("every text grew")
+    0
+}

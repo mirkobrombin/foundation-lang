@@ -1877,6 +1877,46 @@ void fdn_dealloc(void *value) {
     fdn_dealloc_fresh(value);
 }
 
+#if !defined(FOUNDATION_FREESTANDING)
+/* The size to ask for a text that grows. It depends on the length alone and changes eight times
+   until the length has doubled, so most calls of realloc leave the block where it is. */
+static size_t fdn_text_room(size_t length) {
+    size_t step = FDN_MEMORY_STEP;
+    while (step < length / 16U) step *= 2U;
+    if (length > SIZE_MAX - step) return length;
+    const size_t room = (length + step - 1U) / step * step;
+    return room <= FDN_MEMORY_LARGEST ? fdn_memory_capacity(fdn_memory_class(room)) : room;
+}
+#endif
+
+/* Adds bytes at the end of a text, which may be its own. */
+void fdn_text_append(fdn_text *value, const fdn_text *more) {
+    const fdn_string first = fdn_text_lend(value);
+    const fdn_string second = fdn_text_lend(more);
+    if (SIZE_MAX - first.length < second.length) {
+        fdn_panic_cstr("string length overflow");
+    }
+    if (second.length == 0) return;
+#if !defined(FOUNDATION_FREESTANDING)
+    const size_t length = first.length + second.length;
+    if (value->state == 1 && length > FDN_TEXT_INSIDE) {
+        char *bytes = (char *)(uintptr_t)value->data;
+        const size_t from = (size_t)((uintptr_t)second.data - (uintptr_t)bytes);
+        const bool own = from < first.length;
+        /* The block may come from C code, so only realloc knows how large it is. */
+        bytes = realloc(bytes, fdn_text_room(length));
+        if (bytes == NULL) fdn_panic_allocation(FDN_ALLOCATION_FAILED);
+        (void)memcpy(bytes + first.length, own ? bytes + from : second.data, second.length);
+        value->data = bytes;
+        value->length = length;
+        return;
+    }
+#endif
+    const fdn_text joined = fdn_text_concat(value, more);
+    fdn_text_drop(value);
+    *value = joined;
+}
+
 FDN_COLD_PATH static void *fdn_memory_allocate_fresh(size_t size) {
     void *value;
     return fdn_memory_allocate_slow(size, &value) == FDN_ALLOCATION_OK ? value : NULL;

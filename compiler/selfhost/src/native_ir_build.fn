@@ -853,18 +853,21 @@ fn irOverwrite(
                 &b, &machine, &program, &function, item.value, type.declaration, late, address)
         }
     }
-    const slot = b.claimFor(storage)
-    if firPlainStore(item.operation) {
-        if !irConstruct(&b, &machine, &program, &function, item.value, slot) return false
-    } else {
-        if !firPlanUpdate(item.operation, type.kind).releaseCurrent return false
+    if firGrowsText(item.operation, type.kind) {
         const mark = b.pending.len()
-        const right = irTextOperand(&b, &machine, &program, &function, item.value, true) else {
+        const more = irTextOperand(&b, &machine, &program, &function, item.value, true) else {
             return false
         }
-        if !irJoinTexts(&b, address, right, slot, span) return false
-        if !irSettleOwed(&b, &machine, mark) return false
+        var words = irValues {}
+        discard words.add(irAddress(&b, address))
+        discard words.add(irAddress(&b, more))
+        const call = irTracedCall(&b, "fdn_text_append", &words, false, span) else { return false }
+        discard call
+        return irSettleOwed(&b, &machine, mark)
     }
+    if !firPlainStore(item.operation) return false
+    const slot = b.claimFor(storage)
+    if !irConstruct(&b, &machine, &program, &function, item.value, slot) return false
     if !b.open return true
     if !irDropAt(&b, &machine, address, storage) return false
     irCopyWhole(&b, slot, address, storage)

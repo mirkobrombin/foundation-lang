@@ -1,0 +1,114 @@
+package foundation.compiler
+
+/// `text = text + more` and `text += more` leave the same bytes. The second one adds them where
+/// the text is, so a loop that builds a text does not copy it on every turn.
+fn firGrowTexts(&function firFunction) void {
+    if !function.hasBody return
+    var id u64 = 0
+    while id < function.statements.len() {
+        const firStatement { value span } = firStatementAt(&function, id)
+        match value {
+            Assignment(item): {
+                match firTextGrowth(&function, item, span) {
+                    Some(more): {
+                        const taken = function.statements.take(id) else {
+                            panic("FIR statement slot is empty")
+                        }
+                        discard taken
+                        function.statements.restore(id, $own firStatement {
+                            value = .Assignment(firAssignmentStatement {
+                                target = item.target operation = .Add value = more
+                            })
+                            span = span
+                        })
+                    }
+                    None: {}
+                }
+            }
+            _: {}
+        }
+        id += 1
+    }
+}
+
+/// What a plain store adds to the text that its place already holds.
+fn firTextGrowth(
+    &function firFunction,
+    item firAssignmentStatement,
+    span sourceSpan
+) Option<u64> {
+    if !firPlainStore(item.operation) ||
+        firExpressionTypeKind(&function, item.target) != .StringValue return .None
+    const root = firTextAddition(&function, item.value) else { return .None }
+    var prefix = firTextPrefixFor(&function, root, .StringValue)
+    if !firSameFields(&function, item.target, prefix.first) return .None
+    const steps = prefix.steps.len()
+    if steps == 0 return .Some(root.right)
+    // The first text to add comes from an operand that lowering checked against the place. Those
+    // after it are read before the place changes, so they must not change it either.
+    if !firStillText(&function, root.right) return .None
+    var i u64 = 0
+    while i + 1 < steps {
+        if !firStillText(&function, prefix.step(i).binary.right) return .None
+        i += 1
+    }
+    var more = prefix.step(steps - 1).binary.right
+    i = steps - 1
+    while i > 0 {
+        i -= 1
+        more = firAddedText(&function, more, prefix.step(i).binary.right, span)
+    }
+    .Some(firAddedText(&function, more, root.right, span))
+}
+
+fn firTextAddition(&function firFunction, id u64) Option<firBinaryExpression> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Binary(item): match item.operation { Add: .Some(item) _: .None }
+        _: .None
+    }
+}
+
+fn firAddedText(&function firFunction, left u64, right u64, span sourceSpan) u64 {
+    addFirExpression(
+        &function,
+        $firExpressionValue.Binary(firBinaryExpression {
+            left = left operation = .Add right = right
+        }),
+        stringSemanticType(),
+        span
+    )
+}
+
+/// A text that is there without a call.
+fn firStillText(&function firFunction, id u64) bool {
+    if firIsPlaceExpression(&function, id) return true
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        StringValue(_): true
+        _: false
+    }
+}
+
+/// Whether both name the same binding, or the same field of it. An index runs code, and what a
+/// pointer names is not known, so neither counts.
+fn firSameFields(&function firFunction, target u64, value u64) bool {
+    if !firIsPlaceExpression(&function, value) return false
+    var left = firPathOf(&function, target)
+    var right = firPathOf(&function, value)
+    const local = left.local else { return false }
+    const other = right.local else { return false }
+    if local != other || left.steps.len() != right.steps.len() return false
+    var i u64 = 0
+    while i < left.steps.len() {
+        const first = left.step(i) else { return false }
+        const second = right.step(i) else { return false }
+        if first != second return false
+        i += 1
+    }
+    true
+}

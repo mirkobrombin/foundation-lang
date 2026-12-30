@@ -451,6 +451,16 @@ fn llvmEmitAssignment(
         llvmEmitCleanups(&builder, &module, &program, &state, &target)
         return false
     }
+    if firGrowsText(assignment.operation, targetType.kind) {
+        const more = llvmEnsureAddress(&program, &builder, &state, &value)
+        llvmRequireExternal(&module, "fdn_text_append", "void @fdn_text_append(ptr, ptr)")
+        llvmInstruction(&builder, &state,
+            "call void @fdn_text_append(ptr " + address + ", ptr " + more + ")")
+        llvmEmitDropInspectedTemporary(&builder, &module, &program,
+            &function, &state, assignment.value, &value)
+        llvmEmitCleanups(&builder, &module, &program, &state, &target)
+        return false
+    }
     const emitted = llvmEnsureValue(&program, &builder, &state, &value)
     if firPlainStore(assignment.operation) {
         llvmEmitDropAddress(&builder, &module, &program,
@@ -470,7 +480,6 @@ fn llvmEmitAssignment(
         llvmEmitCleanups(&builder, &module, &program, &state, &target)
         return false
     }
-    const update = firPlanUpdate(assignment.operation, targetType.kind)
     const current = llvmLoad(&program, &builder, &state, &targetType, address)
     const replacement = if narrow {
         const left = llvmNextTemporary(&state)
@@ -486,11 +495,7 @@ fn llvmEmitAssignment(
         var proof = firProofOf(&function, assignment.target)
         if state.unchecked { proof.fits = true }
         llvmEmitArithmetic(&program, &builder, &module, &state,
-            update.operation, &targetType, current, emitted, proof)
-    }
-    if update.releaseCurrent {
-        llvmEmitDropAddress(&builder, &module, &program,
-            &state, &targetType, address)
+            firUpdateOperator(assignment.operation), &targetType, current, emitted, proof)
     }
     llvmStore(&program, &builder, &state, &targetType, replacement, address)
     llvmEmitDropInspectedTemporary(&builder, &module, &program,
