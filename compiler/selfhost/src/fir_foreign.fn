@@ -8,11 +8,20 @@ import std.text
 struct firHolding {
     // Whether a function hands what it is lent to such native code.
     holds flagTable = newFlagTable()
-    // Whether the target of a call is only known when the program runs, and one of them holds.
-    values bool = false
-    // Four words for every argument with an address: the caller, the function that it calls, the
-    // local that the address leads into and whether that is a loan itself.
-    loans wordTable = newWordTable()
+    // The functions whose callers have not been looked at since they are known to hold.
+    waiting wordTable = newWordTable()
+    // Three words for every call with arguments: the caller, the expression, and one more than
+    // the next call of the same function.
+    sites wordTable = newWordTable()
+    // One more than the first call of every function, and of those that are only known when the
+    // program runs, which come last.
+    first wordTable = newWordTable()
+
+    fn hold(&self, id u64) void {
+        if self.holds.at(id) return
+        self.holds.set(id, true)
+        discard self.waiting.add(id)
+    }
 }
 
 /// The function of a call that is only known when the program runs.
@@ -67,11 +76,70 @@ fn firForeignLoans(&function firFunction) bool {
     false
 }
 
-fn firNoteLoans(
+/// The function that an expression calls with arguments.
+fn firLendingTarget(&value firExpressionValue) Option<u64> {
+    match value {
+        Call(item): {
+            if item.arguments.len() == 0 return .None
+            match item.kind {
+                Function: .Some(item.function)
+                FunctionValue: .Some(firAnyTarget())
+                ContractValue: .Some(firAnyTarget())
+                Constrained: .Some(firAnyTarget())
+                _: .None
+            }
+        }
+        BlockingCall(item): if item.arguments.len() == 0 { .None } else { .Some(item.function) }
+        CallbackCall(item): if item.arguments.len() == 0 { .None } else { .Some(item.function) }
+        _: .None
+    }
+}
+
+fn firListCalls(&function firFunction, &found firHolding, from u64) void {
+    const strangers = found.first.len() - 1
+    var i u64 = 0
+    while i < function.expressions.len() {
+        const taken = function.expressions.take(i) else { panic("FIR expression slot is empty") }
+        var expression = taken
+        const called = firLendingTarget(&expression.value)
+        function.expressions.restore(i, $expression)
+        i += 1
+        const target = called else { continue }
+        const slot = if target == firAnyTarget() { strangers } else { target }
+        if slot > strangers continue
+        discard found.sites.add(from)
+        discard found.sites.add(i - 1)
+        discard found.sites.add(found.first.at(slot))
+        found.first.set(slot, found.sites.len() / 3)
+    }
+}
+
+/// Note what a call lends to a function that holds it.
+fn firHoldCall(&function firFunction, &found firHolding, from u64, id u64) void {
+    const firExpression { value type span } = cExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Call(item): {
+            var call = item
+            firHoldArguments(&function, &found, from, &call.arguments)
+        }
+        BlockingCall(item): {
+            var call = item
+            firHoldArguments(&function, &found, from, &call.arguments)
+        }
+        CallbackCall(item): {
+            var call = item
+            firHoldArguments(&function, &found, from, &call.arguments)
+        }
+        _: {}
+    }
+}
+
+fn firHoldArguments(
     &function firFunction,
     &found firHolding,
     from u64,
-    target u64,
     &arguments wordTable
 ) void {
     var i u64 = 0
@@ -84,116 +152,56 @@ fn firNoteLoans(
         const local = irRootOf(&function, id) else { continue }
         var owner = cLocalTypeAt(&function, local)
         if owner.kind == .StringValue || owner.kind == .Raw || owner.kind == .RawConst continue
-        discard found.loans.add(from)
-        discard found.loans.add(target)
-        discard found.loans.add(local)
-        discard found.loans.add(if irLoaned(&owner) { 1 } else { 0 })
+        const lent = irLoaned(&owner)
+        if lent { found.hold(from) }
+        firHoldLocal(&function, local, lent)
     }
-}
-
-fn firPassesArguments(&value firExpressionValue) bool {
-    match value {
-        Call(item): item.arguments.len() != 0
-        BlockingCall(item): item.arguments.len() != 0
-        CallbackCall(item): item.arguments.len() != 0
-        _: false
-    }
-}
-
-fn firListLoans(&function firFunction, &found firHolding, from u64) void {
-    var i u64 = 0
-    while i < function.expressions.len() {
-        const taken = function.expressions.take(i) else { panic("FIR expression slot is empty") }
-        var expression = taken
-        const passes = firPassesArguments(&expression.value)
-        function.expressions.restore(i, $expression)
-        i += 1
-        if !passes continue
-        const firExpression { value type span } = cExpressionAt(&function, i - 1)
-        discard type
-        discard span
-        match value {
-            Call(item): {
-                var call = item
-                const target Option<u64> = match call.kind {
-                    Function: .Some(call.function)
-                    FunctionValue: .Some(firAnyTarget())
-                    ContractValue: .Some(firAnyTarget())
-                    Constrained: .Some(firAnyTarget())
-                    _: .None
-                }
-                const known = target else { continue }
-                firNoteLoans(&function, &found, from, known, &call.arguments)
-            }
-            BlockingCall(item): {
-                var call = item
-                firNoteLoans(&function, &found, from, call.function, &call.arguments)
-            }
-            CallbackCall(item): {
-                var call = item
-                firNoteLoans(&function, &found, from, call.function, &call.arguments)
-            }
-            _: {}
-        }
-    }
-}
-
-fn firHolds(&found firHolding, target u64) bool {
-    if target == firAnyTarget() return found.values
-    target < found.holds.len() && found.holds.at(target)
 }
 
 /// Note the locals that native code outside of the runtime may keep. Most programs lend nothing
-/// to such code and end after one look at their functions.
+/// to such code and end after one look at their functions. The others only look at the arguments
+/// of calls that lead there.
 fn firNoteHeld(&program firProgram) void {
     var found = firHolding {}
+    const count = program.functions.len()
     var any = false
     var i u64 = 0
-    while i < program.functions.len() {
+    while i < count {
         const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
         var function = taken
         const foreign = firForeignLoans(&function)
         any = any || foreign || firMeetsStrangers(&function)
         program.functions.restore(i, $function)
         discard found.holds.add(foreign)
+        if foreign { discard found.waiting.add(i) }
         i += 1
     }
     if !any return
-    found.values = true
+    discard found.holds.add(true)
+    discard found.waiting.add(count)
+    found.first = zeroWords(count + 1)
     i = 0
-    while i < program.functions.len() {
+    while i < count {
         const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
         var function = taken
-        if function.hasBody { firListLoans(&function, &found, i) }
+        if function.hasBody { firListCalls(&function, &found, i) }
         program.functions.restore(i, $function)
         i += 1
     }
-    var changed = true
-    while changed {
-        changed = false
-        i = found.loans.len()
-        while i != 0 {
-            i -= 4
-            const from = found.loans.at(i)
-            const target = found.loans.at(i + 1)
-            if found.loans.at(i + 3) == 0 || found.holds.at(from) ||
-                !firHolds(&found, target) continue
-            found.holds.set(from, true)
-            changed = true
-        }
-    }
     i = 0
-    while i < found.loans.len() {
-        const from = found.loans.at(i)
-        const target = found.loans.at(i + 1)
-        const local = found.loans.at(i + 2)
-        const lent = found.loans.at(i + 3) != 0
-        i += 4
-        if !firHolds(&found, target) continue
-        const taken = program.functions.take(from) else { panic("FIR function slot is empty") }
-        var function = taken
-        firHoldLocal(&function, local, lent)
-        program.functions.restore(from, $function)
+    while i < found.waiting.len() {
+        var site = found.first.at(found.waiting.at(i))
+        i += 1
+        while site != 0 {
+            const at = (site - 1) * 3
+            const from = found.sites.at(at)
+            const taken = program.functions.take(from) else { panic("FIR function slot is empty") }
+            var function = taken
+            const call = found.sites.at(at + 1)
+            firHoldCall(&function, &found, from, call)
+            program.functions.restore(from, $function)
+            site = found.sites.at(at + 2)
+        }
     }
 }
 
