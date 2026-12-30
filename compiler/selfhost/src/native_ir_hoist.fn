@@ -148,6 +148,41 @@ fn irHasEntry(&unit irUnit, loop u64) bool {
     match last.operation { Jump: true _: false } && last.taken == unit.heads.at(loop - 1)
 }
 
+/// Whether an instruction reads a word through a register, and nothing else.
+fn irReadsWord(item irInstruction) bool {
+    match item.operation { Load: true _: false } && item.condition == 0 && !item.real &&
+        !item.frame && item.left != 0 && item.right == 0 && item.trap == 0 && item.target != 0
+}
+
+/// Whether something in a loop may write to memory, or waits for others who do.
+fn irLoopWrites(&unit irUnit, loop u64) bool {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var at = block.start
+        while at < block.end {
+            const quiet = match unit.instructions.operation(at) {
+                Store: false
+                Fill: false
+                Transfer: false
+                Clear: false
+                Vector: false
+                Call: false
+                Enter: false
+                Leave: false
+                Load: irReadInstruction(&unit, at).condition == 0
+                _: true
+            }
+            if !quiet return true
+            at += 1
+        }
+    }
+    false
+}
+
 /// Move what a loop computes from words that it never changes to the block
 /// before it. That block runs only when the loop does, so a check may move with
 /// it as long as nothing else of a round comes first.
@@ -160,6 +195,8 @@ fn irHoistLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) void {
     var moved = irInstructions {}
     // The registers that hold the same as an earlier one of them.
     var joined = newWordTable()
+    // One where nothing in the loop writes to memory, two where something may.
+    var writes u64 = 0
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -170,7 +207,11 @@ fn irHoistLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) void {
         var at = block.start
         while at < block.end {
             const instruction = irReadInstruction(&unit, at)
-            const free = irComputes(instruction) && (instruction.trap == 0 || first) &&
+            // A word that every round reads and none can change needs one read.
+            const reads = first && irReadsWord(instruction)
+            if reads && writes == 0 { writes = if irLoopWrites(&unit, loop) { 2 } else { 1 } }
+            const steady = reads && writes == 1 && use.written.at(instruction.index) == 0
+            const free = (steady || irComputes(instruction)) && (instruction.trap == 0 || first) &&
                 definitions.at(instruction.target) == 1 &&
                 use.written.at(instruction.left) == 0 &&
                 (instruction.right == 0 || use.written.at(instruction.right) == 0) &&
@@ -306,47 +347,80 @@ fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
         if block.cold || !irInsideLoop(&unit, block.loop, loop) continue
         var at = block.start
         while at < block.end {
-            if irReadsLongLiteral(irReadInstruction(&unit, at)) { discard places.add(at) }
             at += 1
+            if places.len() < irMostPlaces() &&
+                irReadsLongLiteral(irReadInstruction(&unit, at - 1)) {
+                discard places.add(at)
+            }
         }
     }
     if places.len() == 0 return
     var use = irMeasureLoop(&unit, loop)
     if use.calls return
     var moved = irInstructions {}
-    i = 0
-    while i < places.len() {
-        const at = places.at(i)
-        i += 1
-        var item = irReadInstruction(&unit, at)
-        const factor = irLongFactor(item)
-        const literal = if factor == 0 { item.literal } else { factor }
-        var register u64 = 0
-        var k u64 = 0
-        while k < moved.len() {
-            if moved.at(k).literal == literal { register = moved.at(k).target }
-            k += 1
+    // The literal that most instructions read comes first.
+    while use.count < room {
+        const literal = irMostReadLiteral(&unit, &places)
+        if literal == 0 break
+        use.count += 1
+        const register = irNewRegister(&unit)
+        discard moved.add(irInstruction { operation = .Copy target = register literal = literal })
+        i = 0
+        while i < places.len() {
+            const at = places.at(i)
+            i += 1
+            if at == 0 || irLongLiteral(irReadInstruction(&unit, at - 1)) != literal continue
+            places.set(i - 1, 0)
+            var item = irReadInstruction(&unit, at - 1)
+            if irLongFactor(item) == 0 {
+                item.right = register
+                item.literal = 0
+            } else {
+                item.index = register
+            }
+            unit.instructions.set(at - 1, item)
         }
-        if register == 0 {
-            if use.count >= room continue
-            use.count += 1
-            register = irNewRegister(&unit)
-            discard moved.add(irInstruction {
-                operation = .Copy
-                target = register
-                literal = literal
-            })
-        }
-        if factor == 0 {
-            item.right = register
-            item.literal = 0
-        } else {
-            item.index = register
-        }
-        unit.instructions.set(at, item)
     }
     const before = irLoopAt(&unit, loop).before
     irAppendMoved(&unit, before, &moved)
+}
+
+/// Comparing the readers of more literals than this takes too long.
+fn irMostPlaces() u64 { 256 }
+
+/// The long literal that an instruction reads.
+fn irLongLiteral(item irInstruction) u64 {
+    const factor = irLongFactor(item)
+    if factor == 0 { item.literal } else { factor }
+}
+
+/// The long literal that most of the instructions read, whose places are one more than they are.
+/// Return zero where none is left.
+fn irMostReadLiteral(&unit irUnit, &places wordTable) u64 {
+    var most u64 = 0
+    var best u64 = 0
+    var i u64 = 0
+    while i < places.len() {
+        const at = places.at(i)
+        i += 1
+        if at == 0 continue
+        const literal = irLongLiteral(irReadInstruction(&unit, at - 1))
+        if literal == best continue
+        var readers u64 = 0
+        var k u64 = i - 1
+        while k < places.len() {
+            const other = places.at(k)
+            k += 1
+            if other != 0 && irLongLiteral(irReadInstruction(&unit, other - 1)) == literal {
+                readers += 1
+            }
+        }
+        if readers > most {
+            most = readers
+            best = literal
+        }
+    }
+    best
 }
 
 /// Whether a loop only lowers a register, by steps that stop at zero, or leaves it alone.
