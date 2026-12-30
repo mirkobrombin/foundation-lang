@@ -1,0 +1,202 @@
+package foundation.compiler
+
+/// A whole value that a block computes in one place of the frame and then copies to its own, where
+/// nothing has read the first place before.
+struct irStraight {
+    source u64
+    target u64
+    size u64
+    // One bit for every four bytes that have their new value.
+    written u64 = 0
+
+    fn all(&self) u64 { irLasting() >> (64 - self.size / 4) }
+
+    /// The parts of a place of this size that an access shares.
+    fn parts(&self, place u64, displacement u64, width u64) u64 {
+        if !irShareBytes(place, self.size, displacement, width) return 0
+        const start = irFrameDepth(place)
+        const depth = irFrameDepth(displacement)
+        const from u64 = if depth >= start { 0 } else { start - depth }
+        const end = if depth >= start { width - (depth - start) } else { from + width }
+        const last = if end > self.size { self.size } else { end }
+        const some = (irLasting() >> (64 - (last - from + from % 4 + 3) / 4))
+        (some << (from / 4)) & self.all()
+    }
+
+    /// Whether an access lies in the first place and takes parts of four bytes.
+    fn holds(&self, displacement u64, width u64) bool {
+        const start = irFrameDepth(self.source)
+        const depth = irFrameDepth(displacement)
+        depth <= start && start - depth + width <= self.size && (start - depth) % 4 == 0 &&
+            width % 4 == 0
+    }
+
+    /// Follow a read or a write. Return whether the two places can be one.
+    fn follow(&self, displacement u64, width u64, writes bool) bool {
+        if (self.parts(self.target, displacement, width) & self.written) != 0 return false
+        const parts = self.parts(self.source, displacement, width)
+        if parts == 0 return true
+        if !self.holds(displacement, width) return false
+        if writes {
+            self.written = self.written | parts
+            return true
+        }
+        (parts & ~self.written) == 0
+    }
+
+    /// Where an access goes when the first place is gone.
+    fn turned(&self, displacement u64, width u64) u64 {
+        if self.parts(self.source, displacement, width) == 0 return displacement
+        irDisplace(self.target, irFrameDepth(self.source) - irFrameDepth(displacement))
+    }
+}
+
+/// Whether an instruction reads or writes one place of the frame that it names, and no other
+/// memory.
+fn irNamesOnlyFrame(item irInstruction) bool {
+    if item.index != 0 return false
+    match item.operation {
+        Load: item.frame && item.condition == 0
+        Store: item.frame && item.condition == 0
+        Branch: item.frame && item.memory
+        Clear: item.frame
+        Transfer: item.frame && item.right == 0
+        _: false
+    }
+}
+
+/// Whether an instruction can read or write a place that others have the address of.
+fn irTouchesUnknown(item irInstruction) bool {
+    match item.operation {
+        Load: true
+        Store: true
+        Transfer: true
+        Clear: true
+        Fill: true
+        Vector: true
+        Lanes: true
+        Call: true
+        Enter: true
+        Leave: true
+        _: item.memory
+    }
+}
+
+/// Follow one instruction between the first write and the copy.
+fn irFollowStraight(&straight irStraight, item irInstruction, known bool) bool {
+    if !irNamesOnlyFrame(item) return !item.frame && (known || !irTouchesUnknown(item))
+    match item.operation {
+        Store: straight.follow(item.displacement, item.width, true)
+        Clear: straight.follow(item.displacement, item.size, true)
+        Transfer: straight.follow(item.displacement, item.size, false) &&
+            straight.follow(item.literal, item.size, true)
+        _: straight.follow(item.displacement, item.width, false)
+    }
+}
+
+/// Whether an instruction names any part of a place.
+fn irNamesPart(&straight irStraight, item irInstruction) bool {
+    const width = if item.size == 0 { item.width } else { item.size }
+    const reads = item.frame && straight.parts(straight.source, item.displacement, width) != 0
+    const writes = match item.operation { Transfer: item.right == 0 _: false } &&
+        straight.parts(straight.source, item.literal, item.size) != 0
+    reads || writes
+}
+
+/// Find where the value of a copy begins, if its first place only serves the copy.
+fn irStraightStart(
+    &unit irUnit,
+    &straight irStraight,
+    &reach irReach,
+    block irBlock,
+    at u64
+) Option<u64> {
+    if reach.covers(straight.source, straight.size) return .None
+    var first = at
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const place = i
+        i += 1
+        if place == at || !unit.instructions.placed(place) continue
+        const item = irReadInstruction(&unit, place)
+        if !irNamesPart(&straight, item) continue
+        if place < block.start || place > at return .None
+        if place < first { first = place }
+    }
+    // Nobody has the address of the second place, or nothing here uses one.
+    const known = !reach.covers(straight.target, straight.size)
+    i = first
+    while i < at {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        if !irFollowStraight(&straight, item, known) return .None
+    }
+    if first == at || straight.written != straight.all() { .None } else { .Some(first) }
+}
+
+/// Compute a value where its copy would put it: nothing there is read again once the new value
+/// begins to replace it. Return whether a copy is gone.
+fn irWriteStraight(&unit irUnit) bool {
+    if unit.claims.len() == 0 || unit.resident || unit.resumes.len() != 0 return false
+    var reach = irReach {}
+    var asked = false
+    var changed = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            if !match unit.instructions.operation(place) { Transfer: true _: false } continue
+            const copy = irReadInstruction(&unit, place)
+            if !irNamesOnlyFrame(copy) || copy.size < 16 || copy.size > 256 ||
+                copy.size % 4 != 0 ||
+                irShareBytes(copy.displacement, copy.size, copy.literal, copy.size) continue
+            if !asked {
+                reach = irFindReach(&unit, false)
+                asked = true
+            }
+            if reach.whole return changed
+            var straight = irStraight {
+                source = copy.displacement
+                target = copy.literal
+                size = copy.size
+            }
+            const first = irStraightStart(&unit, &straight, &reach, block, place) else { continue }
+            irTurnStraight(&unit, &straight, first, place)
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Let everything that names the first place name the second one.
+fn irTurnStraight(&unit irUnit, &straight irStraight, first u64, copy u64) void {
+    var at = first
+    while at < copy {
+        const place = at
+        at += 1
+        var item = irReadInstruction(&unit, place)
+        if !irNamesOnlyFrame(item) continue
+        const moves = match item.operation { Transfer: true _: false }
+        const width = if item.size == 0 { item.width } else { item.size }
+        item.displacement = straight.turned(item.displacement, width)
+        if moves { item.literal = straight.turned(item.literal, width) }
+        unit.instructions.set(place, item)
+    }
+    unit.instructions.set(copy, irInstruction { operation = .Empty })
+    // A debugger shows the value where it is now.
+    at = 0
+    while at < unit.names.len() {
+        const name = at
+        at += 6
+        if unit.names.at(name + 2) != 3 || unit.names.at(name + 3) != 0 continue
+        const size = irLow(unit.names.at(name + 5))
+        if size == 0 continue
+        const place = straight.turned(unit.names.at(name + 4), size)
+        unit.names.set(name + 4, place)
+    }
+}

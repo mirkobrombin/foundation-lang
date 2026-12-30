@@ -192,7 +192,7 @@ fn irCallInto(
         }
         Memory(storage): match sink {
             Memory(place): sink
-            _: irSink.Memory(b.claimFor(storage))
+            _: irSink.Memory(irClaimValue(&b, &machine, storage))
         }
     }
     if match call.kind { MoveFrom: true _: false } {
@@ -369,7 +369,7 @@ fn irLowerArgument(
                 }
             }
             const place = irTakenPlace(&b, &function, id) else {
-                const slot = b.claimFor(storage)
+                const slot = irClaimValue(&b, &machine, storage)
                 b.passing = string && irPassesOn(&function, id)
                 if !irConstruct(&b, &machine, &program, &function, id, slot) return .None
                 b.passing = false
