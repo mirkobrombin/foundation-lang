@@ -74,6 +74,56 @@ enum Choice {
     Level(Even)
 }
 
+// What follows an enum in a struct has the same place in every back end.
+enum Mood {
+    Calm
+    Happy
+    Sad
+    Tired
+    Angry
+}
+
+enum Signal {
+    Off
+    Idle
+    Short(u16)
+    Lost
+}
+
+struct Moods {
+    Mood Mood
+    Head u8
+    Signal Signal
+    Next u8
+    Maybe Option<Mood>
+    Last u16
+}
+
+enum Report {
+    Empty
+    One(Moods)
+    Mood(Mood)
+}
+
+fn MoodsOf(value Moods, next Mood) Moods {
+    Moods {
+        Mood = next
+        Head = value.Head + 1
+        Signal = match value.Signal { Short(size): .Short(size + 1) _: .Lost }
+        Next = value.Next + 2
+        Maybe = .Some(value.Mood)
+        Last = value.Last + 3
+    }
+}
+
+fn ReportOf(value Report) Report {
+    match value {
+        Empty: .Mood(.Angry)
+        One(item): .Mood(item.Mood)
+        Mood(item): .One(Moods { Mood = item Head = 1 Signal = .Idle Next = 2 Maybe = .None Last = 3 })
+    }
+}
+
 fn TightOf(lead i32, value Tight, tail i64) Tight {
     if lead < 1 || tail < 2 { panic("tight") }
     Tight { A = value.A + 1 B = value.B + 1 C = value.C + 1 D = value.D + 5 + 6 }

@@ -55,5 +55,25 @@ fn layouts() i32 {
         producer.Even { A = value.A + key + i64.From(item.C) + made.A }
     }, one)
     if got.A != 2140 { return 22 }
+    const moods = producer.MoodsOf(producer.Moods {
+        Mood = .Sad
+        Head = 1
+        Signal = .Short(70)
+        Next = 2
+        Maybe = .None
+        Last = 300
+    }, .Tired)
+    if moods.Mood != .Tired || moods.Head != 2 || moods.Next != 4 || moods.Last != 303 { return 23 }
+    match moods.Signal { Short(size): { if size != 71 { return 24 } } _: { return 25 } }
+    const before = moods.Maybe else { return 26 }
+    if before != .Sad { return 27 }
+    match producer.ReportOf(.One(moods)) {
+        Mood(item): { if item != .Tired { return 28 } }
+        _: { return 29 }
+    }
+    match producer.ReportOf(.Mood(.Happy)) {
+        One(item): { if item.Mood != .Happy || item.Next != 2 || item.Last != 3 { return 30 } }
+        _: { return 31 }
+    }
     0
 }
