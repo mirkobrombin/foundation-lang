@@ -22,6 +22,8 @@ struct flowGroup {
     sums wordTable = newWordTable()
     // For each total all bits of its elements, or none.
     bits wordTable = newWordTable()
+    // The counter in the rounds of the next register, if they read it.
+    count irValue = irValue {}
     // Zeros for the totals that need them.
     zero irValue = irValue {}
 
@@ -31,24 +33,13 @@ struct flowGroup {
 /// Whether the numbers of a loop are in registers here, so that groups can work on them.
 fn flowHolds(&b irBuilder, &machine nativeMachine, &round flowRound) bool {
     const narrow = flowRowOf(&round, 16, machine.arm)
-    if !b.open || narrow.lanes < 2 || machine.arm && !flowFitsArm(&round) return false
+    if !b.open || narrow.lanes < 2 return false
     var i u64 = 0
     while i <= round.totals() {
         const local = if i == 0 { round.counter } else { round.total(i - 1).local }
         i += 1
         const held = match b.binding(local) { Word(found): found _: { return false } }
         if held.register == 0 return false
-    }
-    true
-}
-
-/// ARM64 multiplies no lanes of eight bytes.
-fn flowFitsArm(&round flowRound) bool {
-    if round.width != 8 || round.real return true
-    var i u64 = 0
-    while i < round.len() {
-        i += 1
-        if match round.step(i).work { Multiply: true _: false } return false
     }
     true
 }
@@ -95,6 +86,9 @@ fn flowRunGroups(
     &round flowRound
 ) bool {
     if !flowHolds(&b, &machine, &round) return true
+    // ARM64 counts in a vector register.
+    if machine.arm { round.counting = 4 }
+    if machine.wideRows { round.counting = 1 }
     const wide = flowRowOf(&round, 32, false)
     const narrow = flowRowOf(&round, 16, machine.arm)
     const widePays = !machine.arm && flowPays(&round, wide)
@@ -368,6 +362,8 @@ fn flowRepeat(
     const after = b.reserve(weight, false)
     irKeepBlock(&b, before)
     irKeepBlock(&b, after)
+    flowOpenCounter(&b, &round, &group)
+    const counter = group.count
     b.jump(before)
     const outer = b.loop
     b.begin(before)
@@ -392,6 +388,11 @@ fn flowRepeat(
     }
     const step = flowCompute(&b, .Add, group.index, irValue { literal = group.rounds * turns })
     b.move(group.index.register, step)
+    if counter.register != 0 {
+        const reached = group.count
+        b.move(counter.register, reached)
+        group.count = counter
+    }
     irBranch(&b, enter, body, after)
     b.loop = outer
     b.begin(after)
@@ -529,10 +530,10 @@ fn flowNeeded(&round flowRound) wordTable {
     i = round.len()
     while i > 0 {
         const step = round.step(i)
-        const joins = match step.work { Outside: false Number: false Element: false _: true }
+        const joins = match step.work { Outside: false Number: false Element: false Counter: false _: true }
         if joins && needed.at(i) != 0 {
             flowReadsStep(&needed, step.a)
-            if !flowShifts(step.work) { flowReadsStep(&needed, step.b) }
+            if flowJoins(step.work) { flowReadsStep(&needed, step.b) }
         }
         i -= 1
     }
@@ -541,7 +542,10 @@ fn flowNeeded(&round flowRound) wordTable {
 
 fn flowReadsStep(&needed wordTable, step u64) void { needed.set(step, needed.at(step) + 1) }
 
-fn flowShifts(work flowWork) bool { match work { ShiftLeft: true ShiftRight: true _: false } }
+/// Whether a step reads two others.
+fn flowJoins(work flowWork) bool {
+    match work { ShiftLeft: false ShiftRight: false Ones: false Root: false _: true }
+}
 
 fn flowSteps(&b irBuilder, &round flowRound, &group flowGroup, &steady irValues) void {
     const row = group.row
@@ -578,6 +582,15 @@ fn flowSteps(&b irBuilder, &round flowRound, &group flowGroup, &steady irValues)
                         const right = group.value(step.b, part)
                         flowExcess(&b, row, left, right)
                     }
+                    Counter: flowCount(&b, &group)
+                    Ones: {
+                        const left = group.value(step.a, part)
+                        flowOnes(&b, row, left)
+                    }
+                    Root: {
+                        const left = group.value(step.a, part)
+                        irGroupOf(&b, row, 0x51, left, 0)
+                    }
                     ShiftLeft: {
                         const left = group.value(step.a, part)
                         flowShiftLanes(&b, row, left, step.b, true)
@@ -600,6 +613,68 @@ fn flowSteps(&b irBuilder, &round flowRound, &group flowGroup, &steady irValues)
         }
         i += 1
     }
+}
+
+/// Fill a register with the counter in the first rounds of a group.
+fn flowOpenCounter(&b irBuilder, &round flowRound, &group flowGroup) void {
+    group.count = irValue {}
+    var needed = flowNeeded(&round)
+    var i u64 = 0
+    var reads = false
+    while i < round.len() {
+        i += 1
+        if match round.step(i).work { Counter: true _: false } && needed.at(i) != 0 { reads = true }
+    }
+    if !reads return
+    const row = group.row
+    const slot = b.claim(row.size)
+    i = 0
+    while i < row.lanes {
+        const value = flowCompute(&b, .Add, group.index, irValue { literal = i })
+        irStore(&b, irShifted(slot, i * row.width), row.width, value)
+        i += 1
+    }
+    const first = irLoadRow(&b, row.size, slot)
+    const register = b.register()
+    irMarkRow(&b, register, row.size)
+    b.move(register, first)
+    group.count = irValue { register = register }
+}
+
+/// The counter in the rounds of one register, and in those of the next one after that.
+fn flowCount(&b irBuilder, &group flowGroup) irValue {
+    const row = group.row
+    const count = group.count
+    const lanes = irFillGroup(&b, row, row.lanes, row.width)
+    group.count = irGroup(&b, row, flowOpcode(.Add, row.width), count, lanes)
+    count
+}
+
+/// The bits that are one in each lane of eight bytes: first in each two, then in each four, then
+/// in each eight.
+fn flowOnes(&b irBuilder, row irRow, value irValue) irValue {
+    if row.arm {
+        var sums = armLaneGroup(&b, row, .Ones, value, irValue {}, 1)
+        sums = armLaneGroup(&b, row, .Pairs, sums, irValue {}, 1)
+        sums = armLaneGroup(&b, row, .Pairs, sums, irValue {}, 2)
+        return armLaneGroup(&b, row, .Pairs, sums, irValue {}, 4)
+    }
+    const every = irFillGroup(&b, row, 0x5555555555555555, 8)
+    const second = irFillGroup(&b, row, 0x3333333333333333, 8)
+    const fourth = irFillGroup(&b, row, 0x0f0f0f0f0f0f0f0f, 8)
+    const zero = irNoLanes(&b, row)
+    const halves = flowShiftLanes(&b, row, value, 1, false)
+    const odd = irGroup(&b, row, 0xdb, halves, every)
+    const pairs = irGroup(&b, row, 0xfb, value, odd)
+    const low = irGroup(&b, row, 0xdb, pairs, second)
+    const above = flowShiftLanes(&b, row, pairs, 2, false)
+    const high = irGroup(&b, row, 0xdb, above, second)
+    const fours = irGroup(&b, row, 0xd4, low, high)
+    const beside = flowShiftLanes(&b, row, fours, 4, false)
+    const mixed = irGroup(&b, row, 0xd4, fours, beside)
+    const bytes = irGroup(&b, row, 0xdb, mixed, fourth)
+    // PSADBW
+    irGroup(&b, row, 0xf6, bytes, zero)
 }
 
 /// The test for a kind, or the one that holds where it does not.

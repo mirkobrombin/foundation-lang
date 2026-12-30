@@ -32,6 +32,8 @@ enum armLane {
     Sums
     // The halves of each lane of eight bytes the other way around.
     Halves
+    // The bits that are one in each byte.
+    Ones
 }
 
 /// The codes stay clear of the opcodes that groups of both processors share.
@@ -57,12 +59,13 @@ fn armLaneCode(work armLane) u64 {
         LowerParts: 0x40
         Sums: 0x41
         Halves: 0x42
+        Ones: 0x43
     }
 }
 
 /// The instruction for a code without its registers, or zero.
 fn armOwnLaneWord(code u64, size u64) u64 {
-    if code < 0x30 || code > 0x42 return 0
+    if code < 0x30 || code > 0x43 return 0
     // cmhs, cmge and the like count the size of a lane in two bits.
     const lane u64 = if size == 8 { 0xc00000 } else { size / 2 << 22 }
     const double u64 = if size == 8 { 0x400000 } else { 0 }
@@ -92,12 +95,14 @@ fn armOwnLaneWord(code u64, size u64) u64 {
     if code == 0x41 return 0x4e20bc00 | lane
     // rev64
     if code == 0x42 return 0x4ea00800
+    // cnt
+    if code == 0x43 return 0x4e205800
     // umaxp
     0x6ea0a400
 }
 
 /// Whether the instruction for a code reads one register.
-fn armTakesOne(code u64) bool { code >= 0x35 && code <= 0x38 || code == 0x3f || code == 0x42 }
+fn armTakesOne(code u64) bool { code >= 0x35 && code <= 0x38 || code == 0x3f || code == 0x42 || code == 0x43 }
 
 /// Whether the instruction for a code fills each lane with ones or zeros.
 fn armFillsLanes(code u64) bool { code >= 0x30 && code <= 0x33 || code == 0x3f }

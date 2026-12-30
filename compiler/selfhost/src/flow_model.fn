@@ -22,6 +22,11 @@ enum flowWork {
     Divide
     ShiftLeft
     ShiftRight
+    // The counter as a number.
+    Counter
+    // The bits that are one, and the square root.
+    Ones
+    Root
 }
 
 fn flowWorkCode(work flowWork) u64 {
@@ -40,6 +45,9 @@ fn flowWorkCode(work flowWork) u64 {
         Divide: 11
         ShiftLeft: 12
         ShiftRight: 13
+        Counter: 14
+        Ones: 15
+        Root: 16
     }
 }
 
@@ -56,7 +64,10 @@ fn flowWorkOf(code u64) flowWork {
     if code == 9 { return .Multiply }
     if code == 10 { return .Excess }
     if code == 11 { return .Divide }
-    if code == 12 { flowWork.ShiftLeft } else { flowWork.ShiftRight }
+    if code == 12 { return .ShiftLeft }
+    if code == 13 { return .ShiftRight }
+    if code == 14 { return .Counter }
+    if code == 15 { flowWork.Ones } else { flowWork.Root }
 }
 
 struct flowStep {
@@ -134,6 +145,8 @@ struct flowRound {
     stores wordTable = newWordTable()
     // The rounds that do something else. The loop as it was runs those.
     leaves u64 = 0
+    // How many instructions count the ones of a word in the loop as it was.
+    counting u64 = 12
 
     fn step(&self, id u64) flowStep {
         const row = id * 4 - 4
@@ -215,6 +228,35 @@ struct flowRound {
             if self.stores.at(i) == sequence return self.stores.at(i + 1)
         }
         0
+    }
+
+    /// The bits that hold every number that a step gives, when signs do not count.
+    fn bits(&self, id u64, depth u64) u64 {
+        const all = self.width * 8
+        if self.signed || self.real || depth == 0 return all
+        const step = self.step(id)
+        match step.work {
+            Ones: 7
+            Number: {
+                var most = flowBits(step.a, self.width)
+                var bits u64 = 0
+                while most != 0 {
+                    most = most >> 1
+                    bits += 1
+                }
+                bits
+            }
+            And: {
+                const first = self.bits(step.a, depth - 1)
+                const second = self.bits(step.b, depth - 1)
+                if first < second { first } else { second }
+            }
+            ShiftRight: {
+                const before = self.bits(step.a, depth - 1)
+                if before > step.b { before - step.b } else { 0 }
+            }
+            _: all
+        }
     }
 
     fn leave(&self, mask u64) void {

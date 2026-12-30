@@ -420,6 +420,15 @@ the machine that runs it. Two quotients or two square roots that do not need eac
 instruction, and a loop with one of them in each round runs two rounds at a time for that. Every
 result keeps the same bits.
 
+Forge also runs groups of rounds in vector registers when a loop goes over the elements of slices or
+counts up by one, on x86-64 and ARM64. Its rounds may compare, choose, add up, take the smallest or
+the largest number, count, store to a slice, and leave the loop. They may use the counter as a
+number, and call `bits.Add`, `bits.Sub`, `bits.Mul`, `bits.Ones`, `math.Sqrt` and `math.Abs`. A
+group writes nothing until all of its rounds are known to do what they would do one by one. If one
+of them overflows, leaves the loop or reads past a slice, the plain loop takes over at that group. A
+literal that needs an instruction of its own is loaded in front of a loop that has a register left
+for it.
+
 The compiler emits calls through the stable C runtime ABI. Standard-library and Foundation
 packages implement data-format and application policy in Foundation source. Detailed package
 contracts live under [standard library](stdlib/) and [Foundation packages](framework/).

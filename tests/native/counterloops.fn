@@ -1,0 +1,89 @@
+package main
+
+import std.array
+import std.bits
+import std.math
+
+// Loops that work on their counter, and operations of the standard library on elements. A number
+// that no instruction can hold is loaded once in front of a loop. The results are mixed into one.
+
+fn mix(state u64, value u64) u64 {
+    bits.Add(bits.Mul(state ^ (state >> 29), 6364136223846793005), value)
+}
+
+fn ones(from u64, limit u64) u64 {
+    var total u64 = 0
+    var i = from
+    while i < limit {
+        total += bits.Ones(i)
+        i += 1
+    }
+    total
+}
+
+fn joined(from u64, limit u64) u64 {
+    var total u64 = 0
+    var i = from
+    while i < limit {
+        const product = bits.Mul(i, 11400714819323198485)
+        total = total ^ (product >> 7)
+        i += 1
+    }
+    total
+}
+
+fn threes(limit usize) usize {
+    var total usize = 0
+    for i in 0..limit {
+        if (i & 3) == 3 { total += i }
+    }
+    total
+}
+
+fn chain(rounds u64) u64 {
+    var state u64 = 1
+    var i u64 = 0
+    while i < rounds {
+        state = bits.Mul(state ^ i, 18397679294719823053)
+        state = state ^ (state >> 33)
+        i += 1
+    }
+    state
+}
+
+fn roots(&out [f64], values [f64]) void {
+    for i in 0..len(values) { out[i] = math.Sqrt(math.Abs(values[i])) }
+}
+
+fn main() i32 {
+    var state u64 = 7
+    for limit in [0, 1, 7, 8, 9, 63, 1000] {
+        const end = u64.From(limit) else { return 1 }
+        const size = usize.From(limit) else { return 1 }
+        state = mix(state, ones(0, end))
+        state = mix(state, joined(3, end))
+        state = mix(state, u64.From(threes(size)))
+        state = mix(state, chain(end))
+    }
+    const last u64 = 18446744073709551615
+    state = mix(state, ones(last - 100, last))
+    state = mix(state, joined(last - 21, last))
+    var values = array.New<f64>()
+    var out = array.New<f64>()
+    var number = -8.0
+    for _ in 0..19 {
+        values.Push(number * number * if number < 0.0 { -1.0 } else { 1.0 })
+        out.Push(0.0)
+        number += 1.0
+    }
+    roots(&out, values)
+    var i usize = 0
+    var expected = -8.0
+    while i < len(out) {
+        if out[i] != math.Abs(expected) return 2
+        expected += 1.0
+        i += 1
+    }
+    print(state)
+    0
+}
