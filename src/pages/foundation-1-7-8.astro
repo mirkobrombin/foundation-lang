@@ -1,0 +1,89 @@
+---
+import { readFileSync } from 'node:fs';
+import CodeFileMark from '../components/CodeFileMark.astro';
+import CodeFrame from '../components/CodeFrame.astro';
+import Document from '../layouts/Document.astro';
+import { windowsPost } from '../site.mjs';
+
+const read = (name: string) => readFileSync('src/news/1-7-8/' + name, 'utf8').trimEnd();
+const header = read('header.fn');
+---
+<Document title={`${windowsPost.title} | Foundation Lang`} path={windowsPost.path} bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
+            <div class="news-meta"><time datetime={windowsPost.date}>30 December 2026</time><span>Mirko Brombin</span></div>
+            <h1>{windowsPost.title}</h1>
+            <p class="news-deck">Foundation is a compiled language where the compiler frees the memory for you, without a garbage collector. Forge is its optional backend, the part of the compiler that writes the machine code. I write it because it builds programs in much less time than LLVM, the default. With version 1.7.8 it also works on Windows, and programs on ARM64 computers read JSON and calculate SHA-256 faster.</p>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#update">Before you update</a></li>
+                    <li><a href="#windows">Forge on Windows</a></li>
+                    <li><a href="#speed">Speed</a></li>
+                    <li><a href="#arm">Speed on ARM64</a></li>
+                    <li><a href="#fixes">Fixes</a></li>
+                    <li><a href="#try">Updating</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <h2 id="update">Before you update</h2>
+                <p>The language is the same as in 1.7.7, so your code needs no changes.</p>
+
+                <h2 id="windows">Forge on Windows</h2>
+                <p>Add <code>--backend forge</code> when you build, run or test a program, on x86-64 or ARM64:</p>
+                <figure class="snippet"><pre><code>foundationc build app.fn --backend forge -o app.exe</code></pre></figure>
+                <p>You need a C compiler, as with the other backends. To test it on x86-64 I built 378 programs with Forge and with LLVM and compared what they print, and I did the same for ARM64 in an emulator. No program gave a different result. The tests that run for every change now build the compiler itself with Forge on Windows too.</p>
+                <p>It is still experimental on Windows. No backend can build shared libraries for other Foundation programs there yet.</p>
+
+                <h2 id="speed">Speed</h2>
+                <p>Pietro di Caprio wrote everything in this part and the next one, and measured it. These times are from his Ryzen 9 3900X with Linux:</p>
+                <ul>
+                    <li>A list that grows to 512 MB takes 180 ms, and it took 333. The program now asks Linux for large pages of memory when a block reaches 4 MB. This works where Linux gives them to the programs that ask, a setting called <code>madvise</code>.</li>
+                    <li>With LLVM, calls cost less. A program that builds and frees trees went from 652 to 514 ms.</li>
+                    <li>With Forge, the compiler skips checks that a test on the length already made.</li>
+                </ul>
+                <p>This function is an example of the last one. After the first line, the four elements exist, so reading them needs no more checks:</p>
+                <CodeFrame><div class="code-frame-bar"><CodeFileMark name="header.fn" /> header.fn</div><pre><code data-foundation>{header}</code></pre></CodeFrame>
+                <p>A program that reads 25.5 million headers of 8 bytes in this way went from 63 to 48 ms.</p>
+
+                <h2 id="arm">Speed on ARM64</h2>
+                <p>Processors have instructions that work on 16 bytes at a time. The library of Foundation used them only on x86-64, and now it uses them on ARM64 too. On a Raspberry Pi 5:</p>
+                <div class="times"><table>
+                    <thead><tr><th scope="col">Work</th><th scope="col">1.7.7</th><th scope="col">1.7.8</th></tr></thead>
+                    <tbody>
+                        <tr><th scope="row">SHA-256 of 64 KB</th><td>274 µs</td><td>56 µs</td></tr>
+                        <tr><th scope="row">A JSON string of 200 bytes</th><td>202 ns</td><td>49 ns</td></tr>
+                        <tr><th scope="row">Check of 4 KB of UTF-8 text, three bytes a letter</th><td>2,481 ns</td><td>518 ns</td></tr>
+                    </tbody>
+                </table></div>
+                <p>Very short JSON strings can be slower: one of exactly 8 bytes takes 18.5 ns, and it took 12.4.</p>
+
+                <h2 id="fixes">Fixes</h2>
+                <ul>
+                    <li>On Windows, a program that stopped with an error could report a second one while it closed. Now it reports only the first.</li>
+                    <li>lldb could not read some constants and parameters of programs built with Forge. Now it shows them, and gdb and lldb also show the name of the function that a variable holds.</li>
+                    <li>With the C backend, GCC refused a function that calls itself on every path. Now it compiles.</li>
+                </ul>
+
+                <h2 id="try">Updating</h2>
+                <p><a href="/#download">Download Foundation 1.7.8</a> for Linux, macOS or Windows. The <a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.7.8">release notes</a> have the complete list.</p>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+</Document>
+<style>
+.article-copy { min-width:0; }
+.article-copy p > code, .article-copy li > code { overflow-wrap:anywhere; }
+.times { overflow-x:auto; }
+.times table { border-collapse:collapse; font-variant-numeric:tabular-nums; }
+.times th, .times td { padding:.5rem 1.5rem .5rem 0; border-block-end:1px solid var(--rule); text-align:start; font-weight:400; }
+</style>

@@ -1,9 +1,15 @@
 export const origin = 'https://lang.foundation';
 export const repository = 'https://github.com/mirkobrombin/foundation-lang';
 const latestSdkNews = {
-  version: '1.7.7',
+  version: '1.7.8',
   date: '2026-12-30',
-  description: 'Fixes for a program that could hang and one that used more and more memory, Forge on the Mac, and your values in gdb and lldb. Please update and build your programs again.',
+  description: 'Forge, the backend that builds programs quickly, now works on Windows. JSON and SHA-256 are faster on ARM64, and large lists grow faster on Linux.',
+};
+export const windowsPost = {
+  path: '/foundation-1-7-8/',
+  title: 'Foundation 1.7.8 brings Forge to Windows',
+  date: '2026-12-30',
+  description: 'The backend that builds programs quickly now works on Windows, JSON and SHA-256 are faster on ARM64, and large lists grow faster on Linux.',
 };
 export const debuggerPost = {
   path: '/foundation-1-7-7/',
@@ -83,6 +89,7 @@ export const pages = {
   '/strata/hold-on/': { description: 'Hold On is an animated series without words. Every picture, movement and sound in it comes from code. Watch the first three episodes.' },
   '/science/': { description: 'Sine, exponential, logarithm and other functions for simulations that give the same digits on Linux, Windows and macOS and in the browser. Try it on this page.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
+  [windowsPost.path]: { description: windowsPost.description, kind: 'BlogPosting', date: windowsPost.date },
   [debuggerPost.path]: { description: debuggerPost.description, kind: 'BlogPosting', date: debuggerPost.date },
   [syntaxPost.path]: { description: syntaxPost.description, kind: 'BlogPosting', date: syntaxPost.date },
   [speedPost.path]: { description: speedPost.description, kind: 'BlogPosting', date: speedPost.date },
@@ -125,7 +132,7 @@ export function bookAlternates(path) {
 
 export function coverFor(path) {
   if (path === javascriptLaunchPost.path) return absolute('/covers/javascript.png');
-  if (path === verificationPost.path || path === forgePost.path || path === speedPost.path || path === syntaxPost.path || path === debuggerPost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
+  if (path === verificationPost.path || path === forgePost.path || path === speedPost.path || path === syntaxPost.path || path === debuggerPost.path || path === windowsPost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
 }
@@ -138,6 +145,7 @@ export const latestSdkRelease = {
 
 export const sdkReleases = [
   latestSdkRelease,
+  { title: 'Foundation SDK 1.7.7', url: repository + '/releases/tag/v1.7.7', date: '2026-12-30', description: 'Your values in gdb and lldb, Forge on the Mac, and fixes for nine compiler bugs. Please update and build your programs again.' },
   { title: 'Foundation SDK 1.7.6', url: repository + '/releases/tag/v1.7.6', date: '2026-12-29', description: 'New syntax, short strings that need no memory of their own, and fixes for eleven compiler bugs.' },
   { title: 'Foundation SDK 1.7.5', url: repository + '/releases/tag/v1.7.5', date: '2026-12-28', description: 'Loops, arrays, maps and trees run faster, most of all with Forge. It also fixes programs that could read freed memory.' },
   { title: 'Foundation SDK 1.7.4', url: repository + '/releases/tag/v1.7.4', date: '2026-12-28', description: 'Programs built with Forge run faster, and arrays, maps, dates and SHA-2 come with the compiler. It also fixes programs that could read freed memory.' },
@@ -174,6 +182,7 @@ export const sdkReleases = [
 ];
 
 export const news = [
+  { ...windowsPost, url: absolute(windowsPost.path) },
   { ...debuggerPost, url: absolute(debuggerPost.path) },
   { ...syntaxPost, url: absolute(syntaxPost.path) },
   { ...speedPost, url: absolute(speedPost.path) },
