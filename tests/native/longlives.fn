@@ -4,7 +4,9 @@ import std.text
 
 // Print a program for the seed in the first argument. Its functions hold many values that live
 // long, in loops inside loops with breaks, copies of counters, lists and calls, and they print all
-// of the values at the end. Every operand is cut to a few bits first, so nothing overflows.
+// of the values at the end. Seeds from 10000 on also have records whose neighbouring decimal numbers
+// change together, often with a call in between. Every operand is cut to a few bits first, so
+// nothing overflows.
 
 // A name is its number plus a thousand for its kind.
 const VARIABLE u64 = 0
@@ -20,6 +22,13 @@ fn name(code u64) String {
     f"v${number}"
 }
 
+/// One of the four neighbours of a record.
+fn field(number u64) String {
+    if number == 0 { return "x" }
+    if number == 1 { return "y" }
+    if number == 2 { "z" } else { "w" }
+}
+
 struct Writer {
     state u64
     depth u64 = 0
@@ -27,6 +36,8 @@ struct Writer {
     integers u64 = 0
     decimals u64 = 0
     made u64 = 0
+    // Whether there are records.
+    records bool = false
     // What a line may read.
     scope array.Array<u64> = array.New<u64>()
     // The counters of the loops around a line, the innermost last.
@@ -104,6 +115,26 @@ struct Writer {
         }
     }
 
+    /// Change two neighbours of a record in the same way, often with a call before both are stored.
+    fn pair(&self) void {
+        const from = self.pick(3)
+        const target = self.pick(3)
+        const first = self.pick(3)
+        const left = name(self.fresh(CONSTANT))
+        const right = name(self.fresh(CONSTANT))
+        const step = if self.decimals == 0 { "* 0.75" } else {
+            f"${if self.pick(2) == 0 { "+" } else { "-" }} ${self.decimal()}"
+        }
+        self.line(f"const ${left} = (points[${from}].${field(first)} ${step}) * 0.5")
+        self.line(f"const ${right} = (points[${from}].${field(first + 1)} ${step}) * 0.5")
+        if self.pick(3) != 0 {
+            const other = field(self.pick(4))
+            self.line(f"points[${self.pick(3)}].${other} = signed(points[${from}].${other}, ${left})")
+        }
+        self.line(f"points[${target}].${field(first)} = ${left}")
+        self.line(f"points[${target}].${field(first + 1)} = ${right}")
+    }
+
     fn choice(&self, nesting u64, breaks bool) void {
         const names = len(self.scope)
         self.open(f"if ${self.value()} % ${self.pick(4) + 2} == ${self.pick(2)}")
@@ -136,6 +167,10 @@ struct Writer {
     }
 
     fn statement(&self, nesting u64, breaks bool) void {
+        if self.records && self.pick(9) == 0 {
+            self.pair()
+            return
+        }
         const kind = self.pick(100)
         if kind < 24 { self.line(f"${self.variable()} = ${self.near()}") } else if kind < 32 {
             const constant = self.fresh(CONSTANT)
@@ -188,6 +223,10 @@ struct Writer {
             self.line(f"var d${i} = ${i}.25")
             i += 1
         }
+        if self.records {
+            const point = "Point { x = 1.5 y = 0.25 z = 3.0 w = 7.125 }"
+            self.line(f"var points [3]Point = [${point}, ${point}, ${point}]")
+        }
         self.line("var round u64 = 0")
         self.open(f"while round < ${self.pick(12) + 2}")
         const names = len(self.scope)
@@ -209,6 +248,12 @@ struct Writer {
             self.line("print(f\"${" + f"d${i}" + "}\")")
             i += 1
         }
+        i = 0
+        while self.records && i < 3 {
+            const at = "${" + f"points[${i}]"
+            self.line("print(f\"" + at + ".x} " + at + ".y} " + at + ".z} " + at + ".w}\")")
+            i += 1
+        }
         self.scope.Clear()
         self.close()
         print("")
@@ -218,8 +263,12 @@ struct Writer {
 fn main(args [String]) i32 {
     if len(args) != 1 { return 2 }
     const seed = parse.U64(args[0]) else { return 2 }
-    var writer = Writer { state = seed * 7919 + 1 }
+    var writer = Writer { state = seed * 7919 + 1 records = seed >= 10000 }
     print("import std.array\n")
+    if writer.records {
+        print("extern c fn signed(value f64, sign f64) f64 as copysign\n")
+        print("struct Point {\n    x f64\n    y f64\n    z f64\n    w f64\n}\n")
+    }
     print("fn hard(a u64, b u64) u64 {\n    if a > 1000000 { return hard(a / 7, b) }\n    a + b\n}\n")
     print("fn half(a f64, b f64) f64 {\n    if a > 1000.0 { return half(a / 8.0, b) }\n    a * 0.5 + b\n}\n")
     var i u64 = 0
