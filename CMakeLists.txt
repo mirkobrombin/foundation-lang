@@ -7298,6 +7298,24 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
     add_test(
+        NAME compiler.run.enum-cases-not-made
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/enum-cases-not-made.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/enum-cases-not-made.out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
+        NAME compiler.emit-llvm.enum-cases-not-made
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DCOMMAND_NAME=emit-llvm
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/enum-cases-not-made.fn
+            -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/enum-cases-not-made.ll
+            "-DPATTERNS=br i1 false, label %match.arm.body;br i1 false, label %if.then"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-emit-contains.cmake
+    )
+    add_test(
         NAME compiler.run.match-read-parameter
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>

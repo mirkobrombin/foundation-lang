@@ -434,8 +434,12 @@ fn llvmEmitBinaryStep(
         return llvmEmitted(result, copySemanticType(&valueType), false, false)
     }
     var operandType = llvmExpressionTypeAt(&function, binary.left)
-    const result = llvmEmitComparison(&program, &builder, &module, &state,
-        binary.operation, &operandType, leftValue, rightValue)
+    const result = if firCaseNever(&program, &function, binary, &operandType) {
+        match binary.operation { Equal: "false" _: "true" }
+    } else {
+        llvmEmitComparison(&program, &builder, &module, &state,
+            binary.operation, &operandType, leftValue, rightValue)
+    }
     llvmEmitDropInspectedTemporary(&builder, &module, &program,
         &function, &state, binary.left, &left)
     llvmEmitDropInspectedTemporary(&builder, &module, &program,

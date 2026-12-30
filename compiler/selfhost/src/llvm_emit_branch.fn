@@ -428,9 +428,12 @@ fn llvmEmitMatchExpression(
         if arm.wildcard {
             llvmBranch(&builder, &state, bodyBlock)
         } else {
-            const selected = llvmNextTemporary(&state)
-            llvmInstruction(&builder, &state, selected + " = icmp eq i32 " +
-                subject.tag + ", " + format.U64(arm.variant))
+            var selected = "false"
+            if program.cases.has(enumType.declaration, arm.variant) {
+                selected = llvmNextTemporary(&state)
+                llvmInstruction(&builder, &state, selected + " = icmp eq i32 " +
+                    subject.tag + ", " + format.U64(arm.variant))
+            }
             llvmConditionalBranch(
                 &builder, &state, selected, bodyBlock, following)
         }

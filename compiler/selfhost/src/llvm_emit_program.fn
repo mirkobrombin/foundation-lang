@@ -292,6 +292,7 @@ fn emitSelfHostedLlvmImpl(
     firBindFunctions(&program, !libraryBuild && tests.len() == 0)
     firNoteRanges(&program, !libraryBuild && tests.len() == 0)
     firNoteQuiet(&program)
+    if !target.incremental { firNoteCases(&program) }
     compilerReportTime(phaseStart, "ranges")
     phaseStart = compilerTimingStamp(phaseStart != 0)
     var collected = cCollectTypes(&program)
@@ -307,6 +308,8 @@ fn emitSelfHostedLlvmImpl(
     module.incremental = target.incremental ||
         (target.batchCandidate && program.functions.len() >= 4096)
     if module.incremental {
+        // A cached function would not see that another one makes a new case.
+        program.cases = firMadeCases {}
         llvmAssignPartitionSymbols(&program)
     }
     module.debugMetadata = target.debugMetadata

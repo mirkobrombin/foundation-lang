@@ -345,6 +345,13 @@ policies, and `main`. The front end does not know the triple, so `usize` and `is
 bounds. C emission for `freestanding` includes only the runtime core header and compiler-provided
 freestanding headers, and roots the program at its C ABI exports.
 
+In the LLVM backend a program or a static library carries only the cases of an enum that it makes.
+When no payload is in the enum and no literal in the reached functions makes one of its cases, a
+comparison with that case is false, and the code behind it stays out of the output. A value that
+comes from a task, a conversion or a pointer cast can be any case. An enum has no C representation,
+so C never makes one. Shared packages, shell sessions and incremental builds keep every case,
+because another part of the program can make it.
+
 Package-defined attributes carry typed constant metadata. The compiler checks visibility, target,
 arguments, repetition, and metadata-safe value types. Resolved applications survive in FIR, and
 `emit-metadata` writes the `foundation.metadata/v1` manifest without changing native output.

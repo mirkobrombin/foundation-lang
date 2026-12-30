@@ -1,0 +1,71 @@
+import std.array
+
+// The program makes only some of the cases below. A test for the others is never true, and the
+// cases that come from elsewhere than a literal still have to be found.
+enum Shape {
+    Empty
+    Circle
+    Square
+    Star
+}
+
+enum Signal {
+    Off
+    Red
+    Green
+}
+
+struct Item {
+    Shape Shape
+    Size i32
+}
+
+fn name(shape Shape) String {
+    match shape {
+        Empty: "empty"
+        Circle: "circle"
+        Square: "square"
+        Star: { drawStar() "star" }
+    }
+}
+
+fn drawStar() void { print("a star that no program made") }
+
+fn sides(shape Shape) i32 {
+    if shape == .Star return 10
+    if shape != .Square return 0
+    4
+}
+
+fn first(items [Item], wanted Option<Shape>) i32 {
+    for item in items {
+        match wanted {
+            Some(shape): { if item.Shape == shape return item.Size }
+            None: { return item.Size }
+        }
+    }
+    -1
+}
+
+fn readSignal(number i32) Signal {
+    var kept = number
+    // SAFETY: the number is one of the cases.
+    unsafe { return *pointerCast<*Signal>(pointerCast<*void>(addressOf(kept))) }
+}
+
+fn main() i32 {
+    var items = array.New<Item>()
+    items.Push(Item { Shape = .Circle Size = 3 })
+    items.Push(Item { Shape = .Square Size = 5 })
+    for item in items {
+        print(name(item.Shape))
+        if item.Shape == .Star return 1
+        if !(item.Shape != .Star) return 2
+    }
+    if sides(.Square) != 4 || sides(.Circle) != 0 || sides(.Empty) != 0 return 3
+    if first(items, .Some(.Square)) != 5 return 4
+    const green = readSignal(2)
+    if green == .Off || green == .Red return 5
+    print(match green { Off: "off" Red: "red" Green: "green" })
+    0
+}

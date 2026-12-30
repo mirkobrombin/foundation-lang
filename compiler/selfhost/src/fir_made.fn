@@ -1,0 +1,250 @@
+package foundation.compiler
+
+/// What an expression says about the cases of the enums that a program makes.
+struct firMaking {
+    // The case that a literal makes, plus one.
+    variant u64 = 0
+    // The operands of a comparison, which only look at a case.
+    left u64 = 0
+    right u64 = 0
+    compares bool = false
+    // Whether the value comes from elsewhere than a literal, so that it can be any case.
+    open bool = false
+}
+
+fn firMakingOf(&value firExpressionValue) firMaking {
+    match value {
+        EnumValue(item): firMaking { variant = item.variant + 1 }
+        Binary(item): firMaking {
+            left = item.left
+            right = item.right
+            compares = match item.operation { Equal: true NotEqual: true _: false }
+        }
+        Call(item): firMaking {
+            open = match item.kind {
+                NumericConversion: true
+                PointerCast: true
+                PointerFromAddress: true
+                VolatileRead: true
+                _: false
+            }
+        }
+        TaskWait(_): firMaking { open = true }
+        BlockingCall(_): firMaking { open = true }
+        CallbackCall(_): firMaking { open = true }
+        ChannelSend(_): firMaking { open = true }
+        ChannelReceive(_): firMaking { open = true }
+        _: firMaking {}
+    }
+}
+
+/// The cases that a program makes of its enums without payloads.
+struct firMadeCases {
+    // One more than the place of the first case of an enum in the table below, or zero for an enum
+    // of which any case can come.
+    first wordTable = newWordTable()
+    made flagTable = newFlagTable()
+    seenStructs flagTable = newFlagTable()
+    seenEnums flagTable = newFlagTable()
+
+    /// Whether a value of this enum can be this case.
+    fn has(&self, id u64, variant u64) bool {
+        if id >= self.first.len() || self.first.at(id) == 0 return true
+        self.made.at(self.first.at(id) - 1 + variant)
+    }
+
+    fn make(&self, id u64, variant u64) void {
+        if id >= self.first.len() || self.first.at(id) == 0 return
+        self.made.set(self.first.at(id) - 1 + variant, true)
+    }
+}
+
+/// Every enum that a value of this type holds can be any of its cases.
+fn firOpenCases(&cases firMadeCases, &program firProgram, &type semanticType) void {
+    var i u64 = 0
+    while i < type.arguments.len() {
+        var argument = semanticTypeArgument(&type, i)
+        firOpenCases(&cases, &program, &argument)
+        i += 1
+    }
+    if type.kind == .StructValue && type.declaration < program.structs.len() {
+        if cases.seenStructs.at(type.declaration) return
+        cases.seenStructs.set(type.declaration, true)
+        firOpenFields(&cases, &program, type.declaration)
+        return
+    }
+    if type.kind != .EnumValue || type.declaration >= program.enums.len() return
+    if cases.seenEnums.at(type.declaration) return
+    cases.seenEnums.set(type.declaration, true)
+    cases.first.set(type.declaration, 0)
+    const count = firEnumVariantCount(&program, type.declaration)
+    i = 0
+    while i < count {
+        var payload = firEnumPayloadType(&program, type.declaration, i)
+        firOpenCases(&cases, &program, &payload)
+        i += 1
+    }
+}
+
+fn firOpenFields(&cases firMadeCases, &program firProgram, id u64) void {
+    var declaration = cStructAt(&program, id)
+    var i u64 = 0
+    while i < declaration.fields.len() {
+        const taken = declaration.fields.take(i) else { panic("FIR struct field slot is empty") }
+        var field = taken
+        firOpenCases(&cases, &program, &field.type)
+        declaration.fields.restore(i, $field)
+        i += 1
+    }
+}
+
+/// Another language calls this function or is called by it, or its body is not written as code.
+fn firOpenSignature(&function firFunction) bool {
+    !function.hasBody || function.blocking || function.callback || function.taskFunction ||
+        firSynthetic(&function) || firPresent<String>(&function.cSymbol)
+}
+
+fn firOpenFunction(&cases firMadeCases, &program firProgram, &function firFunction) void {
+    if firOpenSignature(&function) {
+        firOpenCases(&cases, &program, &function.returnType)
+        var i u64 = 0
+        while i < function.parameters.len() {
+            const local = cU64At(&function.parameters, i)
+            var parameter = cLocalTypeAt(&function, local)
+            firOpenCases(&cases, &program, &parameter)
+            i += 1
+        }
+    }
+}
+
+/// A cast to a pointer of an enum can read whatever is there. A struct that another language
+/// writes has the layout of C, which opens its fields.
+fn firOpenValue(&cases firMadeCases, &program firProgram, &type semanticType) void {
+    const pointer = type.kind == .Raw || type.kind == .RawConst
+    if !pointer {
+        firOpenCases(&cases, &program, &type)
+        return
+    }
+    if type.arguments.len() != 1 return
+    var target = semanticTypeArgument(&type, 0)
+    if target.kind == .EnumValue { firOpenCases(&cases, &program, &target) }
+}
+
+fn firMakeCases(&cases firMadeCases, &program firProgram, &function firFunction) void {
+    var looks = flagTable { words = zeroWords(function.expressions.len()) }
+    var i u64 = 0
+    while i < function.expressions.len() {
+        const taken = function.expressions.take(i) else { panic("FIR expression slot is empty") }
+        var item = taken
+        const making = firMakingOf(&item.value)
+        const opens = making.open
+        var type = if opens { copySemanticType(&item.type) } else { invalidSemanticType() }
+        function.expressions.restore(i, $item)
+        if making.compares {
+            looks.set(making.left, true)
+            looks.set(making.right, true)
+        }
+        if opens { firOpenValue(&cases, &program, &type) }
+        i += 1
+    }
+    i = 0
+    while i < function.expressions.len() {
+        const taken = function.expressions.take(i) else { panic("FIR expression slot is empty") }
+        var item = taken
+        const making = firMakingOf(&item.value)
+        const id = item.type.declaration
+        function.expressions.restore(i, $item)
+        if making.variant != 0 && !looks.at(i) { cases.make(id, making.variant - 1) }
+        i += 1
+    }
+}
+
+/// Note which cases a program makes of its enums without payloads. A test for another one is never
+/// true, and what only stands behind it stays out of the program. A part of a program, as a
+/// shared package or a line of a shell, can say nothing about the cases that the others make.
+fn firNoteCases(&program firProgram) void {
+    program.cases = firMadeCases {}
+    var i u64 = 0
+    while i < program.functions.len() {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        const part = taken.sharedImport || taken.sharedExport || taken.sessionImport ||
+            taken.sessionDefinition
+        program.functions.restore(i, $taken)
+        if part return
+        i += 1
+    }
+    var cases = firMadeCases {
+        first = zeroWords(program.enums.len())
+        seenStructs = flagTable { words = zeroWords(program.structs.len()) }
+        seenEnums = flagTable { words = zeroWords(program.enums.len()) }
+    }
+    i = 0
+    while i < program.enums.len() {
+        const taken = program.enums.take(i) else { panic("FIR enum slot is empty") }
+        const made = taken.builtin || taken.stateMachine
+        program.enums.restore(i, $taken)
+        if !made && firTagOnly(&program, i) {
+            cases.first.set(i, cases.made.len() + 1)
+            const count = firEnumVariantCount(&program, i)
+            var variant u64 = 0
+            while variant < count {
+                // Memory that holds zeros is the first case.
+                discard cases.made.add(variant == 0)
+                variant += 1
+            }
+        }
+        i += 1
+    }
+    i = 0
+    while i < program.dataSymbols.len() {
+        const taken = program.dataSymbols.take(i) else { panic("FIR data symbol slot is empty") }
+        var data = taken
+        firOpenCases(&cases, &program, &data.type)
+        program.dataSymbols.restore(i, $data)
+        i += 1
+    }
+    i = 0
+    while i < program.structs.len() {
+        const taken = program.structs.take(i) else { panic("FIR struct slot is empty") }
+        const shared = taken.cLayout || taken.cUnion
+        program.structs.restore(i, $taken)
+        if shared && !cases.seenStructs.at(i) {
+            cases.seenStructs.set(i, true)
+            firOpenFields(&cases, &program, i)
+        }
+        i += 1
+    }
+    i = 0
+    while i < program.functions.len() {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        firOpenFunction(&cases, &program, &function)
+        firMakeCases(&cases, &program, &function)
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    program.cases = cases
+}
+
+/// What a comparison with a literal gives, where the program never makes that case.
+fn firCaseNever(
+    &program firProgram,
+    &function firFunction,
+    binary firBinaryExpression,
+    &type semanticType
+) bool {
+    if type.kind != .EnumValue return false
+    const left = firCaseAt(&function, binary.left)
+    const right = firCaseAt(&function, binary.right)
+    left != 0 && !program.cases.has(type.declaration, left - 1) ||
+        right != 0 && !program.cases.has(type.declaration, right - 1)
+}
+
+/// The case that a literal makes, plus one, or zero for another expression.
+fn firCaseAt(&function firFunction, id u64) u64 {
+    const taken = function.expressions.take(id) else { panic("FIR expression slot is empty") }
+    var item = taken
+    const making = firMakingOf(&item.value)
+    function.expressions.restore(id, $item)
+    making.variant
+}
