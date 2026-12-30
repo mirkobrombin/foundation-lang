@@ -150,8 +150,14 @@ fn irWriteBitWork(&w irWriter, &machine nativeMachine, item irInstruction) void 
         x64(&machine, 0xf3, 1)
         irRegisters(&machine, true, false, 0xbc0f, 2, target, source)
     } else {
-        if item.literal == 0 { irLoadLiteral(&machine, target, 127, false) }
+        if item.literal == 0 && item.condition == 1 {
+            irLoadLiteral(&machine, target, 127, false)
+        }
         irRegisters(&machine, true, false, 0xbd0f, 2, target, source)
+        if item.condition == 6 {
+            irKeep(&w, &machine, item.target, target)
+            return
+        }
         irRegisters(&machine, false, false, 0x83, 1, 6, target)
         x64(&machine, 63, 1)
     }
