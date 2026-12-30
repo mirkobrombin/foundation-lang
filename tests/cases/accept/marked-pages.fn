@@ -1,0 +1,76 @@
+import std.array
+
+struct Page {
+    bytes array.Array<u8>
+    reals array.Array<f64>
+    middle f64
+    count usize
+    mask u64
+}
+
+// Two rounds run in a row, and a last one for an odd length. The lists have an even one.
+fn mark(&page Page, step u64) void {
+    for i in 0..page.bytes.Len() {
+        page.reals[i] = page.reals[i]
+        if ((page.mask & 0xffffff + (step / 10) & 0xffffff) <=
+            (page.mask & 0xffffff * page.mask & 0xffffff & 0xffffff * (page.mask & step) & 0xffffff)) {
+            page.bytes[i] = page.bytes[i] ^ 58
+        }
+    }
+}
+
+fn main(args [String]) i32 {
+    var page = Page {
+        bytes = array.Filled<u8>(24, 1)
+        reals = array.Filled<f64>(24, 0.5)
+        middle = 8.5
+        count = 0
+        mask = 5
+    }
+    // So many calls that the function stays one of its own.
+    if len(args) == 7 {
+        mark(&page, 0)
+        mark(&page, 1)
+        mark(&page, 2)
+        mark(&page, 3)
+        mark(&page, 4)
+        mark(&page, 5)
+        mark(&page, 6)
+        mark(&page, 7)
+        mark(&page, 8)
+        mark(&page, 9)
+        mark(&page, 10)
+        mark(&page, 11)
+        mark(&page, 12)
+        mark(&page, 13)
+        mark(&page, 14)
+        mark(&page, 15)
+        mark(&page, 16)
+        mark(&page, 17)
+        mark(&page, 18)
+        mark(&page, 19)
+        mark(&page, 20)
+        mark(&page, 21)
+        mark(&page, 22)
+        mark(&page, 23)
+        mark(&page, 24)
+        mark(&page, 25)
+        mark(&page, 26)
+        mark(&page, 27)
+        mark(&page, 28)
+        mark(&page, 29)
+        mark(&page, 30)
+        mark(&page, 31)
+        mark(&page, 32)
+        mark(&page, 33)
+        mark(&page, 34)
+        mark(&page, 35)
+        mark(&page, 36)
+        mark(&page, 37)
+        mark(&page, 38)
+        mark(&page, 39)
+    }
+    mark(&page, 7)
+    print(f"${page.bytes[0]} ${page.bytes[23]}")
+    0
+}
