@@ -1001,8 +1001,7 @@ fn llvmEmitSpawnExpression(
     llvmInstruction(&builder, &state, frame +
         " = call ptr @fdn_alloc_aligned(" + llvmSizeType(&program) + " " + frameSize +
         ", " + llvmSizeType(&program) + " " + alignment + ")")
-    llvmInstruction(&builder, &state,
-        "store " + frameType + " zeroinitializer, ptr " + frame)
+    llvmClearBytes(&builder, &module, &program, &state, frame, frameSize)
     index = 0
     while index < target.parameters.len() {
         const local = cU64At(&target.parameters, index)

@@ -134,7 +134,7 @@ fn llvmEmitVariableStatement(
     if initializer.diverges return true
     var valueType = llvmLocalTypeAt(&function, variable.local)
     const address = llvmLocal(&state, variable.local)
-    if valueType.kind == .Array {
+    if llvmMovesInMemory(&program, &valueType) {
         llvmInitializeStorage(&builder, &module, &program, &state, &initializer, address)
     } else {
         const value = llvmEnsureValue(&program, &builder, &state, &initializer)
@@ -444,7 +444,7 @@ fn llvmEmitAssignment(
     state.construction.complete(mark)
     if value.diverges return true
     var targetType = llvmExpressionTypeAt(&function, assignment.target)
-    if firPlainStore(assignment.operation) && targetType.kind == .Array &&
+    if firPlainStore(assignment.operation) && llvmMovesInMemory(&program, &targetType) &&
         !llvmTypeRequiresDrop(&program, &targetType) {
         llvmInitializeStorage(&builder, &module, &program, &state, &value, address)
         llvmEmitCleanups(&builder, &module, &program, &state, &value)
@@ -1036,10 +1036,9 @@ fn llvmEmitFor(
                 llvmInstruction(&builder, &state, "store ptr " + element +
                     ", ptr " + valueAddress)
             } else {
-                const loaded = llvmLoad(&program, &builder, &state, &valueType, element)
-                const valueAddress = llvmLocal(&state, loop.value)
-                llvmStore(&program, &builder, &state, &valueType, loaded,
-                    valueAddress)
+                const place = llvmLocal(&state, loop.value)
+                llvmTransfer(
+                    &builder, &module, &program, &state, &valueType, element, place)
             }
         }
     }
