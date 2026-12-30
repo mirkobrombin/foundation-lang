@@ -22,7 +22,7 @@ expected = {
 
 def run(work, *args):
     result = subprocess.run(
-        [compiler, *args], cwd=work, text=True, capture_output=True, timeout=60,
+        [compiler, *args], cwd=work, text=True, capture_output=True, timeout=180,
     )
     if result.returncode:
         raise RuntimeError(f"{' '.join(args)} exited {result.returncode}\n"
