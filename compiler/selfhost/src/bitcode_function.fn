@@ -80,6 +80,7 @@ fn bitcodeWhole(bits u64, signed bool) u64 { if bits == 32 && signed { 3 } else 
 
 /// Give the merges registers that the blocks before them fill.
 fn bitcodeOpenMerges(&c bitcodeCoder, &module bitcodeModule) void {
+    c.merges = zeroWords(module.values.len() - c.body.base)
     var i u64 = 0
     while i < c.flow.order.len() {
         const block = c.flow.block(c.flow.order.at(i))
@@ -114,7 +115,9 @@ fn bitcodeOpenMerges(&c bitcodeCoder, &module bitcodeModule) void {
                 continue
             }
             const register = c.b.register()
-            if real { c.b.unit.markReal(register) }
+            if real { c.b.unit.markReal(register) } else {
+                c.merges.set(value - c.body.base, register * 4 + upper)
+            }
             c.define(value, bitcodeView {
                 sight = if real { .Real } else { .Word }
                 base = register
@@ -298,7 +301,12 @@ fn bitcodeStorage(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void
     const fact = c.body.fact(value)
     if fact.uses == 0 || !fact.named return
     const type = module.typeOf(step.type)
-    const size = module.types.stride(step.type) * step.c
+    const stride = module.types.stride(step.type)
+    if stride >> 31 != 0 || step.c >> 31 != 0 {
+        c.fail(&module, "a frame of more than a gigabyte")
+        return
+    }
+    const size = stride * step.c
     const place = c.b.claimAligned(if size == 0 { 1 } else { size }, step.b)
     if place.frame {
         discard c.pieces.add(place.displacement)
@@ -405,7 +413,7 @@ fn bitcodeFillMerges(&c bitcodeCoder, &module bitcodeModule, edge u64) void {
     var words = irValues {}
     var i u64 = 0
     while i < count {
-        const seen = c.at(into.at(i))
+        const seen = c.merge(into.at(i))
         const given = from.at(i)
         match seen.sight {
             Slot: {
@@ -441,7 +449,7 @@ fn bitcodeFillMerges(&c bitcodeCoder, &module bitcodeModule, edge u64) void {
         const word = words.at(i)
         var k u64 = 0
         while k < i && word.register != 0 {
-            const other = c.at(into.at(k))
+            const other = c.merge(into.at(k))
             if other.base == word.register {
                 words.set(i, c.b.hold(irValue { register = word.register }))
                 break
@@ -452,7 +460,7 @@ fn bitcodeFillMerges(&c bitcodeCoder, &module bitcodeModule, edge u64) void {
     }
     i = 0
     while i < count {
-        const seen = c.at(into.at(i))
+        const seen = c.merge(into.at(i))
         const word = words.at(i)
         match seen.sight {
             Slot: {
@@ -557,10 +565,12 @@ fn bitcodeRoom(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcode
 }
 
 fn bitcodeDo(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
+    const before = c.b.unit.instructions.len()
     const seen = match step.work {
         Merge: {
             const value = step.value - 1
             const uses = c.body.fact(value).uses
+            if uses != 0 { c.define(value, c.merge(value)) }
             c.views.setLeft(value - c.body.base, uses)
             return
         }
@@ -601,6 +611,7 @@ fn bitcodeDo(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
         Room: bitcodeRoom(&c, &module, step)
         _: { return }
     }
+    c.share(step, seen, c.b.unit.instructions.len() != before)
     bitcodeSettle(&c, &module, step.value - 1, seen)
 }
 

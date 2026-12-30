@@ -66,7 +66,12 @@ struct bitcodeStream {
         var shift = width - 1
         while shift < 64 {
             const piece = self.bits(width)
-            value = value | ((piece & (more - 1)) << shift)
+            const part = piece & (more - 1)
+            if part >> (64 - shift) != 0 {
+                self.failed = true
+                return 0
+            }
+            value = value | (part << shift)
             if (piece & more) == 0 return value
             shift += width - 1
         }
@@ -152,7 +157,9 @@ struct bitcodeStream {
         while i < count && !self.failed {
             i += 1
             if self.bits(1) == 1 {
-                discard self.fields.add(self.number(8) << 8)
+                const number = self.number(8)
+                // No number that LLVM writes this way comes near the limit.
+                if number >> 56 != 0 { self.failed = true } else { discard self.fields.add(number << 8) }
                 continue
             }
             const kind = self.bits(3)

@@ -33,6 +33,9 @@ The reader covers what Clang writes for C before it optimizes:
 - aliases, weak and hidden symbols, sections with names for variables, and functions that run
   before and after `main`
 
+Bitcode that Clang optimized works too as long as it holds no vectors and no intrinsic function that
+the reader does not know. `-fno-vectorize -fno-slp-vectorize` keeps most vectors out.
+
 A computation that LLVM leaves undefined, such as a signed overflow marked `nsw`, has no fixed
 result here either. Everything else keeps the meaning of the LLVM language reference.
 
@@ -40,6 +43,7 @@ The compiler refuses what it does not know and names the reason and the function
 object then:
 
 - vectors, and floats of 16 or 128 bits
+- intrinsic functions that it does not know, by their name
 - integers of other sizes above 64 bits
 - atomic access to more than 64 bits by one instruction
 - assembly

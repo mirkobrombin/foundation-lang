@@ -115,7 +115,9 @@ fn bitcodeCall(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
         const name = module.name(seen.symbol)
         if text.StartsWith(name, "llvm.") {
             c.spend(step.a)
+            c.missing = false
             bitcodeIntrinsic(&c, &module, step, name)
+            if c.missing { c.fail(&module, "all arguments in its calls") }
             return
         }
     }

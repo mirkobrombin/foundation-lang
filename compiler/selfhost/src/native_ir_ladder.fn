@@ -15,6 +15,8 @@ struct irLadders {
 
 /// What is known while a tree is followed.
 struct irClimb {
+    // The block where the tree starts. A way that leads back to it ends there.
+    root u64
     register u64
     wide bool
     // Every row of numbers: the first, the last and the block.
@@ -99,6 +101,10 @@ fn irClimbTo(
     last u64
 ) void {
     if climb.failed return
+    if id == climb.root {
+        irRung(&climb, id, first, last)
+        return
+    }
     const key = irClimbKey { register = climb.register wide = climb.wide }
     match irRungOf(&unit, id, &entries, key) {
         Some(item): {
@@ -167,7 +173,7 @@ fn irFindLadders(&unit irUnit) irLadders {
         if gone.at(id) != 0 || block.end == block.start continue
         const item = irReadInstruction(&unit, block.end - 1)
         if !irAsksLadder(item) continue
-        var climb = irClimb { register = item.left wide = item.wide }
+        var climb = irClimb { root = id register = item.left wide = item.wide }
         const last u64 = if item.wide { 18446744073709551615 } else { 4294967295 }
         irClimbOn(&unit, &entries, &climb, item, 0, last)
         if climb.failed || !irLayTable(&ladders, &climb, id) continue

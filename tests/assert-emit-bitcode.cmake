@@ -16,7 +16,7 @@ endfunction()
 
 # The same bitcode through both compilers makes programs with the same output.
 function(check_program name)
-    check_success(${bitcode} "${cases}/${name}.c" -o "${name}.bc")
+    check_success(${bitcode} ${ARGN} "${cases}/${name}.c" -o "${name}.bc")
     check_success("${CC}" -w -O0 "${name}.bc" -o expected -pthread -lm)
     check_success("${COMPILER}" emit-native "${name}.bc" -o "${name}.o")
     check_success("${CC}" "${name}.o" -o actual -pthread -lm)
@@ -24,13 +24,20 @@ function(check_program name)
     set(expected "${output}")
     check_success("${WORK}/actual")
     if(expected STREQUAL "" OR NOT output STREQUAL expected)
-        message(FATAL_ERROR "${name}: expected\n${expected}\ngot\n${output}")
+        message(FATAL_ERROR "${name} ${ARGN}: expected\n${expected}\ngot\n${output}")
     endif()
 endfunction()
 
-foreach(name values calls numbers jumps sections widths)
+foreach(name values calls numbers jumps sections widths merges)
     check_program(${name})
 endforeach()
+# Optimized bitcode keeps its numbers in merges instead of variables.
+foreach(level 1 2)
+    foreach(name values jumps sections merges)
+        check_program(${name} -O${level} -fno-vectorize -fno-slp-vectorize)
+    endforeach()
+endforeach()
+check_program(jumps)
 
 # What the reader does not know stops the compilation, and no object is left.
 function(check_refusal name reason source)

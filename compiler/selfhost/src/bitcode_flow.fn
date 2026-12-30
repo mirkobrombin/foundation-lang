@@ -447,6 +447,9 @@ fn bitcodeTurnLoops(&body bitcodeBody, &flow bitcodeFlow, round u64) bool {
         if inner == head continue
         if !bitcodeCopies(&body, flow.block(head), 12, round != 0) continue
         const copy = flow.copyNode(head)
+        // The copy stands in front of the loop, so another loop that leads to it finds it there.
+        const outside = flow.around(current)
+        discard flow.inside.add(outside)
         var at = flow.entryStarts.at(head)
         while at < flow.entryStarts.at(head + 1) {
             const from = flow.entries.at(at)

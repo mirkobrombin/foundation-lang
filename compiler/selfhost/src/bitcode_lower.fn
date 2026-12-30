@@ -12,10 +12,15 @@ struct bitcodeCoder {
     body bitcodeBody = bitcodeBody {}
     flow bitcodeFlow = bitcodeFlow {}
     views bitcodeViews = bitcodeViews {}
+    // The register that the blocks before a merge fill, times four, and what its upper bits hold.
+    // The view of a merge can name a wider copy of it for the rest of its block.
+    merges wordTable = newWordTable()
     // The last register of a variable. Only these change while something still names them.
     variables u64 = 0
     // The last register that lives longer than a block.
     lasting u64 = 0
+    // A register that the instruction before wrote and that several values name.
+    shared u64 = 0
     // Values of the block that name the register of a variable: the register and the value.
     borrowed wordTable = newWordTable()
     // The register block of every node, and those in front of every loop and behind it.
@@ -28,6 +33,8 @@ struct bitcodeCoder {
     node u64 = 0
     // Several ways follow, and none of them may count on what the others compute.
     split bool = false
+    // A call left out an argument that its function needs.
+    missing bool = false
     // Storage in the frame: where each piece starts and its size.
     pieces wordTable = newWordTable()
     // The address where the result goes, one more than the parameter.
@@ -46,12 +53,47 @@ struct bitcodeCoder {
         self.views.set(value - self.body.base, seen)
     }
 
+    /// How the blocks before a merge see it.
+    fn merge(&self, value u64) bitcodeView {
+        const filled = self.merges.at(value - self.body.base)
+        if filled == 0 return self.at(value)
+        bitcodeView { sight = .Word base = filled >> 2 upper = filled & 3 }
+    }
+
     fn left(&self, value u64) u64 { self.views.left(value - self.body.base) }
 
     /// Whether the last use of a value takes the register, so that its instruction can write
     /// somewhere else instead.
     fn ends(&self, value u64, register u64) bool {
-        self.local(value) && register > self.lasting && self.left(value) == 0 && !self.split
+        self.local(value) && register > self.lasting && self.left(value) == 0 && !self.split &&
+            register != self.shared
+    }
+
+    /// Whether a value names a register, and has uses left or not.
+    fn names(&self, value u64, register u64, used bool) bool {
+        self.local(value) && self.at(value).base == register && (self.left(value) != 0) == used
+    }
+
+    /// Note that the result of a step names the register that the last instruction wrote, if the
+    /// value from there can still be read. The step can have written that instruction itself, to
+    /// widen a value that it read, or none at all.
+    fn share(&self, step bitcodeStep, seen bitcodeView, wrote bool) void {
+        const count = self.b.unit.instructions.len()
+        if count == 0 return
+        const register = self.b.unit.instructions.target(count - 1)
+        if register == 0 || seen.base != register && seen.index != register return
+        const pair = match step.work { Binary: true Compare: true Choose: true _: false }
+        var reads = self.names(step.a, register, true) || pair && self.names(step.b, register, true)
+        const passes = self.names(step.a, register, false) ||
+            pair && self.names(step.b, register, false)
+        if match step.work { Place: true _: false } {
+            var i u64 = 0
+            while i < step.count {
+                if self.names(self.body.lists.at(step.list + 1 + i), register, true) { reads = true }
+                i += 1
+            }
+        }
+        if reads || !wrote && !passes { self.shared = register }
     }
 
     fn spend(&self, value u64) void {

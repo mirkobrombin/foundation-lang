@@ -9,7 +9,12 @@ fn bitcodeIs(name String, wanted String) bool {
         (text.ByteLen(name) == text.ByteLen(prefix) || text.StartsWith(name, prefix + "."))
 }
 
+/// An argument of a call. The function itself stands for one that a damaged file left out.
 fn bitcodeArgument(&c bitcodeCoder, step bitcodeStep, index u64) u64 {
+    if index >= step.count {
+        c.missing = true
+        return step.a
+    }
     c.body.lists.at(step.list + index)
 }
 
