@@ -36,7 +36,9 @@ fn irFactor(item irInstruction, arm bool) u64 {
     if item.right != 0 || item.left == 0 || item.left == item.target || item.trap != 0 ||
         item.real || item.memory return 0
     match item.operation {
-        Multiply: if firPowerOfTwo(item.literal) { 0 } else { item.literal }
+        Multiply: if firPowerOfTwo(item.literal) && (arm || item.literal <= 8) { 0 } else {
+            item.literal
+        }
         ShiftLeft: if arm || item.literal <= 3 || item.literal > 30 { 0 } else {
             irBit() << item.literal
         }

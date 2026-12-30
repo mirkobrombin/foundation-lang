@@ -1,0 +1,97 @@
+package foundation.compiler
+
+/// Chains of instructions on packs in loops. On x86-64 each of them writes over its left operand,
+/// so the sum of a loop that several rounds in a row change should stay in one register all the way
+/// around. Homes go to one register after the other, which finds only parts of such a chain.
+
+/// Put the ranges of two registers that never live at the same time into the list of the first.
+fn irMergeSegments(&allocation irAllocation, register u64, other u64) void {
+    var starts = newWordTable()
+    var at = allocation.heads.at(register)
+    var facing = allocation.heads.at(other)
+    while at != 0 || facing != 0 {
+        const mine = if at == 0 { facing } else { at }
+        const theirs = if facing == 0 { at } else { facing }
+        const first = irSegmentAt(&allocation.segments, mine - 1)
+        const second = irSegmentAt(&allocation.segments, theirs - 1)
+        const next = if first.start <= second.start { mine } else { theirs }
+        if next == at { at = irSegmentAt(&allocation.segments, next - 1).next } else {
+            facing = irSegmentAt(&allocation.segments, next - 1).next
+        }
+        discard starts.add(next)
+    }
+    var i = starts.len()
+    var head u64 = 0
+    while i > 0 {
+        i -= 1
+        const segment = starts.at(i)
+        allocation.segments.set((segment - 1) * 3 + 2, head)
+        head = segment
+    }
+    allocation.heads.set(register, head)
+    allocation.heads.set(other, 0)
+}
+
+/// Whether a value of a pack can take the register of the one that it is made from.
+fn irChained(&unit irUnit, &fixed wordTable, item irInstruction) bool {
+    const goes = match item.operation {
+        Lanes: item.condition != 0xd7
+        Copy: true
+        _: false
+    }
+    goes && !item.memory && item.target != 0 && item.left != 0 && item.target != item.left &&
+        unit.isPack(item.target) && unit.isPack(item.left) &&
+        unit.isWide(item.target) == unit.isWide(item.left) &&
+        fixed.at(item.target) == 0 && fixed.at(item.left) == 0
+}
+
+/// Give the values of such chains one name, those of the heaviest loops first. The ranges of the
+/// allocation are of no use afterwards. Return whether there were any.
+fn irJoinChains(&unit irUnit, &allocation irAllocation) bool {
+    if unit.packs.len() == 0 || unit.arm return false
+    var fixed = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.splits.len() {
+        fixed.set(unit.splits.at(i), 1)
+        i += 1
+    }
+    var joined = zeroWords(unit.registers + 1)
+    var found = false
+    var above u64 = 18446744073709551615
+    while true {
+        // The heaviest blocks below those of the last turn.
+        var weight u64 = 0
+        i = 0
+        while i < unit.order.len() {
+            const id = unit.order.at(i)
+            const block = irReadBlock(&unit, id)
+            i += 1
+            if block.loop != 0 && !block.cold && block.weight < above && block.weight > weight {
+                weight = block.weight
+            }
+        }
+        if weight == 0 break
+        above = weight
+        i = 0
+        while i < unit.order.len() {
+            const id = unit.order.at(i)
+            const block = irReadBlock(&unit, id)
+            i += 1
+            if block.loop == 0 || block.cold || block.weight != weight continue
+            var at = block.start
+            while at < block.end {
+                const item = irReadInstruction(&unit, at)
+                at += 1
+                if !irChained(&unit, &fixed, item) continue
+                const left = irJoined(&joined, item.left)
+                const target = irJoined(&joined, item.target)
+                if left == target || irMeets(&allocation, left, target) continue
+                irMergeSegments(&allocation, left, target)
+                joined.set(target, left)
+                found = true
+            }
+        }
+    }
+    if found { irJoin(&unit, &joined) }
+    found
+}
