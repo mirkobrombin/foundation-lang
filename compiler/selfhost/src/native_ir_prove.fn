@@ -369,6 +369,11 @@ fn irSizeReason(instruction irInstruction, fact irFact) irReason {
         _: { if !instruction.wide return irReason {} }
     }
     match instruction.operation {
+        Extend: {
+            // Without a sign it is at most as large as what it is made from.
+            const plain = !instruction.signed
+            return irReason { holds = plain && instruction.width * 8 <= bits left = plain }
+        }
         Copy: {
             if instruction.left != 0 return irReason { left = true }
             return irReason { holds = fits }
@@ -408,6 +413,11 @@ fn irLimitReason(instruction irInstruction, fact irFact) irReason {
         _: { if !instruction.wide return irReason {} }
     }
     match instruction.operation {
+        Extend: irReason {
+            holds = !instruction.signed && instruction.width < 8 &&
+                irBit() << (instruction.width * 8) <= fact.limit
+            left = !instruction.signed
+        }
         Copy: irReason { holds = fits && instruction.left == 0 left = instruction.left != 0 }
         Subtract: irReason { left = irKeptWithin(instruction) == 0x82 }
         And: irReason { holds = fits left = true right = !literal }
