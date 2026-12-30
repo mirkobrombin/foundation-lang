@@ -57,6 +57,8 @@ struct irWriter {
     kept u64 = 0
     keptFrom u64 = 0
     keptAt u64 = 0
+    // The long literal that RCX still holds, or zero.
+    held u64 = 0
 }
 
 struct irTransfer {
@@ -154,7 +156,8 @@ fn irAlu(
             irAluLiteral(&machine, code, wide, target, literal)
             return
         }
-        irLoadLiteral(&machine, 1, literal, true)
+        if w.held != literal { irLoadLiteral(&machine, 1, literal, true) }
+        w.held = if target == 1 { 0 } else { literal }
         irRegisters(&machine, wide, false, code, 1, 1, target)
         return
     }
@@ -1486,6 +1489,27 @@ fn irWriteFill(&w irWriter, &machine nativeMachine, item irInstruction) void {
     irShortHere(&machine, end)
 }
 
+/// Whether an instruction leaves the literal in RCX alone, or adds one of its own.
+fn irLeavesHeld(&w irWriter, item irInstruction) bool {
+    if item.real || item.memory || item.frame || item.target == 0 || irHome(&w, item.target) == 1 {
+        return false
+    }
+    match item.operation {
+        Copy: true
+        Extend: true
+        Add: true
+        Subtract: true
+        And: true
+        Or: true
+        Xor: true
+        Not: true
+        Negate: true
+        ShiftLeft: item.right == 0
+        ShiftRight: item.right == 0
+        _: false
+    }
+}
+
 fn irWriteInstruction(
     &w irWriter,
     &machine nativeMachine,
@@ -1825,13 +1849,17 @@ fn irWriteBody(
         }
         w.shown = 0
         w.kept = 0
+        w.held = 0
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)
             if !irSpares(&w, item) { w.shown = 0 }
+            const leaves = irLeavesHeld(&w, item)
+            if !leaves { w.held = 0 }
             const before = machine.stream.len()
             if w.final { nativeNoteSpot(&machine, &unit, item.spot, item.site) }
             irWriteInstruction(&w, &machine, &unit, &function, input, item, at * 2 + 1)
+            if !leaves { w.held = 0 }
             if named { irNoteTrail(&machine, item, at, before, w.stubs.len()) }
             at += 1
         }
