@@ -502,6 +502,14 @@ check_graph_cases(vectorpanic TRUE "simd: shuffle index must be below 8"
     "simd: shuffle index must be below 8" "simd: lane outside the i32 range"
     "simd: lane outside the i32 range" "simd: lane outside the i32 range"
     "simd: lane outside the i32 range")
+file(COPY "${cases}/vectorcells.fn" DESTINATION "${WORK}")
+check_graph_cases(vectorcells TRUE "a cell before the prices" "a cell before the prices"
+    "a cell before the prices" "a cell before the prices" "index out of bounds"
+    "a cell before the prices" "simd: lane outside the i32 range"
+    "simd: lane outside the i32 range" "simd: lane outside the i32 range"
+    "a cell before the prices")
+file(COPY "${cases}/vectorrows.fn" DESTINATION "${WORK}")
+check_graph_cases(vectorrows TRUE "a cell before the prices" "a cell too early")
 
 function(check_division_graph)
     set(src "${CMAKE_CURRENT_LIST_DIR}/../compiler/selfhost/src")
@@ -1276,6 +1284,7 @@ check_evaluation(innerroom "")
 check_evaluation(vectorroom "")
 check_evaluation(vectorframe "")
 check_evaluation(vectorcopy "")
+check_evaluation(vectorsigned "")
 check_evaluation(onecaller "")
 check_evaluation(products "")
 check_listing(products 0 65 "mov ")
@@ -1685,6 +1694,30 @@ function(check_wide_code name most least)
         message(FATAL_ERROR "${name}: ${wide} instructions of AVX and ${plain} functions without")
     endif()
 endfunction()
+# Fail in the same place with and without registers of 256 bits.
+function(check_wide_traces name count)
+    set(level "")
+    foreach(form IN ITEMS plain wide)
+        check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+            "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/${name}.fn"
+            --backend forge ${level} -o ${name}-${form})
+        set(level --cpu x86-64-v3)
+    endforeach()
+    set(args "")
+    foreach(mode RANGE 1 ${count})
+        list(APPEND args x)
+        foreach(form IN ITEMS plain wide)
+            execute_process(COMMAND "${WORK}/${name}-${form}" ${args} RESULT_VARIABLE status
+                ERROR_VARIABLE ${form} TIMEOUT 10)
+            if(NOT status STREQUAL "1" OR NOT ${form} MATCHES "^foundation panic: ")
+                message(FATAL_ERROR "${name} ${form} ${args}: ${status}, ${${form}}")
+            endif()
+        endforeach()
+        if(NOT plain STREQUAL wide)
+            message(FATAL_ERROR "${name} with AVX2 ${args}: ${wide}, not ${plain}")
+        endif()
+    endforeach()
+endfunction()
 function(check_wide_vectors)
     if(NOT host_processor STREQUAL "x86_64")
         return()
@@ -1696,12 +1729,26 @@ function(check_wide_vectors)
     # A vector that is read whole is not copied word by word.
     check_listing(vectorcopy 0 8 "mov +%r[a-z0-9]+,-0x[0-9a-f]+\\(%rbp\\)"
         --triple x86_64-unknown-linux-gnu --cpu x86-64-v3)
+    # Cells of a table have one test for their signs, and only the code for negative ones
+    # extends them. Integers that can be negative keep the test of their sizes, and so do those
+    # with a rare way that does not fail or too much code before the last cell.
+    set(level --triple x86_64-unknown-linux-gnu --cpu x86-64-v3)
+    # The body of total stands in main once for each of its three calls. Each of them has one
+    # conversion with its test right behind it, and four reads in the code for negative cells.
+    check_listing(vectorcells 3 3 "vcvttpd2dq[^\n]*\n[^\n]*vmovmskps" ${level})
+    check_listing(vectorcells 12 12 "movslq +-0x" ${level})
+    check_listing(vectorsigned 0 0 "vcvttpd2dq[^\n]*\n[^\n]*vmovmskps" ${level})
+    check_listing(vectorsigned 0 0 "movslq +-0x" ${level})
+    # One conversion for each function with four prices, all of them with one test. Only the two
+    # that do nothing but read the integers one by one hold them with 32 bits.
+    check_listing(vectorrows 7 7 "vcvttpd2dq[^\n]*\n[^\n]*vmovmskps" ${level})
+    check_listing(vectorrows 8 8 "movslq +-0x" ${level})
     file(STRINGS /proc/cpuinfo flags REGEX "^flags.* avx2( |$)" LIMIT_COUNT 1)
     if(NOT flags)
         return()
     endif()
     foreach(name IN ITEMS vectors vectorlife vectorpanic vectorroom vectorcopy
-            vectorframe)
+            vectorframe vectorcells vectorsigned vectorrows)
         check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
             "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/${name}.fn"
             --backend forge --cpu x86-64-v3 -o ${name})
@@ -1720,6 +1767,8 @@ function(check_wide_vectors)
             message(FATAL_ERROR "vectorpanic with AVX2 ${args}: ${status}, ${trace}")
         endif()
     endforeach()
+    check_wide_traces(vectorcells 10)
+    check_wide_traces(vectorrows 2)
 endfunction()
 check_wide_vectors()
 check_status(0 "${COMPILER}" check "${cases}/exportresult.fn")

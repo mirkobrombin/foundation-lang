@@ -405,6 +405,9 @@ fn irAddressOf(&w irWriter, &machine nativeMachine, item irInstruction) irLocati
     irLocation { base = base index = index scale = item.scale displacement = item.displacement }
 }
 
+/// Whether a load extends 32 bits with their sign to all of a register.
+fn irLoadsSigned(item irInstruction) bool { item.width == 4 && item.signed && item.wide }
+
 fn irWriteLoad(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const address = irAddressOf(&w, &machine, item)
     const target = irTarget(&w, item.target)
@@ -412,7 +415,9 @@ fn irWriteLoad(&w irWriter, &machine nativeMachine, item irInstruction) void {
         irMemoryOperand(&machine, true, false, 0x8b, 1, target, address)
     } else {
         if item.width == 4 {
-            irMemoryOperand(&machine, false, false, 0x8b, 1, target, address)
+            const long = irLoadsSigned(item)
+            irMemoryOperand(&machine, long, false, if long { 0x63 } else { 0x8b }, 1, target,
+                address)
         } else {
             const base u64 = if item.signed { 0xbe0f } else { 0xb60f }
             const opcode = if item.width == 2 { base + 256 } else { base }

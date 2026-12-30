@@ -1,0 +1,147 @@
+import std.simd
+
+extern c fn scaled(value f64, exponent i32) f64 as ldexp
+
+struct Prices {
+    rows [24]f64
+}
+
+// A number that only the running program knows.
+fn number(value f64) f64 {
+    scaled(value, 0)
+}
+
+fn price(&prices Prices, cell i64) f64 {
+    const place = usize.From(cell) else { panic("a cell before the prices") }
+    prices.rows[place]
+}
+
+/// Negative integers are as good as others where nothing fails for them.
+fn joined(numbers Vector<f64, 4>) i64 {
+    const cells = numbers.ToI64().ToArray()
+    ((cells[3] * 10 + cells[2]) * 10 + cells[1]) * 10 + cells[0]
+}
+
+/// Cells outside of the table count nothing.
+fn within(&prices Prices, numbers Vector<f64, 4>) f64 {
+    const cells = numbers.ToI64().ToArray()
+    var result = 0.0
+    if cells[0] >= 0 && cells[0] < 24 { result += price(&prices, cells[0]) }
+    if cells[1] >= 0 && cells[1] < 24 { result += price(&prices, cells[1]) * 2.0 }
+    if cells[2] >= 0 && cells[2] < 24 { result += price(&prices, cells[2]) * 4.0 }
+    if cells[3] >= 0 && cells[3] < 24 { result += price(&prices, cells[3]) * 8.0 }
+    result
+}
+
+/// Three of the cells must not be negative, and the last one can be.
+fn three(&prices Prices, numbers Vector<f64, 4>) f64 {
+    const cells = numbers.ToI64().ToArray()
+    const sum = price(&prices, cells[0]) + price(&prices, cells[1]) + price(&prices, cells[2])
+    if cells[3] < 0 { -sum } else { sum }
+}
+
+/// One of the integers is read by a number of its own.
+fn chosen(numbers Vector<f64, 4>, lane usize) i64 {
+    const cells = numbers.ToI64().ToArray()
+    cells[lane] * 100 + cells[1]
+}
+
+/// Other integers get their test between the ones of four cells and the table.
+fn between(&prices Prices, numbers Vector<f64, 4>, others Vector<f64, 4>) f64 {
+    const cells = numbers.ToI64().ToArray()
+    const more = others.ToI64()
+    const left = price(&prices, cells[0]) + price(&prices, cells[1])
+    const right = price(&prices, cells[2]) + price(&prices, cells[3])
+    if more.Any() { -left - right } else { left + right }
+}
+
+fn code(error NumberError) f64 {
+    match error {
+        OutOfRange: -1.0
+        NonFinite: -2.0
+        PrecisionLoss: -3.0
+    }
+}
+
+/// A negative cell is rare here, but nothing fails for it.
+fn found(&prices Prices, numbers Vector<f64, 4>) f64 {
+    const cells = numbers.ToI64().ToArray()
+    var sum = 0.0
+    match usize.From(cells[0]) {
+        Ok(place): { sum += prices.rows[place] }
+        Err(error): { return code(error) }
+    }
+    match usize.From(cells[1]) {
+        Ok(place): { sum += prices.rows[place] }
+        Err(error): { return code(error) - sum }
+    }
+    match usize.From(cells[2]) {
+        Ok(place): { sum += prices.rows[place] }
+        Err(error): { return code(error) - sum }
+    }
+    match usize.From(cells[3]) {
+        Ok(place): { sum += prices.rows[place] }
+        Err(error): { return code(error) - sum }
+    }
+    sum
+}
+
+/// A test that fails without a panic stands between the conversion and the cells.
+fn sought(&prices Prices, numbers Vector<f64, 4>, other i64) f64 {
+    const cells = numbers.ToI64().ToArray()
+    var sum = 0.0
+    match usize.From(other) {
+        Ok(place): { sum += prices.rows[place] }
+        Err(error): { return code(error) }
+    }
+    const left = price(&prices, cells[0]) + price(&prices, cells[1])
+    sum + left + price(&prices, cells[2]) + price(&prices, cells[3])
+}
+
+fn eight(value f64, by f64) f64 {
+    const half = (((value * by + 1.0) * by + 1.0) * by + 1.0) * by + 1.0
+    (((half * by + 1.0) * by + 1.0) * by + 1.0) * by + 1.0
+}
+
+/// The last cell has its test behind more code than is worth a copy.
+fn distant(&prices Prices, numbers Vector<f64, 4>, by f64) f64 {
+    const cells = numbers.ToI64().ToArray()
+    var sum = price(&prices, cells[0]) + price(&prices, cells[1]) + price(&prices, cells[2])
+    sum = eight(eight(eight(eight(sum, by), by), by), by)
+    sum = eight(eight(eight(eight(sum, by), by), by), by)
+    sum + price(&prices, cells[3])
+}
+
+fn four(a f64, b f64, c f64, d f64) Vector<f64, 4> {
+    Vector<f64, 4>.Of(number(a), number(b), number(c), number(d))
+}
+
+fn main() i32 {
+    var prices = Prices { rows = [0.0; 24] }
+    var i usize = 0
+    var value = 0.0
+    while i < 24 {
+        prices.rows[i] = value
+        value += 1.0
+        i += 1
+    }
+    if joined(four(-1.5, 2.0, -3.9, 4.0)) != 3719 return 1
+    if joined(four(-2147483648.9, 0.0, 0.0, 2147483647.9)) != 2145336163352 return 2
+    if joined(four(0.0, -2147483648.0, -0.5, 0.0)) != -21474836480 return 3
+    if within(&prices, four(-1.0, 3.0, 24.0, 2.0)) != 22.0 return 4
+    if within(&prices, four(5.0, -2147483648.0, -7.0, -1.0)) != 5.0 return 5
+    if three(&prices, four(5.0, 6.0, 7.0, -1.0)) != -18.0 return 6
+    if three(&prices, four(5.0, 6.0, 8.0, -2147483648.0)) != -19.0 return 7
+    if chosen(four(-9.0, 8.0, 7.0, -6.0), 3) != -592 return 8
+    if chosen(four(-9.0, 8.0, 7.0, -6.0), 0) != -892 return 9
+    const cells = four(5.0, 6.0, 7.0, 8.0)
+    if between(&prices, cells, four(1.0, -2.0, 3.0, 4.0)) != -26.0 return 10
+    if between(&prices, cells, cells) != 26.0 return 11
+    if distant(&prices, cells, number(1.0)) != 90.0 return 12
+    if found(&prices, cells) != 26.0 return 13
+    if found(&prices, four(5.0, 6.0, -7.0, -8.0)) != -12.0 return 14
+    const nine = i64.From(number(9.0)) else { return 15 }
+    if sought(&prices, cells, nine) != 35.0 return 16
+    if sought(&prices, four(-1.0, 1.0, 1.0, 1.0), -nine) != -1.0 return 17
+    0
+}

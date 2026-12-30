@@ -103,4 +103,6 @@ The package is ordinary Foundation code. With `--cpu x86-64-v3`, Forge keeps a v
 register and writes most functions as a few instructions, with the same answers. `FromArray` still
 handles the lanes one by one, and so does a `Shuffle`, unless its indexes are constants that pick
 two whole halves, as in `0, 1, 4, 5`, or one lane of each pair of `self` and `other` in turn, as in
-`0, 4, 2, 6`. `ToI64` does so only when a lane is at the lowest `i32` or does not fit.
+`0, 4, 2, 6`. `ToI64` does so when a lane is at the lowest `i32` or does not fit, and can do so for
+a negative lane when the code right behind it panics for every negative lane, as it does when all
+four index a table.

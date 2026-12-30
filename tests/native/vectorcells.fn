@@ -1,0 +1,87 @@
+import std.simd
+
+extern c fn scaled(value f64, exponent i32) f64 as ldexp
+
+struct Prices {
+    rows [24]f64
+    width f64
+}
+
+// A number that only the running program knows.
+fn number(value f64) f64 {
+    scaled(value, 0)
+}
+
+fn price(&prices Prices, cell i64) f64 {
+    const place = usize.From(cell) else { panic("a cell before the prices") }
+    prices.rows[place]
+}
+
+/// Four cells of a table for each round. All of them have one test for their signs, and what
+/// fails stays the same.
+fn total(
+    &prices Prices,
+    days Vector<f64, 4>,
+    hours Vector<f64, 4>,
+    rounds usize
+) f64 {
+    const width = Vector<f64, 4>.Splat(prices.width)
+    const next = Vector<f64, 4>.Splat(1.0)
+    var hour = hours
+    var result = 0.0
+    var i usize = 0
+    while i < rounds {
+        const cells = days.Multiply(width).Add(hour).ToI64().ToArray()
+        result = result * 2.0 + price(&prices, cells[0])
+        result = result * 2.0 + price(&prices, cells[1])
+        result = result * 2.0 + price(&prices, cells[2])
+        result = result * 2.0 + price(&prices, cells[3])
+        hour = hour.Add(next)
+        i += 1
+    }
+    result
+}
+
+fn four(a f64, b f64, c f64, d f64) Vector<f64, 4> {
+    Vector<f64, 4>.Of(number(a), number(b), number(c), number(d))
+}
+
+fn values(&prices Prices) i32 {
+    // 1, 7, 13 and 19, then 2, 8, 14 and 20.
+    const days = four(0.0, 1.0, 2.0, 3.0)
+    if total(&prices, days, four(1.0, 1.0, 1.0, 1.0), 1) != 81.0 return 1
+    if total(&prices, days, four(1.9, 1.5, 1.1, 1.0), 2) != 1392.0 return 2
+    0
+}
+
+/// The days for which the total fails, all in the first round.
+fn failing(mode usize) Vector<f64, 4> {
+    if mode == 1 return four(-1.0, 1.0, 1.0, 1.0)
+    if mode == 2 return four(1.0, -1.0, 1.0, 1.0)
+    if mode == 3 return four(1.0, 1.0, -1.0, 1.0)
+    if mode == 4 return four(1.0, 1.0, 1.0, -1.0)
+    // The first cell fails for its size before another one does for its sign.
+    if mode == 5 return four(9.0, 1.0, -1.0, 1.0)
+    if mode == 6 return four(-1.0, 9.0, 1.0, 1.0)
+    // Integers that do not fit fail before any cell.
+    if mode == 7 return four(-1.0, 1.0, 1.0, 1000000000.0)
+    if mode == 8 return four(1.0, 1.0, -1000000000.0, 1.0)
+    if mode == 9 return four(1.0, number(0.0) / number(0.0), 1.0, -1.0)
+    // The lowest one fits, so its cell fails.
+    four(1.0, -357913941.34375, 1.0, 1.0)
+}
+
+fn main(args [String]) i32 {
+    var prices = Prices { rows = [0.0; 24] width = number(6.0) }
+    var i usize = 0
+    var value = 0.0
+    while i < 24 {
+        prices.rows[i] = value
+        value += 1.0
+        i += 1
+    }
+    if len(args) == 0 return values(&prices)
+    const zero = four(0.0, 0.0, 0.0, 0.0)
+    discard total(&prices, failing(len(args)), zero, 3)
+    2
+}
