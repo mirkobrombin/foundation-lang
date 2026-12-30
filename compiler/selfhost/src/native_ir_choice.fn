@@ -132,6 +132,22 @@ fn irFoldMask(&unit irUnit, &readers wordTable, block irBlock) void {
     unit.instructions.set(block.end - 1, branch)
 }
 
+/// Ask for above and not above the other way around. A choice then reads the carry alone, where it
+/// would take twice as long with the flag of zero.
+fn irAskCarry(&test irInstruction) void {
+    if test.memory || test.real || test.left == 0 ||
+        test.condition != 0x86 && test.condition != 0x87 return
+    if test.right != 0 {
+        const left = replace test.left with test.right
+        test.right = left
+        test.condition = irSwapCondition(test.condition)
+        return
+    }
+    if test.literal >= 0x7ffffffe return
+    test.literal += 1
+    test.condition = if test.condition == 0x87 { 0x83 } else { 0x82 }
+}
+
 /// Let choices take the flags of the comparison or the mask that they ask about, where nothing else
 /// reads its answer. It then stands right before them and leaves no word behind.
 fn irFoldAnswers(&unit irUnit) void {
@@ -157,6 +173,7 @@ fn irFoldAnswers(&unit irUnit) void {
                 place += 1
             }
             const masks = match test.operation { And: true _: false }
+            if !masks { irAskCarry(&test) }
             test.target = 0
             unit.instructions.set(first - 1, test)
             at = first
