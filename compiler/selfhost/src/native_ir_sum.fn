@@ -33,6 +33,43 @@ fn irSumAddress(item irInstruction, product irInstruction, other u64) Option<irI
     if address.scale == 0 { .None } else { .Some(address) }
 }
 
+/// Let an address in memory multiply its index, where nothing else reads the product.
+fn irScaleAddress(&unit irUnit, &readers wordTable, block irBlock, at u64) void {
+    var item = irReadInstruction(&unit, at)
+    const touches = match item.operation {
+        Load: true
+        Store: true
+        Address: true
+        _: false
+    }
+    if !touches || item.memory || item.index == 0 || item.scale != 1 return
+    var product = item.index
+    var from = irScaledBy(&unit, &readers, block, at, product)
+    if from == 0 && item.left != 0 && !item.frame {
+        product = item.left
+        from = irScaledBy(&unit, &readers, block, at, product)
+        if from != 0 { item.left = item.index }
+    }
+    if from == 0 return
+    const scaled = irReadInstruction(&unit, from - 1)
+    item.index = scaled.left
+    item.scale = irProductScale(scaled)
+    unit.instructions.set(at, item)
+    unit.instructions.set(from - 1, irInstruction { operation = .Empty })
+}
+
+/// The place plus one of the product that an address can take in for a register, or zero.
+fn irScaledBy(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    register u64
+) u64 {
+    const from = irWriterFor(&unit, &readers, block, at, register) else { return 0 }
+    if irProductScale(irReadInstruction(&unit, from)) == 0 { 0 } else { from + 1 }
+}
+
 /// Take a product and the sum behind it at once, where nothing else reads the product.
 fn irFoldSums(&unit irUnit) void {
     var readers = irCountReaders(&unit)
@@ -46,6 +83,7 @@ fn irFoldSums(&unit irUnit) void {
             const place = at
             const item = irReadInstruction(&unit, at)
             at += 1
+            irScaleAddress(&unit, &readers, block, place)
             if !match item.operation { Add: true _: false } || item.real || !item.wide ||
                 item.trap != 0 || item.left == item.right ||
                 item.right == 0 && !irFitsImmediate(item.literal, true) continue
