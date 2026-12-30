@@ -382,7 +382,7 @@ jobs:
           sdk=$(find "$RUNNER_TEMP/sdk" -mindepth 1 -maxdepth 1 -type d)
           if [ "$RUNNER_OS" = Linux ]; then
             docker run --rm -v "$sdk:/sdk:ro" -v "$GITHUB_WORKSPACE/tools/release:/check:ro" ubuntu:24.04 \
-              sh -c 'apt-get update -qq && apt-get install -qq -y --no-install-recommends gcc libc6-dev >/dev/null && sh /check/check-sdk.sh /sdk "$0"' "${TAG#v}"
+              sh -c 'apt-get update -qq && apt-get install -qq -y --no-install-recommends gcc libc6-dev git ca-certificates >/dev/null && sh /check/check-sdk.sh /sdk "$0"' "${TAG#v}"
           else
             if otool -L "$sdk"/bin/* | grep -v -E '^[^[:space:]]|^[[:space:]]+/(usr/lib|System/Library)/'; then
               echo "SDK binaries link libraries outside the system" >&2
