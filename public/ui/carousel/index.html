@@ -96,9 +96,10 @@ async function start() {
   if (!gl || named && /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gl.getParameter(named.UNMASKED_RENDERER_WEBGL))) return stay(gl)
   view.addEventListener('webglcontextlost', () => stay())
   try {
-    const [{ default: shaders }, { browser, prepare, cost }, code] = await Promise.all([import('./shaders.js'), import('./strata.js'), fetch('game.wasm').then(answer => answer.arrayBuffer())])
+    const [{ default: all }, { browser, prepare, plain, cost }, code] = await Promise.all([import('./shaders.js'), import('./strata.js'), fetch('game.wasm').then(answer => answer.arrayBuffer())])
+    const shaders = plain(all)
     const visible = () => seen && !document.hidden ? undefined : new Promise(done => watchers.push(done))
-    const screen = ['transmit', 'sky', 'probe', 'noise', 'occlusion', 'light', 'polish', 'resolve', 'bloom', 'exposure', 'tone', 'empty'].map(name => ['screen', name])
+    const screen = ['transmit', 'sky', 'probe', 'noise', 'occlusion', 'light', 'resolve', 'bloom', 'exposure', 'tone', 'empty'].map(name => ['screen', name])
     const made = await prepare(gl, shaders, [...screen, ['scene+SOLIDS', 'scene+SOLIDS'], ['shade+SOLIDS', 'shade'], ['shade+SOLIDS', 'flat']], visible)
     let cards
     const env = { ...browser(gl, shaders, () => cards.memory, [], [], { made, later: true }) }

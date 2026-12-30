@@ -32,6 +32,9 @@ const begin = (gl, vertex, fragment) => {
 }
 const pause = () => new Promise(done => setTimeout(done, 8))
 
+/* The shaders for a scene that shows no sky and has no torch, see Clear in strata.web. They compile sooner. */
+export const plain = shaders => Object.fromEntries(Object.entries(shaders).map(([name, text]) => [name, text.replace('#define WEB\n', '#define WEB\n#define PLAIN\n')]))
+
 /* Compiles programs one after the other while the page goes on: `pairs` has the names of the two shaders of each. `rest` may return a
    promise, and the next one waits for it. Give the result to browser as `made`. */
 export async function prepare(gl, shaders, pairs, rest) {
