@@ -9536,6 +9536,16 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
     )
     add_test(
+        NAME compiler.run.equal-end-traces
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/equal-ends.fn
+            -DMODES=low,high
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/equal-end-traces-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    add_test(
         NAME compiler.run.nested-index-traces
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>

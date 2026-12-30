@@ -20,6 +20,17 @@ fn irMovesOn(item irInstruction) bool {
     }
 }
 
+/// Whether two checks that fail say the same: the message, the line, and the calls that led there.
+fn irSameReport(&unit irUnit, first u64, second u64) bool {
+    if first == second return true
+    if first == 0 || second == 0 return false
+    const one = irSiteAt(&unit, first)
+    const two = irSiteAt(&unit, second)
+    one.scope == two.scope && one.span.source == two.span.source &&
+        one.span.line == two.span.line && one.span.column == two.span.column &&
+        one.message == two.message
+}
+
 /// Do work once that every block does last which jumps to the same one, as the step of a counter
 /// does that the source writes in front of each way to the next round. Return whether there was any.
 fn irJoinEnds(&unit irUnit) bool {
@@ -76,7 +87,8 @@ fn irJoinEnd(&unit irUnit, id u64, first u64, &before wordTable) bool {
             }
             const same = irReadInstruction(&unit, at - 1)
             alike = same.target == item.target && same.real == item.real &&
-                same.other == item.other && irSameWork(same, item)
+                same.other == item.other && irSameWork(same, item) &&
+                (item.trap == 0 || irSameReport(&unit, same.site, item.site))
         }
         if !alike break
         discard moved.add(item)
