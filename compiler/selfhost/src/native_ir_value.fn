@@ -360,6 +360,42 @@ fn irScale(&b irBuilder, wide bool, value irValue, factor u64, site u64) irValue
     })
 }
 
+/// Shift up by a literal with one test that no bit is lost: before the shift, by adding the value to
+/// itself, or behind it where a short value has room. Signed words by more than one bit have none.
+fn irShiftUp(
+    &b irBuilder,
+    kind semanticTypeKind,
+    left irValue,
+    count u64,
+    span sourceSpan
+) Option<irValue> {
+    const wide = irWide(kind)
+    const signed = semanticSignedKind(kind)
+    if nativeExtendOpcode(kind) != 0 {
+        // Every bit has room in the whole register.
+        const shifted = b.define(irInstruction {
+            operation = .ShiftLeft
+            wide = wide
+            signed = signed
+            left = left.register
+            literal = count
+        })
+        return .Some(irCheckNarrow(&b, kind, shifted, span))
+    }
+    if count != 1 && signed return .None
+    const site = b.site(span, firIntegerOverflow(kind))
+    if count != 1 return .Some(irScale(&b, wide, left, irBit() << count, site))
+    .Some(b.define(irInstruction {
+        operation = .Add
+        wide = wide
+        signed = signed
+        left = left.register
+        right = left.register
+        trap = if signed { 0x80 } else { 0x82 }
+        site = site
+    }))
+}
+
 fn irShift(
     &b irBuilder,
     kind semanticTypeKind,
@@ -393,6 +429,12 @@ fn irShift(
             site = site
         })
     }
+    // A single bit stays inside every unsigned word.
+    const kept = proof.fits || !signed && value.register == 0 && value.literal <= 1
+    if up && !kept && count.register == 0 {
+        const raised = irShiftUp(&b, kind, left, count.literal, span)
+        if raised.IsSome() return raised
+    }
     const shifted = b.define(irInstruction {
         operation = if up { irOperation.ShiftLeft } else { irOperation.ShiftRight }
         wide = wide
@@ -401,9 +443,7 @@ fn irShift(
         right = count.register
         literal = count.literal
     })
-    if !up || proof.fits return .Some(shifted)
-    // A single bit stays inside every unsigned word.
-    if !signed && value.register == 0 && value.literal <= 1 return .Some(shifted)
+    if !up || kept return .Some(shifted)
     // Shifting back must reproduce the original operand.
     const restored = b.define(irInstruction {
         operation = .ShiftRight

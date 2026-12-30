@@ -127,6 +127,12 @@ fn irSpanEnd(&unit irUnit, &packing irPacking, base u64, offset u64) u64 {
     end
 }
 
+/// Whether this adds a signed word to itself and stops when that loses its sign.
+fn irDoubles(item irInstruction) bool {
+    if item.trap != 0x80 || !item.wide || item.right == 0 || item.left != item.right return false
+    match item.operation { Add: true _: false }
+}
+
 /// Compute a word before the loop that the body computes from others which it
 /// never changes. Return whether that is possible.
 fn irLiftWord(&unit irUnit, &packing irPacking, item irInstruction) bool {
@@ -140,7 +146,8 @@ fn irLiftWord(&unit irUnit, &packing irPacking, item irInstruction) bool {
     lifted.right = right
     lifted.trap = 0
     lifted.site = 0
-    if item.trap != 0 {
+    const twice = irDoubles(item)
+    if item.trap != 0 && !twice {
         if item.trap != 0x82 || !item.wide return false
         match item.operation {
             Add: {}
@@ -173,6 +180,19 @@ fn irLiftWord(&unit irUnit, &packing irPacking, item irInstruction) bool {
         }
     }
     packing.emit(lifted)
+    if twice {
+        const half = irNewRegister(&unit)
+        packing.emit(irInstruction {
+            operation = .ShiftRight
+            signed = true
+            target = half
+            left = target
+            literal = 1
+        })
+        packing.leave(0x85, half, left, 0)
+        packing.hold(item.target, 2, target, 0)
+        return true
+    }
     if item.trap != 0 && match item.operation { Add: true _: false } {
         packing.leave(0x82, target, left, 0)
     }
