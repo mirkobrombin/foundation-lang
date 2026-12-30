@@ -1130,16 +1130,12 @@ fn llvmEmitCallExpression(
         None: {}
     }
     if cCallKindFunction(call.kind) {
-        const parent = match state.deferredFrame.guardedCallee {
-            Some(id): {
-                if id == call.function {
-                    llvmEmitDeferredFrame(&builder, &module, &state)
-                } else {
-                    ""
-                }
-            }
-            None: ""
+        // The parent has no name where calls link the frames.
+        const links = match state.deferredFrame.guardedCallee {
+            Some(id): id == call.function
+            None: false
         }
+        const parent = if links { llvmEmitDeferredFrame(&builder, &module, &state) } else { "" }
         if ownerSlot != "" {
             var index u64 = 0
             while index < module.ownerSlotFunctions.len() &&
@@ -1155,7 +1151,7 @@ fn llvmEmitCallExpression(
         if !result.diverges {
             llvmFinishArgumentLifetimes(&builder, &module, &program,
                 &function, &state, &call, &emittedArguments, &result)
-            if parent != "" {
+            if links {
                 const frame = "" + state.deferredFrame.address
                 llvmEmitFramePop(&builder, &module, &state, frame, parent)
             }
