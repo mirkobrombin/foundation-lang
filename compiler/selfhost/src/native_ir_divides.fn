@@ -71,6 +71,34 @@ fn irRemainderBefore(&unit irUnit, start u64, test irInstruction, place u64) u64
     0
 }
 
+/// Whether the choices at a place are all that reads a remainder. They then ask for the answer that
+/// takes its place, which is one where the remainder is zero.
+fn irChoosesByRest(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    place u64,
+    first u64
+) bool {
+    const count = irChoicesAt(&unit, block, first)
+    const word = unit.instructions.target(place)
+    const test = irInstruction {
+        operation = .Set
+        left = word
+        wide = irReadInstruction(&unit, place).wide
+    }
+    if count == 0 || readers.at(word) != count ||
+        irRemainderBefore(&unit, block.start, test, first) != place + 1 return false
+    var at = first
+    while at < first + count {
+        var choice = irReadInstruction(&unit, at)
+        choice.condition = choice.condition ^ 1
+        unit.instructions.set(at, choice)
+        at += 1
+    }
+    true
+}
+
 /// A remainder that is only compared with zero needs no quotient. The product with the inverse of an
 /// odd divisor puts its multiples in order below all other numbers. An even one moves the bits
 /// that have to be zero to the top, where they make the number too large.
@@ -92,6 +120,15 @@ fn irAskDivides(&unit irUnit) bool {
             while next < block.end {
                 const test = irReadInstruction(&unit, next)
                 next += 1
+                const target = unit.instructions.target(at - 1)
+                if test.index == target && match test.operation { Choose: true _: false } {
+                    if readers.len() == 0 { readers = irCountReaders(&unit) }
+                    if irChoosesByRest(&unit, &readers, block, at - 1, next - 1) {
+                        discard pairs.add(at - 1)
+                        discard pairs.add(irLasting())
+                    }
+                    break
+                }
                 if test.left != unit.instructions.target(at - 1) || !irAsksZero(test) continue
                 if readers.len() == 0 { readers = irCountReaders(&unit) }
                 if readers.at(test.left) == 1 &&
@@ -141,6 +178,9 @@ fn irWriteDivides(&unit irUnit, &pairs wordTable, at u64) void {
             item.literal = mask / divisor
             continue
         }
+        // Choices read the answer itself in the place of the remainder.
+        const answer = item.target
+        if test == irLasting() { item.target = irNewRegister(&unit) }
         const halvings = irHalvings(divisor)
         discard unit.instructions.add(irInstruction {
             operation = .Multiply
@@ -150,7 +190,11 @@ fn irWriteDivides(&unit irUnit, &pairs wordTable, at u64) void {
             literal = irOddInverse(divisor >> halvings) & mask
             spot = item.spot
         })
-        if halvings == 0 return
+        if halvings == 0 && test != irLasting() return
+        if test == irLasting() {
+            irAnswerMultiple(&unit, item, answer, halvings, mask / divisor)
+            return
+        }
         item = irInstruction {
             operation = .Bits
             wide = item.wide
@@ -162,6 +206,36 @@ fn irWriteDivides(&unit irUnit, &pairs wordTable, at u64) void {
         }
     }
     discard unit.instructions.add(item)
+}
+
+/// Write one into a register where a product stands for a multiple, and zero where it does not.
+fn irAnswerMultiple(
+    &unit irUnit,
+    product irInstruction,
+    answer u64,
+    halvings u64,
+    most u64
+) void {
+    if halvings != 0 {
+        discard unit.instructions.add(irInstruction {
+            operation = .Bits
+            wide = product.wide
+            target = product.target
+            left = product.target
+            literal = halvings
+            condition = 5
+            spot = product.spot
+        })
+    }
+    discard unit.instructions.add(irInstruction {
+        operation = .Set
+        wide = product.wide
+        target = answer
+        left = product.target
+        literal = most
+        condition = 0x86
+        spot = product.spot
+    })
 }
 
 /// How far a quotient and the remainder of the same numbers may stand from each other.
