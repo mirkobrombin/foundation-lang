@@ -1,0 +1,114 @@
+package foundation.compiler
+
+/// What a block writes to its frame again before anything reads it, seen from its end. A word is one
+/// more than the number of the block that says so.
+struct irCovered {
+    words wordTable
+    reach irReach
+    round u64 = 0
+
+    /// The words that a place fills, or none where it starts or ends inside of one.
+    fn slots(&self, displacement u64, width u64) irSlots {
+        const depth = irFrameDepth(displacement)
+        if width == 0 || depth < width || depth % 8 != 0 || width % 8 != 0 ||
+            depth > self.words.len() * 8 return irSlots {}
+        irSlots { first = (depth - width) / 8 end = depth / 8 }
+    }
+
+    /// Whether a later instruction writes all of a place.
+    fn holds(&self, displacement u64, width u64) bool {
+        const slots = self.slots(displacement, width)
+        var slot = slots.first
+        while slot < slots.end {
+            if self.words.at(slot) != self.round return false
+            slot += 1
+        }
+        slots.end != 0
+    }
+
+    fn write(&self, displacement u64, width u64) void {
+        const slots = self.slots(displacement, width)
+        if slots.end == 0 || self.reach.covers(displacement, width) return
+        var slot = slots.first
+        while slot < slots.end {
+            self.words.set(slot, self.round)
+            slot += 1
+        }
+    }
+
+    fn read(&self, displacement u64, width u64) void {
+        const depth = irFrameDepth(displacement)
+        if width == 0 || depth < width || depth > self.words.len() * 8 return
+        var slot = (depth - width) / 8
+        while slot <= (depth - 1) / 8 {
+            self.words.set(slot, 0)
+            slot += 1
+        }
+    }
+}
+
+/// Whether a unit fills or copies whole values, some of which it may write part by part again.
+fn irFillsPlaces(&unit irUnit) bool {
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        if match unit.instructions.operation(i) { Clear: true Transfer: true _: false } return true
+        i += 1
+    }
+    false
+}
+
+/// Drop what a block writes to the frame twice before anything reads it. Return whether it did.
+fn irDropCovered(&unit irUnit) bool {
+    if unit.claims.len() == 0 || !irFillsPlaces(&unit) return false
+    var reach = irFindReach(&unit, false)
+    if reach.whole return false
+    var covered = irCovered { words = zeroWords(unit.storage / 8 + 1) reach = $reach }
+    var dropped = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        covered.round = i
+        var at = block.end
+        while at > block.start {
+            at -= 1
+            const moves = match unit.instructions.operation(at) {
+                Transfer: true
+                Clear: false
+                Store: false
+                Load: false
+                Branch: false
+                _: { continue }
+            }
+            const item = irReadInstruction(&unit, at)
+            if item.index != 0 continue
+            const writes = match item.operation {
+                Store: item.frame && item.condition == 0
+                Clear: item.frame
+                Transfer: item.right == 0
+                _: false
+            }
+            const width = match item.operation {
+                Clear: item.size
+                Transfer: item.size
+                _: item.width
+            }
+            const place = if moves { item.literal } else { item.displacement }
+            if writes && covered.holds(place, width) {
+                unit.instructions.set(at, irInstruction { operation = .Empty })
+                dropped = true
+                continue
+            }
+            if writes { covered.write(place, width) }
+            const reads = match item.operation {
+                Load: item.frame
+                Branch: item.frame && item.memory
+                Transfer: item.frame
+                _: false
+            }
+            if reads { covered.read(item.displacement, width) }
+        }
+    }
+    dropped
+}

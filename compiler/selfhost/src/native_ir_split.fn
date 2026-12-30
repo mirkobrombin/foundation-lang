@@ -471,10 +471,11 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
     }
     // From here on a word of the frame that no pointer leads to is a value like any other.
+    irReadOrigins(&unit)
     irOpenTransfers(&unit)
     const lifted = irKeepPlaces(&unit, true)
-    irReadOrigins(&unit)
-    if irDropStores(&unit, lifted) { irClean(&unit) }
+    const covered = irDropCovered(&unit)
+    if irDropStores(&unit, lifted) || covered { irClean(&unit) }
     discard irPartValues(&unit)
     if irShareValues(&unit, true) {
         irArrange(&unit, true)
