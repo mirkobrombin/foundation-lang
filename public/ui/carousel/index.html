@@ -8,15 +8,17 @@
   html, body { margin: 0; height: 100%; color: #fff; font: 16px system-ui; overflow: hidden }
   canvas { width: 100%; height: 100%; display: block; touch-action: pan-y; cursor: grab }
   canvas:focus-visible { outline: 3px solid #fff; outline-offset: -6px }
+  output { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
   p { position: fixed; inset: auto 20px 20px; margin: 0; text-align: center }
 </style>
-<canvas id="view" tabindex="0" role="application" aria-label="Seven cards with controls. The left and right keys change the card and Enter uses the effect on it."></canvas>
+<canvas id="view" tabindex="0" role="application" aria-label="Seven cards with controls. Tab goes to the controls of the card in front. The left and right keys change the card, and Enter uses the effect."></canvas>
+<output id="said"></output>
 <p id="note">Loading</p>
 <script type="module">
 import shaders from './shaders.js'
 import { browser } from './strata.js'
 
-const view = document.getElementById('view'), note = document.getElementById('note')
+const view = document.getElementById('view'), note = document.getElementById('note'), said = document.getElementById('said')
 let game, last = 0, seen = true, finger = null
 const small = matchMedia('(pointer: coarse)').matches
 
@@ -36,7 +38,7 @@ try {
   fit()
   note.remove()
   window.carousel = game
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) game.choose(0)
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) game.calm()
   requestAnimationFrame(frame)
   parent !== window && parent.postMessage({ carousel: 'ready' }, location.origin)
 } catch (error) {
@@ -50,27 +52,50 @@ function frame(now) {
 }
 
 const at = event => [event.clientX / innerWidth * 2 - 1, 1 - event.clientY / innerHeight * 2]
-view.addEventListener('pointerdown', event => { finger = { id: event.pointerId, x: event.clientX, y: event.clientY, far: 0, last: event.clientX }; view.setPointerCapture(event.pointerId) })
+/* A finger that goes sideways turns the ring, unless it began on something that follows it, such as a slider. */
+view.addEventListener('pointerdown', event => {
+  if (!game || event.button > 0) return
+  finger = { id: event.pointerId, x: event.clientX, y: event.clientY, far: 0, last: event.clientX, on: game.down(...at(event)) }
+  view.setPointerCapture(event.pointerId)
+})
 view.addEventListener('pointermove', event => {
   if (!game) return
-  if (event.pointerType !== 'touch') game.point(...at(event))
-  if (finger?.id !== event.pointerId) return
+  if (finger?.id !== event.pointerId) {
+    if (event.pointerType !== 'touch') view.style.cursor = game.point(...at(event)) ? 'pointer' : ''
+    return
+  }
+  if (finger.on === 4) return game.pull(...at(event))
   finger.far = Math.max(finger.far, Math.hypot(event.clientX - finger.x, event.clientY - finger.y))
-  if (finger.far > 8) { game.turn((finger.last - event.clientX) / Math.min(innerWidth, 900) * 1.8, 1); view.style.cursor = 'grabbing' }
+  if (finger.far > 8) {
+    if (finger.on > 2) game.up(0, 0, 0)
+    finger.on = 0
+    game.turn((finger.last - event.clientX) / Math.min(innerWidth, 900) * 1.8, 1)
+    view.style.cursor = 'grabbing'
+  }
   finger.last = event.clientX
 })
 for (const name of ['pointerup', 'pointercancel']) view.addEventListener(name, event => {
   if (finger?.id !== event.pointerId) return
   if (finger.far > 8) game.turn(0, 0)
-  else if (name === 'pointerup') game.tap(...at(event))
+  else game.up(...at(event), name === 'pointerup' ? finger.on : 0)
   finger = null
   view.style.cursor = ''
 })
-view.addEventListener('pointerleave', () => game?.point(0, 0))
+view.addEventListener('pointerleave', () => finger || game?.point(0, 9))
+/* Tab goes through the controls of the card in front and then leaves the cards. */
+const keys = ['Tab', 'Shift+Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' ']
 view.addEventListener('keydown', event => {
-  if (event.key === 'ArrowRight') game?.turn(1, 0)
-  if (event.key === 'ArrowLeft') game?.turn(-1, 0)
-  if (event.key === 'Enter' || event.key === ' ') { game?.tap(0, 0.05); event.preventDefault() }
+  if (!game || event.ctrlKey || event.altKey || event.metaKey) return
+  const which = keys.indexOf(event.key === 'Tab' && event.shiftKey ? 'Shift+Tab' : event.key)
+  if (which < 0) return
+  const used = game.key(which)
+  if (!used && which < 2) return
+  if (!used && (which === 2 || which === 3)) game.turn(which === 3 ? 1 : -1, 0)
+  if (!used && which > 5) game.play()
+  if (used || which !== 4 && which !== 5) event.preventDefault()
+  let words = ''
+  for (let next = 0, code; (code = game.spell(next)); next += code >> 21) words += String.fromCodePoint(code & 0x1fffff)
+  said.textContent = words
 })
 /* The page around it chooses the effect and the theme, and says when nobody sees the cards. */
 addEventListener('message', event => {
