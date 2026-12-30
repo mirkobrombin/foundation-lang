@@ -321,6 +321,10 @@ fn irRecord(
 ) bool {
     const firExpression { value type as source span } = firExpressionAt(&function, id)
     var type = source
+    if type.kind == .Never {
+        // The value never arrives, so nothing after it is written.
+        return irEffect(&b, &machine, &program, &function, id) && !b.open
+    }
     if nativeSliceType(&type) {
         const sequence = irSequenceAt(&b, &machine, &program, &function, id) else { return false }
         b.move(first, irAddress(&b, sequence.first))

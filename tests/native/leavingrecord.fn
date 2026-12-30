@@ -1,0 +1,130 @@
+// Every way out of the expression leaves the function or the loop, so the record never arrives.
+
+struct Pair {
+    a i64
+    b u32
+}
+
+struct Wide {
+    rows [9]i64
+    name String
+}
+
+fn pair(a i64) Pair { Pair { a = a b = 7 } }
+
+fn sum(value Pair) i64 { value.a + i64.From(value.b) }
+
+fn chosen(x i32) Pair {
+    const found Pair = match x {
+        1: { return pair(60) }
+        _: { return pair(73) }
+    }
+    found
+}
+
+fn guarded(x i32, odd bool) Pair {
+    const found Pair = match x {
+        3 if odd: { return pair(1) }
+        3 | 4: { return pair(2) }
+        _: { return pair(3) }
+    }
+    found
+}
+
+fn branched(x i32) Pair {
+    const found Pair = if x > 0 {
+        match x {
+            1: { return pair(4) }
+            _: { return pair(5) }
+        }
+    } else { panic("no record") }
+    found
+}
+
+fn nested(x i32) Pair {
+    const found Pair = match x {
+        1: match x + 1 {
+            2: { return pair(6) }
+            _: { return pair(7) }
+        }
+        _: match x {
+            2: { return pair(8) }
+            _: { return pair(9) }
+        }
+    }
+    found
+}
+
+fn assigned(x i32) Pair {
+    var found = pair(10)
+    if x == 0 return found
+    found = match x {
+        1: { return pair(11) }
+        _: { return found }
+    }
+    found
+}
+
+fn passed(x i32) i64 {
+    sum(match x {
+        1: { return 12 }
+        _: { return 13 }
+    })
+}
+
+fn optional(x i32) Option<i64> {
+    const found Option<i64> = match x {
+        1: { return .Some(14) }
+        _: { return .None }
+    }
+    found
+}
+
+fn value(item Option<i64>) i64 {
+    match item {
+        Some(found): found
+        None: 0
+    }
+}
+
+fn wide(x i32) Wide {
+    const found Wide = match x {
+        1: { return Wide { rows = [15, 1, 2, 3, 4, 5, 6, 7, 8] name = "one" } }
+        _: { return Wide { rows = [16; 9] name = "other" + "s" } }
+    }
+    found
+}
+
+fn counted() i64 {
+    var total i64 = 0
+    for x in 0..5 {
+        const kept = "kept" + " here"
+        const found Pair = match x {
+            1 | 3: { continue }
+            4: { break }
+            _: {
+                total += 100
+                if kept != "kept here" return -1
+                continue
+            }
+        }
+        total += found.a
+    }
+    total
+}
+
+fn main() i32 {
+    if chosen(1).a != 60 || chosen(2).a != 73 || chosen(1).b != 7 return 1
+    if guarded(3, true).a != 1 || guarded(3, false).a != 2 || guarded(5, true).a != 3 return 2
+    if branched(1).a != 4 || branched(2).a != 5 return 3
+    if nested(1).a != 6 || nested(2).a != 8 || nested(3).a != 9 return 4
+    if assigned(0).a != 10 || assigned(1).a != 11 || assigned(2).a != 10 return 5
+    if passed(1) != 12 || passed(2) != 13 return 6
+    if value(optional(1)) != 14 || value(optional(2)) != 0 return 7
+    const one = wide(1)
+    const other = wide(2)
+    if one.rows[0] != 15 || one.rows[8] != 8 || one.name != "one" return 8
+    if other.rows[8] != 16 || other.name != "others" return 9
+    if counted() != 200 return 10
+    0
+}
