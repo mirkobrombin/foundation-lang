@@ -1,0 +1,217 @@
+package foundation.compiler
+
+import std.text
+
+/// Floats of 80 bits, which C calls long double here. They lie in the frame, and the old unit
+/// for floats loads and stores them around every operation.
+fn bitcodeOldSlot(&c bitcodeCoder) irMemory { bitcodeClaim(&c, 16) }
+
+fn bitcodeOldView(place irMemory) bitcodeView {
+    bitcodeView { sight = .Slot offset = place.displacement frame = true }
+}
+
+/// Run a few instructions on places in memory.
+fn bitcodeOldWork(&c bitcodeCoder, kind u64, size u64, places [irMemory]) void {
+    var words = irValues {}
+    var i u64 = 0
+    while i < u64.From(len(places)) {
+        const place = places[usize.From(i)]
+        discard words.add(irAddress(&c.b, place))
+        i += 1
+    }
+    bitcodeShort(&c, kind, size, &words)
+}
+
+fn bitcodeBinaryOld(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const left = bitcodeSlot(&c, &module, step.a)
+    const right = bitcodeSlot(&c, &module, step.b)
+    const result = bitcodeOldSlot(&c)
+    if step.kind == 6 { return bitcodeOldLibrary(&c, &module, "fmodl", [left, right]) }
+    // Sum, difference, product and quotient.
+    const kind u64 = if step.kind == 4 { 3 } else { step.kind }
+    if kind > 3 { c.fail(&module, "an unknown operation on two floats") }
+    bitcodeOldWork(&c, 22, kind, [left, right, result])
+    bitcodeOldView(result)
+}
+
+fn bitcodeOldLibrary(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    name String,
+    places [irMemory]
+) bitcodeView {
+    var words = irValues {}
+    var passing = bitcodePassing {}
+    var i u64 = 0
+    while i < u64.From(len(places)) {
+        const place = places[usize.From(i)]
+        bitcodePassBytes(&c, &words, &passing, place, 16, 16)
+        i += 1
+    }
+    const symbol = module.helper(name)
+    const count = words.len()
+    c.b.emit(irQueue(&c.b, irCall {
+        function = symbol
+        entry = .Module
+        count = count
+        declared = count
+        leaf = true
+        foreign = true
+    }, &words, .None))
+    const result = bitcodeOldSlot(&c)
+    bitcodeOldWork(&c, 21, 0, [result])
+    bitcodeOldView(result)
+}
+
+fn bitcodeCompareOld(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const kind = step.kind
+    const left = bitcodeSlot(&c, &module, step.a)
+    const right = bitcodeSlot(&c, &module, step.b)
+    const swaps = kind == 4 || kind == 5 || kind == 10 || kind == 11
+    var words = irValues {}
+    discard words.add(irAddress(&c.b, if swaps { right } else { left }))
+    discard words.add(irAddress(&c.b, if swaps { left } else { right }))
+    const flags = c.b.define(bitcodeShortCall(&c, 23, 0, &words))
+    // The flags are one for less, four for no order, 64 for equal, and all three without order.
+    var mask u64 = 65
+    var wanted u64 = 0
+    var equal = kind < 8
+    if kind == 3 || kind == 5 || kind == 10 || kind == 12 { mask = 1 }
+    if kind == 1 || kind == 14 {
+        mask = 69
+        wanted = 64
+    }
+    if kind == 7 || kind == 8 { mask = 4 }
+    if kind == 6 || kind == 9 { mask = 64 }
+    if kind == 0 { return bitcodeLiteral(0) }
+    if kind == 15 { return bitcodeLiteral(1) }
+    const seen = bitcodeCompute(&c.b, .And, false, false, flags, irValue { literal = mask })
+    bitcodeView {
+        sight = .Test
+        condition = if equal { 0x84 } else { 0x85 }
+        base = seen.register
+        offset = wanted
+    }
+}
+
+/// Conversions from and to floats of 80 bits.
+fn bitcodeCastOld(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    from bitcodeClass,
+    into bitcodeClass
+) bitcodeView {
+    const kind = step.kind
+    const place = bitcodeOldSlot(&c)
+    if kind == 8 {
+        const real = bitcodeRealRegister(&c, &module, step.a)
+        bitcodeStoreTo(&c.b, place, from.size, real, false)
+        const result = bitcodeOldSlot(&c)
+        bitcodeOldWork(&c, 24, from.size, [place, result])
+        return bitcodeOldView(result)
+    }
+    if kind == 7 {
+        const slot = bitcodeSlot(&c, &module, step.a)
+        bitcodeOldWork(&c, 25, into.size, [slot, place])
+        return bitcodeAsReal(c.b.defineReal(bitcodeLoadOf(place, into.size, false, true, false)))
+    }
+    if kind == 5 || kind == 6 {
+        const signed = kind == 6
+        var word = bitcodeRegister(&c, &module, step.a, if signed { 2 } else { 1 })
+        if from.bits <= 32 {
+            word = c.b.define(irInstruction {
+                operation = .Extend
+                signed = signed
+                width = 4
+                left = word.register
+            })
+        }
+        bitcodeStoreTo(&c.b, place, 8, word, false)
+        const result = bitcodeOldSlot(&c)
+        bitcodeOldWork(&c, 26, 0, [place, result])
+        if signed || from.bits <= 32 { return bitcodeOldView(result) }
+        // The number was taken for a negative one if its highest bit is set. That bit is also
+        // the fraction of the float that puts it right, and zero where nothing is wrong.
+        const more = bitcodeOldSlot(&c)
+        const high = irMaterialize(&c.b, irValue { literal = irBit() << 63 })
+        const top = bitcodeCompute(&c.b, .And, true, false, word, high)
+        const sign = bitcodeCompute(&c.b, .ShiftRight, true, true, word, irValue { literal = 63 })
+        const exponent = bitcodeCompute(&c.b, .And, true, false, sign, irValue { literal = 0x403f })
+        bitcodeStoreTo(&c.b, more, 8, top, false)
+        bitcodeStoreTo(&c.b, irShifted(more, 8), 8, exponent, false)
+        const sum = bitcodeOldSlot(&c)
+        bitcodeOldWork(&c, 22, 0, [result, more, sum])
+        return bitcodeOldView(sum)
+    }
+    if kind == 3 || kind == 4 {
+        const slot = bitcodeSlot(&c, &module, step.a)
+        bitcodeOldWork(&c, 27, 0, [slot, place])
+        const low = c.b.define(bitcodeLoadOf(place, 8, false, false, false))
+        if kind == 4 || into.bits <= 32 { return bitcodeAsWord(low, 0) }
+        const middle = bitcodeOldSlot(&c)
+        const half = irMaterialize(&c.b, irValue { literal = irBit() << 63 })
+        bitcodeStoreTo(&c.b, middle, 8, half, false)
+        bitcodeStoreTo(&c.b, irShifted(middle, 8), 8, irValue { literal = 0x403e }, false)
+        const rest = bitcodeOldSlot(&c)
+        bitcodeOldWork(&c, 22, 1, [slot, middle, rest])
+        const second = bitcodeOldSlot(&c)
+        bitcodeOldWork(&c, 27, 0, [rest, second])
+        const high = c.b.define(bitcodeLoadOf(second, 8, false, false, false))
+        const sign = bitcodeCompute(&c.b, .ShiftRight, true, true, low, irValue { literal = 63 })
+        const upper = bitcodeCompute(&c.b, .And, true, false, sign, high)
+        return bitcodeAsWord(bitcodeCompute(&c.b, .Or, true, false, low, upper), 0)
+    }
+    c.fail(&module, "an unknown conversion of a float of 80 bits")
+    bitcodeView {}
+}
+
+fn bitcodeNegateOld(&c bitcodeCoder, &module bitcodeModule, value u64, kind u64) bitcodeView {
+    const slot = bitcodeSlot(&c, &module, value)
+    const result = bitcodeOldSlot(&c)
+    bitcodeOldWork(&c, 28, kind, [slot, result])
+    bitcodeOldView(result)
+}
+
+fn bitcodeOldFunction(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    name String
+) bitcodeView {
+    const first = bitcodeArgument(&c, step, 0)
+    if bitcodeIs(name, "fabs") { return bitcodeNegateOld(&c, &module, first, 1) }
+    if bitcodeIs(name, "sqrt") { return bitcodeNegateOld(&c, &module, first, 2) }
+    const left = bitcodeSlot(&c, &module, first)
+    if bitcodeIs(name, "fmuladd") {
+        const secondValue = bitcodeArgument(&c, step, 1)
+        const right = bitcodeSlot(&c, &module, secondValue)
+        const thirdValue = bitcodeArgument(&c, step, 2)
+        const more = bitcodeSlot(&c, &module, thirdValue)
+        const product = bitcodeOldSlot(&c)
+        bitcodeOldWork(&c, 22, 2, [left, right, product])
+        const sum = bitcodeOldSlot(&c)
+        bitcodeOldWork(&c, 22, 0, [product, more, sum])
+        return bitcodeOldView(sum)
+    }
+    const parts = text.Slice(name, 5, text.ByteLen(name)) else { "" }
+    const end = match text.Find(parts, ".") {
+        Some(at): at
+        None: text.ByteLen(parts)
+    }
+    const plain = text.Slice(parts, 0, end) else { "" }
+    const single = plain == "floor" || plain == "ceil" || plain == "trunc" || plain == "rint" ||
+        plain == "nearbyint" || plain == "round" || plain == "exp" || plain == "log" ||
+        plain == "log2" || plain == "log10" || plain == "sin" || plain == "cos"
+    if single { return bitcodeOldLibrary(&c, &module, plain + "l", [left]) }
+    if plain == "copysign" || plain == "pow" || plain == "minnum" || plain == "maxnum" {
+        const known = bitcodeArgument(&c, step, 1)
+        const right = bitcodeSlot(&c, &module, known)
+        const called = if plain == "minnum" { "fminl" } else {
+            if plain == "maxnum" { "fmaxl" } else { plain + "l" }
+        }
+        return bitcodeOldLibrary(&c, &module, called, [left, right])
+    }
+    c.fail(&module, name)
+    bitcodeView {}
+}

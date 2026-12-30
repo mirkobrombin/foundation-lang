@@ -1,0 +1,186 @@
+package foundation.compiler
+
+/// Rows of numbers that go to the same block: the first and the last number, and the block.
+struct bitcodeRanges {
+    rows wordTable = newWordTable()
+
+    fn len(self) u64 { self.rows.length / 3 }
+
+    fn first(&self, row u64) u64 { self.rows.at(row * 3) }
+
+    fn last(&self, row u64) u64 { self.rows.at(row * 3 + 1) }
+
+    fn block(&self, row u64) u64 { self.rows.at(row * 3 + 2) }
+}
+
+/// Order the cases by their numbers, without signs, and join those that lie side by side.
+fn bitcodeSortCases(&numbers wordTable, &blocks wordTable) bitcodeRanges {
+    const count = numbers.len()
+    var order = zeroWords(count)
+    var other = zeroWords(count)
+    var i u64 = 0
+    while i < count {
+        order.set(i, i)
+        i += 1
+    }
+    var width u64 = 1
+    while width < count {
+        var start u64 = 0
+        while start < count {
+            const middle = if start + width < count { start + width } else { count }
+            const end = if middle + width < count { middle + width } else { count }
+            var left = start
+            var right = middle
+            var at = start
+            while at < end {
+                var first = right >= end
+                if !first && left < middle {
+                    first = numbers.at(order.at(left)) <= numbers.at(order.at(right))
+                }
+                if first {
+                    other.set(at, order.at(left))
+                    left += 1
+                } else {
+                    other.set(at, order.at(right))
+                    right += 1
+                }
+                at += 1
+            }
+            start = end
+        }
+        const sorted = replace other with order
+        order = sorted
+        width *= 2
+    }
+    var ranges = bitcodeRanges {}
+    i = 0
+    while i < count {
+        const number = numbers.at(order.at(i))
+        const block = blocks.at(order.at(i))
+        i += 1
+        const known = ranges.len()
+        if known != 0 && ranges.last(known - 1) + 1 == number && ranges.block(known - 1) == block {
+            ranges.rows.set(known * 3 - 2, number)
+            continue
+        }
+        discard ranges.rows.add(number)
+        discard ranges.rows.add(number)
+        discard ranges.rows.add(block)
+    }
+    ranges
+}
+
+struct bitcodeCases {
+    word irValue
+    bits u64
+    ranges bitcodeRanges
+    other u64
+    weight u64
+}
+
+/// Find the block for a number by comparing it with the one in the middle, again and again.
+fn bitcodeSwitch(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    &pending wordTable
+) void {
+    const first = c.flow.first(c.node)
+    const class = bitcodeClassOf(&module.types, step.type)
+    if !match class.sight { Word: true _: false } {
+        c.fail(&module, "a choice between numbers of more than 64 bits")
+        return
+    }
+    const other = bitcodeWay(&c, first, &pending)
+    var numbers = newWordTable()
+    var blocks = newWordTable()
+    var i u64 = 0
+    while i < step.count {
+        const given = c.body.lists.at(step.list + i)
+        const number = if step.kind == 1 { given } else { bitcodeResolve(&module, given).first }
+        const block = bitcodeWay(&c, first + 1 + i / 2, &pending)
+        i += 2
+        if block == other continue
+        discard numbers.add(bitcodeUnsigned(number, class.bits))
+        discard blocks.add(block)
+    }
+    const word = bitcodeRegister(&c, &module, step.a, 1)
+    if numbers.len() == 0 {
+        c.b.jump(other)
+        return
+    }
+    const ranges = bitcodeSortCases(&numbers, &blocks)
+    const most u64 = if class.bits == 64 { 18446744073709551615 } else { (irBit() << class.bits) - 1 }
+    var cases = bitcodeCases {
+        word = irValue { register = word.register }
+        bits = class.bits
+        ranges = ranges
+        other = other
+        weight = c.b.weight
+    }
+    const count = cases.ranges.len()
+    bitcodeSearch(&c, &cases, 0, count, 0, most)
+}
+
+/// Decide between some of the ranges for a number that lies between two others.
+fn bitcodeSearch(
+    &c bitcodeCoder,
+    &cases bitcodeCases,
+    start u64,
+    end u64,
+    least u64,
+    most u64
+) void {
+    const other = cases.other
+    if end - start == 1 {
+        const first = cases.ranges.first(start)
+        const last = cases.ranges.last(start)
+        const block = cases.ranges.block(start)
+        if first == last && (first > least || last < most) {
+            bitcodeStepOn(&c, &cases, 0x84, first, block, other)
+            return
+        }
+        if first > least {
+            const inside = bitcodeReserve(&c, cases.weight, false)
+            bitcodeStepOn(&c, &cases, 0x82, first, other, inside)
+            c.b.begin(inside)
+        }
+        if last < most { bitcodeStepOn(&c, &cases, 0x86, last, block, other) } else {
+            c.b.jump(block)
+        }
+        return
+    }
+    const middle = (start + end) / 2
+    const pivot = cases.ranges.first(middle)
+    const share = cases.weight * (end - start) / cases.ranges.len()
+    const weight u64 = if share < 2 { 1 } else { share / 2 }
+    const below = bitcodeReserve(&c, weight, false)
+    const above = bitcodeReserve(&c, weight, false)
+    bitcodeStepOn(&c, &cases, 0x82, pivot, below, above)
+    c.b.begin(below)
+    bitcodeSearch(&c, &cases, start, middle, least, pivot - 1)
+    c.b.begin(above)
+    bitcodeSearch(&c, &cases, middle, end, pivot, most)
+}
+
+/// Compare the number with another one. The sign marks a part of a tree that can be a table.
+fn bitcodeStepOn(
+    &c bitcodeCoder,
+    &cases bitcodeCases,
+    condition u64,
+    number u64,
+    yes u64,
+    no u64
+) void {
+    c.b.emit(irInstruction {
+        operation = .Branch
+        signed = true
+        wide = cases.bits > 32
+        condition = condition
+        left = cases.word.register
+        literal = bitcodeCut(number, if cases.bits < 32 { 64 } else { cases.bits })
+        taken = yes
+        other = no
+    })
+    c.b.finish()
+}

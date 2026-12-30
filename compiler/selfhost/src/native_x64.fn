@@ -228,6 +228,16 @@ fn x64RealPool(&machine nativeMachine) void {
     }
 }
 
+/// Leave room for the distance to a symbol of a module of C.
+fn nativeNoteOuter(&machine nativeMachine, symbol u64, distance u64, kind u64) void {
+    const at = machine.stream.len()
+    discard machine.sites.outer.add(at)
+    discard machine.sites.outer.add(symbol)
+    discard machine.sites.outer.add(distance)
+    discard machine.sites.outer.add(kind)
+    x64(&machine, 0, 4)
+}
+
 /// Point an instruction that loads an address at a place of the section.
 fn nativePointAt(&machine nativeMachine, at u64, target u64) void {
     if machine.arm { armRelative(&machine, at, target, .Address) } else {

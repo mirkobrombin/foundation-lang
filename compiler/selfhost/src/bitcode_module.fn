@@ -1,0 +1,596 @@
+package foundation.compiler
+
+import std.bytes
+import std.format
+import std.text
+
+/// What a value of a module or of a function is. Constants stay as they were read until
+/// something uses them, because they can name later ones.
+enum bitcodeForm {
+    // A number: narrow ones are extended with zeros, and those of 32 bits with their sign.
+    Number
+    // The bits of a float.
+    Bits
+    // Zeros of any size. What is undefined is zero as well.
+    Empty
+    // The address of a global, with a distance.
+    Symbol
+    // The values of the fields or elements, from a place in the lists on.
+    Parts
+    // Numbers of one width, from a place in the lists on.
+    Words
+    // Characters.
+    Chars
+    // The words of a number of more than 64 bits, the lowest first.
+    Long
+    // A computation on constants: a conversion, an address in a value, or two operands.
+    Cast
+    Place
+    Pair
+    // An argument or the result of an instruction.
+    Local
+    // Something that this compiler has no code for.
+    Strange
+}
+
+fn bitcodeFormCode(form bitcodeForm) u64 {
+    match form {
+        Number: 0
+        Bits: 1
+        Empty: 2
+        Symbol: 3
+        Parts: 4
+        Words: 5
+        Chars: 6
+        Long: 7
+        Cast: 8
+        Place: 9
+        Pair: 10
+        Local: 11
+        Strange: 12
+    }
+}
+
+fn bitcodeFormOf(code u64) bitcodeForm {
+    if code == 0 { return .Number }
+    if code == 1 { return .Bits }
+    if code == 2 { return .Empty }
+    if code == 3 { return .Symbol }
+    if code == 4 { return .Parts }
+    if code == 5 { return .Words }
+    if code == 6 { return .Chars }
+    if code == 7 { return .Long }
+    if code == 8 { return .Cast }
+    if code == 9 { return .Place }
+    if code == 10 { return .Pair }
+    if code == 11 { bitcodeForm.Local } else { bitcodeForm.Strange }
+}
+
+struct bitcodeValue {
+    form bitcodeForm
+    type u64
+    // The number, the symbol or the first place in a list, and the distance or the count.
+    first u64 = 0
+    second u64 = 0
+}
+
+/// The values by their numbers: globals, constants, arguments and results.
+struct bitcodeValues {
+    rows wordTable = newWordTable()
+
+    fn len(self) u64 { self.rows.length / 4 }
+
+    fn at(&self, id u64) bitcodeValue {
+        const row = self.rows.row(id * 4, 4)
+        // SAFETY: The table holds four words from here on.
+        unsafe {
+            return bitcodeValue {
+                form = bitcodeFormOf(*row)
+                type = *(row + 1)
+                first = *(row + 2)
+                second = *(row + 3)
+            }
+        }
+    }
+
+    fn set(&self, id u64, value bitcodeValue) void {
+        const row = self.rows.row(id * 4, 4)
+        // SAFETY: The table holds four words from here on.
+        unsafe {
+            *row = bitcodeFormCode(value.form)
+            *(row + 1) = value.type
+            *(row + 2) = value.first
+            *(row + 3) = value.second
+        }
+    }
+
+    fn add(&self, value bitcodeValue) u64 {
+        const id = self.rows.extend(4) / 4
+        self.set(id, value)
+        id
+    }
+
+    fn truncate(&self, count u64) void { self.rows.shrink(count * 4) }
+}
+
+/// Who sees a symbol of the module.
+enum bitcodeLinkage {
+    Global
+    Weak
+    // Known in this module only, with or without its name.
+    Local
+    Private
+    // The definition is a copy for optimizers. The symbol is another module's.
+    Copied
+}
+
+struct bitcodeGlobal {
+    // Zero for a variable, one for a function, two for another name of a value, and three and
+    // four for the functions that run before and after the program.
+    kind u64
+    type u64
+    linkage bitcodeLinkage
+    defined bool = false
+    // Never written, so it can lie in memory that is read only.
+    constant bool = false
+    // Every thread has its own.
+    thread bool = false
+    // The linker keeps the symbol in the same program or library.
+    near bool = false
+    // Other libraries do not see it.
+    hidden bool = false
+    alignment u64 = 0
+    // The value that a variable starts with, or that another name stands for.
+    initial u64 = 0
+    attributes u64 = 0
+    // One more than the section that the module names for it, or zero.
+    named u64 = 0
+    // The section of the object, and the place and size in it.
+    section u64 = 0
+    offset u64 = 0
+    size u64 = 0
+}
+
+struct bitcodeModule {
+    stream bitcodeStream
+    types bitcodeTypes = bitcodeTypes {}
+    values bitcodeValues = bitcodeValues {}
+    lists wordTable = newWordTable()
+    chars byteTable = newByteTable()
+    globals own arena<bitcodeGlobal> = newArena<bitcodeGlobal>()
+    names own arena<String> = newArena<String>()
+    // The sections that the module asks for by their names.
+    sections own arena<String> = newArena<String>()
+    // The bytes that hold all names.
+    textAt u64 = 0
+    textSize u64 = 0
+    attributes bitcodeAttributes = bitcodeAttributes {}
+    // The functions whose bodies follow, in that order.
+    bodies wordTable = newWordTable()
+    // One more than the types of a truth and of an address, once they are known.
+    truth u64 = 0
+    pointer u64 = 0
+    // The globals by the hash of their names, once something looks for one.
+    index hashIndex = newHashIndex()
+    // How many constants around the one that is read now contain it.
+    depth u64 = 0
+    // Why the module cannot be compiled.
+    refusal Option<String> = .None
+
+    fn refuse(&self, reason String) void {
+        if self.refusal.IsNone() { self.refusal = .Some(text.Copy(reason)) }
+    }
+
+    /// Go into a constant that has others inside. In a damaged file one can contain itself.
+    fn descend(&self) bool {
+        self.depth += 1
+        if self.depth > 256 { self.refuse("constants inside of each other without an end") }
+        self.refusal.IsNone()
+    }
+
+    fn global(&self, id u64) bitcodeGlobal {
+        const found = self.globals.take(id) else { panic("global of the module is missing") }
+        self.globals.restore(id, found)
+        found
+    }
+
+    fn setGlobal(&self, id u64, global bitcodeGlobal) void {
+        setArenaValue<bitcodeGlobal>(&self.globals, id, global)
+    }
+
+    fn name(&self, id u64) String { cStringAt(&self.names, id) }
+
+    fn typeOf(&self, id u64) bitcodeType { self.types.at(id) }
+
+    /// The symbol of a function that the code needs and the module may not name.
+    fn helper(&self, name String) u64 {
+        var i = self.index.hashes.len()
+        while i < self.names.len() {
+            self.index.add(textHash(self.name(i)))
+            i += 1
+        }
+        const hash = textHash(name)
+        var at = self.index.first(hash)
+        while at != 0 {
+            if self.name(at - 1) == name return at - 1
+            at = self.index.next(at, hash)
+        }
+        self.index.add(hash)
+        discard self.names.add(text.Copy(name))
+        self.globals.add(bitcodeGlobal { kind = 1 type = 0 linkage = .Global })
+    }
+}
+
+/// Properties of parameters, results and functions that change the code.
+struct bitcodeTraits {
+    signed bool = false
+    unsigned bool = false
+    // The address where the result goes, which the function also returns.
+    result bool = false
+    // A record that is passed as a copy on the stack: one more than its type.
+    copied u64 = 0
+    alignment u64 = 0
+    // The function can return more than once.
+    twice bool = false
+    // A register or a convention that only some languages use.
+    strange bool = false
+}
+
+struct bitcodeAttributes {
+    // Five words for a group: its number, its parameter, its flags, the type and the alignment.
+    groups wordTable = newWordTable()
+    // Every list is a row of groups: where it starts and how many it has.
+    lists wordTable = newWordTable()
+    members wordTable = newWordTable()
+
+    /// What a list says about the result, which is zero, about a parameter, or about the function
+    /// itself, whose number is the highest of 32 bits.
+    fn at(&self, list u64, parameter u64) bitcodeTraits {
+        var traits = bitcodeTraits {}
+        if list == 0 || list * 2 > self.lists.len() return traits
+        const first = self.lists.at(list * 2 - 2)
+        const count = self.lists.at(list * 2 - 1)
+        var i u64 = 0
+        while i < count {
+            const group = self.members.at(first + i)
+            i += 1
+            if group == 0 || group * 5 > self.groups.len() ||
+                self.groups.at(group * 5 - 4) != parameter continue
+            const flags = self.groups.at(group * 5 - 3)
+            traits.signed = (flags & 1) != 0
+            traits.unsigned = (flags & 2) != 0
+            traits.result = (flags & 4) != 0
+            traits.twice = (flags & 8) != 0
+            traits.strange = (flags & 16) != 0
+            traits.copied = self.groups.at(group * 5 - 2)
+            traits.alignment = self.groups.at(group * 5 - 1)
+        }
+        traits
+    }
+}
+
+fn bitcodeFunctionTraits() u64 { 0xffffffff }
+
+/// Read the groups of attributes. Only what changes the code stays.
+fn readBitcodeGroups(&stream bitcodeStream, &attributes bitcodeAttributes) bool {
+    stream.enter()
+    while match stream.next() { Record: true _: false } {
+        const count = stream.record.len()
+        if stream.code != 3 || count < 2 continue
+        const id = stream.record.at(0)
+        if id == 0 || id > 65535 return false
+        var flags u64 = 0
+        var copied u64 = 0
+        var alignment u64 = 0
+        var i u64 = 2
+        while i < count {
+            const form = stream.record.at(i)
+            i += 1
+            if form == 3 || form == 4 {
+                // Texts, each with a zero behind it.
+                var texts = form - 2
+                while texts != 0 && i < count {
+                    if stream.record.at(i) == 0 { texts -= 1 }
+                    i += 1
+                }
+                continue
+            }
+            if i >= count return false
+            const key = stream.record.at(i)
+            i += 1
+            if form == 0 || form == 1 || form == 5 || form == 6 {
+                const valued = form == 1 || form == 6
+                const value = if valued && i < count { stream.record.at(i) } else { 0 }
+                if valued { i += 1 }
+                if key == 24 { flags = flags | 1 }
+                if key == 34 { flags = flags | 2 }
+                if key == 29 { flags = flags | 4 }
+                if key == 23 { flags = flags | 8 }
+                if key == 5 || key == 7 || key == 8 || key == 38 || key == 46 || key == 47 || key == 65 {
+                    flags = flags | 16
+                }
+                if key == 3 { copied = value + 1 }
+                if key == 1 { alignment = value }
+                continue
+            }
+            // Ranges of numbers do not change the code. Their count of bits says how long they are.
+            i = bitcodeRangeEnd(&stream.record, i, form == 8)
+        }
+        while attributes.groups.len() < id * 5 { discard attributes.groups.add(0) }
+        attributes.groups.set(id * 5 - 5, id)
+        attributes.groups.set(id * 5 - 4, stream.record.at(1))
+        attributes.groups.set(id * 5 - 3, flags)
+        attributes.groups.set(id * 5 - 2, copied)
+        attributes.groups.set(id * 5 - 1, alignment)
+    }
+    !stream.failed
+}
+
+/// The end of one range, or of a list of them, in an attribute.
+fn bitcodeRangeEnd(&record wordTable, start u64, several bool) u64 {
+    var at = start
+    const count = record.len()
+    var ranges u64 = 1
+    if several && at < count {
+        ranges = record.at(at)
+        at += 1
+    }
+    const width = if at < count { record.at(at) } else { 0 }
+    at += 1
+    while ranges != 0 && at < count {
+        ranges -= 1
+        if width > 64 {
+            const words = record.at(at)
+            at += 1 + (words & 0xffffffff) + (words >> 32)
+        } else { at += 2 }
+    }
+    at
+}
+
+fn readBitcodeLists(&stream bitcodeStream, &attributes bitcodeAttributes) bool {
+    stream.enter()
+    while match stream.next() { Record: true _: false } {
+        const count = stream.record.len()
+        discard attributes.lists.add(attributes.members.len())
+        discard attributes.lists.add(count)
+        var i u64 = 0
+        while i < count {
+            discard attributes.members.add(stream.record.at(i))
+            i += 1
+        }
+    }
+    !stream.failed
+}
+
+fn bitcodeLinkageOf(code u64) bitcodeLinkage {
+    if code == 3 { return .Local }
+    if code == 9 || code == 13 || code == 14 { return .Private }
+    if code == 12 { return .Copied }
+    const weak = code == 1 || code == 4 || code == 7 || code == 10 || code == 11 || code >= 16
+    if weak { bitcodeLinkage.Weak } else { bitcodeLinkage.Global }
+}
+
+fn bitcodeStaysHere(linkage bitcodeLinkage) bool {
+    match linkage {
+        Local: true
+        Private: true
+        _: false
+    }
+}
+
+/// A text from the bytes of the file.
+fn bitcodeText(&data byteTable, at u64, count u64) Option<String> {
+    if count == 0 return .Some("")
+    if at + count > data.length return .None
+    // SAFETY: The table holds as many bytes from here on.
+    unsafe {
+        const copy = bytes.CopyFromRaw(pointerCast<*const u8>(data.data + usize.From(at)), count)
+        else error {
+            discard error
+            return .None
+        }
+        const found = copy.Text() else error {
+            discard error
+            return .None
+        }
+        return .Some(found)
+    }
+}
+
+/// A field of the last record, or zero behind its end.
+fn bitcodeField(&stream bitcodeStream, index u64) u64 {
+    if index < stream.record.len() { stream.record.at(index) } else { 0 }
+}
+
+/// Note a global of the module. Its address is the value with the next number.
+fn addBitcodeGlobal(&module bitcodeModule, code u64) bool {
+    const at = bitcodeField(&module.stream, 0)
+    const size = bitcodeField(&module.stream, 1)
+    const type = bitcodeField(&module.stream, 2)
+    if module.stream.record.len() < 6 || at + size > module.textSize ||
+        type >= module.types.len() return false
+    const id = module.globals.len()
+    const place = module.textAt + at
+    const named = bitcodeText(&module.stream.data, place, size) else {
+        module.refuse("a symbol has a name that is no text")
+        return false
+    }
+    // A name that starts with this byte is already what the linker sees.
+    const skip u64 = if size > 1 && module.stream.data.at(module.textAt + at) == 1 { 1 } else { 0 }
+    const plain = text.Slice(named, skip, size) else { "" }
+    const name = if text.IsEmpty(plain) { ".unnamed." + format.U64(id) } else { plain }
+    const alias = code == 14
+    const variable = code == 7
+    const linkage = bitcodeLinkageOf(bitcodeField(&module.stream, 5))
+    const seen u64 = if alias { 6 } else { if variable { 8 } else { 9 } }
+    const local u64 = if alias { 10 } else { if variable { 15 } else { 17 } }
+    const hidden = bitcodeField(&module.stream, seen) == 1
+    const chosen = bitcodeField(&module.stream, local) != 0
+    var global = bitcodeGlobal {
+        kind = if variable { 0 } else { if alias { 2 } else { 1 } }
+        type = type
+        linkage = linkage
+        hidden = hidden
+        near = hidden || chosen || bitcodeStaysHere(linkage)
+    }
+    const value = bitcodeField(&module.stream, 4)
+    if variable {
+        global.constant = (bitcodeField(&module.stream, 3) & 1) != 0
+        global.defined = value != 0
+        global.initial = if value == 0 { 0 } else { value - 1 }
+        global.alignment = bitcodeAlignment(bitcodeField(&module.stream, 6))
+        global.named = bitcodeField(&module.stream, 7)
+        global.thread = bitcodeField(&module.stream, 9) != 0
+        if bitcodeField(&module.stream, 5) == 2 {
+            const before = name == "llvm.global_ctors"
+            if before || name == "llvm.global_dtors" { global.kind = if before { 3 } else { 4 } } else {
+                // What the module only notes for linkers and optimizers. Nothing is left out here.
+                const known = name == "llvm.used" || name == "llvm.compiler.used" ||
+                    name == "llvm.global.annotations"
+                if !known { module.refuse("the array " + name + " that linkers put together") }
+                global.defined = false
+            }
+        }
+    }
+    if alias {
+        global.defined = true
+        global.initial = value
+        global.thread = bitcodeField(&module.stream, 8) != 0
+    }
+    if code == 8 {
+        global.defined = value == 0
+        global.attributes = bitcodeField(&module.stream, 6)
+        global.alignment = bitcodeAlignment(bitcodeField(&module.stream, 7))
+        global.named = bitcodeField(&module.stream, 8)
+        if global.defined { discard module.bodies.add(id) }
+    }
+    if match linkage { Copied: true _: false } { global.defined = false }
+    if global.named > module.sections.length return false
+    if global.named != 0 && global.defined && global.kind == 1 {
+        module.refuse("the function " + name + " has a section of its own")
+    }
+    discard module.globals.add(global)
+    discard module.names.add($name)
+    const pointer = bitcodePointerType(&module)
+    discard module.values.add(bitcodeValue { form = .Symbol type = pointer first = id })
+    true
+}
+
+/// Alignments are kept as one more than their power of two.
+fn bitcodeAlignment(code u64) u64 {
+    if code == 0 || code > 32 { 0 } else { irBit() << (code - 1) }
+}
+
+/// Read everything in front of the bodies of the functions.
+fn openBitcodeModule($opened bitcodeStream) Option<own bitcodeModule> {
+    var stream = opened
+    var start u64 = 0
+    var inner u64 = 0
+    var end u64 = 0
+    var textAt u64 = 0
+    var textSize u64 = 0
+    // The names lie behind the module.
+    while match stream.next() { Block: true _: false } {
+        const block = stream.block
+        if block == 8 {
+            if start != 0 return .None
+            start = stream.at
+            inner = stream.inner
+            end = stream.bytesCount
+        }
+        if block != 23 {
+            stream.skip()
+            continue
+        }
+        stream.enter()
+        while match stream.next() { Record: true _: false } {
+            if stream.code == 1 {
+                textAt = stream.bytesAt
+                textSize = stream.bytesCount
+            }
+        }
+    }
+    if stream.failed || start == 0 return .None
+    var module = own bitcodeModule { stream = stream textAt = textAt textSize = textSize }
+    module.stream.at = start
+    module.stream.block = 8
+    module.stream.inner = inner
+    module.stream.bytesCount = end
+    module.stream.enter()
+    .Some($module)
+}
+
+/// The text of a record that has a number for every letter.
+fn bitcodeLetters(&stream bitcodeStream) Option<String> {
+    var letters = newByteTable()
+    var i u64 = 0
+    while i < stream.record.len() {
+        letters.word(stream.record.at(i) & 255, 1)
+        i += 1
+    }
+    const count = letters.length
+    bitcodeText(&letters, 0, count)
+}
+
+/// Whether the name of a target is that of Linux on x86-64.
+fn bitcodeForLinux(&stream bitcodeStream) bool {
+    const name = bitcodeLetters(&stream) else { return false }
+    text.StartsWith(name, "x86_64") && text.Contains(name, "linux") && !text.Contains(name, "x32")
+}
+
+/// Read on up to the next body of a function. Return false at the end of the module.
+fn nextBitcodeBody(&module bitcodeModule) bool {
+    while module.refusal.IsNone() {
+        match module.stream.next() {
+            End: {
+                if module.stream.failed { module.refuse("the file is damaged") }
+                return false
+            }
+            Record: {
+                const code = module.stream.code
+                if code == 1 && bitcodeField(&module.stream, 0) != 2 {
+                    module.refuse("the file is from a version of LLVM before 5")
+                }
+                if code == 2 && !bitcodeForLinux(&module.stream) {
+                    module.refuse("the file is for another system than Linux on x86-64")
+                }
+                if code == 5 {
+                    const title = bitcodeLetters(&module.stream) else { "" }
+                    discard module.sections.add($title)
+                }
+                if code == 4 { module.refuse("assembly outside of functions") }
+                if code == 18 { module.refuse("a function that the loader chooses") }
+                if code == 7 || code == 8 || code == 14 {
+                    if !addBitcodeGlobal(&module, code) { module.refuse("a global is damaged") }
+                }
+            }
+            Block: {
+                const block = module.stream.block
+                if block == 12 return true
+                const good = readBitcodeTables(&module, block)
+                if !good { module.refuse("a table of the module is damaged") }
+            }
+        }
+    }
+    false
+}
+
+fn readBitcodeTables(&module bitcodeModule, block u64) bool {
+    if block == 17 {
+        var types = replace module.types with bitcodeTypes {}
+        const good = readBitcodeTypes(&module.stream, &types)
+        module.types = types
+        return good
+    }
+    if block == 10 || block == 9 {
+        var attributes = replace module.attributes with bitcodeAttributes {}
+        const good = if block == 10 { readBitcodeGroups(&module.stream, &attributes) } else {
+            readBitcodeLists(&module.stream, &attributes)
+        }
+        module.attributes = attributes
+        return good
+    }
+    if block == 11 return readBitcodeConstants(&module)
+    module.stream.skip()
+    true
+}

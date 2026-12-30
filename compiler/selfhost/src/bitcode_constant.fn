@@ -1,0 +1,256 @@
+package foundation.compiler
+
+/// The form that a number of some bits has in a register: narrow numbers are extended with
+/// zeros and those of 32 bits with their sign.
+fn bitcodeCut(value u64, width u64) u64 {
+    if width >= 64 return value
+    const cut = value & ((irBit() << width) - 1)
+    if width == 32 && cut >> 31 != 0 { cut | 0xffffffff00000000 } else { cut }
+}
+
+/// Extend a number of some bits with its sign.
+fn bitcodeSpread(value u64, width u64) u64 {
+    if width == 0 || width >= 64 return value
+    const cut = value & ((irBit() << width) - 1)
+    if cut >> (width - 1) != 0 { cut | ~((irBit() << width) - 1) } else { cut }
+}
+
+fn bitcodeUnsigned(value u64, width u64) u64 {
+    if width >= 64 { value } else { value & ((irBit() << width) - 1) }
+}
+
+/// The product of two words without what does not fit.
+fn bitcodeProduct(left u64, right u64) u64 {
+    const low = irLow(left)
+    const other = irLow(right)
+    const middle = irLow((left >> 32) * other) + irLow(low * (right >> 32))
+    irDisplace(low * other, irLow(middle) << 32)
+}
+
+/// Read a block of constants. Every one of them is the value with the next number.
+fn readBitcodeConstants(&module bitcodeModule) bool {
+    module.stream.enter()
+    var type u64 = 0
+    while match module.stream.next() { Record: true _: false } {
+        const code = module.stream.code
+        const count = module.stream.record.len()
+        if code == 1 {
+            type = bitcodeField(&module.stream, 0)
+            if type >= module.types.len() return false
+            continue
+        }
+        var value = bitcodeValue { form = .Strange type = type }
+        if code == 2 || code == 3 || code == 26 { value.form = .Empty }
+        if code == 4 {
+            const width = module.typeOf(type).count
+            value.form = .Number
+            value.first = bitcodeCut(bitcodeSigned(bitcodeField(&module.stream, 0)), width)
+        }
+        if code == 5 {
+            value.form = .Long
+            value.first = module.lists.len()
+            value.second = count
+            var i u64 = 0
+            while i < count {
+                discard module.lists.add(bitcodeSigned(module.stream.record.at(i)))
+                i += 1
+            }
+        }
+        if code == 6 {
+            value.form = if count == 1 { .Bits } else { .Long }
+            value.first = bitcodeField(&module.stream, 0)
+            if count > 1 {
+                value.first = module.lists.len()
+                value.second = count
+                bitcodeListRecord(&module, 0)
+                if module.typeOf(type).count == 80 {
+                    // The upper 64 of the 80 bits come first.
+                    const upper = module.lists.at(value.first)
+                    const lower = module.lists.at(value.first + 1)
+                    module.lists.set(value.first, ((upper & 0xffffffffffff) << 16) | lower)
+                    module.lists.set(value.first + 1, upper >> 48)
+                }
+            }
+        }
+        if code == 7 || code == 22 {
+            value.form = if code == 7 { .Parts } else { .Words }
+            value.first = module.lists.len()
+            value.second = count
+            bitcodeListRecord(&module, 0)
+        }
+        if code == 8 || code == 9 {
+            value.form = .Chars
+            value.first = module.chars.length
+            var i u64 = 0
+            while i < count {
+                const letter = module.stream.record.at(i) & 255
+                module.chars.word(letter, 1)
+                i += 1
+            }
+            if code == 9 { module.chars.word(0, 1) }
+            value.second = module.chars.length - value.first
+        }
+        if code == 10 && count > 2 {
+            value.form = .Pair
+            value.first = module.lists.len()
+            value.second = 3
+            bitcodeListRecord(&module, 0)
+        }
+        if code == 11 && count > 2 {
+            value.form = .Cast
+            value.first = module.stream.record.at(2)
+            value.second = module.stream.record.at(0)
+        }
+        if code == 21 && count > 2 {
+            // The address of a block is its number, and never zero. Only a jump of the same
+            // function can use it.
+            value.form = .Number
+            value.first = module.stream.record.at(2) + 1
+        }
+        if (code == 32 || code == 20) && count > 2 {
+            value.form = .Place
+            value.first = module.lists.len()
+            value.second = count
+            bitcodeListRecord(&module, 0)
+        }
+        discard module.values.add(value)
+    }
+    !module.stream.failed
+}
+
+fn bitcodeListRecord(&module bitcodeModule, from u64) void {
+    var i = from
+    while i < module.stream.record.len() {
+        const word = module.stream.record.at(i)
+        discard module.lists.add(word)
+        i += 1
+    }
+}
+
+/// Work out a constant that is a computation. What remains is a number, an address or a list.
+fn bitcodeResolve(&module bitcodeModule, id u64) bitcodeValue {
+    if id >= module.values.len() { return bitcodeValue { form = .Strange type = 0 } }
+    const value = module.values.at(id)
+    const computed = match value.form { Cast: true Place: true Pair: true _: false }
+    if !computed return value
+    if !module.descend() return bitcodeStrange(value.type)
+    const result = match value.form {
+        Cast: bitcodeResolveCast(&module, value)
+        Place: bitcodeResolvePlace(&module, value)
+        _: bitcodeResolvePair(&module, value)
+    }
+    module.depth -= 1
+    result
+}
+
+fn bitcodeStrange(type u64) bitcodeValue { bitcodeValue { form = .Strange type = type } }
+
+fn bitcodeResolveCast(&module bitcodeModule, value bitcodeValue) bitcodeValue {
+    var inner = bitcodeResolve(&module, value.first)
+    const from = module.typeOf(inner.type)
+    const into = module.typeOf(value.type)
+    inner.type = value.type
+    if value.second > 1 && value.second != 9 && value.second != 10 && value.second != 11 {
+        return bitcodeStrange(value.type)
+    }
+    match inner.form {
+        Number: {
+            const number = bitcodeUnsigned(inner.first, from.count)
+            inner.first = bitcodeCut(number, into.count)
+            inner
+        }
+        Empty: inner
+        Symbol: if into.size == 8 { inner } else { bitcodeStrange(value.type) }
+        _: bitcodeStrange(value.type)
+    }
+}
+
+/// The distance from the start of a value to one of its parts, from typed indices. The first
+/// index counts whole values.
+fn bitcodeResolvePlace(&module bitcodeModule, value bitcodeValue) bitcodeValue {
+    const first = value.first
+    const count = value.second
+    const start = module.lists.at(first + 3)
+    var base = bitcodeResolve(&module, start)
+    var distance u64 = 0
+    var type = module.lists.at(first)
+    var i u64 = 4
+    while i + 1 < count {
+        const item = module.lists.at(first + i + 1)
+        const index = bitcodeResolve(&module, item)
+        const width = module.typeOf(index.type).count
+        const number = match index.form {
+            Number: bitcodeSpread(index.first, width)
+            Empty: 0
+            _: { return bitcodeStrange(value.type) }
+        }
+        if i == 4 { distance = bitcodeProduct(number, module.types.stride(type)) } else {
+            const around = module.typeOf(type)
+            const record = match around.kind { Record: true _: false }
+            if record {
+                if number >= around.count return bitcodeStrange(value.type)
+                distance = irDisplace(distance, module.types.offset(around, number))
+                type = module.types.field(around, number)
+            } else {
+                type = around.inner
+                distance = irDisplace(distance, bitcodeProduct(number, module.types.stride(type)))
+            }
+        }
+        i += 2
+    }
+    base.type = value.type
+    match base.form {
+        Symbol: {
+            base.second = irDisplace(base.second, distance)
+            base
+        }
+        Number: {
+            base.first = irDisplace(base.first, distance)
+            base
+        }
+        Empty: bitcodeValue { form = .Number type = value.type first = distance }
+        _: bitcodeStrange(value.type)
+    }
+}
+
+fn bitcodeResolvePair(&module bitcodeModule, value bitcodeValue) bitcodeValue {
+    const operation = module.lists.at(value.first)
+    const one = module.lists.at(value.first + 1)
+    var left = bitcodeResolve(&module, one)
+    const other = module.lists.at(value.first + 2)
+    const right = bitcodeResolve(&module, other)
+    const width = module.typeOf(value.type).count
+    const number = match right.form { Number: right.first Empty: 0 _: right.second }
+    const plain = match right.form { Number: true Empty: true _: false }
+    left.type = value.type
+    if operation > 1 return bitcodeStrange(value.type)
+    const change = if operation == 0 { number } else { irOpposite(number) }
+    match left.form {
+        Symbol: {
+            if plain {
+                left.second = irDisplace(left.second, change)
+                return left
+            }
+            const same = match right.form {
+                Symbol: right.first == left.first && operation == 1
+                _: false
+            }
+            if !same return bitcodeStrange(value.type)
+            bitcodeValue {
+                form = .Number
+                type = value.type
+                first = bitcodeCut(irDisplace(left.second, change), width)
+            }
+        }
+        Number: {
+            if !plain return bitcodeStrange(value.type)
+            left.first = bitcodeCut(irDisplace(left.first, change), width)
+            left
+        }
+        Empty: {
+            if !plain return bitcodeStrange(value.type)
+            bitcodeValue { form = .Number type = value.type first = bitcodeCut(change, width) }
+        }
+        _: bitcodeStrange(value.type)
+    }
+}

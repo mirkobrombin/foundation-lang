@@ -122,6 +122,10 @@ on every x86-64 processor. A function that works on vectors of 32 bytes or more 
 and its entry picks the one for AVX2 when the processor supports it. Forge reports `FDN8006` for any
 other name and `FDN8007` for `--features`.
 
+`foundationc emit-native module.bc -o module.o` compiles bitcode of LLVM for Linux on x86-64 with
+Forge, so C code from Clang needs no LLVM code generation. See
+[proposal 0051](proposals/0051-forge-reads-llvm-ir.md) for what it accepts.
+
 Use `build-library --backend forge --kind shared --abi c` to export a C
 interface. Use `--kind static` for an archive and add `--pic` to
 embed it in a shared library. For a Foundation package, use `--kind shared --abi fn` and

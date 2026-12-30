@@ -1,0 +1,698 @@
+package foundation.compiler
+
+import std.text
+
+/// Whether an intrinsic is the one with this name, for any types.
+fn bitcodeIs(name String, wanted String) bool {
+    const prefix = "llvm." + wanted
+    text.StartsWith(name, prefix) &&
+        (text.ByteLen(name) == text.ByteLen(prefix) || text.StartsWith(name, prefix + "."))
+}
+
+fn bitcodeArgument(&c bitcodeCoder, step bitcodeStep, index u64) u64 {
+    c.body.lists.at(step.list + index)
+}
+
+/// Give up the uses of arguments that say nothing about the code.
+fn bitcodeIgnore(&c bitcodeCoder, step bitcodeStep) void {
+    var i u64 = 0
+    while i < step.count {
+        const value = bitcodeArgument(&c, step, i)
+        c.spend(value)
+        i += 1
+    }
+}
+
+fn bitcodeGive(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    seen bitcodeView
+) void {
+    if step.value == 0 return
+    bitcodeSettle(&c, &module, step.value - 1, seen)
+}
+
+/// Write what a function stands for that LLVM knows by its name.
+fn bitcodeIntrinsic(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    name String
+) void {
+    if bitcodeIs(name, "memcpy") || bitcodeIs(name, "memcpy.inline") {
+        bitcodeCopy(&c, &module, step, false)
+        return
+    }
+    if bitcodeIs(name, "memmove") {
+        bitcodeCopy(&c, &module, step, true)
+        return
+    }
+    if bitcodeIs(name, "memset") || bitcodeIs(name, "memset.inline") {
+        bitcodeFill(&c, &module, step)
+        return
+    }
+    if bitcodeIs(name, "va_start") {
+        bitcodeStartArguments(&c, &module, step)
+        return
+    }
+    if bitcodeIs(name, "va_copy") {
+        const firstValue = bitcodeArgument(&c, step, 0)
+        const into = bitcodeMemory(&c, &module, firstValue)
+        const secondValue = bitcodeArgument(&c, step, 1)
+        const from = bitcodeMemory(&c, &module, secondValue)
+        irCopyBytes(&c.b, from, into, 24)
+        return
+    }
+    const silent = bitcodeIs(name, "va_end") || bitcodeIs(name, "lifetime.start") ||
+        bitcodeIs(name, "lifetime.end") || bitcodeIs(name, "assume") ||
+        bitcodeIs(name, "donothing") || bitcodeIs(name, "prefetch") || text.StartsWith(name, "llvm.dbg.") ||
+        bitcodeIs(name, "experimental.noalias.scope.decl") || bitcodeIs(name, "invariant.end")
+    if silent {
+        bitcodeIgnore(&c, step)
+        return
+    }
+    if bitcodeIs(name, "trap") || bitcodeIs(name, "debugtrap") || bitcodeIs(name, "ubsantrap") {
+        bitcodeIgnore(&c, step)
+        var words = irValues {}
+        bitcodeShort(&c, 19, 0, &words)
+        return
+    }
+    if step.value == 0 {
+        if bitcodeIs(name, "stackrestore") {
+            var words = irValues {}
+            const known = bitcodeArgument(&c, step, 0)
+            const word = bitcodeRegister(&c, &module, known, 0)
+            discard words.add(irValue { register = word.register })
+            bitcodeShort(&c, 16, 0, &words)
+            return
+        }
+        c.fail(&module, name)
+        return
+    }
+    if c.body.fact(step.value - 1).uses == 0 && !bitcodeIs(name, "stacksave") {
+        bitcodeIgnore(&c, step)
+        return
+    }
+    const type = module.values.at(step.value - 1).type
+    const class = bitcodeClassOf(&module.types, type)
+    match class.sight {
+        Real: {
+            const seen = bitcodeRealFunction(&c, &module, step, name, class.size)
+            bitcodeGive(&c, &module, step, seen)
+        }
+        Word: {
+            const seen = bitcodeWordFunction(&c, &module, step, name, class.bits)
+            bitcodeGive(&c, &module, step, seen)
+        }
+        _: {
+            if text.Contains(name, ".with.overflow") {
+                const seen = bitcodeOverflow(&c, &module, step, name)
+                bitcodeGive(&c, &module, step, seen)
+                return
+            }
+            if class.bits == 80 {
+                const seen = bitcodeOldFunction(&c, &module, step, name)
+                bitcodeGive(&c, &module, step, seen)
+                return
+            }
+            c.fail(&module, name)
+        }
+    }
+}
+
+fn bitcodeCallMemory(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    name String
+) void {
+    var words = irValues {}
+    var i u64 = 0
+    while i < 3 {
+        const known = bitcodeArgument(&c, step, i)
+        const word = bitcodeWord(&c, &module, known, 0)
+        discard words.add(irValue { register = word.register literal = word.literal })
+        i += 1
+    }
+    const symbol = module.helper(name)
+    const invoke = irQueue(&c.b, irCall {
+        function = symbol
+        entry = .Module
+        count = 3
+        declared = 3
+        leaf = true
+        foreign = true
+        settles = name != "memmove"
+    }, &words, .None)
+    c.b.emit(invoke)
+}
+
+fn bitcodeCopy(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep, overlaps bool) void {
+    const fourthValue = bitcodeArgument(&c, step, 3)
+    const volatile = bitcodeNumberIn(bitcodeSee(&c, &module, fourthValue))
+    const plain = match volatile { Some(number): number == 0 None: false }
+    const thirdValue = bitcodeArgument(&c, step, 2)
+    match bitcodeNumberIn(bitcodeSee(&c, &module, thirdValue)) {
+        Some(size): {
+            // Copies in parts are only right for bytes that do not overlap, or for one part.
+            const whole = size == 1 || size == 2 || size == 4 || size == 8
+            if size <= 128 && (whole || plain && !overlaps) {
+                const firstValue = bitcodeArgument(&c, step, 0)
+                const into = bitcodeMemory(&c, &module, firstValue)
+                const known = bitcodeArgument(&c, step, 1)
+                const from = bitcodeMemory(&c, &module, known)
+                irCopyBytes(&c.b, from, into, size)
+                return
+            }
+        }
+        None: {}
+    }
+    bitcodeCallMemory(&c, &module, step, if overlaps { "memmove" } else { "memcpy" })
+}
+
+fn bitcodeFill(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
+    const thirdValue = bitcodeArgument(&c, step, 2)
+    const size = match bitcodeNumberIn(bitcodeSee(&c, &module, thirdValue)) {
+        Some(number): number
+        None: 18446744073709551615
+    }
+    const secondValue = bitcodeArgument(&c, step, 1)
+    const value = match bitcodeNumberIn(bitcodeSee(&c, &module, secondValue)) {
+        Some(number): number & 255
+        None: 256
+    }
+    if size <= 256 && value == 0 {
+        const firstValue = bitcodeArgument(&c, step, 0)
+        const into = bitcodeMemory(&c, &module, firstValue)
+        irClearBytes(&c.b, into, size)
+        return
+    }
+    if size > 64 || value == 256 {
+        bitcodeCallMemory(&c, &module, step, "memset")
+        return
+    }
+    const known = bitcodeArgument(&c, step, 0)
+    const place = bitcodeMemory(&c, &module, known)
+    const flat = bitcodeAddress(&c, place)
+    const all = bitcodeProduct(value, 0x0101010101010101)
+    var at u64 = 0
+    while at < size {
+        const left = size - at
+        const width u64 = if left >= 8 { 8 } else {
+            if left >= 4 { 4 } else { if left >= 2 { 2 } else { 1 } }
+        }
+        const word = irValue { literal = bitcodeUnsigned(all, width * 8) }
+        const into = irMemory { base = irValue { register = flat.register } displacement = at }
+        bitcodeStoreTo(&c.b, into, width, word, false)
+        at += width
+    }
+}
+
+/// Fill the record that leads a function through the arguments it has no names for.
+fn bitcodeStartArguments(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
+    const known = bitcodeArgument(&c, step, 0)
+    const place = bitcodeMemory(&c, &module, known)
+    const flat = irMemory { base = irValue { register = bitcodeAddress(&c, place).register } }
+    if c.saved == 0 {
+        c.fail(&module, "arguments that the function does not take")
+        return
+    }
+    const careful = c.careful()
+    const wordBytes = c.words * 8
+    bitcodeStoreTo(&c.b, flat, 4, irValue { literal = wordBytes }, careful)
+    const realBytes = c.reals * 16
+    bitcodeStoreTo(&c.b, irShifted(flat, 4), 4, irValue { literal = 48 + realBytes }, careful)
+    const above = c.b.define(irInstruction {
+        operation = .Address
+        frame = true
+        displacement = 16 + c.stacked * 8
+    })
+    bitcodeStoreTo(&c.b, irShifted(flat, 8), 8, above, careful)
+    const displacement = c.saved
+    const registers = irAddress(&c.b, irMemory { frame = true displacement = displacement })
+    bitcodeStoreTo(&c.b, irShifted(flat, 16), 8, registers, careful)
+}
+
+fn bitcodeRealFunction(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    name String,
+    width u64
+) bitcodeView {
+    if bitcodeIs(name, "fmuladd") {
+        const lastKnown = bitcodeArgument(&c, step, 0)
+        const left = bitcodeRealRegister(&c, &module, lastKnown)
+        const secondValue = bitcodeArgument(&c, step, 1)
+        const right = bitcodeReal(&c, &module, secondValue)
+        const thirdValue = bitcodeArgument(&c, step, 2)
+        const more = bitcodeReal(&c, &module, thirdValue)
+        const product = c.b.defineReal(irInstruction {
+            operation = .Multiply
+            real = true
+            width = width
+            left = left.register
+            right = right.register
+            literal = right.literal
+        })
+        return bitcodeAsReal(c.b.defineReal(irInstruction {
+            operation = .Add
+            real = true
+            width = width
+            left = product.register
+            right = more.register
+            literal = more.literal
+        }))
+    }
+    if bitcodeIs(name, "fabs") {
+        const firstValue = bitcodeArgument(&c, step, 0)
+        const real = bitcodeRealRegister(&c, &module, firstValue)
+        if width == 8 {
+            return bitcodeAsReal(c.b.defineReal(irInstruction {
+                operation = .Magnitude
+                real = true
+                left = real.register
+            }))
+        }
+        const bits = c.b.define(irInstruction { operation = .Copy left = real.register })
+        const plain = bitcodeCompute(&c.b, .And, false, false, bits, irValue { literal = 0x7fffffff })
+        return bitcodeAsReal(c.b.defineReal(irInstruction { operation = .Copy left = plain.register }))
+    }
+    if bitcodeIs(name, "sqrt") {
+        const firstValue = bitcodeArgument(&c, step, 0)
+        const real = bitcodeRealRegister(&c, &module, firstValue)
+        return bitcodeAsReal(c.b.defineReal(irInstruction {
+            operation = .Root
+            real = true
+            width = width
+            left = real.register
+        }))
+    }
+    // The others are functions of the library of C under the same name, or nearly.
+    const parts = text.Slice(name, 5, text.ByteLen(name)) else { "" }
+    const end = match text.Find(parts, ".") {
+        Some(at): at
+        None: text.ByteLen(parts)
+    }
+    const base = text.Slice(parts, 0, end) else { "" }
+    var plain = "" + base
+    if plain == "minnum" { plain = "fmin" }
+    if plain == "maxnum" { plain = "fmax" }
+    const known = plain == "fmin" || plain == "fmax" || plain == "floor" || plain == "ceil" ||
+        plain == "trunc" || plain == "rint" || plain == "nearbyint" || plain == "round" ||
+        plain == "roundeven" || plain == "copysign" || plain == "pow" || plain == "exp" ||
+        plain == "exp2" || plain == "exp10" || plain == "log" || plain == "log2" ||
+        plain == "log10" || plain == "sin" || plain == "cos" || plain == "tan" || plain == "fma" ||
+        plain == "asin" || plain == "acos" || plain == "atan" || plain == "atan2" ||
+        plain == "sinh" || plain == "cosh" || plain == "tanh" || plain == "ldexp"
+    const powers = plain == "powi"
+    if !known && !powers {
+        c.fail(&module, name)
+        return bitcodeView { sight = .Real }
+    }
+    var words = irValues {}
+    var i u64 = 0
+    while i < step.count {
+        const value = bitcodeArgument(&c, step, i)
+        const type = module.values.at(value).type
+        const class = bitcodeClassOf(&module.types, type)
+        if match class.sight { Real: true _: false } {
+            const real = bitcodeRealRegister(&c, &module, value)
+            discard words.add(irValue { register = real.register })
+        } else {
+            const word = bitcodeWord(&c, &module, value, 2)
+            discard words.add(irValue { register = word.register literal = word.literal })
+        }
+        i += 1
+    }
+    const called = if powers { if width == 4 { "__powisf2" } else { "__powidf2" } } else {
+        if width == 4 { plain + "f" } else { plain }
+    }
+    bitcodeAsReal(bitcodeCallLibrary(&c, &module, called, &words, true))
+}
+
+fn bitcodeWordFunction(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    name String,
+    bits u64
+) bitcodeView {
+    const first u64 = if step.count == 0 { 0 } else { bitcodeArgument(&c, step, 0) }
+    const wide = bits > 32
+    if bitcodeIs(name, "expect") || bitcodeIs(name, "expect.with.probability") ||
+        bitcodeIs(name, "launder.invariant.group") || bitcodeIs(name, "strip.invariant.group") ||
+        bitcodeIs(name, "threadlocal.address") || bitcodeIs(name, "ptr.annotation") {
+        const seen = bitcodeSee(&c, &module, first)
+        bitcodeIgnore(&c, step)
+        return seen
+    }
+    if bitcodeIs(name, "ptrmask") {
+        const word = bitcodeRegister(&c, &module, first, 0)
+        const maskKnown = bitcodeArgument(&c, step, 1)
+        const mask = bitcodeRegister(&c, &module, maskKnown, 0)
+        return bitcodeAsWord(bitcodeCompute(&c.b, .And, true, false, word, mask), 0)
+    }
+    if bitcodeIs(name, "objectsize") {
+        const secondValue = bitcodeArgument(&c, step, 1)
+        const least = bitcodeNumberIn(bitcodeSee(&c, &module, secondValue))
+        bitcodeIgnore(&c, step)
+        const low = match least { Some(number): number != 0 None: false }
+        return bitcodeLiteral(if low { 0 } else { bitcodeCut(18446744073709551615, bits) })
+    }
+    if bitcodeIs(name, "is.constant") {
+        const known = bitcodeNumberIn(bitcodeSee(&c, &module, first))
+        bitcodeIgnore(&c, step)
+        return bitcodeLiteral(if known.IsNone() { 0 } else { 1 })
+    }
+    if bitcodeIs(name, "stacksave") {
+        var words = irValues {}
+        return bitcodeAsWord(c.b.define(bitcodeShortCall(&c, 15, 0, &words)), 0)
+    }
+    if bitcodeIs(name, "frameaddress") || bitcodeIs(name, "returnaddress") {
+        const level = bitcodeNumberIn(bitcodeSee(&c, &module, first))
+        bitcodeIgnore(&c, step)
+        const here = match level { Some(number): number == 0 None: false }
+        if !here { return bitcodeLiteral(0) }
+        var words = irValues {}
+        const kind u64 = if bitcodeIs(name, "frameaddress") { 17 } else { 18 }
+        return bitcodeAsWord(c.b.define(bitcodeShortCall(&c, kind, 0, &words)), 0)
+    }
+    if bitcodeIs(name, "bswap") {
+        const word = bitcodeRegister(&c, &module, first, 0)
+        const turned = c.b.define(irInstruction { operation = .Bits condition = 2 left = word.register })
+        if bits == 64 { return bitcodeAsWord(turned, 0) }
+        const rest = irValue { literal = 64 - bits }
+        return bitcodeAsWord(bitcodeCompute(&c.b, .ShiftRight, true, false, turned, rest), 1)
+    }
+    if bitcodeIs(name, "ctlz") || bitcodeIs(name, "cttz") {
+        const low = bitcodeIs(name, "cttz")
+        var word = bitcodeRegister(&c, &module, first, 1)
+        if bits <= 32 {
+            word = c.b.define(irInstruction { operation = .Extend width = 4 left = word.register })
+        }
+        if low && bits < 64 {
+            // A bit behind the last one ends the count.
+            const end = irValue { literal = irBit() << bits }
+            const guard = irMaterialize(&c.b, end)
+            word = bitcodeCompute(&c.b, .Or, true, false, word, if bits < 31 { end } else { guard })
+        }
+        const count = c.b.define(irInstruction {
+            operation = .Bits
+            condition = if low { 0 } else { 1 }
+            left = word.register
+        })
+        if low || bits == 64 { return bitcodeAsWord(count, 1) }
+        const rest = irValue { literal = 64 - bits }
+        return bitcodeAsWord(bitcodeCompute(&c.b, .Subtract, false, false, count, rest), 1)
+    }
+    if bitcodeIs(name, "ctpop") { return bitcodeAsWord(bitcodeCount(&c, &module, first, bits), 1) }
+    if bitcodeIs(name, "abs") {
+        const word = bitcodeRegister(&c, &module, first, 2)
+        const all = irValue { literal = if wide { 63 } else { 31 } }
+        const sign = bitcodeCompute(&c.b, .ShiftRight, wide, true, word, all)
+        const turned = bitcodeCompute(&c.b, .Xor, wide, false, word, sign)
+        return bitcodeAsWord(bitcodeCompute(&c.b, .Subtract, wide, false, turned, sign), 0)
+    }
+    const most = bitcodeIs(name, "smax") || bitcodeIs(name, "umax")
+    if most || bitcodeIs(name, "smin") || bitcodeIs(name, "umin") {
+        const signed = bitcodeIs(name, "smax") || bitcodeIs(name, "smin")
+        const upper u64 = if signed { 2 } else { 1 }
+        const left = bitcodeRegister(&c, &module, first, upper)
+        const secondValue = bitcodeArgument(&c, step, 1)
+        const right = bitcodeRegister(&c, &module, secondValue, upper)
+        const above u64 = if signed { 0x8f } else { 0x87 }
+        const below u64 = if signed { 0x8c } else { 0x82 }
+        const condition = if most { above } else { below }
+        return bitcodeAsWord(bitcodePick(&c, condition, wide, left, right), upper)
+    }
+    if bitcodeIs(name, "fshl") || bitcodeIs(name, "fshr") {
+        return bitcodeFunnel(&c, &module, step, bits, bitcodeIs(name, "fshl"))
+    }
+    if bitcodeIs(name, "bitreverse") { return bitcodeReverse(&c, &module, first, bits) }
+    if bitcodeIs(name, "uadd.sat") || bitcodeIs(name, "usub.sat") {
+        const sum = bitcodeIs(name, "uadd.sat")
+        const left = bitcodeRegister(&c, &module, first, 1)
+        const secondValue = bitcodeArgument(&c, step, 1)
+        const right = bitcodeRegister(&c, &module, secondValue, 1)
+        const operation irOperation = if sum { .Add } else { .Subtract }
+        const plain = bitcodeCompute(&c.b, operation, wide, false, left, right)
+        const whole = if bits < 32 { bitcodeExtend(&c, plain, bits, 1) } else { plain }
+        const fits = c.b.define(irInstruction {
+            operation = .Set
+            wide = wide
+            condition = 0x83
+            left = if sum { whole.register } else { left.register }
+            right = if sum { left.register } else { right.register }
+        })
+        const end = if sum { bitcodeCut(18446744073709551615, bits) } else { 0 }
+        const limit = irMaterialize(&c.b, irValue { literal = end })
+        return bitcodeAsWord(c.b.define(irInstruction {
+            operation = .Choose
+            condition = 0x85
+            left = whole.register
+            right = limit.register
+            index = fits.register
+        }), 1)
+    }
+    const rounds = bitcodeIs(name, "lround") || bitcodeIs(name, "llround") ||
+        bitcodeIs(name, "lrint") || bitcodeIs(name, "llrint")
+    if rounds {
+        const plain = if bitcodeIs(name, "lround") { "lround" } else {
+            if bitcodeIs(name, "llround") { "llround" } else {
+                if bitcodeIs(name, "lrint") { "lrint" } else { "llrint" }
+            }
+        }
+        const type = module.values.at(first).type
+        const short = bitcodeClassOf(&module.types, type).size == 4
+        var words = irValues {}
+        const real = bitcodeRealRegister(&c, &module, first)
+        discard words.add(irValue { register = real.register })
+        const symbol = if short { plain + "f" } else { plain }
+        return bitcodeAsWord(bitcodeCallLibrary(&c, &module, symbol, &words, false), 0)
+    }
+    c.fail(&module, name)
+    bitcodeLiteral(0)
+}
+
+/// The left number where a comparison of the two is met, and the right one otherwise.
+fn bitcodePick(
+    &c bitcodeCoder,
+    condition u64,
+    wide bool,
+    left irValue,
+    right irValue
+) irValue {
+    const met = c.b.define(irInstruction {
+        operation = .Set
+        wide = wide
+        condition = condition
+        left = left.register
+        right = right.register
+    })
+    c.b.define(irInstruction {
+        operation = .Choose
+        condition = 0x85
+        left = left.register
+        right = right.register
+        index = met.register
+    })
+}
+
+/// Count the bits that are one, two at a time, then four, and then in bytes.
+fn bitcodeCount(&c bitcodeCoder, &module bitcodeModule, value u64, bits u64) irValue {
+    var word = bitcodeRegister(&c, &module, value, 1)
+    if bits <= 32 { word = c.b.define(irInstruction { operation = .Extend width = 4 left = word.register }) }
+    const twos = irMaterialize(&c.b, irValue { literal = 0x5555555555555555 })
+    const fours = irMaterialize(&c.b, irValue { literal = 0x3333333333333333 })
+    const eights = irMaterialize(&c.b, irValue { literal = 0x0f0f0f0f0f0f0f0f })
+    const ones = irMaterialize(&c.b, irValue { literal = 0x0101010101010101 })
+    const half = bitcodeCompute(&c.b, .ShiftRight, true, false, word, irValue { literal = 1 })
+    const odd = bitcodeCompute(&c.b, .And, true, false, half, twos)
+    const pairs = bitcodeCompute(&c.b, .Subtract, true, false, word, odd)
+    const low = bitcodeCompute(&c.b, .And, true, false, pairs, fours)
+    const upper = bitcodeCompute(&c.b, .ShiftRight, true, false, pairs, irValue { literal = 2 })
+    const high = bitcodeCompute(&c.b, .And, true, false, upper, fours)
+    const sums = bitcodeCompute(&c.b, .Add, true, false, low, high)
+    const next = bitcodeCompute(&c.b, .ShiftRight, true, false, sums, irValue { literal = 4 })
+    const both = bitcodeCompute(&c.b, .Add, true, false, sums, next)
+    const bytes = bitcodeCompute(&c.b, .And, true, false, both, eights)
+    const total = bitcodeCompute(&c.b, .Multiply, true, false, bytes, ones)
+    bitcodeCompute(&c.b, .ShiftRight, true, false, total, irValue { literal = 56 })
+}
+
+/// Turn the order of all bits around: that of the bytes, and then that inside of them.
+fn bitcodeReverse(&c bitcodeCoder, &module bitcodeModule, value u64, bits u64) bitcodeView {
+    const first = bitcodeRegister(&c, &module, value, 0)
+    var word = c.b.define(irInstruction { operation = .Bits condition = 2 left = first.register })
+    var step u64 = 4
+    while step != 0 {
+        const literal u64 = if step == 4 { 0x0f0f0f0f0f0f0f0f } else {
+            if step == 2 { 0x3333333333333333 } else { 0x5555555555555555 }
+        }
+        const mask = irMaterialize(&c.b, irValue { literal = literal })
+        const down = bitcodeCompute(&c.b, .ShiftRight, true, false, word, irValue { literal = step })
+        const low = bitcodeCompute(&c.b, .And, true, false, down, mask)
+        const kept = bitcodeCompute(&c.b, .And, true, false, word, mask)
+        const high = bitcodeCompute(&c.b, .ShiftLeft, true, false, kept, irValue { literal = step })
+        word = bitcodeCompute(&c.b, .Or, true, false, low, high)
+        step = step / 2
+    }
+    if bits == 64 { return bitcodeAsWord(word, 0) }
+    bitcodeAsWord(bitcodeCompute(&c.b, .ShiftRight, true, false, word, irValue { literal = 64 - bits }), 1)
+}
+
+/// Shift two numbers in a row and take one of their size, which turns a number around if both
+/// are the same.
+fn bitcodeFunnel(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    bits u64,
+    up bool
+) bitcodeView {
+    const wide = bits > 32
+    const firstValue = bitcodeArgument(&c, step, 0)
+    const high = bitcodeRegister(&c, &module, firstValue, 1)
+    const secondValue = bitcodeArgument(&c, step, 1)
+    const low = bitcodeRegister(&c, &module, secondValue, 1)
+    const known = bitcodeArgument(&c, step, 2)
+    const given = bitcodeWord(&c, &module, known, 1)
+    if given.register == 0 {
+        const count = bitcodeUnsigned(given.literal, bits) % bits
+        if count == 0 {
+            return bitcodeAsWord(irValue { register = if up { high.register } else { low.register } }, 1)
+        }
+        const raised = if up { count } else { bits - count }
+        const first = bitcodeCompute(&c.b, .ShiftLeft, wide, false, high, irValue { literal = raised })
+        const rest = irValue { literal = bits - raised }
+        const second = bitcodeCompute(&c.b, .ShiftRight, wide, false, low, rest)
+        return bitcodeAsWord(bitcodeCompute(&c.b, .Or, wide, false, first, second), 0)
+    }
+    if bits != 32 && bits != 64 && bits != 8 && bits != 16 {
+        c.fail(&module, "a turn of a number of an odd size")
+        return bitcodeLiteral(0)
+    }
+    // One more shift by one keeps the other count below the size.
+    const mask = irValue { literal = bits - 1 }
+    const count = bitcodeCompute(&c.b, .And, false, false, given, mask)
+    const rest = bitcodeCompute(&c.b, .Xor, false, false, count, mask)
+    if up {
+        const first = bitcodeCompute(&c.b, .ShiftLeft, wide, false, high, count)
+        const half = bitcodeCompute(&c.b, .ShiftRight, wide, false, low, irValue { literal = 1 })
+        const second = bitcodeCompute(&c.b, .ShiftRight, wide, false, half, rest)
+        return bitcodeAsWord(bitcodeCompute(&c.b, .Or, wide, false, first, second), 0)
+    }
+    const twice = bitcodeCompute(&c.b, .ShiftLeft, wide, false, high, irValue { literal = 1 })
+    const first = bitcodeCompute(&c.b, .ShiftLeft, wide, false, twice, rest)
+    const second = bitcodeCompute(&c.b, .ShiftRight, wide, false, low, count)
+    bitcodeAsWord(bitcodeCompute(&c.b, .Or, wide, false, first, second), 0)
+}
+
+/// Compute a number and whether it is too large for its size.
+fn bitcodeOverflow(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    name String
+) bitcodeView {
+    const first = bitcodeArgument(&c, step, 0)
+    const second = bitcodeArgument(&c, step, 1)
+    const bits = bitcodeBitsOf(&module, first)
+    const signed = text.StartsWith(name, "llvm.s")
+    const adds = text.Contains(name, "add.")
+    const takes = text.Contains(name, "sub.")
+    if bits > 64 {
+        c.fail(&module, name)
+        return bitcodeView { sight = .Twin }
+    }
+    const upper u64 = if signed { 2 } else { 1 }
+    var left = bitcodeRegister(&c, &module, first, upper)
+    var right = bitcodeRegister(&c, &module, second, upper)
+    const operation irOperation = if adds { .Add } else { if takes { .Subtract } else { .Multiply } }
+    if bits <= 32 {
+        // The whole result fits into 64 bits, so it is compared with its own lower part.
+        var raised = irInstruction { operation = .Extend signed = signed width = 4 left = left.register }
+        left = c.b.define(raised)
+        raised.left = right.register
+        right = c.b.define(raised)
+        const whole = bitcodeCompute(&c.b, operation, true, false, left, right)
+        var part = whole
+        if bits < 32 { part = bitcodeExtend(&c, whole, bits, upper) }
+        const again = c.b.define(irInstruction {
+            operation = .Extend
+            signed = signed
+            width = 4
+            left = part.register
+        })
+        const lost = c.b.define(irInstruction {
+            operation = .Set
+            condition = 0x85
+            left = whole.register
+            right = again.register
+        })
+        return bitcodeView { sight = .Twin base = part.register index = lost.register upper = upper }
+    }
+    if adds || takes {
+        const result = bitcodeCompute(&c.b, operation, true, false, left, right)
+        if !signed {
+            const lost = c.b.define(irInstruction {
+                operation = .Set
+                condition = 0x82
+                left = if adds { result.register } else { left.register }
+                right = if adds { left.register } else { right.register }
+            })
+            return bitcodeView { sight = .Twin base = result.register index = lost.register }
+        }
+        // The sign is wrong where it differs from that of both sides, the second one turned
+        // for a difference.
+        const one = bitcodeCompute(&c.b, .Xor, true, false, left, result)
+        const first = if adds { right } else { left }
+        const second = if adds { result } else { right }
+        const two = bitcodeCompute(&c.b, .Xor, true, false, first, second)
+        const both = bitcodeCompute(&c.b, .And, true, false, one, two)
+        const lost = bitcodeCompute(&c.b, .ShiftRight, true, false, both, irValue { literal = 63 })
+        return bitcodeView { sight = .Twin base = result.register index = lost.register }
+    }
+    const product = bitcodeProductOf(&c, left, right)
+    if !signed {
+        const lost = c.b.define(irInstruction { operation = .Set condition = 0x85 left = product.index })
+        return bitcodeView { sight = .Twin base = product.base index = lost.register }
+    }
+    const high = bitcodeSignedHigh(&c, left, right, product.index)
+    const low = irValue { register = product.base }
+    const sign = bitcodeCompute(&c.b, .ShiftRight, true, true, low, irValue { literal = 63 })
+    const lost = c.b.define(irInstruction {
+        operation = .Set
+        condition = 0x85
+        left = high.register
+        right = sign.register
+    })
+    bitcodeView { sight = .Twin base = product.base index = lost.register }
+}
+
+/// Both words of the product of two words without a sign.
+fn bitcodeProductOf(&c bitcodeCoder, left irValue, right irValue) bitcodeView {
+    var words = irValues {}
+    discard words.add(irValue { register = left.register })
+    discard words.add(irValue { register = right.register })
+    var invoke = bitcodeShortCall(&c, 13, 0, &words)
+    const slot = bitcodeClaim(&c, 8)
+    invoke.frame = true
+    invoke.displacement = slot.displacement
+    const low = c.b.define(invoke)
+    const high = c.b.define(bitcodeLoadOf(slot, 8, false, false, false))
+    bitcodeView { sight = .Twin base = low.register index = high.register }
+}
+
+/// The upper word of the product where both sides have signs.
+fn bitcodeSignedHigh(&c bitcodeCoder, left irValue, right irValue, high u64) irValue {
+    const all = irValue { literal = 63 }
+    const one = bitcodeCompute(&c.b, .ShiftRight, true, true, left, all)
+    const less = bitcodeCompute(&c.b, .And, true, false, one, right)
+    const two = bitcodeCompute(&c.b, .ShiftRight, true, true, right, all)
+    const more = bitcodeCompute(&c.b, .And, true, false, two, left)
+    const rest = bitcodeCompute(&c.b, .Subtract, true, false, irValue { register = high }, less)
+    bitcodeCompute(&c.b, .Subtract, true, false, rest, more)
+}

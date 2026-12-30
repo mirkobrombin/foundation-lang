@@ -3604,6 +3604,16 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-object-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-object.cmake
         )
+        if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+            add_test(
+                NAME compiler.emit.native-bitcode
+                COMMAND ${CMAKE_COMMAND}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DCC=${CMAKE_C_COMPILER}
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-bitcode-test
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-emit-bitcode.cmake
+            )
+        endif()
         if(TARGET foundation_native_runtime)
             set(native_runtime_direct OFF)
             if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")

@@ -1,0 +1,411 @@
+package foundation.compiler
+
+import std.bytes
+import std.fs
+
+/// The object that a linker reads: code, data, symbols and what is left to fill in.
+struct bitcodeObject {
+    layout bitcodeLayout = newBitcodeLayout()
+    // One more than the entry in the table of symbols, for every symbol of the module.
+    entries wordTable = newWordTable()
+    symbols byteTable = newByteTable()
+    // The entries that only this object sees come first.
+    locals u64 = 0
+    names byteTable = newByteTable()
+}
+
+/// Whether the place of a symbol is known without a linker.
+fn bitcodeFixed(global bitcodeGlobal) bool {
+    global.defined && global.near && match global.linkage { Weak: false _: true }
+}
+
+fn bitcodeAddSymbol(&object bitcodeObject, &module bitcodeModule, id u64) void {
+    const global = module.global(id)
+    const local = bitcodeStaysHere(global.linkage)
+    const weak = match global.linkage { Weak: true _: false }
+    const name = object.names.length
+    object.names.append(bytes.FromText(module.name(id)))
+    object.names.word(0, 1)
+    const kind u64 = if !global.defined { 0 } else {
+        if global.section == bitcodeCodeSection() { 2 } else { if global.thread { 6 } else { 1 } }
+    }
+    const binding u64 = if local { 0 } else { if weak { 2 } else { 1 } }
+    const entry = object.symbols.length / 24
+    object.symbols.word(name, 4)
+    object.symbols.word(kind | (binding << 4), 1)
+    object.symbols.word(if global.hidden && !local { 2 } else { 0 }, 1)
+    object.symbols.word(if global.defined { global.section } else { 0 }, 2)
+    object.symbols.word(if global.defined { global.offset } else { 0 }, 8)
+    object.symbols.word(if global.defined { global.size } else { 0 }, 8)
+    object.entries.set(id, entry + 1)
+}
+
+/// List the symbols: those of the sections, then the local ones, and then all others.
+fn bitcodeListSymbols(&object bitcodeObject, &module bitcodeModule) void {
+    const count = module.globals.len()
+    object.entries = zeroWords(count)
+    object.names.word(0, 1)
+    object.symbols.word(0, 24)
+    var section u64 = 1
+    while section < object.layout.len() {
+        object.symbols.word(3 << 32, 6)
+        object.symbols.word(section, 18)
+        section += 1
+    }
+    var pass u64 = 0
+    while pass < 2 {
+        var id u64 = 0
+        while id < count {
+            const global = module.global(id)
+            const current = id
+            id += 1
+            const local = bitcodeStaysHere(global.linkage)
+            // The linker needs the names of what every thread has for itself.
+            const silent = match global.linkage { Private: !global.thread _: false }
+            if global.defined && !silent && local == (pass == 0) {
+                bitcodeAddSymbol(&object, &module, current)
+            }
+        }
+        if pass == 0 { object.locals = object.symbols.length / 24 }
+        pass += 1
+    }
+}
+
+/// Write what a linker fills in at a place: an address, a distance or an entry of a table.
+fn bitcodeRelocate(
+    &object bitcodeObject,
+    &module bitcodeModule,
+    &output byteTable,
+    offset u64,
+    kind u64,
+    id u64,
+    distance u64
+) void {
+    const global = module.global(id)
+    const plain = kind == 1 || kind == 2
+    var symbol = global.section
+    var addend = irDisplace(distance, global.offset)
+    if !plain || global.thread || !bitcodeFixed(global) {
+        if object.entries.at(id) == 0 { bitcodeAddSymbol(&object, &module, id) }
+        symbol = object.entries.at(id) - 1
+        addend = distance
+    }
+    output.word(offset, 8)
+    output.word(kind, 4)
+    output.word(symbol, 4)
+    output.word(addend, 8)
+}
+
+/// Point the code at its symbols, or leave that to the linker.
+fn bitcodePointCode(
+    &object bitcodeObject,
+    &module bitcodeModule,
+    &machine nativeMachine,
+    &output byteTable
+) void {
+    const minus = irOpposite(4)
+    var i u64 = 0
+    while i < machine.sites.outer.len() {
+        const at = machine.sites.outer.at(i)
+        const id = machine.sites.outer.at(i + 1)
+        const distance = machine.sites.outer.at(i + 2)
+        const kind = machine.sites.outer.at(i + 3)
+        i += 4
+        const global = module.global(id)
+        if kind < 2 && bitcodeFixed(global) && global.section == bitcodeCodeSection() {
+            x64Relative(&machine, at, irDisplace(global.offset, distance))
+            continue
+        }
+        const rest u64 = if kind == 2 { 42 } else { 22 }
+        const form u64 = if kind == 0 { 4 } else { if kind == 1 { 2 } else { rest } }
+        bitcodeRelocate(&object, &module, &output, at, form, id, irDisplace(distance, minus))
+    }
+    // Calls that Forge makes by a name.
+    i = 0
+    while i < machine.sites.calls.uses.len() {
+        const site = machine.sites.calls.uses.take(i) else { panic("missing native reference") }
+        i += 1
+        const id = module.helper(nativeSymbolName(&machine.sites.calls.names, site.index))
+        while object.entries.len() < module.globals.len() { discard object.entries.add(0) }
+        bitcodeRelocate(&object, &module, &output, site.offset, if site.got { 9 } else { 4 }, id, minus)
+    }
+}
+
+/// Write the float constants behind the code, each of them once.
+fn bitcodeWriteReals(&machine nativeMachine) void {
+    if machine.sites.reals.len() == 0 return
+    while machine.stream.len() % 16 != 0 { x64(&machine, 0xcc, 1) }
+    var known = newHashIndex()
+    var bits = newWordTable()
+    const start = machine.stream.len()
+    var i u64 = 0
+    while i < machine.sites.reals.len() {
+        const site = machine.sites.reals.take(i) else { panic("missing float constant") }
+        i += 1
+        const hash = bitcodeProduct(site.bits, 0x9e3779b97f4a7c15) >> 32
+        var at = known.first(hash)
+        while at != 0 && bits.at(at - 1) != site.bits { at = known.next(at, hash) }
+        if at == 0 {
+            known.add(hash)
+            at = bits.add(site.bits) + 1
+            x64(&machine, site.bits, 8)
+        }
+        x64Relative(&machine, site.offset, start + at * 8 - 8)
+    }
+}
+
+/// Compile every function of the module, and give it its place in the code.
+fn bitcodeWriteCode(&module bitcodeModule, &machine nativeMachine) bool {
+    const nowhere = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
+    var c = bitcodeCoder { b = irOpenPart(nowhere) }
+    var function = newFirFunction()
+    var next u64 = 0
+    while nextBitcodeBody(&module) {
+        if next == module.bodies.len() {
+            module.refuse("a function has no name")
+            return false
+        }
+        const id = module.bodies.at(next)
+        next += 1
+        const values = module.values.len()
+        const lists = module.lists.len()
+        const chars = module.chars.length
+        if !module.global(id).defined {
+            module.stream.skip()
+            continue
+        }
+        if !readBitcodeBody(&module, &c.body, id) {
+            module.refuse("the function " + module.name(id) + " is damaged")
+            return false
+        }
+        if module.refusal.IsSome() return false
+        if !bitcodeLower(&c, &module) {
+            module.refuse("the function " + module.name(id) + " has no way through it")
+            return false
+        }
+        const turns = c.flow.loops.len() != 0
+        var global = module.global(id)
+        const natural u64 = if turns { 64 } else { 16 }
+        const alignment = if global.alignment > natural { global.alignment } else { natural }
+        while machine.stream.len() % alignment != 0 { x64(&machine, 0xcc, 1) }
+        global.section = bitcodeCodeSection()
+        global.offset = machine.stream.len()
+        var unit = replace c.b.unit with irUnit {}
+        var target = nativeCallTarget {}
+        if !irEmit(&machine, &unit, &function, "", &target) {
+            module.refuse("the function " + module.name(id) + " is too large")
+            return false
+        }
+        global.size = machine.stream.len() - global.offset
+        module.setGlobal(id, global)
+        module.values.truncate(values)
+        module.lists.shrink(lists)
+        module.chars.length = chars
+    }
+    if module.refusal.IsSome() return false
+    if next != module.bodies.len() { module.refuse("the file ends before its functions do") }
+    module.refusal.IsNone()
+}
+
+struct bitcodeFile {
+    output nativeBuffer
+    // Nine words for every section: its name, kind, flags, place, size, two links, alignment and
+    // the size of an entry.
+    table wordTable = newWordTable()
+    titles byteTable = newByteTable()
+
+    /// Add a section behind the others.
+    fn add(
+        &self,
+        title String,
+        &data byteTable,
+        kind u64,
+        flags u64,
+        size u64,
+        alignment u64,
+        stride u64
+    ) void {
+        const start = firAlignUp(self.output.len(), alignment)
+        bitcodeFillTo(&self.output.data, start)
+        self.output.data.appendTable(&data)
+        discard self.table.add(self.titles.length)
+        discard self.table.add(kind)
+        discard self.table.add(flags)
+        discard self.table.add(start)
+        discard self.table.add(size)
+        discard self.table.add(0)
+        discard self.table.add(0)
+        discard self.table.add(alignment)
+        discard self.table.add(stride)
+        self.titles.append(bytes.FromText(title))
+        self.titles.word(0, 1)
+    }
+
+    fn link(&self, section u64, link u64, info u64) void {
+        self.table.set(section * 9 + 5, link)
+        self.table.set(section * 9 + 6, info)
+    }
+
+    fn len(self) u64 { self.table.length / 9 }
+}
+
+/// Put the parts of the object together.
+fn bitcodeAssemble(
+    &object bitcodeObject,
+    &relocations arena<byteTable>
+) Option<own bytes.Bytes> {
+    var file = bitcodeFile { output = nativeBuffer { data = newByteTable() limit = 0x7fffffff } }
+    file.output.data.word(0, 64)
+    var none = newByteTable()
+    const count = object.layout.len()
+    var section u64 = 0
+    while section < count {
+        const taken = object.layout.images.take(section) else { return .None }
+        var image = taken
+        const title = cStringAt(&object.layout.titles, section)
+        const kind = object.layout.shapes.at(section * 2)
+        const flags = object.layout.shapes.at(section * 2 + 1)
+        const size = image.size
+        const alignment = image.alignment
+        file.add(title, &image.data, kind, flags, size, alignment, 0)
+        section += 1
+    }
+    var filled = newWordTable()
+    section = 1
+    while section < count {
+        const taken = relocations.take(section) else { return .None }
+        var table = taken
+        const size = table.length
+        const title = ".rela" + cStringAt(&object.layout.titles, section)
+        if size != 0 {
+            discard filled.add(section)
+            file.add(title, &table, 4, 0x40, size, 8, 24)
+        }
+        section += 1
+    }
+    const symbols = file.len()
+    var i u64 = 0
+    while i < filled.len() {
+        file.link(count + i, symbols, filled.at(i))
+        i += 1
+    }
+    const entries = object.symbols.length
+    file.add(".symtab", &object.symbols, 2, 0, entries, 8, 24)
+    file.link(symbols, symbols + 1, object.locals)
+    const names = object.names.length
+    file.add(".strtab", &object.names, 3, 0, names, 1, 0)
+    file.add(".note.GNU-stack", &none, 1, 0, 0, 1, 0)
+    const last = file.len()
+    file.add(".shstrtab", &none, 3, 0, 0, 1, 0)
+    const titles = file.titles.length
+    var table = replace file.table with newWordTable()
+    table.set(last * 9 + 4, titles)
+    // Nothing stands for the first section, not even a place.
+    table.set(3, 0)
+    table.set(7, 0)
+    var letters = replace file.titles with newByteTable()
+    file.output.data.appendTable(&letters)
+    const start = firAlignUp(file.output.len(), 8)
+    bitcodeFillTo(&file.output.data, start)
+    i = 0
+    while i <= last {
+        const row = i * 9
+        nativeSection(&file.output, table.at(row), table.at(row + 1), table.at(row + 2),
+            table.at(row + 3), table.at(row + 4), table.at(row + 5), table.at(row + 6),
+            table.at(row + 7), table.at(row + 8))
+        i += 1
+    }
+    bitcodeWriteHeader(&file.output.data, start, last + 1)
+    if file.output.failed || file.output.len() > file.output.limit return .None
+    file.output.data.bytes()
+}
+
+fn bitcodeWriteHeader(&data byteTable, sections u64, count u64) void {
+    var header = newByteTable()
+    header.word(0x00010102464c457f, 16)
+    // An object for x86-64.
+    header.word(0x3e0001, 4)
+    header.word(1, 4)
+    header.word(0, 16)
+    header.word(sections, 8)
+    header.word(64 << 32, 8)
+    header.word(0, 2)
+    header.word(64 | (count << 16) | ((count - 1) << 32), 6)
+    var i u64 = 0
+    while i < 64 {
+        data.setLow(i, header.at(i))
+        i += 1
+    }
+}
+
+/// Compile a program that another compiler wrote as bitcode of LLVM.
+fn compileBitcode($file byteTable) Result<own bytes.Bytes, String> {
+    const opened = openBitcode($file) else { return .Err("the file holds no bitcode of LLVM") }
+    const read = openBitcodeModule($opened) else { return .Err("the file holds no single module") }
+    var module = read
+    const stream = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
+    var machine = nativeMachine { stream = stream }
+    var object = bitcodeObject {}
+    if bitcodeWriteCode(&module, &machine) {
+        bitcodeWriteReals(&machine)
+        bitcodePlaceData(&module, &object.layout)
+        bitcodePlaceNames(&module)
+    }
+    match replace module.refusal with .None {
+        Some(reason): { return .Err(reason) }
+        None: {}
+    }
+    bitcodeListSymbols(&object, &module)
+    var code = newByteTable()
+    bitcodePointCode(&object, &module, &machine, &code)
+    var relocations = newArena<byteTable>()
+    discard relocations.add(newByteTable())
+    discard relocations.add($code)
+    var section u64 = 2
+    while section < object.layout.len() {
+        const taken = object.layout.images.take(section) else { panic("section is missing") }
+        var image = taken
+        var table = newByteTable()
+        var i u64 = 0
+        while i < image.marks.len() {
+            bitcodeRelocate(&object, &module, &table, image.marks.at(i), image.marks.at(i + 1),
+                image.marks.at(i + 2), image.marks.at(i + 3))
+            i += 4
+        }
+        discard relocations.add($table)
+        object.layout.images.restore(section, $image)
+        section += 1
+    }
+    if machine.failed || machine.stream.failed { return .Err("the code is larger than two gigabytes") }
+    const size = machine.stream.len()
+    const text = replace machine.stream.data with newByteTable()
+    const image = bitcodeImage { data = text size = size alignment = 64 }
+    setArenaValue<bitcodeImage>(&object.layout.images, bitcodeCodeSection(), $image)
+    const result = bitcodeAssemble(&object, &relocations) else { return .Err("the object is too large") }
+    .Ok($result)
+}
+
+fn runCompilerEmitBitcode(input String, outputPath String, options compilerTargetOptions) i32 {
+    const architecture = nativeTargetArchitecture(options) else {
+        compilerProcessFailure("emit-native requires Linux on x86-64 or ARM64")
+        return 2
+    }
+    if architecture != "x86_64" {
+        compilerProcessFailure("emit-native reads bitcode for x86-64 only")
+        return 2
+    }
+    const data = fs.ReadBytesSync(input, 1073741824) else error {
+        discard error
+        compilerProcessFailure("cannot read " + input)
+        return 1
+    }
+    const file = byteTableOf(data)
+    match compileBitcode($file) {
+        Ok(object): {
+            if nativePublishObject(outputPath, object, .Published) return 0
+            compilerProcessFailure("cannot write " + outputPath)
+        }
+        Err(reason): compilerProcessFailure("cannot compile " + input + ": " + reason)
+    }
+    1
+}

@@ -66,6 +66,11 @@ fn runCompilerEmitNative(
         compilerProcessFailure("emit-native requires " + nativeSystems())
         return 2
     }
+    if text.EndsWith(input, ".bc") return runCompilerEmitBitcode(input, outputPath, options)
+    if text.EndsWith(input, ".ll") {
+        compilerProcessFailure("emit-native reads LLVM IR as bitcode: turn the text into it with llvm-as")
+        return 2
+    }
     const level = nativeTargetLevel(input, architecture, options) else { return 1 }
     const system = nativeTargetSystem(options) else { return 2 }
     const selected = loadLoweredProgram(input, true, .Production, system) else {

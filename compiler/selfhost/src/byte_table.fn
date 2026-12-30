@@ -78,6 +78,15 @@ struct byteTable {
         self.length += count
     }
 
+    /// Add all bytes of another table.
+    fn appendTable(&self, &other byteTable) void {
+        if other.length == 0 return
+        self.reserve(other.length)
+        // SAFETY: The block has room for all the bytes, and the other table holds them.
+        unsafe { copyMemory(self.data + usize.From(self.length), other.data, usize.From(other.length)) }
+        self.length += other.length
+    }
+
     fn grow(&self, capacity u64) void {
         // SAFETY: The block was last given the previous size.
         unsafe {

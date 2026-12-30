@@ -1,0 +1,213 @@
+package foundation.compiler
+
+/// Numbers of 128 bits lie in the frame, the lower word first. Few operations need more than
+/// some instructions, and the others are functions that every C compiler brings along.
+fn bitcodeLongParts(&c bitcodeCoder, &module bitcodeModule, value u64) bitcodeView {
+    const place = bitcodeSlot(&c, &module, value)
+    const low = c.b.define(bitcodeLoadOf(place, 8, false, false, false))
+    const high = c.b.define(bitcodeLoadOf(irShifted(place, 8), 8, false, false, false))
+    bitcodeView { sight = .Twin base = low.register index = high.register }
+}
+
+fn bitcodeLongSlot(&c bitcodeCoder, low irValue, high irValue) bitcodeView {
+    const place = bitcodeClaim(&c, 16)
+    bitcodeStoreTo(&c.b, place, 8, low, false)
+    bitcodeStoreTo(&c.b, irShifted(place, 8), 8, high, false)
+    bitcodeView { sight = .Slot offset = place.displacement frame = true }
+}
+
+/// Call a function that returns a number of 128 bits.
+fn bitcodeCallLong(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    name String,
+    &words irValues
+) bitcodeView {
+    const place = bitcodeClaim(&c, 16)
+    const symbol = module.helper(name)
+    const count = words.len()
+    var invoke = irQueue(&c.b, irCall {
+        function = symbol
+        entry = .Module
+        count = count
+        declared = count
+        leaf = true
+        foreign = true
+    }, &words, .None)
+    invoke.frame = true
+    invoke.displacement = irDisplace(place.displacement, 8)
+    const low = c.b.define(invoke)
+    bitcodeStoreTo(&c.b, place, 8, low, false)
+    bitcodeView { sight = .Slot offset = place.displacement frame = true }
+}
+
+fn bitcodeBinaryLong(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const kind = step.kind
+    const left = bitcodeLongParts(&c, &module, step.a)
+    const first = irValue { register = left.base }
+    const upper = irValue { register = left.index }
+    if kind >= 7 && kind <= 9 {
+        const count = bitcodeLongParts(&c, &module, step.b)
+        var words = irValues {}
+        discard words.add(first)
+        discard words.add(upper)
+        discard words.add(irValue { register = count.base })
+        const name = if kind == 7 { "__ashlti3" } else { if kind == 8 { "__lshrti3" } else { "__ashrti3" } }
+        return bitcodeCallLong(&c, &module, name, &words)
+    }
+    const right = bitcodeLongParts(&c, &module, step.b)
+    const second = irValue { register = right.base }
+    const other = irValue { register = right.index }
+    if kind >= 3 && kind <= 6 {
+        var words = irValues {}
+        discard words.add(first)
+        discard words.add(upper)
+        discard words.add(second)
+        discard words.add(other)
+        const name = if kind == 3 { "__udivti3" } else {
+            if kind == 4 { "__divti3" } else { if kind == 5 { "__umodti3" } else { "__modti3" } }
+        }
+        return bitcodeCallLong(&c, &module, name, &words)
+    }
+    if kind == 2 {
+        const product = bitcodeProductOf(&c, first, second)
+        const one = bitcodeCompute(&c.b, .Multiply, true, false, first, other)
+        const two = bitcodeCompute(&c.b, .Multiply, true, false, upper, second)
+        const both = bitcodeCompute(&c.b, .Add, true, false, one, two)
+        const high = bitcodeCompute(&c.b, .Add, true, false, irValue { register = product.index }, both)
+        return bitcodeLongSlot(&c, irValue { register = product.base }, high)
+    }
+    if kind > 9 {
+        const operation = bitcodeOperation(kind)
+        const low = bitcodeCompute(&c.b, operation, true, false, first, second)
+        const high = bitcodeCompute(&c.b, operation, true, false, upper, other)
+        return bitcodeLongSlot(&c, low, high)
+    }
+    // The lower half carries one over where it wraps.
+    const operation irOperation = if kind == 0 { .Add } else { .Subtract }
+    const low = bitcodeCompute(&c.b, operation, true, false, first, second)
+    const carry = c.b.define(irInstruction {
+        operation = .Set
+        condition = 0x82
+        left = if kind == 0 { low.register } else { first.register }
+        right = if kind == 0 { first.register } else { second.register }
+    })
+    const plain = bitcodeCompute(&c.b, operation, true, false, upper, other)
+    const high = bitcodeCompute(&c.b, operation, true, false, plain, carry)
+    bitcodeLongSlot(&c, low, high)
+}
+
+fn bitcodeCompareLong(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const left = bitcodeLongParts(&c, &module, step.a)
+    const right = bitcodeLongParts(&c, &module, step.b)
+    if step.kind < 34 {
+        const lowest = irValue { register = right.base }
+        const low = bitcodeCompute(&c.b, .Xor, true, false, irValue { register = left.base }, lowest)
+        const highest = irValue { register = right.index }
+        const high = bitcodeCompute(&c.b, .Xor, true, false, irValue { register = left.index }, highest)
+        const both = bitcodeCompute(&c.b, .Or, true, false, low, high)
+        return bitcodeView {
+            sight = .Test
+            condition = bitcodeConditionOf(step.kind)
+            wide = true
+            base = both.register
+        }
+    }
+    const condition = bitcodeConditionOf(step.kind)
+    // The upper words decide unless they are the same, and the lower ones have no sign.
+    const plain u64 = if condition < 0x88 { condition } else {
+        if condition == 0x8f { 0x87 } else {
+            if condition == 0x8d { 0x83 } else { if condition == 0x8c { 0x82 } else { 0x86 } }
+        }
+    }
+    const high = bitcodeSetTest(&c, bitcodeView {
+        sight = .Test
+        condition = condition
+        wide = true
+        base = left.index
+        index = right.index
+    })
+    const low = bitcodeSetTest(&c, bitcodeView {
+        sight = .Test
+        condition = plain
+        wide = true
+        base = left.base
+        index = right.base
+    })
+    const same = bitcodeSetTest(&c, bitcodeView {
+        sight = .Test
+        condition = 0x84
+        wide = true
+        base = left.index
+        index = right.index
+    })
+    bitcodeAsWord(c.b.define(irInstruction {
+        operation = .Choose
+        condition = 0x85
+        left = low.register
+        right = high.register
+        index = same.register
+    }), 1)
+}
+
+/// Conversions from and to numbers of 128 bits.
+fn bitcodeCastLong(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    from bitcodeClass,
+    into bitcodeClass
+) bitcodeView {
+    const kind = step.kind
+    if from.bits == 80 || into.bits == 80 {
+        c.fail(&module, "a conversion between a float of 80 bits and a number of 128 bits")
+        return bitcodeView {}
+    }
+    if into.bits <= 64 && kind == 0 {
+        const place = bitcodeSlot(&c, &module, step.a)
+        const low = c.b.define(bitcodeLoadOf(place, 8, false, false, false))
+        if into.bits == 1 {
+            return bitcodeAsWord(bitcodeCompute(&c.b, .And, false, false, low, irValue { literal = 1 }), 1)
+        }
+        return bitcodeAsWord(low, 0)
+    }
+    if kind == 1 || kind == 2 {
+        const signed = kind == 2
+        const seen = bitcodeRegister(&c, &module, step.a, if signed { 2 } else { 1 })
+        var low = seen
+        if from.bits <= 32 {
+            low = c.b.define(irInstruction {
+                operation = .Extend
+                signed = signed
+                width = 4
+                left = seen.register
+            })
+        }
+        if !signed { return bitcodeLongSlot(&c, low, irValue {}) }
+        const high = bitcodeCompute(&c.b, .ShiftRight, true, true, low, irValue { literal = 63 })
+        return bitcodeLongSlot(&c, low, high)
+    }
+    if kind == 11 {
+        const seen = bitcodeSee(&c, &module, step.a)
+        c.spend(step.a)
+        return seen
+    }
+    if kind == 5 || kind == 6 {
+        const parts = bitcodeLongParts(&c, &module, step.a)
+        var words = irValues {}
+        discard words.add(irValue { register = parts.base })
+        discard words.add(irValue { register = parts.index })
+        const name = if kind == 6 { "__floatti" } else { "__floatunti" }
+        const symbol = name + (if into.size == 4 { "sf" } else { "df" })
+        return bitcodeAsReal(bitcodeCallLibrary(&c, &module, symbol, &words, true))
+    }
+    if kind == 3 || kind == 4 {
+        const real = bitcodeRealRegister(&c, &module, step.a)
+        var words = irValues {}
+        discard words.add(irValue { register = real.register })
+        const name = if kind == 4 { "__fix" } else { "__fixuns" }
+        return bitcodeCallLong(&c, &module, name + (if from.size == 4 { "sfti" } else { "dfti" }), &words)
+    }
+    c.fail(&module, "an unknown conversion of a number of 128 bits")
+    bitcodeView {}
+}

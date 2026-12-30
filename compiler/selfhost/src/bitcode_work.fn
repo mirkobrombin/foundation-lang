@@ -1,0 +1,638 @@
+package foundation.compiler
+
+/// The number of a view that is a literal word.
+fn bitcodeNumberIn(seen bitcodeView) Option<u64> {
+    if seen.base != 0 return .None
+    match seen.sight {
+        Word: .Some(seen.offset)
+        _: .None
+    }
+}
+
+fn bitcodeCompute(
+    &b irBuilder,
+    operation irOperation,
+    wide bool,
+    signed bool,
+    left irValue,
+    right irValue
+) irValue {
+    b.define(irInstruction {
+        operation = operation
+        wide = wide
+        signed = signed
+        left = left.register
+        right = right.register
+        literal = right.literal
+    })
+}
+
+/// Write an instruction with two numbers.
+fn bitcodeBinary(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const class = bitcodeClassOf(&module.types, step.type)
+    match class.sight {
+        Real: { return bitcodeBinaryReal(&c, &module, step, class.size) }
+        Word: {}
+        _: {
+            if class.bits == 128 { return bitcodeBinaryLong(&c, &module, step) }
+            if class.bits == 80 { return bitcodeBinaryOld(&c, &module, step) }
+            bitcodeRefuseClass(&c, &module, step.type)
+            return bitcodeView {}
+        }
+    }
+    const bits = class.bits
+    const wide = bits > 32
+    const kind = step.kind
+    if kind > 12 {
+        c.fail(&module, "an unknown operation on two numbers")
+        return bitcodeView {}
+    }
+    const turns = kind == 12 && bits == 1
+    if turns {
+        const seen = bitcodeSee(&c, &module, step.a)
+        const other = bitcodeSee(&c, &module, step.b)
+        if match seen.sight { Test: true _: false } && other.base == 0 && other.offset == 1 &&
+            match other.sight { Word: true _: false } {
+            c.spend(step.a)
+            var turned = seen
+            turned.turned = !seen.turned
+            return turned
+        }
+    }
+    const divides = kind >= 3 && kind <= 6
+    const signed = kind == 4 || kind == 6 || kind == 9
+    var upper u64 = 0
+    if divides || kind == 8 || kind == 9 { upper = if signed { 2 } else { 1 } }
+    // Two clean numbers give a clean one.
+    if kind >= 10 && bits < 32 { upper = 1 }
+    const known u64 = if bits < 32 { upper } else { 0 }
+    var left = bitcodeWord(&c, &module, step.a, upper)
+    // A shift only looks at the lowest bits of its count.
+    var right = bitcodeWord(&c, &module, step.b, if kind >= 7 && kind <= 9 { 0 } else { upper })
+    const swaps = kind == 0 || kind == 2 || kind >= 10
+    if swaps && left.register == 0 && right.register != 0 {
+        const first = left
+        left = right
+        right = first
+    }
+    if left.register == 0 && right.register == 0 {
+        match bitcodeFold(kind, bits, left.literal, right.literal) {
+            Some(number): { return bitcodeLiteral(bitcodeCut(number, bits)) }
+            None: {}
+        }
+    }
+    if divides {
+        const quotient = bitcodeDivide(&c, wide, signed, kind > 4, bits, left, right)
+        // The lowest number divided by minus one is not defined, so the sign stays right.
+        return bitcodeAsWord(quotient, known)
+    }
+    if kind == 1 && left.register == 0 && left.literal == 0 {
+        return bitcodeAsWord(c.b.define(irInstruction {
+            operation = .Negate
+            wide = wide
+            left = right.register
+        }), 0)
+    }
+    if left.register != 0 && right.register == 0 {
+        const number = bitcodeUnsigned(right.literal, bits)
+        const all = bitcodeUnsigned(18446744073709551615, bits)
+        // What leaves the number as it is.
+        if number == 0 && kind != 2 && kind != 10 || number == 1 && kind == 2 || number == all && kind == 10 {
+            return bitcodeAsWord(left, known)
+        }
+        if number == 0 return bitcodeLiteral(0)
+        if kind == 12 && number == all && bits >= 32 {
+            return bitcodeAsWord(c.b.define(irInstruction {
+                operation = .Not
+                wide = wide
+                left = left.register
+            }), 0)
+        }
+        if kind >= 7 && kind <= 9 { right.literal = number & (if wide { 63 } else { 31 }) }
+    }
+    left = irMaterialize(&c.b, left)
+    const operation irOperation = if kind == 0 { .Add } else { bitcodeOperation(kind) }
+    bitcodeAsWord(bitcodeCompute(&c.b, operation, wide, signed, left, right), known)
+}
+
+fn bitcodeOperation(kind u64) irOperation {
+    if kind == 1 { return .Subtract }
+    if kind == 2 { return .Multiply }
+    if kind == 7 { return .ShiftLeft }
+    if kind == 8 || kind == 9 { return .ShiftRight }
+    if kind == 10 { return .And }
+    if kind == 11 { irOperation.Or } else { irOperation.Xor }
+}
+
+/// Compute with two constants, apart from what traps.
+fn bitcodeFold(kind u64, bits u64, left u64, right u64) Option<u64> {
+    if kind == 0 return .Some(irDisplace(left, right))
+    if kind == 1 return .Some(irDisplace(left, irOpposite(right)))
+    if kind == 2 return .Some(bitcodeProduct(left, right))
+    if kind == 10 return .Some(left & right)
+    if kind == 11 return .Some(left | right)
+    if kind == 12 return .Some(left ^ right)
+    if kind < 7 return .None
+    const count = bitcodeUnsigned(right, bits)
+    if count >= bits return .Some(0)
+    if kind == 7 return .Some(bitcodeProduct(left, irBit() << count))
+    const number = bitcodeUnsigned(left, bits)
+    if kind == 8 return .Some(number >> count)
+    if count == 0 return .Some(left)
+    // The bits that come in from above are copies of the sign.
+    const sign = bitcodeSpread(left, bits)
+    const copies u64 = if sign >> 63 != 0 { irOpposite(irBit() << (64 - count)) } else { 0 }
+    .Some((sign >> count) | copies)
+}
+
+fn bitcodeDivide(
+    &c bitcodeCoder,
+    wide bool,
+    signed bool,
+    remainder bool,
+    bits u64,
+    left irValue,
+    right irValue
+) irValue {
+    const first = irMaterialize(&c.b, left)
+    var divisor = right
+    if right.register == 0 {
+        const amount = if signed { right.literal } else { bitcodeUnsigned(right.literal, bits) }
+        divisor.literal = amount
+        if amount == 1 { return if remainder { irValue {} } else { first } }
+        if !signed && amount != 0 && (amount & (amount - 1)) == 0 {
+            if remainder {
+                const mask = irValue { literal = amount - 1 }
+                return bitcodeCompute(&c.b, .And, wide, false, first, mask)
+            }
+            const power = irValue { literal = irPowerOf(amount) }
+            return bitcodeCompute(&c.b, .ShiftRight, wide, false, first, power)
+        }
+        if amount == 0 || signed && !irPositiveDivisor(amount, wide) {
+            divisor = irMaterialize(&c.b, divisor)
+        }
+    }
+    c.b.define(irInstruction {
+        operation = .Divide
+        wide = wide
+        signed = signed
+        remainder = remainder
+        left = first.register
+        right = divisor.register
+        literal = divisor.literal
+    })
+}
+
+fn bitcodeBinaryReal(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    width u64
+) bitcodeView {
+    if match module.typeOf(step.type).kind { Vector: true _: false } {
+        bitcodeRefuseClass(&c, &module, step.type)
+        return bitcodeView {}
+    }
+    const kind = step.kind
+    if kind == 6 {
+        // The remainder of floats is a function of the library of C.
+        var words = irValues {}
+        discard words.add(bitcodeRealRegister(&c, &module, step.a))
+        discard words.add(bitcodeRealRegister(&c, &module, step.b))
+        const name = if width == 4 { "fmodf" } else { "fmod" }
+        return bitcodeAsReal(bitcodeCallLibrary(&c, &module, name, &words, true))
+    }
+    var left = bitcodeReal(&c, &module, step.a)
+    var right = bitcodeReal(&c, &module, step.b)
+    if left.register == 0 && right.register != 0 && (kind == 0 || kind == 2) {
+        const first = left
+        left = right
+        right = first
+    }
+    left = irMaterializeReal(&c.b, left)
+    const operation irOperation = if kind == 0 { .Add } else {
+        if kind == 1 { .Subtract } else { if kind == 2 { .Multiply } else { .Divide } }
+    }
+    if kind > 4 || kind == 3 { c.fail(&module, "an unknown operation on two floats") }
+    bitcodeAsReal(c.b.defineReal(irInstruction {
+        operation = operation
+        real = true
+        width = width
+        left = left.register
+        right = right.register
+        literal = right.literal
+    }))
+}
+
+/// The code of a comparison of integers, and whether it looks at their signs.
+fn bitcodeConditionOf(kind u64) u64 {
+    if kind == 32 return 0x84
+    if kind == 33 return 0x85
+    if kind == 34 return 0x87
+    if kind == 35 return 0x83
+    if kind == 36 return 0x82
+    if kind == 37 return 0x86
+    if kind == 38 return 0x8f
+    if kind == 39 return 0x8d
+    if kind == 40 { 0x8c } else { 0x8e }
+}
+
+fn bitcodeCompare(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const class = bitcodeClassOf(&module.types, step.type)
+    if step.kind < 32 {
+        if class.bits == 80 { return bitcodeCompareOld(&c, &module, step) }
+        if class.bits == 0 || !match class.sight { Real: true _: false } {
+            bitcodeRefuseClass(&c, &module, step.type)
+            return bitcodeView {}
+        }
+        return bitcodeCompareReal(&c, &module, step, class.size)
+    }
+    if !match class.sight { Word: true _: false } {
+        if class.bits == 128 { return bitcodeCompareLong(&c, &module, step) }
+        bitcodeRefuseClass(&c, &module, step.type)
+        return bitcodeView {}
+    }
+    const kind = step.kind
+    if kind < 34 {
+        // Whether a test that became a number differs from zero is the test itself.
+        const seen = bitcodeSee(&c, &module, step.a)
+        const zero = bitcodeNumberIn(bitcodeSee(&c, &module, step.b))
+        const known = match zero { Some(number): number == 0 None: false }
+        if known && match seen.sight { Test: true _: false } {
+            c.spend(step.a)
+            var same = seen
+            if kind == 32 { same.turned = !seen.turned }
+            return same
+        }
+    }
+    const bits = class.bits
+    const wide = bits > 32
+    var condition = bitcodeConditionOf(kind)
+    var upper u64 = if condition >= 0x8c { 2 } else { 1 }
+    if kind < 34 {
+        // Any form of the upper bits shows whether two numbers are equal, if both have it.
+        const seen = bitcodeSee(&c, &module, step.a)
+        if seen.upper == 2 { upper = 2 }
+    }
+    var left = bitcodeWord(&c, &module, step.a, upper)
+    var right = bitcodeWord(&c, &module, step.b, upper)
+    if left.register == 0 && right.register == 0 {
+        match irNumbersMeet(condition, wide, left.literal, right.literal) {
+            Some(met): { return bitcodeLiteral(if met { 1 } else { 0 }) }
+            None: {}
+        }
+        left = irMaterialize(&c.b, left)
+    }
+    if left.register == 0 {
+        condition = irSwapCondition(condition)
+        const first = left
+        left = right
+        right = first
+    }
+    bitcodeView {
+        sight = .Test
+        condition = condition
+        wide = wide
+        base = left.register
+        index = right.register
+        offset = right.literal
+    }
+}
+
+fn bitcodeCompareReal(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    width u64
+) bitcodeView {
+    const kind = step.kind
+    if kind == 0 || kind == 15 {
+        c.spend(step.a)
+        c.spend(step.b)
+        return bitcodeLiteral(if kind == 0 { 0 } else { 1 })
+    }
+    // Only the tests for above are false for floats without an order. The others ask for the
+    // opposite with the sides changed.
+    const swaps = kind == 4 || kind == 5 || kind == 10 || kind == 11
+    var left = bitcodeReal(&c, &module, step.a)
+    var right = bitcodeReal(&c, &module, step.b)
+    if swaps {
+        const first = left
+        left = right
+        right = first
+    }
+    left = irMaterializeReal(&c.b, left)
+    var test = bitcodeView {
+        sight = .Test
+        real = true
+        wide = true
+        width = width
+        base = left.register
+        index = right.register
+        offset = right.literal
+    }
+    if kind == 1 || kind == 14 {
+        test.condition = if kind == 1 { 0x84 } else { 0x85 }
+        return test
+    }
+    if kind == 7 || kind == 8 || kind == 6 || kind == 9 {
+        // A float that differs from itself is no number.
+        var other = test
+        if kind == 7 || kind == 8 {
+            right = irMaterializeReal(&c.b, right)
+            test.condition = 0x85
+            test.index = test.base
+            if right.register == left.register {
+                test.turned = kind == 7
+                return test
+            }
+            other = test
+            other.base = right.register
+            other.index = right.register
+        } else {
+            right = irMaterializeReal(&c.b, right)
+            test.condition = 0x87
+            test.index = right.register
+            other = test
+            other.base = right.register
+            other.index = left.register
+        }
+        const first = bitcodeSetTest(&c, test)
+        const second = bitcodeSetTest(&c, other)
+        const either = bitcodeCompute(&c.b, .Or, false, false, first, second)
+        if kind == 8 || kind == 6 return bitcodeAsWord(either, 1)
+        const neither = bitcodeCompute(&c.b, .Xor, false, false, either, irValue { literal = 1 })
+        return bitcodeAsWord(neither, 1)
+    }
+    // Above: 2, 4, 11 and 13, the last two as the opposite. At least: 3, 5, 10 and 12.
+    const above = kind == 2 || kind == 4 || kind == 11 || kind == 13
+    test.condition = if above { 0x87 } else { 0x83 }
+    test.turned = kind >= 10
+    test
+}
+
+/// Go one way where a value is one, and another where it is zero.
+fn bitcodeDecide(&c bitcodeCoder, &module bitcodeModule, value u64, yes u64, no u64) void {
+    const seen = bitcodeSee(&c, &module, value)
+    if match seen.sight { Test: true _: false } {
+        c.spend(value)
+        const test = irComparison {
+            condition = seen.condition
+            wide = seen.wide
+            left = irValue { register = seen.base }
+            right = irValue { register = seen.index literal = seen.offset }
+            real = seen.real
+            width = seen.width
+        }
+        if seen.turned { irBranch(&c.b, test, no, yes) } else { irBranch(&c.b, test, yes, no) }
+        return
+    }
+    const word = bitcodeWord(&c, &module, value, 1)
+    if word.register == 0 {
+        c.b.jump(if word.literal != 0 { yes } else { no })
+        return
+    }
+    irBranch(&c.b, irComparison {
+        condition = 0x85
+        wide = false
+        left = word
+        right = irValue {}
+    }, yes, no)
+}
+
+fn bitcodeChoose(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const class = bitcodeClassOf(&module.types, step.type)
+    match bitcodeNumberIn(bitcodeSee(&c, &module, step.a)) {
+        Some(sure): {
+            const chosen = if sure != 0 { step.b } else { step.c }
+            const seen = bitcodeSee(&c, &module, chosen)
+            if match seen.sight { Slot: false _: true } return seen
+        }
+        None: {}
+    }
+    match class.sight {
+        Word: {
+            const left = bitcodeRegister(&c, &module, step.b, 1)
+            const right = bitcodeWord(&c, &module, step.c, 1)
+            const truth = bitcodeRegister(&c, &module, step.a, 1)
+            // The choice looks at all of the word.
+            const whole = c.b.define(irInstruction {
+                operation = .Extend
+                width = 4
+                left = truth.register
+            })
+            const chosen = c.b.define(irInstruction {
+                operation = .Choose
+                condition = 0x85
+                left = left.register
+                right = right.register
+                literal = right.literal
+                index = whole.register
+            })
+            return bitcodeAsWord(chosen, 1)
+        }
+        Real: {
+            const left = bitcodeRealRegister(&c, &module, step.b)
+            const right = bitcodeRealRegister(&c, &module, step.c)
+            const result = c.b.register()
+            c.b.unit.markReal(result)
+            const weight = c.b.weight
+            const yes = c.b.reserve(weight / 2, false)
+            const no = c.b.reserve(weight / 2, false)
+            const done = c.b.reserve(weight, false)
+            bitcodeDecide(&c, &module, step.a, yes, no)
+            c.b.begin(yes)
+            c.b.move(result, irValue { register = left.register })
+            c.b.jump(done)
+            c.b.begin(no)
+            c.b.move(result, irValue { register = right.register })
+            c.b.jump(done)
+            c.b.begin(done)
+            return bitcodeView { sight = .Real base = result }
+        }
+        _: {}
+    }
+    const place = bitcodeClaim(&c, class.size)
+    const left = bitcodeSlot(&c, &module, step.b)
+    const right = bitcodeSlot(&c, &module, step.c)
+    const weight = c.b.weight
+    const yes = c.b.reserve(weight / 2, false)
+    const no = c.b.reserve(weight / 2, false)
+    const done = c.b.reserve(weight, false)
+    bitcodeDecide(&c, &module, step.a, yes, no)
+    c.b.begin(yes)
+    irCopyBytes(&c.b, left, place, class.size)
+    c.b.jump(done)
+    c.b.begin(no)
+    irCopyBytes(&c.b, right, place, class.size)
+    c.b.jump(done)
+    c.b.begin(done)
+    bitcodeView { sight = .Slot offset = place.displacement frame = true }
+}
+
+/// Follow typed indices from a pointer. What is constant goes into the distance, and one other
+/// index into the address.
+fn bitcodePlace(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    if match module.typeOf(step.type).kind { Pointer: false _: true } {
+        bitcodeRefuseClass(&c, &module, step.type)
+        return bitcodeView {}
+    }
+    const seen = bitcodeSee(&c, &module, step.a)
+    var symbol u64 = 0
+    var named = false
+    var place = irMemory {}
+    match seen.sight {
+        Place: {
+            c.spend(step.a)
+            place = bitcodePlaceOf(seen)
+        }
+        Symbol: {
+            c.spend(step.a)
+            named = true
+            symbol = seen.symbol
+            place.displacement = seen.offset
+        }
+        _: {
+            const word = bitcodeWord(&c, &module, step.a, 0)
+            place.base = irValue { register = word.register literal = word.literal }
+            if word.register == 0 {
+                place.displacement = word.literal
+                place.base = irValue {}
+            }
+        }
+    }
+    const start = place
+    var distance u64 = 0
+    var strides = newWordTable()
+    var type = c.body.lists.at(step.list)
+    var i u64 = 0
+    while i < step.count {
+        const index = c.body.lists.at(step.list + 1 + i)
+        const around = module.typeOf(type)
+        const record = i != 0 && match around.kind { Record: true _: false }
+        if record {
+            const field = match bitcodeNumberIn(bitcodeSee(&c, &module, index)) {
+                Some(number): number
+                None: 0
+            }
+            distance = irDisplace(distance, module.types.offset(around, field))
+            type = module.types.field(around, field)
+            i += 1
+            continue
+        }
+        if i != 0 { type = around.inner }
+        const stride = module.types.stride(type)
+        i += 1
+        const bits = bitcodeBitsOf(&module, index)
+        match bitcodeNumberIn(bitcodeSee(&c, &module, index)) {
+            Some(number): {
+                c.spend(index)
+                distance = irDisplace(distance, bitcodeProduct(bitcodeSpread(number, bits), stride))
+            }
+            None: {
+                if stride != 0 {
+                    discard strides.add(index)
+                    discard strides.add(stride)
+                }
+            }
+        }
+    }
+    if named && strides.len() == 0 {
+        return bitcodeView { sight = .Symbol symbol = symbol offset = irDisplace(seen.offset, distance) }
+    }
+    if named { place.base = bitcodeNameSymbol(&c, &module, symbol) }
+    place = bitcodeShift(&c, place, start, distance)
+    i = 0
+    while i < strides.len() {
+        const index = strides.at(i)
+        const stride = strides.at(i + 1)
+        i += 2
+        const bits = bitcodeBitsOf(&module, index)
+        var word = bitcodeRegister(&c, &module, index, if bits < 32 { 2 } else { 0 })
+        if bits <= 32 {
+            word = c.b.define(irInstruction {
+                operation = .Extend
+                signed = true
+                width = 4
+                left = word.register
+            })
+        }
+        var scale = stride
+        if stride > 8 || (stride & (stride - 1)) != 0 {
+            word = bitcodeCompute(&c.b, .Multiply, true, false, word, irValue { literal = stride })
+            scale = 1
+        }
+        if place.index.register != 0 {
+            const flat = bitcodeAddress(&c, place)
+            place = irMemory { base = irValue { register = flat.register } }
+        }
+        if place.base.register == 0 && !place.frame {
+            place.base = irMaterialize(&c.b, irValue { literal = place.displacement })
+            place.displacement = 0
+        }
+        place.index = irValue { register = word.register }
+        place.scale = scale
+    }
+    if place.base.register == 0 && !place.frame { return bitcodeLiteral(place.displacement) }
+    bitcodeAsPlace(place)
+}
+
+/// Move a place by a constant distance. An address in the frame stays inside of its storage,
+/// because the passes tell by it what a pointer can reach.
+fn bitcodeShift(&c bitcodeCoder, place irMemory, start irMemory, distance u64) irMemory {
+    if distance == 0 return place
+    const moved = irDisplace(place.displacement, distance)
+    if !place.frame && place.base.register == 0 {
+        var literal = place
+        literal.displacement = moved
+        return literal
+    }
+    const inside = !place.frame || bitcodeSamePiece(&c, start.displacement, moved)
+    if inside && irFitsImmediate(moved, true) {
+        var near = place
+        near.displacement = moved
+        return near
+    }
+    const flat = bitcodeAddress(&c, place)
+    if irFitsImmediate(distance, true) {
+        return irMemory { base = irValue { register = flat.register } displacement = distance }
+    }
+    const sum = bitcodeCompute(&c.b, .Add, true, false, flat, irValue { literal = distance })
+    irMemory { base = irValue { register = sum.register } }
+}
+
+/// Whether two places in the frame belong to the same storage.
+fn bitcodeSamePiece(&c bitcodeCoder, first u64, second u64) bool {
+    const sign = irBit() << 63
+    // Records that the caller copied lie above the frame, one behind the other.
+    if first < sign return second < sign
+    var low u64 = 0
+    var high = c.pieces.len() / 2
+    // The storage lies further down with every piece.
+    while low < high {
+        const middle = (low + high) / 2
+        const start = c.pieces.at(middle * 2)
+        if (start ^ sign) <= (first ^ sign) { high = middle } else { low = middle + 1 }
+    }
+    if low * 2 >= c.pieces.len() return false
+    const start = c.pieces.at(low * 2) ^ sign
+    const end = start + c.pieces.at(low * 2 + 1)
+    (first ^ sign) < end && (second ^ sign) >= start && (second ^ sign) < end
+}
+
+/// Turn the sign of a float.
+fn bitcodeNegate(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const class = bitcodeClassOf(&module.types, step.type)
+    if class.bits == 80 return bitcodeNegateOld(&c, &module, step.a, 0)
+    if class.bits == 0 || !match class.sight { Real: true _: false } {
+        bitcodeRefuseClass(&c, &module, step.type)
+        return bitcodeView {}
+    }
+    const real = bitcodeRealRegister(&c, &module, step.a)
+    bitcodeAsReal(c.b.defineReal(irInstruction {
+        operation = .Negate
+        real = true
+        width = class.size
+        left = real.register
+    }))
+}
