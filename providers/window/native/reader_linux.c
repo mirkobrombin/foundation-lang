@@ -194,8 +194,7 @@ static Uint64 state_of(const reader* self, const reads_node* node) {
 #define BIT(state) ((Uint64)1 << (state))
     const bool on = (node->flags & READS_ON) != 0;
     Uint64 states = BIT(ENABLED) | BIT(SENSITIVE) | BIT(VISIBLE);
-    /* The rows of a list over and under those in sight have no height. */
-    if (node->height > 0 || node->element == 0)
+    if (reads_shows(&self->now, node))
         states |= BIT(SHOWING);
     if ((node->flags & READS_ACTIVE) != 0)
         states |= BIT(FOCUSABLE);

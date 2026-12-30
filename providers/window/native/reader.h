@@ -106,6 +106,9 @@ size_t reads_children(const reads_tree* tree, int32_t element);
 const reads_node* reads_child(const reads_tree* tree, int32_t element, size_t index);
 size_t reads_index(const reads_tree* tree, const reads_node* node);
 const reads_node* reads_at(const reads_tree* tree, float x, float y);
+/* Whether a part of it is in the window. The rows of a list over and under those in sight have no
+   height, and what the wheel has moved away is outside. */
+bool reads_shows(const reads_tree* tree, const reads_node* node);
 bool reads_writes(enum reads reads);
 bool reads_can_press(const reads_node* node);
 /* Whether somebody can choose it as a line of a list or of a table, and whether it has such lines. */

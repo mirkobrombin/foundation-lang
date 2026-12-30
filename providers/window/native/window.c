@@ -6,6 +6,7 @@
 #include "paint.h"
 #include "reader.h"
 #include "shaders.inc"
+#include "system.h"
 
 enum window_event {
     WINDOW_NOTHING = 0,
@@ -46,6 +47,8 @@ typedef struct window {
     SDL_Cursor* cursors[4];
     int32_t cursor;
     reader* reader;
+    /* Whether it is on the screen, and not only a place for pictures. */
+    bool shown;
 } window;
 
 static window* window_from(uint64_t handle) {
@@ -81,6 +84,8 @@ static void window_free(window* self) {
         if (self->cursors[at] != NULL)
             SDL_DestroyCursor(self->cursors[at]);
     paint_close(&self->paint);
+    if (self->shown)
+        system_window(false);
     SDL_free(self->text);
     SDL_free(self);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -213,6 +218,44 @@ static SDL_GPUGraphicsPipeline* window_pipeline(SDL_GPUDevice* device,
     return pipeline;
 }
 
+/* Opens the window with the wanted size, or as large as the screen lets it be with its title. */
+static bool window_show(window* self, const char* title, int width, int height) {
+    SDL_Rect room = {0}, now = {0};
+    int top = 0, left = 0, bottom = 0, right = 0;
+    self->window = SDL_CreateWindow(
+        title, width, height,
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+    if (self->window == NULL)
+        return false;
+    const float zoom = window_zoom(self);
+    int wide = (int)((float)width * zoom), high = (int)((float)height * zoom);
+    const bool known = SDL_GetWindowBordersSize(self->window, &top, &left, &bottom, &right);
+#if defined(__APPLE__)
+    /* SDL does not measure the title of macOS, which has 28 or 32 points. */
+    if (!known)
+        top = 32;
+#else
+    (void)known;
+#endif
+    const bool measured =
+        SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(self->window), &room);
+    if (measured) {
+        room = (SDL_Rect){room.x + left, room.y + top, room.w - left - right, room.h - top - bottom};
+        wide = SDL_min(wide, room.w);
+        high = SDL_min(high, room.h);
+    }
+    const bool other = wide != width || high != height;
+    if (other)
+        SDL_SetWindowSize(self->window, wide, high);
+    SDL_GetWindowPosition(self->window, &now.x, &now.y);
+    /* A window that fits stays where the system puts it. */
+    if (measured && (other || now.x < room.x || now.y < room.y ||
+                     now.x + wide > room.x + room.w || now.y + high > room.y + room.h))
+        SDL_SetWindowPosition(self->window, room.x + (room.w - wide) / 2,
+                              room.y + (room.h - high) / 2);
+    return SDL_ShowWindow(self->window);
+}
+
 static bool window_prepare(window* self, const char* title, int width, int height, bool hidden) {
 #if defined(_WIN32)
     const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_DXBC | SDL_GPU_SHADERFORMAT_SPIRV;
@@ -224,13 +267,9 @@ static bool window_prepare(window* self, const char* title, int width, int heigh
         return false;
     self->format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     if (!hidden) {
-        self->window = SDL_CreateWindow(
-            title, width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-        if (self->window == NULL || !SDL_ClaimWindowForGPUDevice(self->device, self->window))
+        if (!window_show(self, title, width, height) ||
+            !SDL_ClaimWindowForGPUDevice(self->device, self->window))
             return false;
-        const float zoom = window_zoom(self);
-        if (zoom != 1)
-            SDL_SetWindowSize(self->window, (int)((float)width * zoom), (int)((float)height * zoom));
         self->format = SDL_GetGPUSwapchainTextureFormat(self->device, self->window);
     }
     self->pipeline = window_pipeline(self->device, self->format);
@@ -264,17 +303,27 @@ int32_t foundation_window_open(const fdn_string* title, int32_t width, int32_t h
     if (hidden && !SDL_WasInit(SDL_INIT_VIDEO) && SDL_GetHint(SDL_HINT_VIDEO_DRIVER) == NULL)
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
 #endif
-    if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
+    if (!hidden)
+        system_window(true);
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        if (!hidden)
+            system_window(false);
         return -1;
+    }
     window* self = SDL_calloc(1, sizeof *self);
     char* name = SDL_strndup(title->data, title->length);
+    if (self != NULL)
+        self->shown = !hidden;
     bool ready = self != NULL && name != NULL && window_prepare(self, name, width, height, hidden);
     SDL_free(name);
     if (!ready) {
-        if (self != NULL)
+        if (self != NULL) {
             window_free(self);
-        else
+        } else {
+            if (!hidden)
+                system_window(false);
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        }
         return -1;
     }
     if (!hidden)

@@ -1,11 +1,16 @@
 # usage: powershell -File reader_windows.ps1 PROGRAM
 # Uses the window of tests/projects/ui-access as a screen reader of Windows does, through UI Automation.
+# Ends with an error after a minute.
 param([Parameter(Mandatory)][string]$Program)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $Automation = [System.Windows.Automation.AutomationElement]
 $Kind = [System.Windows.Automation.ControlType]
 $Inside = [System.Windows.Automation.TreeScope]::Descendants
+$top = Add-Type -PassThru -Namespace Foundation -Name Top -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool SetWindowPos(System.IntPtr window, System.IntPtr after, int x, int y, int width, int height, uint how);
+'@
 
 function Assert($Condition, [string]$Words) {
     if (-not $Condition) { throw "this is not so: $Words" }
@@ -22,6 +27,7 @@ function Wait([string]$What, [scriptblock]$Done) {
 }
 
 function Find([string]$Name, $Control) {
+    if ([DateTime]::Now -gt $last) { throw "the test did not end within a minute, and it was at: $Name" }
     $wanted = [System.Windows.Automation.PropertyCondition]::new($Automation::NameProperty, $Name)
     if ($Control) {
         $control = [System.Windows.Automation.PropertyCondition]::new($Automation::ControlTypeProperty, $Control)
@@ -38,6 +44,15 @@ function Did([string]$Words) {
     $null = Wait "the program says $Words" { Find "Last: $Words" }
 }
 
+# What an element is, where it is and whose it is, for the words of a failure.
+function Show($Element) {
+    if (-not $Element) { return 'nothing' }
+    $about = $Element.Current
+    "$($about.ControlType.ProgrammaticName) '$($about.Name)' at $($about.BoundingRectangle) of the class " +
+        "'$($about.ClassName)' in the process $($about.ProcessId)"
+}
+
+$last = [DateTime]::Now.AddMinutes(1)
 $running = Start-Process -FilePath $Program -PassThru
 try {
     $window = Wait 'the window is there' {
@@ -123,9 +138,22 @@ try {
     Assert (-not (Find 'Buy')) 'what is under a dialog is out of reach'
     (Pattern (Find 'Yes') InvokePattern).Invoke()
     Did 'said yes'
-    $place = (Find 'Buy').Current.BoundingRectangle
-    $under = $Automation::FromPoint([System.Windows.Point]::new($place.X + 5, $place.Y + 5))
-    Assert ($under.Current.Name -eq 'Buy') "the button is at its place, and not $($under.Current.Name)"
+
+    # The window is on the screen, also where the screen is lower than the program wants.
+    $screen = $Automation::RootElement.Current.BoundingRectangle
+    $around = $window.Current.BoundingRectangle
+    Assert ($screen.Contains($around)) "the window at $around is on the screen at $screen"
+    # The page has moved up to its last button, so the first one is out of sight.
+    $ask = Find 'Ask'
+    Assert ((Find 'Buy').Current.IsOffscreen) "the first button is out of sight: $(Show (Find 'Buy'))"
+    Assert (-not $ask.Current.IsOffscreen) "the last button is in sight: $(Show $ask)"
+    # No window of another program is over it, and its button is where it says.
+    Assert ($top::SetWindowPos($running.MainWindowHandle, [IntPtr]::new(-1), 0, 0, 0, 0, 0x13)) 'the window comes to the top'
+    $place = $ask.Current.BoundingRectangle
+    $point = [System.Windows.Point]::new($place.X + $place.Width / 2, $place.Y + $place.Height / 2)
+    $under = $Automation::FromPoint($point)
+    Assert ($under.Current.Name -eq 'Ask' -and $under.Current.ProcessId -eq $running.Id) (
+        "$(Show $ask) is at $point, and there is $(Show $under); the window is at $around and the screen at $screen")
     Write-Output 'reader ok'
 } finally {
     if (-not $running.HasExited) { $running.Kill() }

@@ -318,9 +318,10 @@ fn main() i32 {
 }
 ```
 
-`Run` returns when somebody closes the window, with the last values of the program. The window has
-the light or the dark look of the system and changes with it. Content that is taller than the
-window moves with the wheel.
+`Run` returns when somebody closes the window, with the last values of the program. Ctrl+C in the
+terminal and a request of the system to end the program close it too. A window that does not fit on
+the screen opens as large as the screen allows. It has the light or the dark look of the system and
+changes with it. Content that is taller than the window moves with the wheel.
 
 `Picture` writes what a program shows to a PNG file. It opens no window and works on a computer
 with no screen, so a test can compare the picture with one that it keeps.

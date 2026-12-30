@@ -186,6 +186,13 @@ const reads_node* reads_at(const reads_tree* tree, float x, float y) {
     return found;
 }
 
+bool reads_shows(const reads_tree* tree, const reads_node* node) {
+    const reads_node* window = reads_find(tree, 0);
+    return node == window ||
+           (window != NULL && node->height > 0 && node->x < window->width && node->x + node->width > 0 &&
+            node->y < window->height && node->y + node->height > 0);
+}
+
 bool reads_writes(enum reads reads) {
     return reads == READS_FIELD || reads == READS_WRITING;
 }

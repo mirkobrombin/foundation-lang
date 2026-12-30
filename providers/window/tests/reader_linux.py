@@ -1,7 +1,8 @@
 """usage: python3 reader_linux.py PROGRAM
 Uses the window of tests/projects/ui-access as a screen reader of Linux does, through AT-SPI. It needs
 a screen and a session bus: run it with dbus-run-session and Xvfb. Exits with 77 when the
-libraries of AT-SPI are missing."""
+libraries of AT-SPI are missing, and with an error after a minute."""
+import signal
 import subprocess
 import sys
 import time
@@ -23,6 +24,7 @@ subprocess.run(
 Atspi.init()
 Atspi.set_timeout(2000, 5000)
 heard = []
+step = "the window"
 
 
 def hear(event):
@@ -76,6 +78,8 @@ def role_of(node):
 
 
 def find(name, role=None):
+    global step
+    step = name
     frame = window()
     frame.clear_cache()
     for node, _ in walk(frame):
@@ -100,7 +104,13 @@ def press(name, role=None):
     assert node.do_action(0), name
 
 
+def late(number, frame):
+    raise AssertionError(f"the test did not end within a minute, and it was at: {step}")
+
+
+signal.signal(signal.SIGALRM, late)
 program = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, text=True)
+signal.alarm(60)
 try:
     frame = wait("the window is on the bus", window)
     wait("its components are there", lambda: find("Buy"))
@@ -206,10 +216,15 @@ try:
     # Buttons with the hold effect wait for somebody who sees them, and a screen reader presses at once.
     press("Delete")
     did("deleted")
-    box = find("Buy").get_extents(Atspi.CoordType.WINDOW)
+    # The page has moved up to its last button, so the first one is out of sight.
+    assert has(find("Ask"), Atspi.StateType.SHOWING) and not has(find("Buy"), Atspi.StateType.SHOWING)
+    box = find("Ask").get_extents(Atspi.CoordType.WINDOW)
     assert box.width > 40 and box.height == 44, (box.width, box.height)
-    assert find("Buy").get_name() and window().get_accessible_at_point(box.x + 5, box.y + 5, Atspi.CoordType.WINDOW).get_name() == "Buy"
+    assert window().get_accessible_at_point(box.x + 5, box.y + 5, Atspi.CoordType.WINDOW).get_name() == "Ask"
     assert program.poll() is None
+    # A window at rest closes when the system asks the program to end.
+    program.terminate()
+    program.wait(10)
     print("reader ok")
 finally:
     program.kill()

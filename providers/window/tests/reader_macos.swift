@@ -1,12 +1,12 @@
 // usage: swift reader_macos.swift PROGRAM
 // Uses the window of tests/projects/ui-access as VoiceOver does, through the accessibility of macOS.
-// Exits with 77 when the system does not let this program use others.
+// Exits with 77 when the system does not let this program use others, and with 1 after a minute.
 import ApplicationServices
 import Foundation
 
 func fail(_ words: String) -> Never {
     print("this is not so: \(words)")
-    running.terminate()
+    kill(running.processIdentifier, SIGKILL)
     exit(1)
 }
 
@@ -28,9 +28,15 @@ func role(_ element: AXUIElement) -> String { value(element, kAXRoleAttribute) a
 
 func walk(_ element: AXUIElement) -> [AXUIElement] { [element] + children(element).flatMap(walk) }
 
+func elements() -> [AXUIElement] {
+    (value(program, kAXWindowsAttribute) as? [AXUIElement] ?? []).flatMap(walk)
+}
+
+func seen() -> [String] { elements().map { "\(role($0)) \(name($0))" } }
+
 func find(_ wanted: String, _ kind: String? = nil) -> AXUIElement? {
-    let windows = value(program, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    return windows.flatMap(walk).first { name($0) == wanted && (kind == nil || role($0) == kind) }
+    step = wanted
+    return elements().first { name($0) == wanted && (kind == nil || role($0) == kind) }
 }
 
 @discardableResult func wait<Found>(_ what: String, _ done: () -> Found?) -> Found {
@@ -39,12 +45,11 @@ func find(_ wanted: String, _ kind: String? = nil) -> AXUIElement? {
         if !running.isRunning { fail("the program runs while the test waits: \(what)") }
         usleep(25_000)
     }
-    let seen = (value(program, kAXWindowsAttribute) as? [AXUIElement] ?? []).flatMap(walk).map { "\(role($0)) \(name($0))" }
-    fail("\(what), in \(seen)")
+    fail("\(what), in \(seen())")
 }
 
 func press(_ wanted: String, _ kind: String? = nil) {
-    guard let element = find(wanted, kind) else { fail("there is \(wanted)") }
+    guard let element = find(wanted, kind) else { fail("there is \(wanted), in \(seen())") }
     let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
     if result != .success { fail("\(wanted) can be pressed: \(result.rawValue)") }
 }
@@ -68,6 +73,10 @@ let running = Process()
 running.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
 try running.run()
 let program = AXUIElementCreateApplication(running.processIdentifier)
+var step = "the window"
+DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
+    fail("the test ends within a minute, and it was at \(step)")
+}
 
 wait("its components are there") { find("Buy") }
 let roles = ["Buy": "AXButton", "Gift": "AXCheckBox", "Fast": "AXCheckBox", "Share": "AXSlider", "Middle": "AXRadioButton",
@@ -104,9 +113,10 @@ press("Files", "AXRadioButton")
 did("page 2")
 guard let letters = find("Letters", "AXList") else { fail("the list is a list") }
 if children(letters).count >= 20 { fail("only the lines in sight are there, and not \(children(letters).count)") }
-press("Letter 2")
+// A line is one text: its name and what stands at its end.
+press("Letter 2, 2 kB")
 did("letter 2")
-if !has(find("Letter 2"), kAXSelectedAttribute) { fail("the line is chosen") }
+if !has(find("Letter 2, 2 kB"), kAXSelectedAttribute) { fail("the line is chosen") }
 guard let flights = find("Flights", "AXTable") else { fail("the table is a table") }
 let size = [kAXRowCountAttribute, kAXColumnCountAttribute].map { value(flights, $0) as? Int ?? -1 }
 if size != [1001, 2] { fail("the table counts all its rows, and says \(size)") }
@@ -133,5 +143,9 @@ wait("the dialog opens") { find("Yes") }
 if find("Buy") != nil { fail("what is under a dialog is out of reach") }
 press("Yes")
 did("said yes")
-print("reader ok")
+
+// A window at rest closes when the system asks the program to end.
 running.terminate()
+for _ in 0..<200 where running.isRunning { usleep(25_000) }
+if running.isRunning { fail("the program ends when the system asks for it") }
+print("reader ok")

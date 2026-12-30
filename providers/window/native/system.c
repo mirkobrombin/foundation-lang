@@ -1,6 +1,75 @@
 /* What a window asks its system and SDL does not answer. */
 #include <SDL3/SDL.h>
 
+#include "system.h"
+
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#include <signal.h>
+
+/* SDL sees a signal at the next event of the window, and on macOS a window at rest waits for that
+   event without an end. So the main queue brings the signal as an event. */
+static const int signals[] = {SIGINT, SIGTERM};
+static dispatch_source_t sources[SDL_arraysize(signals)];
+static int windows;
+
+/* SDL leaves a signal alone that has a function. */
+static void signal_comes(int number) {
+    (void)number;
+}
+
+static void signal_tell(void* nothing) {
+    (void)nothing;
+    SDL_PushEvent(&(SDL_Event){.type = SDL_EVENT_QUIT});
+}
+
+static void signal_watch(size_t at) {
+    struct sigaction action;
+    if (sigaction(signals[at], NULL, &action) != 0 || action.sa_handler != SIG_DFL)
+        return;
+    sources[at] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)signals[at], 0,
+                                         dispatch_get_main_queue());
+    if (sources[at] == NULL)
+        return;
+    action.sa_handler = signal_comes;
+    sigaction(signals[at], &action, NULL);
+    dispatch_source_set_event_handler_f(sources[at], signal_tell);
+    dispatch_resume(sources[at]);
+}
+
+static void signal_leave(size_t at) {
+    struct sigaction action;
+    if (sources[at] == NULL)
+        return;
+    dispatch_source_cancel(sources[at]);
+    dispatch_release(sources[at]);
+    sources[at] = NULL;
+    if (sigaction(signals[at], NULL, &action) == 0 && action.sa_handler == signal_comes) {
+        action.sa_handler = SIG_DFL;
+        sigaction(signals[at], &action, NULL);
+    }
+}
+
+void system_window(bool open) {
+    windows += open ? 1 : -1;
+    if (windows != (open ? 1 : 0))
+        return;
+    for (size_t at = 0; at < SDL_arraysize(signals); at++) {
+        if (open)
+            signal_watch(at);
+        else
+            signal_leave(at);
+    }
+}
+
+#else
+
+void system_window(bool open) {
+    (void)open;
+}
+
+#endif
+
 /* The libraries are looked for when the program runs, so it also starts where they are missing. */
 static SDL_FunctionPointer system_call(SDL_SharedObject* library, const char* name) {
     return library == NULL ? NULL : SDL_LoadFunction(library, name);

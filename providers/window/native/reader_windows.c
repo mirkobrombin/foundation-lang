@@ -398,9 +398,8 @@ static HRESULT STDMETHODCALLTYPE simple_property(IRawElementProviderSimple* This
     if (name == UIA_IsControlElementPropertyId || name == UIA_IsContentElementPropertyId ||
         name == UIA_IsEnabledPropertyId)
         *result = variant_bool(true);
-    /* The rows of a list over and under those in sight have no height. */
     if (name == UIA_IsOffscreenPropertyId)
-        *result = variant_bool(node->height <= 0 && node->element != 0);
+        *result = variant_bool(!reads_shows(&self->own->reader->now, node));
     if (name == UIA_IsKeyboardFocusablePropertyId)
         *result = variant_bool((node->flags & READS_ACTIVE) != 0);
     if (name == UIA_HasKeyboardFocusPropertyId)
