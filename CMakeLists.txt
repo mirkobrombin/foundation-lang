@@ -9163,7 +9163,6 @@ if(BUILD_TESTING)
     if(forge_programs)
         string(APPEND agreement_backends ",forge")
     endif()
-    set(agreement_sources "")
     foreach(program IN ITEMS accept/value-places accept/generic-void
             accept/record-values accept/float-conversions accept/float-rounding
             accept/float-order accept/loop-memory accept/operand-order
@@ -9177,20 +9176,24 @@ if(BUILD_TESTING)
             accept/captured-payload accept/captured-names accept/select-without-delay accept/range selfhost/once-closure selfhost/temporary-places
             selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable
-            selfhost/vector-types selfhost/vector-declared selfhost/vector-function)
-        list(APPEND agreement_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
+            selfhost/vector-types selfhost/vector-declared selfhost/vector-function
+            projects/vectors)
+        get_filename_component(program_name "${program}" NAME)
+        if(program MATCHES "^(accept|selfhost)/")
+            set(program_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
+        else()
+            set(program_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/${program}")
+        endif()
+        add_test(
+            NAME compiler.run.backends-agree.${program_name}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCES=${program_source}
+                -DBACKENDS=${agreement_backends}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/${program_name}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+        )
     endforeach()
-    list(APPEND agreement_sources "${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/vectors")
-    string(REPLACE ";" "," agreement_sources "${agreement_sources}")
-    add_test(
-        NAME compiler.run.backends-agree
-        COMMAND ${CMAKE_COMMAND}
-            -DCOMPILER=$<TARGET_FILE:foundationc>
-            -DSOURCES=${agreement_sources}
-            -DBACKENDS=${agreement_backends}
-            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
-    )
     file(GLOB form_programs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/forms/*.fn")
     set(form_names reject panic)
     foreach(form_program IN LISTS form_programs)
