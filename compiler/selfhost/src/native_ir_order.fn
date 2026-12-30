@@ -194,18 +194,24 @@ fn irPicksBefore(&unit irUnit, test irInstruction, id u64) bool {
 fn irJoinPick(&unit irUnit, test irInstruction, id u64) void {
     const block = irReadBlock(&unit, id)
     const takes = irReadInstruction(&unit, block.start)
-    var condition = if id == test.taken { test.condition } else { test.condition ^ 1 }
+    const condition = if id == test.taken { test.condition } else { test.condition ^ 1 }
+    discard unit.instructions.add(irPickOf(test, condition, takes.target, takes.left))
+}
+
+/// The least or the most of a number so far and of another one, which takes its place where a
+/// comparison of the two holds.
+fn irPickOf(test irInstruction, holds u64, target u64, taken u64) irInstruction {
     // How the new number compares with the one so far.
-    if takes.left == test.right { condition = irTurnedOrder(condition) }
+    const condition = if taken == test.right { irTurnedOrder(holds) } else { holds }
     const more = condition == 0x87 || condition == 0x83 || condition == 0x8f || condition == 0x8d
-    discard unit.instructions.add(irInstruction {
+    irInstruction {
         operation = if more { .Most } else { .Least }
         wide = test.wide
         condition = condition
-        target = takes.target
-        left = takes.target
-        right = takes.left
-    })
+        target = target
+        left = target
+        right = taken
+    }
 }
 
 fn irIsPick(item irInstruction) bool {

@@ -977,7 +977,8 @@ fn irPackLoop(&unit irUnit, &ways wordTable, &reach irReach, loop u64) bool {
     const head = unit.heads.at(loop - 1)
     var inside = newWordTable()
     if !irListRound(&unit, &ways, loop, &inside) return false
-    const body = irJoinRound(&unit, &ways, loop, &inside)
+    const joined = irJoinRound(&unit, &ways, loop, &inside)
+    const body = irOpenChoices(&unit, &inside, joined)
     const edges = irLoopAt(&unit, loop)
     if body.loop != loop || body.cold || body.end - body.start < 3 ||
         body.end - body.start > 40 || !irStoresLane(&unit, body) && !irGathersLane(&unit, body) &&

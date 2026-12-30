@@ -336,3 +336,180 @@ fn irWriteChosen(&unit irUnit, &packing irPacking, item irInstruction) irInstruc
     const second = irAddLane(&unit, &packing, 0xdf, note.mask, fails)
     irLanes(&unit, &packing, 0xeb, first, second)
 }
+
+/// A sum that one way leaves alone, or the more or the less of two numbers. The two ways of a short
+/// branch are computed one after the other and end in a choice, which a total of the round cannot
+/// be: it has to be an instruction that joins the total with a number.
+
+/// The last write of a round to a register before a place, as that place plus one, or zero.
+fn irWrittenAt(&unit irUnit, body irBlock, before u64, register u64) u64 {
+    var at = before
+    while register != 0 && at > body.start {
+        at -= 1
+        if unit.instructions.target(at) == register return at + 1
+    }
+    0
+}
+
+/// Whether nothing between two places of a round writes to a register.
+fn irKeepsWord(&unit irUnit, from u64, to u64, register u64) bool {
+    var at = from + 1
+    while at < to {
+        if register != 0 && unit.instructions.target(at) == register return false
+        at += 1
+    }
+    true
+}
+
+/// Whether only one place reads a register, which the round writes before it.
+fn irReadHere(&unit irUnit, &inside wordTable, body irBlock, place u64, register u64) bool {
+    var operands = newWordTable()
+    var at = body.start
+    while at < body.end {
+        irOperandsAt(&unit, at, &operands)
+        if at != place && irHasWord(&operands, register) return false
+        at += 1
+    }
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if irHasWord(&inside, id) continue
+        const block = irReadBlock(&unit, id)
+        at = block.start
+        while at < block.end {
+            irOperandsAt(&unit, at, &operands)
+            if irHasWord(&operands, register) return false
+            at += 1
+        }
+    }
+    true
+}
+
+/// The instructions that stand for a choice, and the place plus one of the sum that they replace.
+struct irChosenSum {
+    output irInstructions = irInstructions {}
+    gone u64 = 0
+}
+
+/// An instruction that leaves one where the total changes and zero where it stays.
+fn irAnswerFor(&unit irUnit, body irBlock, place u64, item irInstruction, holds bool) irInstruction {
+    const answer = irNewRegister(&unit)
+    const asked = irWrittenAt(&unit, body, place, item.index)
+    if asked != 0 {
+        var test = irReadInstruction(&unit, asked - 1)
+        const sets = match test.operation { Set: !test.memory && !test.real _: false }
+        if sets && irKeepsWord(&unit, asked - 1, place, test.left) &&
+            irKeepsWord(&unit, asked - 1, place, test.right) {
+            test.target = answer
+            if !holds { test.condition = test.condition ^ 1 }
+            return test
+        }
+    }
+    irInstruction {
+        operation = .Set
+        target = answer
+        left = item.index
+        condition = if holds { 0x85 } else { 0x84 }
+    }
+}
+
+/// Write a choice that keeps a total or changes it without the choice.
+fn irOpenChoice(&unit irUnit, &inside wordTable, body irBlock, place u64) irChosenSum {
+    var opened = irChosenSum {}
+    const item = irReadInstruction(&unit, place)
+    const total = item.target
+    if item.condition != 0x84 && item.condition != 0x85 || unit.isReal(total) ||
+        (item.left == total) == (item.right == total) return opened
+    const other = if item.right == total { item.left } else { item.right }
+    if other == 0 return opened
+    // Whether the total changes where the condition is not zero.
+    const holds = (item.condition == 0x85) == (item.right == total)
+    const asked = irWrittenAt(&unit, body, place, item.index)
+    if asked != 0 {
+        const test = irReadInstruction(&unit, asked - 1)
+        const orders = match test.operation {
+            Set: !test.memory && !test.real && irTestsOrder(test.condition)
+            _: false
+        }
+        const both = test.left == total && test.right == other ||
+            test.left == other && test.right == total
+        if orders && both && irKeepsWord(&unit, asked - 1, place, total) &&
+            irKeepsWord(&unit, asked - 1, place, other) {
+            const condition = if holds { test.condition } else { test.condition ^ 1 }
+            discard opened.output.add(irPickOf(test, condition, total, other))
+            return opened
+        }
+    }
+    const made = irWrittenAt(&unit, body, place, other)
+    if made == 0 return opened
+    var sum = irReadInstruction(&unit, made - 1)
+    const joins = match sum.operation {
+        Add: true
+        Or: true
+        Xor: true
+        _: false
+    }
+    if !joins || sum.real || sum.memory || sum.frame || sum.trap != 0 ||
+        (sum.left == total) == (sum.right == total) return opened
+    const part = if sum.left == total { sum.right } else { sum.left }
+    if !irKeepsWord(&unit, made - 1, place, total) || !irKeepsWord(&unit, made - 1, place, part) ||
+        !irReadHere(&unit, &inside, body, place, other) return opened
+    const adds = match sum.operation { Add: true _: false }
+    const counts = adds && part == 0 && sum.literal == 1
+    // A literal has its place behind the answer that is zero.
+    const straight = part != 0 || counts
+    const answer = irAnswerFor(&unit, body, place, item, holds == straight)
+    discard opened.output.add(answer)
+    var number = answer.target
+    if !counts {
+        number = irNewRegister(&unit)
+        discard opened.output.add(irInstruction {
+            operation = .Choose
+            condition = 0x85
+            target = number
+            left = part
+            index = answer.target
+            literal = if part == 0 { sum.literal } else { 0 }
+        })
+    }
+    sum.target = total
+    sum.left = total
+    sum.right = number
+    sum.literal = 0
+    discard opened.output.add(sum)
+    opened.gone = made
+    opened
+}
+
+/// Write the choices of a round that keep a total or change it as totals, for the study of it only.
+fn irOpenChoices(&unit irUnit, &inside wordTable, given irBlock) irBlock {
+    var body = given
+    var place = body.start
+    while place < body.end {
+        const at = place
+        place += 1
+        if !match unit.instructions.operation(at) { Choose: true _: false } continue
+        var opened = irOpenChoice(&unit, &inside, body, at)
+        if opened.output.len() == 0 continue
+        const start = unit.instructions.len()
+        var from = body.start
+        while from < body.end {
+            if from + 1 != opened.gone && from != at {
+                const same = irReadInstruction(&unit, from)
+                discard unit.instructions.add(same)
+            }
+            var i u64 = 0
+            while from == at && i < opened.output.len() {
+                const next = opened.output.at(i)
+                discard unit.instructions.add(next)
+                i += 1
+            }
+            from += 1
+        }
+        body.start = start
+        body.end = unit.instructions.len()
+        place = start
+    }
+    body
+}
