@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Total solar eclipse of 2 August 2027</title>
+<style>
+  :root { color-scheme: dark }
+  * { box-sizing: border-box }
+  body { margin: 0; background: #0b0b0f; color: #c9c9d2; font: 15px/1.5 system-ui, sans-serif }
+  #view { display: grid; grid-template: "panel" auto "stage" minmax(320px, 1fr) "tools" auto / 100%; min-height: 100dvh }
+  header { grid-area: panel; padding: 14px 16px 10px }
+  #stage { grid-area: stage; position: relative; overflow: hidden; border-block: 1px solid #24242c }
+  #trouble { position: absolute; inset: 40% 16px auto; margin: 0; text-align: center } #trouble:empty { display: none }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab }
+  footer { grid-area: tools; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 16px }
+  h1 { margin: 0 0 4px; font-size: 19px; line-height: 1.3; color: #f2f2f5 }
+  h2 { margin: 36px 0 8px; font-size: 18px; color: #f2f2f5 }
+  p { margin: 0 0 10px }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; margin: 0; font-variant-numeric: tabular-nums }
+  dt { color: #9a9aa6 } dd { margin: 0; color: #f2f2f5 }
+  select { font: inherit; color: #f2f2f5; background: #22222a; border: 1px solid #3a3a45; border-radius: 6px; padding: 4px 8px; max-width: 100% }
+  button { font: inherit; color: #f2f2f5; background: #22222a; border: 1px solid #3a3a45; border-radius: 6px; padding: 6px 12px; cursor: pointer }
+  button:hover { background: #2e2e38 } button:disabled { opacity: .45; cursor: default } :focus-visible { outline: 2px solid #f47a20; outline-offset: 2px }
+  input { flex: 1 1 200px; min-width: 0; accent-color: #f47a20; height: 28px }
+  main { max-width: 1080px; margin: 0 auto; padding: 0 16px 60px }
+  #charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 20px } #charts svg { display: block; max-width: 100% }
+  .wide { overflow-x: auto } table { border-collapse: collapse; font-variant-numeric: tabular-nums } th, td { text-align: left; padding: 5px 18px 5px 0; border-bottom: 1px solid #2c2c35; white-space: nowrap } th { color: #9a9aa6; font-weight: 400 }
+  .wide { margin-bottom: 12px } code, output { font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere }
+  @media (max-width: 480px) { body { font-size: 14px } th, td { white-space: normal; vertical-align: top; padding-right: 10px } header { padding-top: 10px } button { padding: 5px 9px } }
+  @media (min-width: 900px), (orientation: landscape) {
+    #view { grid-template: "panel stage" minmax(0, 1fr) "tools tools" auto / clamp(330px, 32vw, 400px) 1fr; height: 100dvh; min-height: 330px }
+    header { overflow-y: auto } #stage { border-block: 0; border-bottom: 1px solid #24242c; border-left: 1px solid #24242c }
+  }
+  @media (orientation: landscape) and (max-height: 480px) { body { font-size: 13px } header { padding-top: 8px } h1 { font-size: 16px } footer { padding-block: 6px } }
+</style>
+<section id="view">
+  <header>
+    <h1>Total solar eclipse of 2 August 2027</h1>
+    <p>Click the globe or choose a town. Times are in UTC, for sea level.</p>
+    <dl>
+      <dt><label for="town">Place</label></dt><dd><select id="town"></select></dd>
+      <dt>Partial from</dt><dd id="first">&nbsp;</dd>
+      <dt>Total from</dt><dd id="second">&nbsp;</dd>
+      <dt>Total until</dt><dd id="third">&nbsp;</dd>
+      <dt>Partial until</dt><dd id="last">&nbsp;</dd>
+      <dt>Totality</dt><dd id="totality">&nbsp;</dd>
+      <dt>Largest part covered</dt><dd id="part">&nbsp;</dd>
+      <dt>Height of the Sun</dt><dd id="height">&nbsp;</dd>
+      <dt>Time shown</dt><dd id="time">&nbsp;</dd>
+    </dl>
+  </header>
+  <div id="stage"><canvas id="picture" tabindex="0" aria-label="The Earth with the shadow of the Moon. Arrow keys turn, plus and minus zoom, Enter chooses the place in the middle, 0 resets the view."></canvas><p id="trouble" role="alert"></p></div>
+  <footer>
+    <button id="play">Play</button><button id="closer" aria-label="Closer">+</button><button id="further" aria-label="Further">&minus;</button><button id="reset">Reset view</button>
+    <input id="slide" type="range" min="27000" max="46200" step="10" aria-label="Time">
+  </footer>
+</section>
+<main>
+  <h2>Charts</h2>
+  <div id="charts"></div>
+  <h2>Calculation</h2>
+  <p>Fingerprint of the saved result: <code id="fingerprint"></code></p>
+  <p><button id="calculate" disabled>Calculate</button> <output id="calculated" for="calculate"></output></p>
+  <h2>Files</h2>
+  <p><button id="record" disabled>Save the record</button> <button id="table" disabled>Save the band (CSV)</button></p>
+  <h2>Data and accuracy</h2>
+  <p>Starting positions, speeds and masses: NASA/JPL Horizons, 1 January 2021 (DE441).</p>
+  <p>Forces: gravity of the Sun, the planets, the Moon, Pluto and 16 asteroids, general relativity, the shapes of the Earth, the Sun and the Moon, tides.</p>
+  <p>Radii: Sun 959.63 seconds of arc, Moon 1,736.645 km for totality and 1,737.966 km for the partial eclipse.</p>
+  <p>Turning of the Earth: delta T of 69.26 s, predicted by the USNO, with an uncertainty of 0.41 s.</p>
+  <p>Coasts: Natural Earth 1:50m. Points in the chart: Eclipse Predictions by Fred Espenak, NASA's GSFC.</p>
+  <div class="wide"><table>
+    <tr><th>Greatest eclipse</th><th>Calculated</th><th>NASA</th></tr>
+    <tr><td>8 April 2024, terrestrial time</td><td>18:18:29.3</td><td>18:18:29.0</td></tr>
+    <tr><td>8 April 2024, totality</td><td>268.0 s</td><td>268.1 s</td></tr>
+    <tr><td>2 August 2027, terrestrial time</td><td>10:07:50.0</td><td>10:07:49.4</td></tr>
+    <tr><td>2 August 2027, totality</td><td>382.5 s</td><td>382.6 s</td></tr>
+    <tr><td>2 August 2027, width of the band</td><td>257.6 km</td><td>257.7 km</td></tr>
+  </table></div>
+  <h2>Limits</h2>
+  <p>Mountains and valleys at the edge of the Moon shift the times by 1 to 3 seconds and the edges of the band by 1 to 3 km (NASA).</p>
+  <p>Air bends the light near the horizon. The calculation leaves it out.</p>
+  <h2>Eye protection</h2>
+  <p>Looking at the partial phases needs eclipse glasses of the standard ISO 12312-2.</p>
+</main>
+<script type="module">
+import shaders from './shaders.js'
+import { browser } from './strata.js'
+import { start, words, open, keep, compare } from './program.js'
+
+/* The program counts in TDB from 1 January 2021. This is 2 August 2027, 0 hours UTC. */
+const MIDNIGHT = 207705669.184
+const TOWNS = { Luxor: [25.6872, 32.6396], Benghazi: [32.1167, 20.0667], Cadiz: [36.5271, -6.2886], Malaga: [36.7213, -4.4214], Mecca: [21.4225, 39.8262], Oran: [35.6971, -0.6308], Sfax: [34.7406, 10.7603], Tangier: [35.7595, -5.834], Cairo: [30.0444, 31.2357], London: [51.5072, -0.1276], Madrid: [40.4168, -3.7038], Rome: [41.9028, 12.4964], Sanaa: [15.3694, 44.191] }
+const $ = id => document.getElementById(id), picture = $('picture'), host = {}, calm = matchMedia('(prefers-reduced-motion: reduce)')
+let room, last = 0, time = 0, playing = false, turn = 0, lift = 0, closer = 1, dirty = true
+const number = (value, digits) => value.toLocaleString('en', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+const clock = seconds => new Date(Math.round((seconds - MIDNIGHT) * 10) * 100).toISOString().slice(11, 21)
+const degrees = (value, plus, minus) => `${number(Math.abs(value), 2)}° ${value < 0 ? minus : plus}`
+$('town').innerHTML = Object.keys(TOWNS).map(name => `<option>${name}</option>`).join('') + '<option hidden></option>'
+
+function frame(now) {
+  requestAnimationFrame(frame)
+  const seconds = Math.min(0.1, (now - last) / 1000); last = now
+  if (playing) {
+    /* 10 minutes of the eclipse each second. */
+    time += seconds * 600
+    if (time > MIDNIGHT + 46200) time = MIDNIGHT + 27000
+    room.time(time); dirty = true
+  }
+  if (!dirty && !turn && !lift && closer === 1 && !room.tell(16)) return
+  dirty = false
+  room.look(lift, turn, closer); turn = lift = 0; closer = 1
+  const scale = devicePixelRatio, wide = Math.round(picture.clientWidth * scale), high = Math.round(picture.clientHeight * scale)
+  if (picture.width !== wide || picture.height !== high) { picture.width = wide; picture.height = high }
+  /* With reduced motion the globe is at its goal at once. */
+  room.frame(calm.matches ? 100 : seconds, wide, high, scale)
+  numbers()
+}
+
+function numbers() {
+  const touch = room.tell(3) > 0, whole = room.tell(4) > 0
+  $('first').textContent = touch ? clock(room.tell(3)) : 'no eclipse'
+  $('second').textContent = whole ? clock(room.tell(4)) : '\u00a0'
+  $('third').textContent = whole ? clock(room.tell(6)) : '\u00a0'
+  $('last').textContent = touch ? clock(room.tell(7)) : '\u00a0'
+  $('totality').textContent = whole ? `${number(room.tell(6) - room.tell(4), 1)} s` : 'partial eclipse'
+  $('part').textContent = touch ? `${number(Math.min(1, room.tell(9)) * 100, 1)}% of the diameter` : '\u00a0'
+  $('height').textContent = touch ? `${number(room.tell(8), 0)}° at ${clock(room.tell(5)).slice(0, 8)}` : '\u00a0'
+  $('time').textContent = `${clock(time).slice(0, 8)}, ${number(Math.max(0, Math.min(1, room.tell(10))) * 100, 0)}% covered`
+  $('slide').value = time - MIDNIGHT
+  $('play').textContent = playing ? 'Pause' : 'Play'
+}
+
+const act = (id, what) => { $(id).onclick = () => { what(); dirty = true } }
+act('play', () => { playing = !playing })
+act('closer', () => { closer *= 1.4 })
+act('further', () => { closer /= 1.4 })
+act('reset', () => room?.reset())
+$('town').onchange = () => { const at = TOWNS[$('town').value]; if (at && room) { room.place(...at); dirty = true; charts() } }
+$('slide').oninput = event => { if (!room) return; playing = false; time = MIDNIGHT + Number(event.target.value); room.time(time); dirty = true }
+function charts() {
+  if (!room) return
+  const all = $('charts').clientWidth, wide = Math.min(640, all >= 860 ? (all - 20) / 2 : all)
+  $('charts').innerHTML = [2, 3].map(which => `<div>${words(room, which, wide)}</div>`).join('')
+}
+let resized
+addEventListener('resize', () => { clearTimeout(resized); resized = setTimeout(charts, 200) })
+
+const hands = new Map()
+let still = false
+picture.addEventListener('pointerdown', event => { picture.setPointerCapture(event.pointerId); hands.set(event.pointerId, [event.clientX, event.clientY]); still = hands.size === 1 && [event.clientX, event.clientY] })
+picture.addEventListener('pointercancel', event => hands.delete(event.pointerId))
+picture.addEventListener('pointerup', event => {
+  hands.delete(event.pointerId)
+  if (!still || !room) return
+  const box = picture.getBoundingClientRect()
+  pick(event.clientX - box.x, event.clientY - box.y)
+})
+function pick(x, y) {
+  if (room.pick(x, y)) {
+    const option = $('town').lastElementChild
+    option.textContent = `${degrees(room.tell(1), 'N', 'S')}, ${degrees(room.tell(2), 'E', 'W')}`; option.selected = true; dirty = true; charts()
+  }
+}
+picture.addEventListener('pointermove', event => {
+  const was = hands.get(event.pointerId); if (!was) return
+  const now = [event.clientX, event.clientY], degree = 66 / Math.min(picture.clientWidth, picture.clientHeight) / (room ? room.tell(15) : 1)
+  if (still && Math.hypot(now[0] - still[0], now[1] - still[1]) < 5) return
+  still = false
+  if (hands.size === 1) { turn -= (now[0] - was[0]) * degree; lift += (now[1] - was[1]) * degree } else {
+    const other = [...hands].find(([id]) => id !== event.pointerId)[1], gap = p => Math.hypot(p[0] - other[0], p[1] - other[1])
+    closer *= gap(now) / Math.max(1, gap(was))
+  }
+  hands.set(event.pointerId, now)
+})
+picture.addEventListener('wheel', event => { event.preventDefault(); closer *= Math.exp(-event.deltaY * 0.0015) }, { passive: false })
+picture.addEventListener('keydown', event => {
+  if (!room) return
+  const way = { ArrowLeft: [-4, 0], ArrowRight: [4, 0], ArrowUp: [0, 4], ArrowDown: [0, -4] }[event.key]
+  if (way) { event.preventDefault(); turn += way[0] / room.tell(15); lift += way[1] / room.tell(15) }
+  if (event.key === '+' || event.key === '=') closer *= 1.2
+  if (event.key === '-') closer /= 1.2
+  if (event.key === 'Enter' && room) pick(picture.clientWidth / 2, picture.clientHeight / 2)
+  if (event.key === '0' && room) { room.reset(); dirty = true }
+})
+
+try {
+  const get = name => fetch(name).then(answer => { if (!answer.ok) throw new Error(`${name} is missing`); return answer })
+  const coast = get('coast.png').then(a => a.blob()).then(a => createImageBitmap(a, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }))
+  const [code, saved, record] = await Promise.all([get('game.wasm').then(a => a.arrayBuffer()), ...['saved.txt', 'record.txt'].map(name => get(name).then(a => a.text()))])
+  room = await start(code, host)
+  room.start()
+  if (!open(room, saved)) throw new Error('saved.txt belongs to another version')
+  time = room.tell(11)
+  numbers(); charts(); compare(record, saved)
+  $('record').onclick = () => keep('eclipse-2027.record.txt', record)
+  $('table').onclick = () => keep('eclipse-2027.csv', words(room, 1))
+  $('record').disabled = $('table').disabled = false
+  window.eclipse = room
+  /* The numbers and the charts are on the page before the graphics card gets its work. */
+  const gl = picture.getContext('webgl2', { antialias: false, alpha: false, depth: false })
+  if (!gl) throw new Error('The picture needs WebGL 2')
+  Object.assign(host, browser(gl, shaders, () => room.memory, [], ['400 FONT system-ui, sans-serif'], await coast))
+  new ResizeObserver(() => { dirty = true }).observe($('stage'))
+  calm.onchange = () => { dirty = true }
+  requestAnimationFrame(frame)
+} catch (error) { $('trouble').textContent = error.message }
+</script>
+</html>
