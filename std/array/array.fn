@@ -120,7 +120,12 @@ struct Array<T> {
             self.count = length
             return
         }
-        while self.count > length { discard self.Pop() }
+        while self.count > length {
+            const slot = self.count - 1
+            self.count = slot
+            // SAFETY: initialization: the value was alive and the count no longer covers it.
+            unsafe { discard moveFrom(self.items + slot) }
+        }
     }
 
     fn Clear(&self) void {
