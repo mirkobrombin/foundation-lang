@@ -1,0 +1,68 @@
+import std.array
+
+/// A remainder by a literal that is only compared with zero, against the same one by a number that
+/// the compiler does not know.
+fn plain(value u64, divisor u64) bool { value % divisor == 0 }
+
+fn short(value u32, divisor u32) bool { value % divisor == 0 }
+
+fn wide(value u64) u64 {
+    var wrong u64 = 0
+    if (value % 3 == 0) != plain(value, 3) { wrong += 1 }
+    if (value % 5 == 0) != plain(value, 5) { wrong += 1 }
+    if (value % 6 == 0) != plain(value, 6) { wrong += 1 }
+    if (value % 7 == 0) != plain(value, 7) { wrong += 1 }
+    if (value % 10 == 0) != plain(value, 10) { wrong += 1 }
+    if (value % 12 == 0) != plain(value, 12) { wrong += 1 }
+    if (value % 96 == 0) != plain(value, 96) { wrong += 1 }
+    if (value % 1000 == 0) != plain(value, 1000) { wrong += 1 }
+    if (value % 641 == 0) != plain(value, 641) { wrong += 1 }
+    if (value % 4294967295 == 0) != plain(value, 4294967295) { wrong += 1 }
+    if (value % 4294967297 == 0) != plain(value, 4294967297) { wrong += 1 }
+    if (value % 9223372036854775809 == 0) != plain(value, 9223372036854775809) { wrong += 1 }
+    if (value % 18446744073709551615 == 0) != plain(value, 18446744073709551615) { wrong += 1 }
+    if (value % 12297829382473034412 == 0) != plain(value, 12297829382473034412) { wrong += 1 }
+    if value % 24 != 0 { wrong += 1 }
+    if !plain(value, 24) { wrong -= 1 }
+    wrong
+}
+
+fn narrow(value u32) u64 {
+    var wrong u64 = 0
+    if (value % 3 == 0) != short(value, 3) { wrong += 1 }
+    if (value % 5 == 0) != short(value, 5) { wrong += 1 }
+    if (value % 6 == 0) != short(value, 6) { wrong += 1 }
+    if (value % 7 == 0) != short(value, 7) { wrong += 1 }
+    if (value % 10 == 0) != short(value, 10) { wrong += 1 }
+    if (value % 48 == 0) != short(value, 48) { wrong += 1 }
+    if (value % 1000 == 0) != short(value, 1000) { wrong += 1 }
+    if (value % 65537 == 0) != short(value, 65537) { wrong += 1 }
+    if (value % 2147483649 == 0) != short(value, 2147483649) { wrong += 1 }
+    if (value % 4294967294 == 0) != short(value, 4294967294) { wrong += 1 }
+    if (value % 4294967295 == 0) != short(value, 4294967295) { wrong += 1 }
+    wrong
+}
+
+fn main() i32 {
+    var numbers = array.New<u64>()
+    var i u64 = 0
+    while i < 200 {
+        numbers.Push(i)
+        numbers.Push(18446744073709551615 - i)
+        numbers.Push(4294967296 + i)
+        numbers.Push(9223372036854775808 + i)
+        numbers.Push(i * 12297829382473034)
+        i += 1
+    }
+    var wrong u64 = 0
+    var threes u64 = 0
+    for number in numbers {
+        wrong += wide(number)
+        const low = u32.From(number % 4294967296) else { panic("the number is short") }
+        wrong += narrow(low)
+        if number % 3 == 0 { threes += 1 }
+    }
+    print(wrong)
+    print(threes)
+    0
+}

@@ -1,0 +1,129 @@
+package foundation.compiler
+
+/// The number that gives one with an odd number, without the bits that a word has no room for.
+fn irOddInverse(odd u64) u64 {
+    // Three bits are right at first, and every step doubles them.
+    var inverse = odd
+    var i u64 = 0
+    while i < 5 {
+        const rest = irOpposite(irMultiple(odd, inverse, true))
+        inverse = irMultiple(inverse, irWrap(rest, 2), true)
+        i += 1
+    }
+    inverse
+}
+
+/// Whether an instruction asks if a word is zero and does nothing else with it.
+fn irAsksZero(item irInstruction) bool {
+    if item.real || item.memory || item.index != 0 || item.left == 0 || item.right != 0 ||
+        item.literal != 0 || item.condition != 0x84 && item.condition != 0x85 return false
+    match item.operation { Branch: true Set: true _: false }
+}
+
+/// The place, plus one, of the remainder that a test at the end of a row of instructions reads.
+fn irRemainderBefore(&unit irUnit, start u64, test irInstruction, place u64) u64 {
+    var at = place
+    while at > start {
+        at -= 1
+        if unit.instructions.target(at) != test.left continue
+        const item = irReadInstruction(&unit, at)
+        const fits = match item.operation { Divide: item.remainder _: false } && !item.signed &&
+            !item.real && !item.memory && item.trap == 0 && item.wide == test.wide &&
+            irDividesByLiteral(item) && item.index == 0
+        return if fits { at + 1 } else { 0 }
+    }
+    0
+}
+
+/// A remainder that is only compared with zero needs no quotient. The product with the inverse of an
+/// odd divisor puts its multiples in order below all other numbers. An even one moves the bits
+/// that have to be zero to the top, where they make the number too large.
+fn irAskDivides(&unit irUnit) bool {
+    var readers = newWordTable()
+    // Triples of the place of a remainder, the one of its test and the next triple.
+    var pairs = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const divides = match unit.instructions.operation(at) { Divide: true _: false }
+            at += 1
+            if !divides continue
+            var next = at
+            while next < block.end {
+                const test = irReadInstruction(&unit, next)
+                next += 1
+                if test.left != unit.instructions.target(at - 1) || !irAsksZero(test) continue
+                if readers.len() == 0 { readers = irCountReaders(&unit) }
+                if readers.at(test.left) == 1 &&
+                    irRemainderBefore(&unit, block.start, test, next - 1) == at {
+                    discard pairs.add(at - 1)
+                    discard pairs.add(next - 1)
+                }
+                break
+            }
+        }
+    }
+    if pairs.len() == 0 return false
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var k u64 = 0
+        while k < pairs.len() && (pairs.at(k) < block.start || pairs.at(k) >= block.end) { k += 2 }
+        if k == pairs.len() continue
+        var renewed = block
+        renewed.start = unit.instructions.len()
+        var at = block.start
+        while at < block.end {
+            irWriteDivides(&unit, &pairs, at)
+            at += 1
+        }
+        renewed.end = unit.instructions.len()
+        unit.blocks.set(id, renewed)
+    }
+    true
+}
+
+/// Write an instruction again, or what takes its place.
+fn irWriteDivides(&unit irUnit, &pairs wordTable, at u64) void {
+    var item = irReadInstruction(&unit, at)
+    var k u64 = 0
+    while k < pairs.len() {
+        const place = pairs.at(k)
+        const test = pairs.at(k + 1)
+        k += 2
+        if place != at && test != at continue
+        const divisor = irReadInstruction(&unit, place).literal
+        const mask u64 = if item.wide { irLasting() } else { 0xffffffff }
+        if test == at {
+            item.condition = if item.condition == 0x84 { 0x86 } else { 0x87 }
+            item.literal = mask / divisor
+            continue
+        }
+        const halvings = irHalvings(divisor)
+        discard unit.instructions.add(irInstruction {
+            operation = .Multiply
+            wide = item.wide
+            target = item.target
+            left = item.left
+            literal = irOddInverse(divisor >> halvings) & mask
+            spot = item.spot
+        })
+        if halvings == 0 return
+        item = irInstruction {
+            operation = .Bits
+            wide = item.wide
+            target = item.target
+            left = item.target
+            literal = halvings
+            condition = 5
+            spot = item.spot
+        }
+    }
+    discard unit.instructions.add(item)
+}
