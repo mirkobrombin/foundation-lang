@@ -1920,6 +1920,7 @@ fn irEmit(
     machine.partUses.clear()
     machine.partNames.clear()
     discard machine.parts.add(machine.stream.len())
+    if unit.wider != 0 { irAskVersion(&machine, &unit) }
     const frame = irEmitPart(&machine, &unit, &function, input)
     const lined = machine.lined
     const size = unit.header + (if unit.resident { frame } else { 0 })
@@ -1978,6 +1979,7 @@ fn irEmitPart(
 ) u64 {
     if machine.arm return armEmitPart(&machine, &unit, &function, input)
     unit.windows = machine.windows
+    const wideRows = replace machine.wideRows with machine.wideRows || unit.wideRows
     // Without these a unit can still have loops that ask the processor for wide registers first.
     machine.upper = machine.wideRows && unit.vectors.len() != 0
     machine.vex = machine.wideRows
@@ -2018,6 +2020,7 @@ fn irEmitPart(
     discard replace machine.sites with $sites
     if machine.failed return 0
     irWriteBody(&w, &machine, &unit, &function, input)
+    machine.wideRows = wideRows
     var form u64 = 0
     if framed { form = if unit.resident { 2 } else { 1 } }
     if w.early != 0 { nativeNoteEarly(&machine, w.origin, w.late) }

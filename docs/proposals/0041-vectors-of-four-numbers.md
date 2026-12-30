@@ -108,9 +108,9 @@ is an ordinary function, and panics when it is above 7.
 ### Backends
 
 `std.simd` is ordinary Foundation code over four scalars. Backends compile it without any change,
-and the answers are the same everywhere. With `--cpu x86-64-v3` (0015), Forge keeps a vector in one
-256-bit register and writes most operations as a few instructions. That changes the speed and
-nothing else.
+and the answers are the same everywhere. On x86-64 with AVX2, Forge keeps a vector in one 256-bit
+register and writes most operations as a few instructions. Without `--cpu x86-64-v3` (0015) the
+program asks the processor. That changes the speed and nothing else.
 
 `Sqrt`, `Truncate`, `ToI64`, `Load`, and `Store` need a native target. The `freestanding` set does
 not contain `std.simd`, because the first three call the C library.

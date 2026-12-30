@@ -182,9 +182,11 @@ static bool fdn_utf8_has_avx2(void) {
     if (selected == 0) {
         unsigned eax, ebx, ecx, edx;
         const bool available = __get_cpuid(1, &eax, &ebx, &ecx, &edx) &&
-                               (ecx & (bit_AVX | bit_OSXSAVE)) == (bit_AVX | bit_OSXSAVE) &&
+                               (ecx & (bit_AVX | bit_OSXSAVE | bit_POPCNT)) ==
+                                   (bit_AVX | bit_OSXSAVE | bit_POPCNT) &&
                                __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) &&
-                               (ebx & bit_AVX2) != 0 && fdn_utf8_avx_state();
+                               (ebx & (bit_AVX2 | bit_BMI)) == (bit_AVX2 | bit_BMI) &&
+                               fdn_utf8_avx_state();
         selected = available ? 2 : 1;
         atomic_store_explicit(&capability, selected, memory_order_relaxed);
     }
@@ -233,8 +235,9 @@ static void __cdecl fdn_find_processor_wide(void) {
     }
     __cpuid(basic, 1);
     __cpuidex(extended, 7, 0);
-    /* OSXSAVE, AVX2, and whether the system keeps the wide registers of a thread. */
-    if ((basic[2] & (1 << 27)) != 0 && (extended[1] & (1 << 5)) != 0 &&
+    /* POPCNT, OSXSAVE, BMI1, AVX2, and whether the system keeps the wide registers of a thread. */
+    if ((basic[2] & (1 << 23)) != 0 && (basic[2] & (1 << 27)) != 0 &&
+        (extended[1] & (1 << 3)) != 0 && (extended[1] & (1 << 5)) != 0 &&
         (GetEnabledXStateFeatures() & XSTATE_MASK_AVX) != 0) {
         fdn_processor_wide = 1;
     }

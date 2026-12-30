@@ -1,0 +1,49 @@
+package foundation.compiler
+
+/// A function that works on vectors of 32 bytes or more has two bodies in a program for every
+/// x86-64 processor: one that holds each vector in registers of sixteen bytes, and one with the
+/// registers of 32 bytes that AVX2 adds. The entry asks the processor. Vectors cross calls in
+/// memory, so callers and callees need not agree on a version.
+
+/// Lower a function, twice if wider registers make another body.
+fn irLowerVersions(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) Option<irUnit> {
+    machine.splitRows = false
+    const lowered = irLower(&machine, &program, &function) else { return .None }
+    var unit = lowered
+    const split = replace machine.splitRows with false
+    const plain = !function.taskFunction && unit.parts.len() == 0 && unit.workers.len() == 0
+    if !split || !plain || machine.arm return .Some(unit)
+    machine.wideRows = true
+    const second = irLower(&machine, &program, &function)
+    machine.wideRows = false
+    match second {
+        Some(found): {
+            var wide = found
+            wide.wideRows = true
+            unit.wider = unit.workers.add($wide) + 1
+        }
+        None: { machine.refusal = .None }
+    }
+    .Some(unit)
+}
+
+/// Go on in the wider body if the processor has the registers for it. Only RAX changes.
+fn irAskVersion(&machine nativeMachine, &unit irUnit) void {
+    const start = machine.stream.len()
+    if unit.instructions.len() != 0 {
+        const first = irReadInstruction(&unit, 0)
+        nativeNoteSpot(&machine, &unit, first.spot, first.site)
+    }
+    irReachSymbol(&machine, 0, "fdn_processor_wide")
+    // cmp byte [rax], 0 and jne
+    x64(&machine, 0x3880, 2)
+    x64(&machine, 0, 1)
+    x64(&machine, 0x850f, 2)
+    irReachPart(&machine, irPartCount() + unit.wider - 1)
+    const end = machine.stream.len()
+    nativeNoteEarly(&machine, start, end)
+}

@@ -117,8 +117,9 @@ selects Forge and shares the same incremental cache.
 
 On x86-64, `--cpu x86-64-v3` lets Forge use the instructions of that level, AVX2 among them. The
 result needs a processor that has them. Without the option, or with `generic` or `x86-64`, it runs
-on every x86-64 processor. Forge reports `FDN8006` for any other name and `FDN8007` for
-`--features`.
+on every x86-64 processor. A function that works on vectors of 32 bytes or more then has two bodies,
+and its entry picks the one for AVX2 when the processor supports it. Forge reports `FDN8006` for any
+other name and `FDN8007` for `--features`.
 
 Use `build-library --backend forge --kind shared --abi c` to export a C
 interface. Use `--kind static` for an archive and add `--pic` to

@@ -1841,6 +1841,38 @@ function(check_vector_shapes)
     endforeach()
 endfunction()
 check_vector_shapes()
+# A function with vectors of 32 bytes has a body for processors with AVX2 and one for the others,
+# which this processor runs only when the program is told that it lacks the registers.
+function(check_narrow_vectors)
+    if(NOT host_processor STREQUAL "x86_64" OR WIN32 OR APPLE)
+        return()
+    endif()
+    file(WRITE "${WORK}/narrow.c" "#include <unistd.h>
+extern unsigned char fdn_processor_wide;
+__attribute__((constructor)) static void narrow(void) { fdn_processor_wide = 0; }
+__attribute__((destructor)) static void check(void) { if (fdn_processor_wide) _exit(3); }
+")
+    set(names vectors vectorlife vectorroom grouploops)
+    foreach(type IN LISTS vector_types)
+        list(APPEND names shapes-${type})
+    endforeach()
+    foreach(name IN LISTS names)
+        set(source "${cases}/${name}.fn")
+        if(name MATCHES "^shapes-")
+            set(source "${WORK}/${name}.fn")
+        endif()
+        check_status(0 "${COMPILER}" emit-native "${source}" -o narrow.o)
+        check_status(0 ${link} narrow.o "${RUNTIME}" narrow.c -pthread -ldl -lm -o narrow)
+        execute_process(COMMAND "${WORK}/narrow" RESULT_VARIABLE status
+            OUTPUT_VARIABLE output ERROR_VARIABLE trace TIMEOUT 10)
+        if(NOT status STREQUAL "0" OR trace OR NOT output MATCHES "^(ok\n|15161009439890260871\n)?$")
+            message(FATAL_ERROR "${name} without AVX2: ${status}, ${output}, ${trace}")
+        endif()
+    endforeach()
+    # The entry reads the answer of the runtime, and both bodies follow it.
+    check_listing(vectorlife 1 200 "fdn_processor_wide")
+endfunction()
+check_narrow_vectors()
 check_wide_vectors()
 check_status(0 "${COMPILER}" check "${cases}/exportresult.fn")
 check_native_rejection(ignoredresult FDN2051)
