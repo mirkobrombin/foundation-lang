@@ -140,8 +140,9 @@ fn llvmLoad(
         llvmInstruction(&builder, &state, result + " = call " + typeName + " @fdn.take." +
             llvmSlice(typeName, 1, text.ByteLen(typeName)) + "(ptr " + address + ")")
     } else {
+        const scope = llvmScopeSuffix(&state, address)
         llvmInstruction(&builder, &state, result + " = load " +
-            llvmTypeName(&program, &type) + ", ptr " + address + alignment)
+            llvmTypeName(&program, &type) + ", ptr " + address + alignment + scope)
     }
     if llvmCopiesAsMemory(&program, &type) {
         state.loaded = "" + result
@@ -182,8 +183,9 @@ fn llvmStore(
             typeName + " " + value + ")")
         return
     }
+    const scope = llvmScopeSuffix(&state, address)
     llvmInstruction(&builder, &state, "store " + llvmTypeName(&program, &type) +
-        " " + value + ", ptr " + address + alignment)
+        " " + value + ", ptr " + address + alignment + scope)
 }
 
 fn llvmEnsureValue(

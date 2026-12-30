@@ -1,0 +1,105 @@
+package foundation.compiler
+
+/// The lists that a caller lends to a function. The elements of one that the function can edit are
+/// in none of the others for as long as the call lasts: nobody can lend a list to edit and lend it
+/// a second time. Two lists that a function only reads can be the same one, and a raw pointer can
+/// lead into any of them.
+struct firListLoans {
+    // The locals of the loans, each with a one behind it if the function can edit the list.
+    rows wordTable = newWordTable()
+
+    fn len(&self) u64 { self.rows.len() / 2 }
+
+    fn edits(&self, loan u64) bool { self.rows.at(loan * 2 + 1) != 0 }
+
+    /// Whether no element is in both lists.
+    fn apart(&self, first u64, second u64) bool {
+        first != second && (self.edits(first) || self.edits(second))
+    }
+
+    fn forget(&self, local u64) void {
+        var i u64 = 0
+        while i < self.rows.len() {
+            if self.rows.at(i) == local {
+                self.rows.clear()
+                return
+            }
+            i += 2
+        }
+    }
+}
+
+/// Whether a type is a list that somebody else owns, and whether it can be edited.
+fn firListLoan(&type semanticType) Option<bool> {
+    if type.kind == .Slice return .Some(false)
+    if type.kind != .View && type.kind != .Edit || type.arguments.len() != 1 return .None
+    const target = semanticTypeArgument(&type, 0)
+    if target.kind == .Slice { .Some(type.kind == .Edit) } else { .None }
+}
+
+/// The lists that a function gets on loan, or none where no two of them are known to be apart. C
+/// can call an exported function with anything.
+fn firListLoansOf(&function firFunction) firListLoans {
+    var loans = firListLoans {}
+    if function.parameters.len() < 2 || function.sharedExport || function.callback ||
+        optionStringPresent(copyFirStringOption(function.cSymbol)) return loans
+    var edited = false
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = function.parameters.at(i)
+        i += 1
+        var type = cLocalTypeAt(&function, local)
+        const editable = firListLoan(&type) else { continue }
+        discard loans.rows.add(local)
+        discard loans.rows.add(if editable { 1 } else { 0 })
+        edited = edited || editable
+    }
+    if !edited || loans.len() < 2 { loans.rows.clear() }
+    // A parameter that starts to stand for another list says nothing any more.
+    i = 0
+    while i < function.statements.len() && loans.len() != 0 {
+        const firStatement { value span } = cStatementAt(&function, i)
+        discard span
+        i += 1
+        match value {
+            Assignment(item): {
+                match firPlainLocal(&function, item.target) {
+                    Some(local): loans.forget(local)
+                    None: {}
+                }
+            }
+            _: {}
+        }
+    }
+    loans
+}
+
+/// The loan whose elements an expression names, if it is one of these. Counts from one.
+fn firLoanOf(&function firFunction, &loans firListLoans, id u64) u64 {
+    if loans.len() == 0 return 0
+    var at = id
+    var depth u64 = 0
+    while depth < 4 {
+        const firExpression { value type span } = firExpressionAt(&function, at)
+        discard type
+        discard span
+        const local = match value {
+            Local(item): item.local
+            Read(item): item.local
+            Ownership(item): {
+                if match item.operation { Own: true _: false } return 0
+                at = item.operand
+                depth += 1
+                continue
+            }
+            _: { return 0 }
+        }
+        var i u64 = 0
+        while i < loans.len() {
+            if loans.rows.at(i * 2) == local return i + 1
+            i += 1
+        }
+        return 0
+    }
+    0
+}

@@ -1,0 +1,109 @@
+package foundation.compiler
+
+import std.text
+
+/// What LLVM hears about the lists that a function gets on loan. Each has a scope, and an access
+/// names its own scope and those of the lists that it cannot reach.
+struct llvmListScopes {
+    loans firListLoans = firListLoans {}
+    // The end of an instruction that reads or writes an element, for each loan.
+    suffixes own arena<String> = newArena<String>()
+    // The last addresses of elements with their loans. An older one only loses what it could say.
+    addresses own arena<String> = newArena<String>()
+    owners wordTable = newWordTable()
+    next u64 = 0
+}
+
+/// How many addresses of elements can wait for their access.
+fn llvmScopedAddresses() u64 { 4 }
+
+fn llvmOpenListScopes(
+    &builder text.Builder,
+    &module llvmModuleEmission,
+    &function firFunction,
+    &state llvmFunctionEmission
+) void {
+    var loans = firListLoansOf(&function)
+    const count = loans.len()
+    if count == 0 return
+    const domain = llvmDebugReserve(&module)
+    llvmDebugNode(&module, domain, "distinct !{" + domain + "}")
+    var scopes = newArena<String>()
+    var i u64 = 0
+    while i < count {
+        const scope = llvmDebugReserve(&module)
+        llvmDebugNode(&module, scope, "distinct !{" + scope + ", " + domain + "}")
+        discard scopes.add($scope)
+        i += 1
+    }
+    llvmRequireExternal(&module, "llvm.experimental.noalias.scope.decl",
+        "void @llvm.experimental.noalias.scope.decl(metadata)")
+    i = 0
+    while i < count {
+        var others = ""
+        var first = true
+        var k u64 = 0
+        while k < count {
+            if loans.apart(i, k) {
+                const comma = if first { "" } else { ", " }
+                others += comma + llvmListScope(&scopes, k)
+                first = false
+            }
+            k += 1
+        }
+        const itself = llvmDebugReserve(&module)
+        llvmDebugNode(&module, itself, "!{" + llvmListScope(&scopes, i) + "}")
+        // Every round of a loop that holds this body once it is in place has scopes of its own.
+        llvmInstruction(&builder, &state,
+            "call void @llvm.experimental.noalias.scope.decl(metadata " + itself + ")")
+        const rest = llvmDebugReserve(&module)
+        llvmDebugNode(&module, rest, "!{" + others + "}")
+        discard state.lists.suffixes.add(", !alias.scope " + itself + ", !noalias " + rest)
+        i += 1
+    }
+    state.lists.loans = loans
+}
+
+fn llvmListScope(&scopes arena<String>, id u64) String {
+    const found = scopes.take(id) else { panic("list scope is missing") }
+    const name = "" + found
+    scopes.restore(id, $found)
+    name
+}
+
+/// Remember that an address is in the list that an expression names, if that is on loan.
+fn llvmNoteElement(
+    &function firFunction,
+    &state llvmFunctionEmission,
+    sequence u64,
+    address String
+) void {
+    const loan = firLoanOf(&function, &state.lists.loans, sequence)
+    if loan == 0 return
+    const at = state.lists.next % llvmScopedAddresses()
+    state.lists.next += 1
+    if at == state.lists.owners.len() {
+        discard state.lists.addresses.add("" + address)
+        discard state.lists.owners.add(loan)
+        return
+    }
+    discard state.lists.addresses.take(at)
+    state.lists.addresses.restore(at, "" + address)
+    state.lists.owners.set(at, loan)
+}
+
+/// What an access to an address says about the list that it is in.
+fn llvmScopeSuffix(&state llvmFunctionEmission, address String) String {
+    var i u64 = 0
+    while i < state.lists.owners.len() {
+        const known = state.lists.addresses.take(i) else { panic("address slot is empty") }
+        const same = known == address
+        state.lists.addresses.restore(i, $known)
+        if same {
+            const loan = state.lists.owners.at(i)
+            return llvmListScope(&state.lists.suffixes, loan - 1)
+        }
+        i += 1
+    }
+    ""
+}
