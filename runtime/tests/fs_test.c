@@ -39,6 +39,64 @@ static int remove_directory(const char *path) {
 #endif
 }
 
+/* Lines that end before, at and after the end of a block, with both kinds of line end, and a last
+   line without one. */
+static int check_line_blocks(const char *name) {
+    static const size_t sizes[] = {0, 1, 16382, 16383, 16384, 16385, 0, 40000, 3};
+    const size_t count = sizeof(sizes) / sizeof(sizes[0]);
+    const uint64_t limit = 16384;
+    const fdn_string path = fdn_string_static(name, strlen(name));
+    for (int returns = 0; returns < 2; ++returns) {
+        fdn_string line = fdn_string_static("", 0);
+        uint64_t handle = 0;
+        FILE *writer = open_file(name, "wb");
+        if (writer == NULL) {
+            return 1;
+        }
+        for (size_t index = 0; index < count; ++index) {
+            for (size_t byte = 0; byte < sizes[index]; ++byte) {
+                (void)fputc('a' + (int)((byte + index) % 26U), writer);
+            }
+            if (index + 1U < count) {
+                (void)fputs(returns != 0 ? "\r\n" : "\n", writer);
+            }
+        }
+        if (fclose(writer) != 0) {
+            return 1;
+        }
+        for (int limited = 0; limited < 2; ++limited) {
+            if (foundation_runtime_fs_open_lines(&path, &handle) != 0) {
+                return 1;
+            }
+            for (size_t index = 0; index < count; ++index) {
+                const uint64_t whole =
+                    (uint64_t)sizes[index] + (returns != 0 && index + 1U < count ? 1U : 0U);
+                const bool fits = limited == 0 || whole <= limit;
+                const int32_t status = foundation_runtime_fs_next_line_limited(
+                    handle, limited != 0 ? limit : UINT64_MAX, &line);
+                if (status != (fits ? 1 : 5) || line.length != (fits ? sizes[index] : 0U)) {
+                    return 1;
+                }
+                for (size_t byte = 0; byte < line.length; ++byte) {
+                    if (line.data[byte] != (char)('a' + (int)((byte + index) % 26U))) {
+                        return 1;
+                    }
+                }
+            }
+            if (foundation_runtime_fs_next_line_limited(handle, limit, &line) != 0 ||
+                line.length != 0) {
+                return 1;
+            }
+            fdn_string_drop(&line);
+            if (foundation_runtime_fs_close(handle) != 0) {
+                return 1;
+            }
+        }
+    }
+    return remove(name) != 0 || foundation_runtime_fs_live_handles() != 0 ||
+           fdn_live_allocations() != 0;
+}
+
 static int run_test(int argc, char **argv) {
     fdn_string path;
     fdn_string directory_path;
@@ -174,6 +232,9 @@ static int run_test(int argc, char **argv) {
     if (foundation_runtime_fs_close(handle) != 0 || remove(argv[3]) != 0 ||
         foundation_runtime_fs_live_handles() != 0 || fdn_live_allocations() != 0) {
         return 19;
+    }
+    if (check_line_blocks(argv[3]) != 0) {
+        return 50;
     }
     writer = open_file(argv[3], "wb");
     if (writer == NULL || fputs("ascii prefix data", writer) < 0 ||

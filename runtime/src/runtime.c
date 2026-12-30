@@ -1527,7 +1527,18 @@ static FILE *fdn_fs_open_file(const fdn_string *path, int32_t *status) {
     return file;
 }
 
+enum { FDN_LINE_BLOCK = 16384 };
+
+/* A file that is read in blocks, and the bytes of the last one that no line has yet. */
+typedef struct fdn_line_reader {
+    FILE *file;
+    size_t start;
+    size_t end;
+    char block[FDN_LINE_BLOCK];
+} fdn_line_reader;
+
 int32_t foundation_runtime_fs_open_lines(const fdn_string *path, uint64_t *handle) {
+    fdn_line_reader *reader;
     FILE *file;
     int32_t status;
     if (handle == NULL) {
@@ -1538,63 +1549,82 @@ int32_t foundation_runtime_fs_open_lines(const fdn_string *path, uint64_t *handl
     if (file == NULL) {
         return status;
     }
-    *handle = (uint64_t)(uintptr_t)file;
+    reader = fdn_alloc(sizeof(*reader));
+    reader->file = file;
+    reader->start = 0;
+    reader->end = 0;
+    *handle = (uint64_t)(uintptr_t)reader;
     fdn_handle_count_add(&fdn_live_file_count);
     return 0;
 }
 
+/* Reads the next block. A file that ended can have grown since. Returns the count of its bytes, 0
+   at the end and a negative number after an error. */
+static int fdn_lines_fill(fdn_line_reader *reader) {
+    int count;
+#if defined(_WIN32)
+    count = _read(_fileno(reader->file), reader->block, FDN_LINE_BLOCK);
+#else
+    do {
+        count = (int)read(fileno(reader->file), reader->block, FDN_LINE_BLOCK);
+    } while (count < 0 && errno == EINTR);
+#endif
+    reader->start = 0;
+    reader->end = count > 0 ? (size_t)count : 0;
+    return count;
+}
+
 int32_t foundation_runtime_fs_next_line_limited(uint64_t handle, uint64_t max_length,
                                                 fdn_string *line) {
-    FILE *file = (FILE *)(uintptr_t)handle;
+    fdn_line_reader *reader = (fdn_line_reader *)(uintptr_t)handle;
     char *data = NULL;
     size_t length = 0;
     size_t capacity = 0;
     const size_t limit = max_length > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)max_length;
-    int byte;
-    if (file == NULL || line == NULL) {
+    bool fits = true;
+    bool ended = false;
+    int count = 1;
+    if (reader == NULL || line == NULL) {
         return 4;
     }
     fdn_string_drop(line);
     *line = fdn_string_static("", 0);
-    if (feof(file) != 0) {
-        clearerr(file);
-    }
-    while ((byte = fgetc(file)) != EOF) {
-        char *grown;
-        size_t next_capacity;
-        if (byte == '\n') {
-            break;
+    while (!ended) {
+        if (reader->start == reader->end) {
+            count = fdn_lines_fill(reader);
+            if (count <= 0) {
+                break;
+            }
         }
-        if (length >= limit) {
-            while ((byte = fgetc(file)) != EOF && byte != '\n') {
-            }
-            fdn_dealloc(data);
-            return byte == EOF && ferror(file) != 0 ? 4 : 5;
+        const char *part = reader->block + reader->start;
+        const char *end = memchr(part, '\n', reader->end - reader->start);
+        const size_t size = end != NULL ? (size_t)(end - part) : reader->end - reader->start;
+        ended = end != NULL;
+        reader->start += size + (ended ? 1U : 0U);
+        fits = fits && size <= limit - length;
+        if (!fits || size == 0) {
+            continue;
         }
-        if (length == capacity) {
-            next_capacity = capacity == 0 ? 256 : capacity * 2;
-            if (next_capacity < capacity) {
-                fdn_dealloc(data);
-                fdn_panic_cstr("line length overflow");
-            }
-            if (next_capacity > limit) {
-                next_capacity = limit;
-            }
-            grown = fdn_alloc(next_capacity);
+        if (size > capacity - length) {
+            /* The last part of a line gets just the room that it needs. */
+            const size_t wanted = length + size;
+            const size_t room = ended || wanted > SIZE_MAX / 2U ? wanted : wanted * 2U;
+            char *grown = fdn_alloc(room);
             if (length != 0) {
                 (void)memcpy(grown, data, length);
             }
             fdn_dealloc(data);
             data = grown;
-            capacity = next_capacity;
+            capacity = room;
         }
-        data[length++] = (char)byte;
+        (void)memcpy(data + length, part, size);
+        length += size;
     }
-    if (byte == EOF && ferror(file) != 0) {
+    if (count < 0 || !fits) {
         fdn_dealloc(data);
-        return 4;
+        return count < 0 ? 4 : 5;
     }
-    if (byte == EOF && length == 0) {
+    if (!ended && length == 0) {
         return 0;
     }
     if (length != 0 && data[length - 1] == '\r') {
@@ -1619,12 +1649,13 @@ int32_t foundation_runtime_fs_next_line(uint64_t handle, fdn_string *line) {
 }
 
 int32_t foundation_runtime_fs_close(uint64_t handle) {
-    FILE *file = (FILE *)(uintptr_t)handle;
+    fdn_line_reader *reader = (fdn_line_reader *)(uintptr_t)handle;
     int status;
-    if (file == NULL) {
+    if (reader == NULL) {
         return 0;
     }
-    status = fclose(file);
+    status = fclose(reader->file);
+    fdn_dealloc(reader);
     fdn_handle_count_remove(&fdn_live_file_count);
     return status == 0 ? 0 : 4;
 }
