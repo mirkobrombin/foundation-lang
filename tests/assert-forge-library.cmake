@@ -200,7 +200,7 @@ foreach(producer IN LISTS backends)
     endforeach()
 endforeach()
 foreach(backend IN LISTS backends ITEMS c)
-    check_library_step("${COMPILER}" test "${WORK}/shared-loans/reads.fn" --backend "${backend}"
+    check_library_step("${COMPILER}" test "${CMAKE_CURRENT_LIST_DIR}/fixtures/shared-reads.fn" --backend "${backend}"
         --native "${WORK}/shared-loans/producer/native/keep/keep.c")
 endforeach()
 
