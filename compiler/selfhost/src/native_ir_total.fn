@@ -137,8 +137,7 @@ fn irPackTotal(&unit irUnit, &packing irPacking, item irInstruction) bool {
         return true
     }
     const bits = packing.offsets.at(other)
-    if packing.width != 8 && packing.bases.at(other) != irFormPlain() ||
-        packing.width == 2 && bits > 8 return false
+    if packing.width != 8 && packing.bases.at(other) != irFormPlain() return false
     irSpreadFloat(&unit, &packing, 0, 0)
     if item.trap == 0 return true
     // The sum before the loop and what the loop adds to it have half of the range each.
@@ -221,9 +220,16 @@ fn irWriteTotal(&unit irUnit, &packing irPacking, item irInstruction) void {
         irAddLanes(&unit, &packing, total, 0xf6, lanes, zero)
         return
     }
+    var longer = lanes
+    if packing.width == 2 {
+        // PUNPCKLWD and PUNPCKHWD make lanes of 32 bits, where PADDD has room for two numbers.
+        const low = irAddLane(&unit, &packing, 0x61, lanes, zero)
+        const high = irAddLane(&unit, &packing, 0x69, lanes, zero)
+        longer = irAddLane(&unit, &packing, 0xfe, low, high)
+    }
     // PUNPCKLDQ and PUNPCKHDQ with zeros make words of the lanes.
-    irAddLanes(&unit, &packing, total, 0x62, lanes, zero)
-    irAddLanes(&unit, &packing, total, 0x6a, lanes, zero)
+    irAddLanes(&unit, &packing, total, 0x62, longer, zero)
+    irAddLanes(&unit, &packing, total, 0x6a, longer, zero)
 }
 
 /// Add neighbouring lanes until they are words of 32 bits, and those to the parts of a sum.
