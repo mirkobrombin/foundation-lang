@@ -1,6 +1,7 @@
 /* The parts of HarfBuzz that the letters of a window need beside those of HB_LEAN. */
 #undef HB_NO_BITMAP
 #undef HB_NO_FACE_COLLECT_UNICODES
+#undef HB_NO_LAYOUT_FEATURE_PARAMS
 #undef HB_NO_LAYOUT_UNUSED
 #undef HB_NO_METRICS
 #undef HB_NO_MMAP

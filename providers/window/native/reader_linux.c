@@ -137,7 +137,8 @@ static const char* role_name(const reads_node* node, uint32_t* number) {
         [READS_STATUS] = {54, "status bar"},
         [READS_BUTTON] = {43, "button"},
         [READS_MENU_BUTTON] = {43, "button"},
-        [READS_SWITCH] = {130, "switch"},
+        /* Many readers do not know the role of a switch yet, so its attributes tell it. */
+        [READS_SWITCH] = {62, "toggle button"},
         [READS_CHECK] = {7, "check box"},
         [READS_SLIDER] = {51, "slider"},
         [READS_FIELD] = {79, "entry"},
@@ -210,11 +211,11 @@ static Uint64 state_of(const reader* self, const reads_node* node) {
     case READS_MENU_BUTTON:
         states |= BIT(HAS_POPUP) | BIT(EXPANDABLE) | (on ? BIT(EXPANDED) : 0);
         break;
-    case READS_SWITCH:
     case READS_CHECK:
     case READS_RADIO:
         states |= BIT(CHECKABLE) | (on ? BIT(CHECKED) : 0);
         break;
+    case READS_SWITCH:
     case READS_TOGGLE:
         states |= BIT(CHECKABLE) | (on ? BIT(CHECKED) | BIT(PRESSED) : 0);
         break;
@@ -992,6 +993,10 @@ static bool answer_accessible(const reader* self, const reads_node* node, const 
             pairs[count++] = at;
             pairs[count++] = "setsize";
             pairs[count++] = of;
+        }
+        if (node != NULL && node->reads == READS_SWITCH) {
+            pairs[count++] = "xml-roles";
+            pairs[count++] = "switch";
         }
         if (node != NULL && node->reads == READS_HEADING) {
             pairs[count++] = "level";

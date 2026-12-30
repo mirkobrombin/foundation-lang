@@ -509,7 +509,7 @@ methods Screen {
         const holder = self.levels[len(self.levels) - 1].node
         const long = self.nodes[holder].role == .LongTable
         const first = self.nodes[holder].first == missing()
-        const wanted role = if !long {.TableRow } else { if first {.LongHeads } else {.LongRow } }
+        const wanted role = if !long { .TableRow } else { if first { .LongHeads } else { .LongRow } }
         discard self.open(newNode(wanted))
     }
 
@@ -658,11 +658,11 @@ methods Screen {
     // A line of a list, with a short text at its end. Returns true when somebody pressed it.
     fn Item(&self, label String, hint String) bool {
         const long = self.holder() == .List
-        var item = newNode(if long {.LongItem } else {.Item })
+        var item = newNode(if long { .LongItem } else { .Item })
         item.name = "" + label
         if long { self.mark(&item) }
         const at = self.open($item)
-        self.write(if long {.LongText } else {.Text }, label)
+        self.write(if long { .LongText } else { .Text }, label)
         if hint != "" { self.write(.Hint, hint) }
         self.End()
         self.pressed(at)

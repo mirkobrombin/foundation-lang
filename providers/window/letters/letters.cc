@@ -17,10 +17,23 @@
 #define HAVE_SYS_MMAN_H 1
 #define HAVE_UNISTD_H 1
 #endif
-#if defined(__clang__)
-#pragma clang diagnostic ignored "-Wundefined-internal"
-#endif
 #include "harfbuzz-world.cc"
+
+/* Templates of HarfBuzz name these functions of its subsetter, which is not a part of this file. A
+   static function that something names needs a body, and nothing calls these. */
+#define LETTERS_WITHOUT(name)                                                                    \
+    static hb_##name##_t* hb_##name##_reference(hb_##name##_t* value) { return value; }          \
+    static void hb_##name##_destroy(hb_##name##_t*) {}                                           \
+    static hb_bool_t hb_##name##_set_user_data(hb_##name##_t*, hb_user_data_key_t*, void*,       \
+                                               hb_destroy_func_t, hb_bool_t) {                   \
+        return false;                                                                            \
+    }                                                                                            \
+    static void* hb_##name##_get_user_data(const hb_##name##_t*, hb_user_data_key_t*) {          \
+        return nullptr;                                                                          \
+    }
+LETTERS_WITHOUT(subset_input)
+LETTERS_WITHOUT(subset_plan)
+#undef LETTERS_WITHOUT
 
 #include "../native/letters.h"
 

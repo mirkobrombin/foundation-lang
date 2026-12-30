@@ -270,27 +270,35 @@ struct paragraph {
                         if tooManyIsolates == 0 { tooManyEmbeddings += 1 }
                     }
                 }
-            } else { if has(kind, wayPDI()) {
-                if tooManyIsolates > 0 { tooManyIsolates -= 1 } else { if isolates > 0 {
-                    tooManyEmbeddings = 0
-                    while !stack[len(stack) - 1].isolate { discard stack.Pop() }
-                    discard stack.Pop()
-                    isolates -= 1
-                } }
-                const outside = stack[len(stack) - 1]
-                self.levels[at] = outside.level
-                if outside.forced != 0 { self.ways[at] = outside.forced }
-            } else { if has(kind, wayPDF()) {
-                self.levels[at] = now.level
-                if tooManyIsolates == 0 {
-                    if tooManyEmbeddings > 0 { tooManyEmbeddings -= 1 } else {
-                        if !now.isolate && len(stack) > 1 { discard stack.Pop() }
+            } else {
+                if has(kind, wayPDI()) {
+                    if tooManyIsolates > 0 { tooManyIsolates -= 1 } else {
+                        if isolates > 0 {
+                            tooManyEmbeddings = 0
+                            while !stack[len(stack) - 1].isolate { discard stack.Pop() }
+                            discard stack.Pop()
+                            isolates -= 1
+                        }
+                    }
+                    const outside = stack[len(stack) - 1]
+                    self.levels[at] = outside.level
+                    if outside.forced != 0 { self.ways[at] = outside.forced }
+                } else {
+                    if has(kind, wayPDF()) {
+                        self.levels[at] = now.level
+                        if tooManyIsolates == 0 {
+                            if tooManyEmbeddings > 0 { tooManyEmbeddings -= 1 } else {
+                                if !now.isolate && len(stack) > 1 { discard stack.Pop() }
+                            }
+                        }
+                    } else {
+                        self.levels[at] = self.base if has(kind, wayB()) else now.level
+                        if now.forced != 0 && !has(kind, wayBN() | wayB()) {
+                            self.ways[at] = now.forced
+                        }
                     }
                 }
-            } else {
-                self.levels[at] = self.base if has(kind, wayB()) else now.level
-                if now.forced != 0 && !has(kind, wayBN() | wayB()) { self.ways[at] = now.forced }
-            } } }
+            }
             at += 1
         }
     }

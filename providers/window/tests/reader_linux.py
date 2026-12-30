@@ -69,11 +69,17 @@ def walk(node, depth=0):
             yield from walk(child, depth + 1)
 
 
+def role_of(node):
+    """The role of a component, with the name that the newest readers give to it."""
+    role = node.get_role_name()
+    return "button" if role == "push button" else role
+
+
 def find(name, role=None):
     frame = window()
     frame.clear_cache()
     for node, _ in walk(frame):
-        if node.get_name() == name and role in (None, node.get_role_name()):
+        if node.get_name() == name and role in (None, role_of(node)):
             return node
     return None
 
@@ -100,9 +106,9 @@ try:
     wait("its components are there", lambda: find("Buy"))
     for node, depth in walk(frame):
         if "-v" in sys.argv:
-            print("  " * depth + node.get_role_name(), repr(node.get_name()))
-    roles = {name: find(name).get_role_name() for name in ("Buy", "Gift", "Fast", "Share", "Middle", "Days", "More", "Done")}
-    assert roles == {"Buy": "button", "Gift": "switch", "Fast": "check box", "Share": "slider", "Middle": "radio button",
+            print("  " * depth + role_of(node), repr(node.get_name()))
+    roles = {name: role_of(find(name)) for name in ("Buy", "Gift", "Fast", "Share", "Middle", "Days", "More", "Done")}
+    assert roles == {"Buy": "button", "Gift": "toggle button", "Fast": "check box", "Share": "slider", "Middle": "radio button",
                      "Days": "page tab", "More": "button", "Done": "progress bar"}, roles
     names = [node.get_name() for node, _ in walk(frame)]
     assert names.count("Gift") == 1, "the label of a switch is not there twice"
@@ -110,9 +116,10 @@ try:
     press("Buy")
     did("bought")
     wait("the status is said", lambda: [one for one in heard if one[0] == "object:announcement" and one[3] == "Last: bought"])
-    press("Gift", "switch")
+    press("Gift", "toggle button")
     did("gift true")
-    assert has(find("Gift", "switch"), Atspi.StateType.CHECKED)
+    gift = find("Gift", "toggle button")
+    assert has(gift, Atspi.StateType.CHECKED) and gift.get_attributes()["xml-roles"] == "switch", gift.get_attributes()
     press("Fast")
     did("fast true")
     press("Large")
