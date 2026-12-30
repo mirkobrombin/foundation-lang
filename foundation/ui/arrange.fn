@@ -744,7 +744,12 @@ fn placeOwn(
     measure fn(String, TextStyle) f32
 ) void {
     const where = nodes[at].spot else { return }
-    discard place(nodes, &areas, at, where.X, where.Y, where.Width, measure)
+    // What the program draws has its size already, so nothing is measured.
+    if nodes[at].first == missing() {
+        areas[at].x = where.X
+        areas[at].y = where.Y
+        areas[at].width = where.Width
+    } else { discard place(nodes, &areas, at, where.X, where.Y, where.Width, measure) }
     areas[at].height = where.Height
 }
 

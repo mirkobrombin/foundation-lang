@@ -397,30 +397,33 @@ methods Screen {
         const place = len(self.levels) - 1
         const parent = self.levels[place].node
         const at = len(self.nodes)
-        var added = $item
-        added.parent = parent
-        added.tools = self.nodes[parent].tools || self.nodes[parent].role == .Tools
-        added.carries = replace self.carries with ""
-        added.accepts = replace self.accepts with ""
-        added.tip = replace self.tip with ""
-        added.spot = replace self.spot with .None
-        added.glides = replace self.glides with false
-        if self.key != "" { added.key = replace self.key with "" }
+        // A component is large, so it goes to its place once and gets the rest there.
+        self.nodes.Push($item)
+        self.nodes[at].parent = parent
+        self.nodes[at].tools = self.nodes[parent].tools || self.nodes[parent].role == .Tools
+        if self.carries != "" { self.nodes[at].carries = replace self.carries with "" }
+        if self.accepts != "" { self.nodes[at].accepts = replace self.accepts with "" }
+        if self.tip != "" { self.nodes[at].tip = replace self.tip with "" }
+        if self.key != "" { self.nodes[at].key = replace self.key with "" }
+        self.nodes[at].spot = replace self.spot with .None
+        self.nodes[at].glides = replace self.glides with false
         if rolls(self.nodes[parent].role) {
-            added.row = self.nextRow(parent, added.role)
-            if added.role == .LongItem && added.high == 0 { added.share = self.nodes[parent].low }
-            added.now = added.row >= 0 && added.row == self.nodes[parent].current
+            const role = self.nodes[at].role
+            const row = self.nextRow(parent, role)
+            if role == .LongItem && self.nodes[at].high == 0 {
+                self.nodes[at].share = self.nodes[parent].low
+            }
+            self.nodes[at].row = row
+            self.nodes[at].now = row >= 0 && row == self.nodes[parent].current
         }
-        added.was = self.resume(added, place)
-        if added.was == missing() {
+        const was = self.resume(at, place)
+        self.nodes[at].was = was
+        if was == missing() {
             self.elements += 1
-            added.element = self.elements
-        } else {
-            added.element = self.shown[added.was].element
-        }
+            self.nodes[at].element = self.elements
+        } else { self.nodes[at].element = self.shown[was].element }
         const before = self.nodes[parent].last
-        added.previous = before
-        self.nodes.Push($added)
+        self.nodes[at].previous = before
         if before == missing() { self.nodes[parent].first = at } else {
             self.nodes[before].next = at
         }
@@ -438,8 +441,9 @@ methods Screen {
     }
 
     // The component of the drawing before that this one goes on from.
-    fn resume(&self, item node, place usize) usize {
-        const found = self.search(item.role, item.key, item.row, place)
+    fn resume(&self, at usize, place usize) usize {
+        const found =
+            self.search(self.nodes[at].role, self.nodes[at].key, self.nodes[at].row, place)
         if found == missing() return found
         self.shown[found].taken = true
         self.levels[place].cursor = self.shown[found].next

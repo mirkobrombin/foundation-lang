@@ -71,6 +71,13 @@ methods painter {
         while len(self.shapes) > first { discard self.shapes.Pop() }
     }
 
+    // Marks the component that the tools show.
+    fn aim(&self, item node, where area) void {
+        if item.lit || item.element == self.aimed && self.aimed != 0 {
+            self.late.Push(Shape.Box(aroundPart(where)))
+        }
+    }
+
     // What a button shows while somebody uses it.
     fn effect(&self, &box Box, item node) void {
         if item.effect == "light" && item.element == self.light {
@@ -268,9 +275,15 @@ fn paintSpots(
     var at = holder + 1
     while at < len(nodes) {
         if nodes[at].spot.IsSome() && nodes[at].role != .Dialog && lies(nodes, at, holder) {
-            const first = len(out.shapes)
-            paintNode(&out, nodes, areas, at, ink, 0, measure)
-            if leaves(nodes[at], out.sheet.field) { out.cut(first) }
+            const left = leaves(nodes[at], out.sheet.field)
+            if left && nodes[at].first == missing() {
+                out.place(nodes[at], areas[at])
+                out.aim(nodes[at], areas[at])
+            } else {
+                const first = len(out.shapes)
+                paintNode(&out, nodes, areas, at, ink, 0, measure)
+                if left { out.cut(first) }
+            }
         }
         at += 1
     }
@@ -456,9 +469,7 @@ fn paintNode(
             out.words(nodes[at].text, style, line, room, color, 0, 0.0, measure)
         }
     }
-    if nodes[at].lit || nodes[at].element == out.aimed && out.aimed != 0 {
-        out.late.Push(Shape.Box(aroundPart(where)))
-    }
+    out.aim(nodes[at], where)
     if nodes[at].element == out.target && out.target != 0 {
         var edge = plainBox(where, look.Accent)
         edge.Ring = 3.0
