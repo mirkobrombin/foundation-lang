@@ -573,6 +573,7 @@ methods Session<S> {
     // Moves the rows of a list. Returns false when it is at its end.
     fn rollBy(&self, element i32, distance f32) bool {
         const list = self.nodeOf(element) else { return false }
+        if !rolls(self.screen.shown[list].role) return false
         const most = self.screen.shown[list].low - self.screen.shown[list].high
         if most <= 0 return false
         const before = self.screen.shown[list].top
@@ -615,9 +616,10 @@ methods Session<S> {
     // The bar of a list follows the pointer, which holds it at the same point.
     fn gripTo(&self, frame Frame, y f32, takes bool) bool {
         const list = self.nodeOf(self.hand.grip) else { return false }
+        if !rolls(self.screen.shown[list].role) return false
         for place in frame.Places {
             if place.grips && place.Element == self.hand.grip {
-                var item = replace self.screen.shown[list] with newNode(.List)
+                var item = replace self.screen.shown[list] with newNode(.Root)
                 var where = areaOf(place)
                 where.y -= headTall(item)
                 where.height += headTall(item)
@@ -668,6 +670,7 @@ methods Session<S> {
     // close it or go to the line that it is under.
     fn rowKey(&self, element i32, name String) bool {
         const list = self.nodeOf(element) else { return false }
+        if !rolls(self.screen.shown[list].role) return false
         const tree = self.screen.shown[list].role == .Tree
         const right = tree && name == "ArrowRight"
         const left = tree && name == "ArrowLeft"

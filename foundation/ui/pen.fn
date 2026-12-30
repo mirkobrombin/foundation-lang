@@ -149,7 +149,7 @@ methods Session<S> {
         }
         if chord.name == "Escape" && self.hideTip() return true
         if self.numberKey(chord) return true
-        if self.hand.pen.field != 0 && self.penKey(frame, chord) return true
+        if self.writing().IsSome() && self.penKey(frame, chord) return true
         if chord.name == "Tab" && !chord.control && !chord.alt && !chord.meta {
             return self.step(frame, chord.shift)
         }
@@ -270,7 +270,7 @@ methods Session<S> {
     fn Caret(self, frame Frame) Option<Box> {
         const at = self.fieldPlace(frame) else { return .None }
         const sheet = self.sheetAt(frame, at)
-        const node = self.nodeOf(self.hand.pen.field) else { return .None }
+        const node = self.writing() else { return .None }
         const shown = self.shownCaret()
         const line = sheet.lineOf(shown, self.hand.pen.late)
         const along = sheet.caretIn(line, shown, self.hand.pen.late, frame.measure)
@@ -288,7 +288,7 @@ methods Session<S> {
     }
 
     fn WritesLines(self) bool {
-        const node = self.nodeOf(self.hand.pen.field) else { return false }
+        const node = self.writing() else { return false }
         severalLines(self.screen.shown[node].role)
     }
 
@@ -504,9 +504,16 @@ methods Session<S> {
         .None
     }
 
-    fn written(self) Option<String> {
+    // The field that somebody writes in. A program without fields has none, so the whole of what
+    // somebody does in one stays out of it.
+    fn writing(self) Option<usize> {
         const node = self.nodeOf(self.hand.pen.field) else { return .None }
         if !writable(self.screen.shown[node].role) return .None
+        .Some(node)
+    }
+
+    fn written(self) Option<String> {
+        const node = self.writing() else { return .None }
         .Some("" + self.screen.shown[node].value)
     }
 
@@ -632,7 +639,7 @@ methods Session<S> {
     }
 
     fn fieldPlace(self, frame Frame) Option<usize> {
-        if self.hand.pen.field == 0 return .None
+        if self.writing().IsNone() return .None
         var at usize = 0
         while at < len(frame.Places) {
             if frame.Places[at].Element == self.hand.pen.field return .Some(at)

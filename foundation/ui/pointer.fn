@@ -196,7 +196,8 @@ methods Session<S> {
         self.hand.pressed = element
         self.settle(false)
         if frame.Places[at].slides { self.slide(frame, x) }
-        if self.hand.pen.field == element { self.penDown(frame, at, x, y, extend) }
+        const writes = self.hand.pen.field == element && self.writing().IsSome()
+        if writes { self.penDown(frame, at, x, y, extend) }
     }
 
     // The pointer moves. Returns true when something on the screen follows it or answers it.
@@ -263,7 +264,8 @@ methods Session<S> {
         if self.hand.carried != 0 return self.carryTo(frame, x, y)
         if self.hand.pressed == 0 return false
         if self.hand.pulls != 0 return self.pullNumber(x)
-        if self.hand.pressed == self.hand.pen.field return self.penDrag(frame, x, y)
+        const writes = self.hand.pressed == self.hand.pen.field && self.writing().IsSome()
+        if writes return self.penDrag(frame, x, y)
         self.slide(frame, x)
     }
 

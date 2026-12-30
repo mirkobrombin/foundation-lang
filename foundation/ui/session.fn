@@ -12,8 +12,10 @@ struct Session<S> {
     screen Screen
     hand hand
     draw fn(&S, &Screen) void
-    // The page that shows it, or -1.
+    // The page that shows it, or -1, and what brings the new drawing there. Only a program that is
+    // mounted on a page has the HTML and the CSS of the components.
     page i32
+    send fn(i32, &Screen, bool) void
     drawings u64
 
     // Presses the component with this label or name, as a click does. Returns false when there is
@@ -148,7 +150,7 @@ struct Session<S> {
             markFrom = self.hand.pen.markFrom
             markTo = self.hand.pen.markTo
         }
-        const node = self.nodeOf(self.hand.pen.field) else { return shown }
+        const node = self.writing() else { return shown }
         shown.text = self.fieldText(node)
         const part = self.chosen()
         if self.hand.pen.draft == "" {
@@ -234,16 +236,10 @@ struct Session<S> {
             return
         }
         if self.page >= 0 {
-            const changes = differences(
-                self.screen.shown,
-                self.screen.shownLook,
-                self.screen.nodes,
-                self.screen.Look
-            )
             const glides = self.glides()
-            if glides { browser.PageGlide(self.page, true) }
-            show(self.page, changes)
-            if glides { browser.PageGlide(self.page, false) }
+            const send = replace self.send with nowhere
+            send(self.page, &self.screen, glides)
+            self.send = send
         }
         self.carry()
         if self.page >= 0 {
@@ -271,6 +267,19 @@ fn idle<S>(&state S, &screen Screen) void {
     discard screen
 }
 
+fn nowhere(page i32, &screen Screen, glides bool) void {
+    discard page
+    discard glides
+}
+
+// Brings to a page what is different in the new drawing.
+fn sendToPage(page i32, &screen Screen, glides bool) void {
+    const changes = differences(screen.shown, screen.shownLook, screen.nodes, screen.Look)
+    if glides { browser.PageGlide(page, true) }
+    show(page, changes)
+    if glides { browser.PageGlide(page, false) }
+}
+
 // Starts a program without a screen.
 fn NewSession<S>($state S, dark bool, $draw fn(&S, &Screen) void) Session<S> {
     var session = Session<S> {
@@ -279,6 +288,7 @@ fn NewSession<S>($state S, dark bool, $draw fn(&S, &Screen) void) Session<S> {
         hand = newHand()
         draw = draw
         page = -1
+        send = nowhere
         drawings = 0
     }
     session.update(noEvent())
@@ -317,6 +327,7 @@ fn mount<S>(
         hand = newHand()
         draw = draw
         page = page
+        send = sendToPage
         drawings = 0
     }
     session.SetMotion(!browser.MediaMatches("(prefers-reduced-motion: reduce)"))
