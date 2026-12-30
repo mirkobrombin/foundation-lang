@@ -1,0 +1,90 @@
+import std.map
+
+// The hash of a word fills all of its bits, so its lower half and its sign need their tests. What
+// depends on such a test, like the check of a list before a loop, is wrong without it.
+fn halves(value u64, seed map.Seed) u64 {
+    const hash = map.HashWord(value, seed)
+    const low = u32.From(hash & 4294967295) else { panic("the lower half fits") }
+    const wide = u64.From(low)
+    if (hash >> 32 << 32) + wide != hash { panic("the lower half has more bits") }
+    hash
+}
+
+fn signs(value u64, seed map.Seed) u64 {
+    const hash = map.HashWord(value, seed)
+    const number = i64.From(hash) else {
+        if hash >> 63 == 0 { panic("the number fits") }
+        return hash
+    }
+    if hash >> 63 != 0 { panic("the number does not fit") }
+    if number < 0 { panic("the number has a sign") }
+    hash
+}
+
+/// Add four numbers of a list where the highest bits of a signed hash say.
+fn signedPart(&table [u64], value u64, seed map.Seed) u64 {
+    const number = i64.From(map.HashWord(value, seed)) else { return 0 }
+    const start = usize.From(number >> 60) else { return 0 }
+    var sum u64 = 0
+    var i usize = 0
+    while i < 4 {
+        sum += table[start + i]
+        i += 1
+    }
+    sum
+}
+
+/// Add four numbers of a list where the highest bits of the lower half say.
+fn lowPart(&table [u64], value u64, seed map.Seed) u64 {
+    const start = usize.From((map.HashWord(value, seed) & 4294967295) >> 28)
+    var sum u64 = 0
+    var i usize = 0
+    while i < 4 {
+        sum += table[start + i]
+        i += 1
+    }
+    sum
+}
+
+fn parts(value u64, seed map.Seed) u64 {
+    var table [24]u64 = [0; 24]
+    if signedPart(&table, value, seed) != 0 { panic("read outside of the list") }
+    if lowPart(&table, value, seed) != 0 { panic("read outside of the list") }
+    value
+}
+
+/// Turned by one, a half can have the highest of its 32 bits.
+fn turned(&table [u64], value u64) u64 {
+    const low = value & 4294967295
+    const half = u32.From(((low >> 1) | (low << 31)) & 4294967295) else { return 1 }
+    const number = i32.From(half) else { return 2 }
+    const start = usize.From(i64.From(number) >> 29) else { return 3 }
+    var i usize = 0
+    while i < 4 {
+        table[start + i] = value
+        i += 1
+    }
+    4
+}
+
+fn same(left u64, right u64) bool { left == right }
+
+fn fill($rule map.Keys<u64>) usize {
+    var words = map.New<u64, i32>($rule)
+    var i u64 = 0
+    while i < 200 {
+        discard words.Set(i, 1)
+        i += 1
+    }
+    len(words)
+}
+
+fn main() i32 {
+    if fill(map.Rule<u64>(halves, same)) != 200 return 1
+    if fill(map.Rule<u64>(signs, same)) != 200 return 2
+    if fill(map.Rule<u64>(parts, same)) != 200 return 3
+    var table [8]u64 = [0; 8]
+    if turned(&table, 4294967294) != 4 return 4
+    if turned(&table, 1) != 2 return 5
+    0
+}
