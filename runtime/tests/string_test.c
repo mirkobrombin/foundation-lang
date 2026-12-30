@@ -366,6 +366,106 @@ static bool check_same_bytes(void) {
     return true;
 }
 
+/* The slow way to search: every place, every byte. */
+static size_t plain_find(const char *text, size_t length, const char *part, size_t width) {
+    for (size_t at = 0; at + width <= length; ++at) {
+        size_t same = 0;
+        while (same < width && text[at + same] == part[same]) ++same;
+        if (same == width) return at;
+    }
+    return SIZE_MAX;
+}
+
+static size_t plain_replace(char *result, const char *text, size_t length, const char *part,
+                            size_t width, const char *fresh, size_t added) {
+    size_t size = 0;
+    size_t at = 0;
+    while (at < length) {
+        if (plain_find(text + at, length - at < width ? length - at : width, part, width) == 0) {
+            memcpy(result + size, fresh, added);
+            size += added;
+            at += width;
+        } else {
+            result[size++] = text[at++];
+        }
+    }
+    return size;
+}
+
+/* Search, replace and change the case of texts of two letters, of all short lengths. */
+static bool check_parts(void) {
+    static const char fresh[] = "-new-";
+    uint32_t seed = 7;
+    for (size_t length = 1; length <= 70; ++length) {
+        for (size_t round = 0; round < 24; ++round) {
+            const size_t width = 1 + round % 4;
+            const size_t added = round % 6;
+            char *text = malloc(length);
+            char part[4];
+            char expected[70 * 5];
+            if (text == NULL) return false;
+            for (size_t at = 0; at < length; ++at) {
+                seed = seed * 1103515245U + 12345U;
+                text[at] = (seed >> 16U) % 3U == 0 ? 'b' : 'a';
+            }
+            for (size_t at = 0; at < width; ++at) {
+                seed = seed * 1103515245U + 12345U;
+                part[at] = (seed >> 16U) % 3U == 0 ? 'b' : 'a';
+            }
+            const fdn_string value = fdn_string_static(text, length);
+            const fdn_string wanted = fdn_string_static(part, width);
+            const fdn_string other = fdn_string_static(fresh, added);
+            const size_t place = plain_find(text, length, part, width);
+            uint64_t found = 0;
+            bool same = foundation_runtime_string_contains(&value, &wanted) == (place != SIZE_MAX);
+            same = same && foundation_runtime_string_find(&value, &wanted, &found) ==
+                               (place != SIZE_MAX) &&
+                   (place == SIZE_MAX || found == place);
+            const size_t size =
+                plain_replace(expected, text, length, part, width, fresh, added);
+            fdn_string replaced = foundation_runtime_string_replace(&value, &wanted, &other);
+            same = same && fdn_string_equal(replaced, fdn_string_static(expected, size));
+            fdn_string_drop(&replaced);
+            free(text);
+            if (!same) return false;
+        }
+    }
+    const fdn_string none = fdn_string_static("", 0);
+    const fdn_string word = fdn_string_static("word", 4);
+    fdn_string kept = foundation_runtime_string_replace(&word, &none, &word);
+    fdn_string gone = foundation_runtime_string_replace(&word, &word, &none);
+    const bool right = fdn_string_equal(kept, word) && gone.length == 0;
+    fdn_string_drop(&kept);
+    fdn_string_drop(&gone);
+    return right;
+}
+
+/* Every byte at every place of the words that change_case works on. */
+static bool check_cases(void) {
+    for (size_t length = 1; length <= 25; ++length) {
+        for (unsigned int byte = 0; byte < 256U; ++byte) {
+            for (unsigned int upper = 0; upper < 2U; ++upper) {
+                const unsigned char first = upper != 0 ? 'a' : 'A';
+                char *text = malloc(length);
+                if (text == NULL) return false;
+                for (size_t at = 0; at < length; ++at) text[at] = (char)(byte + at * 37U);
+                const fdn_string value = fdn_string_static(text, length);
+                fdn_string turned = foundation_runtime_string_change_case(&value, upper != 0);
+                bool same = turned.length == length;
+                for (size_t at = 0; at < length && same; ++at) {
+                    const unsigned char old = (unsigned char)text[at];
+                    const bool letter = old >= first && old < first + 26U;
+                    same = (unsigned char)turned.data[at] == (letter ? (old ^ 0x20U) : old);
+                }
+                fdn_string_drop(&turned);
+                free(text);
+                if (!same) return false;
+            }
+        }
+    }
+    return true;
+}
+
 int main(void) {
     static const char left_data[] = {'A', '\0'};
     static const char expected_data[] = {'A', '\0', 'B'};
@@ -389,6 +489,8 @@ int main(void) {
 
     if (!check_texts()) return 60;
     if (!check_append()) return 80;
+    if (!check_parts()) return 81;
+    if (!check_cases()) return 82;
     if (!check_numbers()) return 61;
     if (joined.length != sizeof(expected_data) || joined.owned == 0 ||
         memcmp(joined.data, expected_data, sizeof(expected_data)) != 0) {

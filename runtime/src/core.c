@@ -343,6 +343,12 @@ bool fdn_utf8_valid(const char *value, size_t length) {
                 offset += sizeof(word);
             }
             if (offset == length) break;
+            if (offset >= sizeof(uint64_t) && length - offset < sizeof(uint64_t)) {
+                /* The last word of the text also has bytes that were read before. */
+                uint64_t word;
+                memcpy(&word, value + length - sizeof(word), sizeof(word));
+                if ((word & UINT64_C(0x8080808080808080)) == 0) break;
+            }
             if ((unsigned char)value[offset] <= 0x7f) ++offset;
 #else
             ++offset;
@@ -2462,31 +2468,24 @@ static const char *fdn_find_byte(const char *data, char byte, size_t length) {
 #endif
 }
 
+/* Where a part that is not empty starts, or NULL. Its last byte is compared before the others. */
+static const char *fdn_find_part(const char *data, size_t length, const fdn_string *part) {
+    const size_t last = part->length - 1U;
+    while (length > last) {
+        const char *found = fdn_find_byte(data, part->data[0], length - last);
+        if (found == NULL) return NULL;
+        if (found[last] == part->data[last] && memcmp(found, part->data, last) == 0) return found;
+        length -= (size_t)(found - data) + 1U;
+        data = found + 1;
+    }
+    return NULL;
+}
+
 bool foundation_runtime_string_contains(const fdn_string *value, const fdn_string *part) {
-    size_t limit;
-    size_t offset;
     if (value == NULL || part == NULL) {
         fdn_panic_cstr("invalid String value");
     }
-    if (part->length == 0) {
-        return true;
-    }
-    if (part->length > value->length) {
-        return false;
-    }
-    limit = value->length - part->length + 1;
-    offset = 0;
-    while (offset < limit) {
-        const char *found = fdn_find_byte(value->data + offset, part->data[0], limit - offset);
-        if (found == NULL) {
-            return false;
-        }
-        if (memcmp(found, part->data, part->length) == 0) {
-            return true;
-        }
-        offset = (size_t)(found - value->data) + 1;
-    }
-    return false;
+    return part->length == 0 || fdn_find_part(value->data, value->length, part) != NULL;
 }
 
 bool foundation_runtime_string_starts_with(const fdn_string *value, const fdn_string *prefix) {
@@ -2983,25 +2982,17 @@ bool foundation_runtime_string_find_from(const fdn_string *value, const fdn_stri
     if (start > (uint64_t)value->length) {
         return false;
     }
-    size_t offset = (size_t)start;
+    const size_t offset = (size_t)start;
     if (part->length == 0) {
         *result = start;
         return true;
     }
-    while (value->length - offset >= part->length) {
-        const size_t places = value->length - offset - part->length + 1U;
-        const char *found = fdn_find_byte(value->data + offset, part->data[0], places);
-        if (found == NULL) {
-            return false;
-        }
-        offset = (size_t)(found - value->data);
-        if (memcmp(found, part->data, part->length) == 0) {
-            *result = (uint64_t)offset;
-            return true;
-        }
-        offset += 1U;
+    const char *found = fdn_find_part(value->data + offset, value->length - offset, part);
+    if (found == NULL) {
+        return false;
     }
-    return false;
+    *result = (uint64_t)(found - value->data);
+    return true;
 }
 
 bool foundation_runtime_string_find(const fdn_string *value, const fdn_string *part,
@@ -3009,19 +3000,91 @@ bool foundation_runtime_string_find(const fdn_string *value, const fdn_string *p
     return foundation_runtime_string_find_from(value, part, 0, result);
 }
 
+/* The bytes of eight letters from first on in the other case. */
+static uint64_t fdn_change_eight(uint64_t bytes, unsigned char first) {
+    const uint64_t ones = UINT64_C(0x0101010101010101);
+    const uint64_t low = bytes & (ones * 0x7fU);
+    const uint64_t from = low + ones * (0x80U - first);
+    const uint64_t behind = low + ones * (0x80U - first - 26U);
+    return bytes ^ ((from & ~behind & ~bytes & (ones * 0x80U)) >> 2U);
+}
+
 fdn_string foundation_runtime_string_change_case(const fdn_string *value, bool upper) {
-    fdn_string result = foundation_runtime_string_copy(value);
-    if (result.length == 0) {
-        return result;
-    }
-    /* The copy has one owner, this function. */
-    unsigned char *data = (unsigned char *)(uintptr_t)result.data;
     const unsigned char first = upper ? (unsigned char)'a' : (unsigned char)'A';
-    for (size_t index = 0; index < result.length; index += 1U) {
-        const unsigned char letter = (unsigned char)((unsigned int)data[index] - first) < 26U;
-        data[index] = (unsigned char)(data[index] ^ (unsigned char)(letter << 5U));
+    if (value == NULL || (value->data == NULL && value->length != 0)) {
+        fdn_panic_cstr("invalid String value");
     }
-    return result;
+    const size_t length = value->length;
+    if (length == 0) {
+        return fdn_string_static("", 0);
+    }
+    char *data = fdn_alloc(length);
+    size_t index = 0;
+    uint64_t bytes = 0;
+    for (; length - index >= sizeof(bytes); index += sizeof(bytes)) {
+        (void)memcpy(&bytes, value->data + index, sizeof(bytes));
+        bytes = fdn_change_eight(bytes, first);
+        (void)memcpy(data + index, &bytes, sizeof(bytes));
+    }
+    if (index != length && length >= sizeof(bytes)) {
+        /* The last eight bytes are there again in part. */
+        index = length - sizeof(bytes);
+        (void)memcpy(&bytes, value->data + index, sizeof(bytes));
+        bytes = fdn_change_eight(bytes, first);
+        (void)memcpy(data + index, &bytes, sizeof(bytes));
+        index = length;
+    }
+    for (; index < length; index += 1U) {
+        data[index] = (char)fdn_change_eight((unsigned char)value->data[index], first);
+    }
+    return (fdn_string){data, length, 1};
+}
+
+/* A text with every part in it replaced. The places of the first parts are kept, so that most
+   texts are searched once. */
+fdn_string foundation_runtime_string_replace(const fdn_string *value, const fdn_string *part,
+                                             const fdn_string *fresh) {
+    if (value == NULL || part == NULL || fresh == NULL) {
+        fdn_panic_cstr("invalid String value");
+    }
+    const char *places[16];
+    const char *end = value->data + value->length;
+    const char *found = part->length == 0 ? NULL : fdn_find_part(value->data, value->length, part);
+    size_t count = 0;
+    size_t length = value->length;
+    if (found == NULL) {
+        return foundation_runtime_string_copy(value);
+    }
+    while (found != NULL) {
+        if (count < sizeof(places) / sizeof(places[0])) places[count] = found;
+        count += 1U;
+        length -= part->length;
+        found += part->length;
+        found = fdn_find_part(found, (size_t)(end - found), part);
+    }
+    if (fresh->length != 0 && count > (SIZE_MAX - length) / fresh->length) {
+        fdn_panic_cstr("string length overflow");
+    }
+    length += count * fresh->length;
+    if (length == 0) {
+        return fdn_string_static("", 0);
+    }
+    char *data = fdn_alloc(length);
+    char *next = data;
+    const char *from = value->data;
+    for (size_t index = 0; index < count; index += 1U) {
+        found = index < sizeof(places) / sizeof(places[0])
+                    ? places[index]
+                    : fdn_find_part(from, (size_t)(end - from), part);
+        const size_t kept = (size_t)(found - from);
+        (void)memcpy(next, from, kept);
+        next += kept;
+        if (fresh->length != 0) (void)memcpy(next, fresh->data, fresh->length);
+        next += fresh->length;
+        from = found + part->length;
+    }
+    if (from != end) (void)memcpy(next, from, (size_t)(end - from));
+    return (fdn_string){data, length, 1};
 }
 
 int32_t foundation_runtime_string_compare(const fdn_string *left, const fdn_string *right) {
@@ -3122,22 +3185,6 @@ void foundation_runtime_string_builder_append(uint64_t handle, const fdn_string 
         (void)memcpy(builder->data + builder->length, value->data, value->length);
     }
     builder->length = required;
-}
-
-bool foundation_runtime_string_builder_append_part(uint64_t handle, const fdn_string *value,
-                                                   uint64_t start, uint64_t end) {
-    if (value == NULL || (value->data == NULL && value->length != 0)) {
-        fdn_panic_cstr("invalid String value");
-    }
-    if (start > end || end > value->length || !fdn_string_boundary(value, (size_t)start) ||
-        !fdn_string_boundary(value, (size_t)end)) {
-        return false;
-    }
-    if (start != end) {
-        foundation_runtime_string_builder_append(
-            handle, &(fdn_string){value->data + start, (size_t)(end - start), 0});
-    }
-    return true;
 }
 
 bool foundation_runtime_string_builder_append_code_point(uint64_t handle, uint64_t value) {

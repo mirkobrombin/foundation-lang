@@ -576,14 +576,13 @@ bool foundation_runtime_string_find_from(const fdn_string *value, const fdn_stri
                                          uint64_t start, uint64_t *result);
 /* Changes the ASCII letters only. */
 fdn_string foundation_runtime_string_change_case(const fdn_string *value, bool upper);
+fdn_string foundation_runtime_string_replace(const fdn_string *value, const fdn_string *part,
+                                             const fdn_string *fresh);
 int32_t foundation_runtime_string_compare(const fdn_string *left, const fdn_string *right);
 uint64_t foundation_runtime_string_hash_fnv1a(const fdn_string *value);
 uint64_t foundation_runtime_string_builder_open(void);
 /* A builder that has room for a number of bytes before it grows. */
 uint64_t foundation_runtime_string_builder_open_with(uint64_t capacity);
-/* Adds the bytes from start to end. False when they are outside of the text or cut a character. */
-bool foundation_runtime_string_builder_append_part(uint64_t handle, const fdn_string *value,
-                                                   uint64_t start, uint64_t end);
 void foundation_runtime_string_builder_append(uint64_t handle, const fdn_string *value);
 bool foundation_runtime_string_builder_append_code_point(uint64_t handle, uint64_t value);
 fdn_string foundation_runtime_string_builder_finish(uint64_t handle);
