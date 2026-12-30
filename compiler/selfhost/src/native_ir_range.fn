@@ -1,0 +1,424 @@
+package foundation.compiler
+
+/// A loop that counts from one round to the next while its counter lies below a limit, and what it
+/// checks against numbers that no round changes.
+struct irRanged {
+    loop u64
+    inside wordTable
+    // The last test, which leads to the next round.
+    test irInstruction
+    // The load that every round repeats to have its limit, or an empty instruction.
+    limit irInstruction
+    // The checks that hold in every round if they do in the last one.
+    checks wordTable = newWordTable()
+    // Three words for each number that some of them compare with: its register, or zero for the
+    // literal behind it, and the most that they add to the counter.
+    ends wordTable = newWordTable()
+    // The load that every round repeats to have each of them, or an empty instruction.
+    loads irInstructions = irInstructions {}
+
+    /// Note a check of the counter and a number more. Return whether there was room.
+    fn note(&self, item irInstruction, load irInstruction, more u64) bool {
+        const loaded = match load.operation { Load: true _: false }
+        var i u64 = 0
+        while i < self.loads.len() {
+            const same = if loaded { irSameWork(self.loads.at(i), load) } else {
+                self.ends.at(i * 3) == item.right && self.ends.at(i * 3 + 1) == item.literal
+            }
+            if same {
+                if self.ends.at(i * 3 + 2) < more { self.ends.set(i * 3 + 2, more) }
+                return true
+            }
+            i += 1
+        }
+        if i == irMostEnds() return false
+        discard self.ends.add(item.right)
+        discard self.ends.add(item.literal)
+        discard self.ends.add(more)
+        discard self.loads.add(load)
+        true
+    }
+}
+
+/// What tells whether a load reads the same in every round. It is found once a loop asks.
+struct irSteadyLoads {
+    ready bool = false
+    reach irReach = irReach {}
+    lends wordTable = newWordTable()
+    // The loop that `memory` belongs to.
+    loop u64 = 0
+    memory irLoopMemory = irLoopMemory {}
+
+    /// Whether a load can stand in front of a loop and give what every round reads.
+    fn covers(&self, &unit irUnit, loop u64, load irInstruction, &written wordTable) bool {
+        if !irReadsWord(load) || !load.frame && (load.other & 4) == 0 ||
+            written.at(load.left) != 0 || written.at(load.index) != 0 return false
+        if !self.ready {
+            self.reach = irFindReach(&unit, true)
+            self.lends = irFindLends(&unit)
+            self.ready = true
+        }
+        if self.loop != loop {
+            self.memory = irLoopWrites(&unit, &self.lends, loop)
+            self.loop = loop
+        }
+        // Two parts of one value cannot be lent at the same time.
+        var memory = replace self.memory with irLoopMemory {}
+        const apart = irReadsApart(&memory, &self.reach, load)
+        self.memory = memory
+        apart
+    }
+}
+
+/// How many numbers a loop can compare its counter with to be worth a copy, and how many
+/// instructions it can have.
+fn irMostEnds() u64 { 4 }
+
+fn irMostRanged() u64 { 80 }
+
+/// The last block of a loop with one way back to its head, no other loop inside and no way out
+/// before its last test but a failure. A search often ends in its first round, which does not pay
+/// for a question in front of it.
+fn irSoleLatch(&unit irUnit, loop u64, &inside wordTable) Option<u64> {
+    const head = unit.heads.at(loop - 1)
+    var latch = unit.blocks.len()
+    // The block that something else than the way back leads out of.
+    var leaves = latch
+    var i u64 = 0
+    while i < inside.len() {
+        const id = inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop != loop return .None
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            if next != head {
+                const to = irReadBlock(&unit, next)
+                if to.cold || irInsideLoop(&unit, to.loop, loop) continue
+                if leaves != unit.blocks.len() return .None
+                leaves = id
+                continue
+            }
+            if latch != unit.blocks.len() && latch != id return .None
+            latch = id
+        }
+    }
+    if latch == unit.blocks.len() || leaves != latch { .None } else { .Some(latch) }
+}
+
+/// The blocks of a loop if it is short enough for a copy.
+fn irListRanged(&unit irUnit, loop u64) Option<wordTable> {
+    var inside = newWordTable()
+    var size u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        discard inside.add(id)
+        size += block.end - block.start
+        if size > irMostRanged() return .None
+        var at = block.start
+        while at < block.end {
+            if !irRepeats(irReadInstruction(&unit, at)) return .None
+            at += 1
+        }
+    }
+    .Some($inside)
+}
+
+/// The number that a register is ahead of the counter by, in the round that writes it.
+fn irAheadOfCounter(
+    &unit irUnit,
+    ranged irInstruction,
+    &places wordTable,
+    &writes wordTable,
+    register u64
+) Option<u64> {
+    if register == ranged.left return .Some(0)
+    if writes.at(register) != 1 return .None
+    const sum = irReadInstruction(&unit, places.at(register))
+    const steps = match sum.operation { Add: true _: false } && sum.left == ranged.left &&
+        sum.right == 0 && sum.wide && !sum.memory && sum.literal <= 4096
+    if steps { .Some(sum.literal) } else { .None }
+}
+
+/// The load that gives a register the same in every round of a loop, or an empty instruction for
+/// one that the loop never writes.
+fn irLoadOfEnd(
+    &unit irUnit,
+    &loads irSteadyLoads,
+    loop u64,
+    &places wordTable,
+    &written wordTable,
+    register u64
+) Option<irInstruction> {
+    if written.at(register) == 0 return .Some(irInstruction { operation = .Empty })
+    if written.at(register) != 1 return .None
+    const load = irReadInstruction(&unit, places.at(register))
+    if loads.covers(&unit, loop, load, &written) { .Some(load) } else { .None }
+}
+
+/// Find the checks of a loop that its last round answers for all of them.
+fn irFindRanged(
+    &unit irUnit,
+    loop u64,
+    &writes wordTable,
+    &loads irSteadyLoads
+) Option<irRanged> {
+    const head = unit.heads.at(loop - 1)
+    if !irHasEntry(&unit, loop) || irReadBlock(&unit, head).cold return .None
+    const listed = irListRanged(&unit, loop) else { return .None }
+    var inside = $listed
+    const latch = irSoleLatch(&unit, loop, &inside) else { return .None }
+    const last = irReadBlock(&unit, latch)
+    const test = irReadInstruction(&unit, last.end - 1)
+    const counts = match test.operation { Branch: true _: false } && !test.memory && !test.real &&
+        test.wide && test.left != 0 && test.condition == 0x82 && test.taken != test.other &&
+        test.taken == head
+    if !counts || last.cold return .None
+    // Where the loop writes each register, and how often.
+    var places = zeroWords(unit.registers + 1)
+    var written = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < inside.len() {
+        const id = inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const target = unit.instructions.target(at)
+            places.set(target, at)
+            written.set(target, written.at(target) + 1)
+            at += 1
+        }
+    }
+    written.set(0, 0)
+    if written.at(test.left) != 1 return .None
+    const limit = irLoadOfEnd(&unit, &loads, loop, &places, &written, test.right) else {
+        return .None
+    }
+    const moved = places.at(test.left)
+    if moved < last.start || moved >= last.end || !irStepsUp(&unit, test, &places, &writes, moved) {
+        return .None
+    }
+    var ranged = irRanged { loop = loop inside = $inside test = test limit = limit }
+    i = 0
+    while i < ranged.inside.len() {
+        const id = ranged.inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold || block.aside continue
+        var at = block.start
+        while at < block.end && (id != latch || at < moved) {
+            const place = at
+            at += 1
+            if !match unit.instructions.operation(place) { Check: true _: false } continue
+            const item = irReadInstruction(&unit, place)
+            if !irChecksBelow(item) || item.right != 0 && item.literal != 0 continue
+            const load = irLoadOfEnd(&unit, &loads, loop, &places, &written, item.right) else {
+                continue
+            }
+            const more = irAheadOfCounter(&unit, test, &places, &writes, item.left) else {
+                continue
+            }
+            if item.right == 0 {
+                const most = if test.right == 0 { test.literal } else { 0 }
+                if item.literal < more || item.literal - more < most continue
+            }
+            if ranged.note(item, load, more) { discard ranged.checks.add(place) }
+        }
+    }
+    if ranged.checks.len() == 0 { .None } else { .Some($ranged) }
+}
+
+/// Whether the only write of the counter adds a short number to it.
+fn irStepsUp(
+    &unit irUnit,
+    test irInstruction,
+    &places wordTable,
+    &writes wordTable,
+    moved u64
+) bool {
+    var step = irReadInstruction(&unit, moved)
+    if match step.operation { Copy: true _: false } {
+        if step.left == 0 || !step.wide || writes.at(step.left) != 1 return false
+        step = irReadInstruction(&unit, places.at(step.left))
+    }
+    match step.operation { Add: true _: false } && step.left == test.left && step.right == 0 &&
+        step.wide && !step.memory && !step.real && step.literal != 0 && step.literal <= 4096
+}
+
+/// Ask in front of a loop whether the last round passes its checks. A second loop without them
+/// runs then, and otherwise the one as it was, which stops where it always did.
+fn irAskRange(&unit irUnit, &ranged irRanged) void {
+    const edges = irLoopAt(&unit, ranged.loop)
+    const end = irReadBlock(&unit, edges.before).end
+    var model = irReadBlock(&unit, edges.before)
+    const head = unit.heads.at(ranged.loop - 1)
+    const often = irReadBlock(&unit, head).weight
+    var copied = newWordTable()
+    var i u64 = 0
+    while i < ranged.checks.len() {
+        const at = ranged.checks.at(i)
+        discard copied.add(irOffsetIn(&unit, &ranged.inside, at))
+        i += 1
+    }
+    var twice = irCopyLoop(&unit, ranged.loop, &ranged.inside)
+    i = 0
+    while i < copied.len() {
+        const place = copied.at(i)
+        i += 1
+        const id = ranged.inside.at(place >> 32)
+        const block = irReadBlock(&unit, irRenewed(&twice.round.blocks, id))
+        unit.instructions.set(block.start + irLow(place), irInstruction { operation = .Empty })
+    }
+    model.kept = true
+    model.aside = false
+    var asking = irAsking { model = model }
+    // The first round has to be below the limit as every other one.
+    var asks = ranged.test
+    asks.spot = 0
+    const start = unit.instructions.len()
+    asks.right = irLoadAgain(&unit, ranged.limit, asks.right)
+    asking.ask(&unit, start, asks)
+    i = 0
+    while i < ranged.loads.len() {
+        const number = irValue {
+            register = ranged.ends.at(i * 3)
+            literal = ranged.ends.at(i * 3 + 1)
+        }
+        irAskEnd(&unit, &asking, asks, number, ranged.loads.at(i), ranged.ends.at(i * 3 + 2))
+        i += 1
+    }
+    irLeadTests(&unit, &asking, twice.first, twice.second)
+    unit.instructions.set(end - 1, irInstruction {
+        operation = .Jump
+        taken = asking.blocks.at(0)
+    })
+    irInsertBlocks(&unit, edges.before, &asking.blocks)
+    irRunSeldom(&unit, &ranged.inside, model.weight, often)
+}
+
+/// The place of an instruction as the number of its block in a list and its distance from there.
+fn irOffsetIn(&unit irUnit, &inside wordTable, at u64) u64 {
+    var i u64 = 0
+    while i < inside.len() {
+        const id = inside.at(i)
+        const block = irReadBlock(&unit, id)
+        if at >= block.start && at < block.end return i << 32 | (at - block.start)
+        i += 1
+    }
+    panic("a check has no block")
+}
+
+/// The tests in front of a loop, each at the end of a block of its own.
+struct irAsking {
+    model irBlock
+    // The blocks, and the places of their tests.
+    blocks wordTable = newWordTable()
+    tests wordTable = newWordTable()
+
+    /// End a block that begins at a place with a test.
+    fn ask(&self, &unit irUnit, start u64, test irInstruction) void {
+        discard self.tests.add(unit.instructions.add(test))
+        discard self.blocks.add(irAddBlock(&unit, start, self.model, false))
+    }
+}
+
+/// Repeat a load into a register of its own. A register without one stays.
+fn irLoadAgain(&unit irUnit, load irInstruction, register u64) u64 {
+    if !match load.operation { Load: true _: false } return register
+    var again = load
+    again.target = irNewRegister(&unit)
+    discard unit.instructions.add(again)
+    again.target
+}
+
+/// Ask whether the limit and the most that a check adds to the counter fit below a number.
+fn irAskEnd(
+    &unit irUnit,
+    &asking irAsking,
+    limit irInstruction,
+    end irValue,
+    load irInstruction,
+    more u64
+) void {
+    var asks = irInstruction { operation = .Branch wide = true condition = 0x83 }
+    var start = unit.instructions.len()
+    const register = irLoadAgain(&unit, load, end.register)
+    if end.register == 0 {
+        if limit.right == 0 return
+        asks.condition = 0x86
+        asks.left = limit.right
+        asks.literal = end.literal - more
+        asking.ask(&unit, start, asks)
+        return
+    }
+    asks.left = register
+    if more != 0 {
+        asks.literal = more
+        asking.ask(&unit, start, asks)
+        start = unit.instructions.len()
+        asks.left = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .Subtract
+            target = asks.left
+            left = register
+            literal = more
+        })
+    }
+    asks.right = limit.right
+    asks.literal = limit.literal
+    asking.ask(&unit, start, asks)
+}
+
+/// Lead every test on to the next one, and to one of the two loops in the end.
+fn irLeadTests(&unit irUnit, &asking irAsking, first u64, second u64) void {
+    var i u64 = 0
+    while i < asking.tests.len() {
+        const place = asking.tests.at(i)
+        i += 1
+        const next = if i < asking.blocks.len() { asking.blocks.at(i) } else { second }
+        irLinkTest(&unit, place, next, first)
+    }
+}
+
+/// Note that the blocks of a loop run hardly more often than what leads to it.
+fn irRunSeldom(&unit irUnit, &inside wordTable, entry u64, often u64) void {
+    var i u64 = 0
+    while i < inside.len() {
+        const id = inside.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        const share u64 = if often == 0 { 0 } else { block.weight * entry / often }
+        block.weight = if share == 0 { 1 } else { share }
+        unit.blocks.set(id, block)
+    }
+}
+
+/// Do so for all loops without another one inside. Return whether there was one.
+fn irAskRanges(&unit irUnit) bool {
+    if unit.resident || unit.resumes.len() != 0 || unit.registers > 20000 return false
+    var writes = irCountDefinitions(&unit)
+    var loads = irSteadyLoads {}
+    const count = unit.loops.len()
+    var changed = false
+    var loop u64 = 1
+    while loop <= count {
+        const id = loop
+        loop += 1
+        if irHasInner(&unit, id) continue
+        const found = irFindRanged(&unit, id, &writes, &loads) else { continue }
+        var ranged = $found
+        irAskRange(&unit, &ranged)
+        // The copy has instructions that the tables do not know.
+        loads.ready = false
+        loads.loop = 0
+        changed = true
+    }
+    changed
+}

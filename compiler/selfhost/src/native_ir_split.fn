@@ -516,6 +516,13 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     // Each copy has fewer values of its own that stay the same.
     if irPartLoops(&unit) { fewer = true }
     if fewer { irHoist(&unit) }
+    // The copy of a loop without checks can start with more of what stays the same.
+    if irAskRanges(&unit) {
+        discard irPartValues(&unit)
+        irArrange(&unit, true)
+        irClean(&unit)
+        irHoist(&unit)
+    }
     if !unit.arm { irLiftVectors(&unit) }
     // A mask that stays the same in a loop is in front of it by now.
     if !unit.arm && irFoldBits(&unit) { irClean(&unit) }
