@@ -92,7 +92,7 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
-          brew install llvm@21 lld@21
+          sh .github/scripts/retry.sh brew install llvm@21 lld@21
           echo "LLVM_DIR=$(brew --prefix llvm@21)/lib/cmake/llvm" >> "$GITHUB_ENV"
           echo "$(brew --prefix llvm@21)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix lld@21)/bin" >> "$GITHUB_PATH"
@@ -103,7 +103,7 @@ jobs:
           SEED_SHA256: ${{ matrix.seed-sha256 }}
         run: |
           archive="$RUNNER_TEMP/$SEED_ARCHIVE"
-          curl -fsSL -o "$archive" "https://github.com/${{ github.repository }}/releases/download/v1.7.5/$SEED_ARCHIVE"
+          sh .github/scripts/retry.sh curl -fsSL -o "$archive" "https://github.com/${{ github.repository }}/releases/download/v1.7.5/$SEED_ARCHIVE"
           if [ "$(cmake -E sha256sum "$archive" | cut -d ' ' -f 1)" != "$SEED_SHA256" ]; then
             echo "previous SDK checksum mismatch" >&2
             exit 1
@@ -252,7 +252,7 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP "llvm-21.1.8-windows.tar.xz"
           $root = Join-Path $env:RUNNER_TEMP "llvm-21.1.8"
           $name = $env:LLVM_ARCHIVE.Replace("+", "%2B")
-          Invoke-WebRequest -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$name" -OutFile $archive
+          Invoke-WebRequest -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/$name" -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 10
           $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($digest -ne $env:LLVM_SHA256) {
             throw "LLVM archive checksum mismatch"
@@ -270,7 +270,7 @@ jobs:
         run: |
           $archive = Join-Path $env:RUNNER_TEMP $env:SEED_ARCHIVE
           $seed = Join-Path $env:RUNNER_TEMP "seed"
-          Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/releases/download/v1.7.5/$env:SEED_ARCHIVE" -OutFile $archive
+          Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/releases/download/v1.7.5/$env:SEED_ARCHIVE" -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 10
           $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($digest -ne $env:SEED_SHA256) {
             throw "previous SDK checksum mismatch"
@@ -483,7 +483,7 @@ jobs:
         run: |
           mkdir -p build/deps
           cd build/deps
-          curl --fail --location --remote-name https://github.com/openssl/openssl/releases/download/openssl-3.5.6/openssl-3.5.6.tar.gz
+          sh "$GITHUB_WORKSPACE/.github/scripts/retry.sh" curl --fail --location --remote-name https://github.com/openssl/openssl/releases/download/openssl-3.5.6/openssl-3.5.6.tar.gz
           echo "deae7c80cba99c4b4f940ecadb3c3338b13cb77418409238e57d7f31f2a3b736  openssl-3.5.6.tar.gz" | sha256sum --check --strict
           tar -xzf openssl-3.5.6.tar.gz
           cd openssl-3.5.6
@@ -511,7 +511,7 @@ jobs:
         run: |
           git init build/deps/wasm-micro-runtime
           git -C build/deps/wasm-micro-runtime remote add origin https://github.com/bytecodealliance/wasm-micro-runtime.git
-          git -C build/deps/wasm-micro-runtime fetch --depth 1 origin 25bd7eb63e828e4bd242cc9b38d260b4b31c6605
+          sh .github/scripts/retry.sh git -C build/deps/wasm-micro-runtime fetch --depth 1 origin 25bd7eb63e828e4bd242cc9b38d260b4b31c6605
           git -C build/deps/wasm-micro-runtime checkout --detach FETCH_HEAD
           cmake -S build/deps/wasm-micro-runtime/product-mini/platforms/linux -B build/deps/wamr-build -G Ninja -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=0 -DWAMR_BUILD_AOT=0 -DWAMR_BUILD_LIBC_WASI=1 -DWAMR_BUILD_THREAD_MGR=1
           cmake --build build/deps/wamr-build --parallel 4
@@ -651,7 +651,7 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
-          brew install llvm@21 lld@21
+          sh .github/scripts/retry.sh brew install llvm@21 lld@21
           echo "LLVM_DIR=$(brew --prefix llvm@21)/lib/cmake/llvm" >> "$GITHUB_ENV"
           echo "$(brew --prefix lld@21)/bin" >> "$GITHUB_PATH"
 
@@ -659,7 +659,7 @@ jobs:
         run: |
           mkdir -p build/deps
           cd build/deps
-          curl --fail --location --remote-name https://github.com/openssl/openssl/releases/download/openssl-3.5.6/openssl-3.5.6.tar.gz
+          sh "$GITHUB_WORKSPACE/.github/scripts/retry.sh" curl --fail --location --remote-name https://github.com/openssl/openssl/releases/download/openssl-3.5.6/openssl-3.5.6.tar.gz
           echo "deae7c80cba99c4b4f940ecadb3c3338b13cb77418409238e57d7f31f2a3b736  openssl-3.5.6.tar.gz" | shasum -a 256 --check
           tar -xzf openssl-3.5.6.tar.gz
           cd openssl-3.5.6
@@ -687,7 +687,7 @@ jobs:
         run: |
           git init build/deps/wasm-micro-runtime
           git -C build/deps/wasm-micro-runtime remote add origin https://github.com/bytecodealliance/wasm-micro-runtime.git
-          git -C build/deps/wasm-micro-runtime fetch --depth 1 origin 25bd7eb63e828e4bd242cc9b38d260b4b31c6605
+          sh .github/scripts/retry.sh git -C build/deps/wasm-micro-runtime fetch --depth 1 origin 25bd7eb63e828e4bd242cc9b38d260b4b31c6605
           git -C build/deps/wasm-micro-runtime checkout --detach FETCH_HEAD
           cmake -S build/deps/wasm-micro-runtime/product-mini/platforms/darwin -B build/deps/wamr-build -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=0 -DWAMR_BUILD_AOT=0 -DWAMR_BUILD_LIBC_WASI=1 -DWAMR_BUILD_THREAD_MGR=1
           cmake --build build/deps/wamr-build --parallel 4
@@ -765,7 +765,7 @@ jobs:
         run: |
           $archive = Join-Path $env:RUNNER_TEMP "llvm-21.1.8-windows.tar.xz"
           $root = Join-Path $env:RUNNER_TEMP "llvm-21.1.8"
-          Invoke-WebRequest -Uri https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/clang%2Bllvm-21.1.8-x86_64-pc-windows-msvc.tar.xz -OutFile $archive
+          Invoke-WebRequest -Uri https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/clang%2Bllvm-21.1.8-x86_64-pc-windows-msvc.tar.xz -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 10
           $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($digest -ne "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47") {
             throw "LLVM archive checksum mismatch"
@@ -779,7 +779,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build/deps | Out-Null
-          Invoke-WebRequest -Uri https://github.com/openssl/openssl/releases/download/openssl-3.5.6/openssl-3.5.6.tar.gz -OutFile build/deps/openssl-3.5.6.tar.gz
+          Invoke-WebRequest -Uri https://github.com/openssl/openssl/releases/download/openssl-3.5.6/openssl-3.5.6.tar.gz -OutFile build/deps/openssl-3.5.6.tar.gz -MaximumRetryCount 3 -RetryIntervalSec 10
           $digest = (Get-FileHash build/deps/openssl-3.5.6.tar.gz -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($digest -ne "deae7c80cba99c4b4f940ecadb3c3338b13cb77418409238e57d7f31f2a3b736") {
             throw "OpenSSL source checksum mismatch"
@@ -819,7 +819,7 @@ jobs:
         run: |
           git init build/deps/wasm-micro-runtime
           git -C build/deps/wasm-micro-runtime remote add origin https://github.com/bytecodealliance/wasm-micro-runtime.git
-          git -C build/deps/wasm-micro-runtime fetch --depth 1 origin 25bd7eb63e828e4bd242cc9b38d260b4b31c6605
+          & "$env:ProgramFiles\Git\bin\bash.exe" .github/scripts/retry.sh git -C build/deps/wasm-micro-runtime fetch --depth 1 origin 25bd7eb63e828e4bd242cc9b38d260b4b31c6605
           git -C build/deps/wasm-micro-runtime checkout --detach FETCH_HEAD
           cmake -S build/deps/wasm-micro-runtime/product-mini/platforms/windows -B build/deps/wamr-build -A x64 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=0 -DWAMR_BUILD_AOT=0 -DWAMR_BUILD_LIBC_WASI=1 -DWAMR_BUILD_THREAD_MGR=1
           cmake --build build/deps/wamr-build --config Release --parallel 4
