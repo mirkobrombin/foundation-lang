@@ -35,7 +35,7 @@ fn irOrigin(&unit irUnit, &made wordTable, register u64) irInstruction {
 }
 
 /// The conversion to an integer truncates by itself, and a value that was
-/// rounded or converted needs no test for a fraction.
+/// rounded or converted needs no test for a fraction. What two literals give is a literal.
 fn irFoldWhole(&unit irUnit) void {
     var made = irOnlyValues(&unit)
     var i u64 = 0
@@ -46,6 +46,19 @@ fn irFoldWhole(&unit irUnit) void {
         if !item.real {
             irFoldNumbers(&unit, &made, id, item)
             continue
+        }
+        match irFoldReal(&unit, &made, item) {
+            Some(bits): {
+                unit.instructions.set(id, irInstruction {
+                    operation = .Copy
+                    target = item.target
+                    literal = bits
+                    spot = item.spot
+                    site = item.site
+                })
+                continue
+            }
+            None: {}
         }
         match item.operation {
             Integer: {
@@ -69,6 +82,30 @@ fn irFoldWhole(&unit irUnit) void {
             _: {}
         }
     }
+}
+
+/// The bits that an operation on two literals gives. A result that is no finite number stays for
+/// the processor, which has its own bits for it.
+fn irFoldReal(&unit irUnit, &made wordTable, item irInstruction) Option<u64> {
+    const operator firBinaryOperator = match item.operation {
+        Add: .Add
+        Subtract: .Subtract
+        Multiply: .Multiply
+        Divide: .Divide
+        _: { return .None }
+    }
+    if item.memory || item.scale != 1 || item.left == 0 ||
+        item.width != 4 && item.width != 8 return .None
+    const left = irOrigin(&unit, &made, item.left)
+    const right = if item.right == 0 {
+        irInstruction { operation = .Copy target = item.left literal = item.literal }
+    } else { irOrigin(&unit, &made, item.right) }
+    if !irHoldsReal(&unit, left) || !irHoldsReal(&unit, right) return .None
+    firFloatingResult(operator, item.width == 4, left.literal, right.literal)
+}
+
+fn irHoldsReal(&unit irUnit, item irInstruction) bool {
+    match item.operation { Copy: item.left == 0 && unit.isReal(item.target) _: false }
 }
 
 fn irAlways(&unit irUnit, id u64, target u64) void {

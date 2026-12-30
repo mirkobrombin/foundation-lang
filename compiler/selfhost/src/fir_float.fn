@@ -57,3 +57,73 @@ fn firFloatingBits(kind semanticTypeKind, value String) Option<u64> {
     }
     .Some(bits)
 }
+
+fn firFloatingOfBits(bits u64) f64 {
+    var number f64 = 0.0
+    // SAFETY: Both objects are live, disjoint and exactly eight bytes wide.
+    unsafe {
+        copyMemory(addressOf(number), addressOf(bits), sizeOf<f64>())
+    }
+    number
+}
+
+fn firBitsOfFloating(number f64) u64 {
+    var bits u64 = 0
+    // SAFETY: Both objects are live, disjoint and exactly eight bytes wide.
+    unsafe {
+        copyMemory(addressOf(bits), addressOf(number), sizeOf<f64>())
+    }
+    bits
+}
+
+fn firShortOfBits(bits u64) f32 {
+    var number f32 = 0.0
+    const low = u32.From(bits & 0xffffffff) else { return number }
+    // SAFETY: Both objects are live, disjoint and exactly four bytes wide.
+    unsafe {
+        copyMemory(addressOf(number), addressOf(low), sizeOf<f32>())
+    }
+    number
+}
+
+fn firBitsOfShort(number f32) u64 {
+    var bits u32 = 0
+    // SAFETY: Both objects are live, disjoint and exactly four bytes wide.
+    unsafe {
+        copyMemory(addressOf(bits), addressOf(number), sizeOf<f32>())
+    }
+    u64.From(bits)
+}
+
+/// The bits that two numbers give, or nothing if that is no finite number.
+fn firFloatingResult(
+    operator firBinaryOperator,
+    short bool,
+    left u64,
+    right u64
+) Option<u64> {
+    if short {
+        const a = firShortOfBits(left)
+        const b = firShortOfBits(right)
+        const c f32 = match operator {
+            Add: a + b
+            Subtract: a - b
+            Multiply: a * b
+            Divide: a / b
+            _: { return .None }
+        }
+        if c - c != 0.0 return .None
+        return .Some(firBitsOfShort(c))
+    }
+    const a = firFloatingOfBits(left)
+    const b = firFloatingOfBits(right)
+    const c f64 = match operator {
+        Add: a + b
+        Subtract: a - b
+        Multiply: a * b
+        Divide: a / b
+        _: { return .None }
+    }
+    if c - c != 0.0 return .None
+    .Some(firBitsOfFloating(c))
+}
