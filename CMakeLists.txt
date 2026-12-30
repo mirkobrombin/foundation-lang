@@ -3584,6 +3584,13 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-copied-loops.cmake
         )
         add_test(
+            NAME compiler.run.long-lives
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/long-lives-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-long-lives.cmake
+        )
+        add_test(
             NAME compiler.run.slow-calls
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
