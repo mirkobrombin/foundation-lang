@@ -109,6 +109,7 @@ check_native_import(c-variadic c_variadic.c)
 check_native_import(c-variadic-pointer c_variadic.c)
 check_native_import(c-variadic-pointer-cast c_variadic.c)
 
+cmake_host_system_information(RESULT host_processor QUERY OS_PLATFORM)
 function(check_native_cache)
     include("${CMAKE_CURRENT_LIST_DIR}/assert-native-cache.cmake")
 endfunction()
@@ -209,7 +210,6 @@ function(check_evaluation name expected)
     check_native_program("${name}" 0 "${expected}")
     check_reference("${name}" "${expected}")
 endfunction()
-cmake_host_system_information(RESULT host_processor QUERY OS_PLATFORM)
 # How often something stands in the listing of the code and of its relocations. The patterns are
 # instructions of x86-64.
 function(check_listing name least most pattern)
