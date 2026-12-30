@@ -531,6 +531,7 @@ fn appendProjectSdkImports(
     sdkRoot String,
     target targetPlatform,
     &imports arena<importDeclaration>,
+    &vectors arena<String>,
     declaresLocals bool,
     writesValues bool,
     asksLists bool,
@@ -548,6 +549,9 @@ fn appendProjectSdkImports(
     if declaresLocals && !sameTarget(target, .Freestanding) {
         const support = "runtime/local/local.fn"
         addProjectInputFile(&inputs, &seen, path.Join(sdkRoot, support), support)
+    }
+    if !sameTarget(target, .Freestanding) {
+        appendVectorSources(&inputs, &seen, sdkRoot, &vectors)
     }
     var index u64 = 0
     while index < imports.len() {
@@ -912,6 +916,12 @@ fn parseProjectInputs(
             continue
         }
         const declaresLocals = programDeclaresLocalVariables(&source)
+        var vectors = replace source.vectors with newArena<String>()
+        // The package shows two examples when it is a project itself, as for its reference.
+        if index == 0 && source.packageName == "std.simd" {
+            discard vectors.add("f64x4")
+            discard vectors.add("u8x16")
+        }
         const writesValues = source.writesValues
         if writesValues { postponed.writesValues = true }
         const asksLists = source.asksLists
@@ -922,6 +932,7 @@ fn parseProjectInputs(
             sdkRoot,
             target,
             &source.imports,
+            &vectors,
             declaresLocals,
             writesValues,
             asksLists,

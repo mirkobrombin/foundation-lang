@@ -44,11 +44,15 @@ struct nativeMachine {
     // Whether the code runs on macOS.
     apple bool = false
     format nativeFormat = .Elf
-    // Whether the code being written fills vector registers of 256 bits.
+    // Whether the code being written has the newer form of instructions on vector registers.
     vex bool = false
-    // One more than the declarations in std.simd that fill one such register, or zero.
-    floatVector u64 = 0
-    wordVector u64 = 0
+    // Whether it fills registers of 256 bits.
+    upper bool = false
+    // Whether a register holds 32 bytes of a vector of std.simd.
+    wideRows bool = false
+    // By struct, the shape of the vector that it is: its lanes, whether they are floats or have
+    // signs, and their bits.
+    shapes wordTable = newWordTable()
     // The object describes its code for debuggers.
     described bool = false
     // How many functions it names for them.
@@ -153,7 +157,7 @@ fn x64RelocateCall(&machine nativeMachine, name String, at u64) void {
 /// Clear the upper halves of all vector registers before other code runs, which waits for
 /// them in every instruction of the older form.
 fn x64ClearUpper(&machine nativeMachine) void {
-    if machine.vex { x64(&machine, 0x77f8c5, 3) }
+    if machine.upper { x64(&machine, 0x77f8c5, 3) }
 }
 
 fn x64Call(&machine nativeMachine, name String) void {

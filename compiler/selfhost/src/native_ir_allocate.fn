@@ -942,6 +942,11 @@ struct irDemand {
     }
 }
 
+/// Whether the result on vector registers can take the place of the right operand as well.
+fn irEndsInRight(&unit irUnit, item irInstruction) bool {
+    !unit.arm && item.real && !item.memory && item.right != item.left && irSwapsReals(item)
+}
+
 /// Whether the result costs a copy more in the place of the right operand, which has to
 /// wait there for the left one.
 fn irWaitsForLeft(item irInstruction) bool {
@@ -950,6 +955,7 @@ fn irWaitsForLeft(item irInstruction) bool {
         Divide: item.real
         Least: true
         Most: true
+        Lanes: !irSwapsLanes(item.condition)
         _: false
     }
 }
@@ -1044,7 +1050,11 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
                     }
                     _: {
                         demand.pair(instruction.target, instruction.left, weight)
-                        if !unit.arm && irWaitsForLeft(instruction) {
+                        if irEndsInRight(&unit, instruction) {
+                            demand.pair(instruction.target, instruction.right, weight)
+                        }
+                        if !unit.arm && !(unit.apart && instruction.real) &&
+                            irWaitsForLeft(instruction) {
                             demand.part(instruction.target, instruction.right, weight)
                         }
                         // A sum or a product of floats can end in either operand.

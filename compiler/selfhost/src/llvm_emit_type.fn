@@ -324,6 +324,11 @@ fn llvmEmitStructType(
         return
     }
     var declaration = cStructAt(&program, id)
+    if declaration.vector.lanes != 0 {
+        llvmWrite(&builder, "%fdn.struct." + format.U64(id) + " = type " +
+            llvmVectorStorage(declaration.vector) + "\n")
+        return
+    }
     llvmWrite(&builder, "%fdn.struct." + format.U64(id) + " = type { ")
     var wrote = false
     if monomorphU64Present(declaration.dropFunction) {

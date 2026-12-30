@@ -1,0 +1,365 @@
+package foundation.compiler
+
+import std.format
+import std.path
+import std.text
+
+/// The text of the struct behind a vector. Its bodies say what each method means, one lane
+/// after the other. Backends with instructions for a method leave its body out.
+fn vectorSource(shape vectorShape) String {
+    var source = vectorFrame() + vectorTransfers() + vectorChoice()
+    if !shape.real { source += vectorIntegers() + vectorWrapped(shape) }
+    if shape.real { source += vectorReals() + vectorWhole(shape) }
+    source += vectorCompared() + vectorOrdered(shape)
+    if shape.signed { source += vectorMasks() }
+    source += "}\n"
+    if !shape.real { source = text.Replace(source, "#import", "\nimport std.bits\n") }
+    source = text.Replace(source, "#import", "")
+    source = text.Replace(source, "#S", vectorStructName(shape))
+    source = text.Replace(source, "#M", vectorStructName(vectorMask(shape)))
+    source = text.Replace(source, "#T", vectorElementName(shape))
+    source = text.Replace(source, "#N", format.U64(shape.lanes))
+    source = text.Replace(source, "#B", format.U64(vectorBytes(shape)))
+    source = text.Replace(source, "#W", if shape.lanes == 64 { "u64" } else { "u32" })
+    source = text.Replace(source, "#Q", if shape.bits == 32 { "Single" } else { "Native" })
+    text.Replace(source, "#0", if shape.real { "0.0" } else { "0" })
+}
+
+fn vectorFrame() String {
+    "package std.simd\n" +
+        "#import\n" +
+        "// Holds #N numbers of the type #T and handles them as one value.\n" +
+        "struct #S {\n" +
+        "    lanes [#N]#T\n" +
+        "\n" +
+        "    // Puts one number in all lanes.\n" +
+        "    fn Splat(value #T) #S {\n" +
+        "        #S { lanes = [value; #N] }\n" +
+        "    }\n" +
+        "\n" +
+        "    // Takes the lanes from an array, the first element in lane 0.\n" +
+        "    fn FromArray(values [#N]#T) #S {\n" +
+        "        #S { lanes = values }\n" +
+        "    }\n" +
+        "\n" +
+        "    // Gives the lanes as an array, lane 0 first.\n" +
+        "    fn ToArray(self) [#N]#T {\n" +
+        "        self.lanes\n" +
+        "    }\n"
+}
+
+fn vectorTransfers() String {
+    "\n" +
+        "    // SAFETY: source must be readable for #N numbers during the call. It needs no\n" +
+        "    // alignment.\n" +
+        "    fn Load(source *const #T) #S {\n" +
+        "        var lanes [#N]#T = [#0; #N]\n" +
+        "        // SAFETY: lanes holds #B bytes and source follows the public contract.\n" +
+        "        unsafe { copyMemory(addressOf(lanes[0]), source, #B) }\n" +
+        "        #S { lanes = lanes }\n" +
+        "    }\n" +
+        "\n" +
+        "    // SAFETY: target must be writable for #N numbers during the call. It needs no\n" +
+        "    // alignment.\n" +
+        "    fn Store(self, target *#T) void {\n" +
+        "        var lanes = self.lanes\n" +
+        "        // SAFETY: lanes holds #B bytes and target follows the public contract.\n" +
+        "        unsafe { copyMemory(target, addressOf(lanes[0]), #B) }\n" +
+        "    }\n" +
+        "\n" +
+        "    // Reads #N elements from an index on. Panics when the slice ends before.\n" +
+        "    fn Read(values [#T], at usize) #S {\n" +
+        "        if len(values) < #N || at > len(values) - #N {\n" +
+        "            panic(\"simd: read past the end of a slice\")\n" +
+        "        }\n" +
+        "        // SAFETY: the slice holds #N elements from that index on.\n" +
+        "        unsafe { return #S.Load(addressOf(values[at])) }\n" +
+        "    }\n" +
+        "\n" +
+        "    // Writes #N elements from an index on. Panics when the slice ends before.\n" +
+        "    fn Write(self, &values [#T], at usize) void {\n" +
+        "        if len(values) < #N || at > len(values) - #N {\n" +
+        "            panic(\"simd: write past the end of a slice\")\n" +
+        "        }\n" +
+        "        // SAFETY: the slice holds #N elements from that index on.\n" +
+        "        unsafe { self.Store(addressOf(values[at])) }\n" +
+        "    }\n"
+}
+
+fn vectorChoice() String {
+    "\n" +
+        "    // Takes each lane from chosen where the mask is negative, else from other.\n" +
+        "    fn Select(mask #M, chosen #S, other #S) #S {\n" +
+        "        var lanes = other.lanes\n" +
+        "        var lane usize = 0\n" +
+        "        while lane < #N {\n" +
+        "            if mask.lanes[lane] < 0 { lanes[lane] = chosen.lanes[lane] }\n" +
+        "            lane += 1\n" +
+        "        }\n" +
+        "        #S { lanes = lanes }\n" +
+        "    }\n" +
+        vectorPaired("Takes the smaller number of each pair of lanes, or that of other.", "Min",
+        "#L if #L < #R else #R") +
+        vectorPaired("Takes the larger number of each pair of lanes, or that of other.", "Max",
+        "#L if #L > #R else #R")
+}
+
+/// A method that joins two vectors lane by lane.
+fn vectorPaired(comment String, name String, value String) String {
+    const lane = text.Replace(value, "#L", "lanes[lane]")
+    "\n" +
+        "    // " + comment + "\n" +
+        "    fn " + name + "(self, other #S) #S {\n" +
+        "        var lanes = self.lanes\n" +
+        "        var lane usize = 0\n" +
+        "        while lane < #N {\n" +
+        "            lanes[lane] = " + text.Replace(lane, "#R", "other.lanes[lane]") + "\n" +
+        "            lane += 1\n" +
+        "        }\n" +
+        "        #S { lanes = lanes }\n" +
+        "    }\n"
+}
+
+fn vectorIntegers() String {
+    vectorPaired("Adds each pair of lanes and keeps the lowest bits.", "Add",
+        "#S.lowLane(bits.Add(#S.wideLane(#L), #S.wideLane(#R)))") +
+        vectorPaired("Takes the lanes of other from these and keeps the lowest bits.", "Subtract",
+        "#S.lowLane(bits.Sub(#S.wideLane(#L), #S.wideLane(#R)))") +
+        vectorPaired("Multiplies each pair of lanes and keeps the lowest bits.", "Multiply",
+        "#S.lowLane(bits.Mul(#S.wideLane(#L), #S.wideLane(#R)))") +
+        vectorPaired("Takes the bitwise and of each pair of lanes.", "And", "#L & #R") +
+        vectorPaired("Takes the bitwise or of each pair of lanes.", "Or", "#L | #R") +
+        vectorPaired("Takes the bitwise exclusive or of each pair of lanes.", "Xor", "#L ^ #R")
+}
+
+/// The way of a lane into a word and back, which drops the bits that do not fit.
+fn vectorWrapped(shape vectorShape) String {
+    var wide = "value"
+    var low = "value"
+    const bits = format.U64(shape.bits)
+    if shape.signed {
+        wide = if shape.bits == 64 { "wordOf(value)" } else { "wordOf(i64.From(value))" }
+        low = "signedOf(value, " + bits + ")"
+    } else {
+        if shape.bits != 64 {
+            wide = "u64.From(value)"
+            low = "value & (1 << " + bits + ") - 1"
+        }
+    }
+    const kept = if shape.bits == 64 { "        " + low + "\n" } else {
+        "        const kept = #T.From(" + low +
+            ") else { panic(\"simd: lane out of range\") }\n        kept\n"
+    }
+    "\n" +
+        "    fn wideLane(value #T) u64 {\n" +
+        "        " + wide + "\n" +
+        "    }\n" +
+        "\n" +
+        "    fn lowLane(value u64) #T {\n" + kept +
+        "    }\n"
+}
+
+fn vectorReals() String {
+    vectorPaired("Adds each pair of lanes.", "Add", "#L + #R") +
+        vectorPaired("Takes the lanes of other from these.", "Subtract", "#L - #R") +
+        vectorPaired("Multiplies each pair of lanes.", "Multiply", "#L * #R") +
+        vectorPaired("Divides these lanes by those of other.", "Divide", "#L / #R") +
+        "\n" +
+        "    // Takes the square root of each lane.\n" +
+        "    fn Sqrt(self) #S {\n" +
+        "        var lanes = self.lanes\n" +
+        "        var lane usize = 0\n" +
+        "        while lane < #N {\n" +
+        "            lanes[lane] = squareRoot#Q(lanes[lane])\n" +
+        "            lane += 1\n" +
+        "        }\n" +
+        "        #S { lanes = lanes }\n" +
+        "    }\n"
+}
+
+fn vectorWhole(shape vectorShape) String {
+    const whole = "\n" +
+        "    // Drops the fraction of each lane.\n" +
+        "    fn Truncate(self) #S {\n" +
+        "        var lanes = self.lanes\n" +
+        "        var lane usize = 0\n" +
+        "        while lane < #N {\n" +
+        "            lanes[lane] = truncate#Q(lanes[lane])\n" +
+        "            lane += 1\n" +
+        "        }\n" +
+        "        #S { lanes = lanes }\n" +
+        "    }\n"
+    if shape.bits != 64 return whole
+    whole + "\n" +
+        "    // Drops the fraction of each lane. Panics when a lane is NaN or does not fit in i32.\n" +
+        "    fn ToI64(self) #M {\n" +
+        "        var lanes = #M.Splat(0).lanes\n" +
+        "        var lane usize = 0\n" +
+        "        while lane < #N {\n" +
+        "            lanes[lane] = wholeNumber(self.lanes[lane])\n" +
+        "            lane += 1\n" +
+        "        }\n" +
+        "        #M { lanes = lanes }\n" +
+        "    }\n"
+}
+
+/// The methods that take one argument for each lane exist up to this many.
+fn vectorNamedLanes() u64 { 16 }
+
+/// The methods about the order of the lanes.
+fn vectorOrdered(shape vectorShape) String {
+    var source = "\n" +
+        "    // Puts the lanes that mask selects first, then the others, both in their old order.\n" +
+        "    fn SelectedFirst(self, mask #M) #S {\n" +
+        "        var lanes = self.lanes\n" +
+        "        var selected usize = 0\n" +
+        "        var passed = mask.Count()\n" +
+        "        var lane usize = 0\n" +
+        "        while lane < #N {\n" +
+        "            if mask.lanes[lane] < 0 {\n" +
+        "                lanes[selected] = self.lanes[lane]\n" +
+        "                selected += 1\n" +
+        "            } else {\n" +
+        "                lanes[passed] = self.lanes[lane]\n" +
+        "                passed += 1\n" +
+        "            }\n" +
+        "            lane += 1\n" +
+        "        }\n" +
+        "        #S { lanes = lanes }\n" +
+        "    }\n"
+    if shape.lanes > vectorNamedLanes() return source
+    source + "\n" +
+        "    // Takes the #N lanes in order.\n" +
+        "    fn Of(" + vectorListed(shape.lanes, " #T") + ") #S {\n" +
+        "        #S { lanes = [" + vectorListed(shape.lanes, "") + "] }\n" +
+        "    }\n" +
+        "\n" +
+        "    // Picks each lane by index, first from the lanes of self and then from those of\n" +
+        "    // other. A larger index panics.\n" +
+        "    fn Shuffle(self, other #S, " + vectorListed(shape.lanes, " usize") + ") #S {\n" +
+        "        #S { lanes = [" + vectorPicked(shape.lanes) + "] }\n" +
+        "    }\n" +
+        "\n" +
+        "    fn pickLane(self, other #S, index usize) #T {\n" +
+        "        if index < #N return self.lanes[index]\n" +
+        "        if index < 2 * #N return other.lanes[index - #N]\n" +
+        "        panic(\"simd: shuffle index must be below " + format.U64(shape.lanes * 2) + "\")\n" +
+        "    }\n"
+}
+
+/// The letters a to p, one for each lane, with an ending.
+fn vectorListed(lanes u64, ending String) String {
+    var list = ""
+    var i u64 = 0
+    while i < lanes {
+        if i != 0 { list += ", " }
+        list += projectSlice("abcdefghijklmnop", i, i + 1) + ending
+        i += 1
+    }
+    list
+}
+
+fn vectorPicked(lanes u64) String {
+    var list = ""
+    var i u64 = 0
+    while i < lanes {
+        if i != 0 { list += ", " }
+        list += "self.pickLane(other, " + projectSlice("abcdefghijklmnop", i, i + 1) + ")"
+        i += 1
+    }
+    list
+}
+
+fn vectorCompared() String {
+    vectorTested("equals", "Equal", "==") + vectorTested("differs from", "NotEqual", "!=") +
+        vectorTested("is less than", "Less", "<") +
+        vectorTested("is at most", "LessEqual", "<=") +
+        vectorTested("is greater than", "Greater", ">") +
+        vectorTested("is at least", "GreaterEqual", ">=")
+}
+
+fn vectorTested(comment String, name String, order String) String {
+    "\n" +
+        "    // Gives -1 in each lane that " + comment + " the lane of other, else 0.\n" +
+        "    fn " + name + "(self, other #S) #M {\n" +
+        "        var lanes = #M.Splat(0).lanes\n" +
+        "        var lane usize = 0\n" +
+        "        while lane < #N {\n" +
+        "            if self.lanes[lane] " + order + " other.lanes[lane] { lanes[lane] = -1 }\n" +
+        "            lane += 1\n" +
+        "        }\n" +
+        "        #M { lanes = lanes }\n" +
+        "    }\n"
+}
+
+fn vectorMasks() String {
+    "\n" +
+        "    // Gives one bit for each negative lane, lane 0 in bit 0.\n" +
+        "    fn Bits(self) #W {\n" +
+        "        var found #W = 0\n" +
+        "        var lane usize = #N\n" +
+        "        while lane > 0 {\n" +
+        "            lane -= 1\n" +
+        "            found = found << 1\n" +
+        "            if self.lanes[lane] < 0 { found = found | 1 }\n" +
+        "        }\n" +
+        "        found\n" +
+        "    }\n" +
+        "\n" +
+        "    // Reports whether any lane is negative.\n" +
+        "    fn Any(self) bool {\n" +
+        "        self.First() < #N\n" +
+        "    }\n" +
+        "\n" +
+        "    // Reports whether every lane is negative.\n" +
+        "    fn All(self) bool {\n" +
+        "        self.Count() == #N\n" +
+        "    }\n" +
+        "\n" +
+        "    // Counts the negative lanes.\n" +
+        "    fn Count(self) usize {\n" +
+        "        var count usize = 0\n" +
+        "        var lane usize = 0\n" +
+        "        while lane < #N {\n" +
+        "            if self.lanes[lane] < 0 { count += 1 }\n" +
+        "            lane += 1\n" +
+        "        }\n" +
+        "        count\n" +
+        "    }\n" +
+        "\n" +
+        "    // Gives the index of the first negative lane, or #N when there is none.\n" +
+        "    fn First(self) usize {\n" +
+        "        var lane usize = 0\n" +
+        "        while lane < #N && self.lanes[lane] >= 0 { lane += 1 }\n" +
+        "        lane\n" +
+        "    }\n"
+}
+
+/// Add the source of a vector and of its masks to a project.
+fn appendVectorSources(
+    &inputs arena<projectInputFile>,
+    &seen arena<String>,
+    sdkRoot String,
+    &vectors arena<String>
+) void {
+    var i u64 = 0
+    while i < vectors.len() {
+        const name = vectors.take(i) else { panic("vector name slot is empty") }
+        const shape = vectorShapeOf("std.simd." + name)
+        vectors.restore(i, $name)
+        appendVectorSource(&inputs, &seen, sdkRoot, shape)
+        if !shape.signed { appendVectorSource(&inputs, &seen, sdkRoot, vectorMask(shape)) }
+        i += 1
+    }
+}
+
+fn appendVectorSource(
+    &inputs arena<projectInputFile>,
+    &seen arena<String>,
+    sdkRoot String,
+    shape vectorShape
+) void {
+    if shape.lanes == 0 return
+    const file = "std/simd/" + vectorStructName(shape) + ".fn"
+    addProjectInputOverlay(&inputs, &seen, path.Join(sdkRoot, file), file, vectorSource(shape))
+}

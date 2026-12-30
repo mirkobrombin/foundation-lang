@@ -839,11 +839,12 @@ sequences.
 
 ## Vectors
 
-`Vector<f64, 4>` and `Vector<i64, 4>` hold four numbers as one value, which copies. The compiler
-knows the name, so it is written without an alias, but only in a file that imports `std.simd`, the
-package of its [operations](stdlib/simd.md). A type parameter `Vector` or a declaration `Vector` of
-the same package comes first. `FDN2541` rejects every other element type and width, a type parameter
-as element type, and a literal index of `Shuffle` above 7.
+`Vector<T, N>` holds several numbers as one value, which copies. `T` is a number type of 8 to 64
+bits, except `usize` and `isize`, and `N` is 2, 4, 8, 16, 32 or 64. The compiler knows the name, so
+it is written without an alias, but only in a file that imports `std.simd`, the package of its
+[operations](stdlib/simd.md). A type parameter `Vector` or a declaration `Vector` of the same package
+comes first. `FDN2541` rejects every other element type and width, a type parameter as element type,
+and a literal index of `Shuffle` that is not below twice the width.
 
 ## Value structs
 

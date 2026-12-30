@@ -1,0 +1,162 @@
+package foundation.compiler
+
+/// Constants of vectors take two instructions, so a loop that has registers left needs them only
+/// once. The same holds for every other work on whole registers whose operands stay the same.
+
+/// Whether an instruction only computes sixteen or 32 bytes from its operands.
+fn irComputesVector(&unit irUnit, item irInstruction) bool {
+    if !item.real || item.memory || item.target == 0 ||
+        !unit.isPack(item.target) && !unit.isVector(item.target) return false
+    match item.operation {
+        Copy: item.left == 0
+        Spread: true
+        Lanes: true
+        Vector: true
+        _: false
+    }
+}
+
+/// Whether an instruction puts a number into a float.
+fn irWritesReal(&unit irUnit, item irInstruction) bool {
+    item.target != 0 && item.left == 0 && unit.isReal(item.target) && match item.operation {
+        Copy: true
+        _: false
+    }
+}
+
+/// The most vector registers that a loop needs at once, and more if that is not known. A value
+/// that lives past a block counts for the whole loop.
+fn irCountVectors(&unit irUnit, loop u64) u64 {
+    var homes = zeroWords(unit.registers + 1)
+    var ends = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var lasting u64 = 0
+    var turn u64 = 0
+    var most u64 = 0
+    // The first turn finds what lasts, the second one counts the rest.
+    while turn < 2 {
+        var i u64 = 0
+        while i < unit.order.len() {
+            const id = unit.order.at(i)
+            const block = irReadBlock(&unit, id)
+            i += 1
+            if block.cold || !irInsideLoop(&unit, block.loop, loop) continue
+            var live u64 = 0
+            var at = block.start
+            while at < block.end {
+                const item = irReadInstruction(&unit, at)
+                at += 1
+                if match item.operation { Call: !block.aside _: false } return irLasting()
+                irOperands(&unit, item, &operands)
+                var k u64 = 0
+                while k <= operands.len() {
+                    const written = k == operands.len()
+                    const register = if written { item.target } else { operands.at(k) }
+                    k += 1
+                    if register == 0 || !unit.isReal(register) ||
+                        homes.at(register) == irLasting() continue
+                    if turn == 0 {
+                        if homes.at(register) == 0 && written { homes.set(register, id + 1) }
+                        if homes.at(register) != id + 1 {
+                            homes.set(register, irLasting())
+                            lasting += 1
+                        }
+                        ends.set(register, at)
+                        continue
+                    }
+                    if written && ends.at(register) > at { live += 1 }
+                    if !written && ends.at(register) == at && live != 0 { live -= 1 }
+                }
+                if live + 1 > most { most = live + 1 }
+            }
+        }
+        turn += 1
+    }
+    lasting + most
+}
+
+fn irLiftLoop(&unit irUnit, loop u64, &definitions wordTable) void {
+    if !irHasEntry(&unit, loop) return
+    var places = newWordTable()
+    var written = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            if item.target != 0 { written.set(item.target, 1) }
+            if !block.cold && definitions.at(item.target) == 1 &&
+                (irComputesVector(&unit, item) || irWritesReal(&unit, item)) {
+                discard places.add(at)
+            }
+            at += 1
+        }
+    }
+    if places.len() == 0 return
+    const needed = irCountVectors(&unit, loop)
+    // Two registers belong to the instructions themselves.
+    if needed >= irVectorCandidates(unit.arm) return
+    var room = irVectorCandidates(unit.arm) - needed
+    var moved = irInstructions {}
+    var joined = zeroWords(unit.registers + 1)
+    // By register, one more than the place of the number that only moves with its reader.
+    var numbers = zeroWords(unit.registers + 1)
+    i = 0
+    while i < places.len() {
+        const at = places.at(i)
+        i += 1
+        var item = irReadInstruction(&unit, at)
+        if irWritesReal(&unit, item) && !irComputesVector(&unit, item) {
+            numbers.set(item.target, at + 1)
+            continue
+        }
+        const number = numbers.at(item.left)
+        const steady = irSteady(&written, item.left) && irSteady(&written, item.right) &&
+            irSteady(&written, item.index) || number != 0 && item.right == 0 && item.index == 0
+        if !steady continue
+        if number != 0 && written.at(item.left) != 0 {
+            // The number gets a register of its own there, for others may read the one here.
+            var literal = irReadInstruction(&unit, number - 1)
+            const before = irFindMoved(&moved, literal)
+            item.left = before
+            if before == 0 {
+                literal.target = irNewRegister(&unit)
+                unit.markReal(literal.target)
+                item.left = literal.target
+                discard moved.add(literal)
+            }
+        }
+        const same = irFindMoved(&moved, item)
+        if same == 0 && room == 0 continue
+        if same == 0 {
+            room -= 1
+            discard moved.add(item)
+        } else { joined.set(item.target, same) }
+        written.set(item.target, 0)
+        unit.instructions.set(at, irInstruction { operation = .Empty })
+    }
+    if moved.len() == 0 return
+    const before = irLoopAt(&unit, loop).before
+    irAppendMoved(&unit, before, &moved)
+    while joined.len() <= unit.registers { discard joined.add(0) }
+    irJoin(&unit, &joined)
+}
+
+fn irSteady(&written wordTable, register u64) bool { register == 0 || written.at(register) == 0 }
+
+/// Lift the constant work on whole registers out of the loops, the outer ones first, because what
+/// leaves those needs no other loop.
+fn irLiftVectors(&unit irUnit) void {
+    if unit.loops.len() == 0 || unit.packs.len() == 0 && unit.vectors.len() == 0 return
+    var definitions = irCountDefinitions(&unit)
+    var loop u64 = 1
+    while loop <= unit.loops.len() {
+        irLiftLoop(&unit, loop, &definitions)
+        while definitions.len() <= unit.registers { discard definitions.add(1) }
+        loop += 1
+    }
+}

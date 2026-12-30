@@ -847,7 +847,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
     }
     irReuse(&unit)
-    if !unit.arm { irDropExtends(&unit) }
+    if !unit.arm { discard irDropNeedless(&unit) }
     irKnowCopies(&unit, &known)
     irJoinCopies(&unit, &known)
     irForwardCopies(&unit)
@@ -882,6 +882,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     }
     if irFoldSets(&unit) { irClean(&unit) }
     irHoist(&unit)
+    if !unit.arm { irLiftVectors(&unit) }
     // A mask that stays the same in a loop is in front of it by now.
     if !unit.arm && irFoldBits(&unit) { irClean(&unit) }
     // A packed loop ends by clearing the upper halves, where a vector can live.
@@ -946,7 +947,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if irJoinBytes(&unit) { irClean(&unit) }
     if irDropUpper(&unit) {
         // The lower halves of a sum come without the upper one on x86-64.
-        if !unit.arm { irDropExtends(&unit) }
+        if !unit.arm { discard irDropNeedless(&unit) }
         irKnowCopies(&unit, &known)
         irJoinCopies(&unit, &known)
         irClean(&unit)

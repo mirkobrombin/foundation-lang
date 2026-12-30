@@ -28,8 +28,9 @@ send_message([=[{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"text
 send_message([=[{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"@URI@"}}}]=])
 # Sources write Vector for a struct of std.simd with another name, which the server must not take
 # from the comment behind it.
-file(MAKE_DIRECTORY "${WORK}/vectors" "${WORK}/sdk/std/simd")
-file(WRITE "${WORK}/sdk/std/simd/simd.fn" "package std.simd\n\nstruct f64x4 {\n    a f64\n}\n")
+file(MAKE_DIRECTORY "${WORK}/vectors")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/../std/simd" "${CMAKE_CURRENT_LIST_DIR}/../std/bits"
+    DESTINATION "${WORK}/sdk/std")
 set(vectors "package sample\nimport std.simd\nfn keep(value Vector<f64, 4>) void {}\n// f64x4\n")
 file(WRITE "${WORK}/vectors/main.fn" "${vectors}")
 string(REPLACE "src/sample.fn" "vectors/main.fn" vectors_uri "${uri}")
@@ -62,7 +63,7 @@ if(NOT status EQUAL 0 OR NOT output MATCHES "\"name\":\"foundation-ls\"" OR
     message(FATAL_ERROR "Unexpected language server response: ${status}\n${output}\n${diagnostics}")
 endif()
 if(NOT output MATCHES "\"id\":4,[^\n]*struct Vector<f64, 4>" OR
-   NOT output MATCHES "\"id\":5,[^\n]*std/simd/simd.fn" OR
+   NOT output MATCHES "\"id\":5,[^\n]*std/simd/simd[.]fn" OR
    NOT output MATCHES "\"id\":6,[^\n]*fn keep\\(value Vector<f64, 4>\\)" OR
    NOT output MATCHES "\"id\":7,[^\n]*fn keep\\(value Vector<f64, 4>\\)")
     message(FATAL_ERROR "The language server does not find a vector:\n${output}\n${diagnostics}")

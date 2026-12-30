@@ -1,0 +1,107 @@
+
+fn lane#S(&state u64) #T {
+    const drawn = next(&state)
+#uint     const kept = #T.From(drawn >> (64 - #B)) else { panic("lane") }
+#uint     kept
+#word     drawn
+#sign     const kept = #T.From(drawn >> (65 - #B)) else { panic("lane") }
+#sign     if drawn % 2 == 0 { kept } else { -kept - 1 }
+#real     const step = i32.From(drawn % 41) else { panic("lane") }
+#double     const kept = f64.From(step)
+#single     const kept = f32.From(step) else { panic("lane") }
+#real     (kept - 20.0) / 4.0
+}
+
+#int fn word#S(value #T) u64 {
+#small     u64.From(value)
+#sign     if value < 0 return bits.Sub(#A, magnitude(i64.From(-(value + 1))))
+#sign     magnitude(i64.From(value))
+#int }
+
+fn check#S(&state u64) void {
+    var a [#N]#T = [#0; #N]
+    var b [#N]#T = [#0; #N]
+    var i usize = 0
+    while i < #N {
+        a[i] = lane#S(&state)
+        b[i] = lane#S(&state)
+        if next(&state) % 3 == 0 { b[i] = a[i] }
+        i += 1
+    }
+    const left = Vector<#T, #N>.FromArray(a)
+    const right = Vector<#T, #N>.Read(b, 0)
+    const sums = left.Add(right).ToArray()
+    const differences = left.Subtract(right).ToArray()
+    const products = left.Multiply(right).ToArray()
+    const small = left.Min(right).ToArray()
+    const large = left.Max(right).ToArray()
+#int     const both = left.And(right).ToArray()
+#int     const either = left.Or(right).ToArray()
+#int     const apart = left.Xor(right).ToArray()
+#real     const parts = left.Divide(right).ToArray()
+#real     const squares = left.Multiply(left).Sqrt().ToArray()
+#real     const whole = left.Truncate()
+#double     const counted = left.ToI64().ToArray()
+    const same = left.Equal(right).ToArray()
+    const other = left.NotEqual(right).ToArray()
+    const less = left.Less(right)
+    const lesser = less.ToArray()
+    const most = left.LessEqual(right).ToArray()
+    const more = left.Greater(right).ToArray()
+    const least = left.GreaterEqual(right).ToArray()
+    const chosen = Vector<#T, #N>.Select(less, right, left).ToArray()
+    const ordered = left.SelectedFirst(less).ToArray()
+    const single = Vector<#T, #N>.Splat(a[#N - 1]).ToArray()
+    var copied [#P]#T = [#0; #P]
+    left.Write(&copied, 1)
+    var selected u64 = 0
+    var count usize = 0
+    var first usize = #N
+    i = 0
+    while i < #N {
+        if a[i] < b[i] {
+            selected = selected | (1 << u64.From(i))
+            if count == 0 { first = i }
+            expect(ordered[count] == a[i], "SelectedFirst", "#S")
+            count += 1
+        }
+        i += 1
+    }
+    expect(u64.From(less.Bits()) == selected, "Bits", "#S")
+    expect(less.Count() == count, "Count", "#S")
+    expect(less.First() == first, "First", "#S")
+    expect(less.Any() == (count != 0), "Any", "#S")
+    expect(less.All() == (count == #N), "All", "#S")
+    i = 0
+    while i < #N {
+        const x = a[i]
+        const y = b[i]
+#int         const p = word#S(x)
+#int         const q = word#S(y)
+#int         expect(word#S(sums[i]) == (bits.Add(p, q) & #A), "Add", "#S")
+#int         expect(word#S(differences[i]) == (bits.Sub(p, q) & #A), "Subtract", "#S")
+#int         expect(word#S(products[i]) == (bits.Mul(p, q) & #A), "Multiply", "#S")
+#int         expect(both[i] == (x & y), "And", "#S")
+#int         expect(either[i] == (x | y), "Or", "#S")
+#int         expect(apart[i] == (x ^ y), "Xor", "#S")
+#real         expect(sums[i] == x + y, "Add", "#S")
+#real         expect(differences[i] == x - y, "Subtract", "#S")
+#real         expect(products[i] == x * y, "Multiply", "#S")
+#real         expect(y == 0.0 || parts[i] == x / y, "Divide", "#S")
+#real         expect(squares[i] == x || squares[i] == -x, "Sqrt", "#S")
+#real         expect(whole.ToArray()[i] == truncated#B(x), "Truncate", "#S")
+#double         const number = i64.From(truncated#B(x)) else { panic("lane") }
+#double         expect(counted[i] == number, "ToI64", "#S")
+        expect(small[i] == (if x < y { x } else { y }), "Min", "#S")
+        expect(large[i] == (if x > y { x } else { y }), "Max", "#S")
+        expect(chosen[i] == (if x < y { y } else { x }), "Select", "#S")
+        expect(single[i] == a[#N - 1] && copied[i + 1] == x, "Splat or Write", "#S")
+        expect((same[i] == -1) == (x == y) && (same[i] == 0) != (x == y), "Equal", "#S")
+        expect((other[i] == -1) == (x != y), "NotEqual", "#S")
+        expect((lesser[i] == -1) == (x < y), "Less", "#S")
+        expect((most[i] == -1) == (x <= y), "LessEqual", "#S")
+        expect((more[i] == -1) == (x > y), "Greater", "#S")
+        expect((least[i] == -1) == (x >= y), "GreaterEqual", "#S")
+        i += 1
+    }
+}

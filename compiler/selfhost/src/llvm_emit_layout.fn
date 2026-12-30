@@ -76,6 +76,7 @@ fn llvmStructMembers(&program firProgram, id u64, &layout firStructLayout) Strin
 
 fn llvmStructFieldPath(&program firProgram, id u64, field u64) String {
     const element = field + if llvmStructHasDrop(&program, id) { 1 } else { 0 }
+    if cStructAt(&program, id).vector.lanes != 0 return "i32 1, i32 0"
     if !firStructIsCLayout(&program, id) return "i32 " + format.U64(element)
     var layout = firComputeStructLayout(&program, id)
     if layout.byteAddressed {

@@ -1,0 +1,112 @@
+package foundation.compiler
+
+/// A mask counts by the sign of each lane, so work on masks starts by filling the lanes with their
+/// signs. What a comparison gives is filled already, and so is what bits of such masks give, also
+/// in a variable. The instructions that would fill it again go away here.
+
+/// The bytes that hold only ones or only zeros together in a constant.
+fn irWholeGrain() u64 { 16 }
+
+fn irLeastGrain(a u64, b u64) u64 { if a < b { a } else { b } }
+
+/// How many bytes in a row are all ones or all zeros in what an instruction gives, or zero.
+fn irGrainOf(&grains wordTable, item irInstruction) u64 {
+    match item.operation {
+        Copy: {
+            if item.left != 0 return grains.at(item.left)
+            if item.literal == 0 || item.literal == 0xffffffffffffffff { irWholeGrain() } else { 0 }
+        }
+        Spread: irLeastGrain(grains.at(item.left), item.width)
+        Lanes: irJoinedGrain(&grains, item)
+        Vector: {
+            // VBROADCASTSD
+            if item.condition == 0x19 return irLeastGrain(grains.at(item.right), 8)
+            irJoinedGrain(&grains, item)
+        }
+        _: 0
+    }
+}
+
+/// PAND, PANDN, POR and PXOR
+fn irJoinedGrain(&grains wordTable, item irInstruction) u64 {
+    const opcode = item.condition
+    const joins = opcode == 0xdb || opcode == 0xdf || opcode == 0xeb || opcode == 0xef
+    if !joins || item.memory || item.left == 0 || item.right == 0 return 0
+    irLeastGrain(grains.at(item.left), grains.at(item.right))
+}
+
+/// Find the grain of every register. A register that several instructions write has the least of
+/// theirs, so the answer starts too large and shrinks until it holds for all of them.
+fn irFindGrains(&unit irUnit) wordTable {
+    var grains = zeroWords(unit.registers + 1)
+    var tested = zeroWords(unit.registers + 1)
+    var writers = newWordTable()
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const target = unit.instructions.target(i)
+        i += 1
+        if target == 0 || !unit.isReal(target) continue
+        grains.set(target, irWholeGrain())
+        discard writers.add(i - 1)
+    }
+    i = 0
+    while i < unit.masks.len() {
+        tested.set(unit.masks.at(i), 1)
+        grains.set(unit.masks.at(i), unit.masks.at(i + 1))
+        i += 2
+    }
+    // What arrives from outside can be anything.
+    irDropGrains(&unit.parameters, &grains)
+    irDropGrains(&unit.arrivals, &grains)
+    var changed = true
+    while changed {
+        changed = false
+        i = 0
+        while i < writers.len() {
+            const item = irReadInstruction(&unit, writers.at(i))
+            i += 1
+            const held = grains.at(item.target)
+            if held == 0 || tested.at(item.target) != 0 continue
+            const given = irGrainOf(&grains, item)
+            if given >= held continue
+            grains.set(item.target, given)
+            changed = true
+        }
+    }
+    grains
+}
+
+fn irDropGrains(&values irValues, &grains wordTable) void {
+    var i u64 = 0
+    while i < values.len() {
+        grains.set(values.at(i).register, 0)
+        i += 1
+    }
+}
+
+/// Copy the masks whose lanes are filled already.
+fn irDropSigns(&unit irUnit) void {
+    if unit.signs.len() == 0 return
+    var grains = irFindGrains(&unit)
+    // By the register with the signs, the mask that has them.
+    var sources = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.signs.len() {
+        const mask = unit.signs.at(i + 1)
+        if grains.at(mask) >= unit.signs.at(i + 2) { sources.set(unit.signs.at(i), mask) }
+        i += 3
+    }
+    i = 0
+    while i < unit.instructions.len() {
+        const target = unit.instructions.target(i)
+        i += 1
+        if target == 0 || sources.at(target) == 0 continue
+        unit.instructions.set(i - 1, irInstruction {
+            operation = .Copy
+            real = true
+            wide = true
+            target = target
+            left = sources.at(target)
+        })
+    }
+}

@@ -1,0 +1,977 @@
+package foundation.compiler
+
+/// Vectors of std.simd in registers. Every x86-64 processor has registers of sixteen bytes,
+/// and those with AVX2 have some of 32. A larger vector takes two or four of them, one after
+/// the other. A method of a vector works on one group of lanes after the other.
+
+/// The lanes in one register: its bytes and those of a lane, and what they are.
+struct irRow {
+    size u64
+    width u64
+    real bool
+    signed bool
+    // The lanes of the whole vector, and the registers that it takes.
+    lanes u64
+    count u64
+}
+
+/// Note the shapes of the vectors of a program by their structs.
+fn irNoteShapes(&machine nativeMachine, &program firProgram) void {
+    machine.wideRows = program.targetArchitecture == "x86_64_v3"
+    var i u64 = 0
+    while i < program.structs.len() {
+        const found = program.structs.take(i) else { panic("struct slot is empty") }
+        const shape = found.vector
+        program.structs.restore(i, $found)
+        const flags = irFlag(shape.real, 8) | irFlag(shape.signed, 9)
+        discard machine.shapes.add(shape.lanes << 16 | flags | shape.bits)
+        i += 1
+    }
+}
+
+/// How registers hold a shape. No registers stand for one that stays in memory.
+fn irRowOf(&machine nativeMachine, shape vectorShape) irRow {
+    const bytes = vectorBytes(shape)
+    const size u64 = if machine.wideRows && bytes >= 32 { 32 } else { 16 }
+    irRow {
+        size = size
+        width = shape.bits / 8
+        real = shape.real
+        signed = shape.signed
+        lanes = shape.lanes
+        count = if machine.arm || bytes < 16 || bytes > 64 { 0 } else { bytes / size }
+    }
+}
+
+/// The same for a struct.
+fn irRowsOf(&machine nativeMachine, declaration u64) irRow {
+    var shape = vectorShape {}
+    if declaration < machine.shapes.len() {
+        const noted = machine.shapes.at(declaration)
+        shape = vectorShape {
+            lanes = noted >> 16
+            bits = noted & 255
+            real = (noted & 256) != 0
+            signed = (noted & 512) != 0
+        }
+    }
+    irRowOf(&machine, shape)
+}
+
+/// Whether registers for vectors hold a shape.
+fn irVectorShape(&machine nativeMachine, shape u64) bool {
+    irRowsOf(&machine, shape).count != 0
+}
+
+fn irRowsBase() u64 { irPairStart() - 1 }
+
+fn irRowPlan(row irRow) nativeRecordPlan {
+    var plan = irPairPlan()
+    plan.start = irRowsBase()
+    plan.count = row.count
+    plan.size = row.count * row.size
+    plan.alignment = row.width
+    plan
+}
+
+fn irMarkRow(&b irBuilder, register u64, size u64) void {
+    if size == 32 { b.unit.markVector(register) } else { b.unit.markPack(register) }
+}
+
+fn irDefineRow(&b irBuilder, size u64, instruction irInstruction) irValue {
+    const value = b.define(instruction)
+    irMarkRow(&b, value.register, size)
+    value
+}
+
+fn irLoadRow(&b irBuilder, size u64, address irMemory) irValue {
+    var load = irLoadFrom(address, .F64)
+    load.width = size
+    irDefineRow(&b, size, load)
+}
+
+fn irCopyRows(&b irBuilder, row irRow, source irPlace, target irPlace) void {
+    var i u64 = 0
+    while i < row.count {
+        const value = match source {
+            Register(first): irValue { register = first + i }
+            Memory(address): irLoadRow(&b, row.size, irShifted(address, i * row.size))
+        }
+        match target {
+            Register(first): b.move(first + i, value)
+            Memory(address): irStore(&b, irShifted(address, i * row.size), row.size, value)
+        }
+        i += 1
+    }
+}
+
+/// Put the registers of a vector into the frame.
+fn irSpillRows(&b irBuilder, row irRow, first u64) irMemory {
+    const slot = b.claim(row.count * row.size)
+    irCopyRows(&b, row, .Register(first), .Memory(slot))
+    slot
+}
+
+/// Where a field of a shape in registers is. A vector shows its numbers in memory only.
+fn irPartPlace(
+    &b irBuilder,
+    &machine nativeMachine,
+    shape u64,
+    first u64,
+    field u64
+) irPlace {
+    const row = irRowsOf(&machine, shape)
+    if row.count == 0 return .Register(first + field)
+    .Memory(irSpillRows(&b, row, first))
+}
+
+/// Whether an expression names the numbers of a vector, which have no place to write to.
+fn irNamesLane(&machine nativeMachine, &function firFunction, id u64) bool {
+    match nativeOperand(&function, id) {
+        Field(item): {
+            var type = cExpressionTypeAt(&function, item.base)
+            const held = irValueType(&type)
+            held.kind == .StructValue && irVectorShape(&machine, held.declaration)
+        }
+        _: false
+    }
+}
+
+/// A word of a vector of one register for a call or its answer.
+fn irRowWord(&b irBuilder, row irRow, first u64, word u64) irValue {
+    const slot = irSpillRows(&b, row, first)
+    irLoad(&b, irShifted(slot, word * 8), if row.real {
+        semanticTypeKind.F64
+    } else { semanticTypeKind.U64 })
+}
+
+/// Join the words that a call brings.
+fn irJoinRows(&b irBuilder, row irRow, &words irValues, first u64) void {
+    const slot = b.claim(row.count * row.size)
+    var i u64 = 0
+    while i < words.len() {
+        const word = words.at(i)
+        irStore(&b, irShifted(slot, i * 8), 8, word)
+        i += 1
+    }
+    irCopyRows(&b, row, .Memory(slot), .Register(first))
+}
+
+/// Add a vector to the words of a call as the array that it is in memory, so that code for all
+/// kinds of processors agrees.
+fn irPassRows(
+    &b irBuilder,
+    row irRow,
+    first u64,
+    &words irValues,
+    &passing irPassing
+) void {
+    const slot = irSpillRows(&b, row, first)
+    var at u64 = 0
+    while at < row.count * row.size {
+        discard passing.next(false, true)
+        discard words.add(irValue {
+            literal = irShifted(slot, at).displacement
+            stacked = true
+            stored = true
+        })
+        at += 8
+    }
+}
+
+fn irTakeRows(&b irBuilder, row irRow, &passing irPassing) u64 {
+    const place = irArrival(&b, &passing)
+    var at u64 = 0
+    while at < row.count * row.size {
+        discard passing.next(false, true)
+        irReceiveWord(&b, irValue { stacked = true })
+        at += 8
+    }
+    const first = irAllocateRows(&b, row)
+    irCopyRows(&b, row, .Memory(place), .Register(first))
+    first
+}
+
+fn irAllocateRows(&b irBuilder, row irRow) u64 {
+    const first = b.unit.registers + 1
+    while b.unit.registers + 1 < first + row.count {
+        const register = b.register()
+        irMarkRow(&b, register, row.size)
+    }
+    first
+}
+
+/// Fill the registers of a vector from its only field, the array of its lanes.
+fn irRowsFrom(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    row irRow,
+    &fields arena<firStructFieldValue>,
+    first u64
+) bool {
+    if fields.len() != 1 return false
+    const field = fields.take(0) else { return false }
+    const slot = b.claim(row.count * row.size)
+    if !irConstruct(&b, &machine, &program, &function, field.value, slot) return false
+    if b.open { irCopyRows(&b, row, .Memory(slot), .Register(first)) }
+    true
+}
+
+/// An instruction on two groups of lanes, by its opcode behind 0x0f in the older form.
+fn irGroup(&b irBuilder, row irRow, opcode u64, left irValue, right irValue) irValue {
+    irGroupBy(&b, row, opcode, left, right, 0)
+}
+
+/// The same with a byte behind it, plus 256.
+fn irGroupBy(
+    &b irBuilder,
+    row irRow,
+    opcode u64,
+    left irValue,
+    right irValue,
+    constant u64
+) irValue {
+    // The width counts for floats only.
+    const single = irOnFloats(opcode) && row.width == 4
+    const width u64 = if single { 4 } else { 8 }
+    irDefineRow(&b, row.size, irInstruction {
+        operation = if row.size == 32 { .Vector } else { .Lanes }
+        real = true
+        condition = opcode
+        left = left.register
+        right = right.register
+        width = width
+        scale = row.size / width
+        size = constant
+    })
+}
+
+/// ADDPS, MULPS, SUBPS, MINPS, DIVPS, MAXPS, SQRTPS, CMPPS and MOVMSKPS
+fn irOnFloats(opcode u64) bool {
+    opcode == 0x50 || opcode == 0x51 || opcode == 0xc2 || opcode >= 0x58 && opcode <= 0x5f
+}
+
+/// An instruction with one operand. The older form takes it as both.
+fn irGroupOf(&b irBuilder, row irRow, opcode u64, value irValue, constant u64) irValue {
+    const left = if row.size == 32 { irValue {} } else { value }
+    irGroupBy(&b, row, opcode, left, value, constant)
+}
+
+/// PSHUFD
+fn irTurnGroup(&b irBuilder, row irRow, value irValue, order u64) irValue {
+    irGroupOf(&b, row, 0x70, value, 256 + order)
+}
+
+fn irNoLanes(&b irBuilder, row irRow) irValue {
+    irDefineRow(&b, row.size, irInstruction { operation = .Copy })
+}
+
+/// The same bits in all lanes of a width.
+fn irFillGroup(&b irBuilder, row irRow, bits u64, width u64) irValue {
+    const word = if width == 4 {
+        const low = bits & 0xffffffff
+        low << 32 | low
+    } else { irRepeatLiteral(bits, width) }
+    if word == 0 return irNoLanes(&b, row)
+    if row.size == 32 return irVector(&b, 0x19, irValue {}, irValue { literal = word }, 0)
+    const lane = b.defineReal(irInstruction { operation = .Copy wide = true literal = word })
+    irSpreadLane(&b, row, lane, 8)
+}
+
+/// Fill a register with its lowest lane of four or eight bytes.
+fn irSpreadLane(&b irBuilder, row irRow, lane irValue, width u64) irValue {
+    // VBROADCASTSD
+    if row.size == 32 return irVector(&b, 0x19, irValue {}, lane, 0)
+    irDefineRow(&b, row.size, irInstruction {
+        operation = .Spread
+        real = true
+        left = lane.register
+        width = width
+    })
+}
+
+/// The same number in all lanes.
+fn irSpreadGroup(&b irBuilder, row irRow, value irValue) irValue {
+    match irConstantOf(&b, value) {
+        Some(bits): { return irFillGroup(&b, row, bits, row.width) }
+        None: {}
+    }
+    const real = b.unit.isReal(value.register)
+    if row.width == 8 || row.width == 4 && row.size == 16 {
+        const lane = if real { value } else { irWordLane(&b, value) }
+        return irSpreadLane(&b, row, lane, row.width)
+    }
+    const word = if real {
+        b.define(irInstruction { operation = .Copy left = value.register })
+    } else { value }
+    // Copies of the lowest bytes fill a word.
+    const short = b.define(if row.width == 4 {
+        irInstruction { operation = .Extend width = 4 left = word.register }
+    } else {
+        irInstruction {
+            operation = .And
+            left = word.register
+            literal = if row.width == 1 { 255 } else { 65535 }
+        }
+    })
+    const factor = b.define(irInstruction {
+        operation = .Copy
+        literal = if row.width == 4 { 0x100000001 } else { irRepeatLiteral(1, row.width) }
+    })
+    const filled = b.define(irInstruction {
+        operation = .Multiply
+        left = short.register
+        right = factor.register
+    })
+    const lane = irWordLane(&b, filled)
+    irSpreadLane(&b, row, lane, 8)
+}
+
+fn irWordLane(&b irBuilder, word irValue) irValue {
+    b.defineReal(irInstruction { operation = .Copy wide = true left = word.register })
+}
+
+/// Ones in the lanes where two numbers are the same.
+fn irSameLanes(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    if row.width < 8 return irGroup(&b, row, 0x74 + row.width / 2, left, right)
+    // SSE2 compares no 64 bits, so both halves have to be the same.
+    const halves = irGroup(&b, row, 0x76, left, right)
+    const others = irTurnGroup(&b, row, halves, 0xb1)
+    irGroup(&b, row, 0xdb, halves, others)
+}
+
+/// Ones in the lanes where the left number with a sign is larger.
+fn irMoreLanes(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    if row.width < 8 return irGroup(&b, row, 0x64 + row.width / 2, left, right)
+    // VPCMPGTQ
+    if row.size == 32 return irGroup(&b, row, 0x37, left, right)
+    // The upper halves decide. Where they are the same, the lower halves borrow from the
+    // difference.
+    const same = irGroup(&b, row, 0x76, left, right)
+    const borrow = irGroup(&b, row, 0xfb, right, left)
+    const more = irGroup(&b, row, 0x66, left, right)
+    const low = irGroup(&b, row, 0xdb, same, borrow)
+    const upper = irGroup(&b, row, 0xeb, more, low)
+    irTurnGroup(&b, row, upper, 0xf5)
+}
+
+/// Numbers whose order with a sign is the order that the given ones have without.
+fn irShiftSigns(&b irBuilder, row irRow, value irValue) irValue {
+    const signs = irFillGroup(&b, row, irBit() << (row.width * 8 - 1), row.width)
+    irGroup(&b, row, 0xef, value, signs)
+}
+
+fn irTurnLanes(&b irBuilder, row irRow, value irValue) irValue {
+    const ones = irFillGroup(&b, row, 0xffffffffffffffff, 8)
+    irGroup(&b, row, 0xef, value, ones)
+}
+
+/// The opcode for the smaller or the larger integers of two groups, or zero.
+fn irPickOpcode(row irRow, most bool) u64 {
+    // PMINUB, PMAXUB, PMINSW and PMAXSW
+    if row.width == 1 && !row.signed return if most { 0xde } else { 0xda }
+    if row.width == 2 && row.signed return if most { 0xee } else { 0xea }
+    if row.size != 32 || row.width == 8 return 0
+    // VPMINSB, VPMINSD, VPMINUW, VPMINUD and those for the larger one, four opcodes behind
+    const least u64 = if row.signed { if row.width == 1 { 0x38 } else { 0x39 } } else {
+        if row.width == 2 { 0x3a } else { 0x3b }
+    }
+    least + if most { 4 } else { 0 }
+}
+
+/// Ones in the lanes where the left number is at most the right one.
+fn irMostLanes(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    const least = irPickOpcode(row, false)
+    if !row.signed && least != 0 {
+        const smaller = irGroup(&b, row, least, left, right)
+        return irSameLanes(&b, row, smaller, left)
+    }
+    if !row.signed && row.width == 2 {
+        // PSUBUSW leaves nothing where the left one is not larger.
+        const over = irGroup(&b, row, 0xd9, left, right)
+        const zero = irNoLanes(&b, row)
+        return irSameLanes(&b, row, over, zero)
+    }
+    const larger = irLargerLanes(&b, row, left, right)
+    irTurnLanes(&b, row, larger)
+}
+
+/// Ones in the lanes where the left number is larger.
+fn irLargerLanes(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    if row.signed return irMoreLanes(&b, row, left, right)
+    if row.width <= 2 {
+        const most = irMostLanes(&b, row, left, right)
+        return irTurnLanes(&b, row, most)
+    }
+    const first = irShiftSigns(&b, row, left)
+    const second = irShiftSigns(&b, row, right)
+    irMoreLanes(&b, row, first, second)
+}
+
+/// CMPPS and CMPPD. The older forms know equal, less, at most and not equal.
+fn irTestFloats(
+    &b irBuilder,
+    row irRow,
+    work vectorWork,
+    left irValue,
+    right irValue
+) irValue {
+    match work {
+        Equal: irGroupBy(&b, row, 0xc2, left, right, 256)
+        NotEqual: irGroupBy(&b, row, 0xc2, left, right, 256 + 4)
+        Less: irGroupBy(&b, row, 0xc2, left, right, 256 + 1)
+        LessEqual: irGroupBy(&b, row, 0xc2, left, right, 256 + 2)
+        Greater: irGroupBy(&b, row, 0xc2, right, left, 256 + 1)
+        _: irGroupBy(&b, row, 0xc2, right, left, 256 + 2)
+    }
+}
+
+/// Compare the lanes of two groups. The answer has ones in all bits of a lane or in none.
+fn irTestLanes(
+    &b irBuilder,
+    row irRow,
+    work vectorWork,
+    left irValue,
+    right irValue
+) irValue {
+    const mask = irTestGroup(&b, row, work, left, right)
+    discard b.unit.masks.add(mask.register)
+    discard b.unit.masks.add(row.width)
+    mask
+}
+
+fn irTestGroup(
+    &b irBuilder,
+    row irRow,
+    work vectorWork,
+    left irValue,
+    right irValue
+) irValue {
+    if row.real return irTestFloats(&b, row, work, left, right)
+    match work {
+        Equal: irSameLanes(&b, row, left, right)
+        NotEqual: {
+            const same = irSameLanes(&b, row, left, right)
+            irTurnLanes(&b, row, same)
+        }
+        Less: irLargerLanes(&b, row, right, left)
+        LessEqual: irMostLanes(&b, row, left, right)
+        Greater: irLargerLanes(&b, row, left, right)
+        _: irMostLanes(&b, row, right, left)
+    }
+}
+
+/// The lanes of one group where a mask has ones, and of another one elsewhere.
+fn irChooseLanes(
+    &b irBuilder,
+    row irRow,
+    mask irValue,
+    chosen irValue,
+    other irValue
+) irValue {
+    if row.size == 32 return irBlendLanes(&b, 0x4c, mask, chosen, other)
+    const first = irGroup(&b, row, 0xdb, mask, chosen)
+    // PANDN
+    const second = irGroup(&b, row, 0xdf, mask, other)
+    irGroup(&b, row, 0xeb, first, second)
+}
+
+/// VBLENDVPS, VBLENDVPD or VPBLENDVB take the right number where the mask is negative.
+fn irBlendLanes(
+    &b irBuilder,
+    opcode u64,
+    mask irValue,
+    chosen irValue,
+    other irValue
+) irValue {
+    b.defineVector(irInstruction {
+        operation = .Vector
+        real = true
+        condition = opcode
+        left = other.register
+        right = chosen.register
+        index = mask.register
+    })
+}
+
+/// Take lanes by the signs of a mask, whose other bits can be anything.
+fn irSelectLanes(
+    &b irBuilder,
+    row irRow,
+    mask irValue,
+    chosen irValue,
+    other irValue
+) irValue {
+    if row.size == 32 && row.width != 2 {
+        const opcode u64 = if row.width == 1 { 0x4c } else {
+            if row.width == 4 { 0x4a } else { 0x4b }
+        }
+        return irBlendLanes(&b, opcode, mask, chosen, other)
+    }
+    const signs = irSignLanes(&b, row, mask)
+    irChooseLanes(&b, row, signs, chosen, other)
+}
+
+/// The smaller or the larger number of each pair of lanes.
+fn irPickGroup(
+    &b irBuilder,
+    row irRow,
+    most bool,
+    left irValue,
+    right irValue
+) irValue {
+    const opcode = irPickOpcode(row, most)
+    if opcode != 0 return irGroup(&b, row, opcode, left, right)
+    const larger = irLargerLanes(&b, row, left, right)
+    if most { irChooseLanes(&b, row, larger, left, right) } else {
+        irChooseLanes(&b, row, larger, right, left)
+    }
+}
+
+/// The lowest bits of the product of each pair of lanes.
+fn irMultiplyGroup(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    // PMULLW
+    if row.width == 2 return irGroup(&b, row, 0xd5, left, right)
+    if row.width == 1 {
+        // The lower half of a product depends on the lower halves only.
+        const low = irMultiplyHalf(&b, row, 0x60, left, right)
+        const high = irMultiplyHalf(&b, row, 0x68, left, right)
+        // PACKUSWB
+        return irGroup(&b, row, 0x67, low, high)
+    }
+    // VPMULLD
+    if row.width == 4 && row.size == 32 return irGroup(&b, row, 0x40, left, right)
+    // PMULUDQ multiplies the lower halves of 64 bits.
+    const low = irGroup(&b, row, 0xf4, left, right)
+    if row.width == 4 {
+        const above = irTurnGroup(&b, row, left, 0xf5)
+        const beside = irTurnGroup(&b, row, right, 0xf5)
+        const high = irGroup(&b, row, 0xf4, above, beside)
+        // PUNPCKLDQ joins the lower halves of the products again.
+        const even = irTurnGroup(&b, row, low, 0x08)
+        const odd = irTurnGroup(&b, row, high, 0x08)
+        return irGroup(&b, row, 0x62, even, odd)
+    }
+    const above = irTurnGroup(&b, row, left, 0xb1)
+    const first = irGroup(&b, row, 0xf4, above, right)
+    const beside = irTurnGroup(&b, row, right, 0xb1)
+    const second = irGroup(&b, row, 0xf4, left, beside)
+    const both = irGroup(&b, row, 0xd4, first, second)
+    const crossed = irTurnGroup(&b, row, both, 0xb1)
+    const upper = irFillGroup(&b, row, 0xffffffff00000000, 8)
+    const kept = irGroup(&b, row, 0xdb, crossed, upper)
+    irGroup(&b, row, 0xd4, low, kept)
+}
+
+/// The products of half of the bytes. PUNPCKLBW and PUNPCKHBW put each byte into both halves
+/// of 16 bits.
+fn irMultiplyHalf(
+    &b irBuilder,
+    row irRow,
+    opcode u64,
+    left irValue,
+    right irValue
+) irValue {
+    const first = irGroup(&b, row, opcode, left, left)
+    const second = irGroup(&b, row, opcode, right, right)
+    const product = irGroup(&b, row, 0xd5, first, second)
+    const bytes = irFillGroup(&b, row, 255, 2)
+    irGroup(&b, row, 0xdb, product, bytes)
+}
+
+/// Ones in the lanes of a mask that are negative.
+fn irSignLanes(&b irBuilder, row irRow, mask irValue) irValue {
+    const zero = irNoLanes(&b, row)
+    var signs = irValue {}
+    if row.width < 8 || row.size == 32 { signs = irMoreLanes(&b, row, zero, mask) } else {
+        const upper = irGroup(&b, row, 0x66, zero, mask)
+        signs = irTurnGroup(&b, row, upper, 0xf5)
+    }
+    discard b.unit.signs.add(signs.register)
+    discard b.unit.signs.add(mask.register)
+    discard b.unit.signs.add(row.width)
+    signs
+}
+
+/// The opcode of an operation on floats, or zero.
+fn irFloatsOpcode(work vectorWork) u64 {
+    match work {
+        Add: 0x58
+        Multiply: 0x59
+        Subtract: 0x5c
+        Min: 0x5d
+        Divide: 0x5e
+        Max: 0x5f
+        _: 0
+    }
+}
+
+/// A method that joins two vectors, on one group of their lanes.
+fn irPairGroup(
+    &b irBuilder,
+    row irRow,
+    work vectorWork,
+    left irValue,
+    right irValue
+) irValue {
+    const floats = irFloatsOpcode(work)
+    if row.real && floats != 0 return irGroup(&b, row, floats, left, right)
+    // Lanes of 8, 16, 32 and 64 bits have opcodes behind one another, but for one.
+    const step u64 = if row.width == 8 { 3 } else { row.width / 2 }
+    match work {
+        Add: irGroup(&b, row, if row.width == 8 { 0xd4 } else { 0xfc + step }, left, right)
+        Subtract: irGroup(&b, row, 0xf8 + step, left, right)
+        Multiply: irMultiplyGroup(&b, row, left, right)
+        Min: irPickGroup(&b, row, false, left, right)
+        Max: irPickGroup(&b, row, true, left, right)
+        And: irGroup(&b, row, 0xdb, left, right)
+        Or: irGroup(&b, row, 0xeb, left, right)
+        Xor: irGroup(&b, row, 0xef, left, right)
+        _: irTestLanes(&b, row, work, left, right)
+    }
+}
+
+/// The method of a vector that a call names, if registers hold the vector.
+fn irMethodOf(&machine nativeMachine, &program firProgram, id u64) vectorMethod {
+    const none = vectorMethod { shape = vectorShape {} }
+    if machine.shapes.len() == 0 return none
+    const selected = program.functions.take(id) else { return none }
+    const method = selected.vector
+    program.functions.restore(id, $selected)
+    const row = irRowOf(&machine, method.shape)
+    if row.count == 0 || !irWorksHere(row, method.work) { none } else { method }
+}
+
+/// Whether instructions do the work of a method, at least in some calls. The other methods keep
+/// their bodies.
+fn irWorksHere(row irRow, work vectorWork) bool {
+    const wide = row.size == 32 && row.width == 8
+    match work {
+        None: false
+        Truncate: wide
+        SelectedFirst: wide
+        Shuffle: wide && row.lanes == 4
+        ToI64: wide && row.lanes == 4
+        _: true
+    }
+}
+
+/// The same for all calls.
+fn irAlwaysWorks(method vectorMethod) bool {
+    match method.work {
+        None: false
+        Shuffle: false
+        ToI64: false
+        SelectedFirst: method.shape.lanes == 4
+        _: true
+    }
+}
+
+fn irPassedWord(&values arena<irPassed>, index u64) irValue {
+    match irReadPassed(&values, index).argument {
+        Word(value): value
+        _: panic("a call of std.simd lacks a number")
+    }
+}
+
+/// The registers of an argument.
+fn irPassedRows(&b irBuilder, &values arena<irPassed>, index u64, row irRow) irValues {
+    const place irPlace = match irReadPassed(&values, index).argument {
+        Fields(first): .Register(first)
+        Memory(address): .Memory(address)
+        Loan(found): found
+        Word(value): {
+            discard value
+            panic("a call of std.simd lacks a vector")
+        }
+    }
+    irRowsAt(&b, place, row)
+}
+
+/// The only register of an argument.
+fn irPassedRow(&b irBuilder, &values arena<irPassed>, index u64, row irRow) irValue {
+    var groups = irPassedRows(&b, &values, index, row)
+    groups.at(0)
+}
+
+fn irRowsAt(&b irBuilder, place irPlace, row irRow) irValues {
+    var groups = irValues {}
+    while groups.len() < row.count {
+        const i = groups.len()
+        discard groups.add(match place {
+            Register(first): irValue { register = first + i }
+            Memory(address): irLoadRow(&b, row.size, irShifted(address, i * row.size))
+        })
+    }
+    groups
+}
+
+/// Bring the registers of an answer where the caller wants them.
+fn irDeliverRows(&b irBuilder, &groups irValues, row irRow, sink irSink) bool {
+    var i u64 = 0
+    while i < groups.len() {
+        const value = groups.at(i)
+        match sink {
+            Fields(first): b.move(first + i, value)
+            Memory(address): irStore(&b, irShifted(address, i * row.size), row.size, value)
+            Nothing: {}
+            Word(register): { discard register return false }
+            Address(register): { discard register return false }
+        }
+        i += 1
+    }
+    true
+}
+
+/// Write a method of a vector where it is called. None stands for a call that needs the body.
+fn irMethodCall(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    &values arena<irPassed>,
+    sink irSink
+) Option<irValue> {
+    const method = irMethodOf(&machine, &program, id)
+    if !vectorWorks(method.work) return .None
+    const row = irRowOf(&machine, method.shape)
+    var groups = irValues {}
+    match method.work {
+        ToI64: { return .None }
+        Load: { groups = irRowsAt(&b, .Memory(irBehind(irPassedWord(&values, 0))), row) }
+        Splat: {
+            const lane = irSpreadGroup(&b, row, irPassedWord(&values, 0))
+            while groups.len() < row.count {
+                discard groups.add(irValue { register = lane.register })
+            }
+        }
+        Store: {
+            groups = irPassedRows(&b, &values, 0, row)
+            const place = irBehind(irPassedWord(&values, 1))
+            discard irDeliverRows(&b, &groups, row, .Memory(place))
+            return .Some(irValue {})
+        }
+        Shuffle: {
+            const answer = irShuffle(&b, row, &values) else { return .None }
+            discard groups.add(answer)
+        }
+        SelectedFirst: {
+            if row.count != 1 return .None
+            const lanes = irPassedRow(&b, &values, 0, row)
+            const mask = irPassedRow(&b, &values, 1, row)
+            discard groups.add(irSelectedFirst(&b, row, lanes, mask))
+        }
+        Bits: { return .Some(irMaskWork(&b, row, method.work, &values)) }
+        Any: { return .Some(irMaskWork(&b, row, method.work, &values)) }
+        All: { return .Some(irMaskWork(&b, row, method.work, &values)) }
+        Count: { return .Some(irMaskWork(&b, row, method.work, &values)) }
+        First: { return .Some(irMaskWork(&b, row, method.work, &values)) }
+        _: { groups = irAnswerRows(&b, row, method.work, &values) }
+    }
+    if irDeliverRows(&b, &groups, row, sink) { .Some(irValue {}) } else { .None }
+}
+
+/// The registers of a method that takes vectors and gives one.
+fn irAnswerRows(
+    &b irBuilder,
+    row irRow,
+    work vectorWork,
+    &values arena<irPassed>
+) irValues {
+    var first = irPassedRows(&b, &values, 0, row)
+    if values.len() == 1 return irAnswerAlone(&b, row, work, &first)
+    var second = irPassedRows(&b, &values, 1, row)
+    var answer = irValues {}
+    if match work { Select: true _: false } {
+        var other = irPassedRows(&b, &values, 2, row)
+        while answer.len() < row.count {
+            const i = answer.len()
+            const mask = first.at(i)
+            const chosen = second.at(i)
+            const rest = other.at(i)
+            discard answer.add(irSelectLanes(&b, row, mask, chosen, rest))
+        }
+        return answer
+    }
+    while answer.len() < row.count {
+        const i = answer.len()
+        const left = first.at(i)
+        const right = second.at(i)
+        discard answer.add(irPairGroup(&b, row, work, left, right))
+    }
+    answer
+}
+
+/// A method that takes the vector alone, which is an array or gives one if it is no operation.
+fn irAnswerAlone(
+    &b irBuilder,
+    row irRow,
+    work vectorWork,
+    &given irValues
+) irValues {
+    var answer = irValues {}
+    while answer.len() < row.count {
+        const value = given.at(answer.len())
+        discard answer.add(match work {
+            Sqrt: irGroupOf(&b, row, 0x51, value, 0)
+            // VROUNDPD toward zero
+            Truncate: irGroupOf(&b, row, 0x09, value, 256 + 11)
+            _: value
+        })
+    }
+    answer
+}
+
+/// PMOVMSKB, MOVMSKPS and MOVMSKPD, which give the signs of the lanes.
+fn irSignsOf(&b irBuilder, size u64, width u64, group irValue) irValue {
+    const opcode u64 = if width == 1 { 0xd7 } else { 0x50 }
+    const lane u64 = if width == 4 { 4 } else { 8 }
+    b.define(irInstruction {
+        operation = if size == 32 { .Vector } else { .Lanes }
+        wide = false
+        real = true
+        condition = opcode
+        left = if size == 32 { 0 } else { group.register }
+        right = if size == 32 { group.register } else { 0 }
+        width = lane
+        scale = size / lane
+    })
+}
+
+/// PACKSSWB keeps the signs of two groups in the bytes of one.
+fn irJoinSigns(&b irBuilder, row irRow, first irValue, second irValue) irValue {
+    const joined = irGroup(&b, row, 0x63, first, second)
+    if row.size == 16 return joined
+    // It does so in both halves of 32 bytes on their own. VPERMQ puts the parts in order.
+    irGroupOf(&b, row, 0x00, joined, 256 + 0xd8)
+}
+
+/// One bit for each negative lane.
+fn irBitsOfRows(&b irBuilder, row irRow, &groups irValues) irValue {
+    var signs = irValues {}
+    var i u64 = 0
+    while i < groups.len() {
+        var group = groups.at(i)
+        if row.width == 2 {
+            const next = if i + 1 < groups.len() { groups.at(i + 1) } else { group }
+            group = irJoinSigns(&b, row, group, next)
+            i += 1
+        }
+        const width u64 = if row.width == 2 { 1 } else { row.width }
+        discard signs.add(irSignsOf(&b, row.size, width, group))
+        i += 1
+    }
+    if row.width == 2 && groups.len() == 1 {
+        const mask u64 = if row.size == 32 { 65535 } else { 255 }
+        return b.define(irInstruction { operation = .And left = signs.at(0).register literal = mask })
+    }
+    const step = if row.width <= 2 { row.size } else { row.size / row.width }
+    var bits = signs.at(0)
+    i = 1
+    while i < signs.len() {
+        const upper = b.define(irInstruction {
+            operation = .ShiftLeft
+            wide = true
+            left = signs.at(i).register
+            literal = i * step
+        })
+        bits = b.define(irInstruction {
+            operation = .Or
+            wide = true
+            left = bits.register
+            right = upper.register
+        })
+        i += 1
+    }
+    bits
+}
+
+/// How many lanes of a mask are negative.
+fn irCountSigned(&b irBuilder, row irRow, &groups irValues) irValue {
+    if row.size == 32 {
+        // POPCNT
+        const bits = irBitsOfRows(&b, row, &groups)
+        return b.define(irInstruction { operation = .Vector condition = 0xb8 right = bits.register })
+    }
+    const zero = irNoLanes(&b, row)
+    var total = irValue {}
+    var i u64 = 0
+    while i < groups.len() {
+        // Less than nothing by the ones of the mask is one in each of its bytes. PSADBW adds
+        // eight bytes each.
+        const group = groups.at(i)
+        const signs = irSignLanes(&b, row, group)
+        const ones = irGroup(&b, row, 0xf8, zero, signs)
+        const sum = irGroup(&b, row, 0xf6, ones, zero)
+        total = if i == 0 { sum } else { irGroup(&b, row, 0xd4, total, sum) }
+        i += 1
+    }
+    const upper = irTurnGroup(&b, row, total, 0xee)
+    const whole = irGroup(&b, row, 0xd4, total, upper)
+    const bytes = b.define(irInstruction { operation = .Copy wide = true left = whole.register })
+    if row.width == 1 return bytes
+    b.define(irInstruction {
+        operation = .ShiftRight
+        wide = true
+        left = bytes.register
+        literal = if row.width == 2 { 1 } else { if row.width == 4 { 2 } else { 3 } }
+    })
+}
+
+/// What a mask answers in one word.
+fn irMaskWork(
+    &b irBuilder,
+    row irRow,
+    work vectorWork,
+    &values arena<irPassed>
+) irValue {
+    var groups = irPassedRows(&b, &values, 0, row)
+    if match work { Count: true _: false } return irCountSigned(&b, row, &groups)
+    const bits = irBitsOfRows(&b, row, &groups)
+    const long = row.lanes == 64
+    match work {
+        Any: irSetWhere(&b, bits, 0x85, 0, long)
+        All: {
+            if row.lanes < 32 {
+                return irSetWhere(&b, bits, 0x84, (1 << row.lanes) - 1, false)
+            }
+            const missing = b.define(irInstruction {
+                operation = .Not
+                wide = long
+                left = bits.register
+            })
+            irSetWhere(&b, missing, 0x84, 0, long)
+        }
+        First: {
+            if long return irBitWork(&b, bits, 0, false)
+            // A bit behind the last lane stops the search there.
+            const edge = b.define(irInstruction { operation = .Copy literal = 1 << row.lanes })
+            const ended = b.define(irInstruction {
+                operation = .Or
+                wide = true
+                left = bits.register
+                right = edge.register
+            })
+            irBitWork(&b, ended, 0, true)
+        }
+        _: bits
+    }
+}
+
+fn irSetWhere(
+    &b irBuilder,
+    bits irValue,
+    condition u64,
+    literal u64,
+    long bool
+) irValue {
+    b.define(irInstruction {
+        operation = .Set
+        wide = long
+        condition = condition
+        left = bits.register
+        literal = literal
+    })
+}

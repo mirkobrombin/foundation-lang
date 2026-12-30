@@ -2,58 +2,10 @@ package foundation.compiler
 
 import std.text
 
-/// Vectors of std.simd in single registers, on processors that have registers of 256
-/// bits. A function of that package becomes one instruction where there is one that does
-/// all of its work. The others keep their bodies, which take a vector apart in memory.
-
-/// Note which structs of a program are vectors.
-fn irFindVectors(&machine nativeMachine, &program firProgram) void {
-    var i u64 = 0
-    while i < program.structs.len() {
-        const found = program.structs.take(i) else { panic("struct slot is empty") }
-        if found.name == "std.simd.f64x4" { machine.floatVector = i + 1 }
-        if found.name == "std.simd.i64x4" { machine.wordVector = i + 1 }
-        program.structs.restore(i, $found)
-        i += 1
-    }
-}
-
-/// Whether one register holds all the fields of a shape.
-fn irVectorShape(&machine nativeMachine, shape u64) bool {
-    shape + 1 == machine.floatVector || shape + 1 == machine.wordVector
-}
-
-fn irVectorStart() u64 { irPairStart() - 1 }
-
-fn irVectorPlan() nativeRecordPlan {
-    var plan = irPairPlan()
-    plan.start = irVectorStart()
-    plan.count = 1
-    plan.size = 32
-    plan
-}
-
-fn irLoadVector(&b irBuilder, address irMemory) irValue {
-    var load = irLoadFrom(address, .F64)
-    load.width = 32
-    b.defineVector(load)
-}
-
 /// Whether every lane of a vector is one number of a register.
 fn irRepeatsNumber(item irInstruction) bool {
     item.condition == 0x19 && item.right != 0 && !item.memory &&
         match item.operation { Vector: true _: false }
-}
-
-fn irCopyVector(&b irBuilder, source irPlace, target irPlace) void {
-    const value = match source {
-        Register(register): irValue { register = register }
-        Memory(address): irLoadVector(&b, address)
-    }
-    match target {
-        Register(register): b.move(register, value)
-        Memory(address): irStore(&b, address, 32, value)
-    }
 }
 
 /// Every call empties the vector registers. Copy or clear a few bytes without one.
@@ -71,32 +23,6 @@ fn irMovesFew(&b irBuilder, plan firMemoryTransfer, &words irValues) bool {
     if source.register != 0 || source.literal != 0 return false
     irClearBytes(&b, irBehind(target), size.literal)
     true
-}
-
-/// Where a field of a shape in registers is. A vector shows its numbers in memory only.
-fn irPartPlace(
-    &b irBuilder,
-    &machine nativeMachine,
-    shape u64,
-    first u64,
-    field u64
-) irPlace {
-    if !irVectorShape(&machine, shape) return .Register(first + field)
-    const slot = b.claim(32)
-    irStore(&b, slot, 32, irValue { register = first })
-    .Memory(irShifted(slot, field * 8))
-}
-
-/// Whether an expression names one number of a vector, which has no place to write to.
-fn irNamesLane(&machine nativeMachine, &function firFunction, id u64) bool {
-    match nativeOperand(&function, id) {
-        Field(item): {
-            var type = cExpressionTypeAt(&function, item.base)
-            const held = irValueType(&type)
-            held.kind == .StructValue && irVectorShape(&machine, held.declaration)
-        }
-        _: false
-    }
 }
 
 /// The offset of an element. Loops over vectors read many rows at one index, so they
@@ -147,42 +73,6 @@ fn irLowLane(&b irBuilder, value irValue) irValue {
     b.defineReal(irInstruction { operation = .Copy left = value.register })
 }
 
-/// Two numbers beside one another: VUNPCKLPD or VPINSRQ.
-fn irPairLanes(&b irBuilder, low irValue, high irValue) irValue {
-    if b.unit.isReal(low.register) return irVector(&b, 0x14, low, high, 0)
-    const lane = irLowLane(&b, low)
-    irVector(&b, 0x22, lane, high, 257)
-}
-
-/// Evaluate the numbers of a vector and join them.
-fn irVectorFields(
-    &b irBuilder,
-    &machine nativeMachine,
-    &program firProgram,
-    &function firFunction,
-    &fields arena<firStructFieldValue>,
-    first u64
-) bool {
-    var lanes = irValues {}
-    while lanes.len() < 4 { discard lanes.add(irValue {}) }
-    var i u64 = 0
-    while i < fields.len() {
-        const field = fields.take(i) else { return false }
-        const real = firFloatingKind(firExpressionTypeKind(&function, field.value))
-        const found = irWord(&b, &machine, &program, &function, field.value) else { return false }
-        const value = if real { irMaterializeReal(&b, found) } else { irMaterialize(&b, found) }
-        const kept = b.hold(value)
-        lanes.set(field.field, kept)
-        i += 1
-    }
-    const low = irPairLanes(&b, lanes.at(0), lanes.at(1))
-    const high = irPairLanes(&b, lanes.at(2), lanes.at(3))
-    // VINSERTF128
-    const whole = irVector(&b, 0x18, low, high, 257)
-    b.move(first, whole)
-    true
-}
-
 /// The constant that a value is, also if the last instruction put it into a register.
 fn irConstantOf(&b irBuilder, value irValue) Option<u64> {
     if value.register == 0 return .Some(value.literal)
@@ -197,165 +87,6 @@ fn irConstantOf(&b irBuilder, value irValue) Option<u64> {
     }
 }
 
-/// The same number in all lanes.
-fn irSplat(&b irBuilder, value irValue) irValue {
-    match irConstantOf(&b, value) {
-        Some(bits): {
-            if bits == 0 return b.defineVector(irInstruction { operation = .Copy })
-            return irVector(&b, 0x19, irValue {}, irValue { literal = bits }, 0)
-        }
-        None: {}
-    }
-    const lane = if b.unit.isReal(value.register) { value } else { irLowLane(&b, value) }
-    irVector(&b, 0x19, irValue {}, lane, 0)
-}
-
-/// What does the work of a function of std.simd: the opcode of an instruction, or zero for
-/// none, and the byte behind it plus 256.
-struct irVectorWork {
-    opcode u64 = 0
-    constant u64 = 0
-    // Some calls need the body all the same.
-    partial bool = false
-}
-
-fn irVectorWorkOf(&machine nativeMachine, &program firProgram, id u64) irVectorWork {
-    if machine.floatVector == 0 && machine.wordVector == 0 return irVectorWork {}
-    const selected = program.functions.take(id) else { return irVectorWork {} }
-    const name = if selected.packageName == "std.simd" { text.Copy(selected.name) } else { "" }
-    program.functions.restore(id, $selected)
-    // The names of both structs are as long.
-    const start = text.ByteLen("std.simd.f64x4.")
-    const end = text.ByteLen(name)
-    if end <= start return irVectorWork {}
-    const owner = projectSlice(name, 0, start)
-    const real = owner == "std.simd.f64x4."
-    if !real && owner != "std.simd.i64x4." return irVectorWork {}
-    const work = projectSlice(name, start, end)
-    const common = irVectorNamed(work)
-    const special = if real { irNumbersNamed(work) } else { irMaskNamed(work) }
-    if common.opcode == 0 { special } else { common }
-}
-
-/// The functions that both structs have.
-fn irVectorNamed(name String) irVectorWork {
-    if name == "Load" return irVectorWork { opcode = 0x10 }
-    if name == "Store" return irVectorWork { opcode = 0x11 }
-    if name == "ToArray" return irVectorWork { opcode = 0x11 }
-    if name == "Splat" return irVectorWork { opcode = 0x19 }
-    if name == "Select" return irVectorWork { opcode = 0x4b }
-    // The numbers of a shuffle decide whether one instruction does it.
-    if name == "Shuffle" return irVectorWork { opcode = 0xc6 partial = true }
-    irVectorWork {}
-}
-
-/// The functions of f64x4 alone.
-fn irNumbersNamed(name String) irVectorWork {
-    if name == "Add" return irVectorWork { opcode = 0x58 }
-    if name == "Subtract" return irVectorWork { opcode = 0x5c }
-    if name == "Multiply" return irVectorWork { opcode = 0x59 }
-    if name == "Divide" return irVectorWork { opcode = 0x5e }
-    if name == "Sqrt" return irVectorWork { opcode = 0x51 }
-    if name == "Min" return irVectorWork { opcode = 0x5d }
-    if name == "Max" return irVectorWork { opcode = 0x5f }
-    // VROUNDPD toward zero.
-    if name == "Truncate" return irVectorWork { opcode = 0x09 constant = 256 + 11 }
-    if name == "ToI64" return irVectorWork { opcode = 0xe6 partial = true }
-    irOrderNamed(name)
-}
-
-/// The comparisons. Numbers without an order are different, and nothing else.
-fn irOrderNamed(name String) irVectorWork {
-    // VCMPPD and what it asks.
-    if name == "Equal" return irVectorWork { opcode = 0xc2 constant = 256 }
-    if name == "NotEqual" return irVectorWork { opcode = 0xc2 constant = 256 + 4 }
-    if name == "Less" return irVectorWork { opcode = 0xc2 constant = 256 + 17 }
-    if name == "LessEqual" return irVectorWork { opcode = 0xc2 constant = 256 + 18 }
-    if name == "Greater" return irVectorWork { opcode = 0xc2 constant = 256 + 30 }
-    if name == "GreaterEqual" return irVectorWork { opcode = 0xc2 constant = 256 + 29 }
-    irVectorWork {}
-}
-
-/// The functions of i64x4 alone, which treat it as a mask.
-fn irMaskNamed(name String) irVectorWork {
-    if name == "And" return irVectorWork { opcode = 0x54 }
-    if name == "Or" return irVectorWork { opcode = 0x56 }
-    if name == "Xor" return irVectorWork { opcode = 0x57 }
-    // VMOVMSKPD, and the condition that its bits have to meet.
-    if name == "Bits" return irVectorWork { opcode = 0x50 }
-    if name == "Any" return irVectorWork { opcode = 0x50 constant = 0x85 }
-    if name == "All" return irVectorWork { opcode = 0x50 constant = 0x84 }
-    // POPCNT and TZCNT on the bits of VMOVMSKPD.
-    if name == "Count" return irVectorWork { opcode = 0xb8 }
-    if name == "First" return irVectorWork { opcode = 0xbc }
-    // VPERMD with a row of a table.
-    if name == "SelectedFirst" return irVectorWork { opcode = 0x36 }
-    irVectorWork {}
-}
-
-fn irPassedWord(&values arena<irPassed>, index u64) irValue {
-    match irReadPassed(&values, index).argument {
-        Word(value): value
-        _: panic("a call of std.simd lacks a number")
-    }
-}
-
-fn irPassedVector(&b irBuilder, &values arena<irPassed>, index u64) irValue {
-    const place irPlace = match irReadPassed(&values, index).argument {
-        Fields(first): .Register(first)
-        Memory(address): .Memory(address)
-        Loan(found): found
-        Word(value): { discard value panic("a call of std.simd lacks a vector") }
-    }
-    match place {
-        Register(first): irValue { register = first }
-        Memory(address): irLoadVector(&b, address)
-    }
-}
-
-/// Where Store writes, or ToArray, which has no pointer.
-fn irStoredAt(&values arena<irPassed>, sink irSink) Option<irMemory> {
-    if values.len() == 2 return .Some(irBehind(irPassedWord(&values, 1)))
-    match sink {
-        Memory(place): .Some(place)
-        _: .None
-    }
-}
-
-/// Write the work of a call. None stands for a function that needs its body.
-fn irVectorCall(
-    &b irBuilder,
-    &machine nativeMachine,
-    &program firProgram,
-    id u64,
-    &values arena<irPassed>,
-    sink irSink
-) Option<irValue> {
-    const work = irVectorWorkOf(&machine, &program, id)
-    if work.opcode == 0 || work.opcode == 0xe6 return .None
-    if work.opcode == 0x11 {
-        const place = irStoredAt(&values, sink) else { return .None }
-        const stored = irPassedVector(&b, &values, 0)
-        irStore(&b, place, 32, stored)
-        return .Some(irValue {})
-    }
-    if work.opcode == 0x50 {
-        const mask = irPassedVector(&b, &values, 0)
-        return .Some(irMaskAnswer(&b, mask, work.constant))
-    }
-    if irCountsBits(work.opcode) {
-        const mask = irPassedVector(&b, &values, 0)
-        return .Some(irMaskCount(&b, mask, work.opcode))
-    }
-    const first = match sink {
-        Fields(register): register
-        _: { return .None }
-    }
-    const result = irVectorResult(&b, work, &values) else { return .None }
-    b.move(first, result)
-    .Some(irValue {})
-}
-
 /// Give the integers of ToI64 if they fit into 32 bits, and leave the others to the body of
 /// the function, which the caller writes next. Returns the block behind both, or zero.
 fn irIntegerLanes(
@@ -366,13 +97,14 @@ fn irIntegerLanes(
     &values arena<irPassed>,
     sink irSink
 ) u64 {
-    const work = irVectorWorkOf(&machine, &program, id)
-    if work.opcode != 0xe6 return 0
+    const method = irMethodOf(&machine, &program, id)
+    if !match method.work { ToI64: true _: false } return 0
     const first = match sink {
         Fields(register): register
         _: { return 0 }
     }
-    const given = irPassedVector(&b, &values, 0)
+    const row = irRowOf(&machine, method.shape)
+    const given = irPassedRow(&b, &values, 0, row)
     // VCVTTPD2DQ gives the lowest integer for a number that does not fit. It is the only one
     // that VPABSD leaves negative.
     const lanes = irVector(&b, 0xe6, irValue {}, given, 0)
@@ -404,45 +136,21 @@ fn irIntegerLanes(
     behind
 }
 
-fn irVectorResult(
-    &b irBuilder,
-    work irVectorWork,
-    &values arena<irPassed>
-) Option<irValue> {
-    if work.opcode == 0x10 return .Some(irLoadVector(&b, irBehind(irPassedWord(&values, 0))))
-    if work.opcode == 0x19 return .Some(irSplat(&b, irPassedWord(&values, 0)))
-    const left = irPassedVector(&b, &values, 0)
-    // An only operand is the right one.
-    if values.len() == 1 return .Some(irVector(&b, work.opcode, irValue {}, left, work.constant))
-    const right = irPassedVector(&b, &values, 1)
-    if work.opcode == 0xc6 return irShuffle(&b, left, right, &values)
-    if work.opcode == 0x36 return .Some(irSelectedFirst(&b, left, right))
-    if work.opcode != 0x4b return .Some(irVector(&b, work.opcode, left, right, work.constant))
-    // VBLENDVPD takes the right number where the mask is negative.
-    const other = irPassedVector(&b, &values, 2)
-    .Some(b.defineVector(irInstruction {
-        operation = .Vector
-        real = true
-        condition = work.opcode
-        left = other.register
-        right = right.register
-        index = left.register
-    }))
-}
-
 /// A shuffle by numbers that the program knows, if one instruction does it.
 fn irShuffle(
     &b irBuilder,
-    left irValue,
-    right irValue,
+    row irRow,
     &values arena<irPassed>
 ) Option<irValue> {
+    if row.lanes != 4 return .None
     var lanes = newWordTable()
     while lanes.len() < 4 {
         const lane = irPassedWord(&values, lanes.len() + 2)
         if lane.register != 0 return .None
         discard lanes.add(lane.literal)
     }
+    const left = irPassedRow(&b, &values, 0, row)
+    const right = irPassedRow(&b, &values, 1, row)
     const first = lanes.at(0)
     const second = lanes.at(1)
     const third = lanes.at(2)
@@ -488,11 +196,11 @@ fn irSelectedRows() String {
     }
 }
 
-fn irSelectedFirst(&b irBuilder, lanes irValue, mask irValue) irValue {
-    const bits = irMaskAnswer(&b, mask, 0)
+fn irSelectedFirst(&b irBuilder, row irRow, lanes irValue, mask irValue) irValue {
+    const bits = irSignsOf(&b, row.size, row.width, mask)
     const rows = b.unit.symbols.add(irSelectedRows())
     const table = b.define(irInstruction { operation = .Name literal = rows })
-    const row = b.defineReal(irInstruction {
+    const digits = b.defineReal(irInstruction {
         operation = .Load
         width = 8
         left = table.register
@@ -500,70 +208,8 @@ fn irSelectedFirst(&b irBuilder, lanes irValue, mask irValue) irValue {
         scale = 8
     })
     // VPMOVZXBD
-    const order = irVector(&b, 0x31, irValue {}, row, 0)
+    const order = irVector(&b, 0x31, irValue {}, digits, 0)
     irVector(&b, 0x36, order, lanes, 0)
-}
-
-/// The signs of a mask as bits, or whether some or all of them are set.
-fn irMaskAnswer(&b irBuilder, mask irValue, condition u64) irValue {
-    const bits = b.define(irInstruction {
-        operation = .Vector
-        wide = false
-        real = true
-        condition = 0x50
-        right = mask.register
-    })
-    if condition == 0 return bits
-    b.define(irInstruction {
-        operation = .Set
-        wide = false
-        condition = condition
-        left = bits.register
-        literal = if condition == 0x84 { 15 } else { 0 }
-    })
-}
-
-/// How many lanes of a mask are set, or how many come before the first of them.
-fn irMaskCount(&b irBuilder, mask irValue, opcode u64) irValue {
-    var bits = irMaskAnswer(&b, mask, 0)
-    if opcode == 0xbc {
-        // A bit behind the last lane stops the search at four.
-        bits = b.define(irInstruction { operation = .Or left = bits.register literal = 16 })
-    }
-    b.define(irInstruction { operation = .Vector condition = opcode right = bits.register })
-}
-
-/// Add a vector to the words of a call. It travels on the stack, as without such registers,
-/// so that code for both kinds of processors agrees.
-fn irPassVector(
-    &b irBuilder,
-    register u64,
-    &words irValues,
-    &passing irPassing
-) void {
-    const slot = b.claim(32)
-    irStore(&b, slot, 32, irValue { register = register })
-    var lane u64 = 0
-    while lane < 4 {
-        discard passing.next(false, true)
-        discard words.add(irValue {
-            literal = irShifted(slot, lane * 8).displacement
-            stacked = true
-            stored = true
-        })
-        lane += 1
-    }
-}
-
-fn irTakeVector(&b irBuilder, &passing irPassing) u64 {
-    const place = irArrival(&b, &passing)
-    var lane u64 = 0
-    while lane < 4 {
-        discard passing.next(false, true)
-        irReceiveWord(&b, irValue { stacked = true })
-        lane += 1
-    }
-    irLoadVector(&b, place).register
 }
 
 /// Whether the last operand of an instruction can be the value of a load.
@@ -571,7 +217,7 @@ fn irReadsRow(item irInstruction, load irInstruction) bool {
     const vector = match item.operation { Vector: true _: false }
     const loaded = match load.operation { Load: true _: false }
     if !vector || !loaded || item.memory || item.right != load.target || item.index != 0 ||
-        load.condition != 0 || load.left == 0 && !load.frame || item.condition == 0x50 return false
+        load.condition != 0 || load.left == 0 && !load.frame || irGivesSigns(item) return false
     const lane = item.condition == 0x14 || item.condition == 0x19 || item.condition == 0x22 ||
         item.condition == 0x31
     load.width == (if lane { 8 } else { 32 })
@@ -752,18 +398,22 @@ fn irWriteVector(
 }
 
 /// The form of an instruction by its opcode and the size of its lanes.
-fn irLaneForm(opcode u64, width u64) irVex {
+fn irLaneForm(item irInstruction) irVex {
+    const opcode = item.condition
     // VMOVMSKPS and VPABSD take 128 bits, and VUNPCKLPD and VPINSRQ write as many.
-    const half = width == 4 || opcode == 0x1e || opcode == 0x14 || opcode == 0x22
-    // VROUNDPD, VBLENDVPD, VPERM2F128, VINSERTF128 and VPINSRQ.
-    const third = opcode == 0x09 || opcode == 0x4b || opcode == 0x06 || opcode == 0x18 ||
-        opcode == 0x22
-    // VBROADCASTSD, VPABSD, VPMOVSXDQ, VPMOVZXBD and VPERMD.
+    const single = item.width == 4
+    const half = single && item.scale != 8 || opcode == 0x1e || opcode == 0x14 || opcode == 0x22
+    // VPERMQ, VROUNDPD, the blends, VPERM2F128, VINSERTF128 and VPINSRQ.
+    const third = opcode == 0 || opcode == 0x09 || opcode >= 0x4a && opcode <= 0x4c ||
+        opcode == 0x06 || opcode == 0x18 || opcode == 0x22
+    // VBROADCASTSD, VPABSD, VPMOVSXDQ, VPMOVZXBD, VPERMD, VPCMPGTQ, the smaller and larger
+    // integers and VPMULLD.
     const second = opcode == 0x19 || opcode == 0x1e || opcode == 0x25 || opcode == 0x31 ||
-        opcode == 0x36
+        opcode >= 0x36 && opcode <= 0x40
     const map u64 = if third { 3 } else { if second { 2 } else { 1 } }
-    const prefix u64 = if width == 4 { 0 } else { 0x66 }
-    irVex { opcode = opcode map = map prefix = prefix wide = opcode == 0x22 full = !half }
+    const prefix u64 = if single { 0 } else { 0x66 }
+    const wide = opcode == 0x22 || opcode == 0
+    irVex { opcode = opcode map = map prefix = prefix wide = wide full = !half }
 }
 
 /// Whether the operands of VADDPD, VMULPD, VANDPD, VORPD or VXORPD had better change places,
@@ -788,7 +438,7 @@ fn irWriteLanes(
         item.left = given.right
         item.right = given.left
     }
-    const answers = item.condition == 0x50
+    const answers = irGivesSigns(item)
     const target = if answers { irTarget(&w, item.target) } else { irTargetReal(&w, item.target) }
     const left = if item.left == 0 { item.left } else {
         irSourceVector(&w, &machine, &unit, item.left, 0)
@@ -813,7 +463,7 @@ fn irWriteLane(
     target u64,
     left u64
 ) void {
-    var form = irLaneForm(item.condition, item.width)
+    var form = irLaneForm(item)
     const home = irHome(&w, item.right)
     // VMOVHPD reads the 64 bits of a float in memory.
     if form.opcode == 0x14 && (home == 16 || item.memory) { form.opcode = 0x16 }
@@ -830,7 +480,7 @@ fn irWriteLane(
         irPlaceConstant(&machine, item.literal)
         return
     }
-    if home == 16 && item.condition != 0x50 {
+    if home == 16 && !irGivesSigns(item) {
         irVexMemory(&machine, form, target, left, irSlot(&w, item.right))
         return
     }

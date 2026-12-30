@@ -1,0 +1,320 @@
+package foundation.compiler
+
+/// The largest number that each word can be. A test that no such number fails goes away, and so
+/// does work that leaves all of them as they are.
+
+fn irAllOnes(wide bool) u64 { if wide { 18446744073709551615 } else { 4294967295 } }
+
+/// The largest number of as many bits as another one has.
+fn irFilled(value u64) u64 {
+    var filled = value
+    var step u64 = 1
+    while step < 64 {
+        filled = filled | (filled >> step)
+        step = step * 2
+    }
+    filled
+}
+
+fn irSumOf(a u64, b u64, limit u64) u64 { if b > limit || a > limit - b { limit } else { a + b } }
+
+struct irLimits {
+    // The largest number by register.
+    most wordTable
+    // How often it grew, so that a loop does not count up to its end here.
+    grown wordTable
+
+    /// The largest number that an instruction reads as its left operand.
+    fn left(&self, item irInstruction) u64 {
+        const all = irAllOnes(item.wide)
+        const most = self.most.at(item.left)
+        if most > all { all } else { most }
+    }
+
+    /// The same for the right one, which can be a literal.
+    fn right(&self, item irInstruction) u64 {
+        const all = irAllOnes(item.wide)
+        const most = if item.right == 0 { item.literal } else { self.most.at(item.right) }
+        if most > all { all } else { most }
+    }
+}
+
+/// The largest number that an instruction writes.
+fn irMostOf(&limits irLimits, item irInstruction) u64 {
+    const all = irAllOnes(!irClearsUpper(item))
+    if item.memory return all
+    match item.operation {
+        Copy: if item.left == 0 { item.literal } else { limits.most.at(item.left) }
+        Load: if item.real || item.signed || item.width >= 8 { all } else {
+            (irBit() << (item.width * 8)) - 1
+        }
+        Set: if item.real { all } else { 1 }
+        Extend: irMostExtended(&limits, item, all)
+        And: {
+            const left = limits.left(item)
+            const right = limits.right(item)
+            if left < right { left } else { right }
+        }
+        Or: irFilled(limits.left(item) | limits.right(item))
+        Xor: irFilled(limits.left(item) | limits.right(item))
+        Add: irSumOf(limits.left(item), limits.right(item), all)
+        Multiply: {
+            const left = limits.left(item)
+            const right = limits.right(item)
+            if left != 0 && right > all / left { all } else { left * right }
+        }
+        Divide: if item.signed || item.index != 0 { all } else {
+            if item.remainder && limits.right(item) < limits.left(item) { limits.right(item) } else {
+                limits.left(item)
+            }
+        }
+        ShiftLeft: {
+            const left = limits.left(item)
+            const count = limits.right(item)
+            if left == 0 return 0
+            if count > 63 || left > all >> count { all } else { left << count }
+        }
+        ShiftRight: {
+            const left = limits.left(item)
+            if item.signed && left > irAllOnes(item.wide) / 2 return all
+            if item.right != 0 || item.literal > 63 { left } else { left >> item.literal }
+        }
+        Choose: {
+            const left = limits.most.at(item.left)
+            const right = if item.right == 0 { item.literal } else { limits.most.at(item.right) }
+            if left > right { left } else { right }
+        }
+        Bits: irMostBits(item, all)
+        Lanes: if irGivesSigns(item) { (irBit() << irSignCount(item)) - 1 } else { all }
+        Vector: if irGivesSigns(item) { (irBit() << irSignCount(item)) - 1 } else {
+            if irCountsBits(item.condition) { 64 } else { all }
+        }
+        _: all
+    }
+}
+
+fn irMostBits(item irInstruction, all u64) u64 {
+    if item.condition == 6 return 63
+    if item.condition > 1 return all
+    // The zeros of a word that is not zero are fewer than its bits.
+    if item.literal == 0 { 64 } else { 63 }
+}
+
+/// How many signs PMOVMSKB, MOVMSKPS or MOVMSKPD gives.
+fn irSignCount(item irInstruction) u64 {
+    if item.condition == 0xd7 { item.scale * item.width } else { item.scale }
+}
+
+fn irMostExtended(&limits irLimits, item irInstruction, all u64) u64 {
+    const field = (irBit() << (item.width * 8)) - 1
+    const most = limits.most.at(item.left)
+    // A number without a sign stays what it is.
+    if item.signed return if most <= field / 2 { most } else { all }
+    if most < field { most } else { field }
+}
+
+/// Find the limits of all registers. They start at nothing and grow until every instruction that
+/// writes a register agrees.
+fn irFindLimits(&unit irUnit) irLimits {
+    var limits = irLimits {
+        most = zeroWords(unit.registers + 1)
+        grown = zeroWords(unit.registers + 1)
+    }
+    var written = zeroWords(unit.registers + 1)
+    var writers = newWordTable()
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const target = unit.instructions.target(i)
+        if target != 0 {
+            written.set(target, 1)
+            discard writers.add(i)
+        }
+        i += 1
+    }
+    irForgetOutside(&unit.parameters, &written)
+    irForgetOutside(&unit.arrivals, &written)
+    written.set(unit.environment, 0)
+    i = 0
+    while i <= unit.registers {
+        // What arrives from outside can be anything, and a float is no number here.
+        if written.at(i) == 0 || unit.isReal(i) { limits.most.set(i, irAllOnes(true)) }
+        i += 1
+    }
+    var changed = true
+    while changed {
+        changed = false
+        i = 0
+        while i < writers.len() {
+            const item = irReadInstruction(&unit, writers.at(i))
+            i += 1
+            const held = limits.most.at(item.target)
+            if held == irAllOnes(true) continue
+            const given = irMostOf(&limits, item)
+            if given <= held continue
+            const grown = limits.grown.at(item.target) + 1
+            limits.grown.set(item.target, grown)
+            const next = if grown < 4 { given } else {
+                if given <= irAllOnes(false) { irAllOnes(false) } else { irAllOnes(true) }
+            }
+            limits.most.set(item.target, next)
+            changed = true
+        }
+    }
+    limits
+}
+
+/// The registers whose upper half may hold something.
+fn irFindRough(&unit irUnit) wordTable {
+    var limits = irFindLimits(&unit)
+    var rough = zeroWords(limits.most.len())
+    var i u64 = 0
+    while i < rough.len() {
+        if limits.most.at(i) > irAllOnes(false) { rough.set(i, 1) }
+        i += 1
+    }
+    rough
+}
+
+fn irForgetOutside(&values irValues, &written wordTable) void {
+    var i u64 = 0
+    while i < values.len() {
+        written.set(values.at(i).register, 0)
+        i += 1
+    }
+}
+
+/// Whether an instruction gives its left operand as it is.
+fn irLeavesLeft(&limits irLimits, item irInstruction) bool {
+    if item.memory || item.left == 0 || item.right != 0 return false
+    match item.operation {
+        Extend: {
+            const field = (irBit() << (item.width * 8)) - 1
+            limits.most.at(item.left) <= if item.signed { field / 2 } else { field }
+        }
+        And: {
+            // All bits up to the highest one of the literal.
+            irFilled(item.literal) == item.literal &&
+                limits.most.at(item.left) <= item.literal
+        }
+        ShiftLeft: item.literal == 0 && limits.most.at(item.left) <= irAllOnes(item.wide)
+        ShiftRight: item.literal == 0 && limits.most.at(item.left) <= irAllOnes(item.wide)
+        _: false
+    }
+}
+
+/// Whether the overflow or the test of an instruction cannot happen.
+fn irCannotFail(&limits irLimits, item irInstruction) bool {
+    if item.trap == 0 || item.memory || item.left == 0 return false
+    const left = limits.left(item)
+    const right = limits.right(item)
+    const all = irAllOnes(item.wide)
+    // The largest number with a sign.
+    const limit = if item.signed { all / 2 } else { all }
+    match item.operation {
+        Add: right <= limit && left <= limit - right
+        Multiply: right == 0 || left <= limit / right
+        Check: item.right == 0 && (item.trap == 0x87 && left <= right ||
+            item.trap == 0x83 && left < right)
+        _: false
+    }
+}
+
+/// A shift to the left and back again gives the same number if no bit left at the top. Remove the
+/// test of that behind an instruction.
+fn irDropShiftTest(&unit irUnit, &limits irLimits, at u64) bool {
+    const up = irReadInstruction(&unit, at)
+    if !match up.operation { ShiftLeft: true _: false } || up.target == up.left return false
+    const count = limits.right(up)
+    const limit = if up.signed { irAllOnes(up.wide) / 2 } else { irAllOnes(up.wide) }
+    if count > 63 || limits.left(up) > limit >> count return false
+    var back u64 = 0
+    var i = at + 1
+    while i < unit.instructions.len() && i < at + 4 {
+        const item = irReadInstruction(&unit, i)
+        const restores = match item.operation { ShiftRight: true _: false } &&
+            item.left == up.target && item.right == up.right && item.literal == up.literal &&
+            item.wide == up.wide
+        const tests = match item.operation { Check: true _: false } && item.trap == 0x85 &&
+            back != 0 && item.left == back && item.right == up.left
+        if tests {
+            unit.instructions.set(i, irInstruction { operation = .Empty })
+            return true
+        }
+        if restores { back = item.target } else {
+            if !match item.operation { Empty: true _: false } return false
+        }
+        if item.target == up.left || item.target == up.right && up.right != 0 return false
+        i += 1
+    }
+    false
+}
+
+/// The place of the highest bit is what BSR gives, and 63 less the zeros above it.
+fn irNameHighest(&unit irUnit) void {
+    var i u64 = 0
+    var found = false
+    while i < unit.instructions.len() && !found {
+        found = irCountsAbove(irReadInstruction(&unit, i))
+        i += 1
+    }
+    if !found return
+    var numbers = irFindNumbers(&unit)
+    var definitions = irCountDefinitions(&unit)
+    // By the register with such zeros, the word that has them.
+    var words = zeroWords(unit.registers + 1)
+    i = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        if irCountsAbove(item) && definitions.at(item.target) == 1 &&
+            definitions.at(item.left) == 1 { words.set(item.target, item.left) }
+        const takes = match item.operation { Subtract: true _: false } && !item.memory &&
+            item.right != 0 && numbers.known.at(item.left) != 0
+        if !takes || numbers.values.at(item.left) != 63 || words.at(item.right) == 0 continue
+        unit.instructions.set(i - 1, irInstruction {
+            operation = .Bits
+            target = item.target
+            left = words.at(item.right)
+            condition = 6
+            spot = item.spot
+        })
+    }
+}
+
+fn irCountsAbove(item irInstruction) bool {
+    item.condition == 1 && item.literal == 1 && match item.operation { Bits: true _: false }
+}
+
+/// Remove the tests that no number fails and the work that changes none. Return whether there
+/// was any.
+fn irDropNeedless(&unit irUnit) bool {
+    irNameHighest(&unit)
+    var limits = irFindLimits(&unit)
+    var changed = false
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        var item = irReadInstruction(&unit, i)
+        i += 1
+        if irDropShiftTest(&unit, &limits, i - 1) { changed = true }
+        if irLeavesLeft(&limits, item) {
+            unit.instructions.set(i - 1, irInstruction {
+                operation = .Copy
+                target = item.target
+                left = item.left
+                spot = item.spot
+            })
+            changed = true
+            continue
+        }
+        if !irCannotFail(&limits, item) continue
+        changed = true
+        if match item.operation { Check: true _: false } {
+            unit.instructions.set(i - 1, irInstruction { operation = .Empty })
+            continue
+        }
+        item.trap = 0
+        item.kept = if item.signed { 2 } else { 1 }
+        unit.instructions.set(i - 1, item)
+    }
+    changed
+}

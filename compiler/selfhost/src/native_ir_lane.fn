@@ -30,6 +30,7 @@ fn irRealLane(
     plan nativeRecordPlan,
     lane u64
 ) bool {
+    if plan.start == irRowsBase() return irRowsOf(&machine, declaration).real
     var real = false
     var i u64 = 0
     while i < plan.count {
@@ -70,6 +71,9 @@ fn irPackLane(
     first u64,
     lane u64
 ) irValue {
+    if plan.start == irRowsBase() {
+        return irRowWord(&b, irRowsOf(&machine, declaration), first, lane)
+    }
     var word = irValue {}
     var i u64 = 0
     while i < plan.count {
@@ -117,6 +121,10 @@ fn irUnpackLanes(
     &words irValues,
     first u64
 ) void {
+    if plan.start == irRowsBase() {
+        irJoinRows(&b, irRowsOf(&machine, declaration), &words, first)
+        return
+    }
     var i u64 = 0
     while i < plan.count {
         const offset = irFieldAt(&machine, plan, i).offset
@@ -149,8 +157,9 @@ fn irPassRecord(
     &words irValues,
     &passing irPassing
 ) bool {
-    if irVectorShape(&machine, shape) {
-        irPassVector(&b, first, &words, &passing)
+    const row = irRowsOf(&machine, shape)
+    if row.count * row.size > 16 {
+        irPassRows(&b, row, first, &words, &passing)
         return true
     }
     const form = irSentFormOf(&machine, &program, shape) else { return false }
@@ -178,7 +187,8 @@ fn irTakeRecord(
     shape u64,
     &passing irPassing
 ) Option<u64> {
-    if irVectorShape(&machine, shape) return .Some(irTakeVector(&b, &passing))
+    const row = irRowsOf(&machine, shape)
+    if row.count * row.size > 16 return .Some(irTakeRows(&b, row, &passing))
     const form = irSentFormOf(&machine, &program, shape) else { return .None }
     const irSentForm { shape as declaration plan } = form
     const stacked = irLanesOnStack(&machine, &program, declaration, plan, &passing)

@@ -219,11 +219,11 @@ fn listLibraryFunctions(
 }
 
 /// Whether a build can leave out functions of a file. Variables of a thread run code that no
-/// name shows.
+/// name shows. The vectors of a file are known when it is read as a whole.
 fn projectTrims(library sdkLibrary, identity String, contents String) bool {
     if text.IsEmpty(library.standard) return false
     projectPathWithin(identity, library.standard) &&
-        !text.Contains(contents, "@threadlocal") && !text.Contains(contents, "@tasklocal")
+        !text.Contains(contents, "Vector<") && !text.Contains(contents, "@threadlocal") && !text.Contains(contents, "@tasklocal")
 }
 
 fn sourceBytes(&sources arena<projectSource>, index u64) byteTable {

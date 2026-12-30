@@ -1,0 +1,285 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+fn llvmVectorNumber(shape vectorShape) String {
+    if !shape.real return "i" + format.U64(shape.bits)
+    if shape.bits == 32 { "float" } else { "double" }
+}
+
+fn llvmVectorOf(shape vectorShape, number String) String {
+    "<" + format.U64(shape.lanes) + " x " + number + ">"
+}
+
+fn llvmVectorType(shape vectorShape) String {
+    llvmVectorOf(shape, llvmVectorNumber(shape))
+}
+
+/// A vector in memory. It is aligned like one of its numbers, and a load of it is a load of
+/// the vector.
+fn llvmVectorStorage(shape vectorShape) String {
+    "{ [0 x " + llvmVectorNumber(shape) + "], <{ " + llvmVectorType(shape) + " }> }"
+}
+
+/// What writes the lines of a method: its names count up from %1, which an entry label allows.
+struct llvmVectorBody {
+    text own text.Builder = text.NewBuilder()
+    count u64 = 0
+    // The types of the arguments and of the answer.
+    types own arena<String> = newArena<String>()
+    answer String = ""
+
+    fn line(&self, value String) String {
+        self.count += 1
+        const name = "%v" + format.U64(self.count)
+        llvmWrite(&self.text, "  " + name + " = " + value + "\n")
+        name
+    }
+
+    /// The vector in a parameter.
+    fn argument(&self, shape vectorShape, index u64) String {
+        const type = self.types.take(index) else { panic("a method of a vector lacks a type") }
+        const loan = type == "ptr"
+        const given = type + " %fdn_arg_" + format.U64(index)
+        self.types.restore(index, $type)
+        // A method takes its own vector as a loan.
+        if loan return self.line("load " + llvmVectorType(shape) + ", " + given + ", align 1")
+        self.line("extractvalue " + given + ", 1, 0")
+    }
+
+    fn giveVector(&self, shape vectorShape, value String) void {
+        const type = "" + self.answer
+        const whole = self.line("insertvalue " + type + " poison, " + llvmVectorType(shape) +
+            " " + value + ", 1, 0")
+        self.give(type, whole)
+    }
+
+    fn give(&self, type String, value String) void {
+        llvmWrite(&self.text, "  ret " + type + " " + value + "\n")
+    }
+
+    /// One bit for each selected lane of a mask, as an integer of that many bits.
+    fn chosen(&self, shape vectorShape, mask String) String {
+        const type = llvmVectorType(shape)
+        const signs = self.line("icmp slt " + type + " " + mask + ", zeroinitializer")
+        self.line("bitcast " + llvmVectorOf(shape, "i1") + " " + signs + " to i" +
+            format.U64(shape.lanes))
+    }
+}
+
+/// Write a method of a vector in instructions on vectors of the target.
+fn llvmEmitVectorMethod(
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) void {
+    var body = llvmVectorBody {}
+    llvmEmitFunctionDefinitionSignature(
+        &body.text, &program, &function, id, " alwaysinline", false, "")
+    const shape = function.vector.shape
+    body.answer = llvmTypeName(&program, &function.returnType)
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, local)
+        discard body.types.add(llvmTypeName(&program, &type))
+        i += 1
+    }
+    match function.vector.work {
+        Splat: {
+            const type = llvmVectorType(shape)
+            const first = body.line("insertelement " + type + " poison, " +
+                llvmVectorNumber(shape) + " %fdn_arg_0, i64 0")
+            const all = body.line("shufflevector " + type + " " + first + ", " + type +
+                " poison, " + llvmVectorOf(shape, "i32") + " zeroinitializer")
+            body.giveVector(shape, all)
+        }
+        Load: {
+            const value = body.line(
+                "load " + llvmVectorType(shape) + ", ptr %fdn_arg_0, align 1")
+            body.giveVector(shape, value)
+        }
+        Store: {
+            const value = body.argument(shape, 0)
+            llvmWrite(&body.text, "  store " + llvmVectorType(shape) + " " + value +
+                ", ptr %fdn_arg_1, align 1\n  ret void\n")
+        }
+        FromArray: llvmVectorFromArray(&body, shape)
+        ToArray: llvmVectorToArray(&body, shape)
+        Select: {
+            const mask = vectorMask(shape)
+            const signs = body.line("icmp slt " + llvmVectorType(mask) + " " +
+                body.argument(mask, 0) + ", zeroinitializer")
+            const type = llvmVectorType(shape)
+            const chosen = body.argument(shape, 1)
+            const other = body.argument(shape, 2)
+            const value = body.line("select " + llvmVectorOf(shape, "i1") + " " + signs + ", " +
+                type + " " + chosen + ", " + type + " " + other)
+            body.giveVector(shape, value)
+        }
+        Sqrt: llvmVectorIntrinsic(&body, &module, shape, "sqrt")
+        Truncate: llvmVectorIntrinsic(&body, &module, shape, "trunc")
+        Bits: llvmVectorAnswer(&body, &module, &program, &function)
+        Any: llvmVectorAnswer(&body, &module, &program, &function)
+        All: llvmVectorAnswer(&body, &module, &program, &function)
+        Count: llvmVectorAnswer(&body, &module, &program, &function)
+        First: llvmVectorAnswer(&body, &module, &program, &function)
+        _: llvmVectorPair(&body, shape, function.vector.work)
+    }
+    llvmWrite(&body.text, "}\n\n")
+    llvmWrite(&module.functions, llvmFinish(&body.text))
+}
+
+fn llvmVectorIntrinsic(
+    &body llvmVectorBody,
+    &module llvmModuleEmission,
+    shape vectorShape,
+    operation String
+) void {
+    const type = llvmVectorType(shape)
+    const name = "llvm." + operation + ".v" + format.U64(shape.lanes) + "f" +
+        format.U64(shape.bits)
+    llvmRequireExternal(&module, name, type + " @" + name + "(" + type + ")")
+    const given = body.argument(shape, 0)
+    const value = body.line("call " + type + " @" + name + "(" + type + " " + given + ")")
+    body.giveVector(shape, value)
+}
+
+/// An array comes as a value of many parts. Its way through memory joins them.
+fn llvmVectorFromArray(&body llvmVectorBody, shape vectorShape) void {
+    const type = llvmVectorType(shape)
+    const array = "[" + format.U64(shape.lanes) + " x " + llvmVectorNumber(shape) + "]"
+    const place = body.line("alloca " + type)
+    llvmWrite(&body.text, "  store " + array + " %fdn_arg_0, ptr " + place + "\n")
+    const value = body.line("load " + type + ", ptr " + place)
+    body.giveVector(shape, value)
+}
+
+fn llvmVectorToArray(&body llvmVectorBody, shape vectorShape) void {
+    const type = llvmVectorType(shape)
+    const array = "[" + format.U64(shape.lanes) + " x " + llvmVectorNumber(shape) + "]"
+    const place = body.line("alloca " + type)
+    const given = body.argument(shape, 0)
+    llvmWrite(&body.text, "  store " + type + " " + given + ", ptr " + place + "\n")
+    const value = body.line("load " + array + ", ptr " + place)
+    body.give(array, value)
+}
+
+/// The answer of a mask as a number or a truth.
+fn llvmVectorAnswer(
+    &body llvmVectorBody,
+    &module llvmModuleEmission,
+    &program firProgram,
+    &function firFunction
+) void {
+    const shape = function.vector.shape
+    const mask = body.argument(shape, 0)
+    const chosen = body.chosen(shape, mask)
+    const word = "i" + format.U64(shape.lanes)
+    const type = llvmTypeName(&program, &function.returnType)
+    match function.vector.work {
+        Any: {
+            const answer = body.line("icmp ne " + word + " " + chosen + ", 0")
+            body.give(type, answer)
+        }
+        All: {
+            const answer = body.line("icmp eq " + word + " " + chosen + ", -1")
+            body.give(type, answer)
+        }
+        Count: {
+            const name = "llvm.ctpop." + word
+            llvmRequireExternal(&module, name, word + " @" + name + "(" + word + ")")
+            const answer = body.line("call " + word + " @" + name + "(" + word + " " + chosen + ")")
+            llvmVectorNumberGiven(&body, shape, type, answer)
+        }
+        First: {
+            // Without a selected lane this gives how many there are.
+            const name = "llvm.cttz." + word
+            llvmRequireExternal(&module, name, word + " @" + name + "(" + word + ", i1)")
+            const answer = body.line("call " + word + " @" + name + "(" + word + " " + chosen +
+                ", i1 false)")
+            llvmVectorNumberGiven(&body, shape, type, answer)
+        }
+        _: llvmVectorNumberGiven(&body, shape, type, chosen)
+    }
+}
+
+fn llvmVectorNumberGiven(
+    &body llvmVectorBody,
+    shape vectorShape,
+    type String,
+    value String
+) void {
+    const word = "i" + format.U64(shape.lanes)
+    if word == type {
+        body.give(type, value)
+        return
+    }
+    const narrows = shape.lanes == 64
+    const wide = body.line(if narrows { "trunc " } else { "zext " } + word + " " + value +
+        " to " + type)
+    body.give(type, wide)
+}
+
+/// What compares two numbers for a method, or nothing.
+fn llvmVectorOrder(shape vectorShape, work vectorWork) String {
+    const order = match work {
+        Equal: if shape.real { "oeq" } else { "eq" }
+        NotEqual: if shape.real { "une" } else { "ne" }
+        Less: "lt"
+        Min: "lt"
+        LessEqual: "le"
+        Greater: "gt"
+        Max: "gt"
+        GreaterEqual: "ge"
+        _: ""
+    }
+    if text.IsEmpty(order) return ""
+    if shape.real {
+        return "fcmp " + if text.ByteLen(order) == 2 { "o" } else { "" } + order
+    }
+    if order == "eq" || order == "ne" return "icmp " + order
+    "icmp " + if shape.signed { "s" } else { "u" } + order
+}
+
+fn llvmVectorOpcode(shape vectorShape, work vectorWork) String {
+    const kind = if shape.real { "f" } else { "" }
+    match work {
+        Add: kind + "add"
+        Subtract: kind + "sub"
+        Multiply: kind + "mul"
+        Divide: "fdiv"
+        And: "and"
+        Or: "or"
+        Xor: "xor"
+        _: panic("a method of a vector has no instruction")
+    }
+}
+
+/// A method that joins two vectors lane by lane.
+fn llvmVectorPair(&body llvmVectorBody, shape vectorShape, work vectorWork) void {
+    const type = llvmVectorType(shape)
+    const left = body.argument(shape, 0)
+    const right = body.argument(shape, 1)
+    const order = llvmVectorOrder(shape, work)
+    if text.IsEmpty(order) {
+        const opcode = llvmVectorOpcode(shape, work)
+        const value = body.line(opcode + " " + type + " " + left + ", " + right)
+        body.giveVector(shape, value)
+        return
+    }
+    const truth = body.line(order + " " + type + " " + left + ", " + right)
+    const truths = llvmVectorOf(shape, "i1")
+    const picks = match work { Min: true Max: true _: false }
+    if picks {
+        const value = body.line("select " + truths + " " + truth + ", " + type + " " + left +
+            ", " + type + " " + right)
+        body.giveVector(shape, value)
+        return
+    }
+    const mask = vectorMask(shape)
+    const value = body.line("sext " + truths + " " + truth + " to " + llvmVectorType(mask))
+    body.giveVector(mask, value)
+}

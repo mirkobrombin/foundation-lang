@@ -139,8 +139,7 @@ fn irAcceptedCall(
     if level == irMovedLevels() + 1 && machine.unfolds == call.function + 1 return true
     if irOperationPresent(irMathOperation(&program, call.function)) return true
     if firKnown(firKnownWorkOf(&program, call.function)) return true
-    const work = irVectorWorkOf(&machine, &program, call.function)
-    if work.opcode != 0 && !work.partial return true
+    if irAlwaysWorks(irMethodOf(&machine, &program, call.function)) return true
     const selected = program.functions.take(call.function) else { return false }
     var callee = selected
     const inner = irInlineLevel(&program, call.function, level)
@@ -402,7 +401,6 @@ fn irKeepsVectors(
     &program firProgram,
     &function firFunction
 ) bool {
-    if machine.floatVector == 0 && machine.wordVector == 0 return false
     var i u64 = 0
     while i < function.locals.len() {
         var declared = cLocalTypeAt(&function, i)

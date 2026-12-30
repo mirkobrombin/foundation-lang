@@ -319,7 +319,11 @@ fn irAssignFields(
         Register(first): {
             if irVectorShape(&machine, shape) {
                 // The last instruction can write the vector where it belongs.
-                b.move(first, irValue { register = source temporary = true })
+                var i u64 = 0
+                while i < plan.count {
+                    b.move(first + i, irValue { register = source + i temporary = true })
+                    i += 1
+                }
                 return true
             }
         }
@@ -376,7 +380,8 @@ fn irRecord(
             discard declared
             var fields = given
             if irVectorShape(&machine, shape) {
-                return irVectorFields(&b, &machine, &program, &function, &fields, first)
+                const row = irRowsOf(&machine, shape)
+                return irRowsFrom(&b, &machine, &program, &function, row, &fields, first)
             }
             const plan = irShapePlan(&machine, &program, shape) else { return false }
             if fields.len() != plan.count return false
