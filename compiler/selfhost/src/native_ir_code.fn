@@ -370,6 +370,15 @@ fn irCallCode(
     }
     var types = irParameterTypes(&plan)
     const environment = irLoad(&b, slot, .U64)
+    if call.entered != 0 && !once {
+        const id = call.entered - 1
+        const placed = b.unit.inlined.len()
+        const answer = irEnterClosure(
+            &b, &machine, &program, id, environment, &values, &type, sink, span)
+        if irValuePresent(answer) return answer
+        // Half of a body is left behind, which only the outermost call takes back.
+        if b.unit.inlined.len() != placed return .None
+    }
     discard extra.add(irLoad(&b, irShifted(slot, 8), .U64))
     discard extra.add(irValue {})
     const result = irPublicCall(&b, &machine, &program, entry, .Some(environment), &types,
@@ -383,6 +392,41 @@ fn irCallCode(
         return .Some(kept)
     }
     .Some(result)
+}
+
+/// Lower the body of a closure in place, with the environment that it came with.
+fn irEnterClosure(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    id u64,
+    environment irValue,
+    &values arena<irPassed>,
+    &type semanticType,
+    sink irSink,
+    span sourceSpan
+) Option<irValue> {
+    // The slot of a function being compiled is empty: the closure calls itself.
+    const selected = program.functions.take(id) else { return .None }
+    var callee = selected
+    const moved = irMovedLevels()
+    const level = (if b.level < moved { moved } else { b.level }) + 1
+    var result Option<irValue> = .None
+    if irHasCaptures(&callee) && !firChangesCaptures(&callee) &&
+        irOrdinaryFunction(&callee) && irWorthInlining(&b, &callee) &&
+        irInlinable(&machine, &program, id, &callee, level) {
+        const mark = irMark(&b)
+        discard b.unit.inlined.add(id)
+        const outer = replace b.level with level
+        const home = b.hold(environment)
+        const around = replace b.environment with home.register
+        result = irInlineCall(&b, &machine, &program, &callee, id, &values, &type, sink, span)
+        b.environment = around
+        b.level = outer
+        if !irValuePresent(result) && mark.depth == 0 { irRewind(&b, mark) }
+    }
+    program.functions.restore(id, $callee)
+    result
 }
 
 fn irParameterTypes(&plan firCallable) arena<semanticType> {

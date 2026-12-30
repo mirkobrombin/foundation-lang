@@ -1,0 +1,80 @@
+import std.array
+import std.format
+import std.text
+
+/// Every function here gets only one closure, and calls it more than once.
+fn map<T, U>(values [T], change fn(T) U) array.Array<U> {
+    var out = array.New<U>()
+    for value in values { out.Push(change(value)) }
+    out
+}
+
+fn each(values [u64], visit fn(u64) void) void {
+    for value in values { visit(value) }
+}
+
+fn until(limit u64, more fn(u64) bool) u64 {
+    var i u64 = 0
+    while i < limit && more(i) { i += 1 }
+    i
+}
+
+/// This one gets two closures.
+fn twice(value u64, change fn(u64) u64) u64 { change(change(value)) }
+
+fn label(count u64, name fn(u64) String) String {
+    var result = ""
+    var i u64 = 0
+    while i < count {
+        result = result + name(i)
+        i += 1
+    }
+    result
+}
+
+fn nested(values [u64], outer fn(u64) u64) u64 {
+    var total u64 = 0
+    for value in values { total += outer(value) }
+    total
+}
+
+fn inner(value u64, step fn(u64) u64) u64 { step(value) + step(value + 1) }
+
+fn main() i32 {
+    var values = array.New<u64>()
+    var i u64 = 0
+    while i < 6 {
+        values.Push(i * 5)
+        i += 1
+    }
+    var round u64 = 0
+    var half = 0.0
+    while round < 3 {
+        const real = half
+        const moved = map<u64, u64>(values, fn(x u64) u64 capture(round) { x * 2 + round })
+        const scaled = map<u64, f64>(values, fn(x u64) f64 capture(real, round) {
+            if x == round { return -1.0 }
+            if x > 10 { real * 4.0 } else { real }
+        })
+        print(moved[5])
+        print(scaled[0])
+        print(scaled[5])
+        round += 1
+        half += 0.5
+    }
+    var total u64 = 0
+    each(values, fn(x u64) void capture(&total, round) {
+        if x == 10 { return }
+        total += x + round
+    })
+    print(total)
+    print(until(100, fn(at u64) bool capture(total) { at * at < total }))
+    print(twice(3, fn(x u64) u64 capture(round) { x + round }))
+    print(twice(3, fn(x u64) u64 capture(total) { x * total }))
+    const word = text.Repeat("long word ", 4)
+    print(label(3, fn(at u64) String capture(word) { word + format.U64(at) + " " }))
+    print(nested(values, fn(x u64) u64 capture(round, total) {
+        inner(x, fn(y u64) u64 capture(round, x) { y * round + x }) + total
+    }))
+    0
+}

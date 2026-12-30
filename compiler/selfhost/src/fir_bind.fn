@@ -21,6 +21,8 @@ struct firBinding {
     bound flagTable = newFlagTable()
     // Closures that capture nothing and that a call enters directly now.
     lifted flagTable = newFlagTable()
+    // Closures that capture something, which a call needs next to the function.
+    laden flagTable = newFlagTable()
 
     fn join(&self, slot u64, value u64) bool {
         const known = self.held.at(slot)
@@ -127,7 +129,7 @@ fn firBindSourceOf(
             firBindSource { value = item.function + 4 }
         }
         Closure(item): {
-            if item.captures.len() != 0 return firBindSource {}
+            if item.captures.len() != 0 { binding.laden.set(item.function, true) }
             firBindSource { value = item.function + 4 }
         }
         Boolean(item): firBindSource { value = if item.value { 3 } else { 2 } }
@@ -278,7 +280,8 @@ fn firBindSettle(&binding firBinding) void {
     }
 }
 
-/// Enter the only function that a local can hold, and answer the flags that never change.
+/// Enter the only function that a local can hold, or note the only closure, and answer the
+/// flags that never change.
 fn firBindWrite(&binding firBinding, &function firFunction, id u64, expression u64) void {
     const glance = firGlanceAt(&function, expression)
     match glance.called {
@@ -290,6 +293,11 @@ fn firBindWrite(&binding firBinding, &function firFunction, id u64, expression u
             var call = match nativeOperand(&function, expression) {
                 Call(found): found
                 _: { return }
+            }
+            if binding.laden.at(target - 4) {
+                call.entered = target - 3
+                firBindReplace(&function, expression, .Call(call))
+                return
             }
             call.kind = .Function
             call.function = target - 4
@@ -378,6 +386,7 @@ fn firBindFunctions(&program firProgram, single bool) void {
     if slots == 0 return
     binding.bound = flagTable { words = zeroWords(slots) }
     binding.lifted = flagTable { words = zeroWords(count) }
+    binding.laden = flagTable { words = zeroWords(count) }
     i = 0
     while i < count {
         const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
