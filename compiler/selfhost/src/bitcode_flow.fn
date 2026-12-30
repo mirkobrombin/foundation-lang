@@ -552,18 +552,20 @@ fn bitcodeCloseLoop(
             if marks.at(from) != stamp && !flow.within(flow.inside.at(from), loop) return false
         }
     }
-    const outer = flow.around(loop)
     next = 0
     while next < pending.len() {
         const node = pending.at(next)
         next += 1
         var inner = flow.inside.at(node)
-        if inner == outer {
+        // Code that only returns belongs to no loop yet, or to any of those around this one.
+        if inner == 0 || flow.within(loop, inner) {
             flow.inside.set(node, loop)
             continue
         }
-        while inner != 0 && inner != loop && flow.around(inner) != outer { inner = flow.around(inner) }
-        if inner != 0 && inner != loop { flow.loops.set(inner * 4 - 3, loop) }
+        while flow.around(inner) != 0 && !flow.within(loop, flow.around(inner)) {
+            inner = flow.around(inner)
+        }
+        flow.loops.set(inner * 4 - 3, loop)
     }
     flow.loops.set(loop * 4 - 2, after)
     flow.loops.set(loop * 4 - 1, 1)
