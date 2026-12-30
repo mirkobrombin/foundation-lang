@@ -9168,7 +9168,7 @@ if(BUILD_TESTING)
             accept/float-order accept/loop-memory accept/operand-order
             accept/array-repeat accept/raw-values accept/sequence
             accept/raw-value-inference accept/sequence-read-only
-            accept/function-fields accept/array accept/map
+            accept/function-fields accept/function-types accept/array accept/map
             accept/large-values accept/large-literals
             accept/sequence-temporaries accept/text-parts
             accept/function-options accept/raw-nodes accept/unicode
