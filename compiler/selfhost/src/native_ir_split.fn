@@ -54,7 +54,9 @@ fn irLoopAt(&unit irUnit, loop u64) irLoopEdges {
     unit.loops.at(loop - 1)
 }
 
-fn irClean(&unit irUnit) void {
+/// Drop what no way through the code reads, also where a register gets several values. This has to
+/// find what lives in every block, so it runs only where much of that is left.
+fn irCleanWays(&unit irUnit) void {
     var uses = irCountUses(&unit)
     discard irPrune(&unit, &uses.readers)
     // The caller gives these a value too.
@@ -80,6 +82,12 @@ fn irClean(&unit irUnit) void {
         const pruned = swept.idle && irPrune(&unit, &uses.readers)
         if !pruned && !swept.again return
     }
+}
+
+/// Drop what nothing reads.
+fn irClean(&unit irUnit) void {
+    var uses = irCountUses(&unit)
+    discard irPrune(&unit, &uses.readers)
 }
 
 /// How often each register is read, and how often it gets a value. What the code reads further up
@@ -411,7 +419,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irMarkCold(&unit)
     irSpreadReturns(&unit)
     irArrange(&unit, true)
-    irClean(&unit)
+    irCleanWays(&unit)
     if irFillLoops(&unit) { irArrange(&unit, true) }
     irForwardCopies(&unit)
     if irFoldLiterals(&unit) { irArrange(&unit, true) }
@@ -453,7 +461,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     }
     // Numbers came out of memory meanwhile, and what they settle can leave more of it unread.
     if irFoldLiterals(&unit) { irArrange(&unit, true) }
-    irClean(&unit)
+    irCleanWays(&unit)
     if irDropStores(&unit, lifted) { irClean(&unit) }
     if irFoldSets(&unit) { irClean(&unit) }
     if irDropBounds(&unit) {
@@ -521,7 +529,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if irCopyTails(&unit) { irArrange(&unit, false) }
     if irJoinBytes(&unit) { irClean(&unit) }
     if irShareValues(&unit, false) { irArrange(&unit, false) }
-    irClean(&unit)
+    irCleanWays(&unit)
     if irDropUpper(&unit) {
         // The lower halves of a sum come without the upper one on x86-64.
         if !unit.arm { discard irDropNeedless(&unit) }
