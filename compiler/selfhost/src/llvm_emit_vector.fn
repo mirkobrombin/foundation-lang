@@ -26,6 +26,9 @@ fn llvmVectorStorage(shape vectorShape) String {
 struct llvmVectorBody {
     text own text.Builder = text.NewBuilder()
     count u64 = 0
+    // The types of the arguments and of the answer.
+    types own arena<String> = newArena<String>()
+    answer String = ""
 
     fn line(&self, value String) String {
         self.count += 1
@@ -36,14 +39,20 @@ struct llvmVectorBody {
 
     /// The vector in a parameter.
     fn argument(&self, shape vectorShape, index u64) String {
-        self.line("extractvalue " + llvmVectorStorage(shape) + " %fdn_arg_" +
-            format.U64(index) + ", 1, 0")
+        const type = self.types.take(index) else { panic("a method of a vector lacks a type") }
+        const loan = type == "ptr"
+        const given = type + " %fdn_arg_" + format.U64(index)
+        self.types.restore(index, $type)
+        // A method takes its own vector as a loan.
+        if loan return self.line("load " + llvmVectorType(shape) + ", " + given + ", align 1")
+        self.line("extractvalue " + given + ", 1, 0")
     }
 
     fn giveVector(&self, shape vectorShape, value String) void {
-        const whole = self.line("insertvalue " + llvmVectorStorage(shape) + " poison, " +
-            llvmVectorType(shape) + " " + value + ", 1, 0")
-        self.give(llvmVectorStorage(shape), whole)
+        const type = "" + self.answer
+        const whole = self.line("insertvalue " + type + " poison, " + llvmVectorType(shape) +
+            " " + value + ", 1, 0")
+        self.give(type, whole)
     }
 
     fn give(&self, type String, value String) void {
@@ -70,6 +79,14 @@ fn llvmEmitVectorMethod(
     llvmEmitFunctionDefinitionSignature(
         &body.text, &program, &function, id, " alwaysinline", false, "")
     const shape = function.vector.shape
+    body.answer = llvmTypeName(&program, &function.returnType)
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, local)
+        discard body.types.add(llvmTypeName(&program, &type))
+        i += 1
+    }
     match function.vector.work {
         Splat: {
             const type = llvmVectorType(shape)

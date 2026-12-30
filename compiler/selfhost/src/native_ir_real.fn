@@ -14,6 +14,12 @@ fn irRealPrefix(item irInstruction) u64 {
     if item.width == 4 { 0xf3 } else { 0xf2 }
 }
 
+/// Whether a register holds sixteen bytes or more.
+fn irIsLarge(&w irWriter, register u64) bool {
+    if irIsWide(&w, register) return true
+    register / 64 < w.allocation.packs.len() && irHasBit(&w.allocation.packs, 0, register)
+}
+
 /// Move a register of the unit between its slot and a vector register.
 fn irVectorSlot(
     &w irWriter,
@@ -27,9 +33,7 @@ fn irVectorSlot(
             irSlot(&w, register))
         return
     }
-    const pack = register / 64 < w.allocation.packs.len() &&
-        irHasBit(&w.allocation.packs, 0, register)
-    const prefix u64 = if pack { 0x66 } else { 0xf2 }
+    const prefix u64 = if irIsLarge(&w, register) { 0x66 } else { 0xf2 }
     irVectorOperand(&machine, prefix, opcode, vector, irSlot(&w, register))
 }
 
@@ -102,6 +106,17 @@ fn irKeepReal(&w irWriter, &machine nativeMachine, register u64, source u64) voi
 
 /// Copy between vector registers without passing through a general one.
 fn irCopyReal(&w irWriter, &machine nativeMachine, item irInstruction, home u64) bool {
+    if item.left == 0 && item.literal == 0 && irIsLarge(&w, item.target) {
+        // A zero fills the whole register or the whole slot.
+        const target = irTargetReal(&w, item.target)
+        irVectorZero(&machine, target)
+        if irIsWide(&w, item.target) {
+            irKeepWide(&w, &machine, item.target, target)
+        } else {
+            irKeepReal(&w, &machine, item.target, target)
+        }
+        return true
+    }
     if irIsWide(&w, item.target) {
         const source = irSourceReal(&w, &machine, item.left, 0)
         irKeepWide(&w, &machine, item.target, source)
@@ -323,7 +338,7 @@ fn irWriteReal(&w irWriter, &machine nativeMachine, item irInstruction) void {
             // pmovmskb, movmskps or movmskpd target, source
             const target = irTarget(&w, item.target)
             const source = irSourceReal(&w, &machine, item.left, 1)
-            if item.scale == 4 {
+            if item.scale == 4 && item.condition == 0xd7 {
                 const form = irVex { opcode = 0xd7 prefix = 0x66 full = true }
                 irVexRegisters(&machine, form, target, 0, source)
             } else {
