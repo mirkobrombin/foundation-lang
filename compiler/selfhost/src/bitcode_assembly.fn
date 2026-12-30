@@ -1,0 +1,376 @@
+package foundation.compiler
+
+import std.text
+
+/// Bytes of the text of a statement in assembly: where they start and where they end.
+struct bitcodePiece {
+    start u64
+    end u64
+
+    fn len(self) u64 { self.end - self.start }
+
+    fn from(self, count u64) bitcodePiece { bitcodePiece { start = self.start + count end = self.end } }
+}
+
+/// A statement while it becomes instructions. Every operand names a cell that holds its value.
+/// The first four cells are the registers A, C, D and B.
+struct bitcodeStatement {
+    cells irValues = irValues {}
+    // The cell and the bits of every operand, the results first.
+    operands wordTable = newWordTable()
+    outputs u64 = 0
+    // Whether the text can read and write memory that it does not name.
+    memory bool = false
+    // What the last comparison met, for the condition of an instruction behind it.
+    left u64 = 0
+    right u64 = 0
+    wide bool = false
+}
+
+fn bitcodePieceAt(&module bitcodeModule, piece bitcodePiece, index u64) u64 {
+    if index < piece.len() { module.chars.at(piece.start + index) } else { 0 }
+}
+
+fn bitcodeReads(&module bitcodeModule, piece bitcodePiece, wanted String) bool {
+    const count = text.ByteLen(wanted)
+    if piece.len() != count return false
+    var i u64 = 0
+    while i < count {
+        const byte = text.ByteAt(wanted, i) else error { discard error return false }
+        if module.chars.at(piece.start + i) != u64.From(byte) return false
+        i += 1
+    }
+    true
+}
+
+/// The bytes up to one of two separators, without blanks around them.
+fn bitcodeNextPiece(&module bitcodeModule, piece bitcodePiece, first u64, second u64) bitcodePiece {
+    var end = piece.start
+    while end < piece.end && module.chars.at(end) != first && module.chars.at(end) != second { end += 1 }
+    bitcodePiece { start = piece.start end = end }
+}
+
+fn bitcodeTrim(&module bitcodeModule, piece bitcodePiece) bitcodePiece {
+    var start = piece.start
+    var end = piece.end
+    while start < end && (module.chars.at(start) == 32 || module.chars.at(start) == 9) { start += 1 }
+    while end > start && (module.chars.at(end - 1) == 32 || module.chars.at(end - 1) == 9) { end -= 1 }
+    bitcodePiece { start = start end = end }
+}
+
+/// The cell of a register by its name without the sign in front, or four for another one.
+fn bitcodeCellOf(&module bitcodeModule, name bitcodePiece) u64 {
+    const letter = bitcodePieceAt(&module, name, name.len() - 1)
+    const middle = bitcodePieceAt(&module, name, name.len() - 2)
+    const first = bitcodePieceAt(&module, name, 0)
+    const whole = name.len() == 2 || (name.len() == 3 && (first == 101 || first == 114))
+    if !whole || letter != 120 return 4
+    if middle == 97 { return 0 }
+    if middle == 99 { return 1 }
+    if middle == 100 { return 2 }
+    if middle == 98 { 3 } else { 4 }
+}
+
+/// Note what a constraint asks for. Return false for one that this compiler does not know.
+fn bitcodeConstraint(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    &state bitcodeStatement,
+    given bitcodePiece
+) bool {
+    const first = bitcodePieceAt(&module, given, 0)
+    if first == 126 {
+        if bitcodeReads(&module, given, "~{memory}") { state.memory = true }
+        return true
+    }
+    const output = first == 61
+    var piece = given.from(if output { 1 } else { 0 })
+    if bitcodePieceAt(&module, piece, 0) == 38 { piece = piece.from(1) }
+    const letter = bitcodePieceAt(&module, piece, 0)
+    if output && state.operands.len() / 2 != state.outputs return false
+    const at = state.operands.len() / 2 - state.outputs
+    const shape = module.typeOf(step.type)
+    var type = shape.size
+    if output {
+        const result = module.typeOf(type)
+        if match result.kind { Record: true _: false } { type = module.types.field(result, state.outputs) }
+    } else { type = module.values.at(bitcodeArgument(&c, step, at)).type }
+    const class = bitcodeClassOf(&module.types, type)
+    if class.bits > 64 || !match class.sight { Word: true _: false } return false
+    // A digit asks for the place of a result, a name in braces for one register, and the rest
+    // is any register or a literal, which goes into one.
+    var cell = state.cells.len()
+    const tied = !output && letter >= 48 && letter <= 57
+    if tied {
+        var number u64 = 0
+        var i u64 = 0
+        while i < piece.len() {
+            const digit = bitcodePieceAt(&module, piece, i)
+            if digit < 48 || digit > 57 return false
+            number = number * 10 + digit - 48
+            i += 1
+        }
+        if number >= state.outputs return false
+        cell = state.operands.at(number * 2)
+    } else {
+        if letter == 123 && piece.len() > 3 {
+            cell = bitcodeCellOf(&module, bitcodePiece { start = piece.start + 1 end = piece.end - 1 })
+            if cell > 3 return false
+        } else {
+            const plain = letter == 114 || letter == 113 || letter == 81 || letter == 82 ||
+                (!output && (letter == 105 || letter == 110 || letter == 101 || letter == 103))
+            if !plain return false
+            discard state.cells.add(irValue {})
+        }
+    }
+    discard state.operands.add(cell)
+    discard state.operands.add(class.bits)
+    if output { state.outputs += 1 } else {
+        const value = bitcodeArgument(&c, step, at)
+        const word = bitcodeRegister(&c, &module, value, 0)
+        state.cells.set(cell, word)
+    }
+    true
+}
+
+/// The cell and the bits of an operand in the text. A literal goes into a cell of its own,
+/// and has no bits.
+struct bitcodeOperandCell {
+    cell u64 = 0
+    bits u64 = 0
+    known bool = false
+}
+
+fn bitcodeOperandOf(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    &state bitcodeStatement,
+    given bitcodePiece
+) bitcodeOperandCell {
+    const none = bitcodeOperandCell {}
+    const first = bitcodePieceAt(&module, given, 0)
+    if first == 37 {
+        const cell = bitcodeCellOf(&module, given.from(1))
+        const large = bitcodePieceAt(&module, given, 1)
+        if cell > 3 || given.len() != 4 return none
+        return bitcodeOperandCell { cell = cell bits = if large == 114 { 64 } else { 32 } known = true }
+    }
+    if first != 36 return none
+    const literal = bitcodePieceAt(&module, given, 1) == 36
+    const braces = bitcodePieceAt(&module, given, 1) == 123
+    var piece = given.from(if literal || braces { 2 } else { 1 })
+    var bits u64 = 0
+    if braces {
+        if bitcodePieceAt(&module, piece, piece.len() - 1) != 125 return none
+        piece = bitcodePiece { start = piece.start end = piece.end - 1 }
+        const form = bitcodePieceAt(&module, piece, piece.len() - 1)
+        if piece.len() > 2 && bitcodePieceAt(&module, piece, piece.len() - 2) == 58 {
+            if form != 113 && form != 107 return none
+            bits = if form == 113 { 64 } else { 32 }
+            piece = bitcodePiece { start = piece.start end = piece.end - 2 }
+        }
+    }
+    if piece.len() == 0 || piece.len() > 9 return none
+    var number u64 = 0
+    var i u64 = 0
+    while i < piece.len() {
+        const digit = bitcodePieceAt(&module, piece, i)
+        if digit < 48 || digit > 57 return none
+        number = number * 10 + digit - 48
+        i += 1
+    }
+    if literal {
+        const cell = state.cells.add(irMaterialize(&c.b, irValue { literal = number }))
+        return bitcodeOperandCell { cell = cell known = true }
+    }
+    if number * 2 >= state.operands.len() return none
+    const held = state.operands.at(number * 2 + 1)
+    // Half of a register, or more than it holds, is a matter of its own.
+    if bits != 0 && bits != held return none
+    bitcodeOperandCell { cell = state.operands.at(number * 2) bits = held known = true }
+}
+
+/// The condition behind the name of an instruction, as the processor numbers it, or zero.
+fn bitcodeTextCondition(&module bitcodeModule, name bitcodePiece) u64 {
+    if bitcodeReads(&module, name, "a") || bitcodeReads(&module, name, "nbe") { return 0x87 }
+    if bitcodeReads(&module, name, "ae") || bitcodeReads(&module, name, "nb") ||
+        bitcodeReads(&module, name, "nc") { return 0x83 }
+    if bitcodeReads(&module, name, "b") || bitcodeReads(&module, name, "c") ||
+        bitcodeReads(&module, name, "nae") { return 0x82 }
+    if bitcodeReads(&module, name, "be") || bitcodeReads(&module, name, "na") { return 0x86 }
+    if bitcodeReads(&module, name, "e") || bitcodeReads(&module, name, "z") { return 0x84 }
+    if bitcodeReads(&module, name, "ne") || bitcodeReads(&module, name, "nz") { return 0x85 }
+    if bitcodeReads(&module, name, "g") || bitcodeReads(&module, name, "nle") { return 0x8f }
+    if bitcodeReads(&module, name, "ge") || bitcodeReads(&module, name, "nl") { return 0x8d }
+    if bitcodeReads(&module, name, "l") || bitcodeReads(&module, name, "nge") { return 0x8c }
+    if bitcodeReads(&module, name, "le") || bitcodeReads(&module, name, "ng") { 0x8e } else { 0 }
+}
+
+/// cpuid reads A and C, and writes all four.
+fn bitcodeAskProcessor(&c bitcodeCoder, &state bitcodeStatement) void {
+    const place = bitcodeClaim(&c, 16)
+    var words = irValues {}
+    discard words.add(irMaterialize(&c.b, state.cells.at(0)))
+    discard words.add(irMaterialize(&c.b, state.cells.at(1)))
+    discard words.add(irAddress(&c.b, place))
+    bitcodeShort(&c, 41, 0, &words)
+    var i u64 = 0
+    while i < 4 {
+        const word = c.b.define(bitcodeLoadOf(irShifted(place, i * 4), 4, false, false, false))
+        state.cells.set(i, word)
+        i += 1
+    }
+}
+
+/// Write one instruction of the text. Return false for one that this compiler does not know.
+fn bitcodeTextLine(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    &state bitcodeStatement,
+    line bitcodePiece
+) bool {
+    const name = bitcodeNextPiece(&module, line, 32, 9)
+    if name.len() == 0 return true
+    const rest = bitcodeTrim(&module, bitcodePiece { start = name.end end = line.end })
+    // The place of the code and pauses change no value.
+    if bitcodeReads(&module, name, ".p2align") || bitcodeReads(&module, name, ".align") ||
+        bitcodeReads(&module, name, ".balign") return true
+    if rest.len() == 0 {
+        if bitcodeReads(&module, name, "nop") || bitcodeReads(&module, name, "pause") return true
+        if !bitcodeReads(&module, name, "cpuid") return false
+        bitcodeAskProcessor(&c, &state)
+        return true
+    }
+    const comma = bitcodeNextPiece(&module, rest, 44, 44)
+    if comma.end == rest.end return false
+    const given = bitcodeTrim(&module, comma)
+    const from = bitcodeOperandOf(&c, &module, &state, given)
+    const last = bitcodeTrim(&module, bitcodePiece { start = comma.end + 1 end = rest.end })
+    const into = bitcodeOperandOf(&c, &module, &state, last)
+    if !from.known || !into.known || (into.bits != 32 && into.bits != 64) ||
+        (from.bits != 0 && from.bits != into.bits) return false
+    const wide = into.bits == 64
+    // A letter at the end repeats the size of the operands.
+    const end = bitcodePieceAt(&module, name, name.len() - 1)
+    const letter u64 = if wide { 113 } else { 108 }
+    const moves = bitcodeReads(&module, bitcodePiece { start = name.start end = name.start + 4 }, "cmov")
+    const source = irMaterialize(&c.b, state.cells.at(from.cell))
+    if moves {
+        const tail = name.from(4)
+        var condition = bitcodeTextCondition(&module, tail)
+        if condition == 0 && end == letter {
+            condition = bitcodeTextCondition(&module, bitcodePiece { start = tail.start end = tail.end - 1 })
+        }
+        if condition == 0 || state.left == 0 return false
+        const met = c.b.define(irInstruction {
+            operation = .Set
+            wide = state.wide
+            condition = condition
+            left = state.left
+            right = state.right
+        })
+        const old = irMaterialize(&c.b, state.cells.at(into.cell))
+        const chosen = c.b.define(irInstruction {
+            operation = .Choose
+            condition = 0x85
+            left = source.register
+            right = old.register
+            index = met.register
+        })
+        state.cells.set(into.cell, chosen)
+        return true
+    }
+    const plain = if end == letter { bitcodePiece { start = name.start end = name.end - 1 } } else { name }
+    if bitcodeReads(&module, plain, "mov") {
+        state.cells.set(into.cell, source)
+        return true
+    }
+    const old = irMaterialize(&c.b, state.cells.at(into.cell))
+    if bitcodeReads(&module, plain, "cmp") {
+        state.left = old.register
+        state.right = source.register
+        state.wide = wide
+        return true
+    }
+    var operation irOperation = .Add
+    if bitcodeReads(&module, plain, "sub") { operation = .Subtract } else {
+        if bitcodeReads(&module, plain, "and") { operation = .And } else {
+            if bitcodeReads(&module, plain, "or") { operation = .Or } else {
+                if bitcodeReads(&module, plain, "xor") { operation = .Xor } else {
+                    if !bitcodeReads(&module, plain, "add") return false
+                }
+            }
+        }
+    }
+    state.cells.set(into.cell, bitcodeCompute(&c.b, operation, wide, false, old, source))
+    // Its flags are not those of a comparison.
+    state.left = 0
+    true
+}
+
+/// Read the constraints and the text of a statement, and write its instructions.
+fn bitcodeTextLines(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    &state bitcodeStatement,
+    whole bitcodeValue
+) bool {
+    const length = irLow(whole.second)
+    const middle = whole.first + length
+    var i u64 = 0
+    while i < 4 {
+        discard state.cells.add(irValue {})
+        i += 1
+    }
+    var left = bitcodePiece { start = middle end = middle + (whole.second >> 32) }
+    while left.len() != 0 {
+        const piece = bitcodeNextPiece(&module, left, 44, 44)
+        if !bitcodeConstraint(&c, &module, step, &state, piece) return false
+        left = left.from(if piece.end == left.end { piece.len() } else { piece.len() + 1 })
+    }
+    if state.memory {
+        // Nothing that the memory holds is known behind it.
+        var none = irValues {}
+        bitcodeShort(&c, 40, 0, &none)
+    }
+    left = bitcodePiece { start = whole.first end = middle }
+    while left.len() != 0 {
+        const line = bitcodeNextPiece(&module, left, 10, 59)
+        const bare = bitcodeTrim(&module, line)
+        if !bitcodeTextLine(&c, &module, &state, bare) return false
+        left = left.from(if line.end == left.end { line.len() } else { line.len() + 1 })
+    }
+    true
+}
+
+/// Translate a statement in assembly. The instructions that programs use most become those of
+/// this compiler, which then knows what they do.
+fn bitcodeAssembly(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
+    const whole = module.values.at(step.a)
+    c.spend(step.a)
+    var state = bitcodeStatement {}
+    if !bitcodeTextLines(&c, &module, step, &state, whole) {
+        c.fail(&module, "assembly that this compiler does not know")
+        return
+    }
+    if step.value == 0 || c.body.fact(step.value - 1).uses == 0 return
+    const type = module.values.at(step.value - 1).type
+    const result = module.typeOf(type)
+    if !match result.kind { Record: true _: false } {
+        const word = irMaterialize(&c.b, state.cells.at(state.operands.at(0)))
+        bitcodeGive(&c, &module, step, bitcodeAsWord(word, 0))
+        return
+    }
+    const place = bitcodeClaim(&c, result.size)
+    var i u64 = 0
+    while i < state.outputs {
+        const width = module.typeOf(module.types.field(result, i)).size
+        const word = irMaterialize(&c.b, state.cells.at(state.operands.at(i * 2)))
+        bitcodeStoreTo(&c.b, irShifted(place, module.types.offset(result, i)), width, word, false)
+        i += 1
+    }
+    const seen = bitcodeView { sight = .Slot offset = place.displacement frame = true }
+    bitcodeGive(&c, &module, step, seen)
+}

@@ -27,6 +27,10 @@ enum bitcodeForm {
     Cast
     Place
     Pair
+    // The address of a block: the function and a number that is never zero.
+    Block
+    // A statement in assembly: its text and its constraints, and the lengths of both.
+    Assembly
     // An argument or the result of an instruction.
     Local
     // Something that this compiler has no code for.
@@ -48,6 +52,8 @@ fn bitcodeFormCode(form bitcodeForm) u64 {
         Pair: 10
         Local: 11
         Strange: 12
+        Block: 13
+        Assembly: 14
     }
 }
 
@@ -63,6 +69,8 @@ fn bitcodeFormOf(code u64) bitcodeForm {
     if code == 8 { return .Cast }
     if code == 9 { return .Place }
     if code == 10 { return .Pair }
+    if code == 13 { return .Block }
+    if code == 14 { return .Assembly }
     if code == 11 { bitcodeForm.Local } else { bitcodeForm.Strange }
 }
 
@@ -174,6 +182,13 @@ struct bitcodeModule {
     index hashIndex = newHashIndex()
     // How many constants around the one that is read now contain it.
     depth u64 = 0
+    // Functions where the address of a block is only its number, because the program computes
+    // with it.
+    numbered wordTable = newWordTable()
+    addressed bool = false
+    // Where the numbers lead in the others, four words each: the function, the first number, the
+    // last one and the distance from the start of the function.
+    leaps wordTable = newWordTable()
     // Why the module cannot be compiled.
     refusal Option<String> = .None
 

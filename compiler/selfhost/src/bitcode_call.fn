@@ -109,6 +109,12 @@ fn bitcodePassValue(
 
 /// Call a function of the module or one behind a pointer.
 fn bitcodeCall(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
+    if step.a < module.values.len() && match module.values.at(step.a).form { Assembly: true _: false } {
+        c.missing = false
+        bitcodeAssembly(&c, &module, step)
+        if c.missing { c.fail(&module, "all operands of its assembly") }
+        return
+    }
     const seen = bitcodeSee(&c, &module, step.a)
     const named = match seen.sight { Symbol: seen.offset == 0 _: false }
     if named {

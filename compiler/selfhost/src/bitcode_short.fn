@@ -9,6 +9,23 @@ fn irWriteShort(&machine nativeMachine, number u64) void {
         irWriteAtOnce(&machine, kind, size)
         return
     }
+    // Nothing: the call only keeps what the compiler knows of the memory from passing it.
+    if kind == 40 return
+    // mov r8, rdx; mov r9, rbx; mov eax, edi; mov ecx, esi; cpuid; mov [r8], eax;
+    // mov [r8+4], ebx; mov [r8+8], ecx; mov [r8+12], edx; mov rbx, r9
+    if kind == 41 {
+        x64(&machine, 0xd08949, 3)
+        x64(&machine, 0xd98949, 3)
+        x64(&machine, 0xf889, 2)
+        x64(&machine, 0xf189, 2)
+        x64(&machine, 0xa20f, 2)
+        x64(&machine, 0x008941, 3)
+        x64(&machine, 0x04588941, 4)
+        x64(&machine, 0x08488941, 4)
+        x64(&machine, 0x0c508941, 4)
+        x64(&machine, 0xcb894c, 3)
+        return
+    }
     if kind >= 20 {
         irWriteOldFloat(&machine, kind, size)
         return

@@ -32,12 +32,12 @@ function(check_program name)
     endif()
 endfunction()
 
-foreach(name values calls numbers jumps sections widths merges turned leaving)
+foreach(name values calls numbers jumps sections widths merges turned leaving assembly)
     check_program(${name})
 endforeach()
 # Optimized bitcode keeps its numbers in merges instead of variables.
 foreach(level 1 2)
-    foreach(name values jumps sections merges strides updates)
+    foreach(name values jumps sections merges strides updates assembly)
         check_program(${name} -O${level} -fno-vectorize -fno-slp-vectorize)
     endforeach()
 endforeach()
@@ -56,8 +56,8 @@ function(check_refusal name reason source)
     endif()
 endfunction()
 
-check_refusal(assembly "the function main needs assembly inside of a function"
-    "int main(void) { __asm__(\"nop\"); return 0; }")
+check_refusal(statement "the function main needs assembly that this compiler does not know"
+    "int main(void) { __asm__(\"hlt\"); return 0; }")
 check_refusal(vector "the function twice needs operations on vectors"
     "typedef int four __attribute__((vector_size(16)));
      int twice(int n) { four a = {n, 2, 3, 4}; a += a; return a[2]; }")

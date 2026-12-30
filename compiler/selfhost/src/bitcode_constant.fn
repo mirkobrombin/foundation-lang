@@ -90,6 +90,22 @@ fn readBitcodeConstants(&module bitcodeModule) bool {
             if code == 9 { module.chars.word(0, 1) }
             value.second = module.chars.length - value.first
         }
+        // The sign of the other notation is a bit of the second number.
+        const lengths = if code == 30 { bitcodeField(&module.stream, 2) } else { 0 }
+        if code == 30 && (bitcodeField(&module.stream, 1) & 4) == 0 && lengths + 3 < count {
+            const more = module.stream.record.at(lengths + 3)
+            if lengths + 4 + more == count {
+                value.form = .Assembly
+                value.first = module.chars.length
+                value.second = lengths | (more << 32)
+                var i u64 = 3
+                while i < count {
+                    const letter = module.stream.record.at(i) & 255
+                    if i != lengths + 3 { module.chars.word(letter, 1) }
+                    i += 1
+                }
+            }
+        }
         if code == 10 && count > 2 {
             value.form = .Pair
             value.first = module.lists.len()
