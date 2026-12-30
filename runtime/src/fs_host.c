@@ -336,6 +336,7 @@ static int32_t fdn_host_read_file(const fdn_string *path, uint64_t max_length,
         BY_HANDLE_FILE_INFORMATION info;
         uint64_t native_length;
         DWORD open_error = ERROR_SUCCESS;
+        int is_directory = 0;
         if (native_path == NULL) {
             return FDN_FS_INVALID_PATH;
         }
@@ -353,9 +354,15 @@ static int32_t fdn_host_read_file(const fdn_string *path, uint64_t max_length,
                 break;
             }
         }
+        /* Windows refuses to open a directory as a file. */
+        if (file == INVALID_HANDLE_VALUE && open_error == ERROR_ACCESS_DENIED) {
+            const DWORD attributes = GetFileAttributesW(native_path);
+            is_directory = attributes != INVALID_FILE_ATTRIBUTES &&
+                           (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        }
         fdn_dealloc(native_path);
         if (file == INVALID_HANDLE_VALUE) {
-            return fdn_host_windows_status(open_error);
+            return is_directory ? FDN_FS_IS_DIRECTORY : fdn_host_windows_status(open_error);
         }
         if (GetFileInformationByHandle(file, &info) == 0) {
             status = fdn_host_windows_status(GetLastError());
