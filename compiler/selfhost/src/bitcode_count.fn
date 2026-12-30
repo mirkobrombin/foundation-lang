@@ -69,6 +69,7 @@ fn bitcodeCountUses(&module bitcodeModule, &body bitcodeBody) bool {
         block += 1
     }
     // A block takes the values for its merges at the end of the blocks before it.
+    body.passed = body.stepCount()
     i = 0
     while i < body.stepCount() {
         const at = i
@@ -91,7 +92,20 @@ fn bitcodeCountUses(&module bitcodeModule, &body bitcodeBody) bool {
         const first = body.starts.at(block)
         while at > first {
             at -= 1
+            body.passed = at + 1
             bitcodeCountStep(&body, at, block)
+        }
+    }
+    // Blocks can stand in any order, so a value may be computed behind the block that reads it.
+    body.passed = 0
+    while body.late.len() != 0 {
+        const last = body.late.len() - 1
+        const value = body.late.at(last)
+        body.late.truncate(last)
+        const fact = body.fact(value)
+        if fact.step == 0 continue
+        if bitcodePure(body.step(fact.step - 1)) {
+            bitcodeCountStep(&body, fact.step - 1, fact.home - 1)
         }
     }
     !body.broken

@@ -121,6 +121,10 @@ struct bitcodeBody {
     lists wordTable = newWordTable()
     facts wordTable = newWordTable()
     names [23]bitcodeWork = bitcodeWorkNames()
+    // Uses are counted from the last step to the first. The steps from here on are done, and these
+    // of their values had no use until then.
+    passed u64 = 0
+    late wordTable = newWordTable()
     // Calls a function that can return twice.
     twice bool = false
     // Other code knows its blocks by their numbers.
@@ -232,6 +236,7 @@ struct bitcodeBody {
         }
         const uses = self.facts.at(at)
         self.facts.set(at, uses + 1)
+        if uses == 0 && self.facts.at(at + 2) > self.passed { discard self.late.add(value) }
         const home = self.facts.at(at + 1)
         if home != block + 1 { self.mark(value, 1) }
     }

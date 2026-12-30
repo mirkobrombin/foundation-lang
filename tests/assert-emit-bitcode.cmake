@@ -32,7 +32,7 @@ function(check_program name)
     endif()
 endfunction()
 
-foreach(name values calls numbers jumps sections widths merges strides updates turned leaving long last counts
+foreach(name values calls numbers jumps sections widths merges strides updates turned behind leaving long last counts
         bytes choices late answers globals labels kinds assembly bodies)
     check_program(${name})
     # What a compiler gives its optimizer. The functions can go into their callers here.
