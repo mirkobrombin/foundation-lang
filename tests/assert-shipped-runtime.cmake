@@ -12,6 +12,11 @@ file(MAKE_DIRECTORY "${WORK}/sdk/runtime/src")
 file(COPY "${ROOT}/std" "${ROOT}/foundation" DESTINATION "${WORK}/sdk")
 file(COPY "${ROOT}/runtime/include" "${ROOT}/runtime/local" "${ARCHIVES}"
     DESTINATION "${WORK}/sdk/runtime")
+# LLVM links the runtime as bitcode, which an SDK has beside the archives.
+get_filename_component(bitcode "${ARCHIVES}/../bitcode" ABSOLUTE)
+if(EXISTS "${bitcode}")
+    file(COPY "${bitcode}" DESTINATION "${WORK}/sdk/runtime")
+endif()
 file(GLOB sources RELATIVE "${ROOT}/runtime/src" "${ROOT}/runtime/src/*")
 foreach(source IN LISTS sources)
     file(WRITE "${WORK}/sdk/runtime/src/${source}" "#error the runtime sources joined the build\n")
