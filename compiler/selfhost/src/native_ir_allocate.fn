@@ -1315,7 +1315,7 @@ fn irFindHomes(
     }
     irReserveClobbers(&occupied, &busy, &known)
     irAssignHomes(&unit, &plan, &demand, &sorted, &occupied, exchange)
-    irReviseHomes(&unit, &plan, &demand, &sorted, &occupied)
+    discard irReviseHomes(&unit, &plan, &demand, &sorted, &occupied)
     occupied
 }
 
@@ -1384,6 +1384,10 @@ fn irAllocate(&unit irUnit) irAllocation {
         }
         if arm || tries == 3 || !irCounterConflicts(&unit, &plan, &known) {
             irForward(&plan, &occupied, &links)
+            // Others can follow the ones that have a register now. Every move saves copies, so this
+            // ends, and few values follow more than two others.
+            var turns u64 = 0
+            while turns < 3 && irReviseHomes(&unit, &plan, &demand, &sorted, &occupied) { turns += 1 }
             return plan
         }
         tries += 1
@@ -1622,7 +1626,7 @@ fn irAssignHomes(
         }
         // Short values often choose first, so one leaves the long one that comes out of it a place.
         // For an integer that pays in a loop alone, where one copy less counts in every round.
-        const least u64 = if real { 0 } else { irWeightUnit() }
+        const least u64 = if real { 0 } else { irWeightUnit() - 1 }
         const follower = if !kept {
             irFollower(&allocation, &demand, register, least, &wish)
         } else { 0 }

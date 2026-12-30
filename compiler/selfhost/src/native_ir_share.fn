@@ -38,6 +38,9 @@ struct irShare {
     // The classes that a loop writes, by its first block.
     loops wordTable
     versions u64 = 1
+    // How many operands read each register, and whether the walk is inside of a loop.
+    reads wordTable
+    rounds bool = false
 
     /// The value in a register here, and zero for no register.
     fn value(&self, register u64) u64 {
@@ -572,7 +575,9 @@ fn irEnterShared(&unit irUnit, &share irShare, block u64) void {
     irNoteTest(&share, last.condition, last.wide, left, right, last.literal, holds)
 }
 
-/// Put one literal in place of two in a row, as in a sum with a literal of such a sum.
+/// Put one literal in place of two in a row, as in a sum with a literal of such a sum. Outside of a
+/// loop that pays only if nothing else reads the sum in between: the first number would have to
+/// stay in a register for longer, next to that sum.
 fn irJoinDistance(&share irShare, item irInstruction, left u64, literal u64) irInstruction {
     const sum = match item.operation { Add: true Subtract: true _: false }
     if !sum || !item.wide || item.trap != 0 || item.real return item
@@ -593,6 +598,7 @@ fn irJoinDistance(&share irShare, item irInstruction, left u64, literal u64) irI
         joined.literal = 0
         return joined
     }
+    if !share.rounds && share.reads.at(item.left) > 1 return item
     const back = irOpposite(distance)
     if distance > 0x7fffffff && back > 0x7fffffff return item
     joined.operation = if distance > 0x7fffffff { .Subtract } else { .Add }
@@ -890,6 +896,29 @@ fn irNoteStored(
     }
 }
 
+fn irCountReads(&unit irUnit) wordTable {
+    var reads = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            irOperandsAt(&unit, at, &operands)
+            at += 1
+            var k u64 = 0
+            while k < operands.len() {
+                const register = operands.at(k)
+                reads.set(register, reads.at(register) + 1)
+                k += 1
+            }
+        }
+    }
+    reads
+}
+
 /// Compute every value of a unit once. Return whether a test lost one of its ways.
 fn irShareValues(&unit irUnit) bool {
     if unit.order.len() == 0 return false
@@ -903,6 +932,7 @@ fn irShareValues(&unit irUnit) bool {
         meetings = irMeetings { firsts = newWordTable() }
         behind = newWordTable()
         loops = newWordTable()
+        reads = irCountReads(&unit)
     }
     const count = share.tree.blocks.len()
     share.behind = zeroWords(count * irWrittenWords())
@@ -921,6 +951,7 @@ fn irShareValues(&unit irUnit) bool {
         discard path.add(share.rows.len())
         irEnterShared(&unit, &share, at)
         const block = irReadBlock(&unit, share.tree.blocks.at(at))
+        share.rounds = block.loop != 0
         var step = block.start
         while step < block.end {
             if irShareStep(&unit, &share, step) { decided = true }

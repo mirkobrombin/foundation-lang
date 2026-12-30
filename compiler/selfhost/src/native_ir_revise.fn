@@ -9,14 +9,16 @@ fn irHomeWorth(&bonuses wordTable, &losses wordTable, physical u64, shuns bool) 
 
 /// Look at the homes again once all of them are known. A short value chooses before the ones that
 /// come out of it, and the place next to them can still be free. No value loses its home, and one
-/// that lives across a call stays where it is.
+/// that lives across a call stays where it is. Return whether a value moved, because the ones
+/// before it may want to follow.
 fn irReviseHomes(
     &unit irUnit,
     &allocation irAllocation,
     &demand irDemand,
     &sorted wordTable,
     &occupied irOccupied
-) void {
+) bool {
+    var moved = false
     const arm = allocation.arm
     var bonuses = zeroWords(allocation.rows)
     var losses = zeroWords(allocation.rows)
@@ -63,5 +65,7 @@ fn irReviseHomes(
         }
         allocation.homes.set(register, best + 1)
         irReserveAll(&allocation, &occupied, register, best)
+        moved = true
     }
+    moved
 }
