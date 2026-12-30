@@ -145,12 +145,18 @@ fn irFindLimits(&unit irUnit) irLimits {
     var changed = true
     while changed {
         changed = false
+        // What can be anything already stays so.
+        var open u64 = 0
         i = 0
         while i < writers.len() {
-            const item = irReadInstruction(&unit, writers.at(i))
+            const at = writers.at(i)
             i += 1
-            const held = limits.most.at(item.target)
+            const target = unit.instructions.target(at)
+            const held = limits.most.at(target)
             if held == irAllOnes(true) continue
+            writers.set(open, at)
+            open += 1
+            const item = irReadInstruction(&unit, at)
             const given = irMostOf(&limits, item)
             if given <= held continue
             const grown = limits.grown.at(item.target) + 1
@@ -161,6 +167,7 @@ fn irFindLimits(&unit irUnit) irLimits {
             limits.most.set(item.target, next)
             changed = true
         }
+        writers.shrink(open)
     }
     limits
 }
