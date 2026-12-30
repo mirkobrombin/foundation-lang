@@ -7,6 +7,13 @@ import std.text
 fn irHoldsNothing(&function firFunction, id u64) bool {
     match nativeOperand(&function, id) {
         StringValue(item): { discard item true }
+        _: irCapturesNothing(&function, id)
+    }
+}
+
+/// Whether an expression is a function that captured nothing. A call never looks for its captures.
+fn irCapturesNothing(&function firFunction, id u64) bool {
+    match nativeOperand(&function, id) {
         FunctionValue(item): { discard item true }
         Closure(item): item.captures.len() == 0
         _: false
