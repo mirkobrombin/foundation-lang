@@ -333,6 +333,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
         irClean(&unit)
     }
+    irCheckEarly(&unit)
     if !unit.arm { discard irDropNeedless(&unit) }
     irKnowCopies(&unit, &known)
     irJoinCopies(&unit, &known)
@@ -353,13 +354,16 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irClean(&unit)
     }
     irHoist(&unit)
-    // A limit that every round computed is a single value now.
-    if irDropBounds(&unit) {
+    // A limit that every round computed is a single value now, and without one check the next one
+    // may stand in front of the loop.
+    var fewer = irDropBounds(&unit)
+    if fewer {
         irArrange(&unit, true)
         irClean(&unit)
     }
     // Each copy has fewer values of its own that stay the same.
-    if irPartLoops(&unit) { irHoist(&unit) }
+    if irPartLoops(&unit) { fewer = true }
+    if fewer { irHoist(&unit) }
     if !unit.arm { irLiftVectors(&unit) }
     // A mask that stays the same in a loop is in front of it by now.
     if !unit.arm && irFoldBits(&unit) { irClean(&unit) }

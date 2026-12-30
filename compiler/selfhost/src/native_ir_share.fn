@@ -48,6 +48,8 @@ struct irShare {
     // How many operands read each register, and whether the walk is inside of a loop.
     reads wordTable
     rounds bool = false
+    // Whether a check in the block always fails, so that nothing behind it runs.
+    stopped bool = false
     // The registers whose bytes may still make up a number together.
     pieces wordTable = newWordTable()
 
@@ -657,7 +659,7 @@ fn irMostPassed(test irInstruction, held u64, limit u64) u64 {
 /// Note at the end of a block how large the registers can be that meet others behind it.
 fn irBringTops(&unit irUnit, &share irShare, from u64) void {
     const last = irReadBlock(&unit, share.tree.blocks.at(from))
-    if last.end == last.start return
+    if last.end == last.start || share.stopped return
     const ending = irReadInstruction(&unit, last.end - 1)
     var goals = newWordTable()
     match ending.operation {
@@ -712,6 +714,12 @@ fn irMostBrought(
         way += 1
         if from == 0 return irAllOnes(true)
         if share.behind.at(from * irWrittenWords()) != 0 continue
+        // Rounds that only lower it bring no more than the way into the loop.
+        const loop = irReadBlock(&unit, share.tree.blocks.at(block)).loop
+        const back = irReadBlock(&unit, share.tree.blocks.at(from)).loop
+        if loop != 0 && unit.heads.at(loop - 1) == share.tree.blocks.at(block) &&
+            irInsideLoop(&unit, back, loop) &&
+            irOnlyLowers(&unit, loop, register) continue
         const test = irPassedTest(&unit, &share, block, way - 1) else { return irAllOnes(true) }
         if test.left != register return irAllOnes(true)
         const limit = if test.right == 0 { test.literal } else { share.most.at(test.right) }
@@ -944,7 +952,9 @@ fn irShareStep(&unit irUnit, &share irShare, at u64) bool {
             if given.memory || given.real || given.left == 0 || given.index != 0 return false
             match irAnswer(&share, given.trap, given.wide, left, right, given.literal) {
                 Some(fails): {
-                    if !fails { unit.instructions.set(at, irInstruction { operation = .Empty }) }
+                    if fails { share.stopped = true } else {
+                        unit.instructions.set(at, irInstruction { operation = .Empty })
+                    }
                     return false
                 }
                 None: {}
@@ -1036,7 +1046,7 @@ fn irShareStep(&unit irUnit, &share irShare, at u64) bool {
         const holder = share.holder(value)
         const alike = unit.isReal(holder) == unit.isReal(item.target) &&
             !(irTakesByte(item) && item.target < share.pieces.len() &&
-                share.pieces.at(item.target) != 0)
+            share.pieces.at(item.target) != 0)
         if holder != 0 && alike && (item.trap == 0 || found % 2 == 1) {
             unit.instructions.set(at, irInstruction {
                 operation = .Copy
@@ -1202,6 +1212,7 @@ fn irShareValues(&unit irUnit, pieces bool) bool {
         irEnterShared(&unit, &share, at)
         const block = irReadBlock(&unit, share.tree.blocks.at(at))
         share.rounds = block.loop != 0
+        share.stopped = false
         var step = block.start
         while step < block.end {
             if irShareStep(&unit, &share, step) { decided = true }

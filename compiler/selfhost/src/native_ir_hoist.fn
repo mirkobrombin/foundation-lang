@@ -704,6 +704,94 @@ fn irMostReadLiteral(&unit irUnit, &places wordTable) u64 {
     best
 }
 
+/// Whether a loop only lowers a register, by steps that stop at zero, or leaves it alone.
+fn irOnlyLowers(&unit irUnit, loop u64, register u64) bool {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var at = block.start
+        while at < block.end {
+            if unit.instructions.target(at) == register {
+                const item = irReadInstruction(&unit, at)
+                const lowers = match item.operation { Subtract: true _: false }
+                if !lowers || item.left != register || item.right != 0 || irKeptWithin(item) != 0x82 ||
+                    !item.wide return false
+            }
+            at += 1
+        }
+    }
+    true
+}
+
+/// Whether no instruction of a loop writes a register.
+fn irStaysSame(&unit irUnit, loop u64, register u64) bool {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var at = block.start
+        while at < block.end {
+            if unit.instructions.target(at) == register return false
+            at += 1
+        }
+    }
+    true
+}
+
+/// Test an index before a loop that only lowers it, where the first round would test it first.
+/// This proves the tests of all rounds.
+fn irCheckEarly(&unit irUnit) void {
+    var loop = unit.loops.len()
+    while loop > 0 {
+        irCheckLoop(&unit, loop)
+        loop -= 1
+    }
+}
+
+fn irCheckLoop(&unit irUnit, loop u64) void {
+    const before = irLoopAt(&unit, loop).before
+    const head = unit.heads.at(loop - 1)
+    const entry = irReadBlock(&unit, before)
+    const first = irReadBlock(&unit, head)
+    if entry.cold || first.cold || entry.end == entry.start return
+    const last = irReadInstruction(&unit, entry.end - 1)
+    if !match last.operation { Jump: true _: false } || last.taken != head return
+    var moved = irInstructions {}
+    var written = newWordTable()
+    var at = first.start
+    while at < first.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        const limits = match item.operation { Check: true _: false } && item.trap == 0x83 &&
+            item.wide && !item.memory && !item.real
+        if limits {
+            var k u64 = 0
+            while k < written.len() && written.at(k) != item.left && written.at(k) != item.right {
+                k += 1
+            }
+            if k < written.len() break
+            // The first round passes such a check.
+            const start = match irLiteralBefore(&unit, before, item.left) {
+                Some(value): value
+                None: item.literal
+            }
+            if item.right == 0 && start < item.literal continue
+            if !irOnlyLowers(&unit, loop, item.left) ||
+                item.right != 0 && !irStaysSame(&unit, loop, item.right) break
+            discard moved.add(item)
+            continue
+        }
+        if !irKeepsOrder(item) break
+        if item.target != 0 { discard written.add(item.target) }
+    }
+    irAppendMoved(&unit, before, &moved)
+}
+
 /// Whether two instructions do the same with the same operands.
 fn irSameWork(first irInstruction, second irInstruction) bool {
     first.real == second.real && first.size == second.size &&

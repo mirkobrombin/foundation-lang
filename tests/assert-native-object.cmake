@@ -1276,7 +1276,7 @@ check_listing(floatcopies 0 32 "movaps +%xmm[0-9]+,%xmm")
 check_listing(floatcopies 1 20 "(add|sub|mul)pd +-0x[0-9a-f]+\\(%rbp\\)")
 # What a call into C borrows is only in its reach while it runs, but for a raw pointer.
 check_evaluation(nativeloans "504\n5782\n")
-check_listing(nativeloans 0 2 "cmpq? +[^,]*,-0x[0-9a-f]+\\(%rbp\\)")
+check_listing(nativeloans 0 0 "cmpq? +%r[a-z0-9]+,-0x[0-9a-f]+\\(%rbp\\)")
 check_evaluation(nativekept "true\n")
 check_evaluation(samehome "499500 1000\n20 28617910 1897774983866343\n")
 check_listing(samehome 1 100 "mov +%r[a-z0-9]*,%r")
