@@ -3047,20 +3047,22 @@ static void fdn_builder_reserve(fdn_string_builder *builder, size_t required) {
         }
         capacity *= 2;
     }
-    data = fdn_alloc(capacity);
-    if (builder->length != 0) {
-        (void)memcpy(data, builder->data, builder->length);
-    }
-    fdn_dealloc(builder->data);
+    data = foundation_runtime_memory_resize(builder->data, builder->capacity, capacity);
+    if (data == NULL) fdn_panic_allocation(FDN_ALLOCATION_FAILED);
     builder->data = data;
     builder->capacity = capacity;
 }
 
 uint64_t foundation_runtime_string_builder_open(void) {
+    return foundation_runtime_string_builder_open_with(0);
+}
+
+uint64_t foundation_runtime_string_builder_open_with(uint64_t capacity) {
+    if (capacity > SIZE_MAX) fdn_panic_cstr("string length overflow");
     fdn_string_builder *builder = fdn_alloc(sizeof(*builder));
-    builder->data = NULL;
+    builder->data = capacity == 0 ? NULL : fdn_alloc((size_t)capacity);
     builder->length = 0;
-    builder->capacity = 0;
+    builder->capacity = (size_t)capacity;
     fdn_handle_count_add(&fdn_live_string_builder_count);
     return (uint64_t)(uintptr_t)builder;
 }
@@ -3080,6 +3082,22 @@ void foundation_runtime_string_builder_append(uint64_t handle, const fdn_string 
         (void)memcpy(builder->data + builder->length, value->data, value->length);
     }
     builder->length = required;
+}
+
+bool foundation_runtime_string_builder_append_part(uint64_t handle, const fdn_string *value,
+                                                   uint64_t start, uint64_t end) {
+    if (value == NULL || (value->data == NULL && value->length != 0)) {
+        fdn_panic_cstr("invalid String value");
+    }
+    if (start > end || end > value->length || !fdn_string_boundary(value, (size_t)start) ||
+        !fdn_string_boundary(value, (size_t)end)) {
+        return false;
+    }
+    if (start != end) {
+        foundation_runtime_string_builder_append(
+            handle, &(fdn_string){value->data + start, (size_t)(end - start), 0});
+    }
+    return true;
 }
 
 bool foundation_runtime_string_builder_append_code_point(uint64_t handle, uint64_t value) {

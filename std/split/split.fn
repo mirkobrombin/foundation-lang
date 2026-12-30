@@ -3,6 +3,10 @@ package std.split
 import std.array
 import std.text
 
+extern c fn openBuilder(size u64) u64 as foundation_runtime_string_builder_open_with
+extern c fn append(builder u64, value String) void as foundation_runtime_string_builder_append
+extern c fn finish(builder u64) String as foundation_runtime_string_builder_finish
+
 // The parts of a text between separators, the empty ones included. An empty separator gives the
 // whole text.
 fn Split(value String, separator String) array.Array<String> {
@@ -53,15 +57,17 @@ fn Lines(value String) array.Array<String> {
 
 // Joins texts with a separator between them.
 fn Join(parts [String], separator String) String {
-    var builder = text.NewBuilder()
+    var size u64 = 0
+    for part in parts { size += text.ByteLen(part) + text.ByteLen(separator) }
+    if size == 0 return ""
+    const builder = openBuilder(size - text.ByteLen(separator))
     var index usize = 0
     while index < len(parts) {
-        if index != 0 { discard builder.Write(separator) }
-        discard builder.Write(parts[index])
+        if index != 0 { append(builder, separator) }
+        append(builder, parts[index])
         index += 1
     }
-    const joined = builder.Finish() else { return "" }
-    joined
+    finish(builder)
 }
 
 fn blankAt(value String, index u64) bool {
