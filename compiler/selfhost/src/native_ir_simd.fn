@@ -41,7 +41,7 @@ fn irRowOf(&machine nativeMachine, shape vectorShape) irRow {
         signed = shape.signed
         lanes = shape.lanes
         arm = machine.arm
-        count = if machine.arm || bytes < 16 || bytes > 64 { 0 } else { bytes / size }
+        count = if bytes < 16 || bytes > 64 { 0 } else { bytes / size }
     }
 }
 
@@ -561,6 +561,7 @@ fn irPickGroup(
 
 /// The lowest bits of the product of each pair of lanes.
 fn irMultiplyGroup(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    if row.arm && row.width == 8 return armLongProducts(&b, row, left, right)
     if row.arm return armLaneGroup(&b, row, .Product, left, right, row.width)
     // PMULLW
     if row.width == 2 return irGroup(&b, row, 0xd5, left, right)
@@ -613,16 +614,19 @@ fn irMultiplyHalf(
 
 /// Ones in the lanes of a mask that are negative.
 fn irSignLanes(&b irBuilder, row irRow, mask irValue) irValue {
-    const zero = irNoLanes(&b, row)
-    var signs = irValue {}
-    if row.width < 8 || row.size == 32 { signs = irMoreLanes(&b, row, zero, mask) } else {
-        const upper = irGroup(&b, row, 0x66, zero, mask)
-        signs = irTurnGroup(&b, row, upper, 0xf5)
-    }
+    const signs = irSignsIn(&b, row, mask)
     discard b.unit.signs.add(signs.register)
     discard b.unit.signs.add(mask.register)
     discard b.unit.signs.add(row.width)
     signs
+}
+
+fn irSignsIn(&b irBuilder, row irRow, mask irValue) irValue {
+    if row.arm return armLaneGroup(&b, row, .Negative, mask, irValue {}, row.width)
+    const zero = irNoLanes(&b, row)
+    if row.width < 8 || row.size == 32 return irMoreLanes(&b, row, zero, mask)
+    const upper = irGroup(&b, row, 0x66, zero, mask)
+    irTurnGroup(&b, row, upper, 0xf5)
 }
 
 /// The opcode of an operation on floats, or zero.
@@ -647,7 +651,17 @@ fn irPairGroup(
     right irValue
 ) irValue {
     const floats = irFloatsOpcode(work)
-    if row.real && floats != 0 return irGroup(&b, row, floats, left, right)
+    if row.real && floats != 0 {
+        // FMIN and FMAX of ARM64 pick another one of two zeros, or of a number and NaN.
+        if row.arm && (floats == 0x5d || floats == 0x5f) {
+            const more = armMoreFloats(row.width)
+            const picked = if floats == 0x5d { irGroup(&b, row, more, right, left) } else {
+                irGroup(&b, row, more, left, right)
+            }
+            return irChooseLanes(&b, row, picked, left, right)
+        }
+        return irGroup(&b, row, floats, left, right)
+    }
     // Lanes of 8, 16, 32 and 64 bits have opcodes behind one another, but for one.
     const step u64 = if row.width == 8 { 3 } else { row.width / 2 }
     match work {
@@ -880,6 +894,7 @@ fn irJoinSigns(&b irBuilder, row irRow, first irValue, second irValue) irValue {
 
 /// One bit for each negative lane.
 fn irBitsOfRows(&b irBuilder, row irRow, &groups irValues) irValue {
+    if row.arm return armSignBits(&b, row, &groups)
     var signs = irValues {}
     var i u64 = 0
     while i < groups.len() {
@@ -920,6 +935,7 @@ fn irBitsOfRows(&b irBuilder, row irRow, &groups irValues) irValue {
 
 /// How many lanes of a mask are negative.
 fn irCountSigned(&b irBuilder, row irRow, &groups irValues) irValue {
+    if row.arm return armCountSigned(&b, row, &groups)
     if row.size == 32 {
         // POPCNT
         const bits = irBitsOfRows(&b, row, &groups)
@@ -959,6 +975,13 @@ fn irMaskWork(
 ) irValue {
     var groups = irPassedRows(&b, &values, 0, row)
     if match work { Count: true _: false } return irCountSigned(&b, row, &groups)
+    if row.arm {
+        match work {
+            Any: { return armTestSigns(&b, row, &groups, false) }
+            All: { return armTestSigns(&b, row, &groups, true) }
+            _: {}
+        }
+    }
     const bits = irBitsOfRows(&b, row, &groups)
     const long = row.lanes == 64
     match work {

@@ -1,6 +1,6 @@
 package foundation.compiler
 
-/// ARM64 code for vector registers of sixteen bytes, which only packed loops use. The names of
+/// ARM64 code for vector registers of sixteen bytes. The names of
 /// the operations on lanes are the opcodes on x86-64, and what no processor of that kind has in
 /// one instruction gets a small number that is none of them.
 fn armPairsBytes() u64 { 0x01 }
@@ -93,6 +93,11 @@ fn armWriteLanes(&w armWriter, &machine nativeMachine, item irInstruction) void 
     }
     const left = armSourcePack(&w, &machine, item.left, 30)
     const lone = armOwnLaneWord(opcode, item.size)
+    if opcode == 0x51 {
+        arm(&machine, armFloatsWord(.Root, item.width) | (left << 5) | target)
+        armKeepPack(&w, &machine, item.target, target)
+        return
+    }
     if armTakesOne(opcode) {
         arm(&machine, lone | (left << 5) | target)
         armKeepPack(&w, &machine, item.target, target)

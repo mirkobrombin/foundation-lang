@@ -24,6 +24,14 @@ enum armLane {
     UpperParts
     // The larger number of neighbouring lanes of four bytes.
     Largest
+    // Ones where a number is negative.
+    Negative
+    // The lower halves of the lanes of two registers of twice the width.
+    LowerParts
+    // The sums of neighbouring lanes of two registers.
+    Sums
+    // The halves of each lane of eight bytes the other way around.
+    Halves
 }
 
 /// The codes stay clear of the opcodes that groups of both processors share.
@@ -45,12 +53,16 @@ fn armLaneCode(work armLane) u64 {
         HighProductsSigned: 0x3c
         UpperParts: 0x3d
         Largest: 0x3e
+        Negative: 0x3f
+        LowerParts: 0x40
+        Sums: 0x41
+        Halves: 0x42
     }
 }
 
 /// The instruction for a code without its registers, or zero.
 fn armOwnLaneWord(code u64, size u64) u64 {
-    if code < 0x30 || code > 0x3e return 0
+    if code < 0x30 || code > 0x42 return 0
     // cmhs, cmge and the like count the size of a lane in two bits.
     const lane u64 = if size == 8 { 0xc00000 } else { size / 2 << 22 }
     const double u64 = if size == 8 { 0x400000 } else { 0 }
@@ -74,12 +86,21 @@ fn armOwnLaneWord(code u64, size u64) u64 {
     if code == 0x3c return 0x4e20c000 | lane
     // uzp2
     if code == 0x3d return 0x4e005800 | lane
+    // cmlt with zero, uzp1 and addp
+    if code == 0x3f return 0x4e20a800 | lane
+    if code == 0x40 return 0x4e001800 | lane
+    if code == 0x41 return 0x4e20bc00 | lane
+    // rev64
+    if code == 0x42 return 0x4ea00800
     // umaxp
     0x6ea0a400
 }
 
 /// Whether the instruction for a code reads one register.
-fn armTakesOne(code u64) bool { code >= 0x35 && code <= 0x38 }
+fn armTakesOne(code u64) bool { code >= 0x35 && code <= 0x38 || code == 0x3f || code == 0x42 }
+
+/// Whether the instruction for a code fills each lane with ones or zeros.
+fn armFillsLanes(code u64) bool { code >= 0x30 && code <= 0x33 || code == 0x3f }
 
 fn armLaneGroup(
     &b irBuilder,
@@ -113,4 +134,118 @@ fn armUpperProducts(&b irBuilder, row irRow, left irValue, right irValue) irValu
 fn armAnyBit(&b irBuilder, row irRow, group irValue) irValue {
     const joined = armLaneGroup(&b, row, .Largest, group, group, 4)
     b.define(irInstruction { operation = .Copy wide = true left = joined.register })
+}
+
+/// Join the groups in pairs. The last one of an odd number, or the only one, joins itself.
+fn armJoinGroups(
+    &b irBuilder,
+    row irRow,
+    work armLane,
+    &groups irValues,
+    size u64
+) irValues {
+    var joined = irValues {}
+    var i u64 = 0
+    while i < groups.len() {
+        const first = groups.at(i)
+        const second = if i + 1 < groups.len() { groups.at(i + 1) } else { first }
+        discard joined.add(armLaneGroup(&b, row, work, first, second, size))
+        i += 2
+    }
+    joined
+}
+
+/// Ones in the negative lanes of all groups.
+fn armSignsOf(&b irBuilder, row irRow, &groups irValues) irValues {
+    var signs = irValues {}
+    while signs.len() < groups.len() {
+        const group = groups.at(signs.len())
+        discard signs.add(irSignLanes(&b, row, group))
+    }
+    signs
+}
+
+/// One bit for each negative lane.
+fn armSignBits(&b irBuilder, row irRow, &groups irValues) irValue {
+    var lanes = armSignsOf(&b, row, &groups)
+    var width = row.width
+    while width > 1 {
+        width /= 2
+        lanes = armJoinGroups(&b, row, .LowerParts, &lanes, width)
+    }
+    // Each of eight neighbouring bytes keeps a bit of its own, and three sums join them.
+    const places = irFillGroup(&b, row, 0x8040201008040201, 8)
+    var bits = irValues {}
+    while bits.len() < lanes.len() {
+        const lane = lanes.at(bits.len())
+        discard bits.add(irGroup(&b, row, 0xdb, lane, places))
+    }
+    var round u64 = 0
+    while round < 3 {
+        bits = armJoinGroups(&b, row, .Sums, &bits, 1)
+        round += 1
+    }
+    const joined = bits.at(0)
+    const word = b.define(irInstruction { operation = .Copy wide = true left = joined.register })
+    if row.lanes == 64 return word
+    b.define(irInstruction {
+        operation = .And
+        wide = true
+        left = word.register
+        literal = (irBit() << row.lanes) - 1
+    })
+}
+
+/// How many lanes are negative.
+fn armCountSigned(&b irBuilder, row irRow, &groups irValues) irValue {
+    var signs = armSignsOf(&b, row, &groups)
+    var ones = irNoLanes(&b, row)
+    var i u64 = 0
+    while i < signs.len() {
+        // Less by the ones of the mask is one more in each of its bytes.
+        const lane = signs.at(i)
+        ones = irGroup(&b, row, 0xf8, ones, lane)
+        i += 1
+    }
+    var width u64 = 1
+    while width < 8 {
+        ones = armLaneGroup(&b, row, .Pairs, ones, irValue {}, width)
+        width *= 2
+    }
+    const whole = armLaneGroup(&b, row, .Sums, ones, ones, 8)
+    const bytes = b.define(irInstruction { operation = .Copy wide = true left = whole.register })
+    if row.width == 1 return bytes
+    b.define(irInstruction {
+        operation = .ShiftRight
+        wide = true
+        left = bytes.register
+        literal = if row.width == 2 { 1 } else { if row.width == 4 { 2 } else { 3 } }
+    })
+}
+
+/// Whether any lane is negative, or all of them.
+fn armTestSigns(&b irBuilder, row irRow, &groups irValues, all bool) irValue {
+    var signs = armSignsOf(&b, row, &groups)
+    var joined = signs.at(0)
+    var i u64 = 1
+    while i < signs.len() {
+        const lane = signs.at(i)
+        joined = irGroup(&b, row, if all { 0xdb } else { 0xeb }, joined, lane)
+        i += 1
+    }
+    if all { joined = irTurnLanes(&b, row, joined) }
+    const word = armAnyBit(&b, row, joined)
+    irSetWhere(&b, word, if all { 0x84 } else { 0x85 }, 0, true)
+}
+
+/// The lowest bits of the products of lanes of eight bytes, which ARM64 multiplies in halves.
+fn armLongProducts(&b irBuilder, row irRow, left irValue, right irValue) irValue {
+    const turned = armLaneGroup(&b, row, .Halves, right, irValue {}, 8)
+    const crossed = armLaneGroup(&b, row, .Product, left, turned, 4)
+    const sums = armLaneGroup(&b, row, .Pairs, crossed, irValue {}, 4)
+    const upper = armShiftLanes(&b, row, sums, 32, true)
+    const first = armLaneGroup(&b, row, .LowerParts, left, left, 4)
+    const second = armLaneGroup(&b, row, .LowerParts, right, right, 4)
+    const lower = armLaneGroup(&b, row, .LowProducts, first, second, 4)
+    irGroup(&b, row, 0xd4, lower, upper)
 }

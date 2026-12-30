@@ -10,21 +10,44 @@ fn irWholeGrain() u64 { 16 }
 fn irLeastGrain(a u64, b u64) u64 { if a < b { a } else { b } }
 
 /// How many bytes in a row are all ones or all zeros in what an instruction gives, or zero.
-fn irGrainOf(&grains wordTable, item irInstruction) u64 {
+fn irGrainOf(&grains wordTable, item irInstruction, arm bool) u64 {
     match item.operation {
         Copy: {
             if item.left != 0 return grains.at(item.left)
             if item.literal == 0 || item.literal == 0xffffffffffffffff { irWholeGrain() } else { 0 }
         }
         Spread: irLeastGrain(grains.at(item.left), item.width)
-        Lanes: irJoinedGrain(&grains, item)
+        Lanes: {
+            const compared = irComparedGrain(item, arm)
+            if compared != 0 { compared } else { irJoinedGrain(&grains, item) }
+        }
         Vector: {
             // VBROADCASTSD
             if item.condition == 0x19 return irLeastGrain(grains.at(item.right), 8)
-            irJoinedGrain(&grains, item)
+            const compared = irComparedGrain(item, arm)
+            if compared != 0 { compared } else { irJoinedGrain(&grains, item) }
         }
         _: 0
     }
+}
+
+/// The bytes of a lane that a comparison of lanes fills, or zero for another instruction.
+fn irComparedGrain(item irInstruction, arm bool) u64 {
+    const opcode = item.condition
+    // PCMPEQ, whose name for eight bytes is that of ARM64
+    if opcode >= 0x74 && opcode <= 0x76 return irBit() << (opcode - 0x74)
+    if opcode == 0x29 return 8
+    if arm {
+        // cmhi, cmgt and fcmgt
+        if opcode >= 0x20 && opcode <= 0x27 return irBit() << opcode % 4
+        if opcode == armMoreFloats(8) return 8
+        if opcode == armMoreFloats(4) return 4
+        return if armFillsLanes(opcode) { item.size } else { 0 }
+    }
+    // PCMPGT, CMPPS and CMPPD
+    if opcode >= 0x64 && opcode <= 0x66 return irBit() << (opcode - 0x64)
+    if opcode == 0x37 return 8
+    if opcode == 0xc2 { item.width } else { 0 }
 }
 
 /// PAND, PANDN, POR and PXOR
@@ -67,7 +90,7 @@ fn irFindGrains(&unit irUnit) wordTable {
             i += 1
             const held = grains.at(item.target)
             if held == 0 || tested.at(item.target) != 0 continue
-            const given = irGrainOf(&grains, item)
+            const given = irGrainOf(&grains, item, unit.arm)
             if given >= held continue
             grains.set(item.target, given)
             changed = true

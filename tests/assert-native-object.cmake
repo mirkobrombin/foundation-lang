@@ -1310,6 +1310,8 @@ check_listing(grouploops 1 20 "vmulpd")
 # UMAX and MUL of four numbers on ARM64
 check_code(grouploops "[0-9a-f][0-9a-f]6[4-7][ab][0-9a-f]6e" --triple aarch64-unknown-linux-gnu)
 check_code(grouploops "[0-9a-f][0-9a-f]9[c-f][ab][0-9a-f]4e" --triple aarch64-unknown-linux-gnu)
+# ADDP of sixteen bytes joins the bits of a mask on ARM64.
+check_code(vectorlife "[0-9a-f][0-9a-f]b[c-f][23][0-9a-f]4e" --triple aarch64-unknown-linux-gnu)
 check_evaluation(onecaller "")
 check_evaluation(products "")
 check_listing(products 0 65 "mov ")
