@@ -17,10 +17,51 @@ const thin = (made, slim, full) => {
   for (let i = 0; i < slim[1]; i++) made.levels.push([slim[6 + i] * 4, slim[10 + i], slim[15 + i]])
 }
 
+/* The text of a shader. Its name may go on with a plus sign and words that it finds defined. */
+const source = (shaders, n, end) => {
+  if (n === 'screen' && end === '.vert') return SCREEN
+  const [base, ...defines] = n.split('+'), found = shaders[base + end] || shaders[base]
+  if (!found) throw new Error('No shader is called ' + base)
+  return found.replace('#define WEB\n', '#define WEB\n' + defines.map(d => `#define ${d}\n`).join(''))
+}
+const begin = (gl, vertex, fragment) => {
+  const program = gl.createProgram()
+  for (const [kind, code] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) { const shader = gl.createShader(kind); gl.shaderSource(shader, code); gl.compileShader(shader); gl.attachShader(program, shader) }
+  gl.linkProgram(program)
+  return program
+}
+const pause = () => new Promise(done => setTimeout(done, 8))
+
+/* Compiles programs one after the other while the page goes on: `pairs` has the names of the two shaders of each. `rest` may return a
+   promise, and the next one waits for it. Give the result to browser as `made`. */
+export async function prepare(gl, shaders, pairs, rest) {
+  const parallel = gl.getExtension('KHR_parallel_shader_compile'), made = new Map()
+  for (const [vertex, fragment] of pairs) {
+    await rest?.()
+    const program = begin(gl, source(shaders, vertex, '.vert'), source(shaders, fragment, '.frag'))
+    do await pause(); while (parallel && !gl.isContextLost() && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR))
+    made.set(vertex + ' and ' + fragment, program)
+  }
+  return made
+}
+
+/* Draws and returns how many milliseconds the graphics card needed until the picture was there. The page goes on meanwhile. */
+export async function cost(gl, draw) {
+  const from = performance.now()
+  draw()
+  const end = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+  gl.flush()
+  const turn = new MessageChannel()
+  while (!gl.isContextLost() && gl.getSyncParameter(end, gl.SYNC_STATUS) !== gl.SIGNALED) await new Promise(done => { turn.port1.onmessage = done; turn.port2.postMessage(0) })
+  turn.port1.close(); gl.deleteSync(end)
+  return performance.now() - from
+}
+
 /* Returns the functions that the program imports. `memory` gives the memory of the program once it runs. `photos` has the three pictures
    of every material that is not painted: color, slope with roughness in blue, and how open it is. `fonts` are the names that strata.web
-   writes with, as in CSS: FONT stands for the weight and the size. */
-export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT sans-serif']) {
+   writes with, as in CSS: FONT stands for the weight and the size. `made` has the programs that prepare compiled. With `later` every
+   other program is compiled when the scene first needs it. */
+export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT sans-serif'], { made = new Map(), later = false } = {}) {
   for (const name of ['EXT_color_buffer_float', 'EXT_color_buffer_half_float', 'OES_texture_float_linear']) gl.getExtension(name)
   const sharp = gl.getExtension('EXT_texture_filter_anisotropic')
   const programs = [null], images = [null], targets = [null], meshes = [null], given = new Map(), names = new Map(), empty = gl.createVertexArray(), batch = gl.createBuffer()
@@ -30,12 +71,6 @@ export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT san
   const text = at => { const all = bytes(); let end = at; while (all[end]) end++; return new TextDecoder().decode(all.subarray(at, end)) }
   const name = at => { let found = names.get(at); if (found === undefined) names.set(at, found = text(at)); return found }
   const place = at => { const n = name(at); if (!(n in current.places)) current.places[n] = gl.getUniformLocation(current.program, n) || gl.getUniformLocation(current.program, n + '[0]'); return current.places[n] }
-  const source = (n, end) => {
-    if (n === 'screen' && end === '.vert') return SCREEN
-    const [base, ...defines] = n.split('+'), found = shaders[base + end] || shaders[base]
-    if (!found) throw new Error('No shader is called ' + base)
-    return found.replace('#define WEB\n', '#define WEB\n' + defines.map(d => `#define ${d}\n`).join(''))
-  }
   gl.bindBuffer(gl.UNIFORM_BUFFER, blocks[0]); gl.bufferData(gl.UNIFORM_BUFFER, 576, gl.DYNAMIC_DRAW)
   gl.bindBuffer(gl.UNIFORM_BUFFER, blocks[1]); gl.bufferData(gl.UNIFORM_BUFFER, 16 + 95 * 48, gl.DYNAMIC_DRAW)
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, blocks[0]); gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, blocks[1])
@@ -45,14 +80,24 @@ export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT san
   gl.frontFace(gl.CW); gl.clearDepth(0); gl.clearColor(0, 0, 0, 0)
 
   const link = (what, vertex, fragment) => {
-    const program = gl.createProgram()
-    for (const [kind, code] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
-      const shader = gl.createShader(kind); gl.shaderSource(shader, code); gl.compileShader(shader); gl.attachShader(program, shader)
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(what + ': ' + gl.getShaderInfoLog(shader))
+    const program = made.get(what) || begin(gl, vertex, fragment)
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const wrong = gl.getAttachedShaders(program)?.find(shader => !gl.getShaderParameter(shader, gl.COMPILE_STATUS))
+      throw new Error(`${what} do not link: ${wrong && gl.getShaderInfoLog(wrong) || gl.getProgramInfoLog(program) || (gl.isContextLost() ? 'the graphics card was lost' : 'the driver gives no reason')}`)
     }
-    gl.linkProgram(program)
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`${what} do not link: ${gl.getProgramInfoLog(program) || (gl.isContextLost() ? 'the graphics card was lost' : 'the driver gives no reason')}`)
     return program
+  }
+  /* Compiles a program and gives every image that it reads a place. */
+  const build = (v, f) => {
+    const program = link(v + ' and ' + f, source(shaders, v, '.vert'), source(shaders, f, '.frag'))
+    gl.useProgram(program)
+    const samplers = [], kinds = { [gl.SAMPLER_2D]: gl.TEXTURE_2D, [gl.SAMPLER_2D_SHADOW]: gl.TEXTURE_2D, [gl.SAMPLER_2D_ARRAY]: gl.TEXTURE_2D_ARRAY, [gl.SAMPLER_3D]: gl.TEXTURE_3D, [gl.SAMPLER_2D_ARRAY_SHADOW]: gl.TEXTURE_2D_ARRAY }
+    for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
+      const one = gl.getActiveUniform(program, i)
+      if (kinds[one.type]) { gl.uniform1i(gl.getUniformLocation(program, one.name), samplers.length); samplers.push({ name: one.name, unit: samplers.length, kind: kinds[one.type] }) }
+    }
+    for (const [i, n] of ['Frame', 'Lamps'].entries()) { const at = gl.getUniformBlockIndex(program, n); if (at !== gl.INVALID_INDEX) gl.uniformBlockBinding(program, at, i) }
+    return { program, samplers, places: {} }
   }
   const final = link('screen and last', SCREEN, LAST), corner = gl.getUniformLocation(final, 'at')
   let kept, keptIs = []
@@ -111,17 +156,10 @@ export function browser(gl, shaders, memory, photos = [], fonts = ['400 FONT san
   return {
     js_source(at, body) { shaders[text(at)] = shaders.bind + text(body) },
     js_program(vertex, fragment) {
-      const v = text(vertex), f = text(fragment), program = link(v + ' and ' + f, source(v, '.vert'), source(f, '.frag'))
-      gl.useProgram(program)
-      const samplers = [], kinds = { [gl.SAMPLER_2D]: gl.TEXTURE_2D, [gl.SAMPLER_2D_SHADOW]: gl.TEXTURE_2D, [gl.SAMPLER_2D_ARRAY]: gl.TEXTURE_2D_ARRAY, [gl.SAMPLER_3D]: gl.TEXTURE_3D, [gl.SAMPLER_2D_ARRAY_SHADOW]: gl.TEXTURE_2D_ARRAY }
-      for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
-        const one = gl.getActiveUniform(program, i)
-        if (kinds[one.type]) { gl.uniform1i(gl.getUniformLocation(program, one.name), samplers.length); samplers.push({ name: one.name, unit: samplers.length, kind: kinds[one.type] }) }
-      }
-      for (const [i, n] of ['Frame', 'Lamps'].entries()) { const at = gl.getUniformBlockIndex(program, n); if (at !== gl.INVALID_INDEX) gl.uniformBlockBinding(program, at, i) }
-      return programs.push({ program, samplers, places: {} }) - 1
+      const v = text(vertex), f = text(fragment)
+      return programs.push(later && !made.has(v + ' and ' + f) ? { v, f } : build(v, f)) - 1
     },
-    js_use(which) { current = programs[which]; gl.useProgram(current.program) },
+    js_use(which) { current = programs[which]; if (current.v) current = programs[which] = build(current.v, current.f); gl.useProgram(current.program) },
     js_block(which, at, count) { gl.bindBuffer(gl.UNIFORM_BUFFER, blocks[which]); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, floats(at, count)) },
     js_list(n, at, count) { const l = place(n); if (l) gl.uniform4fv(l, floats(at, count * 4)) },
     js_matrix(n, at) { const l = place(n); if (l) gl.uniformMatrix4fv(l, false, floats(at, 16)) },

@@ -6,60 +6,178 @@
 <title>Carousel</title>
 <style>
   html, body { margin: 0; height: 100%; color: #fff; font: 16px system-ui; overflow: hidden }
-  canvas { width: 100%; height: 100%; display: block; touch-action: pan-y; cursor: grab }
+  canvas, img { position: absolute; inset: 0; width: 100%; height: 100%; display: block }
+  canvas { touch-action: pan-y; cursor: grab; opacity: 0 }
   canvas:focus-visible { outline: 3px solid #fff; outline-offset: -6px }
+  /* A wide page shows the whole picture. On a narrow one the eye stands further away, so the picture is smaller. */
+  img { inset: 50% auto auto 50%; width: auto; height: calc(100% * var(--near, 1)); translate: -50% -50% }
+  .live canvas { opacity: 1 }
+  .live img { opacity: 0; visibility: hidden }
+  @media not (prefers-reduced-motion: reduce) { .live canvas { transition: opacity .3s } .live img { transition: opacity .3s .3s, visibility 0s .6s } }
   output { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
-  p { position: fixed; inset: auto 20px 20px; margin: 0; text-align: center }
 </style>
-<canvas id="view" tabindex="0" role="application" aria-label="Seven cards with controls. Tab goes to the controls of the card in front. The left and right keys change the card, and Enter uses the effect."></canvas>
+<img id="still" src="stills/0-0.webp" alt="A card with a song and its controls" draggable="false">
+<canvas id="view" tabindex="-1" role="application" aria-label="Seven cards with controls. Tab goes to the controls of the card in front. The left and right keys change the card, and Enter uses the effect."></canvas>
 <output id="said"></output>
-<p id="note">Loading</p>
 <script type="module">
-import shaders from './shaders.js'
-import { browser } from './strata.js'
+/* A picture of a card is there at once. The cards that move take its place when the graphics card is quick enough for them. */
+import { sharp } from './sharp.js'
 
-const view = document.getElementById('view'), note = document.getElementById('note'), said = document.getElementById('said')
-let game, last = 0, seen = true, finger = null
-const small = matchMedia('(pointer: coarse)').matches
+const still = document.getElementById('still'), said = document.getElementById('said')
+const about = ['A card with a song and its controls', 'A card with a lamp and its light', 'A card with a code and its keys', 'A card of a shop with a cup', 'A card with the menu of a game', 'A card with the weather of five days', 'A card with messages']
+const calm = matchMedia('(prefers-reduced-motion: reduce)'), small = matchMedia('(pointer: coarse)').matches
+let view = document.getElementById('view'), game, pace, seen = parent === window, finger = null
+/* What the page around it chose before the cards could move. */
+let card = 0, look = 0, effect = 0, waits = false
 
-try {
-  const gl = view.getContext('webgl2', { antialias: false, alpha: true, depth: false, powerPreference: 'high-performance' })
-  if (!gl) throw new Error('This page needs WebGL 2')
-  const env = { ...browser(gl, shaders, () => game.memory, [], []) }
-  for (const name of ['sin', 'cos', 'tan', 'exp', 'atan2']) env[name] = Math[name]
-  game = (await WebAssembly.instantiate(await (await fetch('game.wasm')).arrayBuffer(), { env })).instance.exports
-  game.start()
-  const fit = () => {
-    const scale = Math.min(devicePixelRatio, small ? 1.5 : 2)
-    view.width = Math.max(1, Math.round(innerWidth * scale)); view.height = Math.max(1, Math.round(innerHeight * scale))
-    game.fit(view.width, view.height, small ? 0.75 : 0.95)
-  }
-  addEventListener('resize', fit)
-  fit()
-  note.remove()
-  window.carousel = game
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) game.calm()
-  requestAnimationFrame(frame)
-  parent !== window && parent.postMessage({ carousel: 'ready' }, location.origin)
-} catch (error) {
-  note.textContent = error.message
+const place = () => still.style.setProperty('--near', Math.min(1, 5 / Math.min(9, 3.35 / Math.max(innerWidth / innerHeight, 0.3) + 0.55)))
+place(); addEventListener('resize', place)
+
+const tell = carousel => parent !== window && parent.postMessage({ carousel }, location.origin)
+function picture() {
+  const next = new Image(), name = `stills/${card}-${look}.webp`
+  /* Somebody may have gone on to another card before this one arrives. */
+  next.onload = () => { if (name === `stills/${card}-${look}.webp`) { still.src = name; still.alt = about[card] } }
+  next.src = name
+}
+/* The picture stays, and all that the cards needed goes. */
+function stay(gl) {
+  if (!view) return
+  if (game) card = game.tell(0)
+  game = undefined
+  view.remove(); view = undefined
+  if (gl && !gl.isContextLost()) gl.getExtension('WEBGL_lose_context')?.loseContext()
+  document.body.classList.remove('live')
+  picture()
+  tell('still')
 }
 
+/* The loop draws while something changes, then some more pictures that only get finer, and then it ends until somebody wakes it. */
+const FINER = 48
+let loop = 0, last = 0, left = 0, drew = false
+const wake = () => {
+  left = FINER
+  if (loop || !pace || !seen || document.hidden) return
+  last = performance.now(); drew = false
+  loop = requestAnimationFrame(frame)
+}
 function frame(now) {
-  if (seen && !document.hidden) game.frame(Math.min(0.05, (now - last) / 1000), view.width, view.height)
+  loop = 0
+  if (!game || !seen || document.hidden) return
+  const state = game.step(view.width / view.height, Math.max(0, now - last) / 1000), ms = now - last
   last = now
-  requestAnimationFrame(frame)
+  if (state === 2) left = FINER
+  if (left) {
+    left--
+    game.draw()
+    if (drew) pace.tick(ms)
+  }
+  drew = left > 0
+  if (state || left) loop = requestAnimationFrame(frame)
 }
+
+/* From the lightest picture to the sharpest: points for each pixel of the page, and the share of them that a frame computes. */
+const steps = [[0.4, 0.7], [0.5, 0.75], [0.65, 0.8], [0.8, 0.85], [1, 0.85], [1, 0.95], [1.25, 0.95], [1.5, 0.95], [2, 0.95]].filter(([points], at) => at < 6 || points <= devicePixelRatio)
+let step = 0
+const fit = () => {
+  /* No picture is larger than three million points, however large the window is. */
+  const points = Math.min(steps[step][0], Math.sqrt(3e6 / (innerWidth * innerHeight)))
+  view.width = Math.max(1, Math.round(innerWidth * points)); view.height = Math.max(1, Math.round(innerHeight * points))
+  game.fit(view.width, view.height, steps[step][1])
+}
+const show = to => { step = to; fit(); game.draw() }
+
+async function start() {
+  /* The page around it may know already that there is no graphics card. */
+  if (location.hash === '#still' || navigator.connection?.saveData) return stay()
+  /* Without a graphics card the browser would compute every point itself, and the page would stand still. */
+  const gl = view.getContext('webgl2', { antialias: false, alpha: true, depth: false, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: true })
+  const named = gl?.getExtension('WEBGL_debug_renderer_info')
+  if (!gl || named && /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gl.getParameter(named.UNMASKED_RENDERER_WEBGL))) return stay(gl)
+  view.addEventListener('webglcontextlost', () => stay())
+  try {
+    const [{ default: shaders }, { browser, prepare, cost }, code] = await Promise.all([import('./shaders.js'), import('./strata.js'), fetch('game.wasm').then(answer => answer.arrayBuffer())])
+    const visible = () => seen && !document.hidden ? undefined : new Promise(done => watchers.push(done))
+    const screen = ['transmit', 'sky', 'probe', 'noise', 'occlusion', 'light', 'polish', 'resolve', 'bloom', 'exposure', 'tone', 'empty'].map(name => ['screen', name])
+    const made = await prepare(gl, shaders, [...screen, ['scene+SOLIDS', 'scene+SOLIDS'], ['shade+SOLIDS', 'shade'], ['shade+SOLIDS', 'flat']], visible)
+    let cards
+    const env = { ...browser(gl, shaders, () => cards.memory, [], [], { made, later: true }) }
+    for (const name of ['sin', 'cos', 'tan', 'exp', 'atan2']) env[name] = Math[name]
+    cards = (await WebAssembly.instantiate(code, { env })).instance.exports
+    cards.start()
+    if (!view) return
+    game = cards
+    if (calm.matches) game.calm()
+    if (card) game.turn(card, 0)
+    if (look) game.dress(look)
+    game.choose(effect)
+    if (card || look || waits) game.turn(0, 0)
+
+    /* How long the lightest picture and a sharper one take tells which step fits into a frame of the screen. One picture also waits for
+       the browser, so what counts is how much longer three of them take. */
+    const pictures = many => cost(gl, () => { while (many--) { game.step(view.width / view.height, 0.016); game.draw() } })
+    const time = async at => {
+      show(at)
+      let one = Infinity, three = Infinity
+      for (let i = 0; i < 3; i++) {
+        await visible()
+        const ms = await pictures(1)
+        /* A graphics card that needs this long does not get another one. */
+        if (ms > 300) return ms
+        if (i) { one = Math.min(one, ms); await visible(); three = Math.min(three, await pictures(3)) }
+      }
+      return Math.max(0, three - one) / 2
+    }
+    let low = await time(0)
+    /* Something else may have kept the machine busy, so it gets three tries. */
+    for (let tries = 0; view && low > 33 && tries < 3; tries++) { await new Promise(done => setTimeout(done, 1500)); if (view) low = Math.min(low, await time(0)) }
+    if (!view || low > 33) return stay(gl)
+    const high = await time(4)
+    if (!view) return
+    const size = at => (steps[at][0] * steps[at][1]) ** 2, slope = Math.max(0, high - low) / (size(4) - size(0))
+    let first = 0
+    while (first < steps.length - 1 && low + slope * (size(first + 1) - size(0)) < 12) first++
+    /* A graphics card that was asleep takes longer at first. A point for each pixel is worth a try, and the frames tell the rest. */
+    if (high < 24) first = Math.max(first, 4)
+    show(first)
+    pace = sharp(steps.map((_, at) => at), first, show, 0, { many: 20, fall: 100, lost: () => stay(gl) })
+    addEventListener('resize', () => { if (game) { show(step); wake() } })
+    window.carousel = game
+    if (waits) game.play()
+    wake()
+    /* The light needs some pictures to find its strength. */
+    let some = 20
+    const ready = () => {
+      if (!view) return
+      if (seen && some--) return requestAnimationFrame(ready)
+      if (!seen) return watchers.push(() => requestAnimationFrame(ready))
+      document.body.classList.add('live')
+      view.tabIndex = 0
+      still.alt = ''
+      tell('live')
+    }
+    requestAnimationFrame(ready)
+  } catch (error) {
+    console.warn(error)
+    stay(gl)
+  }
+}
+const watchers = []
+const resume = () => { if (seen && !document.hidden) { for (const done of watchers.splice(0)) done(); wake() } }
+document.addEventListener('visibilitychange', resume)
+calm.addEventListener('change', () => location.reload())
 
 const at = event => [event.clientX / innerWidth * 2 - 1, 1 - event.clientY / innerHeight * 2]
 /* A finger that goes sideways turns the ring, unless it began on something that follows it, such as a slider. */
 view.addEventListener('pointerdown', event => {
   if (!game || event.button > 0) return
+  wake()
   finger = { id: event.pointerId, x: event.clientX, y: event.clientY, far: 0, last: event.clientX, on: game.down(...at(event)) }
   view.setPointerCapture(event.pointerId)
 })
 view.addEventListener('pointermove', event => {
   if (!game) return
+  wake()
   if (finger?.id !== event.pointerId) {
     if (event.pointerType !== 'touch') view.style.cursor = game.point(...at(event)) ? 'pointer' : ''
     return
@@ -75,13 +193,14 @@ view.addEventListener('pointermove', event => {
   finger.last = event.clientX
 })
 for (const name of ['pointerup', 'pointercancel']) view.addEventListener(name, event => {
-  if (finger?.id !== event.pointerId) return
+  if (!game || finger?.id !== event.pointerId) return
+  wake()
   if (finger.far > 8) game.turn(0, 0)
   else game.up(...at(event), name === 'pointerup' ? finger.on : 0)
   finger = null
   view.style.cursor = ''
 })
-view.addEventListener('pointerleave', () => finger || game?.point(0, 9))
+view.addEventListener('pointerleave', () => { if (game && !finger) { game.point(0, 9); wake() } })
 /* Tab goes through the controls of the card in front and then leaves the cards. */
 const keys = ['Tab', 'Shift+Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' ']
 view.addEventListener('keydown', event => {
@@ -89,6 +208,7 @@ view.addEventListener('keydown', event => {
   const which = keys.indexOf(event.key === 'Tab' && event.shiftKey ? 'Shift+Tab' : event.key)
   if (which < 0) return
   const used = game.key(which)
+  wake()
   if (!used && which < 2) return
   if (!used && (which === 2 || which === 3)) game.turn(which === 3 ? 1 : -1, 0)
   if (!used && which > 5) game.play()
@@ -97,15 +217,19 @@ view.addEventListener('keydown', event => {
   for (let next = 0, code; (code = game.spell(next)); next += code >> 21) words += String.fromCodePoint(code & 0x1fffff)
   said.textContent = words
 })
-/* The page around it chooses the effect and the theme, and says when nobody sees the cards. */
+/* The page around it chooses the effect and the look, and says when nobody sees the cards. */
 addEventListener('message', event => {
-  if (event.origin !== location.origin || !game) return
-  const { choose, dress, turn, show, play } = event.data ?? {}
-  if (Number.isInteger(choose)) game.choose(choose)
-  if (Number.isInteger(dress)) game.dress(dress)
-  if (Number.isInteger(turn)) game.turn(turn, 0)
-  if (play) game.play()
-  if (typeof show === 'boolean') seen = show
+  if (event.origin !== location.origin) return
+  const { choose, dress, turn, show: shown, play } = event.data ?? {}
+  if (Number.isInteger(choose)) { effect = choose; game?.choose(choose) }
+  if (Number.isInteger(dress)) { look = dress; game?.dress(dress) }
+  if (Number.isInteger(turn)) { card = ((card + turn) % 7 + 7) % 7; game?.turn(turn, 0) }
+  if (play) { waits = true; pace && game.play() }
+  if (typeof shown === 'boolean') { seen = shown; resume() }
+  if (!document.body.classList.contains('live')) { if (Number.isInteger(dress) || Number.isInteger(turn)) picture() }
+  if (pace) wake()
 })
+tell('ready')
+start()
 </script>
 </html>

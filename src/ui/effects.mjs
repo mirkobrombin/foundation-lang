@@ -165,12 +165,15 @@ void main(){
 // The browser gives a color as rgb(), also while it changes.
 const paint = color => color.match(/[\d.]+/g).slice(0, 3).map(value => value / 255);
 
+// Without a graphics card the browser computes every point itself. The grounds are drawn once then, and again only when they change.
+let slow = false;
+
 function installPaper(ground) {
     const canvas = document.createElement('canvas');
     canvas.className = 'paper';
     canvas.setAttribute('aria-hidden', 'true');
     const gl = canvas.getContext('webgl', { alpha: false, antialias: false, powerPreference: 'low-power' });
-    if (!gl) return;
+    if (!gl) { slow = true; return; }
     const program = gl.createProgram();
     for (const [kind, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, paper]]) {
         const shader = gl.createShader(kind);
@@ -188,32 +191,39 @@ function installPaper(ground) {
     gl.vertexAttribPointer(gl.getAttribLocation(program, 'p'), 2, gl.FLOAT, false, 0, 0);
     const [size, time, at, paperLight, paperDeep] = ['size', 'time', 'at', 'paperLight', 'paperDeep'].map(name => gl.getUniformLocation(program, name));
     ground.prepend(canvas);
+    const named = gl.getExtension('WEBGL_debug_renderer_info');
+    slow = named !== null && /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gl.getParameter(named.UNMASKED_RENDERER_WEBGL));
+    const rests = () => slow || still.matches;
     const pointer = [.5, .5], shown = [.5, .5];
-    let visible = false, last = 0;
+    let visible = false, last = 0, until = 0;
     const draw = now => {
         if (!visible) return;
-        if (now - last > 30 || still.matches) {
+        if (now - last > (slow ? 120 : 30) || rests() && until === 0) {
             last = now;
             const width = Math.max(1, Math.round(ground.clientWidth * .75)), height = Math.max(1, Math.round(ground.clientHeight * .75));
             if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; gl.viewport(0, 0, width, height); }
             shown[0] += (pointer[0] - shown[0]) * .06;
             shown[1] += (pointer[1] - shown[1]) * .06;
             gl.uniform2f(size, width, height);
-            gl.uniform1f(time, still.matches ? 0 : now / 1000);
+            gl.uniform1f(time, rests() ? 0 : now / 1000);
             gl.uniform2f(at, ...shown);
             const style = getComputedStyle(ground);
             for (const [place, name] of [[paperLight, '--fold-light'], [paperDeep, '--fold-deep']]) gl.uniform3f(place, ...paint(style.getPropertyValue(name)));
             gl.drawArrays(gl.TRIANGLES, 0, 3);
         }
-        if (!still.matches) requestAnimationFrame(draw);
+        if (!rests() || now < until) requestAnimationFrame(draw); else until = 0;
     };
+    // The colors of a new theme come in over a moment, and the resting ground follows them.
+    const again = () => { if (rests() && visible) { const asked = until > 0; until = performance.now() + 900; if (!asked) requestAnimationFrame(draw); } };
+    new MutationObserver(again).observe(ground.closest('.ui-ground') ?? ground, { attributeFilter: ['style', 'data-theme'] });
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', again);
     ground.addEventListener('pointermove', event => { pointer[0] = event.clientX / innerWidth; pointer[1] = 1 - event.clientY / innerHeight; });
     new IntersectionObserver(([entry]) => {
         const was = visible;
         visible = entry.isIntersecting;
         if (visible && !was) requestAnimationFrame(draw);
     }).observe(ground);
-    addEventListener('resize', () => { if (still.matches) requestAnimationFrame(draw); });
+    addEventListener('resize', again);
 }
 
 function installCarousel() {
@@ -227,9 +237,9 @@ function installCarousel() {
     looks.forEach((button, dress) => button.addEventListener('click', () => { only(looks, button); say({ dress }); }));
     section.querySelectorAll('.carousel-turn').forEach(button => button.addEventListener('click', () => say({ turn: Number(button.dataset.by) })));
     let seen = false;
-    addEventListener('message', event => { if (event.source === frame.contentWindow && event.data?.carousel) { section.classList.add('ready'); say({ show: seen }); } });
+    addEventListener('message', event => { if (event.source === frame.contentWindow && event.data?.carousel) { section.classList.add('ready'); section.classList.toggle('plain', event.data.carousel === 'still'); section.classList.toggle('lively', event.data.carousel === 'live'); say({ show: seen }); } });
     // The program loads when the cards come into view, and rests while nobody sees it.
-    new IntersectionObserver(([entry]) => { if (entry.isIntersecting && !frame.src) frame.src = frame.dataset.src; }, { threshold: .05 }).observe(section);
+    new IntersectionObserver(([entry]) => { if (entry.isIntersecting && !frame.src) frame.src = frame.dataset.src + (slow ? '#still' : ''); }, { threshold: .05 }).observe(section);
     new IntersectionObserver(([entry]) => { seen = entry.isIntersecting; say({ show: seen }); }).observe(section);
 }
 
