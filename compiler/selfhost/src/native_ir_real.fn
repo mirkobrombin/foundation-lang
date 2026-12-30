@@ -352,9 +352,27 @@ fn irWriteRound(&w irWriter, &machine nativeMachine, item irInstruction) void {
     irKeepReal(&w, &machine, item.target, 1)
 }
 
+/// Convert an unsigned word. Its halves are the lowest bits of two large floats: 2 to the 52nd with
+/// the lower one, 2 to the 84th with the upper one. Without the two powers their sum is the word.
+fn irWriteNatural(&machine nativeMachine, target u64, source u64) void {
+    irVectorWord(&machine, 0x6e0f, target, source)
+    irLoadConstant(&machine, 0xf2, 1, 0x4530000043300000)
+    // punpckldq target, xmm1; movhlps xmm1, target
+    irJoinVectors(&machine, 0x66, 0x620f, target, target, 1)
+    irJoinVectors(&machine, 0, 0x120f, 1, 1, target)
+    irJoinPool(&machine, 0xf2, 0x5c0f, 1, 1)
+    irPlaceConstant(&machine, 0x4530000000100000)
+    irJoinVectors(&machine, 0xf2, 0x580f, target, target, 1)
+}
+
 fn irWriteConvert(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const source = irSource(&w, &machine, item.left, 0)
     const target = irTargetReal(&w, item.target)
+    if item.condition != 0 {
+        irWriteNatural(&machine, target, source)
+        irKeepReal(&w, &machine, item.target, target)
+        return
+    }
     irVectorZero(&machine, target)
     irVectorRegisters(&machine, irRealPrefix(item), item.wide, 0x2a0f, target, source)
     irKeepReal(&w, &machine, item.target, target)

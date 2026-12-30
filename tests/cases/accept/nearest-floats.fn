@@ -1,0 +1,40 @@
+import std.math
+
+/// The bits of the float nearest to a word, put together without a conversion.
+fn slowly(value u64) u64 {
+    if value == 0 return 0
+    var top u64 = 63
+    while value >> top == 0 { top -= 1 }
+    // The highest bit of the word adds one to the exponent, and so does a carry out of the others.
+    const exponent = (top + 1022) << 52
+    if top <= 52 { return exponent + (value << (52 - top)) }
+    const lost = top - 52
+    const one u64 = 1
+    const half = one << (lost - 1)
+    const rest = value & (half * 2 - 1)
+    const kept = value >> lost
+    const up = rest > half || (rest == half && (kept & 1) == 1)
+    exponent + kept + if up { 1 } else { 0 }
+}
+
+fn main() i32 {
+    var wrong u64 = 0
+    var x u64 = 88172645463325252
+    var i u64 = 0
+    while i < 20000 {
+        x = x ^ (x & 2251799813685247) << 13
+        x = x ^ x >> 7
+        x = x ^ (x & 140737488355327) << 17
+        const word = x >> (i % 64)
+        if math.Bits(math.FromU64(word)) != slowly(word) { wrong += 1 }
+        if math.Bits(math.FromU64(18446744073709551615 - i)) !=
+            slowly(18446744073709551615 - i) { wrong += 1 }
+        // Numbers half way between two floats go to the even one.
+        const middle = (word >> 11 << 11) + 1024
+        if math.Bits(math.FromU64(middle)) != slowly(middle) { wrong += 1 }
+        i += 1
+    }
+    print(wrong)
+    print(math.Bits(math.FromU64(x - x)))
+    0
+}

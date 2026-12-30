@@ -77,6 +77,9 @@ fn irCountOnes(&b irBuilder, &machine nativeMachine, value irValue) irValue {
 fn irNearestFloat(&b irBuilder, value irValue, fits bool) irValue {
     const word = irMaterialize(&b, value)
     if fits return irSignedFloat(&b, word)
+    if !b.unit.arm {
+        return b.defineReal(irInstruction { operation = .Convert left = word.register condition = 1 })
+    }
     const upper = flowCompute(&b, .ShiftRight, word, irValue { literal = 32 })
     const lower = b.define(irInstruction { operation = .Extend width = 4 left = word.register })
     const high = irSignedFloat(&b, upper)
