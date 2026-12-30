@@ -160,12 +160,7 @@ fn cEmitMatchExpression(
     const done = "fdn_match_done_" + matched
     var needsDone = false
     cWrite(&builder, cIndent(depth) + "bool " + matched + " = false;\n")
-    const valueAccess = emittedValue.value +
-        if borrowed {
-        "->"
-    } else {
-        "."
-    }
+    const valueAccess = cReach(emittedValue.value, borrowed)
     const pending = state.construction.mark()
     state.construction.argument(&emittedValue.cleanups, if borrowed { 1 } else { 0 }, state.taskPoll)
     var armIndex u64 = 0
