@@ -154,12 +154,17 @@ fn irReadOrigin(&unit irUnit, &origins irOrigins, at u64, state u64) void {
         Transfer: item.size
         _: item.width
     }
+    const moves = match operation { Transfer: true _: false }
+    // Behind an address can be a part of what the address leads to.
+    const holds = if moves && item.right != 0 { state & ~origins.loose } else { state }
     // Copies of copies lead back to the first one.
     var place = item.displacement
     var steps u64 = 0
     while steps < 8 {
-        const from = origins.origin(state, place, width)
-        if from == place break
+        const from = origins.origin(holds, place, width)
+        // A copy goes word by word, so it cannot come from a place that it writes itself.
+        if from == place || moves && item.right == 0 &&
+            irShareBytes(from, width, item.literal, width) break
         place = from
         steps += 1
     }
