@@ -9940,7 +9940,7 @@ if(BUILD_TESTING)
             "vector-message;FDN2011"
             "vector-import;FDN3009"
             "vector-alias;FDN3009"
-            "vector-private;FDN3008"
+            "vector-private;FDN3009"
             "vector-declared-integer;FDN1063")
         list(GET vector_case 0 vector_name)
         list(GET vector_case 1 vector_code)

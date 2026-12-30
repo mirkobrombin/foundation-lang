@@ -54,7 +54,7 @@ fn x64Shift(vex bool, digit u64, vector u64, count u64) String {
 
 fn x64Pool(vex bool, prefix u64, opcode u64, vector u64) String {
     var machine = x64Blank(vex)
-    irVectorPool(&machine, prefix, opcode, vector)
+    irJoinPool(&machine, prefix, opcode, vector, vector)
     x64(&machine, 0, 4)
     x64Digits(&machine)
 }
@@ -187,10 +187,10 @@ test "x86-64 vectors match the GNU assembler" {
 
 test "cached code finds its constants behind every form of an instruction" {
     var machine = x64Blank(false)
-    irVectorPool(&machine, 0xf2, 0x590f, 10)
+    irJoinPool(&machine, 0xf2, 0x590f, 10, 10)
     const older = machine.stream.len()
     machine.vex = true
-    irVectorPool(&machine, 0xf2, 0x590f, 10)
+    irJoinPool(&machine, 0xf2, 0x590f, 10, 10)
     const short = machine.stream.len()
     irVexOpcode(&machine, irVex { opcode = 0x19 map = 2 prefix = 0x66 full = true }, 10, 0, 16, 0)
     x64(&machine, 0x15, 1)
