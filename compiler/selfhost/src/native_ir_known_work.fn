@@ -126,10 +126,10 @@ fn irWriteBitWork(&w irWriter, &machine nativeMachine, item irInstruction) void 
         return
     }
     if item.condition == 5 {
-        // ROR, with zeros in the upper half.
+        // ROR, with zeros in the upper half of a short word.
         const target = irTarget(&w, item.target)
         irFetch(&w, &machine, item.left, target)
-        irRegisters(&machine, false, false, 0xc1, 1, 1, target)
+        irRegisters(&machine, item.wide, false, 0xc1, 1, 1, target)
         x64(&machine, item.literal, 1)
         irKeep(&w, &machine, item.target, target)
         return
@@ -174,7 +174,8 @@ fn armWriteBits(&w armWriter, &machine nativeMachine, item irInstruction) void {
     }
     if item.condition == 5 {
         // EXTR of the same half twice.
-        arm(&machine, 0x13800000 | (source << 16) | (item.literal << 10) | (source << 5) | target)
+        const extract u64 = if item.wide { 0x93c00000 } else { 0x13800000 }
+        arm(&machine, extract | (source << 16) | (item.literal << 10) | (source << 5) | target)
         armKeep(&w, &machine, item.target, target)
         return
     }

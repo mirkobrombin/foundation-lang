@@ -1,0 +1,92 @@
+import std.bits
+
+// Words whose bits are turned by two shifts, and sums that are cut to their lower half.
+
+fn half(value u64) u32 {
+    const low = u32.From(value & 0xffffffff) else { panic("number") }
+    low
+}
+
+fn sum32(a u32, b u32) u32 { half(u64.From(a) + u64.From(b)) }
+
+fn left32(value u32, by u32) u32 {
+    const all u32 = 0xffffffff
+    (value & (all >> by)) << by | value >> 32 - by
+}
+
+fn left64(value u64, by u64) u64 {
+    const all u64 = 0xffffffffffffffff
+    (value & (all >> by)) << by | value >> 64 - by
+}
+
+// The same bit by bit.
+fn slow32(value u32, by u32) u32 {
+    var out = value
+    var i u32 = 0
+    while i < by {
+        const top = out >> 31
+        out = (out & 0x7fffffff) * 2 + top
+        i += 1
+    }
+    out
+}
+
+fn slow64(value u64, by u64) u64 {
+    var out = value
+    var i u64 = 0
+    while i < by {
+        const top = out >> 63
+        out = (out & 0x7fffffffffffffff) * 2 + top
+        i += 1
+    }
+    out
+}
+
+fn short(value u32) bool {
+    left32(value, 1) == slow32(value, 1) && left32(value, 7) == slow32(value, 7) &&
+        left32(value, 16) == slow32(value, 16) && left32(value, 31) == slow32(value, 31)
+}
+
+fn long(value u64) bool {
+    left64(value, 1) == slow64(value, 1) && left64(value, 8) == slow64(value, 8) &&
+        left64(value, 32) == slow64(value, 32) && left64(value, 63) == slow64(value, 63) &&
+        bits.Right(value, 24) == slow64(value, 40) && bits.Left(value, 24) == slow64(value, 24)
+}
+
+// The upper half of a sum must not reach a comparison, a division or a wider word.
+fn cut(a u32, b u32) u64 {
+    const sum = sum32(left32(sum32(a, b), 5), 0x5a827999)
+    const next = sum32(sum, a)
+    var out = u64.From(next / 3) + u64.From(sum)
+    if next < sum { out += 1 }
+    out + u64.From(next >> 3)
+}
+
+fn slowCut(a u32, b u32) u64 {
+    const all u64 = 4294967296
+    const first = half((u64.From(a) + u64.From(b)) % all)
+    const sum = (u64.From(slow32(first, 5)) + 0x5a827999) % all
+    const next = (sum + u64.From(a)) % all
+    var out = next / 3 + sum
+    if next < sum { out += 1 }
+    out + next / 8
+}
+
+fn lost(value u64, by u64) u64 { (value & 0xffff) << by }
+
+fn main() i32 {
+    var word u64 = 88172645463325252
+    var i u64 = 0
+    while i < 500 {
+        word = word ^ left64(word, 13) ^ (word >> 7)
+        const low = half(word)
+        const high = half(word >> 32)
+        if !short(low) || !short(high) || !long(word) || !long(~word) return 1
+        if cut(low, high) != slowCut(low, high) return 2
+        if cut(low, 0xffffffff) != slowCut(low, 0xffffffff) return 3
+        if lost(word, 48) != (word % 65536) * 281474976710656 return 4
+        i += 1
+    }
+    if !short(0) || !short(0xffffffff) || !long(0) || !long(0xffffffffffffffff) return 5
+    0
+}

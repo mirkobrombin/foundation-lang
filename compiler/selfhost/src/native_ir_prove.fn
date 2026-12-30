@@ -458,8 +458,8 @@ fn irNaturalReason(instruction irInstruction, wide bool) irReason {
         }
         Set: { return irReason { holds = true } }
         Bits: {
-            // The bytes turned around and a hash fill the word, a turned half fills its 32 bits.
-            const whole = instruction.condition == 2 || instruction.condition == 4
+            // A turned half fills its 32 bits.
+            const whole = irFillsWord(instruction)
             return irReason { holds = !whole && (wide || instruction.condition != 5) }
         }
         Extend: { return irReason { holds = !instruction.signed && instruction.width < bytes } }

@@ -324,6 +324,13 @@ fn irTakesLiteral(&item irInstruction, value u64) bool {
 /// Work out an instruction on two literals. Only values that are far from every
 /// limit fold, so that a check still fails where it did.
 fn irWorkOut(&item irInstruction, left u64, right u64) bool {
+    const whole = left <= 0xffffffff || item.wide
+    const down = !item.signed && whole && right < 64 && (item.wide || right < 32) &&
+        match item.operation { ShiftRight: true _: false }
+    if down {
+        irHoldLiteral(&item, left >> right)
+        return true
+    }
     if left > 0x7fffffff || right > 0x7fffffff return false
     const value u64 = match item.operation {
         Add: left + right
