@@ -430,6 +430,7 @@ fn irNumberDefinitions(&unit irUnit) wordTable {
 /// Know the source of every copy that came after the values were numbered.
 fn irKnowCopies(&unit irUnit, &known wordTable) void {
     while known.len() < unit.registers * 5 { discard known.add(0) }
+    if !unit.instructions.holds(.Copy) return
     var definitions = zeroWords(unit.registers + 1)
     var i u64 = 0
     while i < unit.parameters.len() {
@@ -439,14 +440,17 @@ fn irKnowCopies(&unit irUnit, &known wordTable) void {
     }
     i = 0
     while i < unit.instructions.len() {
-        const target = irReadInstruction(&unit, i).target
-        definitions.set(target, definitions.at(target) + 1)
+        const target = unit.instructions.target(i)
+        definitions.raise(target)
         i += 1
     }
+    const copy = irOperationCode(.Copy)
     i = 0
     while i < unit.instructions.len() {
-        const item = irReadInstruction(&unit, i)
+        const at = i
         i += 1
+        if unit.instructions.code(at) != copy continue
+        const item = irReadInstruction(&unit, at)
         if !match item.operation { Copy: item.left != 0 && item.wide _: false } ||
             definitions.at(item.target) != 1 || definitions.at(item.left) != 1 continue
         const older = known.at((item.left - 1) * 5 + 4)

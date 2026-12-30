@@ -58,7 +58,8 @@ fn irLastWrite(&unit irUnit, block irBlock, register u64) irInstruction {
 fn irBehindTest(&unit irUnit, from irBlock, id u64) u64 {
     const block = irReadBlock(&unit, id)
     const size = block.end - block.start
-    if size == 0 || size > 2 return id
+    if size == 0 || size > 2 ||
+        unit.instructions.code(block.end - 1) != irOperationCode(.Branch) return id
     // Control enters a loop through its first block only.
     if block.loop != 0 && unit.heads.at(block.loop - 1) == id return id
     const check = irReadInstruction(&unit, block.start)
@@ -101,9 +102,9 @@ fn irSkipTests(&unit irUnit) bool {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
-        if block.end == block.start continue
+        if block.end == block.start ||
+            unit.instructions.code(block.end - 1) != irOperationCode(.Jump) continue
         var last = irReadInstruction(&unit, block.end - 1)
-        if !match last.operation { Jump: true _: false } continue
         const behind = irBehindTest(&unit, block, last.taken)
         if behind == last.taken continue
         last.taken = behind

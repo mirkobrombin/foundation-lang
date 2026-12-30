@@ -1126,29 +1126,6 @@ fn irNoteStored(
     }
 }
 
-fn irCountReads(&unit irUnit) wordTable {
-    var reads = zeroWords(unit.registers + 1)
-    var operands = newWordTable()
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        var at = block.start
-        while at < block.end {
-            irOperandsAt(&unit, at, &operands)
-            at += 1
-            var k u64 = 0
-            while k < operands.len() {
-                const register = operands.at(k)
-                reads.set(register, reads.at(register) + 1)
-                k += 1
-            }
-        }
-    }
-    reads
-}
-
 /// Mark the registers that a shift or an or of whole bytes puts beside others.
 fn irFindPieces(&unit irUnit) wordTable {
     var pieces = zeroWords(unit.registers + 1)
@@ -1188,7 +1165,7 @@ fn irShareValues(&unit irUnit, pieces bool) bool {
         meetings = irMeetings { firsts = newWordTable() }
         behind = newWordTable()
         loops = newWordTable()
-        reads = irCountReads(&unit)
+        reads = irCountReaders(&unit)
         reach = irFindReach(&unit, true)
         lends = irFindLends(&unit)
     }

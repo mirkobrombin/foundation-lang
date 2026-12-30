@@ -1,5 +1,7 @@
 package foundation.compiler
 
+import std.bits
+
 /// Half-open over instruction positions. Instruction n reads at 2n and
 /// writes at 2n + 1, so a result may reuse the register of an operand.
 struct irSegment {
@@ -66,12 +68,7 @@ fn irHasBit(&values wordTable, base u64, register u64) bool {
 
 /// Position of the lowest set bit of a word that is not zero. Every mask holds
 /// the positions with one binary digit, which leaves nothing to predict.
-fn irLowest(word u64) u64 {
-    const bit = word & ~(word - 1)
-    irPlaceDigit(bit, 0xaaaaaaaaaaaaaaaa) + irPlaceDigit(bit, 0xcccccccccccccccc) * 2 +
-        irPlaceDigit(bit, 0xf0f0f0f0f0f0f0f0) * 4 + irPlaceDigit(bit, 0xff00ff00ff00ff00) * 8 +
-        irPlaceDigit(bit, 0xffff0000ffff0000) * 16 + irPlaceDigit(bit, 0xffffffff00000000) * 32
-}
+fn irLowest(word u64) u64 { bits.TrailingZeros(word) }
 
 fn irPlaceDigit(bit u64, mask u64) u64 { if (bit & mask) != 0 { 1 } else { 0 } }
 
@@ -81,10 +78,10 @@ fn irListLive(&live irLiveness, block u64, entry bool, &registers wordTable) voi
     const base = block * live.words
     var word u64 = 0
     while word < live.words {
-        var bits = if entry { live.entry.at(base + word) } else { live.exit.at(base + word) }
-        while bits != 0 {
-            discard registers.add(live.names.at(word * 64 + irLowest(bits)))
-            bits = bits & (bits - 1)
+        var left = if entry { live.entry.at(base + word) } else { live.exit.at(base + word) }
+        while left != 0 {
+            discard registers.add(live.names.at(word * 64 + irLowest(left)))
+            left = left & (left - 1)
         }
         word += 1
     }
@@ -107,7 +104,7 @@ fn irOperands(&unit irUnit, instruction irInstruction, &registers wordTable) voi
 /// The registers that the instruction at a place reads.
 fn irOperandsAt(&unit irUnit, at u64, &registers wordTable) void {
     registers.clear()
-    const row = unit.instructions.words.row(at * 8, 8)
+    const row = unit.instructions.words.record(at, 8)
     var left u64 = 0
     var right u64 = 0
     var index u64 = 0
@@ -169,20 +166,29 @@ fn irThread(&unit irUnit, id u64, keep bool) u64 {
 
 fn irThreadJumps(&unit irUnit, keep bool) void {
     var i u64 = 0
-    while i < unit.instructions.len() {
-        var instruction = irInstructionAt(&unit, i)
-        match instruction.operation {
-            Jump: { instruction.taken = irThread(&unit, instruction.taken, keep) }
-            Branch: {
-                instruction.taken = irThread(&unit, instruction.taken, keep)
-                instruction.other = irThread(&unit, instruction.other, keep)
+    // Where a function keeps no trace, nothing opens a part of it.
+    if !unit.traced && (unit.instructions.holds(.Enter) || unit.instructions.holds(.Leave)) {
+        const opening = irOperationBit(.Enter) | irOperationBit(.Leave)
+        while i < unit.instructions.len() {
+            if ((opening >> unit.instructions.code(i)) & 1) != 0 {
+                unit.instructions.set(i, irInstruction { operation = .Empty })
             }
-            Enter: { if !unit.traced { instruction.operation = .Empty } }
-            Leave: { if !unit.traced { instruction.operation = .Empty } }
-            _: {}
+            i += 1
         }
-        unit.instructions.set(i, instruction)
+        i = 0
+    }
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
         i += 1
+        if block.end == block.start continue
+        const last = block.end - 1
+        const jumps = match unit.instructions.operation(last) { Jump: true Branch: false _: { continue } }
+        const next = unit.instructions.taken(last)
+        const taken = irThread(&unit, next, keep)
+        const before = unit.instructions.other(last)
+        const other = if jumps { before } else { irThread(&unit, before, keep) }
+        unit.instructions.lead(last, taken, other)
     }
 }
 
@@ -247,7 +253,9 @@ fn irArrange(&unit irUnit, keep bool) void {
     irMarkReachable(&unit, &reached)
     var joined = irContinuations(&unit, &reached)
     var instructions = irInstructions {}
+    instructions.words.reserve(unit.instructions.words.len())
     var order = newWordTable()
+    order.reserve(unit.order.len())
     var pass u64 = 0
     while pass < 3 {
         var i u64 = 0
@@ -263,13 +271,7 @@ fn irArrange(&unit irUnit, keep bool) void {
                 const next = irJumpsTo(&unit, part) else { unit.blocks.len() }
                 const joins = next < unit.blocks.len() && joined.at(next) != 0
                 const end = if joins { part.end - 1 } else { part.end }
-                var at = part.start
-                while at < end {
-                    if !match unit.instructions.operation(at) { Empty: true _: false } {
-                        instructions.take(&unit.instructions, at)
-                    }
-                    at += 1
-                }
+                instructions.take(&unit.instructions, part.start, end)
                 if !joins break
                 part = irReadBlock(&unit, next)
             }
@@ -318,42 +320,59 @@ struct irExposure {
 
 /// Give a number to every register that a block reads before it writes it, and
 /// collect what the blocks read and write.
-fn irExpose(&unit irUnit, &live irLiveness) irExposure {
+fn irExpose(&unit irUnit, &live irLiveness, &left flagTable) irExposure {
     live.numbers = zeroWords(unit.registers + 1)
     var exposure = irExposure {}
-    // The last block, counted from one, that wrote or read each register.
-    var written = zeroWords(unit.registers + 1)
-    var read = zeroWords(unit.registers + 1)
+    // Twice the last block, counted from one, that read each register, and one more if it wrote it.
+    var met = zeroWords(unit.registers + 1)
+    var register u64 = 0
+    while register < left.len() {
+        // No block counts this far, so each one takes it for written already.
+        if left.at(register) { met.set(register, 18446744073709551615) }
+        register += 1
+    }
+    // Register zero stands for none.
+    met.set(0, 18446744073709551615)
+    const calls = irOperationCode(.Call)
+    const enters = irOperationCode(.Enter)
     var operands = newWordTable()
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
+        const reads = i * 2
+        const writes = reads + 1
         var at = block.start
         while at < block.end {
-            irOperandsAt(&unit, at, &operands)
-            var k u64 = 0
-            while k < operands.len() {
-                const register = operands.at(k)
-                k += 1
-                if written.at(register) == i || read.at(register) == i continue
-                read.set(register, i)
-                live.numbers.set(register, 1)
-                discard exposure.reads.add(register)
+            const named = unit.instructions.named(at)
+            irExposeRead(&live, &exposure, &met, named.left, reads)
+            irExposeRead(&live, &exposure, &met, named.right, reads)
+            irExposeRead(&live, &exposure, &met, named.index, reads)
+            if named.code == calls {
+                operands.clear()
+                const call = unit.instructions.call(at)
+                irArguments(&unit, call, &operands)
+                var k u64 = 0
+                while k < operands.len() {
+                    irExposeRead(&live, &exposure, &met, operands.at(k), reads)
+                    k += 1
+                }
             }
-            const target = unit.instructions.target(at)
-            if target != 0 && written.at(target) != i {
-                written.set(target, i)
+            const target = named.target
+            if met.at(target) < writes {
+                met.set(target, writes)
                 discard exposure.writes.add(target)
             }
-            if irCallsAt(&unit, at) { discard live.calls.add(at) }
+            if (named.code == calls || named.code == enters) && irCallsAt(&unit, at) {
+                discard live.calls.add(at)
+            }
             at += 1
         }
         discard exposure.ends.add(exposure.reads.len())
         discard exposure.ends.add(exposure.writes.len())
     }
-    var register u64 = 1
+    register = 1
     while register <= unit.registers {
         if live.numbers.at(register) != 0 {
             live.numbers.set(register, live.names.add(register) + 1)
@@ -363,9 +382,30 @@ fn irExpose(&unit irUnit, &live irLiveness) irExposure {
     exposure
 }
 
+/// Note a read in the block with an even number, unless the block wrote or read the register
+/// already.
+fn irExposeRead(
+    &live irLiveness,
+    &exposure irExposure,
+    &met wordTable,
+    register u64,
+    block u64
+) void {
+    if met.at(register) >= block return
+    met.set(register, block)
+    live.numbers.set(register, 1)
+    discard exposure.reads.add(register)
+}
+
 fn irComputeLiveness(&unit irUnit) irLiveness {
+    var left = flagTable { words = newWordTable() }
+    irLivenessWithout(&unit, &left)
+}
+
+/// Where registers live, apart from the marked ones.
+fn irLivenessWithout(&unit irUnit, &left flagTable) irLiveness {
     var live = irLiveness { words = 0 }
-    var exposure = irExpose(&unit, &live)
+    var exposure = irExpose(&unit, &live, &left)
     const words = live.names.len() / 64 + 1
     const count = unit.blocks.len() * words
     live.words = words
@@ -390,23 +430,13 @@ fn irComputeLiveness(&unit irUnit) irLiveness {
         }
         i += 1
     }
-    // First word of the entry set of each successor, two per ordered block.
-    var successors = newWordTable()
-    i = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        var side u64 = 0
-        while side < 2 {
-            const next = irSuccessor(&unit, block, side)
-            discard successors.add(match next {
-                Some(target): target * words
-                None: count
-            })
-            side += 1
-        }
-        i += 1
-    }
+    const none = unit.blocks.len()
+    var successors = irListSuccessors(&unit)
+    // When the entry of each block last changed, and when each ordered block was last read. One
+    // whose successors are as they were then stays as it is.
+    var moved = zeroWords(none + 1)
+    var visited = zeroWords(unit.order.len())
+    var time u64 = 1
     var changed = true
     while changed {
         changed = false
@@ -416,11 +446,15 @@ fn irComputeLiveness(&unit irUnit) irLiveness {
             const id = unit.order.at(i)
             const taken = successors.at(i * 2)
             const other = successors.at(i * 2 + 1)
+            const last = visited.at(i)
+            if last != 0 && moved.at(taken) <= last && moved.at(other) <= last continue
+            time += 1
+            visited.set(i, time)
             var word u64 = 0
             while word < words {
                 var out u64 = 0
-                if taken != count { out = live.entry.at(taken + word) }
-                if other != count { out = out | live.entry.at(other + word) }
+                if taken != none { out = live.entry.at(taken * words + word) }
+                if other != none { out = out | live.entry.at(other * words + word) }
                 const at = id * words + word
                 const kept = out & ~live.writes.at(at)
                 const before = live.entry.at(at)
@@ -428,6 +462,8 @@ fn irComputeLiveness(&unit irUnit) irLiveness {
                 live.exit.set(at, out)
                 if before != after {
                     live.entry.set(at, after)
+                    // A block that leads to itself has to be read again.
+                    moved.set(id, time + 1)
                     changed = true
                 }
                 word += 1
@@ -437,50 +473,70 @@ fn irComputeLiveness(&unit irUnit) irLiveness {
     live
 }
 
-/// Remove pure results without any reader, then their operands in turn. Return
-/// whether anything changed.
-fn irPrune(&unit irUnit) bool {
-    var readers = zeroWords(unit.registers + 1)
-    var operands = newWordTable()
+/// The two successors of each ordered block. A number behind the last block stands for none.
+fn irListSuccessors(&unit irUnit) wordTable {
+    const none = unit.blocks.len()
+    var successors = newWordTable()
     var i u64 = 0
-    while i < unit.instructions.len() {
-        irOperandsAt(&unit, i, &operands)
-        var k u64 = 0
-        while k < operands.len() {
-            const operand = operands.at(k)
-            readers.set(operand, readers.at(operand) + 1)
-            k += 1
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side)
+            discard successors.add(match next {
+                Some(target): target
+                None: none
+            })
+            side += 1
         }
         i += 1
     }
+    successors
+}
+
+/// Remove pure results without any reader, then their operands in turn. Return
+/// whether anything changed.
+fn irPrune(&unit irUnit, &readers wordTable) bool {
+    var operands = newWordTable()
     var changed = false
     // Definitions mostly precede their readers, so one backward pass suffices.
+    var i = unit.order.len()
     while i > 0 {
         i -= 1
-        const target = unit.instructions.target(i)
-        if target == 0 || readers.at(target) != 0 ||
-            !irPure(irReadInstruction(&unit, i)) continue
-        irOperandsAt(&unit, i, &operands)
-        var k u64 = 0
-        while k < operands.len() {
-            const operand = operands.at(k)
-            readers.set(operand, readers.at(operand) - 1)
-            k += 1
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        var at = block.end
+        while at > block.start {
+            at -= 1
+            const target = unit.instructions.target(at)
+            if target == 0 || readers.at(target) != 0 ||
+                !irPure(irReadInstruction(&unit, at)) continue
+            discard irTakeOut(&unit, at, &readers, &operands)
+            changed = true
         }
-        unit.instructions.set(i, irInstruction { operation = .Empty })
-        changed = true
     }
     changed
 }
 
+/// What a sweep did.
+struct irSwept {
+    // Whether a block needs less from the blocks before it now, because only then can they hold
+    // more results that no path reads.
+    again bool = false
+    // Whether a register lost its last reader.
+    idle bool = false
+}
+
 /// Remove results that no path reads. Return whether a block needs less from the
 /// blocks before it now, because only then can they hold more of them.
-fn irSweep(&unit irUnit) bool {
-    var live = irComputeLiveness(&unit)
+fn irSweep(&unit irUnit, &readers wordTable, &single flagTable) irSwept {
+    var swept = irSwept {}
+    var live = irLivenessWithout(&unit, &single)
     // The last block, counted from one, that reads each register further on.
+    const calls = irOperationCode(.Call)
     var needed = zeroWords(unit.registers + 1)
     var operands = newWordTable()
-    var again = false
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -496,31 +552,39 @@ fn irSweep(&unit irUnit) bool {
         var at = block.end
         while at > block.start {
             at -= 1
-            const target = unit.instructions.target(at)
-            if target != 0 {
+            const named = unit.instructions.named(at)
+            const target = named.target
+            if target != 0 && !single.at(target) {
                 if needed.at(target) != i && irPure(irReadInstruction(&unit, at)) {
-                    unit.instructions.set(at, irInstruction { operation = .Empty })
+                    const last = irTakeOut(&unit, at, &readers, &operands)
+                    swept.idle = swept.idle || last
                     removed = true
                     continue
                 }
                 needed.set(target, 0)
             }
-            irOperandsAt(&unit, at, &operands)
+            needed.set(named.left, i)
+            needed.set(named.right, i)
+            needed.set(named.index, i)
+            if named.code != calls continue
+            operands.clear()
+            const call = unit.instructions.call(at)
+            irArguments(&unit, call, &operands)
             k = 0
             while k < operands.len() {
                 needed.set(operands.at(k), i)
                 k += 1
             }
         }
-        if !removed || again continue
+        if !removed || swept.again continue
         irListLive(&live, id, true, &operands)
         k = 0
         while k < operands.len() {
-            again = again || needed.at(operands.at(k)) != i
+            swept.again = swept.again || needed.at(operands.at(k)) != i
             k += 1
         }
     }
-    again
+    swept
 }
 
 fn irSegmentAt(&table wordTable, id u64) irSegment {
@@ -568,6 +632,7 @@ fn irBuildSegments(&unit irUnit, &allocation irAllocation) void {
     var live = irComputeLiveness(&unit)
     irKeepSuspended(&unit, &live, &allocation)
     allocation.around = irPlanAround(&unit, &live)
+    const calls = irOperationCode(.Call)
     var ends = zeroWords(unit.registers + 1)
     var crossing = newWordTable()
     var operands = newWordTable()
@@ -585,18 +650,24 @@ fn irBuildSegments(&unit irUnit, &allocation irAllocation) void {
         var at = block.end
         while at > block.start {
             at -= 1
-            const target = unit.instructions.target(at)
+            const named = unit.instructions.named(at)
+            const target = named.target
             if target != 0 {
                 const end = ends.at(target)
                 const last = if end == 0 { at * 2 + 2 } else { end }
                 irAddSegment(&allocation, target, at * 2 + 1, last)
                 ends.set(target, 0)
             }
-            irOperandsAt(&unit, at, &operands)
+            irEndAt(&ends, named.left, at)
+            irEndAt(&ends, named.right, at)
+            irEndAt(&ends, named.index, at)
+            if named.code != calls continue
+            operands.clear()
+            const call = unit.instructions.call(at)
+            irArguments(&unit, call, &operands)
             var k u64 = 0
             while k < operands.len() {
-                const operand = operands.at(k)
-                if ends.at(operand) == 0 { ends.set(operand, at * 2 + 1) }
+                irEndAt(&ends, operands.at(k), at)
                 k += 1
             }
         }
@@ -612,6 +683,11 @@ fn irBuildSegments(&unit irUnit, &allocation irAllocation) void {
             entry += 1
         }
     }
+}
+
+/// Note the last read of a register, which comes first on the way back.
+fn irEndAt(&ends wordTable, register u64, at u64) void {
+    if ends.at(register) == 0 { ends.set(register, at * 2 + 1) }
 }
 
 fn irClobbersData(instruction irInstruction) bool {
@@ -770,10 +846,14 @@ fn irCandidate(arm bool, windows bool, rank u64) u64 {
 }
 
 fn irPreserved(arm bool, windows bool, physical u64) bool {
-    if arm return physical >= 19 && physical < 29 || physical >= 41 && physical < 49
-    // Windows adds RSI, RDI and the lower half of XMM6 and all behind it.
-    if windows && (physical == 6 || physical == 7 || physical >= 23 && physical < 33) return true
-    physical == 3 || physical >= 12 && physical < 16
+    physical < 64 && ((irPreservedSet(arm, windows) >> physical) & 1) != 0
+}
+
+/// One bit for each of these registers: RBX and R12 to R15, or X19 to X28 and V8 to V15. Windows
+/// adds RSI, RDI and the lower half of XMM6 and all behind it.
+fn irPreservedSet(arm bool, windows bool) u64 {
+    if arm return 0x1fe001ff80000
+    if windows { 0x1ff80f0c8 } else { 0xf008 }
 }
 
 /// Whether a value stays in a register that a call preserves. On Windows only the lower half of a

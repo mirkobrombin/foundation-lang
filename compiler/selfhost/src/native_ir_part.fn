@@ -43,6 +43,10 @@ fn irListReads(&unit irUnit) irReadForms {
     var forms = irReadForms { words = zeroWords(unit.storage / 8 + 1) }
     var i u64 = 0
     while i < unit.instructions.len() {
+        if !unit.instructions.placed(i) {
+            i += 1
+            continue
+        }
         const item = irReadInstruction(&unit, i)
         i += 1
         if !item.frame continue
@@ -123,7 +127,7 @@ fn irTakeApart(
 /// Take transfers into the frame apart where the words are read one by one, so that each can
 /// have a register.
 fn irOpenTransfers(&unit irUnit) void {
-    if unit.claims.len() == 0 return
+    if unit.claims.len() == 0 || !unit.instructions.holds(.Transfer) return
     var reach = irFindReach(&unit, false)
     if reach.whole return
     var forms = irListReads(&unit)
@@ -159,7 +163,7 @@ fn irOpenTransfers(&unit irUnit) void {
 /// Read what a transfer copied from where it came as long as nothing writes. The first reads of
 /// a copy would wait until all of it is written.
 fn irReadOrigins(&unit irUnit) void {
-    if unit.claims.len() == 0 return
+    if unit.claims.len() == 0 || !unit.instructions.holds(.Transfer) return
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)

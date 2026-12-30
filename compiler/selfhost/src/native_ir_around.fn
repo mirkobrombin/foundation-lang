@@ -156,6 +156,9 @@ fn irWalkWritten(&unit irUnit, &around irAround, &work irAroundWork) void {
     const words = around.words
     // The first call after the last use, times two, plus one for a kept copy.
     var used = zeroWords(unit.registers + 1)
+    // Register zero stands for none.
+    used.set(0, irEvery())
+    const calls = irOperationCode(.Call)
     var operands = newWordTable()
     var row = zeroWords(words)
     var place u64 = 0
@@ -167,18 +170,19 @@ fn irWalkWritten(&unit irUnit, &around irAround, &work irAroundWork) void {
         var call = current.first
         var at = block.start
         while at < block.end {
-            const instruction = irReadInstruction(&unit, at)
-            irOperands(&unit, instruction, &operands)
-            var k u64 = 0
-            while k < operands.len() {
-                const register = operands.at(k)
-                k += 1
-                if around.numbers.at(register) != 0 continue
-                const last = used.at(register)
-                if last / 2 >= call continue
-                const kept = irCrossLocal(&unit, &around, register,
-                    last / 2, call, last % 2 == 1, block.weight)
-                used.set(register, call * 2 + (if kept { 1 } else { 0 }))
+            const named = unit.instructions.named(at)
+            irCrossUse(&unit, &around, &used, named.left, call, block.weight)
+            irCrossUse(&unit, &around, &used, named.right, call, block.weight)
+            irCrossUse(&unit, &around, &used, named.index, call, block.weight)
+            if named.code == calls {
+                operands.clear()
+                const id = unit.instructions.call(at)
+                irArguments(&unit, id, &operands)
+                var k u64 = 0
+                while k < operands.len() {
+                    irCrossUse(&unit, &around, &used, operands.at(k), call, block.weight)
+                    k += 1
+                }
             }
             if call < current.end && around.calls.at(call) == at {
                 var word u64 = 0
@@ -187,15 +191,15 @@ fn irWalkWritten(&unit irUnit, &around irAround, &work irAroundWork) void {
                     word += 1
                 }
                 call += 1
-                if irAlwaysCalls(instruction) {
+                if irAlwaysCalls(irReadInstruction(&unit, at)) {
                     current.stores = true
                     row.clear()
                     discard row.extend(words)
                 }
             }
-            if instruction.target != 0 {
-                const number = around.numbers.at(instruction.target)
-                if number == 0 { used.set(instruction.target, call * 2) } else {
+            if named.target != 0 {
+                const number = around.numbers.at(named.target)
+                if number == 0 { used.set(named.target, call * 2) } else {
                     irSetBit(&row, 0, number - 1)
                 }
             }
@@ -209,6 +213,22 @@ fn irWalkWritten(&unit irUnit, &around irAround, &work irAroundWork) void {
         setArenaValue(&work.blocks, place, current)
         place += 1
     }
+}
+
+/// Settle a use of a value of a single block: the calls since the one before it are crossed.
+fn irCrossUse(
+    &unit irUnit,
+    &around irAround,
+    &used wordTable,
+    register u64,
+    call u64,
+    weight u64
+) void {
+    if around.numbers.at(register) != 0 return
+    const last = used.at(register)
+    if last / 2 >= call return
+    const kept = irCrossLocal(&unit, &around, register, last / 2, call, last % 2 == 1, weight)
+    used.set(register, call * 2 + (if kept { 1 } else { 0 }))
 }
 
 /// Find the copies in the frame that hold on every path to a block.
@@ -226,14 +246,18 @@ fn irFollowStored(&unit irUnit, &live irLiveness, &work irAroundWork) void {
         irForgetStored(&work, unit.resumes.at(i), words)
         i += 1
     }
+    // Only a block that knows less than when it was last read tells the next ones anything new.
+    var told = flagTable { words = zeroWords(unit.blocks.len()) }
     var changed = true
     while changed {
         changed = false
         i = 0
         while i < unit.order.len() {
             const id = unit.order.at(i)
-            const block = irReadBlock(&unit, id)
             i += 1
+            if told.at(id) continue
+            told.set(id, true)
+            const block = irReadBlock(&unit, id)
             const place = work.places.at(id)
             const stores = place != 0 && irCallBlockAt(&work, place - 1).stores
             var side u64 = 0
@@ -252,6 +276,7 @@ fn irFollowStored(&unit irUnit, &live irLiveness, &work irAroundWork) void {
                     const after = before & start & ~lost
                     if before != after {
                         work.stored.set(target * words + word, after)
+                        told.set(target, false)
                         changed = true
                     }
                     word += 1
@@ -305,20 +330,21 @@ fn irWalkCrossing(
         alive.set(word, live.exit.at(current.block * words + word))
         word += 1
     }
+    const calls = irOperationCode(.Call)
     var operands = newWordTable()
     var call = current.end
     var at = block.end
     while at > block.start {
         at -= 1
-        const instruction = irReadInstruction(&unit, at)
-        const target = around.numbers.at(instruction.target)
+        const named = unit.instructions.named(at)
+        const target = around.numbers.at(named.target)
         if target != 0 {
             irClearBit(&alive, 0, target - 1)
             irClearBit(&wanted, 0, target - 1)
         }
         if call > current.first && around.calls.at(call - 1) == at {
             call -= 1
-            const always = irAlwaysCalls(instruction)
+            const always = irAlwaysCalls(irReadInstruction(&unit, at))
             const last = call + 1 == current.end
             var after = call
             var known = false
@@ -346,14 +372,17 @@ fn irWalkCrossing(
                 word += 1
             }
         }
-        irOperands(&unit, instruction, &operands)
+        irWantNumber(&around, &alive, &wanted, named.left)
+        irWantNumber(&around, &alive, &wanted, named.right)
+        irWantNumber(&around, &alive, &wanted, named.index)
+        if named.code != calls continue
+        operands.clear()
+        const id = unit.instructions.call(at)
+        irArguments(&unit, id, &operands)
         var k u64 = 0
         while k < operands.len() {
-            const number = around.numbers.at(operands.at(k))
+            irWantNumber(&around, &alive, &wanted, operands.at(k))
             k += 1
-            if number == 0 continue
-            irSetBit(&alive, 0, number - 1)
-            irSetBit(&wanted, 0, number - 1)
         }
     }
     word = 0
@@ -361,6 +390,19 @@ fn irWalkCrossing(
         around.held.set(current.block * words + word, wanted.at(word))
         word += 1
     }
+}
+
+/// Note that a value is alive and wanted before the instruction that reads it.
+fn irWantNumber(
+    &around irAround,
+    &alive wordTable,
+    &wanted wordTable,
+    register u64
+) void {
+    const number = around.numbers.at(register)
+    if number == 0 return
+    irSetBit(&alive, 0, number - 1)
+    irSetBit(&wanted, 0, number - 1)
 }
 
 /// What the blocks after one read from registers before any call.
@@ -385,6 +427,11 @@ fn irFollowWanted(
     &work irAroundWork
 ) void {
     const words = around.words
+    // As for liveness, a block whose successors are as they were stays as it is.
+    var successors = irListSuccessors(&unit)
+    var moved = zeroWords(unit.blocks.len() + 1)
+    var visited = zeroWords(unit.order.len())
+    var time u64 = 1
     var changed = true
     while changed {
         changed = false
@@ -393,6 +440,11 @@ fn irFollowWanted(
             i -= 1
             const id = unit.order.at(i)
             if work.places.at(id) != 0 continue
+            const last = visited.at(i)
+            if last != 0 && moved.at(successors.at(i * 2)) <= last &&
+                moved.at(successors.at(i * 2 + 1)) <= last continue
+            time += 1
+            visited.set(i, time)
             const block = irReadBlock(&unit, id)
             var word u64 = 0
             while word < words {
@@ -401,6 +453,7 @@ fn irFollowWanted(
                 const wanted = passed | live.reads.at(at)
                 if around.held.at(at) != wanted {
                     around.held.set(at, wanted)
+                    moved.set(id, time + 1)
                     changed = true
                 }
                 word += 1

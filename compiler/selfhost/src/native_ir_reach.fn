@@ -265,6 +265,10 @@ fn irDropStores(&unit irUnit, kept bool) bool {
     var read = zeroWords(unit.storage / 8)
     var i u64 = 0
     while i < unit.instructions.len() {
+        if !unit.instructions.placed(i) {
+            i += 1
+            continue
+        }
         const item = irReadInstruction(&unit, i)
         i += 1
         if !item.frame continue
@@ -280,9 +284,10 @@ fn irDropStores(&unit irUnit, kept bool) bool {
     var dropped = false
     i = 0
     while i < unit.instructions.len() {
-        const item = irReadInstruction(&unit, i)
         const at = i
         i += 1
+        if !unit.instructions.placed(at) continue
+        const item = irReadInstruction(&unit, at)
         if item.condition != 0 || item.index != 0 continue
         const writes = match item.operation {
             Store: item.frame

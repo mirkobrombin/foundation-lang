@@ -5,6 +5,8 @@ struct irNumbers {
     // One for a register with a number.
     known wordTable
     values wordTable
+    // Whether there is any.
+    found bool = false
 }
 
 fn irCountWords(&values irValues, &definitions wordTable) void {
@@ -29,22 +31,32 @@ fn irFindNumbers(&unit irUnit) irNumbers {
     definitions.set(unit.environment, 2)
     var i u64 = 0
     while i < unit.instructions.len() {
-        const item = irReadInstruction(&unit, i)
+        const at = i
+        const target = unit.instructions.target(i)
         i += 1
-        const target = item.target
         if target == 0 continue
         const count = definitions.at(target) + 1
         definitions.set(target, count)
-        const number = match item.operation { Copy: item.left == 0 && !item.real _: false }
-        numbers.known.set(target, if number && count == 1 { 1 } else { 0 })
+        if count != 1 {
+            numbers.known.set(target, 0)
+            continue
+        }
+        if !match unit.instructions.operation(at) { Copy: true _: false } continue
+        const item = irReadInstruction(&unit, at)
+        if item.left != 0 || item.real continue
+        numbers.known.set(target, 1)
         numbers.values.set(target, item.literal)
+        numbers.found = true
     }
+    if !numbers.found return numbers
     // A copy of such a register, made once, holds the same number.
     i = 0
     while i < unit.instructions.len() {
-        const item = irReadInstruction(&unit, i)
+        const at = i
         i += 1
-        const copies = match item.operation { Copy: item.left != 0 && !item.real _: false }
+        if !match unit.instructions.operation(at) { Copy: true _: false } continue
+        const item = irReadInstruction(&unit, at)
+        const copies = item.left != 0 && !item.real
         if !copies || !item.wide || definitions.at(item.target) != 1 ||
             numbers.known.at(item.left) == 0 continue
         const value = numbers.values.at(item.left)
@@ -57,25 +69,23 @@ fn irFindNumbers(&unit irUnit) irNumbers {
 /// How many instructions read each register.
 fn irCountReaders(&unit irUnit) wordTable {
     var readers = zeroWords(unit.registers + 1)
-    var operands = newWordTable()
+    const calls = irOperationCode(.Call)
     var i u64 = 0
-    // Blocks that moved leave instructions behind that nothing runs.
     while i < unit.order.len() {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
         var at = block.start
         while at < block.end {
-            irOperandsAt(&unit, at, &operands)
+            const named = unit.instructions.named(at)
+            readers.raise(named.left)
+            readers.raise(named.right)
+            readers.raise(named.index)
+            if named.code == calls { irCountArguments(&unit, at, &readers) }
             at += 1
-            var k u64 = 0
-            while k < operands.len() {
-                const operand = operands.at(k)
-                readers.set(operand, readers.at(operand) + 1)
-                k += 1
-            }
         }
     }
+    readers.set(0, 0)
     readers
 }
 
@@ -114,11 +124,17 @@ fn irSettledJump(&numbers irNumbers, test irInstruction) Option<irInstruction> {
 
 fn irPlaceNumbers(&unit irUnit) bool {
     var numbers = irFindNumbers(&unit)
+    if !numbers.found return false
+    const tests = irOperationCode(.Branch)
     var changed = false
     var i u64 = 0
     while i < unit.instructions.len() {
-        var item = irReadInstruction(&unit, i)
+        const named = unit.instructions.named(i)
         i += 1
+        if numbers.known.at(named.right) == 0 &&
+            (named.code != tests || numbers.known.at(named.left) == 0) &&
+            (named.right == 0 || numbers.known.at(named.left) == 0) continue
+        var item = irReadInstruction(&unit, i - 1)
         const settled = irSettledJump(&numbers, item)
         match settled {
             Some(jump): {
@@ -144,6 +160,25 @@ fn irPlaceNumbers(&unit irUnit) bool {
         changed = true
     }
     changed
+}
+
+/// Whether a jump leads to a block that ends in the test of a word.
+fn irLeadsToTests(&unit irUnit) bool {
+    const jumps = irOperationCode(.Jump)
+    const tests = irOperationCode(.Branch)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.start == block.end || unit.instructions.code(block.end - 1) != jumps continue
+        const taken = unit.instructions.taken(block.end - 1)
+        const next = irReadBlock(&unit, taken)
+        if next.kept || next.start == next.end || unit.instructions.code(next.end - 1) != tests ||
+            unit.instructions.right(next.end - 1) != 0 continue
+        return true
+    }
+    false
 }
 
 /// Where a test of a word against a number leads when the word is known.
@@ -181,8 +216,8 @@ fn irFuseTest(
     while at > start && left != 0 {
         at -= 1
         left -= 1
+        if unit.instructions.target(at) != register continue
         const item = irReadInstruction(&unit, at)
-        if item.target != register continue
         if item.real && !irOrders(item) return .None
         match item.operation {
             Copy: {
@@ -199,7 +234,7 @@ fn irFuseTest(
             Set: {
                 var after = at
                 while after < end {
-                    const target = irReadInstruction(&unit, after).target
+                    const target = unit.instructions.target(after)
                     if target != 0 && (target == item.left || target == item.right) return .None
                     after += 1
                 }
@@ -260,8 +295,11 @@ fn irLoneTest(
 /// tests whose outcome the block before settles. Return whether anything changed.
 fn irFuseTests(&unit irUnit) bool {
     var changed = irPlaceNumbers(&unit)
-    var readers = irCountReaders(&unit)
-    var named = irNamedBlocks(&unit)
+    const lone = irLeadsToTests(&unit)
+    var readers = if lone { irCountReaders(&unit) } else { newWordTable() }
+    var named = if lone { irNamedBlocks(&unit) } else { newWordTable() }
+    const jump = irOperationCode(.Jump)
+    const branch = irOperationCode(.Branch)
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -269,8 +307,10 @@ fn irFuseTests(&unit irUnit) bool {
         i += 1
         if block.start == block.end continue
         const end = block.end - 1
+        const code = unit.instructions.code(end)
+        const jumps = code == jump
+        if if jumps { !lone } else { code != branch } continue
         const last = irReadInstruction(&unit, end)
-        const jumps = match last.operation { Jump: true _: false }
         const found = if jumps { irLoneTest(&unit, last.taken, &readers, &named) } else { irOwnTest(last) }
         const test = found else { continue }
         const fused = irFuseTest(&unit, block.start, end, test) else { continue }
