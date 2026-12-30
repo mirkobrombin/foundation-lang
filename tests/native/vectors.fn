@@ -1,7 +1,5 @@
+import std.math
 import std.simd
-
-extern c fn squareRoot(value f64) f64 as sqrt
-extern c fn truncated(value f64) f64 as trunc
 
 struct Cell {
     before i32
@@ -132,8 +130,8 @@ fn arithmetic(x [4]f64, y [4]f64) bool {
         difference[i] = x[i] - y[i]
         product[i] = x[i] * y[i]
         quotient[i] = x[i] / y[i]
-        root[i] = squareRoot(x[i])
-        whole[i] = truncated(x[i])
+        root[i] = math.Sqrt(x[i])
+        whole[i] = math.Trunc(x[i])
         low[i] = smaller(x[i], y[i])
         high[i] = larger(x[i], y[i])
         i += 1
@@ -209,7 +207,7 @@ fn conversions(&state i64) bool {
     while i < 4 {
         const raw = f64.From(next(&state)) else { return false }
         x[i] = (raw - 1073741824.0) * 1.999
-        const whole = i64.From(truncated(x[i])) else { return false }
+        const whole = i64.From(math.Trunc(x[i])) else { return false }
         expected[i] = whole
         i += 1
     }

@@ -1,6 +1,5 @@
 import std.format
-
-extern c fn squareRoot(value f64) f64 as sqrt
+import std.math
 
 extern c fn signed(value f64, sign f64) f64 as copysign
 
@@ -20,7 +19,7 @@ fn pull(&points [3]Point, a usize, b usize) f64 {
     const y = points[a].y - points[b].y
     const z = points[a].z - points[b].z
     const squared = x * x + y * y + z * z + 0.5
-    const factor = 0.01 / (squared * squareRoot(squared))
+    const factor = 0.01 / (squared * math.Sqrt(squared))
     const left = points[b].mass * factor
     const right = points[a].mass * factor
     points[a].dx -= x * left
@@ -44,8 +43,8 @@ fn chain(&points [3]Point, a usize, b usize) f64 {
 
 // The upper field comes first, a read stands between the writes, and a result is used twice.
 fn turn(&points [3]Point, a usize, b usize) f64 {
-    const high = squareRoot(points[a].y * points[a].y + 4.0)
-    const low = squareRoot(points[a].x * points[a].x + 9.0)
+    const high = math.Sqrt(points[a].y * points[a].y + 4.0)
+    const low = math.Sqrt(points[a].x * points[a].x + 9.0)
     points[a].y = high
     const between = points[b].x
     points[a].x = low

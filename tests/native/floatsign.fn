@@ -1,8 +1,6 @@
+import std.math
+
 extern c fn absolute(value i32) i32 as abs
-
-extern c fn truncNative(value f64) f64 as trunc
-
-extern c fn floorNative(value f64) f64 as floor
 
 /// Zero has a sign that only a division shows.
 fn below(value f64) bool { value < 0.0 || 1.0 / value < 0.0 }
@@ -32,18 +30,18 @@ fn shorts(one f32, zero f32) i32 {
 /// Rounding keeps the sign, also where nothing but the sign is left.
 fn rounded(one f64, zero f64) i32 {
     const some = one * 0.3
-    if truncNative(some) != 0.0 || below(truncNative(some)) return 9
-    if truncNative(-some) != 0.0 || !below(truncNative(-some)) return 10
-    if floorNative(some) != 0.0 || below(floorNative(some)) return 11
-    if floorNative(-some) != -1.0 || floorNative(-one) != -1.0 return 12
-    if !below(floorNative(-zero)) || below(floorNative(zero)) ||
-        !below(truncNative(-zero)) return 13
+    if math.Trunc(some) != 0.0 || below(math.Trunc(some)) return 9
+    if math.Trunc(-some) != 0.0 || !below(math.Trunc(-some)) return 10
+    if math.Floor(some) != 0.0 || below(math.Floor(some)) return 11
+    if math.Floor(-some) != -1.0 || math.Floor(-one) != -1.0 return 12
+    if !below(math.Floor(-zero)) || below(math.Floor(zero)) ||
+        !below(math.Trunc(-zero)) return 13
     const large = one * 9007199254740993.0 * 1024.0
-    if truncNative(-large) != -large || floorNative(large) != large return 14
-    if floorNative(-one / zero) != -one / zero || truncNative(one / zero) != one / zero return 15
+    if math.Trunc(-large) != -large || math.Floor(large) != large return 14
+    if math.Floor(-one / zero) != -one / zero || math.Trunc(one / zero) != one / zero return 15
     const nothing = zero / zero
-    if floorNative(nothing) == floorNative(nothing) return 16
-    if truncNative(-one * 2.75) != -2.0 || floorNative(-one * 2.75) != -3.0 return 17
+    if math.Floor(nothing) == math.Floor(nothing) return 16
+    if math.Trunc(-one * 2.75) != -2.0 || math.Floor(-one * 2.75) != -3.0 return 17
     0
 }
 
@@ -69,15 +67,15 @@ fn crowded(seed f64) f64 {
     while round < 5 {
         a = -b
         b = -c + 0.5
-        c = truncNative(-d)
+        c = math.Trunc(-d)
         d = -e
-        e = floorNative(-f * 0.5)
+        e = math.Floor(-f * 0.5)
         f = -g
         g = -h + 0.25
-        h = floorNative(-i)
+        h = math.Floor(-i)
         i = -j
         j = -k
-        k = truncNative(l * 0.75)
+        k = math.Trunc(l * 0.75)
         l = -m
         m = -n
         n = -o

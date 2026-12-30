@@ -1,25 +1,23 @@
-extern c fn truncNative(value f64) f64 as trunc
-
-extern c fn floorNative(value f64) f64 as floor
+import std.math
 
 fn cut(value f64, missing i32) i32 {
-    const whole = i32.From(truncNative(value)) else { return missing }
+    const whole = i32.From(math.Trunc(value)) else { return missing }
     whole
 }
 
 fn under(value f64, missing i32) i32 {
-    const whole = i32.From(floorNative(value)) else { return missing }
+    const whole = i32.From(math.Floor(value)) else { return missing }
     whole
 }
 
 /// The result has to be the whole number and not only its low half.
 fn doubled(value f64) i64 {
-    const whole = i32.From(truncNative(value)) else { return 1 }
+    const whole = i32.From(math.Trunc(value)) else { return 1 }
     i64.From(whole) * 2
 }
 
 fn single(value f32, missing i32) i32 {
-    const whole = i32.From(truncNative(f64.From(value))) else { return missing }
+    const whole = i32.From(math.Trunc(f64.From(value))) else { return missing }
     whole
 }
 
@@ -53,38 +51,36 @@ fn small(half f64, narrow f32) i32 {
     0
 }
 
-extern c fn ceilNative(value f64) f64 as ceil
-
 fn long(value f64, missing i64) i64 {
-    const whole = i64.From(truncNative(value)) else { return missing }
+    const whole = i64.From(math.Trunc(value)) else { return missing }
     whole
 }
 
 fn longUnder(value f64, missing i64) i64 {
-    const whole = i64.From(floorNative(value)) else { return missing }
+    const whole = i64.From(math.Floor(value)) else { return missing }
     whole
 }
 
 fn longOver(value f64, missing i64) i64 {
-    const whole = i64.From(ceilNative(value)) else { return missing }
+    const whole = i64.From(math.Ceil(value)) else { return missing }
     whole
 }
 
 /// The rounded float is still read after its conversion.
 fn both(value f64) f64 {
-    const cut = truncNative(value)
+    const cut = math.Trunc(value)
     const whole = i64.From(cut) else { return cut }
     const again = f64.From(whole) else { return cut }
     again + cut
 }
 
 fn byte(value f64, missing u8) u8 {
-    const whole = u8.From(truncNative(value)) else { return missing }
+    const whole = u8.From(math.Trunc(value)) else { return missing }
     whole
 }
 
 fn natural(value f64, missing u32) u32 {
-    const whole = u32.From(truncNative(value)) else { return missing }
+    const whole = u32.From(math.Trunc(value)) else { return missing }
     whole
 }
 
