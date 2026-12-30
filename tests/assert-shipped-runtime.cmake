@@ -1,3 +1,4 @@
+cmake_policy(SET CMP0054 NEW)
 # A build with the C compiler of the system links the runtime that the SDK ships. The runtime sources
 # of this SDK do not compile, so a build that reaches for them fails.
 foreach(name IN ITEMS COMPILER ROOT ARCHIVES WORK BACKENDS)
@@ -40,6 +41,7 @@ file(WRITE "${WORK}/library/src/lib.fn"
 
 set(clean "${CMAKE_COMMAND}" -E env --unset=FOUNDATION_C_RUNTIME_ARCHIVE
     --unset=FOUNDATION_TEST_RUNTIME_BITCODE --unset=FOUNDATION_TEST_RUNTIME_ARCHIVE
+    --unset=FOUNDATION_TEST_SANITIZER
     "FOUNDATION_SDK_ROOT=${WORK}/sdk")
 
 function(build label expected)

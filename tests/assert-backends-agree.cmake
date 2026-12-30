@@ -2,6 +2,8 @@ if(NOT COMPILER OR NOT SOURCES OR NOT WORK OR NOT BACKENDS)
     message(FATAL_ERROR "backend agreement test requires COMPILER, SOURCES, WORK and BACKENDS")
 endif()
 
+# Some of these programs read raw memory and keep it until they end, which a sanitizer reports.
+unset(ENV{FOUNDATION_TEST_SANITIZER})
 string(REPLACE "," ";" backends "${BACKENDS}")
 string(REPLACE "," ";" modes "${MODES}")
 # A list cannot hold a single empty text, so the run without arguments has a name.
