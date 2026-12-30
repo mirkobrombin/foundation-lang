@@ -122,6 +122,12 @@ fn irCopyReal(&w irWriter, &machine nativeMachine, item irInstruction, home u64)
         irKeepWide(&w, &machine, item.target, source)
         return true
     }
+    if item.left != 0 && irIsLarge(&w, item.target) && irIsLarge(&w, item.left) {
+        const target = irTargetReal(&w, item.target)
+        const source = irSourceReal(&w, &machine, item.left, target)
+        irKeepReal(&w, &machine, item.target, source)
+        return true
+    }
     if home > 16 && item.left == 0 {
         const target = irVectorOf(home)
         if item.literal == 0 {
