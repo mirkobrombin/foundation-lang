@@ -1,0 +1,75 @@
+import std.format
+
+// Numbers that take one of two values, where one of the ways could stop the program.
+fn steps(from u64) u64 {
+    var n = from
+    var count u64 = 0
+    while n != 1 && count < 1000 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        count += 1
+    }
+    count
+}
+
+fn halves(from i32, turns i32) i32 {
+    var n = from
+    var turn i32 = 0
+    while turn < turns {
+        n = if (n & 1) == 0 { n / 2 + turn } else { n * 3 - 7 }
+        n = if n > 1000 { n - 1000 } else { n }
+        turn += 1
+    }
+    n
+}
+
+fn small(from u8, turns u64) u8 {
+    var n = from
+    var turn u64 = 0
+    while turn < turns {
+        n = if n < 100 { n * 2 + 1 } else { n - 99 }
+        turn += 1
+    }
+    n
+}
+
+fn last(n u64) u64 {
+    var m = n
+    var turn u64 = 0
+    while turn < 2 {
+        m = if m > 9223372036854775807 { m - 9223372036854775808 } else { m + 9223372036854775807 }
+        turn += 1
+    }
+    m
+}
+
+fn nested(x i64, y i64) i64 {
+    var out i64 = 0
+    for i in 0..20 {
+        out = if x > y {
+            const more = out + x
+            more % 101
+        } else { if i % 3 == 0 { out - y } else { out + 1 } }
+    }
+    out
+}
+
+fn main() i32 {
+    var most u64 = 0
+    var n u64 = 1
+    while n < 2000 {
+        const found = steps(n)
+        most = if found > most { found } else { most }
+        n += 1
+    }
+    print(most)
+    print(steps(4611686018427387905))
+    print(steps(4611686018427387909))
+    print(halves(27, 60))
+    print(halves(-5, 9))
+    print(small(3, 77))
+    print(last(5))
+    print(last(9223372036854775808))
+    print(nested(7, 3))
+    print(nested(3, 7))
+    0
+}
