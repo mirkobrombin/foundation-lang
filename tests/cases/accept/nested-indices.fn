@@ -1,0 +1,98 @@
+import std.array
+import std.math
+
+const side usize = 3
+
+struct Shape {
+    rows usize
+    columns usize
+}
+
+fn numbers(n usize, step f64) array.Array<f64> {
+    var out = array.New<f64>()
+    out.Reserve(n * n)
+    for i in 0..n {
+        for j in 0..n { out.Push(1.0 + step * math.FromU64(u64.From(i * n + j))) }
+    }
+    out
+}
+
+fn repeated(n usize, value u64) array.Array<u64> {
+    var out = array.New<u64>()
+    out.Reserve(n * n)
+    for _ in 0..n {
+        for _ in 0..n { out.Push(value) }
+    }
+    out
+}
+
+fn multiply(a [f64], b [f64], n usize) array.Array<f64> {
+    var out = array.Filled<f64>(n * n, 0.0)
+    for i in 0..n {
+        for j in 0..n {
+            var sum = 0.0
+            for k in 0..n {
+                sum += a[i * n + k] * b[k * n + j]
+            }
+            out[i * n + j] = sum
+        }
+    }
+    out
+}
+
+fn transpose(values [u64], shape Shape) array.Array<u64> {
+    var out = array.Filled<u64>(shape.rows * shape.columns, 0)
+    for row in 0..shape.rows {
+        for column in 0..shape.columns {
+            out[column * shape.rows + row] = values[row * shape.columns + column]
+        }
+    }
+    out
+}
+
+fn neighbours(values [i64], width usize, height usize) i64 {
+    var total i64 = 0
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            for down in 0..side {
+                for right in 0..side {
+                    total += values[(y + down - 1) * width + x + right - 1]
+                }
+            }
+        }
+    }
+    total
+}
+
+fn main(args [String]) i32 {
+    const n usize = 17
+    const product = multiply(numbers(n, 1.0), numbers(n, 2.0), n)
+    var total = 0.0
+    for value in product { total += value }
+    if total != 209888273.0 || product[0] != 55641.0 || product[n * n - 1] != 1470857.0 { return 1 }
+
+    var counted u64 = 0
+    for value in repeated(n, 3) { counted += value }
+    if counted != 867 { return 4 }
+
+    var words = array.New<u64>()
+    var word u64 = 0
+    while word < 35 {
+        words.Push(word)
+        word += 1
+    }
+    var mixed u64 = 0
+    for turned in transpose(words, Shape { rows = 5 columns = 7 }) { mixed = mixed * 3 % 1000003 + turned }
+    if mixed != 988314 { return 2 }
+
+    var cells = array.New<i64>()
+    var cell i64 = -200
+    for _ in 0..99 {
+        cells.Push(cell)
+        cell += 5
+    }
+    if neighbours(cells, 11, 9) != 25515 { return 3 }
+    if len(args) == 0 { return 0 }
+    print(neighbours(cells, 11, 10))
+    0
+}
