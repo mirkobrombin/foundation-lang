@@ -117,7 +117,9 @@ fn addProjectInputOverlay(
     displayPath String,
     contents String
 ) void {
-    const identity = projectSourceIdentity(pathValue)
+    // The file may exist only here, and then its directory has the name that other files get.
+    const identity = path.Join(projectSourceIdentity(path.Parent(pathValue)),
+        path.FileName(pathValue))
     if arenaContainsString(&seen, identity) return
     discard seen.add(text.Copy(identity))
     discard inputs.add(projectInputFile {
