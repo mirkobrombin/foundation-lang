@@ -1,0 +1,46 @@
+package main
+
+import std.bytes
+import std.process
+import std.text
+
+/// Whether a program that is named without a directory answers when its output is read at the end.
+fn runs(name String) bool {
+    const output = process.Run(name, ["child"], [], process.DefaultOptions()) else { return false }
+    const words = output.StdoutText() else { return false }
+    output.ExitCode == 0 && text.StartsWith(words, "child")
+}
+
+/// The same for a program whose output is read while it runs.
+fn streams(name String) bool {
+    const opened = process.Open(name, process.DefaultOptions()) else { return false }
+    var command = opened
+    command.AddArgument("child") else { return false }
+    const starting = spawn process.Start($command)
+    const child = $starting.wait() else { return false }
+    const process.Child { Stdin Stdout Stderr Controller Waiter } = child
+    discard Stdin
+    discard Stderr
+    discard Controller
+    const reading = spawn process.Read($Stdout, 64)
+    const process.ReadOutcome { Reader Value } = $reading.wait()
+    discard Reader
+    const value = Value else { return false }
+    const chunk = value else { return false }
+    const words = chunk.Text() else { return false }
+    const waiting = spawn process.Wait($Waiter)
+    const status = $waiting.wait() else { return false }
+    status == 0 && text.StartsWith(words, "child")
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 1 return 2
+    const name = text.Copy(args[0])
+    if name == "child" {
+        print("child")
+        return 0
+    }
+    print(if runs(name) { "run" } else { "not found" })
+    print(if streams(name) { "stream" } else { "not found" })
+    0
+}

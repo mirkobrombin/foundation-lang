@@ -726,8 +726,91 @@ static wchar_t *fdn_process_windows_text(const fdn_string *value) {
     return result;
 }
 
+static bool fdn_process_windows_file(const wchar_t *path) {
+    const DWORD attributes = GetFileAttributesW(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+static bool fdn_process_windows_executable(const wchar_t *name, size_t length) {
+    return length > 4 && (_wcsicmp(name + length - 4, L".exe") == 0 ||
+                          _wcsicmp(name + length - 4, L".com") == 0);
+}
+
+/* Whether a directory of PATH is written from its drive or its server. The others depend on the
+   current directory, where another file could take the place of the wanted program. */
+static bool fdn_process_windows_absolute(const wchar_t *directory, size_t length) {
+    return length >= 3 && ((directory[1] == L':' && (directory[2] == L'\\' || directory[2] == L'/')) ||
+                           (directory[0] == L'\\' && directory[1] == L'\\'));
+}
+
+/* Finds a program in the directories of PATH. Batch files are left out: the shell runs them, and it
+   reads their arguments with other rules. */
+static wchar_t *fdn_process_windows_search(const wchar_t *name) {
+    static const wchar_t *const endings[] = {L".exe", L".com"};
+    const size_t name_length = wcslen(name);
+    const bool complete = fdn_process_windows_executable(name, name_length);
+    const DWORD capacity = GetEnvironmentVariableW(L"PATH", NULL, 0);
+    if (name_length == 0 || capacity == 0) {
+        return NULL;
+    }
+    wchar_t *search = fdn_alloc((size_t)capacity * sizeof(*search));
+    const DWORD written = GetEnvironmentVariableW(L"PATH", search, capacity);
+    wchar_t *found = NULL;
+    const wchar_t *directory = search;
+    if (written == 0 || written >= capacity) {
+        fdn_dealloc(search);
+        return NULL;
+    }
+    while (found == NULL) {
+        const wchar_t *end = wcschr(directory, L';');
+        const wchar_t *next = end;
+        if (end == NULL) {
+            end = directory + wcslen(directory);
+        }
+        if (end - directory >= 2 && *directory == L'"' && end[-1] == L'"') {
+            ++directory;
+            --end;
+        }
+        const size_t length = (size_t)(end - directory);
+        if (fdn_process_windows_absolute(directory, length)) {
+            wchar_t *candidate = fdn_alloc((length + name_length + 6) * sizeof(*candidate));
+            wchar_t *ending = candidate + length + 1 + name_length;
+            (void)memcpy(candidate, directory, length * sizeof(*candidate));
+            candidate[length] = L'\\';
+            (void)memcpy(candidate + length + 1, name, (name_length + 1) * sizeof(*candidate));
+            for (size_t index = 0; index < (complete ? 1u : 2u) && found == NULL; ++index) {
+                if (!complete) {
+                    (void)memcpy(ending, endings[index], 5 * sizeof(*ending));
+                }
+                if (fdn_process_windows_file(candidate)) {
+                    found = candidate;
+                }
+            }
+            if (found == NULL) {
+                fdn_dealloc(candidate);
+            }
+        }
+        if (next == NULL) {
+            break;
+        }
+        directory = next + 1;
+    }
+    fdn_dealloc(search);
+    return found;
+}
+
+/* A name without a directory is a program of PATH, as on the other systems. */
 wchar_t *fdn_process_windows_program(const fdn_process *process) {
-    return fdn_process_windows_text(&process->program);
+    wchar_t *name = fdn_process_windows_text(&process->program);
+    if (name == NULL || wcspbrk(name, L"\\/:") != NULL) {
+        return name;
+    }
+    wchar_t *found = fdn_process_windows_search(name);
+    if (found == NULL) {
+        return name;
+    }
+    fdn_dealloc(name);
+    return found;
 }
 
 typedef struct fdn_wide_builder {
@@ -1097,7 +1180,7 @@ static int32_t fdn_process_run_platform(const fdn_process *process,
     fdn_process_capture stderr_capture = {NULL, 0, 0, process->output_limit, false, false};
     fdn_windows_capture stdout_context = {NULL, &stdout_capture};
     fdn_windows_capture stderr_context = {NULL, &stderr_capture};
-    wchar_t *program = fdn_process_windows_text(&process->program);
+    wchar_t *program = fdn_process_windows_program(process);
     wchar_t *command = fdn_process_windows_command(process);
     wchar_t *environment = fdn_process_windows_environment(process);
     wchar_t *working_directory = NULL;

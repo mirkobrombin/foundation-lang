@@ -83,6 +83,30 @@ if [ "$(uname -s)" = Linux ]; then
     grep -q 'foundation://fnsh/guide' fnsh-mcp.jsonl
 fi
 
+stage="packages of the registry"
+mkdir -p downloaded/src
+cat > downloaded/foundation.package <<'EOF'
+format foundation.package/v1
+name example.downloaded
+version 0.1.0
+language 1
+source src
+dependency science.math ^0.1.0 registry foundation
+EOF
+cat > downloaded/src/main.fn <<'EOF'
+package main
+
+import science.math
+
+fn main() i32 {
+    if math.Sqrt(9.0) == 3.0 { 0 } else { 1 }
+}
+EOF
+"$root/bin/foundation$suffix" package update downloaded
+grep -q 'science.math' downloaded/foundation.lock
+"$root/bin/foundationc$suffix" build downloaded -o "downloaded-program$suffix"
+"./downloaded-program$suffix"
+
 stage="MCP tools and scaffolding"
 mcp="$root/bin/foundation-mcp$suffix"
 "$mcp" config > mcp-config.json

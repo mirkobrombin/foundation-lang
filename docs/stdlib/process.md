@@ -41,6 +41,9 @@ fn PTYController.Resize(&self, columns u16, rows u16) Result<void, Error>
 fn PTYController.Abort(&self) bool
 ```
 
+A program that is given without a directory, such as `git`, is looked for in the directories of
+`PATH`. On Windows the ending `.exe` or `.com` can be left out, and batch files need their shell.
+
 `Run` captures stdout and stderr separately and returns the child's exit code. `OutputLimit` caps
 their combined size. The default environment is inherited from the parent process. Entries added
 with `AddEnvironment` replace inherited entries with the same name; duplicate additions remain an
