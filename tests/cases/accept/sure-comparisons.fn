@@ -1,0 +1,25 @@
+import std.format
+
+const least usize = 0
+const most u8 = 255
+
+struct Row {
+    cells [4]usize
+    marks [4]u8
+}
+
+// Comparisons with the limits of a type have one answer. The C compiler may not refuse them.
+fn count(row Row, at usize) i32 {
+    var found = 0
+    if least <= row.cells[at] { found += 1 }
+    if most >= row.marks[at] { found += 2 }
+    if row.marks[at] > most { found += 4 }
+    if row.cells[at] < least { found += 8 }
+    found
+}
+
+fn main() i32 {
+    const row = Row { cells = [1, 2, 3, 4] marks = [5, 6, 7, 255] }
+    print(format.I32(count(row, 3)))
+    if count(row, 0) == 3 { 0 } else { 1 }
+}
