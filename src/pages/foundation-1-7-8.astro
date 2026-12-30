@@ -35,7 +35,9 @@ const header = read('header.fn');
             <div class="article-copy">
                 <h2 id="update">Before you update</h2>
                 <p>The language is the same as in 1.7.7, so your code needs no changes.</p>
-                <p>If you build with Forge and your program calls C code, please update. Since 1.7.5, the program could read the old value of a variable when the C code kept its address and changed it in a later call. A GTK signal handler that sets a flag does this. LLVM and the C backend were right, and now Forge gives the same value. C code still should not use the address after the call that gave it ends, also when it seems to work.</p>
+                <p>If you build with Forge, please update and build your programs again. Two bugs, in every version since 1.7.5, could give a wrong result without an error. LLVM and the C backend were right.</p>
+                <p>The first one could make a program read or write outside of a list. It needs an index calculated in one of two ways: from <code>map.HashWord</code>, or from a rotation of a 32-bit number, as in <code>(low &gt;&gt; 1) | (low &lt;&lt; 31)</code>. The maps of the standard library are not affected. Pietro di Caprio found and fixed it, and the details are in <a href="https://github.com/mirkobrombin/foundation-lang/security/advisories/GHSA-gq97-jq7x-fjcp">GHSA-gq97-jq7x-fjcp</a>.</p>
+                <p>The second one is in programs that call C code. The program could read the old value of a variable when the C code kept its address and changed it in a later call. A GTK signal handler that sets a flag does this. Now it reads the new one. C code still should not use the address after the call that gave it ends, also when it seems to work.</p>
 
                 <h2 id="windows">Forge on Windows</h2>
                 <p>Add <code>--backend forge</code> when you build, run or test a program, on x86-64 or ARM64:</p>
@@ -44,7 +46,7 @@ const header = read('header.fn');
                 <p>It is still experimental on Windows. No backend can build shared libraries for other Foundation programs there yet.</p>
 
                 <h2 id="speed">Speed</h2>
-                <p>Pietro di Caprio wrote everything in this part and the next one, and measured it. These times are from his Ryzen 9 3900X with Linux:</p>
+                <p>Pietro wrote everything in this part and the next one, and measured it. These times are from his Ryzen 9 3900X with Linux:</p>
                 <ul>
                     <li>A list that grows to 512 MB takes 180 ms, and it took 333. The program now asks Linux for large pages of memory when a block reaches 4 MB. This works where Linux gives them to the programs that ask, a setting called <code>madvise</code>.</li>
                     <li>With LLVM, calls cost less. A program that builds and frees trees went from 652 to 514 ms.</li>
