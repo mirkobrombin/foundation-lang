@@ -1,6 +1,6 @@
 # 0054: Text of every script
 
-Status: proposed
+Status: accepted
 
 ## User problem
 

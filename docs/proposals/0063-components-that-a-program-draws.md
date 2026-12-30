@@ -1,6 +1,6 @@
 # 0063: Components that a program draws by itself
 
-Status: proposed
+Status: accepted
 
 ## User problem
 

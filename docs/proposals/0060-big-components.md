@@ -1,6 +1,6 @@
 # 0060: Long lists, dragging, charts and code in Foundation UI
 
-Status: proposed
+Status: accepted
 
 ## User problem
 

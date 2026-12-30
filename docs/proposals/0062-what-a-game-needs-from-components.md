@@ -1,6 +1,6 @@
 # 0062: Numbers, colors, tips and blocks in Foundation UI
 
-Status: proposed
+Status: accepted
 
 ## User problem
 

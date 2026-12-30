@@ -1,6 +1,6 @@
 # 0061: Springs, sliding components and tools in Foundation UI
 
-Status: proposed
+Status: accepted
 
 ## User problem
 

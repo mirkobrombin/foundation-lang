@@ -1,6 +1,6 @@
 # 0055: Keyboard and screen readers in Foundation UI
 
-Status: proposed
+Status: accepted
 
 ## User problem
 
