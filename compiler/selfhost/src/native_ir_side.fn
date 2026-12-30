@@ -416,6 +416,12 @@ fn irSidePair(
             const both = irSideWork(&unit, &search, low, high, depth - 1)
             if both != 0 return both
         }
+        const lower = search.item(&unit, low)
+        const upper = search.item(&unit, high)
+        if irSideCounts(lower, width) && irSideCounts(upper, width) {
+            const place = (if low < high { low } else { high }) - 1
+            return irSideNumbers(&search, lower.literal, upper.literal, width, place)
+        }
     }
     const first u64 = if low > search.count { 0 } else { low }
     const second u64 = if high > search.count { 0 } else { high }
@@ -425,6 +431,32 @@ fn irSidePair(
     if !irSideKeeps(&unit, &search, lower, first, place) ||
         !irSideKeeps(&unit, &search, upper, second, place) return 0
     search.sides.add(irSide { kind = .Join low = low high = high place = place width = width })
+}
+
+/// Whether an instruction only puts a number into a float register.
+fn irSideCounts(item irInstruction, width u64) bool {
+    match item.operation { Copy: item.left == 0 && (item.wide || width == 4) _: false }
+}
+
+/// The pair of two numbers. One that stands early enough serves again.
+fn irSideNumbers(&search irSideSearch, low u64, high u64, width u64, place u64) u64 {
+    var id u64 = 1
+    while id <= search.sides.len() {
+        const side = search.sides.at(id)
+        const same = match side.kind {
+            Number: side.low == low && side.high == high && side.width == width
+            _: false
+        }
+        if same && side.place <= place return id
+        id += 1
+    }
+    search.sides.add(irSide {
+        kind = .Number
+        low = low
+        high = high
+        place = place
+        width = width
+    })
 }
 
 /// The pair of two results of the same operation, if their operands make pairs.
@@ -455,13 +487,8 @@ fn irSideWork(&unit irUnit, &search irSideSearch, low u64, high u64, depth u64) 
         if right == 0 return 0
     }
     if first.right == 0 && !roots {
-        right = search.sides.add(irSide {
-            kind = .Number
-            low = first.literal
-            high = second.literal
-            place = if low > high { low - 1 } else { high - 1 }
-            width = first.width
-        })
+        const place = if low > high { low - 1 } else { high - 1 }
+        right = irSideNumbers(&search, first.literal, second.literal, first.width, place)
     }
     const base = irSidePair(&unit, &search, left, other, first.width, depth)
     if base == 0 return 0
@@ -777,7 +804,7 @@ fn irSideScore(&unit irUnit, &search irSideSearch) u64 {
             const side = search.sides.at(id)
             score -= match side.kind {
                 Work: irSideWeight(search.item(&unit, side.low))
-                Number: if side.width == 4 { 1 } else { 2 }
+                Number: if side.width == 4 || side.low == 0 && side.high == 0 { 1 } else { 2 }
                 _: 1
             }
         }
@@ -909,10 +936,12 @@ fn irSideEmit(
         }
         Number: {
             const short = side.width == 4
+            const zero = side.low == 0 && side.high == 0
             const bits = if short { side.low % 4294967296 | side.high << 32 } else { side.low }
             const low = irSideNumber(&unit, &output, bits)
-            if short { pack = low }
-            if !short && side.low == side.high {
+            if zero && !short { unit.markPack(low) }
+            if short || zero { pack = low }
+            if !short && !zero && side.low == side.high {
                 pack = irSideSpread(&unit, &output, low, side.width)
             }
             if !short && side.low != side.high {
