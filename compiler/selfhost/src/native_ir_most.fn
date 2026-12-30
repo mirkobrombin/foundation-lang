@@ -227,8 +227,8 @@ fn irDropShiftTest(&unit irUnit, &limits irLimits, at u64) bool {
     const up = irReadInstruction(&unit, at)
     if !match up.operation { ShiftLeft: true _: false } || up.target == up.left return false
     const count = irMostRead(up, limits.right(up))
-    const limit = if up.signed { irAllOnes(up.wide) / 2 } else { irAllOnes(up.wide) }
-    if count > 63 || irMostRead(up, limits.left(up)) > limit >> count return false
+    if count > 63 return false
+    const most = irMostRead(up, limits.left(up))
     var back u64 = 0
     var i = at + 1
     while i < unit.instructions.len() && i < at + 4 {
@@ -242,7 +242,12 @@ fn irDropShiftTest(&unit irUnit, &limits irLimits, at u64) bool {
             unit.instructions.set(i, irInstruction { operation = .Empty })
             return true
         }
-        if restores { back = item.target } else {
+        if restores {
+            // The shift back brings the highest bit down as a sign, whatever the first one says.
+            const limit = if item.signed { irAllOnes(up.wide) / 2 } else { irAllOnes(up.wide) }
+            if most > limit >> count return false
+            back = item.target
+        } else {
             if !match item.operation { Empty: true _: false } return false
         }
         if item.target == up.left || item.target == up.right && up.right != 0 return false
