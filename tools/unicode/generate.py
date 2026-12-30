@@ -79,13 +79,76 @@ def text_bits(cluster, picture, conjunct, word, direction):
     return bits | 1 << (40 + BIDI.index(LONG.get(direction, direction)))
 
 
+def digits(value, count):
+    """A number with digits of six bits, from 0 to o in ASCII."""
+    return "".join(chr(48 + (value >> 6 * at & 63)) for at in reversed(range(count)))
+
+
 def quoted(text, width=88):
-    lines = [text[at:at + width] for at in range(0, len(text), width)]
+    lines = [text[at:at + width].replace("\\", "\\\\") for at in range(0, len(text), width)]
     return " +\n        ".join('"%s"' % line for line in lines)
+
+
+def packed(line, text):
+    """The two numbers of a kind with six digits. A digit of 63 says that there is no such property."""
+    def place(bits, first, count):
+        found = [at for at in range(count) if bits >> first + at & 1]
+        assert len(found) < 2
+        return found[0] if found else 63
+    cluster = CLUSTER.index("Picture")
+    return "".join(digits(value, 1) for value in (
+        place(line, 0, len(LINE)), line >> len(LINE), place(text, 0, cluster), text >> cluster & 15,
+        place(text, 20, len(WORD)), place(text, 40, len(BIDI))))
 
 
 def name(prefix, value):
     return prefix + value.replace("_", "")
+
+
+def source(kinds, codes, pairs):
+    """The text of std/unicode/properties.fn."""
+    # Equal blocks are written once, on three levels. All the numbers have two digits.
+    levels, numbers = [], codes
+    for size in (4, 8, 64):
+        known, following = {}, []
+        for at in range(0, len(numbers), size):
+            following.append(known.setdefault(tuple(numbers[at:at + size]), len(known)))
+        assert len(known) <= 4096
+        levels.append([value for block in known for value in block])
+        numbers = following
+    levels.append(numbers)
+    assert len(kinds) <= 4096
+    blocks, middle, groups, top = ["".join(digits(value, 2) for value in level) for level in levels]
+
+    out = ["package std.unicode", "",
+           "// Made by tools/unicode/generate.py from the Unicode Character Database 17.0."]
+    for prefix, names, first in (("line", LINE + LINE_FLAGS, 0), ("cluster", CLUSTER, 0),
+                                 ("word", WORD, 20), ("way", BIDI, 40)):
+        out.append("")
+        for index, value in enumerate(names):
+            out.append("fn %s() u64 { %d }" % (name(prefix, value), 1 << (first + index)))
+    out += ["", "// The tables hold numbers with digits of six bits, from 0 to o in ASCII.",
+            "", "// The kinds of character that differ, with six digits each: the bit of its line breaking and those",
+            "// that follow it, the bit of its clusters and those that follow it, the bit of its words and the",
+            "// one of its direction. 63 stands for none.",
+            "fn propertyKinds() String {", "    " + quoted("".join(packed(*key) for key in kinds)), "}",
+            "", "// The group of every 2048 code points, with two digits each.",
+            "fn propertyTop() String {", "    " + quoted(top), "}",
+            "", "// The line of blocks of every 32 code points of a group, with two digits each.",
+            "fn propertyGroups() String {", "    " + quoted(groups), "}",
+            "", "// The block of every 4 code points of a line, with two digits each.",
+            "fn propertyMiddle() String {", "    " + quoted(middle), "}",
+            "", "// The kind of every code point of a block, with two digits each.",
+            "fn propertyBlocks() String {", "    " + quoted(blocks), "}"]
+    # Two pairs of angle brackets are the same characters.
+    same = {0x2329: 0x3008, 0x232A: 0x3009}
+    out += ["", "// The brackets, in rising order, with three digits for each one, three for the opening one of its",
+            "// pair, and 0 or 1 for one that opens or closes.",
+            "fn bracketPairs() String {",
+            "    " + quoted("".join(
+                digits(code, 3) + digits(same.get(code if kind == "o" else other, code if kind == "o" else other), 3) +
+                digits(int(kind == "c"), 1) for code, other, kind in pairs), 84), "}"]
+    return "\n".join(out) + "\n"
 
 
 def main():
@@ -105,46 +168,12 @@ def main():
         key = (line_bits(line[code], category[code], width[code], picture[code], code),
                text_bits(cluster[code], picture[code], conjunct[code], word[code], direction[code]))
         codes.append(kinds.setdefault(key, len(kinds)))
-    assert len(kinds) <= 256
-    blocks, middle = {}, []
-    for at in range(0, COUNT, 32):
-        middle.append(blocks.setdefault(tuple(codes[at:at + 32]), len(blocks)))
-    groups, top = {}, []
-    for at in range(0, len(middle), 64):
-        top.append(groups.setdefault(tuple(middle[at:at + 64]), len(groups)))
-    assert len(blocks) <= 4096 and len(groups) <= 256
-
-    out = ["package std.unicode", "",
-           "// Made by tools/unicode/generate.py from the Unicode Character Database 17.0."]
-    for prefix, names, first in (("line", LINE + LINE_FLAGS, 0), ("cluster", CLUSTER, 0),
-                                 ("word", WORD, 20), ("way", BIDI, 40)):
-        out.append("")
-        for index, value in enumerate(names):
-            out.append("fn %s() u64 { %d }" % (name(prefix, value), 1 << (first + index)))
-    out += ["", "// The kinds of character that differ, each with sixteen hexadecimal digits for the bits of",
-            "// its line breaking and sixteen for those of its clusters, words and direction.",
-            "fn propertyKinds() String {", "    " + quoted("".join("%016x%016x" % key for key in kinds)), "}",
-            "", "// The group of blocks of every 2048 code points, with two digits each.",
-            "fn propertyGroups() String {", "    " + quoted("".join("%02x" % at for at in top)), "}",
-            "", "// The block of every 32 code points of a group, with three digits each.",
-            "fn propertyMiddle() String {",
-            "    " + quoted("".join("%03x" % at for group in groups for at in group)), "}",
-            "", "// The kind of every code point of a block, with two digits each.",
-            "fn propertyBlocks() String {",
-            "    " + quoted("".join("%02x" % at for block in blocks for at in block)), "}"]
     pairs = sorted((first, int(fields[0], 16), fields[1])
                    for first, _, fields in rows(folder / "BidiBrackets.txt") if len(fields) == 2)
-    # Two pairs of angle brackets are the same characters.
-    same = {0x2329: 0x3008, 0x232A: 0x3009}
-    out += ["", "// The brackets, in rising order, with four digits for each one, four for the opening one of its",
-            "// pair, and 0 or 1 for one that opens or closes.",
-            "fn bracketPairs() String {",
-            "    " + quoted("".join("%04x%04x%d" % (
-                code, same.get(code if kind == "o" else other, code if kind == "o" else other),
-                kind == "c") for code, other, kind in pairs), 81), "}"]
     target = pathlib.Path(__file__).resolve().parents[2] / "std/unicode/properties.fn"
-    target.write_text("\n".join(out) + "\n")
-    print("%d kinds, %d blocks, %d groups, %d brackets" % (len(kinds), len(blocks), len(groups), len(pairs)))
+    target.write_text(source(kinds, codes, pairs))
+    print("%d kinds, %d brackets" % (len(kinds), len(pairs)))
 
 
-main()
+if __name__ == "__main__":
+    main()

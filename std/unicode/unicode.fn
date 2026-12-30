@@ -70,32 +70,27 @@ fn FromCode(code u64) String {
     made
 }
 
-fn hexAt(table String, offset u64) u64 {
+// Reads a number of a table, with digits of six bits from 0 to o in ASCII.
+fn digitsAt(table String, offset u64, count u64) u64 {
     var value u64 = 0
-    var index u64 = 0
-    while index < 6 {
-        var digit = byteAt(table, offset + index)
-        if digit >= 97 {
-            digit -= 87
-        } else {
-            digit -= 48
-        }
-        value = (value << 4) | digit
+    var index = offset
+    while index < offset + count {
+        value = (value << 6) | (byteAt(table, index) - 48)
         index += 1
     }
     value
 }
 
-// Reports whether a code point lies in one of the ranges of a table: a
-// text of twelve hexadecimal digits for each range, six for its first code
-// point and six for its last, the ranges in rising order.
+// Reports whether a code point lies in one of the ranges of a table: eight
+// digits for each range, four for its first code point and four for its last,
+// the ranges in rising order.
 fn inRanges(table String, code u64) bool {
     var low u64 = 0
-    var high = text.ByteLen(table) / 12
+    var high = text.ByteLen(table) / 8
     while low < high {
         const middle = low + (high - low) / 2
-        const first = hexAt(table, middle * 12)
-        const last = hexAt(table, middle * 12 + 6)
+        const first = digitsAt(table, middle * 8, 4)
+        const last = digitsAt(table, middle * 8 + 4, 4)
         if code >= first && code <= last return true
         if code < first {
             high = middle

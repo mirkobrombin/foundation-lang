@@ -14,22 +14,29 @@ struct letters {
     kinds array.Array<u64>
 }
 
-fn digitsAt(table String, offset u64, count u64) u64 {
-    var value u64 = 0
-    var index = offset
-    while index < offset + count {
-        const code = byteAt(table, index)
-        value = (value << 4) | (code - (87 if code >= 97 else 48))
-        index += 1
-    }
-    value
-}
-
 // The number of the kind of a code point.
 fn kindOf(code u64) u64 {
-    const group = digitsAt(propertyGroups(), code / 2048 * 2, 2)
-    const block = digitsAt(propertyMiddle(), (group * 64 + code / 32 % 64) * 3, 3)
-    digitsAt(propertyBlocks(), (block * 32 + code % 32) * 2, 2)
+    const group = digitsAt(propertyTop(), code / 2048 * 2, 2)
+    const line = digitsAt(propertyGroups(), (group * 64 + code / 32 % 64) * 2, 2)
+    const block = digitsAt(propertyMiddle(), (line * 8 + code / 4 % 8) * 2, 2)
+    digitsAt(propertyBlocks(), (block * 4 + code % 4) * 2, 2)
+}
+
+fn bitAt(offset u64) u64 {
+    const place = digitsAt(propertyKinds(), offset, 1)
+    const one u64 = 1
+    if place == 63 { 0 } else { one << place }
+}
+
+// The bits of the constants that start with line.
+fn lineBits(kind u64) u64 {
+    bitAt(kind * 6) | digitsAt(propertyKinds(), kind * 6 + 1, 1) << 44
+}
+
+// The bits of the constants that start with cluster, word and way.
+fn textBits(kind u64) u64 {
+    const cluster = bitAt(kind * 6 + 2) | digitsAt(propertyKinds(), kind * 6 + 3, 1) << 13
+    cluster | bitAt(kind * 6 + 4) << 20 | bitAt(kind * 6 + 5) << 40
 }
 
 // The place of a kind in an array. There are few kinds, so the number fits on every system.
@@ -46,7 +53,7 @@ fn readLetters(value String) letters {
         kinds = array.New<u64>()
     }
     // The bits of the kinds that this text has, which are few. No kind has none.
-    const many = placeOf(text.ByteLen(propertyKinds()) / 32)
+    const many = placeOf(text.ByteLen(propertyKinds()) / 6)
     var lines = array.Filled<u64>(many, 0)
     var kinds = array.Filled<u64>(many, 0)
     const size = text.ByteLen(value)
@@ -56,8 +63,8 @@ fn readLetters(value String) letters {
         const kind = kindOf(rune.Code)
         const place = placeOf(kind)
         if lines[place] == 0 {
-            lines[place] = digitsAt(propertyKinds(), kind * 32, 16)
-            kinds[place] = digitsAt(propertyKinds(), kind * 32 + 16, 16)
+            lines[place] = lineBits(kind)
+            kinds[place] = textBits(kind)
         }
         read.starts.Push(at)
         read.codes.Push(rune.Code)

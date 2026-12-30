@@ -182,7 +182,7 @@ fn GoesLeft(value String) bool {
         // The letters before the Hebrew ones all go to the right.
         if rune.Code >= 1424 {
             const kind = kindOf(rune.Code)
-            if has(digitsAt(propertyKinds(), kind * 32 + 16, 16), turning) return true
+            if has(textBits(kind), turning) return true
         }
         at += rune.Width
     }
@@ -561,11 +561,11 @@ fn bracketOf(code u64) bracket {
     var high u64 = 128
     while low < high && code < 65536 {
         const middle = low + (high - low) / 2
-        const found = digitsAt(bracketPairs(), middle * 9, 4)
+        const found = digitsAt(bracketPairs(), middle * 7, 3)
         if found == code {
-            const closes = digitsAt(bracketPairs(), middle * 9 + 8, 1) == 1
+            const closes = digitsAt(bracketPairs(), middle * 7 + 6, 1) == 1
             return bracket {
-                other = digitsAt(bracketPairs(), middle * 9 + 4, 4)
+                other = digitsAt(bracketPairs(), middle * 7 + 3, 3)
                 closes = closes
                 from = 0
                 to = 0
