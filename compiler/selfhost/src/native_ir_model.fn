@@ -68,7 +68,8 @@ enum irOperation {
     // comparison right before it, which has no target then.
     Choose
     // Count the zeros below the lowest bit that is one, or with the condition 1 those above the
-    // highest. The condition 2 turns the order of the bytes around.
+    // highest. The condition 2 turns the order of the bytes around, 9 that of the lowest two, and
+    // 8 turns the address of a block into its number.
     Bits
     Check
     Call
@@ -84,6 +85,7 @@ struct irInstruction {
     operation irOperation
     wide bool = true
     signed bool = false
+    // The remainder of a division, or a branch that is part of a jump to an address.
     remainder bool = false
     frame bool = false
     // A branch that compares the word at its address with its literal, or an instruction on
@@ -187,6 +189,10 @@ enum irEntry {
     Code
     // The kernel. The number of the operation is the last word, on the stack.
     Kernel
+    // A symbol of a module of C, by its number there.
+    Module
+    // A few instructions in place of a function, by their number.
+    Short
 }
 
 struct irCall {
@@ -338,6 +344,12 @@ struct irUnit {
     // Where a suspended task continues, by its state less one.
     resumes wordTable = newWordTable()
     loops irLoopTable = irLoopTable {}
+    // Whether the code jumps to addresses of blocks, and the blocks behind their numbers: the
+    // first number, the last one and the block.
+    leaping bool = false
+    leaps wordTable = newWordTable()
+    // Whether the code stays with the instructions that every processor of its kind has.
+    common bool = false
     // First block of the body of every loop.
     heads wordTable = newWordTable()
     // Pairs of a register split for a loop and the register it came from.

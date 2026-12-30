@@ -1,0 +1,824 @@
+package foundation.compiler
+
+import std.format
+
+/// The instructions of LLVM, with one name for those that this compiler treats alike.
+enum bitcodeWork {
+    Binary
+    Negate
+    Cast
+    Place
+    Choose
+    Compare
+    Return
+    Jump
+    Branch
+    Switch
+    Stop
+    Merge
+    Storage
+    Load
+    Store
+    Call
+    Fence
+    Freeze
+    Extract
+    Insert
+    Swap
+    Change
+    Room
+    // Storage holds nothing that anybody may read from here on.
+    Fresh
+}
+
+fn bitcodeWorkCode(work bitcodeWork) u64 {
+    match work {
+        Binary: 0
+        Negate: 1
+        Cast: 2
+        Place: 3
+        Choose: 4
+        Compare: 5
+        Return: 6
+        Jump: 7
+        Branch: 8
+        Switch: 9
+        Stop: 10
+        Merge: 11
+        Storage: 12
+        Load: 13
+        Store: 14
+        Call: 15
+        Fence: 16
+        Freeze: 17
+        Extract: 18
+        Insert: 19
+        Swap: 20
+        Change: 21
+        Room: 22
+        Fresh: 23
+    }
+}
+
+fn bitcodeWorkNames() [24]bitcodeWork {
+    [
+        .Binary, .Negate, .Cast, .Place, .Choose, .Compare, .Return, .Jump, .Branch, .Switch,
+        .Stop, .Merge, .Storage, .Load, .Store, .Call, .Fence, .Freeze, .Extract, .Insert,
+        .Swap, .Change, .Room, .Fresh
+    ]
+}
+
+struct bitcodeStep {
+    work bitcodeWork
+    // Which operation, conversion, comparison or order of memory it is.
+    kind u64 = 0
+    flags u64 = 0
+    // The type of the result, or of what goes to and from memory.
+    type u64 = 0
+    // Values, or blocks for a jump.
+    a u64 = 0
+    b u64 = 0
+    c u64 = 0
+    // More operands in the lists of the body.
+    list u64 = 0
+    count u64 = 0
+    // One more than the value that it defines, or zero.
+    value u64 = 0
+}
+
+/// What the lowering has to know about a value of the function before it starts.
+struct bitcodeFact {
+    uses u64 = 0
+    // One more than the block that defines the value.
+    home u64 = 0
+    // One more than the instruction that defines it, or zero for an argument.
+    step u64 = 0
+    // Other blocks read it.
+    crossing bool = false
+    // Storage of the function, and whether something needs its address.
+    storage bool = false
+    named bool = false
+    // The number is read with its sign.
+    signed bool = false
+    // Some use of the number wants zeros above it.
+    clean bool = false
+}
+
+/// Two numbers in one word. No module has anything with a number that is too large, so such a one
+/// stands for nothing.
+fn bitcodeBeside(low u64, high u64) u64 {
+    if (low | high) >> 32 == 0 return low | (high << 32)
+    const most = irLow(18446744073709551615)
+    (if low > most { most } else { low }) | ((if high > most { most } else { high }) << 32)
+}
+
+/// One function while it is being compiled. The tables serve for the next one again.
+struct bitcodeBody {
+    function u64 = 0
+    // The number of the first value that belongs to the function.
+    base u64 = 0
+    parameters u64 = 0
+    steps wordTable = newWordTable()
+    // Where every block starts, and behind the last one the end.
+    starts wordTable = newWordTable()
+    lists wordTable = newWordTable()
+    facts wordTable = newWordTable()
+    names [24]bitcodeWork = bitcodeWorkNames()
+    // Uses are counted from the last step to the first. The steps from here on are done, and these
+    // of their values had no use until then.
+    passed u64 = 0
+    late wordTable = newWordTable()
+    // Calls a function that can return twice.
+    twice bool = false
+    // Other code knows its blocks by their numbers.
+    fixed bool = false
+    // Reads a value that it does not have.
+    broken bool = false
+    // Its facts are those of its steps as they are now.
+    counted bool = false
+
+    fn clear(&self) void {
+        self.steps.clear()
+        self.starts.clear()
+        self.lists.clear()
+        self.facts.clear()
+        self.broken = false
+        self.counted = false
+        self.fixed = false
+        self.twice = false
+    }
+
+    fn step(&self, id u64) bitcodeStep {
+        const row = self.steps.record(id, 4)
+        // SAFETY: The table holds four words from here on.
+        unsafe {
+            const shape = *row
+            const first = *(row + 1)
+            const second = *(row + 2)
+            const third = *(row + 3)
+            return bitcodeStep {
+                work = self.names[usize.From(shape & 255)]
+                kind = (shape >> 8) & 255
+                flags = (shape >> 16) & 65535
+                count = shape >> 32
+                type = irLow(first)
+                a = irLow(second)
+                b = second >> 32
+                c = irLow(third)
+                list = first >> 32
+                value = third >> 32
+            }
+        }
+    }
+
+    fn type(&self, id u64) u64 { irLow(self.steps.word(id, 4, 1)) }
+
+    /// The first operand of a step, which is the place that a load or a store names.
+    fn source(&self, id u64) u64 { irLow(self.steps.word(id, 4, 2)) }
+
+    /// How many values storage is for.
+    fn pieces(&self, id u64) u64 { irLow(self.steps.word(id, 4, 3)) }
+
+    /// One more than the value that a step defines, or zero.
+    fn value(&self, id u64) u64 { self.steps.word(id, 4, 3) >> 32 }
+
+    fn work(&self, id u64) bitcodeWork { self.names[usize.From(self.steps.word(id, 4, 0) & 255)] }
+
+    fn add(&self, step bitcodeStep) void {
+        const at = self.steps.extend(4)
+        const row = self.steps.row(at, 4)
+        // SAFETY: The table holds four words from here on.
+        unsafe {
+            *row = bitcodeWorkCode(step.work) | (step.kind << 8) | (step.flags << 16) |
+                (step.count << 32)
+            *(row + 1) = bitcodeBeside(step.type, step.list)
+            *(row + 2) = bitcodeBeside(step.a, step.b)
+            *(row + 3) = bitcodeBeside(step.c, step.value)
+        }
+    }
+
+    fn stepCount(self) u64 { self.steps.length / 4 }
+
+    fn blocks(self) u64 { self.starts.length - 1 }
+
+    fn fact(&self, value u64) bitcodeFact {
+        const row = self.facts.record(value - self.base, 4)
+        // SAFETY: The record holds four words.
+        unsafe {
+            const marks = *(row + 3)
+            return bitcodeFact {
+                uses = *row
+                home = *(row + 1)
+                step = *(row + 2)
+                crossing = (marks & 1) != 0
+                storage = (marks & 2) != 0
+                named = (marks & 4) != 0
+                signed = marks >> 32 > irLow(marks) >> 8
+                clean = irLow(marks) >> 8 != 0
+            }
+        }
+    }
+
+    fn known(&self, value u64) bool {
+        value >= self.base && (value - self.base) * 4 < self.facts.len()
+    }
+
+    fn mark(&self, value u64, bits u64) void {
+        const at = (value - self.base) * 4 + 3
+        const old = self.facts.at(at)
+        self.facts.set(at, old | bits)
+    }
+
+    /// Count a use of a value in a block.
+    fn use(&self, value u64, block u64) void {
+        if value < self.base return
+        const at = (value - self.base) * 4
+        if at >= self.facts.length {
+            self.broken = true
+            return
+        }
+        const uses = self.facts.at(at)
+        self.facts.set(at, uses + 1)
+        if uses == 0 && self.facts.at(at + 2) > self.passed { discard self.late.add(value) }
+        const home = self.facts.at(at + 1)
+        if home != block + 1 { self.mark(value, 1) }
+    }
+
+    /// Note whether a narrow number is wanted with its sign or with zeros.
+    fn vote(&self, value u64, signed bool) void {
+        if value < self.base return
+        const at = (value - self.base) * 4 + 3
+        if at >= self.facts.length return
+        const old = self.facts.at(at)
+        self.facts.set(at, old + (if signed { irBit() << 32 } else { 256 }))
+    }
+
+    /// Storage whose address goes anywhere but into a load or a store stays in memory.
+    fn expose(&self, value u64) void {
+        if value < self.base return
+        if (value - self.base) * 4 >= self.facts.length return
+        self.mark(value, 4)
+    }
+
+    /// A use of two values whose addresses, if they are any, go somewhere.
+    fn read(&self, left u64, right u64, block u64) void {
+        self.use(left, block)
+        self.use(right, block)
+        self.expose(left)
+        self.expose(right)
+    }
+
+    /// Say where a value comes from: one more than its block, one more than its step.
+    fn know(&self, value u64, home u64, step u64, marks u64) void {
+        const row = self.facts.record(value - self.base, 4)
+        // SAFETY: The record holds four words.
+        unsafe {
+            *(row + 1) = home
+            *(row + 2) = step
+            *(row + 3) = marks
+        }
+    }
+}
+
+/// Reads the operands of the last record from left to right.
+struct bitcodeOperands {
+    at u64 = 0
+    // The type of the last operand.
+    type u64 = 0
+
+    fn left(self, &stream bitcodeStream) u64 {
+        if self.at < stream.record.length { stream.record.length - self.at } else { 0 }
+    }
+
+    fn number(&self, &stream bitcodeStream) u64 {
+        const found = bitcodeField(&stream, self.at)
+        self.at += 1
+        found
+    }
+
+    /// An operand whose type is known from another one.
+    fn plain(&self, &module bitcodeModule) u64 {
+        const distance = self.number(&module.stream)
+        (module.values.len() + 4294967296 - irLow(distance)) & 0xffffffff
+    }
+
+    /// An operand of any type, which follows if the value is defined later.
+    fn typed(&self, &module bitcodeModule) u64 {
+        const value = self.plain(&module)
+        if value < module.values.len() {
+            self.type = module.values.at(value).type
+        } else {
+            self.type = self.number(&module.stream)
+        }
+        value
+    }
+}
+
+/// Read the body of a function that starts here.
+fn bitcodeOpenBody(&module bitcodeModule, &body bitcodeBody, function u64) void {
+    body.clear()
+    body.function = function
+    body.base = module.values.len()
+    const shape = module.typeOf(module.global(function).type)
+    body.parameters = shape.count
+    var i u64 = 0
+    while i < shape.count {
+        const type = module.types.field(shape, i)
+        discard module.values.add(bitcodeValue { form = .Local type = type })
+        i += 1
+    }
+}
+
+fn readBitcodeBody(&module bitcodeModule, &body bitcodeBody, function u64) bool {
+    bitcodeOpenBody(&module, &body, function)
+    var blocks u64 = 0
+    var block u64 = 0
+    discard body.starts.add(0)
+    module.stream.enter()
+    while module.refusal.IsNone() {
+        match module.stream.next() {
+            End: { break }
+            Block: {
+                if module.stream.block != 11 {
+                    module.stream.skip()
+                    continue
+                }
+                if !readBitcodeConstants(&module) return false
+            }
+            Record: {
+                const code = module.stream.code
+                if code == 1 {
+                    blocks = bitcodeField(&module.stream, 0)
+                    continue
+                }
+                // Places in the source, and what debuggers know about values.
+                if code == 33 || code == 35 || code > 60 continue
+                const count = body.stepCount()
+                if !readBitcodeStep(&module, &body, code, block) return false
+                if body.stepCount() == count continue
+                if bitcodeEnds(body.work(count)) {
+                    block += 1
+                    discard body.starts.add(count + 1)
+                }
+            }
+        }
+    }
+    if module.stream.failed || block != blocks || blocks == 0 return false
+    bitcodeWaysExist(&body)
+}
+
+fn bitcodeEnds(work bitcodeWork) bool {
+    match work {
+        Return: true
+        Jump: true
+        Branch: true
+        Switch: true
+        Stop: true
+        _: false
+    }
+}
+
+fn bitcodeIsWay(target u64, blocks u64) bool { target != 0 && target < blocks }
+
+/// Whether every jump leads to a block. None leads to the first one of a function.
+fn bitcodeWaysExist(&body bitcodeBody) bool {
+    const blocks = body.blocks()
+    var block u64 = 0
+    while block < blocks {
+        const last = body.step(body.starts.at(block + 1) - 1)
+        block += 1
+        const good = match last.work {
+            Jump: bitcodeIsWay(last.a, blocks)
+            Branch: bitcodeIsWay(last.b, blocks) && bitcodeIsWay(last.c, blocks)
+            Switch: bitcodeIsWay(last.b, blocks)
+            _: true
+        }
+        if !good return false
+        if !match last.work { Switch: true _: false } continue
+        var i u64 = 1
+        while i < last.count {
+            const target = body.lists.at(last.list + i)
+            if !bitcodeIsWay(target, blocks) return false
+            i += 2
+        }
+    }
+    true
+}
+
+/// The number of a type that every module can need.
+fn bitcodeTruthType(&module bitcodeModule) u64 {
+    if module.truth != 0 return module.truth - 1
+    var i u64 = 0
+    while i < module.types.len() && module.truth == 0 {
+        const type = module.types.at(i)
+        i += 1
+        if type.count == 1 && match type.kind { Integer: true _: false } { module.truth = i }
+    }
+    if module.truth == 0 {
+        module.types.add(bitcodeInteger(1))
+        module.truth = module.types.len()
+    }
+    module.truth - 1
+}
+
+fn bitcodePointerType(&module bitcodeModule) u64 {
+    if module.pointer != 0 return module.pointer - 1
+    var i u64 = 0
+    while i < module.types.len() && module.pointer == 0 {
+        const type = module.types.at(i)
+        i += 1
+        if match type.kind { Pointer: true _: false } { module.pointer = i }
+    }
+    if module.pointer == 0 {
+        module.types.add(bitcodeType { kind = .Pointer count = 64 size = 8 alignment = 8 })
+        module.pointer = module.types.len()
+    }
+    module.pointer - 1
+}
+
+/// Define the result of the instruction that is added next.
+fn bitcodeResult(&module bitcodeModule, type u64) u64 {
+    module.values.add(bitcodeValue { form = .Local type = type }) + 1
+}
+
+fn readBitcodeStep(&module bitcodeModule, &body bitcodeBody, code u64, block u64) bool {
+    var from = bitcodeOperands {}
+    if code == 20 || code == 41 {
+        const a = from.typed(&module)
+        const type = from.number(&module.stream)
+        discard from.number(&module.stream)
+        const flags = from.number(&module.stream) & 1
+        const order = if code == 41 { from.number(&module.stream) } else { 0 }
+        const value = bitcodeResult(&module, type)
+        body.add(bitcodeStep {
+            work = .Load
+            kind = order
+            flags = flags
+            type = type
+            a = a
+            value = value
+        })
+        return type < module.types.len()
+    }
+    if code == 44 || code == 45 {
+        const a = from.typed(&module)
+        const b = from.typed(&module)
+        const type = from.type
+        discard from.number(&module.stream)
+        const flags = from.number(&module.stream) & 1
+        const order = if code == 45 { from.number(&module.stream) } else { 0 }
+        body.add(bitcodeStep { work = .Store kind = order flags = flags type = type a = a b = b })
+        return true
+    }
+    if code == 43 {
+        const flags = from.number(&module.stream)
+        const type = from.number(&module.stream)
+        const a = from.typed(&module)
+        const result = from.type
+        const list = body.lists.add(type)
+        while from.left(&module.stream) != 0 {
+            const index = from.typed(&module)
+            discard body.lists.add(index)
+        }
+        const count = body.lists.len() - list - 1
+        const value = bitcodeResult(&module, result)
+        body.add(bitcodeStep {
+            work = .Place
+            flags = flags
+            type = result
+            a = a
+            list = list
+            count = count
+            value = value
+        })
+        return true
+    }
+    if code == 11 {
+        const yes = from.number(&module.stream)
+        if module.stream.record.len() < 3 {
+            body.add(bitcodeStep { work = .Jump a = yes })
+            return true
+        }
+        const no = from.number(&module.stream)
+        const a = from.plain(&module)
+        body.add(bitcodeStep { work = .Branch a = a b = yes c = no })
+        return true
+    }
+    if code == 28 || code == 9 {
+        const a = from.typed(&module)
+        const type = from.type
+        const b = from.plain(&module)
+        const kind = from.number(&module.stream)
+        const truth = bitcodeTruthType(&module)
+        const value = bitcodeResult(&module, truth)
+        body.add(bitcodeStep { work = .Compare kind = kind type = type a = a b = b value = value })
+        return true
+    }
+    if code == 2 {
+        const a = from.typed(&module)
+        const type = from.type
+        const b = from.plain(&module)
+        const kind = from.number(&module.stream)
+        const flags = from.number(&module.stream)
+        const value = bitcodeResult(&module, type)
+        body.add(bitcodeStep {
+            work = .Binary
+            kind = kind
+            flags = flags
+            type = type
+            a = a
+            b = b
+            value = value
+        })
+        return true
+    }
+    if code == 3 {
+        const a = from.typed(&module)
+        const type = from.number(&module.stream)
+        const kind = from.number(&module.stream)
+        const value = bitcodeResult(&module, type)
+        body.add(bitcodeStep { work = .Cast kind = kind type = type a = a value = value })
+        return type < module.types.len()
+    }
+    if code == 34 return readBitcodeCall(&module, &body)
+    if code == 19 {
+        const type = from.number(&module.stream)
+        discard from.number(&module.stream)
+        const given = from.number(&module.stream)
+        const amount = bitcodeResolve(&module, given)
+        const shape = from.number(&module.stream)
+        const fixed = match amount.form { Number: true _: false }
+        const alignment = bitcodeAlignment((shape & 31) | ((shape >> 8 & 7) << 5))
+        const pointer = bitcodePointerType(&module)
+        const count = if fixed { amount.first } else { 0 }
+        if (shape & 32) != 0 {
+            module.refuse(bitcodeWhere(&module, body.function) + "storage for the arguments of a call")
+            return true
+        }
+        if !fixed || block != 0 {
+            // Every run of the instruction takes new storage from the stack.
+            const value = bitcodeResult(&module, pointer)
+            body.add(bitcodeStep { work = .Room type = type a = given b = alignment value = value })
+            return type < module.types.len()
+        }
+        const value = bitcodeResult(&module, pointer)
+        body.add(bitcodeStep {
+            work = .Storage
+            type = type
+            b = alignment
+            c = count
+            value = value
+        })
+        return type < module.types.len()
+    }
+    if code == 16 {
+        const type = from.number(&module.stream)
+        const list = body.lists.len()
+        const last = module.values.len()
+        while from.left(&module.stream) > 1 {
+            const distance = bitcodeSigned(from.number(&module.stream))
+            discard body.lists.add(irLow(irDisplace(last, irOpposite(distance))))
+            discard body.lists.add(from.number(&module.stream))
+        }
+        const count = body.lists.len() - list
+        const value = bitcodeResult(&module, type)
+        body.add(bitcodeStep { work = .Merge type = type list = list count = count value = value })
+        return true
+    }
+    if code == 10 {
+        if module.stream.record.len() == 0 {
+            body.add(bitcodeStep { work = .Return })
+            return true
+        }
+        const a = from.typed(&module)
+        const type = from.type
+        body.add(bitcodeStep { work = .Return flags = 1 type = type a = a })
+        return true
+    }
+    if code == 12 {
+        const type = from.number(&module.stream)
+        const a = from.plain(&module)
+        const other = from.number(&module.stream)
+        const list = body.lists.len()
+        while from.left(&module.stream) > 1 {
+            const number = from.number(&module.stream)
+            discard body.lists.add(number)
+            const target = from.number(&module.stream)
+            discard body.lists.add(target)
+        }
+        const count = body.lists.len() - list
+        body.add(bitcodeStep { work = .Switch type = type a = a b = other list = list count = count })
+        return true
+    }
+    if code == 31 {
+        // A jump to the address of a block is a choice between their numbers.
+        body.fixed = true
+        const type = from.number(&module.stream)
+        const a = from.plain(&module)
+        const list = body.lists.len()
+        var target u64 = 0
+        while from.left(&module.stream) > 0 {
+            target = from.number(&module.stream)
+            discard body.lists.add(target + 1)
+            discard body.lists.add(target)
+        }
+        const count = body.lists.len() - list
+        if count == 0 { body.add(bitcodeStep { work = .Stop }) } else {
+            body.add(bitcodeStep {
+                work = .Switch
+                kind = 1
+                type = type
+                a = a
+                b = target
+                list = list
+                count = count
+            })
+        }
+        return true
+    }
+    // Other functions hold addresses of blocks.
+    if code == 60 {
+        body.fixed = true
+        if !bitcodeNumbers(&module, body.function) { discard module.numbered.add(body.function) }
+        return true
+    }
+    if code == 15 {
+        body.add(bitcodeStep { work = .Stop })
+        return true
+    }
+    readBitcodeRare(&module, &body, code)
+}
+
+/// A load wants its number as the conversion behind it does, and so does the storage that it
+/// reads.
+fn bitcodeVote(&body bitcodeBody, value u64, signed bool) void {
+    if value < body.base || (value - body.base) * 4 >= body.facts.length return
+    body.vote(value, signed)
+    const fact = body.fact(value)
+    if fact.step == 0 return
+    const step = body.step(fact.step - 1)
+    if match step.work { Load: true _: false } { body.vote(step.a, signed) }
+}
+
+fn bitcodeWhere(&module bitcodeModule, function u64) String {
+    "the function " + module.name(function) + " needs "
+}
+
+fn readBitcodeRare(&module bitcodeModule, &body bitcodeBody, code u64) bool {
+    var from = bitcodeOperands {}
+    if code == 29 {
+        const b = from.typed(&module)
+        const type = from.type
+        const c = from.plain(&module)
+        const a = from.typed(&module)
+        const value = bitcodeResult(&module, type)
+        body.add(bitcodeStep { work = .Choose type = type a = a b = b c = c value = value })
+        return true
+    }
+    if code == 56 || code == 58 {
+        const a = from.typed(&module)
+        const type = from.type
+        const work = if code == 56 { bitcodeWork.Negate } else { bitcodeWork.Freeze }
+        const value = bitcodeResult(&module, type)
+        body.add(bitcodeStep { work = work type = type a = a value = value })
+        return true
+    }
+    if code == 36 {
+        body.add(bitcodeStep { work = .Fence kind = from.number(&module.stream) })
+        return true
+    }
+    if code == 26 || code == 27 {
+        const a = from.typed(&module)
+        const whole = from.type
+        var type = whole
+        var b u64 = 0
+        if code == 27 {
+            b = from.typed(&module)
+        }
+        const list = body.lists.len()
+        while from.left(&module.stream) != 0 {
+            const index = from.number(&module.stream)
+            discard body.lists.add(index)
+            const around = module.typeOf(type)
+            const record = match around.kind { Record: true _: false }
+            if index >= around.count return false
+            type = if record { module.types.field(around, index) } else { around.inner }
+        }
+        const count = body.lists.len() - list
+        const result = if code == 26 { type } else { whole }
+        const work = if code == 26 { bitcodeWork.Extract } else { bitcodeWork.Insert }
+        const value = bitcodeResult(&module, result)
+        body.add(bitcodeStep {
+            work = work
+            type = result
+            a = a
+            b = b
+            list = list
+            count = count
+            value = value
+        })
+        return true
+    }
+    if code == 46 {
+        const a = from.typed(&module)
+        const b = from.typed(&module)
+        const type = from.type
+        const c = from.plain(&module)
+        const pair = bitcodeSwapType(&module, type)
+        const value = bitcodeResult(&module, pair)
+        body.add(bitcodeStep { work = .Swap type = type a = a b = b c = c value = value })
+        return true
+    }
+    if code == 59 {
+        const a = from.typed(&module)
+        const b = from.typed(&module)
+        const type = from.type
+        const kind = from.number(&module.stream)
+        const value = bitcodeResult(&module, type)
+        body.add(bitcodeStep { work = .Change kind = kind type = type a = a b = b value = value })
+        return true
+    }
+    const where = bitcodeWhere(&module, body.function)
+    if code >= 6 && code <= 8 { module.refuse(where + "operations on vectors") } else {
+        if code == 5 || code == 13 { module.refuse(where + "calls that can throw") } else {
+            module.refuse(where + "the instruction with the code " + format.U64(code))
+        }
+    }
+    true
+}
+
+/// An exchange returns what was in memory and whether it took place.
+fn bitcodeSwapType(&module bitcodeModule, type u64) u64 {
+    const truth = bitcodeTruthType(&module)
+    var i u64 = 0
+    while i < module.types.len() {
+        const found = module.types.at(i)
+        const record = match found.kind { Record: true _: false }
+        if record && found.count == 2 && module.types.field(found, 0) == type &&
+            module.types.field(found, 1) == truth return i
+        i += 1
+    }
+    var fields = newWordTable()
+    discard fields.add(0)
+    discard fields.add(type)
+    discard fields.add(truth)
+    discard bitcodeRecordType(&fields, &module.types)
+    module.types.len() - 1
+}
+
+fn readBitcodeCall(&module bitcodeModule, &body bitcodeBody) bool {
+    var from = bitcodeOperands {}
+    const attributes = from.number(&module.stream)
+    const convention = from.number(&module.stream)
+    if (convention >> 17 & 1) != 0 { discard from.number(&module.stream) }
+    if (convention >> 15 & 1) == 0 return false
+    const type = from.number(&module.stream)
+    if type >= module.types.len() return false
+    const shape = module.typeOf(type)
+    const a = from.typed(&module)
+    if a < module.values.len() && match module.values.at(a).form { Strange: true _: false } {
+        module.refuse(bitcodeWhere(&module, body.function) + "assembly that this compiler does not know")
+        return true
+    }
+    if a < body.base {
+        const target = module.values.at(a)
+        const symbol = match target.form { Symbol: true _: false }
+        if symbol {
+            const global = module.global(target.first)
+            // It only tells optimizers something.
+            if global.silent return true
+            const traits = module.attributes.at(global.attributes, bitcodeFunctionTraits())
+            if traits.twice { body.twice = true }
+        }
+    }
+    const list = body.lists.len()
+    var i u64 = 0
+    while i < shape.count {
+        const expected = module.types.field(shape, i)
+        const value = from.plain(&module)
+        // Metadata has no value.
+        const other = match module.typeOf(expected).kind { Other: true _: false }
+        discard body.lists.add(if other { 0 } else { value })
+        i += 1
+    }
+    while from.left(&module.stream) != 0 {
+        const value = from.typed(&module)
+        discard body.lists.add(value)
+    }
+    const count = body.lists.len() - list
+    if module.attributes.at(attributes, bitcodeFunctionTraits()).twice { body.twice = true }
+    var value u64 = 0
+    const none = match module.typeOf(shape.size).kind { Void: true _: false }
+    if !none { value = bitcodeResult(&module, shape.size) }
+    body.add(bitcodeStep {
+        work = .Call
+        kind = (convention >> 1) & 255
+        type = type
+        a = a
+        b = attributes
+        list = list
+        count = count
+        value = value
+    })
+    true
+}

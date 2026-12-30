@@ -1,0 +1,306 @@
+package foundation.compiler
+
+/// A reader for the container of LLVM bitcode: nested blocks of records, whose fields are
+/// numbers of any count of bits. A block can define shorter forms for its records.
+enum bitcodeEntry {
+    // The end of the block, or of the file.
+    End
+    // A block starts. The caller enters it or skips it.
+    Block
+    Record
+}
+
+struct bitcodeStream {
+    // The whole file and some zeros, so that every read of a word stays inside.
+    data byteTable
+    // The position and the end, in bits.
+    at u64 = 0
+    limit u64
+    failed bool = false
+    // How many bits name the kind of an entry in this block.
+    width u64 = 2
+    // The block that starts here.
+    block u64 = 0
+    inner u64 = 0
+    // The blocks around this one, three words each: width, first form, and end.
+    around wordTable = newWordTable()
+    // The forms of the open blocks, and the first one of this block.
+    forms wordTable = newWordTable()
+    base u64 = 0
+    // Every form is a row of fields: where it starts and how many it has.
+    shapes wordTable = newWordTable()
+    // A field: its kind in the low byte and its number above.
+    fields wordTable = newWordTable()
+    // The forms that blocks of a kind start with, in pairs of the kind and the form.
+    known wordTable = newWordTable()
+    code u64 = 0
+    record wordTable = newWordTable()
+    // The bytes that the last record holds beside its numbers.
+    bytesAt u64 = 0
+    bytesCount u64 = 0
+
+    fn bits(&self, count u64) u64 {
+        const start = self.at
+        if count > self.limit - start {
+            self.failed = true
+            self.at = self.limit
+            return 0
+        }
+        self.at = start + count
+        if count == 0 return 0
+        const inside = start & 7
+        var word = bitcodeRow(&self.data, start >> 3) >> inside
+        if inside + count > 64 {
+            const rest = self.data.at((start >> 3) + 8) & ((irBit() << inside) - 1)
+            word = word | (rest << (64 - inside))
+        }
+        if count == 64 { word } else { word & ((irBit() << count) - 1) }
+    }
+
+    /// A number in pieces, each of which says whether another one follows.
+    fn number(&self, width u64) u64 {
+        const more = irBit() << (width - 1)
+        const first = self.bits(width)
+        if (first & more) == 0 return first
+        var value = first ^ more
+        var shift = width - 1
+        while shift < 64 {
+            const piece = self.bits(width)
+            const part = piece & (more - 1)
+            if part >> (64 - shift) != 0 {
+                self.failed = true
+                return 0
+            }
+            value = value | (part << shift)
+            if (piece & more) == 0 return value
+            shift += width - 1
+        }
+        self.failed = true
+        0
+    }
+
+    fn align(&self) void {
+        const next = (self.at + 31) / 32 * 32
+        if next > self.limit { self.failed = true } else { self.at = next }
+    }
+
+    /// Go on to the next entry of the block. Definitions of forms are read on the way.
+    fn next(&self) bitcodeEntry {
+        while !self.failed {
+            if self.around.len() == 0 && self.limit - self.at < 32 return .End
+            const kind = self.bits(self.width)
+            if kind == 0 {
+                self.align()
+                self.leave()
+                return .End
+            }
+            if kind == 1 {
+                self.block = self.number(8)
+                self.inner = self.number(4)
+                self.align()
+                const length = self.bits(32)
+                if self.inner == 0 || self.inner > 32 || length * 32 > self.limit - self.at {
+                    self.failed = true
+                }
+                // The end stays known, so that a block can be skipped.
+                self.bytesCount = self.at + length * 32
+                if self.failed return .End
+                if self.block != 0 return .Block
+                self.readForms()
+                continue
+            }
+            if kind == 2 {
+                const form = self.define()
+                discard self.forms.add(form)
+                continue
+            }
+            if kind == 3 { self.readLong() } else { self.readForm(kind - 4) }
+            if !self.failed return .Record
+        }
+        .End
+    }
+
+    fn skip(&self) void { self.at = self.bytesCount }
+
+    fn enter(&self) void {
+        discard self.around.add(self.width)
+        discard self.around.add(self.base)
+        discard self.around.add(self.bytesCount)
+        self.width = self.inner
+        self.base = self.forms.len()
+        const block = self.block
+        var i u64 = 0
+        while i < self.known.len() {
+            if self.known.at(i) == block { discard self.forms.add(self.known.at(i + 1)) }
+            i += 2
+        }
+    }
+
+    fn leave(&self) void {
+        const open = self.around.len()
+        if open == 0 {
+            self.failed = true
+            return
+        }
+        self.forms.shrink(self.base)
+        self.width = self.around.at(open - 3)
+        self.base = self.around.at(open - 2)
+        self.at = self.around.at(open - 1)
+        self.around.shrink(open - 3)
+    }
+
+    /// Read the definition of a form and return its number.
+    fn define(&self) u64 {
+        const first = self.fields.len()
+        const count = self.number(5)
+        var i u64 = 0
+        while i < count && !self.failed {
+            i += 1
+            if self.bits(1) == 1 {
+                const number = self.number(8)
+                // No number that LLVM writes this way comes near the limit.
+                if number >> 56 != 0 { self.failed = true } else { discard self.fields.add(number << 8) }
+                continue
+            }
+            const kind = self.bits(3)
+            if kind == 0 || kind > 5 { self.failed = true }
+            const width = if kind < 3 { self.number(5) } else { 0 }
+            if width > 64 { self.failed = true }
+            // A field of no bits is a zero.
+            discard self.fields.add(if kind < 3 && width == 0 { 0 } else { kind | (width << 8) })
+        }
+        if count == 0 { self.failed = true }
+        const form = self.shapes.add(first) / 2
+        discard self.shapes.add(self.fields.len() - first)
+        form
+    }
+
+    /// The block that gives forms to other blocks. It stands before the first of them.
+    fn readForms(&self) void {
+        self.enter()
+        var block u64 = 0
+        while !self.failed {
+            const kind = self.bits(self.width)
+            if kind == 0 {
+                self.align()
+                self.leave()
+                return
+            }
+            if kind == 2 {
+                const form = self.define()
+                discard self.known.add(block)
+                discard self.known.add(form)
+                continue
+            }
+            if kind != 3 {
+                self.failed = true
+                return
+            }
+            self.readLong()
+            if self.code == 1 && self.record.len() != 0 { block = self.record.at(0) }
+        }
+    }
+
+    fn readLong(&self) void {
+        self.record.clear()
+        self.code = self.number(6)
+        const count = self.number(6)
+        if count > self.limit - self.at { self.failed = true }
+        var i u64 = 0
+        while i < count && !self.failed {
+            discard self.record.add(self.number(6))
+            i += 1
+        }
+    }
+
+    fn field(&self, field u64) u64 {
+        const kind = field & 255
+        const number = field >> 8
+        if kind == 0 return number
+        if kind == 1 return self.bits(number)
+        if kind == 2 return self.number(number)
+        if kind == 4 return bitcodeLetter(self.bits(6))
+        self.failed = true
+        0
+    }
+
+    fn readForm(&self, index u64) void {
+        self.record.clear()
+        if self.base + index >= self.forms.len() {
+            self.failed = true
+            return
+        }
+        const form = self.forms.at(self.base + index)
+        const first = self.shapes.at(form * 2)
+        const end = first + self.shapes.at(form * 2 + 1)
+        self.code = self.field(self.fields.at(first))
+        var at = first + 1
+        while at < end && !self.failed {
+            const field = self.fields.at(at)
+            at += 1
+            const kind = field & 255
+            if kind == 3 {
+                if at == end {
+                    self.failed = true
+                    return
+                }
+                const count = self.number(6)
+                if count > self.limit - self.at { self.failed = true }
+                const element = self.fields.at(at)
+                at += 1
+                var i u64 = 0
+                while i < count && !self.failed {
+                    discard self.record.add(self.field(element))
+                    i += 1
+                }
+                continue
+            }
+            if kind == 5 {
+                const count = self.number(6)
+                self.align()
+                self.bytesAt = self.at / 8
+                self.bytesCount = count
+                if count > (self.limit - self.at) / 8 {
+                    self.failed = true
+                    return
+                }
+                self.at += count * 8
+                self.align()
+                continue
+            }
+            discard self.record.add(self.field(field))
+        }
+    }
+}
+
+/// Eight bytes from any place, the lowest first.
+fn bitcodeRow(&data byteTable, at u64) u64 {
+    if at + 8 > data.length { panic("bitcode read out of bounds") }
+    var word u64 = 0
+    // SAFETY: The table holds eight bytes from here on.
+    unsafe { copyMemory(pointerCast<*u8>(addressOf(word)), data.data + usize.From(at), 8) }
+    word
+}
+
+/// The letters that names are made of most, in six bits.
+fn bitcodeLetter(code u64) u64 {
+    if code < 26 return code + 97
+    if code < 52 return code - 26 + 65
+    if code < 62 return code - 52 + 48
+    if code == 62 { 46 } else { 95 }
+}
+
+/// Turn the form in which a record holds a signed number back: the sign is the lowest bit.
+fn bitcodeSigned(value u64) u64 {
+    if (value & 1) == 0 return value >> 1
+    if value == 1 { irBit() << 63 } else { irOpposite(value >> 1) }
+}
+
+/// Open a file of bitcode, or return nothing if it is something else.
+fn openBitcode($file byteTable) Option<bitcodeStream> {
+    var data = file
+    const length = data.length
+    if length < 8 || (bitcodeRow(&data, 0) & 0xffffffff) != 0xdec04342 return .None
+    data.word(0, 16)
+    .Some(bitcodeStream { data = data at = 32 limit = length * 8 })
+}

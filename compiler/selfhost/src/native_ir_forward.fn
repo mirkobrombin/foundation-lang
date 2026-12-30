@@ -38,9 +38,9 @@ fn irPinNames(&unit irUnit, &copies irCopies) void {
 }
 
 fn irSourceOf(&copies irCopies, register u64) u64 {
-    if register == 0 || copies.pinned.at(register) != 0 return register
     const source = copies.sources.at(register)
-    if source == 0 || copies.changes.at(source) != copies.made.at(register) return register
+    if source == 0 || copies.pinned.at(register) != 0 ||
+        copies.changes.at(source) != copies.made.at(register) return register
     source
 }
 
@@ -78,14 +78,23 @@ fn irNamedRegisters(&unit irUnit) irCopies {
 }
 
 /// Let an instruction read the sources of the copies that it names.
-fn irReadSources(&unit irUnit, &copies irCopies, at u64) irInstruction {
-    var instruction = irReadInstruction(&unit, at)
-    instruction.left = irSourceOf(&copies, instruction.left)
-    instruction.right = irSourceOf(&copies, instruction.right)
-    instruction.index = irSourceOf(&copies, instruction.index)
-    unit.instructions.set(at, instruction)
-    if !match instruction.operation { Call: true _: false } return instruction
-    const call = irReadCall(&unit, instruction.call)
+fn irReadSources(&unit irUnit, &copies irCopies, at u64) void {
+    const named = unit.instructions.named(at)
+    const left = irSourceOf(&copies, named.left)
+    const right = irSourceOf(&copies, named.right)
+    const index = irSourceOf(&copies, named.index)
+    if left != named.left || right != named.right || index != named.index {
+        unit.instructions.rename(at, irNamed {
+            code = named.code
+            target = named.target
+            left = left
+            right = right
+            index = index
+        })
+    }
+    if !match unit.instructions.operation(at) { Call: true _: false } return
+    const id = unit.instructions.call(at)
+    const call = irReadCall(&unit, id)
     var k u64 = 0
     while k < irCallWords(call) {
         var value = irReadArgument(&unit, call.first + k)
@@ -93,7 +102,6 @@ fn irReadSources(&unit irUnit, &copies irCopies, at u64) irInstruction {
         unit.arguments.set(call.first + k, value)
         k += 1
     }
-    instruction
 }
 
 /// Follow what an instruction writes, and remember it when it is a copy.
@@ -177,9 +185,13 @@ fn irBlocksBefore(&unit irUnit, &ways wordTable, id u64) wordTable {
 
 /// Read the source of a copy in place of the copy while both hold the same.
 fn irForwardCopies(&unit irUnit) void {
+    if !unit.instructions.holds(.Copy) return
+    const copy = irOperationCode(.Copy)
     var copies = irNewCopies(&unit)
     var touched = newWordTable()
     var ways = irOnlyWays(&unit)
+    // The blocks behind the copies that are known.
+    var held = newWordTable()
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -187,59 +199,120 @@ fn irForwardCopies(&unit irUnit) void {
         i += 1
         var before = irBlocksBefore(&unit, &ways, id)
         var k = before.len()
+        if irFollowsOn(&held, &before) { k = 0 } else { irForgetCopies(&copies, &touched) }
         while k > 0 {
             k -= 1
             const earlier = irReadBlock(&unit, before.at(k))
             var step = earlier.start
             while step < earlier.end {
-                const instruction = irReadInstruction(&unit, step)
-                irNoteCopy(&unit, &copies, &touched, instruction)
+                irNoteStep(&unit, &copies, &touched, step, copy)
                 step += 1
             }
         }
         var at = block.start
         while at < block.end {
-            const instruction = irReadSources(&unit, &copies, at)
-            irNoteCopy(&unit, &copies, &touched, instruction)
+            if touched.len() != 0 { irReadSources(&unit, &copies, at) }
+            irNoteStep(&unit, &copies, &touched, at, copy)
             at += 1
         }
-        irForgetCopies(&copies, &touched)
+        irHoldBlock(&held, &before, id)
     }
+}
+
+/// The same for the instruction at a place, given the code of copies.
+fn irNoteStep(
+    &unit irUnit,
+    &copies irCopies,
+    &touched wordTable,
+    at u64,
+    copy u64
+) void {
+    if unit.instructions.code(at) == copy {
+        const instruction = irReadInstruction(&unit, at)
+        irNoteCopy(&unit, &copies, &touched, instruction)
+        return
+    }
+    // Without any copy so far, there is nothing to follow.
+    if touched.len() == 0 return
+    const target = unit.instructions.target(at)
+    irChanged(&copies, target)
+}
+
+/// Whether what a pass knows comes from exactly the blocks before the next one.
+fn irFollowsOn(&held wordTable, &before wordTable) bool {
+    if held.len() != before.len() return false
+    var i u64 = 0
+    while i < held.len() {
+        if held.at(i) != before.at(i) return false
+        i += 1
+    }
+    true
+}
+
+/// Note that the pass has read a block behind those before it.
+fn irHoldBlock(&held wordTable, &before wordTable, id u64) void {
+    held.clear()
+    discard held.add(id)
+    const count = before.len()
+    held.append(&before, 0, count)
 }
 
 /// Drop every copy that holds the same as its source all its life: each of the
 /// two gets a value once, before anything reads it. The notes have to know the
 /// source too, because a debugger shows it in place of the copy.
 fn irJoinCopies(&unit irUnit, &known wordTable) void {
-    // How often each register gets a value. What the unit reads before it writes
-    // comes from the caller, or not at all.
+    if !unit.instructions.holds(.Copy) return
+    // How often each register gets a value.
     var values = zeroWords(unit.registers + 1)
-    var live = irComputeLiveness(&unit)
-    var early = newWordTable()
-    irListLive(&live, unit.order.at(0), true, &early)
     var i u64 = 0
-    while i < early.len() {
-        values.set(early.at(i), 1)
+    while i < unit.instructions.len() {
+        const target = unit.instructions.target(i)
+        values.raise(target)
         i += 1
     }
+    const copy = irOperationCode(.Copy)
+    var copies = newWordTable()
+    var others = flagTable { words = zeroWords(unit.registers + 1) }
     i = 0
     while i < unit.instructions.len() {
-        const target = irReadInstruction(&unit, i).target
-        values.set(target, values.at(target) + 1)
+        const at = i
+        i += 1
+        if unit.instructions.code(at) != copy continue
+        const instruction = irReadInstruction(&unit, at)
+        const source = instruction.left
+        const target = instruction.target
+        if !instruction.wide || target * 5 > known.len() || known.at(target * 5 - 1) == 0 ||
+            source == 0 || values.at(source) > 1 || values.at(target) != 1 ||
+            unit.isReal(source) != unit.isReal(target) continue
+        others.set(source, true)
+        others.set(target, true)
+        discard copies.add(at)
+    }
+    if copies.len() == 0 return
+    i = 0
+    while i < others.len() {
+        const wanted = others.at(i)
+        others.set(i, !wanted)
+        i += 1
+    }
+    // What the unit reads before it writes comes from the caller, or not at all.
+    var live = irLivenessWithout(&unit, &others)
+    var early = newWordTable()
+    irListLive(&live, unit.order.at(0), true, &early)
+    i = 0
+    while i < early.len() {
+        values.raise(early.at(i))
         i += 1
     }
     var joined = zeroWords(unit.registers + 1)
     var found = false
     i = 0
-    while i < unit.instructions.len() {
-        const instruction = irReadInstruction(&unit, i)
+    while i < copies.len() {
+        const instruction = irReadInstruction(&unit, copies.at(i))
         i += 1
-        if !match instruction.operation { Copy: true _: false } || !instruction.wide continue
         const source = irJoined(&joined, instruction.left)
         const target = instruction.target
-        if target * 5 > known.len() || known.at(target * 5 - 1) == 0 continue
-        if source == 0 || source == target || values.at(source) != 1 ||
-            values.at(target) != 1 || unit.isReal(source) != unit.isReal(target) continue
+        if source == target || values.at(source) != 1 || values.at(target) != 1 continue
         joined.set(target, source)
         found = true
     }

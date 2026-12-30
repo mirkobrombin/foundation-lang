@@ -448,11 +448,18 @@ fn irNoteLoopWrites(&unit irUnit, &share irShare) void {
     const count = share.tree.blocks.len()
     var writes = zeroWords(count)
     var deepest u64 = 0
+    const touching = irOperationBit(.Load) | irOperationBit(.Store) | irOperationBit(.Fill) |
+        irOperationBit(.Transfer) | irOperationBit(.Clear) | irOperationBit(.Call) |
+        irOperationBit(.Enter) | irOperationBit(.Leave) | irOperationBit(.Vector)
     var i u64 = 1
     while i < count {
         const block = irReadBlock(&unit, share.tree.blocks.at(i))
         var at = block.start
         while at < block.end {
+            if !unit.instructions.among(at, touching) {
+                at += 1
+                continue
+            }
             const slots = irSlotsAt(&unit, at)
             if slots.end > deepest { deepest = slots.end }
             const classes = irClassesWritten(&unit, at)
@@ -674,15 +681,17 @@ fn irBringTops(&unit irUnit, &share irShare, from u64) void {
     while i < goals.len() {
         const block = share.tree.numbers.at(goals.at(i))
         i += 1
+        var join = share.meetings.firsts.at(block)
+        if join == 0 continue
         var way u64 = 0
         while way < share.tree.ways(block) && share.tree.way(block, way) != from { way += 1 }
         if way == share.tree.ways(block) || way > 0 && share.tree.ways(block) == 1 continue
-        var join = share.meetings.firsts.at(block)
+        const passed = irPassedTest(&unit, &share, block, way)
         while join != 0 {
             const register = share.meetings.joins.at(join * 2 - 2)
             const value = share.value(register)
             var most = share.top(value)
-            match irPassedTest(&unit, &share, block, way) {
+            match passed {
                 Some(test): {
                     if share.value(test.left) == value {
                         const right = share.value(test.right)
@@ -708,6 +717,7 @@ fn irMostBrought(
     register u64
 ) u64 {
     var most = share.brought.at(entry)
+    if most == irAllOnes(true) return most
     var way u64 = 0
     while way < share.tree.ways(block) {
         const from = share.tree.way(block, way)
@@ -1126,32 +1136,10 @@ fn irNoteStored(
     }
 }
 
-fn irCountReads(&unit irUnit) wordTable {
-    var reads = zeroWords(unit.registers + 1)
-    var operands = newWordTable()
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        var at = block.start
-        while at < block.end {
-            irOperandsAt(&unit, at, &operands)
-            at += 1
-            var k u64 = 0
-            while k < operands.len() {
-                const register = operands.at(k)
-                reads.set(register, reads.at(register) + 1)
-                k += 1
-            }
-        }
-    }
-    reads
-}
-
 /// Mark the registers that a shift or an or of whole bytes puts beside others.
 fn irFindPieces(&unit irUnit) wordTable {
     var pieces = zeroWords(unit.registers + 1)
+    const joining = irOperationBit(.ShiftLeft) | irOperationBit(.Or)
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -1159,8 +1147,9 @@ fn irFindPieces(&unit irUnit) wordTable {
         i += 1
         var at = block.start
         while at < block.end {
-            const item = irReadInstruction(&unit, at)
             at += 1
+            if !unit.instructions.among(at - 1, joining) continue
+            const item = irReadInstruction(&unit, at - 1)
             const joins = match item.operation {
                 ShiftLeft: item.right == 0 && item.literal != 0 && item.literal % 8 == 0
                 Or: item.right != 0
@@ -1188,7 +1177,7 @@ fn irShareValues(&unit irUnit, pieces bool) bool {
         meetings = irMeetings { firsts = newWordTable() }
         behind = newWordTable()
         loops = newWordTable()
-        reads = irCountReads(&unit)
+        reads = irCountReaders(&unit)
         reach = irFindReach(&unit, true)
         lends = irFindLends(&unit)
     }

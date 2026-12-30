@@ -1,0 +1,349 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+/// The sections of an object, by their numbers.
+fn bitcodeCodeSection() u64 { 1 }
+
+fn bitcodeZeroSection(section u64) bool { section == 5 || section == 7 }
+
+/// The sections of the object that hold code and data, in their order. The first one is empty.
+struct bitcodeLayout {
+    titles own arena<String> = newArena<String>()
+    // The kind and the flags of every section.
+    shapes wordTable = newWordTable()
+    images own arena<bitcodeImage> = newArena<bitcodeImage>()
+
+    fn len(self) u64 { self.images.length }
+
+    fn add(&self, $title String, kind u64, flags u64) u64 {
+        discard self.titles.add($title)
+        discard self.shapes.add(kind)
+        discard self.shapes.add(flags)
+        self.images.add(bitcodeImage {})
+    }
+
+    /// The section with a name, which is new if there is none yet.
+    fn find(&self, title String, flags u64) u64 {
+        var i u64 = 1
+        while i < self.len() {
+            if cStringAt(&self.titles, i) == title {
+                const known = self.shapes.at(i * 2 + 1)
+                self.shapes.set(i * 2 + 1, known | flags)
+                return i
+            }
+            i += 1
+        }
+        const starts = text.StartsWith(title, ".init_array")
+        const ends = text.StartsWith(title, ".fini_array")
+        const plain u64 = if text.StartsWith(title, ".note") { 7 } else { 1 }
+        self.add(text.Copy(title), if starts { 14 } else { if ends { 15 } else { plain } }, flags)
+    }
+}
+
+fn newBitcodeLayout() bitcodeLayout {
+    var layout = bitcodeLayout {}
+    discard layout.add("", 0, 0)
+    discard layout.add(".text", 1, 6)
+    discard layout.add(".rodata", 1, 2)
+    discard layout.add(".data.rel.ro", 1, 3)
+    discard layout.add(".data", 1, 3)
+    discard layout.add(".bss", 8, 3)
+    discard layout.add(".tdata", 1, 0x403)
+    discard layout.add(".tbss", 8, 0x403)
+    layout
+}
+
+/// List the functions of the module that run before or after the program. The linker orders the
+/// sections by the number in their names.
+fn bitcodePlaceCalls(&module bitcodeModule, &layout bitcodeLayout, global bitcodeGlobal) void {
+    const list = bitcodeResolve(&module, global.initial)
+    if !match list.form { Parts: true _: false } return
+    var i u64 = 0
+    while i < list.second {
+        const entry = module.lists.at(list.first + i)
+        const row = bitcodeResolve(&module, entry)
+        i += 1
+        if !match row.form { Parts: row.second >= 2 _: false } continue
+        const number = module.lists.at(row.first)
+        const order = bitcodeResolve(&module, number).first
+        const function = module.lists.at(row.first + 1)
+        var title = if global.kind == 3 { ".init_array" } else { ".fini_array" }
+        if order < 65535 {
+            // Five digits, so that they have the order of the numbers.
+            const digits = text.Slice(format.U64(order + 100000), 1, 6) else { "" }
+            title = title + "." + digits
+        }
+        const section = layout.find(title, 3)
+        const taken = layout.images.take(section) else { panic("section is missing") }
+        var image = taken
+        image.alignment = 8
+        bitcodeWriteConstant(&module, &image, function)
+        image.size = image.data.length
+        layout.images.restore(section, $image)
+    }
+}
+
+/// The bytes of a section, and what the linker has to fill in: a place, how, a symbol of the
+/// module and a distance.
+struct bitcodeImage {
+    data byteTable = newByteTable()
+    // What the section takes in memory. Sections of zeros have no bytes.
+    size u64 = 0
+    alignment u64 = 1
+    marks wordTable = newWordTable()
+    // The variable that is being written, plus one, and where it starts.
+    owner u64 = 0
+    origin u64 = 0
+}
+
+/// How far behind the start of a function one of its blocks is.
+fn bitcodeBlockPlace(&module bitcodeModule, function u64, number u64) Option<u64> {
+    var i u64 = 0
+    while i < module.leaps.len() {
+        if module.leaps.at(i) == function && number >= module.leaps.at(i + 1) &&
+            number <= module.leaps.at(i + 2) return .Some(module.leaps.at(i + 3))
+        i += 4
+    }
+    .None
+}
+
+/// Whether all bytes of a constant are zero.
+fn bitcodeIsZero(&module bitcodeModule, value u64) bool {
+    const found = bitcodeResolve(&module, value)
+    match found.form {
+        Empty: true
+        Number: found.first == 0
+        Bits: found.first == 0
+        Parts: {
+            var zero = module.descend()
+            var i u64 = 0
+            while i < found.second && zero {
+                const part = module.lists.at(found.first + i)
+                zero = bitcodeIsZero(&module, part)
+                i += 1
+            }
+            module.depth -= 1
+            zero
+        }
+        Words: {
+            var i u64 = 0
+            while i < found.second {
+                if module.lists.at(found.first + i) != 0 return false
+                i += 1
+            }
+            true
+        }
+        _: false
+    }
+}
+
+/// Whether a constant holds the address of something.
+fn bitcodePoints(&module bitcodeModule, value u64) bool {
+    const found = bitcodeResolve(&module, value)
+    match found.form {
+        Symbol: true
+        Block: true
+        Parts: {
+            var points = !module.descend()
+            var i u64 = 0
+            while i < found.second && !points {
+                const part = module.lists.at(found.first + i)
+                points = bitcodePoints(&module, part)
+                i += 1
+            }
+            module.depth -= 1
+            points
+        }
+        _: false
+    }
+}
+
+fn bitcodeChooseSection(&module bitcodeModule, global bitcodeGlobal) u64 {
+    const zero = bitcodeIsZero(&module, global.initial)
+    if global.thread return if zero { 7 } else { 6 }
+    if global.constant {
+        const points = bitcodePoints(&module, global.initial)
+        return if points { 3 } else { 2 }
+    }
+    if zero { 5 } else { 4 }
+}
+
+/// Give every variable of the module its place, and write the values that it starts with.
+fn bitcodePlaceData(&module bitcodeModule, &layout bitcodeLayout) void {
+    const count = module.globals.len()
+    var id u64 = 0
+    while id < count {
+        var global = module.global(id)
+        const current = id
+        id += 1
+        if global.kind > 2 { bitcodePlaceCalls(&module, &layout, global) }
+        if global.kind != 0 || !global.defined continue
+        const type = module.typeOf(global.type)
+        var section = bitcodeChooseSection(&module, global)
+        if global.named != 0 {
+            const title = cStringAt(&module.sections, global.named - 1)
+            const writes u64 = if section == 2 { 2 } else { 3 }
+            section = layout.find(title, writes | irFlag(global.thread, 10))
+        }
+        const natural u64 = if type.alignment == 0 { 1 } else { type.alignment }
+        const alignment u64 = if global.alignment == 0 { natural } else { global.alignment }
+        const taken = layout.images.take(section) else { panic("section is missing") }
+        var image = taken
+        const start = firAlignUp(image.size, alignment)
+        if alignment > image.alignment { image.alignment = alignment }
+        image.size = start + type.size
+        if !bitcodeZeroSection(section) {
+            bitcodeFillTo(&image.data, start)
+            image.owner = id
+            image.origin = start
+            bitcodeWriteConstant(&module, &image, global.initial)
+            const size = image.size
+            bitcodeFillTo(&image.data, size)
+            if image.data.length != image.size {
+                module.refuse("the variable " + module.name(current) + " needs a value of another size")
+            }
+        }
+        layout.images.restore(section, $image)
+        global.section = section
+        global.offset = start
+        global.size = type.size
+        module.setGlobal(current, global)
+    }
+}
+
+fn bitcodeFillTo(&data byteTable, end u64) void {
+    while data.length < end {
+        const left = end - data.length
+        data.word(0, if left > 4096 { 4096 } else { left })
+    }
+}
+
+/// Write how far a symbol is from the variable that holds the number, in 32 bits. Return whether a
+/// constant is that.
+fn bitcodeWriteDistance(&module bitcodeModule, &image bitcodeImage, id u64) bool {
+    const value = module.values.at(id)
+    if !match value.form { Cast: value.second == 0 _: false } || module.typeOf(value.type).size != 4 {
+        return false
+    }
+    const pair = module.values.at(value.first)
+    if !match pair.form { Pair: module.lists.at(pair.first) == 1 _: false } return false
+    const one = module.lists.at(pair.first + 1)
+    const target = bitcodeResolve(&module, one)
+    const other = module.lists.at(pair.first + 2)
+    const from = bitcodeResolve(&module, other)
+    const symbols = match target.form { Symbol: true _: false } &&
+        match from.form { Symbol: true _: false }
+    if !symbols || image.owner == 0 || from.first + 1 != image.owner return false
+    const at = image.data.length
+    // The linker counts from the place of the number itself.
+    const ahead = irDisplace(at - image.origin, irOpposite(from.second))
+    discard image.marks.add(at)
+    discard image.marks.add(2)
+    discard image.marks.add(target.first)
+    discard image.marks.add(irDisplace(target.second, ahead))
+    image.data.word(0, 4)
+    true
+}
+
+/// Write a constant behind the bytes so far.
+fn bitcodeWriteConstant(&module bitcodeModule, &image bitcodeImage, value u64) void {
+    if bitcodeWriteDistance(&module, &image, value) return
+    const found = bitcodeResolve(&module, value)
+    const type = module.typeOf(found.type)
+    const start = image.data.length
+    match found.form {
+        Empty: {}
+        Number: { image.data.word(bitcodeUnsigned(found.first, type.size * 8), type.size) }
+        Block: {
+            match bitcodeBlockPlace(&module, found.first, found.second) {
+                Some(place): {
+                    discard image.marks.add(start)
+                    discard image.marks.add(1)
+                    discard image.marks.add(found.first)
+                    discard image.marks.add(place)
+                    image.data.word(0, 8)
+                }
+                // Nothing jumps there.
+                None: image.data.word(found.second, 8)
+            }
+        }
+        Bits: { image.data.word(found.first, type.size) }
+        Symbol: {
+            discard image.marks.add(start)
+            discard image.marks.add(1)
+            discard image.marks.add(found.first)
+            discard image.marks.add(found.second)
+            image.data.word(0, 8)
+        }
+        Parts: {
+            const record = match type.kind { Record: true _: false }
+            const stride u64 = if record { 0 } else { module.types.stride(type.inner) }
+            var i u64 = 0
+            while i < found.second && module.descend() {
+                const offset = if record { module.types.offset(type, i) } else { i * stride }
+                bitcodeFillTo(&image.data, start + offset)
+                const part = module.lists.at(found.first + i)
+                bitcodeWriteConstant(&module, &image, part)
+                module.depth -= 1
+                i += 1
+            }
+        }
+        Words: {
+            const width = module.types.stride(type.inner)
+            var i u64 = 0
+            while i < found.second {
+                image.data.word(module.lists.at(found.first + i), width)
+                i += 1
+            }
+        }
+        Chars: {
+            var i u64 = 0
+            while i < found.second {
+                image.data.word(module.chars.at(found.first + i), 1)
+                i += 1
+            }
+        }
+        Long: {
+            var i u64 = 0
+            while i < found.second {
+                image.data.word(module.lists.at(found.first + i), 8)
+                i += 1
+            }
+        }
+        _: module.refuse("a variable starts with a value that this compiler does not know")
+    }
+    bitcodeFillTo(&image.data, start + type.size)
+}
+
+/// Another name of a function or a variable has its place.
+fn bitcodePlaceNames(&module bitcodeModule) void {
+    const count = module.globals.len()
+    var id u64 = 0
+    while id < count {
+        var global = module.global(id)
+        const current = id
+        id += 1
+        if global.kind != 2 continue
+        var distance u64 = 0
+        var target = bitcodeResolve(&module, global.initial)
+        var steps u64 = 0
+        while steps < 64 && match target.form { Symbol: module.global(target.first).kind == 2 _: false } {
+            distance = irDisplace(distance, target.second)
+            const initial = module.global(target.first).initial
+            target = bitcodeResolve(&module, initial)
+            steps += 1
+        }
+        const known = match target.form { Symbol: module.global(target.first).defined _: false }
+        if !known {
+            module.refuse("the name " + module.name(current) + " stands for something elsewhere")
+            return
+        }
+        const other = module.global(target.first)
+        global.section = other.section
+        global.offset = irDisplace(other.offset, irDisplace(distance, target.second))
+        global.size = other.size
+        module.setGlobal(current, global)
+    }
+}

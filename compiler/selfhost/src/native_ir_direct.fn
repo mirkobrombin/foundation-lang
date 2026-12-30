@@ -1,0 +1,169 @@
+package foundation.compiler
+
+/// A step of a loop computes the next value under a name of its own and then copies it to the one
+/// that goes around. Where nothing else needs the first name, the value goes to the second one at
+/// once.
+
+/// What is known about the registers of a unit while copies go away.
+struct irDirect {
+    outside wordTable
+    // Registers that can become one with another later, by the number of that one.
+    groups wordTable
+    operands wordTable = newWordTable()
+}
+
+fn irWriteDirect(&unit irUnit) void {
+    // A debugger wants to see both.
+    if unit.names.len() != 0 || !unit.instructions.holds(.Copy) return
+    const copy = irOperationCode(.Copy)
+    var places = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        const block = irReadBlock(&unit, id)
+        var at = block.start + 1
+        while at < block.end {
+            if unit.instructions.code(at) == copy {
+                const item = irReadInstruction(&unit, at)
+                const plain = irNamesSame(&unit, item) && !unit.isPack(item.target)
+                if plain {
+                    discard places.add(at)
+                    discard places.add(id)
+                }
+            }
+            at += 1
+        }
+    }
+    if places.len() == 0 return
+    const count = unit.registers + 1
+    var direct = irDirect {
+        outside = irFindOutside(&unit)
+        groups = zeroWords(count)
+    }
+    i = 0
+    while i + 1 < unit.splits.len() {
+        const outside = unit.splits.at(i + 1)
+        direct.groups.set(unit.splits.at(i), outside)
+        direct.groups.set(outside, outside)
+        i += 2
+    }
+    i = 0
+    while i < places.len() {
+        const id = places.at(i + 1)
+        const block = irReadBlock(&unit, id)
+        const place = places.at(i)
+        irRetarget(&unit, &direct, block, place)
+        i += 2
+    }
+}
+
+/// Mark every register that some block reads before it writes it. The other ones hold nothing at
+/// the end of a block.
+fn irFindOutside(&unit irUnit) wordTable {
+    var outside = zeroWords(unit.registers + 1)
+    // The last block that wrote a register, counted from one.
+    var written = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            irOperandsAt(&unit, at, &operands)
+            const target = unit.instructions.target(at)
+            at += 1
+            var k u64 = 0
+            while k < operands.len() {
+                const operand = operands.at(k)
+                if written.at(operand) != i { outside.set(operand, 1) }
+                k += 1
+            }
+            written.set(target, i)
+        }
+    }
+    outside
+}
+
+/// Whether an instruction names a register in one of its own fields only.
+fn irNamesPlainly(&unit irUnit, &direct irDirect, at u64, register u64) bool {
+    irOperandsAt(&unit, at, &direct.operands)
+    var reads u64 = 0
+    var i u64 = 0
+    while i < direct.operands.len() {
+        if direct.operands.at(i) == register { reads += 1 }
+        i += 1
+    }
+    if reads == 0 return true
+    const item = irReadInstruction(&unit, at)
+    if item.left == register { reads -= 1 }
+    if item.right == register { reads -= 1 }
+    if item.index == register { reads -= 1 }
+    reads == 0
+}
+
+/// Whether an instruction reads or writes a register or one that can become the same.
+fn irTouches(&unit irUnit, &direct irDirect, at u64, register u64) bool {
+    const group = direct.groups.at(register)
+    const target = unit.instructions.target(at)
+    if target == register || group != 0 && direct.groups.at(target) == group return true
+    irOperandsAt(&unit, at, &direct.operands)
+    var i u64 = 0
+    while i < direct.operands.len() {
+        const operand = direct.operands.at(i)
+        if operand == register || group != 0 && direct.groups.at(operand) == group return true
+        i += 1
+    }
+    false
+}
+
+fn irRetarget(&unit irUnit, &direct irDirect, block irBlock, place u64) void {
+    const item = irReadInstruction(&unit, place)
+    const value = item.left
+    const target = item.target
+    if direct.outside.at(value) != 0 || direct.groups.at(value) != 0 return
+    // Where the value comes from. Nothing may ask for the old one on the way.
+    var from = place
+    while true {
+        if from == block.start return
+        from -= 1
+        if unit.instructions.target(from) == value break
+        if irTouches(&unit, &direct, from, target) ||
+            !irNamesPlainly(&unit, &direct, from, value) return
+    }
+    if match unit.instructions.operation(from) { Call: true _: false } return
+    // The reads behind the copy, up to the next value of the first name.
+    var end = place + 1
+    var fresh = true
+    while end < block.end {
+        irOperandsAt(&unit, end, &direct.operands)
+        var reads = false
+        var i u64 = 0
+        while i < direct.operands.len() {
+            if direct.operands.at(i) == value { reads = true }
+            i += 1
+        }
+        if reads && (!fresh || !irNamesPlainly(&unit, &direct, end, value)) return
+        const written = unit.instructions.target(end)
+        end += 1
+        if written == value break
+        if written == target { fresh = false }
+    }
+    var first = irReadInstruction(&unit, from)
+    first.target = target
+    unit.instructions.set(from, first)
+    unit.instructions.set(place, irInstruction { operation = .Empty })
+    var at = from + 1
+    while at < end {
+        var next = irReadInstruction(&unit, at)
+        if next.left == value || next.right == value || next.index == value {
+            if next.left == value { next.left = target }
+            if next.right == value { next.right = target }
+            if next.index == value { next.index = target }
+            unit.instructions.set(at, next)
+        }
+        at += 1
+    }
+}

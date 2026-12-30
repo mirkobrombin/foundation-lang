@@ -245,20 +245,29 @@ fn irFindMeetings(&unit irUnit, &tree irPrecedence) irMeetings {
     // reads it there.
     var wanted = zeroWords(registers)
     var written = zeroWords(registers)
+    const calls = irOperationCode(.Call)
     var operands = newWordTable()
     var i u64 = 1
     while i < count {
         const block = irReadBlock(&unit, tree.blocks.at(i))
         var at = block.start
         while at < block.end {
-            irOperandsAt(&unit, at, &operands)
+            const named = unit.instructions.named(at)
+            if named.left != 0 && written.at(named.left) != i { wanted.set(named.left, 1) }
+            if named.right != 0 && written.at(named.right) != i { wanted.set(named.right, 1) }
+            if named.index != 0 && written.at(named.index) != i { wanted.set(named.index, 1) }
+            operands.clear()
+            if named.code == calls {
+                const call = unit.instructions.call(at)
+                irArguments(&unit, call, &operands)
+            }
             var k u64 = 0
             while k < operands.len() {
                 const register = operands.at(k)
                 k += 1
                 if written.at(register) != i { wanted.set(register, 1) }
             }
-            const target = unit.instructions.target(at)
+            const target = named.target
             at += 1
             if target == 0 || written.at(target) == i continue
             written.set(target, i)

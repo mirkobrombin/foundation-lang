@@ -671,6 +671,7 @@ fn irHoistLiterals(&unit irUnit) void {
 }
 
 fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
+    const short u64 = if unit.arm { 0xfff } else { 0xffff }
     var places = newWordTable()
     var copies = false
     var i u64 = 0
@@ -682,7 +683,9 @@ fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
         var at = block.start
         while at < block.end {
             at += 1
-            if places.len() == irMostPlaces() continue
+            // Most literals are short, and only a quotient hides a longer one.
+            if places.len() == irMostPlaces() || unit.instructions.literal(at - 1) <= short &&
+                !match unit.instructions.operation(at - 1) { Divide: true _: false } continue
             const item = irReadInstruction(&unit, at - 1)
             const copied = irCopiesLongLiteral(&unit, item)
             if copied { copies = true }

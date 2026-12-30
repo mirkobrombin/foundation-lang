@@ -87,33 +87,112 @@ fn irSmall(value u64, bit u64) u64 {
     value << bit
 }
 
+/// The registers that an instruction names, and the code of what it does.
+struct irNamed {
+    code u64
+    target u64
+    left u64
+    right u64
+    index u64
+}
+
+/// What two instructions share that do the same work: the word that says how they work, and which
+/// parts of it count.
+fn irWorkMask() u64 { 0xffffffff0bff }
+
+/// One bit for an operation, to ask for several at once.
+fn irOperationBit(operation irOperation) u64 { irBit() << irOperationCode(operation) }
+
 struct irInstructions {
     words wordTable = newWordTable()
     names [49]irOperation = irOperationNames()
+    // One bit for every operation that was ever put in.
+    seen u64 = 0
 
     fn len(self) u64 { self.words.length / 8 }
 
     // Passes over a whole unit often need one of these and not the rest.
     fn operation(&self, id u64) irOperation {
-        self.names[usize.From(self.words.at(id * 8) & 255)]
+        self.names[usize.From(self.words.word(id, 8, 0) & 255)]
     }
 
-    fn target(&self, id u64) u64 { irLow(self.words.at(id * 8 + 1)) }
+    fn code(&self, id u64) u64 { self.words.word(id, 8, 0) & 255 }
 
-    fn left(&self, id u64) u64 { self.words.at(id * 8 + 1) >> 32 }
+    fn condition(&self, id u64) u64 { (self.words.word(id, 8, 0) >> 24) & 255 }
 
-    fn right(&self, id u64) u64 { irLow(self.words.at(id * 8 + 2)) }
+    fn trap(&self, id u64) u64 { (self.words.word(id, 8, 0) >> 32) & 255 }
 
-    fn index(&self, id u64) u64 { self.words.at(id * 8 + 2) >> 32 }
+    /// Whether an instruction does one of some operations, given as one bit for each.
+    fn among(&self, id u64, operations u64) bool { ((operations >> self.code(id)) & 1) != 0 }
 
-    fn call(&self, id u64) u64 { self.words.at(id * 8 + 5) >> 32 }
+    /// Whether an operation can be in here. Only those never put in are certain to be missing.
+    fn holds(self, operation irOperation) bool {
+        ((self.seen >> irOperationCode(operation)) & 1) != 0
+    }
 
-    fn taken(&self, id u64) u64 { irLow(self.words.at(id * 8 + 6)) }
+    fn named(&self, id u64) irNamed {
+        const row = self.words.record(id, 8)
+        // SAFETY: The row holds the eight words of the instruction.
+        unsafe {
+            const first = *(row + 1)
+            const second = *(row + 2)
+            return irNamed {
+                code = *row & 255
+                target = irLow(first)
+                left = first >> 32
+                right = irLow(second)
+                index = second >> 32
+            }
+        }
+    }
 
-    fn other(&self, id u64) u64 { self.words.at(id * 8 + 6) >> 32 }
+    /// Whether an instruction names the frame or has a size of its own, as few do.
+    fn placed(&self, id u64) bool { (self.words.word(id, 8, 0) & 0xffff000000000800) != 0 }
+
+    /// Let a jump or a branch lead to other blocks.
+    fn lead(&self, id u64, taken u64, other u64) void {
+        self.words.set(id * 8 + 6, irPair(taken, other))
+    }
+
+    /// Let an instruction read other registers.
+    fn rename(&self, id u64, named irNamed) void {
+        const row = self.words.record(id, 8)
+        // SAFETY: The row holds the eight words of the instruction.
+        unsafe {
+            *(row + 1) = irPair(named.target, named.left)
+            *(row + 2) = irPair(named.right, named.index)
+        }
+    }
+
+    /// Whether two instructions compute the same from the registers that they read.
+    fn alike(&self, id u64, other u64) bool {
+        const mine = self.words.record(id, 8)
+        const theirs = self.words.record(other, 8)
+        // SAFETY: Each row holds the eight words of an instruction.
+        unsafe {
+            return ((*mine ^ *theirs) & irWorkMask()) == 0 && *(mine + 3) == *(theirs + 3) &&
+                *(mine + 4) == *(theirs + 4)
+        }
+    }
+
+    fn target(&self, id u64) u64 { irLow(self.words.word(id, 8, 1)) }
+
+    fn left(&self, id u64) u64 { self.words.word(id, 8, 1) >> 32 }
+
+    fn right(&self, id u64) u64 { irLow(self.words.word(id, 8, 2)) }
+
+    fn index(&self, id u64) u64 { self.words.word(id, 8, 2) >> 32 }
+
+    fn literal(&self, id u64) u64 { self.words.word(id, 8, 3) }
+
+    fn call(&self, id u64) u64 { self.words.word(id, 8, 5) >> 32 }
+
+    fn taken(&self, id u64) u64 { irLow(self.words.word(id, 8, 6)) }
+
+    fn other(&self, id u64) u64 { self.words.word(id, 8, 6) >> 32 }
 
     fn at(&self, id u64) irInstruction {
-        const row = self.words.row(id * 8, 8)
+        const row = self.words.record(id, 8)
         // SAFETY: The table holds eight words from here on.
         unsafe {
             const shape = *row
@@ -151,12 +230,13 @@ struct irInstructions {
     }
 
     fn set(&self, id u64, item irInstruction) void {
-        const row = self.words.row(id * 8, 8)
+        const row = self.words.record(id, 8)
         const shape = irOperationCode(item.operation) | irFlag(item.wide, 8) | irFlag(item.signed, 9) |
             irFlag(item.remainder, 10) | irFlag(item.frame, 11) | irFlag(item.memory, 12) |
             irFlag(item.real, 13) | ((item.kept & 3) << 14) |
             irSmall(item.width, 16) | irSmall(item.condition, 24) | irSmall(item.trap, 32) |
             irSmall(item.scale, 40) | (item.size << 48)
+        self.seen = self.seen | (irBit() << irOperationCode(item.operation))
         // SAFETY: The table holds eight words from here on.
         unsafe {
             *row = shape
@@ -176,28 +256,34 @@ struct irInstructions {
         id
     }
 
-    /// Add an instruction of another table as it is.
-    fn take(&self, &from irInstructions, id u64) void {
-        const source = from.words.row(id * 8, 8)
-        const at = self.words.extend(8)
-        // SAFETY: Both rows hold eight words, and the tables are different ones.
-        unsafe {
-            copyMemory(
-                pointerCast<*u8>(self.words.row(at, 8)), pointerCast<*const u8>(source), 64)
+    /// Add the instructions of a range of another table that do something, as they are.
+    fn take(&self, &from irInstructions, start u64, end u64) void {
+        var first = start
+        var at = start
+        while at < end {
+            const code = from.code(at)
+            self.seen = self.seen | (irBit() << code)
+            if code == 0 {
+                self.words.append(&from.words, first * 8, (at - first) * 8)
+                first = at + 1
+            }
+            at += 1
         }
+        self.words.append(&from.words, first * 8, (at - first) * 8)
     }
 }
 
 struct irBlocks {
     words wordTable = newWordTable()
 
-    fn len(self) u64 { self.words.length / 5 }
+    fn len(self) u64 { self.words.length / 4 }
 
     fn at(&self, id u64) irBlock {
-        const row = self.words.row(id * 5, 5)
-        // SAFETY: The table holds five words from here on.
+        const row = self.words.record(id, 4)
+        // SAFETY: The table holds four words from here on.
         unsafe {
-            const flags = *(row + 4)
+            const last = *(row + 3)
+            const flags = last >> 32
             return irBlock {
                 start = *row
                 end = *(row + 1)
@@ -206,27 +292,26 @@ struct irBlocks {
                 aside = (flags & 2) != 0
                 begun = (flags & 4) != 0
                 referenced = (flags & 8) != 0
-                loop = *(row + 3)
+                loop = irLow(last)
                 kept = (flags & 16) != 0
             }
         }
     }
 
     fn set(&self, id u64, block irBlock) void {
-        const row = self.words.row(id * 5, 5)
-        // SAFETY: The table holds five words from here on.
+        const row = self.words.record(id, 4)
+        // SAFETY: The table holds four words from here on.
         unsafe {
             *row = block.start
             *(row + 1) = block.end
             *(row + 2) = block.weight
-            *(row + 3) = block.loop
-            *(row + 4) = irFlag(block.cold, 0) | irFlag(block.aside, 1) | irFlag(block.begun, 2) |
-                irFlag(block.referenced, 3) | irFlag(block.kept, 4)
+            *(row + 3) = irPair(block.loop, irFlag(block.cold, 0) | irFlag(block.aside, 1) |
+                irFlag(block.begun, 2) | irFlag(block.referenced, 3) | irFlag(block.kept, 4))
         }
     }
 
     fn add(&self, block irBlock) u64 {
-        const id = self.words.extend(5) / 5
+        const id = self.words.extend(4) / 4
         self.set(id, block)
         id
     }
@@ -235,15 +320,16 @@ struct irBlocks {
 struct irValues {
     words wordTable = newWordTable()
 
-    fn len(self) u64 { self.words.length / 3 }
+    fn len(self) u64 { self.words.length / 2 }
 
     fn at(&self, id u64) irValue {
-        const row = self.words.row(id * 3, 3)
-        // SAFETY: The table holds three words from here on.
+        const row = self.words.record(id, 2)
+        // SAFETY: The table holds two words from here on.
         unsafe {
-            const flags = *(row + 2)
+            const first = *row
+            const flags = first >> 32
             return irValue {
-                register = *row
+                register = irLow(first)
                 literal = *(row + 1)
                 temporary = (flags & 1) != 0
                 stacked = (flags & 2) != 0
@@ -255,18 +341,17 @@ struct irValues {
     }
 
     fn set(&self, id u64, value irValue) void {
-        const row = self.words.row(id * 3, 3)
-        // SAFETY: The table holds three words from here on.
+        const row = self.words.record(id, 2)
+        // SAFETY: The table holds two words from here on.
         unsafe {
-            *row = value.register
+            *row = irPair(value.register, irFlag(value.temporary, 0) | irFlag(value.stacked, 1) |
+                irFlag(value.stored, 2) | irFlag(value.wide, 3) | (value.bytes << 4))
             *(row + 1) = value.literal
-            *(row + 2) = irFlag(value.temporary, 0) | irFlag(value.stacked, 1) |
-                irFlag(value.stored, 2) | irFlag(value.wide, 3) | (value.bytes << 4)
         }
     }
 
     fn add(&self, value irValue) u64 {
-        const id = self.words.extend(3) / 3
+        const id = self.words.extend(2) / 2
         self.set(id, value)
         id
     }
@@ -283,6 +368,8 @@ fn irEntryCode(entry irEntry) u64 {
         Part: 6
         Worker: 7
         Kernel: 8
+        Module: 9
+        Short: 10
     }
 }
 
@@ -294,7 +381,9 @@ fn irEntryOf(code u64) irEntry {
     if code == 5 { return .Factory }
     if code == 6 { return .Part }
     if code == 7 { return .Worker }
-    if code == 8 { irEntry.Kernel } else { irEntry.Function }
+    if code == 8 { return .Kernel }
+    if code == 9 { return .Module }
+    if code == 10 { irEntry.Short } else { irEntry.Function }
 }
 
 struct irCalls {

@@ -14,7 +14,7 @@ fn irOnlyValues(&unit irUnit) wordTable {
     }
     i = 0
     while i < unit.instructions.len() {
-        const target = irReadInstruction(&unit, i).target
+        const target = unit.instructions.target(i)
         i += 1
         if target != 0 { made.set(target, if made.at(target) == 0 { i } else { irSeveral() }) }
     }
@@ -27,9 +27,11 @@ fn irOrigin(&unit irUnit, &made wordTable, register u64) irInstruction {
     while true {
         const place = made.at(at)
         if place == 0 || place > unit.instructions.len() break
-        const found = irReadInstruction(&unit, place - 1)
-        if !match found.operation { Copy: true _: false } || found.left == 0 return found
-        at = found.left
+        const left = unit.instructions.left(place - 1)
+        if left == 0 || unit.instructions.code(place - 1) != irOperationCode(.Copy) {
+            return irReadInstruction(&unit, place - 1)
+        }
+        at = left
     }
     irInstruction { operation = .Empty }
 }

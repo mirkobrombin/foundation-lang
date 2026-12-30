@@ -1,0 +1,1048 @@
+package foundation.compiler
+
+/// Storage of a record or an array whose parts are only read and written on their own.
+struct bitcodeParts {
+    base u64 = 0
+    // Three words for every value: one more than the storage that it points into, how far from its
+    // start, and how many of its uses keep the parts apart.
+    points wordTable = newWordTable()
+    // Three words for every value that is storage: whether it stays whole, one more than its last
+    // part, and its size.
+    roots wordTable = newWordTable()
+    // Six words for every part: its storage, its start, its size, its type, one more than the value
+    // that is its own storage, and one more than the part of the same storage before it.
+    parts wordTable = newWordTable()
+    // The steps that copy or fill bytes of such storage.
+    copies wordTable = newWordTable()
+    // Two words for every value that is a whole record loaded from such storage: one more than the
+    // place of its fields in the list, and how many of its uses take a field out.
+    records wordTable = newWordTable()
+    fields wordTable = newWordTable()
+    // The block and the step that is written now, and three words for every part: the block for
+    // which something is known about its bytes, which are zero, and which hold nothing.
+    block u64 = 0
+    next u64 = 0
+    zeros wordTable = newWordTable()
+
+    /// One more than the storage that a value points into, or zero.
+    fn root(&self, value u64) u64 {
+        if value < self.base { 0 } else { self.points.at((value - self.base) * 3) }
+    }
+
+    fn distance(&self, value u64) u64 { self.points.at((value - self.base) * 3 + 1) }
+
+    fn point(&self, value u64, root u64, distance u64) void {
+        const at = (value - self.base) * 3
+        self.points.set(at, root + 1)
+        self.points.set(at + 1, distance)
+    }
+
+    /// Note a use of an address that the parts can stand for.
+    fn accept(&self, value u64) void {
+        const at = (value - self.base) * 3 + 2
+        const count = self.points.at(at)
+        self.points.set(at, count + 1)
+    }
+
+    fn whole(&self, root u64) bool { self.roots.at((root - self.base) * 3) != 0 }
+
+    fn keep(&self, root u64) void { self.roots.set((root - self.base) * 3, 1) }
+
+    fn size(&self, root u64) u64 { self.roots.at((root - self.base) * 3 + 2) }
+
+    fn last(&self, root u64) u64 { self.roots.at((root - self.base) * 3 + 1) }
+
+    /// The storage that a value points into, if that comes apart.
+    fn split(&self, value u64) Option<u64> {
+        const root = self.root(value)
+        if root == 0 || self.whole(root - 1) return .None
+        .Some(root - 1)
+    }
+
+    /// Note a part. Return whether anything is new. Parts that share bytes become one number if the
+    /// largest of them holds the others. Storage where that fails stays whole.
+    fn add(&self, &module bitcodeModule, root u64, start u64, size u64, type u64) bool {
+        var low = start
+        var high = start + size
+        var most = size
+        var good = bitcodeBlends(&module, type)
+        // The first part that shares bytes, plus one.
+        var first u64 = 0
+        var at = self.last(root)
+        while at != 0 {
+            const row = at * 6 - 6
+            const current = at
+            const other = self.parts.at(row + 1)
+            const length = self.parts.at(row + 2)
+            const kind = self.parts.at(row + 3)
+            at = self.parts.at(row + 5)
+            if other == start && length == size && kind == type return false
+            if start >= other + length || other >= start + size continue
+            first = current
+            good = good && bitcodeBlends(&module, kind)
+            if other < low { low = other }
+            if other + length > high { high = other + length }
+            if length > most { most = length }
+        }
+        if first == 0 {
+            const before = self.last(root)
+            const row = self.parts.extend(6)
+            self.parts.set(row, root)
+            self.parts.set(row + 1, start)
+            self.parts.set(row + 2, size)
+            self.parts.set(row + 3, type)
+            self.parts.set(row + 5, before)
+            self.roots.set((root - self.base) * 3 + 1, row / 6 + 1)
+            return true
+        }
+        if !good || most != high - low {
+            // One place can be read as a type that is no number of whole bytes.
+            if most != size || low != start || high != start + size || self.shared(root, low, high) {
+                self.keep(root)
+            }
+            return false
+        }
+        const number = bitcodeNumberType(&module, most * 8)
+        const row = first * 6 - 6
+        const same = self.parts.at(row + 1) == low && self.parts.at(row + 2) == most &&
+            self.parts.at(row + 3) == number
+        if same && !self.shared(root, low, high) return false
+        at = self.last(root)
+        while at != 0 {
+            const place = at * 6 - 6
+            const other = self.parts.at(place + 1)
+            at = self.parts.at(place + 5)
+            if other >= high || other + self.parts.at(place + 2) <= low continue
+            // A part that went into another one lies behind everything.
+            self.parts.set(place + 1, bitcodeNowhere())
+            self.parts.set(place + 2, 0)
+        }
+        self.parts.set(row + 1, low)
+        self.parts.set(row + 2, most)
+        self.parts.set(row + 3, number)
+        true
+    }
+
+    /// Whether several parts lie in a range of bytes.
+    fn shared(&self, root u64, low u64, high u64) bool {
+        var count u64 = 0
+        var at = self.last(root)
+        while at != 0 {
+            const place = at * 6 - 6
+            const other = self.parts.at(place + 1)
+            at = self.parts.at(place + 5)
+            if other < high && other + self.parts.at(place + 2) > low { count += 1 }
+        }
+        count > 1
+    }
+
+    /// The part that holds the byte at a distance, plus one.
+    fn find(&self, root u64, start u64) u64 {
+        var at = self.last(root)
+        while at != 0 {
+            const first = self.parts.at(at * 6 - 5)
+            if first <= start && start < first + self.parts.at(at * 6 - 4) return at
+            at = self.parts.at(at * 6 - 1)
+        }
+        0
+    }
+
+    /// Which bytes of a part are zero for sure.
+    fn zero(&self, part u64) u64 {
+        if self.zeros.at(part * 3 - 3) == self.block { self.zeros.at(part * 3 - 2) } else { 0 }
+    }
+
+    /// Which bytes of a part nobody has written yet.
+    fn empty(&self, part u64) u64 {
+        if self.zeros.at(part * 3 - 3) == self.block { self.zeros.at(part * 3 - 1) } else { 0 }
+    }
+
+    fn clear(&self, part u64, bytes u64, empty u64) void {
+        self.zeros.set(part * 3 - 3, self.block)
+        self.zeros.set(part * 3 - 2, bytes)
+        self.zeros.set(part * 3 - 1, empty)
+    }
+}
+
+/// Where a part lies that went into another one.
+fn bitcodeNowhere() u64 { irBit() << 40 }
+
+/// Whether a type can be a part of a number, or be made from one.
+fn bitcodeBlends(&module bitcodeModule, type u64) bool {
+    const known = module.typeOf(type)
+    const whole = known.size == 1 || known.size == 2 || known.size == 4 || known.size == 8
+    whole && match known.kind {
+        Pointer: true
+        Real: known.size >= 4
+        Integer: true
+        _: false
+    }
+}
+
+/// How large storage is that comes apart, and how many parts it has at most.
+fn bitcodeSplitLimit() u64 { 1024 }
+
+fn bitcodePartLimit() u64 { 64 }
+
+/// How far an address lies behind the one that it starts from, if all indices are numbers.
+fn bitcodeStepsAhead(&module bitcodeModule, &body bitcodeBody, step bitcodeStep) Option<u64> {
+    var type = body.lists.at(step.list)
+    var distance u64 = 0
+    var i u64 = 0
+    while i < step.count {
+        const index = body.lists.at(step.list + 1 + i)
+        const known = bitcodeKnown(&module, index) else { return .None }
+        const number = bitcodeSpread(known, module.typeOf(module.values.at(index).type).count)
+        const first = i == 0
+        i += 1
+        const around = module.typeOf(type)
+        if !first && match around.kind { Record: true _: false } {
+            if number >= around.count return .None
+            distance = irDisplace(distance, module.types.offset(around, number))
+            type = module.types.field(around, number)
+            continue
+        }
+        if !first {
+            if !match around.kind { Array: true _: false } return .None
+            type = around.inner
+        }
+        distance = irDisplace(distance, bitcodeProduct(number, module.types.stride(type)))
+    }
+    .Some(distance)
+}
+
+/// Which bytes a call copies, 1, or fills, 2, if their number is known and nothing else sees it.
+fn bitcodeMovesBytes(&module bitcodeModule, &body bitcodeBody, step bitcodeStep) u64 {
+    if step.a >= module.base || step.count != 4 return 0
+    const target = module.values.at(step.a)
+    if !match target.form { Symbol: target.second == 0 _: false } return 0
+    const moves = module.global(target.first).moves
+    if moves == 0 return 0
+    const size = body.lists.at(step.list + 2)
+    if bitcodeKnown(&module, size).IsNone() return 0
+    const shown = body.lists.at(step.list + 3)
+    const volatile = bitcodeKnown(&module, shown) else { return 0 }
+    if volatile != 0 { 0 } else { moves }
+}
+
+/// Note the parts of storage that loads and stores name, and which storage has to stay whole.
+fn bitcodeFindParts(&module bitcodeModule, &body bitcodeBody, &found bitcodeParts) void {
+    var at u64 = 0
+    while at < body.stepCount() {
+        const here = at
+        at += 1
+        const work = body.work(here)
+        const looks = match work {
+            Storage: true
+            Place: true
+            Load: true
+            Store: true
+            Call: true
+            Extract: true
+            _: false
+        }
+        if !looks continue
+        const step = body.step(here)
+        const dead = step.value != 0 && bitcodePure(step) && body.fact(step.value - 1).uses == 0
+        match work {
+            Storage: {
+                const size = module.types.stride(step.type)
+                const several = match module.typeOf(step.type).kind {
+                    Record: true
+                    Array: true
+                    _: false
+                }
+                if several && step.c == 1 && size <= bitcodeSplitLimit() {
+                    found.point(step.value - 1, step.value - 1, 0)
+                    found.roots.set((step.value - 1 - found.base) * 3 + 2, size)
+                }
+            }
+            Place: {
+                const root = found.root(step.a)
+                if root == 0 || dead continue
+                const ahead = bitcodeStepsAhead(&module, &body, step) else { continue }
+                found.accept(step.a)
+                const start = irDisplace(found.distance(step.a), ahead)
+                found.point(step.value - 1, root - 1, start)
+            }
+            Load: { if !dead { bitcodeNotePart(&module, &found, step) } }
+            Store: bitcodeNotePart(&module, &found, step)
+            Extract: {
+                if dead || step.count != 1 || !body.known(step.a) continue
+                const row = (step.a - found.base) * 2
+                if found.records.at(row) == 0 continue
+                const uses = found.records.at(row + 1)
+                found.records.set(row + 1, uses + 1)
+            }
+            Call: {
+                const moves = bitcodeMovesBytes(&module, &body, step)
+                if moves == 0 continue
+                const into = body.lists.at(step.list)
+                const from = body.lists.at(step.list + 1)
+                const filled = found.root(into)
+                const read = if moves == 1 { found.root(from) } else { 0 }
+                if filled == 0 && read == 0 || filled == read continue
+                if moves == 2 && bitcodeKnown(&module, from).IsNone() continue
+                if filled != 0 { found.accept(into) }
+                if read != 0 { found.accept(from) }
+                discard found.copies.add(here)
+            }
+            _: {}
+        }
+    }
+    // Any other use of an address can reach all bytes.
+    var value u64 = 0
+    while value * 3 < found.points.len() {
+        const root = found.points.at(value * 3)
+        const accepted = found.points.at(value * 3 + 2)
+        const uses = body.fact(found.base + value).uses
+        const record = found.records.at(value * 2) != 0
+        if root != 0 && uses != (if record { found.records.at(value * 2 + 1) } else { accepted }) {
+            found.keep(root - 1)
+        }
+        value += 1
+    }
+}
+
+fn bitcodeNotePart(&module bitcodeModule, &found bitcodeParts, step bitcodeStep) void {
+    const root = found.root(step.a)
+    if root == 0 || step.flags != 0 || step.kind != 0 return
+    found.accept(step.a)
+    const start = found.distance(step.a)
+    const size = module.typeOf(step.type).size
+    const room = found.size(root - 1)
+    if size == 0 || start > room || size > room - start {
+        found.keep(root - 1)
+        return
+    }
+    const type = module.typeOf(step.type)
+    const record = step.value != 0 && match type.kind { Record: true _: false }
+    if !record {
+        discard found.add(&module, root - 1, start, size, step.type)
+        return
+    }
+    // Every field that somebody takes out of the record is a value of its own.
+    var i u64 = 0
+    while i < type.count {
+        const field = module.types.field(type, i)
+        if !bitcodeBlends(&module, field) {
+            found.keep(root - 1)
+            return
+        }
+        const place = start + module.types.offset(type, i)
+        const bytes = module.typeOf(field).size
+        discard found.add(&module, root - 1, place, bytes, field)
+        i += 1
+    }
+    const list = found.fields.extend(type.count)
+    found.point(step.value - 1, root - 1, start)
+    found.records.set((step.value - 1 - found.base) * 2, list + 1)
+}
+
+/// The type of whole bytes that copies a part: its own one, or a number of the same size.
+fn bitcodeCopyType(&module bitcodeModule, type u64) Option<u64> {
+    const known = module.typeOf(type)
+    match known.kind {
+        Pointer: .Some(type)
+        Real: if known.size == 4 || known.size == 8 { Option<u64>.Some(type) } else { Option<u64>.None }
+        Integer: {
+            if known.count == known.size * 8 && known.count <= 64 return .Some(type)
+            if known.size > 8 return .None
+            .Some(bitcodeNumberType(&module, known.size * 8))
+        }
+        _: .None
+    }
+}
+
+/// The number of the type for integers of some bits.
+fn bitcodeNumberType(&module bitcodeModule, bits u64) u64 {
+    var i u64 = 0
+    while i < module.types.len() {
+        const type = module.types.at(i)
+        if type.count == bits && match type.kind { Integer: true _: false } return i
+        i += 1
+    }
+    module.types.add(bitcodeInteger(bits))
+    i
+}
+
+/// Give both sides of every copy the same parts, and bytes between them parts of their own where a
+/// copy fills them and another one reads them. Storage where that fails stays whole.
+fn bitcodeMatchParts(&module bitcodeModule, &body bitcodeBody, &found bitcodeParts) void {
+    var changed = true
+    var rounds u64 = 0
+    while changed {
+        changed = false
+        rounds += 1
+        var i u64 = 0
+        while i < found.copies.len() {
+            const step = body.step(found.copies.at(i))
+            i += 1
+            const size = bitcodeKnown(&module, body.lists.at(step.list + 2)) else { continue }
+            const copies = bitcodeMovesBytes(&module, &body, step) == 1
+            const into = body.lists.at(step.list)
+            const from = body.lists.at(step.list + 1)
+            if bitcodeCheckCopy(&module, &found, into, size, !copies) { changed = true }
+            if !copies continue
+            if bitcodeCheckCopy(&module, &found, from, size, false) { changed = true }
+            const one = found.split(into) else { continue }
+            const other = found.split(from) else { continue }
+            const start = found.distance(into)
+            const behind = found.distance(from)
+            if bitcodePassParts(&module, &found, one, start, other, behind, size) { changed = true }
+            if bitcodePassParts(&module, &found, other, behind, one, start, size) { changed = true }
+        }
+        if !changed { changed = bitcodeFillGaps(&module, &body, &found) }
+        if rounds < 8 || !changed continue
+        i = 0
+        while i < found.roots.len() / 3 {
+            found.roots.set(i * 3, 1)
+            i += 1
+        }
+        return
+    }
+}
+
+/// Look at the parts that a copy or a fill touches. What gets filled is a number. Return whether
+/// anything changed.
+fn bitcodeCheckCopy(
+    &module bitcodeModule,
+    &found bitcodeParts,
+    address u64,
+    size u64,
+    fills bool
+) bool {
+    const root = found.split(address) else { return false }
+    const start = found.distance(address)
+    const room = found.size(root)
+    var good = start <= room && size <= room - start
+    var changed = false
+    var at = found.last(root)
+    while at != 0 && good {
+        const row = at * 6 - 6
+        const first = found.parts.at(row + 1)
+        const length = found.parts.at(row + 2)
+        const type = found.parts.at(row + 3)
+        at = found.parts.at(row + 5)
+        if first >= start + size || first + length <= start continue
+        const inside = first >= start && first + length <= start + size
+        // Some bytes of a number can become others.
+        const some = fills && first <= start && start + size <= first + length &&
+            (size == 1 || size == 2 || size == 4)
+        good = (inside || some) && bitcodeCopyType(&module, type).IsSome()
+        if !good || !fills continue
+        if match module.typeOf(type).kind { Integer: true _: false } continue
+        found.parts.set(row + 3, bitcodeNumberType(&module, length * 8))
+        changed = true
+    }
+    if !good { found.keep(root) }
+    changed || !good
+}
+
+/// Give storage the parts of another one that a copy moves there.
+fn bitcodePassParts(
+    &module bitcodeModule,
+    &found bitcodeParts,
+    into u64,
+    start u64,
+    from u64,
+    behind u64,
+    size u64
+) bool {
+    var changed = false
+    var at = found.last(from)
+    while at != 0 {
+        const row = at * 6 - 6
+        const first = found.parts.at(row + 1)
+        const length = found.parts.at(row + 2)
+        const type = found.parts.at(row + 3)
+        at = found.parts.at(row + 5)
+        if first < behind || first + length > behind + size continue
+        if found.add(&module, into, first - behind + start, length, type) { changed = true }
+        if found.whole(into) return true
+    }
+    changed
+}
+
+/// Make parts of the bytes that no load or store names, where one copy fills them and another one
+/// reads them. Return whether there are any.
+fn bitcodeFillGaps(&module bitcodeModule, &body bitcodeBody, &found bitcodeParts) bool {
+    var changed = false
+    var filled = zeroWords(found.roots.len() / 3)
+    var pass u64 = 0
+    while pass < 2 {
+        var i u64 = 0
+        while i < found.copies.len() {
+            const step = body.step(found.copies.at(i))
+            i += 1
+            const into = body.lists.at(step.list)
+            const from = body.lists.at(step.list + 1)
+            if pass == 0 {
+                match found.split(into) {
+                    Some(root): filled.set(root - found.base, 1)
+                    None: {}
+                }
+                continue
+            }
+            if bitcodeMovesBytes(&module, &body, step) != 1 continue
+            const size = bitcodeKnown(&module, body.lists.at(step.list + 2)) else { continue }
+            const root = found.split(from) else { continue }
+            if filled.at(root - found.base) == 0 continue
+            const start = found.distance(from)
+            if bitcodeFillRange(&module, &found, root, start, start + size) { changed = true }
+        }
+        pass += 1
+    }
+    changed
+}
+
+fn bitcodeFillRange(
+    &module bitcodeModule,
+    &found bitcodeParts,
+    root u64,
+    start u64,
+    end u64
+) bool {
+    var changed = false
+    var tries u64 = 0
+    var place = start
+    while place < end {
+        // The part at this place, or the next one behind it.
+        var next = end
+        var over = place
+        var at = found.last(root)
+        while at != 0 {
+            const first = found.parts.at(at * 6 - 5)
+            const last = first + found.parts.at(at * 6 - 4)
+            at = found.parts.at(at * 6 - 1)
+            if first <= place && last > place { over = last }
+            if first > place && first < next { next = first }
+        }
+        if over > place {
+            place = over
+            continue
+        }
+        var size u64 = 8
+        while place % size != 0 || place + size > next { size /= 2 }
+        tries += 1
+        if tries > bitcodePartLimit() {
+            found.keep(root)
+            return true
+        }
+        const type = bitcodeNumberType(&module, size * 8)
+        if found.add(&module, root, place, size, type) { changed = true }
+        place += size
+    }
+    changed
+}
+
+/// Give parts of records and arrays storage of their own, if nothing needs all of their bytes in
+/// one place. Return whether there are any.
+fn bitcodeSplitStorage(&module bitcodeModule, &body bitcodeBody) bool {
+    if body.twice return false
+    var i u64 = 0
+    var several = false
+    const first = body.starts.at(1)
+    while i < first && !several {
+        if match body.work(i) { Storage: true _: false } {
+            const step = body.step(i)
+            const kind = module.typeOf(step.type).kind
+            several = body.fact(step.value - 1).uses != 0 &&
+                match kind { Record: true Array: true _: false }
+        }
+        i += 1
+    }
+    if !several return false
+    const count = module.values.len() - body.base
+    var found = bitcodeParts {
+        base = body.base
+        points = zeroWords(count * 3)
+        roots = zeroWords(count * 3)
+        records = zeroWords(count * 2)
+    }
+    bitcodeFindParts(&module, &body, &found)
+    bitcodeMatchParts(&module, &body, &found)
+    var into = bitcodeBody {}
+    discard into.starts.add(0)
+    several = false
+    i = 0
+    while i < first {
+        const at = i
+        i += 1
+        if !match body.work(at) { Storage: true _: false } continue
+        const step = body.step(at)
+        const root = found.split(step.value - 1) else { continue }
+        several = true
+        bitcodeAddParts(&module, &found, &into, root)
+    }
+    if !several return false
+    found.zeros = zeroWords(found.parts.len() / 2)
+    var block u64 = 0
+    var at u64 = 0
+    while block < body.blocks() {
+        block += 1
+        const end = body.starts.at(block)
+        while at < end {
+            const step = body.step(at)
+            at += 1
+            found.block = block
+            found.next = at
+            bitcodeMovePart(&module, &body, &found, &into, step)
+        }
+        discard into.starts.add(into.stepCount())
+    }
+    body.steps = replace into.steps with newWordTable()
+    body.starts = replace into.starts with newWordTable()
+    body.counted = false
+    true
+}
+
+/// Write the storage for every part.
+fn bitcodeAddParts(
+    &module bitcodeModule,
+    &found bitcodeParts,
+    &into bitcodeBody,
+    root u64
+) void {
+    const pointer = bitcodePointerType(&module)
+    var at = found.last(root)
+    while at != 0 {
+        const row = at * 6 - 6
+        const type = found.parts.at(row + 3)
+        if found.parts.at(row + 2) == 0 {
+            at = found.parts.at(row + 5)
+            continue
+        }
+        const value = bitcodeResult(&module, pointer)
+        found.parts.set(row + 4, value)
+        into.add(bitcodeStep {
+            work = .Storage
+            type = type
+            b = module.typeOf(type).alignment
+            c = 1
+            value = value
+        })
+        at = found.parts.at(row + 5)
+    }
+}
+
+/// Write a step again, with the parts in place of the storage that they come from.
+fn bitcodeMovePart(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &found bitcodeParts,
+    &into bitcodeBody,
+    given bitcodeStep
+) void {
+    var step = given
+    // What nobody reads can still name the storage.
+    if step.value != 0 && bitcodePure(step) && body.fact(step.value - 1).uses == 0 return
+    const plain = match step.work {
+        Storage: found.split(step.value - 1).IsNone()
+        Place: found.split(step.a).IsNone()
+        Load: found.split(step.a).IsNone()
+        Store: found.split(step.a).IsNone()
+        Extract: found.split(step.a).IsNone()
+        Fresh: found.split(step.a).IsNone()
+        Call: false
+        _: true
+    }
+    if plain {
+        into.add(step)
+        return
+    }
+    match step.work {
+        Storage: { return }
+        Place: { return }
+        Fresh: {
+            var at = found.last(step.a)
+            while at != 0 {
+                found.clear(at, 0, 255)
+                at = found.parts.at(at * 6 - 1)
+            }
+        }
+        Call: {
+            if step.value != 0 || !bitcodeMovesParts(&module, &body, &found, &into, step) {
+                into.add(step)
+            }
+        }
+        // The field was read with the record.
+        Extract: {
+            const list = found.records.at((step.a - found.base) * 2) - 1
+            const index = body.lists.at(step.list)
+            into.add(bitcodeStep {
+                work = .Cast
+                kind = 11
+                type = step.type
+                a = found.fields.at(list + index)
+                value = step.value
+            })
+        }
+        Load: {
+            const root = found.root(step.a) - 1
+            const start = found.distance(step.a)
+            const type = module.typeOf(step.type)
+            if !match type.kind { Record: true _: false } {
+                bitcodeTakePart(&module, &found, &into, root, start, step.type, step.value)
+                return
+            }
+            const list = found.records.at((step.value - 1 - found.base) * 2) - 1
+            var i u64 = 0
+            while i < type.count {
+                const field = module.types.field(type, i)
+                const place = start + module.types.offset(type, i)
+                const value = bitcodeResult(&module, field)
+                bitcodeTakePart(&module, &found, &into, root, place, field, value)
+                found.fields.set(list + i, value - 1)
+                i += 1
+            }
+        }
+        _: {
+            const root = found.root(step.a) - 1
+            const start = found.distance(step.a)
+            bitcodePutPart(&module, &body, &found, &into, root, start, step.type, step.b)
+        }
+    }
+}
+
+/// Copy or fill the parts one by one. Return false if a call does neither with any of them.
+fn bitcodeMovesParts(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &found bitcodeParts,
+    &into bitcodeBody,
+    step bitcodeStep
+) bool {
+    const moves = bitcodeMovesBytes(&module, &body, step)
+    if moves == 0 return false
+    const target = body.lists.at(step.list)
+    const source = body.lists.at(step.list + 1)
+    const filled = found.split(target)
+    const read = if moves == 1 { found.split(source) } else { Option<u64>.None }
+    const from = match read {
+        Some(root): root
+        None: match filled { Some(root): root None: { return false } }
+    }
+    const size = bitcodeKnown(&module, body.lists.at(step.list + 2)) else { return false }
+    // The parts are those of the side that is read, or else of the one that is filled.
+    const start = if read.IsSome() { found.distance(source) } else { found.distance(target) }
+    if moves == 2 && size < 8 {
+        // The bytes can be some of a larger number.
+        const at = found.find(from, start)
+        if at != 0 && found.parts.at(at * 6 - 4) > size {
+            const byte = bitcodeKnown(&module, source) else { return false }
+            const type = bitcodeNumberType(&module, size * 8)
+            const all = bitcodeProduct(byte & 255, 0x0101010101010101)
+            const number = bitcodeAddNumber(&module, type, all, size * 8) else { return false }
+            bitcodePutPart(&module, &body, &found, &into, from, start, type, number)
+            return true
+        }
+    }
+    var at = found.last(from)
+    while at != 0 {
+        const row = at * 6 - 6
+        const part = at
+        const place = found.parts.at(row + 1)
+        const type = found.parts.at(row + 3)
+        at = found.parts.at(row + 5)
+        if place < start || place >= start + size continue
+        const mine = found.parts.at(row + 4) - 1
+        const ahead = place - start
+        const copied = bitcodeCopyType(&module, type) else { panic("a part has no type to copy") }
+        var other = mine
+        var written = if filled.IsSome() && read.IsNone() { part } else { 0 }
+        if moves == 1 {
+            const both = read.IsSome() && filled.IsSome()
+            if both {
+                const root = found.root(target) - 1
+                const twin = found.find(root, found.distance(target) + ahead)
+                // Nothing reads these bytes there.
+                if twin == 0 continue
+                written = twin
+                other = found.parts.at(twin * 6 - 2) - 1
+            } else {
+                const base = if read.IsSome() { target } else { source }
+                other = bitcodeAddPlace(&module, &body, &into, base, ahead)
+            }
+        }
+        var value u64 = 0
+        if moves == 1 {
+            value = bitcodeResult(&module, copied)
+            const address = if read.IsSome() { mine } else { other }
+            into.add(bitcodeStep { work = .Load type = copied a = address value = value })
+        } else {
+            const byte = bitcodeKnown(&module, source) else { return false }
+            const bits = bitcodeNumberBits(&module, copied)
+            const all = bitcodeProduct(byte & 255, 0x0101010101010101)
+            const number = bitcodeAddNumber(&module, copied, all, bits) else { return false }
+            value = number + 1
+        }
+        const address = if read.IsSome() { other } else { mine }
+        into.add(bitcodeStep { work = .Store type = copied a = address b = value - 1 })
+        if written != 0 {
+            const none = moves == 2 && bitcodeFillsZero(&module, source)
+            found.clear(written, if none { 255 } else { 0 }, 0)
+        }
+    }
+    true
+}
+
+/// Write the address some bytes behind another one.
+fn bitcodeAddPlace(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &into bitcodeBody,
+    start u64,
+    distance u64
+) u64 {
+    if distance == 0 return start
+    const byte = bitcodeNumberType(&module, 8)
+    const long = bitcodeNumberType(&module, 64)
+    const index = module.values.add(bitcodeValue { form = .Number type = long first = distance })
+    const pointer = bitcodePointerType(&module)
+    const list = body.lists.add(byte)
+    discard body.lists.add(index)
+    const value = bitcodeResult(&module, pointer)
+    into.add(bitcodeStep {
+        work = .Place
+        type = pointer
+        a = start
+        list = list
+        count = 1
+        value = value
+    })
+    value - 1
+}
+
+/// Write a step that computes something from a value.
+fn bitcodeAddCast(
+    &module bitcodeModule,
+    &into bitcodeBody,
+    kind u64,
+    type u64,
+    value u64
+) u64 {
+    const result = bitcodeResult(&module, type)
+    into.add(bitcodeStep { work = .Cast kind = kind type = type a = value value = result })
+    result - 1
+}
+
+fn bitcodeAddBinary(
+    &module bitcodeModule,
+    &into bitcodeBody,
+    kind u64,
+    type u64,
+    left u64,
+    number u64
+) u64 {
+    const bits = module.typeOf(type).count
+    const right = bitcodeAddNumber(&module, type, number, bits) else { panic("a number is missing") }
+    const result = bitcodeResult(&module, type)
+    into.add(bitcodeStep {
+        work = .Binary
+        kind = kind
+        type = type
+        a = left
+        b = right
+        value = result
+    })
+    result - 1
+}
+
+/// Whether a load or a store names a part as it is.
+fn bitcodeNamesPart(
+    &module bitcodeModule,
+    &found bitcodeParts,
+    part u64,
+    start u64,
+    type u64
+) bool {
+    const row = part * 6 - 6
+    found.parts.at(row + 3) == type ||
+        found.parts.at(row + 1) == start && !bitcodeBlends(&module, type)
+}
+
+/// Read a type out of the part that holds its bytes.
+fn bitcodeTakePart(
+    &module bitcodeModule,
+    &found bitcodeParts,
+    &into bitcodeBody,
+    root u64,
+    start u64,
+    type u64,
+    value u64
+) void {
+    const part = found.find(root, start)
+    const row = part * 6 - 6
+    const place = found.parts.at(row + 4) - 1
+    if bitcodeNamesPart(&module, &found, part, start, type) {
+        into.add(bitcodeStep { work = .Load type = type a = place value = value })
+        return
+    }
+    const number = found.parts.at(row + 3)
+    const loaded = bitcodeResult(&module, number)
+    into.add(bitcodeStep { work = .Load type = number a = place value = loaded })
+    var word = loaded - 1
+    const ahead = start - found.parts.at(row + 1)
+    if ahead != 0 { word = bitcodeAddBinary(&module, &into, 8, number, word, ahead * 8) }
+    const known = module.typeOf(type)
+    const pointer = match known.kind { Pointer: true _: false }
+    const real = match known.kind { Real: true _: false }
+    if real && known.size < found.parts.at(row + 2) {
+        const bits = bitcodeNumberType(&module, known.size * 8)
+        word = bitcodeAddCast(&module, &into, 0, bits, word)
+    }
+    const kind u64 = if pointer { 10 } else { if real { 11 } else { 0 } }
+    into.add(bitcodeStep { work = .Cast kind = kind type = type a = word value = value })
+}
+
+/// Write a value into the part that holds its bytes.
+fn bitcodePutPart(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &found bitcodeParts,
+    &into bitcodeBody,
+    root u64,
+    start u64,
+    type u64,
+    value u64
+) void {
+    const part = found.find(root, start)
+    const row = part * 6 - 6
+    const place = found.parts.at(row + 4) - 1
+    const known = module.typeOf(type)
+    if bitcodeNamesPart(&module, &found, part, start, type) {
+        into.add(bitcodeStep { work = .Store type = type a = place b = value })
+        found.clear(part, if bitcodeFillsZero(&module, value) { 255 } else { 0 }, 0)
+        return
+    }
+    const number = found.parts.at(row + 3)
+    const size = found.parts.at(row + 2)
+    const ahead = start - found.parts.at(row + 1)
+    const bytes = bitcodeByteMask(ahead, known.size)
+    const others = bitcodeByteMask(0, size) & ~bytes
+    const zeros = found.zero(part)
+    const nothing = bitcodeFillsZero(&module, value)
+    if nothing && (bytes & ~zeros) == 0 return
+    var word = value
+    match bitcodeKnown(&module, value) {
+        Some(given): {
+            const whole = match known.kind { Integer: false _: true }
+            const plain = bitcodeUnsigned(given, if whole { known.size * 8 } else { known.count })
+            const moved = bitcodeAddNumber(&module, number, plain << (ahead * 8), size * 8) else {
+                panic("a number is missing")
+            }
+            word = moved
+        }
+        None: {
+            const pointer = match known.kind { Pointer: true _: false }
+            const real = match known.kind { Real: true _: false }
+            const bits = bitcodeNumberType(&module, known.size * 8)
+            if pointer { word = bitcodeAddCast(&module, &into, 9, bits, word) }
+            if real { word = bitcodeAddCast(&module, &into, 11, bits, word) }
+            const narrow = if pointer || real { known.size * 8 } else { known.count }
+            if narrow < size * 8 { word = bitcodeAddCast(&module, &into, 1, number, word) }
+            if ahead != 0 { word = bitcodeAddBinary(&module, &into, 7, number, word, ahead * 8) }
+        }
+    }
+    // The other bytes stay, unless they are zero or get other values before anybody reads them.
+    var clear = others & zeros
+    if (others & ~zeros & ~found.empty(part)) == 0 { clear = others }
+    if clear != others && bitcodeSoonGone(&module, &body, &found, part, others) { clear = others }
+    if clear != others {
+        const loaded = bitcodeResult(&module, number)
+        into.add(bitcodeStep { work = .Load type = number a = place value = loaded })
+        var kept = loaded - 1
+        if (bytes & ~zeros) != 0 {
+            kept = bitcodeAddBinary(&module, &into, 10, number, kept, bitcodeMaskOf(others))
+        }
+        if nothing { word = kept } else {
+            const both = bitcodeResult(&module, number)
+            into.add(bitcodeStep {
+                work = .Binary
+                kind = 11
+                type = number
+                a = kept
+                b = word
+                value = both
+            })
+            word = both - 1
+        }
+    }
+    into.add(bitcodeStep { work = .Store type = number a = place b = word })
+    found.clear(part, clear | (if nothing { bytes } else { 0 }), 0)
+}
+
+fn bitcodeFillsZero(&module bitcodeModule, value u64) bool {
+    match bitcodeKnown(&module, value) { Some(number): number == 0 None: false }
+}
+
+/// A bit for every byte from a place on.
+fn bitcodeByteMask(ahead u64, count u64) u64 { ((irBit() << count) - 1) << ahead }
+
+/// All bits of the bytes that a mask names.
+fn bitcodeMaskOf(bytes u64) u64 {
+    var bits u64 = 0
+    var i u64 = 0
+    while i < 8 {
+        if ((bytes >> i) & 1) != 0 { bits = bits | (255 << (i * 8)) }
+        i += 1
+    }
+    bits
+}
+
+/// The bytes of a part that some bytes of its storage cover.
+fn bitcodeCovered(&found bitcodeParts, part u64, start u64, size u64) u64 {
+    const first = found.parts.at(part * 6 - 5)
+    const length = found.parts.at(part * 6 - 4)
+    const low = if start > first { start } else { first }
+    const high = if start + size < first + length { start + size } else { first + length }
+    if low >= high { 0 } else { bitcodeByteMask(low - first, high - low) }
+}
+
+/// Whether some bytes of a part get other values in this block before anybody reads them.
+fn bitcodeSoonGone(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &found bitcodeParts,
+    part u64,
+    bytes u64
+) bool {
+    const root = found.parts.at(part * 6 - 6)
+    const end = body.starts.at(found.block)
+    var left = bytes
+    var at = found.next
+    var steps u64 = 0
+    while at < end && steps < 32 {
+        const step = body.step(at)
+        at += 1
+        steps += 1
+        const load = match step.work { Load: true Store: false Call: false _: { continue } }
+        if match step.work { Call: true _: false } {
+            const moves = bitcodeMovesBytes(&module, &body, step)
+            if moves == 0 continue
+            const size = bitcodeKnown(&module, body.lists.at(step.list + 2)) else { return false }
+            const into = body.lists.at(step.list)
+            const from = body.lists.at(step.list + 1)
+            if moves == 1 && found.root(from) == root + 1 {
+                const place = found.distance(from)
+                if (bitcodeCovered(&found, part, place, size) & left) != 0 return false
+            }
+            if found.root(into) != root + 1 continue
+            const place = found.distance(into)
+            left = left & ~bitcodeCovered(&found, part, place, size)
+        } else {
+            if found.root(step.a) != root + 1 continue
+            const size = module.typeOf(step.type).size
+            const place = found.distance(step.a)
+            const covered = bitcodeCovered(&found, part, place, size)
+            if load {
+                if (covered & left) != 0 return false
+                continue
+            }
+            left = left & ~covered
+        }
+        if left == 0 return true
+    }
+    false
+}

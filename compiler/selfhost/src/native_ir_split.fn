@@ -54,9 +54,105 @@ fn irLoopAt(&unit irUnit, loop u64) irLoopEdges {
     unit.loops.at(loop - 1)
 }
 
+/// Drop what no way through the code reads, also where a register gets several values. This has to
+/// find what lives in every block, so it runs only where much of that is left.
+fn irCleanWays(&unit irUnit) void {
+    var uses = irCountUses(&unit)
+    discard irPrune(&unit, &uses.readers)
+    // The caller gives these a value too.
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        uses.values.raise(unit.parameters.at(i).register)
+        i += 1
+    }
+    uses.values.raise(unit.environment)
+    // A register with one value needs it as long as it has a reader.
+    var single = flagTable { words = zeroWords(unit.registers + 1) }
+    var all = true
+    var register u64 = 1
+    while register <= unit.registers {
+        const one = uses.values.at(register) < 2
+        if one { single.set(register, true) }
+        all = all && one
+        register += 1
+    }
+    if all return
+    while true {
+        const swept = irSweep(&unit, &uses.readers, &single)
+        const pruned = swept.idle && irPrune(&unit, &uses.readers)
+        if !pruned && !swept.again return
+    }
+}
+
+/// Drop what nothing reads.
 fn irClean(&unit irUnit) void {
-    discard irPrune(&unit)
-    while irSweep(&unit) { discard irPrune(&unit) }
+    var uses = irCountUses(&unit)
+    discard irPrune(&unit, &uses.readers)
+}
+
+/// How often each register is read, and how often it gets a value. What the code reads further up
+/// than its first value counts as one more: it can have come from anywhere.
+struct irUses {
+    readers wordTable
+    values wordTable
+}
+
+fn irCountUses(&unit irUnit) irUses {
+    var uses = irUses {
+        readers = zeroWords(unit.registers + 1)
+        values = zeroWords(unit.registers + 1)
+    }
+    const calls = irOperationCode(.Call)
+    var i u64 = 0
+    // Blocks that moved leave instructions behind that nothing runs.
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const named = unit.instructions.named(at)
+            if uses.values.at(named.target) == 0 && uses.readers.at(named.target) != 0 {
+                uses.values.raise(named.target)
+            }
+            uses.values.raise(named.target)
+            uses.readers.raise(named.left)
+            uses.readers.raise(named.right)
+            uses.readers.raise(named.index)
+            if named.code == calls { irCountArguments(&unit, at, &uses.readers) }
+            at += 1
+        }
+    }
+    uses.values.set(0, 0)
+    uses.readers.set(0, 0)
+    uses
+}
+
+fn irCountArguments(&unit irUnit, at u64, &readers wordTable) void {
+    const id = unit.instructions.call(at)
+    const call = irReadCall(&unit, id)
+    var i u64 = 0
+    while i < irCallWords(call) {
+        const value = irReadArgument(&unit, call.first + i)
+        i += 1
+        if value.register != 0 { readers.raise(value.register) }
+    }
+}
+
+/// Remove an instruction. Return whether one of its operands has no reader any more.
+fn irTakeOut(&unit irUnit, at u64, &readers wordTable, &operands wordTable) bool {
+    irOperandsAt(&unit, at, &operands)
+    var last = false
+    var k u64 = 0
+    while k < operands.len() {
+        const operand = operands.at(k)
+        const left = readers.at(operand) - 1
+        readers.set(operand, left)
+        last = last || left == 0
+        k += 1
+    }
+    unit.instructions.set(at, irInstruction { operation = .Empty })
+    last
 }
 
 /// A split that still lives in the frame only adds copies. Undo such splits and
@@ -139,18 +235,28 @@ fn irPartsOne(&unit irUnit, &allocation irAllocation, &joined wordTable) bool {
 /// Put another register in the place of each one that has one, and drop the
 /// copies between the two.
 fn irJoin(&unit irUnit, &joined wordTable) void {
+    const copy = irOperationCode(.Copy)
     var i u64 = 0
     while i < unit.instructions.len() {
-        var instruction = irReadInstruction(&unit, i)
-        instruction.target = irJoined(&joined, instruction.target)
-        instruction.left = irJoined(&joined, instruction.left)
-        instruction.right = irJoined(&joined, instruction.right)
-        instruction.index = irJoined(&joined, instruction.index)
-        const copies = match instruction.operation { Copy: true _: false }
-        if copies && instruction.target == instruction.left {
-            instruction = irInstruction { operation = .Empty }
+        const named = unit.instructions.named(i)
+        const target = irJoined(&joined, named.target)
+        const left = irJoined(&joined, named.left)
+        const right = irJoined(&joined, named.right)
+        const index = irJoined(&joined, named.index)
+        if named.code == copy && target == left {
+            unit.instructions.set(i, irInstruction { operation = .Empty })
+        } else {
+            if target != named.target || left != named.left || right != named.right ||
+                index != named.index {
+                unit.instructions.rename(i, irNamed {
+                    code = named.code
+                    target = target
+                    left = left
+                    right = right
+                    index = index
+                })
+            }
         }
-        unit.instructions.set(i, instruction)
         i += 1
     }
     i = 0
@@ -168,32 +274,72 @@ fn irJoined(&joined wordTable, register u64) u64 {
     at
 }
 
+/// Whether a comparison reads a loaded number in another place too.
+fn irNamesTwice(load irInstruction, branch irInstruction) bool {
+    (branch.left == load.target && branch.right == load.target) || branch.index == load.target
+}
+
+/// What the numbers in registers cannot be larger than, found once a comparison asks.
+struct irComparing {
+    limits irLimits = irLimits { most = newWordTable() grown = newWordTable() }
+    outside wordTable = newWordTable()
+
+    /// Whether a number has zeros above that many bytes.
+    fn narrow(&self, &unit irUnit, register u64, width u64) bool {
+        if self.limits.most.len() == 0 { self.limits = irFindLimits(&unit) }
+        self.limits.most.at(register) >> (width * 8) == 0
+    }
+
+    /// Whether a number can be read in another block than the one that made it.
+    fn leaves(&self, &unit irUnit, register u64) bool {
+        if self.outside.len() == 0 { self.outside = irFindOutside(&unit) }
+        self.outside.at(register) != 0
+    }
+}
+
 /// A word that is loaded only to be compared needs no register.
 fn irFoldCompares(&unit irUnit) void {
+    if !unit.instructions.holds(.Load) return
+    var comparing = irComparing {}
     var readers = irCountReaders(&unit)
+    const tests = irOperationCode(.Branch)
+    const loads = irOperationCode(.Load)
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
-        if block.end < block.start + 2 continue
-        const branch = irReadInstruction(&unit, block.end - 1)
-        if !match branch.operation { Branch: true _: false } || branch.memory || branch.real ||
-            (branch.right == 0 && !irFitsImmediate(branch.literal, branch.wide)) continue
+        if block.end < block.start + 2 || unit.instructions.code(block.end - 1) != tests continue
         var at = block.end - 2
         while at > block.start && irVacant(&unit, at) { at -= 1 }
+        if unit.instructions.code(at) != loads continue
+        const branch = irReadInstruction(&unit, block.end - 1)
+        if branch.memory || branch.real ||
+            (branch.right == 0 && !irFitsImmediate(branch.literal, branch.wide)) continue
         const load = irReadInstruction(&unit, at)
         const width u64 = if branch.wide { 8 } else { 4 }
         const second = branch.right != 0 && load.target == branch.right
-        if !match load.operation { Load: true _: false } || load.real || load.target == 0 ||
+        if load.real || load.target == 0 ||
             (load.target != branch.left && !second) || branch.left == branch.right ||
-            readers.at(load.target) != 1 ||
-            (load.width != width && (branch.right != 0 || !irComparesByte(load, branch))) ||
             (!load.frame && load.left == 0) continue
+        if load.width != width && branch.right == 0 && !irComparesByte(load, branch) continue
+        // The copies of a tail give one name several values.
+        if readers.at(load.target) != 1 &&
+            (irNamesTwice(load, branch) || comparing.leaves(&unit, load.target)) continue
+        // Two numbers of a byte or two compare as such if both have zeros above them.
+        const other = if second { branch.left } else { branch.right }
+        const narrow = load.width != width && branch.right != 0
+        if narrow && (load.width >= 4 || load.signed ||
+            !comparing.narrow(&unit, other, load.width)) continue
         var fused = branch
+        if narrow {
+            fused.wide = false
+            // Neither has a sign.
+            if fused.condition >= 0x8c { fused.condition = irUnsignedCondition(branch.condition) }
+        }
         if second {
             fused.right = branch.left
-            fused.condition = irSwapCondition(branch.condition)
+            fused.condition = irSwapCondition(fused.condition)
         }
         fused.memory = true
         fused.width = load.width
@@ -222,10 +368,10 @@ fn irSpreadReturns(&unit irUnit) void {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
-        if block.end == block.start continue
-        const last = irReadInstruction(&unit, block.end - 1)
-        if !match last.operation { Jump: true _: false } continue
-        const target = irReadBlock(&unit, last.taken)
+        if block.end == block.start ||
+            unit.instructions.code(block.end - 1) != irOperationCode(.Jump) continue
+        const taken = unit.instructions.taken(block.end - 1)
+        const target = irReadBlock(&unit, taken)
         if target.end != target.start + 1 continue
         const leaving = irReadInstruction(&unit, target.start)
         if match leaving.operation { Return: true _: false } {
@@ -309,7 +455,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irMarkCold(&unit)
     irSpreadReturns(&unit)
     irArrange(&unit, true)
-    irClean(&unit)
+    irCleanWays(&unit)
     if irFillLoops(&unit) { irArrange(&unit, true) }
     irForwardCopies(&unit)
     if irFoldLiterals(&unit) { irArrange(&unit, true) }
@@ -351,7 +497,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     }
     // Numbers came out of memory meanwhile, and what they settle can leave more of it unread.
     if irFoldLiterals(&unit) { irArrange(&unit, true) }
-    irClean(&unit)
+    irCleanWays(&unit)
     if irDropStores(&unit, lifted) { irClean(&unit) }
     if irFoldSets(&unit) { irClean(&unit) }
     if irDropBounds(&unit) {
@@ -419,7 +565,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if irCopyTails(&unit) { irArrange(&unit, false) }
     if irJoinBytes(&unit) { irClean(&unit) }
     if irShareValues(&unit, false) { irArrange(&unit, false) }
-    irClean(&unit)
+    irCleanWays(&unit)
     if irDropUpper(&unit) {
         // The lower halves of a sum come without the upper one on x86-64.
         if !unit.arm { discard irDropNeedless(&unit) }
@@ -434,11 +580,13 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
             irArrange(&unit, false)
             irClean(&unit)
         }
-        if irPairSides(&unit) { irClean(&unit) }
+        // The lanes of a pair hand their values on in every round, although nothing reads them.
+        if irPairSides(&unit) { irCleanWays(&unit) }
         irPairFloats(&unit)
     }
-    if !unit.arm && irFoldSteps(&unit) { irClean(&unit) }
-    if irSlideSteps(&unit) { irClean(&unit) }
+    // A step that moved leaves the one behind that every round still writes.
+    if !unit.arm && irFoldSteps(&unit) { irCleanWays(&unit) }
+    if irSlideSteps(&unit) { irCleanWays(&unit) }
     if !unit.arm { irFoldFloats(&unit) }
     if irFoldReturns(&unit) { irClean(&unit) }
     irDelayFrame(&unit)
@@ -452,6 +600,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irFoldGroups(&unit)
         irFoldWords(&unit)
     }
+    irWriteDirect(&unit)
     var allocation = irAllocate(&unit)
     if irRejoin(&unit, &allocation) { allocation = irAllocate(&unit) }
     if irJoinChains(&unit, &allocation) { allocation = irAllocate(&unit) }

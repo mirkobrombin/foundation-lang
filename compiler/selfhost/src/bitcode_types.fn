@@ -1,0 +1,236 @@
+package foundation.compiler
+
+/// What a type of LLVM is, as far as the code for it differs.
+enum bitcodeKind {
+    Void
+    Integer
+    Real
+    Pointer
+    Array
+    Vector
+    Record
+    Function
+    // Labels, metadata and types of processors, which no value in a register has.
+    Other
+}
+
+struct bitcodeType {
+    kind bitcodeKind = .Other
+    // The bits of a number, the elements of an array, or the fields of a record.
+    count u64 = 0
+    // The type of the elements, or the place of the first field in the list.
+    inner u64 = 0
+    // The bytes of a value. A function has the type that it returns here.
+    size u64 = 0
+    alignment u64 = 1
+    // A function that takes more arguments than it names.
+    variadic bool = false
+}
+
+fn bitcodeKindCode(kind bitcodeKind) u64 {
+    match kind {
+        Void: 0
+        Integer: 1
+        Real: 2
+        Pointer: 3
+        Array: 4
+        Vector: 5
+        Record: 6
+        Function: 7
+        Other: 8
+    }
+}
+
+fn bitcodeKindOf(code u64) bitcodeKind {
+    if code == 0 { return .Void }
+    if code == 1 { return .Integer }
+    if code == 2 { return .Real }
+    if code == 3 { return .Pointer }
+    if code == 4 { return .Array }
+    if code == 5 { return .Vector }
+    if code == 6 { return .Record }
+    if code == 7 { bitcodeKind.Function } else { bitcodeKind.Other }
+}
+
+/// The types of a module by their numbers, with the layout that they have on x86-64.
+struct bitcodeTypes {
+    rows wordTable = newWordTable()
+    // The types and the offsets of the fields of all records, or the parameters of functions.
+    fields wordTable = newWordTable()
+
+    fn len(self) u64 { self.rows.length / 5 }
+
+    fn at(&self, id u64) bitcodeType {
+        // Only a damaged file names a type that it does not have.
+        if id >= self.len() { return bitcodeType { kind = .Void count = 0 size = 0 alignment = 0 } }
+        const row = self.rows.row(id * 5, 5)
+        // SAFETY: The table holds five words from here on.
+        unsafe {
+            const flags = *row
+            return bitcodeType {
+                kind = bitcodeKindOf(flags & 255)
+                variadic = (flags & 256) != 0
+                count = *(row + 1)
+                inner = *(row + 2)
+                size = *(row + 3)
+                alignment = *(row + 4)
+            }
+        }
+    }
+
+    fn add(&self, type bitcodeType) void {
+        discard self.rows.add(bitcodeKindCode(type.kind) | irFlag(type.variadic, 8))
+        discard self.rows.add(type.count)
+        discard self.rows.add(type.inner)
+        discard self.rows.add(type.size)
+        discard self.rows.add(type.alignment)
+    }
+
+    /// The type of a field or parameter.
+    fn field(&self, type bitcodeType, index u64) u64 {
+        const at = type.inner + index * 2
+        if index < type.count && at < self.fields.len() { self.fields.at(at) } else { self.len() }
+    }
+
+    /// The offset of a field from the start of its record.
+    fn offset(&self, type bitcodeType, index u64) u64 {
+        const at = type.inner + index * 2 + 1
+        if index < type.count && at < self.fields.len() { self.fields.at(at) } else { 0 }
+    }
+
+    /// How far apart two values of a type lie in an array.
+    fn stride(&self, id u64) u64 {
+        const type = self.at(id)
+        const fits = type.alignment != 0 && type.size <= 0x7fffffffffffffff
+        if fits { firAlignUp(type.size, type.alignment) } else { 0 }
+    }
+}
+
+/// A number takes the next power of two bytes, and the convention aligns up to sixteen.
+fn bitcodeInteger(width u64) bitcodeType {
+    var size u64 = 1
+    while size * 8 < width { size *= 2 }
+    bitcodeType {
+        kind = .Integer
+        count = width
+        size = if width > 64 { (width + 7) / 8 } else { size }
+        alignment = if size > 16 { 16 } else { size }
+    }
+}
+
+fn bitcodeFloat(width u64, size u64) bitcodeType {
+    bitcodeType { kind = .Real count = width size = size alignment = size }
+}
+
+/// Read the table of types. Return false if a type has no layout here.
+fn readBitcodeTypes(&stream bitcodeStream, &types bitcodeTypes) bool {
+    stream.enter()
+    while match stream.next() { Record: true _: false } {
+        const code = stream.code
+        const count = stream.record.len()
+        if code == 1 || code == 19 continue
+        if code == 2 {
+            types.add(bitcodeType { kind = .Void })
+            continue
+        }
+        if code == 3 {
+            types.add(bitcodeFloat(32, 4))
+            continue
+        }
+        if code == 4 {
+            types.add(bitcodeFloat(64, 8))
+            continue
+        }
+        if code == 7 && count != 0 {
+            types.add(bitcodeInteger(stream.record.at(0)))
+            continue
+        }
+        if code == 10 || code == 23 {
+            types.add(bitcodeFloat(16, 2))
+            continue
+        }
+        if code == 13 {
+            types.add(bitcodeFloat(80, 16))
+            continue
+        }
+        if code == 14 || code == 15 {
+            types.add(bitcodeFloat(128, 16))
+            continue
+        }
+        if code == 25 || code == 8 {
+            types.add(bitcodeType { kind = .Pointer count = 64 size = 8 alignment = 8 })
+            continue
+        }
+        if (code == 11 || code == 12) && count > 1 {
+            const inner = stream.record.at(1)
+            if inner >= types.len() return false
+            const element = types.at(inner)
+            const stride = if code == 12 { element.size } else { types.stride(inner) }
+            const size = stream.record.at(0) * stride
+            var alignment = element.alignment
+            while code == 12 && alignment < size { alignment *= 2 }
+            const kind = if code == 12 { bitcodeKind.Vector } else { bitcodeKind.Array }
+            types.add(bitcodeType {
+                kind = kind
+                count = stream.record.at(0)
+                inner = inner
+                size = size
+                alignment = alignment
+            })
+            continue
+        }
+        if (code == 18 || code == 20) && count != 0 {
+            if !bitcodeRecordType(&stream.record, &types) return false
+            continue
+        }
+        if code == 21 && count > 1 {
+            const first = types.fields.len()
+            var i u64 = 2
+            while i < count {
+                discard types.fields.add(stream.record.at(i))
+                discard types.fields.add(0)
+                i += 1
+            }
+            types.add(bitcodeType {
+                kind = .Function
+                variadic = stream.record.at(0) != 0
+                inner = first
+                count = count - 2
+                size = stream.record.at(1)
+            })
+            continue
+        }
+        types.add(bitcodeType {})
+    }
+    !stream.failed
+}
+
+/// Lay out a record: every field at the next multiple of its alignment, unless it is packed.
+fn bitcodeRecordType(&record wordTable, &types bitcodeTypes) bool {
+    const packed = record.at(0) != 0
+    const first = types.fields.len()
+    var size u64 = 0
+    var most u64 = 1
+    var i u64 = 1
+    while i < record.len() {
+        const id = record.at(i)
+        i += 1
+        if id >= types.len() return false
+        const field = types.at(id)
+        if !packed {
+            size = firAlignUp(size, field.alignment)
+            if field.alignment > most { most = field.alignment }
+        }
+        discard types.fields.add(id)
+        discard types.fields.add(size)
+        size += firAlignUp(field.size, field.alignment)
+    }
+    types.add(bitcodeType {
+        kind = .Record
+        count = record.len() - 1
+        inner = first
+        size = firAlignUp(size, most)
+        alignment = most
+    })
+    true
+}

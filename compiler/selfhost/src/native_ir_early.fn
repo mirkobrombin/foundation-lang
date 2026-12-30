@@ -68,6 +68,7 @@ fn irEarlyBlocks(&w irWriter, &unit irUnit) u64 {
     var returning u64 = 0
     while limit < count && limit < irEarlyLimit() {
         const id = unit.order.at(limit)
+        if w.ladders.blocks.len() != 0 && w.ladders.blocks.at(id) != 0 break
         const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end && irNeedsNothing(&w, irReadInstruction(&unit, at)) { at += 1 }
@@ -76,7 +77,24 @@ fn irEarlyBlocks(&w irWriter, &unit irUnit) u64 {
         const last = irReadInstruction(&unit, block.end - 1)
         if returning == 0 && match last.operation { Return: true _: false } { returning = limit }
     }
-    irEarlyEnd(&unit, limit, returning)
+    const early = irEarlyEnd(&unit, limit, returning)
+    if irTablesReach(&w, &unit, early) { 0 } else { early }
+}
+
+/// Whether a jump through a table goes back to one of the first blocks.
+fn irTablesReach(&w irWriter, &unit irUnit, limit u64) bool {
+    var i u64 = 0
+    while i <= limit && w.ladders.rows.len() != 0 {
+        const id = unit.order.at(i)
+        if irHolds(&w.ladders.targets, id) return true
+        var row u64 = 4
+        while row < w.ladders.rows.len() {
+            if w.ladders.rows.at(row) == id return true
+            row += 6
+        }
+        i += 1
+    }
+    false
 }
 
 /// The last place up to a limit, and behind the first return, where the frame can open.

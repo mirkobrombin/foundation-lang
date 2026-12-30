@@ -1,0 +1,188 @@
+package foundation.compiler
+
+/// How a value of the module can be read. Much of it stays unwritten until something asks:
+/// an address goes into the instruction that uses it, and a test into its branch.
+enum bitcodeSight {
+    Nothing
+    // A word in a register, or a literal without one.
+    Word
+    // A float in a register, or its bits without one.
+    Real
+    // The address base + index * scale + offset, or one in the frame.
+    Place
+    // The address of a symbol of the module, with a distance.
+    Symbol
+    // A comparison that nothing has written yet.
+    Test
+    // Bytes in the frame.
+    Slot
+    // Two results of one instruction, each in a register.
+    Twin
+    // A word or a float that lives in the frame, because a jump from afar can come back.
+    Home
+}
+
+struct bitcodeView {
+    sight bitcodeSight = .Nothing
+    base u64 = 0
+    index u64 = 0
+    scale u64 = 1
+    // The literal, the distance, or the place in the frame.
+    offset u64 = 0
+    symbol u64 = 0
+    frame bool = false
+    // What the bits above a number of less than 32 hold: zero for anything, one for zeros
+    // and two for copies of its sign.
+    upper u64 = 0
+    condition u64 = 0
+    wide bool = false
+    real bool = false
+    width u64 = 8
+    // The test is met where the comparison is not.
+    turned bool = false
+}
+
+fn bitcodeSightCode(sight bitcodeSight) u64 {
+    match sight {
+        Nothing: 0
+        Word: 1
+        Real: 2
+        Place: 3
+        Symbol: 4
+        Test: 5
+        Slot: 6
+        Twin: 7
+        Home: 8
+    }
+}
+
+fn bitcodeSightOf(code u64) bitcodeSight {
+    if code == 1 { return .Word }
+    if code == 2 { return .Real }
+    if code == 3 { return .Place }
+    if code == 4 { return .Symbol }
+    if code == 5 { return .Test }
+    if code == 6 { return .Slot }
+    if code == 7 { return .Twin }
+    if code == 8 { bitcodeSight.Home } else { bitcodeSight.Nothing }
+}
+
+struct bitcodeViews {
+    rows wordTable = newWordTable()
+
+    fn at(&self, id u64) bitcodeView {
+        const row = self.rows.row(id * 6, 6)
+        // SAFETY: The table holds six words from here on.
+        unsafe {
+            const shape = *row
+            return bitcodeView {
+                sight = bitcodeSightOf(shape & 255)
+                upper = (shape >> 8) & 3
+                frame = (shape & 1024) != 0
+                wide = (shape & 2048) != 0
+                real = (shape & 4096) != 0
+                turned = (shape & 8192) != 0
+                condition = (shape >> 16) & 255
+                width = (shape >> 24) & 255
+                scale = (shape >> 32) & 255
+                base = *(row + 1)
+                index = *(row + 2)
+                offset = *(row + 3)
+                symbol = *(row + 4)
+            }
+        }
+    }
+
+    fn set(&self, id u64, seen bitcodeView) void {
+        const row = self.rows.row(id * 6, 6)
+        // SAFETY: The table holds six words from here on.
+        unsafe {
+            *row = bitcodeSightCode(seen.sight) | (seen.upper << 8) | irFlag(seen.frame, 10) |
+                irFlag(seen.wide, 11) | irFlag(seen.real, 12) | irFlag(seen.turned, 13) |
+                (seen.condition << 16) | (seen.width << 24) | (seen.scale << 32)
+            *(row + 1) = seen.base
+            *(row + 2) = seen.index
+            *(row + 3) = seen.offset
+            *(row + 4) = seen.symbol
+        }
+    }
+
+    fn clear(&self, count u64) void { self.rows = zeroWords(count * 6) }
+
+    fn left(&self, id u64) u64 { self.rows.at(id * 6 + 5) }
+
+    fn setLeft(&self, id u64, uses u64) void { self.rows.set(id * 6 + 5, uses) }
+}
+
+/// What a value of a type takes: a word, a float, bytes in the frame or nothing.
+struct bitcodeClass {
+    sight bitcodeSight
+    // The bits of a word, and the bytes in memory.
+    bits u64 = 64
+    size u64 = 8
+}
+
+fn bitcodeClassOf(&types bitcodeTypes, id u64) bitcodeClass {
+    const type = types.at(id)
+    match type.kind {
+        Void: bitcodeClass { sight = .Nothing size = 0 }
+        Integer: {
+            if type.count > 64 { return bitcodeClass { sight = .Slot bits = type.count size = type.size } }
+            bitcodeClass { sight = .Word bits = type.count size = type.size }
+        }
+        Pointer: bitcodeClass { sight = .Word }
+        Real: {
+            if type.count != 32 && type.count != 64 {
+                const bits u64 = if type.count == 80 { 80 } else { 0 }
+                return bitcodeClass { sight = .Slot bits = bits size = type.size }
+            }
+            bitcodeClass { sight = .Real bits = type.count size = type.size }
+        }
+        // Two floats in half of a register, as C passes a pair of them.
+        Vector: {
+            if type.size == 8 { return bitcodeClass { sight = .Real } }
+            bitcodeClass { sight = .Slot bits = 0 size = type.size }
+        }
+        Array: bitcodeClass { sight = .Slot bits = 0 size = type.size }
+        Record: bitcodeClass { sight = .Slot bits = 0 size = type.size }
+        _: bitcodeClass { sight = .Nothing bits = 0 size = 0 }
+    }
+}
+
+fn bitcodeLiteral(value u64) bitcodeView { bitcodeView { sight = .Word offset = value upper = 1 } }
+
+fn bitcodeInRegister(register u64) bitcodeView { bitcodeView { sight = .Word base = register } }
+
+fn bitcodeAsReal(value irValue) bitcodeView {
+    bitcodeView { sight = .Real base = value.register offset = value.literal }
+}
+
+fn bitcodeAsWord(value irValue, upper u64) bitcodeView {
+    bitcodeView {
+        sight = .Word
+        base = value.register
+        offset = value.literal
+        upper = upper
+    }
+}
+
+fn bitcodeAsPlace(place irMemory) bitcodeView {
+    bitcodeView {
+        sight = .Place
+        base = place.base.register
+        index = place.index.register
+        scale = place.scale
+        offset = place.displacement
+        frame = place.frame
+    }
+}
+
+fn bitcodePlaceOf(seen bitcodeView) irMemory {
+    irMemory {
+        base = irValue { register = seen.base }
+        index = irValue { register = seen.index }
+        scale = seen.scale
+        displacement = seen.offset
+        frame = seen.frame
+    }
+}

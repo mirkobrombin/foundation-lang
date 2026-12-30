@@ -215,6 +215,7 @@ fn irWriteWhole(&unit irUnit, &packing irPacking, test irInstruction, rounds u64
 /// Read and write the frame by name where an instruction does so through a register that never
 /// holds anything but an address in it.
 fn irNameFrame(&unit irUnit) void {
+    if !unit.instructions.holds(.Address) return
     if unit.resident || unit.anchors.len() != 0 return
     var places = newWordTable()
     var i u64 = 0
@@ -225,8 +226,9 @@ fn irNameFrame(&unit irUnit) void {
         i += 1
         var from = block.start
         while from < block.end {
-            const item = irReadInstruction(&unit, from)
             from += 1
+            if !match unit.instructions.operation(from - 1) { Address: true _: false } continue
+            const item = irReadInstruction(&unit, from - 1)
             if !match item.operation { Address: item.frame && item.index == 0 _: false } continue
             if item.left != 0 || item.size != 0 continue
             if places.len() == 0 { places = zeroWords(unit.registers + 1) }
@@ -234,12 +236,14 @@ fn irNameFrame(&unit irUnit) void {
         }
     }
     if places.len() == 0 return
+    const touching = irOperationBit(.Load) | irOperationBit(.Store) | irOperationBit(.Branch)
     var definitions = irCountDefinitions(&unit)
     i = 0
     while i < unit.instructions.len() {
-        var item = irReadInstruction(&unit, i)
         const at = i
         i += 1
+        if !unit.instructions.among(at, touching) continue
+        var item = irReadInstruction(&unit, at)
         const touches = match item.operation {
             Load: true
             Store: true

@@ -1,0 +1,707 @@
+package foundation.compiler
+
+/// The way that control takes through a function. A node is a block of the module or a copy
+/// of one, because a short test in front of a loop is better written twice.
+struct bitcodeFlow {
+    // Four words for a node: its block, its first edge, their count, and one more than the
+    // value that decides between the two of them in place of its last instruction.
+    nodes wordTable = newWordTable()
+    // The node that an edge leads to, and the block whose values its merges take.
+    edges wordTable = newWordTable()
+    // The nodes in the order in which they are written, and one more than the place of each.
+    order wordTable = newWordTable()
+    places wordTable = newWordTable()
+    // The edges that lead to every node.
+    entries wordTable = newWordTable()
+    entryStarts wordTable = newWordTable()
+    // The node that every path to a node comes through last.
+    above wordTable = newWordTable()
+    // The innermost loop around every node, or zero.
+    inside wordTable = newWordTable()
+    // Four words for a loop: its first node, the loop around it, one more than the node behind
+    // it, and whether it has the shape that the passes know.
+    loops wordTable = newWordTable()
+    weights wordTable = newWordTable()
+    cold wordTable = newWordTable()
+
+    fn clear(&self) void {
+        self.nodes.clear()
+        self.edges.clear()
+        self.loops.clear()
+    }
+
+    fn count(self) u64 { self.nodes.length / 4 }
+
+    fn block(&self, node u64) u64 { self.nodes.word(node, 4, 0) }
+
+    fn first(&self, node u64) u64 { self.nodes.word(node, 4, 1) }
+
+    fn ways(&self, node u64) u64 { self.nodes.word(node, 4, 2) }
+
+    fn test(&self, node u64) u64 { self.nodes.word(node, 4, 3) }
+
+    fn target(&self, edge u64) u64 { self.edges.word(edge, 2, 0) }
+
+    fn origin(&self, edge u64) u64 { self.edges.word(edge, 2, 1) }
+
+    fn lead(&self, target u64, origin u64) void {
+        discard self.edges.add(target)
+        discard self.edges.add(origin)
+    }
+
+    fn head(&self, loop u64) u64 { self.loops.word(loop - 1, 4, 0) }
+
+    fn around(&self, loop u64) u64 { self.loops.word(loop - 1, 4, 1) }
+
+    fn behind(&self, loop u64) u64 { self.loops.word(loop - 1, 4, 2) }
+
+    fn regular(&self, loop u64) bool { self.loops.word(loop - 1, 4, 3) != 0 }
+
+    /// Whether a loop is another one or lies inside of it.
+    fn within(&self, loop u64, outer u64) bool {
+        var at = loop
+        while at != 0 {
+            if at == outer return true
+            at = self.around(at)
+        }
+        false
+    }
+
+    fn reached(&self, node u64) bool { self.places.at(node) != 0 }
+
+    /// Order the nodes so that each comes behind the ones that lead to it, apart from the way
+    /// back in a loop. What follows a loop comes behind all of it.
+    fn arrange(&self) void {
+        const count = self.count()
+        self.places = zeroWords(count)
+        var seen = zeroWords(count)
+        var stack = newWordTable()
+        var ended = newWordTable()
+        const nested = self.inside.len() == count
+        discard stack.add(0)
+        discard stack.add(0)
+        seen.set(0, 1)
+        while stack.len() != 0 {
+            const top = stack.len() - 2
+            const node = stack.at(top)
+            const step = stack.at(top + 1)
+            const ways = self.ways(node)
+            if step == ways * 2 {
+                discard ended.add(node)
+                stack.shrink(top)
+                continue
+            }
+            stack.set(top + 1, step + 1)
+            // The last nodes to end come first, so the ways out of a loop are followed first.
+            const next = self.target(self.first(node) + ways - 1 - step % ways)
+            if seen.at(next) != 0 continue
+            const loop = if nested { self.inside.at(node) } else { 0 }
+            const leaves = loop != 0 && !self.within(self.inside.at(next), loop)
+            if leaves != (step < ways) continue
+            seen.set(next, 1)
+            discard stack.add(next)
+            discard stack.add(0)
+        }
+        self.order.clear()
+        var i = ended.len()
+        while i != 0 {
+            i -= 1
+            const node = ended.at(i)
+            const place = self.order.add(node)
+            self.places.set(node, place + 1)
+        }
+    }
+
+    fn listEntries(&self) void {
+        const count = self.count()
+        self.entryStarts = zeroWords(count + 1)
+        var i u64 = 0
+        while i < self.order.len() {
+            const node = self.order.at(i)
+            const first = self.first(node)
+            const end = first + self.ways(node)
+            var edge = first
+            while edge < end {
+                const target = self.target(edge)
+                const known = self.entryStarts.at(target)
+                self.entryStarts.set(target, known + 1)
+                edge += 1
+            }
+            i += 1
+        }
+        var sum u64 = 0
+        i = 0
+        while i <= count {
+            sum += self.entryStarts.at(i)
+            self.entryStarts.set(i, sum)
+            i += 1
+        }
+        self.entries = zeroWords(sum)
+        i = 0
+        while i < self.order.len() {
+            const node = self.order.at(i)
+            const first = self.first(node)
+            const end = first + self.ways(node)
+            var edge = first
+            while edge < end {
+                const target = self.target(edge)
+                const at = self.entryStarts.at(target) - 1
+                self.entryStarts.set(target, at)
+                self.entries.set(at, node)
+                edge += 1
+            }
+            i += 1
+        }
+    }
+
+    /// Find for every node the last one that all paths to it share.
+    fn dominate(&self) void {
+        self.above = zeroWords(self.count())
+        var known = zeroWords(self.count())
+        known.set(0, 1)
+        var changed = true
+        while changed {
+            changed = false
+            var i u64 = 1
+            while i < self.order.len() {
+                const node = self.order.at(i)
+                i += 1
+                var shared u64 = 0
+                var found = false
+                var at = self.entryStarts.at(node)
+                const end = self.entryStarts.at(node + 1)
+                while at < end {
+                    const from = self.entries.at(at)
+                    at += 1
+                    if known.at(from) == 0 continue
+                    shared = if found { self.meet(shared, from) } else { from }
+                    found = true
+                }
+                if known.at(node) != 0 && self.above.at(node) == shared continue
+                known.set(node, 1)
+                self.above.set(node, shared)
+                changed = true
+            }
+        }
+    }
+
+    fn meet(&self, first u64, second u64) u64 {
+        var left = first
+        var right = second
+        while left != right {
+            while self.places.at(left) > self.places.at(right) { left = self.above.at(left) }
+            while self.places.at(right) > self.places.at(left) { right = self.above.at(right) }
+        }
+        left
+    }
+
+    fn dominates(&self, node u64, other u64) bool {
+        var at = other
+        while self.places.at(at) > self.places.at(node) { at = self.above.at(at) }
+        at == node
+    }
+
+    /// Find the loops: everything that leads back to a node which all paths to it pass.
+    fn findLoops(&self) void {
+        self.loops.clear()
+        self.inside = zeroWords(self.count())
+        var pending = newWordTable()
+        var i = self.order.len()
+        while i != 0 {
+            i -= 1
+            const head = self.order.at(i)
+            pending.clear()
+            var at = self.entryStarts.at(head)
+            while at < self.entryStarts.at(head + 1) {
+                const from = self.entries.at(at)
+                at += 1
+                if self.dominates(head, from) { discard pending.add(from) }
+            }
+            if pending.len() == 0 continue
+            discard self.loops.add(head)
+            discard self.loops.add(0)
+            discard self.loops.add(0)
+            discard self.loops.add(0)
+            const loop = self.loops.len() / 4
+            while pending.len() != 0 {
+                const last = pending.len() - 1
+                var node = pending.at(last)
+                pending.shrink(last)
+                var inner = self.inside.at(node)
+                if inner == loop continue
+                if inner == 0 {
+                    self.inside.set(node, loop)
+                } else {
+                    // A loop found before lies in this one with all its nodes.
+                    while self.around(inner) != 0 && self.around(inner) != loop {
+                        inner = self.around(inner)
+                    }
+                    if self.around(inner) == loop continue
+                    self.loops.set(inner * 4 - 3, loop)
+                    node = self.head(inner)
+                }
+                if node == head continue
+                var k = self.entryStarts.at(node)
+                while k < self.entryStarts.at(node + 1) {
+                    const from = self.entries.at(k)
+                    k += 1
+                    if self.within(self.inside.at(from), loop) continue
+                    discard pending.add(from)
+                }
+            }
+        }
+    }
+
+    fn study(&self) void {
+        self.inside.clear()
+        self.arrange()
+        self.listEntries()
+        self.dominate()
+        self.findLoops()
+    }
+
+    /// Write a node a second time, with the same ways out.
+    fn copyNode(&self, node u64) u64 {
+        const block = self.block(node)
+        const first = self.first(node)
+        const ways = self.ways(node)
+        const test = self.test(node)
+        const from = self.edges.len() / 2
+        var i u64 = 0
+        while i < ways {
+            const target = self.target(first + i)
+            const origin = self.origin(first + i)
+            self.lead(target, origin)
+            i += 1
+        }
+        const id = self.nodes.add(block) / 4
+        discard self.nodes.add(from)
+        discard self.nodes.add(ways)
+        discard self.nodes.add(test)
+        id
+    }
+}
+
+/// The value that a merge takes from a block.
+fn bitcodeIncoming(&body bitcodeBody, step bitcodeStep, from u64) Option<u64> {
+    var i u64 = 0
+    while i < step.count {
+        if body.lists.at(step.list + i + 1) == from return .Some(body.lists.at(step.list + i))
+        i += 2
+    }
+    .None
+}
+
+/// Whether a constant decides a test, and how.
+fn bitcodeTruth(&module bitcodeModule, value u64) Option<bool> {
+    const found = bitcodeResolve(&module, value)
+    match found.form {
+        Number: .Some(found.first != 0)
+        Empty: .Some(false)
+        _: .None
+    }
+}
+
+/// List the blocks with the ways between them.
+fn bitcodeListNodes(&module bitcodeModule, &body bitcodeBody, &flow bitcodeFlow) bool {
+    const blocks = body.blocks()
+    var block u64 = 0
+    while block < blocks {
+        const last = body.step(body.starts.at(block + 1) - 1)
+        const first = flow.edges.len() / 2
+        match last.work {
+            Jump: flow.lead(last.a, block)
+            Branch: {
+                const same = last.b == last.c
+                match bitcodeTruth(&module, last.a) {
+                    Some(met): flow.lead(if met { last.b } else { last.c }, block)
+                    None: {
+                        flow.lead(last.b, block)
+                        if !same { flow.lead(last.c, block) }
+                    }
+                }
+            }
+            Switch: {
+                flow.lead(last.b, block)
+                var i u64 = 0
+                while i < last.count {
+                    flow.lead(body.lists.at(last.list + i + 1), block)
+                    i += 2
+                }
+            }
+            _: {}
+        }
+        const ways = flow.edges.len() / 2 - first
+        discard flow.nodes.add(block)
+        discard flow.nodes.add(first)
+        discard flow.nodes.add(ways)
+        discard flow.nodes.add(0)
+        block += 1
+    }
+    var i u64 = 0
+    while i < flow.edges.len() {
+        // No jump leads to the first block of a function.
+        const target = flow.edges.at(i)
+        if target == 0 || target >= blocks return false
+        i += 2
+    }
+    true
+}
+
+/// The merge of a block that does nothing but decide by it, as the ones behind && and || do.
+fn bitcodeDecides(&body bitcodeBody, block u64) Option<bitcodeStep> {
+    const first = body.starts.at(block)
+    if body.starts.at(block + 1) - first != 2 return .None
+    if !match body.work(first) { Merge: true _: false } return .None
+    if !match body.work(first + 1) { Branch: true _: false } return .None
+    const merge = body.step(first)
+    const test = body.step(first + 1)
+    if test.a + 1 != merge.value || test.b == test.c || body.fact(test.a).uses != 1 return .None
+    .Some(merge)
+}
+
+/// Let the blocks in front of such a block decide themselves.
+fn bitcodeThreadTests(&module bitcodeModule, &body bitcodeBody, &flow bitcodeFlow) void {
+    var node u64 = 0
+    while node < flow.count() {
+        var way u64 = 0
+        // A chain of tests is not longer than the function.
+        var steps u64 = 0
+        while way < flow.ways(node) {
+            const edge = flow.first(node) + way
+            const target = flow.target(edge)
+            const origin = flow.origin(edge)
+            steps += 1
+            const merge = if steps > 64 { Option<bitcodeStep>.None } else {
+                bitcodeDecides(&body, target)
+            }
+            const found = merge else {
+                way += 1
+                continue
+            }
+            const value = bitcodeIncoming(&body, found, origin) else {
+                way += 1
+                continue
+            }
+            const next = body.step(body.starts.at(target) + 1)
+            match bitcodeTruth(&module, value) {
+                Some(met): {
+                    flow.edges.set(edge * 2, if met { next.b } else { next.c })
+                    flow.edges.set(edge * 2 + 1, target)
+                }
+                None: {
+                    const block = flow.block(node)
+                    const jumps = match body.work(body.starts.at(block + 1) - 1) {
+                        Jump: true
+                        _: false
+                    }
+                    if !jumps || flow.test(node) != 0 || origin != block || target == node {
+                        way += 1
+                        continue
+                    }
+                    const first = flow.edges.len() / 2
+                    flow.lead(next.b, target)
+                    flow.lead(next.c, target)
+                    flow.nodes.set(node * 4 + 1, first)
+                    flow.nodes.set(node * 4 + 2, 2)
+                    flow.nodes.set(node * 4 + 3, value + 1)
+                }
+            }
+        }
+        node += 1
+    }
+}
+
+/// Whether a block is short and nothing outside of it reads what it computes.
+fn bitcodeCopies(&body bitcodeBody, block u64, limit u64, pure bool) bool {
+    var i = body.starts.at(block)
+    const end = body.starts.at(block + 1)
+    if end - i > limit return false
+    while i < end {
+        const step = body.step(i)
+        i += 1
+        if match step.work { Merge: true Storage: true Room: true Switch: true _: false } return false
+        if pure && match step.work { Store: true Call: true Swap: true Change: true Fence: true _: false } {
+            return false
+        }
+        if step.value != 0 && body.fact(step.value - 1).crossing return false
+    }
+    true
+}
+
+/// Test before a loop, and then once at the end of every round.
+fn bitcodeTurnLoops(&body bitcodeBody, &flow bitcodeFlow, round u64) bool {
+    const loops = flow.loops.len() / 4
+    var turned = false
+    var loop u64 = 1
+    while loop <= loops {
+        const head = flow.head(loop)
+        const current = loop
+        loop += 1
+        const first = flow.first(head)
+        if flow.ways(head) != 2 || head == 0 continue
+        const yes = flow.target(first)
+        const no = flow.target(first + 1)
+        const stays = flow.within(flow.inside.at(yes), current)
+        if stays == flow.within(flow.inside.at(no), current) continue
+        const inner = if stays { yes } else { no }
+        // The test already stands at the end.
+        if inner == head continue
+        if !bitcodeCopies(&body, flow.block(head), 12, round != 0) continue
+        const copy = flow.copyNode(head)
+        // The copy stands in front of the loop, so another loop that leads to it finds it there.
+        const outside = flow.around(current)
+        discard flow.inside.add(outside)
+        var at = flow.entryStarts.at(head)
+        while at < flow.entryStarts.at(head + 1) {
+            const from = flow.entries.at(at)
+            at += 1
+            if flow.within(flow.inside.at(from), current) continue
+            var edge = flow.first(from)
+            const end = edge + flow.ways(from)
+            while edge < end {
+                if flow.target(edge) == head { flow.edges.set(edge * 2, copy) }
+                edge += 1
+            }
+        }
+        turned = true
+    }
+    turned
+}
+
+/// Give every way out of a loop to a short return its own copy of it.
+fn bitcodeSpreadReturns(&body bitcodeBody, &flow bitcodeFlow) bool {
+    const count = flow.count()
+    var spread = false
+    var node u64 = 0
+    while node < count {
+        const id = node
+        node += 1
+        if !flow.reached(id) || flow.ways(id) != 0 || flow.inside.at(id) != 0 continue
+        const first = flow.entryStarts.at(id)
+        const end = flow.entryStarts.at(id + 1)
+        if end - first < 2 || !bitcodeCopies(&body, flow.block(id), 4, true) continue
+        var at = first
+        while at < end {
+            const from = flow.entries.at(at)
+            at += 1
+            if flow.inside.at(from) == 0 continue
+            const copy = flow.copyNode(id)
+            var edge = flow.first(from)
+            const last = edge + flow.ways(from)
+            while edge < last {
+                if flow.target(edge) == id { flow.edges.set(edge * 2, copy) }
+                edge += 1
+            }
+            spread = true
+        }
+    }
+    spread
+}
+
+/// Find whether a loop has one way out to a node, and the code behind its other ways belongs to
+/// it alone and ends there or in a return. Such code becomes a part of the loop.
+fn bitcodeCloseLoop(
+    &flow bitcodeFlow,
+    loop u64,
+    after u64,
+    &members wordTable,
+    &marks wordTable,
+    stamp u64
+) bool {
+    var pending = newWordTable()
+    var i u64 = 0
+    while i < members.len() {
+        const node = members.at(i)
+        i += 1
+        var edge = flow.first(node)
+        const end = edge + flow.ways(node)
+        while edge < end {
+            const target = flow.target(edge)
+            edge += 1
+            if target + 1 == after || marks.at(target) == stamp ||
+                flow.within(flow.inside.at(target), loop) continue
+            marks.set(target, stamp)
+            discard pending.add(target)
+        }
+    }
+    var next u64 = 0
+    while next < pending.len() {
+        if next > 400 return false
+        const node = pending.at(next)
+        next += 1
+        var edge = flow.first(node)
+        const end = edge + flow.ways(node)
+        while edge < end {
+            const target = flow.target(edge)
+            edge += 1
+            if target + 1 == after || marks.at(target) == stamp continue
+            if flow.within(flow.inside.at(target), loop) return false
+            marks.set(target, stamp)
+            discard pending.add(target)
+        }
+    }
+    next = 0
+    while next < pending.len() {
+        const node = pending.at(next)
+        next += 1
+        var at = flow.entryStarts.at(node)
+        while at < flow.entryStarts.at(node + 1) {
+            const from = flow.entries.at(at)
+            at += 1
+            if marks.at(from) != stamp && !flow.within(flow.inside.at(from), loop) return false
+        }
+    }
+    next = 0
+    while next < pending.len() {
+        const node = pending.at(next)
+        next += 1
+        var inner = flow.inside.at(node)
+        // Code that only returns belongs to no loop yet, or to any of those around this one.
+        if inner == 0 || flow.within(loop, inner) {
+            flow.inside.set(node, loop)
+            continue
+        }
+        while flow.around(inner) != 0 && !flow.within(loop, flow.around(inner)) {
+            inner = flow.around(inner)
+        }
+        flow.loops.set(inner * 4 - 3, loop)
+    }
+    flow.loops.set(loop * 4 - 2, after)
+    flow.loops.set(loop * 4 - 1, 1)
+    true
+}
+
+/// Give every loop the shape that the passes know: one way in, and one way out besides the
+/// returns. A loop of another shape is only a number of blocks to them.
+fn bitcodeShapeLoops(&flow bitcodeFlow) void {
+    var marks = zeroWords(flow.count())
+    var stamp u64 = 0
+    const loops = flow.loops.len() / 4
+    var loop u64 = 1
+    while loop <= loops {
+        const current = loop
+        loop += 1
+        var tried = newWordTable()
+        const head = flow.head(current)
+        // The nodes of the loop, which stay the same until it closes.
+        var members = newWordTable()
+        var i u64 = 0
+        while i < flow.order.len() {
+            const node = flow.order.at(i)
+            i += 1
+            if flow.within(flow.inside.at(node), current) { discard members.add(node) }
+        }
+        // The ways out at the end of a round come first, then those of the first node.
+        var pass u64 = 0
+        while pass < 3 && !flow.regular(current) {
+            i = 0
+            while i < members.len() && !flow.regular(current) {
+                const node = members.at(i)
+                i += 1
+                if pass == 1 && node != head continue
+                var edge = flow.first(node)
+                const end = edge + flow.ways(node)
+                var closes = false
+                while edge < end {
+                    if flow.target(edge) == head { closes = true }
+                    edge += 1
+                }
+                if pass == 0 && !closes continue
+                edge = flow.first(node)
+                while edge < end && !flow.regular(current) {
+                    const target = flow.target(edge)
+                    edge += 1
+                    if flow.within(flow.inside.at(target), current) ||
+                        irHolds(&tried, target) || tried.len() > 8 continue
+                    discard tried.add(target)
+                    stamp += 1
+                    discard bitcodeCloseLoop(&flow, current, target + 1, &members, &marks, stamp)
+                }
+            }
+            pass += 1
+        }
+        if tried.len() == 0 {
+            stamp += 1
+            discard bitcodeCloseLoop(&flow, current, 0, &members, &marks, stamp)
+        }
+    }
+}
+
+/// Estimate how often every node runs. A loop counts as eight rounds.
+fn bitcodeWeigh(&body bitcodeBody, &flow bitcodeFlow) void {
+    const count = flow.count()
+    flow.weights = zeroWords(count)
+    flow.cold = zeroWords(count)
+    var i = flow.order.len()
+    while i != 0 {
+        i -= 1
+        const node = flow.order.at(i)
+        const ways = flow.ways(node)
+        const last = body.starts.at(flow.block(node) + 1) - 1
+        var cold = ways != 0 || match body.work(last) { Stop: true _: false }
+        var way u64 = 0
+        while way < ways {
+            if flow.cold.at(flow.target(flow.first(node) + way)) == 0 { cold = false }
+            way += 1
+        }
+        if cold { flow.cold.set(node, 1) }
+    }
+    flow.weights.set(0, irWeightUnit())
+    i = 0
+    while i < flow.order.len() {
+        const node = flow.order.at(i)
+        i += 1
+        const loop = flow.inside.at(node)
+        var weight = flow.weights.at(node)
+        if loop != 0 && flow.head(loop) == node && weight < 16777216 { weight *= 8 }
+        if weight == 0 { weight = 1 }
+        flow.weights.set(node, weight)
+        const ways = flow.ways(node)
+        var staying u64 = 0
+        var way u64 = 0
+        while way < ways {
+            if bitcodeStays(&flow, node, way) { staying += 1 }
+            way += 1
+        }
+        way = 0
+        while way < ways {
+            const target = flow.target(flow.first(node) + way)
+            const stays = bitcodeStays(&flow, node, way)
+            way += 1
+            if flow.places.at(target) <= flow.places.at(node) continue
+            var share = if stays { weight / staying } else { weight / 8 }
+            if staying == 0 { share = weight / ways }
+            if flow.cold.at(target) != 0 { share = weight / 64 }
+            const known = flow.weights.at(target)
+            flow.weights.set(target, known + share)
+        }
+    }
+}
+
+/// Whether a way stays in the innermost loop, and does not lead to a failure.
+fn bitcodeStays(&flow bitcodeFlow, node u64, way u64) bool {
+    const target = flow.target(flow.first(node) + way)
+    if flow.cold.at(target) != 0 return false
+    const loop = flow.inside.at(node)
+    loop == 0 || flow.within(flow.inside.at(target), loop)
+}
+
+fn bitcodeFollow(&module bitcodeModule, &body bitcodeBody, &flow bitcodeFlow) bool {
+    flow.clear()
+    if !bitcodeListNodes(&module, &body, &flow) return false
+    bitcodeThreadTests(&module, &body, &flow)
+    flow.study()
+    var round u64 = 0
+    while round < 2 && flow.loops.len() != 0 {
+        if !bitcodeTurnLoops(&body, &flow, round) { break }
+        flow.study()
+        round += 1
+    }
+    if flow.loops.len() != 0 && bitcodeSpreadReturns(&body, &flow) { flow.study() }
+    bitcodeShapeLoops(&flow)
+    // The loops and what belongs to them stay together.
+    flow.arrange()
+    bitcodeWeigh(&body, &flow)
+    true
+}

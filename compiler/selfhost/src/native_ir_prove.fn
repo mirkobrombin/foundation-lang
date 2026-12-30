@@ -731,20 +731,31 @@ fn irGatherFacts(&unit irUnit, &proof irProof) void {
     proof.heads = zeroWords(unit.registers + 1)
     var i u64 = 0
     while i < unit.instructions.len() {
-        match irNeededFact(irReadInstruction(&unit, i)) {
+        const asks = match unit.instructions.operation(i) {
+            Add: unit.instructions.trap(i) != 0
+            Subtract: unit.instructions.trap(i) != 0
+            Branch: (unit.instructions.condition(i) | 1) == 0x8d
+            Check: true
+            _: false
+        }
+        if !asks {
+            i += 1
+            continue
+        }
+        const sum = irReadInstruction(&unit, i)
+        match irNeededFact(sum) {
             Some(fact): irAddFact(&proof, fact)
             None: {}
         }
-        match irSignFact(irReadInstruction(&unit, i)) {
+        match irSignFact(sum) {
             Some(fact): irAddFact(&proof, fact)
             None: {}
         }
-        match irNeededSize(irReadInstruction(&unit, i)) {
+        match irNeededSize(sum) {
             Some(fact): irAddFact(&proof, fact)
             None: {}
         }
-        if irNeedsHalves(irReadInstruction(&unit, i)) {
-            const sum = irReadInstruction(&unit, i)
+        if irNeedsHalves(sum) {
             irAddFact(&proof, irSizedFact(sum.left, 63))
             irAddFact(&proof, irSizedFact(sum.right, 63))
         }
@@ -757,9 +768,9 @@ fn irGatherFacts(&unit irUnit, &proof irProof) void {
     proof.meetings = zeroWords(unit.registers + 1)
     i = 0
     while i < unit.instructions.len() {
-        const instruction = irReadInstruction(&unit, i)
-        irNoteMeeting(&proof, instruction)
-        const target = instruction.target
+        const compares = match unit.instructions.operation(i) { Check: true Branch: true _: false }
+        if compares { irNoteMeeting(&proof, irReadInstruction(&unit, i)) }
+        const target = unit.instructions.target(i)
         if target != 0 {
             before.set(i, last.at(target))
             last.set(target, i + 1)

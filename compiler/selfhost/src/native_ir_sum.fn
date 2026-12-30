@@ -81,10 +81,11 @@ fn irFoldSums(&unit irUnit) void {
         var at = block.start
         while at < block.end {
             const place = at
-            const item = irReadInstruction(&unit, at)
             at += 1
             irScaleAddress(&unit, &readers, block, place)
-            if !match item.operation { Add: true _: false } || item.real || !item.wide ||
+            if !match unit.instructions.operation(place) { Add: true _: false } continue
+            const item = irReadInstruction(&unit, place)
+            if item.real || !item.wide ||
                 item.trap != 0 || item.left == item.right ||
                 item.right == 0 && !irFitsImmediate(item.literal, true) continue
             if irFoldSum(&unit, &readers, block, place, item.left, item.right) continue

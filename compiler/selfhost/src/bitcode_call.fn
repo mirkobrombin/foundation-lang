@@ -1,0 +1,422 @@
+package foundation.compiler
+
+import std.text
+
+/// Where the convention of C puts the next argument, as far as its place on the stack matters.
+struct bitcodePassing {
+    words u64 = 0
+    reals u64 = 0
+    stacked u64 = 0
+
+    fn word(&self) void {
+        if self.words < 6 { self.words += 1 } else { self.stacked += 1 }
+    }
+
+    fn real(&self) void {
+        if self.reals < 8 { self.reals += 1 } else { self.stacked += 1 }
+    }
+}
+
+/// Pass bytes on the stack. They come from storage in the frame.
+fn bitcodePassBytes(
+    &c bitcodeCoder,
+    &words irValues,
+    &passing bitcodePassing,
+    from irMemory,
+    size u64,
+    alignment u64
+) void {
+    var place = from
+    if !place.frame || place.index.register != 0 || size % 8 != 0 {
+        place = bitcodeClaim(&c, firAlignUp(size, 8))
+        irCopyBytes(&c.b, from, place, size)
+    }
+    if alignment > 8 && passing.stacked % 2 != 0 {
+        discard words.add(irValue { stacked = true })
+        passing.stacked += 1
+    }
+    var at u64 = 0
+    while at < size {
+        discard words.add(irValue {
+            literal = irDisplace(place.displacement, at)
+            stacked = true
+            stored = true
+        })
+        passing.stacked += 1
+        at += 8
+    }
+}
+
+fn bitcodePassValue(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    &words irValues,
+    &passing bitcodePassing,
+    value u64,
+    traits bitcodeTraits
+) void {
+    const type = module.values.at(value).type
+    const class = bitcodeClassOf(&module.types, type)
+    if traits.strange {
+        c.fail(&module, "an argument in a register that C does not use for it")
+        return
+    }
+    if traits.copied != 0 {
+        const size = module.typeOf(traits.copied - 1).size
+        const place = bitcodeMemory(&c, &module, value)
+        if traits.alignment > 16 {
+            c.fail(&module, "a record on the stack that is aligned to more than 16 bytes")
+        }
+        bitcodePassBytes(&c, &words, &passing, place, size, traits.alignment)
+        return
+    }
+    match class.sight {
+        Word: {
+            const upper u64 = if traits.signed { 2 } else { if traits.unsigned { 1 } else { 0 } }
+            const word = bitcodeWord(&c, &module, value, upper)
+            discard words.add(irValue { register = word.register literal = word.literal })
+            passing.word()
+        }
+        Real: {
+            const real = bitcodeRealRegister(&c, &module, value)
+            discard words.add(irValue { register = real.register })
+            passing.real()
+        }
+        _: {
+            if class.bits == 80 {
+                const place = bitcodeSlot(&c, &module, value)
+                bitcodePassBytes(&c, &words, &passing, place, 16, 16)
+                return
+            }
+            if class.bits != 128 {
+                bitcodeRefuseClass(&c, &module, type)
+                return
+            }
+            if passing.words > 4 {
+                const place = bitcodeSlot(&c, &module, value)
+                bitcodePassBytes(&c, &words, &passing, place, 16, 16)
+                return
+            }
+            const parts = bitcodeLongParts(&c, &module, value)
+            discard words.add(parts.low)
+            discard words.add(parts.high)
+            passing.word()
+            passing.word()
+        }
+    }
+}
+
+/// Call a function of the module or one behind a pointer.
+fn bitcodeCall(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
+    if step.a < module.values.len() && match module.values.at(step.a).form { Assembly: true _: false } {
+        c.missing = false
+        bitcodeAssembly(&c, &module, step)
+        if c.missing { c.fail(&module, "all operands of its assembly") }
+        return
+    }
+    const seen = bitcodeSee(&c, &module, step.a)
+    const named = match seen.sight { Symbol: seen.offset == 0 _: false }
+    if named {
+        const name = module.name(seen.symbol)
+        if text.StartsWith(name, "llvm.") {
+            c.spend(step.a)
+            c.missing = false
+            bitcodeIntrinsic(&c, &module, step, name)
+            if c.missing { c.fail(&module, "all arguments in its calls") }
+            return
+        }
+    }
+    // Zero is the convention of C. The fast one and the cold one are only promises of the module.
+    if step.kind != 0 && step.kind != 8 && step.kind != 9 {
+        c.fail(&module, "a convention of calls other than that of C")
+        return
+    }
+    const shape = module.typeOf(step.type)
+    var entry = irValue {}
+    if named { c.spend(step.a) } else {
+        const word = bitcodeRegister(&c, &module, step.a, 0)
+        entry = irValue { register = word.register }
+    }
+    var words = irValues {}
+    var passing = bitcodePassing {}
+    var i u64 = 0
+    while i < step.count {
+        const traits = module.attributes.at(step.b, i + 1)
+        const value = c.body.lists.at(step.list + i)
+        bitcodePassValue(&c, &module, &words, &passing, value, traits)
+        i += 1
+    }
+    const count = words.len()
+    if !named {
+        discard words.add(entry)
+        discard words.add(irValue {})
+    }
+    const call = irCall {
+        function = if named { seen.symbol } else { 0 }
+        entry = if named { .Module } else { .Code }
+        count = count
+        declared = count
+        indirect = !named
+        leaf = true
+        foreign = true
+        variadic = shape.variadic
+    }
+    const invoke = irQueue(&c.b, call, &words, .None)
+    bitcodeTakeResult(&c, &module, step, invoke, shape.size)
+}
+
+/// Emit a call and view what it returns.
+fn bitcodeTakeResult(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    invoke irInstruction,
+    type u64
+) void {
+    if step.value == 0 {
+        c.b.emit(invoke)
+        return
+    }
+    const value = step.value - 1
+    const traits = module.attributes.at(step.b, 0)
+    const class = bitcodeClassOf(&module.types, type)
+    const used = c.body.fact(value).uses != 0
+    match class.sight {
+        Word: {
+            if !used {
+                c.b.emit(invoke)
+                return
+            }
+            const upper u64 = if traits.signed { 2 } else { if traits.unsigned { 1 } else { 0 } }
+            const define = c.b.define(invoke)
+            bitcodeSettle(&c, &module, value, bitcodeAsWord(define, upper))
+            return
+        }
+        Real: {
+            if !used {
+                c.b.emit(invoke)
+                return
+            }
+            const defineReal = c.b.defineReal(invoke)
+            bitcodeSettle(&c, &module, value, bitcodeAsReal(defineReal))
+            return
+        }
+        _: {}
+    }
+    const slot = bitcodeClaim(&c, if class.size < 16 { 16 } else { class.size })
+    const seen = bitcodeView { sight = .Slot offset = slot.displacement frame = true }
+    if class.bits == 80 {
+        // It comes in the first register of the old unit for floats.
+        c.b.emit(invoke)
+        var words = irValues {}
+        discard words.add(irAddress(&c.b, slot))
+        bitcodeShort(&c, 21, 0, &words)
+        bitcodeSettle(&c, &module, value, seen)
+        return
+    }
+    const parts = bitcodeParts(&c, &module, type)
+    if parts.count == 0 return
+    var item = invoke
+    if parts.count == 2 {
+        item.frame = true
+        item.displacement = irDisplace(slot.displacement, 8)
+        item.signed = parts.secondReal
+    }
+    const first = if parts.firstReal { c.b.defineReal(item) } else { c.b.define(item) }
+    bitcodeStoreTo(&c.b, slot, parts.width, first, false)
+    bitcodeSettle(&c, &module, value, seen)
+}
+
+/// The registers that hold a small record between functions.
+struct bitcodeCarriers {
+    count u64 = 0
+    firstReal bool = false
+    secondReal bool = false
+    // The bytes of the first part.
+    width u64 = 8
+}
+
+fn bitcodeParts(&c bitcodeCoder, &module bitcodeModule, type u64) bitcodeCarriers {
+    const found = module.typeOf(type)
+    const long = match found.kind { Integer: found.count == 128 _: false }
+    if long return bitcodeCarriers { count = 2 }
+    const record = match found.kind { Record: true _: false }
+    var parts = bitcodeCarriers {}
+    if !record || found.count == 0 || found.count > 2 {
+        c.fail(&module, "a result that does not fit two registers")
+        return parts
+    }
+    const fieldType = module.types.field(found, 0)
+    const first = bitcodeClassOf(&module.types, fieldType)
+    parts.firstReal = match first.sight { Real: true _: false }
+    parts.width = first.size
+    var good = parts.firstReal || match first.sight { Word: true _: false }
+    if first.size == 3 || first.size > 4 && first.size < 8 { good = false }
+    if found.count == 2 {
+        const field = module.types.field(found, 1)
+        const second = bitcodeClassOf(&module.types, field)
+        parts.secondReal = match second.sight { Real: true _: false }
+        good = good && (parts.secondReal || match second.sight { Word: true _: false }) &&
+            module.types.offset(found, 1) == 8
+    }
+    if !good {
+        c.fail(&module, "a result that does not fit two registers")
+        return parts
+    }
+    parts.count = found.count
+    parts
+}
+
+/// Return from the function.
+fn bitcodeReturn(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
+    var leaving = irInstruction { operation = .Return }
+    if step.flags == 0 {
+        if c.result != 0 {
+            const result = c.result - 1
+            const pointer = bitcodeRegister(&c, &module, result, 0)
+            leaving.left = pointer.register
+            leaving.other = 1
+        }
+        c.b.emit(leaving)
+        c.b.finish()
+        return
+    }
+    const class = bitcodeClassOf(&module.types, step.type)
+    const global = module.global(c.body.function)
+    const traits = module.attributes.at(global.attributes, 0)
+    leaving.other = 1
+    match class.sight {
+        Word: {
+            const upper u64 = if traits.signed { 2 } else { if traits.unsigned { 1 } else { 0 } }
+            const word = bitcodeWord(&c, &module, step.a, upper)
+            leaving.left = word.register
+            leaving.literal = word.literal
+        }
+        Real: {
+            const real = bitcodeRealRegister(&c, &module, step.a)
+            leaving.left = real.register
+            leaving.real = true
+        }
+        _: {
+            if class.bits == 128 {
+                const parts = bitcodeLongParts(&c, &module, step.a)
+                const words = bitcodeHoldLong(&c, parts)
+                leaving.left = words.base
+                leaving.right = words.index
+                c.b.emit(leaving)
+                c.b.finish()
+                return
+            }
+            const slot = bitcodeSlot(&c, &module, step.a)
+            if class.bits == 80 {
+                var words = irValues {}
+                discard words.add(irAddress(&c.b, slot))
+                bitcodeShort(&c, 20, 0, &words)
+                leaving.other = 0
+            } else {
+                const parts = bitcodeParts(&c, &module, step.type)
+                if parts.count == 0 return
+                const load = bitcodeLoadOf(slot, parts.width, false, parts.firstReal, false)
+                const first = if parts.firstReal { c.b.defineReal(load) } else { c.b.define(load) }
+                leaving.left = first.register
+                leaving.real = parts.firstReal
+                if parts.count == 2 {
+                    const other = bitcodeLoadOf(irShifted(slot, 8), 8, false, parts.secondReal, false)
+                    const second = if parts.secondReal { c.b.defineReal(other) } else { c.b.define(other) }
+                    leaving.right = second.register
+                    leaving.signed = parts.secondReal
+                }
+            }
+        }
+    }
+    c.b.emit(leaving)
+    c.b.finish()
+}
+
+/// A few instructions that take their arguments and return like a function.
+fn bitcodeShort(&c bitcodeCoder, kind u64, size u64, &words irValues) void {
+    const invoke = bitcodeShortCall(&c, kind, size, &words)
+    c.b.emit(invoke)
+}
+
+fn bitcodeShortCall(&c bitcodeCoder, kind u64, size u64, &words irValues) irInstruction {
+    const count = words.len()
+    irQueue(&c.b, irCall {
+        function = kind | (size << 8)
+        entry = .Short
+        count = count
+        declared = count
+        leaf = true
+        foreign = true
+    }, &words, .None)
+}
+
+/// Call a function of the library of C or of the compiler that the module may not name.
+fn bitcodeCallLibrary(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    name String,
+    &words irValues,
+    real bool
+) irValue {
+    const symbol = module.helper(name)
+    const count = words.len()
+    const invoke = irQueue(&c.b, irCall {
+        function = symbol
+        entry = .Module
+        count = count
+        declared = count
+        leaf = true
+        foreign = true
+    }, &words, .None)
+    if real { c.b.defineReal(invoke) } else { c.b.define(invoke) }
+}
+
+/// Write a number in memory at once for all threads, and in one order for all of them.
+fn bitcodeExchange(&c bitcodeCoder, place irMemory, size u64, word irValue) void {
+    var words = irValues {}
+    discard words.add(bitcodeAddress(&c, place))
+    discard words.add(word)
+    bitcodeShort(&c, 1, size, &words)
+}
+
+/// Change a number in memory at once and return the old one.
+fn bitcodeChange(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const class = bitcodeClassOf(&module.types, step.type)
+    if !match class.sight { Word: true _: false } || step.kind > 10 {
+        c.fail(&module, "a change of a float in memory at once")
+        return bitcodeView {}
+    }
+    var words = irValues {}
+    const word = bitcodeRegister(&c, &module, step.b, 1)
+    const place = bitcodeMemory(&c, &module, step.a)
+    discard words.add(bitcodeAddress(&c, place))
+    discard words.add(irValue { register = word.register })
+    bitcodeAsWord(c.b.define(bitcodeShortCall(&c, step.kind + 1, class.size, &words)), 0)
+}
+
+/// Put a number into memory if the old one is as expected.
+fn bitcodeSwap(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const class = bitcodeClassOf(&module.types, step.type)
+    if !match class.sight { Word: true _: false } {
+        c.fail(&module, "an exchange of more than 64 bits")
+        return bitcodeView {}
+    }
+    const expected = bitcodeRegister(&c, &module, step.b, 1)
+    const word = bitcodeRegister(&c, &module, step.c, 1)
+    const place = bitcodeMemory(&c, &module, step.a)
+    var words = irValues {}
+    discard words.add(bitcodeAddress(&c, place))
+    discard words.add(irValue { register = expected.register })
+    discard words.add(irValue { register = word.register })
+    var old = c.b.define(bitcodeShortCall(&c, 12, class.size, &words))
+    if class.bits < 32 { old = bitcodeExtend(&c, old, class.bits, 1) }
+    const same = c.b.define(irInstruction {
+        operation = .Set
+        wide = class.bits > 32
+        condition = 0x84
+        left = old.register
+        right = expected.register
+    })
+    bitcodeView { sight = .Twin base = old.register index = same.register upper = 1 }
+}

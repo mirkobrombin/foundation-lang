@@ -1,0 +1,284 @@
+package foundation.compiler
+
+/// A jump to the address of a block that the program holds. One instruction turns the address into
+/// the number of its block, and a tree of comparisons leads from the number to the block, so every
+/// pass sees where the ways go. The code jumps to the address itself. Nothing else may read the
+/// number then, because the register still holds the address.
+fn irLeaps(item irInstruction) bool {
+    item.remainder && match item.operation { Branch: true _: false }
+}
+
+fn irNumbersBlock(item irInstruction) bool {
+    item.condition == 8 && match item.operation { Bits: true _: false }
+}
+
+/// The comparison at the end of a block if it is part of such a tree.
+fn irLeapAt(&unit irUnit, id u64) Option<irInstruction> {
+    const block = irReadBlock(&unit, id)
+    if block.end == block.start return .None
+    const last = irReadInstruction(&unit, block.end - 1)
+    if irLeaps(last) { .Some(last) } else { .None }
+}
+
+/// Where a block computes the number that its comparison reads, plus one.
+fn irNumberIn(&unit irUnit, id u64, register u64) u64 {
+    const block = irReadBlock(&unit, id)
+    var at = block.end
+    while at > block.start {
+        at -= 1
+        if unit.instructions.target(at) != register continue
+        const item = irReadInstruction(&unit, at)
+        return if irNumbersBlock(item) { at + 1 } else { 0 }
+    }
+    0
+}
+
+/// The register with the address if a block does nothing but jump to it.
+fn irOnlyLeap(&unit irUnit, id u64) u64 {
+    const item = irLeapAt(&unit, id) else { return 0 }
+    const at = irNumberIn(&unit, id, item.left)
+    if at == 0 return 0
+    const block = irReadBlock(&unit, id)
+    var i = block.start
+    while i + 1 < block.end {
+        if i + 1 != at && !irVacant(&unit, i) return 0
+        i += 1
+    }
+    irReadInstruction(&unit, at - 1).left
+}
+
+/// What is known while the trees are followed.
+struct irLeapSearch {
+    // Three words for each block that numbers lead to: the first number, the last and the block.
+    rows wordTable = newWordTable()
+    // The blocks inside of a tree.
+    passed wordTable
+    register u64 = 0
+}
+
+/// Follow a comparison for the numbers from the first to the last.
+fn irFollowLeap(
+    &unit irUnit,
+    &search irLeapSearch,
+    item irInstruction,
+    first u64,
+    last u64,
+    depth u64
+) bool {
+    if depth > 64 || item.memory || item.right != 0 || !item.wide return false
+    const pivot = item.literal
+    const turned = item.condition == 0x83 || item.condition == 0x87 || item.condition == 0x85
+    const low = if turned { item.other } else { item.taken }
+    const high = if turned { item.taken } else { item.other }
+    if item.condition == 0x84 || item.condition == 0x85 {
+        if first < pivot &&
+            !irLeapTo(&unit, &search, high, first, irLesser(last, pivot - 1), depth) return false
+        if first <= pivot && pivot <= last &&
+            !irLeapTo(&unit, &search, low, pivot, pivot, depth) return false
+        if last <= pivot return true
+        const next = if first > pivot { first } else { pivot + 1 }
+        return irLeapTo(&unit, &search, high, next, last, depth)
+    }
+    const below = item.condition == 0x82 || item.condition == 0x83
+    if !below && item.condition != 0x86 && item.condition != 0x87 return false
+    if below && pivot == 0 return false
+    // The last number of the lower part.
+    const end = if below { pivot - 1 } else { pivot }
+    if first <= end && !irLeapTo(&unit, &search, low, first, irLesser(last, end), depth) {
+        return false
+    }
+    if last <= end return true
+    irLeapTo(&unit, &search, high, if first > end { first } else { end + 1 }, last, depth)
+}
+
+fn irLesser(one u64, two u64) u64 { if one < two { one } else { two } }
+
+fn irLeapTo(
+    &unit irUnit,
+    &search irLeapSearch,
+    id u64,
+    first u64,
+    last u64,
+    depth u64
+) bool {
+    match irLeapAt(&unit, id) {
+        Some(item): {
+            if irNumberIn(&unit, id, item.left) == 0 {
+                // A comparison of this tree, and nothing else may be in its block.
+                if item.left != search.register return false
+                const block = irReadBlock(&unit, id)
+                var at = block.start
+                while at + 1 < block.end {
+                    if !irVacant(&unit, at) return false
+                    at += 1
+                }
+                search.passed.set(id, 1)
+                return irFollowLeap(&unit, &search, item, first, last, depth + 1)
+            }
+        }
+        None: {}
+    }
+    const count = search.rows.len()
+    if count != 0 && search.rows.at(count - 1) == id {
+        search.rows.set(count - 2, last)
+        return true
+    }
+    discard search.rows.add(first)
+    discard search.rows.add(last)
+    discard search.rows.add(id)
+    true
+}
+
+/// Whether only the trees read the numbers of blocks.
+fn irNumbersAlone(&unit irUnit) bool {
+    var readers = irCountReaders(&unit)
+    var numbers = zeroWords(readers.len())
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            if irNumbersBlock(item) { numbers.set(item.target, 1) }
+            if irLeaps(item) {
+                const left = readers.at(item.left)
+                if left == 0 return false
+                readers.set(item.left, left - 1)
+            }
+        }
+    }
+    i = 0
+    while i < numbers.len() {
+        if numbers.at(i) != 0 && readers.at(i) != 0 return false
+        i += 1
+    }
+    true
+}
+
+/// Find the block for every number, and take the blocks inside of the trees out of the order. All
+/// trees have to agree, because a block has one address.
+fn irFindLeaps(&unit irUnit) bool {
+    if !unit.leaping return true
+    if !irNumbersAlone(&unit) return false
+    var search = irLeapSearch { passed = zeroWords(unit.blocks.len()) }
+    unit.leaps.clear()
+    var trees u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        const item = irLeapAt(&unit, id) else { continue }
+        if irNumberIn(&unit, id, item.left) == 0 continue
+        trees += 1
+        search.rows.clear()
+        search.register = item.left
+        if !irFollowLeap(&unit, &search, item, 0, 18446744073709551615, 0) return false
+        if trees == 1 {
+            var k u64 = 0
+            while k < search.rows.len() {
+                discard unit.leaps.add(search.rows.at(k))
+                k += 1
+            }
+            continue
+        }
+        if search.rows.len() != unit.leaps.len() return false
+        var k u64 = 0
+        while k < unit.leaps.len() {
+            if search.rows.at(k) != unit.leaps.at(k) return false
+            k += 1
+        }
+    }
+    if trees == 0 || !irOnlyFromTrees(&unit, &search.passed) return false
+    var kept u64 = 0
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if search.passed.at(id) != 0 continue
+        unit.order.set(kept, id)
+        kept += 1
+    }
+    unit.order.shrink(kept)
+    true
+}
+
+/// Whether every comparison was followed, and no other block leads into a tree.
+fn irOnlyFromTrees(&unit irUnit, &passed wordTable) bool {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        match irLeapAt(&unit, id) {
+            Some(item): {
+                if passed.at(id) == 0 && irNumberIn(&unit, id, item.left) == 0 return false
+                continue
+            }
+            None: {}
+        }
+        const block = irReadBlock(&unit, id)
+        var side u64 = 0
+        while side < 2 {
+            match irSuccessor(&unit, block, side) {
+                Some(next): { if passed.at(next) != 0 return false }
+                None: {}
+            }
+            side += 1
+        }
+    }
+    true
+}
+
+/// The block behind a number, or that there is none.
+fn irBlockOfNumber(&unit irUnit, number u64) Option<u64> {
+    var i u64 = 0
+    while i < unit.leaps.len() {
+        if number >= unit.leaps.at(i) && number <= unit.leaps.at(i + 1) {
+            return .Some(unit.leaps.at(i + 2))
+        }
+        i += 3
+    }
+    .None
+}
+
+/// jmp through a register or a word of the frame.
+fn irWriteLeap(&w irWriter, &machine nativeMachine, register u64) void {
+    const home = irHome(&w, register)
+    if home < 16 {
+        irRegisters(&machine, false, false, 0xff, 1, 4, home)
+    } else {
+        irMemoryOperand(&machine, false, false, 0xff, 1, 4, irSlot(&w, register))
+    }
+}
+
+/// lea target, [rip + block]
+fn irWriteBlockAddress(
+    &w irWriter,
+    &machine nativeMachine,
+    &unit irUnit,
+    load u64,
+    number u64
+) void {
+    x64(&machine, load, 3)
+    match irBlockOfNumber(&unit, number) {
+        Some(block): {
+            discard w.fixups.add(irFixup { at = machine.stream.len() block = block short = false })
+        }
+        None: { machine.failed = true }
+    }
+    x64(&machine, 0, 4)
+}
+
+/// Write down where every number of a block leads in the code.
+fn irNoteLeaps(&w irWriter, &machine nativeMachine, &unit irUnit) void {
+    machine.leaps.clear()
+    var i u64 = 0
+    while i < unit.leaps.len() {
+        discard machine.leaps.add(unit.leaps.at(i))
+        discard machine.leaps.add(unit.leaps.at(i + 1))
+        discard machine.leaps.add(w.origin + w.offsets.at(unit.leaps.at(i + 2)))
+        i += 3
+    }
+}

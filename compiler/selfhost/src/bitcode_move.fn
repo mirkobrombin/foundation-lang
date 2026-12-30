@@ -1,0 +1,457 @@
+package foundation.compiler
+
+/// Turn a value into another type.
+fn bitcodeCast(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const kind = step.kind
+    const type = module.values.at(step.a).type
+    const from = bitcodeClassOf(&module.types, type)
+    const into = bitcodeClassOf(&module.types, step.type)
+    const long = from.bits == 128 || into.bits == 128
+    if long return bitcodeCastLong(&c, &module, step, from, into)
+    if from.bits == 80 || into.bits == 80 return bitcodeCastOld(&c, &module, step, from, into)
+    const slots = match from.sight { Slot: true Nothing: true _: false } ||
+        match into.sight { Slot: true Nothing: true _: false }
+    if slots {
+        if kind == 11 && from.size == into.size && match from.sight { Slot: true _: false } &&
+            match into.sight { Slot: true _: false } {
+            const same = bitcodeSee(&c, &module, step.a)
+            c.spend(step.a)
+            return same
+        }
+        const given = module.values.at(step.a).type
+        const wrong = if match from.sight { Slot: true _: false } { given } else { step.type }
+        bitcodeRefuseClass(&c, &module, wrong)
+        return bitcodeView {}
+    }
+    if kind >= 3 && kind <= 8 return bitcodeConvert(&c, &module, step, from, into)
+    if kind == 11 || kind == 12 {
+        const seen = bitcodeSee(&c, &module, step.a)
+        const real = match from.sight { Real: true _: false }
+        if real == match into.sight { Real: true _: false } {
+            c.spend(step.a)
+            return seen
+        }
+        // The same bits in a register of the other kind.
+        if real {
+            const bits = bitcodeReal(&c, &module, step.a)
+            if bits.register == 0 { return bitcodeLiteral(bitcodeCut(bits.literal, into.bits)) }
+            return bitcodeAsWord(c.b.define(irInstruction { operation = .Copy left = bits.register }), 0)
+        }
+        const word = bitcodeWord(&c, &module, step.a, 0)
+        if word.register == 0 {
+            return bitcodeView { sight = .Real offset = bitcodeUnsigned(word.literal, into.bits) }
+        }
+        return bitcodeAsReal(c.b.defineReal(irInstruction { operation = .Copy left = word.register }))
+    }
+    const signed = kind == 2
+    const seen = bitcodeSee(&c, &module, step.a)
+    const literal = bitcodeNumberIn(seen)
+    match literal {
+        Some(number): {
+            c.spend(step.a)
+            const plain = if signed { bitcodeSpread(number, from.bits) } else {
+                bitcodeUnsigned(number, from.bits)
+            }
+            return bitcodeLiteral(bitcodeCut(plain, into.bits))
+        }
+        None: {}
+    }
+    // The sum below this conversion got its 64 bits already.
+    const whole = signed && match seen.sight { Place: true _: false }
+    const spread = signed && from.bits == 32 && seen.upper == 3 && seen.base != 0 &&
+        match seen.sight { Word: true _: false }
+    if spread {
+        c.spend(step.a)
+        return bitcodeAsWord(irValue { register = seen.base }, 0)
+    }
+    if into.bits == from.bits || whole {
+        c.spend(step.a)
+        return seen
+    }
+    const test = match seen.sight { Test: true _: false }
+    if into.bits < from.bits {
+        if test {
+            c.spend(step.a)
+            return seen
+        }
+        const word = bitcodeWord(&c, &module, step.a, 0)
+        const register = irValue { register = word.register }
+        if into.bits != 1 { return bitcodeAsWord(register, 0) }
+        return bitcodeAsWord(bitcodeCompute(&c.b, .And, false, false, register, irValue { literal = 1 }), 1)
+    }
+    if test && from.bits > 1 {
+        // Zero and one are the same with any number of bits above them.
+        c.spend(step.a)
+        return seen
+    }
+    if from.bits == 1 {
+        if !signed && test {
+            c.spend(step.a)
+            return seen
+        }
+        const truth = bitcodeWord(&c, &module, step.a, 1)
+        if !signed && into.bits < 33 { return bitcodeAsWord(irValue { register = truth.register }, 1) }
+        if signed {
+            const wide = into.bits > 32
+            var whole = truth
+            if wide {
+                whole = c.b.define(irInstruction { operation = .Extend width = 4 left = truth.register })
+            }
+            return bitcodeAsWord(c.b.define(irInstruction {
+                operation = .Negate
+                wide = wide
+                left = whole.register
+            }), 2)
+        }
+    }
+    const upper u64 = if signed { 2 } else { 1 }
+    const word = bitcodeWord(&c, &module, step.a, upper)
+    const register = irValue { register = word.register }
+    if into.bits <= 32 || from.bits > 32 { return bitcodeAsWord(register, upper) }
+    bitcodeAsWord(c.b.define(irInstruction {
+        operation = .Extend
+        signed = signed
+        width = 4
+        left = word.register
+    }), upper)
+}
+
+/// Turn numbers into floats and floats into numbers or into floats of another size.
+fn bitcodeConvert(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    step bitcodeStep,
+    from bitcodeClass,
+    into bitcodeClass
+) bitcodeView {
+    const kind = step.kind
+    if match module.typeOf(step.type).kind { Vector: true _: false } {
+        bitcodeRefuseClass(&c, &module, step.type)
+        return bitcodeView {}
+    }
+    if kind == 7 || kind == 8 {
+        const real = bitcodeRealRegister(&c, &module, step.a)
+        return bitcodeAsReal(irResize(&c.b, real, into.size))
+    }
+    if kind == 5 || kind == 6 {
+        const signed = kind == 6
+        const word = bitcodeRegister(&c, &module, step.a, if signed { 2 } else { 1 })
+        if from.bits > 32 && !signed { return bitcodeAsReal(bitcodeFromWord(&c, word, into.size)) }
+        var whole = word
+        if from.bits <= 32 && !signed {
+            whole = c.b.define(irInstruction { operation = .Extend width = 4 left = word.register })
+        }
+        return bitcodeAsReal(c.b.defineReal(irInstruction {
+            operation = .Convert
+            wide = from.bits > 32 || !signed
+            width = into.size
+            left = whole.register
+        }))
+    }
+    const real = bitcodeRealRegister(&c, &module, step.a)
+    const wide = into.bits > 32 || kind == 3 && into.bits == 32
+    const plain = irInstruction {
+        operation = .Integer
+        real = true
+        wide = wide
+        width = from.size
+        left = real.register
+    }
+    const low = c.b.define(plain)
+    if kind == 4 || into.bits <= 32 return bitcodeAsWord(low, 0)
+    // Numbers from the middle of the range on are converted after it is taken away.
+    const middle u64 = if from.size == 4 { 0x5f000000 } else { 0x43e0000000000000 }
+    const rest = c.b.defineReal(irInstruction {
+        operation = .Subtract
+        real = true
+        width = from.size
+        left = real.register
+        literal = middle
+    })
+    var second = plain
+    second.left = rest.register
+    const high = c.b.define(second)
+    const sign = bitcodeCompute(&c.b, .ShiftRight, true, true, low, irValue { literal = 63 })
+    const upper = bitcodeCompute(&c.b, .And, true, false, sign, high)
+    bitcodeAsWord(bitcodeCompute(&c.b, .Or, true, false, low, upper), 0)
+}
+
+/// Turn a word without a sign into a float.
+fn bitcodeFromWord(&c bitcodeCoder, word irValue, width u64) irValue {
+    const result = c.b.register()
+    c.b.unit.markReal(result)
+    const weight = c.b.weight
+    const plain = c.b.reserve(weight, false)
+    const large = c.b.reserve(weight / 64, true)
+    const done = c.b.reserve(weight, false)
+    irBranch(&c.b, irComparison {
+        condition = 0x8d
+        wide = true
+        left = word
+        right = irValue {}
+    }, plain, large)
+    c.b.begin(plain)
+    const short = c.b.defineReal(irInstruction { operation = .Convert width = width left = word.register })
+    c.b.move(result, short)
+    c.b.jump(done)
+    // Half of the number has a sign bit to spare. The lost bit still counts for the rounding.
+    c.b.begin(large)
+    const half = bitcodeCompute(&c.b, .ShiftRight, true, false, word, irValue { literal = 1 })
+    const lost = bitcodeCompute(&c.b, .And, true, false, word, irValue { literal = 1 })
+    const sticky = bitcodeCompute(&c.b, .Or, true, false, half, lost)
+    const real = c.b.defineReal(irInstruction { operation = .Convert width = width left = sticky.register })
+    const twice = c.b.defineReal(irInstruction {
+        operation = .Add
+        real = true
+        width = width
+        left = real.register
+        right = real.register
+    })
+    c.b.move(result, twice)
+    c.b.jump(done)
+    c.b.begin(done)
+    irValue { register = result }
+}
+
+/// The register of a variable, or zero for storage in memory.
+fn bitcodeVariable(&c bitcodeCoder, value u64) u64 {
+    if !c.local(value) return 0
+    const fact = c.body.fact(value)
+    if !fact.storage || fact.named return 0
+    const seen = c.at(value)
+    match seen.sight { Twin: seen.base _: 0 }
+}
+
+fn bitcodeLoad(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const class = bitcodeClassOf(&module.types, step.type)
+    const variable = bitcodeVariable(&c, step.a)
+    if variable != 0 {
+        const seen = c.at(step.a)
+        c.spend(step.a)
+        const real = match class.sight { Real: true _: false }
+        return bitcodeView { sight = if real { .Real } else { .Word } base = variable upper = seen.upper }
+    }
+    const careful = step.flags != 0 || step.kind != 0 || c.careful()
+    const place = bitcodeMemory(&c, &module, step.a)
+    const signed = step.value != 0 && c.body.fact(step.value - 1).signed
+    match class.sight {
+        Word: {
+            if class.bits == 1 {
+                return bitcodeAsWord(c.b.define(bitcodeLoadOf(place, 1, false, false, careful)), 1)
+            }
+            if class.bits == class.size * 8 {
+                const narrow = class.bits < 32
+                const word = c.b.define(bitcodeLoadOf(place, class.size, signed && narrow, false, careful))
+                return bitcodeAsWord(word, if signed { 2 } else { 1 })
+            }
+            bitcodeAsWord(bitcodeLoadPieces(&c, place, class.bits, careful), 1)
+        }
+        Real: bitcodeAsReal(c.b.defineReal(bitcodeLoadOf(place, class.size, false, true, careful)))
+        Slot: {
+            if class.bits == 128 && !careful {
+                const words = bitcodeLoadLong(&c, place, false)
+                return bitcodeAsLong(&c, words.low, words.high)
+            }
+            const slot = bitcodeClaim(&c, class.size)
+            irCopyBytes(&c.b, place, slot, class.size)
+            bitcodeView { sight = .Slot offset = slot.displacement frame = true }
+        }
+        _: {
+            bitcodeRefuseClass(&c, &module, step.type)
+            bitcodeView {}
+        }
+    }
+}
+
+/// A number of three, five, six or seven bytes is read in parts, and one of other bits with
+/// the byte that holds the last of them.
+fn bitcodeLoadPieces(&c bitcodeCoder, place irMemory, bits u64, careful bool) irValue {
+    const size = (bits + 7) / 8
+    const flat = bitcodeAddress(&c, place)
+    var whole = irValue {}
+    var at u64 = 0
+    while at < size {
+        const width u64 = if size - at >= 4 { 4 } else { if size - at >= 2 { 2 } else { 1 } }
+        const from = irMemory { base = irValue { register = flat.register } displacement = at }
+        var part = c.b.define(bitcodeLoadOf(from, width, false, false, careful))
+        if at != 0 {
+            part = bitcodeCompute(&c.b, .ShiftLeft, true, false, part, irValue { literal = at * 8 })
+            part = bitcodeCompute(&c.b, .Or, true, false, whole, part)
+        }
+        whole = part
+        at += width
+    }
+    whole
+}
+
+fn bitcodeStorePieces(
+    &c bitcodeCoder,
+    place irMemory,
+    bits u64,
+    word irValue,
+    careful bool
+) void {
+    const size = (bits + 7) / 8
+    const flat = bitcodeAddress(&c, place)
+    var at u64 = 0
+    while at < size {
+        const width u64 = if size - at >= 4 { 4 } else { if size - at >= 2 { 2 } else { 1 } }
+        const into = irMemory { base = irValue { register = flat.register } displacement = at }
+        var part = word
+        if at != 0 {
+            part = bitcodeCompute(&c.b, .ShiftRight, true, false, word, irValue { literal = at * 8 })
+        }
+        bitcodeStoreTo(&c.b, into, width, part, careful)
+        at += width
+    }
+}
+
+/// Whether a value is an argument of the function itself.
+fn bitcodeIsArgument(&c bitcodeCoder, &module bitcodeModule, value u64) bool {
+    const global = module.global(c.body.function)
+    value >= c.body.base && value - c.body.base < module.typeOf(global.type).count
+}
+
+fn bitcodeStore(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
+    const class = bitcodeClassOf(&module.types, step.type)
+    const variable = bitcodeVariable(&c, step.a)
+    const real = match class.sight { Real: true _: false }
+    if variable != 0 {
+        const home = c.at(step.a)
+        c.spend(step.a)
+        const seen = bitcodeSee(&c, &module, step.b)
+        const grows = match seen.sight { Place: true _: false } && !seen.frame &&
+            seen.base == variable && seen.index == 0
+        const before = c.b.unit.instructions.len()
+        var word = if real { bitcodeReal(&c, &module, step.b) } else {
+            bitcodeWord(&c, &module, step.b, home.upper)
+        }
+        const fresh = c.b.unit.instructions.len() > before && word.register > c.lasting &&
+            c.local(step.b) && !c.body.fact(step.b).crossing
+        // Only the lower half of an argument of 32 bits is defined. Its copy gets zeros above it
+        // where a use wants them.
+        const wants = class.bits == 32 && home.upper == 0 && word.register != 0 &&
+            c.body.fact(step.a).clean && bitcodeIsArgument(&c, &module, step.b)
+        if wants {
+            const whole = irInstruction { operation = .Extend width = 4 left = word.register }
+            word = c.b.define(whole)
+        }
+        // What reads the old value later gets it before the new one is there.
+        const lines = c.borrowed.len()
+        if lines != 0 { bitcodeDetach(&c, &module, variable, if grows { seen.offset } else { 0 }) }
+        // Nothing but this value names a register that was written just now.
+        if fresh && !c.split { word.temporary = true }
+        c.b.move(variable, word)
+        // What reads the new value later finds it in the variable.
+        if word.register > c.lasting && c.local(step.b) && c.left(step.b) != 0 &&
+            !c.body.fact(step.b).crossing {
+            c.define(step.b, bitcodeView {
+                sight = if real { .Real } else { .Word }
+                base = variable
+                upper = home.upper
+            })
+            c.borrow(step.b, variable)
+        }
+        return
+    }
+    const careful = step.flags != 0 || step.kind != 0 || c.careful()
+    const ordered = step.kind == 6
+    match class.sight {
+        Word: {
+            const upper u64 = if class.bits == class.size * 8 { 0 } else { 1 }
+            const word = bitcodeWord(&c, &module, step.b, upper)
+            const place = bitcodeMemory(&c, &module, step.a)
+            if ordered {
+                const whole = irMaterialize(&c.b, word)
+                bitcodeExchange(&c, place, class.size, whole)
+                return
+            }
+            if class.bits != 1 && class.bits != class.size * 8 {
+                const whole = irMaterialize(&c.b, word)
+                bitcodeStorePieces(&c, place, class.bits, whole, careful)
+                return
+            }
+            bitcodeStoreTo(&c.b, place, class.size, word, careful)
+        }
+        Real: {
+            const word = bitcodeReal(&c, &module, step.b)
+            const place = bitcodeMemory(&c, &module, step.a)
+            bitcodeStoreTo(&c.b, place, class.size, word, careful)
+        }
+        Slot: {
+            if class.bits == 128 && !careful {
+                const words = bitcodeLongParts(&c, &module, step.b)
+                const place = bitcodeMemory(&c, &module, step.a)
+                bitcodeStoreLong(&c, place, words)
+                return
+            }
+            const slot = bitcodeSlot(&c, &module, step.b)
+            const place = bitcodeMemory(&c, &module, step.a)
+            irCopyBytes(&c.b, slot, place, class.size)
+        }
+        _: bitcodeRefuseClass(&c, &module, step.type)
+    }
+}
+
+/// Take a part out of a record or put one in.
+fn bitcodePart(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep, takes bool) bitcodeView {
+    const seen = bitcodeSee(&c, &module, step.a)
+    const whole = module.values.at(step.a).type
+    if takes && match seen.sight { Twin: true _: false } {
+        c.spend(step.a)
+        const second = c.body.lists.at(step.list) != 0
+        const register = if second { seen.index } else { seen.base }
+        return bitcodeView { sight = .Word base = register upper = if second { 1 } else { seen.upper } }
+    }
+    var place = bitcodeSlot(&c, &module, step.a)
+    var type = whole
+    var distance u64 = 0
+    var i u64 = 0
+    while i < step.count {
+        const index = c.body.lists.at(step.list + i)
+        const around = module.typeOf(type)
+        if match around.kind { Record: true _: false } {
+            distance += module.types.offset(around, index)
+            type = module.types.field(around, index)
+        } else {
+            type = around.inner
+            distance += index * module.types.stride(type)
+        }
+        i += 1
+    }
+    if !takes {
+        const size = module.typeOf(whole).size
+        const copy = bitcodeClaim(&c, size)
+        irCopyBytes(&c.b, place, copy, size)
+        place = copy
+    }
+    const part = irShifted(place, distance)
+    const class = bitcodeClassOf(&module.types, type)
+    if !takes {
+        match class.sight {
+            Word: {
+                const word = bitcodeWord(&c, &module, step.b, 1)
+                bitcodeStoreTo(&c.b, part, class.size, word, false)
+            }
+            Real: {
+                const real = bitcodeReal(&c, &module, step.b)
+                bitcodeStoreTo(&c.b, part, class.size, real, false)
+            }
+            Slot: {
+                const slot = bitcodeSlot(&c, &module, step.b)
+                irCopyBytes(&c.b, slot, part, class.size)
+            }
+            _: bitcodeRefuseClass(&c, &module, type)
+        }
+        return bitcodeView { sight = .Slot offset = place.displacement frame = true }
+    }
+    match class.sight {
+        Word: bitcodeAsWord(c.b.define(bitcodeLoadOf(part, class.size, false, false, false)), 1)
+        Real: bitcodeAsReal(c.b.defineReal(bitcodeLoadOf(part, class.size, false, true, false)))
+        Slot: bitcodeView { sight = .Slot offset = part.displacement frame = true }
+        _: {
+            bitcodeRefuseClass(&c, &module, type)
+            bitcodeView {}
+        }
+    }
+}

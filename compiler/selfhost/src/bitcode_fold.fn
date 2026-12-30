@@ -1,0 +1,265 @@
+package foundation.compiler
+
+/// The number that a constant is, or nothing for one that is something else.
+fn bitcodeKnown(&module bitcodeModule, value u64) Option<u64> {
+    if value >= module.values.len() return .None
+    const found = module.values.at(value)
+    const computed = match found.form {
+        Number: { return .Some(found.first) }
+        Empty: false
+        Cast: true
+        Place: true
+        Pair: true
+        _: { return .None }
+    }
+    const plain = match module.typeOf(found.type).kind { Integer: true Pointer: true _: false }
+    if !plain return .None
+    if !computed return .Some(0)
+    const worked = bitcodeResolve(&module, value)
+    match worked.form {
+        Number: .Some(worked.first)
+        Empty: .Some(0)
+        _: .None
+    }
+}
+
+/// How many bits a number of a type has, or zero for what is no number of a register.
+fn bitcodeNumberBits(&module bitcodeModule, type u64) u64 {
+    const found = module.typeOf(type)
+    match found.kind {
+        Integer: if found.count > 64 { 0 } else { found.count }
+        Pointer: 64
+        _: 0
+    }
+}
+
+fn bitcodeAddNumber(&module bitcodeModule, type u64, number u64, bits u64) Option<u64> {
+    const first = bitcodeCut(number, bits)
+    .Some(module.values.add(bitcodeValue { form = .Number type = type first = first }))
+}
+
+/// The quotient or the rest of two numbers. A division that would fail stays.
+fn bitcodeFoldQuotient(kind u64, bits u64, left u64, right u64) Option<u64> {
+    if kind == 3 || kind == 5 {
+        const first = bitcodeUnsigned(left, bits)
+        const second = bitcodeUnsigned(right, bits)
+        if second == 0 return .None
+        return .Some(if kind == 3 { first / second } else { first % second })
+    }
+    const first = bitcodeSpread(left, bits)
+    const second = bitcodeSpread(right, bits)
+    if second == 0 || first >> 63 != 0 || second >> 63 != 0 return .None
+    .Some(if kind == 4 { first / second } else { first % second })
+}
+
+/// Work out an instruction whose operands are constants, and return what stands for its result.
+fn bitcodeFoldStep(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &names bitcodeNames,
+    step bitcodeStep
+) Option<u64> {
+    match step.work {
+        Binary: {
+            const bits = bitcodeNumberBits(&module, step.type)
+            if bits == 0 return .None
+            const second = bitcodeKnown(&module, names.find(step.b)) else { return .None }
+            const first = bitcodeKnown(&module, names.find(step.a)) else { return .None }
+            const divides = step.kind >= 3 && step.kind <= 6
+            const result = if divides { bitcodeFoldQuotient(step.kind, bits, first, second) } else {
+                bitcodeFold(step.kind, bits, first, second)
+            }
+            const number = result else { return .None }
+            bitcodeAddNumber(&module, step.type, number, bits)
+        }
+        Cast: {
+            const value = names.find(step.a)
+            if step.kind == 11 && value < module.values.len() &&
+                module.values.at(value).type == step.type return .Some(value)
+            const into = bitcodeNumberBits(&module, step.type)
+            if step.kind > 2 && (step.kind < 9 || step.kind > 11) || into == 0 return .None
+            const type = module.values.at(value).type
+            const from = bitcodeNumberBits(&module, type)
+            const number = bitcodeKnown(&module, value) else { return .None }
+            if from == 0 return .None
+            const plain = if step.kind == 2 { bitcodeSpread(number, from) } else {
+                bitcodeUnsigned(number, from)
+            }
+            bitcodeAddNumber(&module, step.type, plain, into)
+        }
+        Compare: bitcodeFoldCompare(&module, &body, &names, step)
+        Choose: {
+            const met = bitcodeKnown(&module, names.find(step.a)) else { return .None }
+            .Some(names.find(if met != 0 { step.b } else { step.c }))
+        }
+        Place: bitcodeFoldPlace(&module, &body, &names, step)
+        Load: {
+            if step.flags != 0 || step.kind != 0 return .None
+            const place = names.find(step.a)
+            const type = step.type
+            bitcodeFoldLoad(&module, place, type)
+        }
+        _: .None
+    }
+}
+
+fn bitcodeFoldCompare(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &names bitcodeNames,
+    step bitcodeStep
+) Option<u64> {
+    const bits = bitcodeNumberBits(&module, step.type)
+    if step.kind < 32 || bits == 0 return .None
+    const second = bitcodeKnown(&module, names.find(step.b)) else { return .None }
+    const truth = bitcodeTruthType(&module)
+    const left = names.find(step.a)
+    const known = bitcodeKnown(&module, left)
+    const first = known else {
+        // Storage of the function lies somewhere.
+        const stands = left >= body.base && left - body.base < body.facts.len() / 4 &&
+            body.fact(left).storage
+        if step.kind > 33 || second != 0 || !stands return .None
+        return bitcodeAddNumber(&module, truth, if step.kind == 33 { 1 } else { 0 }, 1)
+    }
+    const condition = bitcodeConditionOf(step.kind)
+    const signed = condition >= 0x8c
+    const one = if signed { bitcodeSpread(first, bits) } else { bitcodeUnsigned(first, bits) }
+    const other = if signed { bitcodeSpread(second, bits) } else { bitcodeUnsigned(second, bits) }
+    const met = irNumbersMeet(condition, true, one, other) else { return .None }
+    bitcodeAddNumber(&module, truth, if met { 1 } else { 0 }, 1)
+}
+
+/// The address of a part of a global whose indices are all known.
+fn bitcodeFoldPlace(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &names bitcodeNames,
+    step bitcodeStep
+) Option<u64> {
+    const start = names.find(step.a)
+    if start >= module.values.len() return .None
+    const fixed = match module.values.at(start).form {
+        Symbol: true
+        Place: true
+        _: false
+    }
+    if !fixed return .None
+    var i u64 = 0
+    while i < step.count {
+        const index = names.find(body.lists.at(step.list + 1 + i))
+        i += 1
+        if bitcodeKnown(&module, index).IsNone() return .None
+    }
+    // The form in which a module writes such an address.
+    const first = module.lists.add(body.lists.at(step.list))
+    discard module.lists.add(0)
+    discard module.lists.add(step.type)
+    discard module.lists.add(start)
+    i = 0
+    while i < step.count {
+        const index = names.find(body.lists.at(step.list + 1 + i))
+        i += 1
+        discard module.lists.add(module.values.at(index).type)
+        discard module.lists.add(index)
+    }
+    const count = module.lists.len() - first
+    const place = bitcodeValue { form = .Place type = step.type first = first second = count }
+    const worked = bitcodeResolvePlace(&module, place)
+    module.lists.shrink(first)
+    if !match worked.form { Symbol: true _: false } return .None
+    .Some(module.values.add(worked))
+}
+
+/// What a load finds in a variable that never changes.
+fn bitcodeFoldLoad(&module bitcodeModule, place u64, type u64) Option<u64> {
+    if place >= module.values.len() return .None
+    const fixed = match module.values.at(place).form {
+        Symbol: true
+        Place: true
+        _: false
+    }
+    if !fixed return .None
+    const start = bitcodeResolve(&module, place)
+    if !match start.form { Symbol: true _: false } return .None
+    const global = module.global(start.first)
+    const shared = match global.linkage { Weak: true _: false }
+    if global.kind != 0 || !global.constant || !global.defined || shared return .None
+    bitcodePeek(&module, global.initial, start.second, type)
+}
+
+/// The part of a constant that lies at a distance, if it has the wanted type.
+fn bitcodePeek(&module bitcodeModule, value u64, distance u64, type u64) Option<u64> {
+    var at = value
+    var offset = distance
+    var depth u64 = 0
+    while depth < 64 {
+        depth += 1
+        const found = bitcodeResolve(&module, at)
+        const around = module.typeOf(found.type)
+        if offset == 0 && found.type == type {
+            const usable = match found.form {
+                Number: true
+                Bits: true
+                Empty: true
+                Symbol: true
+                _: false
+            }
+            return if usable { Option<u64>.Some(module.values.add(found)) } else { Option<u64>.None }
+        }
+        if offset >= around.size return .None
+        const record = match around.kind { Record: true _: false }
+        const array = match around.kind { Array: true _: false }
+        if !record && !array return bitcodePeekBytes(&module, found, offset, type)
+        if match found.form { Empty: true _: false } {
+            const bits = bitcodeNumberBits(&module, type)
+            const fits = bits != 0 && offset + module.typeOf(type).size <= around.size
+            return if fits { bitcodeAddNumber(&module, type, 0, bits) } else { Option<u64>.None }
+        }
+        if record {
+            if !match found.form { Parts: true _: false } return .None
+            var field = found.second
+            while field != 0 && module.types.offset(around, field - 1) > offset { field -= 1 }
+            if field == 0 return .None
+            offset -= module.types.offset(around, field - 1)
+            at = module.lists.at(found.first + field - 1)
+            continue
+        }
+        const stride = module.types.stride(around.inner)
+        if stride == 0 return .None
+        const index = offset / stride
+        if match found.form { Parts: index < found.second _: false } {
+            offset -= index * stride
+            at = module.lists.at(found.first + index)
+            continue
+        }
+        const wanted = module.typeOf(type)
+        const same = around.inner == type && offset == index * stride
+        if !same || !match wanted.kind { Integer: true _: false } || index >= found.second return .None
+        const number = match found.form {
+            Words: module.lists.at(found.first + index)
+            Chars: module.chars.at(found.first + index)
+            _: { return .None }
+        }
+        return bitcodeAddNumber(&module, type, number, wanted.count)
+    }
+    .None
+}
+
+/// A part of a number, the lowest byte of which comes first in memory.
+fn bitcodePeekBytes(
+    &module bitcodeModule,
+    found bitcodeValue,
+    offset u64,
+    type u64
+) Option<u64> {
+    const whole = module.typeOf(found.type)
+    const part = module.typeOf(type)
+    const bits = bitcodeNumberBits(&module, type)
+    const numbers = match whole.kind { Integer: whole.count <= 64 _: false } &&
+        match part.kind { Integer: part.count == part.size * 8 _: false }
+    if !numbers || offset + part.size > whole.size return .None
+    const number = match found.form { Number: found.first Empty: 0 _: { return .None } }
+    const plain = bitcodeUnsigned(number, whole.count)
+    bitcodeAddNumber(&module, type, plain >> (offset * 8), bits)
+}

@@ -1,0 +1,171 @@
+package foundation.compiler
+
+/// The instructions of a call that enters no function. Its arguments come in RDI, RSI and RDX,
+/// and its result goes to RAX. The number names the work, and above its lowest byte the size.
+fn irWriteShort(&machine nativeMachine, number u64) void {
+    const kind = number & 255
+    const size = number >> 8
+    if kind >= 1 && kind <= 12 {
+        irWriteAtOnce(&machine, kind, size)
+        return
+    }
+    // Nothing: the call only keeps what the compiler knows of the memory from passing it.
+    if kind == 40 return
+    // mov r8, rdx; mov r9, rbx; mov eax, edi; mov ecx, esi; cpuid; mov [r8], eax;
+    // mov [r8+4], ebx; mov [r8+8], ecx; mov [r8+12], edx; mov rbx, r9
+    if kind == 41 {
+        x64(&machine, 0xd08949, 3)
+        x64(&machine, 0xd98949, 3)
+        x64(&machine, 0xf889, 2)
+        x64(&machine, 0xf189, 2)
+        x64(&machine, 0xa20f, 2)
+        x64(&machine, 0x008941, 3)
+        x64(&machine, 0x04588941, 4)
+        x64(&machine, 0x08488941, 4)
+        x64(&machine, 0x0c508941, 4)
+        x64(&machine, 0xcb894c, 3)
+        return
+    }
+    if kind >= 20 {
+        irWriteOldFloat(&machine, kind, size)
+        return
+    }
+    // mfence
+    if kind == 0 { x64(&machine, 0xf0ae0f, 3) }
+    // mov rax, rdi; mul rsi
+    if kind == 13 {
+        x64(&machine, 0xf88948, 3)
+        x64(&machine, 0xe6f748, 3)
+    }
+    // sub rsp, rdi; and rsp, rsi; mov rax, rsp
+    if kind == 14 {
+        x64(&machine, 0xfc2948, 3)
+        x64(&machine, 0xf42148, 3)
+    }
+    if kind == 14 || kind == 15 { x64(&machine, 0xe08948, 3) }
+    // mov rsp, rdi
+    if kind == 16 { x64(&machine, 0xfc8948, 3) }
+    // mov rax, rbp, and mov rax, [rbp+8]
+    if kind == 17 { x64(&machine, 0xe88948, 3) }
+    if kind == 18 { x64(&machine, 0x08458b48, 4) }
+    if kind == 19 { x64(&machine, 0x0b0f, 2) }
+}
+
+/// The bytes in front of an instruction on memory: the lock and the size.
+fn irWriteLocked(&machine nativeMachine, size u64) void {
+    x64(&machine, 0xf0, 1)
+    if size == 2 { x64(&machine, 0x66, 1) }
+    if size == 8 { x64(&machine, 0x48, 1) }
+}
+
+/// lock cmpxchg [rdi], rdx
+fn irWriteSwap(&machine nativeMachine, size u64) void {
+    irWriteLocked(&machine, size)
+    x64(&machine, if size == 1 { 0x17b00f } else { 0x17b10f }, 3)
+}
+
+/// Change a number in memory at once for all threads, and leave the old one in RAX.
+fn irWriteAtOnce(&machine nativeMachine, kind u64, size u64) void {
+    if kind == 12 {
+        // mov rax, rsi
+        x64(&machine, 0xf08948, 3)
+        irWriteSwap(&machine, size)
+        return
+    }
+    if kind <= 3 {
+        // neg rsi
+        if kind == 3 { x64(&machine, 0xdef748, 3) }
+        if kind != 1 { x64(&machine, 0xf0, 1) }
+        if size == 2 { x64(&machine, 0x66, 1) }
+        if size == 8 { x64(&machine, 0x48, 1) }
+        if size == 1 { x64(&machine, 0x40, 1) }
+        // xchg [rdi], rsi, or xadd [rdi], rsi
+        if kind == 1 { x64(&machine, if size == 1 { 0x3786 } else { 0x3787 }, 2) } else {
+            x64(&machine, if size == 1 { 0x37c00f } else { 0x37c10f }, 3)
+        }
+        // mov rax, rsi
+        x64(&machine, 0xf08948, 3)
+        return
+    }
+    // Load the old number, compute the new one, and try until no other thread was quicker.
+    if size == 8 { x64(&machine, 0x078b48, 3) }
+    if size == 4 { x64(&machine, 0x078b, 2) }
+    if size == 2 { x64(&machine, 0x07b70f, 3) }
+    if size == 1 { x64(&machine, 0x07b60f, 3) }
+    const start = machine.stream.len()
+    // mov rdx, rax
+    x64(&machine, 0xc28948, 3)
+    if kind == 4 || kind == 5 { x64(&machine, 0xf22148, 3) }
+    if kind == 5 { x64(&machine, 0xd2f748, 3) }
+    if kind == 6 { x64(&machine, 0xf20948, 3) }
+    if kind == 7 { x64(&machine, 0xf23148, 3) }
+    if kind >= 8 {
+        // cmp rax, rsi in the size of the number, and a move of rsi where it is wanted
+        if size == 2 { x64(&machine, 0x66, 1) }
+        if size == 8 { x64(&machine, 0x48, 1) }
+        if size == 1 { x64(&machine, 0xf03840, 3) } else { x64(&machine, 0xf039, 2) }
+        const condition u64 = if kind == 8 { 0x4e } else {
+            if kind == 9 { 0x4d } else { if kind == 10 { 0x46 } else { 0x43 } }
+        }
+        x64(&machine, 0x0f48 | (condition << 16) | 0xd6000000, 4)
+    }
+    irWriteSwap(&machine, size)
+    x64(&machine, 0x75, 1)
+    const back u64 = 256 + start - machine.stream.len() - 1
+    x64(&machine, back, 1)
+}
+
+/// Work on floats of 80 bits in memory.
+fn irWriteOldFloat(&machine nativeMachine, kind u64, size u64) void {
+    // fld tbyte [rdi], or fstp tbyte [rdi]
+    if kind == 21 {
+        x64(&machine, 0x3fdb, 2)
+        return
+    }
+    if kind == 23 {
+        // fld tbyte [rsi]; fld tbyte [rdi]; fucomip st, st1; fstp st; pushfq; pop rax
+        x64(&machine, 0x2edb, 2)
+        x64(&machine, 0x2fdb, 2)
+        x64(&machine, 0xe9df, 2)
+        x64(&machine, 0xd8dd, 2)
+        x64(&machine, 0x589c, 2)
+        return
+    }
+    if kind == 24 {
+        // fld of the size at [rdi]; fstp tbyte [rsi]
+        x64(&machine, if size == 4 { 0x07d9 } else { 0x07dd }, 2)
+        x64(&machine, 0x3edb, 2)
+        return
+    }
+    if kind == 26 {
+        // fild qword [rdi]; fstp tbyte [rsi]
+        x64(&machine, 0x2fdf, 2)
+        x64(&machine, 0x3edb, 2)
+        return
+    }
+    x64(&machine, 0x2fdb, 2)
+    if kind == 22 {
+        // fld tbyte [rsi]; the operation; fstp tbyte [rdx]
+        x64(&machine, 0x2edb, 2)
+        const work u64 = if size == 0 { 0xc1de } else {
+            if size == 1 { 0xe9de } else { if size == 2 { 0xc9de } else { 0xf9de } }
+        }
+        x64(&machine, work, 2)
+        x64(&machine, 0x3adb, 2)
+    }
+    if kind == 25 { x64(&machine, if size == 4 { 0x1ed9 } else { 0x1edd }, 2) }
+    if kind == 27 {
+        // Round toward zero for this one store: fnstcw, fldcw, fistp qword [rsi], fldcw
+        x64(&machine, 0xfc247cd9, 4)
+        x64(&machine, 0xfc2444b70f, 5)
+        x64(&machine, 0x0ccc80, 3)
+        x64(&machine, 0xfe24448966, 5)
+        x64(&machine, 0xfe246cd9, 4)
+        x64(&machine, 0x3edf, 2)
+        x64(&machine, 0xfc246cd9, 4)
+    }
+    if kind == 28 {
+        x64(&machine, if size == 0 { 0xe0d9 } else { if size == 1 { 0xe1d9 } else { 0xfad9 } }, 2)
+        x64(&machine, 0x3edb, 2)
+    }
+}

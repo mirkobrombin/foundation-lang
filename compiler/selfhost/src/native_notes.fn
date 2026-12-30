@@ -393,8 +393,8 @@ fn irNumberDefinitions(&unit irUnit) wordTable {
     var passing = irPassingFor(&unit, false)
     var i u64 = 0
     while i < unit.instructions.len() {
-        const target = irReadInstruction(&unit, i).target
-        if target != 0 { definitions.set(target, definitions.at(target) + 1) }
+        const target = unit.instructions.target(i)
+        if target != 0 { definitions.raise(target) }
         i += 1
     }
     i = 0
@@ -413,10 +413,12 @@ fn irNumberDefinitions(&unit irUnit) wordTable {
     }
     i = 0
     while i < unit.instructions.len() {
-        const item = irReadInstruction(&unit, i)
+        const target = unit.instructions.target(i)
         i += 1
+        if target == 0 || definitions.at(target) != 1 continue
+        const item = irReadInstruction(&unit, i - 1)
         const copied = match item.operation { Copy: item.left != 0 && item.wide _: false }
-        if item.target == 0 || definitions.at(item.target) != 1 || item.real && !copied ||
+        if item.real && !copied ||
             item.left != 0 && unit.isReal(item.target) != unit.isReal(item.left) continue
         if copied && definitions.at(item.left) == 1 {
             const older = known.at((item.left - 1) * 5 + 4)
@@ -430,6 +432,7 @@ fn irNumberDefinitions(&unit irUnit) wordTable {
 /// Know the source of every copy that came after the values were numbered.
 fn irKnowCopies(&unit irUnit, &known wordTable) void {
     while known.len() < unit.registers * 5 { discard known.add(0) }
+    if !unit.instructions.holds(.Copy) return
     var definitions = zeroWords(unit.registers + 1)
     var i u64 = 0
     while i < unit.parameters.len() {
@@ -439,14 +442,17 @@ fn irKnowCopies(&unit irUnit, &known wordTable) void {
     }
     i = 0
     while i < unit.instructions.len() {
-        const target = irReadInstruction(&unit, i).target
-        definitions.set(target, definitions.at(target) + 1)
+        const target = unit.instructions.target(i)
+        definitions.raise(target)
         i += 1
     }
+    const copy = irOperationCode(.Copy)
     i = 0
     while i < unit.instructions.len() {
-        const item = irReadInstruction(&unit, i)
+        const at = i
         i += 1
+        if unit.instructions.code(at) != copy continue
+        const item = irReadInstruction(&unit, at)
         if !match item.operation { Copy: item.left != 0 && item.wide _: false } ||
             definitions.at(item.target) != 1 || definitions.at(item.left) != 1 continue
         const older = known.at((item.left - 1) * 5 + 4)

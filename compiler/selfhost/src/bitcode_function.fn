@@ -1,0 +1,720 @@
+package foundation.compiler
+
+/// Prepare the tables for the next function.
+fn bitcodeOpen(&c bitcodeCoder, &module bitcodeModule) void {
+    c.b = irOpenPart(sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 })
+    c.b.unit.foreign = true
+    // A program in C does not ask what the processor can do beyond its kind.
+    c.b.unit.common = true
+    // The frame of a function that is entered twice has to stay.
+    c.b.unit.leaping = bitcodeLeaps(&c.body) && !bitcodeNumbers(&module, c.body.function)
+    c.views.clear(module.values.len() - c.body.base)
+    c.borrowed.clear()
+    c.pieces.clear()
+    c.split = false
+    c.node = 0
+    c.result = 0
+    c.words = 0
+    c.reals = 0
+    c.stacked = 0
+    c.saved = 0
+}
+
+/// A block that the way through the module enters for certain.
+fn bitcodeReserve(&c bitcodeCoder, weight u64, cold bool) u64 {
+    c.b.cold = false
+    const id = c.b.reserve(weight, cold)
+    var block = irBlockAt(&c.b.unit, id)
+    block.referenced = true
+    c.b.unit.blocks.set(id, block)
+    id
+}
+
+/// How storage is read and written: as numbers or floats of one size, or in several ways.
+fn bitcodeAccess(&module bitcodeModule, type u64) u64 {
+    const class = bitcodeClassOf(&module.types, type)
+    match class.sight {
+        Word: class.bits
+        Real: class.bits + 256
+        _: 0
+    }
+}
+
+/// Keep storage in memory where a register cannot stand for it.
+fn bitcodeChooseVariables(&c bitcodeCoder, &module bitcodeModule) void {
+    const count = module.values.len() - c.body.base
+    var ways = zeroWords(count)
+    const steps = c.body.stepCount()
+    const careful = c.careful()
+    var i u64 = 0
+    while i < steps {
+        const at = i
+        i += 1
+        const moves = match c.body.work(at) { Load: true Store: true _: false }
+        const place = c.body.source(at)
+        if !moves || place < c.body.base || !c.body.fact(place).storage continue
+        const step = c.body.step(at)
+        const way = bitcodeAccess(&module, step.type)
+        const known = ways.at(place - c.body.base)
+        if careful || way == 0 || known != 0 && known != way { c.body.expose(place) }
+        ways.set(place - c.body.base, way)
+    }
+    i = 0
+    while i < steps {
+        const at = i
+        i += 1
+        if !match c.body.work(at) { Storage: true _: false } continue
+        const value = c.body.step(at).value - 1
+        const fact = c.body.fact(value)
+        if fact.named || fact.uses == 0 continue
+        const way = ways.at(value - c.body.base)
+        const register = c.b.register()
+        if way >= 256 { c.b.unit.markReal(register) }
+        const wide = way == 32 || way == 64 || way >= 256
+        const narrow u64 = if fact.signed && way != 1 { 2 } else { 1 }
+        const upper = if wide { bitcodeWhole(way, fact.signed) } else { narrow }
+        c.define(value, bitcodeView { sight = .Twin base = register upper = upper })
+    }
+    c.variables = c.b.unit.registers
+}
+
+/// What the upper half of a register holds: copies of the sign of a number of 32 bits that the
+/// program extends that way, and anything otherwise.
+fn bitcodeWhole(bits u64, signed bool) u64 { if bits == 32 && signed { 3 } else { 0 } }
+
+/// Give the merges registers that the blocks before them fill.
+fn bitcodeOpenMerges(&c bitcodeCoder, &module bitcodeModule) void {
+    c.merges = zeroWords(module.values.len() - c.body.base)
+    var i u64 = 0
+    while i < c.flow.order.len() {
+        const block = c.flow.block(c.flow.order.at(i))
+        i += 1
+        var at = c.body.starts.at(block)
+        while match c.body.work(at) { Merge: true _: false } {
+            const step = c.body.step(at)
+            at += 1
+            const value = step.value - 1
+            const fact = c.body.fact(value)
+            if fact.uses == 0 || !match c.at(value).sight { Nothing: true _: false } continue
+            const class = bitcodeClassOf(&module.types, step.type)
+            const wide = class.bits == 32 || class.bits == 64
+            const narrow u64 = if fact.signed && class.bits != 1 { 2 } else { 1 }
+            const upper = if wide { bitcodeWhole(class.bits, fact.signed) } else { narrow }
+            const real = match class.sight { Real: true _: false }
+            const word = match class.sight { Word: true _: false }
+            if !real && !word {
+                const slot = bitcodeClaim(&c, class.size)
+                c.define(value, bitcodeView { sight = .Slot offset = slot.displacement frame = true })
+                continue
+            }
+            if c.careful() {
+                const home = bitcodeClaim(&c, 8)
+                c.define(value, bitcodeView {
+                    sight = .Home
+                    offset = home.displacement
+                    frame = true
+                    real = real
+                    upper = upper
+                })
+                continue
+            }
+            const register = c.b.register()
+            if real { c.b.unit.markReal(register) } else {
+                c.merges.set(value - c.body.base, register * 4 + upper)
+            }
+            c.define(value, bitcodeView {
+                sight = if real { .Real } else { .Word }
+                base = register
+                upper = upper
+            })
+        }
+    }
+    c.lasting = c.b.unit.registers
+}
+
+/// Take the arguments from where the convention of C puts them.
+fn bitcodeTakeArguments(&c bitcodeCoder, &module bitcodeModule) void {
+    const global = module.global(c.body.function)
+    const shape = module.typeOf(global.type)
+    var passing = bitcodePassing {}
+    // Copies out of registers wait until all of them have their names.
+    var parts = newWordTable()
+    var values = newWordTable()
+    var views = bitcodeViews {}
+    views.clear(shape.count)
+    var i u64 = 0
+    while i < shape.count {
+        const value = c.body.base + i
+        const type = module.types.field(shape, i)
+        const class = bitcodeClassOf(&module.types, type)
+        const traits = module.attributes.at(global.attributes, i + 1)
+        if traits.strange { c.fail(&module, "an argument in a register that C does not use for it") }
+        if traits.result { c.result = value + 1 }
+        const long = match class.sight { Slot: class.bits == 128 || class.bits == 80 _: false }
+        if traits.copied != 0 || long && (class.bits == 80 || passing.words > 4) {
+            const size u64 = if long { 16 } else { module.typeOf(traits.copied - 1).size }
+            const alignment u64 = if long { 16 } else { traits.alignment }
+            if alignment > 8 && passing.stacked % 2 != 0 {
+                discard c.b.unit.parameters.add(irValue { stacked = true })
+                passing.stacked += 1
+            }
+            const offset u64 = 16 + passing.stacked * 8
+            var at u64 = 0
+            while at < size {
+                discard c.b.unit.parameters.add(irValue { stacked = true })
+                passing.stacked += 1
+                at += 8
+            }
+            views.set(i, bitcodeView {
+                sight = if long { .Slot } else { .Place }
+                offset = offset
+                frame = true
+            })
+        } else {
+            match class.sight {
+                Word: {
+                    const register = c.b.register()
+                    discard c.b.unit.parameters.add(irValue { register = register })
+                    passing.word()
+                    var upper u64 = if traits.signed { 2 } else { if traits.unsigned { 1 } else { 0 } }
+                    if class.bits >= 32 { upper = 0 }
+                    views.set(i, bitcodeView { sight = .Word base = register upper = upper })
+                }
+                Real: {
+                    const register = c.b.register()
+                    c.b.unit.markReal(register)
+                    discard c.b.unit.parameters.add(irValue { register = register })
+                    passing.real()
+                    views.set(i, bitcodeView { sight = .Real base = register })
+                }
+                _: {
+                    if !long {
+                        bitcodeRefuseClass(&c, &module, type)
+                        return
+                    }
+                    const slot = bitcodeClaim(&c, 16)
+                    var half u64 = 0
+                    while half < 2 {
+                        const register = c.b.register()
+                        discard c.b.unit.parameters.add(irValue { register = register })
+                        passing.word()
+                        discard parts.add(register)
+                        discard parts.add(irDisplace(slot.displacement, half * 8))
+                        half += 1
+                    }
+                    views.set(i, bitcodeView { sight = .Slot offset = slot.displacement frame = true })
+                }
+            }
+        }
+        discard values.add(value)
+        i += 1
+    }
+    c.words = passing.words
+    c.reals = passing.reals
+    c.stacked = passing.stacked
+    if shape.variadic { bitcodeSaveArguments(&c, &parts) }
+    i = 0
+    while i < parts.len() {
+        const from = irValue { register = parts.at(i) }
+        const place = irMemory { frame = true displacement = parts.at(i + 1) }
+        bitcodeStoreTo(&c.b, place, 8, from, false)
+        i += 2
+    }
+    i = 0
+    while i < values.len() {
+        const seen = views.at(i)
+        const value = values.at(i)
+        bitcodeSettle(&c, &module, value, seen)
+        i += 1
+    }
+}
+
+/// Keep all registers that can hold arguments, for a function that takes any count of them.
+fn bitcodeSaveArguments(&c bitcodeCoder, &parts wordTable) void {
+    const area = c.b.claim(176)
+    c.saved = area.displacement
+    var i = c.words
+    while i < 6 {
+        const register = c.b.register()
+        discard c.b.unit.parameters.add(irValue { register = register })
+        discard parts.add(register)
+        discard parts.add(irDisplace(area.displacement, i * 8))
+        i += 1
+    }
+    i = c.reals
+    while i < 8 {
+        const register = c.b.register()
+        c.b.unit.markReal(register)
+        discard c.b.unit.parameters.add(irValue { register = register })
+        discard parts.add(register)
+        discard parts.add(irDisplace(area.displacement, 48 + i * 16))
+        i += 1
+    }
+}
+
+/// Give a variable a value at the start where a path could read it before it has one. Only
+/// for one that is written once, whose register would look like a value that never changes.
+fn bitcodeStartVariables(&c bitcodeCoder) void {
+    if c.variables == 0 return
+    // For every variable the count of its stores, and the node and the place of the last one.
+    var stores = zeroWords((c.variables + 1) * 3)
+    var pass u64 = 0
+    while pass < 2 {
+        var i u64 = 0
+        while i < c.flow.order.len() {
+            const node = c.flow.order.at(i)
+            const block = c.flow.block(node)
+            var at = c.body.starts.at(block)
+            const end = c.body.starts.at(block + 1)
+            i += 1
+            while at < end {
+                const work = c.body.work(at)
+                const here = at
+                at += 1
+                const wanted = if pass == 0 { match work { Store: true _: false } } else {
+                    match work { Load: true _: false }
+                }
+                if !wanted continue
+                const read = c.body.source(here)
+                const register = bitcodeVariable(&c, read)
+                if register == 0 continue
+                const count = stores.at(register * 3)
+                if pass == 0 {
+                    stores.set(register * 3, count + 1)
+                    stores.set(register * 3 + 1, node)
+                    stores.set(register * 3 + 2, here)
+                    continue
+                }
+                if count > 1 continue
+                const from = stores.at(register * 3 + 1)
+                const known = count == 1 && (if from == node { stores.at(register * 3 + 2) < here } else {
+                    c.flow.dominates(from, node)
+                })
+                if known continue
+                stores.set(register * 3, 2)
+                c.b.emit(irInstruction { operation = .Copy target = register })
+            }
+        }
+        pass += 1
+    }
+}
+
+/// Take room in the frame for the storage that stays in memory.
+fn bitcodeStorage(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
+    const value = step.value - 1
+    const fact = c.body.fact(value)
+    if fact.uses == 0 || !fact.named return
+    const type = module.typeOf(step.type)
+    const stride = module.types.stride(step.type)
+    if stride >> 31 != 0 || step.c >> 31 != 0 {
+        c.fail(&module, "a frame of more than a gigabyte")
+        return
+    }
+    const size = stride * step.c
+    const place = c.b.claimAligned(if size == 0 { 1 } else { size }, step.b)
+    if place.frame {
+        discard c.pieces.add(place.displacement)
+        discard c.pieces.add(if size == 0 { 1 } else { size })
+    }
+    discard type
+    // The address is the same in every block.
+    c.views.setLeft(value - c.body.base, fact.uses)
+    c.define(value, bitcodeAsPlace(place))
+}
+
+/// Number the loops that the passes know, the outer ones first.
+fn bitcodeNumberLoops(&c bitcodeCoder) void {
+    const loops = c.flow.loops.len() / 4
+    c.fronts = zeroWords(loops + 1)
+    c.behinds = zeroWords(loops + 1)
+    c.numbers = zeroWords(loops + 1)
+    c.lasts = zeroWords(loops + 1)
+    c.blocks = zeroWords(c.flow.count())
+    var i u64 = 0
+    while i < c.flow.order.len() {
+        const node = c.flow.order.at(i)
+        const inside = c.flow.inside.at(node)
+        const weight = c.flow.weights.at(node)
+        const cold = c.flow.cold.at(node) != 0
+        i += 1
+        if inside != 0 && c.flow.head(inside) == node {
+            const outer = c.numbers.at(c.flow.around(inside))
+            c.numbers.set(inside, outer)
+            if c.flow.regular(inside) {
+                c.b.loop = outer
+                const before = bitcodeReserve(&c, weight / 8, cold)
+                const after = bitcodeReserve(&c, weight / 8, cold)
+                irKeepBlock(&c.b, before)
+                irKeepBlock(&c.b, after)
+                const edges = irLoopEdges { parent = outer before = before after = after }
+                const number = c.b.unit.loops.add(edges) + 1
+                c.numbers.set(inside, number)
+                c.fronts.set(inside, before)
+                c.behinds.set(inside, after)
+            }
+        }
+        c.b.loop = c.numbers.at(inside)
+        const block = if node == 0 { c.b.block } else { bitcodeReserve(&c, weight, cold) }
+        c.blocks.set(node, block)
+        if inside != 0 && c.flow.head(inside) == node && c.flow.regular(inside) {
+            discard c.b.unit.heads.add(block)
+        }
+        var loop = inside
+        while loop != 0 {
+            c.lasts.set(loop, i)
+            loop = c.flow.around(loop)
+        }
+    }
+    c.b.loop = 0
+}
+
+/// The block that a way from a loop to a node enters first.
+fn bitcodeRoute(&c bitcodeCoder, from u64, target u64) u64 {
+    const goal = c.flow.inside.at(target)
+    var loop = from
+    while loop != 0 && !c.flow.within(goal, loop) {
+        if c.flow.regular(loop) return c.behinds.at(loop)
+        loop = c.flow.around(loop)
+    }
+    if goal != 0 && goal != loop && c.flow.regular(goal) && !c.flow.within(from, goal) {
+        return c.fronts.at(goal)
+    }
+    c.blocks.at(target)
+}
+
+/// Whether the merges of a block take values from the blocks before it.
+fn bitcodeMerges(&c bitcodeCoder, target u64) bool {
+    var at = c.body.starts.at(c.flow.block(target))
+    while match c.body.work(at) { Merge: true _: false } {
+        const step = c.body.step(at)
+        at += 1
+        if c.body.fact(step.value - 1).uses != 0 return true
+    }
+    false
+}
+
+/// Fill the merges of the node behind an edge, all at the same time.
+fn bitcodeFillMerges(&c bitcodeCoder, &module bitcodeModule, edge u64) void {
+    const origin = c.flow.origin(edge)
+    const target = c.flow.target(edge)
+    var at = c.body.starts.at(c.flow.block(target))
+    var into = newWordTable()
+    var from = newWordTable()
+    while match c.body.work(at) { Merge: true _: false } {
+        const step = c.body.step(at)
+        at += 1
+        const value = step.value - 1
+        if c.body.fact(value).uses == 0 continue
+        const given = bitcodeIncoming(&c.body, step, origin) else {
+            c.fail(&module, "a value for a merge that is missing")
+            return
+        }
+        if given == value continue
+        discard into.add(value)
+        discard from.add(given)
+    }
+    const count = into.len()
+    var words = irValues {}
+    var i u64 = 0
+    while i < count {
+        const seen = c.merge(into.at(i))
+        const given = from.at(i)
+        match seen.sight {
+            Slot: {
+                var place = bitcodeSlot(&c, &module, given)
+                const size = module.typeOf(module.values.at(given).type).size
+                if count != 1 {
+                    const copy = bitcodeClaim(&c, size)
+                    irCopyBytes(&c.b, place, copy, size)
+                    place = copy
+                }
+                discard words.add(irValue { literal = place.displacement })
+            }
+            Real: {
+                const word = bitcodeReal(&c, &module, given)
+                discard words.add(word)
+            }
+            Home: {
+                const word = if seen.real { bitcodeRealRegister(&c, &module, given) } else {
+                    bitcodeWord(&c, &module, given, seen.upper)
+                }
+                discard words.add(word)
+            }
+            _: {
+                const word = bitcodeWord(&c, &module, given, seen.upper)
+                discard words.add(word)
+            }
+        }
+        i += 1
+    }
+    // A merge that reads another one takes its old value.
+    i = 1
+    while i < count {
+        const word = words.at(i)
+        var k u64 = 0
+        while k < i && word.register != 0 {
+            const other = c.merge(into.at(k))
+            if other.base == word.register {
+                words.set(i, c.b.hold(irValue { register = word.register }))
+                break
+            }
+            k += 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < count {
+        const seen = c.merge(into.at(i))
+        const word = words.at(i)
+        match seen.sight {
+            Slot: {
+                const size = module.typeOf(module.values.at(into.at(i)).type).size
+                const place = irMemory { frame = true displacement = word.literal }
+                irCopyBytes(&c.b, place, irMemory { frame = true displacement = seen.offset }, size)
+            }
+            Home: bitcodeStoreTo(&c.b, irMemory { frame = true displacement = seen.offset }, 8, word, true)
+            _: c.b.move(seen.base, word)
+        }
+        i += 1
+    }
+}
+
+/// The block that the end of a node jumps to for one of its ways. Merges are filled there if
+/// the node has other ways.
+fn bitcodeWay(&c bitcodeCoder, edge u64, &pending wordTable) u64 {
+    const target = c.flow.target(edge)
+    const inside = c.flow.inside.at(c.node)
+    if !bitcodeMerges(&c, target) return bitcodeRoute(&c, inside, target)
+    const origin = c.flow.origin(edge)
+    var i u64 = 0
+    while i < pending.len() {
+        const known = pending.at(i)
+        if c.flow.target(known) == target && c.flow.origin(known) == origin return pending.at(i + 1)
+        i += 2
+    }
+    const cold = c.flow.cold.at(target) != 0
+    const weight = c.flow.weights.at(c.node)
+    const other = c.flow.weights.at(target)
+    const id = bitcodeReserve(&c, if other < weight { other } else { weight }, cold)
+    discard pending.add(edge)
+    discard pending.add(id)
+    id
+}
+
+/// End a node: leave the function, or go on where its last instruction says.
+fn bitcodeLeave(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
+    const first = c.flow.first(c.node)
+    const ways = c.flow.ways(c.node)
+    const inside = c.flow.inside.at(c.node)
+    if ways == 0 {
+        if match step.work { Return: true _: false } {
+            bitcodeReturn(&c, &module, step)
+            return
+        }
+        var none = irValues {}
+        bitcodeShort(&c, 19, 0, &none)
+        c.b.emit(irInstruction { operation = .Return })
+        c.b.finish()
+        return
+    }
+    if ways == 1 {
+        bitcodeFillMerges(&c, &module, first)
+        const target = c.flow.target(first)
+        const next = bitcodeRoute(&c, inside, target)
+        c.b.jump(next)
+        return
+    }
+    var pending = newWordTable()
+    const test = c.flow.test(c.node)
+    c.split = true
+    if test == 0 && match step.work { Switch: true _: false } {
+        bitcodeSwitch(&c, &module, step, &pending)
+    } else {
+        const value = if test != 0 { test - 1 } else { step.a }
+        const yes = bitcodeWay(&c, first, &pending)
+        const no = bitcodeWay(&c, first + 1, &pending)
+        if yes == no { c.b.jump(yes) } else { bitcodeDecide(&c, &module, value, yes, no) }
+    }
+    var i u64 = 0
+    while i < pending.len() {
+        const edge = pending.at(i)
+        const id = pending.at(i + 1)
+        i += 2
+        c.b.begin(id)
+        bitcodeFillMerges(&c, &module, edge)
+        const target = c.flow.target(edge)
+        const next = bitcodeRoute(&c, inside, target)
+        c.b.jump(next)
+    }
+    c.split = false
+}
+
+/// Take storage of a size known only now from the stack.
+fn bitcodeRoom(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcodeView {
+    const type = module.values.at(step.a).type
+    const bits = bitcodeClassOf(&module.types, type).bits
+    var count = bitcodeRegister(&c, &module, step.a, 1)
+    if bits <= 32 {
+        count = c.b.define(irInstruction { operation = .Extend width = 4 left = count.register })
+    }
+    const stride = module.types.stride(step.type)
+    const total = bitcodeCompute(&c.b, .Multiply, true, false, count, irValue { literal = stride })
+    const bytes = irMaterialize(&c.b, total)
+    const alignment u64 = if step.b < 16 { 16 } else { step.b }
+    const mask = irMaterialize(&c.b, irValue { literal = irOpposite(alignment) })
+    var words = irValues {}
+    discard words.add(irValue { register = bytes.register })
+    discard words.add(irValue { register = mask.register })
+    bitcodeAsWord(c.b.define(bitcodeShortCall(&c, 14, 0, &words)), 0)
+}
+
+fn bitcodeDo(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
+    const before = c.b.unit.instructions.len()
+    const seen = match step.work {
+        Merge: {
+            const value = step.value - 1
+            const uses = c.body.fact(value).uses
+            if uses != 0 { c.define(value, c.merge(value)) }
+            c.views.setLeft(value - c.body.base, uses)
+            return
+        }
+        Storage: { return }
+        Fresh: { return }
+        Store: {
+            bitcodeStore(&c, &module, step)
+            return
+        }
+        Call: {
+            bitcodeCall(&c, &module, step)
+            return
+        }
+        Fence: {
+            var none = irValues {}
+            // Only the strongest order needs an instruction here. The others hold for the compiler.
+            bitcodeShort(&c, if step.kind == 6 { 0 } else { 40 }, 0, &none)
+            return
+        }
+        Binary: bitcodeBinary(&c, &module, step)
+        Negate: bitcodeNegate(&c, &module, step)
+        Cast: bitcodeCast(&c, &module, step)
+        Place: bitcodePlace(&c, &module, step)
+        Choose: bitcodeChoose(&c, &module, step)
+        Compare: bitcodeCompare(&c, &module, step)
+        Load: bitcodeLoad(&c, &module, step)
+        Freeze: {
+            const same = bitcodeSee(&c, &module, step.a)
+            c.spend(step.a)
+            var frozen = same
+            // All uses see one number from here on, whatever its upper half was.
+            if same.upper == 3 { frozen.upper = 0 }
+            frozen
+        }
+        Extract: bitcodePart(&c, &module, step, true)
+        Insert: bitcodePart(&c, &module, step, false)
+        Swap: bitcodeSwap(&c, &module, step)
+        Change: bitcodeChange(&c, &module, step)
+        Room: bitcodeRoom(&c, &module, step)
+        _: { return }
+    }
+    c.share(step, seen, c.b.unit.instructions.len() != before)
+    bitcodeSettle(&c, &module, step.value - 1, seen)
+}
+
+/// Whether an instruction only computes its result.
+fn bitcodePure(step bitcodeStep) bool {
+    match step.work {
+        Load: step.flags == 0 && step.kind == 0
+        Store: false
+        Call: false
+        Fence: false
+        Swap: false
+        Change: false
+        Storage: false
+        Room: false
+        Fresh: false
+        _: true
+    }
+}
+
+fn bitcodeWriteNode(&c bitcodeCoder, &module bitcodeModule, node u64) void {
+    c.node = node
+    c.borrowed.clear()
+    const block = c.flow.block(node)
+    var at = c.body.starts.at(block)
+    const end = c.body.starts.at(block + 1) - 1
+    while at < end && module.refusal.IsNone() {
+        const step = c.body.step(at)
+        at += 1
+        if step.value != 0 && c.body.fact(step.value - 1).uses == 0 && bitcodePure(step) continue
+        bitcodeDo(&c, &module, step)
+    }
+    const last = c.body.step(end)
+    bitcodeLeave(&c, &module, last)
+}
+
+/// Turn the function that was read last into a unit of registers.
+fn bitcodeLower(&c bitcodeCoder, &module bitcodeModule) bool {
+    // The address for the result goes back to the caller in every return.
+    const global = module.global(c.body.function)
+    const shape = module.typeOf(global.type)
+    var i u64 = 0
+    while i < shape.count {
+        if module.attributes.at(global.attributes, i + 1).result {
+            var block u64 = 0
+            while block < c.body.blocks() {
+                const last = c.body.starts.at(block + 1) - 1
+                if match c.body.work(last) { Return: true _: false } {
+                    c.body.use(c.body.base + i, block)
+                }
+                block += 1
+            }
+        }
+        i += 1
+    }
+    var flow = replace c.flow with bitcodeFlow {}
+    const followed = bitcodeFollow(&module, &c.body, &flow)
+    c.flow = flow
+    if !followed return false
+    bitcodeOpen(&c, &module)
+    bitcodeChooseVariables(&c, &module)
+    bitcodeOpenMerges(&c, &module)
+    bitcodeTakeArguments(&c, &module)
+    bitcodeNumberLoops(&c)
+    i = c.body.starts.at(0)
+    while i < c.body.starts.at(1) {
+        if match c.body.work(i) { Storage: true _: false } {
+            const step = c.body.step(i)
+            bitcodeStorage(&c, &module, step)
+        }
+        i += 1
+    }
+    bitcodeStartVariables(&c)
+    i = 0
+    while i < c.flow.order.len() && module.refusal.IsNone() {
+        const node = c.flow.order.at(i)
+        const inside = c.flow.inside.at(node)
+        i += 1
+        if inside != 0 && c.flow.head(inside) == node && c.flow.regular(inside) {
+            c.b.begin(c.fronts.at(inside))
+            c.b.jump(c.blocks.at(node))
+        }
+        c.b.loop = c.numbers.at(inside)
+        if node != 0 { c.b.begin(c.blocks.at(node)) }
+        bitcodeWriteNode(&c, &module, node)
+        var loop = inside
+        while loop != 0 && c.lasts.at(loop) == i {
+            const outer = c.flow.around(loop)
+            const behind = c.flow.behind(loop)
+            if c.flow.regular(loop) && behind != 0 {
+                c.b.loop = c.numbers.at(outer)
+                c.b.begin(c.behinds.at(loop))
+                const next = bitcodeRoute(&c, outer, behind - 1)
+                c.b.jump(next)
+            }
+            loop = outer
+        }
+    }
+    c.b.loop = 0
+    if c.b.crowd.IsSome() { c.fail(&module, "a frame of more than a gigabyte") }
+    module.refusal.IsNone()
+}

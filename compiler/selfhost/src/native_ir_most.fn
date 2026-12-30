@@ -145,12 +145,18 @@ fn irFindLimits(&unit irUnit) irLimits {
     var changed = true
     while changed {
         changed = false
+        // What can be anything already stays so.
+        var open u64 = 0
         i = 0
         while i < writers.len() {
-            const item = irReadInstruction(&unit, writers.at(i))
+            const at = writers.at(i)
             i += 1
-            const held = limits.most.at(item.target)
+            const target = unit.instructions.target(at)
+            const held = limits.most.at(target)
             if held == irAllOnes(true) continue
+            writers.set(open, at)
+            open += 1
+            const item = irReadInstruction(&unit, at)
             const given = irMostOf(&limits, item)
             if given <= held continue
             const grown = limits.grown.at(item.target) + 1
@@ -161,6 +167,7 @@ fn irFindLimits(&unit irUnit) irLimits {
             limits.most.set(item.target, next)
             changed = true
         }
+        writers.shrink(open)
     }
     limits
 }
@@ -224,8 +231,9 @@ fn irNeverFails(item irInstruction, first u64, second u64) bool {
 /// A shift to the left and back again gives the same number if no bit left at the top. Remove the
 /// test of that behind an instruction.
 fn irDropShiftTest(&unit irUnit, &limits irLimits, at u64) bool {
+    if !match unit.instructions.operation(at) { ShiftLeft: true _: false } return false
     const up = irReadInstruction(&unit, at)
-    if !match up.operation { ShiftLeft: true _: false } || up.target == up.left return false
+    if up.target == up.left return false
     const count = irMostRead(up, limits.right(up))
     if count > 63 return false
     const most = irMostRead(up, limits.left(up))
@@ -258,6 +266,7 @@ fn irDropShiftTest(&unit irUnit, &limits irLimits, at u64) bool {
 
 /// The place of the highest bit is what BSR gives, and 63 less the zeros above it.
 fn irNameHighest(&unit irUnit) void {
+    if !unit.instructions.holds(.Bits) return
     var i u64 = 0
     var found = false
     while i < unit.instructions.len() && !found {

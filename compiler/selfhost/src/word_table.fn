@@ -23,6 +23,15 @@ struct wordTable {
         unsafe { *(self.data + usize.From(index)) = value }
     }
 
+    fn raise(&self, index u64) void {
+        if index >= self.length { panic("word table index out of bounds") }
+        // SAFETY: The index lies below the length of the block.
+        unsafe {
+            const place = self.data + usize.From(index)
+            *place = *place + 1
+        }
+    }
+
     fn add(&self, value u64) u64 {
         const index = self.length
         if index == self.capacity { self.grow(index * 2 + 16) }
@@ -47,6 +56,26 @@ struct wordTable {
         index
     }
 
+    /// Room for some more words, which the caller writes before anything else happens.
+    fn room(&self, count u64) *u64 {
+        const index = self.length
+        if self.capacity - index < count { self.grow(index * 2 + count * 8) }
+        self.length += count
+        // SAFETY: The block holds the words from the index on.
+        unsafe { return self.data + usize.From(index) }
+    }
+
+    /// Add words of another table as they are.
+    fn append(&self, &from wordTable, first u64, count u64) void {
+        if count == 0 return
+        const source = from.row(first, count)
+        const index = self.length
+        if self.capacity - index < count { self.grow(index * 2 + count * 8) }
+        // SAFETY: Both blocks hold the words, and the tables are different ones.
+        unsafe { copyMemory(self.data + usize.From(index), source, usize.From(count * 8)) }
+        self.length += count
+    }
+
     /// The first of some words that stay in place until the table grows.
     fn row(&self, index u64, count u64) *u64 {
         if count > self.length || index > self.length - count {
@@ -55,6 +84,23 @@ struct wordTable {
         // SAFETY: The words from the index on are initialized.
         unsafe { return self.data + usize.From(index) }
     }
+
+    /// The first word of a record in a table where all records have the same size. No product can
+    /// be too large behind this check, so it costs less than an index into the words.
+    fn record(&self, id u64, size u64) *u64 {
+        if id >= self.length / size { panic("word table index out of bounds") }
+        // SAFETY: The record lies below the length of the block.
+        unsafe { return self.data + usize.From(id * size) }
+    }
+
+    /// One word of such a record.
+    fn word(&self, id u64, size u64, place u64) u64 {
+        // SAFETY: The place lies inside of the record.
+        unsafe { return *(self.record(id, size) + usize.From(place)) }
+    }
+
+    /// Make room for as many words in all.
+    fn reserve(&self, count u64) void { if count > self.capacity { self.grow(count) } }
 
     fn grow(&self, capacity u64) void {
         const previous = usize.From(self.capacity * 8)
@@ -106,6 +152,7 @@ struct wordTable {
     fn shrink(&self, length u64) void { if length < self.length { self.length = length } }
 
     fn drop(&self) void {
+        if self.capacity == 0 return
         // SAFETY: The table owns its block and releases it once.
         unsafe {
             memory.Release(pointerCast<*void>(self.data), usize.From(self.capacity * 8))

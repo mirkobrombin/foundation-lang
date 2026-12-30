@@ -22,6 +22,10 @@ struct nativeMachine {
     trail nativeTrail = nativeTrail {}
     // Registers of the current part whose value never changes.
     known wordTable = newWordTable()
+    // Where the numbers of blocks lead in the last function that jumps to addresses: the first
+    // number, the last one and the place. Or that no way from the numbers to the blocks is left.
+    leaps wordTable = newWordTable()
+    lost bool = false
     // Where the lowering of the last refused function stopped.
     refusal Option<sourceSpan> = .None
     // Where the parts of the unit being written start, and pairs of a place that
@@ -226,6 +230,16 @@ fn x64RealPool(&machine nativeMachine) void {
             x64Relative(&machine, site.offset, place)
         }
     }
+}
+
+/// Leave room for the distance to a symbol of a module of C.
+fn nativeNoteOuter(&machine nativeMachine, symbol u64, distance u64, kind u64) void {
+    const at = machine.stream.len()
+    discard machine.sites.outer.add(at)
+    discard machine.sites.outer.add(symbol)
+    discard machine.sites.outer.add(distance)
+    discard machine.sites.outer.add(kind)
+    x64(&machine, 0, 4)
 }
 
 /// Point an instruction that loads an address at a place of the section.
