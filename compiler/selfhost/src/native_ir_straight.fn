@@ -44,6 +44,14 @@ struct irStraight {
         (parts & ~self.written) == 0
     }
 
+    /// Whether something reaches over an end of the first place.
+    fn leaves(&self, displacement u64, width u64) bool {
+        const start = irFrameDepth(self.source)
+        const depth = irFrameDepth(displacement)
+        self.parts(self.source, displacement, width) != 0 &&
+            (depth > start || start - depth + width > self.size)
+    }
+
     /// Where an access goes when the first place is gone.
     fn turned(&self, displacement u64, width u64) u64 {
         if self.parts(self.source, displacement, width) == 0 return displacement
@@ -196,7 +204,13 @@ fn irTurnStraight(&unit irUnit, &straight irStraight, first u64, copy u64) void 
         if unit.names.at(name + 2) != 3 || unit.names.at(name + 3) != 0 continue
         const size = irLow(unit.names.at(name + 5))
         if size == 0 continue
-        const place = straight.turned(unit.names.at(name + 4), size)
-        unit.names.set(name + 4, place)
+        const place = unit.names.at(name + 4)
+        if straight.leaves(place, size) {
+            // A larger value lost a part of its place, so it has none to show.
+            unit.names.set(name + 2, 4)
+            unit.names.set(name + 4, 1)
+            continue
+        }
+        unit.names.set(name + 4, straight.turned(place, size))
     }
 }
