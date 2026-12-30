@@ -188,6 +188,8 @@ try {
     assert.deepEqual(lists.Sorted(Array.from({ length: 200 }, (_, i) => (i * 73) % 200)),
         Array.from({ length: 200 }, (_, i) => i));
     assert.deepEqual(lists.Sorted([]), []);
+    assert.deepEqual(lists.Repeated(4, 7), [8, 7, 7, 7]);
+    assert.deepEqual(lists.Repeated(0, 7), []);
     assert.throws(() => lists.Sorted([1.5]), RangeError);
     assert.throws(() => lists.Sorted('text'), /Expected a Foundation list/);
     assert.deepEqual(lists.CountWords(['to', 'be', 'or', 'not', 'to', 'be']), [
