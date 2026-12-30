@@ -8440,7 +8440,7 @@ if(BUILD_TESTING)
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/ui-keys.out
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
     )
-    foreach(part IN ITEMS long drag code spring tools number)
+    foreach(part IN ITEMS long drag code spring tools number own again)
         add_test(
             NAME foundation.ui.${part}
             COMMAND ${CMAKE_COMMAND}
