@@ -33,9 +33,10 @@ fn main() i32 {
 ]=])
 file(MAKE_DIRECTORY "${WORK}/library/src")
 file(WRITE "${WORK}/library/foundation.package"
-    "package shipped.library\nlanguage 1\nroot .\nsource src\ntarget library\n")
+    "format foundation.package/v1\nname shipped.library\nversion 1.0.0\nlanguage 1\nsource src\n"
+    "native_library c\nnative_name shipped_library\n")
 file(WRITE "${WORK}/library/src/lib.fn"
-    "package shipped.library\n\nexport c fn Answer() i32 as shipped_answer { 42 }\n")
+    "package shipped.library\n\nextern c fn Answer() i32 as shipped_answer {\n    42\n}\n")
 
 set(clean "${CMAKE_COMMAND}" -E env --unset=FOUNDATION_C_RUNTIME_ARCHIVE
     --unset=FOUNDATION_TEST_RUNTIME_BITCODE --unset=FOUNDATION_TEST_RUNTIME_ARCHIVE
@@ -62,6 +63,8 @@ function(run program)
         message(FATAL_ERROR "${program}: exit ${status}\n${output}${errors}")
     endif()
 endfunction()
+
+build("the lock file of the library" archive "${COMPILER}" package resolve "${WORK}/library")
 
 foreach(backend IN LISTS BACKENDS)
     set(program "${WORK}/hello-${backend}")
