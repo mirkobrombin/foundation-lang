@@ -311,7 +311,8 @@ static HRESULT STDMETHODCALLTYPE simple_pattern(IRawElementProviderSimple* This,
 }
 
 static LONG control_of(const reads_node* node) {
-    static const LONG controls[READS_COUNT] = {
+    /* The numbers of the SDK of Windows are variables, so they are neither cases nor static values. */
+    const LONG controls[READS_COUNT] = {
         [READS_WINDOW] = UIA_WindowControlTypeId,
         [READS_GROUP] = UIA_GroupControlTypeId,
         [READS_HEADING] = UIA_TextControlTypeId,
@@ -377,74 +378,47 @@ static HRESULT STDMETHODCALLTYPE simple_property(IRawElementProviderSimple* This
     SDL_zerop(result);
     if (node == NULL)
         return GONE;
-    const bool status = node->reads == READS_STATUS;
+    const bool item = node->reads == READS_ITEM || node->reads == READS_LIST_ITEM ||
+                      node->reads == READS_TREE_ITEM;
     char number[16];
-    switch (name) {
-    case UIA_ControlTypePropertyId:
+    if (name == UIA_ControlTypePropertyId)
         *result = variant_number(control_of(node));
-        break;
-    case UIA_NamePropertyId:
+    if (name == UIA_NamePropertyId)
         *result = variant_words(node->element == 0 ? self->own->reader->title : node->name);
-        break;
-    case UIA_HelpTextPropertyId:
+    if (name == UIA_HelpTextPropertyId)
         *result = variant_words(node->help == NULL ? "" : node->help);
-        break;
-    case UIA_AutomationIdPropertyId:
+    if (name == UIA_AutomationIdPropertyId) {
         SDL_snprintf(number, sizeof number, "%d", (int)node->element);
         *result = variant_words(number);
-        break;
-    case UIA_FrameworkIdPropertyId:
-        *result = variant_words("Foundation UI");
-        break;
-    case UIA_ItemStatusPropertyId:
-        if ((node->reads == READS_ITEM || node->reads == READS_LIST_ITEM ||
-             node->reads == READS_TREE_ITEM) &&
-            node->value[0] != 0)
-            *result = variant_words(node->value);
-        break;
-    case UIA_IsControlElementPropertyId:
-    case UIA_IsContentElementPropertyId:
-    case UIA_IsEnabledPropertyId:
-        *result = variant_bool(true);
-        break;
-    case UIA_IsOffscreenPropertyId:
-        /* The rows of a list over and under those in sight have no height. */
-        *result = variant_bool(node->height <= 0 && node->element != 0);
-        break;
-    case UIA_IsKeyboardFocusablePropertyId:
-        *result = variant_bool((node->flags & READS_ACTIVE) != 0);
-        break;
-    case UIA_HasKeyboardFocusPropertyId:
-        *result = variant_bool((node->flags & READS_FOCUSED) != 0 && self->own->reader->active);
-        break;
-    case UIA_IsDataValidForFormPropertyId:
-        *result = variant_bool((node->flags & READS_WRONG) == 0);
-        break;
-    case UIA_LiveSettingPropertyId:
-        *result = variant_number(status ? 1 : 0);
-        break;
-    case LEVEL:
-        if (node->reads == READS_TREE_ITEM)
-            *result = variant_number(node->low);
-        break;
-    case UIA_PositionInSetPropertyId:
-        if (node->of > 0 && node->at > 0)
-            *result = variant_number(node->at);
-        break;
-    case UIA_SizeOfSetPropertyId:
-        if (node->of > 0 && node->at > 0)
-            *result = variant_number(node->of);
-        break;
-    case HEADING_LEVEL:
-        if (node->reads == READS_HEADING)
-            *result = variant_number(HEADING_LEVEL_3);
-        break;
-    case IS_DIALOG:
-        *result = variant_bool(node->reads == READS_DIALOG);
-        break;
-    default:
-        break;
     }
+    if (name == UIA_FrameworkIdPropertyId)
+        *result = variant_words("Foundation UI");
+    if (name == UIA_ItemStatusPropertyId && item && node->value[0] != 0)
+        *result = variant_words(node->value);
+    if (name == UIA_IsControlElementPropertyId || name == UIA_IsContentElementPropertyId ||
+        name == UIA_IsEnabledPropertyId)
+        *result = variant_bool(true);
+    /* The rows of a list over and under those in sight have no height. */
+    if (name == UIA_IsOffscreenPropertyId)
+        *result = variant_bool(node->height <= 0 && node->element != 0);
+    if (name == UIA_IsKeyboardFocusablePropertyId)
+        *result = variant_bool((node->flags & READS_ACTIVE) != 0);
+    if (name == UIA_HasKeyboardFocusPropertyId)
+        *result = variant_bool((node->flags & READS_FOCUSED) != 0 && self->own->reader->active);
+    if (name == UIA_IsDataValidForFormPropertyId)
+        *result = variant_bool((node->flags & READS_WRONG) == 0);
+    if (name == UIA_LiveSettingPropertyId)
+        *result = variant_number(node->reads == READS_STATUS ? 1 : 0);
+    if (name == LEVEL && node->reads == READS_TREE_ITEM)
+        *result = variant_number(node->low);
+    if (name == UIA_PositionInSetPropertyId && node->of > 0 && node->at > 0)
+        *result = variant_number(node->at);
+    if (name == UIA_SizeOfSetPropertyId && node->of > 0 && node->at > 0)
+        *result = variant_number(node->of);
+    if (name == HEADING_LEVEL && node->reads == READS_HEADING)
+        *result = variant_number(HEADING_LEVEL_3);
+    if (name == IS_DIALOG)
+        *result = variant_bool(node->reads == READS_DIALOG);
     return leave(self->own, S_OK);
 }
 
