@@ -779,8 +779,28 @@ add_custom_command(
     DEPENDS foundationc "${FOUNDATION_SELFHOST_STAGE2}"
     VERBATIM
 )
+set(FOUNDATION_SELFHOST_STAMPS "${FOUNDATION_SELFHOST_STAMP}")
+if(FOUNDATION_COMPILER_BACKEND STREQUAL "forge")
+    # The compiler that Forge built has to build itself the way the compiler in C did.
+    set(forge_stamp "${FOUNDATION_SELFHOST_DIRECTORY}/forge.stamp")
+    set(forge_next "${FOUNDATION_SELFHOST_DIRECTORY}/foundationc-next${CMAKE_C_OUTPUT_EXTENSION}")
+    add_custom_command(
+        OUTPUT "${forge_stamp}"
+        BYPRODUCTS "${forge_next}"
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            $<TARGET_FILE:foundationc> emit-native
+            "${FOUNDATION_SELFHOST_PROJECT}"
+            -o "${forge_next}"
+        COMMAND ${CMAKE_COMMAND} -E compare_files "${FOUNDATION_SELFHOST_OBJECT}" "${forge_next}"
+        COMMAND ${CMAKE_COMMAND} -E touch "${forge_stamp}"
+        DEPENDS foundationc "${FOUNDATION_SELFHOST_OBJECT}"
+        VERBATIM
+    )
+    list(APPEND FOUNDATION_SELFHOST_STAMPS "${forge_stamp}")
+endif()
 add_custom_target(foundation_selfhost_bootstrap
-    DEPENDS "${FOUNDATION_SELFHOST_STAMP}"
+    DEPENDS ${FOUNDATION_SELFHOST_STAMPS}
 )
 find_program(FOUNDATION_GST_INSPECT gst-inspect-1.0)
 # Hosted cross builds for Linux on ARM64 need the target C library: a configured sysroot, or the
@@ -1586,9 +1606,8 @@ if(BUILD_TESTING)
     )
     # Where the tests also run programs that Forge builds.
     set(forge_programs OFF)
-    if((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$" AND
-        CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$") OR
-       (WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|aarch64)$"))
+    if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$" AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64|ARM64)$")
         set(forge_programs ON)
     endif()
     add_test(
@@ -3504,7 +3523,7 @@ if(BUILD_TESTING)
         )
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
-       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64)$")
         add_test(
             NAME compiler.emit.native-object
             COMMAND ${CMAKE_COMMAND}
@@ -3634,9 +3653,7 @@ if(BUILD_TESTING)
         ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
     )
     set(small_value_backends llvm c)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64)$")
-        list(APPEND small_value_backends forge)
-    elseif(forge_programs)
+    if(forge_programs)
         list(APPEND small_value_backends forge)
     endif()
     foreach(small_value_backend IN LISTS small_value_backends)
