@@ -75,15 +75,21 @@ export async function start(browser, { read, width, height, scale = 1, still = f
         return result.value;
     };
     await ask('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
-    // The keys that somebody holds are c for Control, a for Alt and s for Shift.
-    const press = async (key, held = '') => {
-        const modifiers = (held.includes('a') ? 1 : 0) + (held.includes('c') ? 2 : 0) + (held.includes('s') ? 8 : 0);
+    // The shortcuts of macOS with Command, and what they do in a field. A browser that gets its keys
+    // from a test does not know the second part.
+    const shortcuts = process.platform === 'darwin'
+        ? { a: ['a', 'selectAll'], z: ['z', 'undo'], End: ['ArrowDown', 'moveToEndOfDocument'] } : {};
+    // The keys that somebody holds are c for Control, or Command in a shortcut of macOS, a for Alt and
+    // s for Shift.
+    const press = async (wanted, held = '') => {
+        const [key, command] = (held === 'c' && shortcuts[wanted]) || [wanted];
+        const modifiers = (held.includes('a') ? 1 : 0) + (held.includes('c') ? (command ? 4 : 2) : 0) + (held.includes('s') ? 8 : 0);
         const code = { ' ': 32, Tab: 9, Enter: 13, Escape: 27, PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38,
             ArrowRight: 39, ArrowDown: 40, Backspace: 8 }[key] ?? key.toUpperCase().charCodeAt(0);
         const name = key === ' ' ? 'Space' : key.length === 1 ? `Key${key.toUpperCase()}` : key;
         const event = { key, code: name, windowsVirtualKeyCode: code, modifiers };
         const text = held.includes('c') || held.includes('a') ? '' : key === 'Enter' ? '\r' : key.length === 1 ? key : '';
-        await ask('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...event, ...(text ? { text } : {}) });
+        await ask('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...event, ...(text ? { text } : {}), ...(command ? { commands: [command] } : {}) });
         await ask('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
     };
     return { ask, evaluate, press, finish, errors };

@@ -1,6 +1,8 @@
 /* Screen readers of Windows, as Narrator and NVDA, through UI Automation: the window answers their
    first question with an object, and that gives the others. The libraries are looked for when the
    program runs, and a window that nobody asks does no work. */
+#include "reader.h"
+
 #if defined(_WIN32)
 
 #define COBJMACROS
@@ -13,7 +15,6 @@
 
 #include <stddef.h>
 
-#include "reader.h"
 
 #define SYSTEM_CALLS(X)                                                                            \
     X(user, BOOL, ClientToScreen, (HWND, POINT*))                                                  \

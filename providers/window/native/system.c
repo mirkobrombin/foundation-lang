@@ -2,8 +2,8 @@
 #include <SDL3/SDL.h>
 
 /* The libraries are looked for when the program runs, so it also starts where they are missing. */
-static void* system_call(SDL_SharedObject* library, const char* name) {
-    return library == NULL ? NULL : (void*)SDL_LoadFunction(library, name);
+static SDL_FunctionPointer system_call(SDL_SharedObject* library, const char* name) {
+    return library == NULL ? NULL : SDL_LoadFunction(library, name);
 }
 
 #if defined(_WIN32)

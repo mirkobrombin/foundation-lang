@@ -1,9 +1,9 @@
 /* Screen readers of Linux, as Orca, through AT-SPI: the components of the window are objects on a bus
    of their own. The library of D-Bus is looked for when the program runs, so it also starts where it
    is missing, and nothing goes on the bus until somebody turns on a screen reader. */
-#if !defined(_WIN32) && !defined(__APPLE__)
-
 #include "reader.h"
+
+#if !defined(_WIN32) && !defined(__APPLE__)
 
 #include <fcntl.h>
 #include <poll.h>

@@ -1,9 +1,9 @@
 /* VoiceOver and the other clients of macOS, through the accessibility of AppKit: the view of the window
    has one object for each component. The objects are made with the functions of Objective-C that
    AppKit has already brought, and only when a client asks the view for the first time. */
-#if defined(__APPLE__)
-
 #include "reader.h"
+
+#if defined(__APPLE__)
 
 typedef struct objc_object* id;
 typedef struct objc_class* class;
@@ -59,14 +59,14 @@ static bool calls_load(void) {
 }
 
 /* A message has the types of its method, because the calls of the processor depend on them. */
-#define SEND(result, ...) ((result(*)(id, selector, ##__VA_ARGS__))calls.objc_msgSend)
+#define SEND(result, ...) ((result(*)(id, __VA_ARGS__))calls.objc_msgSend)
 #define NAMED(name) calls.sel_registerName(name)
 
 static id text_new(const char* text, size_t size) {
-    id made = SEND(id)((id)calls.objc_getClass("NSString"), NAMED("alloc"));
-    made = SEND(id, const void*, unsigned long, unsigned long)(
+    id made = SEND(id, selector)((id)calls.objc_getClass("NSString"), NAMED("alloc"));
+    made = SEND(id, selector, const void*, unsigned long, unsigned long)(
         made, NAMED("initWithBytes:length:encoding:"), text, size, 4);
-    return SEND(id)(made, NAMED("autorelease"));
+    return SEND(id, selector)(made, NAMED("autorelease"));
 }
 
 static id words(const char* text) {
@@ -74,19 +74,21 @@ static id words(const char* text) {
 }
 
 static id number_new(double value) {
-    return SEND(id, double)((id)calls.objc_getClass("NSNumber"), NAMED("numberWithDouble:"), value);
+    return SEND(id, selector, double)((id)calls.objc_getClass("NSNumber"),
+                                      NAMED("numberWithDouble:"), value);
 }
 
 static id bool_new(bool on) {
-    return SEND(id, boolean)((id)calls.objc_getClass("NSNumber"), NAMED("numberWithBool:"), on);
+    return SEND(id, selector, boolean)((id)calls.objc_getClass("NSNumber"),
+                                       NAMED("numberWithBool:"), on);
 }
 
 static id list_new(void) {
-    return SEND(id)((id)calls.objc_getClass("NSMutableArray"), NAMED("array"));
+    return SEND(id, selector)((id)calls.objc_getClass("NSMutableArray"), NAMED("array"));
 }
 
 static void list_add(id list, id one) {
-    SEND(void, id)(list, NAMED("addObject:"), one);
+    SEND(void, selector, id)(list, NAMED("addObject:"), one);
 }
 
 typedef struct mac_reader {
@@ -147,7 +149,8 @@ static id object_of(reader* window, int32_t number) {
         own->elements = larger;
         own->room = more;
     }
-    const id made = SEND(id)((id)calls.objc_getClass("FoundationReaderElement"), NAMED("new"));
+    const id made =
+        SEND(id, selector)((id)calls.objc_getClass("FoundationReaderElement"), NAMED("new"));
     if (made != NULL)
         own->elements[own->count++] = (struct mac_element){made, number};
     return made;
@@ -287,8 +290,8 @@ static void element_write(id self, selector name, id value) {
     if (value == NULL || node == NULL)
         return;
     /* A number and a text both say what they are in words. */
-    const id text = SEND(id)(value, NAMED("description"));
-    const char* bytes = SEND(const char*)(text, NAMED("UTF8String"));
+    const id text = SEND(id, selector)(value, NAMED("description"));
+    const char* bytes = SEND(const char*, selector)(text, NAMED("UTF8String"));
     if (bytes != NULL)
         ask(window, node, READER_VALUE, bytes);
 }
@@ -404,7 +407,7 @@ static place element_place(id self, selector name) {
         return (place){0, 0, 0, 0};
     const mac_reader* own = window->system;
     SDL_GetWindowSize(window->window, &width, &height);
-    const point corner = SEND(point, point)(
+    const point corner = SEND(point, selector, point)(
         own->window, NAMED("convertPointToScreen:"),
         (point){node->x, (double)height - node->y - node->height});
     return (place){corner.x, corner.y, node->width, node->height};
@@ -646,8 +649,8 @@ static boolean element_allows(id self, selector name, selector wanted) {
     for (size_t at = 0; at < SDL_arraysize(methods); at++)
         if (wanted == NAMED(methods[at].name))
             return can[methods[at].kind];
-    return SEND(boolean, selector)((id)calls.object_getClass(self),
-                                   NAMED("instancesRespondToSelector:"), wanted);
+    return SEND(boolean, selector, selector)((id)calls.object_getClass(self),
+                                             NAMED("instancesRespondToSelector:"), wanted);
 }
 
 /* A client asks the view for the first time. */
@@ -690,7 +693,7 @@ static id view_at(id self, selector name, point at) {
         return self;
     const mac_reader* own = window->system;
     const point inside =
-        SEND(point, point)(own->window, NAMED("convertPointFromScreen:"), at);
+        SEND(point, selector, point)(own->window, NAMED("convertPointFromScreen:"), at);
     SDL_GetWindowSize(window->window, NULL, &height);
     const reads_node* node =
         reads_at(&window->now, (float)inside.x, (float)(height - inside.y));
@@ -810,9 +813,12 @@ static void tell(id object, const char* what) {
 
 /* Says a text that the user did not go to. */
 static void announce(id window, const char* text) {
-    const id info = SEND(id)((id)calls.objc_getClass("NSMutableDictionary"), NAMED("dictionary"));
-    SEND(void, id, id)(info, NAMED("setObject:forKey:"), words(text), words("AXAnnouncementKey"));
-    SEND(void, id, id)(info, NAMED("setObject:forKey:"), number_new(50), words("AXPriorityKey"));
+    const id info =
+        SEND(id, selector)((id)calls.objc_getClass("NSMutableDictionary"), NAMED("dictionary"));
+    SEND(void, selector, id, id)(info, NAMED("setObject:forKey:"), words(text),
+                                 words("AXAnnouncementKey"));
+    SEND(void, selector, id, id)(info, NAMED("setObject:forKey:"), number_new(50),
+                                 words("AXPriorityKey"));
     calls.NSAccessibilityPostNotificationWithUserInfo(window, words("AXAnnouncementRequested"),
                                                       info);
 }
@@ -827,7 +833,7 @@ static void drop(mac_reader* own, const reads_tree* now) {
             continue;
         }
         tell(one.object, "AXUIElementDestroyed");
-        SEND(void)(one.object, NAMED("release"));
+        SEND(void, selector)(one.object, NAMED("release"));
     }
     own->count = kept;
 }
@@ -892,7 +898,7 @@ void* reader_system_open(reader* self) {
     if (own == NULL)
         return NULL;
     own->window = window;
-    own->view = SEND(id)(window, NAMED("contentView"));
+    own->view = SEND(id, selector)(window, NAMED("contentView"));
     element_class();
     const class made = own->view == NULL ? NULL : view_class(own->view);
     if (made == NULL) {

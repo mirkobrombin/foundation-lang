@@ -95,7 +95,7 @@ for (const [kind, read] of Object.entries(pages)) {
         const code = await place('Program');
         await click(code);
         await press('a', 'c');
-        await press('End');
+        await press('End', 'c');
         for (const key of 'if a {') await press(key);
         await press('Enter');
         await press('b');
