@@ -2,6 +2,7 @@
 // Uses the page of tests/projects/ui-window without a browser, and reads the shapes it draws.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 
 const module = await WebAssembly.compile(await readFile(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module).map((item) => `${item.module}.${item.name}`).sort(),
@@ -96,4 +97,14 @@ assert.equal(page.memory.buffer.byteLength, size);
 page.resize(420, 300, 2);
 tell(wheel, 0, -3);
 assert.ok(page.count() > 100);
+// The font for code comes from a file beside the program, with the bytes that a window has in itself.
+const mono = await readFile(new URL('mono.ttf', pathToFileURL(process.argv[2])));
+const included = await readFile(new URL('../../providers/sdl/native/vendor/dejavu_sans_mono.inc', import.meta.url), 'utf8');
+const numbers = included.slice(included.indexOf('{') + 1, included.indexOf('}')).match(/\d+/g).map(Number);
+assert.ok(mono.equals(Buffer.from(numbers)), 'mono.ttf is the font of the windows');
+const room = page.monoRoom(mono.length);
+assert.ok(room, 'the program has room for the font');
+new Uint8Array(page.memory.buffer, room, mono.length).set(mono);
+assert.ok(page.mono(), 'the program reads the font');
+
 console.log('page ok');

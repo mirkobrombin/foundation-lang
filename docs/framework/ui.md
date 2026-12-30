@@ -423,10 +423,11 @@ or newer:
 sh providers/window/web/build.sh PROJECT FOLDER
 ```
 
-The folder gets `program.wasm`, `window.mjs`, `shaders.mjs` and an `index.html`, which the script
-leaves alone when there is one. A page of your own calls `show(canvas, 'program.wasm')` from
-`window.mjs`. The browser needs WebGL 2, and the server has to send the file with the type
-`application/wasm`.
+The folder gets `program.wasm`, `window.mjs`, `shaders.mjs`, `mono.ttf` and an `index.html`, which the
+script leaves alone when there is one. `mono.ttf` has the letters of code, and the browser fetches it when
+a text first needs them. Its license is in `DEJAVU-LICENSE.txt`. A page of your own calls `show(canvas,
+'program.wasm')` from `window.mjs`. The browser needs WebGL 2, and the server has to send the file with
+the type `application/wasm`.
 
 A field of the canvas opens the keyboard of a phone, and input methods and the clipboard work in it.
 `window.mjs` puts elements for screen readers over the canvas, with the names, the values and the places

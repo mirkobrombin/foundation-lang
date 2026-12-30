@@ -9,7 +9,10 @@
 #include <string.h>
 #endif
 
+/* A page has the letters of one width in a file of their own, and brings them when a text needs them. */
+#if !defined(FOUNDATION_FREESTANDING)
 #include "../../sdl/native/vendor/dejavu_sans_mono.inc"
+#endif
 #include "../../sdl/native/vendor/inter_regular.inc"
 #include "../../sdl/native/vendor/inter_semibold.inc"
 
@@ -30,14 +33,31 @@
 #endif
 
 static stbtt_fontinfo fonts[3];
-static bool fonts_ready;
+static bool fonts_ready, mono_ready;
 
 static bool open_fonts(void) {
-    if (!fonts_ready)
+    if (!fonts_ready) {
         fonts_ready = stbtt_InitFont(&fonts[0], foundation_inter_regular_ttf, 0) &&
-                      stbtt_InitFont(&fonts[1], foundation_inter_semibold_ttf, 0) &&
-                      stbtt_InitFont(&fonts[2], foundation_dejavu_mono_ttf, 0);
+                      stbtt_InitFont(&fonts[1], foundation_inter_semibold_ttf, 0);
+#if !defined(FOUNDATION_FREESTANDING)
+        mono_ready = stbtt_InitFont(&fonts[2], foundation_dejavu_mono_ttf, 0) != 0;
+#endif
+    }
     return fonts_ready;
+}
+
+bool paint_font_mono(const uint8_t* file) {
+    mono_ready = stbtt_InitFont(&fonts[2], file, 0) != 0;
+    return mono_ready;
+}
+
+/* Until its file is there, a font of letters of one width has the height of the normal one. */
+static const stbtt_fontinfo* face_of(int font) {
+    return &fonts[font == 2 && !mono_ready ? 0 : font];
+}
+
+static bool font_has(int font, uint32_t letter) {
+    return (font != 2 || mono_ready) && stbtt_FindGlyphIndex(&fonts[font], (int)letter) != 0;
 }
 
 int paint_font_for(int32_t weight, bool mono) {
@@ -45,12 +65,14 @@ int paint_font_for(int32_t weight, bool mono) {
 }
 
 const uint8_t* paint_font_file(int font, size_t* size) {
-    *size = font == 0   ? sizeof foundation_inter_regular_ttf
-            : font == 1 ? sizeof foundation_inter_semibold_ttf
-                        : sizeof foundation_dejavu_mono_ttf;
-    return font == 0   ? foundation_inter_regular_ttf
-           : font == 1 ? foundation_inter_semibold_ttf
-                       : foundation_dejavu_mono_ttf;
+#if !defined(FOUNDATION_FREESTANDING)
+    if (font == 2) {
+        *size = sizeof foundation_dejavu_mono_ttf;
+        return foundation_dejavu_mono_ttf;
+    }
+#endif
+    *size = font == 0 ? sizeof foundation_inter_regular_ttf : sizeof foundation_inter_semibold_ttf;
+    return font == 0 ? foundation_inter_regular_ttf : foundation_inter_semibold_ttf;
 }
 
 uint32_t paint_letter(const char* text, size_t length, size_t* at) {
@@ -132,7 +154,7 @@ static bool next_part(int font, const char* text, size_t length, size_t* at) {
     while (*at < length) {
         size_t next = *at;
         uint32_t letter = paint_letter(text, length, &next), before = letter;
-        bool plain = unseen(letter) || stbtt_FindGlyphIndex(&fonts[font], (int)letter) != 0;
+        bool plain = unseen(letter) || font_has(font, letter);
         /* Everything that belongs to one letter stays with it. */
         while (next < length) {
             size_t after = next;
@@ -159,7 +181,7 @@ static bool next_part(int font, const char* text, size_t length, size_t* at) {
 
 static float plain_width(int font, const char* text, size_t from, size_t to, float scale,
                          float spacing, bool right_to_left) {
-    const stbtt_fontinfo* face = &fonts[font];
+    const stbtt_fontinfo* face = face_of(font);
     float width = 0;
     int before = -1;
     while (from < to) {
@@ -194,7 +216,7 @@ float paint_measure(const char* text, size_t length, float size, int32_t weight,
     float width = 0;
     if (!open_fonts())
         return 0;
-    const float scale = stbtt_ScaleForMappingEmToPixels(&fonts[font], size);
+    const float scale = stbtt_ScaleForMappingEmToPixels(face_of(font), size);
     for (size_t at = 0; at < length;) {
         const size_t from = at;
         if (next_part(font, text, length, &at)) {
@@ -403,7 +425,7 @@ static const paint_glyph* find_glyph(paint* out, int font, int glyph, float size
     paint_glyph* found = &out->glyphs[glyph_slot(out->glyphs, out->glyph_capacity, key)];
     if (found->key == key)
         return found;
-    float scale = stbtt_ScaleForMappingEmToPixels(&fonts[font], size);
+    float scale = stbtt_ScaleForMappingEmToPixels(face_of(font), size);
     float move = (float)step / 4;
     stbtt_GetGlyphBitmapBoxSubpixel(&fonts[font], glyph, scale, scale, move, 0, &left, &top,
                                     &right, &bottom);
@@ -503,7 +525,7 @@ static int step_of(float pen, float* whole) {
 
 /* Draws letters of the package from a place on. To the left, the place is their right side. */
 static bool draw_plain(const line* line, size_t at, size_t end, float pen) {
-    const stbtt_fontinfo* face = &fonts[line->font];
+    const stbtt_fontinfo* face = face_of(line->font);
     const bool left = line->style->right_to_left;
     int before = -1;
     while (at < end) {
@@ -558,9 +580,9 @@ bool paint_words(paint* out, const paint_text* style, const char* text, size_t l
     if (!open_fonts())
         return false;
     const float size = style->size * out->scale;
-    const float scale = stbtt_ScaleForMappingEmToPixels(&fonts[font], size);
+    const float scale = stbtt_ScaleForMappingEmToPixels(face_of(font), size);
     const paint_font own = {size, style->spacing * out->scale, style->weight, style->mono};
-    stbtt_GetFontVMetrics(&fonts[font], &ascent, &descent, &gap);
+    stbtt_GetFontVMetrics(face_of(font), &ascent, &descent, &gap);
     const float middle = (style->y + style->height / 2) * out->scale;
     const line line = {
         .out = out,

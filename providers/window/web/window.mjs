@@ -77,14 +77,16 @@ function painter(canvas) {
 
 // Writes what the fonts of the package cannot, with the fonts of the browser. The canvas of the program
 // can ask for some of them in its CSS.
-function writer(canvas) {
+function writer(canvas, other) {
     const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
     const widths = new Map();
-    let page, own;
+    let page, own, monoAsked, monoHere = false;
     const wordsAt = (from, size) => decoder.decode(new Uint8Array(page.memory.buffer, from, size));
     const fontOf = (size, weight, mono) => {
         own ??= getComputedStyle(canvas).fontFamily;
-        return `${weight} ${size}px foundation-${mono ? 'mono' : weight >= 600 ? 'heavy' : 'normal'}, ${own}`;
+        if (mono) monoAsked ??= bringMono().catch((error) => console.error(error));
+        const name = mono ? 'mono' : weight >= 600 ? 'heavy' : 'normal';
+        return `${weight} ${size}px foundation-${name}, ${mono && !monoHere ? 'monospace, ' : ''}${own}`;
     };
     const ready = (font, left) => {
         pen.font = font;
@@ -140,20 +142,35 @@ function writer(canvas) {
         new Float32Array(page.memory.buffer, answer, 5).set([width, high, x, y, colors ? 1 : 0]);
         return bytes;
     };
+    const add = async (name, file) => {
+        document.fonts.add(await new FontFace(`foundation-${name}`, file, { weight: '1 1000' }).load());
+    };
+    // Code has letters of one width. They are in a file beside this one, which comes with the first text
+    // that needs them, and until then the browser writes that text with its own.
+    const bringMono = async () => {
+        const answer = await fetch(new URL('mono.ttf', import.meta.url));
+        if (!answer.ok) throw new Error(`The page has no mono.ttf: ${answer.status}`);
+        const file = new Uint8Array(await answer.arrayBuffer());
+        await add('mono', file.slice());
+        const to = page.monoRoom(file.length);
+        if (!to) return;
+        new Uint8Array(page.memory.buffer, to, file.length).set(file);
+        monoHere = page.mono();
+        other();
+    };
+    const mono = () => monoAsked;
     // The letters of the package are in the program, and a word can have some of them too.
     const open = async (program) => {
         page = program;
-        await Promise.all(['normal', 'heavy', 'mono'].map(async (name, at) => {
-            const file = new Uint8Array(page.memory.buffer, page.font(at), page.fontSize(at)).slice();
-            document.fonts.add(await new FontFace(`foundation-${name}`, file, { weight: '1 1000' }).load());
-        }));
+        await Promise.all(['normal', 'heavy'].map((name, at) =>
+            add(name, new Uint8Array(page.memory.buffer, page.font(at), page.fontSize(at)).slice())));
         await document.fonts.ready;
     };
     const again = () => {
         own = undefined;
         widths.clear();
     };
-    return { measure, draw, open, again };
+    return { measure, draw, open, again, mono };
 }
 
 // The name of a key as the program knows it, such as "Control+Shift+z" or "Shift+ArrowLeft".
@@ -417,7 +434,7 @@ function mirror(canvas, tell) {
 
 // Starts a program. The canvas keeps the size that the page gives it.
 export async function show(canvas, source) {
-    const letters = writer(canvas);
+    const letters = writer(canvas, () => otherFonts());
     const { instance } = await WebAssembly.instantiateStreaming(fetch(source), { page: letters });
     const page = instance.exports, paint = painter(canvas);
     await letters.open(page);
@@ -559,9 +576,11 @@ export async function show(canvas, source) {
     };
     new ResizeObserver(changed).observe(canvas);
     // A font that comes later gives other widths.
-    document.fonts.addEventListener('loadingdone', () => {
+    const otherFonts = () => {
         letters.again();
         page.forget();
         changed();
-    });
+    };
+    document.fonts.addEventListener('loadingdone', otherFonts);
+    await letters.mono();
 }

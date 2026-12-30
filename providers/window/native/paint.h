@@ -106,8 +106,11 @@ bool paint_words(paint* out, const paint_text* style, const char* text, size_t l
                  uint32_t color);
 float paint_measure(const char* text, size_t length, float size, int32_t weight, bool mono,
                     float spacing);
-/* The file of one of the fonts of the package: normal, heavy and with letters of one width. */
+/* The file of one of the fonts of the package: normal, heavy and, in a window, with letters of one
+   width. */
 const uint8_t* paint_font_file(int font, size_t* size);
+/* Takes the file of the font with letters of one width of a page, which has to stay in memory. */
+bool paint_font_mono(const uint8_t* file);
 int paint_font_for(int32_t weight, bool mono);
 /* Reads one letter of UTF-8. A wrong byte counts as one unknown letter. */
 uint32_t paint_letter(const char* text, size_t length, size_t* at);

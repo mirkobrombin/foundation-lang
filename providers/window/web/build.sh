@@ -20,5 +20,5 @@ rm -f "$work/project/foundation.lock"
 mkdir -p "$folder"
 "${WASM_LD:-wasm-ld}" --no-entry --gc-sections --strip-all -z stack-size=1048576 --whole-archive \
     "$work"/library/lib/*.a -o "$folder/program.wasm"
-cp "$here/window.mjs" "$here/shaders.mjs" "$folder"
+cp "$here/window.mjs" "$here/shaders.mjs" "$here/mono.ttf" "$here/DEJAVU-LICENSE.txt" "$folder"
 [ -e "$folder/index.html" ] || cp "$here/index.html" "$folder"

@@ -199,6 +199,19 @@ EXPORT("fontSize") size_t page_font_size(int32_t font) {
     return paint_font_file(font, &size) == NULL ? 0 : size;
 }
 
+/* The page writes the file of the font with letters of one width here, and says when it is there. */
+static uint8_t* mono_file;
+
+EXPORT("monoRoom") uint8_t* page_mono_room(size_t size) {
+    if (mono_file == NULL)
+        mono_file = malloc(size);
+    return mono_file;
+}
+
+EXPORT("mono") bool page_mono(void) {
+    return paint_font_mono(mono_file);
+}
+
 static paint_piece* pieces;
 static size_t piece_count, piece_room;
 
