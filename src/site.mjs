@@ -17,6 +17,12 @@ export const windowsPost = {
   date: '2026-12-30',
   description: 'The backend that builds programs quickly now works on Windows, JSON and SHA-256 are faster on ARM64, and large lists grow faster on Linux.',
 };
+export const sciencePost = {
+  path: '/strata-science/',
+  title: 'Strata for scientific calculations',
+  date: '2026-12-31',
+  description: 'Units, exact sums, charts and records for calculations in Foundation, with a tsunami, an asteroid and a solar eclipse to run in the browser.',
+};
 export const debuggerPost = {
   path: '/foundation-1-7-7/',
   title: 'Foundation 1.7.7 shows your values in gdb and lldb',
@@ -89,12 +95,13 @@ export const pages = {
   '/snowfight/': { description: 'Happy holidays from Foundation. Play Snowfight, a first-person snowball game written in Foundation, then flip it over and read the code.' },
   '/strata/': { description: 'Strata is a toolkit for making 3D games by writing code in Foundation. The games run on Linux, Windows and in the browser. You can play one here.' },
   '/strata/start/': { description: 'Make your first 3D game with Strata: put it together in an editor in your browser, or write it in code for a web page or for Linux.', kind: 'TechArticle' },
-  '/strata/made/': { description: 'Games to play and films to watch in your browser, most of them made with Strata, a toolkit for making 3D games by writing code.', kind: 'CollectionPage' },
+  '/strata/made/': { description: 'Games, films and simulations that run in your browser, most of them made with Strata, a toolkit for making 3D programs by writing code.', kind: 'CollectionPage' },
   '/strata/one/': { description: 'One is an adventure in a world made of cubes. Cross eight lands, turn into a golem, a falcon, a serpent and a wolf. Play it free in your browser.' },
   '/strata/nightmare/': { description: 'Nightmare is a horror game in five chapters that you play in first person as Santa. Play it free in your browser, on a computer or a phone.' },
   '/strata/hold-on/': { description: 'Hold On is an animated series without words. Every picture, movement and sound in it comes from code. Watch the first four episodes.' },
   '/science/': { description: 'Sine, exponential, logarithm and other functions for simulations that give the same digits on Linux, Windows and macOS and in the browser. Try it on this page.' },
   '/news/': { description: 'Foundation language and SDK releases, release notes, and project announcements.', kind: 'CollectionPage' },
+  [sciencePost.path]: { description: sciencePost.description, kind: 'BlogPosting', date: sciencePost.date },
   [runtimePost.path]: { description: runtimePost.description, kind: 'BlogPosting', date: runtimePost.date },
   [windowsPost.path]: { description: windowsPost.description, kind: 'BlogPosting', date: windowsPost.date },
   [debuggerPost.path]: { description: debuggerPost.description, kind: 'BlogPosting', date: debuggerPost.date },
@@ -139,7 +146,7 @@ export function bookAlternates(path) {
 
 export function coverFor(path) {
   if (path === javascriptLaunchPost.path) return absolute('/covers/javascript.png');
-  if (path === verificationPost.path || path === forgePost.path || path === speedPost.path || path === syntaxPost.path || path === debuggerPost.path || path === windowsPost.path || path === runtimePost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
+  if (path === verificationPost.path || path === forgePost.path || path === speedPost.path || path === syntaxPost.path || path === debuggerPost.path || path === windowsPost.path || path === runtimePost.path || path === sciencePost.path || path === '/404.html' || path === '/tour/' || path === '/dev/repl/' || path === sintyBuildPost.path || path === sintyTimingPost.path || path.startsWith('/docs/') || path.startsWith('/events/')) return absolute('/covers/foundation.png');
   const name = path.slice(1).replace(/\/$/, '').replaceAll('/', '-') || 'foundation';
   return absolute('/covers/' + name + '.png');
 }

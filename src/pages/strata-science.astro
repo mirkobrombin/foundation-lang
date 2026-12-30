@@ -1,0 +1,97 @@
+---
+import { readFileSync } from 'node:fs';
+import CodeFrame from '../components/CodeFrame.astro';
+import Document from '../layouts/Document.astro';
+import { sciencePost, strata } from '../site.mjs';
+
+const read = (name: string) => readFileSync('src/news/strata-science/' + name, 'utf8').trimEnd();
+const units = read('units.fn');
+const record = read('record.txt');
+const tree = strata.source + '/tree/main/';
+const day = new Date(sciencePost.date).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' });
+---
+<Document title={`${sciencePost.title} | Foundation Lang`} path={sciencePost.path} bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
+            <div class="news-meta"><time datetime={sciencePost.date}>{day}</time><span>Mirko Brombin</span></div>
+            <h1>{sciencePost.title}</h1>
+            <p class="news-deck">Strata is my toolkit for 3D programs in Foundation, a programming language I made. Version {strata.version} adds packages for scientific calculations, with units, exact sums, charts, CSV and NetCDF files. I used them for three simulations that run in your browser: the tsunami of 2011, the asteroid Apophis and the solar eclipse of 2027.</p>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#tsunami">Tsunami of 2011</a></li>
+                    <li><a href="#apophis">Apophis in 2029</a></li>
+                    <li><a href="#eclipse">Eclipse of 2027</a></li>
+                    <li><a href="#packages">Packages</a></li>
+                    <li><a href="#limits">Limits</a></li>
+                    <li><a href="#start">Installation</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <h2 id="tsunami">Tsunami of 2011</h2>
+                <p>TSUNAMI-TEXT</p>
+
+                <h2 id="apophis">Apophis in 2029</h2>
+                <figure><a href="/play/apophis/"><img src="/strata/made/apophis.jpg" width="960" height="540" loading="lazy" alt="The path of Apophis beside the Earth on 13 April 2029"></a></figure>
+                <p>On 13 April 2029 the asteroid Apophis passes 38,011 km from the centre of the Earth, closer than the satellites that broadcast TV. NASA excludes an impact for at least 100 years.</p>
+                <p><a href="/play/apophis/">The simulation</a> takes the positions that NASA's Jet Propulsion Laboratory (JPL) publishes for 1 January 2021. From there it calculates more than eight years of flight, with the gravity of 27 bodies, general relativity and the push of sunlight. Its closest distance is 12 m from the JPL value. With other starting dates the difference goes from 1 to 153 m. For two asteroids that passed in 2017, 2012 TC4 and Florence, I read the JPL values only after the calculation: the differences are 41 and 30 m.</p>
+                <p>The position of Apophis is known with a small uncertainty. I calculated 10,000 orbits inside it, until 2089. In the 23 passes that JPL lists from 2028 to 2088, their spread is within 2.5% of the published one. The closest pass after 2029 among all of them is 5.94 million km, in 2051.</p>
+
+                <h2 id="eclipse">Eclipse of 2027</h2>
+                <figure><a href="/play/eclipse/"><img src="/strata/made/eclipse.jpg" width="960" height="540" loading="lazy" alt="The shadow of the Moon over North Africa on 2 August 2027"></a></figure>
+                <p>On 2 August 2027 the shadow of the Moon crosses southern Spain, North Africa and Arabia. In <a href="/play/eclipse/">the simulation</a> you choose a place and read when the eclipse starts there, how long totality lasts and how high the Sun is. In Luxor totality lasts 380.5 seconds, in Cadiz 174.5.</p>
+                <p>For the test I used the eclipse of 8 April 2024. I fixed the program and saved its result, and only then downloaded the values of NASA:</p>
+                <div class="wide"><table>
+                    <thead><tr><th scope="col">Greatest eclipse</th><th scope="col">Calculated</th><th scope="col">NASA</th></tr></thead>
+                    <tbody>
+                        <tr><th scope="row">8 April 2024, terrestrial time</th><td>18:18:29.3</td><td>18:18:29.0</td></tr>
+                        <tr><th scope="row">8 April 2024, totality</th><td>268.0 s</td><td>268.1 s</td></tr>
+                        <tr><th scope="row">2 August 2027, terrestrial time</th><td>10:07:50.0</td><td>10:07:49.4</td></tr>
+                        <tr><th scope="row">2 August 2027, totality</th><td>382.5 s</td><td>382.6 s</td></tr>
+                    </tbody>
+                </table></div>
+
+                <h2 id="packages">Packages</h2>
+                <p><code>strata.science</code> gives each number its unit. Metres divided by seconds are a speed, and adding metres to seconds is an error before the program runs:</p>
+                <CodeFrame><pre><code data-foundation>{units}</code></pre></CodeFrame>
+                <p>Adding a list in several threads usually changes the last digits, because each addition rounds. <code>ExactSum</code> rounds once at the end, and the result is the same with one thread or eight.</p>
+                <p>At the end the program can write a record with its inputs, its parameters and a fingerprint of the results:</p>
+                <figure class="snippet"><pre><code>{record}</code></pre></figure>
+                <p>Another person runs the calculation and compares the two records line by line. The functions come from <a href="/science/">science.math</a>, which returns the same digits on Linux, Windows, macOS and in the browser.</p>
+                <p>The package also draws charts as SVG files, and SciPy reads its NetCDF files. A calculation can become a library that you call from Python or C.</p>
+                <p><code>strata.orbit</code> has the model of the Solar System used for Apophis and the eclipse.</p>
+
+                <h2 id="limits">Limits</h2>
+                <ul>
+                    <li>Calculations run on the processor. Graphics cards and MPI are not supported.</li>
+                    <li>HDF5 and NetCDF-4 are missing. NetCDF files can be written and not read.</li>
+                    <li>In the eclipse the edge of the Moon is a circle. Its mountains and valleys shift the real times by 1 to 3 seconds.</li>
+                </ul>
+
+                <h2 id="start">Installation</h2>
+                <p>Install the <a href="/getting-started/">Foundation SDK</a>, then add these lines to the <code>foundation.package</code> of your project:</p>
+                <figure class="snippet"><pre><code>dependency strata.science ^{strata.version} registry foundation{'\n'}dependency strata.science.files ^{strata.version} registry foundation</code></pre></figure>
+                <p><a href={tree + 'science/guide'}>The guide</a> starts from a first calculation with a table, a chart and a record. The simulations are on GitHub with their data and their method: <a href={tree + 'demos/tsunami'}>tsunami</a>, <a href={tree + 'demos/apophis'}>Apophis</a> and <a href={tree + 'demos/eclipse'}>eclipse</a>.</p>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+</Document>
+<style>
+.article-copy { min-width:0; }
+.article-copy p > code, .article-copy li > code { overflow-wrap:anywhere; }
+.article-copy figure img { display:block; width:100%; height:auto; }
+.article-copy figure { margin-inline:0; }
+.wide { overflow-x:auto; }
+.wide table { border-collapse:collapse; font-variant-numeric:tabular-nums; }
+.wide :is(th, td) { padding:.55rem 1.5rem .55rem 0; border-bottom:1px solid color-mix(in srgb, currentColor 18%, transparent); text-align:left; font-weight:400; white-space:nowrap; }
+.wide thead th { font-weight:600; }
+</style>

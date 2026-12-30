@@ -1,5 +1,6 @@
 ---
 import Document from '../../layouts/Document.astro';
+import { strata } from '../../site.mjs';
 
 const games = [
     { name: 'One', link: '/strata/one/', play: '/play/one/', picture: '/play/one/card.jpg',
@@ -15,9 +16,20 @@ const films = [
     { name: 'The Chase', link: '/strata/#film', picture: '/strata/made/chase.jpg', act: 'Film the chase', edit: '/play/the-chase/editor/',
         about: 'A car chase where you hold the camera. Your browser draws it while you watch, so you can stop it, zoom in and look around.' },
 ];
+const code = strata.source + '/tree/main/demos/';
+const science = [
+    { name: 'Tsunami of 11 March 2011', link: '/play/tsunami/', picture: '/strata/made/tsunami.jpg', act: 'Open the map', code: code + 'tsunami',
+        about: 'The wave crosses the Pacific on a globe. Choose a buoy of NOAA to compare the calculated level of the sea with the measured one. You can move the earthquake or change its strength and calculate the wave again.' },
+    { name: 'Apophis, 13 April 2029', link: '/play/apophis/', picture: '/strata/made/apophis.jpg', act: 'Follow the asteroid', code: code + 'apophis',
+        about: 'An asteroid passes 38,011 km from the centre of the Earth. NASA excludes an impact for at least 100 years. The flight is calculated from the positions of 1 January 2021, with the gravity of 27 bodies.' },
+    { name: 'Solar eclipse of 2 August 2027', link: '/play/eclipse/', picture: '/strata/made/eclipse.jpg', act: 'Choose a place', code: code + 'eclipse',
+        about: 'The shadow of the Moon crosses Spain, North Africa and Arabia. Click the globe or choose a town to read when the eclipse starts, how long totality lasts and how high the Sun is.' },
+    { name: 'Two pendulums', link: '/science/', picture: '/strata/made/science.jpg', act: 'Start the pendulums',
+        about: 'A simulation of two pendulums that start at almost the same angle. It gives the same digits on Linux, Windows, macOS and in the browser.' },
+];
 const shelves = [['games', 'Games', games, 0.42], ['cinema', 'Cinema', films, -0.42]];
 ---
-<Document title="Games and films made with Strata | Foundation Lang" path="/strata/made/" bodyClass="strata-body">
+<Document title="Games, films and simulations made with Strata | Foundation Lang" path="/strata/made/" bodyClass="strata-body">
 <Fragment slot="head">
 <link rel="icon" href="/strata/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/site.css">
@@ -27,8 +39,8 @@ const shelves = [['games', 'Games', games, 0.42], ['cinema', 'Cinema', films, -0
     <div class="stage"><img src="/strata/icon.svg" width="512" height="512" alt=""></div>
     <section class="opening" data-aside="0.42">
         <div class="words">
-            <h1>Play it, watch it</h1>
-            <p>Here are games to play and films to watch, all in your browser. I made them with <a href="/strata/">Strata</a>, my toolkit for making 3D games in Foundation, a programming language I made.</p>
+            <h1>Made with Strata</h1>
+            <p>Games, films and simulations that run in your browser. I made them with <a href="/strata/">Strata</a>, my toolkit for 3D programs in Foundation, a programming language I made.</p>
             <nav class="actions" aria-label="On this page">
                 <a class="block button bright" href="#games">Games</a>
                 <a class="block button" href="#cinema">Cinema</a>
@@ -59,12 +71,17 @@ const shelves = [['games', 'Games', games, 0.42], ['cinema', 'Cinema', films, -0
     <section class="shelf" id="science" data-aside="0.42" data-long>
         <div class="column">
             <h2>Science</h2>
+            {science.map((thing) => (
             <article class="block card">
-                <a class="poster" href="/science/" tabindex="-1" aria-hidden="true"><img src="/strata/made/science.jpg" width="960" height="540" loading="lazy" alt=""></a>
-                <h3>Two pendulums</h3>
-                <p>A simulation of two pendulums that start at almost the same angle. It gives the same digits on Linux, Windows, macOS and in the browser.</p>
-                <div class="actions"><a class="block button bright" href="/science/">Start the pendulums</a></div>
+                <a class="poster" href={thing.link} tabindex="-1" aria-hidden="true"><img src={thing.picture} width="960" height="540" loading="lazy" alt=""></a>
+                <h3>{thing.name}</h3>
+                <p>{thing.about}</p>
+                <div class="actions">
+                    <a class="block button bright" href={thing.link}>{thing.act}</a>
+                    {thing.code && <a class="block button" href={thing.code} aria-label={'Code of ' + thing.name}>Code and method</a>}
+                </div>
             </article>
+            ))}
         </div>
     </section>
     <section class="shelf" id="editor" data-aside="-0.42" data-long>
