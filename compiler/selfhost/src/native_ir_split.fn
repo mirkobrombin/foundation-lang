@@ -547,8 +547,9 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         if irPairSides(&unit) { irClean(&unit) }
         irPairFloats(&unit)
     }
-    if !unit.arm && irFoldSteps(&unit) { irClean(&unit) }
-    if irSlideSteps(&unit) { irClean(&unit) }
+    // A step that moved leaves the one behind that every round still writes.
+    if !unit.arm && irFoldSteps(&unit) { irCleanWays(&unit) }
+    if irSlideSteps(&unit) { irCleanWays(&unit) }
     if !unit.arm { irFoldFloats(&unit) }
     if irFoldReturns(&unit) { irClean(&unit) }
     irDelayFrame(&unit)
