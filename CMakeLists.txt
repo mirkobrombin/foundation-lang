@@ -3570,6 +3570,23 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-forge-library.cmake
         )
     endif()
+    if(TARGET foundation_native_runtime AND NOT CMAKE_CROSSCOMPILING)
+        set(shipped_backends c llvm)
+        if(forge_programs)
+            list(APPEND shipped_backends forge)
+        endif()
+        add_test(
+            NAME compiler.build.shipped-runtime
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+                -DARCHIVES=${CMAKE_CURRENT_BINARY_DIR}/runtime/native
+                "-DBACKENDS=${shipped_backends}"
+                -DOTHER_CLANG=${FOUNDATION_SELFHOST_CLANG}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/shipped-runtime-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-shipped-runtime.cmake
+        )
+    endif()
     if(forge_programs AND NOT CMAKE_CROSSCOMPILING)
         foreach(temporary_case loop-return-temporaries loop-temporary-order
             expression-temporary-order task-temporary-order)

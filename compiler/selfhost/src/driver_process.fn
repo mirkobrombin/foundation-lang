@@ -442,13 +442,19 @@ fn compilerAddTargetPlatformLinks(
 
 // Compiles the generated C source or links the LLVM object with the runtime, the native inputs,
 // and the libraries into one executable for the target.
-/// Whether this name is a plain C compiler for the C library of the system.
-fn systemCompiler(compiler String) bool {
-    const name = path.FileName(compiler)
-    for known in ["cc", "gcc", "clang", "x86_64-linux-gnu-gcc", "aarch64-linux-gnu-gcc"] {
-        if name == known || text.StartsWith(name, known + "-") && linkerVersion(name, text.ByteLen(known) + 1) {
-            return true
-        }
+/// Whether this name is a plain C compiler of the system. On Windows that is Clang.
+fn systemCompiler(compiler String, platform targetPlatform) bool {
+    const windows = sameTarget(platform, .Windows)
+    var name = path.FileName(compiler)
+    if windows {
+        name = text.Lower(name)
+        if text.EndsWith(name, ".exe") { name = packageSlice(name, 0, text.ByteLen(name) - 4) }
+    }
+    for known in ["clang", "cc", "gcc", "x86_64-linux-gnu-gcc", "aarch64-linux-gnu-gcc"] {
+        if name == known return true
+        if text.StartsWith(name, known + "-") &&
+            linkerVersion(name, text.ByteLen(known) + 1) return true
+        if windows return false
     }
     false
 }
@@ -460,7 +466,36 @@ fn compilerRuntimeArchive(compiler String, sdkRoot String, &target compilerBuild
     if !text.IsEmpty(compilerSanitizer()) return compilerSanitizedRuntimeArchive()
     const named = compilerConfiguredProgram("FOUNDATION_C_RUNTIME_ARCHIVE", "")
     if !text.IsEmpty(named) return named
-    compilerShippedRuntime(compiler, sdkRoot, &target, "libfoundation_runtime.a")
+    compilerShippedRuntime(compiler, sdkRoot, &target, .Program)
+}
+
+/// What a runtime archive goes into.
+enum runtimePurpose {
+    Program
+    Library
+    // A library of a Foundation package, which loads the runtime that all of them share.
+    Shared
+}
+
+/// The archive for the processor of this machine, below the root of the SDK.
+fn compilerRuntimeArchiveName(platform targetPlatform, purpose runtimePurpose) Option<String> {
+    const processor = nativeProcessor(hostTargetArchitecture()) else { return .None }
+    const linux = sameTarget(platform, .Linux)
+    const suffix = match purpose {
+        Program: ""
+        Library: "_pic" if linux else ""
+        Shared: {
+            if !linux return .None
+            "_shared"
+        }
+    }
+    const location = match platform {
+        Linux: "-linux-gnu/libfoundation_runtime" + suffix + ".a"
+        MacOS: "-macos/libfoundation_runtime.a"
+        Windows: "-windows-msvc/foundation_runtime.lib"
+        _: { return .None }
+    }
+    .Some(path.Join("runtime/native", processor + location))
 }
 
 /// A runtime archive that the SDK ships for this system, or nothing.
@@ -468,18 +503,20 @@ fn compilerShippedRuntime(
     compiler String,
     sdkRoot String,
     &target compilerBuildTarget,
-    name String
+    purpose runtimePurpose
 ) String {
-    if !sameTarget(target.platform, .Linux) return ""
-    const processor = nativeBuildArchitecture(&target) else { return "" }
-    if !systemCompiler(compiler) return ""
-    const relative = path.Join(path.Join("runtime/native", processor + "-linux-gnu"), name)
+    if !systemCompiler(compiler, target.platform) return ""
+    const relative = compilerRuntimeArchiveName(target.platform, purpose) else { return "" }
     const shipped = path.Normalize(path.Join(sdkRoot, relative))
-    if path.IsAbsolute(shipped) && isRegularFile(shipped) return shipped
-    match compilerExecutableRuntime(relative) {
-        Some(found): found
-        None: ""
+    const beside = path.IsAbsolute(shipped) && isRegularFile(shipped)
+    const archive = if beside { shipped } else {
+        match compilerExecutableRuntime(relative) { Some(found): found None: "" }
     }
+    if text.IsEmpty(archive) return ""
+    if !sameTarget(target.platform, .Windows) return archive
+    // Clang may also come with another C library there, whose programs cannot take these objects.
+    const msvc = compilerLibraryUsesMsvc() else { return "" }
+    if msvc { archive } else { "" }
 }
 
 /// Whether this compiler may link by itself: the build adds no library, and
@@ -508,7 +545,7 @@ fn linkerDirect(
         if extension != ".c" && extension != ".o" return false
         index += 1
     }
-    systemCompiler(compiler)
+    systemCompiler(compiler, target.platform)
 }
 
 /// Whether the rest of a program name is only a version number.
