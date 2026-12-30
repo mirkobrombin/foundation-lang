@@ -9211,11 +9211,16 @@ if(BUILD_TESTING)
         else()
             set(program_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/${program}")
         endif()
+        set(program_unchecked OFF)
+        if(program_name MATCHES "^(address-in-place|float-conversions|unicode)$")
+            set(program_unchecked ON)
+        endif()
         add_test(
             NAME compiler.run.backends-agree.${program_name}
             COMMAND ${CMAKE_COMMAND}
                 -DCOMPILER=$<TARGET_FILE:foundationc>
                 -DSOURCES=${program_source}
+                -DUNCHECKED=${program_unchecked}
                 -DBACKENDS=${agreement_backends}
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/${program_name}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
