@@ -511,6 +511,13 @@ fn llvmReleaseConstruction(
     while cursor != 0 {
         const field = state.construction.previous(&cursor, jump) else { break }
         var type = cExpressionTypeAt(&function, field.expression)
+        if field.block {
+            const size = llvmSizeOf(&program, &builder, &state, &type)
+            const alignment = firBlockAlignment(&program, &type)
+            llvmEmitDeallocate(
+                &builder, &module, &program, &state, field.address, size, alignment)
+            continue
+        }
         llvmEndTemporary(&builder, &module, &program, &state, &type, field.address, field.active)
     }
 }

@@ -1,0 +1,108 @@
+import std.format
+
+// Owned arrays and structs that are far larger than a stack: every backend has to build them where
+// they stay. The parts are evaluated in order, and an exit in the middle releases the earlier ones.
+struct Item {
+    name String
+    marks [4]i32
+}
+
+@layout(c)
+struct Tile {
+    @bits(3)
+    kind u32
+    @bits(20)
+    count u32
+}
+
+struct Grid {
+    before String
+    cells [3000000]f64
+    rows [2000] [500]u8
+    tile Tile
+    items [2]Item
+    next own Item
+}
+
+struct Loud {
+    text String
+    room [2000000]i64
+
+    fn drop(&self) void {
+        print("drop " + self.text + " " + format.I64(self.room[1999999]))
+    }
+}
+
+fn step(&calls i32) i32 {
+    calls += 1
+    const now = calls + 0
+    now
+}
+
+fn item(name String, first i32) Item {
+    Item { name = name + "!" marks = [first; 4] }
+}
+
+fn grid(&calls i32) own Grid {
+    own Grid {
+        before = "call " + format.I32(step(&calls))
+        cells = [0.25 * 3.0; 3000000]
+        rows = [[7; 500]; 2000]
+        tile = Tile { kind = 5 count = 1000 }
+        items = [item("a", step(&calls)), item("b", step(&calls))]
+        next = own item("c", step(&calls))
+    }
+}
+
+fn number(text String) Result<i32, String> {
+    if text == "" return .Err("no number")
+    .Ok(4)
+}
+
+fn parts(text String) Result<own Grid, String> {
+    var calls i32 = 10
+    const built = own Grid {
+        before = "part " + text
+        cells = [1.5; 3000000]
+        rows = [[1; 500]; 2000]
+        tile = Tile { kind = 1 count = 2 }
+        items = [item("d", step(&calls)), item("e", number(text)?)]
+        next = own item("f", step(&calls))
+    }
+    .Ok($built)
+}
+
+fn show(grid Grid) void {
+    print(grid.before + " " + format.F64(grid.cells[0] + grid.cells[2999999]))
+    print(format.U8(grid.rows[0][0] + grid.rows[1999][499]) + " " + format.U32(grid.tile.kind) +
+        " " + format.U32(grid.tile.count))
+    for value in grid.items {
+        print(value.name + " " + format.I32(value.marks[0] + value.marks[3]))
+    }
+    print(grid.next.name + " " + format.I32(grid.next.marks[2]))
+}
+
+fn speak() void {
+    const loud = own Loud { text = "loud" room = [9; 2000000] }
+    print(loud.text)
+}
+
+fn main() i32 {
+    var calls i32 = 0
+    const first = grid(&calls)
+    show(first)
+    var held = own [step(&calls); 3000000]
+    print(format.I32(held[0] + held[2999999]))
+    held = own [held[5] + 1; 3000000]
+    print(format.I32(held[2999999]) + " " + format.I32(calls))
+    speak()
+    match parts("") {
+        Ok(value): show(value)
+        Err(reason): print(reason)
+    }
+    match parts("x") {
+        Ok(value): show(value)
+        Err(reason): print(reason)
+    }
+    0
+}

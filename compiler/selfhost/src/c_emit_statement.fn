@@ -438,6 +438,11 @@ fn cReleaseConstruction(
     while cursor != 0 {
         const field = state.construction.previous(&cursor, jump) else { break }
         var type = cExpressionTypeAt(&function, field.expression)
+        if field.block {
+            cWrite(&builder, cIndent(depth) +
+                cDeallocate(field.address, firBlockAlignment(&program, &type)) + ";\n")
+            continue
+        }
         cEndTemporary(&builder, &program, &state, &type, field.address, field.active, depth)
     }
 }
