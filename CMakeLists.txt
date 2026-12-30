@@ -9177,12 +9177,17 @@ if(BUILD_TESTING)
             selfhost/transferable-once-closure
             selfhost/thread-local-variable selfhost/task-local-variable
             selfhost/vector-types selfhost/vector-declared selfhost/vector-function
-            projects/vectors)
-        get_filename_component(program_name "${program}" NAME)
+            projects/vectors native/composedmask.fn)
+        get_filename_component(program_name "${program}" NAME_WE)
         if(program MATCHES "^(accept|selfhost)/")
             set(program_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/${program}.fn")
         else()
             set(program_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/${program}")
+        endif()
+        # C and LLVM build an owned array on the stack before they move it to its place.
+        set(program_stack "")
+        if(program STREQUAL "accept/array-repeat")
+            set(program_stack 16384)
         endif()
         add_test(
             NAME compiler.run.backends-agree.${program_name}
@@ -9191,6 +9196,7 @@ if(BUILD_TESTING)
                 -DSOURCES=${program_source}
                 -DBACKENDS=${agreement_backends}
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/backends-agree-test/${program_name}
+                -DSTACK=${program_stack}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
         )
     endforeach()
