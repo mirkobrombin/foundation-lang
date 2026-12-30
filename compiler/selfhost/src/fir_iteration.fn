@@ -110,3 +110,59 @@ fn firIteration(&function firFunction, loop firForStatement) firIterationTest {
 fn firCheckedLatch(test firIterationTest) bool {
     match test { Next(id): { discard id true } Indexed(address): { discard address false } }
 }
+
+/// A number of bytes that a value of a type has at least. Zero says nothing about it.
+fn firLeastBytes(&program firProgram, &type semanticType) u64 {
+    const kind = type.kind
+    if kind == .Bool || kind == .I8 || kind == .U8 return 1
+    if kind == .I16 || kind == .U16 return 2
+    if kind == .I32 || kind == .U32 || kind == .F32 return 4
+    if kind == .I64 || kind == .U64 || kind == .F64 return 8
+    if kind == .Isize || kind == .Usize || kind == .Own ||
+        kind == .Raw || kind == .RawConst {
+        return program.pointerBits / 8
+    }
+    if kind == .StringValue return 3 * program.pointerBits / 8
+    if kind == .Array {
+        if type.arguments.len() != 1 return 0
+        var element = semanticTypeArgument(&type, 0)
+        return type.declaration * firLeastBytes(&program, &element)
+    }
+    if kind != .StructValue || type.declaration >= program.structs.len() {
+        return 0
+    }
+    var declaration = cStructAt(&program, type.declaration)
+    var total u64 = 0
+    var index u64 = 0
+    while index < declaration.fields.len() {
+        var field = match declaration.fields.take(index) {
+            None: panic("FIR struct field slot is empty")
+            Some(found): found
+        }
+        total += firLeastBytes(&program, &field.type)
+        declaration.fields.restore(index, $field)
+        index += 1
+    }
+    total
+}
+
+/// One more than the most elements that a value of a type has as a sequence, or zero if nothing is
+/// known. No system gives a program more than 2^56 bytes of addresses. Elements without a size can
+/// be any number.
+fn firLongestSequence(&program firProgram, &type semanticType) u64 {
+    const loan = type.kind == .View || type.kind == .Edit
+    if loan && type.arguments.len() != 1 return 0
+    var held = if loan { semanticTypeArgument(&type, 0) } else { copySemanticType(&type) }
+    const room = (irBit() << if program.pointerBits == 64 { 56 } else { 32 }) - 1
+    match held.kind {
+        Array: held.declaration + 1
+        StringValue: room + 1
+        Slice: {
+            if held.arguments.len() != 1 return 0
+            var element = semanticTypeArgument(&held, 0)
+            const size = firLeastBytes(&program, &element)
+            if size == 0 { 0 } else { room / size + 1 }
+        }
+        _: 0
+    }
+}

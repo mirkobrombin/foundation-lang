@@ -14,6 +14,8 @@ enum firRangeStep {
     Convert(u64)
     Call(firRangeCall)
     Group(firRangeSpan)
+    // How many elements the sequence of an expression has.
+    Length(u64)
     // A sequence and the place of the element.
     Element(firRangeElement)
     Conditional(firConditionalExpression)
@@ -86,6 +88,8 @@ struct firRangeCode {
     // The slot of a local that nothing but plain assignments can change, plus one.
     slots wordTable = newWordTable()
     slotTypes wordTable = newWordTable()
+    // The most elements that the sequence of an expression can have, plus one, or zero.
+    lengths wordTable = newWordTable()
     // Whether a slot changes after its definition.
     changes flagTable = newFlagTable()
     // The places that something can change or keep the address of.
@@ -168,6 +172,7 @@ fn firRangeReadCall(&code firRangeCode, &item firCallExpression) firRangeStep {
         NumericConversion: {
             if span.count == 1 { .Convert(code.parts.at(span.first)) } else { .Group(span) }
         }
+        Len: if span.count == 1 { .Length(code.parts.at(span.first)) } else { .Group(span) }
         AddressOf: {
             if span.count != 0 { discard code.lent.add(item.arguments.at(0)) }
             .Group(span)
@@ -413,7 +418,8 @@ fn firRangeNamed(&code firRangeCode, id u64) u64 {
     }
 }
 
-fn firRangeCodeOf(&function firFunction, pointerBits u64) firRangeCode {
+fn firRangeCodeOf(&program firProgram, &function firFunction) firRangeCode {
+    const pointerBits = program.pointerBits
     var code = firRangeCode {}
     code.slots = zeroWords(function.locals.len())
     var i u64 = 0
@@ -422,6 +428,7 @@ fn firRangeCodeOf(&function firFunction, pointerBits u64) firRangeCode {
         var item = taken
         const type = firRangeType(&item.type, pointerBits)
         discard code.stops.add(item.type.kind == .Never)
+        discard code.lengths.add(firLongestSequence(&program, &item.type))
         const placeholder firExpressionValue = .Boolean(firBooleanExpression { value = false })
         const value = replace item.value with placeholder
         item.value = firRangeRead(&code, type, $value)

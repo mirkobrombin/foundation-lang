@@ -289,6 +289,11 @@ fn firRangeStepValue(&ranges firRanges, id u64) firInterval {
                 firReadInterval(&ranges.code.results, call.result + 1), any)
             if firIntervalEmpty(met) { any } else { met }
         }
+        Length(sequence): {
+            discard firRangeValue(&ranges, sequence)
+            const most = ranges.code.lengths.at(sequence)
+            if most == 0 { any } else { firIntervalUpTo(firBoundOf(most - 1)) }
+        }
         Element(item): {
             discard firRangeValue(&ranges, item.sequence)
             const index = firRangeValue(&ranges, item.index)
@@ -408,6 +413,21 @@ fn firRangePlain(&ranges firRanges, id u64, depth u64) bool {
         Local(local): { discard local true }
         Arithmetic(pair): firRangePlain(&ranges, pair.left, depth - 1) &&
             firRangePlain(&ranges, pair.right, depth - 1)
+        Length(sequence): firRangePlace(&ranges, sequence, depth - 1)
+        _: false
+    }
+}
+
+/// Whether an expression only names a local or a part of one.
+fn firRangePlace(&ranges firRanges, id u64, depth u64) bool {
+    if depth == 0 return false
+    match firRangeStepAt(&ranges.code, id) {
+        Local(local): { discard local true }
+        Group(span): {
+            if span.count != 1 return false
+            const part = ranges.code.parts.at(span.first)
+            firRangePlace(&ranges, part, depth - 1)
+        }
         _: false
     }
 }
@@ -628,13 +648,18 @@ fn firRangeAct(&ranges firRanges, id u64) void {
         }
         Loop(item): {
             var entry = ranges.state.copy()
-            var head = firRangeLoop(&ranges, .Some(item.condition), .None, item.body)
+            var head = firRangeLoop(&ranges, .Some(item.condition), .None, item.body,
+                firPastEnd(false))
             firRangeKeepHead(&ranges, id, item.body, &head)
             firRangeKeepEntry(&ranges, id, item.body, &entry, &head)
         }
         Iterate(item): {
             discard firRangeValue(&ranges, item.sequence)
-            discard firRangeLoop(&ranges, .None, item.next, item.body)
+            // A round for each element at most. An iterator can go on for ever.
+            const most = ranges.code.lengths.at(item.sequence)
+            const endless = most == 0 || monomorphU64Present(item.next)
+            const rounds = if endless { firPastEnd(false) } else { firBoundOf(most - 1) }
+            discard firRangeLoop(&ranges, .None, item.next, item.body, rounds)
         }
         Break: {
             var here = ranges.state.copy()
@@ -743,7 +768,8 @@ fn firRangeLoop(
     &ranges firRanges,
     condition Option<u64>,
     next Option<u64>,
-    body u64
+    body u64,
+    most firBound
 ) firRangeState {
     if !ranges.state.reachable return firRangeState { reachable = false }
     ranges.depth += 1
@@ -774,7 +800,7 @@ fn firRangeLoop(
         }
         rounds += 1
     }
-    if firRangeLimitSums(&ranges, condition, &entry, &head, body) {
+    if firRangeLimitSums(&ranges, condition, &entry, &head, body, most) {
         ranges.state = head.copy()
         discard firRangeRound(&ranges, condition, next, body)
     }

@@ -110,16 +110,18 @@ fn firRangeTrips(
 }
 
 /// A slot that a loop only adds to moves by one step for each round at most. That says more than
-/// the rounds of the analysis can find out. Return whether it does for some slot.
+/// the rounds of the analysis can find out. A loop over a sequence says how many rounds it has at
+/// most. Return whether that helps some slot.
 fn firRangeLimitSums(
     &ranges firRanges,
     condition Option<u64>,
     &entry firRangeState,
     &head firRangeState,
-    body u64
+    body u64,
+    most firBound
 ) bool {
-    const test = condition else { return false }
-    if ranges.continues.reachable return false
+    // A round that goes on early can leave the counter of a condition where it is.
+    if most.beyond && (ranges.continues.reachable || !monomorphU64Present(condition)) return false
     var wanted = false
     var slot u64 = 0
     while slot < ranges.code.slotTypes.len() && !wanted {
@@ -127,9 +129,15 @@ fn firRangeLimitSums(
         slot += 1
     }
     if !wanted return false
-    const behind = replace ranges.state with head.copy()
-    const trips = firRangeTrips(&ranges, test, &entry, body)
-    ranges.state = behind
+    var trips = most
+    match condition {
+        Some(test): {
+            const behind = replace ranges.state with head.copy()
+            trips = firRangeTrips(&ranges, test, &entry, body)
+            ranges.state = behind
+        }
+        None: {}
+    }
     if trips.beyond return false
     var found = false
     slot = 0
@@ -137,8 +145,8 @@ fn firRangeLimitSums(
         const place = slot
         slot += 1
         if !ranges.steps.only(place) continue
-        const most = firBoundMultiply(trips, firBoundOf(ranges.steps.count(place)))
-        const moved = firIntervalMultiply(firIntervalUpTo(most), ranges.steps.step(place))
+        const moves = firBoundMultiply(trips, firBoundOf(ranges.steps.count(place)))
+        const moved = firIntervalMultiply(firIntervalUpTo(moves), ranges.steps.step(place))
         const known = head.at(place)
         const limited = firIntervalMeet(known, firIntervalAdd(entry.at(place), moved))
         if firIntervalEmpty(limited) || firIntervalWithin(known, limited) continue

@@ -160,6 +160,7 @@ fn firNarrowRounds(
     const slots = ranges.code.slotTypes.len()
     var written = flagTable { words = zeroWords(slots) }
     var defined = flagTable { words = zeroWords(slots) }
+    var narrowed = flagTable { words = zeroWords(slots) }
     firNarrowWritten(&ranges, loop.body, &written, &defined)
     var changed = true
     while changed {
@@ -179,11 +180,14 @@ fn firNarrowRounds(
             const open = firRangeLoose(first, type)
             const next = if open { back.at(at) } else { firIntervalJoin(back.at(at), first) }
             if !firRangeLoose(held, type) {
-                if !firIntervalWithin(next, held) return false
+                // What holds without the guards, as the most that so many rounds add up to, holds in
+                // the copy too, whatever one more round would give.
+                if narrowed.at(at) && !firIntervalWithin(next, held) return false
                 continue
             }
             if firRangeLoose(next, type) || !firIntervalWithin(next, held) continue
             found.head.set(at, next)
+            narrowed.set(at, true)
             if open { discard found.guards.add(at) }
             changed = true
         }
@@ -841,6 +845,9 @@ fn firFindLimit(
     found.limit = limit + 1
 }
 
+/// No sequence that a loop reads is expected to be longer.
+fn firLongestTested() u64 { 1099511627776 }
+
 /// Find the elements that one test of the length in front of the loop makes sure of. Return how
 /// many there are.
 fn firNarrowPlaces(
@@ -859,10 +866,11 @@ fn firNarrowPlaces(
         if firExpressionProved(&function, id) continue
         const place = match firRangeStepAt(&ranges.code, id) { Element(item): item _: { continue } }
         const local = firSliceLocal(&function, place.sequence) else { continue }
-        var needed = ranges.reaches.at(id)
-        if needed == 0 {
-            if found.limit == 0 || !firNamesLocal(&function, place.index, found.counter) continue
-        }
+        // The limit of the loop says how long the sequence has to be. A number that follows from the
+        // longest sequence there can be says nothing.
+        const counts = found.limit != 0 && firNamesLocal(&function, place.index, found.counter)
+        const needed u64 = if counts { 0 } else { ranges.reaches.at(id) }
+        if !counts && (needed == 0 || needed > firLongestTested()) continue
         if !firKeepsLocal(&function, &ranges, loop.body, local) continue
         found.sure.set(id, true)
         count += 1
