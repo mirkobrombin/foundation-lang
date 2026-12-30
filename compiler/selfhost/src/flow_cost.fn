@@ -1,0 +1,78 @@
+package foundation.compiler
+
+/// Whether groups of rounds take less work than the rounds one by one. Counts instructions, which
+/// is close enough here, because a group has few dependencies.
+fn flowPays(&round flowRound, row irRow) bool {
+    var needed = flowNeeded(&round)
+    // Each round counts, and a group has a test of its own.
+    var single u64 = 1
+    var grouped u64 = 2
+    var i u64 = 1
+    while i <= round.len() {
+        const step = round.step(i)
+        i += 1
+        if needed.at(i - 1) == 0 continue
+        single += flowSingleCost(step)
+        grouped += flowGroupCost(row, step)
+    }
+    i = 0
+    while i < round.totals() {
+        const total = round.total(i)
+        i += 1
+        single += 2
+        grouped += flowTotalCost(&round, row, total)
+    }
+    single += round.stores.len() / 2
+    grouped += round.stores.len() / 2 + if round.leaves == 0 { 0 } else { 2 }
+    grouped * 5 <= single * row.lanes * 4
+}
+
+fn flowSingleCost(step flowStep) u64 {
+    match step.work {
+        Outside: 0
+        Number: 0
+        // The comparison and its jump. An excess is a jump behind a product.
+        Compare: 2
+        Excess: 1
+        _: 1
+    }
+}
+
+fn flowGroupCost(row irRow, step flowStep) u64 {
+    const large = row.size == 32
+    match step.work {
+        Outside: 0
+        Number: 0
+        Compare: if row.real { 1 } else { flowTestCost(row, step.kind) }
+        Multiply: if row.real || row.width == 2 || large && row.width == 4 { 1 } else {
+            if row.width == 4 { 5 } else { 10 }
+        }
+        Excess: if row.width == 2 { 3 } else { if row.signed { 15 } else { 8 } }
+        _: 1
+    }
+}
+
+/// The least instructions that compare two groups of integers.
+fn flowTestCost(row irRow, kind u64) u64 {
+    const turned u64 = kind / 2 % 2
+    if kind == 0 || kind == 2 return 1 + turned + if row.width == 8 && row.size == 16 { 3 } else { 0 }
+    const more u64 = if row.width == 8 && row.size == 16 { 7 } else { 1 }
+    turned + more + if row.signed { 0 } else { 2 }
+}
+
+fn flowTotalCost(&round flowRound, row irRow, total flowTotal) u64 {
+    const masked u64 = if total.mask == flowAlways() { 0 } else { 1 }
+    match total.fold {
+        Sum: {
+            if total.value == 0 return if masked == 0 { 0 } else { 4 }
+            const noted u64 = if !total.noted { 0 } else { if round.signed { 3 } else { 1 } }
+            const widens u64 = if round.width == 8 || total.noted && round.width == 4 { 0 } else {
+                if round.width == 1 && !round.signed { 1 } else { 5 }
+            }
+            1 + masked + noted + widens
+        }
+        Least: if irPickOpcode(row, false) != 0 { 1 + masked * 3 } else { flowTestCost(row, 1) + 4 }
+        Most: if irPickOpcode(row, true) != 0 { 1 + masked * 3 } else { flowTestCost(row, 1) + 4 }
+        _: 1 + masked * 3
+    }
+}

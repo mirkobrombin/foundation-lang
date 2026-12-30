@@ -1,0 +1,794 @@
+package foundation.compiler
+
+/// Reads one round of a loop. What it cannot follow ends the group of rounds, if that does not
+/// happen in every round.
+struct flowReader {
+    round flowRound = flowRound {}
+    // The locals of the round with their values, and those of outside that it changes.
+    names wordTable = newWordTable()
+    values wordTable = newWordTable()
+    // The local that holds an element of the sequence of the loop, plus one.
+    element u64 = 0
+    counted bool = false
+
+    fn named(&self, local u64) u64 {
+        var i = self.names.len()
+        while i > 0 {
+            i -= 1
+            if self.names.at(i) == local return self.values.at(i)
+        }
+        0
+    }
+
+    fn name(&self, local u64, value u64) void {
+        discard self.names.add(local)
+        discard self.values.add(value)
+    }
+
+    fn grows(&self, local u64) bool {
+        var i u64 = 0
+        while i < self.round.totals() {
+            if self.round.total(i).local == local return true
+            i += 1
+        }
+        false
+    }
+}
+
+/// The most steps that are worth a look.
+fn flowMostSteps() u64 { 48 }
+
+/// The bytes of a whole number, or zero for any other type.
+fn flowWidth(&type semanticType) u64 {
+    if type.kind == .Bool || !isSemanticInteger(&type) return 0
+    firIntegerBits(type.kind, 64) / 8
+}
+
+/// All numbers of a round have the size and the sign of the first one.
+fn flowFits(&reader flowReader, &type semanticType) bool {
+    const real = firFloatingKind(type.kind)
+    const bytes u64 = if type.kind == .F32 { 4 } else { 8 }
+    const width = if real { bytes } else { flowWidth(&type) }
+    const signed = isSignedSemanticInteger(&type)
+    if width == 0 return false
+    if reader.round.width == 0 {
+        reader.round.width = width
+        reader.round.signed = signed
+        reader.round.real = real
+    }
+    reader.round.width == width && reader.round.signed == signed && reader.round.real == real
+}
+
+/// The number that an expression is in the source.
+fn flowNumber(&function firFunction, id u64) Option<u64> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Integer(item): if item.negative && item.magnitude != 0 { .None } else { .Some(item.magnitude) }
+        _: .None
+    }
+}
+
+/// Find the sequence of an element, or add it. Nothing that the loop does can change which one
+/// it is.
+fn flowSequence(&reader flowReader, &function firFunction, base u64) Option<u64> {
+    const counter = reader.round.counter
+    if !firSteadyPlace(&function, base, counter, counter, 6) return .None
+    var type = cExpressionTypeAt(&function, base)
+    const element = flowElementType(&type) else { return .None }
+    var inner = element
+    if !flowFits(&reader, &inner) return .None
+    var i u64 = 0
+    while i < reader.round.sequences.len() {
+        const other = reader.round.sequences.at(i)
+        i += 1
+        if flowSamePlace(&function, base, other, 8) return .Some(i)
+    }
+    discard reader.round.sequences.add(base)
+    .Some(reader.round.sequences.len())
+}
+
+/// Whether two expressions name the same place. If they do not seem to, they still can.
+fn flowSamePlace(&function firFunction, first u64, second u64, depth u64) bool {
+    if first == second return true
+    if depth == 0 return false
+    match flowPlainName(&function, first) {
+        Some(local): {
+            return match flowPlainName(&function, second) {
+                Some(other): local == other
+                None: false
+            }
+        }
+        None: {}
+    }
+    const firExpression { value as left type as leftType span as leftSpan } =
+        firExpressionAt(&function, first)
+    discard leftType
+    discard leftSpan
+    const firExpression { value as right type as rightType span as rightSpan } =
+        firExpressionAt(&function, second)
+    discard rightType
+    discard rightSpan
+    match left {
+        Unary(item): match right {
+            Unary(other): match item.operation {
+                Sequence: {
+                    const both = match other.operation { Sequence: true _: false }
+                    both && flowSamePlace(&function, item.operand, other.operand, depth - 1)
+                }
+                _: false
+            }
+            _: false
+        }
+        Field(item): match right {
+            Field(other): item.field == other.field &&
+                flowSamePlace(&function, item.base, other.base, depth - 1)
+            _: false
+        }
+        Ownership(item): match right {
+            Ownership(other): flowSamePlace(&function, item.operand, other.operand, depth - 1)
+            _: flowSamePlace(&function, item.operand, second, depth - 1)
+        }
+        _: match right {
+            Ownership(other): flowSamePlace(&function, first, other.operand, depth - 1)
+            _: false
+        }
+    }
+}
+
+/// The local that an expression names, seen through loans.
+fn flowPlainName(&function firFunction, id u64) Option<u64> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value {
+        Local(item): .Some(item.local)
+        Read(item): .Some(item.local)
+        Ownership(item): if match item.operation { Own: true _: false } { .None } else {
+            flowPlainName(&function, item.operand)
+        }
+        _: .None
+    }
+}
+
+fn flowElementType(&type semanticType) Option<semanticType> {
+    var held = copySemanticType(&type)
+    var depth u64 = 0
+    while depth < 3 && (held.kind == .View || held.kind == .Edit || held.kind == .Own) {
+        if held.arguments.len() != 1 return .None
+        held = semanticTypeArgument(&held, 0)
+        depth += 1
+    }
+    if held.kind != .Slice && held.kind != .Array || held.arguments.len() != 1 return .None
+    .Some(semanticTypeArgument(&held, 0))
+}
+
+/// The step of a value as wide as the elements, or of a mask, or zero.
+fn flowValue(&reader flowReader, &function firFunction, id u64, mask u64, depth u64) u64 {
+    if depth == 0 || reader.round.len() > flowMostSteps() return 0
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard span
+    var held = type
+    const truth = held.kind == .Bool
+    if !truth && !flowFits(&reader, &held) return 0
+    match value {
+        Integer(item): {
+            const turned = irAllOnes(true) - item.magnitude
+            const negative = item.negative && item.magnitude != 0
+            reader.round.add(flowStep {
+                work = .Number
+                a = if negative { turned + 1 } else { item.magnitude }
+            })
+        }
+        Floating(item): {
+            discard item
+            reader.round.add(flowStep { work = .Outside a = id })
+        }
+        Conditional(item): {
+            const test = flowValue(&reader, &function, item.condition, mask, depth - 1)
+            if truth || test == 0 return 0
+            const other = flowTurned(&reader, test)
+            const yes = reader.round.both(mask, test)
+            const no = reader.round.both(mask, other)
+            if !flowBlock(&reader, &function, item.thenBlock, yes, depth - 1) return 0
+            const first = flowValue(&reader, &function, item.thenValue, yes, depth - 1)
+            if first == 0 || !flowBlock(&reader, &function, item.elseBlock, no, depth - 1) return 0
+            const second = flowValue(&reader, &function, item.elseValue, no, depth - 1)
+            if second == 0 { 0 } else { reader.round.choose(test, first, second) }
+        }
+        Local(item): flowLocal(&reader, &function, id, item.local, truth)
+        Read(item): flowLocal(&reader, &function, id, item.local, truth)
+        Index(item): {
+            const local = flowPlainName(&function, item.index) else { return 0 }
+            if truth || local != reader.round.counter || reader.counted return 0
+            const sequence = flowSequence(&reader, &function, item.base) else { return 0 }
+            flowElement(&reader, sequence)
+        }
+        Unary(item): {
+            if !truth || !match item.operation { Not: true _: false } return 0
+            const operand = flowValue(&reader, &function, item.operand, mask, depth - 1)
+            flowTurned(&reader, operand)
+        }
+        Binary(item): flowBinary(&reader, &function, id, item, mask, depth - 1)
+        _: 0
+    }
+}
+
+/// The element of a sequence as the round has left it so far.
+fn flowElement(&reader flowReader, sequence u64) u64 {
+    const stored = reader.round.stored(sequence)
+    if stored != 0 { stored } else { reader.round.add(flowStep { work = .Element a = sequence }) }
+}
+
+fn flowTurned(&reader flowReader, mask u64) u64 {
+    if mask == 0 return 0
+    const step = reader.round.step(mask)
+    // Numbers that are no number are neither less nor at least as large.
+    const turns = step.kind == 0 || step.kind == 2 || !reader.round.real
+    if turns && match step.work { Compare: true _: false } {
+        return reader.round.add(
+            flowStep { work = .Compare kind = step.kind ^ 2 a = step.a b = step.b })
+    }
+    const ones = reader.round.add(flowStep { work = .Number a = 0xffffffffffffffff })
+    reader.round.add(flowStep { work = .Xor a = mask b = ones })
+}
+
+fn flowLocal(
+    &reader flowReader,
+    &function firFunction,
+    id u64,
+    local u64,
+    truth bool
+) u64 {
+    const named = reader.named(local)
+    if named != 0 return named
+    if local == reader.round.counter || reader.grows(local) || truth return 0
+    // It holds what was there when the round began.
+    if reader.element == local + 1 return reader.round.add(flowStep { work = .Element a = 1 })
+    const declaration = cLocalAt(&function, local)
+    if declaration.captured || declaration.sessionSlot != "" return 0
+    const known = flowSameOutside(&reader, &function, local)
+    if known != 0 return known
+    reader.round.add(flowStep { work = .Outside a = id })
+}
+
+/// The step that already has a local from outside the loop, or zero.
+fn flowSameOutside(&reader flowReader, &function firFunction, local u64) u64 {
+    var i = reader.round.len()
+    while i > 0 {
+        const step = reader.round.step(i)
+        if match step.work { Outside: true _: false } {
+            match flowPlainName(&function, step.a) {
+                Some(other): { if other == local return i }
+                None: {}
+            }
+        }
+        i -= 1
+    }
+    0
+}
+
+fn flowBinary(
+    &reader flowReader,
+    &function firFunction,
+    id u64,
+    item firBinaryExpression,
+    mask u64,
+    depth u64
+) u64 {
+    const compares = match item.operation {
+        Equal: true NotEqual: true Less: true LessEqual: true Greater: true GreaterEqual: true
+        _: false
+    }
+    var side = cExpressionTypeAt(&function, item.left)
+    if compares && !flowFits(&reader, &side) return 0
+    const left = flowValue(&reader, &function, item.left, mask, depth)
+    if left == 0 return 0
+    // What the right side of an "and" does happens only where the left one holds.
+    const inner = match item.operation {
+        And: reader.round.both(mask, left)
+        Or: {
+            const other = flowTurned(&reader, left)
+            reader.round.both(mask, other)
+        }
+        _: mask
+    }
+    const right = flowValue(&reader, &function, item.right, inner, depth)
+    if right == 0 return 0
+    match item.operation {
+        And: reader.round.both(left, right)
+        BitwiseAnd: reader.round.add(flowStep { work = .And a = left b = right })
+        Or: reader.round.add(flowStep { work = .Or a = left b = right })
+        BitwiseOr: reader.round.add(flowStep { work = .Or a = left b = right })
+        BitwiseXor: reader.round.add(flowStep { work = .Xor a = left b = right })
+        Equal: reader.round.add(flowStep { work = .Compare kind = 0 a = left b = right })
+        NotEqual: reader.round.add(flowStep { work = .Compare kind = 2 a = left b = right })
+        Less: reader.round.add(flowStep { work = .Compare kind = 1 a = left b = right })
+        GreaterEqual: flowAtMost(&reader, right, left)
+        Greater: reader.round.add(flowStep { work = .Compare kind = 1 a = right b = left })
+        LessEqual: flowAtMost(&reader, left, right)
+        Multiply: {
+            const proved = firExpressionProved(&function, id)
+            flowProduct(&reader, left, right, mask, proved)
+        }
+        Divide: if reader.round.real {
+            reader.round.add(flowStep { work = .Divide a = left b = right })
+        } else { 0 }
+        ShiftLeft: flowShifted(&reader, &function, id, item, left, mask)
+        ShiftRight: flowShifted(&reader, &function, id, item, left, mask)
+        Add: flowSum(&reader, &function, id, left, right, mask, false)
+        Subtract: flowSum(&reader, &function, id, left, right, mask, true)
+        _: 0
+    }
+}
+
+/// Ones where the first number is not larger than the second one.
+fn flowAtMost(&reader flowReader, first u64, second u64) u64 {
+    if reader.round.real {
+        return reader.round.add(flowStep { work = .Compare kind = 4 a = first b = second })
+    }
+    reader.round.add(flowStep { work = .Compare kind = 3 a = second b = first })
+}
+
+/// A product of elements. The rounds in which it can be too large end the group before.
+fn flowProduct(
+    &reader flowReader,
+    left u64,
+    right u64,
+    mask u64,
+    proved bool
+) u64 {
+    const width = reader.round.width
+    const checked = !proved && !reader.round.real
+    if checked && width != 2 && width != 4 return 0
+    if checked {
+        const lost = reader.round.add(flowStep { work = .Excess a = left b = right })
+        const both = reader.round.both(mask, lost)
+        reader.round.leave(both)
+    }
+    reader.round.add(flowStep { work = .Multiply a = left b = right })
+}
+
+/// A shift by a number in the source.
+fn flowShifted(
+    &reader flowReader,
+    &function firFunction,
+    id u64,
+    item firBinaryExpression,
+    value u64,
+    mask u64
+) u64 {
+    const count = flowNumber(&function, item.right) else { return 0 }
+    const width = reader.round.width
+    if width == 1 || reader.round.signed || count >= width * 8 return 0
+    const up = match item.operation { ShiftLeft: true _: false }
+    const shifted = reader.round.add(flowStep {
+        work = if up { .ShiftLeft } else { .ShiftRight }
+        a = value
+        b = count
+    })
+    if !up || count == 0 || firExpressionProved(&function, id) return shifted
+    // The bits that are gone do not come back.
+    const again = reader.round.add(flowStep { work = .ShiftRight a = shifted b = count })
+    const lost = reader.round.add(flowStep { work = .Compare kind = 2 a = again b = value })
+    const both = reader.round.both(mask, lost)
+    reader.round.leave(both)
+    shifted
+}
+
+/// A sum of elements. Where it does not fit its type, the loop as it was says so.
+fn flowSum(
+    &reader flowReader,
+    &function firFunction,
+    id u64,
+    left u64,
+    right u64,
+    mask u64,
+    less bool
+) u64 {
+    const proved = firExpressionProved(&function, id)
+    flowSumOf(&reader, left, right, mask, less, proved)
+}
+
+fn flowSumOf(
+    &reader flowReader,
+    left u64,
+    right u64,
+    mask u64,
+    less bool,
+    proved bool
+) u64 {
+    const sum = reader.round.add(flowStep {
+        work = if less { .Subtract } else { .Add }
+        a = left
+        b = right
+    })
+    if proved || reader.round.real return sum
+    var lost u64 = 0
+    if reader.round.signed {
+        // Both operands of a sum have the other sign than it, or the first one of a difference
+        // has the other sign than the second one and the difference.
+        const first = reader.round.add(flowStep { work = .Xor a = left b = sum })
+        const second = reader.round.add(flowStep {
+            work = .Xor
+            a = if less { left } else { right }
+            b = if less { right } else { sum }
+        })
+        const signs = reader.round.add(flowStep { work = .And a = first b = second })
+        const zero = reader.round.add(flowStep { work = .Number })
+        lost = reader.round.add(flowStep { work = .Compare kind = 1 a = signs b = zero })
+    } else {
+        lost = reader.round.add(flowStep {
+            work = .Compare
+            kind = 1
+            a = if less { left } else { sum }
+            b = if less { right } else { left }
+        })
+    }
+    const both = reader.round.both(mask, lost)
+    reader.round.leave(both)
+    sum
+}
+
+/// Read a block. Return false if a round does something that has to stay as it is.
+fn flowBlock(&reader flowReader, &function firFunction, block u64, mask u64, depth u64) bool {
+    var body = firBlockAt(&function, block)
+    if body.drops.len() != 0 || depth == 0 return false
+    var i u64 = 0
+    while i < body.statements.len() {
+        const statement = body.statements.at(i)
+        i += 1
+        if reader.counted return false
+        if !flowStatement(&reader, &function, statement, mask, depth - 1) return false
+    }
+    true
+}
+
+fn flowStatement(
+    &reader flowReader,
+    &function firFunction,
+    id u64,
+    mask u64,
+    depth u64
+) bool {
+    const firStatement { value span } = cStatementAt(&function, id)
+    discard span
+    match value {
+        Variable(item): {
+            const step = flowValue(&reader, &function, item.initializer, mask, 8)
+            if step == 0 return false
+            reader.name(item.local, step)
+            true
+        }
+        Assignment(item): flowAssign(&reader, &function, item, mask)
+        IfValue(item): {
+            if flowPick(&reader, &function, item, mask) return true
+            const test = flowValue(&reader, &function, item.condition, mask, 8)
+            if test == 0 return false
+            const yes = reader.round.both(mask, test)
+            flowWay(&reader, &function, item.thenBlock, yes, depth)
+            match item.elseBlock {
+                Some(other): {
+                    const turned = flowTurned(&reader, test)
+                    const no = reader.round.both(mask, turned)
+                    flowWay(&reader, &function, other, no, depth)
+                }
+                None: {}
+            }
+            true
+        }
+        ScopedBlock(block): flowBlock(&reader, &function, block, mask, depth)
+        _: false
+    }
+}
+
+/// One way of a branch. If it cannot be followed, a round that takes it ends the group before.
+fn flowWay(&reader flowReader, &function firFunction, block u64, mask u64, depth u64) void {
+    const totals = reader.round.sums.len()
+    const stores = reader.round.stores.len()
+    const names = reader.names.len()
+    if flowBlock(&reader, &function, block, mask, depth) return
+    reader.counted = false
+    reader.round.sums.shrink(totals)
+    reader.round.stores.shrink(stores)
+    reader.names.shrink(names)
+    reader.values.shrink(names)
+    reader.round.leave(mask)
+}
+
+fn flowAssign(
+    &reader flowReader,
+    &function firFunction,
+    item firAssignmentStatement,
+    mask u64
+) bool {
+    const local = firPlainLocal(&function, item.target) else {
+        const place = firIndexOf(&function, item.target) else { return false }
+        const index = flowPlainName(&function, place.index) else { return false }
+        if index != reader.round.counter return false
+        const sequence = flowSequence(&reader, &function, place.base) else { return false }
+        const before = flowElement(&reader, sequence)
+        const stored = flowAssigned(&reader, &function, item, before, mask)
+        if stored == 0 return false
+        discard reader.round.stores.add(sequence)
+        discard reader.round.stores.add(stored)
+        return true
+    }
+    const known = reader.named(local)
+    if known != 0 {
+        const changed = flowAssigned(&reader, &function, item, known, mask)
+        if changed == 0 return false
+        reader.name(local, changed)
+        return true
+    }
+    const adds = match item.operation { Add: true _: false }
+    if match item.operation { Assign: true _: false } {
+        return flowFolded(&reader, &function, local, item.value, mask)
+    }
+    if reader.element == local + 1 || !adds && !match item.operation { Subtract: true _: false } {
+        return false
+    }
+    if local != reader.round.counter {
+        return flowTotalOf(&reader, &function, local, item, mask, !adds)
+    }
+    const one = match flowNumber(&function, item.value) { Some(step): step == 1 None: false }
+    if !adds || !one || mask != flowAlways() || !monomorphU64Present(reader.round.limit) {
+        return false
+    }
+    reader.counted = true
+    true
+}
+
+/// What a place holds behind an assignment, or zero.
+fn flowAssigned(
+    &reader flowReader,
+    &function firFunction,
+    item firAssignmentStatement,
+    before u64,
+    mask u64
+) u64 {
+    var type = cExpressionTypeAt(&function, item.target)
+    if type.kind == .Bool return 0
+    const value = flowValue(&reader, &function, item.value, mask, 8)
+    if value == 0 return 0
+    const after = match item.operation {
+        Assign: value
+        Add: flowSumOf(&reader, before, value, mask, false, false)
+        Subtract: flowSumOf(&reader, before, value, mask, true, false)
+        _: 0
+    }
+    if after == 0 { 0 } else { reader.round.choose(mask, after, before) }
+}
+
+/// A total that the round only adds to or takes from.
+fn flowTotalOf(
+    &reader flowReader,
+    &function firFunction,
+    local u64,
+    item firAssignmentStatement,
+    mask u64,
+    less bool
+) bool {
+    var type = cLocalTypeAt(&function, local)
+    const width = flowWidth(&type)
+    if width != 8 && width != 4 || reader.grows(local) return false
+    match flowNumber(&function, item.value) {
+        Some(number): {
+            if number > 65535 return false
+            reader.round.addTotal(flowTotal {
+                local = local
+                mask = mask
+                factor = number
+                less = less
+                bits = 16
+            })
+            return true
+        }
+        None: {}
+    }
+    const from = flowNarrowest(&function, item.value)
+    const value = flowValue(&reader, &function, from, mask, 8)
+    if value == 0 || reader.round.real return false
+    const bits = reader.round.width * 8
+    reader.round.addTotal(flowTotal {
+        local = local
+        value = value
+        mask = mask
+        less = less
+        bits = bits
+        noted = width * 8 < bits + 24
+    })
+    true
+}
+
+/// Read `total = total | element` and the like.
+fn flowFolded(
+    &reader flowReader,
+    &function firFunction,
+    local u64,
+    value u64,
+    mask u64
+) bool {
+    if local == reader.round.counter || reader.element == local + 1 return false
+    const item = firComparisonOf(&function, value) else { return false }
+    const first = flowReads(&function, item.left, local)
+    const other = if first { item.right } else { item.left }
+    if !first && !flowReads(&function, item.right, local) return false
+    const fold flowFold = match item.operation {
+        BitwiseAnd: .And
+        BitwiseOr: .Or
+        BitwiseXor: .Xor
+        Add: .Sum
+        Subtract: .Sum
+        _: { return false }
+    }
+    const less = match item.operation { Subtract: true _: false }
+    if less && !first return false
+    if flowSums(fold) {
+        const step = firAssignmentStatement { target = 0 operation = .Add value = other }
+        return flowTotalOf(&reader, &function, local, step, mask, less)
+    }
+    flowJoin(&reader, &function, local, other, mask, fold)
+}
+
+fn flowReads(&function firFunction, id u64, local u64) bool {
+    const found = flowPlainName(&function, id) else { return false }
+    found == local
+}
+
+/// A total of the type of the elements that each round joins with one of them.
+fn flowJoin(
+    &reader flowReader,
+    &function firFunction,
+    local u64,
+    value u64,
+    mask u64,
+    fold flowFold
+) bool {
+    var type = cLocalTypeAt(&function, local)
+    if flowWidth(&type) == 0 || !flowFits(&reader, &type) || reader.grows(local) return false
+    const found = flowValue(&reader, &function, value, mask, 8)
+    if found == 0 return false
+    reader.round.addTotal(flowTotal {
+        local = local
+        value = found
+        mask = mask
+        bits = 0
+        fold = fold
+    })
+    true
+}
+
+/// Read `if element > most { most = element }` and the like.
+fn flowPick(&reader flowReader, &function firFunction, item firIfStatement, mask u64) bool {
+    if monomorphU64Present(item.elseBlock) return false
+    const test = firComparisonOf(&function, item.condition) else { return false }
+    var body = firBlockAt(&function, item.thenBlock)
+    if body.statements.len() != 1 || body.drops.len() != 0 return false
+    const firStatement { value span } = cStatementAt(&function, body.statements.at(0))
+    discard span
+    const change = match value { Assignment(found): found _: { return false } }
+    if !match change.operation { Assign: true _: false } return false
+    const local = firPlainLocal(&function, change.target) else { return false }
+    if reader.named(local) != 0 || local == reader.round.counter || reader.element == local + 1 ||
+        reader.grows(local) return false
+    const right = flowReads(&function, test.right, local)
+    if !right && !flowReads(&function, test.left, local) return false
+    const larger = match test.operation {
+        Greater: right
+        GreaterEqual: right
+        Less: !right
+        LessEqual: !right
+        _: { return false }
+    }
+    const other = if right { test.left } else { test.right }
+    var type = cLocalTypeAt(&function, local)
+    if flowWidth(&type) == 0 || !flowFits(&reader, &type) return false
+    // What the comparison reads is what the total takes.
+    const compared = flowValue(&reader, &function, other, mask, 8)
+    const taken = flowValue(&reader, &function, change.value, mask, 8)
+    if compared == 0 || compared != taken return false
+    flowJoin(&reader, &function, local, other, mask, if larger { .Most } else { .Least })
+}
+
+/// The number behind conversions that keep every value.
+fn flowNarrowest(&function firFunction, id u64) u64 {
+    var from = id
+    while true {
+        const firExpression { value type as kept span } = firExpressionAt(&function, from)
+        var type = kept
+        discard span
+        match value {
+            Call(found): {
+                var call = found
+                if !match call.kind { NumericConversion: call.arguments.len() == 1 _: false } break
+                const inner = cU64At(&call.arguments, 0)
+                var source = cExpressionTypeAt(&function, inner)
+                const range = firConversionRange(&source, &type, 64)
+                if range.lower || range.upper || flowWidth(&source) == 0 break
+                from = inner
+            }
+            _: { break }
+        }
+    }
+    from
+}
+
+/// Whether the round is worth it and nothing in it was missed. A total that the round reads
+/// after it was added to made the reader give up already, one that it read before is found here.
+fn flowFinish(&reader flowReader, &function firFunction) Option<flowRound> {
+    const works = reader.round.totals() + reader.round.stores.len() != 0 ||
+        reader.round.leaves != 0
+    if !works || reader.round.width == 0 || reader.round.len() > flowMostSteps() ||
+        reader.round.sequences.len() == 0 return .None
+    var i u64 = 0
+    while i < reader.round.totals() {
+        // Only a round that writes nothing can run again if a total turns out too large.
+        if reader.round.total(i).noted && reader.round.stores.len() != 0 return .None
+        i += 1
+    }
+    i = 1
+    while i <= reader.round.len() {
+        const step = reader.round.step(i)
+        i += 1
+        if !match step.work { Outside: true _: false } continue
+        const local = flowPlainName(&function, step.a) else { continue }
+        if reader.grows(local) return .None
+    }
+    .Some(replace reader.round with flowRound {})
+}
+
+/// Read a loop that counts up by one and stays below a limit.
+fn flowOfWhile(&function firFunction, loop firWhileStatement) Option<flowRound> {
+    var reader = flowReader {}
+    var condition = loop.condition
+    var rest Option<u64> = .None
+    const firExpression { value type span } = firExpressionAt(&function, condition)
+    discard type
+    discard span
+    match value {
+        Binary(item): {
+            if match item.operation { And: true _: false } {
+                condition = item.left
+                rest = .Some(item.right)
+            }
+        }
+        _: {}
+    }
+    const test = firComparisonOf(&function, condition) else { return .None }
+    if !match test.operation { Less: true _: false } return .None
+    const counter = firPlainLocal(&function, test.left) else { return .None }
+    var kind = cLocalTypeAt(&function, counter)
+    if flowWidth(&kind) != 8 || isSignedSemanticInteger(&kind) ||
+        !firSteadyPlace(&function, test.right, counter, counter, 6) return .None
+    reader.round.counter = counter
+    reader.round.limit = .Some(test.right)
+    match rest {
+        Some(more): {
+            const mask = flowValue(&reader, &function, more, flowAlways(), 8)
+            if mask == 0 return .None
+            const over = flowTurned(&reader, mask)
+            reader.round.leave(over)
+        }
+        None: {}
+    }
+    if !flowBlock(&reader, &function, loop.body, flowAlways(), 8) || !reader.counted return .None
+    match flowPlainName(&function, test.right) {
+        Some(local): { if reader.grows(local) return .None }
+        None: {}
+    }
+    flowFinish(&reader, &function)
+}
+
+/// Read a loop over the elements of a sequence.
+fn flowOfFor(&function firFunction, loop firForStatement) Option<flowRound> {
+    if loop.ownsSequence || monomorphU64Present(loop.next) return .None
+    var reader = flowReader {}
+    var element = cLocalTypeAt(&function, loop.value)
+    reader.round.counter = loop.index
+    reader.element = loop.value + 1
+    if !monomorphU64Present(flowSequence(&reader, &function, loop.sequence)) return .None
+    if !flowBlock(&reader, &function, loop.body, flowAlways(), 8) return .None
+    flowFinish(&reader, &function)
+}

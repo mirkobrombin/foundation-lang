@@ -1538,7 +1538,7 @@ fn irWriteInstruction(
     item irInstruction,
     position u64
 ) void {
-    if machine.upper && irOnVectors(&unit, item) {
+    if irOnVectors(&unit, item) {
         irWriteVector(&w, &machine, &unit, item)
         return
     }
@@ -1850,6 +1850,8 @@ fn irWriteBody(
         i += 1
         w.next = if i < unit.order.len() { unit.order.at(i) } else { unit.blocks.len() }
         const block = irReadBlock(&unit, id)
+        // The older forms leave the upper halves of registers as they were.
+        machine.vex = machine.wideRows || irHoldsVectors(&unit, block)
         if w.heads.at(id) != 0 {
             // The widest padding keeps every measured distance an upper bound.
             const at = machine.stream.len()
@@ -1976,8 +1978,9 @@ fn irEmitPart(
 ) u64 {
     if machine.arm return armEmitPart(&machine, &unit, &function, input)
     unit.windows = machine.windows
-    machine.upper = unit.vectors.len() != 0
-    machine.vex = machine.upper || machine.wideRows
+    // Without these a unit can still have loops that ask the processor for wide registers first.
+    machine.upper = machine.wideRows && unit.vectors.len() != 0
+    machine.vex = machine.wideRows
     unit.apart = machine.vex
     irDropSigns(&unit)
     machine.known = irNumberDefinitions(&unit)

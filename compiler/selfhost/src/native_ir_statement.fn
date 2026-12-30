@@ -995,8 +995,18 @@ fn irLoop(
     &function firFunction,
     loop firWhileStatement
 ) bool {
+    var grouped = false
+    match flowOfWhile(&function, loop) {
+        Some(found): {
+            var round = found
+            if !flowRunGroups(&b, &machine, &program, &function, &round, &grouped) {
+                return false
+            }
+        }
+        None: {}
+    }
     match firBlockSumOf(&function, loop) {
-        Some(sum): { if !irBlockSum(&b, &machine, &program, &function, sum) return false }
+        Some(sum): { if !grouped && !irBlockSum(&b, &machine, &program, &function, sum) return false }
         None: {}
     }
     const weight = b.weight
