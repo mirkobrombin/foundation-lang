@@ -91,14 +91,7 @@ fn irPartLoop(&unit irUnit, &steady irSteady) void {
             var item = irReadInstruction(&unit, at)
             at += 1
             item.spot = irSpotInRound(&unit, &round, item.spot)
-            match item.operation {
-                Jump: { item.taken = irRenewed(&round.blocks, item.taken) }
-                Branch: {
-                    item.taken = irRenewed(&round.blocks, item.taken)
-                    item.other = irRenewed(&round.blocks, item.other)
-                }
-                _: {}
-            }
+            item = irLeadCopied(&round.blocks, item)
             discard unit.instructions.add(item)
         }
         renewed.end = unit.instructions.len()

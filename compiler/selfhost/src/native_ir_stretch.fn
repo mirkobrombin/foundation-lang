@@ -147,12 +147,8 @@ fn irStretchRound(
                 }
                 item.target = irRenewed(&registers, item.target)
             }
-            if id == stretch.latch && at == block.end {
-                item = end
-            } else {
-                item.taken = irRenewed(&blocks, item.taken)
-                item.other = irRenewed(&blocks, item.other)
-            }
+            const latch = id == stretch.latch && at == block.end
+            item = if latch { end } else { irLeadCopied(&blocks, item) }
             discard unit.instructions.add(item)
         }
         renewed.end = unit.instructions.len()

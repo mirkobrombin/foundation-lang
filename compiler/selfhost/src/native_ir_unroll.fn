@@ -330,6 +330,21 @@ fn irRenewed(&table wordTable, id u64) u64 {
     if found == 0 { id } else { found - 1 }
 }
 
+/// Lead a copied instruction to the copies of the blocks where it goes on. In all but the jumps the
+/// same words say something else, like what a load can read.
+fn irLeadCopied(&blocks wordTable, item irInstruction) irInstruction {
+    var turned = item
+    match item.operation {
+        Jump: { turned.taken = irRenewed(&blocks, item.taken) }
+        Branch: {
+            turned.taken = irRenewed(&blocks, item.taken)
+            turned.other = irRenewed(&blocks, item.other)
+        }
+        _: {}
+    }
+    turned
+}
+
 /// Give blocks and loops of their own to a round, or to all rounds of a loop. The blocks get their
 /// instructions later.
 fn irOpenRound(&unit irUnit, copied u64, &inside wordTable, whole bool) irRound {
@@ -431,14 +446,7 @@ fn irCopyRound(
                 }
                 item.target = irRenewed(&round.registers, item.target)
             }
-            match item.operation {
-                Jump: { item.taken = irRenewed(&round.blocks, item.taken) }
-                Branch: {
-                    item.taken = irRenewed(&round.blocks, item.taken)
-                    item.other = irRenewed(&round.blocks, item.other)
-                }
-                _: {}
-            }
+            item = irLeadCopied(&round.blocks, item)
             discard unit.instructions.add(item)
         }
         if id == counted.latch {

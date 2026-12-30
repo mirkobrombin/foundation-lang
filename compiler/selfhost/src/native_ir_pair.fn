@@ -434,8 +434,7 @@ fn irWriteCopies(
             item.right = irRenewed(&names, item.right)
             item.index = irRenewed(&names, item.index)
             item.target = irRenewed(&names, item.target)
-            item.taken = irRenewed(&ways, item.taken)
-            item.other = irRenewed(&ways, item.other)
+            item = irLeadCopied(&ways, item)
             discard unit.instructions.add(item)
         }
         renewed.end = unit.instructions.len()
@@ -486,11 +485,8 @@ fn irAddWay(&unit irUnit, goal u64, model irBlock, &added wordTable) u64 {
 fn irTurnWays(&unit irUnit, id u64, &ways wordTable) void {
     const block = irReadBlock(&unit, id)
     if block.end == block.start return
-    var last = irReadInstruction(&unit, block.end - 1)
-    if !match last.operation { Jump: true Branch: true _: false } return
-    last.taken = irRenewed(&ways, last.taken)
-    if match last.operation { Branch: true _: false } { last.other = irRenewed(&ways, last.other) }
-    unit.instructions.set(block.end - 1, last)
+    const last = irReadInstruction(&unit, block.end - 1)
+    unit.instructions.set(block.end - 1, irLeadCopied(&ways, last))
 }
 
 fn irWritePair(&unit irUnit, &pairing irPairing) void {
