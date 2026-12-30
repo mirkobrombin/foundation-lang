@@ -35,9 +35,10 @@ const header = read('header.fn');
             <div class="article-copy">
                 <h2 id="update">Before you update</h2>
                 <p>The language is the same as in 1.7.7, so your code needs no changes.</p>
-                <p>If you build with Forge, please update and build your programs again. Two bugs, in every version since 1.7.5, could give a wrong result without an error. LLVM and the C backend were right.</p>
-                <p>The first one could make a program read or write outside of a list. It needs an index calculated in one of two ways: from <code>map.HashWord</code>, or from a rotation of a 32-bit number, as in <code>(low &gt;&gt; 1) | (low &lt;&lt; 31)</code>. The maps of the standard library are not affected. Pietro di Caprio found and fixed it, and the details are in <a href="https://github.com/mirkobrombin/foundation-lang/security/advisories/GHSA-gq97-jq7x-fjcp">GHSA-gq97-jq7x-fjcp</a>.</p>
-                <p>The second one is in programs that call C code. The program could read the old value of a variable when the C code kept its address and changed it in a later call. A GTK signal handler that sets a flag does this. Now it reads the new one. C code still should not use the address after the call that gave it ends, also when it seems to work.</p>
+                <p>Please update and build your programs again. Three bugs, in every version since 1.7.5, could give a wrong result without an error. The first one also happens with LLVM, the default backend. The C backend was right in all three.</p>
+                <p>The first one is in loops that repeat <code>number = (number * a + b) &amp; mask</code>, as simple generators of random numbers do. If the loop did a multiple of 64 rounds, and the function had another division, remainder or mask, the compiler could lose the mask. The number was then too large. Used as an index, it could make the program read or write outside of a list. The example is in <a href="https://github.com/mirkobrombin/foundation-lang/security/advisories/GHSA-hjwc-2f6w-c9j8">GHSA-hjwc-2f6w-c9j8</a>.</p>
+                <p>The other two happen only with Forge. One could also make a program read or write outside of a list. It needs an index calculated in one of two ways: from <code>map.HashWord</code>, or from a rotation of a 32-bit number, as in <code>(low &gt;&gt; 1) | (low &lt;&lt; 31)</code>. The maps of the standard library are not affected. Pietro di Caprio found and fixed it, and the details are in <a href="https://github.com/mirkobrombin/foundation-lang/security/advisories/GHSA-gq97-jq7x-fjcp">GHSA-gq97-jq7x-fjcp</a>.</p>
+                <p>The last one is in programs that call C code. The program could read the old value of a variable when the C code kept its address and changed it in a later call. A GTK signal handler that sets a flag does this. Now it reads the new one. C code still should not use the address after the call that gave it ends, also when it seems to work.</p>
 
                 <h2 id="windows">Forge on Windows</h2>
                 <p>Add <code>--backend forge</code> when you build, run or test a program, on x86-64 or ARM64:</p>
@@ -72,6 +73,7 @@ const header = read('header.fn');
                 <ul>
                     <li>On Windows, a program that stopped with an error could report a second one while it closed. Now it reports only the first.</li>
                     <li>lldb could not read some constants and parameters of programs built with Forge. Now it shows them, and gdb and lldb also show the name of the function that a variable holds.</li>
+                    <li>With LLVM, a rotation of a 32-bit number kept in an <code>i64</code> did not stop the program when it turned by 0 places and the shift overflowed. Now it stops, as with Forge and C.</li>
                     <li>With the C backend, GCC refused a function that calls itself on every path. Now it compiles.</li>
                 </ul>
 
