@@ -57,13 +57,13 @@ fn bitcodeCountUses(&module bitcodeModule, &body bitcodeBody) bool {
         var at = body.starts.at(block)
         const end = body.starts.at(block + 1)
         while at < end {
-            const value = body.steps.word(at, 8, 6)
+            const value = body.value(at)
             at += 1
             if value == 0 continue
             const storage = match body.work(at - 1) { Storage: true _: false }
             var marks u64 = 0
             // Storage for several values is read by address only.
-            if storage { marks = if body.steps.word(at - 1, 8, 4) == 1 { 2 } else { 6 } }
+            if storage { marks = if body.pieces(at - 1) == 1 { 2 } else { 6 } }
             body.know(value - 1, block + 1, at, marks)
         }
         block += 1

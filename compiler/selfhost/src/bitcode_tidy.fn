@@ -252,7 +252,7 @@ fn bitcodeSeeAccess(
     block u64,
     load bool
 ) void {
-    const type = body.steps.word(step, 8, 1) + 1
+    const type = body.type(step) + 1
     const known = storage.at(row)
     if known == 0 { storage.set(row, type) } else {
         if known != type { storage.set(row, bitcodeMixed()) }
@@ -345,7 +345,7 @@ fn bitcodeRewrite(&module bitcodeModule, &body bitcodeBody, &rest bitcodeRest, c
 fn bitcodeStillMerges(&body bitcodeBody, &rest bitcodeRest, block u64) bool {
     var at = body.starts.at(block)
     while match body.work(at) { Merge: true _: false } {
-        const value = body.steps.word(at, 8, 6)
+        const value = body.value(at)
         if !rest.names.named(value - 1) return true
         at += 1
     }

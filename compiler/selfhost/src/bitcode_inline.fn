@@ -110,9 +110,18 @@ fn bitcodeTakeGrown(&module bitcodeModule, &body bitcodeBody, function u64) bool
     var pattern = taken
     const count = pattern.values.len()
     if count != 0 { module.values.rows.append(&pattern.values, 0, count) }
-    body.steps = pattern.steps.copy()
-    body.starts = pattern.starts.copy()
-    body.lists = pattern.lists.copy()
+    if pattern.fits {
+        body.steps = pattern.steps.copy()
+        body.starts = pattern.starts.copy()
+        body.lists = pattern.lists.copy()
+    } else {
+        // Nobody else asks for it.
+        body.steps = replace pattern.steps with newWordTable()
+        body.starts = replace pattern.starts with newWordTable()
+        body.lists = replace pattern.lists with newWordTable()
+        pattern.values = newWordTable()
+        module.grown.set(function, 0)
+    }
     module.patterns.restore(id - 1, $pattern)
     module.kept = true
     bitcodeCountUses(&module, &body)
@@ -141,46 +150,136 @@ fn bitcodeKeepPattern(&module bitcodeModule, &body bitcodeBody, always bool) u64
         }
     }
     fits = fits && (always || size <= irLongestBody())
-    // Constants that are computed become what they stand for, so that no number of a value stays
-    // inside of them.
-    i = body.base + body.parameters
-    while i < module.values.len() {
-        const value = module.values.at(i)
-        const worked = match value.form {
-            Local: value
-            Number: value
-            Bits: value
-            Empty: value
-            Symbol: value
-            Long: value
-            Words: value
-            Chars: value
-            Cast: bitcodeResolve(&module, i)
-            Place: bitcodeResolve(&module, i)
-            Pair: bitcodeResolve(&module, i)
-            _: { return 0 }
-        }
-        if match worked.form { Strange: true Parts: true Block: true _: false } return 0
-        module.values.set(i, worked)
-        i += 1
-    }
-    const last = match body.work(body.stepCount() - 1) { Return: true _: false }
-    const ends = returns == 1 && last
     var pattern = bitcodePattern {
         parameters = body.parameters
         size = size
-        ends = ends
+        ends = returns == 1 && match body.work(body.stepCount() - 1) { Return: true _: false }
         always = always
         fits = fits
     }
-    const first = (body.base + body.parameters) * 4
-    const count = module.values.rows.length - first
-    pattern.values.append(&module.values.rows, first, count)
-    pattern.steps = body.steps.copy()
+    // Only the values that the body still names come along.
+    const count = module.values.len() - body.base
+    var named = zeroWords(count)
+    i = 0
+    while i < body.stepCount() {
+        bitcodeMarkNamed(&body, &named, i)
+        i += 1
+    }
+    var names = bitcodeNames { direct = true }
+    names.open(body.base, count)
+    var next = body.base
+    i = 0
+    while i < count {
+        const id = body.base + i
+        const given = i < body.parameters
+        i += 1
+        if !given && named.at(i - 1) == 0 continue
+        next += 1
+        names.table.set(i - 1, next)
+        if !given && !bitcodeKeepValue(&module, &pattern, id) return 0
+    }
+    var numbers = bitcodeNumbering {}
+    i = 0
+    while i < body.blocks() {
+        discard numbers.starts.add(i)
+        i += 1
+    }
+    var into = bitcodeBody {}
+    into.steps.reserve(body.steps.len())
+    i = 0
+    while i < body.stepCount() {
+        const step = body.step(i)
+        bitcodeMoveStep(step, &body.lists, &names, &numbers, &into)
+        i += 1
+    }
+    pattern.steps = replace into.steps with newWordTable()
     pattern.starts = body.starts.copy()
-    pattern.lists = body.lists.copy()
+    pattern.lists = into.lists.copy()
     module.kept = true
     module.patterns.add($pattern) + 1
+}
+
+/// Add a value of a function to the body that is kept of it. A constant that is computed becomes
+/// what it stands for, so that no number of a value stays inside. Return false if that fails.
+fn bitcodeKeepValue(&module bitcodeModule, &pattern bitcodePattern, id u64) bool {
+    const value = bitcodeResolve(&module, id)
+    match value.form {
+        Local: {}
+        Number: {}
+        Bits: {}
+        Empty: {}
+        Symbol: {}
+        Long: {}
+        Words: {}
+        Chars: {}
+        Cast: {}
+        Place: {}
+        Pair: {}
+        _: { return false }
+    }
+    const at = module.values.len()
+    discard module.values.add(value)
+    pattern.values.append(&module.values.rows, at * 4, 4)
+    module.values.truncate(at)
+    true
+}
+
+/// Mark the values that a step names.
+fn bitcodeMarkNamed(&body bitcodeBody, &named wordTable, at u64) void {
+    const step = body.step(at)
+    if step.value != 0 { bitcodeMarkValue(&body, &named, step.value - 1) }
+    // How many operands stand in the step, where its list has more, and how far apart these are.
+    var operands u64 = 2
+    var first u64 = 0
+    var stride u64 = 0
+    match step.work {
+        Jump: { operands = 0 }
+        Fence: { operands = 0 }
+        Stop: { operands = 0 }
+        Storage: { operands = 0 }
+        Return: { operands = if step.flags != 0 { 1 } else { 0 } }
+        Room: { operands = 1 }
+        Load: { operands = 1 }
+        Cast: { operands = 1 }
+        Negate: { operands = 1 }
+        Freeze: { operands = 1 }
+        Extract: { operands = 1 }
+        Branch: { operands = 1 }
+        Choose: { operands = 3 }
+        Swap: { operands = 3 }
+        Merge: {
+            operands = 0
+            stride = 2
+        }
+        Switch: {
+            operands = 1
+            if step.kind != 1 { stride = 2 }
+        }
+        Call: {
+            operands = 1
+            stride = 1
+        }
+        Place: {
+            operands = 1
+            first = 1
+            stride = 1
+        }
+        _: {}
+    }
+    if operands > 0 { bitcodeMarkValue(&body, &named, step.a) }
+    if operands > 1 { bitcodeMarkValue(&body, &named, step.b) }
+    if operands > 2 { bitcodeMarkValue(&body, &named, step.c) }
+    if stride == 0 return
+    var i u64 = 0
+    while i < step.count {
+        const value = body.lists.at(step.list + first + i)
+        bitcodeMarkValue(&body, &named, value)
+        i += stride
+    }
+}
+
+fn bitcodeMarkValue(&body bitcodeBody, &named wordTable, value u64) void {
+    if value >= body.base && value - body.base < named.len() { named.set(value - body.base, 1) }
 }
 
 /// Whether what a call enters looks at the frame of its caller.
@@ -310,7 +409,7 @@ fn bitcodeSplice(&module bitcodeModule, &body bitcodeBody, &plan wordTable) void
             if count != 0 { module.values.rows.append(&pattern.values, 0, count) }
             if pattern.ends && step.value != 0 {
                 // The result is what the only return gives back.
-                const result = pattern.steps.word(pattern.steps.len() / 8 - 1, 8, 2)
+                const result = irLow(pattern.steps.word(pattern.steps.len() / 4 - 1, 4, 2))
                 const given = bitcodeSpliced(&module, &pattern, &body, step, base, result)
                 discard names.set(step.value - 1, given)
             }

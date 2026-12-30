@@ -101,6 +101,14 @@ struct bitcodeFact {
     clean bool = false
 }
 
+/// Two numbers in one word. No module has anything with a number that is too large, so such a one
+/// stands for nothing.
+fn bitcodeBeside(low u64, high u64) u64 {
+    if (low | high) >> 32 == 0 return low | (high << 32)
+    const most = irLow(18446744073709551615)
+    (if low > most { most } else { low }) | ((if high > most { most } else { high }) << 32)
+}
+
 /// One function while it is being compiled. The tables serve for the next one again.
 struct bitcodeBody {
     function u64 = 0
@@ -134,47 +142,55 @@ struct bitcodeBody {
     }
 
     fn step(&self, id u64) bitcodeStep {
-        const row = self.steps.record(id, 8)
-        // SAFETY: The table holds eight words from here on.
+        const row = self.steps.record(id, 4)
+        // SAFETY: The table holds four words from here on.
         unsafe {
             const shape = *row
+            const first = *(row + 1)
+            const second = *(row + 2)
+            const third = *(row + 3)
             return bitcodeStep {
                 work = self.names[usize.From(shape & 255)]
                 kind = (shape >> 8) & 255
                 flags = (shape >> 16) & 65535
                 count = shape >> 32
-                type = *(row + 1)
-                a = *(row + 2)
-                b = *(row + 3)
-                c = *(row + 4)
-                list = *(row + 5)
-                value = *(row + 6)
+                type = irLow(first)
+                a = irLow(second)
+                b = second >> 32
+                c = irLow(third)
+                list = first >> 32
+                value = third >> 32
             }
         }
     }
 
-    /// The first operand of a step, which is the place that a load or a store names.
-    fn source(&self, id u64) u64 { self.steps.word(id, 8, 2) }
+    fn type(&self, id u64) u64 { irLow(self.steps.word(id, 4, 1)) }
 
-    fn work(&self, id u64) bitcodeWork { self.names[usize.From(self.steps.word(id, 8, 0) & 255)] }
+    /// The first operand of a step, which is the place that a load or a store names.
+    fn source(&self, id u64) u64 { irLow(self.steps.word(id, 4, 2)) }
+
+    /// How many values storage is for.
+    fn pieces(&self, id u64) u64 { irLow(self.steps.word(id, 4, 3)) }
+
+    /// One more than the value that a step defines, or zero.
+    fn value(&self, id u64) u64 { self.steps.word(id, 4, 3) >> 32 }
+
+    fn work(&self, id u64) bitcodeWork { self.names[usize.From(self.steps.word(id, 4, 0) & 255)] }
 
     fn add(&self, step bitcodeStep) void {
-        const at = self.steps.extend(8)
-        const row = self.steps.row(at, 8)
-        // SAFETY: The table holds eight words from here on.
+        const at = self.steps.extend(4)
+        const row = self.steps.row(at, 4)
+        // SAFETY: The table holds four words from here on.
         unsafe {
             *row = bitcodeWorkCode(step.work) | (step.kind << 8) | (step.flags << 16) |
                 (step.count << 32)
-            *(row + 1) = step.type
-            *(row + 2) = step.a
-            *(row + 3) = step.b
-            *(row + 4) = step.c
-            *(row + 5) = step.list
-            *(row + 6) = step.value
+            *(row + 1) = bitcodeBeside(step.type, step.list)
+            *(row + 2) = bitcodeBeside(step.a, step.b)
+            *(row + 3) = bitcodeBeside(step.c, step.value)
         }
     }
 
-    fn stepCount(self) u64 { self.steps.length / 8 }
+    fn stepCount(self) u64 { self.steps.length / 4 }
 
     fn blocks(self) u64 { self.starts.length - 1 }
 
