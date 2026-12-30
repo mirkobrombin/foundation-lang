@@ -1,0 +1,231 @@
+package foundation.compiler
+
+/// Sums of one register with several numbers, as the places from which a program reads the words of
+/// a block one after the other. The end of one word is the start of the next, and it never comes
+/// before its own start.
+
+/// A register plus a number, both as they were at some place. The number counts from a middle, so
+/// that it can lie below zero.
+struct irOffset {
+    register u64 = 0
+    from u64 = 0
+    offset u64 = irOffsetMiddle()
+}
+
+fn irOffsetMiddle() u64 { 536870912 }
+
+/// How far an offset can lie from the middle.
+fn irOffsetReach() u64 { 268435456 }
+
+/// What the registers hold on the way from the last block that several ways reach.
+struct irOffsets {
+    // The last writer of every register plus one, or zero if there is none on the way.
+    last wordTable
+    // The register, its writer and the number that every instruction adds to it.
+    bases wordTable
+    froms wordTable
+    numbers wordTable
+    // The sums on the way, and which writers to put back on the way out.
+    sums wordTable = newWordTable()
+    undone wordTable = newWordTable()
+
+    /// The value of a register at this point.
+    fn at(&self, register u64) irOffset {
+        const from = self.last.at(register)
+        if from == 0 return irOffset { register = register }
+        irOffset {
+            register = self.bases.at(from - 1)
+            from = self.froms.at(from - 1)
+            offset = self.numbers.at(from - 1)
+        }
+    }
+
+    /// Note what an instruction writes.
+    fn note(&self, target u64, place u64, value irOffset) void {
+        self.bases.set(place, value.register)
+        self.froms.set(place, value.from)
+        self.numbers.set(place, value.offset)
+        const before = self.last.at(target)
+        discard self.undone.add(target)
+        discard self.undone.add(before)
+        self.last.set(target, place + 1)
+    }
+
+    /// Go back to where so many writers were noted.
+    fn leave(&self, count u64) void {
+        var i = self.undone.len()
+        while i > count {
+            i -= 2
+            const target = self.undone.at(i)
+            const before = self.undone.at(i + 1)
+            self.last.set(target, before)
+        }
+        self.undone.cut(count)
+    }
+}
+
+/// The number that a sum without overflow adds to its left operand, around the middle.
+fn irOffsetOf(item irInstruction) u64 {
+    if item.real || !item.wide || item.memory || item.left == 0 || item.right != 0 ||
+        item.literal >= irOffsetReach() || irKeptWithin(item) != 0x82 return 0
+    match item.operation {
+        Add: irOffsetMiddle() + item.literal
+        Subtract: irOffsetMiddle() - item.literal
+        _: 0
+    }
+}
+
+/// What an instruction writes, as a register plus a number.
+fn irOffsetHeld(&offsets irOffsets, item irInstruction, place u64) irOffset {
+    const plain = irOffset { register = item.target from = place + 1 }
+    if match item.operation { Copy: item.left != 0 && item.wide && !item.real _: false } {
+        return offsets.at(item.left)
+    }
+    const number = irOffsetOf(item)
+    if number == 0 return plain
+    var held = offsets.at(item.left)
+    held.offset = held.offset + number - irOffsetMiddle()
+    const middle = irOffsetMiddle()
+    const reach = irOffsetReach()
+    if held.offset > middle + reach || held.offset < middle - reach return plain
+    held
+}
+
+fn irSameStart(first irOffset, second irOffset) bool {
+    first.register == second.register && first.from == second.from
+}
+
+fn irSumsLookedAt() u64 { 24 }
+
+/// A register that holds the same sum already, or zero.
+fn irSumHeld(&unit irUnit, &offsets irOffsets, value irOffset) u64 {
+    const count = offsets.sums.len()
+    var i = count
+    while i > 0 && count - i < irSumsLookedAt() {
+        i -= 1
+        const place = offsets.sums.at(i)
+        const register = unit.instructions.target(place)
+        const held = offsets.at(register)
+        if offsets.last.at(register) == place + 1 && irSameStart(held, value) &&
+            held.offset == value.offset return register
+    }
+    0
+}
+
+/// Whether a comparison of two sums of one register is known to hold.
+fn irKnownOrder(&offsets irOffsets, item irInstruction, condition u64) Option<bool> {
+    if item.real || item.memory || !item.wide || item.left == 0 || item.right == 0 ||
+        condition < 0x82 || condition > 0x87 return .None
+    const left = offsets.at(item.left)
+    const right = offsets.at(item.right)
+    if !irSameStart(left, right) return .None
+    irCompares(condition, left.offset, right.offset)
+}
+
+/// Drop what the numbers decide in one block. Return whether there was something.
+fn irOrderBlock(&unit irUnit, &offsets irOffsets, block irBlock) bool {
+    var changed = false
+    var at = block.start
+    while at < block.end {
+        const place = at
+        at += 1
+        const item = irReadInstruction(&unit, place)
+        const checks = match item.operation { Check: true _: false }
+        const branches = match item.operation { Branch: true _: false }
+        if checks || branches {
+            const known = irKnownOrder(&offsets, item, if checks { item.trap } else { item.condition })
+            const holds = known else { continue }
+            if branches {
+                irAlways(&unit, place, if holds { item.taken } else { item.other })
+                changed = true
+            }
+            if checks && !holds {
+                unit.instructions.set(place, irInstruction { operation = .Empty })
+                changed = true
+            }
+            continue
+        }
+        if item.target == 0 continue
+        const value = irOffsetHeld(&offsets, item, place)
+        if irOffsetOf(item) != 0 {
+            const held = irSumHeld(&unit, &offsets, value)
+            if held != 0 {
+                unit.instructions.set(place, irInstruction {
+                    operation = .Copy
+                    target = item.target
+                    left = held
+                    spot = item.spot
+                })
+                changed = true
+            } else { discard offsets.sums.add(place) }
+        }
+        offsets.note(item.target, place, value)
+    }
+    changed
+}
+
+/// Compare sums of one register by their numbers, and compute every one of them once. Return
+/// whether something changed.
+fn irOrderSums(&unit irUnit) bool {
+    var sums u64 = 0
+    var i u64 = 0
+    while i < unit.instructions.len() && sums < 2 {
+        if irOffsetOf(irReadInstruction(&unit, i)) != 0 { sums += 1 }
+        i += 1
+    }
+    if sums == 0 return false
+    var ways = irOnlyWays(&unit)
+    // The blocks behind every block that only it leads to, as lists.
+    var first = zeroWords(unit.blocks.len() + 1)
+    var next = zeroWords(unit.blocks.len() + 1)
+    i = unit.order.len()
+    while i > 0 {
+        i -= 1
+        const id = unit.order.at(i)
+        const way = ways.at(id)
+        if way == 0 continue
+        const sibling = first.at(way - 1)
+        next.set(id, sibling)
+        first.set(way - 1, id + 1)
+    }
+    const count = unit.instructions.len()
+    var offsets = irOffsets {
+        last = zeroWords(unit.registers + 1)
+        bases = zeroWords(count)
+        froms = zeroWords(count)
+        numbers = zeroWords(count)
+    }
+    var changed = false
+    // Blocks to go into, and with a zero before them the numbers of writers to go back to.
+    var open = newWordTable()
+    i = 0
+    while i < unit.order.len() {
+        const root = unit.order.at(i)
+        i += 1
+        if ways.at(root) != 0 continue
+        discard open.add(root + 1)
+        while open.len() != 0 {
+            const top = open.at(open.len() - 1)
+            open.cut(open.len() - 1)
+            if top == 0 {
+                const sum = open.at(open.len() - 1)
+                const writer = open.at(open.len() - 2)
+                open.cut(open.len() - 2)
+                offsets.sums.cut(sum)
+                offsets.leave(writer)
+                continue
+            }
+            discard open.add(offsets.undone.len())
+            discard open.add(offsets.sums.len())
+            discard open.add(0)
+            var inside = first.at(top - 1)
+            const block = irReadBlock(&unit, top - 1)
+            if irOrderBlock(&unit, &offsets, block) { changed = true }
+            while inside != 0 {
+                discard open.add(inside)
+                inside = next.at(inside - 1)
+            }
+        }
+    }
+    changed
+}
