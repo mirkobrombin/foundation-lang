@@ -578,8 +578,13 @@ fn bitcodeSettle(&c bitcodeCoder, &module bitcodeModule, value u64, given bitcod
         return
     }
     if match seen.sight { Twin: true _: false } {
-        // The second result joins the first one in the frame.
-        c.fail(&module, "a pair of results that several blocks read")
+        if c.careful() || seen.real {
+            c.fail(&module, "a pair of results that several blocks read")
+            return
+        }
+        seen.base = bitcodeOwn(&c, seen.base)
+        seen.index = bitcodeOwn(&c, seen.index)
+        c.define(value, seen)
         return
     }
     const real = match seen.sight { Real: true _: false }
@@ -618,6 +623,12 @@ fn bitcodeSettle(&c bitcodeCoder, &module bitcodeModule, value u64, given bitcod
         upper = upper
     }
     c.define(value, seen)
+}
+
+/// A register that nothing else changes, with the value of another one.
+fn bitcodeOwn(&c bitcodeCoder, register u64) u64 {
+    if register == 0 || register > c.lasting return register
+    c.b.define(irInstruction { operation = .Copy left = register }).register
 }
 
 /// What names a variable of 64 bits after it grew by a distance, or nothing if that takes a copy.

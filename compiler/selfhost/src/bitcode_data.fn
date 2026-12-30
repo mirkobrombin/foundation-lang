@@ -93,6 +93,9 @@ struct bitcodeImage {
     size u64 = 0
     alignment u64 = 1
     marks wordTable = newWordTable()
+    // The variable that is being written, plus one, and where it starts.
+    owner u64 = 0
+    origin u64 = 0
 }
 
 /// How far behind the start of a function one of its blocks is.
@@ -193,6 +196,8 @@ fn bitcodePlaceData(&module bitcodeModule, &layout bitcodeLayout) void {
         image.size = start + type.size
         if !bitcodeZeroSection(section) {
             bitcodeFillTo(&image.data, start)
+            image.owner = id
+            image.origin = start
             bitcodeWriteConstant(&module, &image, global.initial)
             const size = image.size
             bitcodeFillTo(&image.data, size)
@@ -215,8 +220,36 @@ fn bitcodeFillTo(&data byteTable, end u64) void {
     }
 }
 
+/// Write how far a symbol is from the variable that holds the number, in 32 bits. Return whether a
+/// constant is that.
+fn bitcodeWriteDistance(&module bitcodeModule, &image bitcodeImage, id u64) bool {
+    const value = module.values.at(id)
+    if !match value.form { Cast: value.second == 0 _: false } || module.typeOf(value.type).size != 4 {
+        return false
+    }
+    const pair = module.values.at(value.first)
+    if !match pair.form { Pair: module.lists.at(pair.first) == 1 _: false } return false
+    const one = module.lists.at(pair.first + 1)
+    const target = bitcodeResolve(&module, one)
+    const other = module.lists.at(pair.first + 2)
+    const from = bitcodeResolve(&module, other)
+    const symbols = match target.form { Symbol: true _: false } &&
+        match from.form { Symbol: true _: false }
+    if !symbols || image.owner == 0 || from.first + 1 != image.owner return false
+    const at = image.data.length
+    // The linker counts from the place of the number itself.
+    const ahead = irDisplace(at - image.origin, irOpposite(from.second))
+    discard image.marks.add(at)
+    discard image.marks.add(2)
+    discard image.marks.add(target.first)
+    discard image.marks.add(irDisplace(target.second, ahead))
+    image.data.word(0, 4)
+    true
+}
+
 /// Write a constant behind the bytes so far.
 fn bitcodeWriteConstant(&module bitcodeModule, &image bitcodeImage, value u64) void {
+    if bitcodeWriteDistance(&module, &image, value) return
     const found = bitcodeResolve(&module, value)
     const type = module.typeOf(found.type)
     const start = image.data.length

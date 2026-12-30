@@ -397,6 +397,24 @@ fn bitcodeWordFunction(
         const kind u64 = if bitcodeIs(name, "frameaddress") { 17 } else { 18 }
         return bitcodeAsWord(c.b.define(bitcodeShortCall(&c, kind, 0, &words)), 0)
     }
+    if bitcodeIs(name, "load.relative") {
+        // The number of 32 bits at the place says how far the result is from the start.
+        const second = bitcodeArgument(&c, step, 1)
+        const start = bitcodeRegister(&c, &module, first, 0)
+        const distance = bitcodeRegister(&c, &module, second, if bits == 64 { 0 } else { 2 })
+        const place = irMemory {
+            base = irValue { register = start.register }
+            index = irValue { register = distance.register }
+        }
+        const word = c.b.define(bitcodeLoadOf(place, 4, true, false, false))
+        const near = c.b.define(irInstruction {
+            operation = .Extend
+            signed = true
+            width = 4
+            left = word.register
+        })
+        return bitcodeAsWord(bitcodeCompute(&c.b, .Add, true, false, start, near), 0)
+    }
     if bitcodeIs(name, "bswap") {
         const word = bitcodeRegister(&c, &module, first, if bits == 16 { 1 } else { 0 })
         const half = bits == 16
