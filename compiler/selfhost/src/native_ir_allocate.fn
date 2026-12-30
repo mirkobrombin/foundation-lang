@@ -1470,6 +1470,27 @@ fn irExchange(
     best
 }
 
+/// The heaviest value without a home yet that would like to share the one of a register and never
+/// lives at the same time, or zero.
+fn irFollower(&allocation irAllocation, &demand irDemand, register u64, &weight wordTable) u64 {
+    var best u64 = 0
+    weight.set(0, 0)
+    var at = demand.heads.at(register)
+    while at != 0 {
+        const hint = at * 3 - 3
+        const other = demand.hints.at(hint)
+        const wish = demand.hints.at(hint + 1)
+        at = demand.hints.at(hint + 2)
+        if other % 2 == 1 || wish <= weight.at(0) continue
+        const value = other / 2
+        if value == register || allocation.homes.at(value) != 0 ||
+            irMeets(&allocation, register, value) continue
+        best = value
+        weight.set(0, wish)
+    }
+    best
+}
+
 /// Assign homes. With exchange, RCX takes over values where it is free.
 fn irAssignHomes(
     &unit irUnit,
@@ -1483,6 +1504,7 @@ fn irAssignHomes(
     const nowhere = irNowhere(arm)
     var bonuses = zeroWords(allocation.rows)
     var copies = zeroWords(allocation.rows)
+    var wish = zeroWords(1)
     var i u64 = 0
     while i < sorted.len() {
         const register = sorted.at(i)
@@ -1502,6 +1524,11 @@ fn irAssignHomes(
         const ranks u64 = if kept { 0 } else {
             if real { irVectorCandidates(arm) } else { irCandidates(arm) }
         }
+        // Short floats choose first, so one leaves the long one that comes out of it a place.
+        const follower = if real && !kept {
+            irFollower(&allocation, &demand, register, &wish)
+        } else { 0 }
+        const later = wish.at(0)
         var rank u64 = 0
         while rank < ranks {
             const physical = if real { irVectorCandidate(arm, rank) } else {
@@ -1513,7 +1540,10 @@ fn irAssignHomes(
             const saving u64 = if saves { irWeightUnit() * 2 } else { 0 }
             const lost = crossed != 0 && !irOutlives(&unit, register, physical)
             const cost = saving + (if lost { crossed } else { 0 })
-            const bonus = bonuses.at(physical)
+            var bonus = bonuses.at(physical)
+            if follower != 0 && !irOverlaps(&allocation, &occupied, physical, follower) {
+                bonus += later
+            }
             const extra u64 = if shuns == 0 { 0 } else { copies.at(physical) }
             const total = offset + cost + extra - (if bonus > offset { 0 } else { bonus })
             if total >= bestCost || irOverlaps(&allocation, &occupied, physical, register) &&
