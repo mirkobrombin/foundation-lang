@@ -662,7 +662,7 @@ fn irAcross(
         }
         if home > 16 {
             const opcode u64 = if save { 0x110f } else { 0x100f }
-            irVectorMemory(&machine, opcode, irVectorOf(home), slot)
+            irVectorSlot(&w, &machine, opcode, irVectorOf(home), register)
         } else {
             irMemoryOperand(&machine, true, false, if save { 0x89 } else { 0x8b }, 1, home, slot)
         }
@@ -894,7 +894,7 @@ fn irWriteTransfer(&w irWriter, &machine nativeMachine, item irInstruction) void
     const load u64 = 0x100f
     const store u64 = 0x110f
     var at u64 = 0
-    while machine.vex && at + 32 <= item.size {
+    while machine.upper && at + 32 <= item.size {
         irVexMemory(&machine, irWholeMove(0x10), 0, 0, irLater(source, at))
         irVexMemory(&machine, irWholeMove(0x11), 0, 0, irLater(target, at))
         at += 32
@@ -1468,7 +1468,7 @@ fn irWriteInstruction(
     item irInstruction,
     position u64
 ) void {
-    if machine.vex && irOnVectors(&unit, item) {
+    if machine.upper && irOnVectors(&unit, item) {
         irWriteVector(&w, &machine, &unit, item)
         return
     }
@@ -1559,6 +1559,7 @@ fn irWriteInstruction(
         Truncate: irWriteReal(&w, &machine, item)
         Integer: irWriteReal(&w, &machine, item)
         Vector: irWriteVector(&w, &machine, &unit, item)
+        Lanes: irWriteReal(&w, &machine, item)
         Panic: irWritePanic(&w, &machine, &unit, &function, input, item.site)
     }
 }
@@ -1900,7 +1901,10 @@ fn irEmitPart(
 ) u64 {
     if machine.arm return armEmitPart(&machine, &unit, &function, input)
     unit.windows = machine.windows
-    machine.vex = unit.vectors.len() != 0
+    machine.upper = unit.vectors.len() != 0
+    machine.vex = machine.upper || machine.wideRows
+    unit.apart = machine.vex
+    irDropSigns(&unit)
     machine.known = irNumberDefinitions(&unit)
     const allocation = irSettle(&unit, &machine.known)
     irKnowSplits(&unit, &machine.known)
@@ -1957,5 +1961,6 @@ fn irEmitPart(
         nativeNoteValues(&machine, &unit, &w.allocation, &placer)
     }
     machine.vex = false
+    machine.upper = false
     size
 }

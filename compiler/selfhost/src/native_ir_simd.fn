@@ -280,6 +280,13 @@ fn irFillGroup(&b irBuilder, row irRow, bits u64, width u64) irValue {
     irSpreadLane(&b, row, lane, 8)
 }
 
+/// Fill eight bytes with copies of a short number.
+fn irRepeatLiteral(literal u64, width u64) u64 {
+    if width == 1 return (literal & 255) * 0x0101010101010101
+    if width == 2 return (literal & 65535) * 0x0001000100010001
+    literal
+}
+
 /// Fill a register with its lowest lane of four or eight bytes.
 fn irSpreadLane(&b irBuilder, row irRow, lane irValue, width u64) irValue {
     // VBROADCASTSD
@@ -428,7 +435,21 @@ fn irTestFloats(
     }
 }
 
+/// Compare the lanes of two groups. The answer has ones in all bits of a lane or in none.
 fn irTestLanes(
+    &b irBuilder,
+    row irRow,
+    work vectorWork,
+    left irValue,
+    right irValue
+) irValue {
+    const mask = irTestGroup(&b, row, work, left, right)
+    discard b.unit.masks.add(mask.register)
+    discard b.unit.masks.add(row.width)
+    mask
+}
+
+fn irTestGroup(
     &b irBuilder,
     row irRow,
     work vectorWork,
@@ -570,9 +591,15 @@ fn irMultiplyHalf(
 /// Ones in the lanes of a mask that are negative.
 fn irSignLanes(&b irBuilder, row irRow, mask irValue) irValue {
     const zero = irNoLanes(&b, row)
-    if row.width < 8 || row.size == 32 return irMoreLanes(&b, row, zero, mask)
-    const upper = irGroup(&b, row, 0x66, zero, mask)
-    irTurnGroup(&b, row, upper, 0xf5)
+    var signs = irValue {}
+    if row.width < 8 || row.size == 32 { signs = irMoreLanes(&b, row, zero, mask) } else {
+        const upper = irGroup(&b, row, 0x66, zero, mask)
+        signs = irTurnGroup(&b, row, upper, 0xf5)
+    }
+    discard b.unit.signs.add(signs.register)
+    discard b.unit.signs.add(mask.register)
+    discard b.unit.signs.add(row.width)
+    signs
 }
 
 /// The opcode of an operation on floats, or zero.

@@ -187,17 +187,20 @@ fn irVexMemory(
     irPlaceOperand(&machine, register, address)
 }
 
-/// The newer form of an instruction with two operands. Where the older one joins its
-/// source with the target, the target is the operand between them.
+/// The newer form of an instruction that has an older one.
 fn irVexOf(prefix u64, wide bool, opcode u64) irVex {
     irVex { opcode = opcode >> 8 prefix = prefix wide = wide }
 }
 
-fn irVexOther(opcode u64, register u64) u64 {
+/// The left operand of the newer form, or zero where it has a single one. The older form joins
+/// its operand with the target. Several roots at once have one operand, and a single root keeps
+/// the rest of the left one.
+fn irVexOther(prefix u64, opcode u64, left u64) u64 {
+    if opcode == 0x510f && (prefix == 0 || prefix == 0x66) return 0
     const joins = opcode != 0x100f && opcode != 0x110f && opcode != 0x280f && opcode != 0x290f &&
         opcode != 0x2c0f && opcode != 0x2e0f && opcode != 0x6e0f && opcode != 0x700f &&
-        opcode != 0x7e0f && opcode != 0xd60f && opcode != 0xd70f
-    if joins { register } else { 0 }
+        opcode != 0x7e0f && opcode != 0xd60f && opcode != 0xd70f && opcode != 0x500f
+    if joins { left } else { 0 }
 }
 
 /// An instruction on vector registers, or on one of them and a general one. Zero stands
@@ -212,7 +215,7 @@ fn irVectorRegisters(
     base u64
 ) void {
     if machine.vex {
-        const other = irVexOther(opcode, register)
+        const other = irVexOther(prefix, opcode, register)
         irVexRegisters(&machine, irVexOf(prefix, wide, opcode), register, other, base)
         return
     }
@@ -220,7 +223,70 @@ fn irVectorRegisters(
     irRegisters(&machine, wide, false, opcode, 2, register, base)
 }
 
-/// The same on a vector register and memory.
+/// Move a vector register to another one.
+fn irMoveVector(&machine nativeMachine, target u64, source u64) void {
+    if target != source { irVectorRegisters(&machine, 0, false, 0x280f, target, source) }
+}
+
+/// Join two vector registers in another one. The older form writes over its left operand, so
+/// the target can be the right one only in the newer form.
+fn irJoinVectors(
+    &machine nativeMachine,
+    prefix u64,
+    opcode u64,
+    target u64,
+    left u64,
+    right u64
+) void {
+    if machine.vex {
+        const other = irVexOther(prefix, opcode, left)
+        irVexRegisters(&machine, irVexOf(prefix, false, opcode), target, other, right)
+        return
+    }
+    irMoveVector(&machine, target, left)
+    irVectorRegisters(&machine, prefix, false, opcode, target, right)
+}
+
+/// The same with a right operand in memory.
+fn irJoinMemory(
+    &machine nativeMachine,
+    prefix u64,
+    opcode u64,
+    target u64,
+    left u64,
+    address irLocation
+) void {
+    if machine.vex {
+        const other = irVexOther(prefix, opcode, left)
+        irVexMemory(&machine, irVexOf(prefix, false, opcode), target, other, address)
+        return
+    }
+    irMoveVector(&machine, target, left)
+    if prefix != 0 { x64(&machine, prefix, 1) }
+    irMemoryOperand(&machine, false, false, opcode, 2, target, address)
+}
+
+/// The same with four bytes that say how far away a constant is.
+fn irJoinPool(
+    &machine nativeMachine,
+    prefix u64,
+    opcode u64,
+    target u64,
+    left u64
+) void {
+    if machine.vex {
+        const other = irVexOther(prefix, opcode, left)
+        irVexOpcode(&machine, irVexOf(prefix, false, opcode), target, other, 16, 0)
+    } else {
+        irMoveVector(&machine, target, left)
+        if prefix != 0 { x64(&machine, prefix, 1) }
+        irPrefix(&machine, false, false, target, 16, 0)
+        x64(&machine, opcode, 2)
+    }
+    x64(&machine, 5 + (target % 8) * 8, 1)
+}
+
+/// An instruction on a vector register and memory.
 fn irVectorOperand(
     &machine nativeMachine,
     prefix u64,
@@ -228,26 +294,7 @@ fn irVectorOperand(
     vector u64,
     address irLocation
 ) void {
-    if machine.vex {
-        const other = irVexOther(opcode, vector)
-        irVexMemory(&machine, irVexOf(prefix, false, opcode), vector, other, address)
-        return
-    }
-    if prefix != 0 { x64(&machine, prefix, 1) }
-    irMemoryOperand(&machine, false, false, opcode, 2, vector, address)
-}
-
-/// The same on a vector register and four bytes that say how far away a constant is.
-fn irVectorPool(&machine nativeMachine, prefix u64, opcode u64, vector u64) void {
-    if machine.vex {
-        const other = irVexOther(opcode, vector)
-        irVexOpcode(&machine, irVexOf(prefix, false, opcode), vector, other, 16, 0)
-    } else {
-        if prefix != 0 { x64(&machine, prefix, 1) }
-        irPrefix(&machine, false, false, vector, 16, 0)
-        x64(&machine, opcode, 2)
-    }
-    x64(&machine, 5 + (vector % 8) * 8, 1)
+    irJoinMemory(&machine, prefix, opcode, vector, vector, address)
 }
 
 /// Shift both halves of a vector register, up with the digit 6 and down with 2.
