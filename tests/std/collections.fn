@@ -1,0 +1,112 @@
+package main
+
+import std.collections
+import std.text
+
+fn same(value String) String {
+    text.Copy(value)
+}
+
+fn number(value i32) i32 {
+    value
+}
+
+test "a queue gives its values in the order of their arrival" {
+    var waiting = collections.NewQueue<i32>()
+    var next i32 = 0
+    var wanted i32 = 0
+    // The queue grows and its first value moves around the block.
+    for round in 0..200 {
+        for step in 0..7 {
+            waiting.Enqueue(next)
+            next += 1
+        }
+        for step in 0..5 {
+            const value = waiting.Dequeue() else { -1 }
+            expect(value == wanted)
+            wanted += 1
+        }
+        expect(waiting.Len() == next - wanted)
+        const middle = waiting.At(waiting.Len() / 2, number) else { -1 }
+        expect(middle == wanted + waiting.Len() / 2)
+        const last = waiting.At(waiting.Len() - 1, number) else { -1 }
+        expect(last == next - 1)
+    }
+    expect(match waiting.At(waiting.Len(), number) { None: true Some(value): false })
+    expect(match waiting.At(-1, number) { None: true Some(value): false })
+    while wanted < next {
+        const value = waiting.Dequeue() else { -1 }
+        expect(value == wanted)
+        wanted += 1
+    }
+    expect(waiting.IsEmpty())
+    expect(match waiting.Dequeue() { None: true Some(value): false })
+}
+
+test "a queue owns its texts" {
+    var waiting = collections.NewQueue<String>()
+    for round in 0..9 {
+        waiting.Enqueue("the first text of a round is long")
+        waiting.Enqueue("short")
+        discard waiting.Dequeue()
+    }
+    expect(waiting.Len() == 9)
+    const copy = waiting.At(8, same) else { "" }
+    expect(copy == "short")
+    waiting.Clear()
+    expect(waiting.Len() == 0)
+    waiting.Enqueue("again")
+    const again = waiting.Dequeue() else { "" }
+    expect(again == "again")
+    waiting.Enqueue("a text that the end of the queue drops")
+}
+
+test "a value of a list is read where it is" {
+    var values = collections.NewList<String>()
+    values.PushFront("c, longer than what fits in a variable")
+    values.PushFront("b")
+    values.PushFront("a")
+    const names [3]String = ["a", "b", "c, longer than what fits in a variable"]
+    var at i32 = 0
+    for name in names {
+        const value = values.At(at, same) else { "" }
+        expect(value == name)
+        at += 1
+    }
+    expect(match values.At(3, same) { None: true Some(value): false })
+    expect(values.Len() == 3)
+    const first = values.PopFront() else { "" }
+    expect(first == "a")
+}
+
+struct pair {
+    key i32
+    place i32
+}
+
+fn byKey(left pair, right pair) i32 {
+    left.key - right.key
+}
+
+fn samePair(value pair) pair {
+    value
+}
+
+test "a sorted list keeps equal values in order" {
+    var values = collections.NewList<pair>()
+    var place i32 = 99
+    while place >= 0 {
+        values.PushFront(pair { key = place * 7 % 5 place = place })
+        place -= 1
+    }
+    var sorted = collections.Sort($values, byKey)
+    expect(sorted.Len() == 100)
+    const lowest = sorted.PopFront() else { panic("empty") }
+    var before = lowest
+    while !sorted.IsEmpty() {
+        const next = sorted.At(0, samePair) else { panic("empty") }
+        discard sorted.PopFront()
+        expect(before.key < next.key || (before.key == next.key && before.place < next.place))
+        before = next
+    }
+}

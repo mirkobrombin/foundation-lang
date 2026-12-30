@@ -1,0 +1,20 @@
+import std.collections
+
+struct names {
+    values own collections.List<String>
+}
+
+@threadlocal
+var Names names = names { values = collections.NewList<String>() }
+
+// The function that copies a value reaches the same list again and would move its values.
+fn main() i32 {
+    Names.Edit(fn(&held names) i32 {
+        held.values.PushFront("a text that is longer than its variable")
+        const found = held.values.At(0, fn(name String) String {
+            Names.Edit(fn(&again names) void { again.values.PushFront("more") })
+            name + "!"
+        }) else { "" }
+        if found == "" { 1 } else { 0 }
+    })
+}

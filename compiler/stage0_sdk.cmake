@@ -8,3 +8,5 @@ file(STRINGS "${ROOT}/tests/fixtures/selfhost-sources.txt" newer_sources)
 foreach(source IN LISTS newer_sources)
     file(REMOVE_RECURSE "${OUTPUT}/${source}")
 endforeach()
+# Library sources in a form that stage0 reads, in place of those that need a newer source.
+file(COPY "${ROOT}/tests/fixtures/stage0/" DESTINATION "${OUTPUT}")

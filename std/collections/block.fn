@@ -1,0 +1,170 @@
+package std.collections
+
+import std.concurrent
+import std.memory
+
+// Values in one piece of memory that grows. The first one can be anywhere in it, and the values go
+// on at its start when they reach its end, so both ends take a value without moving the others.
+@concurrent.Transferable()
+struct block<T> {
+    @concurrent.TransferableHandle()
+    items *T
+    room usize
+    first usize
+    count usize
+
+    fn length(self) i32 {
+        const length = i32.From(self.count) else {
+            panic("a collection has more values than its length can tell")
+        }
+        length
+    }
+
+    fn slotOf(self, place usize) usize {
+        const slot = self.first + place
+        if slot < self.room { slot } else { slot - self.room }
+    }
+
+    fn copyOf(&self, index i32, clone fn(T) T) Option<T> {
+        const place = usize.From(index) else { return .None }
+        if place >= self.count return .None
+        // SAFETY: bounds: the place belongs to a value of the block.
+        unsafe { return .Some(clone(*(self.items + self.slotOf(place)))) }
+    }
+
+    fn addLast(&self, $value T) void {
+        if self.count == self.room { self.arrange(self.room * 2 + 4) }
+        // SAFETY: bounds: there is room, so the slot after the last value is free.
+        unsafe { moveInto(self.items + self.slotOf(self.count), $value) }
+        self.count = self.count + 1
+    }
+
+    fn addFirst(&self, $value T) void {
+        if self.count == self.room { self.arrange(self.room * 2 + 4) }
+        const slot = if self.first == 0 { self.room - 1 } else { self.first - 1 }
+        // SAFETY: bounds: there is room, so the slot before the first value is free.
+        unsafe { moveInto(self.items + slot, $value) }
+        self.first = slot
+        self.count = self.count + 1
+    }
+
+    fn takeFirst(&self) Option<T> {
+        if self.count == 0 return .None
+        const slot = self.first
+        self.first = if slot + 1 == self.room { 0 } else { slot + 1 }
+        self.count = self.count - 1
+        // SAFETY: initialization: the value was alive and the block no longer covers it.
+        unsafe { return .Some(moveFrom(self.items + slot)) }
+    }
+
+    fn clear(&self) void {
+        while self.count > 0 { discard self.takeFirst() }
+    }
+
+    // Moves the values to memory with another room, with the first one at its start.
+    fn arrange(&self, room usize) void {
+        const items = reserve<T>(room)
+        var place usize = 0
+        // SAFETY: bounds: every value moves once, and the new memory has room for all of them.
+        unsafe {
+            while place < self.count {
+                moveInto(items + place, moveFrom(self.items + self.slotOf(place)))
+                place += 1
+            }
+        }
+        self.replaceItems(items, room)
+    }
+
+    // Values that compare equal keep their order.
+    fn sort(&self, compare fn(T, T) i32) void {
+        if self.count < 2 return
+        self.arrange(self.count)
+        const spare = reserve<T>(self.count)
+        var from = self.items
+        var to = spare
+        var width usize = 1
+        while width < self.count {
+            var start usize = 0
+            while start < self.count {
+                const middle = smaller(start + width, self.count)
+                const end = smaller(middle + width, self.count)
+                merge(from, to, start, middle, end, compare)
+                start = end
+            }
+            const sorted = to
+            to = from
+            from = sorted
+            width = width * 2
+        }
+        if from == self.items {
+            // SAFETY: allocation: no value is left in the spare memory.
+            unsafe { memory.Release(pointerCast<*void>(spare), self.count * sizeOf<T>()) }
+            return
+        }
+        self.replaceItems(spare, self.count)
+    }
+
+    // Releases the memory, which has no value any more, and takes other memory.
+    fn replaceItems(&self, items *T, room usize) void {
+        // SAFETY: allocation: the memory was last given this size and is released once.
+        unsafe { memory.Release(pointerCast<*void>(self.items), self.room * sizeOf<T>()) }
+        self.items = items
+        self.room = room
+        self.first = 0
+    }
+
+    fn drop(&self) void {
+        self.clear()
+        // SAFETY: allocation: the memory was last given this size and is released once.
+        unsafe { memory.Release(pointerCast<*void>(self.items), self.room * sizeOf<T>()) }
+    }
+}
+
+fn emptyBlock<T>() block<T> {
+    // SAFETY: initialization: a null block has no room and is never read.
+    unsafe { return block<T> { items = null<*T>() room = 0 first = 0 count = 0 } }
+}
+
+fn reserve<T>(room usize) *T {
+    // SAFETY: allocation: the memory has room for that many values and holds none.
+    unsafe {
+        const found = memory.Allocate(room * sizeOf<T>())
+        if isNull(found) { panic("out of memory") }
+        return pointerCast<*T>(found)
+    }
+}
+
+// Moves two sorted runs into one. The first run ends where the second one starts.
+fn merge<T>(
+    from *T,
+    to *T,
+    start usize,
+    middle usize,
+    end usize,
+    compare fn(T, T) i32
+) void {
+    var left = start
+    var right = middle
+    var place = start
+    // SAFETY: bounds: each value of both runs moves once to the same range of the other memory.
+    unsafe {
+        while place < end {
+            var takesLeft = right == end
+            if left < middle && right < end {
+                takesLeft = compare(*(from + left), *(from + right)) <= 0
+            }
+            if takesLeft {
+                moveInto(to + place, moveFrom(from + left))
+                left += 1
+            } else {
+                moveInto(to + place, moveFrom(from + right))
+                right += 1
+            }
+            place += 1
+        }
+    }
+}
+
+fn smaller(left usize, right usize) usize {
+    if left < right { left } else { right }
+}

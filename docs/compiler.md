@@ -67,6 +67,7 @@ unit tests and adds command and diagnostic comparisons to `foundation_selfhost_v
 It parses the whole library for every program, so the comparisons use a copy of the SDK without the
 sources in `tests/fixtures/selfhost-sources.txt`. Add a source there when it needs syntax that the
 historical compiler does not read; `compiler.stage0.newer-sources` rejects any other entry.
+`tests/fixtures/stage0` has older forms of library sources for that copy, where other packages need them.
 The historical compiler never seeds the build.
 
 The target resolves the package for the host, compiles both Foundation generations, compares their

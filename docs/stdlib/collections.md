@@ -1,7 +1,6 @@
 # `std.collections`
 
-`std.collections` contains dynamic collections implemented in Foundation source. `List<T>` is a
-singly linked general container:
+`List<T>` keeps values with the newest one first:
 
 ```foundation
 fn NewList<T>() own List<T>
@@ -12,19 +11,15 @@ fn PopFront(&self) Option<T>
 fn Clear(&self) void
 ```
 
-`PushFront` and `PopFront` are constant time. `Clear` is linear in the number of elements. The list
-owns every node and moves elements into and out of nodes, so it supports both copy and move-only
-element types. `PopFront` returns `.None` for an empty list.
+`PushFront` and `PopFront` take constant time, seen over many calls. `Clear` is linear in the number
+of elements. The values lie in one block that grows, and any type can be a value, also one that only
+moves. `PopFront` returns `.None` for an empty list.
 
 `Sort($list, compare)` consumes a list and returns it in ascending comparator order. Entries that
-compare equal stay in their original order. Sorting takes O(n log n) comparisons in the worst
-case and reuses the list's existing nodes.
+compare equal stay in their original order. Sorting takes O(n log n) comparisons and a spare block as
+large as the values.
 
-Dropping a list clears its nodes iteratively before generated field cleanup. This prevents cleanup
-of a long list from following a recursive C call chain. The allocation verification fixture creates
-and drops 100,000 elements and requires zero live runtime allocations at process exit.
-
-`Queue<T>` uses two owned lists to preserve FIFO order without copying elements:
+`Queue<T>` gives its values back in the order of their arrival:
 
 ```foundation
 fn NewQueue<T>() own Queue<T>
@@ -36,7 +31,7 @@ fn Clear(&self) void
 ```
 
 `Enqueue` transfers its value into the queue. `Dequeue` transfers the oldest value back to the
-caller and returns `.None` when empty. Rotation is amortized constant time and cleanup remains
-iterative.
+caller and returns `.None` when empty. The values lie in one block that grows and that is used from
+its start again when they reach its end, so both take constant time, seen over many calls.
 
 Use [`std.array`](array.md) for indexed access and [`std.map`](map.md) for access by key.

@@ -9783,6 +9783,7 @@ if(BUILD_TESTING)
             "closure-own-existing-borrow;FDN2123"
             "closure-edit-immutable;FDN2124"
             "closure-conflicting-capture;FDN2125"
+            "collection-changed-while-read;FDN2073"
             "closure-capture-consume;FDN2126"
             "closure-borrow-return;FDN2127"
             "closure-borrow-struct;FDN2127"
@@ -9955,6 +9956,8 @@ if(BUILD_TESTING)
     endforeach()
     foreach(local_variable_panic IN ITEMS
             "local-variable-reentrant:Count.is.already.being.accessed"
+            "local-list-reentrant:Names.is.already.being.accessed"
+            "local-list-reentrant-task:Names.is.already.being.accessed"
             "local-variable-initializer:Count.was.accessed.during.its.own.initialization")
         string(REPLACE ":" ";" local_variable_parts ${local_variable_panic})
         list(GET local_variable_parts 0 local_variable_name)

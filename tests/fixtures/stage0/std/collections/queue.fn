@@ -1,0 +1,54 @@
+package std.collections
+
+struct Queue<T> {
+    front own List<T>
+    back own List<T>
+
+    fn Len(self) i32 {
+        self.front.Len() + self.back.Len()
+    }
+
+    fn IsEmpty(self) bool {
+        self.Len() == 0
+    }
+
+    // Returns a copy of the value at index in dequeue order.
+    fn At(&self, index i32, clone fn(T) T) Option<T> {
+        if index < 0 return .None
+        const frontCount = self.front.Len()
+        if index < frontCount return self.front.At(index, clone)
+        const backIndex = self.back.Len() - 1 - (index - frontCount)
+        self.back.At(backIndex, clone)
+    }
+
+    fn Enqueue(&self, $value T) void {
+        self.back.PushFront($value)
+    }
+
+    fn Dequeue(&self) Option<T> {
+        if self.front.IsEmpty() {
+            self.rotate()
+        }
+        self.front.PopFront()
+    }
+
+    fn Clear(&self) void {
+        self.front.Clear()
+        self.back.Clear()
+    }
+
+    fn rotate(&self) void {
+        const pending = replace self.back.head with .None
+        self.front.head = reverseNodes($pending, .None)
+        self.front.length = self.back.length
+        self.back.length = 0
+    }
+
+    fn drop(&self) void {
+        self.Clear()
+    }
+}
+
+fn NewQueue<T>() own Queue<T> {
+    own Queue<T> { front = NewList<T>() back = NewList<T>() }
+}
