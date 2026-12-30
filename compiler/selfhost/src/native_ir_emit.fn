@@ -59,6 +59,9 @@ struct irWriter {
     keptAt u64 = 0
     // The long literal that RCX still holds, or zero.
     held u64 = 0
+    // Registers whose upper half can hold something, if work on a lower half in the frame has to
+    // know that.
+    rough wordTable = newWordTable()
 }
 
 struct irTransfer {
@@ -214,6 +217,20 @@ fn irWriteAluMemory(&w irWriter, &machine nativeMachine, item irInstruction) voi
     irShow(&w, item)
 }
 
+/// Whether a sum of lower halves stays in the frame.
+fn irWorksOnHalves(&w irWriter, &unit irUnit) bool {
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const target = unit.instructions.target(i)
+        if target != 0 && target == unit.instructions.left(i) && irHome(&w, target) == 16 {
+            const item = irReadInstruction(&unit, i)
+            if !item.wide && !item.real return true
+        }
+        i += 1
+    }
+    false
+}
+
 fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
     if item.target == 0 && match item.operation { And: true _: false } {
         irWriteMask(&w, &machine, item)
@@ -225,7 +242,9 @@ fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
     }
     const code = irAluCode(item.operation)
     const home = irHome(&w, item.target)
-    if home == 16 && item.target == item.left &&
+    // In the frame, work on a lower half leaves the upper one as it is.
+    const clean = item.wide || w.rough.len() == 0 || w.rough.at(item.target) == 0
+    if home == 16 && item.target == item.left && clean &&
         w.allocation.slots.at(item.target) != 0 {
         const right u64 = if item.right == 0 { 16 } else { irHome(&w, item.right) }
         const slot = irSlot(&w, item.target)
@@ -1976,6 +1995,7 @@ fn irEmitPart(
     }
     w.heads = irLoopHeads(&unit)
     w.early = irEarlyBlocks(&w, &unit)
+    if irWorksOnHalves(&w, &unit) { w.rough = irFindRough(&unit) }
     machine.lined = irHasLoops(&unit)
     const stream = replace machine.stream with nativeBuffer { data = newByteTable() limit = 1 << 24 }
     const sites = replace machine.sites with nativeSites {
