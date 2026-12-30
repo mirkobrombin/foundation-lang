@@ -13,6 +13,8 @@ struct irBounds {
     state wordTable = newWordTable()
     saved wordTable = newWordTable()
     entry wordTable = newWordTable()
+    // One for each block that has to be followed again, because more is unknown at its start.
+    waiting wordTable = newWordTable()
     // Numbers that registers are compared with. They come behind the registers, as if each had one
     // of its own that nothing writes.
     registers u64 = 0
@@ -478,6 +480,7 @@ fn irPassBounds(&bounds irBounds, target u64) bool {
         }
         i += 1
     }
+    if changed { bounds.waiting.set(target, 1) }
     changed
 }
 
@@ -537,14 +540,17 @@ fn irDropBounds(&unit irUnit) bool {
         if i < entry || i >= entry + bounds.words { bounds.entry.set(i, 18446744073709551615) }
         i += 1
     }
+    bounds.waiting = oneWords(unit.blocks.len())
     var changed = true
     while changed {
         changed = false
         i = 0
         while i < unit.order.len() {
             const id = unit.order.at(i)
-            if irFollowBlock(&unit, &bounds, id) { changed = true }
             i += 1
+            if bounds.waiting.at(id) == 0 continue
+            bounds.waiting.set(id, 0)
+            if irFollowBlock(&unit, &bounds, id) { changed = true }
         }
     }
     var dropped = false
