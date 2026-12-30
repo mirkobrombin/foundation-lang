@@ -386,7 +386,10 @@ fn irSidePair(
     depth u64
 ) u64 {
     const known = search.sides.find(low, high)
-    if known != 0 return known
+    if known != 0 {
+        const side = search.sides.at(known)
+        return if side.width == width { known } else { 0 }
+    }
     if search.sides.len() >= irSideLength() return 0
     if low == high {
         return search.sides.add(irSide {
@@ -397,7 +400,9 @@ fn irSidePair(
             width = width
         })
     }
-    if low <= search.count && high <= search.count {
+    // Numbers of four bytes that go to places of eight are no pair: they lie too close together.
+    if low <= search.count && high <= search.count &&
+        search.item(&unit, low).width == width && search.item(&unit, high).width == width {
         if irSideLoads(&unit, &search, low, high) {
             return search.sides.add(irSide {
                 kind = .Load
