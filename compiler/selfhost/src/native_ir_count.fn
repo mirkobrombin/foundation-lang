@@ -1,0 +1,161 @@
+package foundation.compiler
+
+/// A place that adds one or nothing, as a comparison before it says.
+struct irCount {
+    // Where the comparison stands, and the sum of a choice between a number and the one behind it.
+    from u64
+    sum Option<u64> = .None
+    left u64
+    // Whether it adds where the comparison holds, and whether it takes the one away.
+    holds bool = true
+    lowers bool = false
+}
+
+/// Let a comparison leave its answer in the carry. Return whether it does.
+fn irLeavesCarry(&test irInstruction) bool {
+    if test.memory || test.real || test.left == 0 return false
+    if test.right == 0 && test.literal == 0 && test.condition == 0x84 ||
+        test.right == 0 && test.literal == 0 && test.condition == 0x85 {
+        test.literal = 1
+        test.condition = if test.condition == 0x84 { 0x82 } else { 0x83 }
+        return true
+    }
+    irAskCarry(&test)
+    test.condition == 0x82 || test.condition == 0x83
+}
+
+/// The comparison that writes a word, if the word can stay in the flags up to a place.
+fn irCarriedTo(&unit irUnit, block irBlock, word u64, place u64) Option<u64> {
+    const from = irComparedBefore(&unit, block, word, place) else { return .None }
+    var test = irReadInstruction(&unit, from)
+    if !match test.operation { Set: true _: false } || !irLeavesCarry(&test) return .None
+    .Some(from)
+}
+
+/// Whether nothing writes a register between two places.
+fn irKeptBetween(&unit irUnit, register u64, from u64, end u64) bool {
+    var at = from
+    while at < end {
+        if unit.instructions.target(at) == register return false
+        at += 1
+    }
+    true
+}
+
+/// The sum of a number and an answer, which is one or zero.
+fn irCountsSum(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    item irInstruction,
+    at u64
+) Option<irCount> {
+    const lowers = match item.operation { Subtract: true _: false }
+    if item.trap != 0 || item.right == 0 || item.left == item.right return .None
+    if readers.at(item.right) == 1 {
+        const from = irCarriedTo(&unit, block, item.right, at) else { return .None }
+        return .Some(irCount { from = from left = item.left lowers = lowers })
+    }
+    if lowers || item.left == 0 || readers.at(item.left) != 1 return .None
+    const from = irCarriedTo(&unit, block, item.left, at) else { return .None }
+    .Some(irCount { from = from left = item.right })
+}
+
+/// The choice between a number and the one behind it.
+fn irCountsChoice(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    item irInstruction,
+    at u64
+) Option<irCount> {
+    if item.left == 0 || item.right == 0 || readers.at(item.index) != 1 ||
+        item.condition != 0x84 && item.condition != 0x85 return .None
+    const from = irCarriedTo(&unit, block, item.index, at) else { return .None }
+    var side u64 = 0
+    while side < 2 {
+        const more = if side == 0 { item.left } else { item.right }
+        const plain = if side == 0 { item.right } else { item.left }
+        side += 1
+        if readers.at(more) != 1 continue
+        const sum = irWriterBefore(&unit, block, more, at) else { continue }
+        const added = irReadInstruction(&unit, sum)
+        if !match added.operation { Add: true _: false } || !added.wide || added.real ||
+            added.trap != 0 || added.memory || added.right != 0 || added.literal != 1 ||
+            added.left != plain || !irKeptBetween(&unit, plain, sum, at) continue
+        return .Some(irCount {
+            from = from
+            sum = .Some(sum)
+            left = plain
+            holds = (item.condition == 0x85) == (side == 1)
+        })
+    }
+    .None
+}
+
+/// The last place in a block before another one that writes a register.
+fn irWriterBefore(&unit irUnit, block irBlock, register u64, place u64) Option<u64> {
+    var at = place
+    while at > block.start {
+        at -= 1
+        if unit.instructions.target(at) == register return .Some(at)
+    }
+    .None
+}
+
+/// Add the answer of a comparison right out of the flags, where nothing else reads it. A number that
+/// counts how often something holds then needs one instruction behind the comparison.
+fn irAddCarries(&unit irUnit) void {
+    var readers = irCountReaders(&unit)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            const form = match unit.instructions.operation(place) {
+                Add: 1
+                Subtract: 1
+                Choose: 2
+                _: 0
+            }
+            if form == 0 continue
+            const item = irReadInstruction(&unit, place)
+            if item.real || item.memory || item.target == 0 continue
+            const found = if form == 1 {
+                irCountsSum(&unit, &readers, block, item, place)
+            } else { irCountsChoice(&unit, &readers, block, item, place) }
+            const count = found else { continue }
+            irWriteCarry(&unit, item, count, place)
+        }
+    }
+}
+
+/// Move the comparison right before the sum, which then reads the flags.
+fn irWriteCarry(&unit irUnit, item irInstruction, count irCount, place u64) void {
+    var test = irReadInstruction(&unit, count.from)
+    discard irLeavesCarry(&test)
+    test.target = 0
+    match count.sum {
+        Some(sum): unit.instructions.set(sum, irInstruction { operation = .Empty })
+        None: {}
+    }
+    var at = count.from
+    while at + 1 < place {
+        unit.instructions.set(at, irReadInstruction(&unit, at + 1))
+        at += 1
+    }
+    unit.instructions.set(at, test)
+    unit.instructions.set(place, irInstruction {
+        operation = .Carry
+        wide = item.wide
+        signed = count.lowers
+        target = item.target
+        left = count.left
+        condition = if count.holds { test.condition } else { test.condition ^ 1 }
+        spot = item.spot
+    })
+}

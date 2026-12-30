@@ -29,10 +29,9 @@ fn irShowsAnswer(&unit irUnit, test irInstruction) bool {
     }
 }
 
-/// Where the comparison stands whose answer a choice tests, if nothing in between changes what it
-/// compares.
-fn irComparedBefore(&unit irUnit, block irBlock, first u64) Option<u64> {
-    const word = unit.instructions.index(first)
+/// Where the comparison stands whose answer is in a word that a place reads, if nothing in between
+/// changes what it compares.
+fn irComparedBefore(&unit irUnit, block irBlock, word u64, first u64) Option<u64> {
     var at = first
     while at > block.start {
         at -= 1
@@ -144,7 +143,9 @@ fn irAskCarry(&test irInstruction) void {
         test.condition = irSwapCondition(test.condition)
         return
     }
-    if test.literal >= 0x7ffffffe return
+    // The next number must not need more room than this one, and there is none behind the last.
+    if test.literal == irAllOnes(test.wide) ||
+        irFitsImmediate(test.literal, test.wide) && test.literal >= 0x7ffffffe return
     test.literal += 1
     test.condition = if test.condition == 0x87 { 0x83 } else { 0x82 }
 }
@@ -166,7 +167,8 @@ fn irFoldAnswers(&unit irUnit) void {
             at += 1
             const count = irChoicesAt(&unit, block, first)
             if count == 0 || readers.at(unit.instructions.index(first)) != count continue
-            const from = irComparedBefore(&unit, block, first) else { continue }
+            const word = unit.instructions.index(first)
+            const from = irComparedBefore(&unit, block, word, first) else { continue }
             var test = irReadInstruction(&unit, from)
             var place = from
             while place + 1 < first {
