@@ -72,6 +72,37 @@ fn irFindRows(
     }
 }
 
+/// The words that the found sums read, each with the number of the sums that go.
+fn irCountRowSums(
+    &unit irUnit,
+    &search irRowSearch,
+    &use irLoopUse,
+    &readers wordTable
+) wordTable {
+    var rows = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < search.found.len() {
+        const sum = irReadInstruction(&unit, search.found.at(i + 1))
+        var k u64 = 1
+        while k < i && search.found.at(k) != search.found.at(i + 1) { k += 2 }
+        i += 2
+        if k + 1 < i || readers.at(sum.target) != search.uses.at(sum.target) continue
+        const row = if use.written.at(sum.left) == 0 { sum.left } else { sum.right }
+        rows.set(row, rows.at(row) + 1)
+    }
+    rows
+}
+
+/// Whether a row starts at an address that the loop has already.
+fn irHasStart(&starts wordTable, base u64, row u64, scale u64) bool {
+    var i u64 = 0
+    while i < starts.len() {
+        if starts.at(i) == base && starts.at(i + 1) == row && starts.at(i + 2) == scale return true
+        i += 4
+    }
+    false
+}
+
 /// The register for the address where a row starts, which the loop finds before its first round.
 fn irRowStart(
     &unit irUnit,
@@ -151,7 +182,7 @@ fn irFollowRows(
 fn irRowLoop(&unit irUnit, loop u64, room u64) bool {
     if !irHasEntry(&unit, loop) || !irHoldsRows(&unit, loop) return false
     var use = irMeasureLoop(&unit, loop)
-    if use.calls || use.count >= room return false
+    if use.calls return false
     var search = irRowSearch {
         sums = zeroWords(unit.registers + 1)
         states = zeroWords(unit.registers + 1)
@@ -167,6 +198,7 @@ fn irRowLoop(&unit irUnit, loop u64, room u64) bool {
     }
     if search.found.len() == 0 return false
     var readers = irCountReaders(&unit)
+    var rows = irCountRowSums(&unit, &search, &use, &readers)
     var moved = irInstructions {}
     var starts = newWordTable()
     i = 0
@@ -176,11 +208,16 @@ fn irRowLoop(&unit irUnit, loop u64, room u64) bool {
         i += 2
         var item = irReadInstruction(&unit, at)
         // The sum has to go, or the start of the row only takes another register.
-        if readers.at(item.index) != search.uses.at(item.index) ||
-            use.count + starts.len() / 4 >= room continue
+        if readers.at(item.index) != search.uses.at(item.index) continue
         const sum = irReadInstruction(&unit, from)
         const still = use.written.at(sum.left) == 0
         const row = if still { sum.left } else { sum.right }
+        if !irHasStart(&starts, item.left, row, item.scale) {
+            // The start takes the register of a row that only such sums read.
+            const trades = rows.at(row) != 0 && rows.at(row) == readers.at(row)
+            if !trades && use.count >= room continue
+            if trades { rows.set(row, 0) } else { use.count += 1 }
+        }
         item.left = irRowStart(&unit, &starts, &moved, item.left, row, item.scale)
         item.index = if still { sum.right } else { sum.left }
         unit.instructions.set(at, item)
