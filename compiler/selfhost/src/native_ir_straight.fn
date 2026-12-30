@@ -145,7 +145,9 @@ fn irStraightStart(
 /// Compute a value where its copy would put it: nothing there is read again once the new value
 /// begins to replace it. Return whether a copy is gone.
 fn irWriteStraight(&unit irUnit) bool {
-    if unit.claims.len() == 0 || unit.resident || unit.resumes.len() != 0 return false
+    if unit.claims.len() == 0 || unit.resident || unit.resumes.len() != 0 ||
+        !unit.instructions.holds(.Transfer) return false
+    const copying = irOperationBit(.Transfer)
     var reach = irReach {}
     var asked = false
     var changed = false
@@ -158,7 +160,7 @@ fn irWriteStraight(&unit irUnit) bool {
         while at < block.end {
             const place = at
             at += 1
-            if !match unit.instructions.operation(place) { Transfer: true _: false } continue
+            if !unit.instructions.among(place, copying) continue
             const copy = irReadInstruction(&unit, place)
             if !irNamesOnlyFrame(copy) || copy.size < 16 || copy.size > 256 ||
                 copy.size % 4 != 0 ||

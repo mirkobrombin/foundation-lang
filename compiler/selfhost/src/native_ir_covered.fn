@@ -1,7 +1,7 @@
 package foundation.compiler
 
-/// What a block writes to its frame again before anything reads it, seen from its end. A word is one
-/// more than the number of the block that says so.
+/// What a block writes to its frame again before anything reads it, seen from its end. A word is
+/// one more than the number of the block that says so.
 struct irCovered {
     words wordTable
     reach irReach
@@ -49,9 +49,11 @@ struct irCovered {
 
 /// Whether a unit fills or copies whole values, some of which it may write part by part again.
 fn irFillsPlaces(&unit irUnit) bool {
+    if !unit.instructions.holds(.Clear) && !unit.instructions.holds(.Transfer) return false
+    const filling = irOperationBit(.Clear) | irOperationBit(.Transfer)
     var i u64 = 0
     while i < unit.instructions.len() {
-        if match unit.instructions.operation(i) { Clear: true Transfer: true _: false } return true
+        if unit.instructions.among(i, filling) return true
         i += 1
     }
     false

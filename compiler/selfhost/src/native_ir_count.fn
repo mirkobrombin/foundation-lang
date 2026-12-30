@@ -103,9 +103,11 @@ fn irWriterBefore(&unit irUnit, block irBlock, register u64, place u64) Option<u
     .None
 }
 
-/// Add the answer of a comparison right out of the flags, where nothing else reads it. A number that
-/// counts how often something holds then needs one instruction behind the comparison.
+/// Add the answer of a comparison right out of the flags, where nothing else reads it. A number
+/// that counts how often something holds then needs one instruction behind the comparison.
 fn irAddCarries(&unit irUnit) void {
+    if !unit.instructions.holds(.Set) return
+    const adding = irOperationBit(.Add) | irOperationBit(.Subtract) | irOperationBit(.Choose)
     var readers = irCountReaders(&unit)
     var i u64 = 0
     while i < unit.order.len() {
@@ -116,18 +118,13 @@ fn irAddCarries(&unit irUnit) void {
         while at < block.end {
             const place = at
             at += 1
-            const form = match unit.instructions.operation(place) {
-                Add: 1
-                Subtract: 1
-                Choose: 2
-                _: 0
-            }
-            if form == 0 continue
+            if !unit.instructions.among(place, adding) continue
             const item = irReadInstruction(&unit, place)
             if item.real || item.memory || item.target == 0 continue
-            const found = if form == 1 {
-                irCountsSum(&unit, &readers, block, item, place)
-            } else { irCountsChoice(&unit, &readers, block, item, place) }
+            const chooses = match item.operation { Choose: true _: false }
+            const found = if chooses {
+                irCountsChoice(&unit, &readers, block, item, place)
+            } else { irCountsSum(&unit, &readers, block, item, place) }
             const count = found else { continue }
             irWriteCarry(&unit, item, count, place)
         }

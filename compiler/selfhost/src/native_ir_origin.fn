@@ -1,7 +1,7 @@
 package foundation.compiler
 
-/// The copies from one place of the frame to another whose bytes both hold as long as nothing writes
-/// either of them.
+/// The copies from one place of the frame to another whose bytes both hold as long as nothing
+/// writes either of them.
 struct irOrigins {
     copies irInstructions = irInstructions {}
     // The places in the unit that make them, plus one.
@@ -10,6 +10,11 @@ struct irOrigins {
     loose u64 = 0
     // What each block knows at its start.
     known wordTable = newWordTable()
+    // The few instructions that end a copy, make one or could read one: where each stands, the
+    // copies that it takes away and the one that it makes. The other table says where the steps of
+    // each ordered block begin.
+    steps wordTable = newWordTable()
+    spans wordTable = newWordTable()
 
     /// The copies with a byte of a place, on either side.
     fn sharing(&self, displacement u64, width u64) u64 {
@@ -29,20 +34,6 @@ struct irOrigins {
     /// The copies that an instruction takes away.
     fn ended(&self, &unit irUnit, at u64) u64 {
         const operation = unit.instructions.operation(at)
-        const writes = match operation {
-            Store: true
-            Transfer: true
-            Clear: true
-            Fill: true
-            Vector: true
-            Lanes: true
-            Call: true
-            Enter: true
-            Leave: true
-            Load: true
-            _: false
-        }
-        if !writes return 0
         const item = irReadInstruction(&unit, at)
         const names = item.frame && item.index == 0
         match operation {
@@ -58,13 +49,19 @@ struct irOrigins {
         self.loose
     }
 
-    /// What holds behind an instruction.
-    fn behind(&self, &unit irUnit, at u64, state u64) u64 {
-        const known = state & ~self.ended(&unit, at)
-        if !match unit.instructions.operation(at) { Transfer: true _: false } return known
+    /// The bit of the copy that an instruction makes, if it does.
+    fn made(&self, at u64) u64 {
         var i u64 = 0
-        while i < self.places.len() && self.places.at(i) != at + 1 { i += 1 }
-        if i == self.places.len() { known } else { known | (irBit() << i) }
+        while i < self.places.len() {
+            if self.places.at(i) == at + 1 return irBit() << i
+            i += 1
+        }
+        0
+    }
+
+    /// What holds behind a step.
+    fn behind(&self, step u64, state u64) u64 {
+        (state & ~self.steps.at(step + 1)) | self.steps.at(step + 2)
     }
 
     /// Where the bytes of a place came from, or the place itself.
@@ -83,6 +80,13 @@ struct irOrigins {
     }
 }
 
+fn irMemoryWriters() u64 {
+    irOperationBit(.Store) | irOperationBit(.Transfer) | irOperationBit(.Clear) |
+        irOperationBit(.Fill) | irOperationBit(.Vector) | irOperationBit(.Lanes) |
+        irOperationBit(.Call) | irOperationBit(.Enter) | irOperationBit(.Leave) |
+        irOperationBit(.Load)
+}
+
 /// Whether two places in the frame have a byte in common. The depth of a value that the caller
 /// passed is close to the largest number, so only the distance between two depths is safe to take.
 fn irShareBytes(one u64, width u64, other u64, size u64) bool {
@@ -94,8 +98,30 @@ fn irShareBytes(one u64, width u64, other u64, size u64) bool {
 /// Copies beyond so many are left alone.
 fn irMostOrigins() u64 { 64 }
 
+/// The words of the frame that instructions name to read them. Nothing gains from a copy into
+/// others.
+fn irWordsRead(&unit irUnit) wordTable {
+    var read = zeroWords(unit.storage / 8)
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const at = i
+        i += 1
+        if !unit.instructions.placed(at) continue
+        const item = irReadInstruction(&unit, at)
+        if !item.frame || item.index != 0 continue
+        match item.operation {
+            Load: irMarkRead(&read, item.displacement, item.width)
+            Branch: { if item.memory { irMarkRead(&read, item.displacement, item.width) } }
+            Transfer: irMarkRead(&read, item.displacement, item.size)
+            _: {}
+        }
+    }
+    read
+}
+
 fn irListOrigins(&unit irUnit) irOrigins {
     var origins = irOrigins {}
+    var read = irWordsRead(&unit)
     var i u64 = 0
     while i < unit.instructions.len() && origins.copies.len() < irMostOrigins() {
         const at = i
@@ -103,7 +129,8 @@ fn irListOrigins(&unit irUnit) irOrigins {
         if !match unit.instructions.operation(at) { Transfer: true _: false } continue
         const item = irReadInstruction(&unit, at)
         if !item.frame || item.index != 0 || item.right != 0 || item.size == 0 ||
-            irShareBytes(item.displacement, item.size, item.literal, item.size) continue
+            irShareBytes(item.displacement, item.size, item.literal, item.size) ||
+            !irReadsWords(&read, item.literal, item.size) continue
         discard origins.copies.add(item)
         discard origins.places.add(at + 1)
     }
@@ -126,20 +153,50 @@ fn irReadOrigins(&unit irUnit) void {
         }
         i += 1
     }
+    irListOriginSteps(&unit, &origins)
     irFollowOrigins(&unit, &origins)
     i = 0
+    while i < unit.order.len() {
+        var state = origins.known.at(unit.order.at(i))
+        var step = origins.spans.at(i)
+        i += 1
+        while step < origins.spans.at(i) {
+            const place = origins.steps.at(step)
+            if state != 0 { irReadOrigin(&unit, &origins, place, state) }
+            state = origins.behind(step, state)
+            step += 3
+        }
+    }
+}
+
+/// Note the instructions of each block that matter to the copies, so that nobody has to look for
+/// them again.
+fn irListOriginSteps(&unit irUnit, &origins irOrigins) void {
+    const writers = irMemoryWriters()
+    const readers = irOperationBit(.Load) | irOperationBit(.Branch) | irOperationBit(.Transfer)
+    var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
-        var state = origins.known.at(id)
+        discard origins.spans.add(origins.steps.len())
         var at = block.start
         while at < block.end {
-            if state != 0 { irReadOrigin(&unit, &origins, at, state) }
-            state = origins.behind(&unit, at, state)
+            const place = at
             at += 1
+            if !unit.instructions.among(place, writers | readers) continue
+            const writes = unit.instructions.among(place, writers)
+            const ended = if writes { origins.ended(&unit, place) } else { 0 }
+            const made = if writes { origins.made(place) } else { 0 }
+            const reads = unit.instructions.among(place, readers) &&
+                unit.instructions.placed(place)
+            if ended == 0 && made == 0 && !reads continue
+            discard origins.steps.add(place)
+            discard origins.steps.add(ended)
+            discard origins.steps.add(made)
         }
     }
+    discard origins.spans.add(origins.steps.len())
 }
 
 fn irReadOrigin(&unit irUnit, &origins irOrigins, at u64, state u64) void {
@@ -184,16 +241,14 @@ fn irFollowOrigins(&unit irUnit, &origins irOrigins) void {
     var makes = newWordTable()
     var i u64 = 0
     while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
         var made u64 = 0
         var kept = all
-        var at = block.start
-        while at < block.end {
-            made = origins.behind(&unit, at, made)
-            kept = origins.behind(&unit, at, kept)
-            at += 1
+        var step = origins.spans.at(i)
+        i += 1
+        while step < origins.spans.at(i) {
+            made = origins.behind(step, made)
+            kept = origins.behind(step, kept)
+            step += 3
         }
         discard makes.add(made)
         discard keeps.add(kept)

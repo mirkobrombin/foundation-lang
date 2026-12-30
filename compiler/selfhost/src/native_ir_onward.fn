@@ -62,6 +62,7 @@ fn irFindOnward(&unit irUnit, block irBlock, at u64) Option<irOnward> {
 /// one, which takes two registers for one number. Compute it in place and read it from there.
 /// Return whether there was one.
 fn irComputeInPlace(&unit irUnit) bool {
+    const copying = irOperationBit(.Copy)
     var homes = newWordTable()
     var changed = false
     var i u64 = 0
@@ -73,7 +74,7 @@ fn irComputeInPlace(&unit irUnit) bool {
         while at < block.end {
             const place = at
             at += 1
-            if !match unit.instructions.operation(place) { Copy: true _: false } continue
+            if !unit.instructions.among(place, copying) continue
             const onward = irFindOnward(&unit, block, place) else { continue }
             const value = unit.instructions.left(place)
             const target = unit.instructions.target(place)
