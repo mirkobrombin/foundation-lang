@@ -99,8 +99,8 @@ jobs:
             backend: forge
             llvm-archive: LLVM-21.1.8-Linux-X64.tar.xz
             llvm-sha256: b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b
-            seed-archive: foundation-1.7.5-linux-x86_64.tar.gz
-            seed-sha256: 290184f417b1d93678af1f51617ebe4e6815c9da0fe615a6e150dcf697a3e57a
+            seed-archive: foundation-1.7.8-linux-x86_64.tar.gz
+            seed-sha256: cb19882bd2e6487aaab2a492aa27e7dbb60dc8423256ef17329424381a9f1e02
           - name: Linux aarch64
             os: ubuntu-24.04-arm
             platform: linux
@@ -108,8 +108,8 @@ jobs:
             cxx: g++
             llvm-archive: LLVM-21.1.8-Linux-ARM64.tar.xz
             llvm-sha256: 65ce0b329514e5643407db2d02a5bd34bf33d159055dafa82825c8385bd01993
-            seed-archive: foundation-1.7.5-linux-aarch64.tar.gz
-            seed-sha256: 45d08e05138ab539ccef8fcf0faf1bf1b66ef082807b3b15836ac6007b0ecad8
+            seed-archive: foundation-1.7.8-linux-aarch64.tar.gz
+            seed-sha256: 55c7ea8b31b22be695b303ef1ec818a7ef5e4a3aafaa3759095f2a0cddfbdf36
           - name: macOS arm64
             os: macos-15
             platform: macos
@@ -117,15 +117,15 @@ jobs:
             cxx: clang++
             llvm-archive: LLVM-21.1.8-macOS-ARM64.tar.xz
             llvm-sha256: b95bdd32a33a81ee4d40363aaeb26728a26783fcef26a4d80f65457433ea4669
-            seed-archive: foundation-1.7.5-macos-aarch64.tar.gz
-            seed-sha256: a721d61609824af35db58b209ff6a4e3bce12f8c8d076a39397a02e447ca0307
+            seed-archive: foundation-1.7.8-macos-aarch64.tar.gz
+            seed-sha256: 5e366f57bb77a2901f0b6b684dafb6d4e8896524baeb3e9fef2dde0b0720f8c5
           - name: macOS x86_64
             os: macos-15-intel
             platform: macos
             cc: clang
             cxx: clang++
-            seed-archive: foundation-1.7.5-macos-x86_64.tar.gz
-            seed-sha256: dd7c633c8a1af9d8d03badf0adcb7fb8d9e2dd4d005da18c4ecda89a6513c242
+            seed-archive: foundation-1.7.8-macos-x86_64.tar.gz
+            seed-sha256: 1bb9ba820f364a963c6df436f4a438ac61ac1502fc6619c0c10b3ead81093f63
           - name: Windows x86_64
             os: windows-2025
             platform: windows
@@ -134,8 +134,8 @@ jobs:
             msvc-architecture: x64
             llvm-archive: clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz
             llvm-sha256: 749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47
-            seed-archive: foundation-1.7.5-windows-x86_64.zip
-            seed-sha256: ac4eb28e591d367f7f479f1d293b65b7c2ed5d062023a763c1f8bfd887ff6d55
+            seed-archive: foundation-1.7.8-windows-x86_64.zip
+            seed-sha256: 5ac249bf5c9e4519f1efe0e16d8efb522afa33ca8a9ae36c1bc7590eeff73f16
           - name: Windows aarch64
             os: windows-11-arm
             platform: windows
@@ -144,8 +144,8 @@ jobs:
             msvc-architecture: arm64
             llvm-archive: clang+llvm-21.1.8-aarch64-pc-windows-msvc.tar.xz
             llvm-sha256: f214b1226d8de005b5f691dd29d9dfea2b49e22d0de445429916173dbb626f7f
-            seed-archive: foundation-1.7.5-windows-aarch64.zip
-            seed-sha256: 4bb677c005a5dcc9d25f7b6dca45582481e6bbfd54e39593f18afd151023ca99
+            seed-archive: foundation-1.7.8-windows-aarch64.zip
+            seed-sha256: 56f9e5d99d7d10b5c41db422af960205325540dc31b68141e47e4144101a6c16
     runs-on: ${{ matrix.os }}
     env:
       REUSE_CI_TESTS: ${{ needs.prepare.outputs.tested == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15' || matrix.os == 'windows-2025') }}
@@ -164,7 +164,7 @@ jobs:
           SEED_SHA256: ${{ matrix.seed-sha256 }}
         run: |
           archive="$RUNNER_TEMP/$SEED_ARCHIVE"
-          sh .github/scripts/retry.sh curl -fsSL -o "$archive" "https://github.com/${{ github.repository }}/releases/download/v1.7.5/$SEED_ARCHIVE"
+          sh .github/scripts/retry.sh curl -fsSL -o "$archive" "https://github.com/${{ github.repository }}/releases/download/v1.7.8/$SEED_ARCHIVE"
           if [ "$(cmake -E sha256sum "$archive" | cut -d ' ' -f 1)" != "$SEED_SHA256" ]; then
             echo "previous SDK checksum mismatch" >&2
             exit 1
@@ -183,7 +183,7 @@ jobs:
         run: |
           $archive = Join-Path $env:RUNNER_TEMP $env:SEED_ARCHIVE
           $seed = Join-Path $env:RUNNER_TEMP "seed"
-          Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/releases/download/v1.7.5/$env:SEED_ARCHIVE" -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 10
+          Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/releases/download/v1.7.8/$env:SEED_ARCHIVE" -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 10
           $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($digest -ne $env:SEED_SHA256) {
             throw "previous SDK checksum mismatch"
