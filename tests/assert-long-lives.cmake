@@ -17,6 +17,8 @@ function(run output)
     if(NOT status STREQUAL "0" OR errors)
         message(FATAL_ERROR "${ARGN}: ${status}: ${errors}")
     endif()
+    # Programs end lines with a carriage return on Windows.
+    string(REPLACE "\r\n" "\n" text "${text}")
     set(${output} "${text}" PARENT_SCOPE)
 endfunction()
 
