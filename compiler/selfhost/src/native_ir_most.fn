@@ -24,65 +24,68 @@ struct irLimits {
     // How often it grew, so that a loop does not count up to its end here.
     grown wordTable
 
-    /// The largest number that an instruction reads as its left operand.
-    fn left(&self, item irInstruction) u64 {
-        const all = irAllOnes(item.wide)
-        const most = self.most.at(item.left)
-        if most > all { all } else { most }
-    }
+    fn left(&self, item irInstruction) u64 { self.most.at(item.left) }
 
-    /// The same for the right one, which can be a literal.
+    /// The same for the right operand, which can be a literal.
     fn right(&self, item irInstruction) u64 {
-        const all = irAllOnes(item.wide)
-        const most = if item.right == 0 { item.literal } else { self.most.at(item.right) }
-        if most > all { all } else { most }
+        if item.right == 0 { item.literal } else { self.most.at(item.right) }
     }
 }
 
-/// The largest number that an instruction writes.
+/// The largest number that an instruction reads.
+fn irMostRead(item irInstruction, most u64) u64 {
+    const all = irAllOnes(item.wide)
+    if most > all { all } else { most }
+}
+
 fn irMostOf(&limits irLimits, item irInstruction) u64 {
+    const first = limits.left(item)
+    const second = limits.right(item)
+    irMostGiven(item, first, second)
+}
+
+/// The largest number that an instruction writes, from the largest ones that its operands can be.
+fn irMostGiven(item irInstruction, first u64, second u64) u64 {
     const all = irAllOnes(!irClearsUpper(item))
     if item.memory return all
     match item.operation {
-        Copy: if item.left == 0 { item.literal } else { limits.most.at(item.left) }
-        Load: if item.real || item.signed || item.width >= 8 { all } else {
-            (irBit() << (item.width * 8)) - 1
-        }
+        Copy: if item.left == 0 { item.literal } else { first }
+        Load: if (item.other & 8) != 0 { 1 } else { if item.real || item.signed || item.width >= 8 { all } else {
+                (irBit() << (item.width * 8)) - 1
+            } }
         Set: if item.real { all } else { 1 }
-        Extend: irMostExtended(&limits, item, all)
+        Extend: irMostExtended(item, first, all)
         And: {
-            const left = limits.left(item)
-            const right = limits.right(item)
+            const left = irMostRead(item, first)
+            const right = irMostRead(item, second)
             if left < right { left } else { right }
         }
-        Or: irFilled(limits.left(item) | limits.right(item))
-        Xor: irFilled(limits.left(item) | limits.right(item))
-        Add: irSumOf(limits.left(item), limits.right(item), all)
+        Or: irFilled(irMostRead(item, first) | irMostRead(item, second))
+        Xor: irFilled(irMostRead(item, first) | irMostRead(item, second))
+        Add: irSumOf(irMostRead(item, first), irMostRead(item, second), all)
         Multiply: {
-            const left = limits.left(item)
-            const right = limits.right(item)
+            const left = irMostRead(item, first)
+            const right = irMostRead(item, second)
             if left != 0 && right > all / left { all } else { left * right }
         }
         Divide: if item.signed || item.index != 0 { all } else {
-            if item.remainder && limits.right(item) < limits.left(item) { limits.right(item) } else {
-                limits.left(item)
+            if item.remainder && irMostRead(item, second) < irMostRead(item, first) { irMostRead(item, second) } else {
+                irMostRead(item, first)
             }
         }
         ShiftLeft: {
-            const left = limits.left(item)
-            const count = limits.right(item)
+            const left = irMostRead(item, first)
+            const count = irMostRead(item, second)
             if left == 0 return 0
             if count > 63 || left > all >> count { all } else { left << count }
         }
         ShiftRight: {
-            const left = limits.left(item)
+            const left = irMostRead(item, first)
             if item.signed && left > irAllOnes(item.wide) / 2 return all
             if item.right != 0 || item.literal > 63 { left } else { left >> item.literal }
         }
         Choose: {
-            const left = limits.most.at(item.left)
-            const right = if item.right == 0 { item.literal } else { limits.most.at(item.right) }
-            if left > right { left } else { right }
+            if first > second { first } else { second }
         }
         Bits: irMostBits(item, all)
         Lanes: if irGivesSigns(item) { (irBit() << irSignCount(item)) - 1 } else { all }
@@ -105,9 +108,8 @@ fn irSignCount(item irInstruction) u64 {
     if item.condition == 0xd7 { item.scale * item.width } else { item.scale }
 }
 
-fn irMostExtended(&limits irLimits, item irInstruction, all u64) u64 {
+fn irMostExtended(item irInstruction, most u64, all u64) u64 {
     const field = (irBit() << (item.width * 8)) - 1
-    const most = limits.most.at(item.left)
     // A number without a sign stays what it is.
     if item.signed return if most <= field / 2 { most } else { all }
     if most < field { most } else { field }
@@ -184,29 +186,29 @@ fn irForgetOutside(&values irValues, &written wordTable) void {
 }
 
 /// Whether an instruction gives its left operand as it is.
-fn irLeavesLeft(&limits irLimits, item irInstruction) bool {
+fn irKeepsLeft(item irInstruction, most u64) bool {
     if item.memory || item.left == 0 || item.right != 0 return false
     match item.operation {
         Extend: {
             const field = (irBit() << (item.width * 8)) - 1
-            limits.most.at(item.left) <= if item.signed { field / 2 } else { field }
+            most <= if item.signed { field / 2 } else { field }
         }
         And: {
             // All bits up to the highest one of the literal.
             irFilled(item.literal) == item.literal &&
-                limits.most.at(item.left) <= item.literal
+                most <= item.literal
         }
-        ShiftLeft: item.literal == 0 && limits.most.at(item.left) <= irAllOnes(item.wide)
-        ShiftRight: item.literal == 0 && limits.most.at(item.left) <= irAllOnes(item.wide)
+        ShiftLeft: item.literal == 0 && most <= irAllOnes(item.wide)
+        ShiftRight: item.literal == 0 && most <= irAllOnes(item.wide)
         _: false
     }
 }
 
 /// Whether the overflow or the test of an instruction cannot happen.
-fn irCannotFail(&limits irLimits, item irInstruction) bool {
+fn irNeverFails(item irInstruction, first u64, second u64) bool {
     if item.trap == 0 || item.memory || item.left == 0 return false
-    const left = limits.left(item)
-    const right = limits.right(item)
+    const left = irMostRead(item, first)
+    const right = irMostRead(item, second)
     const all = irAllOnes(item.wide)
     // The largest number with a sign.
     const limit = if item.signed { all / 2 } else { all }
@@ -224,9 +226,9 @@ fn irCannotFail(&limits irLimits, item irInstruction) bool {
 fn irDropShiftTest(&unit irUnit, &limits irLimits, at u64) bool {
     const up = irReadInstruction(&unit, at)
     if !match up.operation { ShiftLeft: true _: false } || up.target == up.left return false
-    const count = limits.right(up)
+    const count = irMostRead(up, limits.right(up))
     const limit = if up.signed { irAllOnes(up.wide) / 2 } else { irAllOnes(up.wide) }
-    if count > 63 || limits.left(up) > limit >> count return false
+    if count > 63 || irMostRead(up, limits.left(up)) > limit >> count return false
     var back u64 = 0
     var i = at + 1
     while i < unit.instructions.len() && i < at + 4 {
@@ -296,7 +298,7 @@ fn irDropNeedless(&unit irUnit) bool {
         var item = irReadInstruction(&unit, i)
         i += 1
         if irDropShiftTest(&unit, &limits, i - 1) { changed = true }
-        if irLeavesLeft(&limits, item) {
+        if irKeepsLeft(item, limits.left(item)) {
             unit.instructions.set(i - 1, irInstruction {
                 operation = .Copy
                 target = item.target
@@ -306,7 +308,9 @@ fn irDropNeedless(&unit irUnit) bool {
             changed = true
             continue
         }
-        if !irCannotFail(&limits, item) continue
+        const first = limits.left(item)
+        const second = limits.right(item)
+        if !irNeverFails(item, first, second) continue
         changed = true
         if match item.operation { Check: true _: false } {
             unit.instructions.set(i - 1, irInstruction { operation = .Empty })

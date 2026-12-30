@@ -108,6 +108,8 @@ struct irInstruction {
     kept u64 = 0
     site u64 = 0
     taken u64 = 0
+    // The second way of a branch. For a load or a store the class of the memory, plus four if its
+    // base lasts, plus eight if what it loads is zero or one.
     other u64 = 0
     call u64 = 0
     // The place in the source that a debugger shows, or zero for the one before.
@@ -225,6 +227,11 @@ enum irPurpose {
 struct irMemory {
     // Whether it is an element whose index was tested or proved.
     checked bool = false
+    // What lies there: anything, a part of a record that is one word or less, or a number of a
+    // list.
+    class u64 = 0
+    // Whether the base is the address of a value that lives as long as the function runs.
+    lasting bool = false
     base irValue = irValue {}
     index irValue = irValue {}
     scale u64 = 1

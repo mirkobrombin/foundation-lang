@@ -118,6 +118,21 @@ fn irFoldFloats(&unit irUnit) void {
     }
 }
 
+/// Whether memory holds the same behind an instruction as before it.
+fn irLeavesMemory(instruction irInstruction) bool {
+    match instruction.operation {
+        Store: false
+        Fill: false
+        Transfer: false
+        Clear: false
+        Call: false
+        Enter: false
+        Leave: false
+        Load: instruction.condition == 0
+        _: true
+    }
+}
+
 /// Where a word is loaded that only the check at a place reads, if the same bytes are still there
 /// when the check runs. A base has to live up to there, so the check follows right behind.
 fn irLoadedForCheck(
@@ -130,7 +145,7 @@ fn irLoadedForCheck(
     if register == 0 || readers.at(register) != 1 return .None
     const from = irWrittenBefore(&unit, block, at, register) else { return .None }
     const load = irReadInstruction(&unit, from)
-    if !irLoads(load) || load.real || load.trap != 0 || load.width != 8 || load.index != 0 ||
+    if !match load.operation { Load: load.condition == 0 _: false } || load.real || load.trap != 0 || load.width != 8 || load.index != 0 ||
         (load.left == 0) != load.frame return .None
     var next = from + 1
     while next < at {

@@ -1,128 +1,285 @@
 package foundation.compiler
 
-/// The registers whose values can part, and the names that they have in one block.
-struct irParts {
-    // One for a register with more than one value that nothing else refers to.
-    parted wordTable
-    // The first write in the block, plus one.
-    first wordTable
-    // The name of the value that the code further down reads, or zero.
-    names wordTable
-    touched wordTable = newWordTable()
+/// The values of a unit before they get registers of their own. The first ones are what the
+/// registers hold when the unit starts, then come those where ways meet, and then one for every
+/// instruction.
+struct irValueWeb {
+    tree irPrecedence
+    meetings irMeetings
+    // The value in every register where the walk is now, or zero for the one of the start.
+    current wordTable
+    // Pairs of a register and what it held before.
+    changes wordTable = newWordTable()
+    // One that belongs to the same register, up to the first of them, and whether anything reads
+    // a value.
+    parents wordTable
+    used wordTable
+    // Pairs of a value where ways meet and one that arrives there.
+    arrivals wordTable = newWordTable()
+    // What every instruction and every argument reads, three words and one word each.
+    operands wordTable
+    arguments wordTable
+    registers u64
+
+    fn read(&self, register u64) u64 {
+        if register == 0 return 0
+        const found = self.current.at(register)
+        const value = if found == 0 { register } else { found }
+        self.used.set(value, 1)
+        value
+    }
+
+    fn write(&self, register u64, value u64) void {
+        discard self.changes.add(register)
+        discard self.changes.add(self.current.at(register))
+        self.current.set(register, value)
+    }
+
+    fn undo(&self, changes u64) void {
+        while self.changes.len() > changes {
+            const at = self.changes.len() - 2
+            const register = self.changes.at(at)
+            self.current.set(register, self.changes.at(at + 1))
+            self.changes.shrink(at)
+        }
+    }
+
+    fn first(&self, value u64) u64 {
+        var at = value
+        while self.parents.at(at) != 0 {
+            const above = self.parents.at(at)
+            const next = self.parents.at(above)
+            if next != 0 { self.parents.set(at, next) }
+            at = above
+        }
+        at
+    }
+
+    fn join(&self, one u64, other u64) void {
+        const first = self.first(one)
+        const second = self.first(other)
+        if first == second return
+        // The value of the start stays first, so its register keeps it.
+        if first < second { self.parents.set(second, first) } else {
+            self.parents.set(first, second)
+        }
+    }
 }
 
-/// Mark the registers with more than one value, except those that a debugger shows and those that
-/// stand for each other around loops.
-fn irFindParted(&unit irUnit) wordTable {
-    var parted = irCountDefinitions(&unit)
-    var copies = irNewCopies(&unit)
+/// Note what the instructions of a block read and write, and what it leaves for the next ones.
+fn irWebBlock(&unit irUnit, &web irValueWeb, at u64) void {
+    var join = web.meetings.firsts.at(at)
+    while join != 0 {
+        const register = web.meetings.joins.at(join * 2 - 2)
+        web.write(register, web.registers + join)
+        join = web.meetings.joins.at(join * 2 - 1)
+    }
+    const defined = web.registers + web.meetings.joins.len() / 2 + 1
+    const block = irReadBlock(&unit, web.tree.blocks.at(at))
+    var step = block.start
+    while step < block.end {
+        const item = irReadInstruction(&unit, step)
+        const left = web.read(item.left)
+        const right = web.read(item.right)
+        const index = web.read(item.index)
+        web.operands.set(step * 3, left)
+        web.operands.set(step * 3 + 1, right)
+        web.operands.set(step * 3 + 2, index)
+        if match item.operation { Call: true _: false } {
+            const call = irReadCall(&unit, item.call)
+            var i u64 = 0
+            while i < irCallWords(call) {
+                const read = web.read(irReadArgument(&unit, call.first + i).register)
+                web.arguments.set(call.first + i, read)
+                i += 1
+            }
+        }
+        if item.target != 0 { web.write(item.target, defined + step) }
+        step += 1
+    }
+    var side u64 = 0
+    while side < 2 {
+        match irSuccessor(&unit, block, side) {
+            Some(next): {
+                const number = web.tree.numbers.at(next)
+                irWebArrive(&web, number)
+            }
+            None: {}
+        }
+        side += 1
+    }
+}
+
+/// Note the values that arrive in a block from where the walk is.
+fn irWebArrive(&web irValueWeb, block u64) void {
+    var join = web.meetings.firsts.at(block)
+    while join != 0 {
+        const register = web.meetings.joins.at(join * 2 - 2)
+        const found = web.current.at(register)
+        discard web.arrivals.add(web.registers + join)
+        discard web.arrivals.add(if found == 0 { register } else { found })
+        join = web.meetings.joins.at(join * 2 - 1)
+    }
+}
+
+/// Follow every value to where ways meet, and join those that something reads behind it.
+fn irWebMeet(&web irValueWeb) void {
+    var changed = true
+    while changed {
+        changed = false
+        var i = web.arrivals.len()
+        while i > 0 {
+            i -= 2
+            const value = web.arrivals.at(i + 1)
+            if web.used.at(web.arrivals.at(i)) == 0 || web.used.at(value) != 0 continue
+            web.used.set(value, 1)
+            changed = true
+        }
+    }
     var i u64 = 0
-    while i < unit.splits.len() {
-        parted.set(unit.splits.at(i), 0)
-        i += 1
+    while i < web.arrivals.len() {
+        const meeting = web.arrivals.at(i)
+        if web.used.at(meeting) != 0 { web.join(meeting, web.arrivals.at(i + 1)) }
+        i += 2
     }
-    i = 0
-    while i < parted.len() {
-        const free = copies.pinned.at(i) == 0 && copies.fixed.at(i) == 0 && !unit.isReal(i)
-        parted.set(i, if i != 0 && free && parted.at(i) > 1 { 1 } else { 0 })
-        i += 1
-    }
-    parted
 }
 
-fn irNamePart(&parts irParts, register u64, name u64) void {
-    parts.names.set(register, name)
-    discard parts.touched.add(register)
+/// Give values that never meet registers of their own, although the unit keeps them in the same
+/// one so far. Return whether there were any.
+fn irPartValues(&unit irUnit) bool {
+    if unit.order.len() == 0 return false
+    var tree = irPrecede(&unit)
+    var meetings = irFindMeetings(&unit, &tree)
+    const values = unit.registers + meetings.joins.len() / 2 + 1 + unit.instructions.len()
+    var web = irValueWeb {
+        tree = $tree
+        meetings = $meetings
+        current = zeroWords(unit.registers + 1)
+        parents = zeroWords(values)
+        used = zeroWords(values)
+        operands = zeroWords(unit.instructions.len() * 3)
+        arguments = zeroWords(unit.arguments.len())
+        registers = unit.registers
+    }
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        web.used.set(unit.parameters.at(i).register, 1)
+        i += 1
+    }
+    // What comes from outside keeps its register.
+    i = 1
+    while i < web.tree.blocks.len() {
+        var k u64 = 0
+        while k < web.tree.ways(i) {
+            if web.tree.way(i, k) == 0 { irWebArrive(&web, i) }
+            k += 1
+        }
+        i += 1
+    }
+    var path = newWordTable()
+    var at = web.tree.below.at(0)
+    while at != 0 {
+        discard path.add(at)
+        discard path.add(web.changes.len())
+        irWebBlock(&unit, &web, at)
+        var next = web.tree.below.at(at)
+        while next == 0 && path.len() != 0 {
+            const top = path.len() - 2
+            next = web.tree.beside.at(path.at(top))
+            const changes = path.at(top + 1)
+            web.undo(changes)
+            path.shrink(top)
+        }
+        at = next
+    }
+    irWebMeet(&web)
+    irNameWeb(&unit, &web)
 }
 
-/// The name of a value that an instruction reads. A value that the block itself wrote before gets
-/// a new register.
-fn irPartOf(&unit irUnit, &parts irParts, register u64, at u64) u64 {
-    if register == 0 || parts.parted.at(register) == 0 return register
-    const known = parts.names.at(register)
+/// The register of every first value, and one for each register that a value has already, or two
+/// for one whose values stay together.
+struct irValuePlaces {
+    homes wordTable
+    taken wordTable
+}
+
+/// Write the registers of the values into the instructions.
+fn irNameWeb(&unit irUnit, &web irValueWeb) bool {
+    const count = unit.registers
+    const defined = count + web.meetings.joins.len() / 2 + 1
+    var names = irNamedRegisters(&unit)
+    var places = irValuePlaces {
+        homes = zeroWords(web.parents.len())
+        taken = zeroWords(count + 1)
+    }
+    var i u64 = 1
+    while i <= count {
+        places.homes.set(i, i)
+        if web.used.at(i) != 0 { places.taken.set(i, 1) }
+        const fixed = names.pinned.at(i) != 0 || names.fixed.at(i) != 0 || unit.isPack(i) ||
+            unit.isVector(i)
+        if fixed { places.taken.set(i, 2) }
+        i += 1
+    }
+    var k u64 = 0
+    while k < web.tree.blocks.len() {
+        if k == 0 {
+            k += 1
+            continue
+        }
+        const block = irReadBlock(&unit, web.tree.blocks.at(k))
+        k += 1
+        var step = block.start
+        while step < block.end {
+            var item = irReadInstruction(&unit, step)
+            const before = item
+            const left = web.operands.at(step * 3)
+            const right = web.operands.at(step * 3 + 1)
+            const index = web.operands.at(step * 3 + 2)
+            item.left = irValueHome(&unit, &web, &places, item.left, left)
+            item.right = irValueHome(&unit, &web, &places, item.right, right)
+            item.index = irValueHome(&unit, &web, &places, item.index, index)
+            item.target = irValueHome(&unit, &web, &places, item.target, defined + step)
+            if item.left != before.left || item.right != before.right ||
+                item.index != before.index || item.target != before.target {
+                unit.instructions.set(step, item)
+            }
+            step += 1
+            if !match item.operation { Call: true _: false } continue
+            const call = irReadCall(&unit, item.call)
+            var j u64 = 0
+            while j < irCallWords(call) {
+                var value = irReadArgument(&unit, call.first + j)
+                const read = web.arguments.at(call.first + j)
+                value.register = irValueHome(&unit, &web, &places, value.register, read)
+                unit.arguments.set(call.first + j, value)
+                j += 1
+            }
+        }
+    }
+    unit.registers != count
+}
+
+/// The register of a value that an instruction keeps in another one so far.
+fn irValueHome(
+    &unit irUnit,
+    &web irValueWeb,
+    &places irValuePlaces,
+    register u64,
+    value u64
+) u64 {
+    if register == 0 || places.taken.at(register) == 2 return register
+    const first = web.first(value)
+    const known = places.homes.at(first)
     if known != 0 return known
-    const first = parts.first.at(register)
-    if first == 0 || first > at {
-        irNamePart(&parts, register, register)
+    if places.taken.at(register) == 0 {
+        places.taken.set(register, 1)
+        places.homes.set(first, register)
         return register
     }
     unit.registers += 1
     const added = unit.registers
-    irNamePart(&parts, register, added)
+    if unit.isReal(register) { unit.markReal(added) }
+    places.homes.set(first, added)
     added
-}
-
-/// Name the values of one block from its end to its start.
-fn irPartBlock(&unit irUnit, &parts irParts, block irBlock) void {
-    var at = block.end
-    while at > block.start {
-        at -= 1
-        var item = irReadInstruction(&unit, at)
-        const target = item.target
-        if target != 0 && parts.parted.at(target) != 0 {
-            const name = parts.names.at(target)
-            if name != 0 { item.target = name }
-            irNamePart(&parts, target, 0)
-        }
-        item.left = irPartOf(&unit, &parts, item.left, at)
-        item.right = irPartOf(&unit, &parts, item.right, at)
-        item.index = irPartOf(&unit, &parts, item.index, at)
-        unit.instructions.set(at, item)
-        if !match item.operation { Call: true _: false } continue
-        const call = irReadCall(&unit, item.call)
-        var k u64 = 0
-        while k < irCallWords(call) {
-            var value = irReadArgument(&unit, call.first + k)
-            value.register = irPartOf(&unit, &parts, value.register, at)
-            unit.arguments.set(call.first + k, value)
-            k += 1
-        }
-    }
-}
-
-/// Give a value that one block writes and reads to the end a register of its own, although other
-/// blocks put other values into the same register. Return whether there was one.
-fn irPartValues(&unit irUnit) bool {
-    var parts = irParts {
-        parted = irFindParted(&unit)
-        first = zeroWords(unit.registers + 1)
-        names = zeroWords(unit.registers + 1)
-    }
-    const count = unit.registers
-    var live = irComputeLiveness(&unit)
-    var beyond = newWordTable()
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        var written = false
-        var at = block.start
-        while at < block.end {
-            const target = unit.instructions.target(at)
-            at += 1
-            if target == 0 || parts.parted.at(target) == 0 || parts.first.at(target) != 0 continue
-            parts.first.set(target, at)
-            discard parts.touched.add(target)
-            written = true
-        }
-        if !written continue
-        irListLive(&live, id, false, &beyond)
-        var k u64 = 0
-        while k < beyond.len() {
-            const register = beyond.at(k)
-            irNamePart(&parts, register, register)
-            k += 1
-        }
-        irPartBlock(&unit, &parts, block)
-        k = 0
-        while k < parts.touched.len() {
-            const register = parts.touched.at(k)
-            parts.first.set(register, 0)
-            parts.names.set(register, 0)
-            k += 1
-        }
-        parts.touched.clear()
-    }
-    unit.registers != count
 }

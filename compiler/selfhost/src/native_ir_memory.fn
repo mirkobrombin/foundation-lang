@@ -730,17 +730,22 @@ fn irCopyFields(
         }
         Register(first): { discard first }
     }
+    // The words of an array are numbers of a list, and those of a union share one place.
+    const members = !plan.cUnion && plan.start != irRowsBase()
     var i u64 = 0
     while i < plan.count {
         const kind = irFieldKind(&machine, &program, shape, i)
         const offset = irFieldAt(&machine, plan, i).offset
         const value = match source {
             Register(first): irValue { register = first + i }
-            Memory(address): irLoad(&b, irShifted(address, offset), kind)
+            Memory(address): irLoad(&b, irMemberIf(irShifted(address, offset), members), kind)
         }
         match target {
             Register(first): b.move(first + i, value)
-            Memory(address): irStore(&b, irShifted(address, offset), irWidth(kind), value)
+            Memory(address): {
+                const place = irMemberIf(irShifted(address, offset), members)
+                irStore(&b, place, irWidth(kind), value)
+            }
         }
         i += 1
     }
@@ -824,7 +829,32 @@ fn irNamesPlace(&function firFunction, id u64) bool {
 /// Go through an owner to the value that it holds.
 fn irOpened(&b irBuilder, place irPlace, &type semanticType) irPlace {
     if type.kind != .Own return place
-    .Memory(irBehind(irReadWord(&b, place, .U64)))
+    const owner = match place {
+        Memory(address): irPlace.Memory(irMemberOf(address))
+        Register(first): place
+    }
+    .Memory(irBehind(irReadWord(&b, owner, .U64)))
+}
+
+/// The same address, for a part of a record that is a word or less.
+fn irMemberOf(address irMemory) irMemory {
+    var part = address
+    part.class = 1
+    part
+}
+
+/// The same address, which is a part of a record if that is so.
+fn irMemberIf(address irMemory, member bool) irMemory {
+    if member { irMemberOf(address) } else { address }
+}
+
+/// The same address, for an element of a list. Bytes can be those of anything, because code marked
+/// as unsafe looks at records that way.
+fn irItemOf(address irMemory, &type semanticType) irMemory {
+    var item = address
+    const plain = firFloatingKind(type.kind) || nativeScalar(type.kind)
+    item.class = if plain && type.kind != .U8 && type.kind != .I8 { 2 } else { 0 }
+    item
 }
 
 /// The storage that an expression names. Loans stand for their values.
@@ -953,9 +983,9 @@ fn irSequenceElements(
             }
             const steady = irHoldPlace(&b, address)
             const first = irInside(&b, steady, items.offset)
-            b.move(pair, irReadWord(&b, .Memory(first), .U64))
+            b.move(pair, irReadWord(&b, .Memory(irMemberOf(first)), .U64))
             const second = irInside(&b, steady, count.offset)
-            b.move(pair + 1, irReadWord(&b, .Memory(second), .U64))
+            b.move(pair + 1, irReadWord(&b, .Memory(irMemberOf(second)), .U64))
         }
     }
     .Some(.Register(pair))
@@ -990,9 +1020,29 @@ fn irFieldPlace(
             const member = irMember(&machine, &program, record.declaration, field.field) else {
                 return .None
             }
-            .Some(.Memory(irInside(&b, address, member.offset)))
+            const inside = irInside(&b, address, member.offset)
+            const kind = irMemberKind(&program, record.declaration, field.field)
+            .Some(.Memory(if irWordKind(kind) { irMemberOf(inside) } else { inside }))
         }
     }
+}
+
+/// The kind of a field, or none for one that shares its place with others.
+fn irMemberKind(&program firProgram, record u64, field u64) semanticTypeKind {
+    const taken = program.structs.take(record) else { return .Void }
+    var found = taken
+    var kind = semanticTypeKind.Void
+    if !found.cUnion && found.vector.lanes == 0 {
+        match found.fields.take(field) {
+            Some(member): {
+                kind = member.type.kind
+                found.fields.restore(field, $member)
+            }
+            None: {}
+        }
+    }
+    program.structs.restore(record, $found)
+    kind
 }
 
 /// A member that starts at a byte of its own.
@@ -1063,7 +1113,7 @@ fn irSequenceFrom(
             Register(register): register
             Memory(address): {
                 const loaded = irAllocateRecord(&b, &machine, &program, shape, 2)
-                if !irCopyFields(&b, &machine, &program, shape, .Memory(address),
+                if !irCopyFields(&b, &machine, &program, shape, .Memory(irMemberOf(address)),
                     .Register(loaded)) return .None
                 loaded
             }
@@ -1128,7 +1178,7 @@ fn irElementPlace(
         const sequence = irSequenceFrom(&b, &machine, &program, place, &opened) else {
             return .None
         }
-        return .Some(irCheckedElement(&b, &function, id, sequence, index, stride, span))
+        return .Some(irCheckedElement(&b, &function, id, sequence, index, stride, &element, span))
     }
     const opened = irSequenceAt(&b, &machine, &program, &function, item.base) else { return .None }
     var sequence = opened
@@ -1137,7 +1187,7 @@ fn irElementPlace(
         sequence.count = b.hold(sequence.count)
     }
     const found = irWord(&b, &machine, &program, &function, item.index) else { return .None }
-    .Some(irCheckedElement(&b, &function, id, sequence, found, stride, span))
+    .Some(irCheckedElement(&b, &function, id, sequence, found, stride, &element, span))
 }
 
 fn irCheckedElement(
@@ -1147,6 +1197,7 @@ fn irCheckedElement(
     sequence irSequence,
     found irValue,
     stride u64,
+    &element semanticType,
     span sourceSpan
 ) irPlace {
     const within = irLiterals(found, sequence.count) && found.literal < sequence.count.literal
@@ -1162,7 +1213,8 @@ fn irCheckedElement(
             site = site
         })
     }
-    var place = irElement(&b, sequence.first, found, stride)
+    const lies = irElement(&b, sequence.first, found, stride)
+    var place = irItemOf(lies, &element)
     place.checked = true
     .Memory(place)
 }

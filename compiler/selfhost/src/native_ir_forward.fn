@@ -12,13 +12,16 @@ struct irCopies {
     fixed wordTable
 }
 
+/// Mark the registers that a debugger shows, and those that a split gave to a loop.
 fn irPinNames(&unit irUnit, &copies irCopies) void {
     var i u64 = 0
     while i < unit.names.len() {
         const form = unit.names.at(i + 2)
         const first = unit.names.at(i + 3)
         const count = unit.names.at(i + 4)
+        const place = unit.names.at(i + 5) >> 32
         i += 6
+        if form == 3 && place != 0 && place < copies.pinned.len() { copies.pinned.set(place, 1) }
         if form != 1 && form != 2 continue
         var k u64 = 0
         while k < count && first + k < copies.pinned.len() {
@@ -70,6 +73,19 @@ fn irNewCopies(&unit irUnit) irCopies {
         made = zeroWords(count)
         pinned = zeroWords(count)
         fixed = zeroWords(count)
+    }
+    irPinNames(&unit, &copies)
+    copies
+}
+
+/// The registers that keep their names, without room for copies.
+fn irNamedRegisters(&unit irUnit) irCopies {
+    var copies = irCopies {
+        sources = newWordTable()
+        changes = newWordTable()
+        made = newWordTable()
+        pinned = zeroWords(unit.registers + 1)
+        fixed = zeroWords(unit.registers + 1)
     }
     irPinNames(&unit, &copies)
     copies

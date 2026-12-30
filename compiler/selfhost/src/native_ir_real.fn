@@ -161,6 +161,12 @@ fn irCopyReal(&w irWriter, &machine nativeMachine, item irInstruction, home u64)
         }
         return true
     }
+    if item.left == 0 && item.literal == 0 && irIsLarge(&w, item.target) {
+        // The slot of a whole pack takes more than the word that a literal writes.
+        irVectorZero(&machine, 0)
+        irKeepReal(&w, &machine, item.target, 0)
+        return true
+    }
     if item.left == 0 return false
     const origin = irHome(&w, item.left)
     if home > 16 {

@@ -148,55 +148,64 @@ fn irHasEntry(&unit irUnit, loop u64) bool {
     match last.operation { Jump: true _: false } && last.taken == unit.heads.at(loop - 1)
 }
 
-/// Whether an instruction reads a word through a register, and nothing else.
+/// Whether an instruction reads a word or a float through a register or from the frame, and nothing
+/// else.
 fn irReadsWord(item irInstruction) bool {
-    match item.operation { Load: true _: false } && item.condition == 0 && !item.real &&
-        !item.frame && item.left != 0 && item.right == 0 && item.trap == 0 && item.target != 0
+    match item.operation { Load: true _: false } && item.condition == 0 && item.width <= 8 &&
+        (item.frame || item.left != 0) && item.right == 0 && item.trap == 0 && item.target != 0
 }
 
-/// Whether something in a loop may write to memory, or waits for others who do.
-fn irLoopWrites(&unit irUnit, loop u64) bool {
+/// The classes of memory that something in a loop may write, or that others may who it waits for.
+fn irLoopWrites(&unit irUnit, loop u64) u64 {
+    var classes u64 = 0
     var i u64 = 0
-    while i < unit.order.len() {
+    while i < unit.order.len() && classes != 3 {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
         if !irInsideLoop(&unit, block.loop, loop) continue
         var at = block.start
         while at < block.end {
-            const quiet = match unit.instructions.operation(at) {
-                Store: false
-                Fill: false
-                Transfer: false
-                Clear: false
-                Vector: false
-                Call: false
-                Enter: false
-                Leave: false
-                Load: irReadInstruction(&unit, at).condition == 0
-                _: true
-            }
-            if !quiet return true
+            classes = classes | irClassesWritten(&unit, at)
             at += 1
         }
     }
-    false
+    classes
 }
+
+/// Whether a load reads nothing that belongs to some classes of memory.
+fn irReadsApart(item irInstruction, classes u64) bool {
+    const class = irClassTouched(item)
+    classes == 0 || class != 0 && (classes & class) == 0
+}
+
+/// How many floats a loop can keep in registers besides its own.
+fn irMostSteadyFloats() u64 { 6 }
 
 /// Move what a loop computes from words that it never changes to the block
 /// before it. That block runs only when the loop does, so a check may move with
 /// it as long as nothing else of a round comes first.
-fn irHoistLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) void {
+fn irHoistLoop(
+    &unit irUnit,
+    loop u64,
+    &definitions wordTable,
+    &pressure irPressure,
+    room u64
+) void {
     const before = irLoopAt(&unit, loop).before
     const head = unit.heads.at(loop - 1)
     if !irHasEntry(&unit, loop) return
     var use = irMeasureLoop(&unit, loop)
     if use.calls return
+    use.count = irLoopPressure(&unit, &pressure, &use, loop)
+    const words = use.count
     var moved = irInstructions {}
     // The registers that hold the same as an earlier one of them.
     var joined = newWordTable()
-    // One where nothing in the loop writes to memory, two where something may.
+    // One more than the classes of memory that the loop writes, once a load asks.
     var writes u64 = 0
+    // The instructions that can move.
+    var steady = newWordTable()
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -207,32 +216,121 @@ fn irHoistLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) void {
         var at = block.start
         while at < block.end {
             const instruction = irReadInstruction(&unit, at)
-            // A word that every round reads and none can change needs one read.
-            const reads = first && irReadsWord(instruction)
-            if reads && writes == 0 { writes = if irLoopWrites(&unit, loop) { 2 } else { 1 } }
-            const steady = reads && writes == 1 && use.written.at(instruction.index) == 0
-            const free = (steady || irComputes(instruction)) && (instruction.trap == 0 || first) &&
+            // A word that every round reads and none can change needs one read. One that is there
+            // as long as the function runs can come early even if not every round reads it.
+            const reads = (first || (instruction.other & 4) != 0) && irReadsWord(instruction)
+            if reads && writes == 0 { writes = irLoopWrites(&unit, loop) + 1 }
+            const lasts = reads && irReadsApart(instruction, writes - 1) &&
+                use.written.at(instruction.index) == 0
+            const free = (lasts || irComputes(instruction)) && (instruction.trap == 0 || first) &&
                 definitions.at(instruction.target) == 1 &&
                 use.written.at(instruction.left) == 0 &&
-                (instruction.right == 0 || use.written.at(instruction.right) == 0) &&
-                use.count < room
+                (instruction.right == 0 || use.written.at(instruction.right) == 0)
             if free {
-                unit.instructions.set(at, irInstruction { operation = .Empty })
                 use.written.set(instruction.target, 0)
-                const same = irFindMoved(&moved, instruction)
-                if same == 0 {
-                    discard moved.add(instruction)
-                    use.count += 1
-                } else {
-                    if joined.len() == 0 { joined = zeroWords(unit.registers + 1) }
-                    joined.set(instruction.target, same)
-                }
+                discard steady.add(at)
             } else { if !irKeepsOrder(instruction) { first = false } }
             at += 1
         }
     }
+    if steady.len() == 0 return
+    var chosen = irChooseMoved(&unit, &use, loop, &steady, room)
+    i = 0
+    while i < steady.len() {
+        const at = steady.at(i)
+        const stays = chosen.at(i) == 0
+        i += 1
+        if stays continue
+        const instruction = irReadInstruction(&unit, at)
+        unit.instructions.set(at, irInstruction { operation = .Empty })
+        const same = irFindMoved(&moved, instruction)
+        if same == 0 { discard moved.add(instruction) } else {
+            if joined.len() == 0 { joined = zeroWords(unit.registers + 1) }
+            joined.set(instruction.target, same)
+        }
+    }
+    // What moved lives in all of the loop, also for the loops around it.
+    pressure.add(&unit, loop, use.count - words)
     irAppendMoved(&unit, before, &moved)
     if joined.len() != 0 { irJoin(&unit, &joined) }
+}
+
+/// So many words more than there are registers may move if each of them stands for several
+/// instructions. One that reads the word from the frame costs less than those.
+fn irMostSpared() u64 { 6 }
+
+/// Choose what moves in front of a loop: one for every instruction that does. A value that only
+/// others in front of the loop read needs no register in it.
+fn irChooseMoved(
+    &unit irUnit,
+    &use irLoopUse,
+    loop u64,
+    &steady wordTable,
+    room u64
+) wordTable {
+    var chosen = zeroWords(steady.len())
+    // The place of the instruction that sets a register, plus one, how often the rest of the loop
+    // reads it, and the instructions that it takes.
+    var places = zeroWords(unit.registers + 1)
+    var readers = zeroWords(unit.registers + 1)
+    var work = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < steady.len() {
+        places.set(unit.instructions.target(steady.at(i)), i + 1)
+        i += 1
+    }
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        var at = block.start
+        while at < block.end {
+            const place = places.at(unit.instructions.target(at))
+            const moves = place != 0 && steady.at(place - 1) == at
+            irOperandsAt(&unit, at, &operands)
+            at += 1
+            if moves continue
+            var k u64 = 0
+            while k < operands.len() {
+                const operand = operands.at(k)
+                readers.set(operand, readers.at(operand) + 1)
+                k += 1
+            }
+        }
+    }
+    var floats u64 = 0
+    i = 0
+    while i < steady.len() {
+        const item = irReadInstruction(&unit, steady.at(i))
+        const target = item.target
+        work.set(target, 1 + work.at(item.left) + work.at(item.right) + work.at(item.index))
+        const fits = if item.real { floats < irMostSteadyFloats() } else {
+            use.count < room || work.at(target) > 1 && use.count < room + irMostSpared()
+        }
+        // A check has to stay in front of all that comes behind it.
+        if item.trap != 0 || readers.at(target) != 0 && fits {
+            chosen.set(i, 1)
+            if readers.at(target) != 0 {
+                if item.real { floats += 1 } else { use.count += 1 }
+            }
+        }
+        i += 1
+    }
+    while i > 0 {
+        i -= 1
+        if chosen.at(i) == 0 continue
+        irOperandsAt(&unit, steady.at(i), &operands)
+        var k u64 = 0
+        while k < operands.len() {
+            const place = places.at(operands.at(k))
+            if place != 0 { chosen.set(place - 1, 1) }
+            k += 1
+        }
+    }
+    chosen
 }
 
 /// The register that holds the result of the same work before the loop already, or zero.
@@ -296,14 +394,83 @@ fn irCountDefinitions(&unit irUnit) wordTable {
     definitions
 }
 
+/// What the loops of a unit need: what lives behind every block, and how many words moved in front
+/// of a loop that a block belongs to.
+struct irPressure {
+    live irLiveness
+    moved wordTable
+
+    fn add(&self, &unit irUnit, loop u64, count u64) void {
+        if count == 0 return
+        var i u64 = 0
+        while i < unit.order.len() {
+            const id = unit.order.at(i)
+            const block = irReadBlock(&unit, id)
+            i += 1
+            if irInsideLoop(&unit, block.loop, loop) { self.moved.set(id, self.moved.at(id) + count) }
+        }
+    }
+}
+
+/// The most words that the common blocks of a loop hold at once. A word that the loop never names
+/// can stay in the frame meanwhile.
+fn irLoopPressure(&unit irUnit, &pressure irPressure, &use irLoopUse, loop u64) u64 {
+    var most u64 = 0
+    // The block, plus one, at whose current place a register holds something.
+    var held = zeroWords(unit.registers + 1)
+    var registers = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold || !irInsideLoop(&unit, block.loop, loop) continue
+        var count = pressure.moved.at(id)
+        irListLive(&pressure.live, id, false, &registers)
+        var k u64 = 0
+        while k < registers.len() {
+            const register = registers.at(k)
+            k += 1
+            if unit.isReal(register) || use.homes.at(register) == 0 continue
+            held.set(register, id + 1)
+            count += 1
+        }
+        if count > most { most = count }
+        var at = block.end
+        while at > block.start {
+            at -= 1
+            const target = unit.instructions.target(at)
+            if target != 0 && held.at(target) == id + 1 {
+                held.set(target, 0)
+                count -= 1
+            }
+            irOperandsAt(&unit, at, &registers)
+            k = 0
+            while k < registers.len() {
+                const register = registers.at(k)
+                k += 1
+                if held.at(register) == id + 1 || unit.isReal(register) continue
+                held.set(register, id + 1)
+                count += 1
+            }
+            if count > most { most = count }
+        }
+    }
+    most
+}
+
 /// Take the constant work out of every loop, the inner ones first.
 fn irHoist(&unit irUnit) void {
     if unit.loops.len() == 0 return
     var definitions = irCountDefinitions(&unit)
+    var pressure = irPressure {
+        live = irComputeLiveness(&unit)
+        moved = zeroWords(unit.blocks.len())
+    }
     const room = irCandidates(unit.arm)
     var loop = unit.loops.len()
     while loop > 0 {
-        irHoistLoop(&unit, loop, &definitions, room)
+        irHoistLoop(&unit, loop, &definitions, &pressure, room)
         loop -= 1
     }
 }
@@ -489,4 +656,16 @@ fn irCheckLoop(&unit irUnit, loop u64) void {
         if item.target != 0 { discard written.add(item.target) }
     }
     irAppendMoved(&unit, before, &moved)
+}
+
+/// Whether two instructions do the same with the same operands.
+fn irSameWork(first irInstruction, second irInstruction) bool {
+    first.real == second.real && first.size == second.size &&
+        first.wide == second.wide && first.signed == second.signed && first.left == second.left &&
+        first.right == second.right && first.index == second.index &&
+        first.literal == second.literal && first.width == second.width &&
+        first.trap == second.trap && first.frame == second.frame &&
+        first.condition == second.condition && first.scale == second.scale &&
+        first.displacement == second.displacement &&
+        irOperationCode(first.operation) == irOperationCode(second.operation)
 }

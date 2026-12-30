@@ -1285,7 +1285,9 @@ fn irReceive(
             const register = b.register()
             irReceiveWord(&b, irValue { register = register })
             discard passing.next(false, false)
-            irBindLent(&b, local, irBehind(irValue { register = register }))
+            var lent = irBehind(irValue { register = register })
+            lent.lasting = true
+            irBindLent(&b, local, lent)
             continue
         }
         match irCarrierOf(&machine, &program, &type) {

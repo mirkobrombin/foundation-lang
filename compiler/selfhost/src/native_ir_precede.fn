@@ -1,0 +1,326 @@
+package foundation.compiler
+
+/// Which block of a unit runs before which other one on every way. The blocks count from one, in an
+/// order where one comes behind all that lead to it, apart from the ways back of loops. Zero stands
+/// for what starts the unit, or goes on with it behind a wait.
+struct irPrecedence {
+    // The blocks by their numbers here, and the other way round.
+    blocks wordTable = newWordTable()
+    numbers wordTable = newWordTable()
+    // The last block that every way to a block runs through.
+    above wordTable = newWordTable()
+    // The blocks right below another one, as a list: the first one, and the next one.
+    below wordTable = newWordTable()
+    beside wordTable = newWordTable()
+    // The first number in a walk down this tree, and the last one below.
+    opened wordTable = newWordTable()
+    closed wordTable = newWordTable()
+    // The blocks that lead to a block: where they start, and all of them.
+    starts wordTable = newWordTable()
+    before wordTable = newWordTable()
+
+    fn len(&self) u64 { self.blocks.len() - 1 }
+
+    /// Whether every way to the second block runs through the first one.
+    fn leads(&self, first u64, second u64) bool {
+        self.opened.at(first) <= self.opened.at(second) &&
+            self.closed.at(second) <= self.closed.at(first)
+    }
+
+    fn ways(&self, block u64) u64 { self.starts.at(block + 1) - self.starts.at(block) }
+
+    fn way(&self, block u64, index u64) u64 { self.before.at(self.starts.at(block) + index) }
+}
+
+/// The blocks where control comes from outside.
+fn irOpenings(&unit irUnit) wordTable {
+    var openings = newWordTable()
+    discard openings.add(unit.order.at(0))
+    var i u64 = 0
+    while i < unit.resumes.len() {
+        discard openings.add(unit.resumes.at(i))
+        i += 1
+    }
+    openings
+}
+
+/// Number the blocks that something reaches.
+fn irNumberBlocks(&unit irUnit, &tree irPrecedence, &openings wordTable) void {
+    tree.numbers = zeroWords(unit.blocks.len())
+    var seen = zeroWords(unit.blocks.len())
+    var finished = newWordTable()
+    // Pairs of a block and the side that comes next.
+    var pending = newWordTable()
+    var i = openings.len()
+    while i > 0 {
+        i -= 1
+        const opening = openings.at(i)
+        if seen.at(opening) != 0 continue
+        seen.set(opening, 1)
+        discard pending.add(opening)
+        discard pending.add(0)
+        while pending.len() != 0 {
+            const top = pending.len() - 2
+            const id = pending.at(top)
+            const side = pending.at(top + 1)
+            if side == 2 {
+                pending.shrink(top)
+                discard finished.add(id)
+                continue
+            }
+            pending.set(top + 1, side + 1)
+            // The usual way on gets the number right behind.
+            const block = irReadBlock(&unit, id)
+            const next = irSuccessor(&unit, block, 1 - side) else { continue }
+            if seen.at(next) != 0 continue
+            seen.set(next, 1)
+            discard pending.add(next)
+            discard pending.add(0)
+        }
+    }
+    discard tree.blocks.add(0)
+    i = finished.len()
+    while i > 0 {
+        i -= 1
+        const id = finished.at(i)
+        tree.numbers.set(id, tree.blocks.len())
+        discard tree.blocks.add(id)
+    }
+}
+
+/// List what leads to every block.
+fn irListWays(&unit irUnit, &tree irPrecedence, &openings wordTable) void {
+    const count = tree.blocks.len()
+    var pairs = newWordTable()
+    var i u64 = 0
+    while i < openings.len() {
+        discard pairs.add(tree.numbers.at(openings.at(i)))
+        discard pairs.add(0)
+        i += 1
+    }
+    i = 1
+    while i < count {
+        const block = irReadBlock(&unit, tree.blocks.at(i))
+        var side u64 = 0
+        while side < 2 {
+            match irSuccessor(&unit, block, side) {
+                Some(next): {
+                    discard pairs.add(tree.numbers.at(next))
+                    discard pairs.add(i)
+                }
+                None: {}
+            }
+            side += 1
+        }
+        i += 1
+    }
+    tree.starts = zeroWords(count + 2)
+    i = 0
+    while i < pairs.len() {
+        const block = pairs.at(i) + 2
+        if block < tree.starts.len() { tree.starts.set(block, tree.starts.at(block) + 1) }
+        i += 2
+    }
+    i = 1
+    while i < tree.starts.len() {
+        tree.starts.set(i, tree.starts.at(i) + tree.starts.at(i - 1))
+        i += 1
+    }
+    tree.before = zeroWords(pairs.len() / 2 + 1)
+    i = 0
+    while i < pairs.len() {
+        // The start of the next block moves on until it is that of this one.
+        const block = pairs.at(i) + 1
+        const at = tree.starts.at(block)
+        tree.before.set(at, pairs.at(i + 1))
+        tree.starts.set(block, at + 1)
+        i += 2
+    }
+}
+
+fn irNearestAbove(&tree irPrecedence, first u64, second u64) u64 {
+    var left = first
+    var right = second
+    while left != right {
+        if left > right { left = tree.above.at(left) } else { right = tree.above.at(right) }
+    }
+    left
+}
+
+fn irPrecede(&unit irUnit) irPrecedence {
+    var tree = irPrecedence {}
+    var openings = irOpenings(&unit)
+    irNumberBlocks(&unit, &tree, &openings)
+    irListWays(&unit, &tree, &openings)
+    const count = tree.blocks.len()
+    const unknown = count
+    tree.above = zeroWords(count)
+    var i u64 = 1
+    while i < count {
+        tree.above.set(i, unknown)
+        i += 1
+    }
+    var changed = true
+    while changed {
+        changed = false
+        i = 1
+        while i < count {
+            var found = unknown
+            var k u64 = 0
+            while k < tree.ways(i) {
+                const from = tree.way(i, k)
+                k += 1
+                if from != 0 && tree.above.at(from) == unknown continue
+                found = if found == unknown { from } else { irNearestAbove(&tree, found, from) }
+            }
+            if found != tree.above.at(i) {
+                tree.above.set(i, found)
+                changed = true
+            }
+            i += 1
+        }
+    }
+    irNumberTree(&tree)
+    $tree
+}
+
+fn irNumberTree(&tree irPrecedence) void {
+    const count = tree.blocks.len()
+    tree.below = zeroWords(count)
+    tree.beside = zeroWords(count)
+    tree.opened = zeroWords(count)
+    tree.closed = zeroWords(count)
+    var i = count
+    while i > 1 {
+        i -= 1
+        const above = tree.above.at(i)
+        tree.beside.set(i, tree.below.at(above))
+        tree.below.set(above, i)
+    }
+    var clock u64 = 1
+    var at u64 = 0
+    tree.opened.set(0, clock)
+    while true {
+        const child = tree.below.at(at)
+        if child != 0 && tree.opened.at(child) == 0 {
+            at = child
+            clock += 1
+            tree.opened.set(at, clock)
+            continue
+        }
+        // Go on beside the block, or beside one above it.
+        while true {
+            tree.closed.set(at, clock)
+            if at == 0 return
+            const next = tree.beside.at(at)
+            if next != 0 {
+                at = next
+                clock += 1
+                tree.opened.set(at, clock)
+                break
+            }
+            at = tree.above.at(at)
+        }
+    }
+}
+
+/// The registers that get another value where ways meet: the first entry of every block, and pairs
+/// of a register and the next entry.
+struct irMeetings {
+    firsts wordTable
+    joins wordTable = newWordTable()
+}
+
+/// Find the registers that need a new value where ways meet: those that some way changed since the
+/// last block that all ways run through.
+fn irFindMeetings(&unit irUnit, &tree irPrecedence) irMeetings {
+    const count = tree.blocks.len()
+    var meetings = irMeetings { firsts = zeroWords(count) }
+    const registers = unit.registers + 1
+    // Every register with the blocks that write it, as a list.
+    var writers = zeroWords(registers)
+    var places = newWordTable()
+    // One for a register that is read somewhere before its own block writes it, or that several
+    // blocks write. What such a register held is gone behind the other blocks, even if nothing
+    // reads it there.
+    var wanted = zeroWords(registers)
+    var written = zeroWords(registers)
+    var operands = newWordTable()
+    var i u64 = 1
+    while i < count {
+        const block = irReadBlock(&unit, tree.blocks.at(i))
+        var at = block.start
+        while at < block.end {
+            irOperandsAt(&unit, at, &operands)
+            var k u64 = 0
+            while k < operands.len() {
+                const register = operands.at(k)
+                k += 1
+                if written.at(register) != i { wanted.set(register, 1) }
+            }
+            const target = unit.instructions.target(at)
+            at += 1
+            if target == 0 || written.at(target) == i continue
+            written.set(target, i)
+            if writers.at(target) != 0 { wanted.set(target, 1) }
+            discard places.add(writers.at(target))
+            discard places.add(i)
+            writers.set(target, places.len() / 2)
+        }
+        i += 1
+    }
+    // The blocks where what a block writes meets other ways: pairs of the next one and the block.
+    var edges = zeroWords(count)
+    var frontier = newWordTable()
+    i = 1
+    while i < count {
+        const above = tree.above.at(i)
+        var k u64 = 0
+        while k < tree.ways(i) {
+            var from = tree.way(i, k)
+            k += 1
+            while from != above && from != 0 {
+                const last = edges.at(from)
+                if last == 0 || frontier.at(last * 2 - 1) != i {
+                    discard frontier.add(last)
+                    discard frontier.add(i)
+                    edges.set(from, frontier.len() / 2)
+                }
+                from = tree.above.at(from)
+            }
+        }
+        i += 1
+    }
+    var joined = zeroWords(count)
+    var pending = newWordTable()
+    var register u64 = 1
+    while register < registers {
+        const writer = writers.at(register)
+        if wanted.at(register) == 0 || writer == 0 {
+            register += 1
+            continue
+        }
+        var at = writer
+        while at != 0 {
+            discard pending.add(places.at(at * 2 - 1))
+            at = places.at(at * 2 - 2)
+        }
+        while pending.len() != 0 {
+            const from = pending.at(pending.len() - 1)
+            pending.shrink(pending.len() - 1)
+            var edge = edges.at(from)
+            while edge != 0 {
+                const block = frontier.at(edge * 2 - 1)
+                edge = frontier.at(edge * 2 - 2)
+                if joined.at(block) == register continue
+                joined.set(block, register)
+                discard meetings.joins.add(register)
+                discard meetings.joins.add(meetings.firsts.at(block))
+                meetings.firsts.set(block, meetings.joins.len() / 2)
+                discard pending.add(block)
+            }
+        }
+        register += 1
+    }
+    $meetings
+}

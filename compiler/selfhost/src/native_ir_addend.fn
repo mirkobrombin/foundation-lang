@@ -1,0 +1,172 @@
+package foundation.compiler
+
+/// A sum in a block of its own that a branch passes by: the instruction, whether a register gets
+/// its result behind it, and the block where both ways meet.
+struct irAside {
+    sum irInstruction
+    target u64
+    meets u64
+}
+
+/// Whether a number that is zero leaves the other operand as it is.
+fn irKeepsWithZero(item irInstruction) bool {
+    match item.operation {
+        Add: true
+        Subtract: true
+        Or: true
+        Xor: true
+        _: false
+    }
+}
+
+/// Read a block that adds something to one register and does nothing else.
+fn irReadAside(&unit irUnit, id u64, &readers wordTable) Option<irAside> {
+    const block = irReadBlock(&unit, id)
+    if block.cold || block.end == block.start return .None
+    const last = irReadInstruction(&unit, block.end - 1)
+    if !match last.operation { Jump: true _: false } return .None
+    var sum = irInstruction { operation = .Empty }
+    var target u64 = 0
+    var at = block.start
+    while at + 1 < block.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        match item.operation {
+            Empty: { continue }
+            Copy: {
+                if sum.target == 0 || target != sum.target || item.left != sum.target ||
+                    !item.wide || item.real || item.target != sum.left ||
+                    readers.at(sum.target) != 1 return .None
+                target = item.target
+            }
+            _: {
+                if sum.target != 0 || item.target == 0 || !irKeepsWithZero(item) || item.real ||
+                    item.memory || item.scale != 1 || item.left == 0 ||
+                    item.right == item.left return .None
+                sum = item
+                target = item.target
+            }
+        }
+    }
+    if sum.target == 0 || target != sum.left return .None
+    .Some(irAside { sum = sum target = target meets = last.taken })
+}
+
+/// Mark the registers that never hold anything but zero or one: with one those, with two others.
+fn irFindFlags(&unit irUnit) wordTable {
+    var flags = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        flags.set(unit.parameters.at(i).register, 2)
+        i += 1
+    }
+    i = 0
+    while i < unit.arrivals.len() {
+        flags.set(unit.arrivals.at(i).register, 2)
+        i += 1
+    }
+    flags.set(unit.environment, 2)
+    i = 0
+    while i < unit.instructions.len() {
+        const target = unit.instructions.target(i)
+        if target != 0 && flags.at(target) != 2 {
+            const item = irReadInstruction(&unit, i)
+            const flag = match item.operation {
+                Load: (item.other & 8) != 0
+                Set: true
+                _: false
+            }
+            flags.set(target, if flag { 1 } else { 2 })
+        }
+        i += 1
+    }
+    flags
+}
+
+/// Add zero instead of passing by a sum. The processor cannot guess wrong then, and a sum with zero
+/// never fails a check. Return whether there was such a sum.
+fn irAddAlways(&unit irUnit) bool {
+    var ways = irCountWays(&unit)
+    var readers = irCountReaders(&unit)
+    var flags = irFindFlags(&unit)
+    var found = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold || block.end == block.start continue
+        const test = irReadInstruction(&unit, block.end - 1)
+        if !match test.operation { Branch: true _: false } || test.memory || test.real ||
+            test.left == 0 || test.taken == test.other || !irKnowsTest(test.condition) continue
+        if irJoinAside(&unit, &ways, &readers, &flags, id, test, true) ||
+            irJoinAside(&unit, &ways, &readers, &flags, id, test, false) { found = true }
+    }
+    found
+}
+
+fn irJoinAside(
+    &unit irUnit,
+    &ways wordTable,
+    &readers wordTable,
+    &flags wordTable,
+    id u64,
+    test irInstruction,
+    taken bool
+) bool {
+    const side = if taken { test.taken } else { test.other }
+    const rest = if taken { test.other } else { test.taken }
+    if ways.at(side) != 1 return false
+    const aside = irReadAside(&unit, side, &readers) else { return false }
+    const one = aside.sum.right == 0 && aside.sum.literal == 1
+    if aside.meets != rest || (aside.sum.right == 0 && !irFitsImmediate(aside.sum.literal, true)) {
+        return false
+    }
+    const block = irReadBlock(&unit, id)
+    var renewed = block
+    renewed.start = unit.instructions.len()
+    var at = block.start
+    while at + 1 < block.end {
+        discard unit.instructions.add(irReadInstruction(&unit, at))
+        at += 1
+    }
+    // A number that is zero or one is the answer itself.
+    const answers = test.right == 0 && test.literal == 0 && flags.at(test.left) == 1 &&
+        test.condition == (if taken { 0x85 } else { 0x84 })
+    var asks = test
+    asks.operation = .Set
+    asks.condition = if taken { test.condition } else { test.condition ^ 1 }
+    asks.taken = 0
+    asks.other = 0
+    asks.target = if answers { test.left } else { irNewRegister(&unit) }
+    if !answers { discard unit.instructions.add(asks) }
+    var addend = asks.target
+    if !one {
+        // Every bit is one where the sum happens, and zero where it does not.
+        const mask = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .Negate
+            target = mask
+            left = asks.target
+            spot = aside.sum.spot
+        })
+        addend = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .And
+            target = addend
+            left = mask
+            right = aside.sum.right
+            literal = aside.sum.literal
+            spot = aside.sum.spot
+        })
+    }
+    var sum = aside.sum
+    sum.target = aside.target
+    sum.right = addend
+    sum.literal = 0
+    discard unit.instructions.add(sum)
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = rest })
+    renewed.end = unit.instructions.len()
+    unit.blocks.set(id, renewed)
+    true
+}

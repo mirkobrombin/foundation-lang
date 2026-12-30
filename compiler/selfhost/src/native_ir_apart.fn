@@ -1,0 +1,158 @@
+package foundation.compiler
+
+/// A test inside of a loop whose operands no round changes, and the blocks of the loop.
+struct irSteady {
+    loop u64
+    test irInstruction
+    // The block that ends with the test, and its place there.
+    block u64
+    inside wordTable
+}
+
+/// The instructions of a loop that is worth a copy.
+fn irMostApart() u64 { 400 }
+
+/// The first test of a loop that comes out the same in every round, if the loop can be copied.
+fn irFindSteady(&unit irUnit, loop u64) Option<irSteady> {
+    const head = unit.heads.at(loop - 1)
+    if !irHasEntry(&unit, loop) || irReadBlock(&unit, head).cold return .None
+    var inside = newWordTable()
+    var written = zeroWords(unit.registers + 1)
+    var size u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irInsideLoop(&unit, block.loop, loop) continue
+        discard inside.add(id)
+        size += block.end - block.start
+        if size > irMostApart() return .None
+        var at = block.start
+        while at < block.end {
+            if !irRepeats(irReadInstruction(&unit, at)) return .None
+            written.set(unit.instructions.target(at), 1)
+            at += 1
+        }
+    }
+    var asks = unit.blocks.len()
+    i = 0
+    while i < inside.len() && asks == unit.blocks.len() {
+        const id = inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold || block.end == block.start continue
+        const test = irReadInstruction(&unit, block.end - 1)
+        if !match test.operation { Branch: true _: false } || test.memory || test.real ||
+            test.left == 0 || test.taken == test.other || test.index != 0 ||
+            written.at(test.left) != 0 || written.at(test.right) != 0 ||
+            irReadBlock(&unit, test.taken).cold || irReadBlock(&unit, test.other).cold continue
+        asks = id
+    }
+    if asks == unit.blocks.len() return .None
+    const last = irReadBlock(&unit, asks).end - 1
+    const test = irReadInstruction(&unit, last)
+    .Some(irSteady { loop = loop test = test block = asks inside = inside })
+}
+
+/// A block in front of a loop that does nothing but lead to it.
+fn irAddEntry(&unit irUnit, model irBlock, head u64) u64 {
+    const start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = head })
+    var plain = model
+    plain.aside = false
+    plain.kept = true
+    irAddBlock(&unit, start, plain, false)
+}
+
+/// Make such a test once in front of a loop that is there twice then, for either answer. No round
+/// asks again, and each of the two is free of what only the other one needs.
+fn irPartLoop(&unit irUnit, &steady irSteady) void {
+    const loop = steady.loop
+    const edges = irLoopAt(&unit, loop)
+    const head = unit.heads.at(loop - 1)
+    const model = irReadBlock(&unit, edges.before)
+    const first = irAddEntry(&unit, model, head)
+    var round = irOpenRound(&unit, loop, &steady.inside, true)
+    var added = newWordTable()
+    var i u64 = 0
+    while i < steady.inside.len() {
+        const id = steady.inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        const copy = irRenewed(&round.blocks, id)
+        var renewed = irReadBlock(&unit, copy)
+        renewed.loop = irRenewed(&round.loops, block.loop)
+        renewed.start = unit.instructions.len()
+        var at = block.start
+        while at < block.end {
+            var item = irReadInstruction(&unit, at)
+            at += 1
+            item.spot = irSpotInRound(&unit, &round, item.spot)
+            match item.operation {
+                Jump: { item.taken = irRenewed(&round.blocks, item.taken) }
+                Branch: {
+                    item.taken = irRenewed(&round.blocks, item.taken)
+                    item.other = irRenewed(&round.blocks, item.other)
+                }
+                _: {}
+            }
+            discard unit.instructions.add(item)
+        }
+        renewed.end = unit.instructions.len()
+        unit.blocks.set(copy, renewed)
+    }
+    const second = irAddEntry(&unit, model, irRenewed(&round.blocks, head))
+    discard added.add(second)
+    i = 0
+    while i < steady.inside.len() {
+        discard added.add(irRenewed(&round.blocks, steady.inside.at(i)))
+        i += 1
+    }
+    irSetEntry(&unit, loop, first)
+    irSetEntry(&unit, irRenewed(&round.loops, loop), second)
+    const test = steady.test
+    const asking = irReadBlock(&unit, steady.block)
+    irAlways(&unit, asking.end - 1, test.taken)
+    const copied = irReadBlock(&unit, irRenewed(&round.blocks, steady.block))
+    irAlways(&unit, copied.end - 1, irRenewed(&round.blocks, test.other))
+    var asks = test
+    asks.taken = first
+    asks.other = second
+    unit.instructions.set(model.end - 1, asks)
+    var before = newWordTable()
+    discard before.add(first)
+    irInsertBlocks(&unit, edges.before, &before)
+    irInsertBlocks(&unit, steady.inside.at(steady.inside.len() - 1), &added)
+}
+
+fn irSetEntry(&unit irUnit, loop u64, before u64) void {
+    var edges = irLoopAt(&unit, loop)
+    edges.before = before
+    unit.loops.set(loop - 1, edges)
+}
+
+/// Do so for the tests of all loops, the outer ones first. Return whether there was one.
+fn irPartLoops(&unit irUnit) bool {
+    // The parts of a task continue in the middle of a loop.
+    if unit.resident || unit.resumes.len() != 0 return false
+    var parted = false
+    var budget u64 = 8
+    var loop u64 = 1
+    while loop <= unit.loops.len() && unit.instructions.len() < 20000 && budget > 0 {
+        const found = irFindSteady(&unit, loop) else {
+            loop += 1
+            continue
+        }
+        var steady = found
+        irPartLoop(&unit, &steady)
+        // Tests of the same numbers have their answers now.
+        discard irPartValues(&unit)
+        discard irShareValues(&unit)
+        irArrange(&unit, true)
+        irClean(&unit)
+        parted = true
+        budget -= 1
+    }
+    parted
+}

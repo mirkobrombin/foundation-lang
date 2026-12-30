@@ -1,0 +1,107 @@
+package foundation.compiler
+
+/// The place of the last instruction of a block before its jump, plus one, or zero.
+fn irBeforeJump(&unit irUnit, id u64) u64 {
+    const block = irReadBlock(&unit, id)
+    var at = block.end - 1
+    while at > block.start {
+        if !match unit.instructions.operation(at - 1) { Empty: true _: false } return at
+        at -= 1
+    }
+    0
+}
+
+/// Whether an instruction can move over the jump behind it into the block where that leads.
+fn irMovesOn(item irInstruction) bool {
+    match item.operation {
+        Copy: true
+        Store: true
+        _: irComputes(item)
+    }
+}
+
+/// Do work once that every block does last which jumps to the same one, as the step of a counter
+/// does that the source writes in front of each way to the next round. Return whether there was any.
+fn irJoinEnds(&unit irUnit) bool {
+    if unit.resident || unit.resumes.len() != 0 return false
+    var ways = irCountWays(&unit)
+    // The last block that jumps to each one, plus one, and the one before that, and their number.
+    var last = zeroWords(unit.blocks.len())
+    var before = zeroWords(unit.blocks.len())
+    var jumps = zeroWords(unit.blocks.len())
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.end == block.start continue
+        const jump = irReadInstruction(&unit, block.end - 1)
+        if !match jump.operation { Jump: jump.taken != id _: false } continue
+        before.set(id, last.at(jump.taken))
+        last.set(jump.taken, id + 1)
+        jumps.set(jump.taken, jumps.at(jump.taken) + 1)
+    }
+    i = 0
+    while i < unit.heads.len() {
+        // A loop starts with the block that its rounds share, not with the end of one.
+        jumps.set(unit.heads.at(i), 0)
+        i += 1
+    }
+    var joined = false
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if jumps.at(id) < 2 || jumps.at(id) != ways.at(id) continue
+        if irJoinEnd(&unit, id, last.at(id), &before) { joined = true }
+    }
+    joined
+}
+
+fn irJoinEnd(&unit irUnit, id u64, first u64, &before wordTable) bool {
+    var moved = irInstructions {}
+    while true {
+        const place = irBeforeJump(&unit, first - 1)
+        if place == 0 break
+        const item = irReadInstruction(&unit, place - 1)
+        if !irMovesOn(item) break
+        var alike = true
+        var other = before.at(first - 1)
+        while other != 0 && alike {
+            const at = irBeforeJump(&unit, other - 1)
+            other = before.at(other - 1)
+            if at == 0 {
+                alike = false
+                continue
+            }
+            const same = irReadInstruction(&unit, at - 1)
+            alike = same.target == item.target && same.real == item.real &&
+                same.other == item.other && irSameWork(same, item)
+        }
+        if !alike break
+        discard moved.add(item)
+        other = first
+        while other != 0 {
+            const at = irBeforeJump(&unit, other - 1)
+            unit.instructions.set(at - 1, irInstruction { operation = .Empty })
+            other = before.at(other - 1)
+        }
+    }
+    if moved.len() == 0 return false
+    const block = irReadBlock(&unit, id)
+    var renewed = block
+    renewed.start = unit.instructions.len()
+    var i = moved.len()
+    while i > 0 {
+        i -= 1
+        discard unit.instructions.add(moved.at(i))
+    }
+    var at = block.start
+    while at < block.end {
+        discard unit.instructions.add(irReadInstruction(&unit, at))
+        at += 1
+    }
+    renewed.end = unit.instructions.len()
+    unit.blocks.set(id, renewed)
+    true
+}

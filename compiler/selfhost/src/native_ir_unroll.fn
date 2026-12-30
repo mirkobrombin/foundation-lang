@@ -330,8 +330,9 @@ fn irRenewed(&table wordTable, id u64) u64 {
     if found == 0 { id } else { found - 1 }
 }
 
-/// Give blocks and loops of their own to a round. The blocks get their instructions later.
-fn irOpenRound(&unit irUnit, counted irCounted, &inside wordTable) irRound {
+/// Give blocks and loops of their own to a round, or to all rounds of a loop. The blocks get their
+/// instructions later.
+fn irOpenRound(&unit irUnit, copied u64, &inside wordTable, whole bool) irRound {
     var round = irRound {
         registers = newWordTable()
         blocks = zeroWords(unit.blocks.len())
@@ -339,9 +340,8 @@ fn irOpenRound(&unit irUnit, counted irCounted, &inside wordTable) irRound {
         id = unit.blocks.len()
         scopes = zeroWords(irScopeCount(&unit))
     }
-    const edges = irLoopAt(&unit, counted.loop)
-    round.loops.set(counted.loop, edges.parent + 1)
-    const head = unit.heads.at(counted.loop - 1)
+    const edges = irLoopAt(&unit, copied)
+    const head = unit.heads.at(copied - 1)
     const often = irReadBlock(&unit, head).weight
     const entry = irReadBlock(&unit, edges.before).weight
     var i u64 = 0
@@ -349,17 +349,24 @@ fn irOpenRound(&unit irUnit, counted irCounted, &inside wordTable) irRound {
         const id = inside.at(i)
         var block = irReadBlock(&unit, id)
         i += 1
-        // Each block runs as often as a single round of its loop.
-        const share = block.weight * entry / often
+        // Each block of a round runs as often as a single one of its loop.
+        const share = if whole { block.weight } else { block.weight * entry / often }
         block.weight = if share == 0 { 1 } else { share }
         const copy = unit.blocks.add(block)
         round.blocks.set(id, copy + 1)
     }
     const count = unit.loops.len()
-    var loop = counted.loop + 1
+    if whole {
+        const again = unit.loops.add(edges) + 1
+        discard unit.heads.add(irRenewed(&round.blocks, head))
+        round.loops.set(copied, again + 1)
+    } else {
+        round.loops.set(copied, edges.parent + 1)
+    }
+    var loop = copied + 1
     while loop <= count {
         const inner = irLoopAt(&unit, loop)
-        if irInsideLoop(&unit, inner.parent, counted.loop) && inner.parent != 0 {
+        if irInsideLoop(&unit, inner.parent, copied) && inner.parent != 0 {
             const parent = irRenewed(&round.loops, inner.parent)
             const before = irRenewed(&round.blocks, inner.before)
             const after = irRenewed(&round.blocks, inner.after)
@@ -471,7 +478,7 @@ fn irUnrollLoop(&unit irUnit, counted irCounted) void {
     var left = counted.rounds
     while left > 0 {
         left -= 1
-        var round = irOpenRound(&unit, counted, &inside)
+        var round = irOpenRound(&unit, counted.loop, &inside, false)
         const value = counted.start + left * counted.step
         irCopyRound(&unit, counted, &round, &inside, &homes, &named, value, next)
         next = irRenewed(&round.blocks, head)

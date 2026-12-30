@@ -103,7 +103,8 @@ fn irKeyPlace(item irInstruction) irPlaceKey {
     irPlaceKey {
         left = item.left
         displacement = item.displacement
-        form = (item.index << 32) | (scale << 16) | (item.width << 8) | (grows << 2) | base | real
+        form = (item.index << 32) | (scale << 16) | (item.width << 8) | (grows << 2) | base |
+            real | (irClassTouched(item) << 4)
     }
 }
 
@@ -160,8 +161,9 @@ fn irSeekPlace(&reloads irReloads, key irPlaceKey) u64 {
     0
 }
 
-/// Give a number to every place that is read and used more than once.
-fn irGatherReloads(&unit irUnit, &reloads irReloads) void {
+/// Give a number to every place that is read and used more than once, or only to those of the
+/// frame that no pointer leads to.
+fn irGatherReloads(&unit irUnit, &reloads irReloads, alone bool) void {
     // At least half of the slots stay free.
     var slots u64 = 16
     while slots < irManyPlaces() * 2 && slots < unit.instructions.len() * 2 { slots *= 2 }
@@ -175,6 +177,8 @@ fn irGatherReloads(&unit irUnit, &reloads irReloads) void {
         const at = i
         i += 1
         if !irKeepable(&unit, instruction) continue
+        if alone && (!instruction.frame || instruction.index != 0 ||
+            reloads.reach.coversPlace(instruction)) continue
         const reads u64 = match instruction.operation { Store: 0 _: 1 }
         const key = irKeyPlace(instruction)
         const slot = irSeekPlace(&reloads, key)
@@ -236,6 +240,9 @@ fn irForgetPlaces(&reloads irReloads, register u64) void {
 
 /// Whether a write leaves a place alone.
 fn irApart(&reloads irReloads, kept irInstruction, write irInstruction) bool {
+    const class = irClassTouched(kept)
+    const other = irClassTouched(write)
+    if class != 0 && other != 0 && class != other return true
     if kept.frame != write.frame {
         return !reloads.reach.coversPlace(if kept.frame { kept } else { write })
     }
@@ -613,12 +620,12 @@ fn irLeavePlaces(&unit irUnit, &retreat irRetreat) bool {
 
 /// Read a place once where nothing can have changed it since. The value stays
 /// in a register that every read and write of the place sets. Return whether
-/// anything changed.
-fn irDropReloads(&unit irUnit, &retreat irRetreat) bool {
-    var reloads = irReloads {}
-    irGatherReloads(&unit, &reloads)
+/// anything changed. Only what no pointer reaches counts where that is asked for, and the blocks in
+/// front of loops stay then, because loops come next.
+fn irDropReloads(&unit irUnit, &retreat irRetreat, alone bool) bool {
+    var reloads = irReloads { reach = irFindReach(&unit, true) }
+    irGatherReloads(&unit, &reloads, alone)
     if reloads.bits == 0 return false
-    reloads.reach = irFindReach(&unit, true)
     reloads.lends = irFindLends(&unit)
     var extents = irFindExtents(&unit)
     irSolveReloads(&unit, &reloads)
@@ -741,6 +748,6 @@ fn irDropReloads(&unit irUnit, &retreat irRetreat) bool {
     }
     const before = replace unit.instructions with output
     if wary { retreat.instructions = before }
-    if sunk.any { irLeaveSunk(&unit, &reloads, &sunk) }
+    if sunk.any { irLeaveSunk(&unit, &reloads, &sunk, alone) }
     true
 }

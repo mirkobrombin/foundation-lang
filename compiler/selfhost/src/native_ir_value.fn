@@ -53,7 +53,13 @@ fn irLoadFrom(address irMemory, kind semanticTypeKind) irInstruction {
         scale = address.scale
         displacement = address.displacement
         frame = address.frame
+        other = irClassOf(address) | irFlag(kind == .Bool, 3)
     }
+}
+
+/// What a load or a store notes about its memory.
+fn irClassOf(address irMemory) u64 {
+    address.class | irFlag(address.index.register == 0 && (address.frame || address.lasting), 2)
 }
 
 fn irStore(&b irBuilder, address irMemory, width u64, value irValue) void {
@@ -71,6 +77,7 @@ fn irStore(&b irBuilder, address irMemory, width u64, value irValue) void {
         scale = address.scale
         displacement = address.displacement
         frame = address.frame
+        other = irClassOf(address)
         right = value.register
         literal = value.literal
     })

@@ -808,12 +808,13 @@ fn irDropAnchors(&unit irUnit) void {
     unit.order = order
 }
 
-/// Keep places in registers as long as the machine has some for them. Return whether any are.
-fn irKeepPlaces(&unit irUnit) bool {
+/// Keep places in registers as long as the machine has some for them: all of them, or only those of
+/// the frame that no pointer leads to. Return whether any are.
+fn irKeepPlaces(&unit irUnit, alone bool) bool {
     var retreat = irRetreat {}
     var rounds u64 = 0
     while true {
-        const kept = irDropReloads(&unit, &retreat)
+        const kept = irDropReloads(&unit, &retreat, alone)
         if !kept return false
         irForwardCopies(&unit)
         irClean(&unit)
@@ -840,13 +841,23 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
         irClean(&unit)
     }
+    if irJoinEnds(&unit) { irArrange(&unit, true) }
     if irUnrollLoops(&unit) { irForwardCopies(&unit) }
     irCheckEarly(&unit)
     if irDropChecks(&unit) {
         irMoveHeads(&unit)
         irArrange(&unit, true)
     }
-    irReuse(&unit)
+    // From here on a word of the frame that no pointer leads to is a value like any other.
+    irOpenTransfers(&unit)
+    const lifted = irKeepPlaces(&unit, true)
+    irReadOrigins(&unit)
+    if irDropStores(&unit, lifted) { irClean(&unit) }
+    discard irPartValues(&unit)
+    if irShareValues(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+    }
     if !unit.arm { discard irDropNeedless(&unit) }
     irKnowCopies(&unit, &known)
     irJoinCopies(&unit, &known)
@@ -858,8 +869,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
         irClean(&unit)
         // More blocks have one way in now.
-        irForwardCopies(&unit)
-        irReuse(&unit)
+        discard irShareValues(&unit)
         irKnowCopies(&unit, &known)
         irJoinCopies(&unit, &known)
         irClean(&unit)
@@ -881,12 +891,21 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irClean(&unit)
     }
     if irFoldSets(&unit) { irClean(&unit) }
+    if irDropBounds(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+    }
     irHoist(&unit)
+    discard irPartLoops(&unit)
     if !unit.arm { irLiftVectors(&unit) }
     // A mask that stays the same in a loop is in front of it by now.
     if !unit.arm && irFoldBits(&unit) { irClean(&unit) }
     // A packed loop ends by clearing the upper halves, where a vector can live.
     if unit.vectors.len() == 0 && irPackLoops(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+    }
+    if irAddAlways(&unit) {
         irArrange(&unit, true)
         irClean(&unit)
     }
@@ -919,8 +938,9 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if !unit.arm { irHoistLiterals(&unit) }
     irArrange(&unit, false)
     if irCopyTails(&unit) { irArrange(&unit, false) }
-    irOpenTransfers(&unit)
-    const kept = irKeepPlaces(&unit)
+    if irShareValues(&unit) { irArrange(&unit, false) }
+    irClean(&unit)
+    const kept = irKeepPlaces(&unit, false) || lifted
     if kept {
         irReadCopies(&unit)
         if irPartValues(&unit) {
@@ -929,20 +949,13 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
             irClean(&unit)
         }
     }
-    irReadOrigins(&unit)
     if irDropStores(&unit, kept) {
         irClean(&unit)
-        // Without the writes, more values are set once.
         if kept {
             irKnowCopies(&unit, &known)
             irJoinCopies(&unit, &known)
             irClean(&unit)
         }
-    }
-    // The length of a list has one register for all its reads by now.
-    if irDropBounds(&unit) {
-        irArrange(&unit, false)
-        irClean(&unit)
     }
     if irJoinBytes(&unit) { irClean(&unit) }
     if irDropUpper(&unit) {

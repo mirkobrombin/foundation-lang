@@ -1,0 +1,954 @@
+package foundation.compiler
+
+/// Gives every value of a unit one number, however many registers it passes through, and computes it
+/// once. A register that several instructions write stands for a new value behind each of them, and
+/// for another one where the ways behind them meet.
+struct irShare {
+    tree irPrecedence
+    // The value in every register where the walk is now, or zero.
+    current wordTable
+    // Registers that a debugger shows, and those that belong to one loop.
+    names irCopies
+    // For every value a register that got it, whether it is a number, and that number.
+    homes wordTable = newWordTable()
+    known wordTable = newWordTable()
+    numbers wordTable = newWordTable()
+    // The value that another one lies behind, and how far, for sums with literals.
+    origins wordTable = newWordTable()
+    distances wordTable = newWordTable()
+    // The value that another one is a part of, and by how many bits it was shifted down.
+    wholes wordTable = newWordTable()
+    shifts wordTable = newWordTable()
+    // The most that a value can be as an unsigned word, as far as anything tells, and that any
+    // value of a register can be.
+    tops wordTable = newWordTable()
+    most wordTable
+    // Rows of eight words: the next row of its chain, its chain, what it holds, and five words that
+    // tell what it is.
+    rows wordTable = newWordTable()
+    chains wordTable
+    // Triples of a table, a place in it and what it held before.
+    changes wordTable = newWordTable()
+    meetings irMeetings
+    // How often each eight bytes of the frame were written, counted down from its start.
+    slots wordTable = newWordTable()
+    // How often each class of memory was written, before and behind every block.
+    memory irWritten = irWritten {}
+    behind wordTable
+    // The classes that a loop writes, by its first block.
+    loops wordTable
+    versions u64 = 1
+
+    /// The value in a register here, and zero for no register.
+    fn value(&self, register u64) u64 {
+        if register == 0 return 0
+        const found = self.current.at(register)
+        if found != 0 return found
+        const value = self.fresh(register)
+        self.hold(register, value)
+        value
+    }
+
+    fn fresh(&self, register u64) u64 {
+        discard self.known.add(0)
+        discard self.numbers.add(0)
+        discard self.origins.add(0)
+        discard self.distances.add(0)
+        discard self.wholes.add(0)
+        discard self.shifts.add(0)
+        discard self.tops.add(if register == 0 { irAllOnes(true) } else { self.most.at(register) })
+        self.homes.add(register)
+    }
+
+    fn hold(&self, register u64, value u64) void {
+        discard self.changes.add(0)
+        discard self.changes.add(register)
+        discard self.changes.add(self.current.at(register))
+        self.current.set(register, value)
+    }
+
+    /// Let another register stand for a value from here on.
+    fn settle(&self, value u64, register u64) void {
+        const home = self.homes.at(value)
+        if home != 0 && self.current.at(home) == value return
+        discard self.changes.add(1)
+        discard self.changes.add(value)
+        discard self.changes.add(home)
+        self.homes.set(value, register)
+    }
+
+    /// The register that holds a value here, or zero.
+    fn holder(&self, value u64) u64 {
+        const home = self.homes.at(value)
+        if home != 0 && self.current.at(home) == value { home } else { 0 }
+    }
+
+    fn learn(&self, value u64, number u64) void {
+        self.known.set(value, 1)
+        self.numbers.set(value, number)
+    }
+
+    /// The most that a value can be here.
+    fn top(&self, value u64) u64 {
+        if self.known.at(value) != 0 { self.numbers.at(value) } else { self.tops.at(value) }
+    }
+
+    /// Note that a value is no more than a number from here on.
+    fn lower(&self, value u64, top u64) void {
+        const before = self.tops.at(value)
+        if value == 0 || top >= before return
+        discard self.changes.add(2)
+        discard self.changes.add(value)
+        discard self.changes.add(before)
+        self.tops.set(value, top)
+    }
+
+    fn undo(&self, changes u64, rows u64) void {
+        while self.changes.len() > changes {
+            const at = self.changes.len() - 3
+            const place = self.changes.at(at + 1)
+            const before = self.changes.at(at + 2)
+            const table = self.changes.at(at)
+            if table == 0 { self.current.set(place, before) }
+            if table == 1 { self.homes.set(place, before) }
+            if table == 2 { self.tops.set(place, before) }
+            if table == 3 { self.slots.set(place, before) }
+            self.changes.shrink(at)
+        }
+        while self.rows.len() > rows {
+            const at = self.rows.len() - 8
+            self.chains.set(self.rows.at(at + 1), self.rows.at(at))
+            self.rows.shrink(at)
+        }
+    }
+
+    fn chain(&self, key irKey) u64 {
+        const operands = irBlend(irBlend(key.work, key.first), key.second)
+        irBlend(irBlend(operands, key.third), key.place) % self.chains.len()
+    }
+
+    /// What was noted under a key, or zero.
+    fn find(&self, key irKey) u64 {
+        var at = self.chains.at(self.chain(key))
+        while at != 0 {
+            const row = self.rows.row(at * 8 - 8, 8)
+            // SAFETY: The table holds eight words from here on.
+            unsafe {
+                if *(row + 3) == key.work && *(row + 4) == key.first && *(row + 5) == key.second &&
+                    *(row + 6) == key.third && *(row + 7) == key.place return *(row + 2)
+                at = *row
+            }
+        }
+        0
+    }
+
+    fn note(&self, key irKey, value u64) void {
+        const chain = self.chain(key)
+        discard self.rows.add(self.chains.at(chain))
+        discard self.rows.add(chain)
+        discard self.rows.add(value)
+        discard self.rows.add(key.work)
+        discard self.rows.add(key.first)
+        discard self.rows.add(key.second)
+        discard self.rows.add(key.third)
+        discard self.rows.add(key.place)
+        self.chains.set(chain, self.rows.len() / 8)
+    }
+}
+
+/// How often memory of each class was written.
+struct irWritten {
+    // The parts of records, and the numbers in lists.
+    parts u64 = 0
+    items u64 = 0
+    // The same without the writes to a known place of the frame, which only matter to those who
+    // read that place.
+    apartParts u64 = 0
+    apartItems u64 = 0
+    // How often the frame was written that way.
+    frame u64 = 0
+}
+
+/// The words of a block that say so.
+fn irWrittenWords() u64 { 5 }
+
+/// The places of the frame, in words of eight bytes from its start, that an instruction reads or
+/// writes: the first one and the one behind the last. Both are zero for any other memory.
+struct irSlots {
+    first u64 = 0
+    end u64 = 0
+}
+
+fn irSlotsOf(item irInstruction) irSlots {
+    const known = match item.operation { Load: true Store: true _: false }
+    if !known || !item.frame || item.index != 0 || item.left != 0 || item.condition != 0 ||
+        item.width > 8 return irSlots {}
+    const distance = irOpposite(item.displacement)
+    if distance < item.width || distance > 65536 return irSlots {}
+    irSlots { first = (distance - item.width) / 8 end = (distance - 1) / 8 + 1 }
+}
+
+/// What an instruction is without its registers: two of a kind give the same value.
+struct irKey {
+    work u64
+    first u64 = 0
+    second u64 = 0
+    third u64 = 0
+    place u64 = 0
+}
+
+fn irBlend(state u64, word u64) u64 {
+    const mixed = ((state ^ (state >> 32) ^ word ^ (word >> 32)) & 0xffffffff) * 0x9e3779b1
+    mixed ^ (mixed >> 29)
+}
+
+/// The class of memory that an instruction works on: anything, the parts of records, or the numbers
+/// in lists. No number of a list lies in a part of a record that is a number or an address itself.
+fn irClassTouched(item irInstruction) u64 {
+    const known = match item.operation { Load: true Store: true _: false }
+    if known { item.other & 3 } else { 0 }
+}
+
+/// Whether an instruction only computes its result, from registers, literals and memory.
+fn irShares(&unit irUnit, item irInstruction) bool {
+    if item.target == 0 || item.memory || unit.isPack(item.target) || unit.isVector(item.target) {
+        return false
+    }
+    match item.operation {
+        Load: item.condition == 0 && item.width <= 8 && item.trap == 0
+        Address: true
+        Set: !item.real
+        Convert: true
+        Resize: true
+        Root: item.scale == 1
+        Magnitude: item.scale == 1
+        Divide: item.trap == 0
+        Least: item.scale == 1
+        Most: item.scale == 1
+        Add: item.scale == 1
+        Subtract: item.scale == 1
+        Multiply: item.scale == 1
+        Negate: item.scale == 1
+        _: irComputes(item) && item.target != 0
+    }
+}
+
+/// The key of an instruction that gives a value, from the values of its operands.
+fn irKeyOf(&share irShare, item irInstruction, left u64, right u64, index u64) irKey {
+    const loads = match item.operation { Load: true _: false }
+    const whole = loads && item.width == 8 && !item.real
+    var flags = irOperationCode(item.operation) | irFlag(item.wide || whole, 8) |
+        irFlag(item.signed && !whole, 9) | irFlag(item.frame, 11) | irFlag(item.real, 13) |
+        irSmall(item.width, 16) | irSmall(item.condition, 24) | irSmall(item.scale, 32) |
+        irFlag(item.remainder && !loads, 10)
+    // A sum that is tested gives the same as one that is not, if it goes on at all.
+    flags = flags | irFlag(item.trap != 0 && item.signed, 40)
+    var literal = item.literal
+    var second = right
+    if right != 0 && share.known.at(right) != 0 {
+        literal = share.numbers.at(right)
+        second = 0
+    }
+    var first = left
+    if second != 0 && first > second && irCommutes(item.operation) && !item.real {
+        first = second
+        second = left
+    }
+    var parts u64 = 0
+    if loads {
+        const class = irClassTouched(item)
+        flags = flags | (class << 41)
+        const slots = irSlotsOf(item)
+        // A load has no second operand, and one from the frame no first one.
+        if slots.end != 0 {
+            var slot = slots.first
+            while slot < slots.end {
+                first += share.slots.at(slot)
+                slot += 1
+            }
+        }
+        if class != 1 {
+            second = if slots.end != 0 { share.memory.apartItems } else { share.memory.items }
+        }
+        if class != 2 {
+            parts = if slots.end != 0 { share.memory.apartParts } else { share.memory.parts }
+        }
+    }
+    irKey {
+        work = flags
+        first = irPair(first, second)
+        second = irPair(index, parts)
+        third = literal
+        place = item.displacement
+    }
+}
+
+/// The key of a comparison, whose value is two where it holds and one where it does not.
+fn irTestKey(&share irShare, condition u64, wide bool, left u64, right u64, literal u64) irKey {
+    var number = literal
+    var second = right
+    if right != 0 && share.known.at(right) != 0 {
+        number = share.numbers.at(right)
+        second = 0
+    }
+    irKey {
+        work = irBit() << 50 | (condition << 8) | irFlag(wide, 0)
+        first = irPair(left, second)
+        third = if second == 0 { number } else { 0 }
+    }
+}
+
+/// The condition for operands that changed places.
+fn irTurnedCondition(condition u64) u64 {
+    if condition == 0x82 return 0x87
+    if condition == 0x87 return 0x82
+    if condition == 0x83 return 0x86
+    if condition == 0x86 return 0x83
+    if condition == 0x8c return 0x8f
+    if condition == 0x8f return 0x8c
+    if condition == 0x8d return 0x8e
+    if condition == 0x8e return 0x8d
+    condition
+}
+
+/// Whether a comparison is one of two numbers that this file knows.
+fn irKnowsTest(condition u64) bool {
+    condition >= 0x82 && condition <= 0x87 || condition >= 0x8c && condition <= 0x8f
+}
+
+/// Note whether a comparison holds, and what follows from that.
+fn irNoteTest(
+    &share irShare,
+    condition u64,
+    wide bool,
+    left u64,
+    right u64,
+    literal u64,
+    holds bool
+) void {
+    if !irKnowsTest(condition) return
+    irNoteOneTest(&share, condition, wide, left, right, literal, holds)
+    irNoteOneTest(&share, condition ^ 1, wide, left, right, literal, !holds)
+    const met = if holds { condition } else { condition ^ 1 }
+    irLowerTops(&share, met, wide, left, right, literal)
+    // What is less or more is not the same, and not the other way round.
+    const strict = met == 0x82 || met == 0x87 || met == 0x8c || met == 0x8f
+    if strict {
+        const loose = irTurnedCondition(met ^ 1)
+        irNoteOneTest(&share, loose, wide, left, right, literal, true)
+        irNoteOneTest(&share, loose ^ 1, wide, left, right, literal, false)
+        irNoteOneTest(&share, 0x85, wide, left, right, literal, true)
+        irNoteOneTest(&share, 0x84, wide, left, right, literal, false)
+    }
+}
+
+fn irNoteOneTest(
+    &share irShare,
+    condition u64,
+    wide bool,
+    left u64,
+    right u64,
+    literal u64,
+    holds bool
+) void {
+    const answer u64 = if holds { 2 } else { 1 }
+    const key = irTestKey(&share, condition, wide, left, right, literal)
+    share.note(key, answer)
+    if right == 0 || share.known.at(right) != 0 return
+    const turned = irTestKey(&share, irTurnedCondition(condition), wide, right, left, 0)
+    share.note(turned, answer)
+}
+
+/// Whether a comparison holds here, if the way here tells.
+fn irAnswer(
+    &share irShare,
+    condition u64,
+    wide bool,
+    left u64,
+    right u64,
+    literal u64
+) Option<bool> {
+    if !irKnowsTest(condition) return .None
+    const second = if right == 0 { literal } else {
+        if share.known.at(right) == 0 {
+            if left == right return irNumbersMeet(condition, wide, 0, 0)
+            const key = irTestKey(&share, condition, wide, left, right, 0)
+            const found = share.find(key)
+            return if found == 0 { .None } else { .Some(found == 2) }
+        }
+        share.numbers.at(right)
+    }
+    if share.known.at(left) != 0 {
+        return irNumbersMeet(condition, wide, share.numbers.at(left), second)
+    }
+    match irTopAnswer(condition, wide, share.top(left), second) {
+        Some(holds): { return .Some(holds) }
+        None: {}
+    }
+    const key = irTestKey(&share, condition, wide, left, 0, second)
+    const found = share.find(key)
+    if found == 0 { .None } else { .Some(found == 2) }
+}
+
+/// Note which classes of memory each loop writes: one for the parts, two for the numbers of lists,
+/// four times that for writes to anything but a known place of the frame, and sixteen for those.
+fn irNoteLoopWrites(&unit irUnit, &share irShare) void {
+    const count = share.tree.blocks.len()
+    var writes = zeroWords(count)
+    var deepest u64 = 0
+    var i u64 = 1
+    while i < count {
+        const block = irReadBlock(&unit, share.tree.blocks.at(i))
+        var at = block.start
+        while at < block.end {
+            const slots = irSlotsAt(&unit, at)
+            if slots.end > deepest { deepest = slots.end }
+            const classes = irClassesWritten(&unit, at)
+            if classes != 0 {
+                const apart u64 = if slots.end != 0 { 16 } else { classes * 4 }
+                writes.set(i, writes.at(i) | classes | apart)
+            }
+            at += 1
+        }
+        i += 1
+    }
+    share.slots = zeroWords(deepest)
+    var marked = zeroWords(count)
+    var pending = newWordTable()
+    i = 1
+    while i < count {
+        var k u64 = 0
+        while k < share.tree.ways(i) {
+            const from = share.tree.way(i, k)
+            k += 1
+            if from == 0 || !share.tree.leads(i, from) continue
+            // This way leads back, so the loop is all that reaches it below its first block.
+            discard pending.add(from)
+            while pending.len() != 0 {
+                const at = pending.at(pending.len() - 1)
+                pending.shrink(pending.len() - 1)
+                if at == 0 || marked.at(at) == i continue
+                marked.set(at, i)
+                share.loops.set(i, share.loops.at(i) | writes.at(at))
+                if at == i continue
+                var way u64 = 0
+                while way < share.tree.ways(at) {
+                    discard pending.add(share.tree.way(at, way))
+                    way += 1
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+fn irSlotsAt(&unit irUnit, at u64) irSlots {
+    match unit.instructions.operation(at) {
+        Load: irSlotsOf(irReadInstruction(&unit, at))
+        Store: irSlotsOf(irReadInstruction(&unit, at))
+        _: irSlots {}
+    }
+}
+
+/// The classes of memory that an instruction can write.
+fn irClassesWritten(&unit irUnit, at u64) u64 {
+    match unit.instructions.operation(at) {
+        Store: {
+            const item = irReadInstruction(&unit, at)
+            const class = irClassTouched(item)
+            if class == 0 { 3 } else { class }
+        }
+        Fill: 3
+        Transfer: 3
+        Clear: 3
+        Call: 3
+        Enter: 3
+        Leave: 3
+        Vector: 3
+        Load: if irReadInstruction(&unit, at).condition == 0 { 0 } else { 3 }
+        _: 0
+    }
+}
+
+fn irFreshVersion(&share irShare) u64 {
+    share.versions += 1
+    share.versions
+}
+
+/// Find what memory holds where the ways to a block meet.
+fn irMeetMemory(&share irShare, block u64) void {
+    const words = irWrittenWords()
+    var meet = irWritten {}
+    // The versions that change here, by the bits of what a loop writes.
+    var fresh = share.loops.at(block)
+    var k u64 = 0
+    while k < share.tree.ways(block) {
+        const from = share.tree.way(block, k)
+        k += 1
+        const row = from * words
+        const before = share.behind.at(row)
+        if from == 0 || before == 0 && !share.tree.leads(block, from) {
+            fresh = 31
+            continue
+        }
+        // What this way back writes is known already.
+        if before == 0 continue
+        const next = irWritten {
+            parts = before
+            items = share.behind.at(row + 1)
+            apartParts = share.behind.at(row + 2)
+            apartItems = share.behind.at(row + 3)
+            frame = share.behind.at(row + 4)
+        }
+        if meet.parts != 0 {
+            fresh = fresh | irFlag(meet.parts != next.parts, 0) |
+                irFlag(meet.items != next.items, 1) |
+                irFlag(meet.apartParts != next.apartParts, 2) |
+                irFlag(meet.apartItems != next.apartItems, 3) |
+                irFlag(meet.frame != next.frame, 4)
+        }
+        meet = next
+    }
+    if meet.parts == 0 { fresh = 31 }
+    share.memory = meet
+    irChangeMemory(&share, fresh)
+}
+
+/// Give new versions to what was written.
+fn irChangeMemory(&share irShare, written u64) void {
+    // Where the places of the frame differ, nobody knows which, so all of them count as new.
+    const all = (written & 16) != 0
+    if (written & 1) != 0 { share.memory.parts = irFreshVersion(&share) }
+    if (written & 2) != 0 { share.memory.items = irFreshVersion(&share) }
+    if all || (written & 4) != 0 { share.memory.apartParts = irFreshVersion(&share) }
+    if all || (written & 8) != 0 { share.memory.apartItems = irFreshVersion(&share) }
+    if all { share.memory.frame = irFreshVersion(&share) }
+}
+
+/// Follow what an instruction writes.
+fn irFollowWrites(&unit irUnit, &share irShare, at u64) void {
+    const classes = irClassesWritten(&unit, at)
+    if classes == 0 return
+    const slots = irSlotsAt(&unit, at)
+    if slots.end == 0 {
+        irChangeMemory(&share, classes | classes * 4)
+        return
+    }
+    irChangeMemory(&share, classes)
+    share.memory.frame = irFreshVersion(&share)
+    var slot = slots.first
+    while slot < slots.end {
+        const before = share.slots.at(slot)
+        discard share.changes.add(3)
+        discard share.changes.add(slot)
+        discard share.changes.add(before)
+        share.slots.set(slot, before + 1)
+        slot += 1
+    }
+}
+
+/// Start a block: give new values to the registers that ways leave different, and find what memory
+/// holds.
+fn irEnterShared(&unit irUnit, &share irShare, block u64) void {
+    var join = share.meetings.firsts.at(block)
+    while join != 0 {
+        const register = share.meetings.joins.at(join * 2 - 2)
+        join = share.meetings.joins.at(join * 2 - 1)
+        const value = share.fresh(register)
+        share.hold(register, value)
+    }
+    irMeetMemory(&share, block)
+    // The only way here can be one side of a test.
+    if share.tree.ways(block) != 1 return
+    const from = share.tree.way(block, 0)
+    if from == 0 return
+    const before = irReadBlock(&unit, share.tree.blocks.at(from))
+    const last = irReadInstruction(&unit, before.end - 1)
+    if !match last.operation { Branch: true _: false } || last.memory || last.real ||
+        last.left == 0 || last.taken == last.other return
+    const left = share.value(last.left)
+    const right = share.value(last.right)
+    const holds = last.taken == share.tree.blocks.at(block)
+    irNoteTest(&share, last.condition, last.wide, left, right, last.literal, holds)
+}
+
+/// Put one literal in place of two in a row, as in a sum with a literal of such a sum.
+fn irJoinDistance(&share irShare, item irInstruction, left u64, literal u64) irInstruction {
+    const sum = match item.operation { Add: true Subtract: true _: false }
+    if !sum || !item.wide || item.trap != 0 || item.real return item
+    const origin = share.origins.at(left)
+    if origin == 0 return item
+    const register = share.holder(origin)
+    if register == 0 return item
+    const step = if match item.operation { Add: true _: false } { literal } else {
+        irOpposite(literal)
+    }
+    const distance = irDisplace(share.distances.at(left), step)
+    var joined = item
+    joined.left = register
+    joined.right = 0
+    joined.kept = 0
+    if distance == 0 {
+        joined.operation = .Copy
+        joined.literal = 0
+        return joined
+    }
+    const back = irOpposite(distance)
+    if distance > 0x7fffffff && back > 0x7fffffff return item
+    joined.operation = if distance > 0x7fffffff { .Subtract } else { .Add }
+    joined.literal = if distance > 0x7fffffff { back } else { distance }
+    joined
+}
+
+/// Whether an instruction shifts a register to the right by a literal and brings zeros in.
+fn irShiftsDown(item irInstruction) bool {
+    match item.operation { ShiftRight: true _: false } && item.wide && !item.signed &&
+        !item.real && item.trap == 0 && item.left != 0 && item.right == 0 && item.literal < 64
+}
+
+/// Shift what an earlier shift started from, so that the two need not follow each other.
+fn irJoinDown(&share irShare, item irInstruction, left u64) irInstruction {
+    if !irShiftsDown(item) return item
+    const whole = share.wholes.at(left)
+    if whole == 0 || share.shifts.at(left) + item.literal > 63 return item
+    const register = share.holder(whole)
+    if register == 0 return item
+    var joined = item
+    joined.left = register
+    joined.literal += share.shifts.at(left)
+    joined
+}
+
+/// Remember how far a sum with a literal lies behind another value.
+fn irNoteDistance(&share irShare, item irInstruction, value u64, left u64, right u64) void {
+    const add = match item.operation { Add: true _: false }
+    const subtract = match item.operation { Subtract: true _: false }
+    if !add && !subtract || !item.wide || item.real || left == 0 return
+    var literal = item.literal
+    if right != 0 {
+        if share.known.at(right) == 0 return
+        literal = share.numbers.at(right)
+    }
+    var origin = left
+    var before u64 = 0
+    if share.origins.at(left) != 0 && share.holder(share.origins.at(left)) != 0 {
+        origin = share.origins.at(left)
+        before = share.distances.at(left)
+    }
+    share.origins.set(value, origin)
+    const step = if add { literal } else { irOpposite(literal) }
+    share.distances.set(value, irDisplace(before, step))
+}
+
+/// The register that an instruction reads for a value: the first one that still holds it.
+fn irReads(&unit irUnit, &share irShare, register u64) u64 {
+    if register == 0 || share.names.pinned.at(register) != 0 || unit.isPack(register) ||
+        unit.isVector(register) return register
+    const value = share.value(register)
+    const holder = share.holder(value)
+    if holder == 0 || holder == register || share.names.fixed.at(holder) != 0 ||
+        unit.isReal(holder) != unit.isReal(register) || unit.isPack(holder) ||
+        unit.isVector(holder) return register
+    holder
+}
+
+/// Let an instruction read the first registers that hold its operands.
+fn irForwardReads(&unit irUnit, &share irShare, at u64) irInstruction {
+    var item = irReadInstruction(&unit, at)
+    const left = irReads(&unit, &share, item.left)
+    const right = irReads(&unit, &share, item.right)
+    const index = irReads(&unit, &share, item.index)
+    if left != item.left || right != item.right || index != item.index {
+        item.left = left
+        item.right = right
+        item.index = index
+        unit.instructions.set(at, item)
+    }
+    if !match item.operation { Call: true _: false } return item
+    const call = irReadCall(&unit, item.call)
+    var i u64 = 0
+    while i < irCallWords(call) {
+        var value = irReadArgument(&unit, call.first + i)
+        const register = irReads(&unit, &share, value.register)
+        if register != value.register {
+            value.register = register
+            unit.arguments.set(call.first + i, value)
+        }
+        i += 1
+    }
+    item
+}
+
+/// Whether an instruction can take a number instead of its second register.
+fn irTakesImmediate(&unit irUnit, item irInstruction, number u64) bool {
+    if item.real || item.memory || item.scale != 1 || item.index != 0 return false
+    const fits = if unit.arm { number < 4096 } else { irFitsImmediate(number, item.wide) }
+    match item.operation {
+        Add: fits
+        Subtract: fits
+        And: fits
+        Or: fits
+        Xor: fits
+        Check: fits && item.left != 0
+        Branch: fits && item.left != 0
+        Set: fits
+        ShiftLeft: number < irWordBits(item.wide)
+        ShiftRight: number < irWordBits(item.wide)
+        _: false
+    }
+}
+
+/// Give the result of an instruction its number, or put what is known already in its place.
+fn irShareStep(&unit irUnit, &share irShare, at u64) bool {
+    var given = irForwardReads(&unit, &share, at)
+    const left = share.value(given.left)
+    const index = share.value(given.index)
+    if given.right != 0 {
+        const second = share.value(given.right)
+        if share.known.at(second) != 0 {
+            const number = share.numbers.at(second)
+            if irTakesImmediate(&unit, given, number) {
+                given.right = 0
+                given.literal = number
+                unit.instructions.set(at, given)
+            }
+        }
+    }
+    const right = share.value(given.right)
+    match given.operation {
+        Check: {
+            if given.memory || given.real || given.left == 0 || given.index != 0 return false
+            match irAnswer(&share, given.trap, given.wide, left, right, given.literal) {
+                Some(fails): {
+                    if !fails { unit.instructions.set(at, irInstruction { operation = .Empty }) }
+                    return false
+                }
+                None: {}
+            }
+            irNoteTest(&share, given.trap, given.wide, left, right, given.literal, false)
+            return false
+        }
+        Branch: {
+            if given.memory || given.real || given.left == 0 return false
+            match irAnswer(&share, given.condition, given.wide, left, right, given.literal) {
+                Some(holds): {
+                    irAlways(&unit, at, if holds { given.taken } else { given.other })
+                    return true
+                }
+                None: {}
+            }
+            return false
+        }
+        Copy: {
+            if given.target == 0 return false
+            if irSharesCopy(&unit, given) {
+                var value = left
+                if given.left == 0 { value = irNumberValue(&share, given.target, given.literal) }
+                share.hold(given.target, value)
+                share.settle(value, given.target)
+                return false
+            }
+        }
+        _: {}
+    }
+    irFollowWrites(&unit, &share, at)
+    if given.target == 0 {
+        irNoteStored(&unit, &share, given, left, right, index)
+        return false
+    }
+    var item = given
+    if !item.real && !item.memory && item.index == 0 && item.left != 0 && share.known.at(left) != 0 &&
+        (item.right == 0 || share.known.at(right) != 0) && irComputes(item) {
+        const second = if item.right == 0 { item.literal } else { share.numbers.at(right) }
+        if irWorkOut(&item, share.numbers.at(left), second) {
+            unit.instructions.set(at, item)
+            const value = irNumberValue(&share, item.target, item.literal)
+            share.hold(item.target, value)
+            share.settle(value, item.target)
+            return false
+        }
+    }
+    match irFitted(&share, item, left, right) {
+        Some(fitted): {
+            unit.instructions.set(at, fitted)
+            if match fitted.operation { Copy: true _: false } return irShareStep(&unit, &share, at)
+            item = fitted
+        }
+        None: {}
+    }
+    if !irShares(&unit, item) {
+        const value = share.fresh(item.target)
+        share.hold(item.target, value)
+        return false
+    }
+    if item.right == 0 || share.known.at(right) != 0 {
+        const literal = if item.right == 0 { item.literal } else { share.numbers.at(right) }
+        const joined = irJoinDistance(&share, item, left, literal)
+        if joined.left != item.left || match joined.operation { Copy: true _: false } {
+            unit.instructions.set(at, joined)
+            return irShareStep(&unit, &share, at)
+        }
+    }
+    const down = irJoinDown(&share, item, left)
+    if down.left != item.left {
+        unit.instructions.set(at, down)
+        return irShareStep(&unit, &share, at)
+    }
+    const key = irKeyOf(&share, item, left, right, index)
+    const found = share.find(key)
+    if found != 0 {
+        const value = found / 2
+        if share.known.at(value) != 0 && item.trap == 0 && !unit.isReal(item.target) {
+            unit.instructions.set(at, irInstruction {
+                operation = .Copy
+                target = item.target
+                literal = share.numbers.at(value)
+                spot = item.spot
+            })
+            share.hold(item.target, value)
+            share.settle(value, item.target)
+            return false
+        }
+        const holder = share.holder(value)
+        const alike = unit.isReal(holder) == unit.isReal(item.target)
+        if holder != 0 && alike && (item.trap == 0 || found % 2 == 1) {
+            unit.instructions.set(at, irInstruction {
+                operation = .Copy
+                target = item.target
+                left = holder
+                spot = item.spot
+            })
+            share.hold(item.target, value)
+            return false
+        }
+        // The same value has another register from here on.
+        share.hold(item.target, value)
+        share.settle(value, item.target)
+        if item.trap != 0 { share.note(key, value * 2 + 1) }
+        return false
+    }
+    const value = share.fresh(item.target)
+    irNoteDistance(&share, item, value, left, right)
+    if !unit.isReal(item.target) {
+        const second = if right == 0 { item.literal } else { share.top(right) }
+        const most = irMostGiven(item, share.top(left), second)
+        if most < share.tops.at(value) { share.tops.set(value, most) }
+    }
+    if irShiftsDown(item) {
+        share.wholes.set(value, left)
+        share.shifts.set(value, item.literal)
+    }
+    share.hold(item.target, value)
+    share.note(key, value * 2 + irFlag(item.trap != 0, 0))
+    false
+}
+
+/// Whether a copy leaves the whole value in another register of the same kind.
+fn irSharesCopy(&unit irUnit, item irInstruction) bool {
+    if !item.wide || item.real || unit.isPack(item.target) || unit.isVector(item.target) return false
+    if item.left == 0 return !unit.isReal(item.target)
+    unit.isReal(item.left) == unit.isReal(item.target) && !unit.isPack(item.left) &&
+        !unit.isVector(item.left)
+}
+
+/// The value that a number is.
+fn irNumberValue(&share irShare, register u64, number u64) u64 {
+    const key = irKey { work = irBit() << 51 third = number }
+    const found = share.find(key)
+    if found != 0 return found
+    const value = share.fresh(register)
+    share.learn(value, number)
+    share.note(key, value)
+    value
+}
+
+/// A load of what was just written gives the value that is in a register still.
+fn irNoteStored(
+    &unit irUnit,
+    &share irShare,
+    item irInstruction,
+    left u64,
+    right u64,
+    index u64
+) void {
+    const stores = match item.operation { Store: true _: false }
+    if !stores || item.condition != 0 || item.width != 8 || item.right == 0 && item.real ||
+        item.right != 0 && (item.real != unit.isReal(item.right) || unit.isPack(item.right) ||
+        unit.isVector(item.right)) return
+    const value = if item.right == 0 { irNumberValue(&share, 0, item.literal) } else { right }
+    var load = item
+    load.operation = .Load
+    load.right = 0
+    load.literal = 0
+    // The load can know more or less about the memory than the store.
+    var class u64 = 0
+    while class < 3 {
+        load.other = class
+        const key = irKeyOf(&share, load, left, 0, index)
+        share.note(key, value * 2)
+        class += 1
+    }
+}
+
+/// Compute every value of a unit once. Return whether a test lost one of its ways.
+fn irShareValues(&unit irUnit) bool {
+    if unit.order.len() == 0 return false
+    var limits = irFindLimits(&unit)
+    var share = irShare {
+        most = replace limits.most with newWordTable()
+        tree = irPrecede(&unit)
+        current = zeroWords(unit.registers + 1)
+        names = irNamedRegisters(&unit)
+        chains = zeroWords(irChainCount(unit.instructions.len()))
+        meetings = irMeetings { firsts = newWordTable() }
+        behind = newWordTable()
+        loops = newWordTable()
+    }
+    const count = share.tree.blocks.len()
+    share.behind = zeroWords(count * irWrittenWords())
+    share.loops = zeroWords(count)
+    // Value zero stands for none.
+    discard share.fresh(0)
+    irNoteLoopWrites(&unit, &share)
+    share.meetings = irFindMeetings(&unit, &share.tree)
+    var decided = false
+    // The blocks on the way down, each with how much was noted before it.
+    var path = newWordTable()
+    var at = share.tree.below.at(0)
+    while at != 0 {
+        discard path.add(at)
+        discard path.add(share.changes.len())
+        discard path.add(share.rows.len())
+        irEnterShared(&unit, &share, at)
+        const block = irReadBlock(&unit, share.tree.blocks.at(at))
+        var step = block.start
+        while step < block.end {
+            if irShareStep(&unit, &share, step) { decided = true }
+            step += 1
+        }
+        const row = at * irWrittenWords()
+        share.behind.set(row, share.memory.parts)
+        share.behind.set(row + 1, share.memory.items)
+        share.behind.set(row + 2, share.memory.apartParts)
+        share.behind.set(row + 3, share.memory.apartItems)
+        share.behind.set(row + 4, share.memory.frame)
+        var next = share.tree.below.at(at)
+        while next == 0 && path.len() != 0 {
+            const top = path.len() - 3
+            next = share.tree.beside.at(path.at(top))
+            const changes = path.at(top + 1)
+            const rows = path.at(top + 2)
+            share.undo(changes, rows)
+            path.shrink(top)
+        }
+        at = next
+    }
+    decided
+}
+
+/// Chains for the results of a unit, so that few of them share one.
+fn irChainCount(instructions u64) u64 {
+    var count u64 = 64
+    while count < instructions { count *= 2 }
+    count
+}

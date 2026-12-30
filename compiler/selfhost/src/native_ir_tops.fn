@@ -1,0 +1,73 @@
+package foundation.compiler
+
+/// Whether a value that is no more than a number compares with another one as a condition asks, if
+/// that is enough to tell.
+fn irTopAnswer(condition u64, wide bool, top u64, number u64) Option<bool> {
+    const limit = irAllOnes(wide)
+    if top > limit || number > limit return .None
+    var asked = condition
+    if condition >= 0x8c {
+        // Below half of the numbers both orders are the same.
+        if top > limit / 2 || number > limit / 2 return .None
+        asked = if condition >= 0x8e { condition - 8 } else { condition - 10 }
+    }
+    if asked == 0x82 && number == 0 return .Some(false)
+    if asked == 0x83 && number == 0 return .Some(true)
+    if top > number return .None
+    if asked == 0x86 return .Some(true)
+    if asked == 0x87 return .Some(false)
+    if top == number return .None
+    if asked == 0x82 || asked == 0x85 return .Some(true)
+    .Some(false)
+}
+
+/// Learn from a comparison that holds how large its numbers can be.
+fn irLowerTops(
+    &share irShare,
+    met u64,
+    wide bool,
+    left u64,
+    right u64,
+    literal u64
+) void {
+    const limit = irAllOnes(wide)
+    const first = share.top(left)
+    const second = if right == 0 { literal } else { share.top(right) }
+    // The upper half of a short number means nothing.
+    if first > limit || second > limit return
+    if met == 0x82 && second != 0 { share.lower(left, second - 1) }
+    if met == 0x86 || met == 0x84 { share.lower(left, second) }
+    if right == 0 return
+    if met == 0x87 && first != 0 { share.lower(right, first - 1) }
+    if met == 0x83 || met == 0x84 { share.lower(right, first) }
+}
+
+/// The work without its check if the result always fits, or a copy in place of work that changes
+/// nothing. There is none if the instruction has to stay as it is.
+fn irFitted(&share irShare, item irInstruction, left u64, right u64) Option<irInstruction> {
+    if item.real || item.memory || item.scale != 1 || item.index != 0 || item.left == 0 return .None
+    const first = share.top(left)
+    if irKeepsLeft(item, first) {
+        return .Some(irInstruction {
+            operation = .Copy
+            target = item.target
+            left = item.left
+            spot = item.spot
+        })
+    }
+    if item.trap == 0 return .None
+    const second = if right == 0 { item.literal } else { share.top(right) }
+    const takes = match item.operation { Subtract: item.trap == 0x82 _: false }
+    const fits = if takes {
+        match irAnswer(&share, 0x83, item.wide, left, right, item.literal) {
+            Some(holds): holds
+            None: false
+        }
+    } else { irNeverFails(item, first, second) }
+    if !fits return .None
+    var plain = item
+    plain.kept = if takes || !item.signed { 1 } else { 2 }
+    plain.trap = 0
+    plain.site = 0
+    .Some(plain)
+}
