@@ -1,0 +1,58 @@
+---
+import Document from '../layouts/Document.astro';
+import { runtimePost } from '../site.mjs';
+---
+<Document title={`${runtimePost.title} | Foundation Lang`} path={runtimePost.path} bodyClass="news-page">
+<Fragment slot="head">
+<link rel="icon" href="/assets/foundation.svg?v=4" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</Fragment>
+<main class="page-width">
+    <article class="news-article">
+        <div class="news-masthead">
+            <a href="/news/"><span aria-hidden="true">&larr;</span> All news</a>
+            <div class="news-meta"><time datetime={runtimePost.date}>31 December 2026</time><span>Mirko Brombin</span></div>
+            <h1>{runtimePost.title}</h1>
+            <p class="news-deck">Foundation is a compiled language where the compiler frees the memory for you, without a garbage collector. Version 1.7.9 corrects the errors I found after 1.7.8. On Windows and macOS, programs built with the Forge or C backend no longer wait for the runtime to compile first.</p>
+        </div>
+        <div class="news-article-layout">
+            <aside class="article-outline" aria-label="In this article">
+                <ul>
+                    <li><a href="#update">Before you update</a></li>
+                    <li><a href="#builds">Builds on Windows and macOS</a></li>
+                    <li><a href="#fixes">Other fixes</a></li>
+                    <li><a href="#try">Updating</a></li>
+                </ul>
+            </aside>
+            <div class="article-copy">
+                <h2 id="update">Before you update</h2>
+                <p>The language is the same as in 1.7.8, so your code needs no changes.</p>
+                <p>Please update and build your programs again. Foundation stops a program when a sum is too large for its type, and in two cases this went wrong.</p>
+                <p>The first one is in functions that receive a list to change, written as <code>&amp;values [T]</code>. There, <code>values[i] += x</code>, <code>-=</code> and <code>*=</code> did not check the result. The number wrapped around and the program went on with a wrong value. It happened with every backend since 1.7.6.</p>
+                <p>The second one is the opposite: a program could stop because of an overflow that was not there. It needs a loop that reads 64-bit numbers of a list, shifts their bits and ends with <code>total += number</code>, where <code>total</code> is declared inside of that loop. It happened with LLVM and Forge since 1.7.5.</p>
+
+                <h2 id="builds">Builds on Windows and macOS</h2>
+                <p>Every Foundation program contains the runtime, a library in C that opens files, starts threads and prints. The package for Linux already had it compiled. On Windows and macOS, each build with Forge or C compiled it again. nmb4 measured it on Windows and <a href="https://github.com/mirkobrombin/foundation-lang/issues/19">reported it</a>: about 6.5 seconds of every build, also for a small program.</p>
+                <p>Now the packages for Windows and macOS have it compiled too, for x86-64 and ARM64. LLVM uses it as well, when the Clang on your computer cannot read the version made for LLVM.</p>
+
+                <h2 id="fixes">Other fixes</h2>
+                <ul>
+                    <li>A program that creates an array or a struct larger than the stack, for example of 24 MB, no longer crashes.</li>
+                    <li>Lines written with <code>print</code> now come before those of another program that yours starts, also when the output is a file or a pipe.</li>
+                    <li>A text given to C code that reads it later, through an async C function, could be released too early in a shared library. Now it stays until the C code has finished.</li>
+                    <li>With LLVM, a struct with an array of many numbers, such as <code>[20000]f64</code>, could keep the compiler busy for minutes. Now it builds in a moment.</li>
+                    <li>With the C backend, some correct programs did not compile, such as those with <code>fn([i32]) i32</code> as a type. Now they do.</li>
+                </ul>
+
+                <h2 id="try">Updating</h2>
+                <p><a href="/#download">Download Foundation 1.7.9</a> for Linux, macOS or Windows. The <a href="https://github.com/mirkobrombin/foundation-lang/releases/tag/v1.7.9">release notes</a> have the complete list.</p>
+                <p class="article-signature">Mirko</p>
+            </div>
+        </div>
+    </article>
+</main>
+</Document>
+<style>
+.article-copy { min-width:0; }
+.article-copy p > code, .article-copy li > code { overflow-wrap:anywhere; }
+</style>
