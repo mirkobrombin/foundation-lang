@@ -1103,15 +1103,20 @@ fn irDensity(&allocation irAllocation, register u64, weight u64) u64 {
 /// Sort registers by the weight they save. Long values come before the short
 /// ones around them, which fit into what is left. Floats go by their density: a
 /// long one that is only read costs little in the frame, where instructions find
-/// it, and a short one has to be stored and waited for.
-fn irPriorities(&unit irUnit, &allocation irAllocation, &demand irDemand) wordTable {
+/// it, and a short one has to be stored and waited for. Dense integers do as well.
+fn irPriorities(
+    &unit irUnit,
+    &allocation irAllocation,
+    &demand irDemand,
+    dense bool
+) wordTable {
     var keys = zeroWords(unit.registers + 1)
     var sorted = newWordTable()
     var register u64 = 1
     while register <= unit.registers {
         if allocation.heads.at(register) != 0 {
             const weight = demand.weights.at(register)
-            const key = if unit.isReal(register) {
+            const key = if dense || unit.isReal(register) {
                 irDensity(&allocation, register, weight)
             } else { weight }
             keys.set(register, key + 1)
@@ -1271,6 +1276,57 @@ fn irSumHints(&allocation irAllocation, &hints wordTable, first u64, &bonuses wo
     }
 }
 
+/// Give every register a home or a place in the frame, in the order of a list.
+fn irFindHomes(
+    &unit irUnit,
+    &plan irAllocation,
+    &demand irDemand,
+    &sorted wordTable,
+    &busy wordTable,
+    &known wordTable,
+    &links wordTable,
+    exchange bool
+) irOccupied {
+    const words = unit.instructions.len() / 32 + 1
+    plan.homes = zeroWords(unit.registers + 1)
+    plan.slots = zeroWords(unit.registers + 1)
+    plan.slotCount = 0
+    plan.saved = 0
+    var link u64 = 0
+    while link < links.len() {
+        const register = links.at(link)
+        plan.homes.set(register, 1)
+        link += 2
+    }
+    var occupied = irOccupied {
+        words = words
+        bits = zeroWords(words * plan.rows)
+        covers = zeroWords(words)
+    }
+    irReserveClobbers(&occupied, &busy, &known)
+    irAssignHomes(&unit, &plan, &demand, &sorted, &occupied, exchange)
+    irReviseHomes(&unit, &plan, &demand, &sorted, &occupied)
+    occupied
+}
+
+/// What the integers cost that live in the frame, or go there around a call.
+fn irFrameWeight(&unit irUnit, &plan irAllocation, &demand irDemand) u64 {
+    var weight u64 = 0
+    var register u64 = 1
+    while register <= unit.registers {
+        const home = plan.homes.at(register)
+        if plan.heads.at(register) != 0 && !unit.isReal(register) {
+            if home == 0 { weight += demand.weights.at(register) } else {
+                if !irOutlives(&unit, register, home - 1) {
+                    weight += plan.around.costs.at(register)
+                }
+            }
+        }
+        register += 1
+    }
+    weight
+}
+
 /// Give each register one home. The most valuable registers choose first,
 /// and a home pays for every call that it has to survive.
 fn irAllocate(&unit irUnit) irAllocation {
@@ -1290,30 +1346,32 @@ fn irAllocate(&unit irUnit) irAllocation {
     var busy = newWordTable()
     var known = newWordTable()
     var demand = irMeasureDemand(&unit, &busy, &known)
-    var sorted = irPriorities(&unit, &plan, &demand)
-    const words = unit.instructions.len() / 32 + 1
+    var sorted = irPriorities(&unit, &plan, &demand, false)
     const arm = unit.arm
     var tries u64 = 0
     while true {
-        plan.homes = zeroWords(unit.registers + 1)
-        plan.slots = zeroWords(unit.registers + 1)
-        plan.slotCount = 0
-        plan.saved = 0
-        var link u64 = 0
-        while link < links.len() {
-            const register = links.at(link)
-            plan.homes.set(register, 1)
-            link += 2
+        const exchange = !arm && tries < 3
+        var occupied = irFindHomes(&unit, &plan, &demand, &sorted, &busy, &known, &links, exchange)
+        const weight = if tries == 0 { irFrameWeight(&unit, &plan, &demand) } else { 0 }
+        if weight >= irWeightUnit() * 16 {
+            // Many short values around a few long ones do better when they come first.
+            const homes = plan.homes.copy()
+            const slots = plan.slots.copy()
+            const slotCount = plan.slotCount
+            const saved = plan.saved
+            var other = irPriorities(&unit, &plan, &demand, true)
+            const tried = irFindHomes(
+                &unit, &plan, &demand, &other, &busy, &known, &links, exchange)
+            if irFrameWeight(&unit, &plan, &demand) < weight {
+                sorted = other
+                occupied = tried
+            } else {
+                plan.homes = homes
+                plan.slots = slots
+                plan.slotCount = slotCount
+                plan.saved = saved
+            }
         }
-        var occupied = irOccupied {
-            words = words
-            bits = zeroWords(words * plan.rows)
-            covers = zeroWords(words)
-        }
-        irReserveClobbers(&occupied, &busy, &known)
-        irAssignHomes(&unit, &plan, &demand, &sorted, &occupied,
-            !arm && tries < 3)
-        irReviseHomes(&unit, &plan, &demand, &sorted, &occupied)
         if arm || tries == 3 || !irCounterConflicts(&unit, &plan, &known) {
             irForward(&plan, &occupied, &links)
             return plan
