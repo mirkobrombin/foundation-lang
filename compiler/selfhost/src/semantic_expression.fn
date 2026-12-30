@@ -758,6 +758,10 @@ fn semanticFunctionValueType(
     if variadicValue {
         qualifier = 3
     }
+    if qualifier == 2 && !semanticFunctionHasCSymbol(&source, function) {
+        analyzer.diagnostics.reportError(
+            "FDN2215", "C function pointer requires a function declared with extern c", span)
+    }
     var target Option<functionValueTarget> = .Some(functionValueTarget {
         function = function
         typeArguments = copySemanticTypeArena(&typeArguments)
