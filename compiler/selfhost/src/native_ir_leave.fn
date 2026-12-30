@@ -1,0 +1,112 @@
+package foundation.compiler
+
+/// Loops that leave at the first number that passes a test. A group of rounds looks at all of its
+/// numbers, and where one of them passes, the loop as it was runs the group again and finds it. No
+/// round may write anything, and every read has to be of a sequence that is known to go on until
+/// the last round.
+
+fn irLeavesLane(&unit irUnit, block irBlock) bool {
+    var reads = false
+    var tests = false
+    var at = block.start
+    while at < block.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        match item.operation {
+            Load: { if item.remainder && item.index != 0 { reads = true } }
+            Check: { tests = true }
+            _: {}
+        }
+    }
+    reads && tests
+}
+
+/// Study a way out of the loop that a number of the round decides.
+fn irPackLeave(&unit irUnit, &packing irPacking, item irInstruction) bool {
+    if item.memory || item.real || packing.stepped || !irCountsRound(&packing, item) return false
+    var test = item
+    test.condition = item.trap
+    if !irPackEqual(&unit, &packing, test) && !irPackOrder(&unit, &packing, test) return false
+    const ones = irLaneLiteral(&packing, 0xffffffffffffffff)
+    irSpreadFloat(&unit, &packing, 0, ones)
+    packing.leaves += 1
+    true
+}
+
+/// Whether a loop with such ways out only reads, and only what goes on until the last round.
+fn irStoresNothing(&unit irUnit, &packing irPacking) bool {
+    var at = packing.body.start
+    while at < packing.body.end {
+        const item = irReadInstruction(&unit, at)
+        at += 1
+        const fine = match item.operation {
+            Load: item.index == 0 || item.remainder
+            Store: false
+            _: true
+        }
+        if !fine return false
+    }
+    packing.totals.len() == 0
+}
+
+/// Note the lanes of a group that pass a test which leaves the loop.
+fn irWriteLeave(&unit irUnit, &packing irPacking, item irInstruction) void {
+    const left = irLaneOf(&unit, &packing, item.left, 0)
+    const right = irLaneOf(&unit, &packing, item.right, item.literal)
+    var mask u64 = 0
+    var turned = false
+    if irTestsOrder(item.trap) {
+        const turns = item.trap == 0x82 || item.trap == 0x83 || item.trap == 0x8c ||
+            item.trap == 0x8d
+        const condition = if turns { irTurnedOrder(item.trap) } else { item.trap }
+        var test = item
+        test.condition = condition
+        const signed = irLanesSigned(&unit, &packing, test)
+        const more = irWriteMore(&unit, &packing, signed, if turns { right } else { left },
+            if turns { left } else { right })
+        mask = more.register
+        turned = more.turned == (condition == 0x87 || condition == 0x8f)
+    } else {
+        mask = irWriteSame(&unit, &packing, left, right)
+        turned = item.trap == 0x85
+    }
+    if turned {
+        const ones = irLaneLiteral(&packing, 0xffffffffffffffff)
+        const all = irPackOf(&packing, 0, ones)
+        mask = irAddLane(&unit, &packing, 0xef, mask, all)
+    }
+    const passed = packing.passed
+    packing.passed = if passed == 0 { mask } else {
+        irAddLane(&unit, &packing, 0xeb, passed, mask)
+    }
+}
+
+/// End a block of groups with the way out where any lane passed. Return the block.
+fn irWriteOut(&unit irUnit, &packing irPacking, start u64, model irBlock, plain u64) u64 {
+    const answer = irNewRegister(&unit)
+    const passed = packing.passed
+    var asks = irLanes(&unit, &packing, 0xd7, passed, 0)
+    asks.real = false
+    asks.target = answer
+    discard unit.instructions.add(asks)
+    packing.passed = 0
+    const branch = unit.instructions.add(irInstruction { operation = .Empty })
+    const first = irAddBlock(&unit, start, model, false)
+    var out = plain
+    if packing.size == 32 {
+        const from = unit.instructions.len()
+        discard unit.instructions.add(irInstruction { operation = .Narrow })
+        discard unit.instructions.add(irInstruction { operation = .Jump taken = plain })
+        const leads = irReadBlock(&unit, plain)
+        out = irAddBlock(&unit, from, leads, false)
+        discard packing.outs.add(out)
+    }
+    unit.instructions.set(branch, irInstruction {
+        operation = .Branch
+        condition = 0x85
+        left = answer
+        taken = out
+    })
+    packing.branch = branch
+    first
+}

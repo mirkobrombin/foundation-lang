@@ -17,10 +17,10 @@ enum irLane {
 }
 
 /// A loop that counts up by one and works on floats or integers in memory, or fills memory with
-/// words, or copies them. Its body is one block, or several in a row that each can leave the loop. It
-/// runs several rounds at once behind a test which proves that no check of these
-/// rounds fails and that no round reads what another one writes. Every loop
-/// that fails the test, and the last rounds, stay with the loop as it was.
+/// words, or copies them. Its body is one block, or several in a row that each can leave the loop,
+/// or choose between two values. It runs several rounds at once behind a test which proves that no
+/// check of these rounds fails and that no round reads what another one writes. Every loop that
+/// fails the test, and the last rounds, stay with the loop as it was.
 struct irPacking {
     loop u64
     head u64
@@ -62,6 +62,23 @@ struct irPacking {
     // sixteen and thirty-two bytes with the parts of the sum.
     count u64 = 0
     totals wordTable = newWordTable()
+    // The index of the first round and how many there are where all of them become one row.
+    first u64 = 0
+    whole u64 = 0
+    // Ways out that a number of the round decides, the lanes that passed one of them so far, the
+    // last branch out, and the blocks behind it.
+    leaves u64 = 0
+    passed u64 = 0
+    branch u64 = 0
+    outs wordTable = newWordTable()
+    // The tests that a sum has room, from one instruction before the loop to another, for a sum
+    // that can be tested behind the loop instead, and whether it is.
+    roomFrom u64 = 0
+    roomTo u64 = 0
+    late bool = false
+    // What comparisons left in registers, six words each, and by register whether one did.
+    masks wordTable = newWordTable()
+    asked wordTable
 
     fn kind(&self, register u64) irLane {
         const kind = self.kinds.at(register)
@@ -488,7 +505,7 @@ fn irPackReal(&unit irUnit, &packing irPacking, item irInstruction) bool {
 fn irPackStep(&unit irUnit, &packing irPacking, item irInstruction) bool {
     match item.operation {
         Empty: { return true }
-        Check: { return irPackCheck(&unit, &packing, item) }
+        Check: { return irPackCheck(&unit, &packing, item) || irPackLeave(&unit, &packing, item) }
         Load: {
             if irLiftSlot(&unit, &packing, item) return true
             if !irPackPlace(&unit, &packing, item) return false
@@ -627,8 +644,30 @@ fn irPackPrivate(&unit irUnit, &packing irPacking, block irBlock, exit u64) bool
     true
 }
 
-/// Test that every place which the loop writes is far from all the others.
-fn irPackApart(&unit irUnit, &packing irPacking) void {
+/// How two places with the same base compare: zero if nothing is known, one if they are far
+/// from each other, and two if they are too close.
+fn irStreamsApart(&packing irPacking, first u64, second u64, reach u64) u64 {
+    var i u64 = 0
+    while i < 3 {
+        if packing.streams.at(first + i) != packing.streams.at(second + i) return 0
+        i += 1
+    }
+    const start = packing.streams.at(second + 3)
+    const distance = irDisplace(packing.streams.at(first + 3), irOpposite(start))
+    if irDisplace(distance, reach - 1) > reach * 2 - 2 { 1 } else { 2 }
+}
+
+/// Whether only one of two places is in the frame, where no pointer leads to it.
+fn irPlaceHidden(&packing irPacking, &pointed irReach, first u64, second u64) bool {
+    const framed = packing.streams.at(first + 2) != 0
+    if framed == (packing.streams.at(second + 2) != 0) return false
+    const place = packing.streams.at((if framed { first } else { second }) + 3)
+    !pointed.covers(place, packing.width)
+}
+
+/// Test that every place which the loop writes is far from all the others. Return whether they
+/// can be.
+fn irPackApart(&unit irUnit, &packing irPacking, &pointed irReach) bool {
     const reach = irPackGroups() * 32
     var i u64 = 0
     while i < packing.streams.len() {
@@ -637,7 +676,11 @@ fn irPackApart(&unit irUnit, &packing irPacking) void {
             const written = packing.streams.at(i + 5) != 0
             // Two places that are both written need one test only.
             const again = packing.streams.at(k + 5) != 0 && k < i
-            if written && k != i && !again {
+            const apart = if written && k != i && !again {
+                irStreamsApart(&packing, i, k, reach)
+            } else { 1 }
+            if apart == 2 return false
+            if apart == 0 && !irPlaceHidden(&packing, &pointed, i, k) {
                 const first = packing.streams.at(i + 4)
                 const second = packing.streams.at(k + 4)
                 const distance = irNewRegister(&unit)
@@ -660,6 +703,7 @@ fn irPackApart(&unit irUnit, &packing irPacking) void {
         }
         i += 6
     }
+    true
 }
 
 /// The register that stands for a float of the body in the group being written.
@@ -686,10 +730,20 @@ fn irWriteGroup(&unit irUnit, &packing irPacking, block irBlock, group u64) void
         if loads || stores {
             const place = packing.accesses.at(access) - 1
             access += 1
-            item.frame = false
-            item.left = packing.streams.at(place * 6 + 4)
-            item.index = packing.index
-            item.displacement = group * packing.size
+            if packing.whole == 0 {
+                item.frame = false
+                item.left = packing.streams.at(place * 6 + 4)
+                item.index = packing.index
+                item.displacement = group * packing.size
+            } else {
+                // Without an index, a place in the frame has a name.
+                item.frame = packing.streams.at(place * 6 + 2) != 0
+                item.left = packing.streams.at(place * 6)
+                item.index = packing.streams.at(place * 6 + 1)
+                item.displacement = irDisplace(packing.streams.at(place * 6 + 3),
+                    packing.first * packing.width + group * packing.size)
+                if item.index == 0 { item.scale = 1 }
+            }
             item.width = packing.size
             item.real = true
             if stores { item.right = irLaneOf(&unit, &packing, item.right, item.literal) }
@@ -698,6 +752,8 @@ fn irWriteGroup(&unit irUnit, &packing irPacking, block irBlock, group u64) void
                 irWriteTotal(&unit, &packing, item)
                 continue
             }
+            const tests = match item.operation { Check: irCountsRound(&packing, item) _: false }
+            if tests { irWriteLeave(&unit, &packing, item) }
             if item.target == 0 || !packing.varies(item.target) continue
             if match packing.kind(item.target) { Number: true _: false } {
                 item = irWriteNumber(&unit, &packing, item)
@@ -706,6 +762,12 @@ fn irWriteGroup(&unit irUnit, &packing irPacking, block irBlock, group u64) void
                 continue
             }
             item.left = irPackOf(&packing, source, 0)
+            if unit.arm && irChoosesFloat(item) {
+                item = irChooseFloats(&unit, &packing, item)
+                packing.packs.set(irReadInstruction(&unit, at - 1).target, item.target)
+                discard unit.instructions.add(item)
+                continue
+            }
             if item.real {
                 item.scale = packing.size / packing.width
                 const one = match item.operation {
@@ -728,6 +790,31 @@ fn irWriteGroup(&unit irUnit, &packing irPacking, block irBlock, group u64) void
     }
 }
 
+fn irChoosesFloat(item irInstruction) bool {
+    match item.operation {
+        Least: true
+        Most: true
+        _: false
+    }
+}
+
+/// ARM64 answers in another way for numbers without an order and for zeros, so a comparison
+/// chooses between the floats there. The left operand is in its pack already.
+fn irChooseFloats(&unit irUnit, &packing irPacking, item irInstruction) irInstruction {
+    const right = irPackOf(&packing, item.right, item.literal)
+    const least = match item.operation { Least: true _: false }
+    const more = armMoreFloats(packing.width)
+    const mask = if least {
+        irLanes(&unit, &packing, more, right, item.left)
+    } else { irLanes(&unit, &packing, more, item.left, right) }
+    discard unit.instructions.add(mask)
+    const first = irLanes(&unit, &packing, 0xdb, item.left, mask.target)
+    discard unit.instructions.add(first)
+    const second = irLanes(&unit, &packing, 0xdf, mask.target, right)
+    discard unit.instructions.add(second)
+    irLanes(&unit, &packing, 0xeb, first.target, second.target)
+}
+
 /// Fill registers of the new loop with the numbers from outside. The older instructions that
 /// bring a word into a vector register come first, because they take hundreds of cycles once
 /// the upper half of any of these registers is in use.
@@ -740,17 +827,21 @@ fn irWriteSpread(&unit irUnit, &packing irPacking) void {
     }
     i = 0
     while i < packing.spread.len() {
-        // Short integers fill a word already.
-        const words = !unit.isReal(packing.spread.at(i)) && packing.width < 4
-        discard unit.instructions.add(irInstruction {
-            operation = .Spread
-            real = true
-            target = packing.spread.at(if packing.size == 32 { i + 3 } else { i + 2 })
-            left = sources.at(i / 4)
-            width = if words { 8 } else { packing.width }
-        })
+        irFillPack(&unit, &packing, i, sources.at(i / 4))
         i += 4
     }
+}
+
+fn irFillPack(&unit irUnit, &packing irPacking, at u64, source u64) void {
+    // Short integers fill a word already.
+    const words = !unit.isReal(packing.spread.at(at)) && packing.width < 4
+    discard unit.instructions.add(irInstruction {
+        operation = .Spread
+        real = true
+        target = packing.spread.at(if packing.size == 32 { at + 3 } else { at + 2 })
+        left = source
+        width = if words { 8 } else { packing.width }
+    })
 }
 
 /// The register for floats with one number from outside.
@@ -806,6 +897,16 @@ fn irListRound(&unit irUnit, &ways wordTable, loop u64, &inside wordTable) bool 
             entries = 2
             continue
         }
+        match irFindChoice(&unit, &ways, block, loop) {
+            Some(choice): {
+                if choice.first != irNoBlock() { discard inside.add(choice.first) }
+                if choice.second != irNoBlock() { discard inside.add(choice.second) }
+                id = choice.meet
+                entries = 2
+                continue
+            }
+            None: {}
+        }
         const taken = irSuccessor(&unit, block, 0) else { return false }
         const other = irSuccessor(&unit, block, 1) else { taken }
         if taken == head || other == head return true
@@ -818,10 +919,16 @@ fn irListRound(&unit irUnit, &ways wordTable, loop u64, &inside wordTable) bool 
 
 /// Write the blocks of a round in a row, for the study of it only. A branch out of the loop is a
 /// check there, which no round of the new loops fails.
-fn irJoinRound(&unit irUnit, loop u64, &inside wordTable) irBlock {
+fn irJoinRound(
+    &unit irUnit,
+    &ways wordTable,
+    loop u64,
+    &inside wordTable
+) irBlock {
     var body = irReadBlock(&unit, inside.at(0))
     if inside.len() == 1 return body
     const start = unit.instructions.len()
+    var chosen = false
     var i u64 = 0
     while i < inside.len() {
         const block = irReadBlock(&unit, inside.at(i))
@@ -837,6 +944,21 @@ fn irJoinRound(&unit irUnit, loop u64, &inside wordTable) irBlock {
                     i += 1
                     continue
                 }
+                if irPicksBefore(&unit, item, inside.at(i)) {
+                    irJoinPick(&unit, item, inside.at(i))
+                    i += 1
+                    continue
+                }
+                match irFindChoice(&unit, &ways, block, loop) {
+                    Some(choice): {
+                        irJoinChoice(&unit, item, choice)
+                        if choice.first != irNoBlock() { i += 1 }
+                        if choice.second != irNoBlock() { i += 1 }
+                        chosen = true
+                        continue
+                    }
+                    None: {}
+                }
                 const stays = irGoesOn(&unit, loop, item.taken)
                 item.operation = .Check
                 item.trap = if stays { item.condition ^ 1 } else { item.condition }
@@ -847,6 +969,7 @@ fn irJoinRound(&unit irUnit, loop u64, &inside wordTable) irBlock {
     }
     body.start = start
     body.end = unit.instructions.len()
+    if chosen { irRenameRound(&unit, body) }
     body
 }
 
@@ -854,10 +977,11 @@ fn irPackLoop(&unit irUnit, &ways wordTable, &reach irReach, loop u64) bool {
     const head = unit.heads.at(loop - 1)
     var inside = newWordTable()
     if !irListRound(&unit, &ways, loop, &inside) return false
-    const body = irJoinRound(&unit, loop, &inside)
+    const body = irJoinRound(&unit, &ways, loop, &inside)
     const edges = irLoopAt(&unit, loop)
     if body.loop != loop || body.cold || body.end - body.start < 3 ||
-        body.end - body.start > 40 || !irStoresLane(&unit, body) && !irAddsLane(&unit, body) {
+        body.end - body.start > 40 || !irStoresLane(&unit, body) && !irGathersLane(&unit, body) &&
+        !irLeavesLane(&unit, body) {
         return false
     }
     const entry = irReadBlock(&unit, edges.before)
@@ -880,6 +1004,7 @@ fn irPackLoop(&unit irUnit, &ways wordTable, &reach irReach, loop u64) bool {
         bases = zeroWords(unit.registers + 1)
         offsets = zeroWords(unit.registers + 1)
         packs = zeroWords(unit.registers + 1)
+        asked = zeroWords(unit.registers + 1)
     }
     irFindTotals(&unit, &packing, body)
     if !irPackPrivate(&unit, &packing, body, test.other) return false
@@ -913,11 +1038,26 @@ fn irPackLoop(&unit irUnit, &ways wordTable, &reach irReach, loop u64) bool {
     }
     if !packing.stepped || packing.width == 0 || packing.streams.len() == 0 ||
         packing.spread.len() > 24 return false
-    irPackApart(&unit, &packing)
+    if packing.leaves != 0 && !irStoresNothing(&unit, &packing) return false
+    if !irPackApart(&unit, &packing, &reach) return false
     irPackSlots(&unit, &packing, &reach)
     const rounds = irPackGroups() * 16 / packing.width
+    const early = irLiteralBefore(&unit, edges.before, packing.index) else { test.literal }
+    const known = test.right == 0 && early < test.literal
+    if known {
+        packing.first = early
+        const all = test.literal - packing.first
+        const groups = all * packing.width / 16
+        const size = body.end - body.start
+        if packing.leaves == 0 && groups != 0 && groups * 16 <= irWholeBytes() &&
+            groups * size <= irWholeSize() {
+            packing.whole = all
+        }
+    }
     var few = packing.before.at(short)
-    few.literal = rounds * 2
+    // Only the wide registers of x86-64 need twice as many.
+    few.literal = if unit.arm { rounds } else { rounds * 2 }
+    if packing.whole != 0 { few.literal = 16 / packing.width }
     packing.before.set(short, few)
     packing.emit(irInstruction {
         operation = .Subtract
@@ -932,7 +1072,12 @@ fn irPackLoop(&unit irUnit, &ways wordTable, &reach irReach, loop u64) bool {
         left = packing.limit
         literal = rounds * 2 - 1
     })
-    irWritePacked(&unit, &packing, test, most, furthest)
+    if packing.whole != 0 { irTestLate(&unit, &packing) }
+    if known && !irAnswerTests(&packing, early) return false
+    const whole = packing.whole
+    if whole == 0 { irWritePacked(&unit, &packing, test, most, furthest) } else {
+        irWriteWhole(&unit, &packing, test, whole)
+    }
     true
 }
 
@@ -943,7 +1088,8 @@ fn irWriteGroups(
     &packing irPacking,
     before u64,
     after u64,
-    bound u64
+    bound u64,
+    plain u64
 ) u64 {
     const body = packing.body
     const parent = irLoopAt(&unit, packing.loop).parent
@@ -954,6 +1100,14 @@ fn irWriteGroups(
         irWriteGroup(&unit, &packing, body, group)
         group += 1
     }
+    var many = body
+    many.loop = loop
+    var first u64 = 0
+    var from = start
+    if packing.leaves != 0 {
+        first = irWriteOut(&unit, &packing, start, many, plain)
+        from = unit.instructions.len()
+    }
     discard unit.instructions.add(irInstruction {
         operation = .Add
         target = packing.index
@@ -961,9 +1115,14 @@ fn irWriteGroups(
         literal = irPackGroups() * packing.size / packing.width
     })
     const again = unit.instructions.add(irInstruction { operation = .Empty })
-    var many = body
-    many.loop = loop
-    const packed = irAddBlock(&unit, start, many, false)
+    const last = irAddBlock(&unit, from, many, false)
+    if packing.leaves != 0 {
+        const branch = packing.branch
+        const out = irReadInstruction(&unit, branch).taken
+        irLinkTest(&unit, branch, out, last)
+        discard packing.outs.add(last)
+    }
+    const packed = if packing.leaves == 0 { last } else { first }
     discard unit.heads.add(packed)
     unit.instructions.set(irReadBlock(&unit, before).end - 1, irInstruction {
         operation = .Jump
@@ -992,43 +1151,70 @@ fn irWriteEntry(&unit irUnit, &packing irPacking, model irBlock) u64 {
     irAddBlock(&unit, start, kept, false)
 }
 
-/// Write the tests, the loops over groups of rounds and the way back. A processor
-/// that can do it takes the loop with registers of thirty-two bytes first.
-fn irWritePacked(
+/// The way to the loop as it was, for what is left or not proven.
+fn irWritePlain(&unit irUnit, &packing irPacking, model irBlock) u64 {
+    const start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = packing.head })
+    var plain = model
+    plain.kept = true
+    irAddBlock(&unit, start, plain, false)
+}
+
+/// The tests before a new loop: the first block, the place of the last branch plus one, and where
+/// the instructions behind that start. Zero stands for no tests.
+struct irTestRow {
+    first u64 = 0
+    branch u64 = 0
+    start u64
+}
+
+/// Write the tests, one block for each. The last one still needs its way on.
+fn irWriteTests(
     &unit irUnit,
     &packing irPacking,
-    test irInstruction,
-    most u64,
-    furthest u64
-) void {
-    const edges = irLoopAt(&unit, packing.loop)
-    const outer = irReadBlock(&unit, edges.before)
-    var model = outer
-    model.kept = false
-    var added = newWordTable()
-    // The way to the loop as it was, for what is left or not proven.
-    var start = unit.instructions.len()
-    discard unit.instructions.add(irInstruction { operation = .Jump taken = packing.head })
-    model.kept = true
-    const plain = irAddBlock(&unit, start, model, false)
-    model.kept = false
-    // The tests, one block for each.
-    var first u64 = 0
-    var branch u64 = 0
+    model irBlock,
+    plain u64,
+    &added wordTable
+) irTestRow {
+    var gate = irTestRow { start = unit.instructions.len() }
     var i u64 = 0
-    start = unit.instructions.len()
     while i < packing.before.len() {
         const item = packing.before.at(i)
         i += 1
         const at = unit.instructions.add(item)
         if !match item.operation { Branch: true _: false } continue
-        const block = irAddBlock(&unit, start, model, false)
+        const block = irAddBlock(&unit, gate.start, model, false)
         discard added.add(block)
-        if branch == 0 { first = block } else { irLinkTest(&unit, branch - 1, plain, block) }
-        branch = at + 1
-        start = unit.instructions.len()
+        if gate.branch == 0 { gate.first = block } else {
+            irLinkTest(&unit, gate.branch - 1, plain, block)
+        }
+        gate.branch = at + 1
+        gate.start = unit.instructions.len()
     }
-    // Whether the processor has the wide registers.
+    gate
+}
+
+/// Lead the last test on to a block. Return the one that comes first of all.
+fn irCloseTests(&unit irUnit, gate irTestRow, plain u64, block u64) u64 {
+    if gate.branch == 0 return block
+    irLinkTest(&unit, gate.branch - 1, plain, block)
+    gate.first
+}
+
+/// Few rounds are left for the loop as it was.
+fn irMarkSeldom(&unit irUnit, &packing irPacking, weight u64) void {
+    var i u64 = 0
+    while i < packing.inside.len() {
+        const id = packing.inside.at(i)
+        var seldom = irReadBlock(&unit, id)
+        seldom.weight = weight
+        unit.blocks.set(id, seldom)
+        i += 1
+    }
+}
+
+/// Ask whether the processor has registers of thirty-two bytes. Return where the branch is.
+fn irAskWide(&unit irUnit) u64 {
     const symbol = unit.symbols.add("fdn_processor_wide")
     const place = irNewRegister(&unit)
     const able = irNewRegister(&unit)
@@ -1044,16 +1230,79 @@ fn irWritePacked(
         left = place
         width = 1
     })
-    const choice = unit.instructions.add(irInstruction {
+    unit.instructions.add(irInstruction {
         operation = .Branch
         condition = 0x85
         left = able
     })
-    const choose = irAddBlock(&unit, start, model, false)
-    irLinkTest(&unit, branch - 1, plain, choose)
+}
+
+/// The branch that asks for the wide registers, the last indexes of both loops, the block that
+/// fills the registers of the narrow one, and the block behind both.
+struct irWider {
+    choice u64
+    most u64
+    furthest u64
+    entry u64
+    after u64
+    plain u64
+}
+
+/// Write the loop with registers of thirty-two bytes in front of the other one.
+fn irWriteWidely(
+    &unit irUnit,
+    &packing irPacking,
+    model irBlock,
+    &added wordTable,
+    wider irWider
+) void {
+    packing.size = 32
+    const start = unit.instructions.len()
+    if packing.totals.len() != 0 { irSettleTotals(&unit, &packing) } else {
+        discard unit.instructions.add(irInstruction { operation = .Narrow })
+    }
+    discard unit.instructions.add(irInstruction {
+        operation = .Branch
+        condition = 0x82
+        left = packing.index
+        right = wider.most
+        taken = wider.entry
+        other = wider.after
+    })
+    const narrow = irAddBlock(&unit, start, model, false)
+    const opening = irWriteEntry(&unit, &packing, model)
+    const wide = irWriteGroups(&unit, &packing, opening, narrow, wider.furthest, wider.plain)
+    irLinkTest(&unit, wider.choice, opening, wider.entry)
+    discard added.add(opening)
+    discard added.add(wide)
+    discard added.add(narrow)
+}
+
+/// Write the tests, the loops over groups of rounds and the way back. A processor
+/// that can do it takes the loop with registers of thirty-two bytes first.
+fn irWritePacked(
+    &unit irUnit,
+    &packing irPacking,
+    test irInstruction,
+    most u64,
+    furthest u64
+) void {
+    const edges = irLoopAt(&unit, packing.loop)
+    const outer = irReadBlock(&unit, edges.before)
+    var model = outer
+    model.kept = false
+    var added = newWordTable()
+    const plain = irWritePlain(&unit, &packing, model)
+    const gate = irWriteTests(&unit, &packing, model, plain, &added)
+    // The last block asks for the wide registers, or only leads on.
+    const choice = if unit.arm {
+        unit.instructions.add(irInstruction { operation = .Jump })
+    } else { irAskWide(&unit) }
+    const choose = irAddBlock(&unit, gate.start, model, false)
+    const first = irCloseTests(&unit, gate, plain, choose)
     discard added.add(choose)
     // What is left after the groups of rounds.
-    start = unit.instructions.len()
+    var start = unit.instructions.len()
     var rest = test
     rest.left = packing.index
     rest.taken = plain
@@ -1067,43 +1316,33 @@ fn irWritePacked(
         discard unit.instructions.add(irInstruction { operation = .Jump taken = after })
         settled = irAddBlock(&unit, start, model, false)
     }
-    const packed = irWriteGroups(&unit, &packing, entry, settled, most)
-    packing.size = 32
-    start = unit.instructions.len()
-    if packing.totals.len() != 0 { irSettleTotals(&unit, &packing) } else {
-        discard unit.instructions.add(irInstruction { operation = .Narrow })
+    const packed = irWriteGroups(&unit, &packing, entry, settled, most, plain)
+    if unit.arm {
+        unit.instructions.set(choice, irInstruction { operation = .Jump taken = entry })
+    } else {
+        irWriteWidely(&unit, &packing, model, &added, irWider {
+            choice = choice
+            most = most
+            furthest = furthest
+            entry = entry
+            after = after
+            plain = plain
+        })
     }
-    discard unit.instructions.add(irInstruction {
-        operation = .Branch
-        condition = 0x82
-        left = packing.index
-        right = most
-        taken = entry
-        other = after
-    })
-    const narrow = irAddBlock(&unit, start, model, false)
-    const opening = irWriteEntry(&unit, &packing, model)
-    const wide = irWriteGroups(&unit, &packing, opening, narrow, furthest)
-    irLinkTest(&unit, choice, opening, entry)
-    discard added.add(opening)
-    discard added.add(wide)
-    discard added.add(narrow)
     discard added.add(entry)
     discard added.add(packed)
     if settled != after { discard added.add(settled) }
     discard added.add(after)
     discard added.add(plain)
-    irInsertBlocks(&unit, edges.before, &added)
-    unit.instructions.set(outer.end - 1, irInstruction { operation = .Jump taken = first })
-    // Few rounds are left for the loop as it was.
-    i = 0
-    while i < packing.inside.len() {
-        const id = packing.inside.at(i)
-        var seldom = irReadBlock(&unit, id)
-        seldom.weight = outer.weight
-        unit.blocks.set(id, seldom)
+    var i u64 = 0
+    while i < packing.outs.len() {
+        const out = packing.outs.at(i)
+        discard added.add(out)
         i += 1
     }
+    irInsertBlocks(&unit, edges.before, &added)
+    unit.instructions.set(outer.end - 1, irInstruction { operation = .Jump taken = first })
+    irMarkSeldom(&unit, &packing, outer.weight)
     var moved = edges
     moved.before = plain
     unit.loops.set(packing.loop - 1, moved)
@@ -1143,6 +1382,7 @@ fn irPackLoops(&unit irUnit) bool {
     var changed = false
     const count = unit.loops.len()
     if count == 0 return false
+    irNameFrame(&unit)
     var ways = irCountWays(&unit)
     var reach = irFindReach(&unit, true)
     var loop u64 = 1
@@ -1150,5 +1390,6 @@ fn irPackLoops(&unit irUnit) bool {
         if !irHasInner(&unit, loop) && irPackLoop(&unit, &ways, &reach, loop) { changed = true }
         loop += 1
     }
+    if changed { irOpenClears(&unit) }
     changed
 }

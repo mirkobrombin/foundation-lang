@@ -1,0 +1,125 @@
+import std.array
+
+fn over(bytes [u8], key u8) u64 {
+    var many u64 = 0
+    for index in 0..len(bytes) { if bytes[index] > key { many += 1 } }
+    many
+}
+
+fn below(words [i32], key i32) u64 {
+    var many u64 = 0
+    for index in 0..len(words) { if words[index] <= key { many += 1 } }
+    many
+}
+
+fn mostByte(bytes [u8], start u8) u8 {
+    var most = start
+    for index in 0..len(bytes) {
+        const byte = bytes[index]
+        if byte > most { most = byte }
+    }
+    most
+}
+
+fn leastByte(bytes [u8], start u8) u8 {
+    var least = start
+    for index in 0..len(bytes) {
+        const byte = bytes[index]
+        if byte < least { least = byte }
+    }
+    least
+}
+
+fn mostWord(words [i32], start i32) i32 {
+    var most = start
+    for index in 0..len(words) {
+        const word = words[index]
+        if word > most { most = word }
+    }
+    most
+}
+
+fn leastWord(words [i32], start i32) i32 {
+    var least = start
+    for index in 0..len(words) {
+        const word = words[index]
+        if word < least { least = word }
+    }
+    least
+}
+
+fn mostPlain(words [u32], start u32) u32 {
+    var most = start
+    for index in 0..len(words) {
+        const word = words[index]
+        if word > most { most = word }
+    }
+    most
+}
+
+fn checkBytes(size usize) i32 {
+    var bytes = array.New<u8>()
+    var place = size
+    while place > 0 {
+        place -= 1
+        const byte = u8.From(place * 149 % 251) else { return 1 }
+        bytes.Push(byte)
+    }
+    var many u64 = 0
+    var most u8 = 3
+    var least u8 = 200
+    var at = size
+    while at > 0 {
+        at -= 1
+        if bytes[at] > 130 { many += 1 }
+        if bytes[at] > most { most = bytes[at] }
+        if bytes[at] < least { least = bytes[at] }
+    }
+    if over(bytes, 130) != many return 2
+    if over(bytes, 255) != 0 return 3
+    if mostByte(bytes, 3) != most || mostByte(bytes, 255) != 255 return 4
+    if leastByte(bytes, 200) != least || leastByte(bytes, 0) != 0 return 5
+    0
+}
+
+fn checkWords(size usize) i32 {
+    var words = array.New<i32>()
+    var plain = array.New<u32>()
+    var place = size
+    while place > 0 {
+        place -= 1
+        const word = i32.From(place * 7919 % 2003) else { return 6 }
+        words.Push((word - 1000) * 1000003)
+        // Half of them have the highest bit.
+        const long = u32.From((u64.From(place) * 0x9e3779b1) & 0xffffffff) else { return 6 }
+        plain.Push(long)
+    }
+    var many u64 = 0
+    var most i32 = -5
+    var least i32 = 5
+    var highest u32 = 17
+    var at = size
+    while at > 0 {
+        at -= 1
+        if words[at] <= -7 { many += 1 }
+        if words[at] > most { most = words[at] }
+        if words[at] < least { least = words[at] }
+        if plain[at] > highest { highest = plain[at] }
+    }
+    if below(words, -7) != many return 7
+    if mostWord(words, -5) != most return 8
+    if leastWord(words, 5) != least return 9
+    if mostPlain(plain, 17) != highest || mostPlain(plain, 4294967295) != 4294967295 return 10
+    0
+}
+
+fn main() i32 {
+    const none usize = 0
+    for size in none..200 {
+        const bytes = checkBytes(size)
+        if bytes != 0 return bytes
+        const words = checkWords(size)
+        if words != 0 return words
+    }
+    0
+}

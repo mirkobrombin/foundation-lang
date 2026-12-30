@@ -1,0 +1,377 @@
+package foundation.compiler
+
+/// Which of two integers is more, in loops that run several rounds at once: comparisons, and the
+/// least and the most of all rounds.
+
+/// The opcodes of ARM64 for what x86-64 has no lanes for: the most and the least, with the size of
+/// a lane behind, and whether words of 64 bits are more.
+fn armMostLanes(signed bool, width u64) u64 { (if signed { 0x10 } else { 0x08 }) + width / 2 }
+
+fn armLeastLanes(signed bool, width u64) u64 { (if signed { 0x14 } else { 0x0c }) + width / 2 }
+
+fn armMoreLanes(signed bool, width u64) u64 {
+    const size u64 = if width == 8 { 3 } else { width / 2 }
+    (if signed { 0x24 } else { 0x20 }) + size
+}
+
+/// The word of such an instruction without its registers, or zero for another opcode.
+fn armOrderWord(opcode u64) u64 {
+    if opcode < 0x08 || opcode > 0x27 || opcode >= 0x18 && opcode < 0x20 return 0
+    const size = opcode % 4 << 22
+    if opcode >= 0x24 return 0x4e203400 | size
+    if opcode >= 0x20 return 0x6e203400 | size
+    if opcode >= 0x14 return 0x4e206c00 | size
+    if opcode >= 0x10 return 0x4e206400 | size
+    if opcode >= 0x0c return 0x6e206c00 | size
+    0x6e206400 | size
+}
+
+/// Whether a condition compares by order, and whether it does so with signs.
+fn irTestsOrder(condition u64) bool {
+    condition == 0x82 || condition == 0x83 || condition == 0x86 || condition == 0x87 ||
+        irOrdersSigned(condition)
+}
+
+fn irOrdersSigned(condition u64) bool { condition >= 0x8c && condition <= 0x8f }
+
+/// The condition for operands that change places. Less and more are as far from both ends of their
+/// codes, and so are the two that hold for equal words.
+fn irTurnedOrder(condition u64) u64 {
+    if !irTestsOrder(condition) return condition
+    if irOrdersSigned(condition) { 0x11b - condition } else { 0x109 - condition }
+}
+
+/// How lanes have to be compared so that they answer for whole words: zero for not at all, one
+/// without signs, two with them.
+fn irOrderOf(&unit irUnit, &packing irPacking, signed bool, wide bool, left u64, right u64) u64 {
+    if left == 0 || right == 0 || packing.width == 8 && !unit.arm return 0
+    const compared u64 = if wide { 8 } else { 4 }
+    if compared == packing.width return if signed { 2 } else { 1 }
+    if left != right || left == irFormLow() return 0
+    if left == irFormPlain() return 1
+    if signed { 2 } else { 0 }
+}
+
+/// Whether the lanes of two words are in the same order as the words.
+fn irPackOrder(&unit irUnit, &packing irPacking, item irInstruction) bool {
+    if !irTestsOrder(item.condition) return false
+    var left = irPackOperand(&unit, &packing, item.left, 0)
+    var right = irPackOperand(&unit, &packing, item.right, item.literal)
+    const compared u64 = if item.wide { 8 } else { 4 }
+    // A word from outside can turn out to be a plain one.
+    if compared != packing.width && left != right && left != 0 && right != 0 {
+        const first = irIsNumber(&packing, item.left)
+        const second = irIsNumber(&packing, item.right)
+        if first && left == irFormPlain() && !second && item.right != 0 {
+            irLeaveLong(&unit, &packing, item.right)
+            right = left
+        }
+        if second && right == irFormPlain() && !first {
+            irLeaveLong(&unit, &packing, item.left)
+            left = right
+        }
+    }
+    const signed = irOrdersSigned(item.condition)
+    if irOrderOf(&unit, &packing, signed, item.wide, left, right) == 0 return false
+    irSpreadOrder(&unit, &packing)
+    true
+}
+
+/// The numbers that a comparison without signs needs on x86-64.
+fn irSpreadOrder(&unit irUnit, &packing irPacking) void {
+    irSpreadFloat(&unit, &packing, 0, 0)
+    const sign = irLaneSign(&packing)
+    irSpreadFloat(&unit, &packing, 0, sign)
+}
+
+fn irLaneSign(&packing irPacking) u64 { irBit() << (packing.width * 8 - 1) }
+
+fn irAddLane(
+    &unit irUnit,
+    &packing irPacking,
+    opcode u64,
+    left u64,
+    right u64
+) u64 {
+    const item = irLanes(&unit, &packing, opcode, left, right)
+    discard unit.instructions.add(item)
+    item.target
+}
+
+/// Fill the lanes with ones where the left one is more, or where it is not. Which of the two it is
+/// depends on what takes less work, so it comes back beside the register.
+struct irOrderMask {
+    register u64
+    turned bool = false
+}
+
+fn irWriteMore(
+    &unit irUnit,
+    &packing irPacking,
+    signed bool,
+    left u64,
+    right u64
+) irOrderMask {
+    if unit.arm {
+        const opcode = armMoreLanes(signed, packing.width)
+        return irOrderMask { register = irAddLane(&unit, &packing, opcode, left, right) }
+    }
+    // PCMPGT knows signed lanes only.
+    const more u64 = 0x64 + packing.width / 2
+    if signed return irOrderMask { register = irAddLane(&unit, &packing, more, left, right) }
+    if packing.width <= 2 {
+        // PSUBUS leaves zero where the left one is not more.
+        const zero = irPackOf(&packing, 0, 0)
+        const drops u64 = 0xd8 + packing.width / 2
+        const rest = irAddLane(&unit, &packing, drops, left, right)
+        const equals u64 = 0x74 + packing.width / 2
+        return irOrderMask {
+            register = irAddLane(&unit, &packing, equals, rest, zero)
+            turned = true
+        }
+    }
+    const sign = irLaneSign(&packing)
+    const turn = irPackOf(&packing, 0, sign)
+    const first = irAddLane(&unit, &packing, 0xef, left, turn)
+    const second = irAddLane(&unit, &packing, 0xef, right, turn)
+    irOrderMask { register = irAddLane(&unit, &packing, more, first, second) }
+}
+
+/// The last instruction of a comparison that gives one or zero in each lane.
+fn irWriteOrder(
+    &unit irUnit,
+    &packing irPacking,
+    item irInstruction,
+    left u64,
+    right u64
+) irInstruction {
+    const ones = irPackOf(&packing, 0, 1)
+    var condition = item.condition
+    // More, or not more, with the operands in one order or the other.
+    const turns = condition == 0x82 || condition == 0x83 || condition == 0x8c || condition == 0x8d
+    if turns { condition = irTurnedOrder(condition) }
+    const signed = irLanesSigned(&unit, &packing, item)
+    const mask = irWriteMore(&unit, &packing, signed, if turns { right } else { left },
+        if turns { left } else { right })
+    const more = condition == 0x87 || condition == 0x8f
+    const keeps u64 = if more != mask.turned { 0xdb } else { 0xdf }
+    const answer = irLanes(&unit, &packing, keeps, mask.register, ones)
+    irNoteAnswer(&packing, answer.target, irAnswer {
+        mask = mask.register
+        turned = keeps != 0xdb
+        left = left
+        right = right
+        order = irOrderAnswer(item.condition)
+    })
+    answer
+}
+
+/// Whether the lanes of a comparison have signs. The study found that they can be compared.
+fn irLanesSigned(&unit irUnit, &packing irPacking, item irInstruction) bool {
+    if !irOrdersSigned(item.condition) return false
+    const compared u64 = if item.wide { 8 } else { 4 }
+    if compared == packing.width return true
+    const number = if irIsNumber(&packing, item.left) { item.left } else { item.right }
+    packing.bases.at(number) == irFormSigned()
+}
+
+/// Whether a block does nothing but take over a number where a comparison with it says so.
+fn irPicksBefore(&unit irUnit, test irInstruction, id u64) bool {
+    if test.memory || test.real || test.left == 0 || test.right == 0 ||
+        !irTestsOrder(test.condition) || id != test.taken && id != test.other return false
+    const block = irReadBlock(&unit, id)
+    if block.cold || block.end - block.start != 2 return false
+    const takes = irReadInstruction(&unit, block.start)
+    const jump = irReadInstruction(&unit, block.end - 1)
+    const past = if id == test.taken { test.other } else { test.taken }
+    match takes.operation { Copy: true _: false } && !unit.isReal(takes.target) &&
+        (takes.target == test.left && takes.left == test.right ||
+        takes.target == test.right && takes.left == test.left) &&
+        jump.taken == past && match jump.operation { Jump: true _: false }
+}
+
+/// Write such a test and its block as the least or the most of two numbers.
+fn irJoinPick(&unit irUnit, test irInstruction, id u64) void {
+    const block = irReadBlock(&unit, id)
+    const takes = irReadInstruction(&unit, block.start)
+    var condition = if id == test.taken { test.condition } else { test.condition ^ 1 }
+    // How the new number compares with the one so far.
+    if takes.left == test.right { condition = irTurnedOrder(condition) }
+    const more = condition == 0x87 || condition == 0x83 || condition == 0x8f || condition == 0x8d
+    discard unit.instructions.add(irInstruction {
+        operation = if more {.Most } else {.Least }
+        wide = test.wide
+        condition = condition
+        target = takes.target
+        left = takes.target
+        right = takes.left
+    })
+}
+
+fn irIsPick(item irInstruction) bool {
+    !item.real && match item.operation {
+        Least: true
+        Most: true
+        _: false
+    }
+}
+
+/// Study the least or the most of all rounds.
+fn irPackPick(&unit irUnit, &packing irPacking, item irInstruction) bool {
+    const form = packing.bases.at(item.right)
+    const signed = irOrdersSigned(item.condition)
+    if irOrderOf(&unit, &packing, signed, item.wide, form, form) == 0 return false
+    irSpreadOrder(&unit, &packing)
+    const first = irPickStart(&packing, item)
+    irSpreadFloat(&unit, &packing, 0, first)
+    true
+}
+
+fn irPicksSigned(&packing irPacking, item irInstruction) bool {
+    if !irOrdersSigned(item.condition) return false
+    const compared u64 = if item.wide { 8 } else { 4 }
+    compared == packing.width || packing.bases.at(item.right) == irFormSigned()
+}
+
+/// What every other number replaces.
+fn irPickStart(&packing irPacking, item irInstruction) u64 {
+    const signed = irPicksSigned(&packing, item)
+    const sign = irLaneSign(&packing)
+    const all = irLaneLiteral(&packing, 0xffffffffffffffff)
+    const most = match item.operation { Most: true _: false }
+    if most return if signed { sign } else { 0 }
+    if signed { all ^ sign } else { all }
+}
+
+/// The least or the most of the lanes of two registers.
+fn irPickLanes(
+    &unit irUnit,
+    &packing irPacking,
+    item irInstruction,
+    left u64,
+    right u64
+) u64 {
+    const signed = irPicksSigned(&packing, item)
+    const most = match item.operation { Most: true _: false }
+    if unit.arm && packing.width != 8 {
+        const opcode = if most { armMostLanes(signed, packing.width) } else {
+            armLeastLanes(signed, packing.width)
+        }
+        return irAddLane(&unit, &packing, opcode, left, right)
+    }
+    if !unit.arm && packing.width == 1 && !signed {
+        // PMAXUB and PMINUB
+        return irAddLane(&unit, &packing, if most { 0xde } else { 0xda }, left, right)
+    }
+    if !unit.arm && packing.width == 2 && signed {
+        // PMAXSW and PMINSW
+        return irAddLane(&unit, &packing, if most { 0xee } else { 0xea }, left, right)
+    }
+    const mask = irWriteMore(&unit, &packing, signed, left, right)
+    // The mask shows where the left one stays.
+    const keeps = most != mask.turned
+    const first = irAddLane(&unit, &packing, 0xdb, mask.register, if keeps { left } else { right })
+    const second = irAddLane(&unit, &packing, 0xdf, mask.register, if keeps { right } else { left })
+    irAddLane(&unit, &packing, 0xeb, first, second)
+}
+
+/// Bring the lanes of a register together, and take the number over where it is the least or the
+/// most so far.
+fn irSettlePick(
+    &unit irUnit,
+    &packing irPacking,
+    item irInstruction,
+    given u64,
+    above u64
+) void {
+    const size = packing.size
+    packing.size = 16
+    var part = given
+    if above != 0 {
+        // The narrow registers have no numbers from outside yet.
+        irWriteSpread(&unit, &packing)
+        part = irPickLanes(&unit, &packing, item, given, above)
+    }
+    const upper = irNewRegister(&unit)
+    unit.markPack(upper)
+    discard unit.instructions.add(irInstruction {
+        operation = .Upper
+        real = true
+        target = upper
+        left = part
+    })
+    var lanes = irPickLanes(&unit, &packing, item, part, upper)
+    var bits u64 = 32
+    while bits >= packing.width * 8 {
+        const word = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = word
+            left = lanes
+        })
+        const shifted = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .ShiftRight
+            signed = false
+            target = shifted
+            left = word
+            literal = bits
+        })
+        const number = irNewRegister(&unit)
+        unit.markReal(number)
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = number
+            left = shifted
+        })
+        const half = irNewRegister(&unit)
+        unit.markPack(half)
+        discard unit.instructions.add(irInstruction {
+            operation = .Spread
+            real = true
+            target = half
+            left = number
+        })
+        lanes = irPickLanes(&unit, &packing, item, lanes, half)
+        bits = bits / 2
+    }
+    packing.size = size
+    irTakePick(&unit, &packing, item, lanes)
+}
+
+fn irTakePick(&unit irUnit, &packing irPacking, item irInstruction, lanes u64) void {
+    var found = irNewRegister(&unit)
+    discard unit.instructions.add(irInstruction {
+        operation = .Copy
+        target = found
+        left = lanes
+    })
+    if packing.width != 8 {
+        const lowest = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .Extend
+            signed = packing.bases.at(item.right) == irFormSigned()
+            target = lowest
+            left = found
+            width = packing.width
+        })
+        found = lowest
+    }
+    const answer = irNewRegister(&unit)
+    discard unit.instructions.add(irInstruction {
+        operation = .Set
+        wide = item.wide
+        condition = item.condition
+        target = answer
+        left = found
+        right = item.target
+    })
+    discard unit.instructions.add(irInstruction {
+        operation = .Choose
+        condition = 0x85
+        target = item.target
+        left = found
+        right = item.target
+        index = answer
+    })
+}

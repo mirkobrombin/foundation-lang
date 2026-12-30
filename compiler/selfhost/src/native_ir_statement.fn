@@ -89,6 +89,19 @@ fn irBindVariable(
     irBindValue(&b, &machine, &program, &function, item, &type)
 }
 
+/// How many values of a function have storage of their own.
+fn irMostAlone() u64 { 8 }
+
+/// Whether a value is an array of a few plain numbers, which a loop can keep in registers.
+fn irWantsAlone(&b irBuilder, &type semanticType, storage nativeStorage) bool {
+    if type.kind != .Array || b.cold || b.unit.resident || storage.alignment > 16 ||
+        storage.stride < 32 || storage.stride > irWholeBytes() || storage.stride % 16 != 0 {
+        return false
+    }
+    const element = irElementType(&type)
+    firFloatingKind(element.kind) || firIntegerBits(element.kind, 64) != 0
+}
+
 fn irBindValue(
     &b irBuilder,
     &machine nativeMachine,
@@ -102,7 +115,12 @@ fn irBindValue(
         Nothing: irEffect(&b, &machine, &program, &function, item.initializer)
         Memory(storage): {
             const home = irResultHome(&b, &machine, &function, item.local, storage)
-            const slot = match home { Some(place): place None: b.claimFor(storage) }
+            const slot = match home {
+                Some(place): place
+                None: if irWantsAlone(&b, &type, storage) { b.claimAlone(storage.stride) } else {
+                    b.claimFor(storage)
+                }
+            }
             b.retain()
             b.bind(item.local, .Place(slot))
             irConstruct(&b, &machine, &program, &function, item.initializer, slot)

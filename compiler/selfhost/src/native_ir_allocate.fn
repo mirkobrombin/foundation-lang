@@ -782,6 +782,8 @@ fn irOutlives(&unit irUnit, register u64, physical u64) bool {
     if physical > 16 && unit.windows && !unit.arm && (unit.isWide(register) || unit.isVector(register)) {
         return false
     }
+    // A call keeps eight bytes of a vector register on ARM64.
+    if unit.arm && unit.isPack(register) return false
     irPreserved(unit.arm, unit.windows, physical)
 }
 

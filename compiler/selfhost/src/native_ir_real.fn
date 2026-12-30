@@ -313,15 +313,35 @@ fn irWriteReal(&w irWriter, &machine nativeMachine, item irInstruction) void {
             if item.width == 4 { x64(&machine, 0, 1) }
             irKeepReal(&w, &machine, item.target, target)
         }
-        Lanes: irWriteRealAlu(&w, &machine, item, 0x0f + item.condition * 256)
+        Lanes: {
+            if item.condition != 0xd7 {
+                irWriteRealAlu(&w, &machine, item, 0x0f + item.condition * 256)
+                return
+            }
+            // pmovmskb target, source
+            const target = irTarget(&w, item.target)
+            const source = irSourceReal(&w, &machine, item.left, 1)
+            if item.scale == 4 {
+                const form = irVex { opcode = 0xd7 prefix = 0x66 full = true }
+                irVexRegisters(&machine, form, target, 0, source)
+            } else { irVectorPair(&machine, 0x66, 0xd70f, target, source) }
+            irKeep(&w, &machine, item.target, target)
+        }
         Halve: {
             const target = irTargetReal(&w, item.target)
             const source = irSourceReal(&w, &machine, item.left, 1)
-            // vextracti128 xmm0, source, 1; vpaddq target, source, xmm0
             const upper = irVex { opcode = 0x39 map = 3 prefix = 0x66 full = true }
-            irVexRegisters(&machine, upper, source, 0, 0)
-            x64(&machine, 1, 1)
-            irVexRegisters(&machine, irVex { opcode = 0xd4 prefix = 0x66 }, target, source, 0)
+            if item.condition == 0 {
+                // vextracti128 target, source, literal
+                irVexRegisters(&machine, upper, source, 0, target)
+                x64(&machine, item.literal, 1)
+            } else {
+                // vextracti128 xmm0, source, 1, and vpaddq target, source, xmm0 or another one
+                irVexRegisters(&machine, upper, source, 0, 0)
+                x64(&machine, 1, 1)
+                const joins = irVex { opcode = item.condition prefix = 0x66 }
+                irVexRegisters(&machine, joins, target, source, 0)
+            }
             irKeepReal(&w, &machine, item.target, target)
         }
         Join: {

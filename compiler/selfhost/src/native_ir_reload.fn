@@ -126,9 +126,11 @@ fn irKeepable(&unit irUnit, instruction irInstruction) bool {
     }
 }
 
-/// A word or a vector. The wide accesses of a packed loop stay where they are.
+/// A word, a vector or sixteen bytes of a loop that became one row. The wide accesses of a packed
+/// loop stay where they are.
 fn irKeepableSize(&unit irUnit, instruction irInstruction, value u64) bool {
-    instruction.width <= 8 || (instruction.width == 32 && unit.isVector(value))
+    instruction.width <= 8 || instruction.width == 16 && instruction.frame && unit.isPack(value) ||
+        instruction.width == 32 && unit.isVector(value)
 }
 
 /// How an access extends a narrow word: with zeros, or with its sign to a half
@@ -497,6 +499,7 @@ fn irChooseHolders(
             unit.registers += 1
             kept.holder = unit.registers
             if kept.sample.real { unit.markReal(unit.registers) }
+            if kept.sample.width == 16 { unit.markPack(unit.registers) }
             if kept.sample.width == 32 { unit.markVector(unit.registers) }
             reloads.places.set(i, kept)
             found = true
@@ -725,7 +728,7 @@ fn irDropReloads(&unit irUnit, &retreat irRetreat) bool {
             const narrow = instruction.right != 0 && instruction.width < 8 &&
                 (extent == 0 || extent > instruction.width)
             discard output.add(irInstruction {
-                operation = if narrow { .Extend } else { .Copy }
+                operation = if narrow {.Extend } else {.Copy }
                 width = if narrow { instruction.width } else { 8 }
                 target = holder
                 left = instruction.right

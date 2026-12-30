@@ -140,6 +140,7 @@ fn irPackEqual(&unit irUnit, &packing irPacking, item irInstruction) bool {
 /// Study an instruction that computes with an integer of the round.
 fn irPackNumber(&unit irUnit, &packing irPacking, item irInstruction) bool {
     if item.trap != 0 || item.memory || item.target == packing.index return false
+    if match item.operation { Choose: true _: false } return irPackChoice(&unit, &packing, item)
     var form = irFormLow()
     var bits = packing.width * 8
     match item.operation {
@@ -147,6 +148,7 @@ fn irPackNumber(&unit irUnit, &packing irPacking, item irInstruction) bool {
             form = packing.bases.at(item.left)
             bits = packing.offsets.at(item.left)
             if !item.wide && form == irFormSigned() { form = irFormLow() }
+            packing.asked.set(item.target, packing.asked.at(item.left))
         }
         Extend: {
             if item.width < packing.width return false
@@ -156,8 +158,11 @@ fn irPackNumber(&unit irUnit, &packing irPacking, item irInstruction) bool {
             } else { if form == irFormSigned() && !item.signed { form = irFormLow() } }
         }
         Set: {
-            if !irPackEqual(&unit, &packing, item) return false
+            if !irPackEqual(&unit, &packing, item) && !irPackOrder(&unit, &packing, item) {
+                return false
+            }
             irSpreadFloat(&unit, &packing, 0, 1)
+            packing.asked.set(item.target, 1)
             form = irFormPlain()
             bits = 1
         }
@@ -244,42 +249,71 @@ fn irLanes(
     }
 }
 
+/// Fill the lanes with ones where two registers hold the same.
+fn irWriteSame(&unit irUnit, &packing irPacking, left u64, right u64) u64 {
+    // SSE2 has no comparison of 64 bits, so both halves have to be equal.
+    const long = packing.width == 8
+    const halves u64 = if long { 4 } else { packing.width }
+    const equals u64 = if long && unit.arm { 0x29 } else { 0x74 + halves / 2 }
+    const equal = irLanes(&unit, &packing, equals, left, right)
+    discard unit.instructions.add(equal)
+    if !long || unit.arm return equal.target
+    // PSHUFD
+    var turned = irLanes(&unit, &packing, 0x70, equal.target, equal.target)
+    turned.size = 256 + 0xb1
+    discard unit.instructions.add(turned)
+    const both = irLanes(&unit, &packing, 0xdb, equal.target, turned.target)
+    discard unit.instructions.add(both)
+    both.target
+}
+
 /// The last instruction that gives the integers of a group of rounds. Others go in front of it.
 fn irWriteNumber(&unit irUnit, &packing irPacking, item irInstruction) irInstruction {
+    if match item.operation { Choose: true _: false } return irWriteChosen(&unit, &packing, item)
     const left = irLaneOf(&unit, &packing, item.left, 0)
     const opcode = irLaneOpcode(item.operation, packing.width)
     if opcode != 0 {
         const right = irLaneOf(&unit, &packing, item.right, item.literal)
+        const all = item.right == 0 && match item.operation { And: true _: false } &&
+            irLaneLiteral(&packing, item.literal) == irLaneLiteral(&packing, 0xffffffffffffffff)
+        if all return irInstruction {
+            operation = .Copy
+            target = irNewLanes(&unit, &packing)
+            left = left
+        }
+        if match item.operation { Add: true _: false } {
+            // All bits of a lane are minus one.
+            const less = irLaneOpcode(.Subtract, packing.width)
+            const second = irMaskOf(&packing, right)
+            if second != 0 return irLanes(&unit, &packing, less, left, second)
+            const first = irMaskOf(&packing, left)
+            if first != 0 return irLanes(&unit, &packing, less, right, first)
+        }
         return irLanes(&unit, &packing, opcode, left, right)
     }
     match item.operation {
         Set: {
             const right = irLaneOf(&unit, &packing, item.right, item.literal)
+            if irTestsOrder(item.condition) return irWriteOrder(&unit, &packing, item, left, right)
             const ones = irPackOf(&packing, 0, 1)
-            // PCMPEQ, then PAND or PANDN
-            // SSE2 has no comparison of 64 bits, so both halves have to be equal.
-            const halves u64 = if packing.width == 8 { 4 } else { packing.width }
-            var equal = irLanes(&unit, &packing, 0x74 + halves / 2, left, right)
-            discard unit.instructions.add(equal)
-            if packing.width == 8 {
-                // PSHUFD
-                var turned = irLanes(&unit, &packing, 0x70, equal.target, equal.target)
-                turned.size = 256 + 0xb1
-                discard unit.instructions.add(turned)
-                equal = irLanes(&unit, &packing, 0xdb, equal.target, turned.target)
-                discard unit.instructions.add(equal)
-            }
+            // PAND or PANDN
+            const equal = irWriteSame(&unit, &packing, left, right)
             const keeps u64 = if item.condition == 0x84 { 0xdb } else { 0xdf }
-            irLanes(&unit, &packing, keeps, equal.target, ones)
+            const answer = irLanes(&unit, &packing, keeps, equal, ones)
+            irNoteAnswer(&packing, answer.target, irAnswer { mask = equal turned = keeps != 0xdb })
+            answer
         }
         Not: {
             const all = irLaneOf(&unit, &packing, 0, 0xffffffffffffffff)
             irLanes(&unit, &packing, 0xef, left, all)
         }
-        _: irInstruction {
-            operation = .Copy
-            target = irNewLanes(&unit, &packing)
-            left = left
+        _: {
+            const target = irNewLanes(&unit, &packing)
+            match irAnswerOf(&packing, left) {
+                Some(note): irNoteAnswer(&packing, target, note)
+                None: {}
+            }
+            irInstruction { operation = .Copy target = target left = left }
         }
     }
 }

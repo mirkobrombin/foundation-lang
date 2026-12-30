@@ -45,6 +45,8 @@ fn irListNamed(&unit irUnit, item irInstruction, &named wordTable) void {
         Transfer: {}
         Clear: {}
         Fill: { if item.frame { discard named.add(item.displacement) } }
+        // The size of a shuffle is its pattern.
+        Lanes: { if item.frame { discard named.add(item.displacement) } }
         _: { if item.frame || item.size != 0 { discard named.add(item.displacement) } }
     }
     if !match item.operation { Call: true _: false } return
@@ -121,8 +123,14 @@ fn irFindReach(&unit irUnit, after bool) irReach {
     while i < unit.instructions.len() {
         const item = irReadInstruction(&unit, i)
         i += 1
-        const lent = after && item.frame && item.index == 0 &&
-            match item.operation { Address: loose.at(item.target) == 0 _: false }
+        // An index stays inside its value, so such an access gives nobody an address.
+        const lent = after && item.frame && match item.operation {
+            Address: item.index == 0 && loose.at(item.target) == 0
+            Load: true
+            Store: true
+            Branch: item.memory
+            _: false
+        }
         if !lent { irListNamed(&unit, item, &named) }
     }
     i = 0

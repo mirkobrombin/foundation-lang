@@ -587,7 +587,10 @@ fn armAcross(
         const register = irSavedRegister(&w.allocation, id)
         const home = armHome(&w, register)
         const real = home > 32
-        armTouch(&machine, armAccess(8, !save, false, real), 8,
+        const pack = register / 64 < w.allocation.packs.len() &&
+            irHasBit(&w.allocation.packs, 0, register)
+        const width u64 = if pack { 16 } else { 8 }
+        armTouch(&machine, armAccess(width, !save, false, real), width,
             if real { armVector(home) } else { home }, armSlot(&w, register))
         id = irNextSave(&w.allocation, id)
     }
@@ -1642,6 +1645,10 @@ fn armWriteInstruction(
     item irInstruction,
     position u64
 ) void {
+    if armOnPack(&unit, item) {
+        armWritePack(&w, &machine, item)
+        return
+    }
     if item.real && armWriteReal(&w, &machine, item) return
     match item.operation {
         Empty: {}

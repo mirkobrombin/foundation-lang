@@ -234,10 +234,17 @@ fn irAppendMoved(&unit irUnit, before u64, &moved irInstructions) void {
 fn irCountDefinitions(&unit irUnit) wordTable {
     var definitions = zeroWords(unit.registers + 1)
     var i u64 = 0
-    while i < unit.instructions.len() {
-        const target = irReadInstruction(&unit, i).target
-        if target != 0 { definitions.set(target, definitions.at(target) + 1) }
+    // Rounds that were joined and blocks that moved leave instructions behind that nothing runs.
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
         i += 1
+        var at = block.start
+        while at < block.end {
+            const target = unit.instructions.target(at)
+            if target != 0 { definitions.set(target, definitions.at(target) + 1) }
+            at += 1
+        }
     }
     i = 0
     while i < unit.parameters.len() {
