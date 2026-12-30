@@ -1,8 +1,15 @@
 package foundation.compiler
 
 /// The blocks that something other than a jump names, so they stay on their own:
-/// the entry, the edges of loops and the places where a task resumes.
+/// the entry, the edges of loops and the places where a task resumes. A loop that nothing enters any
+/// more, like one whose rounds were written out, names none.
 fn irNamedBlocks(&unit irUnit) wordTable {
+    var reached = zeroWords(unit.blocks.len())
+    irMarkReachable(&unit, &reached)
+    irNamedAmong(&unit, &reached)
+}
+
+fn irNamedAmong(&unit irUnit, &reached wordTable) wordTable {
     var named = zeroWords(unit.blocks.len())
     if unit.order.len() != 0 { named.set(unit.order.at(0), 1) }
     var i u64 = 0
@@ -11,14 +18,12 @@ fn irNamedBlocks(&unit irUnit) wordTable {
         i += 1
     }
     i = 0
-    while i < unit.heads.len() {
-        named.set(unit.heads.at(i), 1)
-        i += 1
-    }
-    i = 0
     while i < unit.loops.len() {
         const edges = unit.loops.at(i)
+        const head = unit.heads.at(i)
         i += 1
+        if reached.at(head) == 0 continue
+        named.set(head, 1)
         if edges.before < named.len() { named.set(edges.before, 1) }
         if edges.after < named.len() { named.set(edges.after, 1) }
     }
@@ -29,7 +34,7 @@ fn irNamedBlocks(&unit irUnit) wordTable {
 /// such a block with a jump, and both belong in the same place.
 fn irContinuations(&unit irUnit, &reached wordTable) wordTable {
     // One for every way in, and more for a block that stays on its own.
-    var ways = irNamedBlocks(&unit)
+    var ways = irNamedAmong(&unit, &reached)
     var joined = zeroWords(unit.blocks.len())
     var i u64 = 0
     while i < ways.len() {

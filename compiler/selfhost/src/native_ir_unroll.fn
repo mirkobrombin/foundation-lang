@@ -521,6 +521,17 @@ fn irUnrollLoop(&unit irUnit, counted irCounted) void {
         discard order.add(id)
     }
     unit.order = order
+    // What the loop needed once has no place of its own any more.
+    irLetJoin(&unit, before)
+    const after = irLoopAt(&unit, counted.loop).after
+    irLetJoin(&unit, after)
+}
+
+/// Let a block become a part of the one that leads to it.
+fn irLetJoin(&unit irUnit, id u64) void {
+    var block = irReadBlock(&unit, id)
+    block.kept = false
+    unit.blocks.set(id, block)
 }
 
 /// Write out the rounds of loops with a small number of them, which turns the counter into
