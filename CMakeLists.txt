@@ -5491,7 +5491,7 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-application-reject.cmake
         )
     endforeach()
-    foreach(action_case IN ITEMS action-owner action-receiver)
+    foreach(action_case IN ITEMS action-owner action-receiver c-function-pointer-plain)
         add_test(
             NAME compiler.check.${action_case}
             COMMAND ${CMAKE_COMMAND}
