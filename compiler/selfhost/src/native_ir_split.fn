@@ -329,7 +329,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irReadOrigins(&unit)
     if irDropStores(&unit, lifted) { irClean(&unit) }
     discard irPartValues(&unit)
-    if irShareValues(&unit) {
+    if irShareValues(&unit, true) {
         irArrange(&unit, true)
         irClean(&unit)
     }
@@ -342,7 +342,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
         irClean(&unit)
         // More blocks have one way in now.
-        discard irShareValues(&unit)
+        discard irShareValues(&unit, true)
         irKnowCopies(&unit, &known)
         irJoinCopies(&unit, &known)
         irClean(&unit)
@@ -393,9 +393,9 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if !unit.arm { irHoistLiterals(&unit) }
     irArrange(&unit, false)
     if irCopyTails(&unit) { irArrange(&unit, false) }
-    if irShareValues(&unit) { irArrange(&unit, false) }
-    irClean(&unit)
     if irJoinBytes(&unit) { irClean(&unit) }
+    if irShareValues(&unit, false) { irArrange(&unit, false) }
+    irClean(&unit)
     if irDropUpper(&unit) {
         // The lower halves of a sum come without the upper one on x86-64.
         if !unit.arm { discard irDropNeedless(&unit) }

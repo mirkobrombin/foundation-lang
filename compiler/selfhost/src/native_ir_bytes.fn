@@ -8,6 +8,8 @@ struct irBytes {
     // The first of the reads, one more than its place.
     first u64 = 0
     fits bool = true
+    // How many of the instructions nothing else needs.
+    gone u64 = 0
 }
 
 fn irTakesByte(item irInstruction) bool {
@@ -30,13 +32,17 @@ fn irGatherBytes(
     &bytes irBytes,
     place u64,
     shift u64,
-    wide bool
+    wide bool,
+    kept bool
 ) void {
-    if place == 0 || bytes.count == 8 || !irReadOnce(&search, place) {
+    if place == 0 || bytes.count == 8 {
         bytes.fits = false
         return
     }
     const item = search.item(&unit, place)
+    // What others look at too stays, with all that it is made of.
+    const stays = kept || !irReadOnce(&search, place)
+    if !stays { bytes.gone += 1 }
     if irTakesByte(item) {
         const at = shift / 8
         if shift % 8 != 0 || at > (if wide { 7 } else { 3 }) || bytes.reads.at(at) != 0 {
@@ -56,7 +62,7 @@ fn irGatherBytes(
                 bytes.fits = false
                 return
             }
-            irGatherBytes(&unit, &search, &bytes, left, shift + item.literal, wide)
+            irGatherBytes(&unit, &search, &bytes, left, shift + item.literal, wide, stays)
         }
         Or: {
             if !plain || item.right == 0 {
@@ -64,8 +70,8 @@ fn irGatherBytes(
                 return
             }
             const right = search.rights.at(place - 1)
-            irGatherBytes(&unit, &search, &bytes, left, shift, wide)
-            if bytes.fits { irGatherBytes(&unit, &search, &bytes, right, shift, wide) }
+            irGatherBytes(&unit, &search, &bytes, left, shift, wide, stays)
+            if bytes.fits { irGatherBytes(&unit, &search, &bytes, right, shift, wide, stays) }
         }
         _: { bytes.fits = false }
     }
@@ -156,9 +162,11 @@ fn irJoinBytesAt(
     var bytes = irBytes {}
     const left = search.lefts.at(place - 1)
     const right = search.rights.at(place - 1)
-    irGatherBytes(&unit, &search, &bytes, left, 0, item.wide)
-    if bytes.fits { irGatherBytes(&unit, &search, &bytes, right, 0, item.wide) }
+    irGatherBytes(&unit, &search, &bytes, left, 0, item.wide, false)
+    if bytes.fits { irGatherBytes(&unit, &search, &bytes, right, 0, item.wide, false) }
     if !bytes.fits || bytes.count != 2 && bytes.count != 4 && bytes.count != 8 return false
+    // The read and the turn take the place of two instructions.
+    if bytes.gone < 2 return false
     const order = irOrderOfBytes(&unit, &search, &bytes)
     // Two bytes the other way around take as many instructions as before.
     if order == 0 || order == 2 && bytes.count == 2 return false

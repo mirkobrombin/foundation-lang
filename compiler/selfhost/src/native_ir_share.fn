@@ -48,6 +48,8 @@ struct irShare {
     // How many operands read each register, and whether the walk is inside of a loop.
     reads wordTable
     rounds bool = false
+    // The registers whose bytes may still make up a number together.
+    pieces wordTable = newWordTable()
 
     /// The value in a register here, and zero for no register.
     fn value(&self, register u64) u64 {
@@ -894,11 +896,37 @@ fn irTakesImmediate(&unit irUnit, item irInstruction, number u64) bool {
     }
 }
 
+/// Reach an element from the value that its index lies a number behind, so that the places of
+/// neighbors differ in a number only. Return the value of the index.
+fn irJoinIndex(&unit irUnit, &share irShare, item irInstruction, at u64) u64 {
+    const index = share.value(item.index)
+    const moves = match item.operation { Load: true Store: true _: false }
+    // ARM64 has no address of two registers and a number.
+    if !moves || item.index == 0 || unit.arm return index
+    const origin = share.origins.at(index)
+    if origin == 0 return index
+    const register = share.holder(origin)
+    if register == 0 return index
+    var displacement = item.displacement
+    var i u64 = 0
+    while i < item.scale {
+        displacement = irDisplace(displacement, share.distances.at(index))
+        i += 1
+    }
+    if displacement > 0x7fffffff && irOpposite(displacement) > 0x7fffffff return index
+    var moved = item
+    moved.index = register
+    moved.displacement = displacement
+    unit.instructions.set(at, moved)
+    origin
+}
+
 /// Give the result of an instruction its number, or put what is known already in its place.
 fn irShareStep(&unit irUnit, &share irShare, at u64) bool {
     var given = irForwardReads(&unit, &share, at)
     const left = share.value(given.left)
-    const index = share.value(given.index)
+    const index = irJoinIndex(&unit, &share, given, at)
+    if given.index != 0 { given = irReadInstruction(&unit, at) }
     if given.right != 0 {
         const second = share.value(given.right)
         if share.known.at(second) != 0 {
@@ -1006,7 +1034,9 @@ fn irShareStep(&unit irUnit, &share irShare, at u64) bool {
             return false
         }
         const holder = share.holder(value)
-        const alike = unit.isReal(holder) == unit.isReal(item.target)
+        const alike = unit.isReal(holder) == unit.isReal(item.target) &&
+            !(irTakesByte(item) && item.target < share.pieces.len() &&
+                share.pieces.at(item.target) != 0)
         if holder != 0 && alike && (item.trap == 0 || found % 2 == 1) {
             unit.instructions.set(at, irInstruction {
                 operation = .Copy
@@ -1109,8 +1139,34 @@ fn irCountReads(&unit irUnit) wordTable {
     reads
 }
 
-/// Compute every value of a unit once. Return whether a test lost one of its ways.
-fn irShareValues(&unit irUnit) bool {
+/// Mark the registers that a shift or an or of whole bytes puts beside others.
+fn irFindPieces(&unit irUnit) wordTable {
+    var pieces = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            const joins = match item.operation {
+                ShiftLeft: item.right == 0 && item.literal != 0 && item.literal % 8 == 0
+                Or: item.right != 0
+                _: false
+            }
+            if !joins || item.memory continue
+            pieces.set(item.left, 1)
+            pieces.set(item.right, 1)
+        }
+    }
+    pieces
+}
+
+/// Compute every value of a unit once, but for the bytes that may still make up a number together
+/// where that is asked for. Return whether a test lost one of its ways.
+fn irShareValues(&unit irUnit, pieces bool) bool {
     if unit.order.len() == 0 return false
     var limits = irFindLimits(&unit)
     var share = irShare {
@@ -1126,6 +1182,7 @@ fn irShareValues(&unit irUnit) bool {
         reach = irFindReach(&unit, true)
         lends = irFindLends(&unit)
     }
+    if pieces { share.pieces = irFindPieces(&unit) }
     const count = share.tree.blocks.len()
     share.behind = zeroWords(count * irWrittenWords())
     share.loops = zeroWords(count)
