@@ -66,6 +66,11 @@ methods painter {
         if box.Width > 0.0 && box.Height > 0.0 { self.shapes.Push(Shape.Box(box)) }
     }
 
+    // Takes away the shapes after the first ones.
+    fn cut(&self, first usize) void {
+        while len(self.shapes) > first { discard self.shapes.Pop() }
+    }
+
     // What a button shows while somebody uses it.
     fn effect(&self, &box Box, item node) void {
         if item.effect == "light" && item.element == self.light {
@@ -159,6 +164,7 @@ fn paintAll(
 ) void {
     const ink = out.look.Text
     paintNode(&out, nodes, areas, 0, ink, 0, measure)
+    paintSpots(&out, nodes, areas, 0, ink, measure)
     var at usize = 0
     while at < len(nodes) {
         if !nodes[at].hidden && nodes[at].role == .Dialog {
@@ -177,8 +183,11 @@ fn paintAll(
                 high = 0
                 holds = 0
             })
-            out.box(plainBox(areas[at], faded(out.look.Surface, 92)))
+            if nodes[at].spot.IsNone() {
+                out.box(plainBox(areas[at], faded(out.look.Surface, 92)))
+            }
             paintChildren(&out, nodes, areas, at, ink, 0, measure)
+            paintSpots(&out, nodes, areas, at, ink, measure)
         }
         if !nodes[at].hidden && nodes[at].role == .Menu {
             paintMenu(&out, nodes, areas, at, measure)
@@ -244,6 +253,40 @@ fn paintChildren(
         }
         child = nodes[child].next
     }
+}
+
+// The components in the page or in a dialog that have a place of their own. They come after the
+// others, because they are over them.
+fn paintSpots(
+    &out painter,
+    nodes [node],
+    areas [area],
+    holder usize,
+    ink Color,
+    measure fn(String, TextStyle) f32
+) void {
+    var at = holder + 1
+    while at < len(nodes) {
+        if nodes[at].spot.IsSome() && nodes[at].role != .Dialog && lies(nodes, at, holder) {
+            const first = len(out.shapes)
+            paintNode(&out, nodes, areas, at, ink, 0, measure)
+            if leaves(nodes[at], out.sheet.field) { out.cut(first) }
+        }
+        at += 1
+    }
+}
+
+// Whether a component is seen in the page or in a dialog, and not in another one over it.
+fn lies(nodes [node], at usize, holder usize) bool {
+    if nodes[at].hidden return false
+    var up = nodes[at].parent
+    while up != missing() && up != holder {
+        const over = nodes[up].role == .Dialog || nodes[up].role == .Menu ||
+            nodes[up].role == .Tools
+        if over || nodes[up].hidden return false
+        up = nodes[up].parent
+    }
+    up == holder
 }
 
 fn paintMenu(
@@ -728,11 +771,13 @@ fn paintField(
     measure fn(String, TextStyle) f32
 ) void {
     const look = out.look
-    out.box(plainBox(where, mixColor(look.Surface, look.Line, 28)))
-    var under = where
-    under.y = where.y + where.height - 3.0
-    under.height = 3.0
-    out.box(plainBox(under, colorIf(item.wrong, Rgb(0xC62828), look.Text)))
+    if item.spot.IsNone() {
+        out.box(plainBox(where, mixColor(look.Surface, look.Line, 28)))
+        var under = where
+        under.y = where.y + where.height - 3.0
+        under.height = 3.0
+        out.box(plainBox(under, colorIf(item.wrong, Rgb(0xC62828), look.Text)))
+    }
     const writes = item.element == out.sheet.field
     const value = if writes { "" + out.sheet.text } else { "" + item.value }
     const empty = value == ""

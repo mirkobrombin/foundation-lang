@@ -221,6 +221,21 @@ fn Draw(self, &screen ui.Screen) bool {
 }
 ```
 
+A program can also draw a component by itself, for example over the scene of a game. `Own` gives the next
+component a place in the frame, which then has no shapes for it, and `Touched` says what somebody does
+with it. The pointer, the keyboard and screen readers work as for any other component:
+
+```foundation
+screen.Own(ui.Area { X = 20.0 Y = 80.0 Width = 96.0 Height = 76.0 })
+if screen.Button("Red brick") { state.material = 3 }
+const touch = screen.Touched()
+drawTile(3, touch.Over || touch.Keyboard)
+```
+
+A field that somebody writes in has its text and its caret in the frame, and the program draws the box.
+`Pad` and `Size` in `ControlTokens` say how much room is beside the text and how large the letters are. A
+`Dialog` with a place of its own covers only that place.
+
 `Looks` holds one look for a light ground and one for a dark one. It can come from a text, for example
 from a file of its own:
 

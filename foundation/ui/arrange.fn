@@ -33,8 +33,8 @@ fn styleFor(item node, inTable bool) TextStyle {
         Option: TextStyle { Weight = 640 }
         Tab: TextStyle { Weight = 650 }
         MenuItem: TextStyle { Weight = 600 }
-        Field: TextStyle { Size = 16.8 }
-        Writing: TextStyle { Size = 16.8 }
+        Field: TextStyle { Size = lettersOf(item) }
+        Writing: TextStyle { Size = lettersOf(item) }
         Cell: TextStyle { Size = 16.8 }
         Link: TextStyle { Size = 16.8 if inTable else 16.0 Weight = 650 }
         Bar: TextStyle { Size = 15.2 Weight = 600 }
@@ -46,6 +46,10 @@ fn styleFor(item node, inTable bool) TextStyle {
         Dot: TextStyle { Size = 15.2 Weight = 600 }
         _: TextStyle {}
     }
+}
+
+fn lettersOf(item node) f32 {
+    16.8 if item.paint.Size == 0 else pixels(item.paint.Size)
 }
 
 // The height of one line, from the size of its letters.
@@ -125,7 +129,7 @@ fn leastHeight(item node) f32 {
 
 // A component over the others does not take room among them.
 fn floats(item node) bool {
-    item.hidden || item.role == .Menu || item.role == .Dialog || item.role == .Tools
+    item.hidden || item.spot.IsSome() || item.role == .Menu || item.role == .Dialog || item.role == .Tools
 }
 
 // A component that is as wide as its content also where there is more room.
@@ -713,7 +717,9 @@ fn placeOver(
 ) void {
     var at usize = 0
     while at < len(nodes) {
-        if !nodes[at].hidden && nodes[at].role == .Menu {
+        const alone = nodes[at].spot.IsSome()
+        if alone && !nodes[at].hidden { placeOwn(nodes, &areas, at, measure) }
+        if !alone && !nodes[at].hidden && nodes[at].role == .Menu {
             const button = areas[nodes[at].parent]
             const wanted = smaller(width - 16.0, naturalWidth(nodes, &areas, at, measure))
             const x = larger(8.0, smaller(width - wanted - 8.0, button.x))
@@ -726,9 +732,20 @@ fn placeOver(
                 move(nodes, &areas, at, 0.0, (above if above >= 8.0 else fits) - y)
             }
         }
-        if nodes[at].role == .Dialog { placeDialog(nodes, &areas, at, width, height, measure) }
+        if !alone && nodes[at].role == .Dialog { placeDialog(nodes, &areas, at, width, height, measure) }
         at += 1
     }
+}
+
+fn placeOwn(
+    nodes [node],
+    &areas array.Array<area>,
+    at usize,
+    measure fn(String, TextStyle) f32
+) void {
+    const where = nodes[at].spot else { return }
+    discard place(nodes, &areas, at, where.X, where.Y, where.Width, measure)
+    areas[at].height = where.Height
 }
 
 fn placeDialog(

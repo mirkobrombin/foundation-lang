@@ -1,0 +1,153 @@
+package main
+
+import foundation.ui
+import std.array
+import std.format
+import std.text
+
+struct board {
+    open bool = false
+    grid bool = false
+    name String
+    far i32 = 20
+    said String
+    seen array.Array<String>
+}
+
+fn at(x f32, y f32, width f32, height f32) ui.Area {
+    ui.Area { X = x Y = y Width = width Height = height }
+}
+
+fn note(&board board, &screen ui.Screen, name String) void {
+    const touch = screen.Touched()
+    var words = name + ":"
+    if touch.Over { words += " over" }
+    if touch.Held { words += " held" }
+    if touch.Keyboard { words += " keyboard" }
+    if touch.Writing { words += " writing" }
+    if touch.Tip { words += " tip" }
+    if words != name + ":" { board.seen.Push($words) }
+}
+
+fn draw(&board board, &screen ui.Screen) void {
+    board.seen.Clear()
+    screen.Text("Laid out")
+    screen.Own(at(200.0, 10.0, 60.0, 20.0))
+    screen.Tip("Opens the list")
+    if screen.Button("File") { board.open = !board.open }
+    note(&board, &screen, "File")
+    screen.Own(at(200.0, 40.0, 60.0, 20.0))
+    if screen.Switch("Grid", &board.grid) { board.said = "grid " + format.Bool(board.grid) }
+    note(&board, &screen, "Grid")
+    screen.Own(at(200.0, 70.0, 118.4, 20.0))
+    discard screen.Slider("Far", &board.far, 0, 200)
+    note(&board, &screen, "Far")
+    screen.Own(at(200.0, 100.0, 100.0, 26.0))
+    const small = ui.ControlTokens { Pad = .Some(8) Size = .Some(13) }
+    const name = ui.Field { Label = "Name" Tokens = small }
+    discard name.Draw(&screen, &board.name)
+    note(&board, &screen, "Name")
+    // The later one is over the earlier one.
+    screen.Own(at(0.0, 200.0, 100.0, 40.0))
+    if screen.Button("Row") { board.said = "row" }
+    screen.Own(at(70.0, 200.0, 30.0, 40.0))
+    if screen.Button("Eye") { board.said = "eye" }
+    screen.Own(at(190.0, 34.0, 120.0, 60.0))
+    if screen.Dialog("File menu", &board.open) {
+        for name in ["Open", "Save"] {
+            screen.Own(at(194.0, 38.0 if name == "Open" else 66.0, 112.0, 28.0))
+            if screen.Button(name) {
+                board.said = "" + name
+                board.open = false
+            }
+            note(&board, &screen, name)
+        }
+        screen.End()
+    }
+    // A dialog that is closed leaves its place to nobody.
+    if screen.Button("Last") { board.said = "last" }
+}
+
+fn wide(words String, style ui.TextStyle) f32 {
+    const letters = i32.From(text.ByteLen(words)) else { 0 }
+    f32From(letters) * style.Size * 0.5
+}
+
+fn f32From(value i32) f32 {
+    var whole f32 = 0.0
+    var at i32 = 0
+    while at < value {
+        whole += 1.0
+        at += 1
+    }
+    whole
+}
+
+fn show(what String, session ui.Session<board>) void {
+    var words = ""
+    for one in session.State.seen { words += " " + one + "," }
+    print(what + ":" + words + " said " + session.State.said)
+}
+
+fn press(&session ui.Session<board>, x f32, y f32) void {
+    const frame = session.Arrange(400.0, 300.0, wide)
+    discard session.PointerMove(frame, x, y)
+    session.PointerDown(frame, x, y)
+    session.Refresh()
+    show("  down", session)
+    discard session.PointerUp(session.Arrange(400.0, 300.0, wide), x, y)
+}
+
+fn main() i32 {
+    const start = board { name = "Ada" said = "nothing" seen = array.New<String>() }
+    var session = ui.NewSession<board>($start, false, draw)
+    session.SetMotion(false)
+    const first = session.Arrange(400.0, 300.0, wide)
+    print("shapes " + format.Usize(len(first.Shapes)))
+    for one in session.Read(first) {
+        print(one.Name + " " + format.Fixed(f64.From(one.X), 0) + " " +
+            format.Fixed(f64.From(one.Y), 0) + " " + format.Fixed(f64.From(one.Width), 0))
+    }
+    discard session.PointerMove(first, 211.0, 16.0)
+    discard session.Advance(600)
+    session.Refresh()
+    show("a rest", session)
+    press(&session, 210.0, 50.0)
+    session.Refresh()
+    show("grid", session)
+    press(&session, 80.0, 210.0)
+    show("the later one", session)
+    press(&session, 259.2, 80.0)
+    print("far " + format.I32(session.State.far))
+    press(&session, 210.0, 110.0)
+    session.Refresh()
+    show("a field", session)
+    print("shapes " + format.Usize(len(session.Arrange(400.0, 300.0, wide).Shapes)))
+    discard session.Write("!")
+    print("name " + session.State.name)
+    for shape in session.Arrange(400.0, 300.0, wide).Shapes {
+        match shape {
+            Words(one): {
+                print(one.Text + " " + format.Fixed(f64.From(one.X), 0) + " " +
+                    format.Fixed(f64.From(one.Style.Size), 0))
+            }
+            _: {}
+        }
+    }
+    session.Leave()
+    session.Refresh()
+    show("nobody writes", session)
+    press(&session, 210.0, 15.0)
+    session.Refresh()
+    show("a dialog", session)
+    // What is under it cannot be pressed, and the keyboard stays in it.
+    discard session.KeyDown(session.Arrange(400.0, 300.0, wide), "Tab")
+    session.Refresh()
+    show("a key", session)
+    discard session.KeyDown(session.Arrange(400.0, 300.0, wide), "Enter")
+    discard session.KeyUp("Enter")
+    session.Refresh()
+    show("saved", session)
+    print(session.Html())
+    0
+}

@@ -33,8 +33,8 @@ or a screen reader.
 ## Compatibility
 
 A look with `Slant` off has no light across its buttons. All other names are new. A program that makes a
-`Reading` or matches on `Cursor` by itself has to add the new
-field or case; both came with this version.
+`Reading` or matches on `Cursor` by itself has to add the new field or case;
+both came with this version.
 
 ## Diagnostics
 

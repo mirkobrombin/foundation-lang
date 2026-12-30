@@ -397,6 +397,11 @@ methods Session<S> {
         true
     }
 
+    // Takes the keyboard away from the component that has it, so that nobody writes any more.
+    fn Leave(&self) void {
+        self.focus(0, false)
+    }
+
     // The label or the name of the component that has the focus.
     fn Focused(self) Option<String> {
         const node = self.nodeOf(self.hand.focus) else { return .None }
@@ -962,8 +967,10 @@ fn severalLines(role role) bool {
 
 // The part of a field where its text is.
 fn roomOfField(item node, where area) area {
-    var room = inner(where, 14.4, 14.4)
-    room.height = where.height - 3.0
+    const side f32 = if item.paint.Pad == 0 { 14.4 } else { pixels(item.paint.Pad) }
+    var room = inner(where, side, side)
+    // One that the program draws has no line under it.
+    room.height = where.height - (0.0 if item.spot.IsSome() else 3.0)
     if severalLines(item.role) {
         room.y = where.y + 11.2
         room.height = where.height - 3.0 - 22.4

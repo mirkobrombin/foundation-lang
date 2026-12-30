@@ -202,6 +202,7 @@ fn attributesOf(item node, around Look) array.Array<mark> {
     add(&list, "class", name)
     addFilled(&list, "data-key", item.key)
     addFilled(&list, "style", styleOf(item, look))
+    addFilled(&list, "data-own", "true" if item.spot.IsSome() else "")
     const treeLine = nodesUnder(item)
     var role = ariaRole(item.role)
     if item.role == .LongItem { role = "treeitem" if treeLine else "option" }
@@ -421,7 +422,8 @@ fn sameNode(left node, right node) bool {
         left.low == right.low && left.high == right.high && left.apart == right.apart &&
         left.carries == right.carries && left.accepts == right.accepts &&
         left.row == right.row && left.now == right.now && left.marked == right.marked &&
-        left.tip == right.tip && left.number == right.number && left.lit == right.lit && left.from == right.from && left.to == right.to &&
+        left.tip == right.tip && left.number == right.number && left.lit == right.lit &&
+        left.from == right.from && left.to == right.to && sameOwn(left.spot, right.spot) &&
         samePaint(left.paint, right.paint)
 }
 
@@ -429,7 +431,7 @@ fn samePaint(left Paint, right Paint) bool {
     sameColor(left.Fill, right.Fill) && sameColor(left.Ink, right.Ink) &&
         sameColor(left.Edge, right.Edge) && left.Radius == right.Radius && left.Cut == right.Cut &&
         left.Pad == right.Pad && left.Height == right.Height && left.Deep == right.Deep &&
-        left.Gap == right.Gap && sameSide(left.Upper, right.Upper) &&
+        left.Gap == right.Gap && left.Size == right.Size && sameSide(left.Upper, right.Upper) &&
         sameSide(left.Side, right.Side)
 }
 

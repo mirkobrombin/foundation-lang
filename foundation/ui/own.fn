@@ -1,0 +1,75 @@
+package foundation.ui
+
+// What somebody does with a component that the program draws by itself.
+struct Touch {
+    // Whether the pointer is over it, and whether it went down there and is still down.
+    Over bool = false
+    Held bool = false
+    // Whether the keyboard is on it, and has to be seen there.
+    Keyboard bool = false
+    // Whether somebody writes in it. The frame then has the text with its caret and no box.
+    Writing bool = false
+    // Whether its tip has to show now.
+    Tip bool = false
+}
+
+// What the pointer and the keyboard are on while a program draws.
+struct handled {
+    over i32 = 0
+    held i32 = 0
+    ring i32 = 0
+    writes i32 = 0
+    tip i32 = 0
+}
+
+methods Screen {
+    // Puts the next component at a place of its own in the frame, over what is laid out, and lets
+    // the program draw it. Somebody uses it as any other one, and a screen reader finds it.
+    fn Own(&self, place Area) void {
+        self.spot = .Some(place)
+    }
+
+    // What somebody does with the component that was added last. Ask in each drawing.
+    fn Touched(self) Touch {
+        const element = self.nodes[len(self.nodes) - 1].element
+        Touch {
+            Over = element == self.hands.over
+            Held = element == self.hands.held
+            Keyboard = element == self.hands.ring
+            Writing = element == self.hands.writes
+            Tip = element == self.hands.tip
+        }
+    }
+}
+
+methods Session<S> {
+    fn handled(self) handled {
+        handled {
+            over = self.hand.over
+            held = self.hand.pressed
+            ring = self.hand.focus if self.hand.ring else 0
+            writes = self.hand.pen.field
+            tip = self.tipped()
+        }
+    }
+}
+
+// Whether the frame leaves this component to the program.
+fn leaves(item node, field i32) bool {
+    item.spot.IsSome() && item.element != field
+}
+
+fn cssOwn(place Area) String {
+    "position:absolute;left:" + cssPixels(place.X) + ";top:" + cssPixels(place.Y) + ";width:" +
+        cssPixels(place.Width) + ";height:" + cssPixels(place.Height)
+}
+
+fn cssPixels(value f32) String {
+    numberText(f64.From(value), 1) + "px"
+}
+
+fn sameOwn(left Option<Area>, right Option<Area>) bool {
+    const one = left else { return right.IsNone() }
+    const two = right else { return false }
+    one.X == two.X && one.Y == two.Y && one.Width == two.Width && one.Height == two.Height
+}

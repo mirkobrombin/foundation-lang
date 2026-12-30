@@ -117,7 +117,7 @@ struct Session<S> {
             late += 1
         }
         const about = self.nodeOf(self.tipped()) else { missing() }
-        if about != missing() {
+        if about != missing() && self.screen.shown[about].spot.IsNone() {
             const words = "" + self.screen.shown[about].tip
             paintTip(&out, words, areas[about], width, height, measure)
         }
@@ -215,6 +215,7 @@ struct Session<S> {
         self.screen.timers.Clear()
         self.drawings += 1
         self.screen.wroteIn = 0
+        self.screen.hands = self.handled()
         if what.kind == .Press { self.beginEffect(what.element) }
         if what.kind != .None {
             self.screen.event = what

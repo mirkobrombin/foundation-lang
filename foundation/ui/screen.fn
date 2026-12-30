@@ -36,6 +36,9 @@ struct Screen {
     accepts String
     // What the next component explains.
     tip String
+    // The place that the program gives to the next component, and what somebody uses now.
+    spot Option<Area>
+    hands handled
     // Whether the next line of a list has a mark, and whether it is the one that is chosen.
     marks bool
     chosen bool
@@ -167,6 +170,8 @@ struct node {
     // Whether a field takes only numbers, and the one that the program had in the last drawing.
     number bool
     told String
+    // The place that the program has given it, which draws it by itself.
+    spot Option<Area>
 }
 
 struct level {
@@ -253,6 +258,7 @@ fn newNode(role role) node {
         tip = ""
         number = false
         told = ""
+        spot = .None
     }
 }
 
@@ -279,6 +285,8 @@ fn newScreen(dark bool) Screen {
         carries = ""
         accepts = ""
         tip = ""
+        spot = .None
+        hands = handled {}
         marks = false
         chosen = false
         wroteIn = 0
@@ -316,6 +324,13 @@ methods Screen {
         self.tip = "" + words
     }
 
+    // Takes back what was said about the next component, when there is none.
+    fn forgo(&self) void {
+        self.key = ""
+        self.tip = ""
+        self.spot = .None
+    }
+
     // Closes the last container that is open.
     fn End(&self) void {
         if len(self.levels) < 2 { panic("a program closes a container that it did not open") }
@@ -343,6 +358,7 @@ methods Screen {
         self.nodes.Clear()
         self.levels.Clear()
         self.key = ""
+        self.spot = .None
         self.reveal = -1
         var index usize = 0
         while index < len(self.shown) {
@@ -387,6 +403,7 @@ methods Screen {
         added.carries = replace self.carries with ""
         added.accepts = replace self.accepts with ""
         added.tip = replace self.tip with ""
+        added.spot = replace self.spot with .None
         added.glides = replace self.glides with false
         if self.key != "" { added.key = replace self.key with "" }
         if rolls(self.nodes[parent].role) {

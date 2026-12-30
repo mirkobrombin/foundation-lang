@@ -70,6 +70,9 @@ struct ControlTokens {
     Radius Option<i32> = .None
     Cut Option<i32> = .None
     Height Option<i32> = .None
+    // The room at both sides of the text and how large its letters are, only for a field.
+    Pad Option<i32> = .None
+    Size Option<i32> = .None
 }
 
 // The values that one card changes.
@@ -88,9 +91,11 @@ struct Switch {
 
     // Draws the label with the switch at its side. Returns true when somebody turned it.
     fn Draw(self, &screen Screen, &on bool) bool {
+        const paint = controlPaint(self.Tokens, screen.LookNow())
+        // A program that draws the switch by itself draws its label too.
+        if screen.spot.IsSome() return screen.toggle(.Switch, "", self.Label, paint, &on)
         screen.Line()
         screen.Text(self.Label)
-        const paint = controlPaint(self.Tokens, screen.LookNow())
         const used = screen.toggle(.Switch, "", self.Label, paint, &on)
         screen.End()
         used
@@ -251,7 +256,18 @@ fn controlPaint(tokens ControlTokens, look Look) Paint {
     const radius = tokens.Radius else { look.Radius }
     const cut = tokens.Cut else { look.Cut }
     const height = tokens.Height else { 0 }
-    Paint { Fill = fill Ink = ink Edge = fill Radius = radius Cut = cut Pad = 0 Height = height }
+    const pad = tokens.Pad else { 0 }
+    const size = tokens.Size else { 0 }
+    Paint {
+        Fill = fill
+        Ink = ink
+        Edge = fill
+        Radius = radius
+        Cut = cut
+        Pad = pad
+        Height = height
+        Size = size
+    }
 }
 
 methods Screen {
@@ -439,17 +455,22 @@ methods Screen {
     // Opens a window over the page while open is true. When it returns true, draw what is in it and
     // close it with End.
     fn Dialog(&self, title String, &open bool) bool {
-        if !open return false
+        if !open {
+            self.forgo()
+            return false
+        }
         const was = self.search(.Dialog, self.key, -1, len(self.levels) - 1)
         if self.escaped(was) {
             self.answered = true
             open = false
+            self.forgo()
             return false
         }
         var item = newNode(.Dialog)
         item.name = "" + title
+        const alone = self.spot.IsSome()
         discard self.open($item)
-        self.Title(title)
+        if !alone { self.Title(title) }
         true
     }
 

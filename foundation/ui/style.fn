@@ -100,6 +100,8 @@ fn cssControl(paint Paint, look Look) String {
         style += cssCorners(paint.Radius, paint.Cut, look) + ";"
     }
     if paint.Height != 0 { style += "--height:" + format.I32(paint.Height) + "px;" }
+    if paint.Pad != 0 { style += "--room:" + format.I32(paint.Pad) + "px;" }
+    if paint.Size != 0 { style += "--size:" + format.I32(paint.Size) + "px;" }
     style
 }
 
@@ -161,6 +163,11 @@ fn twoDigits(value usize) String {
 
 // The style attribute of a component, with its values as variables.
 fn styleOf(item node, look Look) String {
+    const place = item.spot else { return lookStyle(item, look) }
+    cssOwn(place) + ";" + lookStyle(item, look)
+}
+
+fn lookStyle(item node, look Look) String {
     match item.role {
         // The style sheet has the look of Foundation, so a page needs only another one.
         Root: if item.on { text.Copy("") } else { look.Css() }
