@@ -864,7 +864,16 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irJoinCopies(&unit, &known)
         irClean(&unit)
     }
-    if irDropBorrows(&unit) { irClean(&unit) }
+    if irDropBorrows(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+    }
+    if irJoinSums(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+        irForwardCopies(&unit)
+        irClean(&unit)
+    }
     irHoist(&unit)
     // A mask that stays the same in a loop is in front of it by now.
     if !unit.arm && irFoldBits(&unit) { irClean(&unit) }

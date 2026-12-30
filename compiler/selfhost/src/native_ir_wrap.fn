@@ -1,0 +1,400 @@
+package foundation.compiler
+
+/// Sums that start again at zero behind the largest number. The language stops at an overflow, so a
+/// program writes such a sum with a test: how much room the second number leaves, and one way for a
+/// first number that fits into it and another one for what is left over. Both ways give the lowest
+/// bits of the same sum, which one addition does as well.
+
+/// A register as a sum of up to two other values and a number. The lowest bits of the register are
+/// those of the sum, and the register is below a power of two.
+struct irSumForm {
+    first u64 = 0
+    firstTimes u64 = 0
+    second u64 = 0
+    secondTimes u64 = 0
+    literal u64 = 0
+    exact u64 = 64
+    size u64 = 64
+    // Zero cannot be the value.
+    positive bool = false
+}
+
+/// What the registers of a few blocks hold, seen from the start of the first one. A value that is
+/// no such sum has a number of its own: that of its register, or one behind all registers.
+struct irSumForms {
+    registers u64
+    known wordTable = newWordTable()
+    forms wordTable = newWordTable()
+
+    /// The entry of a register, or zero.
+    fn entry(&self, register u64) u64 {
+        var i = self.known.len()
+        while i != 0 {
+            i -= 1
+            if self.known.at(i) == register return i + 1
+        }
+        0
+    }
+
+    fn at(&self, register u64) irSumForm {
+        const found = self.entry(register)
+        if found == 0 return irSumForm { first = register firstTimes = 1 }
+        const at = found * 8 - 8
+        irSumForm {
+            first = self.forms.at(at)
+            firstTimes = self.forms.at(at + 1)
+            second = self.forms.at(at + 2)
+            secondTimes = self.forms.at(at + 3)
+            literal = self.forms.at(at + 4)
+            exact = self.forms.at(at + 5)
+            size = self.forms.at(at + 6)
+            positive = self.forms.at(at + 7) != 0
+        }
+    }
+
+    fn note(&self, register u64, form irSumForm) void {
+        discard self.known.add(register)
+        discard self.forms.add(form.first)
+        discard self.forms.add(form.firstTimes)
+        discard self.forms.add(form.second)
+        discard self.forms.add(form.secondTimes)
+        discard self.forms.add(form.literal)
+        discard self.forms.add(form.exact)
+        discard self.forms.add(form.size)
+        discard self.forms.add(if form.positive { 1 } else { 0 })
+    }
+
+    /// Forget what came after the first entries.
+    fn cut(&self, count u64) void {
+        var known = newWordTable()
+        var forms = newWordTable()
+        var i u64 = 0
+        while i < count {
+            discard known.add(self.known.at(i))
+            i += 1
+        }
+        i = 0
+        while i < count * 8 {
+            discard forms.add(self.forms.at(i))
+            i += 1
+        }
+        self.known = known
+        self.forms = forms
+    }
+}
+
+fn irLeast(left u64, right u64) u64 { if left < right { left } else { right } }
+
+/// A form that holds one value of its own.
+fn irOwnForm(value u64, size u64) irSumForm {
+    irSumForm { first = value firstTimes = 1 size = size }
+}
+
+/// The sum of two forms, the second one added or, with a two, taken away. Nothing if there are too
+/// many values.
+fn irJoinForms(left irSumForm, right irSumForm, times u64) Option<irSumForm> {
+    var sum = left
+    sum.size = 64
+    sum.positive = false
+    sum.exact = irLeast(left.exact, right.exact)
+    sum.literal = irWrap(left.literal, irTimes(right.literal, times))
+    if !irAddValue(&sum, right.first, irTimes(right.firstTimes, times)) return .None
+    if !irAddValue(&sum, right.second, irTimes(right.secondTimes, times)) return .None
+    .Some(sum)
+}
+
+/// A number once, or taken away once.
+fn irTimes(value u64, times u64) u64 { if times == 1 { value } else { irOpposite(value) } }
+
+fn irAddValue(&sum irSumForm, value u64, times u64) bool {
+    if value == 0 || times == 0 return true
+    if sum.first == value {
+        sum.firstTimes = irWrap(sum.firstTimes, times)
+        if sum.firstTimes == 0 { sum.first = 0 }
+        return true
+    }
+    if sum.second == value {
+        sum.secondTimes = irWrap(sum.secondTimes, times)
+        if sum.secondTimes == 0 { sum.second = 0 }
+        return true
+    }
+    if sum.first == 0 {
+        sum.first = value
+        sum.firstTimes = times
+        return true
+    }
+    if sum.second != 0 return false
+    sum.second = value
+    sum.secondTimes = times
+    true
+}
+
+/// What is known where a way of the test starts: this register is not below that one, or above it.
+struct irGap {
+    more u64 = 0
+    less u64 = 0
+    wide bool = true
+    strict bool = false
+}
+
+/// The form of what an instruction writes, or nothing if it is no such sum.
+fn irFormOf(&forms irSumForms, item irInstruction, gap irGap) Option<irSumForm> {
+    if item.real || item.memory || item.frame || item.trap != 0 return .None
+    const number = irSumForm { literal = item.literal size = irBitCount(item.literal) }
+    const left = if item.left == 0 { number } else { forms.at(item.left) }
+    const right = if item.right == 0 { number } else { forms.at(item.right) }
+    const all = irSumForm { literal = 18446744073709551615 }
+    const less u64 = 2
+    var answer = left
+    match item.operation {
+        Copy: { if !item.wide && left.size > 32 return .None }
+        Extend: {
+            const bits = item.width * 8
+            if item.signed return .None
+            if left.size > bits {
+                answer.exact = irLeast(left.exact, bits)
+                answer.size = bits
+                answer.positive = false
+            }
+            return .Some(answer)
+        }
+        Not: {
+            const sum = irJoinForms(all, left, less) else { return .None }
+            answer = sum
+        }
+        Xor: {
+            // Every bit that the number can have turns.
+            const bits = irBitCount(item.literal)
+            if item.right != 0 || bits == 0 || bits < left.size || bits < 64 &&
+                item.literal != (irBit() << bits) - 1 return .None
+            const sum = irJoinForms(number, left, less) else { return .None }
+            answer = sum
+            answer.size = bits
+        }
+        Add: {
+            const sum = irJoinForms(left, right, 1) else { return .None }
+            answer = sum
+        }
+        Subtract: {
+            const sum = irJoinForms(left, right, less) else { return .None }
+            answer = sum
+            if item.left == gap.more && item.right == gap.less && item.wide == gap.wide {
+                answer.size = left.size
+                answer.positive = gap.strict
+            }
+            if item.right == 0 && item.literal == 1 && left.positive { answer.size = left.size }
+        }
+        _: { return .None }
+    }
+    if !item.wide {
+        answer.exact = irLeast(answer.exact, 32)
+        answer.size = irLeast(answer.size, 32)
+    }
+    .Some(answer)
+}
+
+/// Follow the instructions of a block. Return false at one that does more than compute such sums,
+/// unless others are allowed.
+fn irFollowSums(&unit irUnit, &forms irSumForms, block irBlock, gap irGap, others bool) bool {
+    var known = gap
+    var at = block.start
+    while at + 1 < block.end {
+        const place = at
+        at += 1
+        const target = unit.instructions.target(place)
+        const item = irReadInstruction(&unit, place)
+        const empty = match item.operation { Empty: true _: false }
+        if empty continue
+        match irFormOf(&forms, item, known) {
+            Some(form): forms.note(target, form)
+            None: {
+                if !others return false
+                const size u64 = match item.operation {
+                    Load: if item.signed || item.real { 64 } else { item.width * 8 }
+                    Set: 1
+                    _: 64
+                }
+                if target != 0 { forms.note(target, irOwnForm(forms.registers + place + 1, size)) }
+            }
+        }
+        if target == known.more || target == known.less { known.more = 0 }
+    }
+    true
+}
+
+/// Follow a way through the blocks that only it leads to, and list them. Return where it ends, plus
+/// one, or zero if it does more than compute sums.
+fn irFollowWay(
+    &unit irUnit,
+    &forms irSumForms,
+    &ways wordTable,
+    &inside wordTable,
+    first u64,
+    gap irGap
+) u64 {
+    var id = first
+    var known = gap
+    var steps u64 = 0
+    while steps < 4 {
+        const block = irReadBlock(&unit, id)
+        if block.end == block.start || block.end - block.start > 8 return 0
+        const last = irReadInstruction(&unit, block.end - 1)
+        if !match last.operation { Jump: true _: false } return 0
+        if !irFollowSums(&unit, &forms, block, known, false) return 0
+        discard inside.add(id)
+        // Only the first block starts with the numbers as the test saw them.
+        known = irGap {}
+        if ways.at(last.taken) != id + 1 return last.taken + 1
+        id = last.taken
+        steps += 1
+    }
+    0
+}
+
+/// A register that holds a value at the end of a block, or zero.
+fn irHolderOf(&forms irSumForms, value u64) u64 {
+    if value <= forms.registers && forms.entry(value) == 0 return value
+    var i u64 = 0
+    while i < forms.known.len() {
+        const register = forms.known.at(i)
+        const form = forms.at(register)
+        i += 1
+        if form.first == value && form.firstTimes == 1 && form.second == 0 && form.literal == 0 &&
+            form.exact == 64 return register
+    }
+    0
+}
+
+fn irSameSum(left irSumForm, right irSumForm) bool {
+    const bits = left.exact
+    if bits != right.exact || left.size > bits || right.size > bits return false
+    const straight = left.first == right.first && left.firstTimes == right.firstTimes &&
+        left.second == right.second && left.secondTimes == right.secondTimes
+    const turned = left.first == right.second && left.firstTimes == right.secondTimes &&
+        left.second == right.first && left.secondTimes == right.firstTimes
+    (straight || turned) && irLowBits(left.literal, bits) == irLowBits(right.literal, bits)
+}
+
+fn irLowBits(value u64, bits u64) u64 {
+    if bits >= 64 { value } else { value & ((irBit() << bits) - 1) }
+}
+
+/// Whether a block that is not in a list reads a register.
+fn irReadOutside(
+    &unit irUnit,
+    &inside wordTable,
+    &operands wordTable,
+    register u64
+) bool {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if irHasWord(&inside, id) continue
+        const block = irReadBlock(&unit, id)
+        var at = block.start
+        while at < block.end {
+            irOperandsAt(&unit, at, &operands)
+            if irHasWord(&operands, register) return true
+            at += 1
+        }
+    }
+    false
+}
+
+/// Write the sum that both ways of a test compute in front of it, and go on where they meet.
+fn irJoinWays(&unit irUnit, &ways wordTable, id u64) bool {
+    var block = irReadBlock(&unit, id)
+    if block.end == block.start || block.end - block.start > 60 return false
+    const test = irReadInstruction(&unit, block.end - 1)
+    if !match test.operation { Branch: true _: false } || test.memory || test.real ||
+        test.left == 0 || test.right == 0 || test.taken == test.other return false
+    const plain = test.condition == 0x82 || test.condition == 0x83
+    if !plain && test.condition != 0x86 && test.condition != 0x87 return false
+    // The way of a first number that fits into the room, and the way of one that does not.
+    const taken = test.condition == 0x83 || test.condition == 0x86
+    const fits = if taken { test.taken } else { test.other }
+    const over = if taken { test.other } else { test.taken }
+    if ways.at(fits) != id + 1 || ways.at(over) != id + 1 return false
+    const room = if plain { test.left } else { test.right }
+    const number = if plain { test.right } else { test.left }
+    var inside = newWordTable()
+    var sums = irSumForms { registers = unit.registers }
+    discard irFollowSums(&unit, &sums, block, irGap {}, true)
+    const count = sums.known.len()
+    const meet = irFollowWay(&unit, &sums, &ways, &inside, fits,
+        irGap { more = room less = number wide = test.wide })
+    if meet == 0 return false
+    var rests = irSumForms { registers = unit.registers }
+    discard irFollowSums(&unit, &rests, block, irGap {}, true)
+    const other = irFollowWay(&unit, &rests, &ways, &inside, over,
+        irGap { more = number less = room wide = test.wide strict = true })
+    if other != meet return false
+    // The one register that the ways leave behind.
+    var operands = newWordTable()
+    var left u64 = 0
+    var side u64 = 0
+    while side < 2 {
+        var i = count
+        while i < (if side == 0 { sums.known.len() } else { rests.known.len() }) {
+            const register = if side == 0 { sums.known.at(i) } else { rests.known.at(i) }
+            i += 1
+            if register == left || !irReadOutside(&unit, &inside, &operands, register) continue
+            if left != 0 return false
+            left = register
+        }
+        side += 1
+    }
+    if left == 0 || sums.entry(left) <= count || rests.entry(left) <= count return false
+    const form = sums.at(left)
+    const rest = rests.at(left)
+    if !irSameSum(form, rest) || form.firstTimes != 1 || form.secondTimes != 1 ||
+        irLowBits(form.literal, form.exact) != 0 return false
+    sums.cut(count)
+    const first = irHolderOf(&sums, form.first)
+    const second = irHolderOf(&sums, form.second)
+    if first == 0 || second == 0 return false
+    const start = unit.instructions.len()
+    var at = block.start
+    while at + 1 < block.end {
+        const same = irReadInstruction(&unit, at)
+        discard unit.instructions.add(same)
+        at += 1
+    }
+    const short = form.exact < 32
+    const sum = if short { irNewRegister(&unit) } else { left }
+    discard unit.instructions.add(irInstruction {
+        operation = .Add
+        wide = form.exact == 64
+        target = sum
+        left = first
+        right = second
+        spot = test.spot
+    })
+    if short {
+        discard unit.instructions.add(irInstruction {
+            operation = .Extend
+            target = left
+            left = sum
+            width = form.exact / 8
+        })
+    }
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = meet - 1 })
+    block.start = start
+    block.end = unit.instructions.len()
+    unit.blocks.set(id, block)
+    true
+}
+
+/// Join the ways of all such tests. Return whether there was one.
+fn irJoinSums(&unit irUnit) bool {
+    var ways = irOnlyWays(&unit)
+    var joined = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if irJoinWays(&unit, &ways, id) { joined = true }
+    }
+    joined
+}

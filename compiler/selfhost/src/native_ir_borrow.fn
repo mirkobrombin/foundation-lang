@@ -39,7 +39,14 @@ fn irFitsBytes(&unit irUnit, register u64, width u64) bool {
 
 /// Take the checks away from the differences of two registers in a block that starts with the first
 /// one not less than the second. Return whether there was one.
-fn irDropBorrow(&unit irUnit, block irBlock, first u64, second u64, wide bool) bool {
+fn irDropBorrow(
+    &unit irUnit,
+    block irBlock,
+    first u64,
+    second u64,
+    wide bool,
+    strict bool
+) bool {
     var dropped = false
     // A difference of short numbers, and what it is when it is cut to their size.
     var rest u64 = 0
@@ -57,6 +64,15 @@ fn irDropBorrow(&unit irUnit, block irBlock, first u64, second u64, wide bool) b
         if checks && cut != 0 && item.trap == 0x85 && !item.memory && !item.real &&
             item.left == cut && item.right == rest {
             unit.instructions.set(place, irInstruction { operation = .Empty })
+            dropped = true
+            continue
+        }
+        // The rest of a number that is more than the other one is not zero.
+        const decides = strict && match item.operation { Branch: true _: false } && !item.memory &&
+            !item.real && item.right == 0 && item.literal == 0 && item.left != 0 &&
+            (item.left == cut || item.left == rest && item.wide == wide)
+        if decides && (item.condition == 0x84 || item.condition == 0x85) {
+            irAlways(&unit, place, if item.condition == 0x85 { item.taken } else { item.other })
             dropped = true
             continue
         }
@@ -99,8 +115,12 @@ fn irDropBorrows(&unit irUnit) bool {
         // Not below, or above, and the same with the numbers in the other order.
         const holds = condition == 0x83 || condition == 0x87
         const turned = condition == 0x82 || condition == 0x86
-        if holds && irDropBorrow(&unit, block, test.left, test.right, test.wide) { dropped = true }
-        if turned && irDropBorrow(&unit, block, test.right, test.left, test.wide) { dropped = true }
+        const strict = condition == 0x87 || condition == 0x82
+        const first = if holds { test.left } else { test.right }
+        const second = if holds { test.right } else { test.left }
+        if (holds || turned) && irDropBorrow(&unit, block, first, second, test.wide, strict) {
+            dropped = true
+        }
     }
     dropped
 }
