@@ -1,0 +1,412 @@
+package foundation.compiler
+
+/// A place in memory that every round of a loop writes, or reads, and that the next round reads
+/// again. A register brings the value there.
+struct irCarry {
+    loop u64
+    inside wordTable
+    // Pairs of the instruction that has the value and the load that wants it one round later.
+    pairs wordTable
+}
+
+/// The instructions of a loop whose first round is worth a copy.
+fn irMostCarried() u64 { 60 }
+
+/// The blocks of a loop without calls that only its entry and one block at its end lead to, if they
+/// are few enough to copy. The last one of them is that block.
+fn irShortRound(&unit irUnit, loop u64) Option<wordTable> {
+    if !irHasEntry(&unit, loop) || irHasInner(&unit, loop) return .None
+    const head = unit.heads.at(loop - 1)
+    if irReadBlock(&unit, head).cold return .None
+    const before = irLoopAt(&unit, loop).before
+    var latch = unit.blocks.len()
+    var inside = newWordTable()
+    var size u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            if next != head || id == before || latch == id continue
+            if block.loop != loop || block.cold || latch != unit.blocks.len() return .None
+            latch = id
+        }
+        if block.loop != loop continue
+        size += block.end - block.start
+        if size > irMostCarried() return .None
+        var at = block.start
+        while at < block.end {
+            if !irRepeats(irReadInstruction(&unit, at)) return .None
+            at += 1
+        }
+        if id != latch { discard inside.add(id) }
+    }
+    if latch == unit.blocks.len() return .None
+    discard inside.add(latch)
+    .Some(inside)
+}
+
+/// Whether an instruction reads or writes one whole number by an address in registers.
+fn irTouchesNumber(&unit irUnit, item irInstruction) bool {
+    const register = match item.operation {
+        Load: item.target
+        Store: item.right
+        _: 0
+    }
+    register != 0 && !item.frame && item.left != 0 && item.condition == 0 && item.trap == 0 &&
+        (item.width == 8 || item.width == 4 && unit.isReal(register)) &&
+        !unit.isPack(register) && !unit.isVector(register)
+}
+
+/// Where the last block of a loop moves a register along, and how far: with a sum of its own, or with
+/// a copy of the only one that adds to it. The place is the end of the block if it does neither.
+struct irAdvance {
+    place u64
+    literal u64 = 0
+}
+
+fn irAdvanceOf(
+    &unit irUnit,
+    loop u64,
+    &written wordTable,
+    latch irBlock,
+    register u64
+) irAdvance {
+    const none = irAdvance { place = latch.end }
+    if written.at(register) != 1 || unit.isReal(register) return none
+    var at = latch.start
+    while at < latch.end && unit.instructions.target(at) != register { at += 1 }
+    if at == latch.end return none
+    const last = irReadInstruction(&unit, at)
+    if match last.operation { Add: true _: false } {
+        const place = irFindStep(&unit, loop, &written, register, true) else { return none }
+        return irAdvance { place = place literal = last.literal }
+    }
+    const copies = match last.operation { Copy: last.wide && !last.real _: false }
+    if !copies || last.left == 0 || written.at(last.left) != 1 return none
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop != loop continue
+        var place = block.start
+        while place < block.end {
+            if unit.instructions.target(place) == last.left {
+                const item = irReadInstruction(&unit, place)
+                const adds = match item.operation { Add: true _: false } &&
+                    item.left == register && item.right == 0 && item.wide && !item.memory &&
+                    !item.real
+                return if adds { irAdvance { place = at literal = item.literal } } else { none }
+            }
+            place += 1
+        }
+    }
+    none
+}
+
+/// The distance between the places of an instruction in one round and in the next one, or zero if it
+/// is not known. The step has to come behind the instruction.
+fn irRoundDistance(
+    &unit irUnit,
+    loop u64,
+    &written wordTable,
+    latch irBlock,
+    place u64,
+    item irInstruction
+) u64 {
+    const counts = item.index != 0 && written.at(item.index) != 0
+    const register = if counts { item.index } else { item.left }
+    if counts && written.at(item.left) != 0 return 0
+    const step = irAdvanceOf(&unit, loop, &written, latch, register)
+    const literal = step.literal
+    if literal == 0 || literal > 4096 || place >= step.place && place < latch.end return 0
+    literal * (if counts { item.scale } else { 1 })
+}
+
+fn irSamePlace(first irInstruction, second irInstruction) bool {
+    first.left == second.left && first.index == second.index &&
+        (first.index == 0 || first.scale == second.scale)
+}
+
+/// Whether two numbers behind the same registers share no byte.
+fn irLiesApart(first irInstruction, second irInstruction) bool {
+    const ahead = irDisplace(second.displacement, irOpposite(first.displacement))
+    ahead >= first.width && irOpposite(ahead) >= second.width
+}
+
+/// Whether nothing else in a loop writes the place of an instruction, in its own round or, a
+/// distance further down, in the next one.
+fn irOnlyWriter(&unit irUnit, &inside wordTable, place u64, item irInstruction, back u64) bool {
+    var earlier = item
+    earlier.displacement = irDisplace(item.displacement, irOpposite(back))
+    const class = irClassTouched(item)
+    var i u64 = 0
+    while i < inside.len() {
+        const block = irReadBlock(&unit, inside.at(i))
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const classes = irClassesWritten(&unit, at)
+            at += 1
+            if classes == 0 || at - 1 == place || class != 0 && (classes & class) == 0 continue
+            const other = irReadInstruction(&unit, at - 1)
+            const known = match other.operation { Store: !other.frame _: false }
+            if !known || !irSamePlace(other, item) || !irLiesApart(other, item) ||
+                !irLiesApart(other, earlier) return false
+        }
+    }
+    true
+}
+
+/// Whether every way to the second place runs through the first one.
+fn irComesFirst(&tree irPrecedence, first u64, at u64, second u64, later u64) bool {
+    if first == second return at < later
+    tree.leads(tree.numbers.at(first), tree.numbers.at(second))
+}
+
+/// Find what a loop can bring to its next round. There has to be a value among it that a round
+/// writes: a processor takes long to read what it has just written.
+fn irFindCarry(&unit irUnit, loop u64, &tree irPrecedence, room u64) Option<irCarry> {
+    const found = irShortRound(&unit, loop) else { return .None }
+    var inside = found
+    const last = inside.at(inside.len() - 1)
+    const latch = irReadBlock(&unit, last)
+    var use = irMeasureLoop(&unit, loop)
+    var pairs = newWordTable()
+    var writes = false
+    var i u64 = 0
+    while i < inside.len() {
+        const id = inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold || !irComesFirst(&tree, id, 0, last, 1) continue
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            const place = at
+            at += 1
+            if !irTouchesNumber(&unit, item) continue
+            const back = irRoundDistance(&unit, loop, &use.written, latch, place, item)
+            if back == 0 || !irOnlyWriter(&unit, &inside, place, item, back) continue
+            const stores = match item.operation { Store: true _: false }
+            const wanted = irWantedLater(&unit, &inside, &tree, id, place, item, back) else {
+                continue
+            }
+            if use.count >= room return .None
+            use.count += 1
+            if stores { writes = true }
+            discard pairs.add(place)
+            discard pairs.add(wanted)
+        }
+    }
+    if !writes return .None
+    .Some(irCarry { loop = loop inside = inside pairs = pairs })
+}
+
+/// The load that reads in the next round what an instruction has, if it comes first in a round.
+fn irWantedLater(
+    &unit irUnit,
+    &inside wordTable,
+    &tree irPrecedence,
+    from u64,
+    place u64,
+    item irInstruction,
+    back u64
+) Option<u64> {
+    const wanted = irDisplace(item.displacement, irOpposite(back))
+    const real = unit.isReal(if match item.operation { Store: true _: false } { item.right } else {
+        item.target
+    })
+    var i u64 = 0
+    while i < inside.len() {
+        const id = inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const load = irReadInstruction(&unit, at)
+            at += 1
+            const reads = match load.operation { Load: true _: false }
+            if reads && irTouchesNumber(&unit, load) && irSamePlace(load, item) &&
+                load.displacement == wanted && load.width == item.width &&
+                unit.isReal(load.target) == real &&
+                irComesFirst(&tree, id, at - 1, from, place) return .Some(at - 1)
+        }
+    }
+    .None
+}
+
+/// Run the first round on its own, as it was, and let the others take from registers what the one
+/// before them had.
+fn irCarryRound(&unit irUnit, &carry irCarry) void {
+    const loop = carry.loop
+    const edges = irLoopAt(&unit, loop)
+    const head = unit.heads.at(loop - 1)
+    const model = irReadBlock(&unit, edges.before)
+    var round = irOpenRound(&unit, loop, &carry.inside, false)
+    var registers = newWordTable()
+    var i u64 = 0
+    while i < carry.pairs.len() {
+        const register = irNewRegister(&unit)
+        if unit.isReal(unit.instructions.target(carry.pairs.at(i + 1))) {
+            unit.markReal(register)
+        }
+        discard registers.add(register)
+        i += 2
+    }
+    // A value that only one block knows gets a register of its own in the first round.
+    var homes = irFindShort(&unit)
+    var named = irFindNamed(&unit)
+    var renamed = newWordTable()
+    const entry = irAddEntry(&unit, model, head)
+    var added = newWordTable()
+    const last = carry.inside.at(carry.inside.len() - 1)
+    var pass u64 = 0
+    while pass < 2 {
+        i = 0
+        while i < carry.inside.len() {
+            const id = carry.inside.at(i)
+            const block = irReadBlock(&unit, id)
+            i += 1
+            const start = unit.instructions.len()
+            var at = block.start
+            renamed = zeroWords(homes.len())
+            while at < block.end {
+                const item = irRoundItem(&unit, &carry, &registers, at, pass)
+                var copy = item
+                if pass == 0 {
+                    copy = irRenameShort(&unit, &homes, &named, &renamed, id, copy)
+                    copy.spot = irSpotInRound(&unit, &round, copy.spot)
+                    copy = irLeadCopied(&round.blocks, copy)
+                    const again = irRenewed(&round.blocks, head)
+                    if id == last && at + 1 == block.end { copy = irLeadInstead(copy, again, entry) }
+                }
+                discard unit.instructions.add(copy)
+                irKeepCarried(&unit, &carry, &registers, at, copy)
+                at += 1
+            }
+            const place = if pass == 0 { irRenewed(&round.blocks, id) } else { id }
+            var renewed = irReadBlock(&unit, place)
+            if pass == 0 {
+                renewed.loop = irRenewed(&round.loops, block.loop)
+                discard added.add(place)
+            }
+            renewed.start = start
+            renewed.end = unit.instructions.len()
+            unit.blocks.set(place, renewed)
+        }
+        pass += 1
+    }
+    discard added.add(entry)
+    var first = irReadInstruction(&unit, model.end - 1)
+    first.taken = irRenewed(&round.blocks, head)
+    unit.instructions.set(model.end - 1, first)
+    irSetEntry(&unit, loop, entry)
+    irInsertBlocks(&unit, edges.before, &added)
+}
+
+/// Give an instruction of a copied block registers of its own for what only this block knows.
+fn irRenameShort(
+    &unit irUnit,
+    &homes wordTable,
+    &named wordTable,
+    &registers wordTable,
+    id u64,
+    item irInstruction
+) irInstruction {
+    var turned = item
+    turned.left = irRenewed(&registers, item.left)
+    turned.right = irRenewed(&registers, item.right)
+    turned.index = irRenewed(&registers, item.index)
+    if item.target == 0 || item.target >= homes.len() || homes.at(item.target) != id + 1 {
+        return turned
+    }
+    if registers.at(item.target) == 0 {
+        const register = irCloneRegister(&unit, item.target, &named)
+        registers.set(item.target, register + 1)
+    }
+    turned.target = irRenewed(&registers, item.target)
+    turned
+}
+
+fn irLeadInstead(item irInstruction, from u64, to u64) irInstruction {
+    var turned = item
+    if turned.taken == from { turned.taken = to }
+    if match turned.operation { Branch: turned.other == from _: false } { turned.other = to }
+    turned
+}
+
+/// An instruction of the loop as the first round runs it, or as the others do.
+fn irRoundItem(
+    &unit irUnit,
+    &carry irCarry,
+    &registers wordTable,
+    at u64,
+    pass u64
+) irInstruction {
+    const item = irReadInstruction(&unit, at)
+    if pass == 0 return item
+    var i u64 = 0
+    while i < carry.pairs.len() {
+        if carry.pairs.at(i + 1) == at {
+            return irInstruction {
+                operation = .Copy
+                target = item.target
+                left = registers.at(i / 2)
+                spot = item.spot
+            }
+        }
+        i += 2
+    }
+    item
+}
+
+/// Put aside what the next round wants behind the instruction that has it.
+fn irKeepCarried(
+    &unit irUnit,
+    &carry irCarry,
+    &registers wordTable,
+    at u64,
+    item irInstruction
+) void {
+    var i u64 = 0
+    while i < carry.pairs.len() {
+        if carry.pairs.at(i) == at {
+            const stores = match item.operation { Store: true _: false }
+            discard unit.instructions.add(irInstruction {
+                operation = .Copy
+                target = registers.at(i / 2)
+                left = if stores { item.right } else { item.target }
+                spot = item.spot
+            })
+        }
+        i += 2
+    }
+}
+
+/// Do so for all loops. Return whether there was one.
+fn irCarryRounds(&unit irUnit) bool {
+    // The parts of a task continue in the middle of a loop.
+    if unit.loops.len() == 0 || unit.resident || unit.resumes.len() != 0 ||
+        unit.registers > 20000 return false
+    var tree = irPrecede(&unit)
+    const room = irCandidates(unit.arm)
+    var changed = false
+    const count = unit.loops.len()
+    var loop u64 = 1
+    while loop <= count {
+        const id = loop
+        loop += 1
+        const found = irFindCarry(&unit, id, &tree, room) else { continue }
+        var carry = found
+        irCarryRound(&unit, &carry)
+        tree = irPrecede(&unit)
+        changed = true
+    }
+    changed
+}

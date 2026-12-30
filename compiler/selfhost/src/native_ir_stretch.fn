@@ -137,16 +137,7 @@ fn irStretchRound(
         while at < block.end {
             var item = irReadInstruction(&unit, at)
             at += 1
-            item.left = irRenewed(&registers, item.left)
-            item.right = irRenewed(&registers, item.right)
-            item.index = irRenewed(&registers, item.index)
-            if item.target != 0 && homes.at(item.target) == id + 1 {
-                if registers.at(item.target) == 0 {
-                    const register = irCloneRegister(&unit, item.target, &named)
-                    registers.set(item.target, register + 1)
-                }
-                item.target = irRenewed(&registers, item.target)
-            }
+            item = irRenameShort(&unit, &homes, &named, &registers, id, item)
             const latch = id == stretch.latch && at == block.end
             item = if latch { end } else { irLeadCopied(&blocks, item) }
             discard unit.instructions.add(item)
