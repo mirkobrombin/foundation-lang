@@ -17,6 +17,8 @@ struct bitcodePattern {
     ends bool = false
     // The module asks for it in every call.
     always bool = false
+    // It can stand in place of its calls, and is not only kept for the function itself.
+    fits bool = false
 
     fn blocks(self) u64 { self.starts.length - 1 }
 
@@ -86,15 +88,41 @@ fn bitcodePatternOf(&module bitcodeModule, function u64) u64 {
     const good = readBitcodeBody(&module, &body, function) && bitcodeGrow(&module, &body, true)
     var found u64 = 0
     if good && module.circles == circles { found = bitcodeKeepPattern(&module, &body, traits.always) }
+    module.grown.set(function, found)
+    if found != 0 {
+        const kept = module.patterns.take(found - 1) else { panic("missing body") }
+        var pattern = kept
+        if !pattern.fits { found = 0 }
+        module.patterns.restore(module.grown.at(function) - 1, $pattern)
+    }
     module.values.truncate(base)
     if count != 0 { module.values.rows.append(&waiting, 0, count * 4) }
     module.judged.set(function, found + 2)
     found
 }
 
-/// Keep a body that was read, unless it needs a frame of its own.
+/// Give a function the body that was kept while others looked at it. Return false if there is none.
+fn bitcodeTakeGrown(&module bitcodeModule, &body bitcodeBody, function u64) bool {
+    const id = module.grown.at(function)
+    if id == 0 return false
+    bitcodeOpenBody(&module, &body, function)
+    const taken = module.patterns.take(id - 1) else { panic("missing body") }
+    var pattern = taken
+    const count = pattern.values.len()
+    if count != 0 { module.values.rows.append(&pattern.values, 0, count) }
+    body.steps = pattern.steps.copy()
+    body.starts = pattern.starts.copy()
+    body.lists = pattern.lists.copy()
+    module.patterns.restore(id - 1, $pattern)
+    module.kept = true
+    bitcodeCountUses(&module, &body)
+}
+
+/// Keep a body that was read. One that needs a frame of its own or is long only serves the function
+/// itself.
 fn bitcodeKeepPattern(&module bitcodeModule, &body bitcodeBody, always bool) u64 {
     if body.twice || body.fixed return 0
+    var fits = true
     var size u64 = 0
     var returns u64 = 0
     var i u64 = 0
@@ -103,16 +131,16 @@ fn bitcodeKeepPattern(&module bitcodeModule, &body bitcodeBody, always bool) u64
         i += 1
         match body.work(at) {
             Storage: {}
-            Room: { return 0 }
+            Room: { fits = false }
             Return: { returns += 1 }
             Call: {
-                if bitcodeNeedsFrame(&module, body.source(at)) return 0
+                if bitcodeNeedsFrame(&module, body.source(at)) { fits = false }
                 size += 1
             }
             _: { size += 1 }
         }
     }
-    if !always && size > irLongestBody() return 0
+    fits = fits && (always || size <= irLongestBody())
     // Constants that are computed become what they stand for, so that no number of a value stays
     // inside of them.
     i = body.base + body.parameters
@@ -143,6 +171,7 @@ fn bitcodeKeepPattern(&module bitcodeModule, &body bitcodeBody, always bool) u64
         size = size
         ends = ends
         always = always
+        fits = fits
     }
     const first = (body.base + body.parameters) * 4
     const count = module.values.rows.length - first
@@ -335,6 +364,7 @@ fn bitcodeSplice(&module bitcodeModule, &body bitcodeBody, &plan wordTable) void
     body.steps = replace into.steps with newWordTable()
     body.starts = replace into.starts with newWordTable()
     body.lists = replace into.lists with newWordTable()
+    body.counted = false
 }
 
 /// The value of the caller for one of a body.

@@ -119,6 +119,8 @@ struct bitcodeBody {
     fixed bool = false
     // Reads a value that it does not have.
     broken bool = false
+    // Its facts are those of its steps as they are now.
+    counted bool = false
 
     fn clear(&self) void {
         self.steps.clear()
@@ -126,6 +128,7 @@ struct bitcodeBody {
         self.lists.clear()
         self.facts.clear()
         self.broken = false
+        self.counted = false
         self.fixed = false
         self.twice = false
     }
@@ -288,7 +291,7 @@ struct bitcodeOperands {
 }
 
 /// Read the body of a function that starts here.
-fn readBitcodeBody(&module bitcodeModule, &body bitcodeBody, function u64) bool {
+fn bitcodeOpenBody(&module bitcodeModule, &body bitcodeBody, function u64) void {
     body.clear()
     body.function = function
     body.base = module.values.len()
@@ -300,6 +303,10 @@ fn readBitcodeBody(&module bitcodeModule, &body bitcodeBody, function u64) bool 
         discard module.values.add(bitcodeValue { form = .Local type = type })
         i += 1
     }
+}
+
+fn readBitcodeBody(&module bitcodeModule, &body bitcodeBody, function u64) bool {
+    bitcodeOpenBody(&module, &body, function)
     var blocks u64 = 0
     var block u64 = 0
     discard body.starts.add(0)

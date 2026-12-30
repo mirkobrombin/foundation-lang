@@ -164,6 +164,7 @@ fn bitcodeListBodies(&module bitcodeModule) bool {
             const count = module.globals.len()
             module.places = zeroWords(count * 3)
             module.judged = zeroWords(count)
+            module.grown = zeroWords(count)
         }
         if next == module.bodies.len() {
             module.refuse("a function has no name")
@@ -275,7 +276,8 @@ fn bitcodeWriteFunction(
     const chars = module.chars.length
     module.kept = false
     module.seek(id)
-    if !readBitcodeBody(&module, &c.body, id) || !bitcodeGrow(&module, &c.body, false) {
+    const known = bitcodeTakeGrown(&module, &c.body, id)
+    if !known && (!readBitcodeBody(&module, &c.body, id) || !bitcodeGrow(&module, &c.body, false)) {
         module.refuse("the function " + module.name(id) + " is damaged")
         return false
     }
