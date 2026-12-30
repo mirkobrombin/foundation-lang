@@ -270,11 +270,21 @@ fn firShortDivision(proof firArithmeticProof) bool {
     proof.natural != 0 && proof.natural <= 33
 }
 
+/// The proof of the operation that an expression is, or that an assignment does on this target.
 fn firProofOf(&function firFunction, id u64) firArithmeticProof {
+    // The proof of an index is about its limit and says nothing about a sum in that place.
+    if monomorphU64Present(firIndexedBy(&function, id)) return firArithmeticProof {}
     firArithmeticProof {
         fits = firExpressionProved(&function, id)
         natural = if id >= function.naturalBits.len() { 0 } else { function.naturalBits.at(id) }
     }
+}
+
+fn firIndexedBy(&function firFunction, id u64) Option<u64> {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard type
+    discard span
+    match value { Index(item): .Some(item.index) _: .None }
 }
 
 fn setFirExpressionProved(

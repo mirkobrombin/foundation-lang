@@ -9,6 +9,18 @@ fn shrI64(a i64, b i64) i64 { a >> b }
 fn negI8(a i8) i8 { -a }
 fn pick(values [i32], index usize) i32 { values[index] }
 
+fn addEach(&values [i32], more i32) void {
+    for i in 0..len(values) { values[i] += more }
+}
+
+fn subtractEach(&values [u8], less u8) void {
+    for i in 0..len(values) { values[i] -= less }
+}
+
+fn multiplyEach(&values [i64], by i64) void {
+    for i in 0..len(values) { values[i] *= by }
+}
+
 fn run(name String) i32 {
     if name == "add" return addI32(2147483647, 1)
     if name == "subtract" return i32.From(subU8(0, 1))
@@ -31,6 +43,21 @@ fn run(name String) i32 {
     }
     if name == "negate" return i32.From(negI8(-127 - 1))
     if name == "index" return pick([1, 2, 3], 3)
+    if name == "element-add" {
+        var values = [1, 2147483647, 3]
+        addEach(&values, 1)
+        return values[1]
+    }
+    if name == "element-subtract" {
+        var values [3]u8 = [5, 0, 5]
+        subtractEach(&values, 1)
+        return i32.From(values[1])
+    }
+    if name == "element-multiply" {
+        var values [2]i64 = [3, 4611686018427387904]
+        multiplyEach(&values, 2)
+        return 0
+    }
     0
 }
 

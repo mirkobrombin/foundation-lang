@@ -49,6 +49,9 @@ set(cases
     "shift-right-range|arithmetic error: shift count out of range"
     "negate|arithmetic error: i8 overflow"
     "index|index out of bounds"
+    "element-add|arithmetic error: i32 overflow"
+    "element-subtract|arithmetic error: u8 overflow"
+    "element-multiply|arithmetic error: i64 overflow"
 )
 foreach(case IN LISTS cases)
     string(REPLACE "|" ";" fields "${case}")
