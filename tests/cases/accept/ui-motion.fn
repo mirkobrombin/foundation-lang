@@ -61,6 +61,66 @@ fn boxAt(session ui.Session<App>, at usize) ui.Box {
     boxes[at]
 }
 
+// Names that slide to their places, and a number that a spring changes meanwhile.
+struct List {
+    names array.Array<String>
+    share i32
+}
+
+fn drawList(&list List, &screen ui.Screen) void {
+    if screen.Button("Turn") {
+        const first = list.names.Remove(0)
+        list.names.Push($first)
+    }
+    screen.Progress("Share", screen.SpringCount("share", list.share))
+    screen.Glide()
+    screen.Card("Names")
+    for name in list.names {
+        screen.Key(name)
+        discard screen.Item(name, "")
+    }
+    screen.End()
+}
+
+fn newList() ui.Session<List> {
+    var names = array.New<String>()
+    for name in ["Ada", "Grace", "Katherine"] { names.Push("" + name) }
+    const list = List { names = names share = 10 }
+    ui.NewSession<List>($list, false, drawList)
+}
+
+// What a window does for each picture. Returns how high the last name is.
+fn picture(&session ui.Session<List>, &frame ui.Frame, milliseconds i32) f32 {
+    discard session.Advance(milliseconds)
+    var fresh = session.Arrange(300.0, 400.0, measure)
+    if session.Glide(frame, fresh) { fresh = session.Arrange(300.0, 400.0, measure) }
+    frame = fresh
+    frame.Places[len(frame.Places) - 1].Y
+}
+
+fn slides() void {
+    var alone = newList()
+    var both = newList()
+    var one = alone.Arrange(300.0, 400.0, measure)
+    var two = both.Arrange(300.0, 400.0, measure)
+    const before = picture(&alone, &one, 0)
+    discard picture(&both, &two, 0)
+    discard alone.Press("Turn")
+    both.State.share = 90
+    discard both.Press("Turn")
+    // The other drawings of a program do not stop what slides.
+    var same = true
+    for time in [0, 40, 40, 40, 40, 40] {
+        const at = picture(&alone, &one, time)
+        print("slides " + number(at - before))
+        if picture(&both, &two, time) != at { same = false }
+    }
+    print(format.Bool(same))
+    // It comes to its place with few pictures too.
+    for _ in 0..8 { discard picture(&alone, &one, 1000) }
+    print("there " + number(picture(&alone, &one, 0) - before) + " " + format.I32(alone.Pause()))
+}
+
 fn main() i32 {
     const app = App { gift = false paid = false saved = "" deleted = 0 dark = false }
     var session = ui.NewSession<App>($app, false, draw)
@@ -142,5 +202,6 @@ fn main() i32 {
     session.SetMotion(false)
     discard session.Press("Gift")
     print("knob " + number(boxAt(session, 5).X) + " " + format.I32(session.Pause()))
+    slides()
     0
 }

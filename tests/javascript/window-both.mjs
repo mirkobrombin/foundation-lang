@@ -28,10 +28,11 @@ export async function pagesOf(project, folder, compiler, { width, height, mount 
     };
 }
 
-// Reads until the value is the wanted one: the canvas of a program can change with the next picture.
+// Reads until the value is the wanted one: the canvas of a program can change with the next picture,
+// and a computer without a graphics card can need half a second for each of them.
 export async function until(what, read, wanted) {
     let found;
-    for (let turn = 0; turn < 200; turn++) {
+    for (let turn = 0; turn < 800; turn++) {
         found = await read();
         if (found === wanted) return;
         await new Promise((done) => setTimeout(done, 25));

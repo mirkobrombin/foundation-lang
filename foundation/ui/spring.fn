@@ -125,6 +125,13 @@ struct slide {
     share motion
 }
 
+methods slide {
+    // A component that comes in also comes up a little.
+    fn awayY(self) f32 {
+        self.y.at + (1.0 - self.share.value()) * comesBy()
+    }
+}
+
 // How long a new component takes to be all there.
 fn comesFor() i32 {
     220
@@ -189,8 +196,9 @@ methods Session<S> {
             return found
         }
         const wasAround = before.placeOf(holder) else { return found }
-        const dx = was.X - wasAround.X - (place.X - around.X)
-        const dy = was.Y - wasAround.Y - (place.Y - around.Y)
+        // What counts is where it goes and not where it is, or each drawing would begin its way again.
+        const dx = was.X - was.awayX - wasAround.X - (place.X - place.awayX - around.X)
+        const dy = was.Y - was.awayY - wasAround.Y - (place.Y - place.awayY - around.Y)
         if apart(dx, 0.0) > 0.5 { found.x = pulledHome(found.x, dx) }
         if apart(dy, 0.0) > 0.5 { found.y = pulledHome(found.y, dy) }
         found
@@ -226,8 +234,21 @@ methods Session<S> {
         for item in self.hand.slides {
             const node = self.nodeOf(item.element) else { missing() }
             if node != missing() {
-                const left f32 = 1.0 - item.share.value()
-                move(self.screen.shown, &areas, node, item.x.at, item.y.at + left * comesBy())
+                move(self.screen.shown, &areas, node, item.x.at, item.awayY())
+            }
+        }
+    }
+
+    // Says at the places of a frame how far each component still is from where it goes.
+    fn markSlides(self, &places array.Array<Place>) void {
+        for item in self.hand.slides {
+            var at usize = 0
+            while at < len(places) {
+                if places[at].Element == item.element {
+                    places[at].awayX = item.x.at
+                    places[at].awayY = item.awayY()
+                }
+                at += 1
             }
         }
     }

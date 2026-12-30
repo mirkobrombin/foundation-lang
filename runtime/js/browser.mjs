@@ -578,16 +578,24 @@ export function PageGlide(number, begins) {
             const was = places.get(child);
             if (!was) { moves.push([child]); continue; }
             view.slides ??= new WeakMap();
-            // An element that is still on its way is measured where it is going.
-            view.slides.get(child)?.cancel();
+            // An element that is still on its way is measured where it is going. When that is the same
+            // place, it goes on from where it was.
+            const slide = view.slides.get(child), passed = slide?.way.currentTime;
+            slide?.way.cancel();
             const box = child.getBoundingClientRect();
-            const x = was[0] - box.left + around.left, y = was[1] - box.top + around.top;
-            if (Math.abs(x) > .5 || Math.abs(y) > .5) moves.push([child, x, y]);
+            const home = [box.left - around.left, box.top - around.top];
+            const x = was[0] - home[0], y = was[1] - home[1];
+            if (passed < 480 && Math.hypot(slide.home[0] - home[0], slide.home[1] - home[1]) <= .5) moves.push([child, ...slide.from, home, passed]);
+            else if (Math.abs(x) > .5 || Math.abs(y) > .5) moves.push([child, x, y, home, 0]);
         }
     }
-    for (const [child, x, y] of moves) {
+    for (const [child, x, y, home, passed] of moves) {
         if (x === undefined) child.animate([{ opacity: 0, translate: '0 10px' }, { opacity: 1, translate: '0 0' }], { duration: 220, easing: 'ease' });
-        else view.slides.set(child, child.animate([{ translate: `${x}px ${y}px` }, { translate: '0 0' }], { duration: 480, easing: springs }));
+        else {
+            const way = child.animate([{ translate: `${x}px ${y}px` }, { translate: '0 0' }], { duration: 480, easing: springs });
+            way.currentTime = passed;
+            view.slides.set(child, { way, home, from: [x, y] });
+        }
     }
 }
 

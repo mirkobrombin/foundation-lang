@@ -44,13 +44,19 @@ for (const [kind, read] of Object.entries(pages)) {
             await click('Count 1');
             await until(`${what}: the button counts`, async () => Boolean(await place('Count 2')), true);
             await click('Turn');
-            await rest(1600);
-            const two = await evaluate('askedFor()');
+            await until(`${what}: the first name goes to the end`, async () => {
+                const [ada, grace] = [await place('Ada'), await place('Grace')];
+                return Boolean(ada && grace) && ada[1] > grace[1];
+            }, true);
+            // A slow computer needs longer for the pictures of a movement, but they have to end.
+            let two = await evaluate('askedFor()'), more = 1;
+            for (let turn = 0; turn < 20 && more > 0; turn++) {
+                await rest(1000);
+                const now = await evaluate('askedFor()');
+                [more, two] = [now - two, now];
+            }
+            assert.equal(more, 0, `${what}: a page that is still asks for nothing`);
             if (!still) assert(two - one > 5, `${what}: it moved with ${two - one} pictures`);
-            const [, ada] = await place('Ada'), [, grace] = await place('Grace');
-            assert(ada > grace, `${what}: the first name goes to the end`);
-            await rest(1000);
-            assert.equal(await evaluate('askedFor()') - two, 0, `${what}: a page that is still asks for nothing`);
             assert.equal(await evaluate(`document.querySelectorAll('.ui-wave, .ui-was, body > i').length`), 0, `${what}: nothing is left`);
             assert.deepEqual(errors, []);
         } catch (error) {
