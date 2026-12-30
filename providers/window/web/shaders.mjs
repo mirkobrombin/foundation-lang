@@ -149,7 +149,7 @@ highp float side(highp vec2 from, highp vec2 to)
     return ((along.y * (at.x - from.x)) - (along.x * (at.y - from.y))) / max(length(along), 9.9999997473787516355514526367188e-05);
 }
 
-highp vec4 quad()
+highp vec4 fourSides()
 {
     highp vec2 p1 = a.xy;
     highp vec2 p2 = a.zw;
@@ -268,7 +268,7 @@ void main()
         highp vec4 _589;
         if (c.x > 0.5)
         {
-            _589 = quad();
+            _589 = fourSides();
         }
         else
         {

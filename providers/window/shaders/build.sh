@@ -1,6 +1,7 @@
 #!/bin/sh
 # Writes native/shaders.inc and web/shaders.mjs from the shaders of this directory.
-# Needs glslangValidator and spirv-cross.
+# Needs glslangValidator and spirv-cross. A function keeps its name in the text for Metal, so it cannot have
+# the name of a type of metal_stdlib, such as quad.
 set -eu
 cd "$(dirname "$0")"
 work=$(mktemp -d)

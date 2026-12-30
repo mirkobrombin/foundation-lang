@@ -16,7 +16,7 @@ float side(vec2 from, vec2 to) {
     return (along.y * (at.x - from.x) - along.x * (at.y - from.y)) / max(length(along), 0.0001);
 }
 
-vec4 quad() {
+vec4 fourSides() {
     vec2 p1 = a.xy;
     vec2 p2 = a.zw;
     vec2 p3 = b.xy;
@@ -86,6 +86,6 @@ void main() {
         result = picture();
         return;
     }
-    vec4 shown = c.x > 1.5 ? glyph() : c.x > 0.5 ? quad() : box();
+    vec4 shown = c.x > 1.5 ? glyph() : c.x > 0.5 ? fourSides() : box();
     result = vec4(shown.rgb * shown.a, shown.a);
 }
