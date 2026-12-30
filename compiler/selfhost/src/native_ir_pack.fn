@@ -520,6 +520,7 @@ fn irPackStep(&unit irUnit, &packing irPacking, item irInstruction) bool {
         _: {}
     }
     if item.target == 0 return false
+    if irCopiesLiteral(item) return irPackLiteral(&unit, &packing, item)
     if item.real return irPackReal(&unit, &packing, item)
     if unit.isReal(item.target) {
         if !match item.operation { Copy: true _: false } || !packing.varies(item.left) return false
@@ -715,6 +716,30 @@ fn irPackOf(&packing irPacking, register u64, literal u64) u64 {
     irSpreadAt(&packing, register, literal)
 }
 
+/// So many words for the values that a loop reads from outside, four for each. The ones that find
+/// no register stay in the frame.
+fn irMostSpread() u64 { 48 }
+
+fn irCopiesLiteral(item irInstruction) bool {
+    item.left == 0 && !item.memory && !item.frame && match item.operation { Copy: true _: false }
+}
+
+/// Study a register that a round gives a literal. The copies of it that every group reads stand
+/// for the register.
+fn irPackLiteral(&unit irUnit, &packing irPacking, item irInstruction) bool {
+    if packing.width == 0 || item.target == packing.index || irIsTotal(&packing, item.target) return false
+    if unit.isReal(item.target) {
+        irSpreadFloat(&unit, &packing, 0, item.literal)
+        packing.hold(item.target, 3, 0, 0)
+        return true
+    }
+    const form = irPackOperand(&unit, &packing, 0, item.literal)
+    const bits = irOperandBits(&packing, 0, item.literal)
+    const most = packing.width * 8
+    packing.hold(item.target, 4, form, if bits < most { bits } else { most })
+    true
+}
+
 /// Write one group of rounds. Checks and the words of addresses are gone.
 fn irWriteGroup(&unit irUnit, &packing irPacking, block irBlock, group u64) void {
     var access u64 = 0
@@ -755,6 +780,13 @@ fn irWriteGroup(&unit irUnit, &packing irPacking, block irBlock, group u64) void
             const tests = match item.operation { Check: irCountsRound(&packing, item) _: false }
             if tests { irWriteLeave(&unit, &packing, item) }
             if item.target == 0 || !packing.varies(item.target) continue
+            if irCopiesLiteral(item) {
+                const short = if item.real || unit.isReal(item.target) { item.literal } else {
+                    irLaneLiteral(&packing, item.literal)
+                }
+                packing.packs.set(item.target, irSpreadAt(&packing, 0, short))
+                continue
+            }
             if match packing.kind(item.target) { Number: true _: false } {
                 item = irWriteNumber(&unit, &packing, item)
                 packing.packs.set(irReadInstruction(&unit, at - 1).target, item.target)
@@ -1038,7 +1070,7 @@ fn irPackLoop(&unit irUnit, &ways wordTable, &reach irReach, loop u64) bool {
         if !irPackStep(&unit, &packing, item) return false
     }
     if !packing.stepped || packing.width == 0 || packing.streams.len() == 0 ||
-        packing.spread.len() > 24 return false
+        packing.spread.len() > irMostSpread() return false
     if packing.leaves != 0 && !irStoresNothing(&unit, &packing) return false
     if !irPackApart(&unit, &packing, &reach) return false
     irPackSlots(&unit, &packing, &reach)

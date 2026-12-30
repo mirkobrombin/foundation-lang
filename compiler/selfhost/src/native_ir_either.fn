@@ -15,6 +15,7 @@ fn irOnlyChooses(&unit irUnit, block irBlock, loop u64) bool {
     while at + 1 < block.end {
         const item = irReadInstruction(&unit, at)
         at += 1
+        if match item.operation { Empty: true _: false } continue
         if item.real || item.memory || item.frame || item.trap != 0 || item.target == 0 ||
             unit.isReal(item.target) return false
         const fine = match item.operation {
@@ -79,6 +80,7 @@ fn irWriteWay(&unit irUnit, id u64, &names irKnownWords) void {
     while at + 1 < block.end {
         var item = irReadInstruction(&unit, at)
         at += 1
+        if item.target == 0 continue
         item.left = irNameIn(&names, item.left)
         item.right = irNameIn(&names, item.right)
         const fresh = irNewRegister(&unit)
@@ -386,7 +388,8 @@ fn irReadHere(&unit irUnit, &inside wordTable, body irBlock, place u64, register
     true
 }
 
-/// The instructions that stand for a choice, and the place plus one of the sum that they replace.
+/// The instructions that stand for a choice, and the place plus one of the instruction before
+/// it that they replace.
 struct irChosenSum {
     output irInstructions = irInstructions {}
     gone u64 = 0
@@ -434,10 +437,12 @@ fn irOpenChoice(&unit irUnit, &inside wordTable, body irBlock, place u64) irChos
         }
         const both = test.left == total && test.right == other ||
             test.left == other && test.right == total
-        if orders && both && irKeepsWord(&unit, asked - 1, place, total) &&
+        const alone = irReadHere(&unit, &inside, body, place, item.index)
+        if orders && both && alone && irKeepsWord(&unit, asked - 1, place, total) &&
             irKeepsWord(&unit, asked - 1, place, other) {
             const condition = if holds { test.condition } else { test.condition ^ 1 }
             discard opened.output.add(irPickOf(test, condition, total, other))
+            opened.gone = asked
             return opened
         }
     }
