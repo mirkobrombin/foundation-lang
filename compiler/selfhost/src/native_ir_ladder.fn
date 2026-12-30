@@ -11,6 +11,8 @@ struct irLadders {
     targets wordTable = newWordTable()
     // Where the code needs the distance to a table, and its row.
     places wordTable = newWordTable()
+    // One for every block that a table takes the place of.
+    gone wordTable = newWordTable()
 }
 
 /// What is known while a tree is followed.
@@ -89,7 +91,9 @@ fn irClimbOn(
         irRung(&climb, high, first, end)
     }
     if first <= pivot && pivot <= last { irRung(&climb, low, pivot, pivot) }
-    if last > pivot { irRung(&climb, high, if first > pivot { first } else { pivot + 1 }, last) }
+    if last > pivot {
+        irClimbTo(&unit, &entries, &climb, high, if first > pivot { first } else { pivot + 1 }, last)
+    }
 }
 
 fn irClimbTo(
@@ -130,8 +134,8 @@ fn irRung(&climb irClimb, id u64, first u64, last u64) void {
     discard climb.rungs.add(id)
 }
 
-/// Find the trees that are worth a table, and take their inner blocks out of the order.
-fn irFindLadders(&unit irUnit) irLadders {
+/// Find the trees that are worth a table, and the inner blocks that nobody needs then.
+fn irSeekLadders(&unit irUnit) irLadders {
     var ladders = irLadders {}
     var asked = false
     var i u64 = 0
@@ -164,13 +168,13 @@ fn irFindLadders(&unit irUnit) irLadders {
         }
     }
     ladders.blocks = zeroWords(count)
-    var gone = zeroWords(count)
+    ladders.gone = zeroWords(count)
     i = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
-        if gone.at(id) != 0 || block.end == block.start continue
+        if ladders.gone.at(id) != 0 || block.end == block.start continue
         const item = irReadInstruction(&unit, block.end - 1)
         if !irAsksLadder(item) continue
         var climb = irClimb { root = id register = item.left wide = item.wide }
@@ -179,25 +183,47 @@ fn irFindLadders(&unit irUnit) irLadders {
         if climb.failed || !irLayTable(&ladders, &climb, id) continue
         var k u64 = 0
         while k < climb.passed.len() {
-            gone.set(climb.passed.at(k), 1)
+            ladders.gone.set(climb.passed.at(k), 1)
             k += 1
         }
     }
-    if ladders.rows.len() == 0 {
-        ladders.blocks.clear()
-        return ladders
-    }
+    if ladders.rows.len() == 0 { ladders.blocks.clear() }
+    ladders
+}
+
+/// Take the comparisons that a table replaces out of the order.
+fn irFindLadders(&unit irUnit) irLadders {
+    var ladders = irSeekLadders(&unit)
+    if ladders.rows.len() == 0 return ladders
     var kept u64 = 0
-    i = 0
+    var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
         i += 1
-        if gone.at(id) != 0 continue
+        if ladders.gone.at(id) != 0 continue
         unit.order.set(kept, id)
         kept += 1
     }
     unit.order.shrink(kept)
     ladders
+}
+
+/// Let the comparisons of the trees that get no table be like all others.
+fn irLeaveLadders(&unit irUnit) void {
+    var ladders = irSeekLadders(&unit)
+    const none = ladders.rows.len() == 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.end == block.start continue
+        if !none && (ladders.blocks.at(id) != 0 || ladders.gone.at(id) != 0) continue
+        var item = irReadInstruction(&unit, block.end - 1)
+        if !irAsksLadder(item) continue
+        item.signed = false
+        unit.instructions.set(block.end - 1, item)
+    }
 }
 
 /// Write down the table of a tree if it is large enough and has few holes.
@@ -207,11 +233,19 @@ fn irLayTable(&ladders irLadders, &climb irClimb, id u64) bool {
     const other = climb.rungs.at(rungs * 3 - 1)
     var from u64 = 0
     if climb.rungs.at(2) == other { from = 1 }
+    // The way through a table takes as long as finding one of five blocks.
+    var i u64 = 0
+    var ways u64 = 0
+    while i < rungs {
+        if climb.rungs.at(i * 3 + 2) != other { ways += 1 }
+        i += 1
+    }
+    if ways < 5 return false
     const base = climb.rungs.at(from * 3)
     const span = climb.rungs.at(rungs * 3 - 3) - base
     if span > rungs * 8 || base > 0x7fffffff return false
     const start = ladders.targets.len()
-    var i = from
+    i = from
     while i + 1 < rungs {
         const block = climb.rungs.at(i * 3 + 2)
         var number = climb.rungs.at(i * 3)

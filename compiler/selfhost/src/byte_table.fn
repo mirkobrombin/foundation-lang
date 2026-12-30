@@ -87,6 +87,21 @@ struct byteTable {
         self.length += other.length
     }
 
+    /// Add bytes of another table as they are.
+    fn appendRange(&self, &other byteTable, from u64, count u64) void {
+        if count == 0 return
+        if count > other.length || from > other.length - count {
+            panic("byte table index out of bounds")
+        }
+        self.reserve(count)
+        // SAFETY: Both blocks hold the bytes, and the tables are different ones.
+        unsafe {
+            copyMemory(self.data + usize.From(self.length), other.data + usize.From(from),
+                usize.From(count))
+        }
+        self.length += count
+    }
+
     fn grow(&self, capacity u64) void {
         // SAFETY: The block was last given the previous size.
         unsafe {

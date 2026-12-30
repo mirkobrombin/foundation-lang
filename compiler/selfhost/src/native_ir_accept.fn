@@ -388,8 +388,20 @@ fn irUnfolds(
     calls != 0 && calls * function.expressions.len() <= 128
 }
 
+/// How many expressions or instructions a body has at most that goes into several callers.
+fn irLongestBody() u64 { 160 }
+
+/// A short body takes hardly more room than its call, and the shortest ones take less. A longer
+/// one must not grow a path that hardly runs, and grows a long function only where it repeats.
+fn irWorthBody(size u64, length u64, cold bool, repeats bool) bool {
+    if size <= 12 return true
+    if length >= 6000 return false
+    if size <= 24 return true
+    !cold && (length < 1500 || repeats)
+}
+
 fn irTooLong(&function firFunction, times u64) bool {
-    function.expressions.len() > times * 160 || function.statements.len() > times * 40
+    function.expressions.len() > times * irLongestBody() || function.statements.len() > times * 40
 }
 
 /// Whether a function has names for vectors. No vector register lives across a call, and

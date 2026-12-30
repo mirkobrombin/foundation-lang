@@ -95,6 +95,17 @@ struct bitcodeImage {
     marks wordTable = newWordTable()
 }
 
+/// How far behind the start of a function one of its blocks is.
+fn bitcodeBlockPlace(&module bitcodeModule, function u64, number u64) Option<u64> {
+    var i u64 = 0
+    while i < module.leaps.len() {
+        if module.leaps.at(i) == function && number >= module.leaps.at(i + 1) &&
+            number <= module.leaps.at(i + 2) return .Some(module.leaps.at(i + 3))
+        i += 4
+    }
+    .None
+}
+
 /// Whether all bytes of a constant are zero.
 fn bitcodeIsZero(&module bitcodeModule, value u64) bool {
     const found = bitcodeResolve(&module, value)
@@ -130,6 +141,7 @@ fn bitcodePoints(&module bitcodeModule, value u64) bool {
     const found = bitcodeResolve(&module, value)
     match found.form {
         Symbol: true
+        Block: true
         Parts: {
             var points = !module.descend()
             var i u64 = 0
@@ -211,6 +223,19 @@ fn bitcodeWriteConstant(&module bitcodeModule, &image bitcodeImage, value u64) v
     match found.form {
         Empty: {}
         Number: { image.data.word(bitcodeUnsigned(found.first, type.size * 8), type.size) }
+        Block: {
+            match bitcodeBlockPlace(&module, found.first, found.second) {
+                Some(place): {
+                    discard image.marks.add(start)
+                    discard image.marks.add(1)
+                    discard image.marks.add(found.first)
+                    discard image.marks.add(place)
+                    image.data.word(0, 8)
+                }
+                // Nothing jumps there.
+                None: image.data.word(found.second, 8)
+            }
+        }
         Bits: { image.data.word(found.first, type.size) }
         Symbol: {
             discard image.marks.add(start)

@@ -154,57 +154,180 @@ fn bitcodeWriteReals(&machine nativeMachine) void {
     }
 }
 
-/// Compile every function of the module, and give it its place in the code.
-fn bitcodeWriteCode(&module bitcodeModule, &machine nativeMachine) bool {
-    const nowhere = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
-    var c = bitcodeCoder { b = irOpenPart(nowhere) }
-    var function = newFirFunction()
+/// Note where the bodies of all functions are. What the module says about its values stands in
+/// front of them.
+fn bitcodeListBodies(&module bitcodeModule) bool {
     var next u64 = 0
     while nextBitcodeBody(&module) {
+        if next == 0 {
+            module.base = module.values.len()
+            const count = module.globals.len()
+            module.places = zeroWords(count * 3)
+            module.judged = zeroWords(count)
+        }
         if next == module.bodies.len() {
             module.refuse("a function has no name")
             return false
         }
         const id = module.bodies.at(next)
         next += 1
-        const values = module.values.len()
-        const lists = module.lists.len()
-        const chars = module.chars.length
-        if !module.global(id).defined {
-            module.stream.skip()
-            continue
-        }
-        if !readBitcodeBody(&module, &c.body, id) {
-            module.refuse("the function " + module.name(id) + " is damaged")
-            return false
-        }
-        if module.refusal.IsSome() return false
-        if !bitcodeLower(&c, &module) {
-            module.refuse("the function " + module.name(id) + " has no way through it")
-            return false
-        }
-        const turns = c.flow.loops.len() != 0
-        var global = module.global(id)
-        const natural u64 = if turns { 64 } else { 16 }
-        const alignment = if global.alignment > natural { global.alignment } else { natural }
-        while machine.stream.len() % alignment != 0 { x64(&machine, 0xcc, 1) }
-        global.section = bitcodeCodeSection()
-        global.offset = machine.stream.len()
-        var unit = replace c.b.unit with irUnit {}
-        var target = nativeCallTarget {}
-        if !irEmit(&machine, &unit, &function, "", &target) {
-            module.refuse("the function " + module.name(id) + " is too large")
-            return false
-        }
-        global.size = machine.stream.len() - global.offset
-        module.setGlobal(id, global)
-        module.values.truncate(values)
-        module.lists.shrink(lists)
-        module.chars.length = chars
+        module.places.set(id * 3, module.stream.at)
+        module.places.set(id * 3 + 1, module.stream.inner)
+        module.places.set(id * 3 + 2, module.stream.bytesCount)
+        module.stream.skip()
     }
     if module.refusal.IsSome() return false
     if next != module.bodies.len() { module.refuse("the file ends before its functions do") }
     module.refusal.IsNone()
+}
+
+/// Mark the functions that variables name, or that the module gives other names.
+fn bitcodeListNeeded(&module bitcodeModule, &needed wordTable) void {
+    const count = module.globals.len()
+    var i u64 = 0
+    while i < count {
+        const global = module.global(i)
+        if global.kind == 1 && global.defined && !bitcodeStaysHere(global.linkage) { needed.set(i, 1) }
+        if global.kind != 1 && global.defined { bitcodeNeed(&module, &needed, global.initial) }
+        i += 1
+    }
+    while i < module.base {
+        const value = module.values.at(i)
+        i += 1
+        var k u64 = 0
+        match value.form {
+            Cast: bitcodeNeed(&module, &needed, value.first)
+            Parts: {
+                while k < value.second {
+                    const part = module.lists.at(value.first + k)
+                    bitcodeNeed(&module, &needed, part)
+                    k += 1
+                }
+            }
+            Pair: {
+                const left = module.lists.at(value.first + 1)
+                const right = module.lists.at(value.first + 2)
+                bitcodeNeed(&module, &needed, left)
+                bitcodeNeed(&module, &needed, right)
+            }
+            Place: {
+                const base = module.lists.at(value.first + 3)
+                bitcodeNeed(&module, &needed, base)
+            }
+            Block: needed.set(value.first, 1)
+            _: {}
+        }
+    }
+}
+
+fn bitcodeNeed(&module bitcodeModule, &needed wordTable, value u64) void {
+    if value >= module.values.len() return
+    const found = module.values.at(value)
+    if match found.form { Symbol: true _: false } { needed.set(found.first, 1) }
+}
+
+/// Compile the functions of the module, and give each its place in the code. One that only this
+/// module knows is left out if no code and no variable names it.
+fn bitcodeWriteCode(&module bitcodeModule, &machine nativeMachine) bool {
+    if !bitcodeListBodies(&module) return false
+    const nowhere = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
+    var c = bitcodeCoder { b = irOpenPart(nowhere) }
+    var needed = zeroWords(module.globals.len())
+    bitcodeListNeeded(&module, &needed)
+    var seen u64 = 0
+    var written = true
+    while written {
+        written = false
+        var next u64 = 0
+        while next < module.bodies.len() {
+            const id = module.bodies.at(next)
+            next += 1
+            if needed.at(id) != 1 || !module.global(id).defined continue
+            needed.set(id, 2)
+            written = true
+            if !bitcodeWriteFunction(&module, &machine, &c, id) return false
+            while seen < machine.sites.outer.len() {
+                const other = machine.sites.outer.at(seen + 1)
+                if other < needed.len() && needed.at(other) == 0 { needed.set(other, 1) }
+                seen += 4
+            }
+        }
+    }
+    var i u64 = 0
+    while i < needed.len() {
+        var global = module.global(i)
+        if global.kind == 1 && global.defined && needed.at(i) == 0 {
+            global.defined = false
+            module.setGlobal(i, global)
+        }
+        i += 1
+    }
+    module.refusal.IsNone()
+}
+
+fn bitcodeWriteFunction(
+    &module bitcodeModule,
+    &machine nativeMachine,
+    &c bitcodeCoder,
+    id u64
+) bool {
+    const lists = module.lists.len()
+    const chars = module.chars.length
+    module.kept = false
+    module.seek(id)
+    if !readBitcodeBody(&module, &c.body, id) || !bitcodeGrow(&module, &c.body, false) {
+        module.refuse("the function " + module.name(id) + " is damaged")
+        return false
+    }
+    if module.refusal.IsSome() return false
+    if !bitcodeLower(&c, &module) {
+        module.refuse("the function " + module.name(id) + " has no way through it")
+        return false
+    }
+    const turns = c.flow.loops.len() != 0
+    var global = module.global(id)
+    const natural u64 = if turns { 64 } else { 16 }
+    const alignment = if global.alignment > natural { global.alignment } else { natural }
+    while machine.stream.len() % alignment != 0 { x64(&machine, 0xcc, 1) }
+    global.section = bitcodeCodeSection()
+    global.offset = machine.stream.len()
+    var function = newFirFunction()
+    var unit = replace c.b.unit with irUnit {}
+    var target = nativeCallTarget {}
+    machine.lost = false
+    machine.leaps.clear()
+    var written = irEmit(&machine, &unit, &function, "", &target)
+    if machine.lost {
+        // The code cannot jump to its blocks, so their addresses are numbers here.
+        machine.lost = false
+        discard module.numbered.add(id)
+        if !bitcodeLower(&c, &module) {
+            module.refuse("the function " + module.name(id) + " has no way through it")
+            return false
+        }
+        unit = replace c.b.unit with irUnit {}
+        written = irEmit(&machine, &unit, &function, "", &target)
+    }
+    if !written {
+        module.refuse("the function " + module.name(id) + " is too large")
+        return false
+    }
+    global.size = machine.stream.len() - global.offset
+    var row u64 = 0
+    while row < machine.leaps.len() {
+        discard module.leaps.add(id)
+        discard module.leaps.add(machine.leaps.at(row))
+        discard module.leaps.add(machine.leaps.at(row + 1))
+        discard module.leaps.add(machine.leaps.at(row + 2) - global.offset)
+        row += 3
+    }
+    module.setGlobal(id, global)
+    module.values.truncate(module.base)
+    if !module.kept {
+        module.lists.shrink(lists)
+        module.chars.length = chars
+    }
+    true
 }
 
 struct bitcodeFile {

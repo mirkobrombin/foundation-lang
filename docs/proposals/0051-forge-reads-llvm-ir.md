@@ -14,10 +14,13 @@ languages gives each compiler another program.
 Forge. The ending `.bc` selects the reader. The result links with any C compiler driver:
 
 ```sh
-clang -O0 -Xclang -disable-O0-optnone -c -emit-llvm program.c -o program.bc
+clang -O2 -Xclang -disable-llvm-passes -c -emit-llvm program.c -o program.bc
 foundationc emit-native program.bc -o program.o
 clang program.o -o program
 ```
+
+These options give the bitcode that Clang hands to its own optimizer at `-O2`. With `-O0` Clang
+marks every function as one that must stay a function, and the reader keeps to that.
 
 The input is bitcode for Linux on x86-64, from LLVM 5 or later. The tests use the bitcode of
 Clang 21. Debug information and summaries for link-time optimization are skipped. Text (`.ll`) is
@@ -46,7 +49,7 @@ object then:
 - intrinsic functions that it does not know, by their name
 - integers of other sizes above 64 bits
 - atomic access to more than 64 bits by one instruction
-- assembly
+- assembly beyond a few instructions on registers that the reader knows
 - exceptions of C++
 - calling conventions other than that of C
 - functions with a section of their own, and functions that the loader selects (`ifunc`)
@@ -60,18 +63,19 @@ int twice(int n) { return n * 2; }
 Rejected, `nothing.c`:
 
 ```c
-void nothing(void) { __asm__("nop"); }
+void nothing(void) { __asm__("cpuid"); }
 ```
 
 ```text
-cannot compile nothing.bc: the function nothing needs assembly inside of a function
+cannot compile nothing.bc: the function nothing needs assembly that this compiler does not know
 ```
 
 ## Compatibility
 
 Foundation source, packages and ABI 1 do not change. `emit-native` treated a path that ends in
 `.bc` or `.ll` as a Foundation source before and failed. All other input takes the same way as
-before and gives the same bytes. LLVM stays the default backend.
+before. The general steps of Forge listed under Implementation also apply to Foundation programs, so
+their machine code can change, but not what they do. LLVM stays the default backend.
 
 ## Diagnostics
 
@@ -90,13 +94,34 @@ the register units that Forge already takes, so all later steps are shared. Forg
 of calls, one to a symbol of the module and one that stands for a short row of instructions, and
 jumps through a table for a choice between many numbers. Only bitcode uses them so far.
 
+Three steps work on the bitcode before that:
+
+- A short function goes into its callers, and one marked `always_inline` whenever that is possible.
+  The limits are those for Foundation functions. A function stays as it is if it is marked
+  `noinline`, calls itself, can be replaced by another module, takes a variable number of arguments,
+  receives records as copies on the stack, takes stack space of a size known only at run time, calls
+  `setjmp`, looks at its own frame, or contains assembly or addresses of blocks.
+- What constants decide is worked out, also loads from variables that never change. Blocks that no
+  way leads to go away, and so does a function that only its module knows once nothing names it.
+- Storage for a record or an array becomes storage for its parts if every load and store names one
+  part. Copies and fills of a known size are divided the same way.
+
+Some steps are general and help every program that Forge compiles for x86-64. An extension or a mask
+goes away where the number is known to be small enough. A number of 32 bits that is loaded to get
+wider comes from memory with its sign. Two numbers of 8 or 16 bits compare with one of them in
+memory. A value that is returned right after it was computed stays in RAX. Two shifts that together move
+all bits of a number become one rotation. In a function with more values than registers a second
+order of the values is tried, and the one that leaves less work in memory wins.
+
 The stage0 compiler, the runtime, the packages and the language server do not change.
 
 ## Tests
 
 `compiler.emit.native-bitcode` compiles C programs with Clang to bitcode, and the bitcode with Clang
 and with Forge. Both programs must print the same. The programs cover the conversions, numbers that
-get wider, calls, records, jumps, threads and sections from the list above. The test also checks the
+get wider, calls, records, jumps, threads and sections from the list above. Each one is compiled from
+the bitcode of `-O0` and from that before the optimizer at `-O2`. `bodies.c` covers functions that go
+into their callers, and those that must not. The test also checks the
 refusals and files that end too early.
 
 The tests for native objects cover Foundation programs as before.

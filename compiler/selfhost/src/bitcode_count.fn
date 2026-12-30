@@ -1,0 +1,274 @@
+package foundation.compiler
+
+/// What stands for a value from some point on. A name leads to another one that has none.
+struct bitcodeNames {
+    base u64 = 0
+    // The names belong to another body, so none of them leads on.
+    direct bool = false
+    table wordTable = newWordTable()
+
+    fn open(&self, base u64, count u64) void {
+        self.base = base
+        self.table = zeroWords(count)
+    }
+
+    fn find(&self, value u64) u64 {
+        var at = value
+        while at >= self.base && at - self.base < self.table.len() {
+            const next = self.table.at(at - self.base)
+            if next == 0 return at
+            at = next - 1
+            if self.direct return at
+        }
+        at
+    }
+
+    fn named(&self, value u64) bool {
+        value >= self.base && value - self.base < self.table.len() &&
+            self.table.at(value - self.base) != 0
+    }
+
+    /// Let one value stand for another. Return false if they are the same already.
+    fn set(&self, value u64, other u64) bool {
+        const root = self.find(other)
+        if self.find(value) == root return false
+        self.table.set(value - self.base, root + 1)
+        true
+    }
+}
+
+/// Note where the values of a function come from and who reads them. An instruction that only
+/// computes what nobody reads does not count as a reader. Return false if the function reads a
+/// value that it does not have.
+fn bitcodeCountUses(&module bitcodeModule, &body bitcodeBody) bool {
+    const count = module.values.len() - body.base
+    body.facts.clear()
+    discard body.facts.extend(count * 4)
+    body.broken = false
+    var i u64 = 0
+    while i < body.parameters {
+        body.know(body.base + i, 1, 0, 0)
+        i += 1
+    }
+    const blocks = body.blocks()
+    var block u64 = 0
+    while block < blocks {
+        var at = body.starts.at(block)
+        const end = body.starts.at(block + 1)
+        while at < end {
+            const value = body.steps.word(at, 8, 6)
+            at += 1
+            if value == 0 continue
+            const storage = match body.work(at - 1) { Storage: true _: false }
+            var marks u64 = 0
+            // Storage for several values is read by address only.
+            if storage { marks = if body.steps.word(at - 1, 8, 4) == 1 { 2 } else { 6 } }
+            body.know(value - 1, block + 1, at, marks)
+        }
+        block += 1
+    }
+    // A block takes the values for its merges at the end of the blocks before it.
+    i = 0
+    while i < body.stepCount() {
+        const at = i
+        i += 1
+        if !match body.work(at) { Merge: true _: false } continue
+        const step = body.step(at)
+        var k u64 = 0
+        while k < step.count {
+            const value = body.lists.at(step.list + k)
+            const from = body.lists.at(step.list + k + 1)
+            k += 2
+            if from >= blocks return false
+            body.use(value, from)
+            body.expose(value)
+        }
+    }
+    while block != 0 {
+        block -= 1
+        var at = body.starts.at(block + 1)
+        const first = body.starts.at(block)
+        while at > first {
+            at -= 1
+            bitcodeCountStep(&body, at, block)
+        }
+    }
+    !body.broken
+}
+
+fn bitcodeCountStep(&body bitcodeBody, at u64, block u64) void {
+    const step = body.step(at)
+    if step.value != 0 && body.fact(step.value - 1).uses == 0 && bitcodePure(step) return
+    const single = match step.work {
+        Load: true
+        Cast: true
+        Negate: true
+        Freeze: true
+        Extract: true
+        Return: step.flags != 0
+        _: false
+    }
+    if single {
+        body.use(step.a, block)
+        const plain = match step.work { Load: step.flags == 0 && step.kind == 0 _: false }
+        if !plain { body.expose(step.a) }
+        const cast = match step.work { Cast: step.kind == 1 || step.kind == 2 _: false }
+        if cast { bitcodeVote(&body, step.a, step.kind == 2) }
+        return
+    }
+    match step.work {
+        Store: {
+            body.use(step.a, block)
+            body.use(step.b, block)
+            body.expose(step.b)
+            if step.flags != 0 || step.kind != 0 { body.expose(step.a) }
+        }
+        Binary: {
+            body.use(step.a, block)
+            body.use(step.b, block)
+        }
+        Compare: body.read(step.a, step.b, block)
+        Insert: body.read(step.a, step.b, block)
+        Change: body.read(step.a, step.b, block)
+        Branch: body.use(step.a, block)
+        Switch: body.use(step.a, block)
+        Room: body.use(step.a, block)
+        Choose: {
+            body.use(step.a, block)
+            body.read(step.b, step.c, block)
+        }
+        Swap: {
+            body.read(step.a, step.b, block)
+            body.use(step.c, block)
+            body.expose(step.c)
+        }
+        Place: {
+            body.use(step.a, block)
+            body.expose(step.a)
+            bitcodeCountList(&body, step.list + 1, step.count, block)
+        }
+        Call: {
+            body.use(step.a, block)
+            body.expose(step.a)
+            bitcodeCountList(&body, step.list, step.count, block)
+        }
+        _: {}
+    }
+}
+
+fn bitcodeCountList(&body bitcodeBody, first u64, count u64, block u64) void {
+    var i u64 = 0
+    while i < count {
+        const value = body.lists.at(first + i)
+        body.use(value, block)
+        body.expose(value)
+        i += 1
+    }
+}
+
+/// The new numbers of blocks. A block that grew has one for its start and one for its end.
+struct bitcodeNumbering {
+    starts wordTable = newWordTable()
+    // Empty if no block grew.
+    ends wordTable = newWordTable()
+
+    fn start(&self, block u64) u64 { self.starts.at(block) }
+
+    fn end(&self, block u64) u64 {
+        if self.ends.len() == 0 { self.starts.at(block) } else { self.ends.at(block) }
+    }
+}
+
+/// Copy a step into a body with other names for its values and other numbers for the blocks.
+/// Merges take their values from blocks that can have grown at their ends.
+fn bitcodeMoveStep(
+    given bitcodeStep,
+    &from wordTable,
+    &names bitcodeNames,
+    &numbers bitcodeNumbering,
+    &into bitcodeBody
+) void {
+    var step = given
+    if step.value != 0 { step.value = names.find(step.value - 1) + 1 }
+    const list = into.lists.len()
+    var i u64 = 0
+    match step.work {
+        Jump: { step.a = numbers.start(step.a) }
+        Branch: {
+            step.a = names.find(step.a)
+            step.b = numbers.start(step.b)
+            step.c = numbers.start(step.c)
+        }
+        Switch: {
+            step.a = names.find(step.a)
+            step.b = numbers.start(step.b)
+            while i < step.count {
+                const number = from.at(step.list + i)
+                discard into.lists.add(if step.kind == 1 { number } else { names.find(number) })
+                const target = from.at(step.list + i + 1)
+                discard into.lists.add(numbers.start(target))
+                i += 2
+            }
+        }
+        Merge: {
+            while i < step.count {
+                const value = from.at(step.list + i)
+                discard into.lists.add(names.find(value))
+                const origin = from.at(step.list + i + 1)
+                discard into.lists.add(numbers.end(origin))
+                i += 2
+            }
+        }
+        Call: {
+            step.a = names.find(step.a)
+            while i < step.count {
+                const value = from.at(step.list + i)
+                discard into.lists.add(names.find(value))
+                i += 1
+            }
+        }
+        Place: {
+            step.a = names.find(step.a)
+            discard into.lists.add(from.at(step.list))
+            while i < step.count {
+                const value = from.at(step.list + i + 1)
+                discard into.lists.add(names.find(value))
+                i += 1
+            }
+        }
+        Storage: {}
+        Fence: {}
+        Stop: {}
+        Return: { if step.flags != 0 { step.a = names.find(step.a) } }
+        Room: { step.a = names.find(step.a) }
+        Load: { step.a = names.find(step.a) }
+        Cast: { step.a = names.find(step.a) }
+        Negate: { step.a = names.find(step.a) }
+        Freeze: { step.a = names.find(step.a) }
+        Choose: {
+            step.a = names.find(step.a)
+            step.b = names.find(step.b)
+            step.c = names.find(step.c)
+        }
+        Swap: {
+            step.a = names.find(step.a)
+            step.b = names.find(step.b)
+            step.c = names.find(step.c)
+        }
+        Extract: {
+            step.a = names.find(step.a)
+            into.lists.append(&from, step.list, step.count)
+        }
+        Insert: {
+            step.a = names.find(step.a)
+            step.b = names.find(step.b)
+            into.lists.append(&from, step.list, step.count)
+        }
+        _: {
+            step.a = names.find(step.a)
+            step.b = names.find(step.b)
+        }
+    }
+    step.list = list
+    into.add(step)
+}

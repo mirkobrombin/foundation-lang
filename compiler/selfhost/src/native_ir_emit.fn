@@ -916,6 +916,10 @@ fn irWriteName(&w irWriter, &machine nativeMachine, &unit irUnit, item irInstruc
             x64(&machine, 0, 4)
         }
     }
+    if item.condition == 9 {
+        // The address of a block of this function.
+        irWriteBlockAddress(&w, &machine, &unit, load, item.literal)
+    }
     if item.condition == 7 || item.condition == 8 {
         // The address itself, or its entry in the table that the loader fills.
         const direct = item.condition == 7
@@ -1632,12 +1636,22 @@ fn irWriteInstruction(
             }
         }
         Branch: {
+            if irLeaps(item) {
+                irWriteLeap(&w, &machine, item.left)
+                return
+            }
             if w.ladder == 0 { irWriteBranch(&w, &machine, item) } else {
                 const row = w.ladder - 1
                 irWriteLadder(&w, &machine, row)
             }
         }
-        Jump: { if item.taken != w.next { irWriteJump(&w, &machine, 0xe9, item.taken) } }
+        Jump: {
+            if item.taken == w.next return
+            const leap = if unit.leaping { irOnlyLeap(&unit, item.taken) } else { 0 }
+            if leap != 0 { irWriteLeap(&w, &machine, leap) } else {
+                irWriteJump(&w, &machine, 0xe9, item.taken)
+            }
+        }
         Return: irWriteReturn(&w, &machine, item)
         Convert: irWriteReal(&w, &machine, item)
         Resize: irWriteReal(&w, &machine, item)
@@ -2020,6 +2034,11 @@ fn irEmitPart(
     var framed = unit.resident || unit.traced || unit.storage != 0 || allocation.slotCount != 0 ||
         allocation.saved != 0
     if unit.calls.len() != 0 || irPassesOnStack(&unit) { framed = true }
+    if !irFindLeaps(&unit) {
+        machine.wideRows = wideRows
+        machine.lost = true
+        return 0
+    }
     const ladders = irFindLadders(&unit)
     var w = irWriter {
         ladders = ladders
@@ -2033,7 +2052,8 @@ fn irEmitPart(
         outgoing = if unit.windows && framed { irOutgoingBytes(&unit) } else { 0 }
     }
     w.heads = irLoopHeads(&unit)
-    w.early = irEarlyBlocks(&w, &unit)
+    // Any block can come behind a jump to an address.
+    if !unit.leaping { w.early = irEarlyBlocks(&w, &unit) }
     if irWorksOnHalves(&w, &unit) { w.rough = irFindRough(&unit) }
     machine.lined = irHasLoops(&unit)
     const stream = replace machine.stream with nativeBuffer { data = newByteTable() limit = 1 << 24 }
@@ -2051,6 +2071,7 @@ fn irEmitPart(
     discard replace machine.sites with $sites
     if machine.failed return 0
     irWriteBody(&w, &machine, &unit, &function, input)
+    if unit.leaping { irNoteLeaps(&w, &machine, &unit) }
     machine.wideRows = wideRows
     var form u64 = 0
     if framed { form = if unit.resident { 2 } else { 1 } }

@@ -1089,7 +1089,7 @@ fn irPackLoop(&unit irUnit, &ways wordTable, &reach irReach, loop u64) bool {
     }
     var few = packing.before.at(short)
     // Only the wide registers of x86-64 need twice as many.
-    few.literal = if unit.arm { rounds } else { rounds * 2 }
+    few.literal = if irStaysNarrow(&unit) { rounds } else { rounds * 2 }
     if packing.whole != 0 { few.literal = 16 / packing.width }
     packing.before.set(short, few)
     packing.emit(irInstruction {
@@ -1246,6 +1246,9 @@ fn irMarkSeldom(&unit irUnit, &packing irPacking, weight u64) void {
     }
 }
 
+/// Whether the groups of rounds only take registers of sixteen bytes.
+fn irStaysNarrow(&unit irUnit) bool { unit.arm || unit.common }
+
 /// Ask whether the processor has registers of thirty-two bytes. Return where the branch is.
 fn irAskWide(&unit irUnit) u64 {
     const symbol = unit.symbols.add("fdn_processor_wide")
@@ -1328,7 +1331,7 @@ fn irWritePacked(
     const plain = irWritePlain(&unit, &packing, model)
     const gate = irWriteTests(&unit, &packing, model, plain, &added)
     // The last block asks for the wide registers, or only leads on.
-    const choice = if unit.arm {
+    const choice = if irStaysNarrow(&unit) {
         unit.instructions.add(irInstruction { operation = .Jump })
     } else { irAskWide(&unit) }
     const choose = irAddBlock(&unit, gate.start, model, false)
@@ -1350,7 +1353,7 @@ fn irWritePacked(
         settled = irAddBlock(&unit, start, model, false)
     }
     const packed = irWriteGroups(&unit, &packing, entry, settled, most, plain)
-    if unit.arm {
+    if irStaysNarrow(&unit) {
         unit.instructions.set(choice, irInstruction { operation = .Jump taken = entry })
     } else {
         irWriteWidely(&unit, &packing, model, &added, irWider {

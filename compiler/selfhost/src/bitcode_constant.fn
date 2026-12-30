@@ -27,9 +27,55 @@ fn bitcodeProduct(left u64, right u64) u64 {
     irDisplace(low * other, irLow(middle) << 32)
 }
 
+/// Whether the blocks of a function have numbers in place of addresses.
+fn bitcodeNumbers(&module bitcodeModule, function u64) bool {
+    var i u64 = 0
+    while i < module.numbered.len() {
+        if module.numbered.at(i) == function return true
+        i += 1
+    }
+    false
+}
+
+/// Find the functions with constants that are computed from addresses of blocks.
+fn bitcodeListNumbered(&module bitcodeModule, from u64) void {
+    var i = from
+    while i < module.values.len() {
+        const value = module.values.at(i)
+        i += 1
+        match value.form {
+            Cast: bitcodeNumber(&module, value.first)
+            Pair: {
+                const left = module.lists.at(value.first + 1)
+                const right = module.lists.at(value.first + 2)
+                bitcodeNumber(&module, left)
+                bitcodeNumber(&module, right)
+            }
+            Place: {
+                var k u64 = 0
+                while k < value.second {
+                    const part = module.lists.at(value.first + k)
+                    bitcodeNumber(&module, part)
+                    k += 1
+                }
+            }
+            _: {}
+        }
+    }
+}
+
+fn bitcodeNumber(&module bitcodeModule, id u64) void {
+    if id >= module.values.len() return
+    const value = module.values.at(id)
+    const block = match value.form { Block: true _: false }
+    if block && !bitcodeNumbers(&module, value.first) { discard module.numbered.add(value.first) }
+}
+
 /// Read a block of constants. Every one of them is the value with the next number.
 fn readBitcodeConstants(&module bitcodeModule) bool {
     module.stream.enter()
+    const start = module.values.len()
+    var blocks = false
     var type u64 = 0
     while match module.stream.next() { Record: true _: false } {
         const code = module.stream.code
@@ -118,10 +164,11 @@ fn readBitcodeConstants(&module bitcodeModule) bool {
             value.second = module.stream.record.at(0)
         }
         if code == 21 && count > 2 {
-            // The address of a block is its number, and never zero. Only a jump of the same
-            // function can use it.
-            value.form = .Number
-            value.first = module.stream.record.at(2) + 1
+            // Only a jump of the same function can use the address of a block.
+            blocks = true
+            value.form = .Block
+            value.first = module.stream.record.at(1)
+            value.second = module.stream.record.at(2) + 1
         }
         if (code == 32 || code == 20) && count > 2 {
             value.form = .Place
@@ -131,6 +178,8 @@ fn readBitcodeConstants(&module bitcodeModule) bool {
         }
         discard module.values.add(value)
     }
+    if blocks || module.addressed { bitcodeListNumbered(&module, start) }
+    module.addressed = module.addressed || blocks
     !module.stream.failed
 }
 
@@ -147,6 +196,9 @@ fn bitcodeListRecord(&module bitcodeModule, from u64) void {
 fn bitcodeResolve(&module bitcodeModule, id u64) bitcodeValue {
     if id >= module.values.len() { return bitcodeValue { form = .Strange type = 0 } }
     const value = module.values.at(id)
+    if match value.form { Block: true _: false } && bitcodeNumbers(&module, value.first) {
+        return bitcodeValue { form = .Number type = value.type first = value.second }
+    }
     const computed = match value.form { Cast: true Place: true Pair: true _: false }
     if !computed return value
     if !module.descend() return bitcodeStrange(value.type)

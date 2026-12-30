@@ -149,11 +149,22 @@ fn bitcodeSee(&c bitcodeCoder, &module bitcodeModule, value u64) bitcodeView {
         _: {}
     }
     match found.form {
+        Block: bitcodeSeeBlock(&c, found)
         Number: bitcodeLiteral(found.first)
         Empty: bitcodeLiteral(0)
         Symbol: bitcodeView { sight = .Symbol symbol = found.first offset = found.second }
         _: bitcodeWorkOut(&c, &module, value, class.bits)
     }
+}
+
+/// The address of a block, which is its number where nothing jumps to addresses.
+fn bitcodeSeeBlock(&c bitcodeCoder, found bitcodeValue) bitcodeView {
+    if !c.b.unit.leaping || found.first != c.body.function return bitcodeLiteral(found.second)
+    bitcodeAsWord(c.b.define(irInstruction {
+        operation = .Name
+        condition = 9
+        literal = found.second
+    }), 0)
 }
 
 /// A sum or a difference with an address is only known once the program is linked, so the code
@@ -436,9 +447,24 @@ fn bitcodeMemory(&c bitcodeCoder, &module bitcodeModule, value u64) irMemory {
 }
 
 /// Bytes of a value that does not fit a register.
+fn bitcodeIsLong(&module bitcodeModule, value u64) bool {
+    const type = module.values.at(value).type
+    const class = bitcodeClassOf(&module.types, type)
+    match class.sight { Slot: class.bits == 128 _: false }
+}
+
 fn bitcodeSlot(&c bitcodeCoder, &module bitcodeModule, value u64) irMemory {
     const seen = bitcodeSee(&c, &module, value)
     c.spend(value)
+    if match seen.sight { Twin: true _: false } && bitcodeIsLong(&module, value) {
+        const words = bitcodeLong {
+            low = irValue { register = seen.base }
+            high = irValue { register = seen.index }
+        }
+        const place = bitcodeClaim(&c, 16)
+        bitcodeStoreLong(&c, place, words)
+        return place
+    }
     if !match seen.sight { Slot: true _: false } {
         c.fail(&module, "a value in a place that this compiler does not expect")
     }
@@ -531,6 +557,14 @@ fn bitcodeSettle(&c bitcodeCoder, &module bitcodeModule, value u64, given bitcod
         return
     }
     var seen = given
+    if pair && bitcodeIsLong(&module, value) {
+        const place = bitcodeClaim(&c, 16)
+        bitcodeStoreLong(&c, place, bitcodeLong {
+            low = irValue { register = given.base }
+            high = irValue { register = given.index }
+        })
+        seen = bitcodeView { sight = .Slot offset = place.displacement frame = true }
+    }
     const fixed = match seen.sight {
         Word: seen.base == 0
         Real: seen.base == 0

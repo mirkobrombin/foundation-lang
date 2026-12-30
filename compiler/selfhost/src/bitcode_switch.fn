@@ -92,6 +92,22 @@ struct bitcodeCases {
     ranges bitcodeRanges
     other u64
     weight u64
+    // Whether the numbers stand for addresses of blocks.
+    leaps bool = false
+}
+
+/// Whether a function has one jump to an address of a block, so that every block has one place.
+fn bitcodeLeaps(&body bitcodeBody) bool {
+    var found = false
+    var block u64 = 0
+    while block < body.blocks() {
+        const last = body.step(body.starts.at(block + 1) - 1)
+        block += 1
+        if !match last.work { Switch: last.kind == 1 _: false } continue
+        if found return false
+        found = true
+    }
+    found
 }
 
 /// Find the block for a number by comparing it with the one in the middle, again and again.
@@ -131,12 +147,17 @@ fn bitcodeSwitch(
         return
     }
     const most u64 = if class.bits == 64 { 18446744073709551615 } else { (irBit() << class.bits) - 1 }
+    const leaps = step.kind == 1 && c.b.unit.leaping
+    const number = if leaps {
+        c.b.define(irInstruction { operation = .Bits left = word.register condition = 8 })
+    } else { irValue {} }
     var cases = bitcodeCases {
-        word = irValue { register = word.register }
+        word = irValue { register = if leaps { number.register } else { word.register } }
         bits = class.bits
         ranges = ranges
         other = other
         weight = c.b.weight
+        leaps = leaps
     }
     const count = cases.ranges.len()
     bitcodeSearch(&c, &cases, 0, count, 0, most)
@@ -172,6 +193,25 @@ fn bitcodeSearch(
     }
     const middle = (start + end) / 2
     const pivot = cases.ranges.first(middle)
+    // A few numbers need one comparison for less and equal.
+    const few = end - start <= 4 && pivot > least && pivot < most
+    if few && !cases.leaps && cases.ranges.last(middle) == pivot {
+        const below = bitcodeReserve(&c, cases.weight, false)
+        const from = bitcodeReserve(&c, cases.weight, false)
+        bitcodeStepOn(&c, &cases, 0x82, pivot, below, from)
+        c.b.begin(from)
+        const last = middle + 1 == end
+        const above = if last { other } else { bitcodeReserve(&c, cases.weight, false) }
+        const block = cases.ranges.block(middle)
+        bitcodeStepOn(&c, &cases, 0x84, pivot, block, above)
+        if !last {
+            c.b.begin(above)
+            bitcodeSearch(&c, &cases, middle + 1, end, pivot + 1, most)
+        }
+        c.b.begin(below)
+        bitcodeSearch(&c, &cases, start, middle, least, pivot - 1)
+        return
+    }
     const share = cases.weight * (end - start) / cases.ranges.len()
     const weight u64 = if share < 2 { 1 } else { share / 2 }
     const below = bitcodeReserve(&c, weight, false)
@@ -194,7 +234,8 @@ fn bitcodeStepOn(
 ) void {
     c.b.emit(irInstruction {
         operation = .Branch
-        signed = true
+        signed = !cases.leaps
+        remainder = cases.leaps
         wide = cases.bits > 32
         condition = condition
         left = cases.word.register

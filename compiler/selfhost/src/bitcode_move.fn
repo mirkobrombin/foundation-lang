@@ -248,6 +248,10 @@ fn bitcodeLoad(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcode
         }
         Real: bitcodeAsReal(c.b.defineReal(bitcodeLoadOf(place, class.size, false, true, careful)))
         Slot: {
+            if class.bits == 128 && !careful {
+                const words = bitcodeLoadLong(&c, place, false)
+                return bitcodeAsLong(&c, words.low, words.high)
+            }
             const slot = bitcodeClaim(&c, class.size)
             irCopyBytes(&c.b, place, slot, class.size)
             bitcodeView { sight = .Slot offset = slot.displacement frame = true }
@@ -375,6 +379,12 @@ fn bitcodeStore(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void {
             bitcodeStoreTo(&c.b, place, class.size, word, careful)
         }
         Slot: {
+            if class.bits == 128 && !careful {
+                const words = bitcodeLongParts(&c, &module, step.b)
+                const place = bitcodeMemory(&c, &module, step.a)
+                bitcodeStoreLong(&c, place, words)
+                return
+            }
             const slot = bitcodeSlot(&c, &module, step.b)
             const place = bitcodeMemory(&c, &module, step.a)
             irCopyBytes(&c.b, slot, place, class.size)

@@ -32,12 +32,16 @@ function(check_program name)
     endif()
 endfunction()
 
-foreach(name values calls numbers jumps sections widths merges strides updates turned leaving assembly kinds labels answers globals)
+foreach(name values calls numbers jumps sections widths merges strides updates turned leaving long last counts
+        bytes choices late answers globals labels kinds assembly bodies)
     check_program(${name})
+    # What a compiler gives its optimizer. The functions can go into their callers here.
+    check_program(${name} -O2 -Xclang -disable-llvm-passes)
 endforeach()
 # Optimized bitcode keeps its numbers in merges instead of variables.
 foreach(level 1 2)
-    foreach(name values jumps sections merges strides updates assembly kinds labels answers globals)
+    foreach(name values jumps sections merges strides updates long last counts bytes choices late answers globals labels
+            kinds assembly)
         check_program(${name} -O${level} -fno-vectorize -fno-slp-vectorize)
     endforeach()
 endforeach()
@@ -85,7 +89,7 @@ endforeach()
 # check of llvm-as.
 execute_process(COMMAND "${COMPILER}" emit-native "${cases}/entry.bc" -o "${WORK}/entry.o"
     RESULT_VARIABLE status ERROR_VARIABLE errors TIMEOUT 30)
-if(NOT status EQUAL 1 OR NOT errors MATCHES "the function again has no way through it")
+if(NOT status EQUAL 1 OR NOT errors MATCHES "the function again is damaged")
     message(FATAL_ERROR "a jump to the first block gave ${status}: ${errors}")
 endif()
 

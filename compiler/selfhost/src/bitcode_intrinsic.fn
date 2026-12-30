@@ -9,6 +9,21 @@ fn bitcodeIs(name String, wanted String) bool {
         (text.ByteLen(name) == text.ByteLen(prefix) || text.StartsWith(name, prefix + "."))
 }
 
+/// Whether an intrinsic copies bytes, 1, or fills them, 2.
+fn bitcodeMoves(name String) u64 {
+    if bitcodeIs(name, "memcpy") || bitcodeIs(name, "memmove") { return 1 }
+    if bitcodeIs(name, "memset") { 2 } else { 0 }
+}
+
+/// Whether an intrinsic says something to optimizers and does nothing.
+fn bitcodeSilent(name String) bool {
+    bitcodeIs(name, "va_end") || bitcodeIs(name, "lifetime.start") ||
+        bitcodeIs(name, "lifetime.end") || bitcodeIs(name, "assume") ||
+        bitcodeIs(name, "donothing") || bitcodeIs(name, "prefetch") ||
+        text.StartsWith(name, "llvm.dbg.") ||
+        bitcodeIs(name, "experimental.noalias.scope.decl") || bitcodeIs(name, "invariant.end")
+}
+
 /// An argument of a call. The function itself stands for one that a damaged file left out.
 fn bitcodeArgument(&c bitcodeCoder, step bitcodeStep, index u64) u64 {
     if index >= step.count {
@@ -67,14 +82,6 @@ fn bitcodeIntrinsic(
         const secondValue = bitcodeArgument(&c, step, 1)
         const from = bitcodeMemory(&c, &module, secondValue)
         irCopyBytes(&c.b, from, into, 24)
-        return
-    }
-    const silent = bitcodeIs(name, "va_end") || bitcodeIs(name, "lifetime.start") ||
-        bitcodeIs(name, "lifetime.end") || bitcodeIs(name, "assume") ||
-        bitcodeIs(name, "donothing") || bitcodeIs(name, "prefetch") || text.StartsWith(name, "llvm.dbg.") ||
-        bitcodeIs(name, "experimental.noalias.scope.decl") || bitcodeIs(name, "invariant.end")
-    if silent {
-        bitcodeIgnore(&c, step)
         return
     }
     if bitcodeIs(name, "trap") || bitcodeIs(name, "debugtrap") || bitcodeIs(name, "ubsantrap") {
@@ -391,9 +398,15 @@ fn bitcodeWordFunction(
         return bitcodeAsWord(c.b.define(bitcodeShortCall(&c, kind, 0, &words)), 0)
     }
     if bitcodeIs(name, "bswap") {
-        const word = bitcodeRegister(&c, &module, first, 0)
-        const turned = c.b.define(irInstruction { operation = .Bits condition = 2 left = word.register })
-        if bits == 64 { return bitcodeAsWord(turned, 0) }
+        const word = bitcodeRegister(&c, &module, first, if bits == 16 { 1 } else { 0 })
+        const half = bits == 16
+        const turned = c.b.define(irInstruction {
+            operation = .Bits
+            condition = if half { 9 } else { 2 }
+            wide = bits > 32
+            left = word.register
+        })
+        if bits == 64 || bits == 32 || half { return bitcodeAsWord(turned, 1) }
         const rest = irValue { literal = 64 - bits }
         return bitcodeAsWord(bitcodeCompute(&c.b, .ShiftRight, true, false, turned, rest), 1)
     }

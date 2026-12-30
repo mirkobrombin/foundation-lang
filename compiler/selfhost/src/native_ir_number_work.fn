@@ -201,6 +201,23 @@ fn irWriteBitWork(&w irWriter, &machine nativeMachine, item irInstruction) void 
         irKeep(&w, &machine, item.target, target)
         return
     }
+    if item.condition == 9 {
+        // ROL of the lowest two bytes, by one of them.
+        const target = irTarget(&w, item.target)
+        irFetch(&w, &machine, item.left, target)
+        x64(&machine, 0x66, 1)
+        irRegisters(&machine, false, false, 0xc1, 1, 0, target)
+        x64(&machine, 8, 1)
+        irKeep(&w, &machine, item.target, target)
+        return
+    }
+    if irNumbersBlock(item) {
+        // The jump to a block takes its address in place of the number.
+        const target = irTarget(&w, item.target)
+        irFetch(&w, &machine, item.left, target)
+        irKeep(&w, &machine, item.target, target)
+        return
+    }
     const source = irSource(&w, &machine, item.left, 1)
     const home = irTarget(&w, item.target)
     // BSWAP turns the bytes around in place, the others write before they are done reading.

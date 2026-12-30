@@ -1,0 +1,428 @@
+package foundation.compiler
+
+/// What is left of a function: which blocks some way leads to, and which storage is gone.
+struct bitcodeRest {
+    names bitcodeNames = bitcodeNames {}
+    // Whether a block is reached, and by how many ways.
+    reached wordTable = newWordTable()
+    // Four words for every value that is storage: the type that all loads and stores agree on, the
+    // stores with the loads above them, one more than the last store, and its block.
+    storage wordTable = newWordTable()
+    // One for storage that nothing needs any more.
+    gone wordTable = newWordTable()
+    changed bool = false
+}
+
+/// Marks storage that is read in several ways.
+fn bitcodeMixed() u64 { irBit() << 63 }
+
+/// The only block that follows a step, or nothing if several can.
+fn bitcodeOnlyWay(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &names bitcodeNames,
+    last bitcodeStep
+) Option<u64> {
+    match last.work {
+        Jump: .Some(last.a)
+        Branch: {
+            if last.b == last.c return .Some(last.b)
+            const met = bitcodeKnown(&module, names.find(last.a)) else { return .None }
+            .Some(if met != 0 { last.b } else { last.c })
+        }
+        Switch: {
+            if last.kind != 0 return .None
+            const bits = bitcodeNumberBits(&module, last.type)
+            if bits == 0 return .None
+            const number = bitcodeKnown(&module, names.find(last.a)) else { return .None }
+            var i u64 = 0
+            while i < last.count {
+                const given = body.lists.at(last.list + i)
+                const other = bitcodeKnown(&module, given) else { return .None }
+                if bitcodeUnsigned(other, bits) == bitcodeUnsigned(number, bits) {
+                    return .Some(body.lists.at(last.list + i + 1))
+                }
+                i += 2
+            }
+            .Some(last.b)
+        }
+        _: .None
+    }
+}
+
+/// Follow all ways from the first block, and count those that lead to every other one.
+fn bitcodeReach(&module bitcodeModule, &body bitcodeBody, &rest bitcodeRest) void {
+    rest.reached = zeroWords(body.blocks())
+    rest.reached.set(0, 1)
+    var pending = newWordTable()
+    discard pending.add(0)
+    while pending.len() != 0 {
+        const top = pending.len() - 1
+        const block = pending.at(top)
+        pending.shrink(top)
+        const last = body.step(body.starts.at(block + 1) - 1)
+        match bitcodeOnlyWay(&module, &body, &rest.names, last) {
+            Some(target): {
+                bitcodeReachBlock(&rest, &pending, target)
+                continue
+            }
+            None: {}
+        }
+        match last.work {
+            Branch: {
+                bitcodeReachBlock(&rest, &pending, last.b)
+                bitcodeReachBlock(&rest, &pending, last.c)
+            }
+            Switch: {
+                bitcodeReachBlock(&rest, &pending, last.b)
+                var i u64 = 1
+                while i < last.count {
+                    const target = body.lists.at(last.list + i)
+                    bitcodeReachBlock(&rest, &pending, target)
+                    i += 2
+                }
+            }
+            _: {}
+        }
+    }
+}
+
+fn bitcodeReachBlock(&rest bitcodeRest, &pending wordTable, target u64) void {
+    const ways = rest.reached.at(target)
+    rest.reached.set(target, ways + 1)
+    if ways == 0 { discard pending.add(target) }
+}
+
+/// Whether a block that is reached still leads to another one.
+fn bitcodeStillLeads(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &rest bitcodeRest,
+    from u64,
+    target u64
+) bool {
+    if rest.reached.at(from) == 0 return false
+    const last = body.step(body.starts.at(from + 1) - 1)
+    match bitcodeOnlyWay(&module, &body, &rest.names, last) {
+        Some(only): only == target
+        None: true
+    }
+}
+
+/// The value that a merge takes from every block that still leads to it, if that is one value.
+fn bitcodeSameMerge(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &rest bitcodeRest,
+    step bitcodeStep,
+    block u64
+) Option<u64> {
+    const merged = step.value - 1
+    var known Option<u64> = .None
+    var i u64 = 0
+    while i < step.count {
+        const from = body.lists.at(step.list + i + 1)
+        const value = rest.names.find(body.lists.at(step.list + i))
+        i += 2
+        if value == merged || !bitcodeStillLeads(&module, &body, &rest, from, block) continue
+        match known {
+            Some(other): {
+                if other == value continue
+                const one = bitcodeKnown(&module, other) else { return .None }
+                const two = bitcodeKnown(&module, value) else { return .None }
+                if one != two return .None
+            }
+            None: { known = .Some(value) }
+        }
+    }
+    known
+}
+
+/// Work out what constants decide, in the order of the blocks. Return whether anything changed.
+fn bitcodeFoldBlocks(&module bitcodeModule, &body bitcodeBody, &rest bitcodeRest) bool {
+    var changed = false
+    const blocks = body.blocks()
+    var block u64 = 0
+    while block < blocks {
+        const current = block
+        block += 1
+        if rest.reached.at(current) == 0 continue
+        var at = body.starts.at(current)
+        const end = body.starts.at(block)
+        while at < end {
+            const work = body.work(at)
+            at += 1
+            const folds = match work {
+                Binary: true
+                Cast: true
+                Compare: true
+                Choose: true
+                Place: true
+                Load: true
+                Merge: true
+                _: false
+            }
+            if !folds continue
+            const step = body.step(at - 1)
+            if rest.names.named(step.value - 1) continue
+            const merge = match work { Merge: true _: false }
+            const found = if merge { bitcodeSameMerge(&module, &body, &rest, step, current) } else {
+                bitcodeFoldStep(&module, &body, &rest.names, step)
+            }
+            match found {
+                Some(value): { if rest.names.set(step.value - 1, value) { changed = true } }
+                None: {}
+            }
+        }
+    }
+    changed
+}
+
+/// Find storage that holds one value from its only store on, as that of arguments does. Every
+/// load of it is that value. Storage that nothing reads goes as well.
+fn bitcodeSettleStorage(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &rest bitcodeRest,
+    &flow bitcodeFlow,
+    followed bool
+) void {
+    const count = body.facts.len() / 4
+    rest.storage = zeroWords(count * 4)
+    rest.gone = zeroWords(count)
+    const blocks = body.blocks()
+    var pass u64 = 0
+    while pass < 3 {
+        var block u64 = 0
+        while block < blocks {
+            const current = block
+            block += 1
+            if rest.reached.at(current) == 0 continue
+            var at = body.starts.at(current)
+            const end = body.starts.at(block)
+            while at < end {
+                const here = at
+                at += 1
+                const load = match body.work(here) { Load: true Store: false _: { continue } }
+                const place = body.source(here)
+                if place < body.base continue
+                const fact = body.fact(place)
+                if !fact.storage || fact.named continue
+                const row = (place - body.base) * 4
+                if pass == 0 {
+                    bitcodeSeeAccess(&body, &rest.storage, row, here, current, load)
+                    continue
+                }
+                if !load || rest.storage.at(row) >= bitcodeMixed() ||
+                    irLow(rest.storage.at(row + 1)) != 1 continue
+                const store = rest.storage.at(row + 2) - 1
+                if pass == 1 {
+                    const from = rest.storage.at(row + 3)
+                    const behind = if from == current { store < here } else {
+                        from == 0 || followed && flow.reached(from) && flow.reached(current) &&
+                            flow.dominates(from, current)
+                    }
+                    if !behind { rest.storage.set(row, bitcodeMixed()) }
+                    continue
+                }
+                const loaded = body.step(here).value - 1
+                if rest.names.set(loaded, body.step(store).b) { rest.changed = true }
+            }
+        }
+        pass += 1
+    }
+    var i u64 = 0
+    while i < count {
+        const type = rest.storage.at(i * 4)
+        const seen = rest.storage.at(i * 4 + 1)
+        const single = type < bitcodeMixed() && irLow(seen) == 1
+        if type != 0 && (single || seen >> 32 == 0) {
+            rest.gone.set(i, 1)
+            rest.changed = true
+        }
+        i += 1
+    }
+}
+
+fn bitcodeSeeAccess(
+    &body bitcodeBody,
+    &storage wordTable,
+    row u64,
+    step u64,
+    block u64,
+    load bool
+) void {
+    const type = body.steps.word(step, 8, 1) + 1
+    const known = storage.at(row)
+    if known == 0 { storage.set(row, type) } else {
+        if known != type { storage.set(row, bitcodeMixed()) }
+    }
+    const seen = storage.at(row + 1)
+    storage.set(row + 1, seen + (if load { irBit() << 32 } else { 1 }))
+    if load return
+    storage.set(row + 2, step + 1)
+    storage.set(row + 3, block)
+}
+
+/// Whether a step has nothing left to do.
+fn bitcodeIsGone(&body bitcodeBody, &rest bitcodeRest, step bitcodeStep) bool {
+    if step.value != 0 && rest.names.named(step.value - 1) return true
+    const count = rest.gone.len()
+    match step.work {
+        Storage: step.value - 1 - body.base < count && rest.gone.at(step.value - 1 - body.base) != 0
+        Store: step.a >= body.base && step.a - body.base < count && rest.gone.at(step.a - body.base) != 0
+        Load: step.a >= body.base && step.a - body.base < count &&
+            rest.gone.at(step.a - body.base) != 0
+        _: if step.value != 0 && body.known(step.value - 1) {
+            body.fact(step.value - 1).uses == 0 && bitcodePure(step)
+        } else { false }
+    }
+}
+
+/// Write the function again without what is gone. A block that only one other leads to, and that
+/// alone, goes on behind it.
+fn bitcodeRewrite(&module bitcodeModule, &body bitcodeBody, &rest bitcodeRest, closing bool) void {
+    const blocks = body.blocks()
+    // One more than the block that goes on behind another one.
+    var next = zeroWords(blocks)
+    var joined = zeroWords(blocks)
+    var block u64 = 0
+    while block < blocks {
+        const current = block
+        block += 1
+        if rest.reached.at(current) == 0 continue
+        const last = body.step(body.starts.at(block) - 1)
+        const target = bitcodeOnlyWay(&module, &body, &rest.names, last) else { continue }
+        if target == current || rest.reached.at(target) != 1 continue
+        if bitcodeStillMerges(&body, &rest, target) continue
+        next.set(current, target + 1)
+        joined.set(target, 1)
+    }
+    var numbers = bitcodeNumbering { starts = zeroWords(blocks) }
+    var heads = newWordTable()
+    var leaving = blocks
+    block = 0
+    while block < blocks {
+        const current = block
+        block += 1
+        if rest.reached.at(current) == 0 || joined.at(current) != 0 continue
+        var end = current
+        while next.at(end) != 0 { end = next.at(end) - 1 }
+        const returns = match body.work(body.starts.at(end + 1) - 1) { Return: true _: false }
+        // The only return of a body that goes into others comes last.
+        if closing && returns && current != 0 && leaving == blocks { leaving = current } else { discard heads.add(current) }
+    }
+    if leaving != blocks { discard heads.add(leaving) }
+    var i u64 = 0
+    while i < heads.len() {
+        var at = heads.at(i)
+        numbers.starts.set(at, i)
+        while next.at(at) != 0 {
+            at = next.at(at) - 1
+            numbers.starts.set(at, i)
+        }
+        i += 1
+    }
+    var into = bitcodeBody {}
+    discard into.starts.add(0)
+    i = 0
+    while i < heads.len() {
+        var from = heads.at(i)
+        i += 1
+        while true {
+            bitcodeRewriteBlock(&module, &body, &rest, &numbers, &into, from, next.at(from) != 0)
+            if next.at(from) == 0 break
+            from = next.at(from) - 1
+        }
+        discard into.starts.add(into.stepCount())
+    }
+    body.steps = replace into.steps with newWordTable()
+    body.starts = replace into.starts with newWordTable()
+    body.lists = replace into.lists with newWordTable()
+}
+
+/// Whether a block starts with a merge that has no other name.
+fn bitcodeStillMerges(&body bitcodeBody, &rest bitcodeRest, block u64) bool {
+    var at = body.starts.at(block)
+    while match body.work(at) { Merge: true _: false } {
+        const value = body.steps.word(at, 8, 6)
+        if !rest.names.named(value - 1) return true
+        at += 1
+    }
+    false
+}
+
+fn bitcodeRewriteBlock(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &rest bitcodeRest,
+    &numbers bitcodeNumbering,
+    &into bitcodeBody,
+    block u64,
+    goesOn bool
+) void {
+    var at = body.starts.at(block)
+    const end = body.starts.at(block + 1) - 1
+    while at < end {
+        var step = body.step(at)
+        at += 1
+        if bitcodeIsGone(&body, &rest, step) continue
+        if match step.work { Merge: true _: false } {
+            // Only the blocks that still lead here give it a value.
+            var incoming = newWordTable()
+            var i u64 = 0
+            while i < step.count {
+                const value = body.lists.at(step.list + i)
+                const from = body.lists.at(step.list + i + 1)
+                i += 2
+                if !bitcodeStillLeads(&module, &body, &rest, from, block) continue
+                discard incoming.add(value)
+                discard incoming.add(from)
+            }
+            step.list = 0
+            step.count = incoming.len()
+            bitcodeMoveStep(step, &incoming, &rest.names, &numbers, &into)
+            continue
+        }
+        bitcodeMoveStep(step, &body.lists, &rest.names, &numbers, &into)
+    }
+    if goesOn return
+    const last = body.step(end)
+    match bitcodeOnlyWay(&module, &body, &rest.names, last) {
+        Some(target): into.add(bitcodeStep { work = .Jump a = numbers.start(target) })
+        None: bitcodeMoveStep(last, &body.lists, &rest.names, &numbers, &into)
+    }
+}
+
+/// Leave out what a function computes for nothing: loads of storage that only keeps an argument,
+/// what constants decide, and blocks that no way leads to. Return false if it is damaged.
+fn bitcodeTidy(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    grown bool,
+    closing bool
+) bool {
+    if !bitcodeCountUses(&module, &body) return false
+    // What a jump from afar can come back to stays where it is.
+    if body.twice return true
+    var rest = bitcodeRest {}
+    rest.names.open(body.base, module.values.len() - body.base)
+    bitcodeReach(&module, &body, &rest)
+    var flow = bitcodeFlow {}
+    if grown {
+        if !bitcodeListNodes(&module, &body, &flow) return false
+        flow.arrange()
+        flow.listEntries()
+        flow.dominate()
+    }
+    bitcodeSettleStorage(&module, &body, &rest, &flow, grown)
+    var round u64 = 0
+    while round < 4 && bitcodeFoldBlocks(&module, &body, &rest) {
+        rest.changed = true
+        bitcodeReach(&module, &body, &rest)
+        round += 1
+    }
+    if !rest.changed && !closing && body.blocks() == 1 return true
+    bitcodeRewrite(&module, &body, &rest, closing)
+    bitcodeCountUses(&module, &body)
+}

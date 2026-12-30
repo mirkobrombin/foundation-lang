@@ -89,7 +89,7 @@ struct bitcodeValues {
     fn len(self) u64 { self.rows.length / 4 }
 
     fn at(&self, id u64) bitcodeValue {
-        const row = self.rows.row(id * 4, 4)
+        const row = self.rows.record(id, 4)
         // SAFETY: The table holds four words from here on.
         unsafe {
             return bitcodeValue {
@@ -102,7 +102,7 @@ struct bitcodeValues {
     }
 
     fn set(&self, id u64, value bitcodeValue) void {
-        const row = self.rows.row(id * 4, 4)
+        const row = self.rows.record(id, 4)
         // SAFETY: The table holds four words from here on.
         unsafe {
             *row = bitcodeFormCode(value.form)
@@ -151,6 +151,10 @@ struct bitcodeGlobal {
     // The value that a variable starts with, or that another name stands for.
     initial u64 = 0
     attributes u64 = 0
+    // A function of LLVM that does nothing when the program runs.
+    silent bool = false
+    // One that copies bytes, 1, or fills them, 2.
+    moves u64 = 0
     // One more than the section that the module names for it, or zero.
     named u64 = 0
     // The section of the object, and the place and size in it.
@@ -189,6 +193,18 @@ struct bitcodeModule {
     // Where the numbers lead in the others, four words each: the function, the first number, the
     // last one and the distance from the start of the function.
     leaps wordTable = newWordTable()
+    // The number of the first value that belongs to a function and not to the module.
+    base u64 = 0
+    // Where the body of every global starts, the width of its entries, and its end.
+    places wordTable = newWordTable()
+    // Bodies that stand in place of calls. For every function zero if nothing asked for it yet, one
+    // while it is read, and two more than the number of its body otherwise.
+    patterns own arena<bitcodePattern> = newArena<bitcodePattern>()
+    judged wordTable = newWordTable()
+    // How many functions came back to one that was being read.
+    circles u64 = 0
+    // A body that was kept uses the lists as they are now.
+    kept bool = false
     // Why the module cannot be compiled.
     refusal Option<String> = .None
 
@@ -201,6 +217,14 @@ struct bitcodeModule {
         self.depth += 1
         if self.depth > 256 { self.refuse("constants inside of each other without an end") }
         self.refusal.IsNone()
+    }
+
+    /// Go to the body of a function.
+    fn seek(&self, function u64) void {
+        self.stream.block = 12
+        self.stream.at = self.places.at(function * 3)
+        self.stream.inner = self.places.at(function * 3 + 1)
+        self.stream.bytesCount = self.places.at(function * 3 + 2)
     }
 
     fn global(&self, id u64) bitcodeGlobal {
@@ -247,6 +271,9 @@ struct bitcodeTraits {
     alignment u64 = 0
     // The function can return more than once.
     twice bool = false
+    // Its body never goes into its callers, or always.
+    closed bool = false
+    always bool = false
     // A register or a convention that only some languages use.
     strange bool = false
 }
@@ -277,6 +304,8 @@ struct bitcodeAttributes {
             traits.result = (flags & 4) != 0
             traits.twice = (flags & 8) != 0
             traits.strange = (flags & 16) != 0
+            traits.closed = (flags & 32) != 0
+            traits.always = (flags & 64) != 0
             traits.copied = self.groups.at(group * 5 - 2)
             traits.alignment = self.groups.at(group * 5 - 1)
         }
@@ -321,6 +350,8 @@ fn readBitcodeGroups(&stream bitcodeStream, &attributes bitcodeAttributes) bool 
                 if key == 34 { flags = flags | 2 }
                 if key == 29 { flags = flags | 4 }
                 if key == 23 { flags = flags | 8 }
+                if key == 14 || key == 37 { flags = flags | 32 }
+                if key == 2 { flags = flags | 64 }
                 if key == 5 || key == 7 || key == 8 || key == 38 || key == 46 || key == 47 || key == 65 {
                     flags = flags | 16
                 }
@@ -474,6 +505,10 @@ fn addBitcodeGlobal(&module bitcodeModule, code u64) bool {
     }
     if code == 8 {
         global.defined = value == 0
+        if value != 0 && text.StartsWith(name, "llvm.") {
+            global.silent = bitcodeSilent(name)
+            global.moves = bitcodeMoves(name)
+        }
         global.attributes = bitcodeField(&module.stream, 6)
         global.alignment = bitcodeAlignment(bitcodeField(&module.stream, 7))
         global.named = bitcodeField(&module.stream, 8)

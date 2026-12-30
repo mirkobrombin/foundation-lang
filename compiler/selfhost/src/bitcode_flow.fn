@@ -32,30 +32,30 @@ struct bitcodeFlow {
 
     fn count(self) u64 { self.nodes.length / 4 }
 
-    fn block(&self, node u64) u64 { self.nodes.at(node * 4) }
+    fn block(&self, node u64) u64 { self.nodes.word(node, 4, 0) }
 
-    fn first(&self, node u64) u64 { self.nodes.at(node * 4 + 1) }
+    fn first(&self, node u64) u64 { self.nodes.word(node, 4, 1) }
 
-    fn ways(&self, node u64) u64 { self.nodes.at(node * 4 + 2) }
+    fn ways(&self, node u64) u64 { self.nodes.word(node, 4, 2) }
 
-    fn test(&self, node u64) u64 { self.nodes.at(node * 4 + 3) }
+    fn test(&self, node u64) u64 { self.nodes.word(node, 4, 3) }
 
-    fn target(&self, edge u64) u64 { self.edges.at(edge * 2) }
+    fn target(&self, edge u64) u64 { self.edges.word(edge, 2, 0) }
 
-    fn origin(&self, edge u64) u64 { self.edges.at(edge * 2 + 1) }
+    fn origin(&self, edge u64) u64 { self.edges.word(edge, 2, 1) }
 
     fn lead(&self, target u64, origin u64) void {
         discard self.edges.add(target)
         discard self.edges.add(origin)
     }
 
-    fn head(&self, loop u64) u64 { self.loops.at(loop * 4 - 4) }
+    fn head(&self, loop u64) u64 { self.loops.word(loop - 1, 4, 0) }
 
-    fn around(&self, loop u64) u64 { self.loops.at(loop * 4 - 3) }
+    fn around(&self, loop u64) u64 { self.loops.word(loop - 1, 4, 1) }
 
-    fn behind(&self, loop u64) u64 { self.loops.at(loop * 4 - 2) }
+    fn behind(&self, loop u64) u64 { self.loops.word(loop - 1, 4, 2) }
 
-    fn regular(&self, loop u64) bool { self.loops.at(loop * 4 - 1) != 0 }
+    fn regular(&self, loop u64) bool { self.loops.word(loop - 1, 4, 3) != 0 }
 
     /// Whether a loop is another one or lies inside of it.
     fn within(&self, loop u64, outer u64) bool {

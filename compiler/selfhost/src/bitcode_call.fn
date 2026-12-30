@@ -92,15 +92,14 @@ fn bitcodePassValue(
                 bitcodeRefuseClass(&c, &module, type)
                 return
             }
-            const place = bitcodeSlot(&c, &module, value)
             if passing.words > 4 {
+                const place = bitcodeSlot(&c, &module, value)
                 bitcodePassBytes(&c, &words, &passing, place, 16, 16)
                 return
             }
-            const low = c.b.define(bitcodeLoadOf(place, 8, false, false, false))
-            const high = c.b.define(bitcodeLoadOf(irShifted(place, 8), 8, false, false, false))
-            discard words.add(irValue { register = low.register })
-            discard words.add(irValue { register = high.register })
+            const parts = bitcodeLongParts(&c, &module, value)
+            discard words.add(parts.low)
+            discard words.add(parts.high)
             passing.word()
             passing.word()
         }
@@ -299,6 +298,15 @@ fn bitcodeReturn(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) void 
             leaving.real = true
         }
         _: {
+            if class.bits == 128 {
+                const parts = bitcodeLongParts(&c, &module, step.a)
+                const words = bitcodeHoldLong(&c, parts)
+                leaving.left = words.base
+                leaving.right = words.index
+                c.b.emit(leaving)
+                c.b.finish()
+                return
+            }
             const slot = bitcodeSlot(&c, &module, step.a)
             if class.bits == 80 {
                 var words = irValues {}

@@ -4,6 +4,10 @@ package foundation.compiler
 fn bitcodeOpen(&c bitcodeCoder, &module bitcodeModule) void {
     c.b = irOpenPart(sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 })
     c.b.unit.foreign = true
+    // A program in C does not ask what the processor can do beyond its kind.
+    c.b.unit.common = true
+    // The frame of a function that is entered twice has to stay.
+    c.b.unit.leaping = bitcodeLeaps(&c.body) && !bitcodeNumbers(&module, c.body.function)
     c.views.clear(module.values.len() - c.body.base)
     c.borrowed.clear()
     c.pieces.clear()
@@ -44,23 +48,23 @@ fn bitcodeChooseVariables(&c bitcodeCoder, &module bitcodeModule) void {
     const careful = c.careful()
     var i u64 = 0
     while i < steps {
-        const step = c.body.step(i)
+        const at = i
         i += 1
-        const moves = match step.work { Load: true Store: true _: false }
-        if !moves || step.a < c.body.base continue
-        const at = step.a - c.body.base
-        if !c.body.fact(step.a).storage continue
+        const moves = match c.body.work(at) { Load: true Store: true _: false }
+        const place = c.body.source(at)
+        if !moves || place < c.body.base || !c.body.fact(place).storage continue
+        const step = c.body.step(at)
         const way = bitcodeAccess(&module, step.type)
-        const known = ways.at(at)
-        if careful || way == 0 || known != 0 && known != way { c.body.expose(step.a) }
-        ways.set(at, way)
+        const known = ways.at(place - c.body.base)
+        if careful || way == 0 || known != 0 && known != way { c.body.expose(place) }
+        ways.set(place - c.body.base, way)
     }
     i = 0
     while i < steps {
-        const step = c.body.step(i)
+        const at = i
         i += 1
-        if !match step.work { Storage: true _: false } continue
-        const value = step.value - 1
+        if !match c.body.work(at) { Storage: true _: false } continue
+        const value = c.body.step(at).value - 1
         const fact = c.body.fact(value)
         if fact.named || fact.uses == 0 continue
         const way = ways.at(value - c.body.base)
@@ -271,7 +275,7 @@ fn bitcodeStartVariables(&c bitcodeCoder) void {
                     match work { Load: true _: false }
                 }
                 if !wanted continue
-                const read = c.body.step(here).a
+                const read = c.body.source(here)
                 const register = bitcodeVariable(&c, read)
                 if register == 0 continue
                 const count = stores.at(register * 3)
