@@ -79,6 +79,11 @@ fn bitcodeCast(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitcode
         if into.bits != 1 { return bitcodeAsWord(register, 0) }
         return bitcodeAsWord(bitcodeCompute(&c.b, .And, false, false, register, irValue { literal = 1 }), 1)
     }
+    if test && from.bits > 1 {
+        // Zero and one are the same with any number of bits above them.
+        c.spend(step.a)
+        return seen
+    }
     if from.bits == 1 {
         if !signed && test {
             c.spend(step.a)
