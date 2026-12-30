@@ -7,6 +7,7 @@ import { foundation } from '@foundation-lang/vite';
 const episodes = 'https://github.com/mirkobrombin/strata/releases/download/hold-on/';
 const films = {
   'episode-3.mp4': '1cb0c835f287517081c45ce08302cd3da828b5cc080090fd89ff0e9b32087edb',
+  'episode-4.mp4': '5cb491ee0c19ee26488499e6f5951f625330138400da25270b1206bbb2a01822',
 };
 const downloadFilms = {
   name: 'films',
