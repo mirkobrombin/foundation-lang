@@ -368,6 +368,11 @@ fn emitSelfHostedLlvmImpl(
     if module.takesBlocks || module.givesBlocks { llvmEmitBlockCache(&builder) }
     llvmEmitWideTransfers(&module.functions, &program)
     llvmEmitSpareTransfers(&module.functions, &program)
+    if program.copiesValues {
+        const copy = "llvm.memcpy.p0.p0." + llvmSizeType(&program)
+        llvmRequireExternal(&module, copy,
+            "void @" + copy + "(ptr, ptr, " + llvmSizeType(&program) + ", i1)")
+    }
     const windows = program.targetSystem == .Windows
     discard program
     discard collected

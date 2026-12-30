@@ -1260,10 +1260,7 @@ fn llvmEmitRawMemory(
         return ""
     }
     if match call.kind { MoveFrom: true _: false } {
-        const taken = llvmNextTemporary(&state)
-        llvmInstruction(&builder, &state, taken + " = load " +
-            llvmTypeName(&program, &valueType) + ", ptr " + first)
-        return taken
+        return llvmLoad(&program, &builder, &state, &valueType, first)
     }
     if match call.kind { MoveInto: true _: false } {
         var moved = semanticTypeArenaAt(&types, 1)

@@ -103,6 +103,9 @@ struct llvmFunctionEmission {
     debugFile String = ""
     debugSubprogram String = ""
     captureGuard String = ""
+    // The last large value that was read, and where it still lies.
+    loaded String = ""
+    loadedFrom String = ""
 }
 
 struct llvmDeferredFrame {
@@ -221,7 +224,13 @@ fn llvmInstruction(
         state.storedLine = state.locationLine
         state.storedColumn = state.locationColumn
     }
+    if state.loaded != "" && llvmInstructionWrites(instruction) { state.loaded = "" }
     llvmWrite(&builder, "  " + instruction + llvmDebugAttachment(&state) + "\n")
+}
+
+fn llvmInstructionWrites(instruction String) bool {
+    text.StartsWith(instruction, "store ") || text.Find(instruction, "call ").IsSome() ||
+        text.Find(instruction, "atomicrmw ").IsSome() || text.Find(instruction, "cmpxchg ").IsSome()
 }
 
 // A call can observe the frame location: the callee may panic, capture a trace, or read the
@@ -296,6 +305,7 @@ fn llvmBlock(
     state.terminated = false
     state.storedLine = 0
     state.storedColumn = 0
+    state.loaded = ""
 }
 
 fn llvmBranch(

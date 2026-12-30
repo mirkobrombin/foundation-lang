@@ -352,6 +352,9 @@ comes from a task, a conversion or a pointer cast can be any case. An enum has n
 so C never makes one. Shared packages, shell sessions and incremental builds keep every case,
 because another part of the program can make it.
 
+A value with more than eight parts that goes straight from one place to another is a copy of memory in
+the LLVM output, and a smaller one is a load and a store.
+
 Package-defined attributes carry typed constant metadata. The compiler checks visibility, target,
 arguments, repetition, and metadata-safe value types. Resolved applications survive in FIR, and
 `emit-metadata` writes the `foundation.metadata/v1` manifest without changing native output.

@@ -7316,6 +7316,24 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-emit-contains.cmake
     )
     add_test(
+        NAME compiler.run.large-values-copied
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/large-values-copied.fn
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/large-values-copied.out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run.cmake
+    )
+    add_test(
+        NAME compiler.emit-llvm.large-values-copied
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DCOMMAND_NAME=emit-llvm
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/large-values-copied.fn
+            -DGENERATED=${CMAKE_CURRENT_BINARY_DIR}/large-values-copied.ll
+            "-DPATTERNS=call void @llvm.memcpy.p0.p0."
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-emit-contains.cmake
+    )
+    add_test(
         NAME compiler.run.match-read-parameter
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>

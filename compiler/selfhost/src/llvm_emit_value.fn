@@ -88,6 +88,12 @@ fn llvmWideTransfer(&program firProgram, &type semanticType) bool {
     llvmTransferWidth(&program, &type) > 64
 }
 
+// A value with so many parts moves as a piece of memory instead of part by part.
+fn llvmCopiesAsMemory(&program firProgram, &type semanticType) bool {
+    if type.kind != .EnumValue && type.kind != .StructValue && type.kind != .Array return false
+    llvmTransferWidth(&program, &type) > 8
+}
+
 fn llvmEmitWideTransfers(&builder text.Builder, &program firProgram) void {
     var index u64 = 0
     while index < program.transferWidths.len() {
@@ -123,16 +129,22 @@ fn llvmLoad(
         const name = llvmSlice(typeName, 1, text.ByteLen(typeName))
         llvmInstruction(&builder, &state, result + " = call " + typeName +
             " @fdn.load." + name + "(ptr " + address + ")")
+        state.loaded = "" + result
+        state.loadedFrom = "" + address
         return result
     }
     const alignment = llvmAlignmentSuffix(&state, address)
     if alignment == "" && llvmSparesBytes(&program, &type) {
         llvmInstruction(&builder, &state, result + " = call " + typeName + " @fdn.take." +
             llvmSlice(typeName, 1, text.ByteLen(typeName)) + "(ptr " + address + ")")
-        return result
+    } else {
+        llvmInstruction(&builder, &state, result + " = load " +
+            llvmTypeName(&program, &type) + ", ptr " + address + alignment)
     }
-    llvmInstruction(&builder, &state, result + " = load " +
-        llvmTypeName(&program, &type) + ", ptr " + address + alignment)
+    if llvmCopiesAsMemory(&program, &type) {
+        state.loaded = "" + result
+        state.loadedFrom = "" + address
+    }
     result
 }
 
@@ -146,6 +158,15 @@ fn llvmStore(
 ) void {
     const typeName = llvmTypeName(&program, &type)
     if typeName == "void" return
+    if state.loaded != "" && value == state.loaded {
+        const size = llvmSizeType(&program)
+        const from = replace state.loadedFrom with ""
+        program.copiesValues = true
+        llvmInstruction(&builder, &state, "call void @llvm.memcpy.p0.p0." + size + "(ptr " +
+            address + ", ptr " + from + ", " + size + " ptrtoint (ptr getelementptr (" + typeName +
+            ", ptr null, i32 1) to " + size + "), i1 false)")
+        return
+    }
     if value != "zeroinitializer" && llvmWideTransfer(&program, &type) {
         const name = llvmSlice(typeName, 1, text.ByteLen(typeName))
         llvmInstruction(&builder, &state, "call void @fdn.store." + name +

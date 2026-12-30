@@ -1,0 +1,79 @@
+import std.array
+
+// Values with many parts move as pieces of memory. A copy has to stay what it was when the place it
+// came from changes, and two places have to be able to trade.
+struct Row {
+    A i64
+    B i64
+    C i32
+    D f64
+    E bool
+    F i64
+    G i64
+    H i32
+    I i64
+    Names array.Array<String>
+}
+
+struct Plain {
+    Cells [12]i64
+    Last i32
+}
+
+fn made(first i64) Row {
+    var names = array.New<String>()
+    names.Push("one")
+    names.Push("two")
+    Row { A = first B = 2 C = 3 D = 4.5 E = true F = 6 G = 7 H = 8 I = 9 Names = names }
+}
+
+fn show(row Row) void {
+    print(f"${row.A} ${row.B} ${row.C} ${row.D} ${row.E} ${row.F} ${row.G} ${row.H} ${row.I} ${row.Names.Len()}")
+}
+
+struct Pair {
+    Left Plain
+    Right Plain
+}
+
+fn trade(&pair Pair) void {
+    const kept = pair.Left
+    pair.Left = pair.Right
+    pair.Right = kept
+}
+
+fn later(&pair Pair) i64 {
+    const before = pair.Left
+    pair.Left.Cells[3] = 100
+    pair.Left.Last = 5
+    before.Cells[3] + i64.From(before.Last)
+}
+
+fn main() i32 {
+    var row = made(1)
+    const old = replace row with made(10)
+    row.B = 20
+    show(old)
+    show(row)
+
+    const left = Plain { Cells = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] Last = 13 }
+    var right = left
+    right.Cells[0] = 50
+    right.Last = 60
+    var pair = Pair { Left = left Right = right }
+    trade(&pair)
+    print(f"${pair.Left.Cells[0]} ${pair.Left.Last} ${pair.Right.Cells[0]} ${pair.Right.Last}")
+    print(f"${later(&pair)} ${pair.Left.Cells[3]} ${pair.Left.Last}")
+
+    var rows [2]Plain = [pair.Left, pair.Right]
+    var i i32 = 0
+    while i < 3 {
+        const first = rows[0]
+        rows[0] = rows[1]
+        rows[1] = first
+        rows[1].Cells[1] += 1
+        i += 1
+    }
+    print(f"${rows[0].Cells[0]} ${rows[0].Cells[1]} ${rows[1].Cells[0]} ${rows[1].Cells[1]}")
+    0
+}
