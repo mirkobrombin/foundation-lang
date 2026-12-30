@@ -540,7 +540,8 @@ export function PageFrame(number) {
     });
 }
 
-const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+// A build that makes the HTML ahead of time has no window.
+const calm = globalThis.window?.matchMedia('(prefers-reduced-motion: reduce)') ?? Object.assign(new EventTarget(), { matches: false });
 
 // The way of the spring of a program, as an easing.
 const springs = (() => {

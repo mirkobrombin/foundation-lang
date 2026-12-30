@@ -112,6 +112,9 @@ try {
     app.MountOrder();
     const order = places['#order'].firstElementChild;
     assert.equal(settled(order.html()), settled(app.OrderHtml(false)));
+    // A build without a page makes the same HTML.
+    const alone = `import(${JSON.stringify(pathToFileURL(output).href)}).then(app => process.stdout.write(app.OrderHtml(false)))`;
+    assert.equal(execFileSync(process.execPath, ['-e', alone], { encoding: 'utf8' }), app.OrderHtml(false));
     send(order, labelled(order, '+'), 'click');
     assert.ok(labelled(order, 'Buy for $24'));
     const field = labelled(order, 'Name');
