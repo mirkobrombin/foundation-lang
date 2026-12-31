@@ -59,9 +59,9 @@ fn irWeighStores(&unit irUnit, &reloads irReloads, loop u64) wordTable {
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
             const use = reloads.uses.at(at)
@@ -81,9 +81,9 @@ fn irWeighExits(&unit irUnit, loop u64) u64 {
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
         var side u64 = 0
         while side < 2 {
             match irSuccessor(&unit, block, side) {
@@ -135,9 +135,9 @@ fn irSinkLoop(
     var i u64 = 0
     while i < unit.order.len() && left {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)

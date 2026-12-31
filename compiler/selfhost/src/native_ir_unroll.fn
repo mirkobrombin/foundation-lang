@@ -161,9 +161,9 @@ fn irCountWrites(&unit irUnit, loop u64, register u64) u64 {
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
             if unit.instructions.target(at) == register { count += 1 }

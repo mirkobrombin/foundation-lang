@@ -76,9 +76,9 @@ fn irMeasureLoop(&unit irUnit, loop u64) irLoopUse {
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
             const instruction = irReadInstruction(&unit, at)
@@ -172,9 +172,9 @@ fn irLoopWrites(&unit irUnit, &lends wordTable, loop u64) irLoopMemory {
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
             const classes = irClassesWritten(&unit, at)
@@ -241,9 +241,10 @@ fn irHoistLoop(
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if block.cold || !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
+        if block.cold continue
         var first = id == head
         var at = block.start
         while at < block.end {
@@ -320,9 +321,9 @@ fn irCountsRounds(&unit irUnit, loop u64) bool {
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)
@@ -387,9 +388,9 @@ fn irChooseMoved(
     i = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
             const place = places.at(unit.instructions.target(at))
@@ -536,9 +537,10 @@ fn irLoopPressure(&unit irUnit, &pressure irPressure, &use irLoopUse, loop u64) 
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if block.cold || !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
+        if block.cold continue
         var count = pressure.moved.at(id)
         irListLive(&pressure.live, id, false, &registers)
         var passing u64 = 0
@@ -662,6 +664,7 @@ fn irKeepSoleLiterals(&unit irUnit, &places wordTable, &definitions wordTable) v
 /// A long literal takes an instruction of its own. A loop without calls that has registers left
 /// needs it only once. The outer loops go first.
 fn irHoistLiterals(&unit irUnit) void {
+    if unit.loops.len() == 0 || !irHoldsLongLiteral(&unit) return
     const room = irCandidates(unit.arm)
     var loop u64 = 1
     while loop <= unit.loops.len() {
@@ -670,16 +673,31 @@ fn irHoistLiterals(&unit irUnit) void {
     }
 }
 
+fn irShortLiteral(arm bool) u64 { if arm { 0xfff } else { 0xffff } }
+
+/// Whether any instruction may hold a long literal. Only a quotient hides one behind a short one.
+fn irHoldsLongLiteral(&unit irUnit) bool {
+    const short = irShortLiteral(unit.arm)
+    if unit.instructions.holds(.Divide) return true
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        if unit.instructions.literal(i) > short return true
+        i += 1
+    }
+    false
+}
+
 fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
-    const short u64 = if unit.arm { 0xfff } else { 0xffff }
+    const short = irShortLiteral(unit.arm)
     var places = newWordTable()
     var copies = false
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if block.cold || !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
+        if block.cold continue
         var at = block.start
         while at < block.end {
             at += 1
@@ -778,9 +796,9 @@ fn irOnlyLowers(&unit irUnit, loop u64, register u64) bool {
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
             if unit.instructions.target(at) == register {
@@ -800,9 +818,9 @@ fn irStaysSame(&unit irUnit, loop u64, register u64) bool {
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
             if unit.instructions.target(at) == register return false
