@@ -39,12 +39,17 @@ fn byteAfterSpaces(data [u8], &offset u64) u64 {
 
 // The length of a key with three of its bytes, which tells most keys apart.
 fn keyMark(data [u8]) u64 {
-    const size = len(data)
+    rangeMark(data, 0, u64.From(len(data)))
+}
+
+// The mark of a key that stands between two places.
+fn rangeMark(data [u8], from u64, to u64) u64 {
+    const size = to - from
     if size == 0 return 0
-    const first = u64.From(data[0])
-    const middle = u64.From(data[size / 2])
-    const last = u64.From(data[size - 1])
-    (u64.From(size) << 24) | (first << 16) | (middle << 8) | last
+    const first = u64.From(data[usize.From(from)])
+    const middle = u64.From(data[usize.From(from + size / 2)])
+    const last = u64.From(data[usize.From(to - 1)])
+    (size << 24) | (first << 16) | (middle << 8) | last
 }
 
 extern c fn nextStringByte(
@@ -399,11 +404,16 @@ struct Object {
         .None
     }
 
-    // Notes the mark of the last key. Reports whether no field before it has the same key.
-    fn markLast(&self) bool {
+    // Notes the mark of the last key. Reports whether no field before it has the same key. The
+    // bits say which marks came before, so a key with a bit of its own is new.
+    fn markLast(&self, mark u64, &bits u64) bool {
         const last = self.fields.Len() - 1
-        const mark = keyMark(self.fields[last].key)
         self.fields[last].mark = mark
+        const one u64 = 1
+        const bit = one << ((mark ^ (mark >> 6) ^ (mark >> 11) ^ (mark >> 21)) & 63)
+        const known = bits & bit
+        bits = bits | bit
+        if known == 0 return true
         var at = self.first
         while at < last {
             if self.fields[at].mark == mark && self.fields[at].key == self.fields[last].key {
@@ -779,6 +789,7 @@ struct parser {
         }
         const tooDeep = self.depth >= self.maxDepth
         self.depth += 1
+        var bits u64 = 0
         while true {
             if at >= self.length return self.fail(.UnexpectedEnd, at)
             if data[usize.From(at)] != 34 return self.fail(.UnexpectedToken, at)
@@ -786,9 +797,17 @@ struct parser {
             const last = fields.fields.Len()
             fields.fields.Push(slot { mark = 0 key = "" value = Value.Null })
             fields.length += 1
-            at = self.readText(source, at, &fields.fields[last].key)
-            if at == 0 return 0
-            if !fields.markLast() return self.fail(.DuplicateKey, at)
+            const start = at + 1
+            self.offset = start
+            const closing = readPlainString(source, &self.offset, &fields.fields[last].key)
+            at = self.offset
+            var mark u64 = 0
+            if closing == 34 { mark = rangeMark(data, start, at - 1) } else {
+                at = self.readHardText(source, start, closing, &fields.fields[last].key)
+                if at == 0 return 0
+                mark = keyMark(fields.fields[last].key)
+            }
+            if !fields.markLast(mark, &bits) return self.fail(.DuplicateKey, at)
             at = tapeSpaces(data, at)
             if at >= self.length || data[usize.From(at)] != 58 {
                 return self.fail(.UnexpectedToken, at)
