@@ -68,7 +68,11 @@ struct nativeCache {
     }
 }
 
-fn nativeOpenCache(&program firProgram, directory String) Option<own nativeCache> {
+fn nativeOpenCache(
+    &program firProgram,
+    directory String,
+    library bool
+) Option<own nativeCache> {
     if text.IsEmpty(directory) return .None
     const location = path.Join(directory, "native-v2")
     if compilerPathIsSymbolicLink(location) return .None
@@ -81,6 +85,7 @@ fn nativeOpenCache(&program firProgram, directory String) Option<own nativeCache
     identity.number(program.pointerBits)
     identity.flag(nativeAlone(&program))
     identity.flag(program.describe)
+    identity.flag(library)
     if !fnshcache.DigestCompiler(&identity.hash, compiler) return .None
     const context = identity.finish()
     if !context return .None
