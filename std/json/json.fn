@@ -584,7 +584,126 @@ struct parser {
         .Ok(.Number(readSlice(source, start, end)))
     }
 
+    // Reads a value and the values inside it by calls of its own. The depth counts the lists
+    // and objects around it.
+    fn readValue(&self, source String, depth u64) Result<Value, Error> {
+        if depth > self.maxDepth {
+            return .Err(parseError(.DepthLimit, self.offset))
+        }
+        const byte = nextJsonByte(source, &self.offset)
+        if byte == 256 {
+            return .Err(parseError(.UnexpectedEnd, self.offset))
+        }
+        if byte == 91 return self.readArray(source, depth)
+        if byte == 123 return self.readObject(source, depth)
+        self.parseScalar(source, byte)
+    }
+
+    fn readArray(&self, source String, depth u64) Result<Value, Error> {
+        self.offset = self.offset + 1
+        var items = newArray()
+        if nextJsonByte(source, &self.offset) == 93 {
+            self.offset = self.offset + 1
+            return .Ok(.Array(items))
+        }
+        var previousWasNumber = false
+        var previousWasString = false
+        while true {
+            if depth >= self.maxDepth {
+                return .Err(parseError(.DepthLimit, self.offset))
+            }
+            if self.offset >= self.length {
+                return .Err(parseError(.UnexpectedEnd, self.offset))
+            }
+            const byte = readByte(source, self.offset)
+            if byte == 91 || byte == 123 {
+                const child = self.readValue(source, depth + 1) else error { return .Err(error) }
+                items.Add($child)
+                previousWasNumber = false
+                previousWasString = false
+            } else {
+                const number = byte == 45 || isDigit(byte)
+                const string = byte == 34
+                var tags u16 = 0
+                if items.length >= 8 && (byte == 110 || byte == 116 || byte == 102) &&
+                    self.length - self.offset >= 40 &&
+                    scanLiteralBlock(source, &self.offset, &tags) {
+                    items.addLiteralBlock(tags)
+                } else {
+                    const packed = (number && previousWasNumber &&
+                        self.tryNumberBlock(source, &items)) ||
+                        (string && previousWasString && self.tryStringBlock(source, &items))
+                    if !packed {
+                        const value = self.parseScalar(source, byte) else error {
+                            return .Err(error)
+                        }
+                        items.Add($value)
+                    }
+                }
+                previousWasNumber = number
+                previousWasString = string
+            }
+            const closed = self.delimiter(source, 93) else error { return .Err(error) }
+            if closed return .Ok(.Array(items))
+        }
+        .Err(parseError(.UnexpectedEnd, self.offset))
+    }
+
+    // Reads the value of a field, which the key and its colon came before.
+    fn readMember(&self, source String, depth u64) Result<Value, Error> {
+        if depth >= self.maxDepth {
+            return .Err(parseError(.DepthLimit, self.offset))
+        }
+        if self.offset >= self.length {
+            return .Err(parseError(.UnexpectedEnd, self.offset))
+        }
+        const byte = readByte(source, self.offset)
+        if byte == 91 || byte == 123 return self.readValue(source, depth + 1)
+        self.parseScalar(source, byte)
+    }
+
+    fn readObject(&self, source String, depth u64) Result<Value, Error> {
+        self.offset = self.offset + 1
+        var fields = newObject()
+        if nextJsonByte(source, &self.offset) == 125 {
+            self.offset = self.offset + 1
+            return .Ok(.Object(fields))
+        }
+        while true {
+            const key = self.parseKey(source, &fields) else error { return .Err(error) }
+            const value = self.readMember(source, depth) else error { return .Err(error) }
+            fields.append($key, $value)
+            const closed = self.delimiter(source, 125) else error { return .Err(error) }
+            if closed return .Ok(.Object(fields))
+            if fields.length == 64 {
+                return self.readLargeObject(source, indexObject($fields), depth)
+            }
+        }
+        .Err(parseError(.UnexpectedEnd, self.offset))
+    }
+
+    // Goes on with an object of many fields, whose keys are in a table.
+    fn readLargeObject(
+        &self,
+        source String,
+        $object own parsedObject,
+        depth u64
+    ) Result<Value, Error> {
+        var fields = object
+        while true {
+            const key = self.parseIndexedKey(source, &fields) else error { return .Err(error) }
+            const value = self.readMember(source, depth) else error { return .Err(error) }
+            fields.append($key, $value)
+            const closed = self.delimiter(source, 125) else error { return .Err(error) }
+            if closed return .Ok(.Object(fields.finish()))
+        }
+        .Err(parseError(.UnexpectedEnd, self.offset))
+    }
+
     fn parseDocument(&self, source String) Result<Value, Error> {
+        // Calls of its own read a document of usual depth. One that may nest deeper than the
+        // stack of calls allows is read step by step.
+        if self.maxDepth <= 512 return self.readValue(source, 0)
         var running = true
         while running {
             const more = self.step(source) else error {
