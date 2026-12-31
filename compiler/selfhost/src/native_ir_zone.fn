@@ -105,6 +105,16 @@ fn irFindZones(&unit irUnit) irZones {
         discard found.zones.add(0)
     }
     if found.zones.len() == 0 return found
+    // A zone whose loops do not follow each other in the list stays as it is.
+    i = 1
+    while i <= loops {
+        const top = tops.at(i)
+        const number = found.numbers.at(top)
+        if number != 0 && i >= top + found.zones.word(number - 1, 5, 3) {
+            found.zones.set(number * 5 - 1, 1)
+        }
+        i += 1
+    }
     i = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
