@@ -54,7 +54,6 @@ function(check_large_stream)
     file(REMOVE "${WORK}/large.fn" "${WORK}/large.o" "${WORK}/large"
         "${WORK}/large.expected" "${WORK}/large.actual")
 endfunction()
-check_large_stream()
 
 function(check_native_program name expected text)
     set(source "${cases}/${name}.fn")
@@ -73,67 +72,7 @@ function(check_native_program name expected text)
     check_status("${expected}" ${native} run "${source}" --backend native)
 endfunction()
 
-function(check_blocking_read)
-    set(source "${CMAKE_CURRENT_LIST_DIR}/cases/accept/filesystem-read-text")
-    check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
-        "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
-        "${COMPILER}" build "${source}.fn" --backend forge -o read-text)
-    execute_process(COMMAND "${WORK}/read-text" "${CMAKE_CURRENT_LIST_DIR}/fixtures/fs/lines.jsonl"
-        RESULT_VARIABLE status ERROR_VARIABLE trace OUTPUT_VARIABLE actual TIMEOUT 10)
-    file(READ "${source}.out" expected)
-    if(NOT status STREQUAL "0" OR NOT actual STREQUAL expected OR trace)
-        message(FATAL_ERROR "filesystem-read-text: ${status}, stdout ${actual}, stderr ${trace}")
-    endif()
-endfunction()
-check_blocking_read()
-
-function(check_native_import case fixture)
-    set(source "${CMAKE_CURRENT_LIST_DIR}/cases/accept/${case}")
-    check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
-        "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
-        "${COMPILER}" build "${source}.fn" --backend native
-        --native "${CMAKE_CURRENT_LIST_DIR}/fixtures/${fixture}" -o mixed)
-    execute_process(COMMAND "${WORK}/mixed" RESULT_VARIABLE status
-        ERROR_VARIABLE trace OUTPUT_VARIABLE actual TIMEOUT 10)
-    file(READ "${source}.out" expected)
-    if(NOT status STREQUAL "0" OR NOT actual STREQUAL expected OR trace)
-        message(FATAL_ERROR "${case}: ${status}, stdout ${actual}, stderr ${trace}")
-    endif()
-endfunction()
-check_native_import(native-systems native_systems.c)
-check_native_import(blocking-native blocking_native.c)
-check_native_import(callback-native callback_native.c)
-check_native_import(text-boundary text_boundary.c)
-check_native_import(fs-watch watch_native.c)
-check_native_import(c-variadic c_variadic.c)
-check_native_import(c-variadic-pointer c_variadic.c)
-check_native_import(c-variadic-pointer-cast c_variadic.c)
-
 cmake_host_system_information(RESULT host_processor QUERY OS_PLATFORM)
-function(check_native_cache)
-    include("${CMAKE_CURRENT_LIST_DIR}/assert-native-cache.cmake")
-endfunction()
-check_native_cache()
-check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
-    "FOUNDATION_C_COMPILER=${CC}" "${CMAKE_COMMAND}" "-DCOMPILER=${COMPILER}"
-    "-DDIRECTORY=${CMAKE_CURRENT_LIST_DIR}/cases/panic/locations"
-    -DBACKEND=forge -P "${CMAKE_CURRENT_LIST_DIR}/assert-panic-locations.cmake")
-check_native_program(division 0 "")
-execute_process(COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
-    "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
-    "${COMPILER}" test "${cases}/runner.fn" --backend native --shard 2/2
-    OUTPUT_VARIABLE summary ERROR_VARIABLE errors RESULT_VARIABLE status TIMEOUT 30)
-if(NOT status EQUAL 0 OR errors OR NOT summary STREQUAL
-    "test owned\nok owned\ntest last\nok last\n2 passed; 0 failed\n")
-    message(FATAL_ERROR "unexpected native test selection: ${status}: ${summary} ${errors}")
-endif()
-execute_process(COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
-    "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
-    "${COMPILER}" test "${cases}/ownedarrays.fn" --backend forge
-    OUTPUT_VARIABLE summary ERROR_VARIABLE errors RESULT_VARIABLE status TIMEOUT 30)
-if(NOT status EQUAL 0 OR errors OR NOT summary MATCHES "2 passed; 0 failed")
-    message(FATAL_ERROR "owned array cleanup: ${status}: ${summary} ${errors}")
-endif()
 function(check_arithmetic_panic name message)
     check_status(0 "${COMPILER}" emit-native "${cases}/${name}.fn" -o main.o)
     check_status(0 ${link} main.o "${RUNTIME}" -lm -pthread -o program)
@@ -143,53 +82,6 @@ function(check_arithmetic_panic name message)
         message(FATAL_ERROR "${name}: expected ${message}, got ${status}: ${diagnostic}")
     endif()
 endfunction()
-check_native_program(logic 0 "called\ntrue\ncalled\n")
-check_native_program(booltrap 0 "")
-check_native_program(leaftrace 0 "")
-foreach(line IN ITEMS 10 11)
-    set(inputs one)
-    if(line EQUAL 11)
-        list(APPEND inputs two)
-    endif()
-    execute_process(COMMAND "${WORK}/program" ${inputs} RESULT_VARIABLE status
-        ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
-    if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES
-       "i32 overflow.*main.checked .*leaftrace.fn:2:6.*main.outer .*leaftrace.fn:6:5.*main.main .*leaftrace.fn:${line}:30")
-        message(FATAL_ERROR "incorrect leaf panic (${line}): ${trace}")
-    endif()
-endforeach()
-check_native_program(dropchain 0 "")
-check_native_program(strings 0 "hello\nhello!\nhello\n")
-check_native_program(stringmove 0 "hello world\n")
-check_native_program(stringreturn 0 "value: 42\nvalue: 28!\n-42\n")
-check_native_program(predicate 0 "first\nthird\nfirst\nthird\nfirst\nsecond\nthird\n")
-check_native_program(predpanic 0 "")
-check_status(0 "${COMPILER}" emit-native "${cases}/message.fn" -o main.o)
-check_status(0 ${link} main.o "${RUNTIME}" -lm -pthread -o program)
-execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
-    ERROR_VARIABLE diagnostic TIMEOUT 10)
-if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "panic: -42.*message.fn:4:5")
-    message(FATAL_ERROR "incorrect formatted panic: ${diagnostic}")
-endif()
-check_status(0 "${COMPILER}" emit-native "${cases}/predfail.fn" -o main.o)
-check_status(0 ${link} main.o "${RUNTIME}" -lm -pthread -o program)
-execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
-    ERROR_VARIABLE diagnostic TIMEOUT 10)
-if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "predicate failed.*predfail.fn:2:")
-    message(FATAL_ERROR "incorrect predicate panic: ${diagnostic}")
-endif()
-check_status(0 "${COMPILER}" emit-native "${cases}/taskpanic.fn" -o main.o)
-check_status(0 ${link} main.o "${RUNTIME}" -lm -pthread -o program)
-execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
-    ERROR_VARIABLE diagnostic TIMEOUT 10)
-if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "panic: missing.*taskpanic[.]fn:2:5.*taskpanic[.]fn:7:5")
-    message(FATAL_ERROR "incorrect task panic: ${diagnostic}")
-endif()
-check_native_program(widecall 0 "18446744073709551615\n")
-check_native_program(shift 0 "")
-check_native_program(widths 0 "")
-check_native_program(choice 0 "")
-check_native_program(valuejoin 0 "")
 function(check_reference name expected)
     set(backends c)
     if(WITH_LLVM)
@@ -270,6 +162,121 @@ function(check_place name variable)
         message(FATAL_ERROR "${name}: a debugger finds no ${variable}: ${dwarf}")
     endif()
 endfunction()
+
+# With PART a run makes only a quarter of the checks. Every part has its own directory of work.
+if(NOT PART OR PART EQUAL 1)
+check_large_stream()
+
+function(check_blocking_read)
+    set(source "${CMAKE_CURRENT_LIST_DIR}/cases/accept/filesystem-read-text")
+    check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
+        "${COMPILER}" build "${source}.fn" --backend forge -o read-text)
+    execute_process(COMMAND "${WORK}/read-text" "${CMAKE_CURRENT_LIST_DIR}/fixtures/fs/lines.jsonl"
+        RESULT_VARIABLE status ERROR_VARIABLE trace OUTPUT_VARIABLE actual TIMEOUT 10)
+    file(READ "${source}.out" expected)
+    if(NOT status STREQUAL "0" OR NOT actual STREQUAL expected OR trace)
+        message(FATAL_ERROR "filesystem-read-text: ${status}, stdout ${actual}, stderr ${trace}")
+    endif()
+endfunction()
+check_blocking_read()
+
+function(check_native_import case fixture)
+    set(source "${CMAKE_CURRENT_LIST_DIR}/cases/accept/${case}")
+    check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+        "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
+        "${COMPILER}" build "${source}.fn" --backend native
+        --native "${CMAKE_CURRENT_LIST_DIR}/fixtures/${fixture}" -o mixed)
+    execute_process(COMMAND "${WORK}/mixed" RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_VARIABLE actual TIMEOUT 10)
+    file(READ "${source}.out" expected)
+    if(NOT status STREQUAL "0" OR NOT actual STREQUAL expected OR trace)
+        message(FATAL_ERROR "${case}: ${status}, stdout ${actual}, stderr ${trace}")
+    endif()
+endfunction()
+check_native_import(native-systems native_systems.c)
+check_native_import(blocking-native blocking_native.c)
+check_native_import(callback-native callback_native.c)
+check_native_import(text-boundary text_boundary.c)
+check_native_import(fs-watch watch_native.c)
+check_native_import(c-variadic c_variadic.c)
+check_native_import(c-variadic-pointer c_variadic.c)
+check_native_import(c-variadic-pointer-cast c_variadic.c)
+
+function(check_native_cache)
+    include("${CMAKE_CURRENT_LIST_DIR}/assert-native-cache.cmake")
+endfunction()
+check_native_cache()
+check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+    "FOUNDATION_C_COMPILER=${CC}" "${CMAKE_COMMAND}" "-DCOMPILER=${COMPILER}"
+    "-DDIRECTORY=${CMAKE_CURRENT_LIST_DIR}/cases/panic/locations"
+    -DBACKEND=forge -P "${CMAKE_CURRENT_LIST_DIR}/assert-panic-locations.cmake")
+check_native_program(division 0 "")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+    "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
+    "${COMPILER}" test "${cases}/runner.fn" --backend native --shard 2/2
+    OUTPUT_VARIABLE summary ERROR_VARIABLE errors RESULT_VARIABLE status TIMEOUT 30)
+if(NOT status EQUAL 0 OR errors OR NOT summary STREQUAL
+    "test owned\nok owned\ntest last\nok last\n2 passed; 0 failed\n")
+    message(FATAL_ERROR "unexpected native test selection: ${status}: ${summary} ${errors}")
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+    "FOUNDATION_C_COMPILER=${CC}" "FOUNDATION_CLANG=/nonexistent-clang"
+    "${COMPILER}" test "${cases}/ownedarrays.fn" --backend forge
+    OUTPUT_VARIABLE summary ERROR_VARIABLE errors RESULT_VARIABLE status TIMEOUT 30)
+if(NOT status EQUAL 0 OR errors OR NOT summary MATCHES "2 passed; 0 failed")
+    message(FATAL_ERROR "owned array cleanup: ${status}: ${summary} ${errors}")
+endif()
+check_native_program(logic 0 "called\ntrue\ncalled\n")
+check_native_program(booltrap 0 "")
+check_native_program(leaftrace 0 "")
+foreach(line IN ITEMS 10 11)
+    set(inputs one)
+    if(line EQUAL 11)
+        list(APPEND inputs two)
+    endif()
+    execute_process(COMMAND "${WORK}/program" ${inputs} RESULT_VARIABLE status
+        ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+    if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES
+       "i32 overflow.*main.checked .*leaftrace.fn:2:6.*main.outer .*leaftrace.fn:6:5.*main.main .*leaftrace.fn:${line}:30")
+        message(FATAL_ERROR "incorrect leaf panic (${line}): ${trace}")
+    endif()
+endforeach()
+check_native_program(dropchain 0 "")
+check_native_program(strings 0 "hello\nhello!\nhello\n")
+check_native_program(stringmove 0 "hello world\n")
+check_native_program(stringreturn 0 "value: 42\nvalue: 28!\n-42\n")
+check_native_program(predicate 0 "first\nthird\nfirst\nthird\nfirst\nsecond\nthird\n")
+check_native_program(predpanic 0 "")
+check_status(0 "${COMPILER}" emit-native "${cases}/message.fn" -o main.o)
+check_status(0 ${link} main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE diagnostic TIMEOUT 10)
+if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "panic: -42.*message.fn:4:5")
+    message(FATAL_ERROR "incorrect formatted panic: ${diagnostic}")
+endif()
+check_status(0 "${COMPILER}" emit-native "${cases}/predfail.fn" -o main.o)
+check_status(0 ${link} main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE diagnostic TIMEOUT 10)
+if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "predicate failed.*predfail.fn:2:")
+    message(FATAL_ERROR "incorrect predicate panic: ${diagnostic}")
+endif()
+check_status(0 "${COMPILER}" emit-native "${cases}/taskpanic.fn" -o main.o)
+check_status(0 ${link} main.o "${RUNTIME}" -lm -pthread -o program)
+execute_process(COMMAND "${WORK}/program" RESULT_VARIABLE status
+    ERROR_VARIABLE diagnostic TIMEOUT 10)
+if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "panic: missing.*taskpanic[.]fn:2:5.*taskpanic[.]fn:7:5")
+    message(FATAL_ERROR "incorrect task panic: ${diagnostic}")
+endif()
+check_native_program(widecall 0 "18446744073709551615\n")
+check_native_program(shift 0 "")
+check_native_program(widths 0 "")
+check_native_program(choice 0 "")
+check_native_program(valuejoin 0 "")
+endif()
+
+if(NOT PART OR PART EQUAL 2)
 function(check_acceptance_cases)
     set(cases "${CMAKE_CURRENT_LIST_DIR}/cases/accept")
     foreach(sample IN ITEMS auth-web caching fsm-machine fsm-concurrent httpx-client shared-owner
@@ -293,6 +300,9 @@ function(check_acceptance_cases)
     check_evaluation(named-arguments "")
 endfunction()
 check_acceptance_cases()
+endif()
+
+if(NOT PART OR PART EQUAL 3)
 check_evaluation(forward "drop guard\ndrop guard\ndrop guard\ndrop guard\nresult\ndrop result\n")
 check_evaluation(sequenceborrow "abcd\nxyz\ndrop owned\nok\n")
 check_evaluation(recordstride "")
@@ -819,6 +829,9 @@ foreach(input IN ITEMS "caffè\n" "")
     endif()
 endforeach()
 check_evaluation(waithandle "start\nstart\ndone\n")
+endif()
+
+if(NOT PART OR PART EQUAL 4)
 check_reference(suspendexit "")
 check_reference(suspendlive "")
 check_evaluation(offsetlimit "ok\n")
@@ -1601,6 +1614,9 @@ foreach(mode "" "one" "one;two")
         message(FATAL_ERROR "endlesscalls ${mode}: expected the end of the stack, got ${status}")
     endif()
 endforeach()
+endif()
+
+if(NOT PART OR PART EQUAL 1)
 function(check_native_exports)
     find_program(objcopy NAMES objcopy REQUIRED)
     find_program(readelf NAMES readelf REQUIRED)
@@ -1906,4 +1922,5 @@ check_status(1 "${COMPILER}" emit-native "${cases}/answer.fn" -o directory)
 file(GLOB staging "${WORK}/.foundationc-*")
 if(staging)
     message(FATAL_ERROR "native object staging directories left behind: ${staging}")
+endif()
 endif()
