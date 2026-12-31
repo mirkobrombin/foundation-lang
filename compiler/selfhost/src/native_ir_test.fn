@@ -251,6 +251,10 @@ fn irTruth(
         if !irSettleSides(&b, &machine, mark, middle) return .None
         return .Some(truth)
     }
+    match irCompareBetween(&b, &machine, &program, &function, id) {
+        Some(found): { return .Some(irSetComparison(&b, found)) }
+        None: {}
+    }
     const result = b.register()
     const weight = b.weight
     const yes = b.reserve(weight / 2, false)
@@ -316,6 +320,34 @@ fn irBranch(&b irBuilder, found irComparison, yes u64, no u64) void {
     b.finish()
 }
 
+/// Lower a logical expression to its two successors.
+fn irTestTwo(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    item firBinaryExpression,
+    yes u64,
+    no u64
+) bool {
+    match irCompareBetween(&b, &machine, &program, &function, id) {
+        Some(found): {
+            irBranch(&b, found, yes, no)
+            return true
+        }
+        None: {}
+    }
+    const both = match item.operation { And: true _: false }
+    const middle = b.reserve(b.weight, false)
+    const taken = if both { middle } else { yes }
+    const other = if both { no } else { middle }
+    if !irTest(&b, &machine, &program, &function, item.left, taken, other) return false
+    b.begin(middle)
+    if !b.open return true
+    irTest(&b, &machine, &program, &function, item.right, yes, no)
+}
+
 /// Lower a condition straight to its two successors.
 fn irTest(
     &b irBuilder,
@@ -334,17 +366,8 @@ fn irTest(
             }
         }
         Binary(item): {
-            const both = match item.operation { And: true _: false }
-            if both || match item.operation { Or: true _: false } {
-                const middle = b.reserve(b.weight, false)
-                const taken = if both { middle } else { yes }
-                const other = if both { no } else { middle }
-                if !irTest(&b, &machine, &program, &function, item.left, taken, other) {
-                    return false
-                }
-                b.begin(middle)
-                if !b.open return true
-                return irTest(&b, &machine, &program, &function, item.right, yes, no)
+            if firLogical(item.operation) {
+                return irTestTwo(&b, &machine, &program, &function, id, item, yes, no)
             }
             var side = cExpressionTypeAt(&function, item.left)
             if irValueType(&side).kind == .StringValue {

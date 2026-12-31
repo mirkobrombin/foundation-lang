@@ -1,0 +1,88 @@
+import std.array
+
+/// The loop on the way out starts with a test that never holds. The first block of the loop holds
+/// nothing else, so without the test the loop has to start at the next one, also for the pass
+/// that gives its values registers.
+fn search(data [u8], key u8, end usize) u64 {
+    if end > len(data) return 1
+    var w0 u64 = 1
+    var w1 u64 = 8
+    var w2 u64 = 15
+    var w3 u64 = 22
+    var w4 u64 = 29
+    var w5 u64 = 36
+    var w6 u64 = 43
+    var w7 u64 = 50
+    var w8 u64 = 57
+    var w9 u64 = 64
+    var w10 u64 = 71
+    var w11 u64 = 78
+    var w12 u64 = 85
+    var w13 u64 = 92
+    var w14 u64 = 99
+    var w15 u64 = 106
+    var i usize = 0
+    while i < len(data) {
+        if data[i] == key {
+            var at usize = 0
+            while at < end {
+                if at >= len(data) { panic("no") }
+                const letter = u64.From(data[at])
+                w0 = (w0 ^ letter) * 31 & 65535
+                w1 = (w1 ^ w8) * 31 & 65535
+                w2 = (w2 ^ w13) * 31 & 65535
+                w3 = (w3 ^ letter) * 31 & 65535
+                w4 = (w4 ^ w7) * 31 & 65535
+                w5 = (w5 ^ w12) * 31 & 65535
+                w6 = (w6 ^ letter) * 31 & 65535
+                w7 = (w7 ^ w6) * 31 & 65535
+                w8 = (w8 ^ w11) * 31 & 65535
+                w9 = (w9 ^ letter) * 31 & 65535
+                w10 = (w10 ^ w5) * 31 & 65535
+                w11 = (w11 ^ w10) * 31 & 65535
+                w12 = (w12 ^ letter) * 31 & 65535
+                w13 = (w13 ^ w4) * 31 & 65535
+                w14 = (w14 ^ w9) * 31 & 65535
+                w15 = (w15 ^ letter) * 31 & 65535
+                at += 1
+            }
+            var sum u64 = 0
+            sum = sum * 3 + w0 & 281474976710655
+            sum = sum * 3 + w1 & 281474976710655
+            sum = sum * 3 + w2 & 281474976710655
+            sum = sum * 3 + w3 & 281474976710655
+            sum = sum * 3 + w4 & 281474976710655
+            sum = sum * 3 + w5 & 281474976710655
+            sum = sum * 3 + w6 & 281474976710655
+            sum = sum * 3 + w7 & 281474976710655
+            sum = sum * 3 + w8 & 281474976710655
+            sum = sum * 3 + w9 & 281474976710655
+            sum = sum * 3 + w10 & 281474976710655
+            sum = sum * 3 + w11 & 281474976710655
+            sum = sum * 3 + w12 & 281474976710655
+            sum = sum * 3 + w13 & 281474976710655
+            sum = sum * 3 + w14 & 281474976710655
+            sum = sum * 3 + w15 & 281474976710655
+            return sum
+        }
+        w0 = w0 + u64.From(data[i]) & 65535
+        w2 = w2 + u64.From(data[i]) & 65535
+        w4 = w4 + u64.From(data[i]) & 65535
+        w6 = w6 + u64.From(data[i]) & 65535
+        w8 = w8 + u64.From(data[i]) & 65535
+        w10 = w10 + u64.From(data[i]) & 65535
+        w12 = w12 + u64.From(data[i]) & 65535
+        w14 = w14 + u64.From(data[i]) & 65535
+        i += 1
+    }
+    0
+}
+
+fn main(args [String]) i32 {
+    var bytes = array.Filled<u8>(len(args) + 9, 7)
+    bytes[4] = 9
+    bytes[8] = 11
+    if search(bytes, 9, 5) != 574994742017 || search(bytes, 11, 9) != 610126434517 return 1
+    if search(bytes, 12, 9) != 0 || search(bytes, 9, 10) != 1 return 2
+    0
+}

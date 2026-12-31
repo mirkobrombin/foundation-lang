@@ -145,6 +145,11 @@ fn firWayOperation(
     if divides && (right.low.negative || !firPowerOfTwo(right.low.magnitude)) {
         trial.plain = false
     }
+    // A count that is too large always stops the program.
+    const width = if type > 64 { type - 64 } else { type }
+    if shifts && (right.low.negative || !firBoundBelow(right.low, firBoundOf(width))) {
+        trial.plain = false
+    }
     if !trial.plain return none
     trial.cost += 1
     const result = firRangeOperate(operation, left, right, type)

@@ -1,0 +1,44 @@
+import std.array
+
+// Every place lies in the table. A choice between two values at hand needs no jump, so a check
+// behind it knows its number only from both of them.
+//
+// Six comparisons with ten stay, all for the first place in `again`: it is called twice, and each
+// loop has three copies of its round.
+fn chosen(data [u8]) u64 {
+    const table [10]u64 = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3]
+    var sum u64 = 0
+    var at usize = 0
+    while at < len(data) {
+        const letter = u64.From(data[at])
+        const low = usize.From(data[at]) & 7
+        var place = low
+        if letter >= 65 && letter <= 90 { place = 9 } else { place = low }
+        sum = sum * 3 + table[place] & 65535
+        at += 1
+    }
+    sum
+}
+
+/// The second place is the first one again, which the check before has seen.
+fn again(data [u8], other usize) u64 {
+    const table [10]u64 = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3]
+    var sum u64 = 0
+    var at usize = 0
+    while at < len(data) {
+        const place = usize.From(data[at]) + other
+        sum += table[place]
+        sum = sum * 3 + table[place & 4294967295] & 65535
+        at += 1
+    }
+    sum
+}
+
+fn main(args [String]) i32 {
+    var bytes = array.Filled<u8>(len(args) + 3, 2)
+    const other = len(args)
+    if again(bytes, other) != 208 || again(bytes, other + 7) != 156 return 1
+    bytes[1] = 70
+    if chosen(bytes) != 49 return 2
+    0
+}
