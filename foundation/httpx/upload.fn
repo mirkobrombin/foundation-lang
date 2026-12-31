@@ -280,7 +280,7 @@ fn executeUploadRetry<E>(
 fn runUploadAttempt<E>(
     &state uploadAttemptState<E>
 ) Result<Response, UploadError<E>> {
-    const request = copyRequest(&state.request) else error {
+    const request = copyRequest(state.request) else error {
         return .Err(.InvalidRequest(error = error))
     }
     runUploadRedirect<E>(&state, $request, 0, true)
@@ -293,7 +293,7 @@ fn runUploadRedirect<E>(
     includeBody bool
 ) Result<Response, UploadError<E>> {
     var previous = request
-    const sent = copyRequest(&previous) else error {
+    const sent = copyRequest(previous) else error {
         discard previous
         return .Err(.InvalidRequest(error = error))
     }
@@ -399,6 +399,7 @@ task sendUploadNetwork<E>(
         return .Err(.Network(error = .TLSUnavailable))
     }
 
+    const authority = text.Copy(activeTarget.authority)
     const route = pool.Route(
         $activeTarget,
         activeRequest.URL
@@ -406,64 +407,39 @@ task sendUploadNetwork<E>(
         discard activeBody
         return .Err(.InvalidRequest(error = error))
     }
-    const networkRoute {
-        key as routeKey
-        connectHost
-        connectPort
-        requestTarget
-        proxyAuthorization
-    } = route
-    const acquiring = spawn acquireNetworkConnection(
-        pool.Clone(),
-        text.Copy(routeKey),
-        $connectHost,
-        connectPort,
-        deadline
-    )
-    const acquired = $acquiring.wait()
-    const connection = acquired else error {
-        discard routeKey
-        discard requestTarget
-        discard proxyAuthorization
-        discard activeBody
-        return .Err(.Network(error = error))
-    }
-    const pooledConnection {
-        key as connectionKey
-        reader as Reader
-        writer as Writer
-    } = connection
-    var reader = Reader
-    var writer = Writer
+    const networkRoute { place requestTarget proxyAuthorization } = route
     const wire = encodeRequestHead(
-        &activeRequest,
-        $requestTarget,
-        $proxyAuthorization,
+        activeRequest,
+        authority,
+        requestTarget,
+        proxyAuthorization,
         bodyLength
-    ) else error {
+    ) else error { return .Err(.InvalidRequest(error = error)) }
+    const idle = pool.Take(place) else error {
         discard error
-        discard routeKey
-        discard connectionKey
-        discard reader
-        discard writer
-        discard activeBody
-        return .Err(.InvalidRequest(error = .InvalidURL))
+        return .Err(.Network(error = .PoolUnavailable))
     }
-    discard routeKey
+    const held = heldStream($idle)
+    var stream = held
+    if isNone(stream) {
+        const connecting = spawn net.ConnectUntil(text.Copy(place.host), place.port, deadline)
+        const connected = $connecting.wait()
+        const connection = connected else error {
+            return .Err(.Network(error = .Network(error = error)))
+        }
+        const pair = connection.Split() else error {
+            return .Err(.Network(error = .Network(error = error)))
+        }
+        stream = .Some(pair)
+    }
+    const net.StreamPair { Reader as reader Writer } = requiredStream($stream)
+    var writer = Writer
 
     const writing = spawn net.WriteAllUntil($writer, $wire, deadline)
     const writeOutcome = $writing.wait()
-    const net.WriteOutcome {
-        Writer as restoredWriter
-        Value as writeResult
-    } = writeOutcome
+    const net.WriteOutcome { Writer as restoredWriter Value as writeResult } = writeOutcome
     writer = restoredWriter
-    writeResult else error {
-        discard activeBody
-        discard reader
-        discard writer
-        return .Err(.Network(error = .Network(error = error)))
-    }
+    writeResult else error { return .Err(.Network(error = .Network(error = error))) }
 
     var remaining = bodyLength
     var complete = false
@@ -536,32 +512,24 @@ task sendUploadNetwork<E>(
     }
     discard activeBody
 
-    const reading = spawn readStreamingResponse(
-        $reader,
-        $writer,
-        $pool,
-        $connectionKey,
-        text.Copy(activeRequest.Method),
+    const reading = spawn readAnswer(
+        own networkLease {
+            reader = reader
+            writer = writer
+            pool = pool
+            place = place
+            reusable = requestAllowsReuse(activeRequest)
+        },
+        equalFoldASCII(activeRequest.Method, "HEAD"),
         activeRequest.MaximumResponseSize,
-        deadline,
-        0,
-        requestAllowsReuse(&activeRequest)
+        deadline
     )
-    const streamed = $reading.wait()
-    const response = streamed else error {
-        return .Err(.Network(error = error))
-    }
-    const StreamingResponse { Status Headers Body } = response
-    const collecting = spawn collectNetworkBody(
-        $Body,
-        activeRequest.MaximumResponseSize
-    )
+    const received = $reading.wait()
+    const answer = received else error { return .Err(.Network(error = error)) }
+    const collecting = spawn wholeResponse($answer, activeRequest.MaximumResponseSize, deadline)
     const collected = $collecting.wait()
-    const responseBody = collected else error {
-        discard Headers
-        return .Err(.Network(error = error))
-    }
-    .Ok(Response { Status = Status Headers = Headers Body = responseBody })
+    const response = collected else error { return .Err(.Network(error = error)) }
+    .Ok(response)
 }
 
 fn validateUploadHead(&request Request) Result<void, RequestError> {
@@ -569,11 +537,11 @@ fn validateUploadHead(&request Request) Result<void, RequestError> {
         discard error
         return .Err(.InvalidBody)
     }
-    if length != 0 || hasHeader(&request, "Content-Length") ||
-        hasHeader(&request, "Transfer-Encoding") {
+    if length != 0 || hasHeader(request, "Content-Length") ||
+        hasHeader(request, "Transfer-Encoding") {
         return .Err(.InvalidBody)
     }
-    validateRequest(&request)
+    validateRequest(request)
 }
 
 fn writeUploadChunk(

@@ -56,6 +56,7 @@
 
 #if defined(__linux__)
 #include <errno.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -1866,6 +1867,28 @@ void *fdn_shared_environment(uintptr_t handle) {
 fdn_shared_call fdn_shared_invoke(uintptr_t handle) {
     const fdn_shared *shared = (const fdn_shared *)handle;
     return shared->invoke;
+}
+
+/* A lock for a few instructions that never wait inside: one word in the memory it guards. Zero is
+   free. */
+void foundation_runtime_lock_enter(uint64_t *word) {
+#if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
+    while (InterlockedExchange64((volatile LONG64 *)word, 1) != 0) (void)SwitchToThread();
+#else
+    while (__atomic_exchange_n(word, 1, __ATOMIC_ACQUIRE) != 0) {
+#if !defined(FOUNDATION_FREESTANDING)
+        (void)sched_yield();
+#endif
+    }
+#endif
+}
+
+void foundation_runtime_lock_leave(uint64_t *word) {
+#if defined(_WIN32) && !defined(FOUNDATION_FREESTANDING)
+    (void)InterlockedExchange64((volatile LONG64 *)word, 0);
+#else
+    __atomic_store_n(word, 0, __ATOMIC_RELEASE);
+#endif
 }
 
 uintptr_t foundation_runtime_shared_retain(uintptr_t handle) {

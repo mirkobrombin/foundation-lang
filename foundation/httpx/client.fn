@@ -73,11 +73,11 @@ struct Request {
     // Bounds one transport attempt with a monotonic deadline.
     Timeout time.Duration
     originalURL String
-    requestID String
+    requestID UUID
 
     // Returns the first value whose name matches without ASCII case.
     fn Header(&self, name String) Option<String> {
-        headerValueFor(&self.Headers, name)
+        headerValueFor(self.Headers, name)
     }
 
     // Replaces every matching request header with one copied value.
@@ -115,7 +115,7 @@ struct Response {
 
     // Returns the first value whose name matches without ASCII case.
     fn Header(&self, name String) Option<String> {
-        headerValueFor(&self.Headers, name)
+        headerValueFor(self.Headers, name)
     }
 
     // Replaces every matching response header with one copied value.
@@ -197,9 +197,11 @@ struct Builder<E> {
     // Consumes configuration so it cannot change after the first request.
     fn Build($self) own Client<E> {
         const Builder { transport middleware retry breaker } = self
+        var handlers = middleware
+        handlers.Reverse()
         own Client<E> {
             transport = transport
-            middleware = reverseMiddleware<E>($middleware)
+            middleware = handlers
             retry = retry
             breaker = breaker
         }
@@ -306,7 +308,7 @@ fn NewBinaryRequest(
         MaximumRedirects = 10
         Timeout = time.Seconds(15)
         originalURL = url
-        requestID = UUID.NewV7().String()
+        requestID = UUID.NewV7()
     })
 }
 
@@ -315,7 +317,7 @@ task executeClient<E>(
     $request Request
 ) own DoOutcome<E> {
     var activeRequest = request
-    validateRequest(&activeRequest) else error {
+    validateRequest(activeRequest) else error {
         return own DoOutcome<E> {
             Client = client
             Value = .Err(.InvalidRequest(error = error))
@@ -435,7 +437,7 @@ fn executeRetry<E>(
 fn runAttempt<E>(
     &state attemptState<E>
 ) Result<Response, ClientError<E>> {
-    const request = copyRequest(&state.request) else error {
+    const request = copyRequest(state.request) else error {
         return .Err(.InvalidRequest(error = error))
     }
     runRedirect<E>(&state, $request, 0)
@@ -447,7 +449,7 @@ fn runRedirect<E>(
     redirects u64
 ) Result<Response, ClientError<E>> {
     var previous = request
-    const sent = copyRequest(&previous) else error {
+    const sent = copyRequest(previous) else error {
         discard previous
         return .Err(.InvalidRequest(error = error))
     }
@@ -530,7 +532,7 @@ fn missingAttempt<E>() own attemptState<E> {
             MaximumRedirects = 0
             Timeout = time.Zero()
             originalURL = ""
-            requestID = ""
+            requestID = UUID.Nil()
         }
     }
 }

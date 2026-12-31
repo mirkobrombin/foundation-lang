@@ -11,7 +11,7 @@ struct urlParts {
     pathStart u64
 }
 
-fn copyRequest(&request Request) Result<Request, RequestError> {
+fn copyRequest(request Request) Result<Request, RequestError> {
     const body = request.Body.Copy() else error {
         discard error
         return .Err(.InvalidBody)
@@ -19,20 +19,23 @@ fn copyRequest(&request Request) Result<Request, RequestError> {
     .Ok(Request {
         Method = text.Copy(request.Method)
         URL = text.Copy(request.URL)
-        Headers = copyHeaders(&request.Headers)
+        Headers = copyHeaders(request.Headers)
         Body = body
         MaximumResponseSize = request.MaximumResponseSize
         FollowRedirects = request.FollowRedirects
         MaximumRedirects = request.MaximumRedirects
         Timeout = request.Timeout
         originalURL = text.Copy(request.originalURL)
-        requestID = text.Copy(request.requestID)
+        requestID = request.requestID
     })
 }
 
-fn validateRequest(&request Request) Result<void, RequestError> {
+// Checks a request before it leaves. NewRequest has already checked the URL it was given.
+fn validateRequest(request Request) Result<void, RequestError> {
     if !validMethod(request.Method) return .Err(.EmptyMethod)
-    if !validAbsoluteURL(request.URL) return .Err(.InvalidURL)
+    if request.URL != request.originalURL && !validAbsoluteURL(request.URL) {
+        return .Err(.InvalidURL)
+    }
     if request.MaximumResponseSize == 0 {
         return .Err(.InvalidResponseLimit)
     }
@@ -42,15 +45,14 @@ fn validateRequest(&request Request) Result<void, RequestError> {
     if request.Timeout.Nanoseconds() <= 0 {
         return .Err(.InvalidTimeout)
     }
-    if !validHeaders(&request.Headers) return .Err(.InvalidHeader)
-    if headerCount(&request.Headers, "Host") > 1 ||
-        headerCount(&request.Headers, "Connection") > 1 ||
-        headerCount(&request.Headers, "Content-Length") > 1 ||
-        headerCount(&request.Headers, "Transfer-Encoding") != 0 {
+    if !validHeaders(request.Headers) return .Err(.InvalidHeader)
+    if headerCount(request.Headers, "Host") > 1 ||
+        headerCount(request.Headers, "Connection") > 1 ||
+        headerCount(request.Headers, "Content-Length") > 1 ||
+        headerCount(request.Headers, "Transfer-Encoding") != 0 {
         return .Err(.InvalidHeader)
     }
-    const contentLength = headerValueFor(
-        &request.Headers,
+    const contentLength = headerValueFor(request.Headers,
         "Content-Length"
     )
     const bodyLength = request.Body.Len() else error {
@@ -161,11 +163,8 @@ fn safeLogURL(value String) String {
 }
 
 fn validAbsoluteURL(value String) bool {
-    const target = networkTargetFor(value) else error {
-        discard error
-        return false
-    }
-    discard target
+    const places = scanURL(value) else { return false }
+    discard places
     true
 }
 
@@ -470,47 +469,29 @@ fn validatedRedirectURL(
     .Ok(value)
 }
 
-fn validMethod(value String) bool {
-    const length = text.ByteLen(value)
-    if length == 0 return false
-    var offset u64 = 0
-    while offset < length {
-        const byte = urlByteAt(value, offset)
+fn validMethod(value [u8]) bool {
+    for byte in value {
         if !tokenByte(byte) return false
-        offset = offset + 1
     }
-    true
+    len(value) != 0
 }
 
-fn validHeaderName(value String) bool {
+fn validHeaderName(value [u8]) bool {
     validMethod(value)
 }
 
-fn validHeaderValue(value String) bool {
-    const length = text.ByteLen(value)
-    var offset u64 = 0
-    while offset < length {
-        const byte = urlByteAt(value, offset)
-        if byte == 0 || byte == 10 || byte == 13 return false
-        if byte < 32 && byte != 9 return false
-        if byte == 127 return false
-        offset = offset + 1
+fn validHeaderValue(value [u8]) bool {
+    for byte in value {
+        if byte < 32 && byte != 9 || byte == 127 return false
     }
     true
 }
 
-fn validHeaders(&headers collections.List<Header>) bool {
-    var restored = newHeaderList()
-    var valid = true
-    while !headers.IsEmpty() {
-        const header = requiredHeader(headers.PopFront())
-        if !validHeaderName(header.Name) || !validHeaderValue(header.Value) {
-            valid = false
-        }
-        restored.PushFront($header)
+fn validHeaders(headers [Header]) bool {
+    for header in headers {
+        if !validHeaderName(header.Name) || !validHeaderValue(header.Value) return false
     }
-    restoreHeaders(&headers, $restored)
-    valid
+    true
 }
 
 fn validAuthority(value String) bool {
@@ -592,7 +573,8 @@ fn withoutQueryOrFragment(value String) String {
     result
 }
 
-fn tokenByte(value u64) bool {
+fn tokenByte(value u8) bool {
+    if value >= 97 && value <= 122 || value >= 65 && value <= 90 || value == 45 return true
     if value < 33 || value > 126 return false
     value != 34 && value != 40 && value != 41 && value != 44 &&
         value != 47 && value != 58 && value != 59 && value != 60 &&
@@ -611,172 +593,73 @@ fn redirectsAsGet(status i32, method String) bool {
     (status == 301 || status == 302) && equalFoldASCII(method, "POST")
 }
 
-fn headerValueFor(
-    &headers collections.List<Header>,
-    name String
-) Option<String> {
-    var restored = newHeaderList()
-    var result Option<String> = .None
-    var found = false
-    while !headers.IsEmpty() {
-        const header = requiredHeader(headers.PopFront())
-        if !found && equalFoldASCII(header.Name, name) {
-            result = .Some(text.Copy(header.Value))
-            found = true
-        }
-        restored.PushFront($header)
-    }
-    restoreHeaders(&headers, $restored)
-    result
+fn headerValueFor(headers [Header], name String) Option<String> {
+    const place = headerFrom(headers, name, 0) else { return .None }
+    .Some(text.Copy(headers[place].Value))
 }
 
-fn headerCount(
-    &headers collections.List<Header>,
-    name String
-) u64 {
-    var restored = newHeaderList()
-    var count u64 = 0
-    while !headers.IsEmpty() {
-        const header = requiredHeader(headers.PopFront())
-        if equalFoldASCII(header.Name, name) {
-            count = count + 1
-        }
-        restored.PushFront($header)
+// The place of the first header with a name, from a place on.
+fn headerFrom(headers [Header], name String, start usize) Option<usize> {
+    var place = start
+    while place < len(headers) {
+        if equalFoldASCII(headers[place].Name, name) return .Some(place)
+        place += 1
     }
-    restoreHeaders(&headers, $restored)
+    .None
+}
+
+fn headerCount(headers [Header], name String) u64 {
+    var count u64 = 0
+    for header in headers {
+        if equalFoldASCII(header.Name, name) { count += 1 }
+    }
     count
 }
 
-fn setHeader(
-    &headers collections.List<Header>,
-    name String,
-    value String
-) void {
-    var restored = newHeaderList()
-    var replaced = false
-    while !headers.IsEmpty() {
-        const header = requiredHeader(headers.PopFront())
-        if equalFoldASCII(header.Name, name) {
-            if !replaced {
-                restored.PushFront(Header {
-                    Name = text.Copy(name)
-                    Value = text.Copy(value)
-                })
-                replaced = true
-            }
-            discard header
-        } else {
-            restored.PushFront($header)
-        }
+fn setHeader(&headers collections.List<Header>, name String, value String) void {
+    const place = headerFrom(headers, name, 0) else {
+        addHeader(&headers, name, value)
+        return
     }
-    if !replaced {
-        restored.PushFront(Header {
-            Name = text.Copy(name)
-            Value = text.Copy(value)
-        })
+    headers[place] = Header { Name = text.Copy(name) Value = text.Copy(value) }
+    while true {
+        const extra = headerFrom(headers, name, place + 1) else { return }
+        discard headers.Remove(extra)
     }
-    restoreHeaders(&headers, $restored)
 }
 
-fn addHeader(
-    &headers collections.List<Header>,
-    name String,
-    value String
-) void {
-    var restored = newHeaderList()
-    while !headers.IsEmpty() {
-        restored.PushFront(requiredHeader(headers.PopFront()))
-    }
-    restored.PushFront(Header {
-        Name = text.Copy(name)
-        Value = text.Copy(value)
-    })
-    restoreHeaders(&headers, $restored)
+fn addHeader(&headers collections.List<Header>, name String, value String) void {
+    headers.PushBack(Header { Name = text.Copy(name) Value = text.Copy(value) })
 }
 
 fn removeHeader(&headers collections.List<Header>, name String) void {
-    var restored = newHeaderList()
-    while !headers.IsEmpty() {
-        const header = requiredHeader(headers.PopFront())
-        if equalFoldASCII(header.Name, name) {
-            discard header
-        } else {
-            restored.PushFront($header)
-        }
+    while true {
+        const place = headerFrom(headers, name, 0) else { return }
+        discard headers.Remove(place)
     }
-    restoreHeaders(&headers, $restored)
 }
 
 fn stripSensitiveHeaders(&headers collections.List<Header>) void {
-    var restored = newHeaderList()
-    while !headers.IsEmpty() {
-        const header = requiredHeader(headers.PopFront())
-        if sensitiveHeader(header.Name) {
-            discard header
-        } else {
-            restored.PushFront($header)
-        }
-    }
-    restoreHeaders(&headers, $restored)
+    removeHeader(&headers, "Authorization")
+    removeHeader(&headers, "Proxy-Authorization")
+    removeHeader(&headers, "Cookie")
 }
 
-fn sensitiveHeader(name String) bool {
-    equalFoldASCII(name, "Authorization") ||
-        equalFoldASCII(name, "Proxy-Authorization") ||
-        equalFoldASCII(name, "Cookie")
-}
-
-fn copyHeaders(
-    &headers collections.List<Header>
-) own collections.List<Header> {
-    var restored = newHeaderList()
+fn copyHeaders(headers [Header]) own collections.List<Header> {
     var copies = newHeaderList()
-    while !headers.IsEmpty() {
-        const header = requiredHeader(headers.PopFront())
+    var place = len(headers)
+    while place > 0 {
+        place = place - 1
         copies.PushFront(Header {
-            Name = text.Copy(header.Name)
-            Value = text.Copy(header.Value)
+            Name = text.Copy(headers[place].Name)
+            Value = text.Copy(headers[place].Value)
         })
-        restored.PushFront($header)
     }
-    restoreHeaders(&headers, $restored)
-    reverseHeaders($copies)
-}
-
-fn restoreHeaders(
-    &headers collections.List<Header>,
-    $restored own collections.List<Header>
-) void {
-    var source = restored
-    while !source.IsEmpty() {
-        headers.PushFront(requiredHeader(source.PopFront()))
-    }
+    copies
 }
 
 fn newHeaderList() own collections.List<Header> {
     collections.NewList<Header>()
-}
-
-fn reverseHeaders(
-    $headers own collections.List<Header>
-) own collections.List<Header> {
-    var source = headers
-    var result = newHeaderList()
-    while !source.IsEmpty() {
-        result.PushFront(requiredHeader(source.PopFront()))
-    }
-    result
-}
-
-fn requiredHeader($value Option<Header>) Header {
-    match value {
-        None: missingHeader()
-        Some(header): header
-    }
-}
-
-fn missingHeader() Header {
-    panic("httpx header invariant failed")
 }
 
 fn authorityWithoutUser(authority String) String {
@@ -793,16 +676,13 @@ fn authorityWithoutUser(authority String) String {
     host
 }
 
-fn equalFoldASCII(left String, right String) bool {
-    const length = text.ByteLen(left)
-    if length != text.ByteLen(right) return false
-    var offset u64 = 0
-    while offset < length {
-        if lowerASCII(urlByteAt(left, offset)) !=
-            lowerASCII(urlByteAt(right, offset)) {
+fn equalFoldASCII(left [u8], right [u8]) bool {
+    if len(left) != len(right) return false
+    for index in 0..len(left) {
+        if left[index] != right[index] &&
+            lowerASCII(u64.From(left[index])) != lowerASCII(u64.From(right[index])) {
             return false
         }
-        offset = offset + 1
     }
     true
 }

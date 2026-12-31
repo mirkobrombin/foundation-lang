@@ -358,6 +358,8 @@ fdn_shared_call fdn_local_invoke(uintptr_t handle);
 bool foundation_runtime_local_enter(uintptr_t handle, bool exclusive);
 void foundation_runtime_local_leave(uintptr_t handle, bool exclusive);
 void fdn_local_thread_exit(void);
+void foundation_runtime_lock_enter(uint64_t *word);
+void foundation_runtime_lock_leave(uint64_t *word);
 uintptr_t foundation_runtime_shared_retain(uintptr_t handle);
 void foundation_runtime_shared_release(uintptr_t handle);
 

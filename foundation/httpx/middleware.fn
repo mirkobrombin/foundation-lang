@@ -84,7 +84,7 @@ struct requestIDMiddleware<E> implements Middleware<E> {
                 discard value
             }
             None: {
-                const requestID = text.Copy(active.requestID)
+                const requestID = active.requestID.String()
                 active.SetHeader(self.header, requestID) else error {
                     discard error
                     return next($active)
@@ -196,17 +196,6 @@ fn describeTransportError<E>(describe fn(E) String, error E) String {
 
 fn newMiddlewareList<E>() own collections.List<own Middleware<E>> {
     collections.NewList<own Middleware<E>>()
-}
-
-fn reverseMiddleware<E>(
-    $values own collections.List<own Middleware<E>>
-) own collections.List<own Middleware<E>> {
-    var source = values
-    var result = newMiddlewareList<E>()
-    while !source.IsEmpty() {
-        result.PushFront(middlewareValue<E>(source.PopFront()))
-    }
-    result
 }
 
 fn middlewareValue<E>(
