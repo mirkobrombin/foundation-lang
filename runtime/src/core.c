@@ -1705,17 +1705,23 @@ FDN_COLD_PATH static void *fdn_field_more(size_t bin, size_t stride) {
     return (void *)(base + at);
 }
 
+/* The bytes of a class and the word that malloc would put before them. */
+static FDN_ALWAYS_INLINE size_t fdn_field_stride(size_t bin) { return 32U + 16U * bin; }
+
+/* The next block of the run of a class, or null when it is used up. */
+static FDN_ALWAYS_INLINE void *fdn_field_cut(size_t bin) {
+    fdn_field_run *run = &fdn_field_runs[bin];
+    const size_t stride = fdn_field_stride(bin);
+    if (!FDN_LIKELY((size_t)(run->end - run->next) >= stride)) return NULL;
+    void *value = run->next;
+    run->next += stride;
+    return value;
+}
+
 /* A new block of a class, or null where the range cannot give one. */
 static FDN_ALWAYS_INLINE void *fdn_field_take(size_t bin) {
-    fdn_field_run *run = &fdn_field_runs[bin];
-    /* The bytes of the class and the word that malloc would put before them. */
-    const size_t stride = 32U + 16U * bin;
-    if (FDN_LIKELY((size_t)(run->end - run->next) >= stride)) {
-        void *value = run->next;
-        run->next += stride;
-        return value;
-    }
-    return fdn_field_more(bin, stride);
+    void *value = fdn_field_cut(bin);
+    return FDN_LIKELY(value != NULL) ? value : fdn_field_more(bin, fdn_field_stride(bin));
 }
 
 /* Leave a block of the range to whichever thread asks for its class next. */
@@ -2189,15 +2195,32 @@ static inline void fdn_memory_unshelve(fdn_memory_shelf *shelf, fdn_memory_block
     block->mark = 0;
 }
 
+static FDN_ALWAYS_INLINE void fdn_memory_count_allocation(fdn_memory_cache *cache) {
+    const size_t allocated = atomic_load_explicit(&cache->counts.allocated, memory_order_relaxed);
+    atomic_store_explicit(&cache->counts.allocated, allocated + 1, memory_order_relaxed);
+}
+
 /* A block of the cache, or null. */
 static FDN_ALWAYS_INLINE void *fdn_memory_take(size_t bin) {
     fdn_memory_cache *cache = &fdn_cached_memory;
     fdn_memory_block *block = cache->shelves[bin].last;
     if (!FDN_LIKELY(block != NULL)) return NULL;
-    const size_t allocated = atomic_load_explicit(&cache->counts.allocated, memory_order_relaxed);
-    atomic_store_explicit(&cache->counts.allocated, allocated + 1, memory_order_relaxed);
+    fdn_memory_count_allocation(cache);
     fdn_memory_unshelve(&cache->shelves[bin], block);
     return block;
+}
+
+/* A block of the cache or the next one of the run, or null. */
+static FDN_ALWAYS_INLINE void *fdn_memory_quick(size_t bin) {
+    void *value = fdn_memory_take(bin);
+#if defined(FDN_MEMORY_FIELD)
+    if (value != NULL || !fdn_cached_memory.registered || fdn_cached_memory.refused != 0) {
+        return value;
+    }
+    value = fdn_field_cut(bin);
+    if (FDN_LIKELY(value != NULL)) fdn_memory_count_allocation(&fdn_cached_memory);
+#endif
+    return value;
 }
 
 FDN_COLD_PATH static bool fdn_memory_cached(size_t bin, const void *value) {
@@ -2272,7 +2295,12 @@ FDN_COLD_PATH static int32_t fdn_memory_allocate_slow(size_t size, void **result
 #if defined(FDN_MEMORY_FIELD)
         void *cut = fdn_field_take(bin);
         if (FDN_LIKELY(cut != NULL)) {
-            if (!fdn_record_allocation()) return FDN_ALLOCATION_OVERFLOW;
+            /* A thread that counts its own blocks can take them back without asking again. */
+            if (fdn_memory_cache_register()) {
+                fdn_memory_count_allocation(&fdn_cached_memory);
+            } else if (!fdn_record_allocation()) {
+                return FDN_ALLOCATION_OVERFLOW;
+            }
             *result = cut;
             return FDN_ALLOCATION_OK;
         }
@@ -2284,7 +2312,7 @@ FDN_COLD_PATH static int32_t fdn_memory_allocate_slow(size_t size, void **result
 static FDN_ALWAYS_INLINE int32_t fdn_memory_try_allocate(size_t size, void **result) {
 #if defined(FDN_MEMORY_THREAD_CACHE)
     if (FDN_LIKELY(size <= FDN_MEMORY_LARGEST)) {
-        void *cached = fdn_memory_take(fdn_memory_class(size));
+        void *cached = fdn_memory_quick(fdn_memory_class(size));
         if (FDN_LIKELY(cached != NULL)) {
             *result = cached;
             return FDN_ALLOCATION_OK;
@@ -2383,7 +2411,7 @@ FDN_COLD_PATH static void *fdn_memory_allocate_fresh(size_t size) {
 static FDN_ALWAYS_INLINE void *fdn_memory_allocate(size_t size) {
 #if defined(FDN_MEMORY_THREAD_CACHE)
     if (FDN_LIKELY(size <= FDN_MEMORY_LARGEST)) {
-        void *cached = fdn_memory_take(fdn_memory_class(size));
+        void *cached = fdn_memory_quick(fdn_memory_class(size));
         if (FDN_LIKELY(cached != NULL)) return cached;
     }
 #endif
@@ -2413,7 +2441,7 @@ void foundation_runtime_memory_release(void *value, size_t size) {
 
 void *foundation_runtime_memory_take(size_t bin) {
 #if defined(FDN_MEMORY_THREAD_CACHE)
-    void *cached = fdn_memory_take(bin);
+    void *cached = fdn_memory_quick(bin);
     if (FDN_LIKELY(cached != NULL)) return cached;
 #endif
     return fdn_memory_allocate_fresh(fdn_memory_capacity(bin));
@@ -3578,6 +3606,8 @@ typedef struct fdn_string_builder {
     char *data;
     size_t length;
     size_t capacity;
+    /* All bytes that came in alone, joined. The parts of whole texts are not among them. */
+    unsigned char loose;
 } fdn_string_builder;
 
 static fdn_string_builder *fdn_builder(uint64_t handle) {
@@ -3588,12 +3618,9 @@ static fdn_string_builder *fdn_builder(uint64_t handle) {
     return builder;
 }
 
-static void fdn_builder_reserve(fdn_string_builder *builder, size_t required) {
+FDN_COLD_PATH static void fdn_builder_grow(fdn_string_builder *builder, size_t required) {
     size_t capacity;
     char *data;
-    if (required <= builder->capacity) {
-        return;
-    }
     capacity = builder->capacity == 0 ? 64 : builder->capacity;
     while (capacity < required) {
         if (capacity > SIZE_MAX / 2) {
@@ -3608,6 +3635,10 @@ static void fdn_builder_reserve(fdn_string_builder *builder, size_t required) {
     builder->capacity = capacity;
 }
 
+static FDN_ALWAYS_INLINE void fdn_builder_reserve(fdn_string_builder *builder, size_t required) {
+    if (!FDN_LIKELY(required <= builder->capacity)) fdn_builder_grow(builder, required);
+}
+
 uint64_t foundation_runtime_string_builder_open(void) {
     return foundation_runtime_string_builder_open_with(0);
 }
@@ -3618,6 +3649,7 @@ uint64_t foundation_runtime_string_builder_open_with(uint64_t capacity) {
     builder->data = capacity == 0 ? NULL : fdn_alloc((size_t)capacity);
     builder->length = 0;
     builder->capacity = (size_t)capacity;
+    builder->loose = 0;
     fdn_handle_count_add(&fdn_live_string_builder_count);
     return (uint64_t)(uintptr_t)builder;
 }
@@ -3644,6 +3676,7 @@ void foundation_runtime_json_write_sign(uint64_t handle, uint8_t before, uint8_t
     fdn_builder_reserve(builder, builder->length + 2U);
     if (before != 0) builder->data[builder->length++] = (char)before;
     builder->data[builder->length++] = (char)sign;
+    builder->loose |= before | sign;
 }
 
 void foundation_runtime_json_write_word(uint64_t handle, uint8_t before, const fdn_string *value) {
@@ -3657,6 +3690,7 @@ void foundation_runtime_json_write_word(uint64_t handle, uint8_t before, const f
         (void)memcpy(builder->data + builder->length, value->data, value->length);
         builder->length += value->length;
     }
+    builder->loose |= before;
 }
 
 uint64_t foundation_runtime_string_builder_length(uint64_t handle) {
@@ -3667,6 +3701,8 @@ void foundation_runtime_string_builder_cut(uint64_t handle, uint64_t length) {
     fdn_string_builder *builder = fdn_builder(handle);
     if (length > builder->length) fdn_panic_cstr("string builder cut is out of bounds");
     builder->length = (size_t)length;
+    /* It may end inside a character. */
+    builder->loose = 0x80;
 }
 
 static size_t fdn_write_integer(char *data, uint64_t value, bool negative);
@@ -3678,6 +3714,18 @@ void foundation_runtime_json_write_whole(uint64_t handle, uint8_t before, uint64
     fdn_builder_reserve(builder, builder->length + 22U);
     if (before != 0) builder->data[builder->length++] = (char)before;
     builder->length += fdn_write_integer(builder->data + builder->length, size, negative);
+    builder->loose |= before;
+}
+
+/* Whether a word of a text has a quote, a backslash or a control character. */
+static FDN_ALWAYS_INLINE bool fdn_json_marked(uint64_t word) {
+    const uint64_t ones = UINT64_C(0x0101010101010101);
+    const uint64_t quote = word ^ (ones * '"');
+    const uint64_t slash = word ^ (ones * '\\');
+    /* A byte is marked wrongly at most behind one that is marked rightly. */
+    const uint64_t found = ((quote - ones) & ~quote) | ((slash - ones) & ~slash) |
+                           ((word - ones * 32U) & ~word);
+    return (found & (ones * 0x80U)) != 0;
 }
 
 /* Count the bytes up to the first one that JSON wants escaped: a quote, a backslash or a control
@@ -3698,13 +3746,7 @@ static size_t fdn_json_plain_run(const char *data, size_t length) {
     while (length - at >= 8) {
         uint64_t word;
         (void)memcpy(&word, data + at, sizeof(word));
-        const uint64_t ones = UINT64_C(0x0101010101010101);
-        const uint64_t quote = word ^ (ones * '"');
-        const uint64_t slash = word ^ (ones * '\\');
-        /* A byte is marked wrongly at most behind one that is marked rightly. */
-        const uint64_t found = ((quote - ones) & ~quote) | ((slash - ones) & ~slash) |
-                               ((word - ones * 32U) & ~word);
-        if ((found & (ones * 0x80U)) != 0) break;
+        if (fdn_json_marked(word)) break;
         at += 8;
     }
     while (at < length) {
@@ -3713,6 +3755,58 @@ static size_t fdn_json_plain_run(const char *data, size_t length) {
         ++at;
     }
     return at;
+}
+
+/* Copy a text and report whether it needs no escapes. The last block may go over bytes that were
+   copied before. */
+static FDN_ALWAYS_INLINE bool fdn_json_copy_plain(char *to, const char *from, size_t length) {
+    if (length >= 16) {
+        const size_t last = length - 16;
+        size_t at = 0;
+        while (true) {
+            uint64_t words[2];
+#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+            (void)words;
+            const __m128i block = _mm_loadu_si128((const __m128i *)(const void *)(from + at));
+            const __m128i found = _mm_or_si128(
+                _mm_or_si128(_mm_cmpeq_epi8(block, _mm_set1_epi8('"')),
+                             _mm_cmpeq_epi8(block, _mm_set1_epi8('\\'))),
+                _mm_cmpeq_epi8(_mm_max_epu8(block, _mm_set1_epi8(31)), _mm_set1_epi8(31)));
+            _mm_storeu_si128((__m128i *)(void *)(to + at), block);
+            if (_mm_movemask_epi8(found) != 0) return false;
+#else
+            (void)memcpy(words, from + at, sizeof(words));
+            (void)memcpy(to + at, words, sizeof(words));
+            if (fdn_json_marked(words[0]) || fdn_json_marked(words[1])) return false;
+#endif
+            if (at == last) return true;
+            at = last - at > 16 ? at + 16 : last;
+        }
+    }
+    if (length >= 8) {
+        uint64_t first;
+        uint64_t last;
+        (void)memcpy(&first, from, 8);
+        (void)memcpy(&last, from + length - 8, 8);
+        (void)memcpy(to, &first, 8);
+        (void)memcpy(to + length - 8, &last, 8);
+        return !fdn_json_marked(first) && !fdn_json_marked(last);
+    }
+    if (length >= 4) {
+        uint32_t first;
+        uint32_t last;
+        (void)memcpy(&first, from, 4);
+        (void)memcpy(&last, from + length - 4, 4);
+        (void)memcpy(to, &first, 4);
+        (void)memcpy(to + length - 4, &last, 4);
+        return !fdn_json_marked((uint64_t)first << 32 | last);
+    }
+    for (size_t at = 0; at < length; ++at) {
+        const unsigned char byte = (unsigned char)from[at];
+        to[at] = (char)byte;
+        if (byte == '"' || byte == '\\' || byte < 32) return false;
+    }
+    return true;
 }
 
 static void fdn_json_write_escape(fdn_string_builder *builder, unsigned char byte) {
@@ -3755,6 +3849,11 @@ void foundation_runtime_json_write_text(uint64_t handle, uint8_t before, const f
     fdn_builder_reserve(builder, builder->length + left + 10U);
     if (before != 0) builder->data[builder->length++] = (char)before;
     builder->data[builder->length++] = '"';
+    builder->loose |= before | after;
+    if (FDN_LIKELY(fdn_json_copy_plain(builder->data + builder->length, data, left))) {
+        builder->length += left;
+        left = 0;
+    }
     while (left != 0) {
         const size_t run = fdn_json_plain_run(data, left);
         if (run != 0) {
@@ -3808,7 +3907,8 @@ bool foundation_runtime_string_builder_append_code_point(uint64_t handle, uint64
 fdn_string foundation_runtime_string_builder_finish(uint64_t handle) {
     fdn_string_builder *builder = fdn_builder(handle);
     fdn_string result;
-    if (!fdn_utf8_valid(builder->data, builder->length)) {
+    /* Whole texts and single ASCII bytes make a valid text. */
+    if ((builder->loose & 0x80) != 0 && !fdn_utf8_valid(builder->data, builder->length)) {
         fdn_panic_cstr("string builder produced invalid UTF-8");
     }
     if (builder->length == 0) {
