@@ -400,6 +400,9 @@ fn lowerSemanticExpression(
     lowered
 }
 
+/// What a sequence operation carries in place of its fields when a text lends its bytes.
+fn firTextElements() u64 { 4294967295 }
+
 /// Lends the elements of a sequence where the program uses it as one.
 fn lowerSequenceUse(
     &model semanticModel,
@@ -412,6 +415,31 @@ fn lowerSequenceUse(
     const use = model.sequenceUses.at(expression)
     if use == 0 return lowered
     var type = semanticUnwrapPlaceType($lowerExpressionType(&model, expression))
+    if use == 3 {
+        var lender = lowered
+        const held = firExpressionTypeKind(&function, lowered)
+        if held != .View && held != .Edit && !firIsPlaceExpression(&function, lowered) {
+            lender = addFirExpression(
+                &function,
+                $firExpressionValue.Ownership(firOwnershipExpression {
+                operation = .View operand = lowered implicitRead = false
+            }),
+                unarySemanticType(.View, copySemanticType(&type)),
+                span
+            )
+        }
+        return addFirExpression(
+            &function,
+            $firExpressionValue.Unary(firUnaryExpression {
+            operation = .Sequence
+            operand = lender
+            items = firTextElements()
+            count = firTextElements()
+        }),
+            $unarySemanticType(.View, unarySemanticType(.Slice, newSemanticType(.U8))),
+            span
+        )
+    }
     var semantic = match model.structs.take(type.declaration) {
         None: panic("sequence has no struct")
         Some(semantic): semantic

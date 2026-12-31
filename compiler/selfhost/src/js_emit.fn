@@ -597,6 +597,9 @@ fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id
                     jsCellValue(&kind, "(" + operand + ").value")
                 }
                 Sequence: {
+                    if value.items == firTextElements() {
+                        return jsFail(&state, "a text cannot lend its bytes in JavaScript yet", span)
+                    }
                     state.usesMemory = true
                     "fdnSequence(" + operand + ", " + format.U64(value.items + 1) + ", " +
                         format.U64(value.count + 1) + ")"

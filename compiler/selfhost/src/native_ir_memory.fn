@@ -972,6 +972,23 @@ fn irSequenceElements(
     } else { return .None }
     var type = cExpressionTypeAt(&function, source)
     var held = irValueType(&type)
+    if item.items == firTextElements() {
+        // The bytes of a text: where they lie and how many they are.
+        const shape = irPairShape(&program)
+        const pair = irAllocateRecord(&b, &machine, &program, shape, 2)
+        match irOpened(&b, base, &held) {
+            Register(first): {
+                discard first
+                return .None
+            }
+            Memory(address): {
+                const steady = irHoldPlace(&b, address)
+                b.move(pair, irTextData(&b, steady))
+                b.move(pair + 1, irTextLength(&b, steady))
+            }
+        }
+        return .Some(.Register(pair))
+    }
     const record = if held.kind == .Own { semanticTypeArgument(&held, 0) } else {
         copySemanticType(&held)
     }

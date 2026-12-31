@@ -601,6 +601,25 @@ fn llvmSequenceElements(
     } else {
         address = llvmEnsureAddress(&program, &builder, &state, &operand)
     }
+    if unary.items == firTextElements() {
+        const room = llvmNextTemporary(&state)
+        llvmStackSlot(&state, room, "%fdn.string")
+        const lent = llvmLendText(&program, &builder, &state, address, room)
+        const where = llvmTextWord(&builder, &state, lent, 0)
+        const data = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, data + " = load ptr, ptr " + where)
+        var measured = usizeSemanticType()
+        const many = llvmTextWord(&builder, &state, lent, 1)
+        const bytes = llvmLoad(&program, &builder, &state, &measured, many)
+        const kind = llvmTypeName(&program, &valueType)
+        const part = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, part + " = insertvalue " + kind + " poison, ptr " +
+            data + ", 0")
+        const both = llvmNextTemporary(&state)
+        llvmInstruction(&builder, &state, both + " = insertvalue " + kind + " " + part + ", " +
+            llvmTypeName(&program, &measured) + " " + bytes + ", 1")
+        return both
+    }
     const first = llvmStructFieldAddress(
         &builder, &program, &state, address, &held, unary.items)
     const items = llvmNextTemporary(&state)

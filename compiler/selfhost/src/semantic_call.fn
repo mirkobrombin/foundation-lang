@@ -547,6 +547,15 @@ fn semanticAnalyzeCallArgument(
         &analyzer, &source, expression, $contextual, .Inspect)
     if target.kind == .Slice {
         var held = semanticUnwrapPlaceType($copySemanticType(&actual))
+        if held.kind == .StringValue && semanticBytes(&target) {
+            // A text lends its bytes for the call, as a list does.
+            readSemanticPart(&analyzer, expression)
+            analyzer.model.sequenceUses.set(expression, 3)
+            lendSemanticPlace(&analyzer, &source, expression, span)
+            var lent = unarySemanticType(.View, copySemanticType(&target))
+            lent.declaration = expected.type.declaration
+            return semanticCallArgumentWithoutBorrow($lent)
+        }
         if semanticSequenceAt(&analyzer, &held).IsSome() {
             var elements = openSemanticSequence(
                 &analyzer, &source, expression, &held, false, span)
@@ -595,6 +604,13 @@ fn semanticAnalyzeCallArgument(
 }
 
 /// Lends the places an argument reads until the call returns.
+/// Whether a type is a list of bytes.
+fn semanticBytes(&type semanticType) bool {
+    if type.kind != .Slice || type.arguments.len() != 1 return false
+    const element = semanticTypeArgument(&type, 0)
+    element.kind == .U8
+}
+
 fn lendSemanticPlace(
     &analyzer semanticAnalyzer,
     &source program,

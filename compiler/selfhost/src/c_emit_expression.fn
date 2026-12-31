@@ -597,6 +597,16 @@ fn cEmitUnaryExpression(
     if match unary.operation { Sequence: true _: false } {
         const held = cExpressionTypeAt(&function, unary.operand)
         const loan = held.kind == .View || held.kind == .Edit || held.kind == .Own
+        if unary.items == firTextElements() {
+            const lent = cNextTemporary(&state)
+            cWrite(&builder, cIndent(depth) + "fdn_string " + lent + " = fdn_text_lend(" +
+                if loan { "" } else { "&" } + "(" + operand.value + "));\n")
+            cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary +
+                " = { .fdn_data = (const uint8_t *)" + lent + ".data, .fdn_length = " + lent +
+                ".length };\n")
+            operand.value = temporary
+            return operand
+        }
         const access = "(" + operand.value + ")" + if loan { "->" } else { "." }
         cWrite(&builder, cIndent(depth) + cTypeName(&valueType) + " " + temporary +
             " = { .fdn_data = " + access + cFieldName(unary.items) + ", .fdn_length = " +
