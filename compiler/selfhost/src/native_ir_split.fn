@@ -515,8 +515,12 @@ fn irSettleWalked(&unit irUnit, &known wordTable) irAllocation {
     if irJoinBytes(&unit) { irClean(&unit) }
     if irSlideSteps(&unit) { irCleanWays(&unit) }
     if !unit.arm { irFoldFloats(&unit) }
+    if irReturnBehindCalls(&unit) { irArrange(&unit, false) }
     irDelayFrame(&unit)
-    if !unit.arm { irFoldSums(&unit) }
+    if !unit.arm {
+        irReadApartFirst(&unit)
+        irFoldSums(&unit)
+    }
     irFoldAnswers(&unit)
     // Nothing else looks at what the checks read from here on.
     if !unit.arm {
@@ -545,6 +549,7 @@ fn irDropStorage(&unit irUnit) void {
 fn irPlaceValues(&unit irUnit) irAllocation {
     irDropStorage(&unit)
     irWriteDirect(&unit)
+    irMarkLast(&unit)
     var allocation = irAllocate(&unit)
     if irRejoin(&unit, &allocation) { allocation = irAllocate(&unit) }
     if irJoinChains(&unit, &allocation) { allocation = irAllocate(&unit) }
@@ -708,6 +713,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if irSlideSteps(&unit) { irCleanWays(&unit) }
     if !unit.arm { irFoldFloats(&unit) }
     if irFoldReturns(&unit) { irClean(&unit) }
+    if irReturnBehindCalls(&unit) { irArrange(&unit, false) }
     irDelayFrame(&unit)
     if irReturnEarly(&unit) { irArrange(&unit, false) }
     if irPeekCalls(&unit) { irArrange(&unit, false) }

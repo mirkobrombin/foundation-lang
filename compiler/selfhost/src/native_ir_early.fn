@@ -33,6 +33,7 @@ fn irNeedsNoFrame(item irInstruction) bool {
         Jump: true
         Address: true
         Return: item.size == 0
+        Call: irHandsOver(item)
         _: false
     }
     // A panic writes to the frame.
@@ -71,7 +72,11 @@ fn irEarlyBlocks(&w irWriter, &unit irUnit) u64 {
         if w.ladders.blocks.len() != 0 && w.ladders.blocks.at(id) != 0 break
         const block = irReadBlock(&unit, id)
         var at = block.start
-        while at < block.end && irNeedsNothing(&w, irReadInstruction(&unit, at)) { at += 1 }
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            if !irNeedsNothing(&w, item) || !irArgumentsFree(&w, &unit, item) break
+            at += 1
+        }
         if at < block.end || block.end == block.start break
         limit += 1
         const last = irReadInstruction(&unit, block.end - 1)

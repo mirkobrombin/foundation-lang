@@ -68,6 +68,8 @@ struct irWriter {
     held u64 = 0
     // The place of the instruction that is written.
     place u64 = 0
+    // Another function returns in place of the one that is written.
+    handed bool = false
     // Registers whose upper half can hold something, if work on a lower half in the frame has to
     // know that.
     rough wordTable = newWordTable()
@@ -1036,6 +1038,10 @@ fn irWriteCall(
             irLoadLiteral(&machine, 0, passing.reals, false)
         }
     }
+    if irHandsOver(item) {
+        irWriteHandOver(&w, &machine, call)
+        return
+    }
     irEnterCall(&machine, &unit, call)
     const storage = w.storage
     nativeNoteCall(&machine, &unit, &w.allocation, call, &places, storage)
@@ -1691,6 +1697,10 @@ fn irExchangeResult(&machine nativeMachine, item irInstruction, load bool) void 
 }
 
 fn irWriteReturn(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    if w.handed {
+        w.handed = false
+        return
+    }
     if item.size != 0 { irExchangeResult(&machine, item, true) }
     if item.real {
         irFetchReal(&w, &machine, item.left, 0)
@@ -2275,7 +2285,7 @@ fn irEmit(
 /// Whether nothing is left that uses the frame of a function, though it once had a claim to one.
 fn irLeavesFrame(&unit irUnit, allocation irAllocation) bool {
     if unit.storage == 0 || unit.resident || unit.traced || unit.library || unit.windows ||
-        unit.calls.len() != 0 || allocation.slotCount != 0 || allocation.saved != 0 ||
+        irCallsReturn(&unit) || allocation.slotCount != 0 || allocation.saved != 0 ||
         irPassesOnStack(&unit) return false
     var i u64 = 0
     while i < unit.instructions.len() {
@@ -2306,7 +2316,7 @@ fn irEmitPart(
     irKnowSplits(&unit, &machine.known)
     var framed = unit.resident || unit.traced || unit.storage != 0 || allocation.slotCount != 0 ||
         allocation.saved != 0
-    if unit.calls.len() != 0 || irPassesOnStack(&unit) { framed = true }
+    if irCallsReturn(&unit) || irPassesOnStack(&unit) { framed = true }
     if framed && irLeavesFrame(&unit, allocation) { framed = false }
     if !irFindLeaps(&unit) {
         machine.wideRows = wideRows

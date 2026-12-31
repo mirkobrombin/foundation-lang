@@ -1,0 +1,165 @@
+package foundation.compiler
+
+/// Whether the address of a place in the frame can be known outside of the function.
+fn irShowsFrame(&unit irUnit) bool {
+    if unit.storage == 0 && !unit.instructions.holds(.Address) return false
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const names = match unit.instructions.operation(i) { Address: true _: false }
+        if names && irReadInstruction(&unit, i).frame return true
+        i += 1
+    }
+    false
+}
+
+/// Whether a call can be the last thing that a function does, with nothing on the stack for it.
+fn irEndsWell(&unit irUnit, item irInstruction, last irInstruction) bool {
+    if item.size != 0 || item.frame || item.trap != 0 || last.size != 0 || last.right != 0 return false
+    const call = irReadCall(&unit, item.call)
+    if call.symbol != 0 || !match call.entry { Module: true Code: true _: false } return false
+    if last.real || last.other != 0 {
+        if last.left == 0 || last.left != item.target || last.real != unit.isReal(item.target) {
+            return false
+        }
+    }
+    var passing = irPassingFor(&unit, call.variadic)
+    var i u64 = 0
+    while i < call.count {
+        const value = irReadArgument(&unit, call.first + i)
+        i += 1
+        if value.wide || value.stacked || passing.place(&unit, value) >= irStackPlace() return false
+    }
+    true
+}
+
+/// Whether another function could return in place of this one at all.
+fn irMayHandOver(&unit irUnit) bool {
+    unit.ends && !unit.arm && !unit.windows && !unit.traced && !unit.leaping &&
+        unit.calls.len() != 0 && !irShowsFrame(&unit)
+}
+
+/// The place in a block of its last instruction in front of another place, or that place itself.
+fn irLastBefore(&unit irUnit, block irBlock, at u64) u64 {
+    var last = at
+    while last > block.start {
+        last -= 1
+        if !irVacant(&unit, last) return last
+    }
+    at
+}
+
+/// Return right behind a call where the code only jumps to a return, so that the call can be the
+/// last one. Return whether some block does.
+fn irReturnBehindCalls(&unit irUnit) bool {
+    if !irMayHandOver(&unit) return false
+    var found = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.end == block.start ||
+            !match unit.instructions.operation(block.end - 1) { Jump: true _: false } continue
+        const jump = irReadInstruction(&unit, block.end - 1)
+        const target = irReadBlock(&unit, jump.taken)
+        if target.end == target.start ||
+            !match unit.instructions.operation(target.end - 1) { Return: true _: false } ||
+            irLastBefore(&unit, target, target.end - 1) != target.end - 1 continue
+        var leaving = irReadInstruction(&unit, target.end - 1)
+        var at = irLastBefore(&unit, block, block.end - 1)
+        const copy = irReadInstruction(&unit, at)
+        const copies = at != block.end - 1 && copy.wide && !copy.real && copy.left != 0 &&
+            copy.target == leaving.left && match copy.operation { Copy: true _: false }
+        const copied = at
+        if copies {
+            at = irLastBefore(&unit, block, at)
+            if at == copied continue
+            leaving.left = copy.left
+        }
+        if at == block.end - 1 || !match unit.instructions.operation(at) {
+            Call: true
+            _: false
+        } continue
+        const item = irReadInstruction(&unit, at)
+        if !irEndsWell(&unit, item, leaving) continue
+        if copies { unit.instructions.set(copied, irInstruction { operation = .Empty }) }
+        unit.instructions.set(block.end - 1, leaving)
+        found = true
+    }
+    found
+}
+
+/// Mark the calls whose answer is that of the function. They jump, and the callee returns for it.
+fn irMarkLast(&unit irUnit) void {
+    if !irMayHandOver(&unit) return
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.end == block.start ||
+            !match unit.instructions.operation(block.end - 1) { Return: true _: false } continue
+        var at = block.end - 1
+        while at > block.start && match unit.instructions.operation(at - 1) {
+            Empty: true
+            _: false
+        } { at -= 1 }
+        if at == block.start || !match unit.instructions.operation(at - 1) {
+            Call: true
+            _: false
+        } continue
+        var item = irReadInstruction(&unit, at - 1)
+        const last = irReadInstruction(&unit, block.end - 1)
+        if !irEndsWell(&unit, item, last) continue
+        item.condition = 1
+        unit.instructions.set(at - 1, item)
+    }
+}
+
+/// Whether an instruction is a call that the function ends with.
+fn irHandsOver(item irInstruction) bool {
+    match item.operation { Call: item.condition == 1 _: false }
+}
+
+/// Whether some call comes back to the function.
+fn irCallsReturn(&unit irUnit) bool {
+    if unit.calls.len() == 0 return false
+    if !unit.ends return true
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        if irCallsAt(&unit, i) && !irHandsOver(irReadInstruction(&unit, i)) return true
+        i += 1
+    }
+    false
+}
+
+/// Whether the arguments of a last call stay out of the frame and the registers of the caller.
+fn irArgumentsFree(&w irWriter, &unit irUnit, item irInstruction) bool {
+    if !irHandsOver(item) return true
+    const call = irReadCall(&unit, item.call)
+    var i u64 = 0
+    while i < irCallWords(call) {
+        if !irStaysFree(&w, irReadArgument(&unit, call.first + i).register) return false
+        i += 1
+    }
+    true
+}
+
+/// Close the frame and jump into a function that returns for this one.
+fn irWriteHandOver(&w irWriter, &machine nativeMachine, call irCall) void {
+    if w.framed {
+        irPreserveAll(&w, &machine, false)
+        x64(&machine, 0xc9, 1)
+        nativeNoteMove(&machine, nativeClosed())
+    }
+    x64ClearUpper(&machine)
+    if match call.entry { Module: true _: false } {
+        x64(&machine, 0xe9, 1)
+        nativeNoteOuter(&machine, call.function, 0, 0)
+    } else {
+        // jmp r11
+        x64(&machine, 0xe3ff41, 3)
+    }
+    if w.framed { nativeNoteMove(&machine, nativeReopened()) }
+    w.handed = true
+}
