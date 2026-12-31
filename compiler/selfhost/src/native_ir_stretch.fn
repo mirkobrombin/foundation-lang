@@ -1,8 +1,8 @@
 package foundation.compiler
 
-/// A loop that counts up to a limit. A processor takes two jumps in a cycle at most, and a short
+/// A loop that counts up to a limit, or down to a literal. A processor takes two jumps in a cycle at most, and a short
 /// round spends one of them on the counter. Several rounds in a row need a single test: that the
-/// last one of them is below the limit. The loop as it was does the rest.
+/// last one of them stays short of the limit. The loop as it was does the rest.
 struct irStretch {
     loop u64
     head u64
@@ -10,19 +10,89 @@ struct irStretch {
     // The test at the end of a round, which leads back to the head where it holds.
     test irInstruction
     step u64
+    // Whether the counter falls, and the condition that says how far it is from its end.
+    down bool
+    condition u64
+    // The copy of the counter from before the step that the test looks at instead, or zero.
+    shown u64
     rounds u64
     inside wordTable
 }
 
-/// How many rounds stand in a row, by the instructions of one.
+/// How many rounds stand in a row, by the instructions of one. In longer ones the test is a small
+/// part, which loops that run a few rounds pay back with the tests around them.
 fn irStretchRounds(size u64) u64 {
-    if size <= 12 { return 4 }
-    if size <= 24 { 2 } else { 0 }
+    if size <= 12 { 4 } else { 0 }
 }
 
 /// Whether an instruction reads or writes a place of the frame that a wide register can keep.
 fn irKeepsPack(item irInstruction) bool {
     item.frame && item.width == 16 && item.index == 0 && item.left == 0
+}
+
+/// A counter that moves faster than this leads through long rounds.
+fn irLongestStep() u64 { 64 }
+
+/// The counter of a loop, how far a round moves it, and whether the test looks at the value before
+/// that. The step is the opposite of a number if the counter falls.
+struct irPaced {
+    register u64
+    step u64
+    late bool
+}
+
+/// The last place in a block that writes a register, or the end of the block.
+fn irLastPlace(&unit irUnit, block irBlock, register u64) u64 {
+    var at = block.end
+    while at > block.start {
+        at -= 1
+        if unit.instructions.target(at) == register return at
+    }
+    block.end
+}
+
+/// What an instruction adds to a register, or zero.
+fn irPaceOf(item irInstruction, counter u64) u64 {
+    if item.left != counter || item.right != 0 || item.memory || item.real return 0
+    match item.operation {
+        Add: item.literal
+        Subtract: irOpposite(item.literal)
+        _: 0
+    }
+}
+
+/// Find what the test at the end of a round counts. The new value often has a register of its own
+/// until the round is over.
+fn irFindPace(&unit irUnit, last irBlock, test irInstruction) Option<irPaced> {
+    const seen = irLastPlace(&unit, last, test.left)
+    if seen == last.end return .None
+    const shown = irReadInstruction(&unit, seen)
+    const copied = match shown.operation { Copy: shown.left != 0 && !shown.real _: false }
+    var counter = shown.left
+    if counter == 0 || shown.right != 0 return .None
+    const moves = irLastPlace(&unit, last, counter)
+    if counter != test.left && (moves == last.end || moves < seen) return .None
+    var place = moves
+    var work = irReadInstruction(&unit, moves)
+    if counter != test.left && match work.operation { Copy: true _: false } {
+        place = irLastPlace(&unit, last, work.left)
+        if work.left == 0 || place >= moves || !copied && work.left != test.left return .None
+        work = irReadInstruction(&unit, place)
+    } else { if !copied && counter != test.left return .None }
+    const step = irPaceOf(work, counter)
+    const long = step > irLongestStep() && irOpposite(step) > irLongestStep()
+    if step == 0 || long || test.wide && !work.wide return .None
+    .Some(irPaced { register = counter step = step late = copied })
+}
+
+/// The condition that holds while a counter is short of a number, for a test that leads back to
+/// the head while it holds, or zero. A counter that stops at one number alone never meets it
+/// in rounds that all stay short of it.
+fn irStretchCondition(condition u64, down bool) u64 {
+    if condition == 0x85 return if down { 0x87 } else { 0x82 }
+    const falls = condition == 0x87 || condition == 0x83 || condition == 0x8f || condition == 0x8d
+    const grows = condition == 0x82 || condition == 0x86 || condition == 0x8c || condition == 0x8e
+    if down && falls || !down && grows { condition } else { 0 }
 }
 
 fn irFindStretch(&unit irUnit, loop u64) Option<irStretch> {
@@ -81,16 +151,20 @@ fn irFindStretch(&unit irUnit, loop u64) Option<irStretch> {
         test.taken = head
         test.condition = test.condition ^ 1
     }
-    if test.memory || test.real || !test.wide || test.left == 0 || last.cold ||
-        (test.condition != 0x82 && test.condition != 0x8c) return .None
-    const step = irLastWrite(&unit, last, test.left)
-    const steps = match step.operation { Add: true _: false } && step.target == test.left &&
-        step.left == test.left && step.right == 0 && step.wide && !step.real &&
-        step.literal != 0 && step.literal <= 64 && irCountWrites(&unit, loop, test.left) == 1
-    if !steps || (test.right != 0 && irCountWrites(&unit, loop, test.right) != 0) return .None
-    if test.right == 0 && (test.literal <= step.literal * rounds || test.literal > 0x3fffffff) {
-        return .None
+    if test.memory || test.real || test.left == 0 || last.cold return .None
+    const seen = test.left
+    const pace = irFindPace(&unit, last, test) else { return .None }
+    const down = pace.step > irLongestStep()
+    const length = if down { irOpposite(pace.step) } else { pace.step }
+    const condition = irStretchCondition(test.condition, down)
+    if condition == 0 || irCountWrites(&unit, loop, pace.register) != 1 return .None
+    if test.right != 0 {
+        if down || irCountWrites(&unit, loop, test.right) != 0 return .None
+    } else {
+        const least u64 = if down { 0 } else { length * rounds }
+        if test.literal > 0x3fffffff || !down && test.literal <= least return .None
     }
+    test.left = pace.register
     // Only the test leads out.
     i = 0
     while i < inside.len() {
@@ -109,7 +183,10 @@ fn irFindStretch(&unit irUnit, loop u64) Option<irStretch> {
         head = head
         latch = latch
         test = test
-        step = step.literal
+        step = length
+        down = down
+        condition = condition
+        shown = if pace.late { seen } else { 0 }
         rounds = rounds
         inside = inside
     })
@@ -122,6 +199,8 @@ fn irStretchRound(
     &homes wordTable,
     &named wordTable,
     &blocks wordTable,
+    &glides irGlides,
+    round u64,
     end irInstruction
 ) void {
     var registers = zeroWords(homes.len())
@@ -135,7 +214,8 @@ fn irStretchRound(
         renewed.start = unit.instructions.len()
         var at = block.start
         while at < block.end {
-            var item = irReadInstruction(&unit, at)
+            const given = irReadInstruction(&unit, at)
+            var item = irGlideInRound(&glides, given, id, at, round)
             at += 1
             item = irRenameShort(&unit, &homes, &named, &registers, id, item)
             const latch = id == stretch.latch && at == block.end
@@ -152,7 +232,7 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
     const entry = irReadBlock(&unit, edges.before)
     const often = irReadBlock(&unit, stretch.head).weight
     const test = stretch.test
-    const signed = test.condition == 0x8c
+    const signed = test.condition == 0x8c || test.condition == 0x8e
     var model = entry
     model.aside = false
     // The way to the loop as it was, and the one out of it.
@@ -178,6 +258,7 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
             condition = if signed { 0x8e } else { 0x86 }
             left = test.right
             literal = last
+            wide = test.wide
         })
         first = irAddBlock(&unit, start, model, false)
         discard added.add(first)
@@ -189,11 +270,15 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
             target = most
             left = test.right
             literal = last
+            wide = test.wide
         })
     }
     var many = test
+    many.condition = stretch.condition
     many.right = most
-    many.literal = if most == 0 { test.literal - last } else { 0 }
+    many.literal = if most != 0 { 0 } else {
+        if stretch.down { test.literal + last } else { test.literal - last }
+    }
     const choice = unit.instructions.add(many)
     const choose = irAddBlock(&unit, start, model, false)
     discard added.add(choose)
@@ -201,6 +286,8 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
     start = unit.instructions.len()
     var rest = test
     rest.taken = plain
+    // The value before the step was short of the limit before all of the rounds began.
+    if stretch.shown != 0 { rest = irInstruction { operation = .Jump taken = plain spot = test.spot } }
     discard unit.instructions.add(rest)
     const after = irAddBlock(&unit, start, model, false)
     const loop = unit.loops.add(irLoopEdges {
@@ -211,6 +298,8 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
     // The copies, the last one first, so that each knows where the next one starts.
     var homes = irFindShort(&unit)
     var named = irFindNamed(&unit)
+    var glides = irFindGlides(&unit, &stretch.inside, stretch.head, stretch.latch, stretch.shown,
+        stretch.rounds)
     var copies = newWordTable()
     var round = stretch.rounds
     var next = after
@@ -234,7 +323,7 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
             end = many
             end.other = after
         }
-        irStretchRound(&unit, &stretch, &homes, &named, &blocks, end)
+        irStretchRound(&unit, &stretch, &homes, &named, &blocks, &glides, round, end)
         if round + 1 == stretch.rounds {
             const copy = irRenewed(&blocks, stretch.latch)
             again = irReadBlock(&unit, copy).end - 1

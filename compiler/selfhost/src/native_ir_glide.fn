@@ -1,0 +1,241 @@
+package foundation.compiler
+
+/// A register that each round of a loop moves by the same distance. Where rounds stand in a row
+/// and nothing but addresses reads it in between, one move does the work of all, and the
+/// addresses take the distance into themselves.
+struct irGlide {
+    register u64
+    // The register of the new value until the round is over, or zero.
+    fresh u64
+    // Where the new value comes to be, and where the register takes it.
+    step u64
+    move u64
+    // A copy that only the test at the end reads, or zero.
+    shown u64
+    distance u64
+    // The block of the move, and whether it is the first one of the round.
+    block u64
+    first bool
+}
+
+/// No row of rounds goes farther than this in one move.
+fn irGlideLimit() u64 { 4096 }
+
+struct irGlides {
+    rows wordTable = newWordTable()
+    rounds u64
+    arm bool
+
+    fn at(&self, id u64) irGlide {
+        irGlide {
+            register = self.rows.at(id * 8)
+            fresh = self.rows.at(id * 8 + 1)
+            step = self.rows.at(id * 8 + 2)
+            move = self.rows.at(id * 8 + 3)
+            shown = self.rows.at(id * 8 + 4)
+            distance = self.rows.at(id * 8 + 5)
+            block = self.rows.at(id * 8 + 6)
+            first = self.rows.at(id * 8 + 7) != 0
+        }
+    }
+
+    fn add(&self, glide irGlide) void {
+        discard self.rows.add(glide.register)
+        discard self.rows.add(glide.fresh)
+        discard self.rows.add(glide.step)
+        discard self.rows.add(glide.move)
+        discard self.rows.add(glide.shown)
+        discard self.rows.add(glide.distance)
+        discard self.rows.add(glide.block)
+        discard self.rows.add(irFlag(glide.first, 0))
+    }
+}
+
+/// So many times a distance, which can be the opposite of a number.
+fn irTimes(distance u64, count u64) u64 {
+    var whole u64 = 0
+    var i u64 = 0
+    while i < count {
+        whole = irDisplace(whole, distance)
+        i += 1
+    }
+    whole
+}
+
+/// Whether a place of the round comes behind another one, which lies in its first or last block.
+fn irComesBehind(glide irGlide, block u64, at u64, place u64) bool {
+    if block == glide.block { at > place } else { glide.first }
+}
+
+/// Whether all that reads a register of a glide in the round can take the distance into itself.
+fn irGlideHolds(
+    &unit irUnit,
+    &inside wordTable,
+    latch u64,
+    glide irGlide,
+    rounds u64,
+    wide bool
+) bool {
+    const whole = irTimes(glide.distance, rounds)
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < inside.len() {
+        const id = inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        const end = if id == latch { block.end - 1 } else { block.end }
+        var at = block.start
+        while at < end {
+            const place = at
+            at += 1
+            const target = unit.instructions.target(place)
+            if target == glide.register && place != glide.move ||
+                glide.fresh != 0 && target == glide.fresh && place != glide.step return false
+            if place == glide.step || place == glide.move || glide.shown != 0 &&
+                place == glide.shown continue
+            irOperandsAt(&unit, place, &operands)
+            var old = false
+            var later = false
+            var k u64 = 0
+            while k < operands.len() {
+                if operands.at(k) == glide.register { old = true }
+                if glide.fresh != 0 && operands.at(k) == glide.fresh { later = true }
+                k += 1
+            }
+            if !old && !later continue
+            if old && later || !wide || later && !irComesBehind(glide, id, place, glide.step) {
+                return false
+            }
+            const named = if later { glide.fresh } else { glide.register }
+            const item = irReadInstruction(&unit, place)
+            if irSlidAddress(unit.arm, item, named, whole).IsNone() return false
+        }
+    }
+    true
+}
+
+/// Find the registers that glide through the rounds of a loop. The test at the end may look at a
+/// copy of one of them.
+fn irFindGlides(
+    &unit irUnit,
+    &inside wordTable,
+    head u64,
+    latch u64,
+    shown u64,
+    rounds u64
+) irGlides {
+    var glides = irGlides { rounds = rounds arm = unit.arm }
+    // A debugger shows what the registers of names hold in every round.
+    if unit.names.len() != 0 return glides
+    const moves = irOperationBit(.Add) | irOperationBit(.Subtract)
+    var side u64 = 0
+    while side < 2 {
+        const id = if side == 0 { head } else { latch }
+        side += 1
+        if side == 2 && head == latch break
+        const block = irReadBlock(&unit, id)
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            if !unit.instructions.among(place, moves) continue
+            const item = irReadInstruction(&unit, place)
+            const register = item.left
+            const distance = irPaceOf(item, register)
+            const whole = irTimes(distance, rounds)
+            if register == 0 || item.target == 0 || item.trap != 0 || whole == 0 ||
+                whole > irGlideLimit() && irOpposite(whole) > irGlideLimit() continue
+            var glide = irGlide {
+                register = register
+                fresh = 0
+                step = place
+                move = place
+                shown = 0
+                distance = distance
+                block = id
+                first = id == head && id != latch
+            }
+            if item.target != register {
+                const move = irLastPlace(&unit, block, register)
+                if move == block.end || move < place continue
+                const taken = irReadInstruction(&unit, move)
+                if !match taken.operation { Copy: true _: false } || taken.left != item.target ||
+                    taken.real continue
+                glide.fresh = item.target
+                glide.move = move
+            }
+            if shown != 0 {
+                const copy = irLastPlace(&unit, block, shown)
+                if copy != block.end && copy < glide.move &&
+                    unit.instructions.left(copy) == register &&
+                    !irReadsShown(&unit, &inside, latch, shown) { glide.shown = copy }
+            }
+            if irGlideHolds(&unit, &inside, latch, glide, rounds, item.wide) { glides.add(glide) }
+        }
+    }
+    glides
+}
+
+/// Whether anything but the test at the end reads a register in the round.
+fn irReadsShown(&unit irUnit, &inside wordTable, latch u64, shown u64) bool {
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < inside.len() {
+        const id = inside.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        const end = if id == latch { block.end - 1 } else { block.end }
+        var at = block.start
+        while at < end {
+            irOperandsAt(&unit, at, &operands)
+            at += 1
+            var k u64 = 0
+            while k < operands.len() {
+                if operands.at(k) == shown return true
+                k += 1
+            }
+        }
+    }
+    false
+}
+
+/// What an instruction becomes in one of the rounds, counted from zero.
+fn irGlideInRound(
+    &glides irGlides,
+    given irInstruction,
+    block u64,
+    at u64,
+    round u64
+) irInstruction {
+    var item = given
+    const last = round + 1 == glides.rounds
+    var i u64 = 0
+    while i * 8 < glides.rows.len() {
+        const glide = glides.at(i)
+        i += 1
+        if glide.shown != 0 && at == glide.shown || !last && (at == glide.step || at == glide.move) {
+            return irInstruction { operation = .Empty }
+        }
+        if at == glide.step {
+            const whole = irTimes(glide.distance, glides.rounds)
+            const back = whole > irGlideLimit()
+            item.operation = if back { .Subtract } else { .Add }
+            item.literal = if back { irOpposite(whole) } else { whole }
+            item.kept = 0
+            return item
+        }
+        if at == glide.move return item
+        const old = item.left == glide.register || item.index == glide.register
+        const later = glide.fresh != 0 &&
+            (item.left == glide.fresh || item.index == glide.fresh)
+        if !old && !later || last && (later || irComesBehind(glide, block, at, glide.move)) continue
+        const behind = later || irComesBehind(glide, block, at, glide.move)
+        const distance = irTimes(glide.distance, if behind { round + 1 } else { round })
+        const named = if later { glide.fresh } else { glide.register }
+        const slid = irSlidAddress(glides.arm, item, named, distance) else { continue }
+        item = slid
+        if item.left == named { item.left = glide.register }
+        if item.index == named { item.index = glide.register }
+    }
+    item
+}
