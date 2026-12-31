@@ -158,10 +158,70 @@ fn irListRounds(&unit irUnit, &links wordTable) wordTable {
     lasts
 }
 
-/// Start an inner loop behind the lone test that comes first in it, and end every
-/// round with that test. A round then needs one jump instead of two.
-fn irTurnLoops(&unit irUnit, &nested wordTable) void {
+/// The most instructions that the ends of all rounds get, where a test needs some in front of it.
+fn irTurnLimit() u64 { 24 }
+
+/// Whether the first block of a loop is short enough to end every round with it as well.
+fn irTurnsWhole(
+    &unit irUnit,
+    &links wordTable,
+    &branched wordTable,
+    first irBlock,
+    round u64
+) bool {
+    const size = first.end - first.start
+    if branched.at(first.loop) != 0 || size > irTailLimit(false) return false
+    var at = first.start
+    while at < first.end {
+        if irCallsAt(&unit, at) return false
+        at += 1
+    }
+    var total u64 = 0
+    var next = round
+    while next != 0 {
+        total += size
+        next = links.at(next - 1)
+    }
+    total <= irTurnLimit()
+}
+
+/// Mark the loops where a test leads back to the start.
+fn irBranchedRounds(&unit irUnit) wordTable {
+    var branched = zeroWords(unit.loops.len() + 1)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop == 0 || !optionU64Present(irSuccessor(&unit, block, 1)) continue
+        const head = unit.heads.at(block.loop - 1)
+        const last = irReadInstruction(&unit, block.end - 1)
+        if last.taken == head || last.other == head { branched.set(block.loop, 1) }
+    }
+    branched
+}
+
+/// Put blocks into the order, each one behind another.
+fn irOrderBehind(&unit irUnit, &behind wordTable) void {
+    var order = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        discard order.add(id)
+        if behind.at(id) != 0 { discard order.add(behind.at(id) - 1) }
+    }
+    unit.order = order
+}
+
+/// Start an inner loop behind the short test that comes first in it, and end every
+/// round with that test. A round then needs one jump instead of two. Return whether
+/// some rounds got new blocks.
+fn irTurnLoops(&unit irUnit, &nested wordTable) bool {
     var links = zeroWords(unit.blocks.len())
+    var behind = zeroWords(unit.blocks.len())
+    var branched = irBranchedRounds(&unit)
+    var added = false
     var rounds = irListRounds(&unit, &links)
     var i = unit.order.len()
     while i > 0 {
@@ -170,8 +230,10 @@ fn irTurnLoops(&unit irUnit, &nested wordTable) void {
         const first = irReadBlock(&unit, id)
         const loop = first.loop
         if loop == 0 || nested.at(loop) != 0 || unit.heads.at(loop - 1) != id ||
-            rounds.at(loop) == 0 || first.end != first.start + 1 continue
-        var test = irReadInstruction(&unit, first.start)
+            rounds.at(loop) == 0 || first.end == first.start continue
+        const alone = first.end == first.start + 1
+        if !alone && !irTurnsWhole(&unit, &links, &branched, first, rounds.at(loop)) continue
+        var test = irReadInstruction(&unit, first.end - 1)
         if !match test.operation { Branch: !test.real _: false } continue
         if irReadBlock(&unit, test.other).loop == loop {
             const next = test.other
@@ -182,16 +244,35 @@ fn irTurnLoops(&unit irUnit, &nested wordTable) void {
         const inside = irReadBlock(&unit, test.taken).loop
         const outside = irReadBlock(&unit, test.other).loop
         if inside != loop || irInsideLoop(&unit, outside, loop) continue
-        unit.instructions.set(first.start, test)
+        unit.instructions.set(first.end - 1, test)
         unit.heads.set(loop - 1, test.taken)
         var round = rounds.at(loop)
         // The next block may be a lone test too, but no round jumps to it any more.
         rounds.set(loop, 0)
+        // From here on the first block runs once for each time the loop does.
+        var once = first
+        once.weight = first.weight / 8 + 1
+        unit.blocks.set(id, once)
         while round != 0 {
-            unit.instructions.set(irReadBlock(&unit, round - 1).end - 1, test)
+            const block = irReadBlock(&unit, round - 1)
+            if alone { unit.instructions.set(block.end - 1, test) } else {
+                const copy = irCopyTail(&unit, i, i)
+                var model = irReadBlock(&unit, copy)
+                model.weight = block.weight
+                model.cold = block.cold
+                model.aside = block.aside
+                unit.blocks.set(copy, model)
+                var last = irReadInstruction(&unit, block.end - 1)
+                last.taken = copy
+                unit.instructions.set(block.end - 1, last)
+                behind.set(round - 1, copy + 1)
+                added = true
+            }
             round = links.at(round - 1)
         }
     }
+    if added { irOrderBehind(&unit, &behind) }
+    added
 }
 
 /// Give every block that jumps to the end of a round a copy of it. A round then
@@ -208,7 +289,7 @@ fn irCopyTails(&unit irUnit) bool {
         if !head.cold && !head.aside { nested.set(edges.parent, 1) }
         i += 1
     }
-    irTurnLoops(&unit, &nested)
+    const turned = irTurnLoops(&unit, &nested)
     var jumps = irBlockJumps(&unit)
     // One more than the first place and the latch of every tail, by its first block.
     var tails = zeroWords(unit.blocks.len())
@@ -230,7 +311,7 @@ fn irCopyTails(&unit irUnit) bool {
         }
         i += 1
     }
-    if !found return false
+    if !found return turned
     var order = newWordTable()
     i = 0
     while i < unit.order.len() {
