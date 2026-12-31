@@ -132,7 +132,8 @@ struct nativeUnitWriter {
         while i < sites.reals.len() {
             const site = sites.reals.take(i) else { return false }
             sites.reals.restore(i, site)
-            if !self.layout.operand(code, site.offset, .Real) || !self.word(site.offset) ||
+            const twice u64 = if site.twice { nativeTwice() } else { 0 }
+            if !self.layout.operand(code, site.offset, .Real) || !self.word(site.offset | twice) ||
                 !self.word(site.bits & 0xffffffff) || !self.word(site.bits >> 32) return false
             i += 1
         }
