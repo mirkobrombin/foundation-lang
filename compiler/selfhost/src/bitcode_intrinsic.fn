@@ -165,6 +165,32 @@ fn bitcodeCallMemory(
     c.b.emit(invoke)
 }
 
+/// Copy sixteen bytes at a time, which reads them all before it writes them.
+fn bitcodeMoveWhole(&c bitcodeCoder, from irMemory, into irMemory, size u64) void {
+    c.b.emit(irInstruction {
+        operation = .Transfer
+        size = size
+        left = from.base.register
+        frame = from.frame
+        displacement = from.displacement
+        right = into.base.register
+        literal = into.displacement
+        condition = 1
+    })
+}
+
+/// Copy bytes that do not overlap. What lies behind a pointer was rarely written word by word just
+/// now, unlike a value in the frame.
+fn bitcodeCopyBytes(&c bitcodeCoder, source irMemory, target irMemory, size u64) void {
+    if size < 16 || source.frame || target.frame || c.b.unit.arm || irSameMemory(source, target) {
+        irCopyBytes(&c.b, source, target, size)
+        return
+    }
+    const from = irFlat(&c.b, source)
+    const into = irFlat(&c.b, target)
+    bitcodeMoveWhole(&c, from, into, size)
+}
+
 fn bitcodeCopy(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep, overlaps bool) void {
     const fourthValue = bitcodeArgument(&c, step, 3)
     const volatile = bitcodeNumberIn(bitcodeSee(&c, &module, fourthValue))
@@ -179,7 +205,17 @@ fn bitcodeCopy(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep, overlap
                 const into = bitcodeMemory(&c, &module, firstValue)
                 const known = bitcodeArgument(&c, step, 1)
                 const from = bitcodeMemory(&c, &module, known)
-                irCopyBytes(&c.b, from, into, size)
+                bitcodeCopyBytes(&c, from, into, size)
+                return
+            }
+            if size == 16 && plain && !c.b.unit.arm {
+                const firstValue = bitcodeArgument(&c, step, 0)
+                const target = bitcodeMemory(&c, &module, firstValue)
+                const into = irFlat(&c.b, target)
+                const known = bitcodeArgument(&c, step, 1)
+                const source = bitcodeMemory(&c, &module, known)
+                const from = irFlat(&c.b, source)
+                bitcodeMoveWhole(&c, from, into, size)
                 return
             }
         }
