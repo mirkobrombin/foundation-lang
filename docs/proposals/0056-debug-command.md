@@ -21,7 +21,7 @@ The program does not start by itself, so there is time for breakpoints. The term
 and the exit status belong to the debugger. The program is removed when the debugger ends.
 
 The debugger is gdb, or lldb where there is no gdb. On macOS lldb comes first.
-`FOUNDATION_DEBUGGER` names another one; a name that contains `lldb` is an lldb.
+`FOUNDATION_DEBUGGER` names another one. It is an lldb if the name of its file contains `lldb`.
 
 The second form is for editors. It becomes the adapter that the debugger brings along, `gdb
 --interpreter=dap` or `lldb-dap`, with the same script loaded. Foundation has no adapter of its

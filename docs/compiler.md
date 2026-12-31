@@ -264,10 +264,11 @@ macOS. The debugger waits for commands, and the program is removed when it ends:
 foundationc debug examples/hello -- first second
 ```
 
-It takes the options of `run`. `FOUNDATION_DEBUGGER` names another gdb or lldb. The debugger shows a
-`String` as text, `Array`, `Map`, slices and `sequence.Part` with their items, and an enum with the
-variant it holds, and it finds the sources of the standard library. On macOS lldb does not find the
-lines of the program yet.
+It takes the options of `run`. `FOUNDATION_DEBUGGER` names another gdb or lldb. It is taken for an
+lldb when the name of the file, without its folder, contains `lldb`. The debugger shows a `String`
+as text, `Array`, `Map`, slices and `sequence.Part` with their items, and an enum with the variant
+it holds, and it finds the sources of the standard library. On macOS lldb does not find the lines of
+the program yet.
 `foundationc debug --adapter` speaks the Debug Adapter Protocol over standard input and output, for
 editors, with gdb 14 or lldb 19 and newer. The editor builds the program and names it in its
 `launch` request.
