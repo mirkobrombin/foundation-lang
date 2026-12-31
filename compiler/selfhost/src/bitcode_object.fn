@@ -465,6 +465,15 @@ fn bitcodeWriteHeader(&data byteTable, sections u64, count u64) void {
     }
 }
 
+/// Give back what only the code and the data of a module need. The object takes its place.
+fn bitcodeForget(&module bitcodeModule) void {
+    module.stream.data = newByteTable()
+    module.patterns = newArena<bitcodePattern>()
+    module.values = bitcodeValues {}
+    module.lists = newWordTable()
+    module.chars = newByteTable()
+}
+
 /// Compile a program that another compiler wrote as bitcode of LLVM.
 fn compileBitcode($file byteTable) Result<own bytes.Bytes, String> {
     const opened = openBitcode($file) else { return .Err("the file holds no bitcode of LLVM") }
@@ -477,6 +486,7 @@ fn compileBitcode($file byteTable) Result<own bytes.Bytes, String> {
         bitcodeWriteReals(&machine)
         bitcodePlaceData(&module, &object.layout)
         bitcodePlaceNames(&module)
+        bitcodeForget(&module)
     }
     match replace module.refusal with .None {
         Some(reason): { return .Err(reason) }

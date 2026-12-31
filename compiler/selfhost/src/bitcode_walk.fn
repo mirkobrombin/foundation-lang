@@ -82,6 +82,9 @@ struct bitcodeWalk {
     // Changes with everything that can write to memory.
     memory u64 = 1
     memories u64 = 1
+    // Four words for every state of memory from the second one on: the state before it if a single
+    // store lies between them, where it wrote and how many bytes.
+    writes wordTable = newWordTable()
     // Four words for each storage, which have numbers in a row: whether it is a variable, 0, one
     // with a single store, 1, one that some way reads before that store, 3, one that nobody reads,
     // 2, or bytes in memory, 4; one more than the value of the store; its block; and for a variable
@@ -187,7 +190,21 @@ struct bitcodeWalk {
     fn change(&self) void {
         self.memories += 1
         self.memory = self.memories
+        discard self.writes.extend(4)
     }
+
+    /// The same behind a store, which changes only some bytes.
+    fn write(&self, place u64, size u64) void {
+        const before = self.memory
+        self.change()
+        const row = self.memory * 4 - 8
+        self.writes.set(row, before)
+        self.writes.set(row + 1, place)
+        self.writes.set(row + 2, size)
+    }
+
+    /// The state of memory in front of the store that led to one, or zero.
+    fn before(&self, memory u64) u64 { if memory < 2 { 0 } else { self.writes.word(memory - 2, 4, 0) } }
 
     fn depth(&self, block u64) u64 { self.tops.word(block, 4, 1) }
 
@@ -572,7 +589,8 @@ fn bitcodeFindSame(
         const entry = walk.known.at(at)
         if entry == 0 break
         const id = entry - 1
-        if entry >> 63 != 0 {
+        // The step that the caller is about to write is not there yet.
+        if entry >> 63 != 0 || id == walk.into.stepCount() {
             at = (at + 1) & mask
             continue
         }
@@ -965,6 +983,10 @@ fn bitcodeWalkLoad(
             Some(value): { return value }
             None: {}
         }
+        match bitcodeFindBefore(&module, &walk, shape, first, place) {
+            Some(value): { return value }
+            None: {}
+        }
     }
     var known u64 = 0
     if kind == 0 {
@@ -1011,8 +1033,10 @@ fn bitcodeWalkStore(
         }
         None: {}
     }
-    walk.change()
-    if ((shape >> 8) & 0xffffff) == 0 { bitcodeKnowStore(&walk, first, place) }
+    if ((shape >> 8) & 0xffffff) == 0 {
+        walk.write(place, module.types.stride(type))
+        bitcodeKnowStore(&walk, first, place)
+    } else { walk.change() }
     const memory = walk.memory
     discard bitcodeWriteStep(&walk, shape, type, second, memory)
 }
@@ -1391,7 +1415,7 @@ fn bitcodeWalkCall(
     if walk.mixed || walk.into.broken return false
     const planned u64 = if source.inner { 0 } else { irLow(third) }
     if planned != 0 return bitcodeWalkBody(&module, &walk, &source, planned - 1, list, result)
-    walk.change()
+    if !bitcodeCallsStill(&module, target) { walk.change() }
     var value u64 = 0
     if result != 0 {
         const type = bitcodeTypeIn(&module, &walk, &source, result - 1)

@@ -16,6 +16,8 @@ struct irAllocation {
     slots wordTable = newWordTable()
     heads wordTable = newWordTable()
     segments wordTable = newWordTable()
+    // Where the first segment of a register starts and the last one ends.
+    spans wordTable = newWordTable()
     slotCount u64 = 0
     saved u64 = 0
     // What calls do to registers, and the stores and loads that follow from the
@@ -258,15 +260,24 @@ fn irArrange(&unit irUnit, keep bool) void {
     instructions.words.reserve(unit.instructions.words.len())
     var order = newWordTable()
     order.reserve(unit.order.len())
+    // The blocks that stand aside follow the others, and the cold ones come last.
+    var aside = newWordTable()
+    var cold = newWordTable()
     var pass u64 = 0
     while pass < 3 {
+        const waiting = if pass == 1 { aside.len() } else { cold.len() }
+        const count = if pass == 0 { unit.order.len() } else { waiting }
         var i u64 = 0
-        while i < unit.order.len() {
-            const id = unit.order.at(i)
+        while i < count {
+            const later = if pass == 1 { aside.at(i) } else { if pass == 2 { cold.at(i) } else { 0 } }
+            const id = if pass == 0 { unit.order.at(i) } else { later }
             i += 1
+            if pass == 0 && (reached.at(id) == 0 || joined.at(id) != 0) continue
             var block = irReadBlock(&unit, id)
-            const place u64 = if block.cold { 2 } else { if block.aside { 1 } else { 0 } }
-            if reached.at(id) == 0 || place != pass || joined.at(id) != 0 continue
+            if pass == 0 && (block.cold || block.aside) {
+                discard if block.cold { cold.add(id) } else { aside.add(id) }
+                continue
+            }
             const start = instructions.len()
             var part = block
             while true {
@@ -603,6 +614,9 @@ fn irKeepSegment(&table wordTable, start u64, end u64, next u64) u64 {
 
 fn irAddSegment(&allocation irAllocation, register u64, start u64, end u64) void {
     const head = allocation.heads.at(register)
+    // They come from the last one on.
+    const behind = if head == 0 { end } else { allocation.spans.at(register) >> 32 }
+    allocation.spans.set(register, irPair(start, behind))
     if head != 0 {
         const first = irSegmentAt(&allocation.segments, head - 1)
         if first.start == end {
@@ -1486,6 +1500,7 @@ fn irAllocate(&unit irUnit) irAllocation {
         homes = newWordTable()
         slots = newWordTable()
         heads = zeroWords(unit.registers + 1)
+        spans = zeroWords(unit.registers + 1)
         rows = irNowhere(unit.arm) * (if unit.reals.len() == 0 { 1 } else { 2 }) + 1
         arm = unit.arm
         windows = unit.windows
@@ -1569,6 +1584,9 @@ fn irReserveAll(
 }
 
 fn irMeets(&allocation irAllocation, register u64, other u64) bool {
+    const span = allocation.spans.at(register)
+    const around = allocation.spans.at(other)
+    if irLow(span) >= around >> 32 || irLow(around) >= span >> 32 return false
     var at = allocation.heads.at(register)
     var facing = allocation.heads.at(other)
     while at != 0 && facing != 0 {

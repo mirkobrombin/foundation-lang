@@ -285,6 +285,22 @@ struct bitcodeAttributes {
     lists wordTable = newWordTable()
     members wordTable = newWordTable()
 
+    /// Whether a function with these attributes writes no memory.
+    fn still(&self, list u64) bool {
+        if list == 0 || list * 2 > self.lists.len() return false
+        const first = self.lists.at(list * 2 - 2)
+        const count = self.lists.at(list * 2 - 1)
+        var i u64 = 0
+        while i < count {
+            const group = self.members.at(first + i)
+            i += 1
+            const known = group != 0 && group * 5 <= self.groups.len() &&
+                self.groups.at(group * 5 - 4) == bitcodeFunctionTraits()
+            if known return (self.groups.at(group * 5 - 3) & 128) != 0
+        }
+        false
+    }
+
     /// What a list says about the result, which is zero, about a parameter, or about the function
     /// itself, whose number is the highest of 32 bits.
     fn at(&self, list u64, parameter u64) bitcodeTraits {
@@ -352,6 +368,8 @@ fn readBitcodeGroups(&stream bitcodeStream, &attributes bitcodeAttributes) bool 
                 if key == 23 { flags = flags | 8 }
                 if key == 14 || key == 37 { flags = flags | 32 }
                 if key == 2 { flags = flags | 64 }
+                // Two bits for each kind of memory, the upper one for writes, and a version above.
+                if key == 86 && (value & 0xaaaaaaaaaaaaaa) == 0 { flags = flags | 128 }
                 if key == 5 || key == 7 || key == 8 || key == 38 || key == 46 || key == 47 || key == 65 {
                     flags = flags | 16
                 }

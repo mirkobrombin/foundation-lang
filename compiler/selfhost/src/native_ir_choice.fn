@@ -125,7 +125,6 @@ fn irFoldMask(&unit irUnit, &readers wordTable, block irBlock) void {
     var mask = irReadInstruction(&unit, at)
     if !match mask.operation { And: true _: false } || mask.target != branch.left || mask.memory ||
         mask.wide != branch.wide || !irShowsAnswer(&unit, mask) return
-    if readers.len() == 0 { readers = irCountReaders(&unit) }
     if readers.at(branch.left) != 1 return
     mask.target = 0
     branch.left = 0
@@ -153,10 +152,8 @@ fn irAskCarry(&test irInstruction) void {
 
 /// Let choices take the flags of the comparison or the mask that they ask about, where nothing else
 /// reads its answer. It then stands right before them and leaves no word behind.
-fn irFoldAnswers(&unit irUnit) void {
+fn irFoldAnswers(&unit irUnit, &readers wordTable) void {
     const chooses = unit.instructions.holds(.Choose)
-    if chooses { irPartChoices(&unit) }
-    var readers = if chooses { irCountReaders(&unit) } else { newWordTable() }
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
