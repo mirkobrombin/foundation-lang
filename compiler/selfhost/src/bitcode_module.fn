@@ -155,6 +155,8 @@ struct bitcodeGlobal {
     silent bool = false
     // One that copies bytes, 1, or fills them, 2.
     moves u64 = 0
+    // A function of LLVM: which one the one round writes by itself, or 255.
+    known u64 = 0
     // One more than the section that the module names for it, or zero.
     named u64 = 0
     // The section of the object, and the place and size in it.
@@ -205,6 +207,8 @@ struct bitcodeModule {
     grown wordTable = newWordTable()
     // A body that was kept uses the lists as they are now.
     kept bool = false
+    // Functions go the way of one round where it knows all of their steps.
+    once bool = false
     // Why the module cannot be compiled.
     refusal Option<String> = .None
 
@@ -526,6 +530,7 @@ fn addBitcodeGlobal(&module bitcodeModule, code u64) bool {
         if value != 0 && text.StartsWith(name, "llvm.") {
             global.silent = bitcodeSilent(name)
             global.moves = bitcodeMoves(name)
+            global.known = onceKnownCode(name)
         }
         global.attributes = bitcodeField(&module.stream, 6)
         global.alignment = bitcodeAlignment(bitcodeField(&module.stream, 7))
