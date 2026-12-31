@@ -101,8 +101,118 @@ fn irComputesWord(item irInstruction) bool {
         And: true
         Or: true
         Xor: true
+        // The checked product of numbers without a sign takes two fixed registers.
+        Multiply: item.trap == 0
         _: false
     }
+}
+
+/// Whether an instruction is a product of a register and a literal that no shift or address gives.
+fn irMultipliesBy(item irInstruction) bool {
+    match item.operation { Multiply: true _: false } && !item.real && !item.memory &&
+        item.trap == 0 && item.target != 0 && item.left != 0 && item.right == 0 &&
+        irPowerOf(item.literal) == 0 && irSumFactor(item.literal, 8) == 0 &&
+        irFitsImmediate(item.literal, item.wide)
+}
+
+/// Multiply a word in memory by a literal, where nothing else reads the word.
+fn irFoldFactor(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    given irInstruction
+) void {
+    var item = given
+    const width u64 = if item.wide { 8 } else { 4 }
+    const found = irLoadedFor(&unit, &readers, block, at, item.left, width, false)
+    const from = found else { return }
+    item.left = 0
+    irReadInMemory(&item, irReadInstruction(&unit, from))
+    unit.instructions.set(at, item)
+    unit.instructions.set(from, irInstruction { operation = .Empty })
+}
+
+/// What marks a store that works on the word in its place instead of writing over it.
+fn irUpdateMark() u64 { 32 }
+
+/// The code of the computation that a store does in memory, or zero for a plain one.
+fn irUpdateCode(store irInstruction) u64 {
+    if store.condition > irUpdateMark() { store.condition - irUpdateMark() } else { 0 }
+}
+
+/// Whether two instructions name the same place, if its registers did not change in between.
+fn irWritesWhereRead(one irInstruction, two irInstruction) bool {
+    one.left == two.left && one.index == two.index && one.displacement == two.displacement &&
+        one.frame == two.frame && one.width == two.width &&
+        (one.index == 0 || one.scale == two.scale)
+}
+
+/// Whether an instruction works on a word in a way that memory can take.
+fn irUpdates(item irInstruction, width u64) bool {
+    if item.real || item.memory || item.trap != 0 || item.target == 0 || item.left == 0 ||
+        item.left == item.right || width == 8 && !item.wide ||
+        item.right == 0 && !irFitsImmediate(item.literal, width == 8) return false
+    match item.operation {
+        Add: true
+        Subtract: true
+        And: true
+        Or: true
+        Xor: true
+        _: false
+    }
+}
+
+/// Whether an instruction works on the word in memory that a store then writes over.
+fn irUpdatesRead(item irInstruction, store irInstruction) bool {
+    if !item.memory || item.real || item.trap != 0 || item.left == 0 || !irCommutes(item.operation) ||
+        store.width != (if item.wide { 8 } else { 4 }) ||
+        match item.operation { Multiply: true _: false } return false
+    item.right == store.left && item.index == store.index && item.frame == store.frame &&
+        item.displacement == store.displacement && (item.index == 0 || item.size == store.scale)
+}
+
+fn irLeavesBetween(&unit irUnit, from u64, end u64) bool {
+    var at = from
+    while at < end {
+        if !irLeavesMemory(irReadInstruction(&unit, at)) return false
+        at += 1
+    }
+    true
+}
+
+/// Work on a word where it lies, if a store writes there what one computation made of it and nothing
+/// else reads either. Return whether the store at a place is one.
+fn irFoldUpdate(&unit irUnit, &readers wordTable, block irBlock, at u64) bool {
+    var store = irReadInstruction(&unit, at)
+    if store.real || store.condition != 0 || store.right == 0 || store.width > 8 return false
+    const from = irWriterFor(&unit, &readers, block, at, store.right) else { return false }
+    const work = irReadInstruction(&unit, from)
+    if irUpdatesRead(work, store) && irLeavesBetween(&unit, from + 1, at) {
+        store.right = work.left
+        store.condition = irUpdateMark() + irAluCode(work.operation)
+        unit.instructions.set(at, store)
+        unit.instructions.set(from, irInstruction { operation = .Empty })
+        return true
+    }
+    if !irUpdates(work, store.width) return false
+    var word = work.left
+    var other = work.right
+    var found = irLoadedFor(&unit, &readers, block, at, word, store.width, false)
+    if found.IsNone() && irCommutes(work.operation) {
+        word = work.right
+        other = work.left
+        found = irLoadedFor(&unit, &readers, block, at, word, store.width, false)
+    }
+    const load = found else { return false }
+    if load > from || !irWritesWhereRead(irReadInstruction(&unit, load), store) return false
+    store.right = other
+    store.literal = if other == 0 { work.literal } else { 0 }
+    store.condition = irUpdateMark() + irAluCode(work.operation)
+    unit.instructions.set(at, store)
+    unit.instructions.set(from, irInstruction { operation = .Empty })
+    unit.instructions.set(load, irInstruction { operation = .Empty })
+    true
 }
 
 /// An address that moves its own register by another one, as a sum.
@@ -135,6 +245,13 @@ fn irFoldWords(&unit irUnit) void {
             const place = at
             at += 1
             const reads = match unit.instructions.operation(place) {
+                Store: {
+                    if unit.instructions.right(place) != 0 {
+                        if readers.len() == 0 { readers = irCountReaders(&unit) }
+                        discard irFoldUpdate(&unit, &readers, block, place)
+                    }
+                    false
+                }
                 Subtract: true
                 Address: true
                 _: irCommutes(unit.instructions.operation(place))
@@ -143,6 +260,11 @@ fn irFoldWords(&unit irUnit) void {
             var item = irReadInstruction(&unit, place)
             if match item.operation { Address: true _: false } {
                 item = irMovedBy(item)
+            }
+            if irMultipliesBy(item) {
+                if readers.len() == 0 { readers = irCountReaders(&unit) }
+                irFoldFactor(&unit, &readers, block, place, item)
+                continue
             }
             if !irComputesWord(item) continue
             if readers.len() == 0 { readers = irCountReaders(&unit) }

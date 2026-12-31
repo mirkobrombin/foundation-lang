@@ -112,6 +112,14 @@ fn bitcodeBinary(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitco
                 left = left.register
             }), 0)
         }
+        // The lower half of a word needs no mask.
+        if kind == 10 && wide && number == 0xffffffff {
+            return bitcodeAsWord(c.b.define(irInstruction {
+                operation = .Extend
+                width = 4
+                left = left.register
+            }), known)
+        }
         if kind >= 7 && kind <= 9 { right.literal = number & (if wide { 63 } else { 31 }) }
     }
     if kind < 2 && bits == 32 && right.register == 0 && left.register != 0 &&

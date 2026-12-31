@@ -49,7 +49,7 @@ fn irLoadedFor(
     const from = irWrittenBefore(&unit, block, at, register) else { return .None }
     const load = irReadInstruction(&unit, from)
     if !match load.operation { Load: true _: false } || load.real != real || load.trap != 0 ||
-        load.condition != 0 || load.width != width ||
+        load.condition != 0 || load.width < width || real && load.width != width ||
         load.left == 0 && !load.frame return .None
     var next = from + 1
     while next < at {

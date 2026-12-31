@@ -35,6 +35,8 @@ struct irAllocation {
     // Rows of physical registers: the vector registers follow the row that
     // stands for no register.
     rows u64 = 17
+    // Which positions each of them is taken at, a row after the other.
+    taken wordTable = newWordTable()
     arm bool = false
     windows bool = false
 }
@@ -745,7 +747,8 @@ fn irLoadsCounter(&allocation irAllocation, instruction irInstruction) bool {
         Vector: index && instruction.memory
         Add: instruction.memory && irAluCounter(&allocation, instruction, index)
         Subtract: instruction.memory && irAluCounter(&allocation, instruction, index)
-        Multiply: index && instruction.memory
+        Multiply: index && instruction.memory || instruction.memory && !instruction.real &&
+            instruction.left != 0 && !irReadsDirect(&allocation, instruction)
         Divide: index && instruction.memory
         And: instruction.memory && !irReadsDirect(&allocation, instruction)
         Or: instruction.memory && !irReadsDirect(&allocation, instruction)
@@ -992,6 +995,8 @@ struct irDemand {
     // how much.
     places wordTable
     wishes wordTable
+    // The value that arrives in each general register, or zero.
+    arrivals wordTable = newWordTable()
 
     fn hint(&self, register u64, other u64, physical bool, weight u64) void {
         const next = self.heads.at(register)
@@ -1105,6 +1110,7 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
         places = zeroWords(unit.registers + 1)
         wishes = zeroWords(unit.registers + 1)
     }
+    demand.arrivals = zeroWords(16)
     var chains = irChains {
         blocks = zeroWords(unit.registers + 1)
         origins = zeroWords(unit.registers + 1)
@@ -1120,6 +1126,7 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
             passing.place(&unit, value)
         }
         if place < irStackPlace() { demand.hint(register, place, true, irWeightUnit()) }
+        if place < 16 { demand.arrivals.set(place, register) }
         i += 1
     }
     if unit.environment != 0 { demand.hint(unit.environment, 10, true, irWeightUnit()) }
@@ -1505,6 +1512,7 @@ fn irAllocate(&unit irUnit) irAllocation {
             // ends, and few values follow more than two others.
             var turns u64 = 0
             while turns < 3 && irReviseHomes(&unit, &plan, &demand, &sorted, &occupied) { turns += 1 }
+            if !arm { plan.taken = replace occupied.bits with newWordTable() }
             return plan
         }
         tries += 1
@@ -1764,7 +1772,14 @@ fn irAssignHomes(
                 bonus += later
             }
             const extra u64 = if shuns == 0 { 0 } else { copies.at(physical) }
-            const total = offset + cost + extra - (if bonus > offset { 0 } else { bonus })
+            var total = offset + cost + extra - (if bonus > offset { 0 } else { bonus })
+            if total < bestCost && physical < 16 {
+                // What arrives there would have to move.
+                const other = demand.arrivals.at(physical)
+                if other != 0 && other != register && allocation.homes.at(other) == 0 &&
+                    allocation.around.costs.at(other) == 0 &&
+                    irMeets(&allocation, register, other) { total += irWeightUnit() }
+            }
             if total >= bestCost || irOverlaps(&allocation, &occupied, physical, register) &&
                 !irSharesHome(&allocation, &occupied, register, physical) continue
             best = physical

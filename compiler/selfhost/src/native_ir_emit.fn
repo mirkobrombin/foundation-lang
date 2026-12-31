@@ -66,6 +66,8 @@ struct irWriter {
     keptAt u64 = 0
     // The long literal that RCX still holds, or zero.
     held u64 = 0
+    // The place of the instruction that is written.
+    place u64 = 0
     // Registers whose upper half can hold something, if work on a lower half in the frame has to
     // know that.
     rough wordTable = newWordTable()
@@ -139,6 +141,19 @@ fn irKeep(&w irWriter, &machine nativeMachine, register u64, source u64) void {
     w.kept = register
     w.keptFrom = source
     w.keptAt = machine.stream.len()
+}
+
+/// Where to compute a word that goes to the frame: in the register of an operand that nothing reads
+/// any more, or in a scratch register.
+fn irTargetOver(&w irWriter, item irInstruction, operand u64) u64 {
+    const target = irTarget(&w, item.target)
+    const home = irHome(&w, operand)
+    const words = w.allocation.taken.len() / w.allocation.rows
+    if target != 0 || operand == 0 || home == 0 || home > 15 || words == 0 ||
+        irHome(&w, item.target) != 16 return target
+    const place = w.place * 2 + 1
+    const held = w.allocation.taken.at(home * words + place / 64)
+    if ((held >> (place % 64)) & 1) == 0 { home } else { target }
 }
 
 fn irTarget(&w irWriter, register u64) u64 {
@@ -223,6 +238,7 @@ fn irWriteAluMemory(&w irWriter, &machine nativeMachine, item irInstruction) voi
     var target u64 = 0
     if irReadsDirect(&w.allocation, item) {
         if irSparesAddress(&w.allocation, item) { target = irTarget(&w, item.target) }
+        if irHome(&w, item.target) == 16 { target = irTargetOver(&w, item, item.left) }
         irFetch(&w, &machine, item.left, target)
         irMemoryOperand(&machine, item.wide, false, code + 2, 1, target, address)
     } else {
@@ -241,13 +257,20 @@ fn irWorksOnHalves(&w irWriter, &unit irUnit) bool {
     var i u64 = 0
     while i < unit.instructions.len() {
         const target = unit.instructions.target(i)
-        if target != 0 && target == unit.instructions.left(i) && irHome(&w, target) == 16 {
+        const same = target == unit.instructions.left(i) || target == unit.instructions.right(i)
+        if target != 0 && same && irHome(&w, target) == 16 {
             const item = irReadInstruction(&unit, i)
             if !item.wide && !item.real return true
         }
         i += 1
     }
     false
+}
+
+/// How many bytes a mask keeps, if a move can keep that many.
+fn irBytesOf(mask u64) u64 {
+    if mask == 0xff return 1
+    if mask == 0xffff { 2 } else { 0 }
 }
 
 fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
@@ -264,6 +287,14 @@ fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const home = irHome(&w, item.target)
     // In the frame, work on a lower half leaves the upper one as it is.
     const clean = item.wide || w.rough.len() == 0 || w.rough.at(item.target) == 0
+    if home == 16 && item.target == item.right && clean && irCommutes(item.operation) &&
+        irHome(&w, item.left) < 16 && w.allocation.slots.at(item.target) != 0 {
+        const slot = irSlot(&w, item.target)
+        irMemoryOperand(&machine, item.wide, false, code, 1, irHome(&w, item.left), slot)
+        irTrap(&w, &machine, item)
+        irShow(&w, item)
+        return
+    }
     if home == 16 && item.target == item.left && clean &&
         w.allocation.slots.at(item.target) != 0 {
         const right u64 = if item.right == 0 { 16 } else { irHome(&w, item.right) }
@@ -287,7 +318,14 @@ fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
     }
     var left = item.left
     var right = item.right
-    var target = irTarget(&w, item.target)
+    var target = irTargetOver(&w, item, item.left)
+    if home == 16 && target == 0 && right != 0 && irCommutes(item.operation) {
+        target = irTargetOver(&w, item, right)
+        if target != 0 {
+            left = item.right
+            right = item.left
+        }
+    }
     if target != 0 && right != 0 && irHome(&w, right) == target && irHome(&w, left) != target {
         if match item.operation { Subtract: true _: false } {
             target = 0
@@ -333,6 +371,16 @@ fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
             irKeep(&w, &machine, item.target, target)
             return
         }
+    }
+    // The lowest bytes move without a copy and a mask.
+    const kept u64 = if match item.operation { And: right == 0 _: false } {
+        irBytesOf(item.literal)
+    } else { 0 }
+    if kept != 0 && irHome(&w, left) < 16 && irHome(&w, left) != target {
+        const opcode u64 = if kept == 2 { 0xb70f } else { 0xb60f }
+        irRegisters(&machine, false, kept == 1, opcode, 2, target, irHome(&w, left))
+        irKeep(&w, &machine, item.target, target)
+        return
     }
     irFetch(&w, &machine, left, target)
     irAlu(&w, &machine, code, item.wide, target, right, item.literal)
@@ -397,7 +445,35 @@ fn irPowerOf(literal u64) u64 {
     irHalvings(literal)
 }
 
+/// Multiply a word in memory, whose address is that of a float operand, by a register or a literal.
+fn irWriteMemoryProduct(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    var place = item
+    place.left = item.right
+    place.scale = item.size
+    const address = irAddressOf(&w, &machine, place)
+    var target = irTarget(&w, item.target)
+    if item.left == 0 {
+        irMemoryOperand(&machine, item.wide, false, 0x69, 1, target, address)
+        x64(&machine, item.literal % 4294967296, 4)
+    } else {
+        if irReadsDirect(&w.allocation, item) {
+            if !irSparesAddress(&w.allocation, item) { target = 0 }
+            irFetch(&w, &machine, item.left, target)
+            irMemoryOperand(&machine, item.wide, false, 0xaf0f, 2, target, address)
+        } else {
+            irMemoryOperand(&machine, item.wide, false, 0x8b, 1, 1, address)
+            irFetch(&w, &machine, item.left, target)
+            irRegisters(&machine, item.wide, false, 0xaf0f, 2, target, 1)
+        }
+    }
+    irKeep(&w, &machine, item.target, target)
+}
+
 fn irWriteMultiply(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    if item.memory {
+        irWriteMemoryProduct(&w, &machine, item)
+        return
+    }
     if irClobbersData(item) {
         if item.right == 0 {
             irLoadLiteral(&machine, 1, item.literal, item.wide)
@@ -455,7 +531,8 @@ fn irWriteMultiply(&w irWriter, &machine nativeMachine, item irInstruction) void
 fn irWriteShift(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const up = match item.operation { ShiftLeft: true _: false }
     const field u64 = if up { 4 } else { if item.signed { 7 } else { 5 } }
-    const target = irTarget(&w, item.target)
+    var target = irTargetOver(&w, item, item.left)
+    if item.right != 0 && target == 1 { target = irTarget(&w, item.target) }
     if item.right != 0 { irFetch(&w, &machine, item.right, 1) }
     irFetch(&w, &machine, item.left, target)
     if item.right != 0 {
@@ -526,6 +603,31 @@ fn irWriteLoad(&w irWriter, &machine nativeMachine, item irInstruction) void {
     irKeep(&w, &machine, item.target, target)
 }
 
+/// Work on a word in memory with a register, or with the literal if that is sixteen.
+fn irWriteUpdate(
+    &machine nativeMachine,
+    item irInstruction,
+    code u64,
+    source u64,
+    address irLocation
+) void {
+    const wide = item.width == 8
+    const byte = item.width == 1
+    if source < 16 {
+        irMemoryOperand(&machine, wide, byte, if byte { code - 1 } else { code }, 1, source, address)
+        return
+    }
+    const short = byte || irShortDisplacement(item.literal) ||
+        item.width == 4 && irByteImmediate(item.literal, false)
+    const opcode u64 = if byte { 0x80 } else { if short { 0x83 } else { 0x81 } }
+    irMemoryOperand(&machine, wide, false, opcode, 1, code / 8, address)
+    if short { x64(&machine, item.literal % 256, 1) } else {
+        if item.width == 2 { x64(&machine, item.literal % 65536, 2) } else {
+            x64(&machine, item.literal % 4294967296, 4)
+        }
+    }
+}
+
 fn irWriteStore(&w irWriter, &machine nativeMachine, item irInstruction) void {
     var address = irAddressOf(&w, &machine, item)
     const literal = item.right == 0 && irFitsImmediate(item.literal, item.width == 8)
@@ -544,6 +646,11 @@ fn irWriteStore(&w irWriter, &machine nativeMachine, item irInstruction) void {
     }
     if item.width == 2 { x64(&machine, 0x66, 1) }
     const byte = item.width == 1
+    const update = irUpdateCode(item)
+    if update != 0 {
+        irWriteUpdate(&machine, item, update, if literal { 16 } else { source }, address)
+        return
+    }
     if literal {
         irMemoryOperand(&machine, item.width == 8, false, if byte { 0xc6 } else { 0xc7 }, 1,
             0, address)
@@ -615,6 +722,21 @@ fn irWriteCarried(&w irWriter, &machine nativeMachine, item irInstruction) void 
     irKeep(&w, &machine, item.target, target)
 }
 
+/// Set the flags for a choice unless they show its test already.
+fn irTestChoice(
+    &w irWriter,
+    &machine nativeMachine,
+    item irInstruction,
+    test u64,
+    shown bool
+) void {
+    if shown return
+    if test < 16 { irRegisters(&machine, true, false, 0x85, 1, test, test) } else {
+        irMemoryOperand(&machine, true, false, 0x83, 1, 7, irSlot(&w, item.index))
+        x64(&machine, 0, 1)
+    }
+}
+
 fn irWriteChoice(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const target = irTarget(&w, item.target)
     const left = irHome(&w, item.left)
@@ -622,7 +744,20 @@ fn irWriteChoice(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const test u64 = if compared { 16 } else { irHome(&w, item.index) }
     const shown = compared || w.shown == item.index && w.shownWide && item.right != 0
     // What the choice still reads must not be the register that it writes.
-    const chosen u64 = if target == left || target == test && !shown { 0 } else { target }
+    const turned = target == left && target != 0
+    const chosen u64 = if turned || target == test && !shown { 0 } else { target }
+    const other u64 = if item.right == 0 { 16 } else { irHome(&w, item.right) }
+    if turned && item.right != 0 && other <= 16 {
+        // The word that is there already stays unless the other one is wanted.
+        irTestChoice(&w, &machine, item, test, shown)
+        const opposite u64 = 0x0f + ((item.condition - 0x40) ^ 1) * 256
+        if other < 16 { irRegisters(&machine, true, false, opposite, 2, target, other) } else {
+            irMemoryOperand(&machine, true, false, opposite, 2, target, irSlot(&w, item.right))
+        }
+        w.shown = if compared || item.target == item.index { 0 } else { item.index }
+        w.shownWide = true
+        return
+    }
     if item.right != 0 { irFetch(&w, &machine, item.right, chosen) } else {
         if compared && item.literal == 0 {
             // The short way to write a zero would lose the flags.
@@ -633,12 +768,7 @@ fn irWriteChoice(&w irWriter, &machine nativeMachine, item irInstruction) void {
             irLoadLiteral(&machine, chosen, item.literal, true)
         }
     }
-    if !shown {
-        if test < 16 { irRegisters(&machine, true, false, 0x85, 1, test, test) } else {
-            irMemoryOperand(&machine, true, false, 0x83, 1, 7, irSlot(&w, item.index))
-            x64(&machine, 0, 1)
-        }
-    }
+    irTestChoice(&w, &machine, item, test, shown)
     const opcode u64 = 0x0f + (item.condition - 0x40) * 256
     if left < 16 { irRegisters(&machine, true, false, opcode, 2, chosen, left) } else {
         irMemoryOperand(&machine, true, false, opcode, 2, chosen, irSlot(&w, item.left))
@@ -648,9 +778,32 @@ fn irWriteChoice(&w irWriter, &machine nativeMachine, item irInstruction) void {
     w.shownWide = true
 }
 
+/// Read the lowest bytes of a word in the frame.
+fn irWriteExtendSlot(
+    &w irWriter,
+    &machine nativeMachine,
+    item irInstruction,
+    target u64
+) void {
+    const slot = irSlot(&w, item.left)
+    if item.width == 4 {
+        irMemoryOperand(&machine, item.signed, false, if item.signed { 0x63 } else { 0x8b }, 1,
+            target, slot)
+    } else {
+        const base u64 = if item.signed { 0xbe0f } else { 0xb60f }
+        irMemoryOperand(&machine, false, false, if item.width == 2 { base + 256 } else { base }, 2,
+            target, slot)
+    }
+    irKeep(&w, &machine, item.target, target)
+}
+
 fn irWriteExtend(&w irWriter, &machine nativeMachine, item irInstruction) void {
-    const source = irSource(&w, &machine, item.left, 0)
     const target = irTarget(&w, item.target)
+    if irHome(&w, item.left) == 16 && w.allocation.slots.at(item.left) != 0 {
+        irWriteExtendSlot(&w, &machine, item, target)
+        return
+    }
+    const source = irSource(&w, &machine, item.left, 0)
     if item.width == 4 {
         if item.signed {
             irRegisters(&machine, true, false, 0x63, 1, target, source)
@@ -1051,7 +1204,7 @@ fn irWriteTransfer(&w irWriter, &machine nativeMachine, item irInstruction) void
         irVexMemory(&machine, irWholeMove(0x11), 0, 0, irLater(target, at))
         at += 32
     }
-    while item.size <= 32 && at + 8 <= item.size {
+    while item.condition == 0 && item.size <= 32 && at + 8 <= item.size {
         irVectorMemory(&machine, load, 0, irLater(source, at))
         irVectorMemory(&machine, store, 0, irLater(target, at))
         at += 8
@@ -1757,7 +1910,7 @@ fn irWriteInstruction(
 }
 
 fn irWriteUnary(&w irWriter, &machine nativeMachine, item irInstruction, field u64) void {
-    const target = irTarget(&w, item.target)
+    const target = irTargetOver(&w, item, item.left)
     irFetch(&w, &machine, item.left, target)
     irRegisters(&machine, item.wide, false, 0xf7, 1, field, target)
     irTrap(&w, &machine, item)
@@ -2011,6 +2164,7 @@ fn irWriteBody(
             const leaves = irLeavesHeld(&w, item)
             if !leaves { w.held = 0 }
             const before = machine.stream.len()
+            w.place = at
             if w.final { nativeNoteSpot(&machine, &unit, item.spot, item.site) }
             irWriteInstruction(&w, &machine, &unit, &function, input, item, at * 2 + 1)
             if at + 1 == block.end { w.tested.into = irRunsInto(&w, &unit, item) }
@@ -2118,6 +2272,19 @@ fn irEmit(
     !machine.failed
 }
 
+/// Whether nothing is left that uses the frame of a function, though it once had a claim to one.
+fn irLeavesFrame(&unit irUnit, allocation irAllocation) bool {
+    if unit.storage == 0 || unit.resident || unit.traced || unit.library || unit.windows ||
+        unit.calls.len() != 0 || allocation.slotCount != 0 || allocation.saved != 0 ||
+        irPassesOnStack(&unit) return false
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        if !irNeedsNoFrame(irReadInstruction(&unit, i)) return false
+        i += 1
+    }
+    true
+}
+
 /// Measure the code in a separate buffer, then emit it with short jumps
 /// and with every loop where its cache lines cost least.
 fn irEmitPart(
@@ -2140,6 +2307,7 @@ fn irEmitPart(
     var framed = unit.resident || unit.traced || unit.storage != 0 || allocation.slotCount != 0 ||
         allocation.saved != 0
     if unit.calls.len() != 0 || irPassesOnStack(&unit) { framed = true }
+    if framed && irLeavesFrame(&unit, allocation) { framed = false }
     if !irFindLeaps(&unit) {
         machine.wideRows = wideRows
         machine.lost = true
