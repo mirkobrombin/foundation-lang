@@ -4923,7 +4923,12 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
         )
     endforeach()
-    foreach(native_objects_backend IN ITEMS forge llvm c)
+    # Forge does not write programs for macOS on x86-64.
+    set(native_objects_backends llvm c)
+    if(NOT (APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$"))
+        list(APPEND native_objects_backends forge)
+    endif()
+    foreach(native_objects_backend IN LISTS native_objects_backends)
         add_test(
             NAME compiler.run.native-objects-${native_objects_backend}
             COMMAND ${CMAKE_COMMAND}
