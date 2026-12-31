@@ -404,9 +404,12 @@ fn nativeDescribe(&machine nativeMachine, &program firProgram, input String) nat
     if machine.apple { information.link(4, nativeDebugNumber(.Addresses) + 1, 8) }
     debug.calls = nativeDebugTargets(&machine)
     debug.functions = zeroWords(program.functions.len())
+    debug.starts = zeroWords(program.functions.len())
     var unit u64 = 0
     while unit < machine.sites.notes.units.len() {
-        debug.functions.set(machine.sites.notes.units.at(unit) - 1, 1)
+        const id = machine.sites.notes.units.at(unit) - 1
+        debug.functions.set(id, 1)
+        debug.starts.set(id, machine.sites.notes.units.at(unit + 1))
         unit += 9
     }
     unit = 0

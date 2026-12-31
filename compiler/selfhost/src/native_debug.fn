@@ -37,6 +37,8 @@ struct nativeDebug {
     // For macOS, where dsymutil finds a function by its symbol: the names so far.
     apple bool = false
     seen hashIndex = newHashIndex()
+    // Where the code of each function starts.
+    starts wordTable = newWordTable()
     firstName u64 = 0
 }
 
@@ -302,9 +304,12 @@ fn nativeAbbreviations(apple bool) nativeBuffer {
     nativeAbbreviate(&o, .Unspecified, 0x3b, false, [
             3, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ])
-    // where it returns to and the function
+    // where it returns to and the function, on macOS by its address: the lldb of Xcode 26.3 and
+    // older looks for the entry by name and finds none with a dot
+    const called u64 = if apple { 0x83 } else { 0x7f }
+    const written u64 = if apple { 0x18 } else { 0x13 }
     nativeAbbreviate(&o, .Call, 0x48, true, [
-            0x7d, 1, 0x7f, 0x13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            0x7d, 1, called, written, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ])
     // register and value
     nativeAbbreviate(&o, .Passed, 0x49, false, [

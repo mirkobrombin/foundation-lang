@@ -625,7 +625,10 @@ fn nativeDebugCalls(
         if target != 0 {
             nativeEntryStart(&information.output, .Call)
             information.link(8, 0, back)
-            nativeWait(&debug, &information.output, .Function, target)
+            if debug.apple {
+                nativeWord(&information.output, 0x0309, 2)
+                information.link(8, 0, debug.starts.at(target - 1))
+            } else { nativeWait(&debug, &information.output, .Function, target) }
         }
         while i < machine.sites.notes.passed.len() && machine.sites.notes.passed.at(i) == back {
             const place = machine.sites.notes.passed.at(i + 1)
