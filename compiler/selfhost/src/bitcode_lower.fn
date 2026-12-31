@@ -259,6 +259,20 @@ fn bitcodeNameSymbol(&c bitcodeCoder, &module bitcodeModule, symbol u64) irValue
     })
 }
 
+/// The place at a distance from a symbol. An instruction holds 32 bits of a distance, and bitcode
+/// can name any, even where no way leads.
+fn bitcodeBySymbol(
+    &c bitcodeCoder,
+    &module bitcodeModule,
+    symbol u64,
+    distance u64
+) irMemory {
+    const base = bitcodeNameSymbol(&c, &module, symbol)
+    if irFitsImmediate(distance, true) { return irMemory { base = base displacement = distance } }
+    const sum = bitcodeCompute(&c.b, .Add, true, false, base, irValue { literal = distance })
+    irMemory { base = irValue { register = sum.register } }
+}
+
 fn bitcodeAddress(&c bitcodeCoder, place irMemory) irValue {
     if place.frame || place.index.register != 0 || place.displacement != 0 {
         return irAddress(&c.b, place)
@@ -319,8 +333,8 @@ fn bitcodeWordOf(
             if !seen.frame || seen.index != 0 { c.keep(value, bitcodeInRegister(word.register)) }
         }
         Symbol: {
-            const name = bitcodeNameSymbol(&c, &module, seen.symbol)
-            word = bitcodeAddress(&c, irMemory { base = name displacement = seen.offset })
+            const place = bitcodeBySymbol(&c, &module, seen.symbol, seen.offset)
+            word = bitcodeAddress(&c, place)
         }
         Test: {
             word = bitcodeSetTest(&c, seen)
@@ -434,10 +448,7 @@ fn bitcodeMemory(&c bitcodeCoder, &module bitcodeModule, value u64) irMemory {
     c.spend(value)
     match seen.sight {
         Place: bitcodePlaceOf(seen)
-        Symbol: {
-            const base = bitcodeNameSymbol(&c, &module, seen.symbol)
-            irMemory { base = base displacement = seen.offset }
-        }
+        Symbol: bitcodeBySymbol(&c, &module, seen.symbol, seen.offset)
         _: {
             const word = bitcodeWordOf(&c, &module, value, seen, 0)
             const base = irMaterialize(&c.b, word)
