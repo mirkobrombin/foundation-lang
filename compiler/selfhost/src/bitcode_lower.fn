@@ -153,7 +153,7 @@ fn bitcodeSee(&c bitcodeCoder, &module bitcodeModule, value u64) bitcodeView {
         Number: bitcodeLiteral(found.first)
         Empty: bitcodeLiteral(0)
         Symbol: bitcodeView { sight = .Symbol symbol = found.first offset = found.second }
-        _: bitcodeWorkOut(&c, &module, value, class.bits)
+        _: bitcodeWorkOut(&c, &module, value)
     }
 }
 
@@ -167,13 +167,20 @@ fn bitcodeSeeBlock(&c bitcodeCoder, found bitcodeValue) bitcodeView {
     }), 0)
 }
 
-/// A sum or a difference with an address is only known once the program is linked, so the code
+/// What a constant makes of an address is only known once the program is linked, so the code
 /// computes it.
-fn bitcodeWorkOut(&c bitcodeCoder, &module bitcodeModule, value u64, bits u64) bitcodeView {
+fn bitcodeWorkOut(&c bitcodeCoder, &module bitcodeModule, value u64) bitcodeView {
     const given = module.values.at(value)
+    const narrowed = match given.form { Cast: given.second == 0 || given.second == 9 _: false }
+    if narrowed && module.descend() {
+        // The lower bits of an address.
+        const whole = bitcodeWord(&c, &module, given.first, 0)
+        module.depth -= 1
+        return bitcodeAsWord(whole, 0)
+    }
     const pair = match given.form { Pair: true _: false }
     const kind = if pair { module.lists.at(given.first) } else { 0 }
-    if !pair || bits != 64 || kind > 1 || !module.descend() {
+    if !pair || kind > 1 && kind != 12 || !module.descend() {
         c.fail(&module, "a constant that this compiler does not know")
         return bitcodeLiteral(0)
     }
@@ -188,7 +195,7 @@ fn bitcodeWorkOut(&c bitcodeCoder, &module bitcodeModule, value u64, bits u64) b
         literal = left.literal
     })
     bitcodeAsWord(c.b.define(irInstruction {
-        operation = if kind == 0 { .Add } else { .Subtract }
+        operation = if kind == 0 { .Add } else { if kind == 1 { .Subtract } else { .Xor } }
         left = start.register
         right = right.register
         literal = right.literal
