@@ -1,6 +1,8 @@
 package std.json
 
 import std.array as rows
+import std.bits
+import std.compiler
 import std.map as tables
 import std.simd
 import std.text
@@ -23,20 +25,8 @@ struct Token {
 }
 
 fn tapeKind(kind u64) TokenKind {
-    if kind < 4 {
-        if kind < 2 {
-            if kind == 0 return .Null
-            return .False
-        }
-        if kind == 2 return .True
-        return .Number
-    }
-    if kind < 6 {
-        if kind == 4 return .Text
-        return .Key
-    }
-    if kind == 6 return .Array
-    .Object
+    const kinds [8]TokenKind = [.Null, .False, .True, .Number, .Text, .Key, .Array, .Object]
+    kinds[usize.From(kind & 7)]
 }
 
 // The most bytes of a document, and the most tokens: both have to fit in 29 bits.
@@ -218,15 +208,39 @@ fn tapeSlash(data [u8], from u64, to u64) u64 {
     at
 }
 
-// The hash of bytes in 29 bits, for the keys of an object.
+@compiler.Operation(.HashWord)
+extern c fn mixWord(value u64, first u64, second u64) u64 as foundation_runtime_hash_word
+
+// Mixes eight bytes into a hash.
+fn tapeMix(hash u64, word u64) u64 {
+    // SAFETY: abi: the runtime takes three plain words.
+    unsafe { return mixWord(word, hash, 10498075355594880537) }
+}
+
+// The hash of bytes in 29 bits, for the keys of an object. It depends on nothing but the bytes.
 fn tapeHash(data [u8], from u64, to u64) u64 {
-    var hash u64 = 2166136261
+    var hash = to - from
     var at = from
-    while at < to {
-        hash = ((hash ^ u64.From(data[usize.From(at)])) * 16777619) & 4294967295
-        at += 1
+    while at + 8 < to {
+        hash = tapeMix(hash, bits.ReadU64(data, usize.From(at)))
+        at += 8
     }
-    hash & tapeLimit()
+    const left = to - at
+    var word u64 = 0
+    if at + 8 <= u64.From(len(data)) {
+        word = bits.ReadU64(data, usize.From(at))
+        if left < 8 {
+            const one u64 = 1
+            word = word & ((one << (left * 8)) - 1)
+        }
+    } else {
+        var index u64 = 0
+        while index < left {
+            word = word | (u64.From(data[usize.From(at + index)]) << (index * 8))
+            index += 1
+        }
+    }
+    tapeMix(hash, word) & tapeLimit()
 }
 
 fn tapeHashOf(data [u8]) u64 {
@@ -310,40 +324,13 @@ fn tapeString(data [u8], source String, from u64, kind u64, &tokens tape) u64 {
     const size = u64.From(len(data))
     if from >= size || data[usize.From(from)] != 34 return 0
     const start = from + 1
-    var at = start
-    if kind == 5 {
-        // A key is short, and its hash is made while its end is looked for.
-        var hash u64 = 2166136261
-        while at < size {
-            const code = data[usize.From(at)]
-            if code == 34 || code == 92 || code < 32 { break }
-            hash = ((hash ^ u64.From(code)) * 16777619) & 4294967295
-            at += 1
-        }
-        if at >= size return 0
-        if data[usize.From(at)] == 34 {
-            if !tapeToken(&tokens, start, at - start, 5, at - start, hash & tapeLimit()) return 0
-            return at + 1
-        }
-        if data[usize.From(at)] != 92 return 0
-        return tapeEscaped(data, source, start, at, 5, &tokens)
-    }
-    // Most strings are short and end within a few bytes.
-    var near = start + 16
-    if near > size { near = size }
-    while at < near {
-        const code = data[usize.From(at)]
-        if code == 34 || code == 92 || code < 32 { break }
-        at += 1
-    }
-    if at == near && at < size {
-        at = tapePlainEnd(data, at)
-    }
+    const at = tapePlainEnd(data, start)
     if at >= size return 0
     const last = data[usize.From(at)]
     if last == 34 {
         // Nothing to decode: the bytes between the quotes are the text.
-        if !tapeToken(&tokens, start, at - start, kind, at - start, 0) return 0
+        const hash = if kind == 5 { tapeHash(data, start, at) } else { 0 }
+        if !tapeToken(&tokens, start, at - start, kind, at - start, hash) return 0
         return at + 1
     }
     if last != 92 return 0
