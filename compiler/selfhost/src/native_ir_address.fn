@@ -311,62 +311,54 @@ fn irMovedBy(item irInstruction) irInstruction {
 
 /// A word that is loaded for one computation needs no register. The operands are those of a float
 /// in memory.
-fn irFoldWords(&unit irUnit, &readers wordTable) void {
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        var at = block.start
-        while at < block.end {
-            const place = at
-            at += 1
-            const reads = match unit.instructions.operation(place) {
-                Store: {
-                    if unit.instructions.right(place) != 0 {
-                        if readers.len() == 0 { readers = irCountReaders(&unit) }
+fn irFoldWords(&unit irUnit, &readers wordTable, block irBlock) void {
+    var at = block.start
+    while at < block.end {
+        const place = at
+        at += 1
+        const reads = match unit.instructions.operation(place) {
+            Store: {
+                if unit.instructions.right(place) != 0 {
                         const store = irReadInstruction(&unit, place)
-                        if !store.real && store.width < 8 {
-                            irFoldLowest(&unit, &readers, block, place, store.width * 8)
-                        }
-                        discard irFoldUpdate(&unit, &readers, block, place)
+                    if !store.real && store.width < 8 {
+                        irFoldLowest(&unit, &readers, block, place, store.width * 8)
                     }
-                    false
+                    discard irFoldUpdate(&unit, &readers, block, place)
                 }
-                ShiftLeft: {
-                    irFoldDistance(&unit, &readers, block, place)
-                    false
-                }
-                ShiftRight: {
-                    irFoldDistance(&unit, &readers, block, place)
-                    false
-                }
-                Subtract: true
-                Address: true
-                _: irCommutes(unit.instructions.operation(place))
+                false
             }
-            if !reads continue
-            var item = irReadInstruction(&unit, place)
-            if match item.operation { Address: true _: false } {
-                item = irMovedBy(item)
+            ShiftLeft: {
+                irFoldDistance(&unit, &readers, block, place)
+                false
             }
-            if irMultipliesBy(item) {
-                if readers.len() == 0 { readers = irCountReaders(&unit) }
-                irFoldFactor(&unit, &readers, block, place, item)
-                continue
+            ShiftRight: {
+                irFoldDistance(&unit, &readers, block, place)
+                false
             }
-            if !irComputesWord(item) continue
-            const width u64 = if item.wide { 8 } else { 4 }
-            var found = irLoadedFor(&unit, &readers, block, place, item.right, width, false)
-            if found.IsNone() && irCommutes(item.operation) {
-                found = irLoadedFor(&unit, &readers, block, place, item.left, width, false)
-                if found.IsSome() { item.left = item.right }
-            }
-            const from = found else { continue }
-            irReadInMemory(&item, irReadInstruction(&unit, from))
-            unit.instructions.set(place, item)
-            unit.instructions.set(from, irInstruction { operation = .Empty })
+            Subtract: true
+            Address: true
+            _: irCommutes(unit.instructions.operation(place))
         }
+        if !reads continue
+        var item = irReadInstruction(&unit, place)
+        if match item.operation { Address: true _: false } {
+            item = irMovedBy(item)
+        }
+        if irMultipliesBy(item) {
+            irFoldFactor(&unit, &readers, block, place, item)
+            continue
+        }
+        if !irComputesWord(item) continue
+        const width u64 = if item.wide { 8 } else { 4 }
+        var found = irLoadedFor(&unit, &readers, block, place, item.right, width, false)
+        if found.IsNone() && irCommutes(item.operation) {
+            found = irLoadedFor(&unit, &readers, block, place, item.left, width, false)
+            if found.IsSome() { item.left = item.right }
+        }
+        const from = found else { continue }
+        irReadInMemory(&item, irReadInstruction(&unit, from))
+        unit.instructions.set(place, item)
+        unit.instructions.set(from, irInstruction { operation = .Empty })
     }
 }
 
@@ -399,32 +391,26 @@ fn irSparesAddress(&allocation irAllocation, item irInstruction) bool {
 
 /// A load of a signed word can fill the register at once. Nothing that asks how large a word is may
 /// come behind this.
-fn irFoldLongLoads(&unit irUnit, &readers wordTable) void {
+fn irFoldLongLoads(&unit irUnit, &readers wordTable, block irBlock) void {
     const extend = irOperationCode(.Extend)
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        var at = block.start
-        while at < block.end {
-            const place = at
-            at += 1
-            if unit.instructions.code(place) != extend continue
-            const item = irReadInstruction(&unit, place)
-            if !item.signed || item.width != 4 || item.real continue
-            const from = irLoadedFor(&unit, &readers, block, place, item.left, 4, false) else {
-                continue
-            }
-            var load = irReadInstruction(&unit, from)
-            if load.remainder continue
-            load.target = item.target
-            load.signed = true
-            load.kept = 1
-            load.spot = item.spot
-            load.site = item.site
-            unit.instructions.set(place, load)
-            unit.instructions.set(from, irInstruction { operation = .Empty })
+    var at = block.start
+    while at < block.end {
+        const place = at
+        at += 1
+        if unit.instructions.code(place) != extend continue
+        const item = irReadInstruction(&unit, place)
+        if !item.signed || item.width != 4 || item.real continue
+        const from = irLoadedFor(&unit, &readers, block, place, item.left, 4, false) else {
+            continue
         }
+        var load = irReadInstruction(&unit, from)
+        if load.remainder continue
+        load.target = item.target
+        load.signed = true
+        load.kept = 1
+        load.spot = item.spot
+        load.site = item.site
+        unit.instructions.set(place, load)
+        unit.instructions.set(from, irInstruction { operation = .Empty })
     }
 }

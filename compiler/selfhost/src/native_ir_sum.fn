@@ -67,26 +67,19 @@ fn irScaledBy(
 }
 
 /// Take a product and the sum behind it at once, where nothing else reads the product.
-fn irFoldSums(&unit irUnit) void {
-    var readers = irCountReaders(&unit)
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        var at = block.start
-        while at < block.end {
-            const place = at
-            at += 1
-            irScaleAddress(&unit, &readers, block, place)
-            if !match unit.instructions.operation(place) { Add: true _: false } continue
-            const item = irReadInstruction(&unit, place)
-            if item.real || !item.wide ||
-                item.trap != 0 || item.left == item.right ||
-                item.right == 0 && !irFitsImmediate(item.literal, true) continue
-            if irFoldSum(&unit, &readers, block, place, item.left, item.right) continue
-            discard irFoldSum(&unit, &readers, block, place, item.right, item.left)
-        }
+fn irFoldSums(&unit irUnit, &readers wordTable, block irBlock) void {
+    var at = block.start
+    while at < block.end {
+        const place = at
+        at += 1
+        irScaleAddress(&unit, &readers, block, place)
+        if !match unit.instructions.operation(place) { Add: true _: false } continue
+        const item = irReadInstruction(&unit, place)
+        if item.real || !item.wide ||
+            item.trap != 0 || item.left == item.right ||
+            item.right == 0 && !irFitsImmediate(item.literal, true) continue
+        if irFoldSum(&unit, &readers, block, place, item.left, item.right) continue
+        discard irFoldSum(&unit, &readers, block, place, item.right, item.left)
     }
 }
 
