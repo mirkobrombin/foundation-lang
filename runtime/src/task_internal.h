@@ -14,6 +14,7 @@ typedef struct fdn_task_executor_mailbox fdn_task_executor_mailbox;
 
 struct fdn_task {
     struct fdn_task *next;
+    struct fdn_task *before;
     struct fdn_task *supervisor_next;
     void *supervisor;
     struct fdn_task *waiter;
@@ -44,6 +45,8 @@ void fdn_task_park_current(void *context, void *value, unsigned int kind,
                            fdn_task_cancel_wait_fn cancel_wait);
 bool fdn_task_take_wake(void *context, unsigned int kind, unsigned int *status);
 void fdn_task_wake(fdn_task *task, unsigned int status);
+/* Tells whether the running task may take one more step without a turn of the queue. */
+bool fdn_task_step_in_place(void);
 void fdn_task_set_timer_source(fdn_task_idle_wake_fn wake,
                                fdn_task_idle_deadline_fn deadline,
                                fdn_task_idle_sleep_fn sleep);

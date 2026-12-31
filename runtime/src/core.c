@@ -3409,6 +3409,20 @@ static uint64_t fdn_change_eight(uint64_t bytes, unsigned char first) {
     return bytes ^ ((from & ~behind & ~bytes & (ones * 0x80U)) >> 2U);
 }
 
+fdn_string foundation_runtime_uuid_text(uint64_t high, uint64_t low) {
+    static const char digits[] = "0123456789abcdef";
+    char *data = fdn_alloc(36);
+    size_t place = 0;
+    for (unsigned int index = 0; index < 32; ++index) {
+        const uint64_t half = index < 16 ? high : low;
+        if (index == 8 || index == 12 || index == 16 || index == 20) {
+            data[place++] = '-';
+        }
+        data[place++] = digits[(half >> (60U - 4U * (index % 16U))) & 15U];
+    }
+    return (fdn_string){data, 36, 1};
+}
+
 fdn_string foundation_runtime_string_change_case(const fdn_string *value, bool upper) {
     const unsigned char first = upper ? (unsigned char)'a' : (unsigned char)'A';
     if (value == NULL || (value->data == NULL && value->length != 0)) {

@@ -1,10 +1,7 @@
 package std.prelude
 
 extern c fn uuidByteAt(value String, index u64, &result u64) i32 as foundation_runtime_string_byte_at
-extern c fn uuidOpen() u64 as foundation_runtime_string_builder_open
-extern c fn uuidAppend(handle u64, value u64) bool as foundation_runtime_string_builder_append_code_point
-extern c fn uuidFinish(handle u64) String as foundation_runtime_string_builder_finish
-extern c fn uuidClose(handle u64) void as foundation_runtime_string_builder_close
+extern c fn uuidText(high u64, low u64) String as foundation_runtime_uuid_text
 
 // Identifies a value with the canonical 128-bit UUID representation.
 struct UUID {
@@ -32,17 +29,7 @@ struct UUID {
 
     // Formats the lowercase RFC 9562 canonical representation.
     fn String(self) String {
-        const builder = uuidOpen()
-        writeHex(builder, self.high / 4294967296, 8)
-        writeASCII(builder, 45)
-        writeHex(builder, self.high / 65536 % 65536, 4)
-        writeASCII(builder, 45)
-        writeHex(builder, self.high % 65536, 4)
-        writeASCII(builder, 45)
-        writeHex(builder, self.low / 281474976710656, 4)
-        writeASCII(builder, 45)
-        writeHex(builder, self.low % 281474976710656, 12)
-        uuidFinish(builder)
+        uuidText(self.high, self.low)
     }
 }
 
@@ -126,25 +113,4 @@ fn hexValue(value u64) Result<u64, UUIDError> {
     if value >= 65 && value <= 70 return .Ok(value - 55)
     if value >= 97 && value <= 102 return .Ok(value - 87)
     .Err(.InvalidHex)
-}
-
-fn writeHex(builder u64, value u64, width u64) void {
-    var divisor u64 = 1
-    var position u64 = 1
-    while position < width {
-        divisor = divisor * 16
-        position = position + 1
-    }
-    while divisor > 0 {
-        const digit = value / divisor % 16
-        writeASCII(builder, digit + 48 if digit < 10 else digit + 87)
-        divisor = divisor / 16
-    }
-}
-
-fn writeASCII(builder u64, value u64) void {
-    if !uuidAppend(builder, value) {
-        uuidClose(builder)
-        panic("UUID formatter code point invariant failed")
-    }
 }

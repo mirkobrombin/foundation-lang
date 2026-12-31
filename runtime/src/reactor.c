@@ -47,6 +47,9 @@ struct fdn_reactor {
 };
 
 static FDN_REACTOR_THREAD_LOCAL fdn_reactor *fdn_reactor_current;
+/* The operation whose start runs now. When it completes there, no other thread knows it, so its
+   task goes on without a wait. */
+static FDN_REACTOR_THREAD_LOCAL fdn_reactor_operation *fdn_reactor_starting;
 
 static void fdn_reactor_lock(fdn_reactor *reactor) {
 #if defined(_WIN32)
@@ -168,6 +171,22 @@ static void fdn_reactor_cancel_wait(fdn_task *task, void *context) {
     fdn_reactor_request_cancellation(operation);
 }
 
+static void fdn_reactor_release(fdn_reactor *reactor) {
+    fdn_reactor_lock(reactor);
+    if (reactor->operations == 0) {
+        fdn_panic_cstr("reactor operation count underflow");
+    }
+    --reactor->operations;
+    const bool stop = reactor->operations == 0;
+    fdn_reactor_unlock(reactor);
+    if (stop) {
+        fdn_task_external_source_close(reactor->source);
+        reactor->source = NULL;
+        fdn_reactor_current = NULL;
+        fdn_reactor_destroy(reactor);
+    }
+}
+
 bool fdn_reactor_poll(fdn_reactor_operation **slot, void *context,
                       fdn_reactor_start_fn start, fdn_reactor_cancel_fn cancel,
                       int32_t *status) {
@@ -187,20 +206,8 @@ bool fdn_reactor_poll(fdn_reactor_operation **slot, void *context,
         fdn_reactor *reactor = operation->reactor;
         *status = operation->status;
         *slot = NULL;
-        fdn_reactor_lock(reactor);
-        if (reactor->operations == 0) {
-            fdn_panic_cstr("reactor operation count underflow");
-        }
-        --reactor->operations;
-        const bool stop = reactor->operations == 0;
-        fdn_reactor_unlock(reactor);
         fdn_dealloc(operation);
-        if (stop) {
-            fdn_task_external_source_close(reactor->source);
-            reactor->source = NULL;
-            fdn_reactor_current = NULL;
-            fdn_reactor_destroy(reactor);
-        }
+        fdn_reactor_release(reactor);
         return true;
     }
 
@@ -217,16 +224,31 @@ bool fdn_reactor_poll(fdn_reactor_operation **slot, void *context,
     operation->status = 0;
     operation->completed = false;
     operation->cancellation_requested = false;
-    *slot = operation;
-    fdn_task_park_current(operation, NULL, FDN_REACTOR_WAIT,
-                          fdn_reactor_cancel_wait);
     fdn_reactor_lock(reactor);
     if (reactor->operations == SIZE_MAX) {
         fdn_panic_cstr("reactor operation count overflow");
     }
     ++reactor->operations;
     fdn_reactor_unlock(reactor);
-    start(context, operation);
+    if (fdn_task_step_in_place()) {
+        fdn_reactor_operation *outer = fdn_reactor_starting;
+        fdn_reactor_starting = operation;
+        start(context, operation);
+        const bool over = fdn_reactor_starting == NULL;
+        fdn_reactor_starting = outer;
+        if (over) {
+            *status = operation->status;
+            fdn_dealloc(operation);
+            fdn_reactor_release(reactor);
+            return true;
+        }
+    } else {
+        start(context, operation);
+    }
+    /* Only this thread wakes the task, so it can park after the start. */
+    *slot = operation;
+    fdn_task_park_current(operation, NULL, FDN_REACTOR_WAIT,
+                          fdn_reactor_cancel_wait);
     if (fdn_task_cancellation_requested(current)) {
         fdn_reactor_request_cancellation(operation);
     }
@@ -237,6 +259,12 @@ void fdn_reactor_complete(fdn_reactor_operation *operation, int32_t status) {
     fdn_reactor *reactor;
     if (operation == NULL || operation->reactor == NULL) {
         fdn_panic_cstr("invalid reactor completion");
+    }
+    if (operation == fdn_reactor_starting) {
+        operation->status = status;
+        operation->completed = true;
+        fdn_reactor_starting = NULL;
+        return;
     }
     reactor = operation->reactor;
     fdn_reactor_lock(reactor);

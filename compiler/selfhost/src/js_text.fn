@@ -5,6 +5,7 @@ fn jsTextNative(symbol String) String {
     if symbol == "foundation_runtime_string_find" return "fdnTextFind"
     if symbol == "foundation_runtime_string_find_from" return "fdnTextFindFrom"
     if symbol == "foundation_runtime_string_change_case" return "fdnTextChangeCase"
+    if symbol == "foundation_runtime_uuid_text" return "fdnUuidText"
     if symbol == "foundation_runtime_string_builder_open" return "fdnBuilderOpen"
     if symbol == "foundation_runtime_string_replace" return "fdnTextReplace"
     if symbol == "foundation_runtime_string_builder_open_with" return "fdnBuilderOpen"
@@ -16,7 +17,11 @@ fn jsTextNative(symbol String) String {
 }
 
 fn jsTextRuntime() String {
-    "function fdnTextChangeCase(value, upper) {\n" +
+    "function fdnUuidText(high, low) {\n" +
+        "  const all = ((BigInt(high) << 64n) | BigInt(low)).toString(16).padStart(32, \"0\");\n" +
+        "  return [all.slice(0, 8), all.slice(8, 12), all.slice(12, 16), all.slice(16, 20), all.slice(20)].join(\"-\");\n" +
+        "}\n" +
+        "function fdnTextChangeCase(value, upper) {\n" +
         "    return upper ? value.replace(/[a-z]+/g, part => part.toUpperCase())\n" +
         "        : value.replace(/[A-Z]+/g, part => part.toLowerCase());\n" +
         "}\n" +

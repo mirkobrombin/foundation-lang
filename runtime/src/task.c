@@ -338,6 +338,7 @@ static void fdn_task_enqueue(fdn_task *task) {
         fdn_panic_cstr("invalid task enqueue");
     }
     task->next = NULL;
+    task->before = fdn_task_queue_tail;
     task->queued = true;
     if (fdn_task_queue_tail == NULL) {
         fdn_task_queue_head = task;
@@ -355,6 +356,8 @@ static fdn_task *fdn_task_dequeue(void) {
     fdn_task_queue_head = task->next;
     if (fdn_task_queue_head == NULL) {
         fdn_task_queue_tail = NULL;
+    } else {
+        fdn_task_queue_head->before = NULL;
     }
     task->next = NULL;
     task->queued = false;
@@ -362,25 +365,22 @@ static fdn_task *fdn_task_dequeue(void) {
 }
 
 static void fdn_task_remove_queued(fdn_task *task) {
-    fdn_task *previous = NULL;
-    fdn_task *current = fdn_task_queue_head;
-    while (current != NULL && current != task) {
-        previous = current;
-        current = current->next;
-    }
-    if (current == NULL) {
+    if (!task->queued || (task->before == NULL && fdn_task_queue_head != task)) {
         fdn_panic_cstr("task is not queued on this executor");
     }
-    if (previous == NULL) {
-        fdn_task_queue_head = current->next;
+    if (task->before == NULL) {
+        fdn_task_queue_head = task->next;
     } else {
-        previous->next = current->next;
+        task->before->next = task->next;
     }
-    if (fdn_task_queue_tail == current) {
-        fdn_task_queue_tail = previous;
+    if (task->next == NULL) {
+        fdn_task_queue_tail = task->before;
+    } else {
+        task->next->before = task->before;
     }
-    current->next = NULL;
-    current->queued = false;
+    task->next = NULL;
+    task->before = NULL;
+    task->queued = false;
 }
 
 static bool fdn_task_poll_idle_sources(void) {
@@ -437,14 +437,29 @@ static void fdn_task_wake_waiter(fdn_task *task) {
 // blocking work, so those get a look after this many turns.
 #define FDN_TASK_BUSY_TURNS 64U
 
+// How many steps a turn may take in place: a wait for a task that stands in the queue, or a native
+// operation that is over when it starts. The others get their turn after that.
+#define FDN_TASK_PLACE_STEPS 16U
+
+static FDN_THREAD_LOCAL unsigned int fdn_task_place_steps;
+
+bool fdn_task_step_in_place(void) {
+    if (fdn_task_place_steps >= FDN_TASK_PLACE_STEPS) {
+        return false;
+    }
+    ++fdn_task_place_steps;
+    return true;
+}
+
+static void fdn_task_step(fdn_task *task);
+
 static void fdn_task_run_one(void) {
+    fdn_task_place_steps = 0;
     if (++fdn_task_turns >= FDN_TASK_BUSY_TURNS) {
         fdn_task_turns = 0;
         (void)fdn_task_poll_idle_sources();
     }
     fdn_task *task = fdn_task_dequeue();
-    fdn_task *previous;
-    fdn_task_poll result;
     while (task == NULL) {
         uint64_t deadline = 0;
         bool has_deadline = fdn_task_timer_deadline != NULL &&
@@ -474,9 +489,13 @@ static void fdn_task_run_one(void) {
             fdn_panic_cstr("task executor made no progress");
         }
     }
-    previous = fdn_task_current;
+    fdn_task_step(task);
+}
+
+static void fdn_task_step(fdn_task *task) {
+    fdn_task *previous = fdn_task_current;
     fdn_task_current = task;
-    result = task->poll(task->frame, task->cancellation_requested);
+    const fdn_task_poll result = task->poll(task->frame, task->cancellation_requested);
     fdn_task_current = previous;
     if (result != FDN_TASK_PENDING && result != FDN_TASK_READY) {
         fdn_panic_cstr("invalid task poll result");
@@ -536,6 +555,7 @@ fdn_task *fdn_task_spawn(void *frame, fdn_task_poll_fn poll,
     executor = fdn_task_executor_open();
     task = fdn_alloc(sizeof(*task));
     task->next = NULL;
+    task->before = NULL;
     task->supervisor_next = NULL;
     task->supervisor = NULL;
     task->waiter = NULL;
@@ -636,6 +656,21 @@ bool fdn_task_poll_wait(fdn_task **task, void *result) {
     }
     if (fdn_task_current->cancellation_requested) {
         fdn_task_request_cancellation(owned);
+    }
+    /* The other task is the only one that waits for a turn, so its turn is now. */
+    if (fdn_task_queue_head == owned && fdn_task_queue_tail == owned && fdn_task_step_in_place()) {
+        fdn_task_remove_queued(owned);
+        fdn_task_step(owned);
+        if (owned->ready) {
+            /* Tasks that became ready meanwhile go before this one, as in the queue. */
+            if (fdn_task_queue_head != NULL) return false;
+            *task = NULL;
+            fdn_task_release(owned, result, true);
+            return true;
+        }
+        if (fdn_task_current->cancellation_requested) {
+            fdn_task_request_cancellation(owned);
+        }
     }
     fdn_task_current->waiting_on = owned;
     owned->waiter = fdn_task_current;

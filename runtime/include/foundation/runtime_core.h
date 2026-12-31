@@ -576,6 +576,8 @@ bool foundation_runtime_string_find(const fdn_string *value, const fdn_string *p
 bool foundation_runtime_string_find_from(const fdn_string *value, const fdn_string *part,
                                          uint64_t start, uint64_t *result);
 /* Changes the ASCII letters only. */
+/* The canonical text of a UUID: 32 lowercase hexadecimal digits in groups of 8, 4, 4, 4 and 12. */
+fdn_string foundation_runtime_uuid_text(uint64_t high, uint64_t low);
 fdn_string foundation_runtime_string_change_case(const fdn_string *value, bool upper);
 fdn_string foundation_runtime_string_replace(const fdn_string *value, const fdn_string *part,
                                              const fdn_string *fresh);
