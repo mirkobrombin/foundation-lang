@@ -58,12 +58,6 @@ extern c fn readPlainString(
     &result String
 ) u64 as foundation_runtime_json_read_plain_string
 
-extern c fn takePart(
-    value String,
-    start u64,
-    end u64,
-    &result String
-) i32 as foundation_runtime_string_slice
 extern c fn openText() u64 as foundation_runtime_string_builder_open
 extern c fn finishText(handle u64) String as foundation_runtime_string_builder_finish
 extern c fn closeText(handle u64) void as foundation_runtime_string_builder_close
@@ -515,6 +509,8 @@ struct parser {
     stack frameStack
     pending Option<Value>
     result Option<Value>
+    // How many lists and objects are open around the value that is read by calls.
+    depth u64
     // Why the reading of a value stopped.
     failure Error
 
@@ -643,181 +639,183 @@ struct parser {
         .Ok(.Number(readSlice(source, start, end)))
     }
 
-    // Notes why the reading of a value stops.
-    fn fail(&self, kind ErrorKind, offset u64) bool {
+    // Notes why the reading of a value stops. Zero is no place behind a value.
+    fn fail(&self, kind ErrorKind, offset u64) u64 {
         self.failure = parseError(kind, offset)
-        false
-    }
-
-    // Reads a value and the values inside it by calls of its own, each to the place where it
-    // stays. The depth counts the lists and objects around it.
-    fn readValue(&self, source String, data [u8], depth u64, &into Value) bool {
-        if depth > self.maxDepth return self.fail(.DepthLimit, self.offset)
-        const byte = nextJsonByte(data, &self.offset)
-        if byte == 256 return self.fail(.UnexpectedEnd, self.offset)
-        self.readKnown(source, data, depth, &into)
-    }
-
-    // Reads a value whose first byte is the next one.
-    fn readKnown(&self, source String, data [u8], depth u64, &into Value) bool {
-        const byte = u64.From(data[usize.From(self.offset)])
-        if byte == 34 {
-            var content = ""
-            if !self.readText(source, data, &content) return false
-            into = .Text(content)
-            return true
-        }
-        if byte == 123 return self.readObject(source, data, depth, &into)
-        if byte == 91 return self.readArray(source, data, depth, &into)
-        if byte == 45 || isDigit(byte) {
-            const start = self.offset
-            var end = start
-            if !scanNumber(source, &end) return self.fail(.InvalidNumber, end)
-            self.offset = end
-            into = .Number(readSlice(source, start, end))
-            return true
-        }
-        const value = self.parseScalar(source, byte) else error {
-            self.failure = error
-            return false
-        }
-        into = value
-        true
-    }
-
-    // Reads a string from its quote on. Most have no escapes: their text is what stands between
-    // the quotes.
-    fn readText(&self, source String, data [u8], &into String) bool {
-        const start = self.offset + 1
-        const end = tapePlainEnd(data, start)
-        if end < self.length && data[usize.From(end)] == 34 {
-            self.offset = end + 1
-            return takePart(source, start, end, &into) == 0
-        }
-        self.readHardText(source, start, end, &into)
-    }
-
-    fn readHardText(&self, source String, start u64, end u64, &into String) bool {
-        self.offset = end
-        if end >= self.length return self.fail(.UnexpectedEnd, end)
-        if readByte(source, end) != 92 return self.fail(.InvalidString, end)
-        const content = self.parseEscapedString(source, start) else error {
-            self.failure = error
-            return false
-        }
-        into = content
-        true
-    }
-
-    // Goes over what stands behind a value and says whether its list or object ends there: 1 if
-    // it does, 0 if another value follows, 2 for an error.
-    fn readEnd(&self, data [u8], closing u64) u64 {
-        const byte = nextJsonByte(data, &self.offset)
-        if byte == 256 {
-            discard self.fail(.UnexpectedEnd, self.offset)
-            return 2
-        }
-        self.offset += 1
-        if byte == closing return 1
-        if byte != 44 {
-            discard self.fail(.UnexpectedToken, self.offset - 1)
-            return 2
-        }
-        discard nextJsonByte(data, &self.offset)
         0
     }
 
-    fn readArray(&self, source String, data [u8], depth u64, &into Value) bool {
-        self.offset = self.offset + 1
+    // Reads a value from the current place and the values inside it by calls of its own, each to
+    // the place where it stays. The depth counts the lists and objects around it.
+    fn readValue(&self, source String, data [u8], depth u64, &into Value) bool {
+        if depth > self.maxDepth return self.fail(.DepthLimit, self.offset) != 0
+        const at = tapeSpaces(data, self.offset)
+        if at >= self.length return self.fail(.UnexpectedEnd, at) != 0
+        self.depth = depth
+        const end = self.readKnown(source, data, at, &into)
+        if end == 0 return false
+        self.offset = end
+        true
+    }
+
+    // Reads the value that starts at a place. This and the functions it calls return the place
+    // behind what they read, or zero.
+    fn readKnown(&self, source String, data [u8], at u64, &into Value) u64 {
+        const byte = data[usize.From(at)]
+        if byte == 34 {
+            var content = ""
+            const end = self.readText(source, at, &content)
+            into = .Text(content)
+            return end
+        }
+        if byte == 123 return self.readObject(source, data, at, &into)
+        if byte == 91 return self.readArray(source, data, at, &into)
+        self.readPlain(source, at, u64.From(byte), &into)
+    }
+
+    fn readPlain(&self, source String, at u64, byte u64, &into Value) u64 {
+        self.offset = at
+        if byte == 45 || isDigit(byte) {
+            var end = at
+            if !scanNumber(source, &end) return self.fail(.InvalidNumber, end)
+            into = .Number(readSlice(source, at, end))
+            return end
+        }
+        const value = self.parseScalar(source, byte) else error {
+            self.failure = error
+            return 0
+        }
+        into = value
+        self.offset
+    }
+
+    // Reads a string from its quote on.
+    fn readText(&self, source String, at u64, &into String) u64 {
+        const start = at + 1
+        self.offset = start
+        const byte = readPlainString(source, &self.offset, &into)
+        if byte == 34 return self.offset
+        self.readHardText(source, start, byte, &into)
+    }
+
+    fn readHardText(&self, source String, start u64, byte u64, &into String) u64 {
+        if byte == 256 return self.fail(.UnexpectedEnd, self.offset)
+        if byte != 92 return self.fail(.InvalidString, self.offset)
+        const content = self.parseEscapedString(source, start) else error {
+            self.failure = error
+            return 0
+        }
+        into = content
+        self.offset
+    }
+
+    fn readArray(&self, source String, data [u8], from u64, &into Value) u64 {
+        var at = tapeSpaces(data, from + 1)
         var items = newArray()
-        if nextJsonByte(data, &self.offset) == 93 {
-            self.offset = self.offset + 1
+        if at < self.length && data[usize.From(at)] == 93 {
             into = .Array(items)
-            return true
+            return at + 1
         }
-        var previousWasNumber = false
-        var previousWasString = false
+        const tooDeep = self.depth >= self.maxDepth
+        self.depth += 1
+        var before u8 = 0
         while true {
-            if depth >= self.maxDepth return self.fail(.DepthLimit, self.offset)
-            if self.offset >= self.length return self.fail(.UnexpectedEnd, self.offset)
-            const byte = u64.From(data[usize.From(self.offset)])
-            const number = byte == 45 || isDigit(byte)
-            const string = byte == 34
+            if tooDeep return self.fail(.DepthLimit, at)
+            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            const byte = data[usize.From(at)]
             if byte == 91 || byte == 123 { items.nests = true }
-            var tags u16 = 0
-            if items.length >= 8 && (byte == 110 || byte == 116 || byte == 102) &&
-                self.length - self.offset >= 40 && scanLiteralBlock(source, &self.offset, &tags) {
-                items.addLiteralBlock(tags)
-            } else {
-                const packed = (number && previousWasNumber &&
-                    self.tryNumberBlock(source, &items)) ||
-                    (string && previousWasString && self.tryStringBlock(source, &items))
-                if !packed {
-                    const at = items.items.Len()
-                    items.items.Push(Value.Null)
-                    items.length += 1
-                    if !self.readKnown(source, data, depth + 1, &items.items[at]) return false
-                }
+            const end u64 = if items.length < 8 { 0 } else {
+                self.readBlock(source, at, before, byte, &items)
             }
-            previousWasNumber = number
-            previousWasString = string
-            const end = self.readEnd(data, 93)
-            if end == 1 {
+            if end != 0 { at = end } else {
+                const last = items.items.Len()
+                items.items.Push(Value.Null)
+                items.length += 1
+                at = self.readKnown(source, data, at, &items.items[last])
+                if at == 0 return 0
+            }
+            before = byte
+            at = tapeSpaces(data, at)
+            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            const next = data[usize.From(at)]
+            at += 1
+            if next == 93 {
+                self.depth -= 1
                 into = .Array(items)
-                return true
+                return at
             }
-            if end == 2 return false
+            if next != 44 return self.fail(.UnexpectedToken, at - 1)
+            at = tapeSpaces(data, at)
         }
-        false
+        0
     }
 
-    // Reads the value of a field, which the key and its colon came before.
-    fn readMember(&self, source String, data [u8], depth u64, &into Value) bool {
-        if depth >= self.maxDepth return self.fail(.DepthLimit, self.offset)
-        if self.offset >= self.length return self.fail(.UnexpectedEnd, self.offset)
-        self.readKnown(source, data, depth + 1, &into)
+    // Reads the next eight values of a long list at once when they are alike. Returns the place
+    // behind them, or zero.
+    fn readBlock(&self, source String, at u64, before u8, byte u8, &items Array) u64 {
+        self.offset = at
+        if byte == 110 || byte == 116 || byte == 102 {
+            var tags u16 = 0
+            if self.length - at < 40 || !scanLiteralBlock(source, &self.offset, &tags) return 0
+            items.addLiteralBlock(tags)
+            return self.offset
+        }
+        if byte == 34 {
+            if before != 34 || !self.tryStringBlock(source, &items) return 0
+            return self.offset
+        }
+        const numbers = (byte == 45 || isDigit(u64.From(byte))) &&
+            (before == 45 || isDigit(u64.From(before)))
+        if !numbers || !self.tryNumberBlock(source, &items) return 0
+        self.offset
     }
 
-    fn readObject(&self, source String, data [u8], depth u64, &into Value) bool {
-        self.offset = self.offset + 1
+    fn readObject(&self, source String, data [u8], from u64, &into Value) u64 {
+        var at = tapeSpaces(data, from + 1)
         var fields = newObject()
-        if nextJsonByte(data, &self.offset) == 125 {
-            self.offset = self.offset + 1
+        if at < self.length && data[usize.From(at)] == 125 {
             into = .Object(fields)
-            return true
+            return at + 1
         }
+        const tooDeep = self.depth >= self.maxDepth
+        self.depth += 1
         while true {
-            if self.offset >= self.length return self.fail(.UnexpectedEnd, self.offset)
-            if u64.From(data[usize.From(self.offset)]) != 34 {
-                return self.fail(.UnexpectedToken, self.offset)
-            }
+            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            if data[usize.From(at)] != 34 return self.fail(.UnexpectedToken, at)
             // The key and the value go straight to the place where they stay.
-            const at = fields.fields.Len()
+            const last = fields.fields.Len()
             fields.fields.Push(slot { mark = 0 key = "" value = Value.Null })
             fields.length += 1
-            if !self.readText(source, data, &fields.fields[at].key) return false
-            if !fields.markLast() return self.fail(.DuplicateKey, self.offset)
-            if nextJsonByte(data, &self.offset) != 58 {
-                return self.fail(.UnexpectedToken, self.offset)
+            at = self.readText(source, at, &fields.fields[last].key)
+            if at == 0 return 0
+            if !fields.markLast() return self.fail(.DuplicateKey, at)
+            at = tapeSpaces(data, at)
+            if at >= self.length || data[usize.From(at)] != 58 {
+                return self.fail(.UnexpectedToken, at)
             }
-            self.offset += 1
-            discard nextJsonByte(data, &self.offset)
-            if depth >= self.maxDepth return self.fail(.DepthLimit, self.offset)
-            if self.offset >= self.length return self.fail(.UnexpectedEnd, self.offset)
-            const byte = data[usize.From(self.offset)]
+            at = tapeSpaces(data, at + 1)
+            if tooDeep return self.fail(.DepthLimit, at)
+            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            const byte = data[usize.From(at)]
             if byte == 91 || byte == 123 { fields.nests = true }
-            if !self.readKnown(source, data, depth + 1, &fields.fields[at].value) return false
-            const end = self.readEnd(data, 125)
-            if end == 1 {
+            at = self.readKnown(source, data, at, &fields.fields[last].value)
+            if at == 0 return 0
+            at = tapeSpaces(data, at)
+            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            const next = data[usize.From(at)]
+            at += 1
+            if next == 125 {
+                self.depth -= 1
                 into = .Object(fields)
-                return true
+                return at
             }
-            if end == 2 return false
+            if next != 44 return self.fail(.UnexpectedToken, at - 1)
+            at = tapeSpaces(data, at)
             if fields.length == 64 {
-                return self.readLargeObject(source, data, indexObject($fields), depth, &into)
+                return self.readLargeObject(source, data, at, indexObject($fields), &into)
             }
         }
-        false
+        0
     }
 
     // Goes on with an object of many fields, whose keys are in a table.
@@ -825,27 +823,37 @@ struct parser {
         &self,
         source String,
         data [u8],
+        from u64,
         $object own parsedObject,
-        depth u64,
         &into Value
-    ) bool {
+    ) u64 {
         var fields = object
+        var at = from
         while true {
+            self.offset = at
             const key = self.parseIndexedKey(source, &fields) else error {
                 self.failure = error
-                return false
+                return 0
             }
+            at = self.offset
+            if at >= self.length return self.fail(.UnexpectedEnd, at)
             var value = Value.Null
-            if !self.readMember(source, data, depth, &value) return false
+            at = self.readKnown(source, data, at, &value)
+            if at == 0 return 0
             fields.append($key, $value)
-            const end = self.readEnd(data, 125)
-            if end == 1 {
+            at = tapeSpaces(data, at)
+            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            const next = data[usize.From(at)]
+            at += 1
+            if next == 125 {
+                self.depth -= 1
                 into = .Object(fields.finish())
-                return true
+                return at
             }
-            if end == 2 return false
+            if next != 44 return self.fail(.UnexpectedToken, at - 1)
+            at = tapeSpaces(data, at)
         }
-        false
+        0
     }
 
     fn parseDocument(&self, source String) Result<Value, Error> {
@@ -1310,6 +1318,7 @@ fn ParseWithOptions(source String, options ParseOptions) Result<Value, Error> {
         stack = frameStack { top = .None spare = .None depth = 0 }
         pending = .None
         result = .None
+        depth = 0
         failure = parseError(.UnexpectedEnd, 0)
     }
     const value = state.parseDocument(source) else error {

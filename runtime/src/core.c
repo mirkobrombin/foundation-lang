@@ -3871,9 +3871,51 @@ uint64_t foundation_runtime_json_read_plain_string(const fdn_string *value, uint
     return byte;
 }
 
+#if !defined(FOUNDATION_FREESTANDING) && defined(__SSE2__) && UINTPTR_MAX > 0xffffffffU && \
+    (defined(__GNUC__) || defined(__clang__))
+/* Read a string that ends within sixteen bytes, as most do. The bytes that were compared are the
+   text already once those behind the quote are cleared. */
+static FDN_ALWAYS_INLINE bool fdn_json_short_string(const fdn_string *value, uint64_t *offset,
+                                                    fdn_text *result) {
+    static const unsigned char kept[32] = {255, 255, 255, 255, 255, 255, 255, 255,
+                                           255, 255, 255, 255, 255, 255, 255, 255};
+    const uint64_t start = *offset;
+    if (start >= value->length || value->length - (size_t)start < 16U) return false;
+    __m128i bytes;
+    memcpy(&bytes, value->data + (size_t)start, sizeof(bytes));
+    const __m128i ends =
+        _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(bytes, _mm_set1_epi8('"')),
+                                  _mm_cmpeq_epi8(bytes, _mm_set1_epi8('\\'))),
+                     _mm_cmpeq_epi8(_mm_min_epu8(bytes, _mm_set1_epi8(31)), bytes));
+    const unsigned mask = (unsigned)_mm_movemask_epi8(ends);
+    if (mask == 0) return false;
+    const size_t length = (unsigned)__builtin_ctz(mask);
+    if (value->data[(size_t)start + length] != '"' ||
+        ((unsigned char)value->data[(size_t)start] & 0xc0U) == 0x80U) {
+        return false;
+    }
+    __m128i clear;
+    memcpy(&clear, kept + 16U - length, sizeof(clear));
+    uint64_t words[3];
+    bytes = _mm_and_si128(bytes, clear);
+    memcpy(words, &bytes, sizeof(bytes));
+    words[2] = 0;
+    if (result->state == 1) fdn_text_drop(result);
+    *result = fdn_text_short(words, length);
+    *offset = start + length + 1U;
+    return true;
+}
+#define FDN_JSON_SHORT_STRING 1
+#endif
+
 uint64_t foundation_text_json_plain(const fdn_string *value, uint64_t *offset, fdn_text *result) {
     fdn_string part;
     if (result == NULL) fdn_panic_cstr("invalid JSON scan argument");
+#if defined(FDN_JSON_SHORT_STRING)
+    if (value != NULL && offset != NULL && fdn_json_short_string(value, offset, result)) {
+        return '"';
+    }
+#endif
     const uint64_t byte = fdn_json_plain_string(value, offset, &part);
     if (byte == '"') {
         const fdn_text copy = fdn_text_copy(part.data, part.length);
