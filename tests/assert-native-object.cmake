@@ -1059,9 +1059,9 @@ check_evaluation(floatpressure "ok\n")
 # movss and movsd into the frame
 check_count(floatpressure 40 "f[23](44)?0f11[4-9ab][5d]" --triple x86_64-unknown-linux-gnu)
 check_evaluation(copyjoin "ok\n")
-# movaps between registers, some of them in rounds that stand there twice, and fmov
-check_count(copyjoin 76 "0f28[c-f]" --triple x86_64-unknown-linux-gnu)
-check_count(copyjoin 44 "4[0-3]601e" --triple aarch64-unknown-linux-gnu)
+# movaps between registers, 48 of them from two swaps that run eight rounds at a time, and fmov
+check_count(copyjoin 100 "0f28[c-f]" --triple x86_64-unknown-linux-gnu)
+check_count(copyjoin 60 "4[0-3]601e" --triple aarch64-unknown-linux-gnu)
 check_evaluation(namedloan "")
 check_place(namedloan from)
 function(check_native_inputs)
@@ -1647,13 +1647,13 @@ function(check_native_exports)
         endif()
         math(EXPR start "${text_offset} + ${offset}")
         file(READ "${WORK}/exports.o" body OFFSET ${start} LIMIT ${size} HEX)
-        # An empty main needs no frame: xor eax, eax and ret are its whole body. A wrapper
-        # leaves the place of its call behind it, and the place follows the code.
+        # An empty main needs no frame: xor eax, eax and ret are its whole body. The place of
+        # the call in a wrapper follows the code, and the table of returns finds it.
         set(shape "31c0c3$")
         if(NOT name STREQUAL "main")
-            set(shape "e8........0f1f80......00.*c9c3..")
+            set(shape "e8.*c9c3..")
         endif()
-        if(NOT body MATCHES "${shape}")
+        if(NOT body MATCHES "${shape}" OR body MATCHES "0f1f80")
             message(FATAL_ERROR "${name} does not look like ${shape}: ${row} ${body}")
         endif()
     endforeach()
