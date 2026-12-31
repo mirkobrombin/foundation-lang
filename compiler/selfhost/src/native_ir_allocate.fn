@@ -1078,6 +1078,25 @@ fn irFollowChain(&chains irChains, item irInstruction, block u64) bool {
     slow && origin == item.target
 }
 
+/// The register that an instruction of x86-64 can read from the frame without another one.
+fn irFrameOperand(item irInstruction) u64 {
+    if item.real || item.memory return 0
+    const right u64 = if item.right == item.left { 0 } else { item.right }
+    match item.operation {
+        Copy: item.left
+        Add: right
+        Subtract: right
+        And: right
+        Or: right
+        Xor: right
+        Multiply: if irClobbersData(item) { 0 } else { right }
+        Set: right
+        Branch: right
+        Check: right
+        _: 0
+    }
+}
+
 fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand {
     var demand = irDemand {
         weights = zeroWords(unit.registers + 1)
@@ -1118,6 +1137,13 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
             while k < operands.len() {
                 demand.weigh(operands.at(k), weight)
                 k += 1
+            }
+            if !unit.arm {
+                // The frame can stand in the instruction itself, which saves the load.
+                const aside = irFrameOperand(instruction)
+                if aside != 0 && !unit.isReal(aside) {
+                    demand.weights.set(aside, demand.weights.at(aside) - weight / 2)
+                }
             }
             if instruction.target != 0 {
                 // A float in the frame is stored and then waited for. One that a

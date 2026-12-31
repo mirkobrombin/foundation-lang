@@ -56,15 +56,14 @@ fn bitcodeFoldQuotient(kind u64, bits u64, left u64, right u64) Option<u64> {
 fn bitcodeFoldStep(
     &module bitcodeModule,
     &body bitcodeBody,
-    &names bitcodeNames,
     step bitcodeStep
 ) Option<u64> {
     match step.work {
         Binary: {
             const bits = bitcodeNumberBits(&module, step.type)
             if bits == 0 return .None
-            const second = bitcodeKnown(&module, names.find(step.b)) else { return .None }
-            const first = bitcodeKnown(&module, names.find(step.a)) else { return .None }
+            const second = bitcodeKnown(&module, step.b) else { return .None }
+            const first = bitcodeKnown(&module, step.a) else { return .None }
             const divides = step.kind >= 3 && step.kind <= 6
             const result = if divides { bitcodeFoldQuotient(step.kind, bits, first, second) } else {
                 bitcodeFold(step.kind, bits, first, second)
@@ -73,7 +72,7 @@ fn bitcodeFoldStep(
             bitcodeAddNumber(&module, step.type, number, bits)
         }
         Cast: {
-            const value = names.find(step.a)
+            const value = step.a
             if step.kind == 11 && value < module.values.len() &&
                 module.values.at(value).type == step.type return .Some(value)
             const into = bitcodeNumberBits(&module, step.type)
@@ -87,15 +86,15 @@ fn bitcodeFoldStep(
             }
             bitcodeAddNumber(&module, step.type, plain, into)
         }
-        Compare: bitcodeFoldCompare(&module, &body, &names, step)
+        Compare: bitcodeFoldCompare(&module, &body, step)
         Choose: {
-            const met = bitcodeKnown(&module, names.find(step.a)) else { return .None }
-            .Some(names.find(if met != 0 { step.b } else { step.c }))
+            const met = bitcodeKnown(&module, step.a) else { return .None }
+            .Some(if met != 0 { step.b } else { step.c })
         }
-        Place: bitcodeFoldPlace(&module, &body, &names, step)
+        Place: bitcodeFoldPlace(&module, &body, step)
         Load: {
             if step.flags != 0 || step.kind != 0 return .None
-            const place = names.find(step.a)
+            const place = step.a
             const type = step.type
             bitcodeFoldLoad(&module, place, type)
         }
@@ -106,21 +105,16 @@ fn bitcodeFoldStep(
 fn bitcodeFoldCompare(
     &module bitcodeModule,
     &body bitcodeBody,
-    &names bitcodeNames,
     step bitcodeStep
 ) Option<u64> {
     const bits = bitcodeNumberBits(&module, step.type)
     if step.kind < 32 || bits == 0 return .None
-    const second = bitcodeKnown(&module, names.find(step.b)) else { return .None }
+    const second = bitcodeKnown(&module, step.b) else { return .None }
     const truth = bitcodeTruthType(&module)
-    const left = names.find(step.a)
+    const left = step.a
     const known = bitcodeKnown(&module, left)
     const first = known else {
-        // Storage of the function lies somewhere.
-        const stands = left >= body.base && left - body.base < body.facts.len() / 4 &&
-            body.fact(left).storage
-        if step.kind > 33 || second != 0 || !stands return .None
-        return bitcodeAddNumber(&module, truth, if step.kind == 33 { 1 } else { 0 }, 1)
+        return .None
     }
     const condition = bitcodeConditionOf(step.kind)
     const signed = condition >= 0x8c
@@ -134,10 +128,9 @@ fn bitcodeFoldCompare(
 fn bitcodeFoldPlace(
     &module bitcodeModule,
     &body bitcodeBody,
-    &names bitcodeNames,
     step bitcodeStep
 ) Option<u64> {
-    const start = names.find(step.a)
+    const start = step.a
     if start >= module.values.len() return .None
     const fixed = match module.values.at(start).form {
         Symbol: true
@@ -147,7 +140,7 @@ fn bitcodeFoldPlace(
     if !fixed return .None
     var i u64 = 0
     while i < step.count {
-        const index = names.find(body.lists.at(step.list + 1 + i))
+        const index = body.lists.at(step.list + 1 + i)
         i += 1
         if bitcodeKnown(&module, index).IsNone() return .None
     }
@@ -158,7 +151,7 @@ fn bitcodeFoldPlace(
     discard module.lists.add(start)
     i = 0
     while i < step.count {
-        const index = names.find(body.lists.at(step.list + 1 + i))
+        const index = body.lists.at(step.list + 1 + i)
         i += 1
         discard module.lists.add(module.values.at(index).type)
         discard module.lists.add(index)

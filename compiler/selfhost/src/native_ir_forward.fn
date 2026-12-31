@@ -318,3 +318,122 @@ fn irJoinCopies(&unit irUnit, &known wordTable) void {
     }
     if found { irJoin(&unit, &joined) }
 }
+
+/// Whether the next value of a variable is made in the same block right before it is handed on, and
+/// nothing in between asks for the one that the variable still holds. Return where it is made.
+fn irFindNext(&unit irUnit, block irBlock, at u64, value u64, variable u64) Option<u64> {
+    var operands = newWordTable()
+    var i = at
+    while i > block.start {
+        i -= 1
+        const makes = unit.instructions.target(i) == value
+        if makes {
+            const item = irReadInstruction(&unit, i)
+            const plain = !item.real && !item.memory
+            if plain && match item.operation { Add: true Subtract: true Copy: true Load: true _: false } {
+                return .Some(i)
+            }
+            return .None
+        }
+        if unit.instructions.target(i) == variable return .None
+        irOperandsAt(&unit, i, &operands)
+        var k u64 = 0
+        while k < operands.len() {
+            if operands.at(k) == variable return .None
+            k += 1
+        }
+    }
+    .None
+}
+
+/// A round that makes the next value of a variable and goes on with it needs no second register for
+/// it: `n = v - 1, v = n` becomes `v = v - 1`. This holds where the loop writes the variable
+/// nowhere else and only the loop reads the value.
+fn irJoinRounds(&unit irUnit) bool {
+    if unit.loops.len() == 0 || unit.resumes.len() != 0 return false
+    const copy = irOperationCode(.Copy)
+    // Four words for every pair: the value, the variable, the loop and the copy between them.
+    var found = newWordTable()
+    // One more than the number of the pair that a register belongs to.
+    var pairs = zeroWords(unit.registers + 1)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if unit.blocks.loop(id) == 0 continue
+        const block = irReadBlock(&unit, id)
+        if block.cold continue
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            if unit.instructions.code(place) != copy continue
+            const item = irReadInstruction(&unit, place)
+            if item.left == 0 || !item.wide || item.real || unit.isReal(item.target) ||
+                unit.isReal(item.left) || pairs.at(item.left) != 0 || pairs.at(item.target) != 0 continue
+            const made = irFindNext(&unit, block, place, item.left, item.target)
+            if made.IsNone() continue
+            discard found.add(item.left)
+            discard found.add(item.target)
+            discard found.add(unit.blocks.loop(id))
+            discard found.add(place)
+            pairs.set(item.left, found.len() / 4)
+            pairs.set(item.target, found.len() / 4)
+        }
+    }
+    if found.len() == 0 return false
+    const count = found.len() / 4
+    var bad = zeroWords(count + 1)
+    var values = zeroWords(count + 1)
+    i = 0
+    while i < unit.parameters.len() {
+        bad.set(pairs.at(unit.parameters.at(i).register), 1)
+        i += 1
+    }
+    bad.set(pairs.at(unit.environment), 1)
+    var operands = newWordTable()
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        const block = irReadBlock(&unit, id)
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            const target = unit.instructions.target(place)
+            const written = pairs.at(target)
+            if target != 0 && written != 0 {
+                const row = written * 4 - 4
+                if found.at(row) == target { values.raise(written) } else {
+                    if place != found.at(row + 3) && irBlockInLoop(&unit, id, found.at(row + 2)) {
+                        bad.set(written, 1)
+                    }
+                }
+            }
+            irOperandsAt(&unit, place, &operands)
+            var k u64 = 0
+            while k < operands.len() {
+                const read = pairs.at(operands.at(k))
+                const register = operands.at(k)
+                k += 1
+                if read == 0 continue
+                const row = read * 4 - 4
+                if found.at(row) != register continue
+                if !irBlockInLoop(&unit, id, found.at(row + 2)) { bad.set(read, 1) }
+            }
+        }
+    }
+    var joined = zeroWords(unit.registers + 1)
+    var changed = false
+    i = 0
+    while i < count {
+        const row = i * 4
+        i += 1
+        if bad.at(i) != 0 || values.at(i) != 1 continue
+        joined.set(found.at(row), found.at(row + 1))
+        changed = true
+    }
+    if changed { irJoin(&unit, &joined) }
+    changed
+}

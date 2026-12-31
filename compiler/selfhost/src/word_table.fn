@@ -102,6 +102,11 @@ struct wordTable {
     /// Make room for as many words in all.
     fn reserve(&self, count u64) void { if count > self.capacity { self.grow(count) } }
 
+    /// Give back the room that no word needs.
+    fn fit(&self) void {
+        if self.length != 0 && self.capacity > self.length { self.grow(self.length) }
+    }
+
     fn grow(&self, capacity u64) void {
         const previous = usize.From(self.capacity * 8)
         const size = usize.From(capacity * 8)

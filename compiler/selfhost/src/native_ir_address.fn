@@ -186,3 +186,37 @@ fn irSparesAddress(&allocation irAllocation, item irInstruction) bool {
         !(item.right != 0 && allocation.homes.at(item.right) == target) &&
         !(item.index != 0 && allocation.homes.at(item.index) == target)
 }
+
+/// A load of a signed word can fill the register at once. Nothing that asks how large a word is may
+/// come behind this.
+fn irFoldLongLoads(&unit irUnit) void {
+    var readers = newWordTable()
+    const extend = irOperationCode(.Extend)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            if unit.instructions.code(place) != extend continue
+            const item = irReadInstruction(&unit, place)
+            if !item.signed || item.width != 4 || item.real continue
+            if readers.len() == 0 { readers = irCountReaders(&unit) }
+            const from = irLoadedFor(&unit, &readers, block, place, item.left, 4, false) else {
+                continue
+            }
+            var load = irReadInstruction(&unit, from)
+            if load.remainder continue
+            load.target = item.target
+            load.signed = true
+            load.kept = 1
+            load.spot = item.spot
+            load.site = item.site
+            unit.instructions.set(place, load)
+            unit.instructions.set(from, irInstruction { operation = .Empty })
+        }
+    }
+}

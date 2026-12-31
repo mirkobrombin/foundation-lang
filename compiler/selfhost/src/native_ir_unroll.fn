@@ -126,10 +126,10 @@ fn irCountRounds(&unit irUnit, loop u64) Option<irCounted> {
     const step = irReadInstruction(&unit, last.end - 2)
     const counter = test.left
     const counts = match step.operation { Add: true _: false } && step.target == counter &&
-        step.left == counter && step.right == 0 && step.wide && !step.real &&
+        step.left == counter && step.right == 0 && !step.real &&
         step.literal != 0 && step.literal < 65536
     const tests = match test.operation { Branch: true _: false } && !test.memory && !test.real &&
-        test.wide && test.right == 0 && counter != 0 && test.taken != test.other
+        test.right == 0 && counter != 0 && test.taken != test.other
     if !counts || !tests return .None
     if irCountWrites(&unit, loop, counter) != 1 return .None
     const start = irLiteralBefore(&unit, edges.before, counter) else { return .None }
@@ -161,9 +161,9 @@ fn irCountWrites(&unit irUnit, loop u64, register u64) u64 {
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
         i += 1
-        if !irInsideLoop(&unit, block.loop, loop) continue
+        if !irBlockInLoop(&unit, id, loop) continue
+        const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
             if unit.instructions.target(at) == register { count += 1 }

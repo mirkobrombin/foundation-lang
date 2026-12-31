@@ -315,6 +315,11 @@ fn irInsideLoop(&unit irUnit, loop u64, outer u64) bool {
     false
 }
 
+fn irBlockInLoop(&unit irUnit, id u64, loop u64) bool {
+    const inner = unit.blocks.loop(id)
+    inner == loop || irInsideLoop(&unit, inner, loop)
+}
+
 /// Take the final sizes from the measured code and the bytes its jumps save.
 fn irMeasurePlaces(&w irWriter, &unit irUnit) irPlacement {
     var placement = irPlacement {}
