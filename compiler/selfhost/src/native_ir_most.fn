@@ -336,3 +336,26 @@ fn irDropNeedless(&unit irUnit) bool {
     }
     changed
 }
+
+/// Leave out what clears bits that are clear already, as far as the most that a register can ever
+/// be tells.
+fn irFitWords(&unit irUnit) void {
+    var limits = irFindLimits(&unit)
+    const clearing = irOperationBit(.And) | irOperationBit(.Extend)
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const at = i
+        i += 1
+        if !unit.instructions.among(at, clearing) continue
+        const item = irReadInstruction(&unit, at)
+        if item.real || item.memory || item.scale != 1 || item.index != 0 || item.left == 0 continue
+        const most = limits.left(item)
+        if !irKeepsLeft(item, most) continue
+        unit.instructions.set(at, irInstruction {
+            operation = .Copy
+            target = item.target
+            left = item.left
+            spot = item.spot
+        })
+    }
+}
