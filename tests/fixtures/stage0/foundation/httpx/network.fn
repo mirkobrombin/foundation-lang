@@ -1,0 +1,1638 @@
+package foundation.httpx
+
+import std.bytes
+import std.collections
+import std.format
+import std.net
+import std.parse
+import std.text
+
+// Reports DNS, TCP, protocol, framing, pooling, and unavailable TLS failures.
+enum NetworkError {
+    // Preserves direct transport request validation failures.
+    InvalidRequest(error RequestError)
+    // Preserves a typed DNS or TCP failure.
+    Network(error net.Error)
+    // Rejects an invalid request URL before opening a connection.
+    InvalidURL
+    // Rejects HTTPS until a verified TLS backend is configured.
+    TLSUnavailable
+    // Reports cooperative cancellation from an installed transport provider.
+    Cancelled
+    // Reports a transport deadline before a complete response arrived.
+    Timeout
+    // Reports that the connection owner stopped during a request.
+    PoolUnavailable
+    // Rejects a malformed HTTP status line or header block.
+    InvalidResponse
+    // Rejects response framing that cannot be bounded safely.
+    UnsupportedFraming
+    // Rejects a response body larger than the request limit.
+    ResponseTooLarge
+}
+
+struct networkTransport implements Transport<NetworkError> {
+    pool own networkPool
+
+    fn Send(
+        &self,
+        $request Request
+    ) Task<Result<Response, NetworkError>> {
+        spawn sendNetwork($request, self.pool.Handle())
+    }
+}
+
+struct networkStreamingTransport implements StreamingTransport<NetworkError> {
+    pool own networkPool
+
+    fn Send(
+        &self,
+        $request Request
+    ) Task<Result<StreamingResponse<NetworkError>, NetworkError>> {
+        spawn sendStreamingNetwork($request, self.pool.Handle())
+    }
+}
+
+struct emptyNetworkBody implements ResponseBody<NetworkError> {
+    fn Read(
+        $self,
+        maximum u64
+    ) Task<own BodyReadOutcome<NetworkError>> {
+        spawn readEmptyNetworkBody($self, maximum)
+    }
+}
+
+struct networkLease {
+    reader own net.TcpReader
+    writer own net.TcpWriter
+    pool networkPoolHandle
+    key String
+    reusable bool
+}
+
+struct fixedNetworkBody implements ResponseBody<NetworkError> {
+    lease own networkLease
+    remaining u64
+    deadline net.Deadline
+
+    fn Read(
+        $self,
+        maximum u64
+    ) Task<own BodyReadOutcome<NetworkError>> {
+        spawn readFixedNetworkBody($self, maximum)
+    }
+}
+
+struct closeNetworkBody implements ResponseBody<NetworkError> {
+    lease own networkLease
+    remaining u64
+    deadline net.Deadline
+
+    fn Read(
+        $self,
+        maximum u64
+    ) Task<own BodyReadOutcome<NetworkError>> {
+        spawn readCloseNetworkBody($self, maximum)
+    }
+}
+
+enum chunkedPhase {
+    Size
+    Data
+    Ending
+    Trailers
+}
+
+fn chunkedPhaseIsSize(value chunkedPhase) bool {
+    match value {
+        Size: true
+        Data: false
+        Ending: false
+        Trailers: false
+    }
+}
+
+fn chunkedPhaseIsData(value chunkedPhase) bool {
+    match value {
+        Size: false
+        Data: true
+        Ending: false
+        Trailers: false
+    }
+}
+
+fn chunkedPhaseIsEnding(value chunkedPhase) bool {
+    match value {
+        Size: false
+        Data: false
+        Ending: true
+        Trailers: false
+    }
+}
+
+struct chunkedNetworkBody implements ResponseBody<NetworkError> {
+    lease own networkLease
+    remainingBody u64
+    remainingChunk u64
+    phase chunkedPhase
+    trailers own collections.List<Header>
+    trailerCount u64
+    deadline net.Deadline
+
+    fn Read(
+        $self,
+        maximum u64
+    ) Task<own BodyReadOutcome<NetworkError>> {
+        spawn readChunkedNetworkBody($self, maximum)
+    }
+}
+
+struct networkTarget {
+    host String
+    authority String
+    path String
+    port u64
+    secure bool
+}
+
+// Creates a one-request HTTP/1.1 transport backed by std.net.
+fn Network() own Transport<NetworkError> {
+    own networkTransport { pool = defaultNetworkPool() }
+}
+
+// Creates a persistent HTTP/1.1 transport with explicit network policy.
+fn NetworkWith(
+    $policy NetworkPolicy
+) Result<own Transport<NetworkError>, NetworkConfigurationError> {
+    const pool = openNetworkPool($policy) else error {
+        return .Err(error)
+    }
+    .Ok(own networkTransport { pool = pool })
+}
+
+// Creates a one-request HTTP/1.1 transport with a pull-based response body.
+fn StreamingNetwork() own StreamingTransport<NetworkError> {
+    own networkStreamingTransport { pool = defaultNetworkPool() }
+}
+
+// Creates a persistent streaming transport with explicit network policy.
+fn StreamingNetworkWith(
+    $policy NetworkPolicy
+) Result<own StreamingTransport<NetworkError>, NetworkConfigurationError> {
+    const pool = openNetworkPool($policy) else error {
+        return .Err(error)
+    }
+    .Ok(own networkStreamingTransport { pool = pool })
+}
+
+fn defaultNetworkPool() own networkPool {
+    const pool = openNetworkPool(NetworkPolicy {}) else error {
+        discard error
+        panic("httpx default network policy invariant failed")
+    }
+    pool
+}
+
+task sendNetwork(
+    $request Request,
+    $pool networkPoolHandle
+) Result<Response, NetworkError> {
+    const maximumBody = request.MaximumResponseSize
+    const sending = spawn sendStreamingNetwork($request, $pool)
+    const streamed = $sending.wait()
+    const response = streamed else error {
+        return .Err(error)
+    }
+    const StreamingResponse {
+        Status
+        Headers
+        Body
+    } = response
+    const collecting = spawn collectNetworkBody($Body, maximumBody)
+    const bodyValue = $collecting.wait()
+    const body = bodyValue else error {
+        discard Headers
+        return .Err(error)
+    }
+    .Ok(Response { Status = Status Headers = Headers Body = body })
+}
+
+task sendStreamingNetwork(
+    $request Request,
+    $pool networkPoolHandle
+) Result<StreamingResponse<NetworkError>, NetworkError> {
+    var activeRequest = request
+    validateRequest(&activeRequest) else error {
+        return .Err(.InvalidRequest(error = error))
+    }
+    const target = networkTargetFor(activeRequest.URL) else error {
+        discard error
+        return .Err(.InvalidURL)
+    }
+    var activeTarget = target
+    const deadline = net.DeadlineAfter(activeRequest.Timeout) else error {
+        discard error
+        discard activeTarget
+        return .Err(.InvalidRequest(error = .InvalidTimeout))
+    }
+    if activeTarget.secure {
+        discard activeTarget
+        return .Err(.TLSUnavailable)
+    }
+
+    const route = pool.Route(
+        $activeTarget,
+        activeRequest.URL
+    ) else error {
+        return .Err(.InvalidRequest(error = error))
+    }
+    const networkRoute {
+        key as routeKey
+        connectHost
+        connectPort
+        requestTarget
+        proxyAuthorization
+    } = route
+    const acquiring = spawn acquireNetworkConnection(
+        pool.Clone(),
+        text.Copy(routeKey),
+        $connectHost,
+        connectPort,
+        deadline
+    )
+    const acquired = $acquiring.wait()
+    const connection = acquired else error {
+        discard routeKey
+        discard requestTarget
+        discard proxyAuthorization
+        return .Err(error)
+    }
+    const pooledConnection {
+        key as connectionKey
+        reader as Reader
+        writer as Writer
+    } = connection
+    var reader = Reader
+    var writer = Writer
+    const bodyLength = activeRequest.Body.Len() else error {
+        discard error
+        discard routeKey
+        discard connectionKey
+        discard reader
+        discard writer
+        return .Err(.InvalidRequest(error = .InvalidBody))
+    }
+    const wire = encodeRequestHead(
+        &activeRequest,
+        $requestTarget,
+        $proxyAuthorization,
+        bodyLength
+    ) else error {
+        discard error
+        discard routeKey
+        discard connectionKey
+        discard reader
+        discard writer
+        return .Err(.InvalidURL)
+    }
+    discard routeKey
+
+    const writing = spawn net.WriteAllUntil($writer, $wire, deadline)
+    const writeOutcome = $writing.wait()
+    const net.WriteOutcome {
+        Writer as restoredWriter
+        Value as writeResult
+    } = writeOutcome
+    writer = restoredWriter
+    writeResult else error {
+        discard error
+        discard reader
+        discard writer
+        return .Err(.Network(error = error))
+    }
+
+    const body = activeRequest.Body.Copy() else error {
+        discard error
+        discard connectionKey
+        discard reader
+        discard writer
+        return .Err(.InvalidRequest(error = .InvalidBody))
+    }
+    const bodyWriting = spawn net.WriteAllBytesUntil(
+        $writer,
+        $body,
+        deadline
+    )
+    const bodyWriteOutcome = $bodyWriting.wait()
+    const net.WriteOutcome {
+        Writer as bodyWriter
+        Value as bodyWriteResult
+    } = bodyWriteOutcome
+    writer = bodyWriter
+    bodyWriteResult else error {
+        discard error
+        discard reader
+        discard writer
+        return .Err(.Network(error = error))
+    }
+    const reading = spawn readStreamingResponse(
+        $reader,
+        $writer,
+        $pool,
+        $connectionKey,
+        text.Copy(activeRequest.Method),
+        activeRequest.MaximumResponseSize,
+        deadline,
+        0,
+        requestAllowsReuse(&activeRequest)
+    )
+    const result = $reading.wait()
+    result
+}
+
+task acquireNetworkConnection(
+    $pool networkPoolHandle,
+    $key String,
+    $host String,
+    port u64,
+    deadline net.Deadline
+) Result<own pooledConnection, NetworkError> {
+    const taking = pool.Take(text.Copy(key))
+    const taken = $taking.wait()
+    const available = taken else error {
+        discard error
+        discard key
+        discard host
+        return .Err(.PoolUnavailable)
+    }
+    match available {
+        Some(connection): {
+            discard key
+            discard host
+            .Ok(connection)
+        }
+        None: {
+            const connecting = spawn net.ConnectUntil($host, port, deadline)
+            const connectionValue = $connecting.wait()
+            const connection = connectionValue else error {
+                discard key
+                return .Err(.Network(error = error))
+            }
+            const pair = connection.Split() else error {
+                discard key
+                return .Err(.Network(error = error))
+            }
+            const net.StreamPair { Reader Writer } = pair
+            .Ok(own pooledConnection {
+                key = key
+                reader = Reader
+                writer = Writer
+            })
+        }
+    }
+}
+
+task readStreamingResponse(
+    $reader own net.TcpReader,
+    $writer own net.TcpWriter,
+    $pool networkPoolHandle,
+    $key String,
+    $method String,
+    maximumBody u64,
+    deadline net.Deadline,
+    informationalResponses u64,
+    requestReusable bool
+) Result<StreamingResponse<NetworkError>, NetworkError> {
+    var active = reader
+    const statusReading = spawn net.ReadLineLimitedUntil(
+        $active,
+        8192,
+        deadline
+    )
+    const statusOutcome = $statusReading.wait()
+    const net.ReadLineOutcome {
+        Reader as statusReader
+        Value as statusValue
+    } = statusOutcome
+    active = statusReader
+    const statusLine = requiredLine($statusValue) else error {
+        discard active
+        return .Err(error)
+    }
+    const status = parseStatus(statusLine) else error {
+        discard error
+        discard active
+        return .Err(.InvalidResponse)
+    }
+    discard statusLine
+
+    var headers = collections.NewList<Header>()
+    var contentLength Option<u64> = .None
+    var sawContentLength = false
+    var chunked = false
+    var responseClose = false
+    var responseKeepAlive = false
+    var count u64 = 0
+    var complete = false
+    while !complete {
+        const lineReading = spawn net.ReadLineLimitedUntil(
+            $active,
+            8192,
+            deadline
+        )
+        const lineOutcome = $lineReading.wait()
+        const net.ReadLineOutcome {
+            Reader as lineReader
+            Value as lineValue
+        } = lineOutcome
+        active = lineReader
+        const line = requiredLine($lineValue) else error {
+            discard active
+            discard headers
+            discard contentLength
+            return .Err(error)
+        }
+        if text.IsEmpty(line) {
+            discard line
+            complete = true
+        } else {
+            if count >= 128 {
+                discard line
+                discard active
+                discard headers
+                discard contentLength
+                return .Err(.InvalidResponse)
+            }
+            const header = parseHeader($line) else error {
+                discard error
+                discard active
+                discard headers
+                discard contentLength
+                return .Err(.InvalidResponse)
+            }
+            if equalFoldASCII(header.Name, "Content-Length") {
+                if sawContentLength {
+                    discard header
+                    discard active
+                    discard headers
+                    discard contentLength
+                    return .Err(.InvalidResponse)
+                }
+                const length = parse.U64(header.Value) else error {
+                    discard error
+                    discard header
+                    discard active
+                    discard headers
+                    discard contentLength
+                    return .Err(.InvalidResponse)
+                }
+                contentLength = .Some(length)
+                sawContentLength = true
+            }
+            if equalFoldASCII(header.Name, "Transfer-Encoding") {
+                if chunked || !equalFoldASCII(header.Value, "chunked") {
+                    discard header
+                    discard active
+                    discard headers
+                    discard contentLength
+                    return .Err(.UnsupportedFraming)
+                }
+                chunked = true
+            }
+            if equalFoldASCII(header.Name, "Connection") &&
+                headerContainsToken(header.Value, "close") {
+                responseClose = true
+            }
+            if equalFoldASCII(header.Name, "Connection") &&
+                headerContainsToken(header.Value, "keep-alive") {
+                responseKeepAlive = true
+            }
+            headers.PushFront($header)
+            count = count + 1
+        }
+    }
+    headers = reverseHeaders($headers)
+
+    if status >= 100 && status < 200 {
+        if status == 101 || informationalResponses >= 8 ||
+            sawContentLength || chunked {
+            discard active
+            discard headers
+            discard contentLength
+            return .Err(.InvalidResponse)
+        }
+        discard headers
+        discard contentLength
+        const nextReading = spawn readStreamingResponse(
+            $active,
+            $writer,
+            $pool,
+            $key,
+            $method,
+            maximumBody,
+            deadline,
+            informationalResponses + 1,
+            requestReusable
+        )
+        const next = $nextReading.wait()
+        return next
+    }
+
+    const noBody = equalFoldASCII(method, "HEAD") ||
+        status == 204 || status == 304
+    if noBody {
+        if status == 204 && (sawContentLength || chunked) {
+            discard active
+            discard headers
+            discard contentLength
+            return .Err(.InvalidResponse)
+        }
+        discard contentLength
+        const releasing = spawn finishNetworkLease(own networkLease {
+            reader = active
+            writer = writer
+            pool = pool
+            key = key
+            reusable = requestReusable && responseKeepAlive && !responseClose
+        })
+        $releasing.wait()
+        return .Ok(StreamingResponse<NetworkError> {
+            Status = status
+            Headers = headers
+            Body = own emptyNetworkBody {}
+        })
+    }
+
+    if chunked {
+        if sawContentLength {
+            discard active
+            discard headers
+            discard contentLength
+            return .Err(.InvalidResponse)
+        }
+        discard contentLength
+        return .Ok(StreamingResponse<NetworkError> {
+            Status = status
+            Headers = headers
+            Body = own chunkedNetworkBody {
+                lease = own networkLease {
+                    reader = active
+                    writer = writer
+                    pool = pool
+                    key = key
+                    reusable = requestReusable && responseKeepAlive &&
+                        !responseClose
+                }
+                remainingBody = maximumBody
+                remainingChunk = 0
+                phase = .Size
+                trailers = newHeaderList()
+                trailerCount = 0
+                deadline = deadline
+            }
+        })
+    }
+
+    if !sawContentLength {
+        discard contentLength
+        return .Ok(StreamingResponse<NetworkError> {
+            Status = status
+            Headers = headers
+            Body = own closeNetworkBody {
+                lease = own networkLease {
+                    reader = active
+                    writer = writer
+                    pool = pool
+                    key = key
+                    reusable = false
+                }
+                remaining = maximumBody
+                deadline = deadline
+            }
+        })
+    }
+    const length = requiredContentLength(contentLength) else error {
+        discard active
+        discard headers
+        return .Err(error)
+    }
+    if length > maximumBody {
+        discard active
+        discard headers
+        return .Err(.ResponseTooLarge)
+    }
+    if length == 0 {
+        const releasing = spawn finishNetworkLease(own networkLease {
+            reader = active
+            writer = writer
+            pool = pool
+            key = key
+            reusable = requestReusable && responseKeepAlive && !responseClose
+        })
+        $releasing.wait()
+        return .Ok(StreamingResponse<NetworkError> {
+            Status = status
+            Headers = headers
+            Body = own emptyNetworkBody {}
+        })
+    }
+    .Ok(StreamingResponse<NetworkError> {
+        Status = status
+        Headers = headers
+        Body = own fixedNetworkBody {
+            lease = own networkLease {
+                reader = active
+                writer = writer
+                pool = pool
+                key = key
+                reusable = requestReusable && responseKeepAlive &&
+                    !responseClose
+            }
+            remaining = length
+            deadline = deadline
+        }
+    })
+}
+
+task collectNetworkBody(
+    $body own ResponseBody<NetworkError>,
+    maximumBody u64
+) Result<own bytes.Bytes, NetworkError> {
+    var active = body
+    const opened = bytes.NewBuilder(maximumBody) else error {
+        discard error
+        discard active
+        return .Err(.ResponseTooLarge)
+    }
+    var builder = opened
+    var complete = false
+    while !complete {
+        const reading = active.Read(65536)
+        const outcome = $reading.wait()
+        const BodyReadOutcome {
+            Body as restoredBody
+            Value
+        } = outcome
+        active = restoredBody
+        const part = Value else error {
+            discard active
+            discard builder
+            return match error {
+                InvalidLimit: .Err(.InvalidResponse)
+                Source(source): .Err(source)
+            }
+        }
+        match part {
+            Chunk(chunk): {
+                builder.Write(chunk) else error {
+                    discard error
+                    discard chunk
+                    discard active
+                    discard builder
+                    return .Err(.InvalidResponse)
+                }
+                discard chunk
+            }
+            Complete(trailers): {
+                discard trailers
+                complete = true
+            }
+        }
+    }
+    discard active
+    const result = builder.Finish() else error {
+        discard error
+        return .Err(.InvalidResponse)
+    }
+    .Ok(result)
+}
+
+task readEmptyNetworkBody(
+    $body own emptyNetworkBody,
+    maximum u64
+) own BodyReadOutcome<NetworkError> {
+    discard body
+    if maximum == 0 {
+        return own BodyReadOutcome<NetworkError> {
+            Body = own emptyNetworkBody {}
+            Value = .Err(.InvalidLimit)
+        }
+    }
+    own BodyReadOutcome<NetworkError> {
+        Body = own emptyNetworkBody {}
+        Value = .Ok(.Complete(trailers = newHeaderList()))
+    }
+}
+
+task readFixedNetworkBody(
+    $body own fixedNetworkBody,
+    maximum u64
+) own BodyReadOutcome<NetworkError> {
+    const fixedNetworkBody { lease remaining deadline } = body
+    const networkLease { reader writer pool key reusable } = lease
+    if maximum == 0 {
+        return own BodyReadOutcome<NetworkError> {
+            Body = own fixedNetworkBody {
+                lease = own networkLease {
+                    reader = reader
+                    writer = writer
+                    pool = pool
+                    key = key
+                    reusable = reusable
+                }
+                remaining = remaining
+                deadline = deadline
+            }
+            Value = .Err(.InvalidLimit)
+        }
+    }
+    if remaining == 0 {
+        const releasing = spawn finishNetworkLease(own networkLease {
+            reader = reader
+            writer = writer
+            pool = pool
+            key = key
+            reusable = reusable
+        })
+        $releasing.wait()
+        return own BodyReadOutcome<NetworkError> {
+            Body = own emptyNetworkBody {}
+            Value = .Ok(.Complete(trailers = newHeaderList()))
+        }
+    }
+    var limit = maximum
+    if remaining < limit {
+        limit = remaining
+    }
+    const reading = spawn net.ReadSomeBytesUntil(
+        $reader,
+        limit,
+        deadline
+    )
+    const outcome = $reading.wait()
+    const net.ReadSomeBytesOutcome {
+        Reader as restoredReader
+        Value
+    } = outcome
+    const optional = Value else error {
+        return own BodyReadOutcome<NetworkError> {
+            Body = own fixedNetworkBody {
+                lease = own networkLease {
+                    reader = restoredReader
+                    writer = writer
+                    pool = pool
+                    key = key
+                    reusable = reusable
+                }
+                remaining = remaining
+                deadline = deadline
+            }
+            Value = .Err(.Source(error = .Network(error = error)))
+        }
+    }
+    match optional {
+        None: {
+            discard restoredReader
+            discard writer
+            discard pool
+            discard key
+            return own BodyReadOutcome<NetworkError> {
+                Body = own emptyNetworkBody {}
+                Value = .Err(.Source(error = .InvalidResponse))
+            }
+        }
+        Some(chunk): {
+            const length = chunk.Len() else error {
+                discard error
+                discard chunk
+                discard restoredReader
+                discard writer
+                discard pool
+                discard key
+                return own BodyReadOutcome<NetworkError> {
+                    Body = own emptyNetworkBody {}
+                    Value = .Err(.Source(error = .InvalidResponse))
+                }
+            }
+            return own BodyReadOutcome<NetworkError> {
+                Body = own fixedNetworkBody {
+                    lease = own networkLease {
+                        reader = restoredReader
+                        writer = writer
+                        pool = pool
+                        key = key
+                        reusable = reusable
+                    }
+                    remaining = remaining - length
+                    deadline = deadline
+                }
+                Value = .Ok(.Chunk(value = chunk))
+            }
+        }
+    }
+}
+
+task readCloseNetworkBody(
+    $body own closeNetworkBody,
+    maximum u64
+) own BodyReadOutcome<NetworkError> {
+    const closeNetworkBody { lease remaining deadline } = body
+    const networkLease { reader writer pool key reusable } = lease
+    if maximum == 0 {
+        return own BodyReadOutcome<NetworkError> {
+            Body = own closeNetworkBody {
+                lease = own networkLease {
+                    reader = reader
+                    writer = writer
+                    pool = pool
+                    key = key
+                    reusable = reusable
+                }
+                remaining = remaining
+                deadline = deadline
+            }
+            Value = .Err(.InvalidLimit)
+        }
+    }
+    var limit = maximum
+    if remaining < limit {
+        limit = remaining
+    }
+    if limit == 0 {
+        limit = 1
+    }
+    const reading = spawn net.ReadSomeBytesUntil(
+        $reader,
+        limit,
+        deadline
+    )
+    const outcome = $reading.wait()
+    const net.ReadSomeBytesOutcome {
+        Reader as restoredReader
+        Value
+    } = outcome
+    const optional = Value else error {
+        return own BodyReadOutcome<NetworkError> {
+            Body = own closeNetworkBody {
+                lease = own networkLease {
+                    reader = restoredReader
+                    writer = writer
+                    pool = pool
+                    key = key
+                    reusable = reusable
+                }
+                remaining = remaining
+                deadline = deadline
+            }
+            Value = .Err(.Source(error = .Network(error = error)))
+        }
+    }
+    match optional {
+        None: {
+            const releasing = spawn finishNetworkLease(own networkLease {
+                reader = restoredReader
+                writer = writer
+                pool = pool
+                key = key
+                reusable = false
+            })
+            $releasing.wait()
+            return own BodyReadOutcome<NetworkError> {
+                Body = own emptyNetworkBody {}
+                Value = .Ok(.Complete(trailers = newHeaderList()))
+            }
+        }
+        Some(chunk): {
+            const length = chunk.Len() else error {
+                discard error
+                discard chunk
+                discard restoredReader
+                discard writer
+                discard pool
+                discard key
+                return own BodyReadOutcome<NetworkError> {
+                    Body = own emptyNetworkBody {}
+                    Value = .Err(.Source(error = .InvalidResponse))
+                }
+            }
+            if length > remaining {
+                discard chunk
+                discard restoredReader
+                discard writer
+                discard pool
+                discard key
+                return own BodyReadOutcome<NetworkError> {
+                    Body = own emptyNetworkBody {}
+                    Value = .Err(.Source(error = .ResponseTooLarge))
+                }
+            }
+            return own BodyReadOutcome<NetworkError> {
+                Body = own closeNetworkBody {
+                    lease = own networkLease {
+                        reader = restoredReader
+                        writer = writer
+                        pool = pool
+                        key = key
+                        reusable = reusable
+                    }
+                    remaining = remaining - length
+                    deadline = deadline
+                }
+                Value = .Ok(.Chunk(value = chunk))
+            }
+        }
+    }
+}
+
+fn requiredByteChunk(
+    $value Result<Option<own bytes.Bytes>, net.Error>
+) Result<own bytes.Bytes, NetworkError> {
+    match value {
+        Err(error): .Err(.Network(error = error))
+        Ok(optional): match optional {
+            None: .Err(.InvalidResponse)
+            Some(chunk): .Ok(chunk)
+        }
+    }
+}
+
+task readChunkedNetworkBody(
+    $body own chunkedNetworkBody,
+    maximum u64
+) own BodyReadOutcome<NetworkError> {
+    const chunkedNetworkBody {
+        lease
+        remainingBody
+        remainingChunk
+        phase
+        trailers
+        trailerCount
+        deadline
+    } = body
+    const networkLease { reader writer pool key reusable } = lease
+    if maximum == 0 {
+        return own BodyReadOutcome<NetworkError> {
+            Body = own chunkedNetworkBody {
+                lease = own networkLease {
+                    reader = reader
+                    writer = writer
+                    pool = pool
+                    key = key
+                    reusable = reusable
+                }
+                remainingBody = remainingBody
+                remainingChunk = remainingChunk
+                phase = phase
+                trailers = trailers
+                trailerCount = trailerCount
+                deadline = deadline
+            }
+            Value = .Err(.InvalidLimit)
+        }
+    }
+
+    var active = reader
+    var bodyLeft = remainingBody
+    var chunkLeft = remainingChunk
+    var activePhase = phase
+    var activeTrailers = trailers
+    var activeTrailerCount = trailerCount
+    while true {
+        if chunkedPhaseIsSize(activePhase) {
+            const sizeReading = spawn net.ReadLineLimitedUntil(
+                $active,
+                8192,
+                deadline
+            )
+            const sizeOutcome = $sizeReading.wait()
+            const net.ReadLineOutcome {
+                Reader as sizeReader
+                Value as sizeValue
+            } = sizeOutcome
+            active = sizeReader
+            const line = requiredLine($sizeValue) else error {
+                discard active
+                discard activeTrailers
+                return own BodyReadOutcome<NetworkError> {
+                    Body = own emptyNetworkBody {}
+                    Value = .Err(.Source(error = error))
+                }
+            }
+            const size = parseChunkSize(line) else error {
+                discard error
+                discard active
+                discard activeTrailers
+                return own BodyReadOutcome<NetworkError> {
+                    Body = own emptyNetworkBody {}
+                    Value = .Err(.Source(error = .InvalidResponse))
+                }
+            }
+            discard line
+            if size == 0 {
+                activePhase = .Trailers
+            } else {
+                if size > bodyLeft {
+                    discard active
+                    discard activeTrailers
+                    return own BodyReadOutcome<NetworkError> {
+                        Body = own emptyNetworkBody {}
+                        Value = .Err(.Source(error = .ResponseTooLarge))
+                    }
+                }
+                chunkLeft = size
+                activePhase = .Data
+            }
+            continue
+        }
+
+        if chunkedPhaseIsData(activePhase) {
+            var limit = maximum
+            if chunkLeft < limit {
+                limit = chunkLeft
+            }
+            const chunkReading = spawn net.ReadSomeBytesUntil(
+                $active,
+                limit,
+                deadline
+            )
+            const chunkOutcome = $chunkReading.wait()
+            const net.ReadSomeBytesOutcome {
+                Reader as chunkReader
+                Value as chunkValue
+            } = chunkOutcome
+            active = chunkReader
+            const chunk = requiredByteChunk($chunkValue) else error {
+                discard active
+                discard activeTrailers
+                return own BodyReadOutcome<NetworkError> {
+                    Body = own emptyNetworkBody {}
+                    Value = .Err(.Source(error = error))
+                }
+            }
+            const length = chunk.Len() else error {
+                discard error
+                discard chunk
+                discard active
+                discard activeTrailers
+                return own BodyReadOutcome<NetworkError> {
+                    Body = own emptyNetworkBody {}
+                    Value = .Err(.Source(error = .InvalidResponse))
+                }
+            }
+            bodyLeft = bodyLeft - length
+            chunkLeft = chunkLeft - length
+            if chunkLeft == 0 {
+                activePhase = .Ending
+            }
+            return own BodyReadOutcome<NetworkError> {
+                Body = own chunkedNetworkBody {
+                    lease = own networkLease {
+                        reader = active
+                        writer = writer
+                        pool = pool
+                        key = key
+                        reusable = reusable
+                    }
+                    remainingBody = bodyLeft
+                    remainingChunk = chunkLeft
+                    phase = activePhase
+                    trailers = activeTrailers
+                    trailerCount = activeTrailerCount
+                    deadline = deadline
+                }
+                Value = .Ok(.Chunk(value = chunk))
+            }
+        }
+
+        if chunkedPhaseIsEnding(activePhase) {
+            const endingReading = spawn net.ReadExactUntil(
+                $active,
+                2,
+                deadline
+            )
+            const endingOutcome = $endingReading.wait()
+            const net.ReadOutcome {
+                Reader as endingReader
+                Value as endingValue
+            } = endingOutcome
+            active = endingReader
+            const ending = endingValue else error {
+                discard active
+                discard activeTrailers
+                return own BodyReadOutcome<NetworkError> {
+                    Body = own emptyNetworkBody {}
+                    Value = .Err(.Source(error = .Network(error = error)))
+                }
+            }
+            if ending != "\r\n" {
+                discard ending
+                discard active
+                discard activeTrailers
+                return own BodyReadOutcome<NetworkError> {
+                    Body = own emptyNetworkBody {}
+                    Value = .Err(.Source(error = .InvalidResponse))
+                }
+            }
+            discard ending
+            activePhase = .Size
+            continue
+        }
+
+        const trailerReading = spawn net.ReadLineLimitedUntil(
+            $active,
+            8192,
+            deadline
+        )
+        const trailerOutcome = $trailerReading.wait()
+        const net.ReadLineOutcome {
+            Reader as trailerReader
+            Value as trailerValue
+        } = trailerOutcome
+        active = trailerReader
+        const trailer = requiredLine($trailerValue) else error {
+            discard active
+            discard activeTrailers
+            return own BodyReadOutcome<NetworkError> {
+                Body = own emptyNetworkBody {}
+                Value = .Err(.Source(error = error))
+            }
+        }
+        if text.IsEmpty(trailer) {
+            discard trailer
+            const completedTrailers = reverseHeaders($activeTrailers)
+            const releasing = spawn finishNetworkLease(own networkLease {
+                reader = active
+                writer = writer
+                pool = pool
+                key = key
+                reusable = reusable
+            })
+            $releasing.wait()
+            return own BodyReadOutcome<NetworkError> {
+                Body = own emptyNetworkBody {}
+                Value = .Ok(.Complete(trailers = completedTrailers))
+            }
+        }
+        if activeTrailerCount >= 128 {
+            discard trailer
+            discard active
+            discard activeTrailers
+            return own BodyReadOutcome<NetworkError> {
+                Body = own emptyNetworkBody {}
+                Value = .Err(.Source(error = .InvalidResponse))
+            }
+        }
+        const parsed = parseHeader($trailer) else error {
+            discard error
+            discard active
+            discard activeTrailers
+            return own BodyReadOutcome<NetworkError> {
+                Body = own emptyNetworkBody {}
+                Value = .Err(.Source(error = .InvalidResponse))
+            }
+        }
+        activeTrailers.PushFront($parsed)
+        activeTrailerCount = activeTrailerCount + 1
+    }
+    panic("unreachable chunked response body state")
+}
+
+fn networkTargetFor(value String) Result<networkTarget, RequestError> {
+    const parts = parseAbsoluteURL(value) else error {
+        return .Err(error)
+    }
+    const authority = authorityWithoutUser(parts.authority)
+    if text.IsEmpty(authority) {
+        discard parts
+        return .Err(.InvalidURL)
+    }
+    const hostPort = splitHostPort(authority, parts.scheme) else error {
+        discard error
+        discard parts
+        discard authority
+        return .Err(.InvalidURL)
+    }
+    const targetPath = requestPath(value, parts.pathStart) else error {
+        discard error
+        discard parts
+        discard authority
+        discard hostPort
+        return .Err(.InvalidURL)
+    }
+    const secure = equalFoldASCII(parts.scheme, "https")
+    const networkTarget {
+        host
+        authority as unusedAuthority
+        path as unusedPath
+        port
+        secure as unusedSecure
+    } = hostPort
+    discard unusedAuthority
+    discard unusedPath
+    discard unusedSecure
+    discard parts
+    .Ok(networkTarget {
+        host = host
+        authority = authority
+        path = targetPath
+        port = port
+        secure = secure
+    })
+}
+
+fn splitHostPort(
+    authority String,
+    scheme String
+) Result<networkTarget, RequestError> {
+    const defaultPort u64 = 443 if equalFoldASCII(scheme, "https") else 80
+    const length = text.ByteLen(authority)
+    if length == 0 return .Err(.InvalidURL)
+    if urlByteAt(authority, 0) == 91 {
+        const closing = firstByteOf(authority, 1, 93, 0)
+        if closing >= length return .Err(.InvalidURL)
+        const host = text.Slice(authority, 1, closing) else error {
+            discard error
+            return .Err(.InvalidURL)
+        }
+        if text.IsEmpty(host) return .Err(.InvalidURL)
+        if closing + 1 == length {
+            return .Ok(networkTarget {
+                host = host
+                authority = ""
+                path = ""
+                port = defaultPort
+                secure = false
+            })
+        }
+        if urlByteAt(authority, closing + 1) != 58 {
+            discard host
+            return .Err(.InvalidURL)
+        }
+        const portText = text.Slice(authority, closing + 2, length) else error {
+            discard error
+            discard host
+            return .Err(.InvalidURL)
+        }
+        const port = parsePort(portText) else error {
+            discard error
+            discard host
+            return .Err(.InvalidURL)
+        }
+        discard portText
+        return .Ok(networkTarget {
+            host = host
+            authority = ""
+            path = ""
+            port = port
+            secure = false
+        })
+    }
+
+    const colon = lastByte(authority, 0, length, 58)
+    if colon == length {
+        return .Ok(networkTarget {
+            host = text.Copy(authority)
+            authority = ""
+            path = ""
+            port = defaultPort
+            secure = false
+        })
+    }
+    if firstByteOf(authority, 0, 58, 0) != colon {
+        return .Err(.InvalidURL)
+    }
+    const host = text.Slice(authority, 0, colon) else error {
+        discard error
+        return .Err(.InvalidURL)
+    }
+    const portText = text.Slice(authority, colon + 1, length) else error {
+        discard error
+        discard host
+        return .Err(.InvalidURL)
+    }
+    if text.IsEmpty(host) {
+        discard portText
+        return .Err(.InvalidURL)
+    }
+    const port = parsePort(portText) else error {
+        discard error
+        discard host
+        return .Err(.InvalidURL)
+    }
+    discard portText
+    .Ok(networkTarget {
+        host = host
+        authority = ""
+        path = ""
+        port = port
+        secure = false
+    })
+}
+
+fn parsePort(value String) Result<u64, RequestError> {
+    if text.IsEmpty(value) return .Err(.InvalidURL)
+    const port = parse.U64(value) else error {
+        discard error
+        return .Err(.InvalidURL)
+    }
+    if port == 0 || port > 65535 return .Err(.InvalidURL)
+    .Ok(port)
+}
+
+fn requestPath(value String, start u64) Result<String, RequestError> {
+    const end = firstByteOf(value, start, 35, 0)
+    if start >= end return .Ok("/")
+    const path = text.Slice(value, start, end) else error {
+        discard error
+        return .Err(.InvalidURL)
+    }
+    if text.StartsWith(path, "?") return .Ok("/" + path)
+    .Ok(path)
+}
+
+fn encodeRequestHead(
+    &request Request,
+    $requestTarget String,
+    $proxyAuthorization Option<String>,
+    bodyLength u64
+) Result<String, RequestError> {
+    var builder = text.NewBuilder()
+    writeBuilder(&builder, request.Method)
+    writeBuilder(&builder, " ")
+    writeBuilder(&builder, requestTarget)
+    writeBuilder(&builder, " HTTP/1.1\r\n")
+    discard requestTarget
+
+    const hasHost = request.Header("Host")
+    match hasHost {
+        None: {
+            writeBuilder(&builder, "Host: ")
+            const target = networkTargetFor(request.URL) else error {
+                discard error
+                discard proxyAuthorization
+                discard builder
+                return .Err(.InvalidURL)
+            }
+            writeBuilder(&builder, target.authority)
+            discard target
+            writeBuilder(&builder, "\r\n")
+        }
+        Some(value): {
+            discard value
+        }
+    }
+    if !hasHeader(&request, "Connection") {
+        writeBuilder(&builder, "Connection: keep-alive\r\n")
+    }
+    if !hasHeader(&request, "Proxy-Authorization") {
+        match proxyAuthorization {
+            None: {}
+            Some(value): {
+                writeBuilder(&builder, "Proxy-Authorization: ")
+                writeBuilder(&builder, value)
+                writeBuilder(&builder, "\r\n")
+                discard value
+            }
+        }
+    } else {
+        discard proxyAuthorization
+    }
+    const hasLength = request.Header("Content-Length")
+    match hasLength {
+        None: {
+            writeBuilder(&builder, "Content-Length: ")
+            writeBuilder(&builder, format.U64(bodyLength))
+            writeBuilder(&builder, "\r\n")
+        }
+        Some(value): {
+            discard value
+        }
+    }
+    if hasHeader(&request, "Transfer-Encoding") {
+        discard builder
+        return .Err(.InvalidHeader)
+    }
+
+    var restored = newHeaderList()
+    while !request.Headers.IsEmpty() {
+        const header = requiredHeader(request.Headers.PopFront())
+        writeBuilder(&builder, header.Name)
+        writeBuilder(&builder, ": ")
+        writeBuilder(&builder, header.Value)
+        writeBuilder(&builder, "\r\n")
+        restored.PushFront($header)
+    }
+    restoreHeaders(&request.Headers, $restored)
+    writeBuilder(&builder, "\r\n")
+    const result = builder.Finish() else error {
+        discard error
+        return .Err(.InvalidURL)
+    }
+    .Ok(result)
+}
+
+fn writeBuilder(&builder text.Builder, value String) void {
+    const wrote = builder.Write(value) else error {
+        discard error
+        panic("httpx request builder invariant failed")
+    }
+    discard wrote
+}
+
+fn hasHeader(&request Request, name String) bool {
+    const value = request.Header(name)
+    match value {
+        None: false
+        Some(found): {
+            discard found
+            true
+        }
+    }
+}
+
+fn requestAllowsReuse(&request Request) bool {
+    const value = request.Header("Connection")
+    match value {
+        None: true
+        Some(connection): {
+            const closes = headerContainsToken(connection, "close")
+            discard connection
+            !closes
+        }
+    }
+}
+
+fn headerContainsToken(value String, expected String) bool {
+    const length = text.ByteLen(value)
+    var start u64 = 0
+    while start < length {
+        while start < length && optionalWhitespace(urlByteAt(value, start)) {
+            start = start + 1
+        }
+        var end = start
+        while end < length && urlByteAt(value, end) != 44 {
+            end = end + 1
+        }
+        var trimmed = end
+        while trimmed > start &&
+            optionalWhitespace(urlByteAt(value, trimmed - 1)) {
+            trimmed = trimmed - 1
+        }
+        const token = text.Slice(value, start, trimmed) else error {
+            discard error
+            return false
+        }
+        if equalFoldASCII(token, expected) {
+            discard token
+            return true
+        }
+        discard token
+        start = end + 1
+    }
+    false
+}
+
+task finishNetworkLease($lease own networkLease) void {
+    const networkLease { reader writer pool key reusable } = lease
+    if !reusable {
+        discard reader
+        discard writer
+        discard pool
+        discard key
+        return
+    }
+    const returning = pool.Return(own pooledConnection {
+        key = key
+        reader = reader
+        writer = writer
+    })
+    const returned = $returning.wait()
+    discard returned
+    discard pool
+}
+
+fn requiredLine(
+    $value Result<Option<String>, net.Error>
+) Result<String, NetworkError> {
+    match value {
+        Err(error): .Err(.Network(error = error))
+        Ok(optional): match optional {
+            None: .Err(.InvalidResponse)
+            Some(line): .Ok(line)
+        }
+    }
+}
+
+fn requiredContentLength(
+    value Option<u64>
+) Result<u64, NetworkError> {
+    match value {
+        None: .Err(.InvalidResponse)
+        Some(length): .Ok(length)
+    }
+}
+
+fn parseStatus(value String) Result<i32, NetworkError> {
+    if !text.StartsWith(value, "HTTP/1.0 ") &&
+        !text.StartsWith(value, "HTTP/1.1 ") {
+        return .Err(.InvalidResponse)
+    }
+    if text.ByteLen(value) < 12 return .Err(.InvalidResponse)
+    if text.ByteLen(value) > 12 && urlByteAt(value, 12) != 32 {
+        return .Err(.InvalidResponse)
+    }
+    const code = text.Slice(value, 9, 12) else error {
+        discard error
+        return .Err(.InvalidResponse)
+    }
+    const status = parse.I32(code) else error {
+        discard error
+        return .Err(.InvalidResponse)
+    }
+    if status < 100 || status > 599 return .Err(.InvalidResponse)
+    .Ok(status)
+}
+
+fn parseHeader($value String) Result<Header, NetworkError> {
+    const separator = text.Find(value, ":")
+    const offset = match separator {
+        None: {
+            return .Err(.InvalidResponse)
+        }
+        Some(found): found
+    }
+    const name = text.Slice(value, 0, offset) else error {
+        discard error
+        return .Err(.InvalidResponse)
+    }
+    const raw = text.Slice(value, offset + 1, text.ByteLen(value))
+    else error {
+        discard error
+        discard name
+        return .Err(.InvalidResponse)
+    }
+    const headerValue = trimOptionalWhitespace(raw) else error {
+        discard error
+        discard name
+        discard raw
+        return .Err(.InvalidResponse)
+    }
+    discard raw
+    if !validHeaderName(name) || !validHeaderValue(headerValue) {
+        discard name
+        discard headerValue
+        return .Err(.InvalidResponse)
+    }
+    .Ok(Header { Name = name Value = headerValue })
+}
+
+fn trimOptionalWhitespace(value String) Result<String, RequestError> {
+    const length = text.ByteLen(value)
+    var start u64 = 0
+    while start < length && optionalWhitespace(urlByteAt(value, start)) {
+        start = start + 1
+    }
+    var end = length
+    while end > start && optionalWhitespace(urlByteAt(value, end - 1)) {
+        end = end - 1
+    }
+    const result = text.Slice(value, start, end) else error {
+        discard error
+        return .Err(.InvalidURL)
+    }
+    .Ok(result)
+}
+
+fn optionalWhitespace(value u64) bool {
+    value == 32 || value == 9
+}
+
+fn parseChunkSize(value String) Result<u64, NetworkError> {
+    const extension = text.Find(value, ";")
+    const end = match extension {
+        None: text.ByteLen(value)
+        Some(offset): offset
+    }
+    if end == 0 return .Err(.InvalidResponse)
+    var result u64 = 0
+    var offset u64 = 0
+    while offset < end {
+        const digit = hexValue(urlByteAt(value, offset)) else error {
+            discard error
+            return .Err(.InvalidResponse)
+        }
+        if result > (18446744073709551615 - digit) / 16 {
+            return .Err(.InvalidResponse)
+        }
+        result = result * 16 + digit
+        offset = offset + 1
+    }
+    .Ok(result)
+}
+
+fn hexValue(value u64) Result<u64, NetworkError> {
+    if value >= 48 && value <= 57 return .Ok(value - 48)
+    if value >= 65 && value <= 70 return .Ok(value - 65 + 10)
+    if value >= 97 && value <= 102 return .Ok(value - 97 + 10)
+    .Err(.InvalidResponse)
+}
