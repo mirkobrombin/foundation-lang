@@ -1228,6 +1228,7 @@ check_arithmetic_panic(foldzero "division by zero")
 check_evaluation(rangeloops "other\none\nother\nother\nother\n")
 check_listing(rangeloops 0 60 "jmp ")
 check_arithmetic_panic(rangetrap "i32 overflow")
+check_evaluation(liftedwords "")
 check_evaluation(turnedloops "")
 # Sixteen of them lead from the rounds that run several at a time to the single ones.
 check_listing(turnedloops 0 29 "jmp ")
