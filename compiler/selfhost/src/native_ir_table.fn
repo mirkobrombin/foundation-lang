@@ -124,6 +124,8 @@ struct irInstructions {
     fn trap(&self, id u64) u64 { (self.words.word(id, 8, 0) >> 32) & 255 }
 
     /// Whether an instruction does one of some operations, given as one bit for each.
+    /// Whether an operand of an instruction is in memory.
+    fn folded(&self, id u64) bool { (self.words.word(id, 8, 0) & 4096) != 0 }
     fn among(&self, id u64, operations u64) bool { ((operations >> self.code(id)) & 1) != 0 }
 
     /// Whether an operation can be in here. Only those never put in are certain to be missing.

@@ -1,0 +1,425 @@
+package foundation.compiler
+
+/// A word of memory that was read or written a moment ago.
+struct irRecalled {
+    left u64
+    index u64
+    scale u64
+    displacement u64
+    width u64
+    // The register that has it, or the literal that went there. None of them if it may have
+    // changed since.
+    register u64
+    literal u64
+    known bool
+    loaded bool
+    signed bool
+    wide bool
+    real bool
+    kept u64
+    // Whether one instruction changes the word where it is.
+    fused bool = false
+    // One more than the store that nothing has read yet, or zero.
+    store u64
+}
+
+/// The last words of a block, the oldest one goes first.
+struct irRecall {
+    words wordTable = newWordTable()
+    next u64 = 0
+    // One bit for every register that a row names, by its lowest bits.
+    marks u64 = 0
+    // Whether a store waits for a reader.
+    waits bool = false
+
+    fn len(self) u64 { self.words.length / 5 }
+
+    fn at(&self, id u64) irRecalled {
+        const base = self.words.at(id * 5)
+        const flags = self.words.at(id * 5 + 2)
+        const holder = self.words.at(id * 5 + 3)
+        irRecalled {
+            left = irLow(base)
+            index = base >> 32
+            displacement = self.words.at(id * 5 + 1)
+            width = flags & 255
+            scale = (flags >> 8) & 255
+            kept = (flags >> 16) & 255
+            known = (flags & (irBit() << 24)) != 0
+            loaded = (flags & (irBit() << 25)) != 0
+            signed = (flags & (irBit() << 26)) != 0
+            wide = (flags & (irBit() << 27)) != 0
+            real = (flags & (irBit() << 28)) != 0
+            fused = (flags & (irBit() << 29)) != 0
+            register = irLow(holder)
+            store = holder >> 32
+            literal = self.words.at(id * 5 + 4)
+        }
+    }
+
+    fn reaches(&self, id u64, displacement u64) bool {
+        self.words.at(id * 5 + 1) == displacement
+    }
+
+    /// Whether nothing needs a row any more.
+    fn free(&self, id u64) bool {
+        const flags = self.words.at(id * 5 + 2)
+        (flags & 255) == 0 || (flags & (irBit() << 24)) == 0 &&
+            self.words.at(id * 5 + 3) >> 32 == 0
+    }
+
+    fn set(&self, id u64, row irRecalled) void {
+        self.waits = self.waits || row.store != 0
+        self.marks = self.marks | (irBit() << (row.left % 64)) | (irBit() << (row.index % 64)) |
+            (irBit() << (row.register % 64))
+        self.words.set(id * 5, irPair(row.left, row.index))
+        self.words.set(id * 5 + 1, row.displacement)
+        const flags = row.width | (row.scale << 8) | (row.kept << 16)
+        self.words.set(id * 5 + 2, flags | irFlag(row.known, 24) | irFlag(row.loaded, 25) |
+            irFlag(row.signed, 26) | irFlag(row.wide, 27) | irFlag(row.real, 28) |
+            irFlag(row.fused, 29))
+        self.words.set(id * 5 + 3, irPair(row.register, row.store))
+        self.words.set(id * 5 + 4, row.literal)
+    }
+}
+
+/// How many words are remembered at once.
+fn irRecallRoom() u64 { 8 }
+
+fn irForgetWords(&recall irRecall) void {
+    recall.words.cut(0)
+    recall.next = 0
+    recall.marks = 0
+    recall.waits = false
+}
+
+/// Whether two words have the same base, so that their distances tell them apart.
+fn irSharesBase(row irRecalled, item irInstruction) bool {
+    row.left == item.left && row.index == item.index && row.scale == item.scale
+}
+
+/// Whether a word and what an instruction works on have no byte in common.
+fn irKeepsApart(row irRecalled, item irInstruction) bool {
+    if !irSharesBase(row, item) return false
+    irDisplace(row.displacement, irOpposite(item.displacement)) >= item.width &&
+        irDisplace(item.displacement, irOpposite(row.displacement)) >= row.width
+}
+
+/// An instruction reads memory, so what was written there has to stay.
+fn irReadRecalled(&recall irRecall, item irInstruction, all bool) void {
+    if !recall.waits return
+    var i u64 = 0
+    while i < recall.len() {
+        var row = recall.at(i)
+        if row.store != 0 && (all || !irKeepsApart(row, item)) {
+            row.store = 0
+            recall.set(i, row)
+        }
+        i += 1
+    }
+}
+
+/// A register changes, and with it the words that it leads to or stands for.
+fn irLoseRecalled(&recall irRecall, register u64) void {
+    if ((recall.marks >> (register % 64)) & 1) == 0 return
+    var i u64 = 0
+    while i < recall.len() {
+        var row = recall.at(i)
+        const leads = row.left == register || row.index == register
+        if leads || row.register == register {
+            row.known = false
+            row.register = 0
+            if leads {
+                row.store = 0
+                row.width = 0
+            }
+            recall.set(i, row)
+        }
+        i += 1
+    }
+}
+
+fn irRememberWord(&recall irRecall, row irRecalled) void {
+    var i u64 = 0
+    while i < recall.len() {
+        if recall.free(i) {
+            recall.set(i, row)
+            return
+        }
+        i += 1
+    }
+    if recall.len() < irRecallRoom() {
+        const id = recall.len()
+        i = 0
+        while i < 5 {
+            discard recall.words.add(0)
+            i += 1
+        }
+        recall.set(id, row)
+        return
+    }
+    recall.set(recall.next, row)
+    recall.next = (recall.next + 1) % irRecallRoom()
+}
+
+/// Whether an access is of one word that a plain address leads to.
+fn irPlainWord(&unit irUnit, item irInstruction) bool {
+    item.condition == 0 && item.width <= 8 && item.trap == 0 && !item.frame && item.left != 0 &&
+        !unit.isPack(item.target) && !unit.isPack(item.right) && !unit.isVector(item.target) &&
+        !unit.isVector(item.right)
+}
+
+/// The instruction that gives a loaded word without the memory, if it is known.
+fn irRecallLoad(
+    &unit irUnit,
+    &recall irRecall,
+    item irInstruction,
+    at u64
+) Option<irInstruction> {
+    var i u64 = 0
+    while i < recall.len() {
+        const id = i
+        i += 1
+        if !recall.reaches(id, item.displacement) continue
+        const row = recall.at(id)
+        if !row.known || row.width != item.width || row.real != item.real ||
+            !irSharesBase(row, item) continue
+        if row.fused && irStartsChange(&unit, at, item) return .None
+        if row.register == 0 {
+            if item.signed || item.width < 8 return .None
+            return .Some(irInstruction {
+                operation = .Copy
+                target = item.target
+                literal = row.literal
+                spot = item.spot
+            })
+        }
+        const same = row.loaded && row.signed == item.signed && row.wide == item.wide &&
+            row.kept == item.kept
+        if same || item.width == 8 || item.real {
+            return .Some(irInstruction {
+                operation = .Copy
+                target = item.target
+                left = row.register
+                spot = item.spot
+            })
+        }
+        if item.signed return .None
+        return .Some(irInstruction {
+            operation = .Extend
+            target = item.target
+            left = row.register
+            width = item.width
+            spot = item.spot
+        })
+    }
+    .None
+}
+
+/// Whether the instruction before a store computes its value from a register as one that works on
+/// memory can.
+fn irChangesWord(&unit irUnit, at u64, value u64, from u64) bool {
+    if at == 0 || value == 0 || from == 0 return false
+    const work = irReadInstruction(&unit, at - 1)
+    if work.target != value || work.trap != 0 || work.memory || work.real return false
+    match work.operation {
+        Add: work.left == from || work.right == from
+        And: work.left == from || work.right == from
+        Or: work.left == from || work.right == from
+        Xor: work.left == from || work.right == from
+        Subtract: work.left == from
+        _: false
+    }
+}
+
+/// Whether a load only starts such a change of its word, which ends a few instructions later.
+fn irStartsChange(&unit irUnit, at u64, item irInstruction) bool {
+    var next = at + 1
+    while next < at + 10 && next < unit.instructions.len() {
+        if unit.instructions.among(next, irOperationBit(.Store)) {
+            const last = irReadInstruction(&unit, next)
+            return last.condition == 0 && last.left == item.left && last.index == item.index &&
+                last.displacement == item.displacement && last.width == item.width &&
+                !last.frame && irChangesWord(&unit, next, last.right, item.target)
+        }
+        next += 1
+    }
+    false
+}
+
+/// What a store does to the words that are known, and to the ones that wait for a reader.
+fn irRecallStore(&unit irUnit, &recall irRecall, item irInstruction, at u64) bool {
+    const plain = irPlainWord(&unit, item)
+    var dropped = false
+    var fused = false
+    var i u64 = 0
+    while i < recall.len() {
+        var row = recall.at(i)
+        if !plain || !irKeepsApart(row, item) {
+            const covers = plain && irSharesBase(row, item) && row.width == item.width &&
+                row.displacement == item.displacement
+            if covers && row.store != 0 {
+                unit.instructions.set(row.store - 1, irInstruction { operation = .Empty })
+                dropped = true
+            }
+            if covers && row.loaded && row.known {
+                fused = irChangesWord(&unit, at, item.right, row.register)
+            }
+            row.known = false
+            row.register = 0
+            if covers {
+                row.store = 0
+                row.width = 0
+            }
+            recall.set(i, row)
+        }
+        i += 1
+    }
+    if plain {
+        var row = irRecalledOf(item, item.right, at + 1)
+        row.fused = fused
+        irRememberWord(&recall, row)
+    }
+    dropped
+}
+
+fn irRecalledOf(item irInstruction, register u64, store u64) irRecalled {
+    irRecalled {
+        left = item.left
+        index = item.index
+        scale = item.scale
+        displacement = item.displacement
+        width = item.width
+        register = register
+        literal = item.literal
+        known = true
+        loaded = store == 0
+        signed = item.signed
+        wide = item.wide
+        real = item.real
+        kept = item.kept
+        store = store
+    }
+}
+
+/// Whether an instruction that no other case covers only gives a register a new value.
+fn irMerelyComputes(item irInstruction) bool {
+    if irKeepsOrder(item) return true
+    item.trap == 0 && match item.operation {
+        Choose: true
+        Carry: true
+        Convert: true
+        Resize: true
+        Add: true
+        Subtract: true
+        Multiply: true
+        _: false
+    }
+}
+
+/// What touches no memory as long as nothing folded a load into it.
+fn irPlainWork() u64 {
+    irOperationBit(.Empty) | irOperationBit(.Copy) | irOperationBit(.Extend) |
+        irOperationBit(.ShiftLeft) | irOperationBit(.ShiftRight) | irOperationBit(.Address) |
+        irOperationBit(.Name) | irOperationBit(.Negate) | irOperationBit(.Not) |
+        irOperationBit(.Add) | irOperationBit(.Subtract) | irOperationBit(.Multiply) |
+        irOperationBit(.And) | irOperationBit(.Or) | irOperationBit(.Xor) | irOperationBit(.Set)
+}
+
+fn irRecallStep(&unit irUnit, &recall irRecall, at u64) bool {
+    const moves = irOperationBit(.Load) | irOperationBit(.Store)
+    // Nothing is known yet, and only words of memory change that.
+    if !unit.instructions.among(at, moves) {
+        if recall.len() == 0 return false
+        if unit.instructions.among(at, irPlainWork()) && unit.instructions.trap(at) == 0 &&
+            !unit.instructions.folded(at) {
+            irLoseRecalled(&recall, unit.instructions.target(at))
+            return false
+        }
+    }
+    const item = irReadInstruction(&unit, at)
+    match item.operation {
+        Empty: { return false }
+        Store: {
+            if item.condition != 0 {
+                irForgetWords(&recall)
+                return false
+            }
+            return irRecallStore(&unit, &recall, item, at)
+        }
+        Load: {
+            if item.condition != 0 || item.trap != 0 {
+                irForgetWords(&recall)
+                return false
+            }
+            const plain = irPlainWord(&unit, item)
+            if plain {
+                match irRecallLoad(&unit, &recall, item, at) {
+                    Some(made): {
+                        if made.left == item.target && match made.operation { Copy: true _: false } {
+                            unit.instructions.set(at, irInstruction { operation = .Empty })
+                            return true
+                        }
+                        irLoseRecalled(&recall, item.target)
+                        unit.instructions.set(at, made)
+                        return true
+                    }
+                    None: {}
+                }
+            }
+            irReadRecalled(&recall, item, !plain)
+            irLoseRecalled(&recall, item.target)
+            if plain && item.target != item.left && item.target != item.index {
+                irRememberWord(&recall, irRecalledOf(item, item.target, 0))
+            }
+            return false
+        }
+        _: {}
+    }
+    if !irMerelyComputes(item) {
+        irForgetWords(&recall)
+        return false
+    }
+    if item.memory || match item.operation { Bits: item.condition == 3 _: false } {
+        irReadRecalled(&recall, item, true)
+    }
+    irLoseRecalled(&recall, item.target)
+    false
+}
+
+/// The first store of a block or, without a second access behind it, the end.
+fn irFirstStore(&unit irUnit, block irBlock) u64 {
+    const moves = irOperationBit(.Load) | irOperationBit(.Store)
+    var first = block.end
+    var before = block.start
+    var at = block.start
+    while at < block.end {
+        if unit.instructions.among(at, moves) {
+            if first != block.end return before
+            if unit.instructions.among(at, irOperationBit(.Store)) { first = at } else { before = at }
+        }
+        at += 1
+    }
+    block.end
+}
+
+/// Take a word that the same block read or wrote just before from its register, and drop a store
+/// that another one covers before anything reads it. Return whether there was any.
+fn irRecallWords(&unit irUnit) bool {
+    var recall = irRecall {}
+    var changed = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if recall.len() != 0 { irForgetWords(&recall) }
+        // Two stores, or one and a load behind it, are the least that this is about.
+        var at = irFirstStore(&unit, block)
+        while at < block.end {
+            if irRecallStep(&unit, &recall, at) { changed = true }
+            at += 1
+        }
+    }
+    changed
+}
