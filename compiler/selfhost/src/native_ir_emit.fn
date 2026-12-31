@@ -514,7 +514,9 @@ fn irWriteLoad(&w irWriter, &machine nativeMachine, item irInstruction) void {
         irMemoryOperand(&machine, true, false, 0x8b, 1, target, address)
     } else {
         if item.width == 4 {
-            irMemoryOperand(&machine, false, false, 0x8b, 1, target, address)
+            const long = item.signed && item.kept != 0
+            const opcode u64 = if long { 0x63 } else { 0x8b }
+            irMemoryOperand(&machine, long, false, opcode, 1, target, address)
         } else {
             const base u64 = if item.signed { 0xbe0f } else { 0xb60f }
             const opcode = if item.width == 2 { base + 256 } else { base }
