@@ -331,52 +331,41 @@ fn compilerToolchainClang(sdkRoot String) String {
 // linker of a cross build, and the CPU and features after every option the driver derives from
 // the triple, so explicit entries take precedence. A freestanding archive for Linux on ARM64
 // cannot depend on the outlined atomics of compiler-rt.
+fn compilerTargetArguments(&target compilerBuildTarget, link bool) own arena<String> {
+    var arguments = newArena<String>()
+    discard arguments.add("--target=" + target.selection.triple)
+    match copyFirStringOption(target.sysroot) {
+        None: {}
+        Some(value): { discard arguments.add("--sysroot=" + value) }
+    }
+    if link && target.cross { discard arguments.add("-fuse-ld=lld") }
+    if target.selection.coff { discard arguments.add("-mno-incremental-linker-compatible") }
+    const architecture = tripleArchitecture(target.selection.triple)
+    if sameTarget(target.platform, .Freestanding) &&
+        (text.StartsWith(architecture, "aarch64") || text.StartsWith(architecture, "arm64")) &&
+        text.StartsWith(tripleSystem(target.selection.triple), "linux") {
+        discard arguments.add("-mno-outline-atomics")
+    }
+    if target.selection.cpuSelected {
+        for argument in ["-Xclang", "-target-cpu", "-Xclang"] { discard arguments.add(text.Copy(argument)) }
+        discard arguments.add(text.Copy(target.selection.cpu))
+    }
+    var index u64 = 0
+    while index < target.selection.features.len() {
+        for argument in ["-Xclang", "-target-feature", "-Xclang"] { discard arguments.add(text.Copy(argument)) }
+        discard arguments.add(cStringAt(&target.selection.features, index))
+        index += 1
+    }
+    arguments
+}
+
 fn compilerAddTargetOptions(
     &command process.Command,
     &target compilerBuildTarget,
     link bool
 ) bool {
-    if !compilerAddArgument(&command, "--target=" + target.selection.triple) return false
-    match copyFirStringOption(target.sysroot) {
-        None: {}
-        Some(value): {
-            if !compilerAddArgument(&command, "--sysroot=" + value) return false
-        }
-    }
-    if link && target.cross && !compilerAddArgument(&command, "-fuse-ld=lld") return false
-    if target.selection.coff &&
-        !compilerAddArgument(&command, "-mno-incremental-linker-compatible") {
-        return false
-    }
-    const architecture = tripleArchitecture(target.selection.triple)
-    if sameTarget(target.platform, .Freestanding) &&
-        (text.StartsWith(architecture, "aarch64") || text.StartsWith(architecture, "arm64")) &&
-        text.StartsWith(tripleSystem(target.selection.triple), "linux") &&
-        !compilerAddArgument(&command, "-mno-outline-atomics") {
-        return false
-    }
-    if target.selection.cpuSelected {
-        if !compilerAddArgument(&command, "-Xclang") ||
-            !compilerAddArgument(&command, "-target-cpu") ||
-            !compilerAddArgument(&command, "-Xclang") ||
-            !compilerAddArgument(&command, target.selection.cpu) {
-            return false
-        }
-    }
-    var index u64 = 0
-    while index < target.selection.features.len() {
-        const entry = match target.selection.features.take(index) {
-            None: panic("feature slot is empty")
-            Some(value): value
-        }
-        const added = compilerAddArgument(&command, "-Xclang") &&
-            compilerAddArgument(&command, "-target-feature") &&
-            compilerAddArgument(&command, "-Xclang") && compilerAddArgument(&command, entry)
-        target.selection.features.restore(index, $entry)
-        if !added return false
-        index += 1
-    }
-    true
+    var arguments = compilerTargetArguments(&target, link)
+    compilerAddArenaArguments(&command, &arguments)
 }
 
 // Adds the options of one C compilation for the target: the freestanding option set or the hosted

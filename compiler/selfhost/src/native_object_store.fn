@@ -1,0 +1,441 @@
+package foundation.compiler
+
+import foundation.fnshcache
+import std.bytes
+import std.fs
+import std.path
+import std.process
+import std.text
+
+extern c fn nativeFileState(
+    file String,
+    &identity String,
+    &changed u64
+) bool as foundation_native_state_file
+
+extern c fn nativeFileClock() u64 as foundation_native_state_clock
+
+extern c fn nativeFileDated(file String) bool as foundation_native_state_dated
+
+/// What this build knows about one file that a C source reads.
+struct nativeFileKnown {
+    file String
+    identity String
+    changed u64
+    digest String
+}
+
+/// Objects of C files that earlier builds compiled. Each one has a record with
+/// the digest of every file its compiler read, and stands under its own digest.
+struct nativeObjectStore {
+    // Empty when this build keeps nothing.
+    directory String = ""
+    settings String = ""
+    written buildWritten = buildWritten {}
+    started u64 = 0
+    known own arena<nativeFileKnown>
+    index hashIndex
+    found u64 = 0
+    compiled u64 = 0
+
+    /// The place of a file among the known ones, or none when it is not a file.
+    fn state(&self, file String) Option<u64> {
+        const hash = textHash(file)
+        var at = self.index.first(hash)
+        while at != 0 {
+            const entry = self.known.take(at - 1) else { panic("known file slot is empty") }
+            const same = entry.file == file
+            const real = entry.changed != 0
+            self.known.restore(at - 1, $entry)
+            if same {
+                if real return .Some(at - 1)
+                return .None
+            }
+            at = self.index.next(at, hash)
+        }
+        var identity = ""
+        var changed u64 = 0
+        if !nativeFileState(file, &identity, &changed) { changed = 0 }
+        self.index.add(hash)
+        const place = self.known.add(nativeFileKnown {
+            file = text.Copy(file)
+            identity = identity
+            changed = changed
+            digest = ""
+        })
+        if changed == 0 return .None
+        .Some(place)
+    }
+
+    fn stamp(&self, place u64) String {
+        const entry = self.known.take(place) else { panic("known file slot is empty") }
+        const identity = text.Copy(entry.identity)
+        self.known.restore(place, $entry)
+        identity
+    }
+
+    fn digest(&self, place u64) Option<String> {
+        const taken = self.known.take(place) else { panic("known file slot is empty") }
+        var entry = taken
+        if text.IsEmpty(entry.digest) {
+            match buildFileDigest(entry.file) {
+                None: {}
+                Some(value): { entry.digest = value }
+            }
+        }
+        const digest = text.Copy(entry.digest)
+        self.known.restore(place, $entry)
+        if text.IsEmpty(digest) return .None
+        .Some(digest)
+    }
+
+    /// Whether a file still has the contents of a record. An unchanged stamp
+    /// proves them when it is not too young to fit a second change.
+    fn unchanged(&self, file String, digest String, stamp String) bool {
+        const place = self.state(file) else { return false }
+        if self.stamp(place) == stamp return true
+        const current = self.digest(place) else { return false }
+        current == digest
+    }
+
+    /// The record line of a file read by this build, or none when it changed
+    /// while the build ran.
+    fn line(&self, file String) Option<String> {
+        if text.Contains(file, "\n") return .None
+        const place = self.state(file) else { return .None }
+        const digest = self.digest(place) else { return .None }
+        // The compiler and the digest have to come after the last change.
+        var identity = ""
+        var changed u64 = 0
+        if !nativeFileState(file, &identity, &changed) ||
+            !buildChangedBefore(changed, self.started) || self.stamp(place) != identity return .None
+        const settled = changed + buildSettled() < self.started
+        .Some("file " + digest + "/" + (identity if settled else "-") + " " + file + "\n")
+    }
+}
+
+fn newNativeObjectStore() own nativeObjectStore {
+    own nativeObjectStore { known = newArena<nativeFileKnown>() index = newHashIndex() }
+}
+
+/// Environment that a C compiler reads besides its arguments.
+fn nativeObjectSettings() Option<String> {
+    var hash = bytes.NewSha256()
+    const names = [
+        "PATH", "CPATH", "C_INCLUDE_PATH", "INCLUDE", "EXTERNAL_INCLUDE", "SDKROOT", "DEVELOPER_DIR",
+        "MACOSX_DEPLOYMENT_TARGET", "COMPILER_PATH", "GCC_EXEC_PREFIX", "GCC_SPECS",
+        "CCC_OVERRIDE_OPTIONS", "CLANG_CONFIG_FILE_SYSTEM_DIR", "CLANG_CONFIG_FILE_USER_DIR",
+        "SOURCE_DATE_EPOCH", "LANG", "LC_ALL", "LC_CTYPE", "VCToolsInstallDir", "VCINSTALLDIR",
+        "WindowsSdkDir", "WindowsSDKVersion", "UniversalCRTSdkDir", "UCRTVersion"
+    ]
+    for name in names {
+        const value = compilerConfiguredProgram(name, "")
+        if !fnshcache.WriteEntryHeader(&hash, name, text.ByteLen(value)) ||
+            !fnshcache.WriteText(&hash, value) return .None
+    }
+    const digest = hash.Finish() else error { discard error return .None }
+    .Some(fnshcache.DigestHex(digest))
+}
+
+/// The directory of an explicit incremental cache, or the Foundation home.
+fn nativeObjectDirectory(cache String) Option<String> {
+    if compilerConfiguredProgram("FOUNDATION_NO_NATIVE_CACHE", "") == "1" return .None
+    var place = text.Copy(cache)
+    if text.IsEmpty(place) {
+        match defaultFoundationHome() {
+            None: { return .None }
+            Some(home): { place = home }
+        }
+    }
+    const full = buildPlace(place)
+    if !path.IsAbsolute(full) return .None
+    .Some(path.Join(full, "native-objects-v1"))
+}
+
+/// Get ready to look for objects. Without a usable directory nothing is kept.
+fn nativeObjectOpen(&store nativeObjectStore, cache String) void {
+    if !text.IsEmpty(store.directory) return
+    store.started = nativeFileClock()
+    if store.started == 0 return
+    const directory = nativeObjectDirectory(cache) else { return }
+    const settings = nativeObjectSettings() else { return }
+    if compilerPathIsSymbolicLink(directory) return
+    fs.CreateDirectory(directory) else error { discard error return }
+    store.settings = settings
+    store.directory = directory
+    nativeObjectPrune(&store)
+}
+
+/// The compilers that the ones in /usr/bin start on macOS.
+fn nativeObjectDeveloperTools() own arena<String> {
+    var tools = newArena<String>()
+    if !sameTarget(hostTargetPlatform(), .MacOS) return tools
+    const places = [
+        compilerConfiguredProgram("DEVELOPER_DIR", ""),
+        projectSourceIdentity("/var/db/xcode_select_link"),
+        "/Applications/Xcode.app/Contents/Developer",
+        "/Library/Developer/CommandLineTools"
+    ]
+    for place in places {
+        if text.IsEmpty(place) continue
+        discard tools.add(path.Join(place, "Toolchains/XcodeDefault.xctoolchain/usr/bin/clang"))
+        discard tools.add(path.Join(place, "usr/bin/clang"))
+    }
+    tools
+}
+
+/// Find a program by name the way a process started by name does.
+fn nativeObjectProgram(&store nativeObjectStore, compiler String) Option<String> {
+    if path.IsAbsolute(compiler) return .Some(text.Copy(compiler))
+    if text.Contains(compiler, "/") || text.Contains(compiler, "\\") {
+        return .Some(projectSourceIdentity(compiler))
+    }
+    const search = compilerConfiguredProgram("PATH", "")
+    const length = text.ByteLen(search)
+    var start u64 = 0
+    while start <= length {
+        var end = start
+        while end < length && packageByteAt(search, end) != 58 { end += 1 }
+        const directory = packageSlice(search, start, end)
+        const candidate = path.Join("." if text.IsEmpty(directory) else directory, compiler)
+        match store.state(candidate) {
+            None: {}
+            Some(found): { discard found return .Some(candidate) }
+        }
+        start = end + 1
+    }
+    .None
+}
+
+/// The compiler as a file, so that a new one compiles again. A program that
+/// only passes the work on does not tell when the compiler behind it changes.
+fn nativeObjectTool(&store nativeObjectStore, compiler String) Option<String> {
+    const file = nativeObjectProgram(&store, compiler) else { return .None }
+    for wrapper in ["ccache", "sccache", "distcc", "icecc"] {
+        if text.StartsWith(path.FileName(projectSourceIdentity(file)), wrapper) return .None
+    }
+    const place = store.state(file) else { return .None }
+    var identity = file + " " + store.stamp(place)
+    var tools = nativeObjectDeveloperTools()
+    var index u64 = 0
+    while index < tools.len() {
+        const tool = cStringAt(&tools, index)
+        match store.state(tool) {
+            None: {}
+            Some(found): { identity = identity + "\n" + tool + " " + store.stamp(found) }
+        }
+        index += 1
+    }
+    .Some(identity)
+}
+
+/// The name of the record for one command. The command names no temporary file.
+fn nativeObjectKey(
+    &store nativeObjectStore,
+    compiler String,
+    input String,
+    command String
+) Option<String> {
+    if text.IsEmpty(store.directory) return .None
+    const tool = nativeObjectTool(&store, compiler) else { return .None }
+    const directory = if path.IsAbsolute(input) { "" } else {
+        const current = process.WorkingDirectory() else error { discard error return .None }
+        current
+    }
+    buildDigest(bytes.FromText("native-object-v1\n" + store.settings + "\n" + tool + "\n" +
+            directory + "\n" + command))
+}
+
+/// What a look into the store found.
+struct nativeObjectAnswer {
+    // The kept object, or empty when there is none to take.
+    object String = ""
+    // The files its compiler read, one on each line.
+    files String = ""
+    // The source reads the generated header, which is not there yet.
+    waits bool = false
+}
+
+/// Find an object whose sources all have the contents that it was built from.
+fn nativeObjectFind(
+    &store nativeObjectStore,
+    key String,
+    header String
+) nativeObjectAnswer {
+    const record = path.Join(store.directory, key + ".record")
+    const stored = fs.ReadBytesSync(record, buildResultLimit()) else error { discard error return nativeObjectAnswer {} }
+    const length = stored.Len() else error { discard error return nativeObjectAnswer {} }
+    if length <= 65 return nativeObjectAnswer {}
+    const sum = stored.Slice(0, 64) else error { discard error return nativeObjectAnswer {} }
+    const payload = stored.Slice(65, length) else error { discard error return nativeObjectAnswer {} }
+    const expected = sum.Text() else error { discard error return nativeObjectAnswer {} }
+    const digest = buildDigest(payload) else { return nativeObjectAnswer {} }
+    if digest != expected return nativeObjectAnswer {}
+    const lines = payload.Text() else error { discard error return nativeObjectAnswer {} }
+    const answer = nativeObjectCurrent(&store, lines, header)
+    if !text.IsEmpty(answer.object) { nativeObjectUsed(&store, record, stored) }
+    answer
+}
+
+fn nativeObjectCurrent(
+    &store nativeObjectStore,
+    lines String,
+    header String
+) nativeObjectAnswer {
+    const length = text.ByteLen(lines)
+    var object = ""
+    var files = ""
+    var start u64 = 0
+    while start < length {
+        var first = start
+        while first < length && packageByteAt(lines, first) != 32 { first += 1 }
+        var second = first + 1
+        while second < length && packageByteAt(lines, second) != 32 { second += 1 }
+        var end = second + 1
+        while end < length && packageByteAt(lines, end) != 10 { end += 1 }
+        if end >= length return nativeObjectAnswer {}
+        const kind = packageSlice(lines, start, first)
+        const state = packageSlice(lines, first + 1, second)
+        const file = packageSlice(lines, second + 1, end)
+        start = end + 1
+        if kind == "object" {
+            object = path.Join(store.directory, state + ".o")
+            const digest = buildFileDigest(object) else { return nativeObjectAnswer {} }
+            if digest != state return nativeObjectAnswer {}
+            continue
+        }
+        if kind == "header" {
+            if text.IsEmpty(header) return nativeObjectAnswer { waits = true }
+            if header != state return nativeObjectAnswer {}
+            continue
+        }
+        if kind == "names" {
+            const listing = buildListing(file, false, &store.written) else { return nativeObjectAnswer {} }
+            if listing != state return nativeObjectAnswer {}
+            continue
+        }
+        if kind != "file" || text.ByteLen(state) < 66 return nativeObjectAnswer {}
+        if !store.unchanged(file, packageSlice(state, 0, 64),
+            packageSlice(state, 65, text.ByteLen(state))) return nativeObjectAnswer {}
+        files = files + file + "\n"
+    }
+    if text.IsEmpty(object) || text.IsEmpty(files) return nativeObjectAnswer {}
+    nativeObjectAnswer { object = object files = files }
+}
+
+fn nativeObjectDay() u64 {
+    86400000000000
+}
+
+/// A record written again in the last day tells that its object is in use.
+fn nativeObjectUsed(&store nativeObjectStore, record String, stored bytes.Bytes) void {
+    var identity = ""
+    var changed u64 = 0
+    if !nativeFileState(record, &identity, &changed) ||
+        changed + nativeObjectDay() > store.started return
+    discard nativeObjectWrite(store.directory, path.FileName(record), stored)
+}
+
+fn nativeObjectWrite(directory String, name String, value bytes.Bytes) bool {
+    const opened = fs.OpenRoot(directory) else error { discard error return false }
+    var root = opened
+    const written = match root.WriteCacheFile(name, value) {
+        Ok: true
+        Err(error): { discard error false }
+    }
+    const closed = root.Close() else error { discard error return false }
+    written && closed
+}
+
+/// Keep the object of one command. Failing to do so only costs the next build.
+fn nativeObjectKeep(
+    &store nativeObjectStore,
+    key String,
+    input String,
+    object String,
+    &files arena<String>,
+    generated String,
+    header String
+) void {
+    const data = fs.ReadBytesSync(object, 536870912) else error { discard error return }
+    const digest = buildDigest(data) else { return }
+    const parent = path.Parent(input)
+    const place = projectSourceIdentity("." if text.IsEmpty(parent) else parent)
+    // A new file beside the source could take the place of a header found elsewhere.
+    const names = buildListing(place, false, &store.written) else { return }
+    var lines = "object " + digest + " -\nnames " + names + " " + place + "\n"
+    if text.Contains(place, "\n") return
+    // Windows and macOS give the temporary directory a second name.
+    const temporary = projectSourceIdentity(generated)
+    var index u64 = 0
+    while index < files.len() {
+        const file = cStringAt(&files, index)
+        index += 1
+        if projectSourceIdentity(path.Parent(file)) == temporary {
+            if path.FileName(file) != "foundation_abi.h" return
+            if text.IsEmpty(header) return
+            lines = lines + "header " + header + " -\n"
+            continue
+        }
+        const full = file if path.IsAbsolute(file) else projectSourceIdentity(file)
+        if nativeFileDated(full) return
+        const line = store.line(full) else { return }
+        lines = lines + line
+    }
+    if files.len() == 0 return
+    const sum = buildDigest(bytes.FromText(lines)) else { return }
+    if nativeObjectWrite(store.directory, digest + ".o", data) {
+        discard nativeObjectWrite(store.directory, key + ".record", bytes.FromText(sum + "\n" + lines))
+    }
+}
+
+/// Once a day, remove what no build has used for a week. This comes before the
+/// build looks for objects, and the ones that it finds then count as used.
+fn nativeObjectPrune(&store nativeObjectStore) void {
+    var identity = ""
+    var changed u64 = 0
+    const marker = path.Join(store.directory, "pruned")
+    if nativeFileState(marker, &identity, &changed) &&
+        changed + nativeObjectDay() > store.started return
+    if !nativeObjectWrite(store.directory, "pruned", bytes.FromText("\n")) return
+    const opened = fs.OpenDir(store.directory) else error { discard error return }
+    var reader = opened
+    var names = newArena<String>()
+    while true {
+        const next = reader.Next() else error { discard error return }
+        match next {
+            None: { break }
+            Some(name): { discard names.add($name) }
+        }
+    }
+    var used = newArena<String>()
+    var index u64 = 0
+    while index < names.len() {
+        const name = cStringAt(&names, index)
+        index += 1
+        if path.Extension(name) != ".record" continue
+        const file = path.Join(store.directory, name)
+        if nativeObjectOlder(file, store.started, 7) {
+            discard fs.RemoveFile(file)
+            continue
+        }
+        const lines = fs.ReadTextSync(file, buildResultLimit()) else error { discard error continue }
+        // The digest of the record and the word before that of the object.
+        if text.ByteLen(lines) > 136 { discard used.add(packageSlice(lines, 72, 136) + ".o") }
+    }
+    index = 0
+    while index < names.len() {
+        const name = cStringAt(&names, index)
+        index += 1
+        const file = path.Join(store.directory, name)
+        if path.Extension(name) != ".o" || arenaContainsString(&used, name) continue
+        // Another build may be about to write its record.
+        if nativeObjectOlder(file, store.started, 1) { discard fs.RemoveFile(file) }
+    }
+}
+
+fn nativeObjectOlder(file String, now u64, days u64) bool {
+    var identity = ""
+    var changed u64 = 0
+    nativeFileState(file, &identity, &changed) && changed + days * nativeObjectDay() < now
+}

@@ -270,9 +270,11 @@ fn buildRecordCurrent(lines String) bool {
     true
 }
 
-/// Record every file named by the first of some make dependency rules. The
-/// rules after it only name targets without inputs.
-fn buildRecordDependencies(&record buildRecord, rules String, skipped String) void {
+/// The files named by the first of some make dependency rules. The rules after
+/// it only name targets without inputs. A backslash stands for itself, as in a
+/// Windows path, unless it comes before a space, a number sign or a line end.
+fn buildRuleNames(rules String) own arena<String> {
+    var names = newArena<String>()
     const length = text.ByteLen(rules)
     var at u64 = 0
     while at + 1 < length && (packageByteAt(rules, at) != 58 ||
@@ -280,40 +282,54 @@ fn buildRecordDependencies(&record buildRecord, rules String, skipped String) vo
         at += 1
     }
     at += 1
-    var seen = newArena<String>()
     var name = ""
     var start = at
     while at < length {
         const byte = packageByteAt(rules, at)
         const next u64 = if at + 1 < length { packageByteAt(rules, at + 1) } else { 10 }
-        if byte == 92 && next != 10 || byte == 36 && next == 36 {
+        if byte == 92 && (next == 32 || next == 35) || byte == 36 && next == 36 {
             name = name + packageSlice(rules, start, at)
             start = at + 1
             at += 2
             continue
         }
-        if byte != 92 && !buildRuleSpace(byte) {
+        const continued = byte == 92 && (next == 10 || next == 13)
+        if !continued && !buildRuleSpace(byte) {
             at += 1
             continue
         }
-        buildDependency(&record, &seen, name + packageSlice(rules, start, at), skipped)
+        name = name + packageSlice(rules, start, at)
+        if !text.IsEmpty(name) && !arenaContainsString(&names, name) { discard names.add($name) }
         name = ""
         if byte == 10 break
-        at += if byte == 92 { 2 } else { 1 }
+        at += 1
+        if continued {
+            if next == 13 { at += 1 }
+            at += 1
+        }
         start = at
     }
-    if seen.len() == 0 { record.valid = false }
+    names
+}
+
+/// Record every file named by some make dependency rules.
+fn buildRecordDependencies(&record buildRecord, rules String, skipped String) void {
+    var names = buildRuleNames(rules)
+    if names.len() == 0 { record.valid = false }
+    var index u64 = 0
+    while index < names.len() {
+        buildDependency(&record, cStringAt(&names, index), skipped)
+        index += 1
+    }
 }
 
 fn buildRuleSpace(byte u64) bool {
-    byte == 32 || byte == 10
+    byte == 32 || byte == 10 || byte == 13
 }
 
-fn buildDependency(&record buildRecord, &seen arena<String>, file String, skipped String) void {
+fn buildDependency(&record buildRecord, file String, skipped String) void {
     if text.IsEmpty(file) || text.StartsWith(file, skipped + "/") ||
         !text.IsEmpty(record.companion) && text.StartsWith(file, record.companion + "/") return
-    if arenaContainsString(&seen, file) return
-    discard seen.add(text.Copy(file))
     record.distinct(file)
     record.file(file)
 }
