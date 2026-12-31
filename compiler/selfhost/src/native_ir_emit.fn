@@ -54,6 +54,11 @@ struct irWriter {
     // The register whose sign the flags show, or zero, and how much of it.
     shown u64 = 0
     shownWide bool = false
+    // The comparison that the flags still show, and one more than the block that the last one ran
+    // into, if that has no other way in.
+    tested irTested = irTested {}
+    // The number of ways into every block, or nothing where a block can be reached in another way.
+    ways wordTable = newWordTable()
     // The register that the last code put in its slot, where it came from, and the end of that
     // code. The value is still there as long as nothing follows.
     kept u64 = 0
@@ -67,6 +72,15 @@ struct irWriter {
     // Comparisons written as a jump through a table, and one more than that of the block.
     ladders irLadders = irLadders {}
     ladder u64 = 0
+}
+
+/// A comparison of two registers, or of one with a literal.
+struct irTested {
+    left u64 = 0
+    right u64 = 0
+    literal u64 = 0
+    wide bool = false
+    into u64 = 0
 }
 
 struct irTransfer {
@@ -344,6 +358,29 @@ fn irSpares(&w irWriter, item irInstruction) bool {
     }
 }
 
+/// Whether the flags still show the last comparison when an instruction begins.
+fn irSparesTest(item irInstruction) bool {
+    match item.operation {
+        Empty: true
+        Copy: !item.real && item.left != 0
+        Set: !item.real && !item.memory
+        Check: !item.real && !item.memory
+        Branch: !item.real && !item.memory
+        Jump: true
+        _: false
+    }
+}
+
+/// One more than the block behind an instruction, if a way of it leads there.
+fn irRunsInto(&w irWriter, &unit irUnit, item irInstruction) u64 {
+    const goes = match item.operation {
+        Branch: item.taken == w.next || item.other == w.next
+        Jump: item.taken == w.next
+        _: false
+    }
+    if goes && w.next < unit.blocks.len() { w.next + 1 } else { 0 }
+}
+
 /// The condition that a branch on the sign of a register or on zero finds in the
 /// flags of the instruction which computed it.
 fn irShownCondition(&w irWriter, item irInstruction) Option<u64> {
@@ -521,8 +558,17 @@ fn irWriteStore(&w irWriter, &machine nativeMachine, item irInstruction) void {
 
 fn irWriteCompare(&w irWriter, &machine nativeMachine, item irInstruction) void {
     if item.real {
+        w.tested = irTested {}
         irCompareReal(&w, &machine, item)
         return
+    }
+    if item.left != 0 && w.tested.left == item.left && w.tested.right == item.right &&
+        w.tested.literal == item.literal && w.tested.wide == item.wide return
+    w.tested = irTested {
+        left = item.left
+        right = item.right
+        literal = item.literal
+        wide = item.wide
     }
     const left = irHome(&w, item.left)
     if left == 16 {
@@ -1896,6 +1942,10 @@ fn irWriteBody(
     const early = w.early
     if early != 0 { w.framed = false } else { irOpenBody(&w, &machine, &unit) }
     w.opening = machine.stream.len()
+    w.tested = irTested {}
+    // An address, a table or a later start leads to blocks as well.
+    const plain = !unit.leaping && unit.resumes.len() == 0 && w.ladders.blocks.len() == 0
+    if !w.final && plain { w.ways = irCountWays(&unit) }
     irWriteIncoming(&w, &machine, &unit)
     const named = w.final && unit.names.len() != 0
     if named { irOpenTrail(&machine, &unit) }
@@ -1922,6 +1972,10 @@ fn irWriteBody(
             w.late = machine.stream.len()
             irOpenBody(&w, &machine, &unit)
             w.opening = machine.stream.len()
+            w.tested = irTested {}
+        }
+        if w.tested.into != id + 1 || w.ways.len() == 0 || w.ways.at(id) != 1 {
+            w.tested = irTested {}
         }
         w.shown = 0
         w.kept = 0
@@ -1932,12 +1986,17 @@ fn irWriteBody(
             const item = irReadInstruction(&unit, at)
             w.spotted = w.spotted || item.spot != 0 || item.site != 0
             if !irSpares(&w, item) { w.shown = 0 }
+            if !irSparesTest(item) { w.tested = irTested {} }
             const leaves = irLeavesHeld(&w, item)
             if !leaves { w.held = 0 }
             const before = machine.stream.len()
             if w.final { nativeNoteSpot(&machine, &unit, item.spot, item.site) }
             irWriteInstruction(&w, &machine, &unit, &function, input, item, at * 2 + 1)
+            if at + 1 == block.end { w.tested.into = irRunsInto(&w, &unit, item) }
             if !leaves { w.held = 0 }
+            if item.target != 0 && (item.target == w.tested.left || item.target == w.tested.right) {
+                w.tested = irTested {}
+            }
             if named { irNoteTrail(&machine, item, at, before, w.stubs.len()) }
             at += 1
         }
