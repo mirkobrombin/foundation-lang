@@ -1,9 +1,9 @@
 package std.json
 
-extern c fn openDocument(source String) u64 as foundation_runtime_json_document_open
-extern c fn documentEntry(handle u64, index u64) u64 as foundation_runtime_json_document_entry
-extern c fn documentText(handle u64, index u64, &result String) bool as foundation_runtime_json_document_text
-extern c fn closeDocument(handle u64) void as foundation_runtime_json_document_close
+import std.array as rows
+import std.map as tables
+import std.simd
+import std.text
 
 enum TokenKind {
     Null
@@ -22,36 +22,488 @@ struct Token {
     Next u64
 }
 
+// The most bytes of a document, and the most tokens: both have to fit in 29 bits.
+fn tapeLimit() u64 { 536870911 }
+
+// How deep lists and objects may nest.
+fn tapeDepth() usize { 128 }
+
 // Owns a read-only JSON document. Token indexes start at the root and follow source order.
 struct Document {
-    handle u64
-
-    fn drop(&self) void {
-        closeDocument(self.handle)
-    }
+    source String
+    // Two words for each token. The first one has where the token starts, and above that how
+    // many bytes of the source it takes; a string starts after its quote. The second one has a
+    // value in its lowest 29 bits, the kind in the three bits from bit 32 on, and above them a
+    // hash for a key. The value is the length of a string or key after its escapes are read,
+    // and for a list or an object the index of the token that follows it.
+    tokens rows.Array<u64>
 
     fn TokenAt(self, index u64) Option<Token> {
-        const entry = documentEntry(self.handle, index)
-        const kind = entry >> 32
-        if kind >= 8 return .None
-        const data = entry & 4294967295
+        if index >= u64.From(self.tokens.Len() / 2) return .None
+        const at = usize.From(index) * 2
+        const second = self.tokens[at + 1]
+        const kind = (second >> 32) & 7
         const kinds [8]TokenKind = [.Null, .False, .True, .Number, .Text, .Key, .Array, .Object]
-        const offset = u8.From(kind) else { return .None }
-        const tokenKind = kinds[usize.From(offset)]
-        if kind >= 6 return .Some(Token { Kind = tokenKind ByteLen = 0 Next = data })
-        .Some(Token { Kind = tokenKind ByteLen = data Next = index + 1 })
+        const tokenKind = kinds[usize.From(kind)]
+        const value = second & tapeLimit()
+        if kind >= 6 return .Some(Token { Kind = tokenKind ByteLen = 0 Next = value })
+        if kind == 3 {
+            return .Some(Token { Kind = tokenKind ByteLen = self.tokens[at] >> 32 Next = index + 1 })
+        }
+        .Some(Token { Kind = tokenKind ByteLen = value Next = index + 1 })
     }
 
     // Copies the number's source spelling or the decoded string or key.
     fn CopyText(self, index u64) Option<String> {
-        var result String = ""
-        if !documentText(self.handle, index, &result) return .None
-        .Some(result)
+        if index >= u64.From(self.tokens.Len() / 2) return .None
+        const at = usize.From(index) * 2
+        const first = self.tokens[at]
+        const second = self.tokens[at + 1]
+        const kind = (second >> 32) & 7
+        if kind != 3 && kind != 4 && kind != 5 return .None
+        const start = first & 4294967295
+        const extent = first >> 32
+        if kind == 3 || extent == (second & tapeLimit()) {
+            const part = text.Slice(self.source, start, start + extent) else { return .None }
+            return .Some(part)
+        }
+        .Some(decodedText(self.source, start, start + extent))
     }
 }
 
 fn ParseDocument(source String) Option<own Document> {
-    const handle = openDocument(source)
-    if handle == 0 return .None
-    .Some(own Document { handle = handle })
+    if text.ByteLen(source) > tapeLimit() return .None
+    var tokens = rows.New<u64>()
+    tokens.Reserve(usize.From(text.ByteLen(source) / 8) + 16)
+    if !readTape(source, source, &tokens) return .None
+    .Some(own Document { source = text.Copy(source) tokens = tokens })
+}
+
+// The place of the first byte from a position on that is not white space.
+fn tapeSpaces(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    while at < size {
+        const code = data[usize.From(at)]
+        if code != 32 && code != 10 && code != 13 && code != 9 { break }
+        at += 1
+    }
+    at
+}
+
+// Adds a token. The hash is zero for everything but a key.
+fn tapeToken(
+    &tokens rows.Array<u64>,
+    start u64,
+    extent u64,
+    kind u64,
+    value u64,
+    hash u64
+) bool {
+    if u64.From(tokens.Len() / 2) >= tapeLimit() || value > tapeLimit() return false
+    tokens.Push(start | (extent << 32))
+    tokens.Push(value | (kind << 32) | (hash << 35))
+    true
+}
+
+// What a backslash stands for: the code point, and the place after the escape. The place is
+// zero for an escape that JSON does not have.
+struct tapeEscape {
+    next u64
+    point u64
+}
+
+// The value of four hexadecimal digits, or 65536 when one of them is none.
+fn tapeHex(data [u8], at u64) u64 {
+    if at + 4 > u64.From(len(data)) return 65536
+    var value u64 = 0
+    var index u64 = 0
+    while index < 4 {
+        const code = data[usize.From(at + index)]
+        var digit u64 = 16
+        if code >= 48 && code <= 57 { digit = u64.From(code) - 48 }
+        if code >= 97 && code <= 102 { digit = u64.From(code) - 87 }
+        if code >= 65 && code <= 70 { digit = u64.From(code) - 55 }
+        if digit == 16 return 65536
+        value = value * 16 + digit
+        index += 1
+    }
+    value
+}
+
+// Reads the escape whose letter stands at a place, right after the backslash.
+fn tapeEscapeAt(data [u8], at u64) tapeEscape {
+    const none = tapeEscape { next = 0 point = 0 }
+    const size = u64.From(len(data))
+    if at >= size return none
+    const code = data[usize.From(at)]
+    if code == 34 || code == 92 || code == 47 {
+        return tapeEscape { next = at + 1 point = u64.From(code) }
+    }
+    if code == 98 return tapeEscape { next = at + 1 point = 8 }
+    if code == 102 return tapeEscape { next = at + 1 point = 12 }
+    if code == 110 return tapeEscape { next = at + 1 point = 10 }
+    if code == 114 return tapeEscape { next = at + 1 point = 13 }
+    if code == 116 return tapeEscape { next = at + 1 point = 9 }
+    if code != 117 return none
+    const first = tapeHex(data, at + 1)
+    if first > 65535 return none
+    if first >= 55296 && first <= 56319 {
+        // The first half of a pair needs its second half.
+        if at + 7 > size || data[usize.From(at + 5)] != 92 || data[usize.From(at + 6)] != 117 {
+            return none
+        }
+        const second = tapeHex(data, at + 7)
+        if second < 56320 || second > 57343 return none
+        return tapeEscape { next = at + 11 point = 65536 + ((first - 55296) << 10) + second - 56320 }
+    }
+    if first >= 56320 && first <= 57343 return none
+    tapeEscape { next = at + 5 point = first }
+}
+
+// The text of a string of the source after its escapes are read.
+fn decodedText(source String, from u64, to u64) String {
+    var builder = text.NewBuilder()
+    var at = from
+    while at < to {
+        const stop = tapeSlash(source, at, to)
+        if stop > at {
+            const part = text.Slice(source, at, stop) else { return "" }
+            const wrote = builder.Write(part) else { return "" }
+            discard wrote
+        }
+        if stop >= to { break }
+        const found = tapeEscapeAt(source, stop + 1)
+        if found.next == 0 return ""
+        const wrote = builder.WriteCodePoint(found.point) else { return "" }
+        discard wrote
+        at = found.next
+    }
+    const out = builder.Finish() else { return "" }
+    out
+}
+
+// The place of the first backslash between two places, or the second place.
+fn tapeSlash(data [u8], from u64, to u64) u64 {
+    var at = from
+    while at < to {
+        if data[usize.From(at)] == 92 { break }
+        at += 1
+    }
+    at
+}
+
+// The hash of bytes in 29 bits, for the keys of an object.
+fn tapeHash(data [u8], from u64, to u64) u64 {
+    var hash u64 = 2166136261
+    var at = from
+    while at < to {
+        hash = ((hash ^ u64.From(data[usize.From(at)])) * 16777619) & 4294967295
+        at += 1
+    }
+    hash & tapeLimit()
+}
+
+fn tapeHashOf(data [u8]) u64 {
+    tapeHash(data, 0, u64.From(len(data)))
+}
+
+// Reads a string whose quote stands at a place, and adds its token. Returns the place after its
+// closing quote, or zero when it is no string of JSON.
+fn tapeString(data [u8], source String, from u64, kind u64, &tokens rows.Array<u64>) u64 {
+    const size = u64.From(len(data))
+    if from >= size || data[usize.From(from)] != 34 return 0
+    const start = from + 1
+    var at = start
+    // Sixteen bytes are looked at together while none of them can end the plain part. The
+    // loop after it decides, so a byte that only seems to end it costs time and nothing else.
+    const quote = Vector<u8, 16>.Splat(34)
+    const slash = Vector<u8, 16>.Splat(92)
+    const control = Vector<u8, 16>.Splat(31)
+    while at + 16 <= size {
+        const block = Vector<u8, 16>.Read(data, usize.From(at))
+        var first = block.Equal(quote).First()
+        const escaped = block.Equal(slash).First()
+        if escaped < first { first = escaped }
+        const low = block.LessEqual(control).First()
+        if low < first { first = low }
+        if first < 16 {
+            at += u64.From(first)
+            break
+        }
+        at += 16
+    }
+    while at < size {
+        const code = data[usize.From(at)]
+        if code == 34 || code == 92 || code < 32 { break }
+        at += 1
+    }
+    if at >= size return 0
+    if data[usize.From(at)] == 34 {
+        // Nothing to decode: the bytes between the quotes are the text.
+        var hash u64 = 0
+        if kind == 5 { hash = tapeHash(data, start, at) }
+        if !tapeToken(&tokens, start, at - start, kind, at - start, hash) return 0
+        return at + 1
+    }
+    var decoded = at - start
+    while true {
+        if at >= size return 0
+        const code = data[usize.From(at)]
+        if code == 34 { break }
+        if code < 32 return 0
+        at += 1
+        if code != 92 {
+            decoded += 1
+            continue
+        }
+        const found = tapeEscapeAt(data, at)
+        if found.next == 0 return 0
+        at = found.next
+        decoded += 1
+        if found.point >= 128 { decoded += 1 }
+        if found.point >= 2048 { decoded += 1 }
+        if found.point >= 65536 { decoded += 1 }
+    }
+    var hash u64 = 0
+    if kind == 5 {
+        // A key with escapes is told apart by its decoded text.
+        hash = tapeHashOf(decodedText(source, start, at))
+    }
+    if !tapeToken(&tokens, start, at - start, kind, decoded, hash) return 0
+    at + 1
+}
+
+// The place after the number that starts at a place, or zero when it is no number of JSON.
+fn tapeNumber(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    var at = from
+    if at < size && data[usize.From(at)] == 45 { at += 1 }
+    if at >= size return 0
+    const first = data[usize.From(at)]
+    if first < 48 || first > 57 return 0
+    at += 1
+    if first == 48 {
+        if at < size && data[usize.From(at)] >= 48 && data[usize.From(at)] <= 57 return 0
+    } else {
+        while at < size && data[usize.From(at)] >= 48 && data[usize.From(at)] <= 57 {
+            at += 1
+        }
+    }
+    if at < size && data[usize.From(at)] == 46 {
+        at += 1
+        const digits = at
+        while at < size && data[usize.From(at)] >= 48 && data[usize.From(at)] <= 57 {
+            at += 1
+        }
+        if at == digits return 0
+    }
+    if at < size && (data[usize.From(at)] == 101 || data[usize.From(at)] == 69) {
+        at += 1
+        if at < size && (data[usize.From(at)] == 43 || data[usize.From(at)] == 45) { at += 1 }
+        const digits = at
+        while at < size && data[usize.From(at)] >= 48 && data[usize.From(at)] <= 57 {
+            at += 1
+        }
+        if at == digits return 0
+    }
+    at
+}
+
+// Whether a word stands at a place.
+fn tapeWord(data [u8], from u64, word [u8]) bool {
+    const size = u64.From(len(word))
+    if from + size > u64.From(len(data)) return false
+    var index u64 = 0
+    while index < size {
+        if data[usize.From(from + index)] != word[usize.From(index)] return false
+        index += 1
+    }
+    true
+}
+
+// Reads a value that is no list and no object, and adds its token. Returns the place after it,
+// or zero.
+fn tapeScalar(data [u8], source String, from u64, &tokens rows.Array<u64>) u64 {
+    const code = data[usize.From(from)]
+    if code == 34 return tapeString(data, source, from, 4, &tokens)
+    if code == 110 {
+        if !tapeWord(data, from, "null") || !tapeToken(&tokens, from, 4, 0, 0, 0) return 0
+        return from + 4
+    }
+    if code == 102 {
+        if !tapeWord(data, from, "false") || !tapeToken(&tokens, from, 5, 1, 0, 0) return 0
+        return from + 5
+    }
+    if code == 116 {
+        if !tapeWord(data, from, "true") || !tapeToken(&tokens, from, 4, 2, 0, 0) return 0
+        return from + 4
+    }
+    const end = tapeNumber(data, from)
+    if end == 0 || !tapeToken(&tokens, from, end - from, 3, 0, 0) return 0
+    end
+}
+
+// Reads a key with the colon after it. Returns the place after the colon, or zero.
+fn tapeKey(data [u8], source String, from u64, &tokens rows.Array<u64>) u64 {
+    var at = tapeString(data, source, from, 5, &tokens)
+    if at == 0 return 0
+    at = tapeSpaces(data, at)
+    if at >= u64.From(len(data)) || data[usize.From(at)] != 58 return 0
+    at + 1
+}
+
+// Whether two keys with the same hash and length have the same text.
+fn tapeSameKey(data [u8], source String, tokens [u64], first usize, second usize) bool {
+    const one = tokens[first * 2]
+    const other = tokens[second * 2]
+    const length = tokens[first * 2 + 1] & tapeLimit()
+    const start = one & 4294967295
+    const from = other & 4294967295
+    if (one >> 32) == length && (other >> 32) == length {
+        var index u64 = 0
+        while index < length {
+            if data[usize.From(start + index)] != data[usize.From(from + index)] return false
+            index += 1
+        }
+        return true
+    }
+    decodedText(source, start, start + (one >> 32)) == decodedText(source, from, from + (other >> 32))
+}
+
+// The key after a key: past its value, and past everything in that when it is a list or an
+// object.
+fn tapeNextKey(tokens [u64], key usize) usize {
+    const value = tokens[(key + 1) * 2 + 1]
+    if ((value >> 32) & 7) >= 6 return usize.From(value & tapeLimit())
+    key + 2
+}
+
+// Whether no key of an object comes twice. The object is the token at an index, and its keys
+// and values end before another one. Up to 32 keys are compared with each other by their hash
+// and length, which a scratch list holds beside their places. More keys go through a table.
+fn tapeUnique(
+    data [u8],
+    source String,
+    tokens [u64],
+    index usize,
+    end usize,
+    &scratch rows.Array<u64>,
+    &seen tables.Map<u64, usize>
+) bool {
+    scratch.Truncate(0)
+    var key = index + 1
+    while key < end && scratch.Len() < 64 {
+        const mark = tokens[key * 2 + 1]
+        var prior usize = 0
+        while prior < scratch.Len() {
+            if scratch[prior] == mark &&
+                tapeSameKey(data, source, tokens, usize.From(scratch[prior + 1]), key) {
+                return false
+            }
+            prior += 2
+        }
+        scratch.Push(mark)
+        scratch.Push(u64.From(key))
+        key = tapeNextKey(tokens, key)
+    }
+    if key >= end return true
+    seen.Clear()
+    var crowded = false
+    key = index + 1
+    while key < end {
+        const mark = tokens[key * 2 + 1]
+        const place = seen.Find(mark)
+        match place {
+            Some(spot): {
+                if tapeSameKey(data, source, tokens, seen[spot], key) return false
+                crowded = true
+            }
+            None: {
+                discard seen.Set(mark, key)
+            }
+        }
+        if crowded {
+            // Two keys had the same hash and length, so the keys before are looked at in turn.
+            var prior = index + 1
+            while prior < key {
+                if tokens[prior * 2 + 1] == mark && tapeSameKey(data, source, tokens, prior, key) {
+                    return false
+                }
+                prior = tapeNextKey(tokens, prior)
+            }
+        }
+        key = tapeNextKey(tokens, key)
+    }
+    true
+}
+
+// Reads a whole document into tokens. The text is given twice: as bytes to scan, and as a text
+// to decode the rare key with escapes.
+fn readTape(data [u8], source String, &tokens rows.Array<u64>) bool {
+    const size = u64.From(len(data))
+    var frames = rows.New<usize>()
+    var seen = tables.New<u64, usize>(tables.Words())
+    var scratch = rows.New<u64>()
+    scratch.Reserve(64)
+    var at u64 = 0
+    while true {
+        at = tapeSpaces(data, at)
+        if at >= size return false
+        const code = data[usize.From(at)]
+        if code == 91 || code == 123 {
+            if frames.Len() == tapeDepth() return false
+            const object = code == 123
+            const index = tokens.Len() / 2
+            if !tapeToken(&tokens, at, 0, if object { 7 } else { 6 }, 0, 0) return false
+            at = tapeSpaces(data, at + 1)
+            const closing u8 = if object { 125 } else { 93 }
+            if at < size && data[usize.From(at)] == closing {
+                at += 1
+                tapeClose(&tokens, index, at)
+            } else {
+                frames.Push(index)
+                if object {
+                    at = tapeKey(data, source, at, &tokens)
+                    if at == 0 return false
+                }
+                continue
+            }
+        } else {
+            at = tapeScalar(data, source, at, &tokens)
+            if at == 0 return false
+        }
+        // A value ended: the lists and objects that end with it are closed.
+        while frames.Len() != 0 {
+            at = tapeSpaces(data, at)
+            const index = frames[frames.Len() - 1]
+            const object = ((tokens[index * 2 + 1] >> 32) & 7) == 7
+            const closing u8 = if object { 125 } else { 93 }
+            if at < size && data[usize.From(at)] == closing {
+                at += 1
+                tapeClose(&tokens, index, at)
+                discard frames.Pop()
+                if object && !tapeUnique(data, source, tokens, index, tokens.Len() / 2, &scratch, &seen) {
+                    return false
+                }
+                continue
+            }
+            if at >= size || data[usize.From(at)] != 44 return false
+            at += 1
+            if object {
+                at = tapeKey(data, source, tapeSpaces(data, at), &tokens)
+                if at == 0 return false
+            }
+            break
+        }
+        if frames.Len() == 0 { break }
+    }
+    tapeSpaces(data, at) == size
+}
+
+// Gives a list or an object its length in the source and the token that follows it.
+fn tapeClose(&tokens rows.Array<u64>, index usize, at u64) void {
+    const start = tokens[index * 2] & 4294967295
+    tokens[index * 2] = start | ((at - start) << 32)
+    tokens[index * 2 + 1] = tokens[index * 2 + 1] | u64.From(tokens.Len() / 2)
 }
