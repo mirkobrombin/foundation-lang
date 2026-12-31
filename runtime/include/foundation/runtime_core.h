@@ -242,6 +242,7 @@ int32_t foundation_runtime_parse_i64(const fdn_string *value, int64_t *result);
 int32_t foundation_text_slice(const fdn_string *value, uint64_t start, uint64_t end,
                               fdn_text *result);
 bool foundation_text_json(uint64_t handle, uint64_t index, fdn_text *output);
+uint64_t foundation_text_json_plain(const fdn_string *value, uint64_t *offset, fdn_text *result);
 /* Take over what C code returned. */
 fdn_text fdn_text_take(fdn_string value);
 void fdn_text_drop(fdn_text *value);

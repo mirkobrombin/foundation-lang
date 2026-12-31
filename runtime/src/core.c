@@ -3410,9 +3410,11 @@ uint64_t foundation_runtime_string_builder_live_handles(void) {
     return fdn_handle_count_read(&fdn_live_string_builder_count);
 }
 
-uint64_t foundation_runtime_json_read_plain_string(const fdn_string *value, uint64_t *offset,
-                                                   fdn_string *result) {
-    if (value == NULL || offset == NULL || result == NULL) {
+/* Find a JSON string without escapes. The result is a quote, and the part names its bytes, or
+   what stands in the way of such a string. */
+static FDN_ALWAYS_INLINE uint64_t fdn_json_plain_string(const fdn_string *value, uint64_t *offset,
+                                                        fdn_string *part) {
+    if (value == NULL || offset == NULL) {
         fdn_panic_cstr("invalid JSON scan argument");
     }
     const size_t start = (size_t)*offset;
@@ -3423,11 +3425,33 @@ uint64_t foundation_runtime_json_read_plain_string(const fdn_string *value, uint
     if (!fdn_string_boundary(value, start)) {
         fdn_panic_cstr("JSON parser slice invariant failed");
     }
-    const fdn_string copy = foundation_runtime_string_copy(
-        &(fdn_string){value->data + start, (size_t)*offset - start, 0});
-    fdn_string_drop(result);
-    *result = copy;
+    *part = (fdn_string){value->data + start, (size_t)*offset - start, 0};
     ++*offset;
+    return byte;
+}
+
+uint64_t foundation_runtime_json_read_plain_string(const fdn_string *value, uint64_t *offset,
+                                                   fdn_string *result) {
+    fdn_string part;
+    if (result == NULL) fdn_panic_cstr("invalid JSON scan argument");
+    const uint64_t byte = fdn_json_plain_string(value, offset, &part);
+    if (byte == '"') {
+        const fdn_string copy = foundation_runtime_string_copy(&part);
+        fdn_string_drop(result);
+        *result = copy;
+    }
+    return byte;
+}
+
+uint64_t foundation_text_json_plain(const fdn_string *value, uint64_t *offset, fdn_text *result) {
+    fdn_string part;
+    if (result == NULL) fdn_panic_cstr("invalid JSON scan argument");
+    const uint64_t byte = fdn_json_plain_string(value, offset, &part);
+    if (byte == '"') {
+        const fdn_text copy = fdn_text_copy(part.data, part.length);
+        fdn_text_drop(result);
+        *result = copy;
+    }
     return byte;
 }
 
