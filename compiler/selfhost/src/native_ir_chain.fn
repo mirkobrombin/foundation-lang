@@ -30,6 +30,12 @@ fn irMergeSegments(&allocation irAllocation, register u64, other u64) void {
     }
     allocation.heads.set(register, head)
     allocation.heads.set(other, 0)
+    const mine = allocation.spans.at(register)
+    const theirs = allocation.spans.at(other)
+    const start = if irLow(theirs) < irLow(mine) { irLow(theirs) } else { irLow(mine) }
+    const end = if theirs >> 32 > mine >> 32 { theirs >> 32 } else { mine >> 32 }
+    allocation.spans.set(register, irPair(start, end))
+    allocation.spans.set(other, 0)
 }
 
 /// Whether a value of a pack can take the register of the one that it is made from.
