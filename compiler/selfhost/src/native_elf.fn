@@ -149,6 +149,29 @@ fn nativeCallRelocation(
     nativeWord(&output, 0xffffffff, 4)
 }
 
+/// The table of the calls without a frame: for each one the distance from the
+/// entry to where the call returns, which the linker fills in, and the distance
+/// from there to its place. A trace searches it by the address.
+fn nativeWriteReturns(&output nativeBuffer, &machine nativeMachine) void {
+    const returns = machine.sites.returns.len() / 2
+    var i u64 = 0
+    while i < returns {
+        nativeWord(&output, 0, 4)
+        nativeWord(&output, machine.sites.returns.at(i * 2 + 1), 4)
+        i += 1
+    }
+    const code = nativeCodeSymbol(&machine)
+    i = 0
+    while i < returns {
+        nativeWord(&output, i * 8, 8)
+        // R_X86_64_PC32
+        nativeWord(&output, 2, 4)
+        nativeWord(&output, code, 4)
+        nativeWord(&output, machine.sites.returns.at(i * 2), 8)
+        i += 1
+    }
+}
+
 // ELF64 ET_REL. Section names and symbol names share one string table.
 fn nativeElfObject(
     code bytes.Bytes,
@@ -180,15 +203,22 @@ fn nativeElfObject(
     const first u64 = if linked { 6 } else { 5 }
     const loaded = nativeDataSections(&machine, first, &strSize)
     if loaded == 0 return .None
-    const count = nativeDebugSections(&debug, loaded, &strSize)
-    if count == 0 || count >= 0xff00 return .None
+    const sections = nativeDebugSections(&debug, loaded, &strSize)
+    if sections == 0 return .None
+    const returns = machine.sites.returns.len() / 2
+    const returnsName = strSize
+    if returns != 0 { strSize += 17 }
+    const count = if returns != 0 { sections + 2 } else { sections }
+    if count >= 0xff00 return .None
     const relocationSize = nativeRelocationCount(&machine) * 24
     const strings = symbols + symSize
     const relocations = (strings + strSize + 7) / 8 * 8
     const described = nativeDataOffsets(&machine, relocations + relocationSize)
     if described == 0 return .None
-    const headers = nativeDebugOffsets(&debug, described)
-    if headers == 0 return .None
+    const loose = nativeDebugOffsets(&debug, described)
+    if loose == 0 return .None
+    const listed = (loose + 7) / 8 * 8
+    const headers = listed + returns * 32
     var output = nativeBuffer { data = newByteTable() limit = headers + count * 64 }
     nativeWord(&output, 1179403647, 4)
     nativeWord(&output, 2, 1)
@@ -260,6 +290,7 @@ fn nativeElfObject(
         i += 1
     }
     if !nativeDataNames(&machine, &output) || !nativeDebugTexts(&output, &debug) return .None
+    if returns != 0 { nativeTerminatedText(&output, ".relafdn_returns") }
     nativeWord(&output, 0, relocations - strings - strSize)
     i = 0
     while i < machine.sites.calls.uses.len() {
@@ -273,6 +304,10 @@ fn nativeElfObject(
     if !nativeTableRelocations(&output, &machine) ||
         !nativeWriteData(&machine, &output) ||
         !nativeWriteDebug(&output, &debug, &machine) return .None
+    if returns != 0 {
+        nativeWord(&output, 0, listed - loose)
+        nativeWriteReturns(&output, &machine)
+    }
     nativeWord(&output, 0, 64)
     // Addresses in ARM64 code count in pages of the section.
     const alignment u64 = if machine.arm { 4096 } else { 64 }
@@ -284,6 +319,11 @@ fn nativeElfObject(
         nativeSection(&output, 44, 4, 64, relocations, relocationSize, 2, 1, 8, 24)
     }
     if !nativeDataHeaders(&machine, &output) || !nativeDebugHeaders(&output, &debug) return .None
+    if returns != 0 {
+        // SHF_ALLOC and SHF_LINK_ORDER: the table stays with its code and in its order.
+        nativeSection(&output, returnsName + 5, 1, 0x82, listed, returns * 8, 1, 0, 4, 8)
+        nativeSection(&output, returnsName, 4, 0x40, listed + returns * 8, returns * 24, 2, sections, 8, 24)
+    }
     if output.failed return .None
     const result = output.data.bytes() else { return .None }
     .Some(result)

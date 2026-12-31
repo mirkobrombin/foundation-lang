@@ -20,6 +20,9 @@ struct nativeSites {
     outer wordTable = newWordTable()
     // Where each table of call places starts and ends.
     records wordTable = newWordTable()
+    // Where each call without a frame returns to, and the distance from there to
+    // its place, for the table that a trace searches.
+    returns wordTable = newWordTable()
     notes nativeNotes = nativeNotes {}
 }
 
@@ -375,6 +378,12 @@ fn nativeAppendSites(
             target = base + item.target
         })
         i += 1
+    }
+    i = 0
+    while i < sites.returns.len() {
+        discard output.returns.add(base + sites.returns.at(i))
+        discard output.returns.add(sites.returns.at(i + 1))
+        i += 2
     }
     if !output.literals.append(&sites.literals, base) return false
     const old = sites.lineOrigin

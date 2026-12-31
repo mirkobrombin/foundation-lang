@@ -23,6 +23,8 @@ struct nativeLink {
     globals wordTable = newWordTable()
     table wordTable = newWordTable()
     libraries wordTable = newWordTable()
+    // The sections that hold tables of returns.
+    returns wordTable = newWordTable()
 
     fn drop(&self) void {
         var i u64 = 0
@@ -250,6 +252,8 @@ fn linkKindNumber(kind linkKind) u64 {
 fn linkSectionKind(kind u64, flags u64, name u64, length u64) Option<linkKind> {
     // Groups, link order, compression and processor flags beyond write, load,
     // execute, merge, strings, information and threads.
+    // The table of returns follows the order of its code, which is the order here.
+    if linkReturnsNamed(name, length) && kind == 1 && flags == 0x82 return .Some(.ReadOnly)
     if (flags | 0x477) != 0x477 && (flags & 2) != 0 return .None
     if (flags & 2) == 0 {
         // Plain debugging data moves along, while compressed or grouped data and
@@ -347,6 +351,7 @@ fn linkReadSections(&link nativeLink, address u64, size u64) void {
             linkFail(&link)
             return
         }
+        if linkReturnsNamed(name, nameLength) && linkKindNumber(chosen) != 0 { discard link.returns.add(first + i) }
         discard link.sections.add(address + start)
         discard link.sections.add(length)
         discard link.sections.add(linkKindNumber(chosen))

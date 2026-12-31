@@ -8,7 +8,8 @@ import std.text
 /// one that owns the table. Both name each other by the distance from the start
 /// of the table. A function follows the first place that lies in it. A frame holds
 /// the start of the table and the distance to a place. A call that needs no frame
-/// leaves the distance to its place in an instruction behind it that does nothing.
+/// leaves the distance to its place in a table that is searched by the address it
+/// returns to, or else in an instruction behind it that does nothing.
 struct irTraceTable {
     // Where the code needs the start of the table.
     uses wordTable = newWordTable()
@@ -100,11 +101,23 @@ fn irPassesThrough(&unit irUnit, call irCall) bool {
     match call.entry { Function: !call.foreign Code: true _: false }
 }
 
+/// Whether the object keeps the places of calls without a frame in a table
+/// beside its code. Elsewhere an instruction that does nothing holds each one.
+fn irListsReturns(&machine nativeMachine) bool { machine.listed }
+
+/// What a call leaves in place of a distance when a trace goes on with the caller.
+fn irTracePassed() u64 { 4294967295 }
+
 /// Tell a trace that finds this return address to go on with the caller.
 fn irNotePassage(&machine nativeMachine) void {
+    if irListsReturns(&machine) {
+        discard machine.sites.returns.add(machine.stream.len())
+        discard machine.sites.returns.add(irTracePassed())
+        return
+    }
     // nop dword [rax - 1]
     x64(&machine, 0x801f0f, 3)
-    x64(&machine, 4294967295, 4)
+    x64(&machine, irTracePassed(), 4)
 }
 
 /// Leave the place of a call behind it, for a trace that finds the return address.
@@ -112,6 +125,7 @@ fn irNoteReturn(&w irWriter, &machine nativeMachine, &unit irUnit, site u64) voi
     const place = irRecordOf(&w.trace, &unit, site)
     discard w.trace.returns.add(machine.stream.len())
     discard w.trace.returns.add(place)
+    if irListsReturns(&machine) return
     // nop dword [rax + distance]
     x64(&machine, 0x801f0f, 3)
     x64(&machine, 0, 4)
@@ -174,12 +188,18 @@ fn irWriteRecords(
         i += 1
     }
     const start = machine.stream.len()
+    const listed = irListsReturns(&machine)
     i = 0
     while i < w.trace.returns.len() {
         const at = w.trace.returns.at(i)
         const place = start + w.trace.returns.at(i + 1)
         i += 2
-        x64PatchWord(&machine, at + 3, place - at)
+        if !listed {
+            x64PatchWord(&machine, at + 3, place - at)
+            continue
+        }
+        discard machine.sites.returns.add(at)
+        discard machine.sites.returns.add(place - at)
     }
     const declared = function.sourceSpan
     irRecordPlace(&machine, start, irTracePlaceSize(), declared)
