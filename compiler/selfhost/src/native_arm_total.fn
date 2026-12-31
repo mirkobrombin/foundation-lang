@@ -1,0 +1,210 @@
+package foundation.compiler
+
+/// Totals in vector registers of sixteen bytes on ARM64. An instruction on whole registers has
+/// its word as the literal, with empty fields for the registers. The condition is one if it adds
+/// the lanes of its right operand to its target, which is the left one, too.
+
+/// The bits that say how large the lanes are and that they have no sign.
+fn armLaneKind(width u64, signed bool) u64 {
+    (armScale(width) << 22) | (if signed { 0 } else { 0x20000000 })
+}
+
+/// SADDLP or UADDLP add up pairs of numbers of this width, and SADALP or UADALP add these sums to
+/// the lanes of another register.
+fn armAddPairs(width u64, signed bool, onto bool) u64 {
+    (if onto { 0x4e206800 } else { 0x4e202800 }) | armLaneKind(width, signed)
+}
+
+/// SMULL or UMULL: the products of the lower or the upper halves, in lanes of twice the width.
+fn armLongProducts(width u64, signed bool, upper bool) u64 {
+    0x0e20c000 | armLaneKind(width, signed) | (if upper { 0x40000000 } else { 0 })
+}
+
+/// SXTL or UXTL: the lower or the upper half in lanes of twice the width.
+fn armLongLanes(width u64, signed bool, upper bool) u64 {
+    0x0f00a400 | (width << 19) | (if signed { 0 } else { 0x20000000 }) |
+        (if upper { 0x40000000 } else { 0 })
+}
+
+/// MUL on lanes of two or four bytes.
+fn armLaneProducts(width u64) u64 { 0x4e209c00 | armLaneKind(width, true) }
+
+/// ADD on lanes of four or eight bytes.
+fn armLaneSums(width u64) u64 { 0x4e208400 | armLaneKind(width, true) }
+
+/// Write an instruction on whole registers. Return its result.
+fn irAddArmLanes(&unit irUnit, word u64, left u64, right u64) u64 {
+    const target = irNewRegister(&unit)
+    unit.markPack(target)
+    discard unit.instructions.add(irInstruction {
+        operation = .Vector
+        real = true
+        target = target
+        left = left
+        right = right
+        literal = word
+    })
+    target
+}
+
+/// Add lanes of this width, or pairs of them where it is half of the other one, to a register.
+fn irAddArmOnto(
+    &unit irUnit,
+    width u64,
+    signed bool,
+    whole u64,
+    onto u64,
+    lanes u64
+) void {
+    const same = width == whole
+    discard unit.instructions.add(irInstruction {
+        operation = .Vector
+        real = true
+        condition = if same { 0 } else { 1 }
+        target = onto
+        left = onto
+        right = lanes
+        literal = if same { armLaneSums(width) } else { armAddPairs(width, signed, true) }
+    })
+}
+
+/// Load the numbers at a place for one round of the new loop: as many as a register holds.
+fn irLoadArmLanes(&unit irUnit, &total irTotal, place u64) u64 {
+    const size = total.packing.width
+    var base = total.packing.streams.at((place - 1) * 6 + 4)
+    var index = total.packing.index
+    if size > 1 {
+        // The access cannot scale the index by the size of a number.
+        const start = irNewRegister(&unit)
+        discard unit.instructions.add(irInstruction {
+            operation = .Address
+            target = start
+            left = base
+            index = index
+            scale = size
+        })
+        base = start
+        index = 0
+    }
+    const target = irNewRegister(&unit)
+    unit.markPack(target)
+    discard unit.instructions.add(irInstruction {
+        operation = .Load
+        real = true
+        target = target
+        left = base
+        index = index
+        width = 16
+    })
+    target
+}
+
+/// Multiply the numbers of two registers. The products have twice the width and are exact.
+fn irAddArmProducts(
+    &unit irUnit,
+    &total irTotal,
+    left u64,
+    right u64,
+    &lanes wordTable
+) void {
+    const term = total.read(total.term)
+    const width = total.packing.width
+    var half u64 = 0
+    while half < 2 {
+        const upper = half == 1
+        half += 1
+        if term.signed == term.second {
+            const word = armLongProducts(width, term.signed, upper)
+            discard lanes.add(irAddArmLanes(&unit, word, left, right))
+            continue
+        }
+        // No instruction takes one factor with a sign and one without.
+        const first = irAddArmLanes(&unit, armLongLanes(width, term.signed, upper), left, 0)
+        const second = irAddArmLanes(&unit, armLongLanes(width, term.second, upper), right, 0)
+        discard lanes.add(irAddArmLanes(&unit, armLaneProducts(width * 2), first, second))
+    }
+}
+
+/// Add lanes to the rows of partial sums, which have the width of the total. Lanes of less than
+/// half of it meet in one register first, and one round cannot fill that.
+fn irAddArmRows(&unit irUnit, &total irTotal, &lanes wordTable, &rows wordTable) void {
+    const term = total.read(total.term)
+    const signed = term.negative()
+    const whole u64 = if total.sum.wide { 8 } else { 4 }
+    var width = if term.other == 0 { total.packing.width } else { total.packing.width * 2 }
+    var i u64 = 0
+    if width * 2 >= whole {
+        while i < lanes.len() {
+            irAddArmOnto(&unit, width, signed, whole, rows.at(i), lanes.at(i))
+            i += 1
+        }
+        return
+    }
+    var both = irAddArmLanes(&unit, armAddPairs(width, signed, false), lanes.at(0), 0)
+    if lanes.len() > 1 { irAddArmOnto(&unit, width, signed, width * 2, both, lanes.at(1)) }
+    width *= 2
+    if width * 2 < whole {
+        both = irAddArmLanes(&unit, armAddPairs(width, signed, false), both, 0)
+        width *= 2
+    }
+    irAddArmOnto(&unit, width, signed, whole, rows.at(0), both)
+}
+
+/// Write one round of the new loop.
+fn irWriteArmSums(&unit irUnit, &total irTotal, &rows wordTable) void {
+    const term = total.read(total.term)
+    var lanes = newWordTable()
+    const left = irLoadArmLanes(&unit, &total, term.place)
+    if term.other == 0 { discard lanes.add(left) } else {
+        const right = if term.other == term.place { left } else {
+            irLoadArmLanes(&unit, &total, term.other)
+        }
+        irAddArmProducts(&unit, &total, left, right, &lanes)
+    }
+    irAddArmRows(&unit, &total, &lanes, &rows)
+}
+
+/// Fill the two rows of partial sums with zeros.
+fn irOpenArmTotal(&unit irUnit, &rows wordTable) void {
+    while rows.len() < 2 {
+        // MOVI
+        const row = irAddArmLanes(&unit, 0x6f00e400, 0, 0)
+        discard rows.add(row)
+        discard unit.turns.add(row)
+    }
+}
+
+/// Add the rows of partial sums to the total.
+fn irFoldArmRows(&unit irUnit, &total irTotal, &rows wordTable) void {
+    const wide = total.sum.wide
+    const sums = armLaneSums(if wide { 8 } else { 4 })
+    const row = irAddArmLanes(&unit, sums, rows.at(0), rows.at(1))
+    // ADDP or ADDV leaves the sum of all lanes in the lowest one.
+    const last = irAddArmLanes(&unit, if wide { 0x5ef1b800 } else { 0x4eb1b800 }, row, 0)
+    const word = irNewRegister(&unit)
+    discard unit.instructions.add(irInstruction { operation = .Copy target = word left = last })
+    irAddWord(&unit, &total, word)
+}
+
+/// Write an instruction on whole registers whose word is its literal.
+fn armWriteLanes(&w armWriter, &machine nativeMachine, item irInstruction) void {
+    const target = armTargetReal(&w, item.target)
+    if item.condition == 0 {
+        const left u64 = if item.left == 0 { 0 } else { armSourcePack(&w, &machine, item.left, 30) }
+        const right u64 = if item.right == 0 { 0 } else {
+            armSourcePack(&w, &machine, item.right, 31)
+        }
+        arm(&machine, armTriple(item.literal, target, left, right))
+        armKeepPack(&w, &machine, item.target, target)
+        return
+    }
+    const right = armSourcePack(&w, &machine, item.right, 31)
+    var onto = armSourcePack(&w, &machine, item.left, 30)
+    if onto != target {
+        // mov v30.16b, onto.16b
+        if onto != 30 { arm(&machine, armTriple(0x4ea01c00, 30, onto, onto)) }
+        onto = 30
+    }
+    arm(&machine, armTriple(item.literal, onto, right, 0))
+    armKeepPack(&w, &machine, item.target, onto)
+}

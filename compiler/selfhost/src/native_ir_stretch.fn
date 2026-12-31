@@ -103,6 +103,19 @@ fn irFindStretch(&unit irUnit, loop u64) Option<irStretch> {
     })
 }
 
+/// The registers with other names in a round. In every second one, those of each pair with partial
+/// sums change places. A round that adds to one of them only then does not wait for the last one.
+fn irTakeTurns(&unit irUnit, count u64, second bool) wordTable {
+    var registers = zeroWords(count)
+    var i u64 = if second { 0 } else { unit.turns.len() }
+    while i < unit.turns.len() {
+        registers.set(unit.turns.at(i), unit.turns.at(i + 1) + 1)
+        registers.set(unit.turns.at(i + 1), unit.turns.at(i) + 1)
+        i += 2
+    }
+    registers
+}
+
 /// Write one of the rounds. Its last block goes on with the next one.
 fn irStretchRound(
     &unit irUnit,
@@ -110,9 +123,10 @@ fn irStretchRound(
     &homes wordTable,
     &named wordTable,
     &blocks wordTable,
-    end irInstruction
+    end irInstruction,
+    second bool
 ) void {
-    var registers = zeroWords(homes.len())
+    var registers = irTakeTurns(&unit, homes.len(), second)
     var i u64 = 0
     while i < stretch.inside.len() {
         const id = stretch.inside.at(i)
@@ -128,7 +142,8 @@ fn irStretchRound(
             item.left = irRenewed(&registers, item.left)
             item.right = irRenewed(&registers, item.right)
             item.index = irRenewed(&registers, item.index)
-            if item.target != 0 && homes.at(item.target) == id + 1 {
+            if item.target != 0 &&
+                (homes.at(item.target) == id + 1 || registers.at(item.target) != 0) {
                 if registers.at(item.target) == 0 {
                     const register = irCloneRegister(&unit, item.target, &named)
                     registers.set(item.target, register + 1)
@@ -145,6 +160,44 @@ fn irStretchRound(
         }
         renewed.end = unit.instructions.len()
         unit.blocks.set(copy, renewed)
+    }
+}
+
+/// Whether a block leaves for the loop as it was when a packed one has too few rounds.
+fn irAsksRounds(&unit irUnit, block irBlock, entry u64, guard irInstruction) bool {
+    if block.end == block.start return false
+    const test = irReadInstruction(&unit, block.end - 1)
+    if !match test.operation { Branch: true _: false } || test.taken != entry return false
+    if test.memory || test.real || !test.wide || test.condition != 0x82 return false
+    test.left == guard.left && test.right == 0 && test.literal > guard.literal
+}
+
+/// Before a packed loop of a total, ask first whether there are enough rounds for some in a row.
+/// Without them, the loop as it was runs after one test, as it did without the packed one.
+fn irAskFewFirst(&unit irUnit, entry u64, guard u64, choose u64) void {
+    const few = irReadInstruction(&unit, guard)
+    const way = irReadBlock(&unit, entry)
+    if few.condition != 0x86 || way.end - way.start != 1 return
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irAsksRounds(&unit, block, entry, few) continue
+        const at = block.end - 1
+        const start = unit.instructions.len()
+        const test = irReadInstruction(&unit, at)
+        const many = unit.instructions.add(test)
+        irLinkTest(&unit, many, choose, test.other)
+        var model = block
+        model.kept = false
+        const next = irAddBlock(&unit, start, model, false)
+        unit.instructions.set(at, few)
+        irLinkTest(&unit, at, few.taken, next)
+        var added = newWordTable()
+        discard added.add(next)
+        irInsertBlocks(&unit, id, &added)
+        return
     }
 }
 
@@ -235,7 +288,7 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
             end = many
             end.other = after
         }
-        irStretchRound(&unit, &stretch, &homes, &named, &blocks, end)
+        irStretchRound(&unit, &stretch, &homes, &named, &blocks, end, round % 2 == 1)
         if round + 1 == stretch.rounds {
             const copy = irRenewed(&blocks, stretch.latch)
             again = irReadBlock(&unit, copy).end - 1
@@ -281,6 +334,120 @@ fn irStretchLoop(&unit irUnit, &stretch irStretch) void {
     moved.before = plain
     moved.after = behind
     unit.loops.set(stretch.loop - 1, moved)
+    const total = !unit.arm && irHolds(&unit.totals, stretch.loop)
+    if total && test.right != 0 { irAskFewFirst(&unit, edges.before, guard, choose) }
+    if test.right != 0 { irKnowRest(&unit, &stretch, edges.before, guard, choose, plain) }
+}
+
+/// Save tests around a packed loop of ARM64, before it and for what it leaves. The ways that save
+/// them go around the block before the loop as it was, which may only do so if it computes nothing.
+fn irKnowRest(
+    &unit irUnit,
+    &stretch irStretch,
+    entry u64,
+    guard u64,
+    choose u64,
+    plain u64
+) void {
+    const way = irReadBlock(&unit, entry)
+    if way.end - way.start != 1 return
+    var i u64 = 0
+    while i < unit.counts.len() {
+        const loop = unit.counts.at(i)
+        const count = unit.counts.at(i + 1)
+        const rounds = unit.counts.at(i + 2)
+        i += 3
+        if loop != stretch.loop continue
+        irAskCounted(&unit, &stretch, entry, count, guard, choose)
+        if rounds <= stretch.rounds { irLeaveRest(&unit, &stretch, entry, plain) }
+    }
+}
+
+/// Before a packed loop of ARM64, ask only once whether there are too few rounds for some in a row.
+/// The count is exact, so more of them than that also keep the limit away from zero.
+fn irAskCounted(
+    &unit irUnit,
+    &stretch irStretch,
+    entry u64,
+    count u64,
+    guard u64,
+    choose u64
+) void {
+    var few = irReadInstruction(&unit, guard)
+    few.left = count
+    if few.condition != 0x86 return
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irAsksRounds(&unit, block, entry, few) continue
+        const at = block.end - 1
+        const test = irReadInstruction(&unit, at)
+        unit.instructions.set(at, few)
+        if test.literal == stretch.rounds {
+            irLinkTest(&unit, at, few.taken, test.other)
+            return
+        }
+        const straight = irEnterCounted(&unit, choose)
+        const start = unit.instructions.len()
+        const many = unit.instructions.add(test)
+        irLinkTest(&unit, many, straight, test.other)
+        var model = block
+        model.kept = false
+        const next = irAddBlock(&unit, start, model, false)
+        irLinkTest(&unit, at, few.taken, next)
+        var added = newWordTable()
+        discard added.add(next)
+        irInsertBlocks(&unit, id, &added)
+        return
+    }
+}
+
+/// Enter the rounds in a row, which are the newest loop, without the test that the block for the
+/// choice ends with. Return the block that does so.
+fn irEnterCounted(&unit irUnit, choose u64) u64 {
+    const loop = unit.loops.len()
+    const block = irReadBlock(&unit, choose)
+    const choice = irReadInstruction(&unit, block.end - 1)
+    var model = block
+    model.kept = true
+    var start = unit.instructions.len()
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = choice.taken })
+    const door = irAddBlock(&unit, start, model, false)
+    irLinkTest(&unit, block.end - 1, door, choice.other)
+    start = unit.instructions.len()
+    const bound = irReadInstruction(&unit, block.start)
+    discard unit.instructions.add(bound)
+    discard unit.instructions.add(irInstruction { operation = .Jump taken = door })
+    model.kept = false
+    const straight = irAddBlock(&unit, start, model, false)
+    var edges = irLoopAt(&unit, loop)
+    edges.before = door
+    unit.loops.set(loop - 1, edges)
+    var added = newWordTable()
+    discard added.add(straight)
+    discard added.add(door)
+    irInsertBlocks(&unit, choose, &added)
+    straight
+}
+
+/// What a packed loop leaves is too short for rounds in a row.
+fn irLeaveRest(&unit irUnit, &stretch irStretch, entry u64, plain u64) void {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.end == block.start continue
+        const at = block.end - 1
+        const rest = irReadInstruction(&unit, at)
+        if !match rest.operation { Branch: true _: false } || rest.taken != entry continue
+        if rest.condition == 0x82 && rest.left == stretch.test.left &&
+            rest.right == stretch.test.right && !rest.memory {
+            irLinkTest(&unit, at, plain, rest.other)
+        }
+    }
 }
 
 /// Run several rounds in a row in short loops. Return whether there was one.

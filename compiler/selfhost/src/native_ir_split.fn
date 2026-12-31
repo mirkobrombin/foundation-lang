@@ -867,8 +867,8 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irHoist(&unit)
     // A mask that stays the same in a loop is in front of it by now.
     if !unit.arm && irFoldBits(&unit) { irClean(&unit) }
-    // A packed loop ends by clearing the upper halves, where a vector can live.
-    if !unit.arm && unit.vectors.len() == 0 && irPackLoops(&unit) {
+    // On x86-64 a packed loop ends by clearing the upper halves, where a vector can live.
+    if unit.vectors.len() == 0 && irPackLoops(&unit) {
         irArrange(&unit, true)
         irClean(&unit)
     }

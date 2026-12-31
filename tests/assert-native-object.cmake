@@ -1308,6 +1308,109 @@ check_evaluation(products "")
 check_listing(products 0 65 "mov ")
 check_evaluation(widedivisor "")
 check_listing(widedivisor 0 0 "idiv ")
+check_evaluation(smalltotals "")
+# One for each loop that adds up several numbers at a time.
+check_listing(smalltotals 46 85 "vpunpckhqdq")
+check_listing(smalltotals 15 60 "vpmulld ")
+check_listing(smalltotals 260 630 "vpmaddwd ")
+check_listing(smalltotals 140 340 "vpmovsxdq ")
+check_listing(smalltotals 28 72 "vpmovzxdq ")
+# Products of unsigned bytes, but no sums of them.
+check_listing(smalltotals 20 60 "vpmovzxbw ")
+check_listing(smalltotals 18 60 "vpmovzxwd ")
+check_listing(smalltotals 275 660 "vpmovsxbw ")
+# sadalp and uadalp into lanes of 32 and of 64 bits, the same behind smull2 and umull2 of bytes and
+# of halves, mul for factors of which one has a sign, and addv and addp for the sum of all lanes
+foreach(pattern IN ITEMS "6[89ab]604e" "6[89ab]a04e" "6[89ab]606e" "6[89ab]a06e"
+        "c[0-3][23][0-9a-f]4e[0-9a-f][0-9a-f]6[89ab]604e"
+        "c[0-3][23][0-9a-f]6e[0-9a-f][0-9a-f]6[89ab]606e"
+        "c[0-3][67][0-9a-f]4e[0-9a-f][0-9a-f]6[89ab]a04e"
+        "c[0-3][67][0-9a-f]6e[0-9a-f][0-9a-f]6[89ab]a06e" "9[c-f][67][0-9a-f]4e"
+        "9[c-f][ab][0-9a-f]4e" "b[89ab]b14e" "b[89ab]f15e")
+    check_code(smalltotals "${pattern}" --triple aarch64-unknown-linux-gnu)
+endforeach()
+# ldr of 16 bytes and at once sadalp or uadalp, which only sums of 32-bit numbers do into 64 bits
+# and those of 16-bit ones into 32
+foreach(pattern IN ITEMS a04e a06e 604e)
+    check_code(smalltotals "0[0-3]c03d[0-9a-f][0-9a-f]6[89ab]${pattern}"
+        --triple aarch64-unknown-linux-gnu)
+endforeach()
+# sadalp onto v30, and from v31, where the partial sums and the products are in the frame
+check_code(smalltotals "[13579bdf]e6[89ab]604e" --triple aarch64-unknown-linux-gnu)
+check_code(smalltotals "[ef][0-9a-f]6b604e" --triple aarch64-unknown-linux-gnu)
+function(check_total_panics)
+    foreach(backend IN ITEMS forge c)
+        check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+            "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/smalltotals.fn"
+            --backend "${backend}" -o program)
+        foreach(mode IN ITEMS returning rising short long limit head wrapped unsigned high
+                past from late low deep top edge)
+            set(pattern "i32 overflow.*main[.]shortsUp .*fn:21:39.*main[.]returning ")
+            if(mode STREQUAL "rising")
+                set(pattern "u64 overflow.*main[.]bytesUp .*fn:5:27.*main[.]rising ")
+            elseif(mode STREQUAL "long")
+                set(pattern "i32 overflow.*main[.]dotUp .*fn:73:9.*main[.]main ")
+            elseif(mode STREQUAL "limit")
+                set(pattern "index out of bounds.*main[.]partUp .*main[.]main ")
+            elseif(mode STREQUAL "head")
+                set(pattern "index out of bounds.*main[.]headUp .*main[.]main ")
+            elseif(mode STREQUAL "wrapped")
+                set(pattern "index out of bounds.*main[.]onceUp .*main[.]main ")
+            elseif(mode STREQUAL "unsigned")
+                set(pattern "u32 overflow.*main[.]pixelsUp .*main[.]main ")
+            elseif(mode STREQUAL "high")
+                set(pattern "i32 overflow.*main[.]highUp .*main[.]main ")
+            elseif(mode STREQUAL "past" OR mode STREQUAL "from")
+                set(pattern "index out of bounds.*main[.]${mode}Up .*main[.]main ")
+            elseif(mode STREQUAL "late")
+                set(pattern "index out of bounds.*main[.]onceUp .*main[.]main ")
+            elseif(mode STREQUAL "low" OR mode STREQUAL "edge")
+                set(pattern "i32 overflow.*main[.]${mode}Up .*main[.]main ")
+            elseif(mode STREQUAL "deep")
+                set(pattern "i64 overflow.*main[.]deepUp .*main[.]main ")
+            elseif(mode STREQUAL "top")
+                set(pattern "u32 overflow.*main[.]topUp .*main[.]main ")
+            elseif(mode STREQUAL "short")
+                set(pattern "index out of bounds.*main[.]dotUp .*fn:73:45.*main[.]main ")
+            endif()
+            execute_process(COMMAND "${WORK}/program" "${mode}" RESULT_VARIABLE status
+                ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+            if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES "${pattern}")
+                message(FATAL_ERROR "incorrect ${mode} total (${backend}): ${status}, ${trace}")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+check_total_panics()
+check_evaluation(packedloops "")
+# For registers of 16 and of 32 bytes.
+check_listing(packedloops 1200 3000 "[^v]movupd ")
+check_listing(packedloops 1200 3000 "vmovupd ")
+# fadd of two floats, fsub of four, and stores of 16 bytes behind an index
+check_code(packedloops "d[4-7][67][0-9a-f]4e" --triple aarch64-unknown-linux-gnu)
+check_code(packedloops "d[4-7][ab][0-9a-f]4e" --triple aarch64-unknown-linux-gnu)
+check_code(packedloops "6[89ab][ab][0-9a-f]3c" --triple aarch64-unknown-linux-gnu)
+function(check_packed_panics)
+    foreach(backend IN ITEMS forge c)
+        check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+            "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/packedloops.fn"
+            --backend "${backend}" -o program)
+        foreach(place IN ITEMS limit:wordsUp:14:26 start:wordsUp:14:26 source:copyUp:19:41
+                push:pushUp:54:26 pull:pullUp:59:35 row:rowFillUp:66:28
+                scale:scaleUp:24:36)
+            string(REGEX MATCH "^([a-z]+):([a-zA-Z]+):(.*)$" matched "${place}")
+            set(mode "${CMAKE_MATCH_1}")
+            set(pattern "main[.]${CMAKE_MATCH_2} .*fn:${CMAKE_MATCH_3}.*main[.]main ")
+            set(pattern "index out of bounds.*${pattern}")
+            execute_process(COMMAND "${WORK}/program" "${mode}" RESULT_VARIABLE status
+                ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+            if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES "${pattern}")
+                message(FATAL_ERROR "incorrect ${mode} loop (${backend}): ${status}, ${trace}")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+check_packed_panics()
 check_evaluation(literaldivisor "")
 # movabs of the inverse of ten
 check_code(literaldivisor "cdcccccccccccccc" --triple x86_64-unknown-linux-gnu)
