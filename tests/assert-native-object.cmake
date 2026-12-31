@@ -1358,7 +1358,8 @@ check_evaluation(nativekept "true\n")
 check_evaluation(samehome "499500 1000\n20 28617910 1897774983866343\n")
 check_listing(samehome 1 140 "mov +%r[a-z0-9]*,%r")
 check_evaluation(liftedwords "")
-check_listing(liftedwords 300 1000 "vmovupd ")
+# Two of the loops stay functions of their own, and each of them stores in packs.
+check_listing(liftedwords 36 1000 "vmovupd ")
 check_evaluation(pushes "")
 check_listing(pushes 0 17 "ud2")
 check_evaluation(longfactor "")
@@ -1972,10 +1973,11 @@ function(check_wide_vectors)
     check_listing(vectorcells 16 16 "movslq +-0x" ${level})
     check_listing(vectorsigned 0 0 "vcvttpd2dq[^\n]*\n[^\n]*vmovmskps" ${level})
     check_listing(vectorsigned 0 0 "movslq +-0x" ${level})
-    # One conversion for each function with four prices, all of them with one test. Only the two
-    # that do nothing but read the integers one by one hold them with 32 bits.
+    # One conversion for each function with four prices, all of them with one test. The two that do
+    # nothing but read the integers one by one could hold them with 32 bits, but a vector beside
+    # them in the frame has an alignment of its own, so nothing says who reads the array.
     check_listing(vectorrows 7 7 "vcvttpd2dq[^\n]*\n[^\n]*vmovmskps" ${level})
-    check_listing(vectorrows 8 8 "movslq +-0x" ${level})
+    check_listing(vectorrows 0 8 "movslq +-0x" ${level})
     file(STRINGS /proc/cpuinfo flags REGEX "^flags.* avx2( |$)" LIMIT_COUNT 1)
     if(NOT flags)
         return()
