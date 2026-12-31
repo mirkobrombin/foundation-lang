@@ -395,17 +395,29 @@ struct Object {
     }
 
     fn find(self, expected String) Option<usize> {
-        self.findMarked(keyMark(expected), expected)
-    }
-
-    fn findMarked(self, mark u64, expected String) Option<usize> {
         const count = self.fields.Len()
+        const mark = keyMark(expected)
         var at = self.first
         while at < count {
             if self.fields[at].mark == mark && self.fields[at].key == expected return .Some(at)
             at += 1
         }
         .None
+    }
+
+    // Notes the mark of the last key. Reports whether no field before it has the same key.
+    fn markLast(&self) bool {
+        const last = self.fields.Len() - 1
+        const mark = keyMark(self.fields[last].key)
+        self.fields[last].mark = mark
+        var at = self.first
+        while at < last {
+            if self.fields[at].mark == mark && self.fields[at].key == self.fields[last].key {
+                return false
+            }
+            at += 1
+        }
+        true
     }
 
     fn has(self, expected String) bool {
@@ -779,22 +791,22 @@ struct parser {
             if u64.From(data[usize.From(self.offset)]) != 34 {
                 return self.fail(.UnexpectedToken, self.offset)
             }
-            var key = ""
-            if !self.readText(source, data, &key) return false
-            const mark = keyMark(key)
-            if fields.findMarked(mark, key).IsSome() {
-                return self.fail(.DuplicateKey, self.offset)
-            }
+            // The key and the value go straight to the place where they stay.
+            const at = fields.fields.Len()
+            fields.fields.Push(slot { mark = 0 key = "" value = Value.Null })
+            fields.length += 1
+            if !self.readText(source, data, &fields.fields[at].key) return false
+            if !fields.markLast() return self.fail(.DuplicateKey, self.offset)
             if nextJsonByte(data, &self.offset) != 58 {
                 return self.fail(.UnexpectedToken, self.offset)
             }
             self.offset += 1
             discard nextJsonByte(data, &self.offset)
-            const at = fields.fields.Len()
-            fields.fields.Push(slot { mark = mark key = key value = Value.Null })
-            fields.length += 1
-            if !self.readMember(source, data, depth, &fields.fields[at].value) return false
-            if holdsMore(fields.fields[at].value) { fields.nests = true }
+            if depth >= self.maxDepth return self.fail(.DepthLimit, self.offset)
+            if self.offset >= self.length return self.fail(.UnexpectedEnd, self.offset)
+            const byte = data[usize.From(self.offset)]
+            if byte == 91 || byte == 123 { fields.nests = true }
+            if !self.readKnown(source, data, depth + 1, &fields.fields[at].value) return false
             const end = self.readEnd(data, 125)
             if end == 1 {
                 into = .Object(fields)
