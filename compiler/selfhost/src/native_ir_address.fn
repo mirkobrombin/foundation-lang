@@ -133,6 +133,84 @@ fn irFoldFactor(
     unit.instructions.set(from, irInstruction { operation = .Empty })
 }
 
+/// Whether an instruction leaves some of the lowest bits of a word as they are, and all it does is
+/// to change the others.
+fn irLeavesLowest(item irInstruction, bits u64) bool {
+    if item.real || item.memory || item.frame || item.trap != 0 || item.left == 0 ||
+        item.target == 0 return false
+    const all = (irBit() << bits) - 1
+    match item.operation {
+        Extend: item.width * 8 >= bits
+        And: item.right == 0 && (item.literal & all) == all
+        _: false
+    }
+}
+
+/// Take away what only changes bits that a store or the distance of a shift does not look at.
+fn irFoldLowest(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    bits u64
+) void {
+    while true {
+        const right = unit.instructions.right(at)
+        const from = irWriterFor(&unit, &readers, block, at, right) else { return }
+        const work = irReadInstruction(&unit, from)
+        if !irLeavesLowest(work, bits) return
+        var item = irReadInstruction(&unit, at)
+        // What counted once in each place counts for the reader alone.
+        if item.left == right || item.index == right return
+        item.right = work.left
+        unit.instructions.set(at, item)
+        unit.instructions.set(from, irInstruction { operation = .Empty })
+    }
+}
+
+fn irFoldDistance(&unit irUnit, &readers wordTable, block irBlock, at u64) void {
+    const bits = irDistanceBits(irReadInstruction(&unit, at))
+    if bits == 0 return
+    if readers.len() == 0 { readers = irCountReaders(&unit) }
+    irFoldLowest(&unit, &readers, block, at, bits)
+    irTurnDistance(&unit, &readers, block, at, bits)
+}
+
+/// Turn the sign of a distance around where it is taken from a multiple of the size, because a
+/// shift does not look at more than what is left of it.
+fn irTurnDistance(
+    &unit irUnit,
+    &readers wordTable,
+    block irBlock,
+    at u64,
+    bits u64
+) void {
+    const right = unit.instructions.right(at)
+    const from = irWriterFor(&unit, &readers, block, at, right) else { return }
+    const work = irReadInstruction(&unit, from)
+    if !match work.operation { Subtract: true _: false } || work.memory || work.left == 0 ||
+        work.right == 0 || work.left == work.right return
+    const whole = irWrittenBefore(&unit, block, from, work.left) else { return }
+    const number = irReadInstruction(&unit, whole)
+    if !irWritesNumber(number) || (number.literal & ((irBit() << bits) - 1)) != 0 return
+    unit.instructions.set(from, irInstruction {
+        operation = .Negate
+        wide = work.wide
+        target = work.target
+        left = work.right
+        spot = work.spot
+    })
+    if readers.at(work.left) == 1 {
+        unit.instructions.set(whole, irInstruction { operation = .Empty })
+    }
+}
+
+/// How many bits a shift looks at for its distance, or zero if it has a literal one.
+fn irDistanceBits(item irInstruction) u64 {
+    const shifts = match item.operation { ShiftLeft: true ShiftRight: true _: false }
+    if !shifts || item.real || item.right == 0 { 0 } else { if item.wide { 6 } else { 5 } }
+}
+
 /// What marks a store that works on the word in its place instead of writing over it.
 fn irUpdateMark() u64 { 32 }
 
@@ -248,8 +326,20 @@ fn irFoldWords(&unit irUnit) void {
                 Store: {
                     if unit.instructions.right(place) != 0 {
                         if readers.len() == 0 { readers = irCountReaders(&unit) }
+                        const store = irReadInstruction(&unit, place)
+                        if !store.real && store.width < 8 {
+                            irFoldLowest(&unit, &readers, block, place, store.width * 8)
+                        }
                         discard irFoldUpdate(&unit, &readers, block, place)
                     }
+                    false
+                }
+                ShiftLeft: {
+                    irFoldDistance(&unit, &readers, block, place)
+                    false
+                }
+                ShiftRight: {
+                    irFoldDistance(&unit, &readers, block, place)
                     false
                 }
                 Subtract: true
