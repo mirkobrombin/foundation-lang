@@ -26,8 +26,44 @@ fn applicationJoin(&values arena<String>) String {
     result
 }
 
+// Writes a text as Foundation source. A byte that no escape stands for goes as it is.
 fn applicationStringLiteral(value String) String {
-    cStringLiteral(value)
+    var result = "\""
+    var start u64 = 0
+    var at u64 = 0
+    while at < text.ByteLen(value) {
+        const escape = match applicationLiteralByte(value, at) {
+            0: "\\0"
+            9: "\\t"
+            10: "\\n"
+            13: "\\r"
+            34: "\\\""
+            92: "\\\\"
+            _: ""
+        }
+        if !text.IsEmpty(escape) {
+            result = result + applicationLiteralPart(value, start, at) + escape
+            start = at + 1
+        }
+        at += 1
+    }
+    result + applicationLiteralPart(value, start, at) + "\""
+}
+
+fn applicationLiteralPart(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else error {
+        discard error
+        panic("application text has an invalid boundary")
+    }
+    part
+}
+
+fn applicationLiteralByte(value String, at u64) u64 {
+    const byte = text.ByteAt(value, at) else error {
+        discard error
+        panic("application text byte is missing")
+    }
+    byte
 }
 
 fn applicationU64ArenaContains(

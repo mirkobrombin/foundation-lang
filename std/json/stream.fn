@@ -1,0 +1,345 @@
+package std.json
+
+import std.array as rows
+import std.parse
+import std.text
+
+extern c fn openTextWith(capacity u64) u64 as foundation_runtime_string_builder_open_with
+extern c fn putWhole(
+    handle u64,
+    before u8,
+    size u64,
+    negative bool
+) void as foundation_runtime_json_write_whole
+extern c fn textLength(handle u64) u64 as foundation_runtime_string_builder_length
+extern c fn cutText(handle u64, length u64) void as foundation_runtime_string_builder_cut
+
+// Writes JSON piece by piece into one text, for values that need no tree. Commas are written where
+// they belong. The caller opens and closes the objects and lists in the right order.
+struct Writer {
+    handle u64
+    // The sign that comes before the next value: a comma or none.
+    before u8
+    depth u64
+
+    fn OpenObject(&self) void { self.open(123) }
+    fn CloseObject(&self) void { self.close(125) }
+    fn OpenArray(&self) void { self.open(91) }
+    fn CloseArray(&self) void { self.close(93) }
+
+    fn open(&self, sign u8) void {
+        putSign(self.handle, self.before, sign)
+        self.before = 0
+        self.depth += 1
+    }
+
+    fn close(&self, sign u8) void {
+        putSign(self.handle, 0, sign)
+        self.before = 44
+        self.depth -= 1
+    }
+
+    // Writes the key of the value that comes next.
+    fn Key(&self, name String) void {
+        putText(self.handle, self.before, name, 58)
+        self.before = 0
+    }
+
+    fn Text(&self, value String) void {
+        putText(self.handle, self.before, value, 0)
+        self.before = 44
+    }
+
+    fn Null(&self) void { self.word("null") }
+
+    fn Bool(&self, value bool) void { self.word("true" if value else "false") }
+
+    fn Signed(&self, value i64) void {
+        putWhole(self.handle, self.before, sizeOfWhole(value), value < 0)
+        self.before = 44
+    }
+
+    fn Unsigned(&self, value u64) void {
+        putWhole(self.handle, self.before, value, false)
+        self.before = 44
+    }
+
+    // Writes a number that a text holds. Returns false when the text is no JSON number.
+    fn Number(&self, value String) bool {
+        var end u64 = 0
+        if !scanNumber(value, &end) || end != text.ByteLen(value) return false
+        self.word(value)
+        true
+    }
+
+    // Writes a value. Returns false when it holds a number that is none or nests too deep.
+    fn Value(&self, value Value) bool {
+        const most = DefaultStringifyOptions().MaxDepth
+        const status = putValue(self.handle, self.before, value, self.depth, most)
+        self.before = 44
+        status == 0
+    }
+
+    fn word(&self, value String) void {
+        putWord(self.handle, self.before, value)
+        self.before = 44
+    }
+
+    // The place where the next key goes.
+    fn Mark(self) WriterMark {
+        WriterMark { length = textLength(self.handle) before = self.before }
+    }
+
+    // Forgets what was written since a mark of the same object.
+    fn Back(&self, mark WriterMark) void {
+        cutText(self.handle, mark.length)
+        self.before = mark.before
+    }
+
+    // Counts the bytes since a mark.
+    fn Since(self, mark WriterMark) u64 { textLength(self.handle) - mark.length }
+
+    // Returns the text and starts a new one.
+    fn Finish(&self) String {
+        const result = finishText(self.handle)
+        self.handle = 0
+        self.before = 0
+        self.depth = 0
+        result
+    }
+
+    fn drop(&self) void {
+        if self.handle != 0 { closeText(self.handle) }
+        self.handle = 0
+    }
+}
+
+// The size of a number without its sign. The lowest one has no positive of its own.
+fn sizeOfWhole(value i64) u64 {
+    const zero i64 = 0
+    const size = u64.From(value) else {
+        const below = u64.From(zero - (value + 1)) else { return 0 }
+        return below + 1
+    }
+    size
+}
+
+struct WriterMark {
+    length u64
+    before u8
+}
+
+fn NewWriter() Writer {
+    Writer { handle = openTextWith(256) before = 0 depth = 0 }
+}
+
+// Reads JSON piece by piece, for values whose shape is known. Every call gets the same text. A call
+// that returns false found something else than it reads, and the reader is of no use after that.
+struct Reader {
+    offset u64
+    depth u64
+    keyStart u64
+    keyEnd u64
+    // An object was opened and none of its keys was read.
+    fresh bool
+    failed bool
+    // Where the keys of the values that were passed over start and end.
+    passed rows.Array<u64>
+
+    fn OpenObject(&self, source String) bool {
+        if self.depth > DefaultParseOptions().MaxDepth return self.fail()
+        if nextJsonByte(source, &self.offset) != 123 return self.fail()
+        self.offset += 1
+        self.depth += 1
+        self.fresh = true
+        true
+    }
+
+    // Reads the next key of an object. Returns false after the last one, and Failed tells whether
+    // that was the end of the object.
+    fn NextKey(&self, source String) bool {
+        const next = nextJsonByte(source, &self.offset)
+        if next == 125 {
+            self.offset += 1
+            self.depth -= 1
+            self.fresh = false
+            return false
+        }
+        if !self.fresh {
+            if next != 44 return self.fail()
+            self.offset += 1
+            discard nextJsonByte(source, &self.offset)
+        }
+        self.fresh = false
+        if self.offset >= text.ByteLen(source) || readByte(source, self.offset) != 34 {
+            return self.fail()
+        }
+        self.offset += 1
+        self.keyStart = self.offset
+        // A key with an escape is read by those who read the whole document.
+        if nextStringByte(source, &self.offset) != 34 return self.fail()
+        self.keyEnd = self.offset
+        self.offset += 1
+        if nextJsonByte(source, &self.offset) != 58 return self.fail()
+        self.offset += 1
+        discard nextJsonByte(source, &self.offset)
+        if self.depth > DefaultParseOptions().MaxDepth return self.fail()
+        true
+    }
+
+    fn KeyIs(self, source String, name String) bool {
+        self.keyEnd - self.keyStart == text.ByteLen(name) &&
+            matchesAt(source, self.keyStart, name)
+    }
+
+    fn Failed(self) bool { self.failed }
+
+    fn fail(&self) bool {
+        self.failed = true
+        false
+    }
+
+    fn Text(&self, source String, &value String) bool {
+        if nextJsonByte(source, &self.offset) != 34 return self.fail()
+        self.offset += 1
+        const start = self.offset
+        var found = ""
+        const last = readPlainString(source, &self.offset, &found)
+        if last == 34 {
+            value = found
+            return true
+        }
+        if last != 92 return self.fail()
+        var state = self.parser(source)
+        const escaped = state.parseEscapedString(source, start) else error {
+            discard error
+            return self.fail()
+        }
+        self.offset = state.offset
+        value = escaped
+        true
+    }
+
+    fn Bool(&self, source String, &value bool) bool {
+        const next = nextJsonByte(source, &self.offset)
+        if next == 116 && matchesAt(source, self.offset, "true") {
+            self.offset += 4
+            value = true
+            return true
+        }
+        if next == 102 && matchesAt(source, self.offset, "false") {
+            self.offset += 5
+            value = false
+            return true
+        }
+        self.fail()
+    }
+
+    // Goes over a null and returns true, or stays when another value follows.
+    fn Null(&self, source String) bool {
+        if nextJsonByte(source, &self.offset) != 110 ||
+            !matchesAt(source, self.offset, "null") {
+            return false
+        }
+        self.offset += 4
+        true
+    }
+
+    fn Signed(&self, source String, &value i64) bool {
+        const start = self.offset
+        if !self.number(source) return false
+        const found = parse.I64Part(source, start, self.offset) else error {
+            discard error
+            return self.fail()
+        }
+        value = found
+        true
+    }
+
+    // Returns the digits and signs of a number.
+    fn Number(&self, source String, &value String) bool {
+        const start = self.offset
+        if !self.number(source) return false
+        value = readSlice(source, start, self.offset)
+        true
+    }
+
+    fn number(&self, source String) bool {
+        if self.offset >= text.ByteLen(source) return self.fail()
+        const first = readByte(source, self.offset)
+        if first != 45 && !isDigit(first) return self.fail()
+        if !scanNumber(source, &self.offset) return self.fail()
+        true
+    }
+
+    fn Value(&self, source String, &value Value) bool {
+        var state = self.parser(source)
+        const found = state.readValue(source, self.depth) else error {
+            discard error
+            return self.fail()
+        }
+        self.offset = state.offset
+        value = found
+        true
+    }
+
+    // Counts the values that were passed over. A caller keeps it before it opens an object.
+    fn Passed(self) usize { self.passed.Len() }
+
+    // Goes over the value of a key that nobody wants. since is what Passed was before the object.
+    // Fails at a key that came before, and after too many of them.
+    fn Pass(&self, source String, since usize) bool {
+        const most usize = 64
+        if self.passed.Len() - since >= most return self.fail()
+        const size = self.keyEnd - self.keyStart
+        var at = since
+        while at < self.passed.Len() {
+            const start = self.passed[at]
+            if self.passed[at + 1] - start == size && sameBytes(source, start, self.keyStart, size) {
+                return self.fail()
+            }
+            at += 2
+        }
+        self.passed.Push(self.keyStart)
+        self.passed.Push(self.keyEnd)
+        var ignored Value = .Null
+        self.Value(source, &ignored)
+    }
+
+    // Reports whether the text ends here.
+    fn End(&self, source String) bool {
+        nextJsonByte(source, &self.offset) == 256 && !self.failed
+    }
+
+    fn parser(self, source String) parser {
+        parser {
+            offset = self.offset
+            length = text.ByteLen(source)
+            maxDepth = DefaultParseOptions().MaxDepth
+            stack = frameStack { top = .None spare = .None depth = 0 }
+            pending = .None
+            result = .None
+        }
+    }
+}
+
+fn sameBytes(data [u8], left u64, right u64, size u64) bool {
+    var at u64 = 0
+    while at < size {
+        if data[usize.From(left + at)] != data[usize.From(right + at)] return false
+        at += 1
+    }
+    true
+}
+
+fn NewReader() Reader {
+    Reader {
+        offset = 0
+        depth = 0
+        keyStart = 0
+        keyEnd = 0
+        fresh = false
+        failed = false
+        passed = rows.New<u64>()
+    }
+}

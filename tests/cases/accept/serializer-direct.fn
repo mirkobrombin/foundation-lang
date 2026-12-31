@@ -1,0 +1,227 @@
+package test.serializer_direct
+
+import foundation.serializer
+import std.json
+import std.text
+
+// The generated codecs write and read a value without a json.Value between. Every text here goes
+// both ways, and both must agree on the result and on the error.
+
+@serializer.Serializable()
+struct Tag {
+    Value String
+}
+
+methods Tag {
+    @serializer.Encode()
+    fn encode(self, policy serializer.Policy) Result<json.Value, serializer.Error> {
+        discard policy
+        if self.Value == "bad" {
+            return .Err(serializer.Error { Kind = .Custom Message = "bad tag" })
+        }
+        if self.Value == "" return .Ok(.Null)
+        if self.Value == "number" return .Ok(.Number("1x"))
+        .Ok(.Text("#" + self.Value))
+    }
+
+    @serializer.Decode()
+    fn decode($value json.Value, policy serializer.Policy) Result<Tag, serializer.Error> {
+        discard policy
+        const found = serializer.Text($value, "") else error { return .Err(error) }
+        .Ok(Tag { Value = found })
+    }
+}
+
+@serializer.Serializable()
+struct Inner {
+    City String = "Rome"
+    Zip Option<u32>
+}
+
+@serializer.Serializable()
+struct Whole {
+    userName String
+    UserAge i64
+    small i8
+    Big u64
+    Ratio f64
+    Half f32
+    On bool
+    Id UUID
+    Home Inner = Inner { City = "Milan" Zip = .Some(5) }
+    Work Option<Inner>
+    Mark Tag
+    Count Option<i32> = .Some(3)
+    @serializer.Name("a\"bè")
+    Odd String
+    @serializer.Ignore()
+    Hidden String = "hidden"
+}
+
+// Two fields get the same key when names turn into snake case.
+@serializer.Serializable()
+struct Twice {
+    AB i32
+    a_b i32
+}
+
+fn describe(error serializer.Error) String {
+    const kind = match error.Kind {
+        Syntax: "syntax"
+        ExpectedObject: "object"
+        ExpectedString: "string"
+        ExpectedBoolean: "boolean"
+        ExpectedNumber: "number"
+        InvalidNumber: "invalid number"
+        InvalidUUID: "invalid uuid"
+        DuplicateField: "duplicate"
+        UnknownField: "unknown"
+        Custom: "custom"
+    }
+    f"error ${kind} ${error.Field} ${error.Message} ${error.Offset}"
+}
+
+fn plain(value Whole, policy serializer.Policy) String {
+    const tree = value.ToJSON(policy) else error { return describe(error) }
+    const written = json.Stringify($tree) else error { return describe(serializer.Write(error)) }
+    written
+}
+
+fn direct(value Whole, policy serializer.Policy) String {
+    const written = value.MarshalWith(policy) else error { return describe(error) }
+    written
+}
+
+fn readPlain(source String, policy serializer.Policy) String {
+    const tree = json.Parse(source) else error { return describe(serializer.Syntax(error)) }
+    const value = Whole.FromJSON($tree, policy) else error { return describe(error) }
+    plain(value, serializer.Default()) + value.Hidden
+}
+
+fn readDirect(source String, policy serializer.Policy) String {
+    const value = Whole.UnmarshalWith(source, policy) else error { return describe(error) }
+    plain(value, serializer.Default()) + value.Hidden
+}
+
+fn policyOf(number u64) serializer.Policy {
+    var policy = serializer.Default()
+    if number % 3 == 1 { policy.Naming = .CamelCase }
+    if number % 3 == 2 { policy.Naming = .SnakeCase }
+    policy.IgnoreNone = (number / 3) % 2 == 1
+    policy.IgnoreZero = (number / 6) % 2 == 1
+    policy.RejectUnknown = (number / 12) % 2 == 1
+    policy
+}
+
+fn sample(number u64) Whole {
+    var value = Whole.FoundationSerializerZero()
+    if number == 0 return value
+    value.userName = "Ada \"L\"\n\tè😀"
+    value.UserAge = -9223372036854775807 - 1
+    value.small = -128
+    value.Big = 18446744073709551615
+    value.Ratio = 97.5
+    value.Half = 0.25
+    value.On = true
+    value.Work = .Some(Inner { City = "" Zip = .None })
+    value.Mark = Tag { Value = "x" }
+    value.Count = .Some(0)
+    value.Odd = "odd"
+    if number == 2 { value.Ratio = 0.0 / 0.0 }
+    if number == 3 { value.Mark = Tag { Value = "bad" } }
+    if number == 4 { value.Mark = Tag { Value = "number" } }
+    if number == 5 { value.Ratio = -0.0 value.Work = .Some(Inner { City = "" Zip = .Some(0) }) }
+    value
+}
+
+fn main() i32 {
+    var checked u64 = 0
+    var wrong u64 = 0
+    var texts u64 = 0
+    var policyNumber u64 = 0
+    // A byte of each of these replaces a byte of the text.
+    const signs = "\"\\{}[],: 0-x\n"
+    while policyNumber < 24 {
+        const policy = policyOf(policyNumber)
+        var number u64 = 0
+        while number < 6 {
+            const value = sample(number)
+            const expected = plain(value, policy)
+            const found = direct(value, policy)
+            checked += 1
+            if expected != found {
+                wrong += 1
+                print(f"write ${policyNumber} ${number}\n  ${expected}\n  ${found}")
+            }
+            number += 1
+        }
+        const whole = plain(sample(1), policy)
+        const length = text.ByteLen(whole)
+        var at u64 = 0
+        while at <= length {
+            const start = text.Slice(whole, 0, at) else { at += 1 continue }
+            const rest = text.Slice(whole, at, length) else { at += 1 continue }
+            wrong += compare(start, policy)
+            wrong += compare(start + " " + rest, policy)
+            texts += 2
+            var sign u64 = 0
+            while sign < text.ByteLen(signs) {
+                const put = text.Slice(signs, sign, sign + 1) else { return 2 }
+                wrong += compare(start + put + rest, policy)
+                if at < length {
+                    const after = text.Slice(whole, at + 1, length) else {
+                        sign += 1
+                        continue
+                    }
+                    wrong += compare(start + put + after, policy)
+                }
+                texts += 2
+                sign += 1
+            }
+            at += 1
+        }
+        policyNumber += 1
+    }
+    for source in [
+        "{}", " { } ", "[]", "null", "", "{\"UserAge\":1,\"UserAge\":2}", "{\"x\":1,\"x\":2}",
+        "{\"x\":{\"y\":1,\"y\":2}}", "{\"x\":[1,2,{\"z\":null}],\"UserAge\":7,\"y\":\"\\u0041\"}",
+        "{\"User\\u0041ge\":7}", "{\"UserAge\":1e3}", "{\"UserAge\":1.0}", "{\"UserAge\":-0}",
+        "{\"UserAge\":9223372036854775808}", "{\"small\":128}", "{\"Big\":-1}",
+        "{\"Home\":{}}", "{\"Home\":null}", "{\"Work\":null}", "{\"Work\":{}}", "{\"Count\":null}",
+        "{\"On\":1}", "{\"On\":null}", "{\"Id\":\"nope\"}", "{\"Ratio\":1e999}", "{\"Half\":1e40}",
+        "{\"userName\":\"\\ud83d\\ude00\"}", "{\"userName\":\"\\ud83d\"}", "{\"Mark\":7}",
+        "{\"UserAge\":01}", "{\"UserAge\":}", "{\"UserAge\" 1}", "{,}", "{\"UserAge\":1,}",
+        "{\"UserAge\":1} x", "{\"UserAge\":1", "{\"Home\":{\"City\":3}}"
+    ] {
+        policyNumber = 0
+        while policyNumber < 24 {
+            wrong += compare(source, policyOf(policyNumber))
+            texts += 1
+            policyNumber += 1
+        }
+    }
+    var snake = serializer.Default()
+    snake.Naming = .SnakeCase
+    const twice = Twice { AB = 1 a_b = 2 }
+    const kept = twice.Marshal() else error { return 3 }
+    print(kept)
+    match twice.MarshalWith(snake) {
+        Ok(found): print(found)
+        Err(error): print(describe(error))
+    }
+    const back = Twice.UnmarshalWith("{\"a_b\":4}", snake) else error {
+        print(describe(error))
+        return 4
+    }
+    print(f"${back.AB} ${back.a_b}")
+    print(f"${checked} written, ${texts} read, ${wrong} differ")
+    0
+}
+
+fn compare(source String, policy serializer.Policy) u64 {
+    const expected = readPlain(source, policy)
+    const found = readDirect(source, policy)
+    if expected == found return 0
+    print(f"read ${source}\n  ${expected}\n  ${found}")
+    1
+}

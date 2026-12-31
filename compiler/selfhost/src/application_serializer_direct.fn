@@ -1,0 +1,396 @@
+package foundation.compiler
+
+import std.format
+import std.text
+
+// The key of a field for each naming policy, as foundation.serializer.FieldName makes it.
+fn applicationSerializerName(name String, naming u64) String {
+    if naming == 0 return text.Copy(name)
+    var builder = text.NewBuilder()
+    var offset u64 = 0
+    while offset < text.ByteLen(name) {
+        const byte = text.ByteAt(name, offset) else error {
+            discard error
+            panic("serializer name byte is missing")
+        }
+        const upper = byte >= 65 && byte <= 90
+        if naming == 2 && upper && offset != 0 { applicationSerializerByte(&builder, 95) }
+        const lower = upper && (naming == 2 || offset == 0)
+        applicationSerializerByte(&builder, byte + 32 if lower else byte)
+        offset += 1
+    }
+    const result = builder.Finish() else error {
+        discard error
+        panic("serializer name builder is closed")
+    }
+    result
+}
+
+fn applicationSerializerByte(&builder text.Builder, byte u64) void {
+    const written = builder.WriteCodePoint(byte) else error {
+        discard error
+        panic("serializer name builder is closed")
+    }
+    if !written { panic("serializer name is not ASCII") }
+}
+
+struct applicationSerializerKey {
+    name String
+    // The place of the field in its plan.
+    place u64
+}
+
+// The keys of a type under one naming policy, in the order in which JSON writes them.
+struct applicationSerializerKeys {
+    keys own arena<applicationSerializerKey>
+    repeated bool
+}
+
+fn applicationSerializerKeysOf(
+    &type firStruct,
+    &serializer applicationSerializerPlan,
+    naming u64
+) own applicationSerializerKeys {
+    var keys = newArena<applicationSerializerKey>()
+    var repeated = false
+    var place u64 = 0
+    while place < serializer.fields.len() {
+        var plan = match serializer.fields.take(place) {
+            None: panic("serializer field slot is empty")
+            Some(plan): plan
+        }
+        if !plan.ignored {
+            const given = replace plan.name with .None
+            var name = ""
+            match given {
+                None: {
+                    var field = match type.fields.take(plan.field) {
+                        None: panic("struct field slot is empty")
+                        Some(field): field
+                    }
+                    name = applicationSerializerName(field.name, naming)
+                    type.fields.restore(plan.field, $field)
+                }
+                Some(value): {
+                    name = text.Copy(value)
+                    plan.name = .Some(value)
+                }
+            }
+            // Goes to its place among the keys before it.
+            var moving = applicationSerializerKey { name = name place = place }
+            var at u64 = 0
+            while at < keys.len() {
+                const other = match keys.take(at) {
+                    None: panic("serializer key slot is empty")
+                    Some(other): other
+                }
+                const order = text.Compare(moving.name, other.name)
+                if order == 0 { repeated = true }
+                if order < 0 {
+                    keys.restore(at, $moving)
+                    moving = other
+                } else {
+                    keys.restore(at, $other)
+                }
+                at += 1
+            }
+            discard keys.add($moving)
+        }
+        serializer.fields.restore(place, $plan)
+        place += 1
+    }
+    own applicationSerializerKeys { keys = keys repeated = repeated }
+}
+
+fn applicationSerializerSameKeys(
+    &left applicationSerializerKeys,
+    &right applicationSerializerKeys
+) bool {
+    if left.repeated || right.repeated return false
+    var at u64 = 0
+    var same = true
+    while at < left.keys.len() {
+        const first = match left.keys.take(at) {
+            None: panic("serializer key slot is empty")
+            Some(first): first
+        }
+        const second = match right.keys.take(at) {
+            None: panic("serializer key slot is empty")
+            Some(second): second
+        }
+        same = same && first.name == second.name && first.place == second.place
+        left.keys.restore(at, $first)
+        right.keys.restore(at, $second)
+        at += 1
+    }
+    same
+}
+
+// Emits the methods that write a value into JSON and read one from it without a json.Value between.
+fn applicationEmitSerializerDirect(
+    &model applicationModel,
+    &type firStruct,
+    &serializer applicationSerializerPlan,
+    &output String
+) void {
+    var first = applicationSerializerKeysOf(&type, &serializer, 0)
+    var second = applicationSerializerKeysOf(&type, &serializer, 1)
+    var third = applicationSerializerKeysOf(&type, &serializer, 2)
+    const single = applicationSerializerSameKeys(&first, &second) &&
+        applicationSerializerSameKeys(&first, &third)
+    var decode = false
+    while true {
+        applicationEmitSerializerDirectHead(&model, "", decode, &output)
+        if single {
+            applicationEmitSerializerKeys(&model, &type, &serializer, &first, decode, &output)
+            applicationAppend(&output, "    }\n\n")
+        } else {
+            const call = "self.FoundationSerializer" +
+                ("Read" if decode else "Write")
+            const values = "(source, &reader, policy)\n" if decode else "(&writer, policy)\n"
+            applicationAppend(
+                &output,
+                "        match policy.Naming {\n" +
+                "            PascalCase: " + call + "Pascal" + values +
+                "            CamelCase: " + call + "Camel" + values +
+                "            SnakeCase: " + call + "Snake" + values +
+                "        }\n    }\n\n"
+            )
+            applicationEmitSerializerDirectHead(&model, "Pascal", decode, &output)
+            applicationEmitSerializerKeys(&model, &type, &serializer, &first, decode, &output)
+            applicationAppend(&output, "    }\n\n")
+            applicationEmitSerializerDirectHead(&model, "Camel", decode, &output)
+            applicationEmitSerializerKeys(&model, &type, &serializer, &second, decode, &output)
+            applicationAppend(&output, "    }\n\n")
+            applicationEmitSerializerDirectHead(&model, "Snake", decode, &output)
+            applicationEmitSerializerKeys(&model, &type, &serializer, &third, decode, &output)
+            applicationAppend(&output, "    }\n\n")
+        }
+        if decode return
+        decode = true
+    }
+}
+
+fn applicationEmitSerializerDirectHead(
+    &model applicationModel,
+    naming String,
+    decode bool,
+    &output String
+) void {
+    applicationAppend(
+        &output,
+        ("    fn FoundationSerializerRead" + naming +
+            "(\n        &self,\n        source String,\n        &reader " +
+            applicationQualifiedName(&model, "std.json.Reader") if decode else
+            "    fn FoundationSerializerWrite" + naming + "(\n        self,\n        &writer " +
+            applicationQualifiedName(&model, "std.json.Writer")) +
+        ",\n        policy " + applicationQualifiedName(&model, "foundation.serializer.Policy") +
+        "\n    ) bool {\n"
+    )
+}
+
+fn applicationEmitSerializerKeys(
+    &model applicationModel,
+    &type firStruct,
+    &serializer applicationSerializerPlan,
+    &names applicationSerializerKeys,
+    decode bool,
+    &output String
+) void {
+    if names.repeated {
+        // Two fields share a key, which the way through json.Value reports.
+        applicationAppend(
+            &output,
+            "        discard policy\n        discard " + ("source\n        discard reader" if decode else "writer") +
+            "\n        false\n"
+        )
+        return
+    }
+    const count = names.keys.len()
+    if decode {
+        applicationAppend(
+            &output,
+            "        const passed = reader.Passed()\n" +
+            "        if !reader.OpenObject(source) return false\n"
+        )
+        var word u64 = 0
+        while word * 64 < count {
+            applicationAppend(&output, "        var seen" + format.U64(word) + " u64 = 0\n")
+            word += 1
+        }
+        applicationAppend(&output, "        while reader.NextKey(source) {\n")
+    } else {
+        applicationAppend(&output, "        writer.OpenObject()\n")
+    }
+    var at u64 = 0
+    while at < count {
+        const key = match names.keys.take(at) {
+            None: panic("serializer key slot is empty")
+            Some(key): key
+        }
+        const plan = match serializer.fields.take(key.place) {
+            None: panic("serializer field slot is empty")
+            Some(plan): plan
+        }
+        const field = match type.fields.take(plan.field) {
+            None: panic("struct field slot is empty")
+            Some(field): field
+        }
+        const helper = applicationSerializerHelperName(serializer.type, plan.field, "Direct", decode)
+        const name = applicationStringLiteral(key.name)
+        if decode {
+            const seen = "seen" + format.U64(at / 64)
+            const mark = format.U64(1 << (at % 64))
+            applicationAppend(
+                &output,
+                "            if (" + seen + " & " + mark + ") == 0 && reader.KeyIs(source, " +
+                name + ") {\n" +
+                "                " + seen + " = " + seen + " | " + mark + "\n" +
+                "                if !" + helper + "(&self." + field.name +
+                ", source, &reader, policy) return false\n" +
+                "                continue\n            }\n"
+            )
+        } else {
+            applicationAppend(
+                &output,
+                "        if !" + helper + "(self." + field.name + ", " + name +
+                ", &writer, policy) return false\n"
+            )
+        }
+        type.fields.restore(plan.field, $field)
+        serializer.fields.restore(key.place, $plan)
+        names.keys.restore(at, $key)
+        at += 1
+    }
+    if decode {
+        applicationAppend(
+            &output,
+            // A key that comes again is none of those that nobody wants.
+            applicationSerializerRepeats(&names) +
+            "            if policy.RejectUnknown || !reader.Pass(source, passed) return false\n" +
+            "        }\n" +
+            "        !reader.Failed()\n"
+        )
+    } else {
+        applicationAppend(&output, "        writer.CloseObject()\n        true\n")
+    }
+    discard model
+}
+
+fn applicationSerializerRepeats(&names applicationSerializerKeys) String {
+    var result = ""
+    var at u64 = 0
+    while at < names.keys.len() {
+        const key = match names.keys.take(at) {
+            None: panic("serializer key slot is empty")
+            Some(key): key
+        }
+        applicationAppend(
+            &result,
+            "            if reader.KeyIs(source, " + applicationStringLiteral(key.name) +
+            ") return false\n"
+        )
+        names.keys.restore(at, $key)
+        at += 1
+    }
+    result
+}
+
+// Emits the function that writes or reads one field.
+fn applicationEmitSerializerDirectHelper(
+    &program firProgram,
+    &model applicationModel,
+    &fieldType semanticType,
+    name String,
+    decode bool,
+    &output String
+) void {
+    var value = applicationBaseType(&fieldType)
+    const sourceType = applicationSourceTypeName(&program, &model, &value)
+    const policyType = applicationQualifiedName(&model, "foundation.serializer.Policy")
+    applicationAppend(
+        &output,
+        "fn " + name + "(\n" +
+        ("    &value " + sourceType + ",\n    source String,\n    &reader " +
+            applicationQualifiedName(&model, "std.json.Reader") if decode else
+            "    value " + sourceType + ",\n    key String,\n    &writer " +
+            applicationQualifiedName(&model, "std.json.Writer")) +
+        ",\n    policy " + policyType + "\n) bool {\n"
+    )
+    var scalar = applicationSerializerScalarName(&value)
+    if applicationNamedStruct(&program, &value, "std.prelude.UUID") { scalar = "UUID" }
+    if !text.IsEmpty(scalar) {
+        const function = applicationQualifiedName(
+            &model, "foundation.serializer." + ("Read" if decode else "Write") + scalar)
+        applicationAppend(
+            &output,
+            ("    discard policy\n    " + function + "(&value, source, &reader)\n" if decode else
+                "    " + function + "(&writer, key, value, policy)\n") + "}\n\n"
+        )
+        return
+    }
+    if applicationBuiltinOption(&program, &value) {
+        const childName = name + "Value"
+        var child = semanticTypeArgument(&value, 0)
+        applicationAppend(
+            &output,
+            ("    if reader.Null(source) {\n        value = .None\n        return true\n    }\n" +
+                "    var found " + applicationSourceTypeName(&program, &model, &child) +
+                " = " + applicationSerializerZeroValue(&program, &model, &child) +
+                "\n    if !" + childName + "(&found, source, &reader, policy) return false\n" +
+                "    value = .Some(found)\n    true\n}\n\n" if decode else
+                "    match value {\n        None: {\n            " +
+                applicationQualifiedName(&model, "foundation.serializer.WriteNone") +
+                "(&writer, key, policy)\n            true\n        }\n" +
+                "        Some(found): " + childName + "(found, key, &writer, policy)\n" +
+                "    }\n}\n\n")
+        )
+        applicationEmitSerializerDirectHelper(
+            &program, &model, &child, childName, decode, &output)
+        return
+    }
+    if applicationSerializerIsCustom(&model, value.declaration) {
+        applicationAppend(
+            &output,
+            ("    var encoded " + applicationQualifiedName(&model, "std.json.Value") + " = .Null\n" +
+                "    if !reader.Value(source, &encoded) return false\n" +
+                "    const decoded = " + applicationSourceTypeName(&program, &model, &value) +
+                ".FromJSON($encoded, policy) else error {\n" +
+                "        discard error\n        return false\n    }\n" +
+                "    value = decoded\n    true\n}\n\n" if decode else
+                "    const encoded = value.ToJSON(policy) else error {\n" +
+                "        discard error\n        return false\n    }\n    " +
+                applicationQualifiedName(&model, "foundation.serializer.WriteCustom") +
+                "(&writer, key, $encoded, policy)\n}\n\n")
+        )
+        return
+    }
+    applicationAppend(
+        &output,
+        ("    value = " + applicationSourceTypeName(&program, &model, &value) +
+            ".FoundationSerializerZero()\n" +
+            "    value.FoundationSerializerRead(source, &reader, policy)\n}\n\n" if decode else
+            "    const before = writer.Mark()\n" +
+            "    writer.Key(key)\n" +
+            "    const inside = writer.Mark()\n" +
+            "    if !value.FoundationSerializerWrite(&writer, policy) return false\n    " +
+            applicationQualifiedName(&model, "foundation.serializer.DropEmpty") +
+            "(&writer, before, inside, policy)\n    true\n}\n\n")
+    )
+}
+
+fn applicationSerializerIsCustom(&model applicationModel, declaration u64) bool {
+    var index u64 = 0
+    var custom = false
+    while index < model.serializers.len() {
+        const plan = match model.serializers.take(index) {
+            // The type whose methods are written now has fields of other types only.
+            None: { index += 1 continue }
+            Some(plan): plan
+        }
+        if plan.type == declaration { custom = applicationSerializerOptionPresent(plan.encoder) }
+        model.serializers.restore(index, $plan)
+        index += 1
+    }
+    custom
+}

@@ -3636,6 +3636,27 @@ void foundation_runtime_json_write_word(uint64_t handle, uint8_t before, const f
     }
 }
 
+uint64_t foundation_runtime_string_builder_length(uint64_t handle) {
+    return fdn_builder(handle)->length;
+}
+
+void foundation_runtime_string_builder_cut(uint64_t handle, uint64_t length) {
+    fdn_string_builder *builder = fdn_builder(handle);
+    if (length > builder->length) fdn_panic_cstr("string builder cut is out of bounds");
+    builder->length = (size_t)length;
+}
+
+static size_t fdn_write_integer(char *data, uint64_t value, bool negative);
+
+void foundation_runtime_json_write_whole(uint64_t handle, uint8_t before, uint64_t size,
+                                         bool negative) {
+    fdn_string_builder *builder = fdn_builder(handle);
+    /* A comma, a minus and twenty digits. */
+    fdn_builder_reserve(builder, builder->length + 22U);
+    if (before != 0) builder->data[builder->length++] = (char)before;
+    builder->length += fdn_write_integer(builder->data + builder->length, size, negative);
+}
+
 /* Count the bytes up to the first one that JSON wants escaped: a quote, a backslash or a control
    character. */
 static size_t fdn_json_plain_run(const char *data, size_t length) {

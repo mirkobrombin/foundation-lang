@@ -1,0 +1,285 @@
+package foundation.serializer
+
+import std.format
+import std.json
+import std.parse
+
+// What the generated codecs call for one field. A writer returns false when the field cannot be
+// written, a reader when it found something else. The codec then takes the way through json.Value,
+// which tells what is wrong.
+
+fn WriteString(&writer json.Writer, key String, value String, policy Policy) bool {
+    if policy.IgnoreZero && !value return true
+    writer.Key(key)
+    writer.Text(value)
+    true
+}
+
+fn WriteBoolean(&writer json.Writer, key String, value bool, policy Policy) bool {
+    if policy.IgnoreZero && !value return true
+    writer.Key(key)
+    writer.Bool(value)
+    true
+}
+
+fn WriteUUID(&writer json.Writer, key String, value UUID, policy Policy) bool {
+    discard policy
+    writer.Key(key)
+    writer.Text(value.String())
+    true
+}
+
+fn WriteNone(&writer json.Writer, key String, policy Policy) void {
+    if policy.IgnoreNone || policy.IgnoreZero return
+    writer.Key(key)
+    writer.Null()
+}
+
+// Writes what a custom codec made.
+fn WriteCustom(&writer json.Writer, key String, $value json.Value, policy Policy) bool {
+    const kept = Keep($value, policy.IgnoreNone, policy.IgnoreZero)
+    match kept {
+        None: true
+        Some(found): {
+            writer.Key(key)
+            writer.Value(found)
+        }
+    }
+}
+
+// Takes back the key and the value written since the mark when the value has no fields. inside is
+// the place after the key.
+fn DropEmpty(
+    &writer json.Writer,
+    before json.WriterMark,
+    inside json.WriterMark,
+    policy Policy
+) void {
+    if policy.IgnoreZero && writer.Since(inside) == 2 { writer.Back(before) }
+}
+
+fn ReadString(&value String, source String, &reader json.Reader) bool {
+    reader.Text(source, &value)
+}
+
+fn ReadBoolean(&value bool, source String, &reader json.Reader) bool {
+    reader.Bool(source, &value)
+}
+
+fn ReadUUID(&value UUID, source String, &reader json.Reader) bool {
+    var encoded = ""
+    if !reader.Text(source, &encoded) return false
+    const parsed = UUID.Parse(encoded) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}
+
+fn WriteI8(&writer json.Writer, key String, value i8, policy Policy) bool {
+    if policy.IgnoreZero && value == 0 return true
+    writer.Key(key)
+    writer.Signed(i64.From(value))
+    true
+}
+
+fn ReadI8(&value i8, source String, &reader json.Reader) bool {
+    var digits = ""
+    if !reader.Number(source, &digits) return false
+    const parsed = parse.I8(digits) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}
+
+fn WriteI16(&writer json.Writer, key String, value i16, policy Policy) bool {
+    if policy.IgnoreZero && value == 0 return true
+    writer.Key(key)
+    writer.Signed(i64.From(value))
+    true
+}
+
+fn ReadI16(&value i16, source String, &reader json.Reader) bool {
+    var digits = ""
+    if !reader.Number(source, &digits) return false
+    const parsed = parse.I16(digits) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}
+
+fn WriteI32(&writer json.Writer, key String, value i32, policy Policy) bool {
+    if policy.IgnoreZero && value == 0 return true
+    writer.Key(key)
+    writer.Signed(i64.From(value))
+    true
+}
+
+fn ReadI32(&value i32, source String, &reader json.Reader) bool {
+    var digits = ""
+    if !reader.Number(source, &digits) return false
+    const parsed = parse.I32(digits) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}
+
+fn WriteI64(&writer json.Writer, key String, value i64, policy Policy) bool {
+    if policy.IgnoreZero && value == 0 return true
+    writer.Key(key)
+    writer.Signed(value)
+    true
+}
+
+fn ReadI64(&value i64, source String, &reader json.Reader) bool {
+    reader.Signed(source, &value)
+}
+
+fn WriteIsize(&writer json.Writer, key String, value isize, policy Policy) bool {
+    if policy.IgnoreZero && value == 0 return true
+    writer.Key(key)
+    writer.Signed(i64.From(value))
+    true
+}
+
+fn ReadIsize(&value isize, source String, &reader json.Reader) bool {
+    var digits = ""
+    if !reader.Number(source, &digits) return false
+    const parsed = parse.Isize(digits) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}
+
+fn WriteU8(&writer json.Writer, key String, value u8, policy Policy) bool {
+    if policy.IgnoreZero && value == 0 return true
+    writer.Key(key)
+    writer.Unsigned(u64.From(value))
+    true
+}
+
+fn ReadU8(&value u8, source String, &reader json.Reader) bool {
+    var digits = ""
+    if !reader.Number(source, &digits) return false
+    const parsed = parse.U8(digits) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}
+
+fn WriteU16(&writer json.Writer, key String, value u16, policy Policy) bool {
+    if policy.IgnoreZero && value == 0 return true
+    writer.Key(key)
+    writer.Unsigned(u64.From(value))
+    true
+}
+
+fn ReadU16(&value u16, source String, &reader json.Reader) bool {
+    var digits = ""
+    if !reader.Number(source, &digits) return false
+    const parsed = parse.U16(digits) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}
+
+fn WriteU32(&writer json.Writer, key String, value u32, policy Policy) bool {
+    if policy.IgnoreZero && value == 0 return true
+    writer.Key(key)
+    writer.Unsigned(u64.From(value))
+    true
+}
+
+fn ReadU32(&value u32, source String, &reader json.Reader) bool {
+    var digits = ""
+    if !reader.Number(source, &digits) return false
+    const parsed = parse.U32(digits) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}
+
+fn WriteU64(&writer json.Writer, key String, value u64, policy Policy) bool {
+    if policy.IgnoreZero && value == 0 return true
+    writer.Key(key)
+    writer.Unsigned(value)
+    true
+}
+
+fn ReadU64(&value u64, source String, &reader json.Reader) bool {
+    var digits = ""
+    if !reader.Number(source, &digits) return false
+    const parsed = parse.U64(digits) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}
+
+fn WriteUsize(&writer json.Writer, key String, value usize, policy Policy) bool {
+    if policy.IgnoreZero && value == 0 return true
+    writer.Key(key)
+    writer.Unsigned(u64.From(value))
+    true
+}
+
+fn ReadUsize(&value usize, source String, &reader json.Reader) bool {
+    var digits = ""
+    if !reader.Number(source, &digits) return false
+    const parsed = parse.Usize(digits) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}
+
+fn WriteF32(&writer json.Writer, key String, value f32, policy Policy) bool {
+    if policy.IgnoreZero && value == 0.0 return true
+    writer.Key(key)
+    writer.Number(format.F32(value))
+}
+
+fn ReadF32(&value f32, source String, &reader json.Reader) bool {
+    var digits = ""
+    if !reader.Number(source, &digits) return false
+    const parsed = parse.F32(digits) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}
+
+fn WriteF64(&writer json.Writer, key String, value f64, policy Policy) bool {
+    if policy.IgnoreZero && value == 0.0 return true
+    writer.Key(key)
+    writer.Number(format.F64(value))
+}
+
+fn ReadF64(&value f64, source String, &reader json.Reader) bool {
+    var digits = ""
+    if !reader.Number(source, &digits) return false
+    const parsed = parse.F64(digits) else error {
+        discard error
+        return false
+    }
+    value = parsed
+    true
+}

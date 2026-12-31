@@ -753,6 +753,11 @@ fn applicationEmitSerializerMethods(
         "        self,\n" +
         "        policy " + policyType + "\n" +
         "    ) Result<String, " + errorType + "> {\n" +
+        ("" if customEncoder else
+            "        var writer = " + applicationQualifiedName(&model, "std.json.NewWriter") +
+            "()\n" +
+            "        if self.FoundationSerializerWrite(&writer, policy) {\n" +
+            "            return .Ok(writer.Finish())\n        }\n") +
         "        const value = self.ToJSON(policy) else error {\n" +
         "            return .Err(error)\n" +
         "        }\n" +
@@ -771,6 +776,13 @@ fn applicationEmitSerializerMethods(
         "        source String,\n" +
         "        policy " + policyType + "\n" +
         "    ) Result<" + typeName + ", " + errorType + "> {\n" +
+        ("" if customDecoder else
+            "        var reader = " + applicationQualifiedName(&model, "std.json.NewReader") +
+            "()\n" +
+            "        var result = " + typeName + ".FoundationSerializerZero()\n" +
+            "        if result.FoundationSerializerRead(source, &reader, policy) &&\n" +
+            "            reader.End(source) {\n" +
+            "            return .Ok(result)\n        }\n") +
         "        const value = " + applicationQualifiedName(&model, "std.json.Parse") +
         "(source) else error {\n" +
         "            return .Err(" + applicationQualifiedName(
@@ -947,7 +959,11 @@ fn applicationEmitSerializerMethods(
             "        .Ok(result)\n"
         )
     }
-    applicationAppend(&output, "    }\n}\n\n")
+    applicationAppend(&output, "    }\n\n")
+    if !customEncoder {
+        applicationEmitSerializerDirect(&model, &type, &serializer, &output)
+    }
+    applicationAppend(&output, "}\n\n")
 }
 
 fn applicationEmitSerializers(
@@ -1009,6 +1025,24 @@ fn applicationEmitSerializers(
                         &field.type,
                         applicationSerializerHelperName(
                             serializer.type, plan.field, "", true),
+                        true,
+                        &output
+                    )
+                    applicationEmitSerializerDirectHelper(
+                        &program,
+                        &model,
+                        &field.type,
+                        applicationSerializerHelperName(
+                            serializer.type, plan.field, "Direct", false),
+                        false,
+                        &output
+                    )
+                    applicationEmitSerializerDirectHelper(
+                        &program,
+                        &model,
+                        &field.type,
+                        applicationSerializerHelperName(
+                            serializer.type, plan.field, "Direct", true),
                         true,
                         &output
                     )
