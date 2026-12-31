@@ -1,0 +1,317 @@
+package foundation.compiler
+
+import std.text
+
+/// Constant lists of a function. A list that holds only plain values and never changes is data of
+/// the program, so a function reads it there and does not build it on every call.
+
+/// The fewest elements of a list that is worth a place in the data.
+fn firListLeast() u64 { 4 }
+
+/// The most bytes that a list takes there.
+fn firListMost() u64 { 65536 }
+
+struct firKeptLists {
+    // One more than the data symbol of a local that is such a list, or zero.
+    symbols wordTable
+    found bool = false
+}
+
+/// Keep the constant lists of every function in the data.
+fn firKeepLists(&machine nativeMachine, &program firProgram) void {
+    var id u64 = 0
+    while id < program.functions.len() {
+        const taken = program.functions.take(id) else { panic("FIR function slot is empty") }
+        var function = taken
+        if function.hasBody && !function.generic { firKeepFunctionLists(&machine, &program, &function) }
+        program.functions.restore(id, $function)
+        id += 1
+    }
+}
+
+fn firKeepFunctionLists(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction
+) void {
+    var kept = firKeptLists { symbols = newWordTable() }
+    var id u64 = 0
+    while id < function.statements.len() {
+        const firStatement { value span } = firStatementAt(&function, id)
+        id += 1
+        discard span
+        match value {
+            Variable(item): {
+                if firCouldKeepList(&function, item) {
+                    const symbol = firListSymbol(&machine, &program, &function, item.initializer)
+                    if symbol != 0 { firNoteList(&function, &kept, item.local, symbol) }
+                }
+            }
+            _: {}
+        }
+    }
+    if !kept.found return
+    firLeaveMovedLists(&function, &kept)
+    id = 0
+    const count = function.expressions.len()
+    while id < count {
+        firReadKeptList(&program, &function, &kept, id)
+        id += 1
+    }
+    id = 0
+    while id < function.statements.len() {
+        firDropListStatement(&function, &kept, id)
+        id += 1
+    }
+}
+
+fn firNoteList(&function firFunction, &kept firKeptLists, local u64, symbol u64) void {
+    while kept.symbols.len() < function.locals.len() {
+        discard kept.symbols.add(0)
+    }
+    kept.symbols.set(local, symbol)
+    kept.found = true
+}
+
+fn firKeptList(&kept firKeptLists, local u64) u64 {
+    if local < kept.symbols.len() { kept.symbols.at(local) } else { 0 }
+}
+
+fn firCouldKeepList(&function firFunction, item firVariableStatement) bool {
+    const local = function.locals.take(item.local) else { panic("FIR local slot is empty") }
+    const plain = local.type.kind == .Array && !local.mutableBinding && !local.captured &&
+        local.sessionSlot == "" && !local.sessionImport
+    function.locals.restore(item.local, $local)
+    plain
+}
+
+fn firLeaveList(&kept firKeptLists, local u64) void {
+    if firKeptList(&kept, local) != 0 { kept.symbols.set(local, 0) }
+}
+
+/// A list that moves leaves its place, and a function value takes its own from there, so both stay
+/// in the function.
+fn firLeaveMovedLists(&function firFunction, &kept firKeptLists) void {
+    var id u64 = 0
+    while id < function.expressions.len() {
+        const firExpression { value type span } = firExpressionAt(&function, id)
+        discard type
+        discard span
+        match value {
+            Move(item): {
+                firLeaveList(&kept, item.local)
+            }
+            Closure(item): {
+                var closure = item
+                var i u64 = 0
+                while i < closure.captures.len() {
+                    const taken = closure.captures.take(i) else {
+                        panic("FIR capture slot is empty")
+                    }
+                    firLeaveList(&kept, taken.local)
+                    closure.captures.restore(i, $taken)
+                    i += 1
+                }
+            }
+            _: {}
+        }
+        id += 1
+    }
+}
+
+fn firReadKeptList(
+    &program firProgram,
+    &function firFunction,
+    &kept firKeptLists,
+    id u64
+) void {
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    var named = type
+    const symbol = match value {
+        Local(item): firKeptList(&kept, item.local)
+        Read(item): firKeptList(&kept, item.local)
+        _: 0
+    }
+    if symbol == 0 return
+    const old = function.expressions.take(id) else { panic("FIR expression slot is empty") }
+    discard old
+    var none = newWordTable()
+    const address = addFirExpression(
+        &function,
+        $lowerPlainCall(.DataAddress, symbol - 1, &none),
+        $unarySemanticType(.Raw, copySemanticType(&named)),
+        span
+    )
+    function.expressions.restore(id, $own firExpression {
+        value = .Unary(firUnaryExpression { operation = .Dereference operand = address })
+        type = named
+        span = span
+    })
+}
+
+fn firDropListStatement(&function firFunction, &kept firKeptLists, id u64) void {
+    const firStatement { value span } = firStatementAt(&function, id)
+    const symbol = match value {
+        Variable(item): firKeptList(&kept, item.local)
+        _: 0
+    }
+    if symbol == 0 return
+    const nothing = function.blocks.add(firBlock {
+        statements = newWordTable()
+        drops = newWordTable()
+    })
+    const old = function.statements.take(id) else { panic("FIR statement slot is empty") }
+    discard old
+    function.statements.restore(id, $own firStatement {
+        value = .ScopedBlock(nothing)
+        span = span
+    })
+}
+
+/// One more than the data symbol that holds what an expression says, or zero when it is no
+/// constant list. Lists with the same bytes share one.
+fn firListSymbol(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64
+) u64 {
+    const firExpression { value type as listType span } = firExpressionAt(&function, id)
+    var written = listType
+    const isList = match value { Array(_): true _: false }
+    if !isList || written.kind != .Array return 0
+    const layout = firListLayout(&machine, &program, &written) else { return 0 }
+    var type = layout
+    const size = firMemberSize(&program, &type)
+    var element = semanticTypeArgument(&type, 0)
+    const step = firMemberSize(&program, &element)
+    if step == 0 || size / step < firListLeast() || size > firListMost() return 0
+    const alignment = firMemberAlignment(&program, &type)
+    var builder = text.NewBuilder()
+    discard builder.Write(f"${size} ${alignment}")
+    const constant = firListConstant(&machine, &program, &function, id, &builder, 8) else { return 0 }
+    const content = builder.Finish() else { return 0 }
+    const name = f"fdn_table_${compilerStableSymbolHash(content)}"
+    var i u64 = 0
+    while i < program.dataSymbols.len() {
+        const symbol = program.dataSymbols.take(i) else { panic("missing data symbol") }
+        const same = symbol.cSymbol == name
+        const equal = same && symbol.name == content
+        program.dataSymbols.restore(i, $symbol)
+        if equal return i + 1
+        if same return 0
+        i += 1
+    }
+    program.dataSymbols.add(firDataSymbol {
+        name = content
+        packageName = ""
+        cSymbol = name
+        type = type
+        kind = .Constant
+        threadLocal = false
+        section = .None
+        initializer = .Some(constant)
+        span = span
+        list = true
+    }) + 1
+}
+
+/// The value of an expression that needs no work, with a text that tells it from every other.
+fn firListConstant(
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    &content text.Builder,
+    depth u64
+) Option<firConstant> {
+    if depth == 0 return .None
+    const firExpression { value type span } = firExpressionAt(&function, id)
+    discard span
+    var kind = type
+    var result = newFirConstant(&kind)
+    match value {
+        Integer(item): {
+            result.kind = .Integer
+            result.magnitude = item.magnitude
+            result.negative = item.negative
+            discard content.Write(if item.negative { " -" } else { " " })
+            discard content.Write(f"${item.magnitude}")
+        }
+        Floating(item): {
+            const bits = firFloatingBits(kind.kind, item.text) else { return .None }
+            result.kind = .Floating
+            result.text = text.Copy(item.text)
+            discard content.Write(f" r${bits}")
+        }
+        Boolean(item): {
+            result.kind = .Boolean
+            result.boolean = item.value
+            discard content.Write(if item.value { " 1" } else { " 0" })
+        }
+        EnumValue(item): {
+            const layout = firListLayout(&machine, &program, &kind) else { return .None }
+            var words = layout
+            result = newFirConstant(&words)
+            result.kind = .Array
+            var word = semanticTypeArgument(&words, 0)
+            var i u64 = 0
+            while i < words.declaration {
+                var part = newFirConstant(&word)
+                part.kind = .Integer
+                part.magnitude = if i == 0 { item.variant } else { 0 }
+                discard result.elements.add($part)
+                i += 1
+            }
+            discard content.Write(f" ${item.variant}")
+        }
+        Array(item): {
+            var elements = item
+            const layout = firListLayout(&machine, &program, &kind) else { return .None }
+            var words = layout
+            result = newFirConstant(&words)
+            result.kind = .Array
+            const count = kind.declaration
+            if count > firListMost() return .None
+            discard content.Write(" [")
+            var i u64 = 0
+            while i < count {
+                const place u64 = if elements.repeated { 0 } else { i }
+                if place >= elements.elements.len() return .None
+                const child = firListConstant(
+                    &machine, &program, &function, elements.elements.at(place), &content, depth - 1) else {
+                    return .None
+                }
+                discard result.elements.add($child)
+                i += 1
+            }
+            discard content.Write("]")
+        }
+        _: { return .None }
+    }
+    .Some(result)
+}
+
+/// The type of the data for a list. An enum that is only a number has a word for it, and as many
+/// after it as it takes in a list.
+fn firListLayout(
+    &machine nativeMachine,
+    &program firProgram,
+    &type semanticType
+) Option<semanticType> {
+    if type.kind == .Array {
+        if type.arguments.len() != 1 return .None
+        var element = semanticTypeArgument(&type, 0)
+        const inner = firListLayout(&machine, &program, &element) else { return .None }
+        var layout = unarySemanticType(.Array, $inner)
+        layout.declaration = type.declaration
+        return .Some(layout)
+    }
+    if type.kind != .EnumValue return .Some(copySemanticType(&type))
+    if !firTagOnly(&program, type.declaration) return .None
+    const plan = nativeVariantLayout(&machine, &program, type.declaration, 0) else { return .None }
+    if plan.stride == 0 || plan.stride % 4 != 0 return .None
+    var layout = unarySemanticType(.Array, newSemanticType(.U32))
+    layout.declaration = plan.stride / 4
+    .Some(layout)
+}
