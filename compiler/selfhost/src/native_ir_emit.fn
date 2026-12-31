@@ -66,6 +66,12 @@ struct irWriter {
     keptAt u64 = 0
     // The long literal that RCX still holds, or zero.
     held u64 = 0
+    // The register in the frame whose value RAX still holds, or zero, and whether the instruction
+    // that is written leaves it there.
+    based u64 = 0
+    basing bool = false
+    // One more than the block that the last one ran into, or zero.
+    ran u64 = 0
     // The place of the instruction that is written.
     place u64 = 0
     // Another function returns in place of the one that is written.
@@ -105,6 +111,7 @@ fn irSlot(&w irWriter, register u64) irLocation {
 
 fn irFetch(&w irWriter, &machine nativeMachine, register u64, target u64) void {
     const home = irHome(&w, register)
+    if home != 16 && target == 0 { w.based = 0 }
     if home > 16 {
         irVectorWord(&machine, 0x7e0f, irVectorOf(home), target)
         return
@@ -112,6 +119,10 @@ fn irFetch(&w irWriter, &machine nativeMachine, register u64, target u64) void {
     if home < 16 {
         irMoveRegister(&machine, target, home)
         return
+    }
+    if target == 0 {
+        if register == w.based return
+        w.based = if w.basing { register } else { 0 }
     }
     if register == w.kept && machine.stream.len() == w.keptAt {
         irMoveRegister(&machine, target, w.keptFrom)
@@ -139,6 +150,10 @@ fn irKeep(&w irWriter, &machine nativeMachine, register u64, source u64) void {
         return
     }
     if w.allocation.slots.at(register) == 0 return
+    // RAX holds what was there before.
+    if w.based != 0 && w.allocation.slots.at(w.based) == w.allocation.slots.at(register) {
+        w.based = 0
+    }
     irMemoryOperand(&machine, true, false, 0x89, 1, source, irSlot(&w, register))
     w.kept = register
     w.keptFrom = source
@@ -603,6 +618,7 @@ fn irAddressOf(&w irWriter, &machine nativeMachine, item irInstruction) irLocati
     var base u64 = 0
     if item.left == 0 {
         irLoadLiteral(&machine, 0, item.literal, true)
+        w.based = 0
     } else {
         base = irSource(&w, &machine, item.left, 0)
     }
@@ -661,6 +677,7 @@ fn irWriteStore(&w irWriter, &machine nativeMachine, item irInstruction) void {
         if address.index == 1 {
             irMemoryOperand(&machine, true, false, 0x8d, 1, 0, address)
             address = irLocation { base = 0 }
+            w.based = 0
         }
         if item.right == 0 {
             irLoadLiteral(&machine, 1, item.literal, true)
@@ -1610,6 +1627,7 @@ fn irWriteMemoryCompare(&w irWriter, &machine nativeMachine, item irInstruction)
             if address.index == 1 {
                 irMemoryOperand(&machine, true, false, 0x8d, 1, 0, address)
                 address = irLocation { base = 0 }
+                w.based = 0
             }
             irFetch(&w, &machine, item.right, 1)
             source = 1
@@ -1819,6 +1837,30 @@ fn irLeavesHeld(&w irWriter, item irInstruction) bool {
         Negate: true
         ShiftLeft: item.right == 0
         ShiftRight: item.right == 0
+        _: false
+    }
+}
+
+/// Whether an instruction writes RAX only to take an address from the frame, so that the next one
+/// finds it there.
+fn irLeavesBased(&w irWriter, &unit irUnit, item irInstruction) bool {
+    if item.real || irOnVectors(&unit, item) return false
+    const home = irHome(&w, item.target)
+    if item.target != 0 && (home == 0 || home >= 16) return false
+    match item.operation {
+        Empty: true
+        Load: item.target != 0
+        Store: true
+        Address: item.target != 0
+        Branch: w.ladder == 0 && !irLeaps(item)
+        Jump: !unit.leaping
+        Copy: !item.memory && !item.frame && item.trap == 0 && item.target != 0
+        Extend: !item.memory && !item.frame && item.trap == 0 && item.target != 0
+        Add: !item.memory && !item.frame && item.trap == 0 && item.target != 0
+        Subtract: !item.memory && !item.frame && item.trap == 0 && item.target != 0
+        And: !item.memory && !item.frame && item.trap == 0 && item.target != 0
+        Or: !item.memory && !item.frame && item.trap == 0 && item.target != 0
+        Xor: !item.memory && !item.frame && item.trap == 0 && item.target != 0
         _: false
     }
 }
@@ -2180,6 +2222,7 @@ fn irWriteBody(
         if early != 0 && i - 1 == early {
             w.framed = framed
             w.late = machine.stream.len()
+            w.based = 0
             irOpenBody(&w, &machine, &unit)
             w.opening = machine.stream.len()
             w.tested = irTested {}
@@ -2190,6 +2233,9 @@ fn irWriteBody(
         w.shown = 0
         w.kept = 0
         w.held = 0
+        // The only way into a block from the one above keeps what RAX holds.
+        if w.ran != id + 1 || w.ways.len() == 0 || w.ways.at(id) != 1 { w.based = 0 }
+        w.ran = 0
         w.ladder = if w.ladders.blocks.len() == 0 { 0 } else { w.ladders.blocks.at(id) }
         var at = block.start
         while at < block.end {
@@ -2199,12 +2245,18 @@ fn irWriteBody(
             if !irSparesTest(item) { w.tested = irTested {} }
             const leaves = irLeavesHeld(&w, item)
             if !leaves { w.held = 0 }
+            w.basing = irLeavesBased(&w, &unit, item)
+            if !w.basing { w.based = 0 }
             const before = machine.stream.len()
             w.place = at
             if w.final { nativeNoteSpot(&machine, &unit, item.spot, item.site) }
             irWriteInstruction(&w, &machine, &unit, &function, input, item, at * 2 + 1)
-            if at + 1 == block.end { w.tested.into = irRunsInto(&w, &unit, item) }
+            if at + 1 == block.end {
+                w.tested.into = irRunsInto(&w, &unit, item)
+                w.ran = w.tested.into
+            }
             if !leaves { w.held = 0 }
+            if !w.basing { w.based = 0 }
             if item.target != 0 && (item.target == w.tested.left || item.target == w.tested.right) {
                 w.tested = irTested {}
             }
@@ -2213,6 +2265,9 @@ fn irWriteBody(
         }
     }
     if named { irCloseTrail(&machine) }
+    w.based = 0
+    w.basing = false
+    w.ran = 0
     w.finish = machine.stream.len() - w.origin
     if !w.final {
         // Only the distances up to here count.
