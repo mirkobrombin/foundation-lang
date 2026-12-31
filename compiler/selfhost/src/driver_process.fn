@@ -23,6 +23,8 @@ struct compilerResidentTools {
 
 struct compilerNativeOptions {
     resident bool = false
+    release bool = false
+    symbols bool = false
     tools compilerResidentTools = compilerResidentTools {}
     backend compilerBackend
     backendSeen bool
@@ -41,6 +43,40 @@ struct compilerNativeOptions {
     codegenMemoryMiB u64 = 0
     record buildRecord = buildRecord { started = 0 valid = false }
     companion companionBuild = companionBuild { objects = newArena<String>() }
+}
+
+/// Whether the output keeps what debuggers read. A release leaves it out unless asked.
+fn compilerKeepsDebug(&options compilerNativeOptions) bool {
+    !options.release || options.symbols
+}
+
+/// Read an option without a value that decides on debug data. Nothing means another option.
+fn parseCompilerDebugOption(option String, &options compilerNativeOptions) Option<bool> {
+    if option == "--release" {
+        const first = !options.release
+        options.release = true
+        return .Some(first)
+    }
+    if option == "--symbols" {
+        const first = !options.symbols
+        options.symbols = true
+        return .Some(first)
+    }
+    .None
+}
+
+/// Tell the linker to leave out the debug data and the names of a release, also those of the
+/// runtime and of C inputs. Windows keeps both outside of the program.
+fn compilerAddReleaseLink(
+    &command process.Command,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions
+) bool {
+    if compilerKeepsDebug(&options) || sameTarget(target.platform, .Windows) return true
+    if sameTarget(target.platform, .MacOS) {
+        return compilerAddArgument(&command, "-Wl,-S") && compilerAddArgument(&command, "-Wl,-x")
+    }
+    compilerAddArgument(&command, "-Wl,--strip-all")
 }
 
 fn newCompilerNativeOptions() own compilerNativeOptions {
@@ -604,7 +640,8 @@ fn linkGeneratedProgram(
     }
     const archive = path.Normalize(runtime)
     var used = newArena<String>()
-    if !path.IsAbsolute(archive) || !linkNativeProgram(&objects, archive, outputPath, &used) return false
+    if !path.IsAbsolute(archive) || !linkNativeProgram(
+        &objects, archive, outputPath, compilerKeepsDebug(&options), &used) return false
     options.record.linked = true
     options.record.file(archive)
     index = 0
@@ -710,7 +747,8 @@ fn compileGeneratedProgram(
         if !added return 1
         linkIndex += 1
     }
-    if !compilerAddSharedLibraryArguments(&command, &options) {
+    if !compilerAddSharedLibraryArguments(&command, &options) ||
+        !compilerAddReleaseLink(&command, &target, &options) {
         return 1
     }
     if !compilerAddArgument(&command, "-o") ||
@@ -1084,7 +1122,8 @@ fn compileGeneratedLlvm(
         if !added return 1
         linkIndex += 1
     }
-    if !compilerAddSharedLibraryArguments(&command, &options) {
+    if !compilerAddSharedLibraryArguments(&command, &options) ||
+        !compilerAddReleaseLink(&command, &target, &options) {
         return 1
     }
     if !compilerAddArgument(&command, "-o") ||

@@ -254,7 +254,7 @@ traces are the same as with the C backend.
 writes that source without linking it. `tests/benchmarks/compare.sh` compares the two backends,
 with the C path compiled at `-O2 -flto`, on run time, stripped size, and build time.
 
-The LLVM and Forge backends always emit debug info: DWARF 5 on Linux and macOS and CodeView on
+The LLVM and Forge backends emit debug info unless a build uses `--release`: DWARF 5 on Linux and macOS and CodeView on
 Windows. It describes source files and lines, functions under their Foundation names such as `main.area`,
 parameters and local variables with the line that declares them, and Foundation types: integers,
 floats, `bool`, `String`, arrays, slices, structs, enums with their variant payloads, contracts,
@@ -262,6 +262,15 @@ function values, and pointers. Calls the optimizer inlines keep their own frames
 Forge also describes what each call passes in registers, so a debugger can still show a parameter
 after its register has been reused, and names its functions in the symbol table, where profilers
 look too. The C backend emits no debug info of its own.
+
+`--release` leaves out the debug info and the symbol table, which make up between a quarter and a
+half of a program. Panics print the same traces with files and lines, and all checks stay.
+`--release --symbols` keeps both. The options work with `build`, `build-library`, `run` and `test`.
+In a release, Forge also applies the optimizations that would hide variables from a debugger.
+
+```sh
+foundationc build . -o app --release
+```
 
 The SDK has scripts that make gdb and lldb show a `String` as text, `Array`, `Map`, slices and
 `sequence.Part` with their items, and an enum with the variant it holds. Load the one for your

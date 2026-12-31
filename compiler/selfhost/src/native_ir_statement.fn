@@ -1384,7 +1384,11 @@ fn irLowerOnce(
     &function firFunction,
     nests bool
 ) Option<irUnit> {
-    var b = irBuilder { place = function.sourceSpan spot = irSpot(0, function.sourceSpan) }
+    var b = irBuilder {
+        place = function.sourceSpan
+        spot = irSpot(0, function.sourceSpan)
+        unnamed = !program.describe
+    }
     if irLowerWhole(&b, &machine, &program, &function) {
         if nests && !irNestCalls(&b.unit) return .None
         irCountNames(&b.unit, &machine, &program, &function)

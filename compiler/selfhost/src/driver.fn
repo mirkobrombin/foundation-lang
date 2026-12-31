@@ -47,21 +47,23 @@ fn compilerUsage() String {
         "  foundationc emit-openapi <source-or-project> -o <output.json> " +
         "[--title <title>] [--version <version>]\n" +
         "  foundationc build <source-or-project> -o <executable> " +
-        "[--backend <llvm|c|forge|native>] [--resident] [--incremental-cache <directory>] " +
+        "[--backend <llvm|c|forge|native>] [--release] [--symbols] [--resident] " +
+        "[--incremental-cache <directory>] " +
         "[--codegen-jobs <count>] [--codegen-memory-mib <mib>] [--max-errors <count>] " +
         "[--report <path>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
         "[<target-option>]...\n" +
         "  foundationc build-library <project> -o <directory> " +
-        "--kind <static|shared> [--abi <c|fn>] [--pic] [--backend <llvm|c|forge|native>] " +
+        "--kind <static|shared> [--abi <c|fn>] [--pic] [--release] [--symbols] " +
+        "[--backend <llvm|c|forge|native>] " +
         "[--native <input>]... [--library-path <directory>]... " +
         "[<target-option>]...\n" +
         "  foundationc run <source-or-project> " +
-        "[--backend <llvm|c|forge|native>] [--native <input>] " +
+        "[--backend <llvm|c|forge|native>] [--release] [--symbols] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
         "[<target-option>]... [-- <argument>...]\n" +
         "  foundationc test <source-or-project> " +
-        "[--backend <llvm|c|forge|native>] [--native <input>] " +
+        "[--backend <llvm|c|forge|native>] [--release] [--symbols] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
         "[<target-option>]... [--incremental-cache <directory>] " +
         "[--shard <index/count>] [--no-run -o <directory>]\n" +
@@ -212,6 +214,14 @@ fn parseCompilerBuildArguments(
             index += 1
             continue
         }
+        match parseCompilerDebugOption(compilerArgument(args, index), &options) {
+            None: {}
+            Some(first): {
+                if !first return false
+                index += 1
+                continue
+            }
+        }
         if index + 1 >= len(args) return false
         const option = compilerArgument(args, index)
         if option == "--report" {
@@ -321,6 +331,14 @@ fn parseCompilerRunArguments(
             }
             return compilerTargetOptionsComplete(&options.target)
         }
+        match parseCompilerDebugOption(compilerArgument(args, index), &options) {
+            None: {}
+            Some(first): {
+                if !first return false
+                index += 1
+                continue
+            }
+        }
         if !parseCompilerNativeOption(
             args,
             index,
@@ -373,6 +391,14 @@ fn parseCompilerTestArguments(
             if !parseCompilerTestShard(args, index, &options) return false
             index += 2
             continue
+        }
+        match parseCompilerDebugOption(option, &options) {
+            None: {}
+            Some(first): {
+                if !first return false
+                index += 1
+                continue
+            }
         }
         if option == "--no-run" && !noRun {
             noRun = true

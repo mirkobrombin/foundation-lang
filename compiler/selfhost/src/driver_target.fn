@@ -121,6 +121,7 @@ struct compilerBuildTarget {
     sysroot Option<String>
     compiler Option<String>
     sharedRuntime bool = false
+    describe bool = true
 }
 
 fn compilerHostSelection($triple String) own compilerBuildTarget {
@@ -221,6 +222,16 @@ fn resolveBackendTarget(
     input String,
     &options compilerNativeOptions
 ) Option<own compilerBuildTarget> {
+    const selected = selectBackendTarget(input, &options) else { return .None }
+    var target = selected
+    target.describe = compilerKeepsDebug(&options)
+    .Some(target)
+}
+
+fn selectBackendTarget(
+    input String,
+    &options compilerNativeOptions
+) Option<own compilerBuildTarget> {
     const local = compilerTargetOptionsEmpty(options.target) && !options.target.sixNative
     match options.backend {
         Llvm: {
@@ -278,10 +289,12 @@ fn compilerEmissionTarget(&target compilerBuildTarget) llvmEmissionTarget {
     if !target.toolchain && !target.cross {
         var host = hostLlvmEmissionTarget()
         host.sharedRuntime = target.sharedRuntime
+        host.debugMetadata = target.describe
         return host
     }
     llvmEmissionTarget {
         sharedRuntime = target.sharedRuntime
+        debugMetadata = target.describe
         architecture = tripleArchitecture(target.selection.triple)
         platform = target.platform
         pointerBits = target.selection.pointerBits

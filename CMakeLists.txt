@@ -9677,6 +9677,27 @@ if(BUILD_TESTING)
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/guarded-inline.ll
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-guarded-inline.cmake
     )
+    foreach(backend IN ITEMS c llvm forge)
+        if(backend STREQUAL "forge" AND
+           NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+            continue()
+        endif()
+        set(release_readelf "")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            set(release_readelf "${CMAKE_READELF}")
+        endif()
+        add_test(
+            NAME compiler.build.release-${backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DDIRECTORY=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/panic/locations
+                -DBACKEND=${backend}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/release-build-${backend}-test
+                -DREADELF=${release_readelf}
+                -DSUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-release-build.cmake
+        )
+    endforeach()
     foreach(backend IN ITEMS c llvm)
         add_test(
             NAME compiler.run.panic-locations-${backend}

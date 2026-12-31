@@ -433,6 +433,8 @@ struct irUnit {
 
 struct irBuilder {
     unit irUnit = irUnit {}
+    // Nobody asks where the locals live, so the unit does not keep their names.
+    unnamed bool = false
     bindings own arena<irBinding> = newArena<irBinding>()
     base u64 = 0
     scope u64 = 0
@@ -724,7 +726,7 @@ struct irBuilder {
 
     fn bind(&self, local u64, binding irBinding) void {
         const at = self.base + local
-        if !self.bare && self.open {
+        if !self.bare && !self.unnamed && self.open {
             const scope = self.named
             irNameBinding(&self.unit, scope, local, binding)
         }

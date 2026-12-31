@@ -47,11 +47,11 @@ struct linkImage {
     }
 }
 
-fn linkSectionNames() String {
+fn linkSectionNames(describe bool) String {
     // One name per header, and the three tables that follow the loaded parts.
     " .note.gnu.build-id .interp .gnu.hash .dynsym .dynstr .gnu.version .gnu.version_r .rela.dyn" +
         " .text .plt .rodata .eh_frame_hdr .eh_frame .tdata .tbss .init_array .fini_array .data.rel.ro" +
-        " .dynamic .got .data .bss .symtab .strtab .shstrtab "
+        " .dynamic .got .data .bss" + if describe { " .symtab .strtab" } else { "" } + " .shstrtab "
 }
 
 /// The symbol table for debuggers: name, information, section, value and size.
@@ -215,7 +215,8 @@ fn linkWriteHeaders(
     &plan linkPlan,
     &image linkImage,
     sections u64,
-    count u64
+    count u64,
+    names u64
 ) void {
     image.put(0, 0x464c457f, 4)
     image.put(4, 0x10102, 4)
@@ -230,7 +231,7 @@ fn linkWriteHeaders(
     image.put(56, linkHeaderCount(), 2)
     image.put(58, 64, 2)
     image.put(60, count, 2)
-    image.put(62, 25, 2)
+    image.put(62, names, 2)
     const headers u64 = 64 + linkHeaderCount() * 56
     const relocations = linkPartEnd(&plan, .Relocations)
     const stubs = linkPartEnd(&plan, .Stubs)
@@ -694,8 +695,7 @@ fn linkWriteSections(&link nativeLink, &plan linkPlan, &image linkImage, headers
 }
 
 /// Write the names of the sections into their headers and their table.
-fn linkWriteSectionNames(&image linkImage, headers u64, table u64) void {
-    const names = linkSectionNames()
+fn linkWriteSectionNames(&image linkImage, headers u64, table u64, names String) void {
     var index u64 = 1
     var i u64 = 0
     var at u64 = table
@@ -713,20 +713,30 @@ fn linkWriteSectionNames(&image linkImage, headers u64, table u64) void {
     }
 }
 
-fn linkBuild(&link nativeLink, &plan linkPlan, &output linkOutput, main u64, start u64) void {
-    var debug = linkPlanDebug(&link)
+/// Write the file. Without a description it has no debug data and no symbol table.
+fn linkBuild(
+    &link nativeLink,
+    &plan linkPlan,
+    &output linkOutput,
+    main u64,
+    start u64,
+    describe bool
+) void {
+    var debug = if describe { linkPlanDebug(&link) } else { linkDebug {} }
     if link.failed return
     var names = newWordTable()
     var symbols = newWordTable()
     var nameSize u64 = 1
-    const locals = linkListSymbols(&link, &names, &symbols, &nameSize)
+    const locals = if describe { linkListSymbols(&link, &names, &symbols, &nameSize) } else { 0 }
     const table = linkAlign(plan.fileSize, 8)
-    const strings = table + (symbols.len() / 6 + 1) * 24
-    const sectionNames = strings + nameSize
-    const ownNames = text.ByteLen(linkSectionNames())
+    const strings = if describe { table + (symbols.len() / 6 + 1) * 24 } else { table }
+    const sectionNames = if describe { strings + nameSize } else { table }
+    const titles = linkSectionNames(describe)
+    const ownNames = text.ByteLen(titles)
+    const last u64 = if describe { 25 } else { 23 }
     const nameTotal = ownNames + linkDebugNameSize(&debug)
     const headers = linkAlign(linkPlaceDebug(&debug, sectionNames + nameTotal), 8)
-    const sections = debug.groups.len() / 4 + 26
+    const sections = debug.groups.len() / 4 + last + 1
     const size = headers + sections * 64
     // SAFETY: The image owns the new block and clears all of it.
     unsafe {
@@ -758,7 +768,7 @@ fn linkBuild(&link nativeLink, &plan linkPlan, &output linkOutput, main u64, sta
     linkWriteRelocations(&plan, &output)
     linkWriteDebug(&link, &debug, &output.image)
     if link.failed return
-    linkWriteHeaders(&plan, &output.image, headers, sections)
+    linkWriteHeaders(&plan, &output.image, headers, sections, last)
     linkWriteEntry(&link, &plan, &output.image, main, start)
     const relative = output.relative.len() / 2
     linkWriteDynamic(&link, &plan, &output.image, relative)
@@ -782,11 +792,14 @@ fn linkBuild(&link nativeLink, &plan linkPlan, &output linkOutput, main u64, sta
         at += names.at(i + 1) + 1
         i += 2
     }
-    linkWriteSectionHeader(&output.image, headers, 23, 2, 0, table, strings - table, 24, locals + 1, 8, 24)
-    linkWriteSectionHeader(&output.image, headers, 24, 3, 0, strings, nameSize, 0, 0, 1, 0)
-    linkWriteSectionHeader(&output.image, headers, 25, 3, 0, sectionNames, nameTotal, 0, 0, 1, 0)
-    linkWriteSectionNames(&output.image, headers, sectionNames)
-    linkDebugHeaders(&debug, &output.image, headers, 26, sectionNames, ownNames)
+    if describe {
+        linkWriteSectionHeader(
+            &output.image, headers, 23, 2, 0, table, strings - table, 24, locals + 1, 8, 24)
+        linkWriteSectionHeader(&output.image, headers, 24, 3, 0, strings, nameSize, 0, 0, 1, 0)
+    }
+    linkWriteSectionHeader(&output.image, headers, last, 3, 0, sectionNames, nameTotal, 0, 0, 1, 0)
+    linkWriteSectionNames(&output.image, headers, sectionNames, titles)
+    linkDebugHeaders(&debug, &output.image, headers, last + 1, sectionNames, ownNames)
     linkWriteIdentity(&link, &plan, &output.image)
 }
 
@@ -846,7 +859,7 @@ fn linkLibraryDirectory() Option<String> {
 /// Link objects and the runtime archive into an executable, and list the
 /// files that decided its contents. Return false when the C compiler has to
 /// link instead.
-fn linkNativeProgram(&objects arena<String>, archive String, outputPath String, &used arena<String>) bool {
+fn linkNativeProgram(&objects arena<String>, archive String, outputPath String, describe bool, &used arena<String>) bool {
     const directory = linkLibraryDirectory() else { return false }
     var link = nativeLink {}
     link.table = zeroWords(linkBuckets())
@@ -898,7 +911,7 @@ fn linkNativeProgram(&objects arena<String>, archive String, outputPath String, 
     // Every distance in the file has to fit into four signed bytes.
     if linkPartEnd(&plan, .Zero) > nativeCodeLimit() return false
     var output = linkOutput {}
-    linkBuild(&link, &plan, &output, main, start)
+    linkBuild(&link, &plan, &output, main, start, describe)
     if link.failed return false
     writeObjectFile(outputPath, output.image.address, output.image.size)
 }

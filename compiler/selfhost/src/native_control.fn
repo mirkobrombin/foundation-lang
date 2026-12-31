@@ -74,6 +74,7 @@ fn nativeObject(
     var machine = nativeMachine {
         stream = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
         library = library
+        described = program.describe
         cache = cache
         arm = text.StartsWith(program.targetArchitecture, "aarch64")
         format = objects
@@ -106,11 +107,12 @@ fn nativeObject(
         Some(active): active.report()
     }
     if !nativeFinishData(&machine, &program) return .None
-    machine.described = true
     var debug = nativeDebug {}
     var notes = coffNotes { types = nativeDebugBuffer() symbols = nativeDebugBuffer() }
-    if machine.format == .Coff { notes = coffDescribeCode(&machine, &program, input) } else {
-        debug = nativeDescribe(&machine, &program, input)
+    if machine.described {
+        if machine.format == .Coff { notes = coffDescribeCode(&machine, &program, input) } else {
+            debug = nativeDescribe(&machine, &program, input)
+        }
     }
     machine.named = debug.named.len() / 3
     x64Finish(&machine, mainSize, &debug, $notes)
