@@ -487,6 +487,7 @@ struct irBuilder {
     unchecked bool = false
     // Whether a call needs the frames of inlined bodies.
     frames u64 = 0
+    memo irMemo = irMemo {}
 
     fn register(&self) u64 {
         self.unit.registers += 1
@@ -592,6 +593,10 @@ struct irBuilder {
         var defined = instruction
         defined.target = value.register
         self.emit(defined)
+        if self.memo.lasting != 0 && self.open {
+            const known = irRecall(&self, defined)
+            if known != 0 return irValue { register = known }
+        }
         value
     }
 
@@ -675,7 +680,7 @@ struct irBuilder {
         const block = irReadBlock(&self.unit, id)
         if value.temporary && value.register != 0 && count > block.start {
             var last = irInstructionAt(&self.unit, count - 1)
-            if last.target == value.register {
+            if last.target == value.register && self.memo.pinned != value.register {
                 last.target = target
                 self.unit.instructions.set(count - 1, last)
                 return

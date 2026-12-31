@@ -155,6 +155,20 @@ struct irInstructions {
         self.words.set(id * 8 + 6, irPair(taken, other))
     }
 
+    /// Let an instruction enter another call.
+    fn enter(&self, id u64, call u64) void {
+        const site = irLow(self.words.word(id, 8, 5))
+        self.words.set(id * 8 + 5, irPair(site, call))
+    }
+
+    /// Add an instruction of another table as it is, and return its place.
+    fn follow(&self, &from irInstructions, id u64) u64 {
+        const place = self.words.length / 8
+        self.seen = self.seen | (irBit() << from.code(id))
+        self.words.append(&from.words, id * 8, 8)
+        place
+    }
+
     /// Let an instruction read other registers.
     fn rename(&self, id u64, named irNamed) void {
         const row = self.words.record(id, 8)
@@ -173,6 +187,22 @@ struct irInstructions {
         unsafe {
             return ((*mine ^ *theirs) & irWorkMask()) == 0 && *(mine + 3) == *(theirs + 3) &&
                 *(mine + 4) == *(theirs + 4)
+        }
+    }
+
+    /// Whether two instructions read the same registers.
+    fn reads(&self, id u64, other u64) bool {
+        self.left(id) == self.left(other) && self.words.word(id, 8, 2) == self.words.word(other, 8, 2)
+    }
+
+    /// A number that is the same for all instructions that compute the same.
+    fn mix(&self, id u64) u64 {
+        const row = self.words.record(id, 8)
+        // SAFETY: The row holds the eight words of the instruction.
+        unsafe {
+            const operands = irBlend(*(row + 1) >> 32, *(row + 2))
+            const place = irBlend(*(row + 3), *(row + 4))
+            return irBlend(irBlend(operands, place), *row & irWorkMask())
         }
     }
 
