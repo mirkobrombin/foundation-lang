@@ -206,28 +206,52 @@ fn discardFrame($selected Option<openFrame>) bool {
     }
 }
 
-// Sends the values of a list to the end one by one, so that a deep tree ends without deep calls.
+// Whether a value holds other values.
+fn holdsMore(value Value) bool {
+    match value {
+        Array(inner): true
+        Object(inner): true
+        _: false
+    }
+}
+
+// Ends the lists and objects that wait, each one after the ones inside it were taken out, so
+// that a deep tree ends without deep calls.
 fn releaseValues(&pending rows.Array<Value>) void {
     while true {
         const next = pending.Pop() else { break }
         match next {
             Array(inner): {
                 var open = inner
-                moveValues(&open.items, &pending)
+                collectItems(&open.items, &pending)
             }
             Object(inner): {
                 var open = inner
-                moveValues(&open.values, &pending)
+                collectFields(&open.fields, &pending)
             }
             _: {}
         }
     }
 }
 
-fn moveValues(&from rows.Array<Value>, &to rows.Array<Value>) void {
-    while true {
-        const value = from.Pop() else { break }
-        to.Push($value)
+// Takes the lists and objects out of a list of values. The plain values stay and end with it.
+fn collectItems(&from rows.Array<Value>, &to rows.Array<Value>) void {
+    var at usize = 0
+    while at < from.Len() {
+        if holdsMore(from[at]) {
+            to.Push(replace from[at] with Value.Null)
+        }
+        at += 1
+    }
+}
+
+fn collectFields(&from rows.Array<slot>, &to rows.Array<Value>) void {
+    var at usize = 0
+    while at < from.Len() {
+        if holdsMore(from[at].value) {
+            to.Push(replace from[at].value with Value.Null)
+        }
+        at += 1
     }
 }
 
@@ -239,8 +263,9 @@ struct Array {
     length u64
 
     fn drop(&self) void {
-        var held = replace self.items with rows.New<Value>()
-        releaseValues(&held)
+        var pending = rows.New<Value>()
+        collectItems(&self.items, &pending)
+        releaseValues(&pending)
     }
 
     fn Len(self) u64 {
@@ -285,29 +310,29 @@ struct Array {
     }
 }
 
-struct sortedField {
+// One field of an object: its key with the hash of the key, which tells most keys apart
+// without a look at their bytes, and its value.
+struct slot {
+    mark u64
     key String
     value Value
 }
 
-fn fieldOrder(left sortedField, right sortedField) i32 {
+fn slotOrder(left slot, right slot) i32 {
     text.Compare(left.key, right.key)
 }
 
-// The keys and values of a JSON object in the order they were added, each kind in a single block
-// of memory.
+// The fields of a JSON object in the order they were added, in a single block of memory.
 struct Object {
-    keys rows.Array<String>
-    values rows.Array<Value>
-    // The hash of each key, so that most keys are told apart without looking at their bytes.
-    marks rows.Array<u64>
+    fields rows.Array<slot>
     // The fields before this position were taken out.
     first usize
     length u64
 
     fn drop(&self) void {
-        var held = replace self.values with rows.New<Value>()
-        releaseValues(&held)
+        var pending = rows.New<Value>()
+        collectFields(&self.fields, &pending)
+        releaseValues(&pending)
     }
 
     fn Len(self) u64 {
@@ -318,22 +343,21 @@ struct Object {
     fn FirstKey(&self) Option<String> {
         if self.length == 0 return .None
         const at = self.first
-        .Some(text.Copy(self.keys[at]))
+        .Some(text.Copy(self.fields[at].key))
     }
 
     fn append(&self, $key String, $value Value) void {
-        self.marks.Push(keyMark(key))
-        self.keys.Push($key)
-        self.values.Push($value)
+        const mark = keyMark(key)
+        self.fields.Push(slot { mark = mark key = key value = value })
         self.length += 1
     }
 
     fn find(self, expected String) Option<usize> {
-        const count = self.keys.Len()
+        const count = self.fields.Len()
         const mark = keyMark(expected)
         var at = self.first
         while at < count {
-            if self.marks[at] == mark && self.keys[at] == expected return .Some(at)
+            if self.fields[at].mark == mark && self.fields[at].key == expected return .Some(at)
             at += 1
         }
         .None
@@ -346,9 +370,8 @@ struct Object {
     fn Take(&self, expected String) Option<Value> {
         const at = self.find(expected) else { return .None }
         self.length -= 1
-        discard self.keys.Remove(at)
-        discard self.marks.Remove(at)
-        .Some(self.values.Remove(at))
+        const slot { mark key value } = self.fields.Remove(at)
+        .Some(value)
     }
 
     fn Set(&self, $key String, $value Value) Result<void, ObjectError> {
@@ -363,34 +386,12 @@ struct Object {
 
     fn sort(&self) void {
         if self.length <= 1 return
-        var fields = rows.New<sortedField>()
-        while true {
-            const value = self.values.Pop() else { break }
-            const key = self.keys.Pop() else { break }
-            if self.keys.Len() < self.first {
-                discard key
-                discard value
-                continue
-            }
-            fields.Push(sortedField { key = key value = value })
+        // The places of the fields that were taken out go first.
+        while self.first > 0 {
+            discard self.fields.Remove(0)
+            self.first -= 1
         }
-        self.keys.Clear()
-        self.values.Clear()
-        self.marks.Clear()
-        self.first = 0
-        rows.Sort<sortedField>(&fields, fieldOrder)
-        var held = rows.New<sortedField>()
-        while true {
-            const field = fields.Pop() else { break }
-            held.Push($field)
-        }
-        while true {
-            const field = held.Pop() else { break }
-            const sortedField { key value } = field
-            self.marks.Push(keyMark(key))
-            self.keys.Push($key)
-            self.values.Push($value)
-        }
+        rows.Sort<slot>(&self.fields, slotOrder)
     }
 
     // Removes the first remaining key and value in object order.
@@ -399,10 +400,9 @@ struct Object {
         const at = self.first
         self.first = at + 1
         self.length -= 1
-        .Some(ObjectEntry {
-            Key = replace self.keys[at] with ""
-            Value = replace self.values[at] with Value.Null
-        })
+        const taken = replace self.fields[at] with slot { mark = 0 key = "" value = Value.Null }
+        const slot { mark key value } = taken
+        .Some(ObjectEntry { Key = key Value = value })
     }
 }
 
@@ -442,10 +442,10 @@ struct parsedObject {
 
 fn indexObject($source own Object) own parsedObject {
     var seen = map.NewText<bool>()
-    const count = source.keys.Len()
+    const count = source.fields.Len()
     var at usize = 0
     while at < count {
-        discard seen.Set(text.Copy(source.keys[at]), true)
+        discard seen.Set(text.Copy(source.fields[at].key), true)
         at += 1
     }
     own parsedObject { seen = seen object = source }
@@ -952,10 +952,7 @@ fn newArray() own Array {
 }
 
 fn newObject() own Object {
-    own Object {
-        keys = rows.New<String>() values = rows.New<Value>() marks = rows.New<u64>() first = 0
-        length = 0
-    }
+    own Object { fields = rows.New<slot>() first = 0 length = 0 }
 }
 
 fn parseError(kind ErrorKind, offset u64) Error {
