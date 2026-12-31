@@ -98,7 +98,17 @@ fn IsEmpty(value String) bool {
 }
 
 fn Contains(value String, part String) bool {
+    // One byte in a short text is looked for where the text lies.
+    if len(part) == 1 && len(value) <= 64 return hasByte(value, part)
     containsNative(value, part)
+}
+
+fn hasByte(data [u8], part [u8]) bool {
+    const mark = part[0]
+    for code in data {
+        if code == mark return true
+    }
+    false
 }
 
 fn StartsWith(value String, prefix String) bool {

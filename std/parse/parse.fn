@@ -83,6 +83,9 @@ fn F32(value String) Result<f32, FloatError> {
 // Parses a decimal, hexadecimal, or special IEEE 754 binary64 value.
 @target(hosted)
 fn F64(value String) Result<f64, FloatError> {
+    // A plain number of few digits is read where it is.
+    const plain = plainReal(value)
+    if plain.found return .Ok(plain.value)
     var result f64 = 0.0
     const status = parseF64Native(value, &result)
     if status == 0 return .Ok(result)
@@ -201,6 +204,74 @@ fn plainWholeIn(data [u8], start usize, end usize) wholeRead {
         return wholeRead { found = true value = zero - total }
     }
     wholeRead { found = true value = total }
+}
+
+struct realRead {
+    found bool
+    value f64
+}
+
+// Ten to a power of at most fifteen, which a float holds exactly.
+fn tenTo(power i32) f64 {
+    var out f64 = 1.0
+    var left = power
+    while left > 0 {
+        out = out * 10.0
+        left -= 1
+    }
+    out
+}
+
+// Reads a decimal number of at most fifteen digits, with a point inside it or none and a minus
+// before it or none. Its digits are a whole number below 2^53 and the power of ten under them is
+// exact too, so one division gives the nearest float, which is what the long way gives. Any
+// other spelling is left to the long way.
+fn plainReal(data [u8]) realRead {
+    const none = realRead { found = false value = 0.0 }
+    const size = len(data)
+    if size == 0 || size > 17 return none
+    var at usize = 0
+    var negative = false
+    if data[0] == 45 {
+        negative = true
+        at = 1
+    }
+    if at >= size return none
+    const first = data[at]
+    if first < 48 || first > 57 return none
+    // A zero stands alone before the point.
+    if first == 48 && at + 1 < size && data[at + 1] != 46 return none
+    // The first nine digits and the six after them, each in a number that converts exactly.
+    var high i32 = 0
+    var low i32 = 0
+    var lowDigits i32 = 0
+    var digits i32 = 0
+    var fraction i32 = 0
+    var pointed = false
+    while at < size {
+        const code = data[at]
+        at += 1
+        if code == 46 {
+            if pointed || at >= size return none
+            pointed = true
+            continue
+        }
+        if code < 48 || code > 57 return none
+        const digit = i32.From(code) - 48
+        if digits < 9 {
+            high = high * 10 + digit
+        } else {
+            if digits >= 15 return none
+            low = low * 10 + digit
+            lowDigits += 1
+        }
+        digits += 1
+        if pointed { fraction += 1 }
+    }
+    var value = f64.From(high) * tenTo(lowDigits) + f64.From(low)
+    value = value / tenTo(fraction)
+    if negative { value = -value }
+    realRead { found = true value = value }
 }
 
 struct wholeRead {
