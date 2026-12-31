@@ -1,5 +1,6 @@
 package foundation.web
 
+import std.array as rows
 import std.bytes
 import std.collections
 import std.concurrent
@@ -171,6 +172,10 @@ struct openSSLServerReader implements ServerReader {
         spawn readOpenSSLServerLine($self, limit)
     }
 
+    fn ReadLines($self, limit u64, most u64) Task<own ServerReadLinesOutcome> {
+        spawn readOpenSSLServerLines($self, limit, most)
+    }
+
     fn ReadExact($self, length u64) Task<own ServerReadOutcome> {
         spawn readOpenSSLServerExact($self, length)
     }
@@ -310,6 +315,32 @@ task readOpenSSLServerLine(
     const restored = own openSSLServerReader { handle = handle }
     if status != 0 return own ServerReadLineOutcome { Reader = restored Value = .Err(.Io) }
     own ServerReadLineOutcome { Reader = restored Value = .Ok(.Some(line)) }
+}
+
+task readOpenSSLServerLines(
+    $reader own openSSLServerReader,
+    limit u64,
+    most u64
+) own ServerReadLinesOutcome {
+    var activeReader = reader
+    var handle = activeReader.Take()
+    var lines = rows.New<String>()
+    var ended net.LinesEnd = .Full
+    while u64.From(lines.Len()) < most {
+        var line = ""
+        const status = readLineNative(handle, limit, &line)
+        if status != 0 {
+            ended = .Failed(.Io)
+            break
+        }
+        if line == "" {
+            ended = .Empty
+            break
+        }
+        lines.Push($line)
+    }
+    const restored = own openSSLServerReader { handle = handle }
+    own ServerReadLinesOutcome { Reader = restored Lines = lines End = ended }
 }
 
 task readOpenSSLServerExact(

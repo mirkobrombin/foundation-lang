@@ -1,5 +1,6 @@
 package std.net
 
+import std.array
 import std.bytes
 import std.concurrent
 import std.time
@@ -432,6 +433,28 @@ struct ReadLineOutcome {
     Value Result<Option<String>, Error>
 }
 
+// Tells how a run of lines ended.
+enum LinesEnd {
+    // The empty line came.
+    Empty
+    // The stream ended before it.
+    Closed
+    // As many lines as were asked for came, and none of them was empty.
+    Full
+    // A failure of the stream ended the run.
+    Failed(Error)
+}
+
+// Restores a reader owner beside the lines up to an empty one.
+struct ReadLinesOutcome {
+    // Restores the reader after completion, EOF, or failure.
+    Reader own TcpReader
+    // Holds the lines that came before the end, without the empty one.
+    Lines array.Array<String>
+    // Tells how the run ended.
+    End LinesEnd
+}
+
 // Restores a reader owner beside one exact text result.
 struct ReadOutcome {
     // Restores the reader after completion, timeout, or failure.
@@ -632,6 +655,31 @@ task ReadLineLimited($reader own TcpReader, limit u64) ReadLineOutcome {
         return ReadLineOutcome { Reader = reader Value = .Ok(.None) }
     }
     ReadLineOutcome { Reader = reader Value = .Err(errorFor(status)) }
+}
+
+// Reads UTF-8 lines up to an empty one, at most `most` of them, each within the byte limit. One
+// task reads them all, so the head of a request costs one task and not one for each line.
+task ReadLines($reader own TcpReader, limit u64, most u64) ReadLinesOutcome {
+    var lines = array.New<String>()
+    while u64.From(lines.Len()) < most {
+        var line = ""
+        const status = readLineNative(reader.handle, limit, &line)
+        if status == 9 {
+            return ReadLinesOutcome { Reader = reader Lines = lines End = .Closed }
+        }
+        if status != 0 {
+            return ReadLinesOutcome {
+                Reader = reader
+                Lines = lines
+                End = .Failed(errorFor(status))
+            }
+        }
+        if line == "" {
+            return ReadLinesOutcome { Reader = reader Lines = lines End = .Empty }
+        }
+        lines.Push($line)
+    }
+    ReadLinesOutcome { Reader = reader Lines = lines End = .Full }
 }
 
 // Reads one bounded UTF-8 line before an absolute monotonic deadline.

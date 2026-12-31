@@ -1,5 +1,6 @@
 package foundation.web
 
+import std.array as rows
 import foundation.worker
 import std.bytes
 import std.collections
@@ -791,6 +792,8 @@ contract ServerConnection {
 // Owns a request stream without exposing a concrete TCP reader to Server.
 contract ServerReader {
     fn ReadLine($self, limit u64) Task<own ServerReadLineOutcome>
+    // Reads lines up to an empty one, at most `most` of them, in one task.
+    fn ReadLines($self, limit u64, most u64) Task<own ServerReadLinesOutcome>
     fn ReadExact($self, length u64) Task<own ServerReadOutcome>
 }
 
@@ -810,6 +813,14 @@ struct ServerStreamPair {
 struct ServerReadLineOutcome {
     Reader own ServerReader
     Value Result<Option<String>, net.Error>
+}
+
+// Restores a reader beside the lines up to an empty one.
+struct ServerReadLinesOutcome {
+    Reader own ServerReader
+    // Holds the lines that came before the end, without the empty one.
+    Lines rows.Array<String>
+    End net.LinesEnd
 }
 
 // Restores a reader beside one exact text body result.
@@ -870,6 +881,10 @@ struct tcpServerReader implements ServerReader {
         spawn readTcpServerLine($self, limit)
     }
 
+    fn ReadLines($self, limit u64, most u64) Task<own ServerReadLinesOutcome> {
+        spawn readTcpServerLines($self, limit, most)
+    }
+
     fn ReadExact($self, length u64) Task<own ServerReadOutcome> {
         spawn readTcpServerExact($self, length)
     }
@@ -921,6 +936,22 @@ task readTcpServerLine(
     own ServerReadLineOutcome {
         Reader = own tcpServerReader { reader = Reader }
         Value = Value
+    }
+}
+
+task readTcpServerLines(
+    $reader own tcpServerReader,
+    limit u64,
+    most u64
+) own ServerReadLinesOutcome {
+    const tcpServerReader { reader as tcpReader } = reader
+    const reading = spawn net.ReadLines($tcpReader, limit, most)
+    const outcome = $reading.wait()
+    const net.ReadLinesOutcome { Reader Lines End } = outcome
+    own ServerReadLinesOutcome {
+        Reader = own tcpServerReader { reader = Reader }
+        Lines = Lines
+        End = End
     }
 }
 
@@ -1574,131 +1605,88 @@ task writeResponse<E>(
 }
 
 task readRequest($reader own ServerReader) ReadOutcome {
-    const requestLineLimit u64 = 8192
-    const headerLineLimit u64 = 8192
-    const headerLimit i32 = 100
-    const firstReading = reader.ReadLine(requestLineLimit)
-    const firstOutcome = $firstReading.wait()
-    const ServerReadLineOutcome { Reader as currentReader Value as first } = firstOutcome
-    const firstLine = first else error {
-        return ReadOutcome {
-            Reader = currentReader
-            Value = .Err(.Network(error = error))
+    const lineLimit u64 = 8192
+    const headerLimit usize = 100
+    // The request line and the headers come in one read: one header more than the limit, so
+    // that one too many is seen.
+    const reading = reader.ReadLines(lineLimit, 102)
+    const outcome = $reading.wait()
+    const ServerReadLinesOutcome { Reader as active Lines End as ended } = outcome
+    var lines = Lines
+    if lines.Len() == 0 {
+        match ended {
+            Failed(error): {
+                return ReadOutcome { Reader = active Value = .Err(.Network(error = error)) }
+            }
+            Closed: {
+                return ReadOutcome { Reader = active Value = .Err(.Protocol(error = .Closed)) }
+            }
+            _: {}
         }
+        lines.Push("")
     }
-    const requestLine = requestLineValue($firstLine) else error {
-        return ReadOutcome {
-            Reader = currentReader
-            Value = .Err(.Protocol(error = error))
-        }
-    }
+    const requestLine = replace lines[0] with ""
     const parsed = parseRequestLine($requestLine) else error {
         return ReadOutcome {
-            Reader = currentReader
+            Reader = active
             Value = .Err(.Protocol(error = error))
         }
     }
-
-    const headers = collections.NewList<HeaderValue>()
-    const remainingLimit = headerLimit
-    const readingHeaders = spawn readHeaders(
-        $currentReader,
-        $parsed,
-        $headers,
-        remainingLimit,
-        headerLineLimit
-    )
-    const result = $readingHeaders.wait()
-    result
-}
-
-task readHeaders(
-    $reader own ServerReader,
-    $request Request,
-    $headers own collections.List<HeaderValue>,
-    remaining i32,
-    lineLimit u64
-) ReadOutcome {
-    const reading = reader.ReadLine(lineLimit)
-    const outcome = $reading.wait()
-    const ServerReadLineOutcome { Reader Value } = outcome
-    const optional = Value else error {
-        return ReadOutcome {
-            Reader = Reader
-            Value = .Err(.Network(error = error))
+    var request = parsed
+    var headers = collections.NewList<HeaderValue>()
+    var index usize = 1
+    while index < lines.Len() {
+        if index > headerLimit {
+            return ReadOutcome {
+                Reader = active
+                Value = .Err(.Protocol(error = .TooManyHeaders))
+            }
         }
+        const line = replace lines[index] with ""
+        const header = parseHeader($line) else error {
+            return ReadOutcome {
+                Reader = active
+                Value = .Err(.Protocol(error = error))
+            }
+        }
+        const acceptedHeader = acceptBodyHeader(&request, $header) else error {
+            return ReadOutcome {
+                Reader = active
+                Value = .Err(.Protocol(error = error))
+            }
+        }
+        headers.PushFront($acceptedHeader)
+        index += 1
     }
-    const line = requestLineValue($optional) else error {
-        return ReadOutcome {
-            Reader = Reader
-            Value = .Err(.Protocol(error = error))
+    // Lines that were read are judged before the way their run ended.
+    match ended {
+        Failed(error): {
+            return ReadOutcome { Reader = active Value = .Err(.Network(error = error)) }
         }
+        Closed: {
+            return ReadOutcome { Reader = active Value = .Err(.Protocol(error = .Closed)) }
+        }
+        Full: {
+            return ReadOutcome {
+                Reader = active
+                Value = .Err(.Protocol(error = .TooManyHeaders))
+            }
+        }
+        Empty: {}
     }
-    const accepting = spawn acceptHeaderLine(
-        $Reader,
-        $request,
-        $headers,
-        remaining,
-        lineLimit,
-        $line
-    )
-    const result = $accepting.wait()
-    result
-}
-
-task acceptHeaderLine(
-    $reader own ServerReader,
-    $request Request,
-    $headers own collections.List<HeaderValue>,
-    remaining i32,
-    lineLimit u64,
-    $line String
-) ReadOutcome {
-    if line == "" {
-        var complete = request
-        complete.Headers = reverseHeaders($headers)
-        if complete.ContentLength == 0 {
-            return ReadOutcome { Reader = reader Value = .Ok(complete) }
-        }
-        const reading = reader.ReadExact(complete.ContentLength)
-        const outcome = $reading.wait()
-        const ServerReadOutcome { Reader Value } = outcome
-        const body = Value else error {
-            return bodyReadFailure($Reader, error)
-        }
-        complete.Body = body
-        return ReadOutcome { Reader = Reader Value = .Ok(complete) }
+    var complete = request
+    complete.Headers = reverseHeaders($headers)
+    if complete.ContentLength == 0 {
+        return ReadOutcome { Reader = active Value = .Ok(complete) }
     }
-    if remaining <= 0 {
-        return ReadOutcome {
-            Reader = reader
-            Value = .Err(.Protocol(error = .TooManyHeaders))
-        }
+    const bodyReading = active.ReadExact(complete.ContentLength)
+    const bodyOutcome = $bodyReading.wait()
+    const ServerReadOutcome { Reader as bodyReader Value as bodyValue } = bodyOutcome
+    const body = bodyValue else error {
+        return bodyReadFailure($bodyReader, error)
     }
-    const header = parseHeader($line) else error {
-        return ReadOutcome {
-            Reader = reader
-            Value = .Err(.Protocol(error = error))
-        }
-    }
-    var activeRequest = request
-    const acceptedHeader = acceptBodyHeader(&activeRequest, $header) else error {
-        return ReadOutcome {
-            Reader = reader
-            Value = .Err(.Protocol(error = error))
-        }
-    }
-    var activeHeaders = headers
-    activeHeaders.PushFront($acceptedHeader)
-    const reading = spawn readHeaders(
-        $reader,
-        $activeRequest,
-        $activeHeaders,
-        remaining - 1,
-        lineLimit
-    )
-    const result = $reading.wait()
-    result
+    complete.Body = body
+    ReadOutcome { Reader = bodyReader Value = .Ok(complete) }
 }
 
 fn bodyReadFailure($reader own ServerReader, error net.Error) ReadOutcome {
