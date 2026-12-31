@@ -1411,15 +1411,17 @@ fn irOverlaps(&allocation irAllocation, &occupied irOccupied, row u64, register 
     false
 }
 
-/// How much each physical register would save the copies of a register.
-fn irHintBonuses(&allocation irAllocation, &demand irDemand, register u64, &bonuses wordTable) void {
+/// How much each physical register would save the copies of a register. Return the most that one
+/// of them would.
+fn irHintBonuses(&allocation irAllocation, &demand irDemand, register u64, &bonuses wordTable) u64 {
     const first = demand.heads.at(register)
     irSumHints(&allocation, &demand, first, &bonuses)
 }
 
 /// Add up the weights of a list of hints by the homes that they name. A register without a home yet
 /// will most likely go where a call wants it.
-fn irSumHints(&allocation irAllocation, &demand irDemand, first u64, &bonuses wordTable) void {
+fn irSumHints(&allocation irAllocation, &demand irDemand, first u64, &bonuses wordTable) u64 {
+    var most u64 = 0
     var physical u64 = 0
     while physical < bonuses.len() {
         bonuses.set(physical, 0)
@@ -1436,9 +1438,14 @@ fn irSumHints(&allocation irAllocation, &demand irDemand, first u64, &bonuses wo
             const wish = demand.wishes.at(other / 2)
             weight = (if wish < weight { wish } else { weight }) / 2
         }
-        if wanted != 0 { bonuses.set(wanted - 1, bonuses.at(wanted - 1) + weight) }
+        if wanted != 0 {
+            const sum = bonuses.at(wanted - 1) + weight
+            bonuses.set(wanted - 1, sum)
+            if sum > most { most = sum }
+        }
         at = demand.hints.at(hint + 2)
     }
+    most
 }
 
 /// Give every register a home or a place in the frame, in the order of a list.
@@ -1675,7 +1682,7 @@ fn irMoveCosts(
             fixed = fixed | (irBit() << (home - 1))
             continue
         }
-        irHintBonuses(&allocation, &demand, holder, &bonuses)
+        discard irHintBonuses(&allocation, &demand, holder, &bonuses)
         costs.set(home - 1, costs.at(home - 1) + bonuses.at(home - 1))
     }
     fixed
@@ -1765,15 +1772,22 @@ fn irAssignHomes(
     var bonuses = zeroWords(allocation.rows)
     var copies = zeroWords(allocation.rows)
     var wish = zeroWords(1)
+    // Whether the bonuses are all zero.
+    var clear = true
     var i u64 = 0
     while i < sorted.len() {
         const register = sorted.at(i)
         i += 1
         if allocation.homes.at(register) != 0 continue
         const crossed = allocation.around.costs.at(register)
-        irHintBonuses(&allocation, &demand, register, &bonuses)
+        const hinted = demand.heads.at(register) != 0
+        var most u64 = 0
+        if hinted || !clear {
+            most = irHintBonuses(&allocation, &demand, register, &bonuses)
+            clear = !hinted
+        }
         const shuns = demand.shuns.at(register)
-        if shuns != 0 { irSumHints(&allocation, &demand, shuns, &copies) }
+        if shuns != 0 { discard irSumHints(&allocation, &demand, shuns, &copies) }
         const weight = demand.weights.at(register)
         const real = unit.isReal(register)
         const kept = allocation.kept.len() != 0 && irHasBit(&allocation.kept, 0, register)
@@ -1791,6 +1805,9 @@ fn irAssignHomes(
             irFollower(&allocation, &demand, register, least, &wish)
         } else { 0 }
         const later = wish.at(0)
+        // Nothing costs less than a home that takes all the bonus there is.
+        const share = if follower != 0 { most + later } else { most }
+        const floor u64 = if share > offset { 0 } else { offset - share }
         var rank u64 = 0
         while rank < ranks {
             const physical = if real { irVectorCandidate(arm, rank) } else {
@@ -1819,6 +1836,7 @@ fn irAssignHomes(
                 !irSharesHome(&allocation, &occupied, register, physical) continue
             best = physical
             bestCost = total
+            if total <= floor break
         }
         // A value that is wanted in RCX goes there where nothing else needs it.
         const wanted = if exchange && !real && !kept { bonuses.at(1) } else { 0 }
