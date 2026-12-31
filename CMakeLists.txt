@@ -9608,6 +9608,16 @@ if(BUILD_TESTING)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
     )
     add_test(
+        NAME compiler.run.release-traces
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/frames/releases.fn
+            -DMODES=enum,owner,list,none
+            -DBACKENDS=${agreement_backends}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/release-traces-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-backends-agree.cmake
+    )
+    add_test(
         NAME compiler.run.stale-index-traces
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:foundationc>

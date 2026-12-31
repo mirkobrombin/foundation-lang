@@ -82,6 +82,11 @@ fn irLocateRecord(&w irWriter, &machine nativeMachine, &unit irUnit, site u64) v
     x64(&machine, place, 4)
 }
 
+/// Whether a call enters a routine that releases a value.
+fn irReleases(call irCall) bool {
+    match call.entry { Variant: true Owner: true Record: true _: false }
+}
+
 /// Whether a trace finds a call by the address that it returns to. The frames of
 /// both functions have to lie on the stack, and code of others needs a linked one.
 fn irSilent(&unit irUnit, instruction irInstruction) bool {
@@ -89,7 +94,9 @@ fn irSilent(&unit irUnit, instruction irInstruction) bool {
     const call = irReadCall(&unit, instruction.call)
     if call.leaf || call.symbol != 0 || call.shared return false
     if call.foreign && !call.valued return false
-    if !match call.entry { Function: true Code: unit.alone _: false } return false
+    if !irReleases(call) && !match call.entry { Function: true Code: unit.alone _: false } {
+        return false
+    }
     !irEntersC(&unit, instruction.site)
 }
 
@@ -97,6 +104,7 @@ fn irSilent(&unit irUnit, instruction irInstruction) bool {
 fn irPassesThrough(&unit irUnit, call irCall) bool {
     if unit.arm || unit.library || unit.resident || unit.traced || !call.leaf ||
         call.symbol != 0 return false
+    if irReleases(call) return true
     // Code behind an address can be the one of a function value.
     match call.entry { Function: !call.foreign Code: true _: false }
 }
