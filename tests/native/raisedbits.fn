@@ -1,0 +1,77 @@
+// The numbers come through a function of C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+fn turned(value u64, bits usize) u64 {
+    var rest = value
+    var result u64 = 0
+    var i usize = 0
+    while i < bits {
+        result = (result << 1) | (rest & 1)
+        rest = rest >> 1
+        i += 1
+    }
+    result
+}
+
+/// Shifts that lose nothing right at the limit of each kind of 32 and 64 bits.
+fn wideLimits(one i32) bool {
+    const natural = u64.From(absolute(one)) else { return false }
+    const long = i64.From(one)
+    const word = u32.From(absolute(one)) else { return false }
+    (natural * 9223372036854775807) << 1 == 18446744073709551614 &&
+        (natural * 1152921504606846975) << 4 == 18446744073709551600 &&
+        natural << 63 == 9223372036854775808 &&
+        (long * 4611686018427387903) << 1 == 9223372036854775806 &&
+        (long * -4611686018427387904) << 1 == long * -9223372036854775807 - 1 &&
+        (long * 1152921504606846975) << 3 == 9223372036854775800 &&
+        (word * 2147483647) << 1 == 4294967294 && (word * 268435455) << 4 == 4294967280 &&
+        word << 31 == 2147483648 &&
+        (one * 1073741823) << 1 == 2147483646 &&
+        (one * -1073741824) << 1 == one * -2147483647 - 1
+}
+
+fn shortLimits(one i32) bool {
+    const byte = u8.From(absolute(one)) else { return false }
+    const small = i8.From(one) else { return false }
+    const half = u16.From(absolute(one)) else { return false }
+    const short = i16.From(one) else { return false }
+    (byte * 31) << 3 == 248 && byte << 7 == 128 &&
+        (small * 63) << 1 == 126 && (small * -64) << 1 == -128 && (small * -1) << 7 == -128 &&
+        (half * 32767) << 1 == 65534 && half << 15 == 32768 &&
+        (short * 16383) << 1 == 32766 && (short * -16384) << 1 == -32768 &&
+        (short * -1) << 15 == -32768
+}
+
+// The shift gives the same in all rounds.
+fn fillTwice(&row [i64], value i64, until usize) void {
+    var i usize = 0
+    while i < until { row[i] = value << 1 i += 1 }
+}
+
+fn filled(row [i64], value i64, until usize) bool {
+    var i usize = 0
+    while i < len(row) {
+        if row[i] != (if i < until { value } else { 0 }) return false
+        i += 1
+    }
+    true
+}
+
+fn main(args [String]) i32 {
+    const one = absolute(-1)
+    const base = u64.From(one) else { return 9 }
+    if turned(base * 11, 8) != 208 || turned(base, 64) != 9223372036854775808 return 1
+    if !wideLimits(one) return 2
+    if !shortLimits(one) return 3
+    const long = i64.From(one)
+    // Groups of eight rounds, then of four, then one alone.
+    const until = len(args) + 29
+    var row [40]i64 = [0; 40]
+    fillTwice(&row, long * 4611686018427387903, until)
+    if !filled(row, 9223372036854775806, until) return 4
+    fillTwice(&row, long * -4611686018427387904, until)
+    if !filled(row, long * -9223372036854775807 - 1, until) return 5
+    // No round runs, so nothing is lost.
+    fillTwice(&row, long * 9223372036854775807, len(args))
+    0
+}
