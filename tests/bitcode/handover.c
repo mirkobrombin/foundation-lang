@@ -158,6 +158,21 @@ HIDDEN long keep(long a, long b, long c) {
     return go((int) s, s * a, b + c);
 }
 
+HIDDEN long fill(const long *p, long n) {
+    long seen[32];
+    for (long i = 0; i < 32; i++) seen[i] = n - i;
+    long s = 0;
+    for (long i = 0; i < n; i++) s += p[i] ^ seen[i & 31];
+    return s + look(seen);
+}
+
+/* The callee reads storage that the caller took from the stack, so the caller stays. */
+HIDDEN long room(long n) {
+    long v[n];
+    for (long i = 0; i < n; i++) v[i] = i * n;
+    return fill(v, n);
+}
+
 int main(void) {
     char b[64];
     for (int i = 0; i < 40; i++) dropld(i);
@@ -171,4 +186,5 @@ int main(void) {
     printf("%d %d %s\n", vb(2.5, 9), vp(b, "%d-%.2f-%s", 5, 1.25, "x"), b);
     printf("%d %d %.2f %.2f\n", nar2(5), nar3(5), fl2(3), fl3(3));
     printf("%ld %ld %ld %ld\n", go(0, 3, 4), go(1, 3, 4), deep(20000, 1), keep(3, 5, 9));
+    printf("%ld %ld\n", room(9), room(40));
 }

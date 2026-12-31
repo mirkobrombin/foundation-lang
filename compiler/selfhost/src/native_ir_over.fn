@@ -1,7 +1,15 @@
 package foundation.compiler
 
-/// Whether the address of a place in the frame can be known outside of the function.
+/// Whether the address of a place in the frame can be known outside of the function. Storage that
+/// the function takes from the stack while it runs lies there as well.
 fn irShowsFrame(&unit irUnit) bool {
+    var call u64 = 0
+    while call < unit.calls.len() {
+        const found = irReadCall(&unit, call)
+        call += 1
+        const short = match found.entry { Short: true _: false }
+        if short && (found.function == 14 || found.function == 17) return true
+    }
     if unit.storage == 0 && !unit.instructions.holds(.Address) return false
     var i u64 = 0
     while i < unit.instructions.len() {
