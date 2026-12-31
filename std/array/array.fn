@@ -225,6 +225,28 @@ fn Append<T generic.Copy>(&to Array<T>, values [T]) void {
     to.count = to.count + more
 }
 
+// Adds as many copies of a value as asked at the end, as the zeros of a table that grows.
+fn Extend<T generic.Copy>(&to Array<T>, count usize, value T) void {
+    if count == 0 return
+    to.Reserve(count)
+    const width = sizeOf<T>()
+    // SAFETY: bounds: the block has room for the values past the count, and a value that copies is
+    // nothing more than its bytes. Each copy takes values that are there, so the parts lie apart.
+    unsafe {
+        const first = to.items + to.count
+        copyBytes(pointerCast<*void>(first), pointerCast<*const void>(addressOf(value)), width)
+        var done usize = 1
+        while done < count {
+            const left = count - done
+            const more = if done < left { done } else { left }
+            copyBytes(pointerCast<*void>(first + done), pointerCast<*const void>(first),
+                more * width)
+            done += more
+        }
+    }
+    to.count = to.count + count
+}
+
 // A new list with the values of another one. An empty list takes no memory.
 fn CopyOf<T generic.Copy>(values [T]) Array<T> {
     var result = New<T>()
