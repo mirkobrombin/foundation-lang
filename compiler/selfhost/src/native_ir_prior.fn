@@ -62,14 +62,15 @@ fn irReadApartFirst(&unit irUnit) void {
             if !plain continue
             const item = irReadInstruction(&unit, place)
             if !irWorksOver(item) || item.trap != 0 continue
-            if uses.readers.len() == 0 { uses = irCountUses(&unit) }
-            if uses.readers.at(item.left) != 2 || uses.values.at(item.left) != 1 continue
             const end = if block.end - place > 24 { place + 24 } else { block.end }
             var next = place + 1
             while next < end && unit.instructions.left(next) != item.left { next += 1 }
             if next == end continue
             const other = irReadInstruction(&unit, next)
-            if !irWritesApart(other) || uses.values.at(other.target) != 1 continue
+            if !irWritesApart(other) continue
+            if uses.readers.len() == 0 { uses = irCountUses(&unit) }
+            if uses.readers.at(item.left) != 2 || uses.values.at(item.left) != 1 ||
+                uses.values.at(other.target) != 1 continue
             while next > place {
                 const before = irReadInstruction(&unit, next - 1)
                 unit.instructions.set(next, before)
