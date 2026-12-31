@@ -31,7 +31,6 @@ fn irNumberCall(
         Add: .Some(flowCompute(&b, .Add, value, words.at(1)))
         Subtract: .Some(flowCompute(&b, .Subtract, value, words.at(1)))
         Multiply: .Some(flowCompute(&b, .Multiply, value, words.at(1)))
-        Ones: .Some(irCountOnes(&b, &machine, value))
         Convert: {
             const fits = operation.shape.signed || proof.natural != 0 && proof.natural <= 64
             .Some(irNearestFloat(&b, value, fits))
@@ -39,37 +38,11 @@ fn irNumberCall(
         TrailingZeros: .Some(irBitWork(&b, value, 0, proof.fits))
         LeadingZeros: .Some(irBitWork(&b, value, 1, proof.fits))
         Swap: .Some(irBitWork(&b, value, 2, false))
+        Ones: .Some(irBitWork(&b, value, 6, false))
         HashWord: .Some(irHashWord(&b, value, words.at(1), words.at(2)))
         SameBytes: .Some(irSameBytes(&b, value, words.at(1)))
         _: .None
     }
-}
-
-/// The bits of a word that are one. Older processors add them up in ever larger groups.
-fn irCountOnes(&b irBuilder, &machine nativeMachine, value irValue) irValue {
-    const word = irMaterialize(&b, value)
-    if machine.wideRows {
-        // POPCNT
-        return b.define(irInstruction { operation = .Vector condition = 0xb8 right = word.register })
-    }
-    if machine.arm {
-        return b.define(irInstruction { operation = .Bits left = word.register condition = 7 })
-    }
-    const every irValue = irValue { literal = 0x5555555555555555 }
-    const second = irValue { literal = 0x3333333333333333 }
-    const fourth = irValue { literal = 0x0F0F0F0F0F0F0F0F }
-    const halves = flowCompute(&b, .ShiftRight, word, irValue { literal = 1 })
-    const odd = flowCompute(&b, .And, halves, every)
-    const pairs = flowCompute(&b, .Subtract, word, odd)
-    const low = flowCompute(&b, .And, pairs, second)
-    const above = flowCompute(&b, .ShiftRight, pairs, irValue { literal = 2 })
-    const high = flowCompute(&b, .And, above, second)
-    const fours = flowCompute(&b, .Add, low, high)
-    const beside = flowCompute(&b, .ShiftRight, fours, irValue { literal = 4 })
-    const mixed = flowCompute(&b, .Add, fours, beside)
-    const bytes = flowCompute(&b, .And, mixed, fourth)
-    const sum = flowCompute(&b, .Multiply, bytes, irValue { literal = 0x0101010101010101 })
-    flowCompute(&b, .ShiftRight, sum, irValue { literal = 56 })
 }
 
 /// The nearest float of a word. Processors convert signed words only, so one that may be larger
@@ -112,6 +85,11 @@ fn irBitWork(&b irBuilder, value irValue, work u64, positive bool) irValue {
         condition = work
         literal = if positive { 1 } else { 0 }
     })
+}
+
+/// Whether an instruction counts the bits that are one.
+fn irCountsOnes(item irInstruction) bool {
+    item.condition == 6 && match item.operation { Bits: true _: false }
 }
 
 /// A bit for each of sixteen bytes that is the same as the lowest one of a word.
@@ -181,7 +159,7 @@ fn irWriteFolded(&w irWriter, &machine nativeMachine, item irInstruction) void {
     irKeep(&w, &machine, item.target, target)
 }
 
-/// Count zeros or turn the bytes around. BSF and BSR leave their target alone when the word is
+/// Count bits or turn the bytes around. BSF and BSR leave their target alone when the word is
 /// zero, and so does TZCNT on a processor that takes it for BSF. The literal says that it is not.
 fn irWriteBitWork(&w irWriter, &machine nativeMachine, item irInstruction) void {
     if item.condition == 3 {
@@ -218,6 +196,10 @@ fn irWriteBitWork(&w irWriter, &machine nativeMachine, item irInstruction) void 
         irKeep(&w, &machine, item.target, target)
         return
     }
+    if item.condition == 6 {
+        irWriteOnes(&w, &machine, item)
+        return
+    }
     const source = irSource(&w, &machine, item.left, 1)
     const home = irTarget(&w, item.target)
     // BSWAP turns the bytes around in place, the others write before they are done reading.
@@ -250,6 +232,101 @@ fn irWriteBitWork(&w irWriter, &machine nativeMachine, item irInstruction) void 
     irKeep(&w, &machine, item.target, target)
 }
 
+/// A count of ones whose steps for older processors stand behind the function.
+struct irOnes {
+    // The jump to them, and where they go on.
+    at u64
+    back u64
+    source u64
+    target u64
+    // Whether the frame is not open yet.
+    early bool
+    spot u64
+    site u64
+}
+
+/// POPCNT. The runtime finds out at the start whether the processor has AVX2, and those that do
+/// have POPCNT too. Some of them wait for the last value of its target, so another instruction
+/// writes the target first.
+fn irWriteOnes(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    const source = irSource(&w, &machine, item.left, 1)
+    const target = irTarget(&w, item.target)
+    var at u64 = 0
+    if machine.advanced {
+        if target != source { irLoadLiteral(&machine, target, 0, false) }
+    } else {
+        const place u64 = if target == source { 0 } else { target }
+        irReachSymbol(&machine, place, "fdn_processor_wide")
+        irMemoryOperand(&machine, false, false, 0x80, 1, 7, irLocation { base = place })
+        x64(&machine, 0, 1)
+        at = x64Branch(&machine, 0x84)
+    }
+    x64(&machine, 0xf3, 1)
+    irRegisters(&machine, true, false, 0xb80f, 2, target, source)
+    if at != 0 {
+        discard w.counts.add(irOnes {
+            at = at
+            back = machine.stream.len()
+            source = source
+            target = target
+            early = w.early != 0 && !w.framed
+            spot = item.spot
+            site = item.site
+        })
+    }
+    irKeep(&w, &machine, item.target, target)
+}
+
+/// Write the steps of std.bits.Ones for processors without POPCNT.
+fn irWriteCounts(&w irWriter, &machine nativeMachine, &unit irUnit) void {
+    var i u64 = 0
+    while i < w.counts.len() {
+        const count = w.counts.take(i) else { panic("register count is missing") }
+        i += 1
+        x64PatchHere(&machine, count.at)
+        if w.final { nativeNoteSpot(&machine, &unit, count.spot, count.site) }
+        if count.early { nativeNoteMove(&machine, nativeClosed()) }
+        // XMM0 and XMM1 keep RCX and RDX, which can hold values.
+        irVectorWord(&machine, 0x6e0f, 0, 1)
+        irVectorWord(&machine, 0x6e0f, 1, 2)
+        irMoveRegister(&machine, 0, count.source)
+        irWriteCountSteps(&machine)
+        irVectorWord(&machine, 0x7e0f, 0, 1)
+        irVectorWord(&machine, 0x7e0f, 1, 2)
+        irMoveRegister(&machine, count.target, 0)
+        const end = x64Branch(&machine, 0xe9)
+        x64Relative(&machine, end, count.back)
+        if count.early { nativeNoteMove(&machine, nativeReopened()) }
+    }
+}
+
+/// Count the ones of RAX in pairs, in fours and in bytes. A product adds up the bytes.
+fn irWriteCountSteps(&machine nativeMachine) void {
+    irMoveRegister(&machine, 1, 0)
+    // shr rcx, 1
+    x64(&machine, 0xe9d148, 3)
+    irLoadLiteral(&machine, 2, 0x5555555555555555, true)
+    irRegisters(&machine, true, false, 0x21, 1, 2, 1)
+    irRegisters(&machine, true, false, 0x29, 1, 1, 0)
+    irLoadLiteral(&machine, 2, 0x3333333333333333, true)
+    irMoveRegister(&machine, 1, 0)
+    irRegisters(&machine, true, false, 0x21, 1, 2, 1)
+    // shr rax, 2
+    x64(&machine, 0x02e8c148, 4)
+    irRegisters(&machine, true, false, 0x21, 1, 2, 0)
+    irRegisters(&machine, true, false, 0x01, 1, 1, 0)
+    irMoveRegister(&machine, 1, 0)
+    // shr rcx, 4
+    x64(&machine, 0x04e9c148, 4)
+    irRegisters(&machine, true, false, 0x01, 1, 1, 0)
+    irLoadLiteral(&machine, 2, 0x0f0f0f0f0f0f0f0f, true)
+    irRegisters(&machine, true, false, 0x21, 1, 2, 0)
+    irLoadLiteral(&machine, 2, 0x0101010101010101, true)
+    // imul rax, rdx; shr rax, 56
+    irRegisters(&machine, true, false, 0xaf0f, 2, 0, 2)
+    x64(&machine, 0x38e8c148, 4)
+}
+
 fn armWriteBits(&w armWriter, &machine nativeMachine, item irInstruction) void {
     const target = armTarget(&w, item.target)
     const source = armSource(&w, &machine, item.left, 16)
@@ -262,19 +339,19 @@ fn armWriteBits(&w armWriter, &machine nativeMachine, item irInstruction) void {
         armKeep(&w, &machine, item.target, target)
         return
     }
-    if item.condition == 7 {
-        // fmov d30, source; cnt v30.8b, v30.8b; addv b30, v30.8b; fmov target, s30
-        arm(&machine, 0x9e670000 | (source << 5) | 30)
-        arm(&machine, 0x0e205bde)
-        arm(&machine, 0x0e31bbde)
-        arm(&machine, 0x1e2603c0 | target)
-        armKeep(&w, &machine, item.target, target)
-        return
-    }
     if item.condition == 5 {
         // EXTR of the same half twice.
         const extract u64 = if item.wide { 0x93c00000 } else { 0x13800000 }
         arm(&machine, extract | (source << 16) | (item.literal << 10) | (source << 5) | target)
+        armKeep(&w, &machine, item.target, target)
+        return
+    }
+    if item.condition == 6 {
+        // FMOV, CNT of every byte, ADDV and FMOV back.
+        arm(&machine, armRealWord(true, 30, source))
+        arm(&machine, 0x0e205bde)
+        arm(&machine, 0x0e31bbde)
+        arm(&machine, armRealWord(false, target, 30))
         armKeep(&w, &machine, item.target, target)
         return
     }

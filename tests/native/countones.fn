@@ -1,0 +1,182 @@
+import std.bits
+
+// The same count, one bit at a time.
+fn counted(value u64) u64 {
+    var rest = value
+    var ones u64 = 0
+    while rest != 0 {
+        rest = rest & (rest - 1)
+        ones += 1
+    }
+    ones
+}
+
+fn next(state u64) u64 {
+    const mixed = bits.Add(bits.Mul(state, 6364136223846793005), 1442695040888963407)
+    mixed ^ (mixed >> 29)
+}
+
+// A function of the program with this name is not the one of the library.
+fn Ones(value u64) u64 { value + 1000 }
+
+fn one(value u64) u64 { bits.Ones(value) }
+
+fn both(value u64) u64 { value ^ (bits.Ones(value) << 56) }
+
+fn sum(words [u64]) u64 {
+    var total u64 = 0
+    for word in words { total += bits.Ones(word) }
+    total
+}
+
+// No count lies outside of the array.
+fn spread(words [u64], &counts [65]u64) void {
+    for word in words { counts[usize.From(bits.Ones(word))] += 1 }
+}
+
+fn small(value u64) u8 {
+    const count = u8.From(bits.Ones(value)) else { return 255 }
+    count
+}
+
+// More values than registers live across the counts, and some of the counts too.
+fn crowded(seed u64) u64 {
+    const a = next(seed)
+    const b = next(a)
+    const c = next(b)
+    const d = next(c)
+    const e = next(d)
+    const f = next(e)
+    const g = next(f)
+    const h = next(g)
+    const i = next(h)
+    const j = next(i)
+    const k = next(j)
+    const l = next(k)
+    const m = next(l)
+    const n = next(m)
+    const o = next(n)
+    const p = next(o)
+    const first = bits.Ones(a) ^ (bits.Ones(b) << 7) ^ (bits.Ones(c) << 14) ^ (bits.Ones(d) << 21)
+    const second = bits.Ones(e) ^ (bits.Ones(f) << 7) ^ (bits.Ones(g) << 14) ^ (bits.Ones(h) << 21)
+    const third = bits.Ones(i) ^ (bits.Ones(j) << 7) ^ (bits.Ones(k) << 14) ^ (bits.Ones(l) << 21)
+    const last = bits.Ones(m) ^ (bits.Ones(n) << 7) ^ (bits.Ones(o) << 14) ^ (bits.Ones(p) << 21)
+    const words = a ^ b ^ c ^ d ^ e ^ f ^ g ^ h ^ i ^ j ^ k ^ l ^ m ^ n ^ o ^ p
+    words ^ first ^ bits.Left(second, 16) ^ bits.Left(third, 32) ^ bits.Left(last, 48)
+}
+
+fn crowdedSlowly(seed u64) u64 {
+    var word = seed
+    var out u64 = 0
+    var i u64 = 0
+    while i < 16 {
+        word = next(word)
+        out = out ^ word ^ bits.Left(counted(word) << (i % 4 * 7), i / 4 * 16)
+        i += 1
+    }
+    out
+}
+
+// Some calls return before the function opens its frame, and the others keep values across calls.
+fn walk(value u64) u64 {
+    if bits.Ones(value) == 0 return 0
+    const rest = value & (value - 1)
+    const deep = walk(rest) + 1
+    deep + walk(rest & 7) * 100
+}
+
+fn walkSlowly(value u64) u64 {
+    if value == 0 return 0
+    counted(value) + deepSlowly(value & (value - 1))
+}
+
+// What the calls of walk add up besides one for every bit.
+fn deepSlowly(value u64) u64 {
+    var out u64 = 0
+    var rest = value
+    while true {
+        out += walkSlowly(rest & 7) * 100
+        if rest == 0 break
+        rest = rest & (rest - 1)
+    }
+    out
+}
+
+// The words stay in the registers that they arrive in, across both counts.
+fn kept(a u64, b u64, c u64, d u64, word u64) u64 {
+    const first = bits.Ones(word)
+    const second = bits.Ones(word ^ a)
+    a ^ bits.Left(b, 1) ^ bits.Left(c, 2) ^ bits.Left(d, 3) ^ (first << 20) ^ (second << 40)
+}
+
+fn keptSlowly(a u64, b u64, c u64, d u64, word u64) u64 {
+    const last = (counted(word) << 20) ^ (counted(word ^ a) << 40)
+    a ^ bits.Left(b, 1) ^ bits.Left(c, 2) ^ bits.Left(d, 3) ^ last
+}
+
+// Only the run decides, so that neither is written in place.
+fn keeper(slow bool) fn(u64, u64, u64, u64, u64) u64 {
+    if slow return keptSlowly
+    kept
+}
+
+// Floats stay in their registers across the counts.
+fn weighted(scale f64, word u64, offset f64) f64 {
+    const first = bits.Ones(word)
+    const part = scale * 0.5
+    const second = bits.Ones(word ^ 255)
+    if first > second return part + offset
+    part - offset + scale
+}
+
+fn main() i32 {
+    const count fn(u64) u64 = one
+    const mix fn(u64) u64 = both
+    const crowd fn(u64) u64 = crowded
+    const byte fn(u64) u8 = small
+    const deep fn(u64) u64 = walk
+    const weigh fn(f64, u64, f64) f64 = weighted
+    const all u64 = 18446744073709551615
+    if count(0) != 0 || count(all) != 64 || bits.Ones(255) != 8 || bits.Ones(0) != 0 return 1
+    if Ones(3) != 1003 return 2
+    var bit u64 = 0
+    while bit < 64 {
+        const word = bits.Left(1, bit)
+        if count(word) != 1 || count(all ^ word) != 63 || count(word - 1) != bit return 3
+        bit += 1
+    }
+    var words [256]u64 = [0; 256]
+    var counts [65]u64 = [0; 65]
+    var state u64 = 88172645463325252
+    var round = 0
+    while round < 400 {
+        var expected u64 = 0
+        for &word in words {
+            state = next(state)
+            word = state
+            const right = counted(state)
+            expected += right
+            if count(state) != right || u64.From(byte(state)) != right return 4
+            if mix(state) != (state ^ (right << 56)) return 5
+        }
+        if sum(words) != expected return 6
+        spread(words, &counts)
+        if crowd(state) != crowdedSlowly(state) return 7
+        const keep = keeper(round % 5 == 4)
+        const right = keptSlowly(state, words[0], words[1], words[2], words[3])
+        if keep(state, words[0], words[1], words[2], words[3]) != right return 12
+        round += 1
+    }
+    var seen u64 = 0
+    for found in counts { seen += found }
+    if seen != 102400 return 8
+    words[0] = 0
+    words[1] = all
+    const zeros = counts[0]
+    const full = counts[64]
+    spread(words, &counts)
+    if counts[0] != zeros + 1 || counts[64] != full + 1 return 9
+    if deep(0) != 0 || deep(255) != walkSlowly(255) || deep(all) != walkSlowly(all) return 10
+    if weigh(8.0, 255, 0.25) != 4.25 || weigh(8.0, 0, 0.25) != 11.75 return 11
+    0
+}

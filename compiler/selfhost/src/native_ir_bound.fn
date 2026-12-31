@@ -274,7 +274,7 @@ fn irBridgeBounds(
     while id < count {
         const first = bounds.first(id)
         const second = bounds.second(id)
-        const plain = !bounds.same(id) && first <= unit.registers && second <= unit.registers
+        const plain = !bounds.most(id) && first <= unit.registers && second <= unit.registers
         id += 1
         var at u64 = if plain { tops.heads.at(first) } else { 0 }
         while at != 0 {
@@ -289,12 +289,13 @@ fn irBridgeBounds(
     id = 0
     while id < all {
         const second = bounds.second(id)
-        const counts = !bounds.same(id) && bounds.first(id) > unit.registers &&
+        const counts = !bounds.most(id) && bounds.first(id) > unit.registers &&
             second <= unit.registers
         id += 1
         var at u64 = if counts { sources.heads.at(second) } else { 0 }
         while at != 0 {
             bounds.add(second, sources.partner(at), true)
+            bounds.add(sources.partner(at), second, true)
             at = sources.before(at)
         }
     }
@@ -367,7 +368,7 @@ fn irNumberBetween(&bounds irBounds, limit u64, register u64) bool {
     while at != 0 {
         const id = at - 1
         at = bounds.next(id, register)
-        if bounds.same(id) || bounds.second(id) != register ||
+        if bounds.most(id) || bounds.second(id) != register ||
             bounds.first(id) <= bounds.registers || !bounds.holds(id) continue
         if bounds.numbers.at(bounds.first(id) - bounds.registers - 1) >= top - 1 return true
     }
@@ -419,15 +420,15 @@ fn irFollowBounds(&bounds irBounds, item irInstruction) void {
 }
 
 /// Record the numbers that lie below a register once it holds this one or more, and below the
-/// registers that hold the same.
+/// registers that hold no less.
 fn irLearnLeast(&bounds irBounds, register u64, least u64) void {
     irLearnLeastOf(&bounds, register, least)
     var at = bounds.heads.at(register)
     while at != 0 {
         const id = at - 1
         at = bounds.next(id, register)
-        if !bounds.same(id) || !bounds.holds(id) continue
-        const other = if bounds.first(id) == register { bounds.second(id) } else { bounds.first(id) }
+        if !bounds.most(id) || bounds.first(id) != register || !bounds.holds(id) continue
+        const other = bounds.second(id)
         irLearnLeastOf(&bounds, other, least)
     }
 }

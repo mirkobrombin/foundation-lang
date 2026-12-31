@@ -50,10 +50,10 @@ foreach(name stack kinds)
         --native "${CMAKE_CURRENT_LIST_DIR}/fixtures/blocking_${name}.c" -o program)
     run(0 "${WORK}/program")
 endforeach()
-foreach(name alignedtasks bitops closurestore contractdispatch division dynamicfill
-    edgecounter floatround literaldivisor loopbounds realtests recordstride resultflags selfcalls
-    suspendlive tailcalls taskrecord threaddata turnedloops variantalign vectorroom widebits
-    workflowtag)
+foreach(name alignedtasks bitops closurestore contractdispatch countones division dynamicfill
+    edgecounter floatround literaldivisor loopbounds realtests recordstride resultflags
+    selfcalls suspendlive tailcalls taskrecord threaddata turnedloops variantalign vectorroom
+    widebits workflowtag)
     run(0 ${driver} build "${cases}/${name}.fn" --backend forge -o program)
     run(0 "${WORK}/program")
 endforeach()
