@@ -1,0 +1,1897 @@
+package foundation.compiler
+
+/// A body that a walk writes again: that of a function as it was read, or one that takes the
+/// place of a call.
+struct bitcodeSource {
+    steps wordTable = newWordTable()
+    starts wordTable = newWordTable()
+    lists wordTable = newWordTable()
+    // Four words for each of its own values, the first ones behind the arguments.
+    values wordTable = newWordTable()
+    parameters u64 = 0
+    // One more than the value that stands for each one from now on.
+    names wordTable = newWordTable()
+    // Eight words for a block: how many ways lead to it in the code as it stands, how many of these
+    // the walk has met, how many of those are left, the block above all of them, one more than the
+    // blocks that hold its start and its end now, one more than the only block that follows it, and
+    // the state of memory in front of it.
+    blocks wordTable = newWordTable()
+    order wordTable = newWordTable()
+    // One more than the block that leads to the only return. It comes last.
+    tail u64 = 0
+    // It takes the place of a call, and which one, in the upper half.
+    inner bool = false
+    place u64 = 0
+    // The steps that jump to its blocks.
+    jumps wordTable = newWordTable()
+    // The merges that take values from blocks further on: the step and its block.
+    late wordTable = newWordTable()
+    // What its returns give back: the value, the block and the step.
+    returns wordTable = newWordTable()
+
+    fn stepCount(self) u64 { self.steps.length / 4 }
+
+    fn block(&self, id u64, place u64) u64 { self.blocks.word(id, 8, place) }
+
+    fn note(&self, id u64, place u64, value u64) void { self.blocks.set(id * 8 + place, value) }
+
+    /// The words of the last step of a block, from the first one on.
+    fn last(&self, block u64) u64 { self.starts.at(block + 1) - 1 }
+
+    fn wayCount(&self, block u64) u64 {
+        const shape = self.steps.word(self.last(block), 4, 0)
+        const code = shape & 255
+        if code == 7 { return 1 }
+        if code == 8 { return 2 }
+        if code == 9 { 1 + (shape >> 32) / 2 } else { 0 }
+    }
+
+    fn way(&self, block u64, index u64) u64 {
+        const at = self.last(block)
+        const shape = self.steps.word(at, 4, 0) & 255
+        const second = self.steps.word(at, 4, 2)
+        if shape == 7 { return irLow(second) }
+        if index == 0 { return second >> 32 }
+        if shape == 8 { return irLow(self.steps.word(at, 4, 3)) }
+        const list = self.steps.word(at, 4, 1) >> 32
+        self.lists.at(list + index * 2 - 1)
+    }
+}
+
+/// The function that a walk writes. Every step is written once: with the values that stand for its
+/// operands by then, and only if nothing written before it computes the same.
+struct bitcodeWalk {
+    into bitcodeBody = bitcodeBody {}
+    // Four words for every block that is written: the one above it, how deep it lies, one further
+    // up, so that the way to any of them is short, and what the walk had met of the ways to it
+    // when it began: all of them, 2, the only one, 1, or not all, 0.
+    tops wordTable = newWordTable()
+    // One more than the step that computes something, by its words.
+    known wordTable = newWordTable()
+    merges wordTable = newWordTable()
+    // For every value that is written the first one that is always the same.
+    leaders wordTable = newWordTable()
+    // What the last way tells about each value that is tested: one more than the block that it
+    // holds from, and the answer in the lowest bit.
+    truths wordTable = newWordTable()
+    // Two words for what a variable holds at the end of a block, or so far in the last one: one
+    // more than the variable and the block together, and what stands for its value.
+    holds wordTable = newWordTable()
+    // The next number for a value that no step gives, such as that of a variable where ways meet.
+    unknowns u64 = 0
+    // Changes with everything that can write to memory.
+    memory u64 = 1
+    memories u64 = 1
+    // Four words for each storage, which have numbers in a row: whether it is a variable, 0, one
+    // with a single store, 1, one that some way reads before that store, 3, one that nobody reads,
+    // 2, or bytes in memory, 4; one more than the value of the store; its block; and for a variable
+    // one more than the last block that has a store.
+    cells wordTable = newWordTable()
+    first u64 = 0
+    // Three words for every call that a body takes the place of: the step, the body, and the first
+    // one of its storages.
+    plan wordTable = newWordTable()
+    // Constants of the function that contain others keep their numbers.
+    held bool = false
+    mixed bool = false
+    // Blocks that a way back leads to from where not every way came through them, each with the body
+    // that it belongs to.
+    loose wordTable = newWordTable()
+    // No test is settled, so that every block is written.
+    tangled bool = false
+    missed bool = false
+    again bool = false
+
+    fn leader(&self, value u64) u64 {
+        if value < self.first || value - self.first >= self.leaders.length { return value }
+        self.leaders.at(value - self.first)
+    }
+
+    /// The same for the two values of a word.
+    fn leadersOf(&self, values u64) u64 {
+        self.leader(irLow(values)) | (self.leader(values >> 32) << 32)
+    }
+
+    /// Whether a test holds here, if the way here tells.
+    fn truth(&self, value u64) Option<bool> {
+        const same = self.leader(value)
+        if same < self.first || same - self.first >= self.truths.length { return .None }
+        const known = self.truths.at(same - self.first)
+        if known == 0 || !self.covers((known >> 1) - 1, self.here()) { return .None }
+        .Some((known & 1) != 0)
+    }
+
+    /// The place of what a variable holds in a block, or where it belongs.
+    fn holding(&self, cell u64, block u64) u64 {
+        const key = ((cell << 32) | block) + 1
+        const mask = self.holds.length / 2 - 1
+        const mixed = irLow(cell * 0x9e3779b1 ^ block * 0x85ebca77)
+        var at = (mixed ^ (mixed >> 15)) & mask
+        while true {
+            const found = self.holds.at(at * 2)
+            if found == key || found == 0 return at * 2
+            at = (at + 1) & mask
+        }
+        0
+    }
+
+    fn hold(&self, cell u64, block u64, value u64) void {
+        const at = self.holding(cell, block)
+        self.holds.set(at, ((cell << 32) | block) + 1)
+        self.holds.set(at + 1, value)
+    }
+
+    /// What stands for the value of a variable here.
+    fn content(&self, cell u64) u64 {
+        const last = self.cells.at(cell * 4 + 3)
+        const here = self.here()
+        var at = here
+        var steps u64 = 0
+        while true {
+            const place = self.holding(cell, at)
+            if self.holds.at(place) != 0 { return self.holds.at(place + 1) }
+            const ways = self.tops.word(at, 4, 3)
+            const above = self.tops.word(at, 4, 0)
+            steps += 1
+            // Where ways meet, it is the same if none of them can have written it.
+            if ways == 0 || ways == 2 && last > above + 1 || steps > 100 break
+            at = above
+        }
+        self.unknowns += 1
+        const value = bitcodeUnknown() + self.unknowns
+        self.hold(cell, if steps > 100 { here } else { at }, value)
+        value
+    }
+
+    fn here(&self) u64 { self.into.starts.length - 1 }
+
+    fn open(&self, above u64, memory u64, ways u64) void {
+        const id = self.tops.length / 4
+        const deep u64 = if id == 0 { 0 } else { self.depth(above) + 1 }
+        var far u64 = above
+        if id != 0 {
+            const next = self.tops.word(above, 4, 2)
+            const last = self.tops.word(next, 4, 2)
+            if self.depth(above) + self.depth(last) == self.depth(next) * 2 { far = last }
+        }
+        discard self.tops.add(above)
+        discard self.tops.add(deep)
+        discard self.tops.add(far)
+        discard self.tops.add(ways)
+        self.memory = memory
+        if memory == 0 { self.change() }
+    }
+
+    fn close(&self) void { discard self.into.starts.add(self.into.stepCount()) }
+
+    fn change(&self) void {
+        self.memories += 1
+        self.memory = self.memories
+    }
+
+    fn depth(&self, block u64) u64 { self.tops.word(block, 4, 1) }
+
+    /// The block on the way up from another one that lies as deep.
+    fn climb(&self, block u64, deep u64) u64 {
+        var at = block
+        while self.depth(at) > deep {
+            const far = self.tops.word(at, 4, 2)
+            at = if self.depth(far) >= deep { far } else { self.tops.word(at, 4, 0) }
+        }
+        at
+    }
+
+    /// Whether every way to a block comes through another one.
+    fn covers(&self, block u64, other u64) bool {
+        block == other || block == 0 || self.climb(other, self.depth(block)) == block
+    }
+
+    fn meet(&self, first u64, second u64) u64 {
+        if first == second return first
+        var left = first
+        var right = second
+        if self.depth(left) > self.depth(right) { left = self.climb(left, self.depth(right)) } else {
+            right = self.climb(right, self.depth(left))
+        }
+        while left != right {
+            const one = self.tops.word(left, 4, 2)
+            const other = self.tops.word(right, 4, 2)
+            const near = one == other
+            left = if near { self.tops.word(left, 4, 0) } else { one }
+            right = if near { self.tops.word(right, 4, 0) } else { other }
+        }
+        left
+    }
+
+    fn isLoose(&self, block u64) bool {
+        var i u64 = 0
+        while i < self.loose.length {
+            if self.loose.at(i) == block return true
+            i += 1
+        }
+        false
+    }
+
+    /// The storage behind a value, or nothing.
+    fn cell(&self, value u64) Option<u64> {
+        if value < self.first || value - self.first >= self.cells.length / 4 return .None
+        .Some(value - self.first)
+    }
+}
+
+/// Which operands of a step are values: 1, 2 and 4 for the first three. Four bits for every kind.
+fn bitcodeReadsOf(code u64) u64 {
+    if code < 16 { (0x1310001101371113 >> (code * 4)) & 7 } else {
+        (0x011373110 >> (code * 4 - 64)) & 7
+    }
+}
+
+/// How storage and arguments are used, one word for the way and one for how often: one more than
+/// the type of all loads and stores, or the marks of storage that has to stay as it is.
+fn bitcodeStaysWhole() u64 { irBit() << 62 }
+
+/// Where the numbers of values that no step gives start.
+fn bitcodeUnknown() u64 { 3 << 30 }
+
+struct bitcodeSurvey {
+    // One more than the row of a value that is an argument or storage.
+    spots wordTable = newWordTable()
+    rows wordTable = newWordTable()
+    calls wordTable = newWordTable()
+    returns u64 = 0
+    // Steps that do something.
+    size u64 = 0
+    // It takes storage while it runs.
+    rooms bool = false
+
+    fn spot(&self, value u64, base u64) u64 {
+        if value < base || value - base >= self.spots.length { 0 } else { self.spots.at(value - base) }
+    }
+
+    fn keep(&self, spot u64) void {
+        if spot != 0 { self.rows.set(spot * 2 - 2, bitcodeStaysWhole()) }
+    }
+
+    fn access(&self, spot u64, type u64, count u64) void {
+        if spot == 0 return
+        const known = self.rows.at(spot * 2 - 2)
+        self.rows.set(spot * 2 - 2, if known == 0 || known == type { type } else { bitcodeStaysWhole() })
+        const seen = self.rows.at(spot * 2 - 1)
+        self.rows.set(spot * 2 - 1, seen + count)
+    }
+}
+
+/// Look once at every step of a body: how its storage is used, and where it calls.
+/// What tells the loads and stores of one storage apart: the size of what they move and whether it is
+/// a float, or the type where it is neither a number nor an address.
+fn bitcodeMoved(&module bitcodeModule, type u64) u64 {
+    const way = bitcodeAccess(&module, type)
+    if way != 0 { way } else { type + (irBit() << 32) }
+}
+
+fn bitcodeSurveyBody(&module bitcodeModule, &steps wordTable, &lists wordTable, base u64, count u64, parameters u64) bitcodeSurvey {
+    var survey = bitcodeSurvey { spots = zeroWords(count) rows = zeroWords(parameters * 2) }
+    var i u64 = 0
+    while i < parameters && i < count {
+        survey.spots.set(i, i + 1)
+        i += 1
+    }
+    const end = steps.length / 4
+    var at u64 = 0
+    while at < end {
+        const row = steps.record(at, 4)
+        var shape u64 = 0
+        var first u64 = 0
+        var second u64 = 0
+        var third u64 = 0
+        // SAFETY: The record holds four words.
+        unsafe {
+            shape = *row
+            first = *(row + 1)
+            second = *(row + 2)
+            third = *(row + 3)
+        }
+        at += 1
+        const code = shape & 255
+        const plain = ((shape >> 8) & 0xffffff) == 0
+        if code == 13 {
+            survey.size += 1
+            const spot = survey.spot(irLow(second), base)
+            if plain { survey.access(spot, bitcodeMoved(&module, irLow(first)), irBit() << 32) } else { survey.keep(spot) }
+            continue
+        }
+        if code == 14 {
+            survey.size += 1
+            const spot = survey.spot(irLow(second), base)
+            if plain { survey.access(spot, bitcodeMoved(&module, irLow(first)), 1) } else { survey.keep(spot) }
+            survey.keep(survey.spot(second >> 32, base))
+            continue
+        }
+        if code == 12 {
+            const spot = survey.rows.extend(2) / 2 + 1
+            const value = (third >> 32) - 1
+            if value >= base && value - base < count { survey.spots.set(value - base, spot) }
+            if irLow(third) != 1 { survey.keep(spot) }
+            continue
+        }
+        if code == 6 { survey.returns += 1 } else { if code != 23 { survey.size += 1 } }
+        if code == 22 { survey.rooms = true }
+        if code == 15 {
+            discard survey.calls.add(at - 1)
+            continue
+        }
+        const reads = bitcodeReadsOf(code)
+        if (reads & 1) != 0 && code != 23 { survey.keep(survey.spot(irLow(second), base)) }
+        if (reads & 2) != 0 { survey.keep(survey.spot(second >> 32, base)) }
+        if (reads & 4) != 0 { survey.keep(survey.spot(irLow(third), base)) }
+        if code != 3 && code != 11 continue
+        const stride u64 = if code == 3 { 1 } else { 2 }
+        var k = (first >> 32) + 2 - stride
+        const last = k + (shape >> 32)
+        while k < last {
+            survey.keep(survey.spot(lists.at(k), base))
+            k += stride
+        }
+    }
+    survey
+}
+
+/// Everything that a call is given goes to code that this one does not see.
+fn bitcodeKeepArguments(&survey bitcodeSurvey, &steps wordTable, &lists wordTable, base u64, at u64) void {
+    const list = steps.word(at, 4, 1) >> 32
+    const end = list + (steps.word(at, 4, 0) >> 32)
+    survey.keep(survey.spot(irLow(steps.word(at, 4, 2)), base))
+    var i = list
+    while i < end {
+        survey.keep(survey.spot(lists.at(i), base))
+        i += 1
+    }
+}
+
+/// Order the blocks so that each comes behind those that lead to it, apart from the ways back, and
+/// count the ways to each of them.
+fn bitcodeOrderBlocks(&source bitcodeSource, last bool) void {
+    const blocks = source.starts.length - 1
+    source.blocks.clear()
+    discard source.blocks.extend(blocks * 8)
+    source.order.clear()
+    source.jumps.clear()
+    source.late.clear()
+    source.returns.clear()
+    source.tail = 0
+    if blocks == 1 {
+        discard source.order.add(0)
+        return
+    }
+    // The blocks on the way, each with how many of its ways were followed.
+    var stack = newWordTable()
+    var ended = newWordTable()
+    var returns u64 = 0
+    var tail u64 = 0
+    discard stack.add(0)
+    discard stack.add(source.wayCount(0))
+    source.note(0, 5, 1)
+    while stack.length != 0 {
+        const top = stack.length - 2
+        const block = stack.at(top)
+        const left = stack.at(top + 1)
+        if left == 0 {
+            discard ended.add(block)
+            stack.shrink(top)
+            continue
+        }
+        // The last ways are followed first, so the first ones come right behind the block.
+        stack.set(top + 1, left - 1)
+        const next = source.way(block, left - 1)
+        const count = source.block(next, 0)
+        source.note(next, 0, count + 1)
+        // The block before it, for the way back from the return.
+        source.note(next, 3, block)
+        if source.block(next, 5) != 0 continue
+        source.note(next, 5, 1)
+        const ways = source.wayCount(next)
+        if ways == 0 && (source.steps.word(source.last(next), 4, 0) & 255) == 6 {
+            returns += 1
+            tail = next
+        }
+        discard stack.add(next)
+        discard stack.add(ways)
+    }
+    var i = ended.length
+    while i != 0 {
+        i -= 1
+        const block = ended.at(i)
+        source.note(block, 5, 0)
+        discard source.order.add(block)
+    }
+    if !last || returns != 1 return
+    while tail != 0 && source.block(tail, 0) == 1 && source.wayCount(source.block(tail, 3)) == 1 {
+        source.note(tail, 6, blocks + 2)
+        tail = source.block(tail, 3)
+    }
+    source.tail = if tail == 0 { 0 } else { tail + 1 }
+}
+
+/// What stands for a value of the source. Its constants come along when something reads them.
+fn bitcodeName(&module bitcodeModule, &walk bitcodeWalk, &source bitcodeSource, value u64) u64 {
+    if value < module.base return value
+    const at = value - module.base
+    if at >= source.names.length {
+        walk.into.broken = true
+        return 0
+    }
+    const known = source.names.at(at)
+    if known != 0 return known - 1
+    if walk.held && !source.inner {
+        if match module.values.at(value).form { Local: true _: false } { walk.into.broken = true }
+        return value
+    }
+    if at < source.parameters || (at - source.parameters) * 4 >= source.values.length {
+        walk.into.broken = true
+        return 0
+    }
+    const row = at - source.parameters
+    const form = source.values.word(row, 4, 0)
+    if form == 11 {
+        walk.into.broken = true
+        return 0
+    }
+    // Only these can name other constants of the function.
+    if form == 4 || form >= 8 && form <= 10 {
+        walk.mixed = true
+        return 0
+    }
+    const type = source.values.word(row, 4, 1)
+    const number = source.values.word(row, 4, 2)
+    var made u64 = 0
+    if form == 0 { made = bitcodeNumberValue(&module, &walk, type, number) } else {
+        made = module.values.len()
+        module.values.rows.append(&source.values, row * 4, 4)
+    }
+    source.names.set(at, made + 1)
+    made
+}
+
+/// The value of a number, which has one for all of its uses.
+fn bitcodeNumberValue(&module bitcodeModule, &walk bitcodeWalk, type u64, number u64) u64 {
+    const mask = walk.known.length - 1
+    const sum = (number ^ (number >> 32)) ^ (type << 9) ^ 0x5bd1
+    const mixed = irLow(sum) * 0x9e3779b1
+    var at = (mixed >> 20) & mask
+    while true {
+        const entry = walk.known.at(at)
+        if entry == 0 break
+        if entry >> 63 != 0 {
+            const value = entry & 0xffffffff
+            if module.values.rows.word(value, 4, 2) == number && module.values.rows.word(value, 4, 1) == type {
+                return value
+            }
+        }
+        at = (at + 1) & mask
+    }
+    const made = module.values.add(bitcodeValue { form = .Number type = type first = number })
+    walk.known.set(at, made | (irBit() << 63))
+    made
+}
+
+/// Write a step, and return its place.
+fn bitcodeWriteStep(&walk bitcodeWalk, shape u64, first u64, second u64, third u64) u64 {
+    const at = walk.into.steps.length
+    const row = walk.into.steps.room(4)
+    // SAFETY: The table has room for four words from here on.
+    unsafe {
+        *row = shape
+        *(row + 1) = first
+        *(row + 2) = second
+        *(row + 3) = third
+    }
+    at / 4
+}
+
+/// A new value for the result of the step that is written next.
+fn bitcodeNewValue(&module bitcodeModule, &walk bitcodeWalk, type u64) u64 {
+    const value = module.values.len()
+    const block = walk.here()
+    const step = walk.into.stepCount()
+    while walk.first + walk.leaders.length <= value {
+        discard walk.leaders.add(walk.first + walk.leaders.length)
+    }
+    const row = module.values.rows.room(4)
+    // SAFETY: The table has room for four words from here on.
+    unsafe {
+        *row = 11
+        *(row + 1) = type
+        *(row + 2) = block
+        *(row + 3) = step
+    }
+    value
+}
+
+/// Where to look for a step, by the words that it would have.
+fn bitcodeMixStep(shape u64, type u64, second u64, third u64) u64 {
+    const sum = (shape & 0xffffffff0000ffff) ^ second ^ (second >> 27) ^ (type << 11) ^ (third << 5)
+    const mixed = irLow(sum ^ (sum >> 32)) * 0x9e3779b1
+    (mixed >> 15) ^ (mixed >> 32)
+}
+
+/// Look for a step that computed the same on every way to here, or that left the same in memory.
+/// What it is not found under becomes known from the next step on.
+fn bitcodeFindSame(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    shape u64,
+    first u64,
+    second u64,
+    third u64,
+    list u64
+) Option<u64> {
+    const code = shape & 255
+    const keys = walk.leadersOf(second)
+    const loads = code == 13
+    const listed = code == 3
+    const wanted = shape & 0xffffffff0000ffff
+    var sum u64 = 0
+    var i u64 = 0
+    const count = shape >> 32
+    if listed {
+        while i <= count {
+            const part = walk.leader(walk.into.lists.at(list + i))
+            sum = sum ^ (part << (i & 15))
+            i += 1
+        }
+    }
+    const mask = walk.known.length - 1
+    // The caller only asks.
+    const asks = list > irBit() << 32
+    var at = bitcodeMixStep(shape, irLow(first), keys ^ sum, third) & mask
+    var found Option<u64> = .None
+    while true {
+        const entry = walk.known.at(at)
+        if entry == 0 break
+        const id = entry - 1
+        if entry >> 63 != 0 {
+            at = (at + 1) & mask
+            continue
+        }
+        const other = walk.into.steps.word(id, 4, 0)
+        const place = walk.into.steps.word(id, 4, 2)
+        const rest = walk.into.steps.word(id, 4, 3)
+        const type = irLow(walk.into.steps.word(id, 4, 1))
+        var same = type == irLow(first) && irLow(rest) == irLow(third)
+        const stores = loads && (other & 255) == 14
+        if stores { same = same && walk.leader(irLow(place)) == irLow(keys) } else {
+            same = same && (other & 0xffffffff0000ffff) == wanted && walk.leadersOf(place) == keys
+        }
+        if same && listed {
+            const before = walk.into.steps.word(id, 4, 1) >> 32
+            i = 0
+            while i <= count && same {
+                same = walk.leader(walk.into.lists.at(before + i)) == walk.leader(walk.into.lists.at(list + i))
+                i += 1
+            }
+        }
+        if !same {
+            at = (at + 1) & mask
+            continue
+        }
+        if stores { return .Some(place >> 32) }
+        const value = (rest >> 32) - 1
+        const block = module.values.rows.word(value, 4, 2)
+        const last = walk.here()
+        if !walk.covers(block, last) break
+        found = .Some(value)
+        break
+    }
+    if found.IsNone() && !asks { walk.known.set(at, walk.into.stepCount() + 1) }
+    found
+}
+
+/// Let loads from here on know what a store left.
+fn bitcodeKnowStore(&walk bitcodeWalk, first u64, place u64) void {
+    const mask = walk.known.length - 1
+    const memory = walk.memory
+    const key = walk.leader(place)
+    var at = bitcodeMixStep(13, irLow(first), key, memory) & mask
+    while walk.known.at(at) != 0 { at = (at + 1) & mask }
+    walk.known.set(at, walk.into.stepCount() + 1)
+}
+
+/// Whether a value is the same in every run, so that a step which reads it can be worked out.
+fn bitcodeSettled(&module bitcodeModule, value u64) bool {
+    value < module.base || module.values.rows.word(value, 4, 0) != 11
+}
+
+/// The answer of a test that a block behind it starts with.
+fn bitcodeLearnTruth(&walk bitcodeWalk, block u64, from u64) void {
+    const at = walk.into.starts.at(from + 1) - 1
+    const shape = walk.into.steps.word(at, 4, 0)
+    if (shape & 255) != 8 return
+    const second = walk.into.steps.word(at, 4, 2)
+    const yes = second >> 32 == block
+    if yes && irLow(walk.into.steps.word(at, 4, 3)) == block return
+    const value = walk.leader(irLow(second))
+    if value < walk.first return
+    if value >= bitcodeUnknown() return
+    const place = value - walk.first
+    if place >= walk.truths.length { discard walk.truths.extend(place + 1 - walk.truths.length) }
+    const here = walk.here()
+    walk.truths.set(place, ((here + 1) << 1) | (if yes { 1 } else { 0 }))
+}
+
+/// The kind of the comparison that holds where another one does not, or zero.
+fn bitcodeOppositeTest(kind u64) u64 {
+    if kind < 32 || kind > 41 { return 0 }
+    if kind < 34 { return kind ^ 1 }
+    // The two of a kind lie as far from the ends of their row.
+    if kind < 38 { 71 - kind } else { 79 - kind }
+}
+
+/// The value that a cast or a test of one only shows again.
+fn bitcodeSeeThrough(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    code u64,
+    kind u64,
+    type u64,
+    value u64,
+    other u64
+) Option<u64> {
+    if bitcodeSettled(&module, value) || value < walk.first { return .None }
+    const at = module.values.rows.word(value, 4, 3)
+    const shape = walk.into.steps.word(at, 4, 0)
+    if walk.into.steps.word(at, 4, 3) >> 32 != value + 1 || (shape & 255) != 2 { return .None }
+    const cast = (shape >> 8) & 255
+    if cast != 1 && (cast != 2 || code == 5) { return .None }
+    const before = irLow(walk.into.steps.word(at, 4, 2))
+    const given = module.values.at(before).type
+    if code == 2 { return if kind == 0 && given == type { .Some(before) } else { .None } }
+    if kind != 33 || given != bitcodeTruthType(&module) { return .None }
+    const number = bitcodeKnown(&module, other) else { return .None }
+    if number == 0 { .Some(before) } else { .None }
+}
+
+/// Work out a step with constants. Return what stands for its result.
+fn bitcodeTryFold(&module bitcodeModule, &walk bitcodeWalk, step bitcodeStep) Option<u64> {
+    const count = module.values.len()
+    const found = bitcodeFoldStep(&module, &walk.into, step)
+    const value = found else { return .None }
+    if value + 1 != module.values.len() || value < count return .Some(value)
+    if module.values.rows.word(value, 4, 0) != 0 return .Some(value)
+    const type = module.values.rows.word(value, 4, 1)
+    const number = module.values.rows.word(value, 4, 2)
+    module.values.truncate(value)
+    .Some(bitcodeNumberValue(&module, &walk, type, number))
+}
+
+/// Write the steps of a block from its start on. Return false if the end is never reached.
+fn bitcodeWalkSteps(&module bitcodeModule, &walk bitcodeWalk, &source bitcodeSource, block u64) bool {
+    var at = source.starts.at(block)
+    const end = source.starts.at(block + 1) - 1
+    const settled = source.block(block, 0) == source.block(block, 1)
+    while at < end {
+        const row = source.steps.record(at, 4)
+        var shape u64 = 0
+        var first u64 = 0
+        var second u64 = 0
+        var third u64 = 0
+        // SAFETY: The record holds four words.
+        unsafe {
+            shape = *row
+            first = *(row + 1)
+            second = *(row + 2)
+            third = *(row + 3)
+        }
+        const here = at
+        at += 1
+        const code = shape & 255
+        const result = third >> 32
+        if code == 12 {
+            // The storage of the function itself is written already.
+            continue
+        }
+        if code == 11 {
+            bitcodeWalkMerge(&module, &walk, &source, here, block, settled)
+            continue
+        }
+        const reads = bitcodeReadsOf(code)
+        var a = irLow(second)
+        var b = second >> 32
+        var c = irLow(third)
+        if (reads & 1) != 0 && a >= module.base { a = bitcodeName(&module, &walk, &source, a) }
+        if (reads & 2) != 0 && b >= module.base { b = bitcodeName(&module, &walk, &source, b) }
+        if (reads & 4) != 0 && c >= module.base { c = bitcodeName(&module, &walk, &source, c) }
+        if walk.mixed || walk.into.broken return false
+        second = a | (b << 32)
+        if code == 13 {
+            const place = result - 1 - module.base
+            const seen = bitcodeWalkLoad(&module, &walk, &source, shape, first, a, result - 1)
+            source.names.set(place, seen + 1)
+            continue
+        }
+        if code == 14 {
+            bitcodeWalkStore(&module, &walk, shape, first, a, b)
+            continue
+        }
+        if code == 15 {
+            if !bitcodeWalkCall(&module, &walk, &source, here, a) return false
+            continue
+        }
+        if code == 23 {
+            const cell = walk.cell(a) else { continue }
+            const kind = walk.cells.at(cell * 4)
+            if kind == 4 { discard bitcodeWriteStep(&walk, 23, 0, a, 0) }
+            continue
+        }
+        var list u64 = 0
+        const from = first >> 32
+        const count = shape >> 32
+        if code == 3 {
+            list = walk.into.lists.length
+            const type = source.lists.at(from)
+            discard walk.into.lists.add(type)
+            var i u64 = 1
+            while i <= count {
+                const index = source.lists.at(from + i)
+                const word = bitcodeName(&module, &walk, &source, index)
+                discard walk.into.lists.add(word)
+                i += 1
+            }
+            if walk.mixed || walk.into.broken return false
+        }
+        if code == 18 || code == 19 {
+            list = walk.into.lists.length
+            walk.into.lists.append(&source.lists, from, count)
+        }
+        const type = irLow(first)
+        const kind = (shape >> 8) & 255
+        if code == 4 {
+            match walk.truth(a) {
+                Some(met): {
+                    source.names.set(result - 1 - module.base, (if met { b } else { c }) + 1)
+                    continue
+                }
+                None: {}
+            }
+        }
+        if code == 2 && kind == 0 || code == 5 && kind == 33 {
+            match bitcodeSeeThrough(&module, &walk, code, kind, type, a, b) {
+                Some(value): {
+                    source.names.set(result - 1 - module.base, value + 1)
+                    continue
+                }
+                None: {}
+            }
+        }
+        const tries = match code {
+            0: bitcodeSettled(&module, a) && bitcodeSettled(&module, b)
+            2: kind == 11 || bitcodeSettled(&module, a)
+            3: bitcodeSettled(&module, a)
+            4: bitcodeSettled(&module, a)
+            5: bitcodeSettled(&module, b)
+            _: false
+        }
+        if tries {
+            var known Option<u64> = .None
+            if code == 5 && (kind == 32 || kind == 33) && walk.cell(a).IsSome() {
+                // Storage of the function lies somewhere.
+                const zero = match bitcodeKnown(&module, b) { Some(number): number == 0 None: false }
+                const truth = bitcodeTruthType(&module)
+                if zero {
+                    const met u64 = if kind == 33 { 1 } else { 0 }
+                    known = .Some(bitcodeNumberValue(&module, &walk, truth, met))
+                }
+            }
+            if known.IsNone() && (code != 5 || bitcodeSettled(&module, a)) {
+                const work = walk.into.names[usize.From(code)]
+                known = bitcodeTryFold(&module, &walk, bitcodeStep {
+                    work = work
+                    kind = kind
+                    flags = (shape >> 16) & 0xffff
+                    type = type
+                    a = a
+                    b = b
+                    c = c
+                    list = list
+                    count = count
+                    value = result
+                })
+            }
+            match known {
+                Some(value): {
+                    if code == 3 { walk.into.lists.shrink(list) }
+                    source.names.set(result - 1 - module.base, value + 1)
+                    continue
+                }
+                None: {}
+            }
+        }
+        // What computes always the same is only written once.
+        const pure = code < 6 && !(code == 0 && kind >= 3 && kind <= 6) || code == 18
+        first = type | (list << 32)
+        var same u64 = 0
+        var met Option<bool> = .None
+        if code == 5 && bitcodeOppositeTest(kind) != 0 {
+            const opposite = bitcodeOppositeTest(kind)
+            const turned = (shape & 0xffffffffffff00ff) | (opposite << 8)
+            match bitcodeFindSame(&module, &walk, turned, first, second, c, irBit() << 33) {
+                Some(value): {
+                    match walk.truth(value) {
+                        Some(holds): { met = .Some(!holds) }
+                        None: {}
+                    }
+                }
+                None: {}
+            }
+        }
+        if pure && code != 18 && met.IsNone() {
+            match bitcodeFindSame(&module, &walk, shape, first, second, c, list) {
+                Some(value): { same = value + 1 }
+                None: {}
+            }
+        }
+        if code == 5 && same != 0 { met = walk.truth(same - 1) }
+        match met {
+            Some(holds): {
+                const number u64 = if holds { 1 } else { 0 }
+                const truth = bitcodeTruthType(&module)
+                const known = bitcodeNumberValue(&module, &walk, truth, number)
+                source.names.set(result - 1 - module.base, known + 1)
+                continue
+            }
+            None: {}
+        }
+        if same != 0 && bitcodeTakesSame(&module, &walk, shape, same - 1) {
+            source.names.set(result - 1 - module.base, same)
+            continue
+        }
+        if code == 16 || code == 20 || code == 21 { walk.change() }
+        var value u64 = 0
+        if result != 0 {
+            const given = bitcodeTypeIn(&module, &walk, &source, result - 1)
+            value = bitcodeNewValue(&module, &walk, given)
+            source.names.set(result - 1 - module.base, value + 1)
+            if same != 0 {
+                const leader = walk.leader(same - 1)
+                walk.leaders.set(value - walk.first, leader)
+            }
+            value += 1
+        }
+        discard bitcodeWriteStep(&walk, shape, first, second, c | (value << 32))
+    }
+    true
+}
+
+/// Whether a step that computes the same as another one goes. Addresses and tests stay, because
+/// they become a part of what reads them, and so does what would have to wait for a later block.
+fn bitcodeTakesSame(&module bitcodeModule, &walk bitcodeWalk, shape u64, value u64) bool {
+    const code = shape & 255
+    if code == 5 return false
+    if code == 3 {
+        // One with an index that moves takes work of its own.
+        if module.values.rows.word(value, 4, 2) != walk.here() return false
+        const step = module.values.rows.word(value, 4, 3)
+        const list = walk.into.steps.word(step, 4, 1) >> 32
+        var moves = false
+        var i u64 = 1
+        while i <= shape >> 32 {
+            const index = walk.into.lists.at(list + i)
+            if !bitcodeSettled(&module, index) { moves = true }
+            i += 1
+        }
+        if !moves return false
+    }
+    const at = module.values.rows.word(value, 4, 3)
+    const other = walk.into.steps.word(at, 4, 0)
+    // What the program promises about one of them does not hold for the other one.
+    walk.into.steps.set(at * 4, other & (shape | 0xffffffff0000ffff))
+    true
+}
+
+/// The type of a value of the source.
+fn bitcodeTypeIn(&module bitcodeModule, &walk bitcodeWalk, &source bitcodeSource, value u64) u64 {
+    if walk.held && !source.inner return module.values.rows.word(value, 4, 1)
+    source.values.word(value - module.base - source.parameters, 4, 1)
+}
+
+/// A value as one of another type of the same size, for an address that is a number elsewhere.
+fn bitcodeShowAs(&module bitcodeModule, &walk bitcodeWalk, value u64, type u64) u64 {
+    const given = module.values.at(value).type
+    if given == type return value
+    const points = match module.typeOf(type).kind { Pointer: true _: false }
+    const kind u64 = if points { 10 } else { 9 }
+    const result = bitcodeNewValue(&module, &walk, type)
+    walk.leaders.set(result - walk.first, walk.leader(value))
+    discard bitcodeWriteStep(&walk, 2 | (kind << 8), type, value, (result + 1) << 32)
+    result
+}
+
+fn bitcodeWalkLoad(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    &source bitcodeSource,
+    shape u64,
+    first u64,
+    place u64,
+    result u64
+) u64 {
+    const type = irLow(first)
+    const plain = ((shape >> 8) & 0xffffff) == 0
+    var third u64 = 0
+    const cell = walk.cell(place) else { walk.cells.length / 4 }
+    const kind u64 = if cell * 4 == walk.cells.length { 4 } else { walk.cells.at(cell * 4) }
+    if kind == 1 {
+        const value = walk.cells.at(cell * 4 + 1)
+        const from = walk.cells.at(cell * 4 + 2)
+        const here = walk.here()
+        if value != 0 && walk.covers(from, here) {
+            return bitcodeShowAs(&module, &walk, value - 1, type)
+        }
+        // Some way comes here without the store.
+        walk.cells.set(cell * 4, 3)
+    }
+    if kind == 4 && plain {
+        if bitcodeSettled(&module, place) {
+            const step = bitcodeStep { work = .Load type = type a = place value = 1 }
+            match bitcodeTryFold(&module, &walk, step) {
+                Some(value): { return value }
+                None: {}
+            }
+        }
+        third = walk.memory
+        match bitcodeFindSame(&module, &walk, shape, first, place, third, 0) {
+            Some(value): { return value }
+            None: {}
+        }
+    }
+    var known u64 = 0
+    if kind == 0 {
+        known = walk.content(cell)
+        if known < bitcodeUnknown() && bitcodeSettled(&module, known) {
+            return bitcodeShowAs(&module, &walk, known, type)
+        }
+    }
+    const value = bitcodeNewValue(&module, &walk, type)
+    if kind == 0 { walk.leaders.set(value - walk.first, known) }
+    discard bitcodeWriteStep(&walk, shape, type, place, third | ((value + 1) << 32))
+    value
+}
+
+fn bitcodeWalkStore(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    shape u64,
+    first u64,
+    place u64,
+    given u64
+) void {
+    const type = irLow(first)
+    const second = place | (given << 32)
+    match walk.cell(place) {
+        Some(cell): {
+            const kind = walk.cells.at(cell * 4)
+            if kind == 2 return
+            if kind != 4 {
+                const here = walk.here()
+                if kind == 0 {
+                    // Only a number that is always the same can take the place of a load.
+                    const settled = bitcodeSettled(&module, given)
+                    const value = if settled { given } else { walk.leader(given) }
+                    walk.hold(cell, here, value)
+                    walk.cells.set(cell * 4 + 3, here + 1)
+                } else {
+                    walk.cells.set(cell * 4 + 1, given + 1)
+                    walk.cells.set(cell * 4 + 2, here)
+                }
+                discard bitcodeWriteStep(&walk, shape, type, second, 0)
+                return
+            }
+        }
+        None: {}
+    }
+    walk.change()
+    if ((shape >> 8) & 0xffffff) == 0 { bitcodeKnowStore(&walk, first, place) }
+    const memory = walk.memory
+    discard bitcodeWriteStep(&walk, shape, type, second, memory)
+}
+
+/// Whether the way from a block of the source to another one is left.
+fn bitcodeStillWays(&source bitcodeSource, from u64, target u64) bool {
+    if source.block(from, 5) == 0 return false
+    const only = source.block(from, 6)
+    only == 0 || only == target + 1
+}
+
+fn bitcodeWalkMerge(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    &source bitcodeSource,
+    at u64,
+    block u64,
+    settled bool
+) void {
+    const shape = source.steps.word(at, 4, 0)
+    const first = source.steps.word(at, 4, 1)
+    const result = (source.steps.word(at, 4, 3) >> 32) - 1
+    const from = first >> 32
+    const end = from + (shape >> 32)
+    const list = walk.into.lists.length
+    var i = from
+    if settled {
+        var same u64 = 0
+        var several = false
+        while i < end {
+            const origin = source.lists.at(i + 1)
+            const given = source.lists.at(i)
+            i += 2
+            if !bitcodeStillWays(&source, origin, block) continue
+            const word = bitcodeName(&module, &walk, &source, given)
+            const last = source.block(origin, 5) - 1
+            if same != 0 && same != word + 1 { several = true }
+            same = word + 1
+            discard walk.into.lists.add(word)
+            discard walk.into.lists.add(last)
+        }
+        if !several && same != 0 {
+            walk.into.lists.shrink(list)
+            source.names.set(result - module.base, same)
+            return
+        }
+    } else {
+        walk.into.lists.append(&source.lists, from, end - from)
+        discard source.late.add(walk.into.stepCount())
+        discard source.late.add(block)
+    }
+    const count = walk.into.lists.length - list
+    const type = irLow(first)
+    const value = bitcodeNewValue(&module, &walk, type)
+    source.names.set(result - module.base, value + 1)
+    discard walk.merges.add(walk.into.stepCount())
+    discard bitcodeWriteStep(&walk, 11 | (count << 32), type | (list << 32), 0, (value + 1) << 32)
+}
+
+/// Give the merges of loops the values that come from further on, and every jump its target.
+fn bitcodeCloseWays(&module bitcodeModule, &walk bitcodeWalk, &source bitcodeSource) void {
+    var i u64 = 0
+    while i < source.late.length {
+        const at = source.late.at(i)
+        const block = source.late.at(i + 1)
+        i += 2
+        const shape = walk.into.steps.word(at, 4, 0)
+        const list = walk.into.steps.word(at, 4, 1) >> 32
+        const count = shape >> 32
+        var kept u64 = 0
+        var k u64 = 0
+        while k < count {
+            const given = walk.into.lists.at(list + k)
+            const origin = walk.into.lists.at(list + k + 1)
+            k += 2
+            if !bitcodeStillWays(&source, origin, block) continue
+            const word = bitcodeName(&module, &walk, &source, given)
+            const last = source.block(origin, 5) - 1
+            walk.into.lists.set(list + kept, word)
+            walk.into.lists.set(list + kept + 1, last)
+            kept += 2
+        }
+        walk.into.steps.set(at * 4, (shape & 0xffffffff) | (kept << 32))
+    }
+    i = 0
+    while i < source.jumps.length {
+        const at = source.jumps.at(i)
+        i += 1
+        const shape = walk.into.steps.word(at, 4, 0)
+        const second = walk.into.steps.word(at, 4, 2)
+        const code = shape & 255
+        if code == 7 {
+            const target = bitcodeStarted(&walk, &source, irLow(second))
+            walk.into.steps.set(at * 4 + 2, target)
+            continue
+        }
+        const target = bitcodeStarted(&walk, &source, second >> 32)
+        walk.into.steps.set(at * 4 + 2, irLow(second) | (target << 32))
+        if code == 8 {
+            const next = irLow(walk.into.steps.word(at, 4, 3))
+            const other = bitcodeStarted(&walk, &source, next)
+            walk.into.steps.set(at * 4 + 3, other)
+            continue
+        }
+        const list = walk.into.steps.word(at, 4, 1) >> 32
+        const count = shape >> 32
+        var k u64 = 1
+        while k < count {
+            const next = walk.into.lists.at(list + k)
+            const other = bitcodeStarted(&walk, &source, next)
+            walk.into.lists.set(list + k, other)
+            k += 2
+        }
+    }
+}
+
+/// Where a block of the source starts now. Each one that a jump leads to was written.
+fn bitcodeStarted(&walk bitcodeWalk, &source bitcodeSource, block u64) u64 {
+    const start = source.block(block, 4)
+    if start == 0 {
+        walk.missed = true
+        return 0
+    }
+    start - 1
+}
+
+/// Note that a way leads to a block of the source.
+fn bitcodeLead(&walk bitcodeWalk, &source bitcodeSource, target u64) void {
+    const here = walk.here()
+    const count = source.block(target, 2)
+    source.note(target, 2, count + 1)
+    if source.block(target, 4) != 0 {
+        // A way back leads to a block that every way to here comes through.
+        const start = source.block(target, 4) - 1
+        if start != 0 && !walk.covers(start, here) && !walk.isLoose(source.place | target) {
+            discard walk.loose.add(source.place | target)
+            walk.again = true
+        }
+        return
+    }
+    if count == 0 {
+        source.note(target, 3, here)
+        source.note(target, 7, walk.memory)
+        return
+    }
+    const above = walk.meet(source.block(target, 3), here)
+    source.note(target, 3, above)
+    if source.block(target, 7) != walk.memory { source.note(target, 7, 0) }
+}
+
+/// Note that the walk is done with a block, whose ways lead on or not.
+fn bitcodePassWays(&source bitcodeSource, block u64) void {
+    const ways = source.wayCount(block)
+    var i u64 = 0
+    while i < ways {
+        const target = source.way(block, i)
+        const passed = source.block(target, 1)
+        source.note(target, 1, passed + 1)
+        i += 1
+    }
+}
+
+/// The only block that the last step of another one leads to, plus one, or zero.
+fn bitcodeOnlyNext(&module bitcodeModule, &source bitcodeSource, block u64, test u64) u64 {
+    const at = source.last(block)
+    const shape = source.steps.word(at, 4, 0)
+    const code = shape & 255
+    if code == 7 { return source.way(block, 0) + 1 }
+    const yes = source.way(block, 0)
+    if code == 8 {
+        const no = source.way(block, 1)
+        if yes == no { return yes + 1 }
+        const met = bitcodeKnown(&module, test) else { return 0 }
+        return if met != 0 { yes + 1 } else { no + 1 }
+    }
+    if ((shape >> 8) & 255) != 0 { return 0 }
+    const bits = bitcodeNumberBits(&module, irLow(source.steps.word(at, 4, 1)))
+    if bits == 0 { return 0 }
+    const number = bitcodeKnown(&module, test) else { return 0 }
+    const list = source.steps.word(at, 4, 1) >> 32
+    const count = shape >> 32
+    var i u64 = 0
+    while i < count {
+        const given = source.lists.at(list + i)
+        i += 2
+        const row = if given < module.base { source.values.length } else {
+            given - module.base - source.parameters
+        }
+        const other = if row * 4 < source.values.length { source.values.word(row, 4, 2) } else {
+            const known = bitcodeKnown(&module, given) else { return 0 }
+            known
+        }
+        if bitcodeUnsigned(other, bits) == bitcodeUnsigned(number, bits) {
+            return source.lists.at(list + i - 1) + 1
+        }
+    }
+    yes + 1
+}
+
+/// Write a block and those behind it that nothing else leads to.
+fn bitcodeWalkBlock(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    &source bitcodeSource,
+    first u64,
+    alone bool
+) void {
+    var block = first
+    while true {
+        const start = walk.here()
+        source.note(block, 4, start + 1)
+        const alive = bitcodeWalkSteps(&module, &walk, &source, block)
+        if walk.mixed || walk.into.broken return
+        if !alive && walk.tangled {
+            walk.open(0, 0, 0)
+        }
+        if !alive && !walk.tangled {
+            // Nothing comes back from a call.
+            source.note(block, 5, start + 1)
+            source.note(block, 6, source.starts.length + 1)
+            bitcodePassWays(&source, block)
+            return
+        }
+        const end = walk.here()
+        source.note(block, 5, end + 1)
+        const at = source.last(block)
+        const shape = source.steps.word(at, 4, 0)
+        const type = source.steps.word(at, 4, 1)
+        const second = source.steps.word(at, 4, 2)
+        const code = shape & 255
+        const tests = code == 8 || code == 9 || code == 6 && shape >> 16 != 0
+        var a = irLow(second)
+        if tests { a = bitcodeName(&module, &walk, &source, a) }
+        if code == 8 {
+            match walk.truth(a) {
+                Some(met): {
+                    const number u64 = if met { 1 } else { 0 }
+                    const truth = bitcodeTruthType(&module)
+                    a = bitcodeNumberValue(&module, &walk, truth, number)
+                }
+                None: {}
+            }
+        }
+        if walk.mixed || walk.into.broken return
+        if code == 6 && source.inner {
+            const place = walk.into.stepCount()
+            discard source.returns.add(a)
+            discard source.returns.add(end)
+            discard source.returns.add(place)
+            // The caller goes on in the block of the only return.
+            if alone return
+            discard bitcodeWriteStep(&walk, 7, 0, 0, 0)
+            walk.close()
+            return
+        }
+        if code == 6 || code == 10 {
+            discard bitcodeWriteStep(&walk, shape, irLow(type), a, 0)
+            walk.close()
+            return
+        }
+        const only u64 = if walk.tangled && code != 7 { 0 } else {
+            bitcodeOnlyNext(&module, &source, block, a)
+        }
+        source.note(block, 6, only)
+        bitcodePassWays(&source, block)
+        if only != 0 {
+            const next = only - 1
+            bitcodeLead(&walk, &source, next)
+            const joins = source.block(next, 2) == 1 && source.block(next, 4) == 0 &&
+                source.block(next, 0) == source.block(next, 1) && source.tail != only
+            if joins {
+                block = next
+                continue
+            }
+            const place = bitcodeWriteStep(&walk, 7, 0, next, 0)
+            discard source.jumps.add(place)
+            walk.close()
+            return
+        }
+        const ways = source.wayCount(block)
+        var i u64 = 0
+        while i < ways {
+            const target = source.way(block, i)
+            bitcodeLead(&walk, &source, target)
+            i += 1
+        }
+        var list u64 = 0
+        if code == 9 {
+            const from = type >> 32
+            const count = shape >> 32
+            const numbered = ((shape >> 8) & 255) == 1
+            list = walk.into.lists.length
+            walk.into.lists.append(&source.lists, from, count)
+            i = 0
+            while i < count && !numbered {
+                const given = source.lists.at(from + i)
+                const word = bitcodeName(&module, &walk, &source, given)
+                walk.into.lists.set(list + i, word)
+                i += 2
+            }
+        }
+        const words = a | (second >> 32 << 32)
+        const third = irLow(source.steps.word(at, 4, 3))
+        const place = bitcodeWriteStep(&walk, shape, irLow(type) | (list << 32), words, third)
+        discard source.jumps.add(place)
+        walk.close()
+        return
+    }
+}
+
+/// Write the blocks of a source, the first of them behind what is written.
+fn bitcodeWalkSource(&module bitcodeModule, &walk bitcodeWalk, &source bitcodeSource, last bool) void {
+    bitcodeOrderBlocks(&source, last)
+    // The walk looks at the ways to a block when it is done with the one in front of them.
+    const tail = source.tail
+    const alone = source.inner && last
+    var i u64 = 0
+    while i <= source.order.length {
+        // The block of the return comes behind all others.
+        if i == source.order.length && tail == 0 break
+        const block = if i == source.order.length { tail - 1 } else { source.order.at(i) }
+        const turn = i != source.order.length
+        i += 1
+        if source.block(block, 4) != 0 || turn && tail == block + 1 continue
+        // It comes with the block in front of it.
+        if turn && tail != 0 && source.block(block, 6) == source.starts.length + 1 continue
+        if i != 1 {
+            const reached = source.block(block, 2) != 0
+            if !reached && !walk.tangled {
+                source.note(block, 6, source.starts.length + 1)
+                bitcodePassWays(&source, block)
+                continue
+            }
+            const above = source.block(block, 3)
+            const memory = source.block(block, 7)
+            const whole = source.block(block, 0) == source.block(block, 1)
+            const known = reached && !walk.isLoose(source.place | block)
+            const met u64 = if source.block(block, 2) == 1 { 1 } else { 2 }
+            if known && whole { walk.open(above, memory, met) } else {
+                walk.open(if known { above } else { 0 }, 0, 0)
+            }
+            if known && whole && source.block(block, 2) == 1 && !walk.tangled {
+                bitcodeLearnTruth(&walk, block, above)
+            }
+        }
+        if !turn { source.tail = 0 }
+        bitcodeWalkBlock(&module, &walk, &source, block, alone)
+        if walk.mixed || walk.into.broken return
+    }
+    bitcodeCloseWays(&module, &walk, &source)
+}
+
+/// Write a call, or the body that takes its place. Return false if nothing comes back from it.
+fn bitcodeWalkCall(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    &source bitcodeSource,
+    at u64,
+    target u64
+) bool {
+    const shape = source.steps.word(at, 4, 0)
+    const first = source.steps.word(at, 4, 1)
+    const second = source.steps.word(at, 4, 2)
+    const third = source.steps.word(at, 4, 3)
+    const from = first >> 32
+    const count = shape >> 32
+    const result = third >> 32
+    const list = walk.into.lists.length
+    var i u64 = 0
+    while i < count {
+        const given = source.lists.at(from + i)
+        const word = bitcodeName(&module, &walk, &source, given)
+        discard walk.into.lists.add(word)
+        i += 1
+    }
+    if walk.mixed || walk.into.broken return false
+    const planned u64 = if source.inner { 0 } else { irLow(third) }
+    if planned != 0 return bitcodeWalkBody(&module, &walk, &source, planned - 1, list, result)
+    walk.change()
+    var value u64 = 0
+    if result != 0 {
+        const type = bitcodeTypeIn(&module, &walk, &source, result - 1)
+        value = bitcodeNewValue(&module, &walk, type) + 1
+        source.names.set(result - 1 - module.base, value)
+    }
+    const words = target | (second >> 32 << 32)
+    discard bitcodeWriteStep(&walk, shape, irLow(first) | (list << 32), words, value << 32)
+    true
+}
+
+fn bitcodeWalkBody(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    &outer bitcodeSource,
+    planned u64,
+    list u64,
+    result u64
+) bool {
+    const id = walk.plan.at(planned * 3 + 1) - 1
+    const cells = walk.plan.at(planned * 3 + 2)
+    const taken = module.patterns.take(id) else { panic("missing body") }
+    var pattern = taken
+    var source = bitcodeSource {
+        steps = replace pattern.steps with newWordTable()
+        starts = replace pattern.starts with newWordTable()
+        lists = replace pattern.lists with newWordTable()
+        values = replace pattern.values with newWordTable()
+        parameters = pattern.parameters
+        inner = true
+        place = (planned + 1) << 32
+    }
+    source.names = zeroWords(source.parameters + source.values.length / 4)
+    var i u64 = 0
+    while i < source.parameters {
+        source.names.set(i, walk.into.lists.at(list + i) + 1)
+        i += 1
+    }
+    walk.into.lists.shrink(list)
+    // The storage of a body stands in front of everything else.
+    var storage = cells
+    i = 0
+    while i < source.starts.at(1) && storage < cells + pattern.storages {
+        if (source.steps.word(i, 4, 0) & 255) == 12 {
+            const value = (source.steps.word(i, 4, 3) >> 32) - 1
+            const type = irLow(source.steps.word(i, 4, 1))
+            source.names.set(value - module.base, walk.first + storage + 1)
+            const several = match module.typeOf(type).kind { Record: true Array: true _: false }
+            if several && walk.cells.at(storage * 4) == 4 {
+                // It starts anew with every call.
+                const value = walk.first + storage
+                discard bitcodeWriteStep(&walk, 23, 0, value, 0)
+            }
+            storage += 1
+        }
+        i += 1
+    }
+    const last = pattern.returns < 2
+    bitcodeWalkSource(&module, &walk, &source, last)
+    pattern.steps = replace source.steps with newWordTable()
+    pattern.starts = replace source.starts with newWordTable()
+    pattern.lists = replace source.lists with newWordTable()
+    pattern.values = replace source.values with newWordTable()
+    module.patterns.restore(id, $pattern)
+    if walk.mixed || walk.into.broken return false
+    const returns = source.returns.length / 3
+    if returns == 0 return false
+    var given = source.returns.at(0)
+    if !last {
+        // The blocks of the returns lead on to one place.
+        var above = source.returns.at(1)
+        i = 1
+        while i < returns {
+            above = walk.meet(above, source.returns.at(i * 3 + 1))
+            i += 1
+        }
+        walk.open(above, 0, 2)
+        const here = walk.here()
+        const start = walk.into.lists.length
+        var several = false
+        i = 0
+        while i < returns {
+            walk.into.steps.set(source.returns.at(i * 3 + 2) * 4 + 2, here)
+            several = several || source.returns.at(i * 3) != given
+            discard walk.into.lists.add(source.returns.at(i * 3))
+            discard walk.into.lists.add(source.returns.at(i * 3 + 1))
+            i += 1
+        }
+        if several && result != 0 {
+            const type = bitcodeTypeIn(&module, &walk, &outer, result - 1)
+            given = bitcodeNewValue(&module, &walk, type)
+            const shape u64 = 11 | (returns << 33)
+            discard walk.merges.add(walk.into.stepCount())
+            discard bitcodeWriteStep(&walk, shape, type | (start << 32), 0, (given + 1) << 32)
+        } else { walk.into.lists.shrink(start) }
+    }
+    if result != 0 { outer.names.set(result - 1 - module.base, given + 1) }
+    true
+}
+
+/// How the walk treats storage that is used in some way.
+fn bitcodeCellKind(use u64, count u64) u64 {
+    if use == bitcodeStaysWhole() { return 4 }
+    if count >> 32 == 0 { return 2 }
+    if irLow(count) == 1 { 1 } else { 0 }
+}
+
+/// Take storage for the parts of a body in front of everything else.
+fn bitcodeWalkStorage(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    &steps wordTable,
+    &uses wordTable,
+    parameters u64,
+    end u64,
+    &names wordTable,
+    base u64
+) void {
+    const pointer = bitcodePointerType(&module)
+    var next = parameters
+    var at u64 = 0
+    while at < end {
+        const here = at
+        at += 1
+        if (steps.word(here, 4, 0) & 255) != 12 continue
+        const use = uses.at(next * 2)
+        const count = uses.at(next * 2 + 1)
+        next += 1
+        const kind = bitcodeCellKind(use, count)
+        const value = bitcodeNewValue(&module, &walk, pointer)
+        discard walk.cells.add(kind)
+        discard walk.cells.add(0)
+        discard walk.cells.add(0)
+        discard walk.cells.add(0)
+        const third = steps.word(here, 4, 3)
+        if names.length != 0 { names.set((third >> 32) - 1 - base, value + 1) }
+        if kind == 2 continue
+        const first = steps.word(here, 4, 1)
+        const second = steps.word(here, 4, 2)
+        discard bitcodeWriteStep(&walk, 12, irLow(first), second, irLow(third) | ((value + 1) << 32))
+    }
+}
+
+/// Decide which calls get a body in their place, and let the caller know what these do with its
+/// storage.
+fn bitcodePlanBodies(
+    &module bitcodeModule,
+    &body bitcodeBody,
+    &survey bitcodeSurvey,
+    &plan wordTable
+) u64 {
+    var started = survey.size
+    var i = body.parameters
+    while i * 2 < survey.rows.length {
+        // What a walk leaves out.
+        const kind = bitcodeCellKind(survey.rows.at(i * 2), survey.rows.at(i * 2 + 1))
+        const count = survey.rows.at(i * 2 + 1)
+        if kind == 1 || kind == 2 { started -= (count >> 32) + irLow(count) }
+        i += 1
+    }
+    var length = started
+    var grown = body.stepCount()
+    if survey.calls.length == 0 return grown
+    var looped = bitcodeLoopedBlocks(&body)
+    var block u64 = 0
+    i = 0
+    while i < survey.calls.length {
+        const at = survey.calls.at(i)
+        i += 1
+        while body.starts.at(block + 1) <= at { block += 1 }
+        const step = body.step(at)
+        var found u64 = 0
+        match bitcodeCallee(&module, step) {
+            Some(function): {
+                if function != body.function { found = bitcodePatternOf(&module, function) }
+            }
+            None: {}
+        }
+        if found != 0 {
+            const taken = module.patterns.take(found - 1) else { panic("missing body") }
+            var pattern = taken
+            const size = pattern.size
+            const cold = match body.work(body.starts.at(block + 1) - 1) { Stop: true _: false }
+            const worth = pattern.always ||
+                irWorthBody(started, size, length, cold, looped.at(block) != 0)
+            if worth {
+                length += size
+                grown += pattern.steps.length / 4
+                var k u64 = 0
+                while k < pattern.parameters {
+                    const value = body.lists.at(step.list + k)
+                    const spot = survey.spot(value, body.base)
+                    const use = pattern.uses.at(k * 2)
+                    const count = pattern.uses.at(k * 2 + 1)
+                    k += 1
+                    if spot == 0 || use == 0 continue
+                    if use == bitcodeStaysWhole() { survey.keep(spot) } else { survey.access(spot, use, count) }
+                }
+                discard plan.add(at)
+                discard plan.add(found)
+                discard plan.add(0)
+                const third = body.steps.word(at, 4, 3)
+                body.steps.set(at * 4 + 3, (third >> 32 << 32) | (plan.length / 3))
+            }
+            module.patterns.restore(found - 1, $pattern)
+            if worth continue
+        }
+        bitcodeKeepArguments(&survey, &body.steps, &body.lists, body.base, at)
+    }
+    grown
+}
+
+/// Work out the constants of a function that are computed, while their numbers are still theirs.
+fn bitcodeSettleConstants(&module bitcodeModule, first u64) void {
+    var at = first
+    while at < module.values.len() {
+        const form = module.values.rows.word(at, 4, 0)
+        if form == 11 return
+        if form >= 8 && form <= 10 {
+            const found = bitcodeResolve(&module, at)
+            if !match found.form { Strange: true _: false } { module.values.set(at, found) }
+        }
+        at += 1
+    }
+}
+
+/// Write a function again in one walk: with short bodies in place of their calls, without what is
+/// computed twice or decided by constants, and with what variables hold in place of their loads.
+/// Return false if the function is damaged.
+fn bitcodeWalkFunction(&module bitcodeModule, &body bitcodeBody, plans bool, closing bool) bool {
+    const count = module.values.len() - body.base
+    var survey = bitcodeSurveyBody(&module, &body.steps, &body.lists, body.base, count, body.parameters)
+    var walk = bitcodeWalk {}
+    var grown = body.stepCount()
+    if plans { grown = bitcodePlanBodies(&module, &body, &survey, &walk.plan) } else {
+        var i u64 = 0
+        while i < survey.calls.length {
+            const at = survey.calls.at(i)
+            bitcodeKeepArguments(&survey, &body.steps, &body.lists, body.base, at)
+            i += 1
+        }
+    }
+    const constants = body.base + body.parameters
+    bitcodeSettleConstants(&module, constants)
+    var source = bitcodeSource {
+        steps = replace body.steps with newWordTable()
+        starts = replace body.starts with newWordTable()
+        lists = replace body.lists with newWordTable()
+        parameters = body.parameters
+    }
+    var size u64 = 64
+    while size < (grown + count) * 2 { size *= 2 }
+    var tries u64 = 0
+    var held = false
+    var tangled = false
+    var good = false
+    while tries < 16 {
+        tries += 1
+        if !held && source.values.length == 0 && module.values.len() > constants {
+            const words = (module.values.len() - constants) * 4
+            source.values.append(&module.values.rows, constants * 4, words)
+        }
+        module.values.truncate(if held { body.base + count } else { constants })
+        walk.held = held
+        walk.tangled = tangled
+        walk.mixed = false
+        walk.again = false
+        walk.missed = false
+        walk.into.steps.clear()
+        walk.into.steps.reserve(grown * 4)
+        walk.into.starts.clear()
+        walk.into.lists.clear()
+        walk.into.broken = false
+        walk.tops.clear()
+        walk.cells.clear()
+        walk.merges.clear()
+        walk.leaders.clear()
+        walk.truths.clear()
+        walk.known.clear()
+        discard walk.known.extend(size)
+        walk.holds.clear()
+        discard walk.holds.extend(size * 2)
+        source.names.clear()
+        discard source.names.extend(count)
+        var i u64 = 0
+        while i < body.parameters {
+            source.names.set(i, body.base + i + 1)
+            i += 1
+        }
+        discard walk.into.starts.add(0)
+        walk.open(0, 1, 0)
+        walk.first = module.values.len()
+        const end = source.starts.at(1)
+        bitcodeWalkStorage(&module, &walk, &source.steps, &survey.rows, body.parameters, end,
+            &source.names, body.base)
+        i = 0
+        while i < walk.plan.length / 3 {
+            const cells = walk.cells.length / 4
+            const taken = module.patterns.take(walk.plan.at(i * 3 + 1) - 1) else { panic("missing body") }
+            var pattern = taken
+            walk.plan.set(i * 3 + 2, cells)
+            const last = pattern.starts.at(1)
+            var none = newWordTable()
+            bitcodeWalkStorage(&module, &walk, &pattern.steps, &pattern.uses, pattern.parameters, last,
+                &none, 0)
+            module.patterns.restore(walk.plan.at(i * 3 + 1) - 1, $pattern)
+            i += 1
+        }
+        bitcodeWalkSource(&module, &walk, &source, closing)
+        if walk.into.broken {
+            // A test that was settled can have hidden a block that something still leads to.
+            if tangled return false
+            tangled = true
+            continue
+        }
+        if walk.mixed && !held {
+            held = true
+            module.values.truncate(constants)
+            const words = source.values.length
+            module.values.rows.append(&source.values, 0, words)
+            source.values.clear()
+            continue
+        }
+        if walk.missed && !tangled || walk.again {
+            tangled = tangled || walk.missed
+            continue
+        }
+        good = !walk.mixed && !walk.missed
+        break
+    }
+    if !good return false
+    body.held = body.held || held
+    bitcodeSealBody(&module, &body, &walk)
+    true
+}
+
+/// Count the use of a value in a block, with what it says about the value.
+fn bitcodeCountUse(&module bitcodeModule, &facts wordTable, value u64, block u64, marks u64) void {
+    if value < module.base return
+    const home = module.values.rows.word(value, 4, 2)
+    const row = facts.record(value - module.base, 4)
+    // SAFETY: The record holds four words.
+    unsafe {
+        *row = *row + 1
+        const crossing u64 = if home == block { 0 } else { 1 }
+        *(row + 3) = *(row + 3) | marks | crossing
+    }
+}
+
+/// Take the steps out that nothing needs, and note who reads the others.
+fn bitcodeSealBody(&module bitcodeModule, &body bitcodeBody, &walk bitcodeWalk) void {
+    const base = body.base
+    const count = module.values.len() - base
+    var facts = zeroWords(count * 4)
+    var i u64 = 0
+    while i < body.parameters {
+        // Arguments come from the first block.
+        module.values.rows.set((base + i) * 4 + 2, 0)
+        facts.set(i * 4 + 1, 1)
+        i += 1
+    }
+    i = 0
+    while i < walk.merges.length {
+        const at = walk.merges.at(i)
+        i += 1
+        const list = walk.into.steps.word(at, 4, 1) >> 32
+        const end = list + (walk.into.steps.word(at, 4, 0) >> 32)
+        var k = list
+        while k < end {
+            const value = walk.into.lists.at(k)
+            const from = walk.into.lists.at(k + 1)
+            bitcodeCountUse(&module, &facts, value, from, 4)
+            k += 2
+        }
+    }
+    const blocks = walk.into.starts.length - 1
+    var block = blocks
+    while block != 0 {
+        block -= 1
+        var at = walk.into.starts.at(block + 1)
+        const first = walk.into.starts.at(block)
+        while at > first {
+            at -= 1
+            if !bitcodeSealStep(&module, &walk, &facts, at, block) { walk.into.steps.set(at * 4, 24) }
+        }
+    }
+    var kept u64 = 0
+    var at u64 = 0
+    block = 0
+    while block < blocks {
+        const end = walk.into.starts.at(block + 1)
+        walk.into.starts.set(block, kept)
+        while at < end {
+            const row = walk.into.steps.record(at, 4)
+            const into = walk.into.steps.record(kept, 4)
+            at += 1
+            // SAFETY: Both records hold four words, and the second one is not behind the first.
+            unsafe {
+                const shape = *row
+                const third = *(row + 3)
+                if (shape & 255) == 24 continue
+                *into = shape
+                *(into + 1) = *(row + 1)
+                *(into + 2) = *(row + 2)
+                *(into + 3) = if (shape & 255) == 13 || (shape & 255) == 14 { third >> 32 << 32 } else { third }
+                kept += 1
+                if third >> 32 == 0 continue
+                const fact = facts.record((third >> 32) - 1 - base, 4)
+                *(fact + 1) = block + 1
+                *(fact + 2) = kept
+                if (shape & 255) == 12 {
+                    *(fact + 3) = *(fact + 3) | (if irLow(third) == 1 { 2 } else { 6 })
+                }
+            }
+        }
+        block += 1
+    }
+    walk.into.starts.set(blocks, kept)
+    walk.into.steps.shrink(kept * 4)
+    body.steps = replace walk.into.steps with newWordTable()
+    body.starts = replace walk.into.starts with newWordTable()
+    body.lists = replace walk.into.lists with newWordTable()
+    body.facts = facts
+    body.counted = true
+    body.broken = false
+}
+
+/// Count what a step reads. Return false for one that has nothing to do.
+fn bitcodeSealStep(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    &facts wordTable,
+    at u64,
+    block u64
+) bool {
+    const row = walk.into.steps.record(at, 4)
+    var shape u64 = 0
+    var first u64 = 0
+    var second u64 = 0
+    var third u64 = 0
+    // SAFETY: The record holds four words.
+    unsafe {
+        shape = *row
+        first = *(row + 1)
+        second = *(row + 2)
+        third = *(row + 3)
+    }
+    const code = shape & 255
+    const a = irLow(second)
+    const b = second >> 32
+    const plain = ((shape >> 8) & 0xffffff) == 0
+    if third >> 32 != 0 && facts.word((third >> 32) - 1 - module.base, 4, 0) == 0 {
+        if code < 6 || code == 11 || code == 17 || code == 18 || code == 19 || code == 13 && plain {
+            return false
+        }
+        if code == 12 { return false }
+    }
+    if code == 14 || code == 12 {
+        const place = if code == 14 { a } else { (third >> 32) - 1 }
+        match walk.cell(place) {
+            Some(cell): { if walk.cells.at(cell * 4) == 1 { return false } }
+            None: {}
+        }
+    }
+    if code == 23 { return facts.word(a - module.base, 4, 0) != 0 }
+    const reads = bitcodeReadsOf(code)
+    if reads == 0 { return true }
+    // A value that goes anywhere but into the address of a load or a store shows itself.
+    var marks u64 = 4
+    if code == 0 || code == 4 || code == 8 || code == 9 || code == 22 { marks = 0 }
+    if (code == 13 || code == 14) && plain { marks = 0 }
+    if code == 6 && shape >> 16 == 0 { return true }
+    bitcodeCountUse(&module, &facts, a, block, marks)
+    if code == 13 { return true }
+    if (reads & 2) != 0 { bitcodeCountUse(&module, &facts, b, block, if code == 0 { 0 } else { 4 }) }
+    if (reads & 4) != 0 { bitcodeCountUse(&module, &facts, irLow(third), block, 4) }
+    if code == 2 {
+        const kind = (shape >> 8) & 255
+        if (kind == 1 || kind == 2) && a >= module.base && module.values.rows.word(a, 4, 0) == 11 {
+            const vote = if kind == 2 { irBit() << 32 } else { 256 }
+            const place = (a - module.base) * 4 + 3
+            facts.set(place, facts.at(place) + vote)
+            const from = module.values.rows.word(a, 4, 3)
+            // The storage that the number was read from.
+            if a - module.base >= walk.cells.length / 4 && from < walk.into.stepCount() &&
+                (walk.into.steps.word(from, 4, 0) & 255) == 13 &&
+                walk.into.steps.word(from, 4, 3) >> 32 == a + 1 {
+                const storage = irLow(walk.into.steps.word(from, 4, 2))
+                if storage >= module.base {
+                    const other = (storage - module.base) * 4 + 3
+                    facts.set(other, facts.at(other) + vote)
+                }
+            }
+        }
+        return true
+    }
+    if code != 3 && code != 15 { return true }
+    var k = (first >> 32) + (if code == 3 { 1 } else { 0 })
+    const end = k + (shape >> 32)
+    while k < end {
+        const value = walk.into.lists.at(k)
+        bitcodeCountUse(&module, &facts, value, block, 4)
+        k += 1
+    }
+    true
+}
