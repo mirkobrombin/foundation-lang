@@ -11,6 +11,7 @@ fn bitcodeOpen(&c bitcodeCoder, &module bitcodeModule) void {
     c.views.clear(module.values.len() - c.body.base)
     c.borrowed.clear()
     c.pieces.clear()
+    c.variables = 0
     c.split = false
     c.node = 0
     c.result = 0
@@ -42,6 +43,18 @@ fn bitcodeAccess(&module bitcodeModule, type u64) u64 {
 
 /// Keep storage in memory where a register cannot stand for it.
 fn bitcodeChooseVariables(&c bitcodeCoder, &module bitcodeModule) void {
+    // All storage of the function stands in its first block.
+    const first = c.body.starts.at(1)
+    var wanted = false
+    var at u64 = 0
+    while at < first && !wanted {
+        if match c.body.work(at) { Storage: true _: false } {
+            const fact = c.body.fact(c.body.step(at).value - 1)
+            wanted = !fact.named && fact.uses != 0
+        }
+        at += 1
+    }
+    if !wanted return
     const count = module.values.len() - c.body.base
     var ways = zeroWords(count)
     const steps = c.body.stepCount()
@@ -60,7 +73,7 @@ fn bitcodeChooseVariables(&c bitcodeCoder, &module bitcodeModule) void {
         ways.set(place - c.body.base, way)
     }
     i = 0
-    while i < steps {
+    while i < first {
         const at = i
         i += 1
         if !match c.body.work(at) { Storage: true _: false } continue
@@ -638,6 +651,8 @@ fn bitcodePure(step bitcodeStep) bool {
 
 fn bitcodeWriteNode(&c bitcodeCoder, &module bitcodeModule, node u64) void {
     c.node = node
+    c.b.memo.node = node
+    c.b.memo.entry = c.b.block
     c.borrowed.clear()
     const block = c.flow.block(node)
     var at = c.body.starts.at(block)
@@ -650,6 +665,43 @@ fn bitcodeWriteNode(&c bitcodeCoder, &module bitcodeModule, node u64) void {
     }
     const last = c.body.step(end)
     bitcodeLeave(&c, &module, last)
+}
+
+/// Let the builder remember what it computes, and give every node its place among those that it
+/// leads to alone.
+fn bitcodeOpenMemo(&c bitcodeCoder) void {
+    const count = c.flow.count()
+    var size u64 = 32
+    while size < c.body.stepCount() && size < 4096 { size *= 2 }
+    c.b.memo.lasting = c.lasting + 1
+    c.b.memo.chains = zeroWords(size)
+    c.b.memo.places = zeroWords(count)
+    c.b.memo.ends = zeroWords(count)
+    // How many nodes come behind each one, and then where the next of them goes.
+    var i = c.flow.order.len()
+    while i > 1 {
+        i -= 1
+        const node = c.flow.order.at(i)
+        const above = c.flow.above.at(node)
+        const behind = c.b.memo.ends.at(node) + 1
+        c.b.memo.ends.set(node, behind)
+        c.b.memo.ends.set(above, c.b.memo.ends.at(above) + behind)
+    }
+    var next = zeroWords(count)
+    next.set(0, 1)
+    c.b.memo.ends.set(0, c.flow.order.len())
+    i = 1
+    while i < c.flow.order.len() {
+        const node = c.flow.order.at(i)
+        const above = c.flow.above.at(node)
+        i += 1
+        const place = next.at(above)
+        const end = place + c.b.memo.ends.at(node)
+        next.set(above, end)
+        next.set(node, place + 1)
+        c.b.memo.places.set(node, place)
+        c.b.memo.ends.set(node, end)
+    }
 }
 
 /// Turn the function that was read last into a unit of registers.
@@ -689,6 +741,7 @@ fn bitcodeLower(&c bitcodeCoder, &module bitcodeModule) bool {
         i += 1
     }
     bitcodeStartVariables(&c)
+    if !c.careful() { bitcodeOpenMemo(&c) }
     i = 0
     while i < c.flow.order.len() && module.refusal.IsNone() {
         const node = c.flow.order.at(i)
