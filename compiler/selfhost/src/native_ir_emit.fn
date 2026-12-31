@@ -472,8 +472,12 @@ fn irWriteMemoryProduct(&w irWriter, &machine nativeMachine, item irInstruction)
             irMemoryOperand(&machine, item.wide, false, 0xaf0f, 2, target, address)
         } else {
             irMemoryOperand(&machine, item.wide, false, 0x8b, 1, 1, address)
-            irFetch(&w, &machine, item.left, target)
-            irRegisters(&machine, item.wide, false, 0xaf0f, 2, target, 1)
+            var factor u64 = 1
+            // The word is already where the product goes.
+            if target == 1 { factor = irSource(&w, &machine, item.left, 0) } else {
+                irFetch(&w, &machine, item.left, target)
+            }
+            irRegisters(&machine, item.wide, false, 0xaf0f, 2, target, factor)
         }
     }
     irKeep(&w, &machine, item.target, target)
