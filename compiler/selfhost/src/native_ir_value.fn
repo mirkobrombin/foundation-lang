@@ -1012,7 +1012,19 @@ fn irPointerSum(
 
 fn irAddress(&b irBuilder, address irMemory) irValue {
     const base = if address.frame { address.base } else { irMaterialize(&b, address.base) }
-    if !address.frame && address.index.register == 0 && address.displacement == 0 return base
+    if !address.frame && address.index.register == 0 {
+        if address.displacement == 0 return base
+        // The passes follow how far a sum lies from its first number.
+        const below = irOpposite(address.displacement)
+        const back = address.displacement > 0x7fffffff
+        if base.register != 0 && (!back || below <= 0x7fffffff) {
+            return b.define(irInstruction {
+                operation = if back { .Subtract } else { .Add }
+                left = base.register
+                literal = if back { below } else { address.displacement }
+            })
+        }
+    }
     b.define(irInstruction {
         operation = .Address
         left = base.register

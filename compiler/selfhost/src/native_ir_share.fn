@@ -939,10 +939,35 @@ fn irJoinIndex(&unit irUnit, &share irShare, item irInstruction, at u64) u64 {
     origin
 }
 
+/// Reach a place from the value that its base lies a number behind. Return the value of the base.
+fn irJoinBase(&unit irUnit, &share irShare, item irInstruction, at u64) u64 {
+    const base = share.value(item.left)
+    const moves = match item.operation {
+        Load: item.condition == 0
+        Store: item.condition == 0
+        Address: true
+        _: false
+    }
+    if !moves || item.frame || item.memory || base == 0 return base
+    const origin = share.origins.at(base)
+    if origin == 0 return base
+    const register = share.holder(origin)
+    if register == 0 || register == item.left return base
+    const displacement = irDisplace(item.displacement, share.distances.at(base))
+    if unit.arm && (item.index != 0 || displacement > 255) return base
+    if !irFitsImmediate(displacement, true) return base
+    var moved = item
+    moved.left = register
+    moved.displacement = displacement
+    unit.instructions.set(at, moved)
+    origin
+}
+
 /// Give the result of an instruction its number, or put what is known already in its place.
 fn irShareStep(&unit irUnit, &share irShare, at u64) bool {
     var given = irForwardReads(&unit, &share, at)
-    const left = share.value(given.left)
+    const left = irJoinBase(&unit, &share, given, at)
+    if given.left != 0 { given = irReadInstruction(&unit, at) }
     const index = irJoinIndex(&unit, &share, given, at)
     if given.index != 0 { given = irReadInstruction(&unit, at) }
     if given.right != 0 {
