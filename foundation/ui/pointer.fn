@@ -141,6 +141,16 @@ fn holdTime() i32 {
     1000
 }
 
+// The most that one step adds to the time of a press. A program that stood still for longer may have
+// missed the end of the press, and must not take a short one for a long one.
+fn pressStep() i32 {
+    50
+}
+
+fn pressStepOf(milliseconds i32) i32 {
+    milliseconds if milliseconds < pressStep() else pressStep()
+}
+
 methods Session<S> {
     // The pointer goes down at a point of a frame. A slider follows it from now on, and a field
     // receives the text and puts its caret there.
@@ -405,11 +415,11 @@ methods Session<S> {
         }
         // A finger that rests on something takes it. A pointer takes it when it moves.
         if self.hand.pressed != 0 && !self.hand.near && self.carries(self.hand.pressed) {
-            self.hand.pressedFor += milliseconds
+            self.hand.pressedFor += pressStepOf(milliseconds)
             if self.hand.pressedFor >= restsFor() && self.take() { return true }
         }
         if self.hand.pressed != 0 && self.holds(self.hand.pressed) {
-            self.hand.pressedFor += milliseconds
+            self.hand.pressedFor += pressStepOf(milliseconds)
             self.settle(false)
             happened = happened || self.hand.moves
             if self.hand.pressedFor >= holdTime() {
@@ -447,12 +457,12 @@ methods Session<S> {
             if least < 0 || left < least { least = left }
         }
         if self.hand.pressed != 0 && !self.hand.near && self.carries(self.hand.pressed) {
-            const left = restsFor() - self.hand.pressedFor
+            const left = pressStepOf(restsFor() - self.hand.pressedFor)
             if least < 0 || left < least { least = left if left > 0 else 0 }
         }
         if self.hand.pressed != 0 && self.holds(self.hand.pressed) {
             if self.hand.moves return 0
-            const left = holdTime() - self.hand.pressedFor
+            const left = pressStepOf(holdTime() - self.hand.pressedFor)
             if least < 0 || left < least { least = left }
         }
         least
