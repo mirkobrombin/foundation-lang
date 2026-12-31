@@ -1,0 +1,242 @@
+package foundation.compiler
+
+/// Whether a type is a float. In the one round a float lives as its bits wherever a number
+/// lives, so that words, variables, merges and memory treat both alike. Only an instruction that
+/// computes with it moves it to XMM0 or XMM1, which hold nothing between two steps.
+fn onceRealType(&module bitcodeModule, type u64) bool {
+    match module.typeOf(type).kind { Real: true _: false }
+}
+
+fn onceRealOf(&module bitcodeModule, value u64) bool {
+    if value >= module.values.len() return false
+    const type = module.values.rows.word(value, 4, 1)
+    onceRealType(&module, type)
+}
+
+/// Encode an instruction of SSE with two registers.
+fn onceSse(&machine nativeMachine, prefix u64, wide bool, opcode u64, register u64, base u64) void {
+    if prefix != 0 { x64(&machine, prefix, 1) }
+    irRegisters(&machine, wide, false, (opcode << 8) | 0x0f, 2, register, base)
+}
+
+/// The prefix of an instruction on one float of that many bits.
+fn onceRealPrefix(bits u64) u64 { if bits == 64 { 0xf2 } else { 0xf3 } }
+
+/// Move the bits of a float between a vector register and a general one.
+fn onceRealFrom(&machine nativeMachine, vector u64, register u64, bits u64) void {
+    onceSse(&machine, 0x66, bits == 64, 0x6e, vector, register)
+}
+
+fn onceRealInto(&machine nativeMachine, register u64, vector u64, bits u64) void {
+    onceSse(&machine, 0x66, bits == 64, 0x7e, vector, register)
+}
+
+/// Bring a float to a vector register, and count the use as done.
+fn onceRealIn(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    value u64,
+    vector u64,
+    bits u64
+) void {
+    if !onceLocal(&f, &module, value) {
+        const number = onceNumber(&f, &module, value) else {
+            f.failed = true
+            return
+        }
+        if number == 0 {
+            onceSse(&machine, 0, false, 0x57, vector, vector)
+            return
+        }
+        const register = onceTake(&f, &machine)
+        irLoadLiteral(&machine, register, number, true)
+        onceRealFrom(&machine, vector, register, bits)
+        onceUnpin(&f, register)
+        return
+    }
+    const local = value - f.base
+    const home = f.homes.at(local)
+    const marks = f.marks.at(local)
+    if home != 0 { onceRealFrom(&machine, vector, home - 1, bits) } else {
+        if (marks & 5) != 1 {
+            f.failed = true
+            return
+        }
+        const place = irLocation { base = 5 displacement = f.slots.at(local) }
+        x64(&machine, onceRealPrefix(bits), 1)
+        irMemoryOperand(&machine, false, false, 0x100f, 2, vector, place)
+    }
+    onceSpend(&f, local)
+}
+
+/// Say that a vector register holds the result of a step: its bits go where a number would.
+fn onceRealOut(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &body bitcodeBody,
+    step bitcodeStep,
+    vector u64,
+    bits u64
+) void {
+    const target = onceResult(&f, &machine, &body, step)
+    onceRealInto(&machine, target, vector, bits)
+    onceDefine(&f, &machine, step.value, target)
+}
+
+/// Add, subtract, multiply or divide two floats.
+fn onceBinaryReal(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep,
+    bits u64
+) void {
+    onceRealIn(&f, &machine, &module, step.a, 0, bits)
+    onceRealIn(&f, &machine, &module, step.b, 1, bits)
+    var opcode u64 = 0x5e
+    if step.kind == 0 { opcode = 0x58 }
+    if step.kind == 1 { opcode = 0x5c }
+    if step.kind == 2 { opcode = 0x59 }
+    onceSse(&machine, onceRealPrefix(bits), false, opcode, 0, 1)
+    onceRealOut(&f, &machine, &body, step, 0, bits)
+}
+
+/// The opposite of a float: its highest bit turns.
+fn onceNegate(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep
+) void {
+    const bits = onceBits(&module, step.type)
+    const from = onceRead(&f, &machine, &module, step.a)
+    const died = f.died
+    const target = onceInto(&f, &machine, &body, step, from, died, 16)
+    irRegisters(&machine, bits == 64, false, 0xba0f, 2, 7, target)
+    x64(&machine, bits - 1, 1)
+    onceDefine(&f, &machine, step.value, target)
+}
+
+/// Compare two floats, and return the condition that holds by the flags where the test does.
+/// Without an order all three flags are set, so only the tests for above are false then: the
+/// tests for below change sides.
+fn onceCompareReal(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    step bitcodeStep,
+    bits u64
+) u64 {
+    const kind = step.kind
+    if kind == 0 || kind == 15 {
+        const base = f.base
+        if onceLocal(&f, &module, step.a) { onceSpend(&f, step.a - base) }
+        if onceLocal(&f, &module, step.b) { onceSpend(&f, step.b - base) }
+        irRegisters(&machine, false, false, 0x39, 1, 0, 0)
+        return if kind == 15 { 0x84 } else { 0x85 }
+    }
+    const swaps = kind == 4 || kind == 5 || kind == 10 || kind == 11
+    onceRealIn(&f, &machine, &module, step.a, if swaps { 1 } else { 0 }, bits)
+    onceRealIn(&f, &machine, &module, step.b, if swaps { 0 } else { 1 }, bits)
+    onceSse(&machine, if bits == 64 { 0x66 } else { 0 }, false, 0x2e, 0, 1)
+    if kind == 1 || kind == 14 {
+        // Equal is no parity and zero; both tests end as a byte that is not zero.
+        const first = onceTake(&f, &machine)
+        const second = onceTake(&f, &machine)
+        irRegisters(&machine, false, true, if kind == 1 { 0x9b0f } else { 0x9a0f }, 2, 0, first)
+        irRegisters(&machine, false, true, if kind == 1 { 0x940f } else { 0x950f }, 2, 0, second)
+        irRegisters(&machine, false, true, if kind == 1 { 0x20 } else { 0x08 }, 1, second, first)
+        onceUnpin(&f, first)
+        onceUnpin(&f, second)
+        return 0x85
+    }
+    if kind == 2 || kind == 4 return 0x87
+    if kind == 3 || kind == 5 return 0x83
+    if kind == 6 return 0x85
+    if kind == 7 return 0x8b
+    if kind == 8 return 0x8a
+    if kind == 9 return 0x84
+    if kind == 10 || kind == 12 { 0x82 } else { 0x86 }
+}
+
+/// A whole number of 64 bits without a sign as a float. One above the half is halved first,
+/// with its lowest bit kept for the rounding, and doubled as a float.
+fn onceRealOfLong(&f bitcodeOnce, &machine nativeMachine, source u64, prefix u64) void {
+    const half = onceTake(&f, &machine)
+    const lowest = onceTake(&f, &machine)
+    irRegisters(&machine, true, false, 0x85, 1, source, source)
+    const high = x64Branch(&machine, 0x88)
+    onceSse(&machine, prefix, true, 0x2a, 0, source)
+    const done = x64Branch(&machine, 0xe9)
+    x64PatchHere(&machine, high)
+    irMoveRegister(&machine, half, source)
+    irRegisters(&machine, true, false, 0xd1, 1, 5, half)
+    irMoveRegister(&machine, lowest, source)
+    irRegisters(&machine, false, false, 0x83, 1, 4, lowest)
+    x64(&machine, 1, 1)
+    irRegisters(&machine, true, false, 0x09, 1, lowest, half)
+    onceSse(&machine, prefix, true, 0x2a, 0, half)
+    onceSse(&machine, prefix, false, 0x58, 0, 0)
+    x64PatchHere(&machine, done)
+}
+
+/// A float as a whole number of 64 bits without a sign. From the half on the float goes down by
+/// the half first, and the highest bit of the answer comes from the first try.
+fn onceLongOfReal(&f bitcodeOnce, &machine nativeMachine, target u64, from u64) void {
+    const prefix = onceRealPrefix(from)
+    const high = onceTake(&f, &machine)
+    const rest = onceTake(&f, &machine)
+    onceSse(&machine, prefix, true, 0x2c, target, 0)
+    irMoveRegister(&machine, high, target)
+    irRegisters(&machine, true, false, 0xc1, 1, 7, high)
+    x64(&machine, 63, 1)
+    irLoadLiteral(&machine, rest, if from == 64 { 0x43e0000000000000 } else { 0x5f000000 }, true)
+    onceRealFrom(&machine, 1, rest, from)
+    onceSse(&machine, prefix, false, 0x5c, 0, 1)
+    onceSse(&machine, prefix, true, 0x2c, rest, 0)
+    irRegisters(&machine, true, false, 0x21, 1, high, rest)
+    irRegisters(&machine, true, false, 0x09, 1, rest, target)
+}
+
+/// Convert between floats and whole numbers, or between the two widths of floats.
+fn onceCastReal(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep
+) void {
+    const bits = onceBits(&module, step.type)
+    const from = onceBitsOf(&module, step.a)
+    const kind = step.kind
+    if kind <= 4 {
+        onceRealIn(&f, &machine, &module, step.a, 0, from)
+        const target = onceResult(&f, &machine, &body, step)
+        if kind == 3 && bits == 64 { onceLongOfReal(&f, &machine, target, from) } else {
+            onceSse(&machine, onceRealPrefix(from), kind == 3 || bits == 64, 0x2c, target, 0)
+        }
+        onceDefine(&f, &machine, step.value, target)
+        return
+    }
+    if kind >= 7 {
+        onceRealIn(&f, &machine, &module, step.a, 0, from)
+        onceSse(&machine, onceRealPrefix(from), false, 0x5a, 0, 0)
+        onceRealOut(&f, &machine, &body, step, 0, bits)
+        return
+    }
+    const signed = kind == 6
+    const prefix = onceRealPrefix(bits)
+    var source = onceRead(&f, &machine, &module, step.a)
+    if from == 64 && !signed { onceRealOfLong(&f, &machine, source, prefix) } else {
+        if from < 32 || !signed && from == 32 {
+            const whole = onceTake(&f, &machine)
+            onceExtend(&machine, whole, source, from, signed, false)
+            source = whole
+        }
+        onceSse(&machine, prefix, from == 64 || !signed, 0x2a, 0, source)
+    }
+    onceRealOut(&f, &machine, &body, step, 0, bits)
+}

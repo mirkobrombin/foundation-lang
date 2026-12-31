@@ -59,6 +59,9 @@ struct bitcodeOnce {
     stored bool = false
     // One more than the block that a block leads to at once, if it does nothing else.
     through wordTable = newWordTable()
+    // Where each argument of the call being written goes: a general register, sixteen more than
+    // a vector register, or 32 for the stack.
+    spots wordTable = newWordTable()
 }
 
 /// A place in memory that an instruction names: registers and a distance, or one more than a symbol
@@ -86,18 +89,21 @@ fn onceArgument(index u64) u64 {
     index + 4
 }
 
-/// The bits of a number or of an address that fits a register, or zero for every other type.
-fn onceBits(&module bitcodeModule, type u64) u64 {
-    const found = module.typeOf(type)
+/// The bits of a number, of a float or of an address that fits a register, or zero for every
+/// other type.
+fn onceWidth(found bitcodeType) u64 {
     match found.kind {
         Pointer: 64
         Integer: {
             const bits = found.count
             if bits == 1 || bits == 8 || bits == 16 || bits == 32 || bits == 64 { bits } else { 0 }
         }
+        Real: if found.count == 32 || found.count == 64 { found.count } else { 0 }
         _: 0
     }
 }
+
+fn onceBits(&module bitcodeModule, type u64) u64 { onceWidth(module.typeOf(type)) }
 
 fn onceBitsOf(&module bitcodeModule, value u64) u64 {
     if value >= module.values.len() return 0
@@ -116,6 +122,7 @@ fn onceNumber(&f bitcodeOnce, &module bitcodeModule, value u64) Option<u64> {
     const found = bitcodeResolve(&module, value)
     match found.form {
         Number: .Some(found.first)
+        Bits: .Some(found.first)
         Empty: .Some(0)
         _: .None
     }
@@ -259,6 +266,7 @@ fn onceConstant(
     const found = bitcodeResolve(&module, value)
     match found.form {
         Number: irLoadLiteral(&machine, register, found.first, true)
+        Bits: irLoadLiteral(&machine, register, found.first, true)
         Empty: irLoadLiteral(&machine, register, 0, true)
         Symbol: onceSymbol(&f, &machine, &module, register, found.first, found.second)
         _: { f.failed = true }
@@ -567,7 +575,7 @@ fn onceCountStep(
     if code == 6 && step.flags == 0 return true
     const bits = onceBits(&module, step.type)
     if code == 11 return bits != 0 && onceCountMerge(&f, &body, step)
-    if code == 1 || code > 14 && code != 17 return false
+    if code > 14 && code != 17 return false
     // On x86-64 a load or a store of a word is whole in every order of memory.
     if code == 13 || code == 14 {
         onceAccess(&f, step.a, bits, block, step.kind == 0 && step.flags == 0)
@@ -575,13 +583,23 @@ fn onceCountStep(
         return bits != 0
     }
     onceUse(&f, step.a, block)
+    if code == 1 return bits != 0 && onceRealType(&module, step.type)
     if code == 0 {
         onceUse(&f, step.b, block)
+        if onceRealType(&module, step.type) return bits != 0 && (step.kind < 3 || step.kind == 4)
         if bits == 1 return step.kind < 3 || step.kind >= 10 && step.kind <= 12
         return bits != 0 && step.kind <= 12
     }
     if code == 2 {
         if onceBitsOf(&module, step.a) == 0 || bits == 0 return false
+        if step.kind >= 3 && step.kind <= 8 {
+            // A float becomes a whole number, a whole number a float, or a float another one.
+            const source = onceRealOf(&module, step.a)
+            const target = onceRealType(&module, step.type)
+            if step.kind <= 4 return source && !target
+            if step.kind <= 6 return !source && target
+            return source && target
+        }
         return step.kind <= 2 || step.kind >= 9 && step.kind <= 11
     }
     if code == 3 {
@@ -601,6 +619,7 @@ fn onceCountStep(
     }
     if code == 5 {
         onceUse(&f, step.b, block)
+        if step.kind < 16 return bits != 0 && onceRealType(&module, step.type)
         return step.kind >= 32 && step.kind <= 41 && bits != 0
     }
     if code == 8 return true
@@ -752,6 +771,7 @@ fn onceInto(
 fn onceIdle(step bitcodeStep) bool {
     match step.work {
         Binary: step.kind < 3 || step.kind > 6
+        Negate: true
         Load: step.kind == 0 && step.flags == 0
         Cast: true
         Compare: true
@@ -1103,7 +1123,12 @@ fn onceBinary(
     &body bitcodeBody,
     step bitcodeStep
 ) void {
-    const bits = onceBits(&module, step.type)
+    const found = module.typeOf(step.type)
+    const bits = onceWidth(found)
+    if match found.kind { Real: true _: false } {
+        onceBinaryReal(&f, &machine, &module, &body, step, bits)
+        return
+    }
     const kind = step.kind
     if kind >= 3 && kind <= 6 {
         onceDivide(&f, &machine, &module, step, bits)
@@ -1150,16 +1175,14 @@ fn onceBinary(
     }
 }
 
-/// Compare two numbers. A jump or a wider number that is the only reader takes the flags.
-fn onceCompare(
+/// Set the flags by two whole numbers.
+fn onceCompareWords(
     &f bitcodeOnce,
     &machine nativeMachine,
     &module bitcodeModule,
-    &body bitcodeBody,
     step bitcodeStep,
-    block u64
+    bits u64
 ) void {
-    const bits = onceBits(&module, step.type)
     const number = if bits == 1 { Option<u64>.None } else { onceImmediate(&f, &module, step.b, bits) }
     const left = onceRead(&f, &machine, &module, step.a)
     match number {
@@ -1177,7 +1200,23 @@ fn onceCompare(
             }
         }
     }
-    const condition = bitcodeConditionOf(step.kind)
+}
+
+/// Compare two numbers. A jump or a wider number that is the only reader takes the flags.
+fn onceCompare(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep,
+    block u64
+) void {
+    const bits = onceBits(&module, step.type)
+    var condition u64 = 0
+    if step.kind < 16 { condition = onceCompareReal(&f, &machine, &module, step, bits) } else {
+        condition = bitcodeConditionOf(step.kind)
+        onceCompareWords(&f, &machine, &module, step, bits)
+    }
     const set = ((condition + 0x10) << 8) | 0x0f
     if onceAlone(&f, step.value) && f.now + 1 < f.end {
         const ahead = body.step(f.now + 1)
@@ -1205,7 +1244,17 @@ fn onceCompare(
     onceDefine(&f, &machine, step.value, target)
 }
 
-fn onceCast(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, step bitcodeStep) void {
+fn onceCast(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep
+) void {
+    if step.kind >= 3 && step.kind <= 8 {
+        onceCastReal(&f, &machine, &module, &body, step)
+        return
+    }
     const bits = onceBits(&module, step.type)
     const from = onceBitsOf(&module, step.a)
     const source = onceRead(&f, &machine, &module, step.a)
@@ -1483,26 +1532,60 @@ fn onceCall(
         const entry = onceRead(&f, &machine, &module, step.a)
         irMoveRegister(&machine, 11, entry)
     }
-    const stacked = if count > 6 { count - 6 } else { 0 }
+    f.spots.cut(0)
+    var words u64 = 0
+    var reals u64 = 0
+    var stacked u64 = 0
+    var i u64 = 0
+    while i < count {
+        const real = onceRealOf(&module, body.lists.at(step.list + i))
+        i += 1
+        if real && reals < 8 {
+            discard f.spots.add(16 + reals)
+            reals += 1
+            continue
+        }
+        if !real && words < 6 {
+            discard f.spots.add(onceArgument(words))
+            words += 1
+            continue
+        }
+        discard f.spots.add(32)
+        stacked += 1
+    }
     if stacked != 0 {
         onceEvict(&f, &machine, 10)
         if stacked % 2 != 0 { x64(&machine, 0x08ec8348, 4) }
     }
-    var i = count
-    while i > 6 {
+    i = count
+    while i > 0 && stacked != 0 {
         i -= 1
+        if f.spots.at(i) != 32 continue
         const traits = module.attributes.at(step.b, i + 1)
         oncePass(&f, &machine, &module, body.lists.at(step.list + i), 10, traits)
         x64(&machine, 0x5241, 2)
     }
+    // The floats go first: a constant among them takes a register on its way.
     i = 0
-    while i < count && i < 6 {
-        const traits = module.attributes.at(step.b, i + 1)
-        oncePass(&f, &machine, &module, body.lists.at(step.list + i), onceArgument(i), traits)
+    while i < count && reals != 0 {
+        const spot = f.spots.at(i)
+        const value = body.lists.at(step.list + i)
         i += 1
+        if spot < 16 || spot == 32 continue
+        const bits = onceBitsOf(&module, value)
+        onceRealIn(&f, &machine, &module, value, spot - 16, bits)
+    }
+    i = 0
+    while i < count {
+        const spot = f.spots.at(i)
+        i += 1
+        if spot >= 16 continue
+        const traits = module.attributes.at(step.b, i)
+        oncePass(&f, &machine, &module, body.lists.at(step.list + i - 1), spot, traits)
     }
     onceEvictAll(&f, &machine)
-    if module.typeOf(step.type).variadic { irRegisters(&machine, false, false, 0x31, 1, 0, 0) }
+    // A function that takes any arguments wants to know how many floats came in registers.
+    if module.typeOf(step.type).variadic { irLoadLiteral(&machine, 0, reals, false) }
     if named {
         x64(&machine, 0xe8, 1)
         nativeNoteOuter(&machine, symbol, 0, 0)
@@ -1512,6 +1595,10 @@ fn onceCall(
     if stacked != 0 {
         x64(&machine, 0xc48148, 3)
         x64(&machine, (stacked + stacked % 2) * 8, 4)
+    }
+    if step.value != 0 && onceRealOf(&module, step.value - 1) {
+        const bits = onceBitsOf(&module, step.value - 1)
+        onceRealInto(&machine, 0, 0, bits)
     }
     onceDefine(&f, &machine, step.value, 0)
 }
@@ -1530,6 +1617,7 @@ fn onceReturn(
         if bits < 32 && (traits.signed || traits.unsigned) {
             onceExtend(&machine, 0, 0, bits, traits.signed, false)
         }
+        if onceRealType(&module, step.type) { onceRealFrom(&machine, 0, 0, bits) }
     }
     // The address of the result goes back to the caller.
     const result = f.result
@@ -1564,7 +1652,8 @@ fn onceStep(
     }
     match step.work {
         Binary: onceBinary(&f, &machine, &module, &body, step)
-        Cast: onceCast(&f, &machine, &module, step)
+        Negate: onceNegate(&f, &machine, &module, &body, step)
+        Cast: onceCast(&f, &machine, &module, &body, step)
         Place: oncePlace(&f, &machine, &module, &body, step)
         Choose: onceChoose(&f, &machine, &module, step)
         Compare: onceCompare(&f, &machine, &module, &body, step, block)
@@ -1595,7 +1684,7 @@ fn onceStep(
 }
 
 /// Open the frame and say where the arguments are.
-fn onceOpen(&f bitcodeOnce, &machine nativeMachine, &body bitcodeBody) u64 {
+fn onceOpen(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, &body bitcodeBody) u64 {
     x64(&machine, 0x55, 1)
     irRegisters(&machine, true, false, 0x89, 1, 4, 5)
     x64(&machine, 0xec8148, 3)
@@ -1607,16 +1696,30 @@ fn onceOpen(&f bitcodeOnce, &machine nativeMachine, &body bitcodeBody) u64 {
         irMemoryOperand(&machine, true, false, 0x89, 1, f.saved.at(i), word)
         i += 2
     }
+    var words u64 = 0
+    var reals u64 = 0
+    var stacked u64 = 0
     i = 0
     while i < body.parameters {
-        if i >= 6 {
-            f.slots.set(i, 16 + (i - 6) * 8)
-            f.marks.set(i, f.marks.at(i) | 1)
-        } else {
-            const value = f.base + i + 1
-            onceDefine(&f, &machine, value, onceArgument(i))
-        }
+        const real = onceRealOf(&module, f.base + i)
         i += 1
+        if !real && words < 6 {
+            const value = f.base + i
+            onceDefine(&f, &machine, value, onceArgument(words))
+            words += 1
+            continue
+        }
+        f.marks.set(i - 1, f.marks.at(i - 1) | 1)
+        if !real || reals == 8 {
+            f.slots.set(i - 1, 16 + stacked * 8)
+            stacked += 1
+            continue
+        }
+        // A float that came in a vector register goes to its word at once.
+        const word = onceWord(&f, i - 1)
+        x64(&machine, 0x66, 1)
+        irMemoryOperand(&machine, false, false, 0xd60f, 2, reals, word)
+        reals += 1
     }
     size
 }
@@ -1639,7 +1742,7 @@ fn bitcodeOnceBody(&module bitcodeModule, &machine nativeMachine, &body bitcodeB
     const failed = machine.failed
     while machine.stream.len() % 16 != 0 { x64(&machine, 0xcc, 1) }
     const start = machine.stream.len()
-    const size = onceOpen(&f, &machine, &body)
+    const size = onceOpen(&f, &machine, &module, &body)
     const blocks = body.blocks()
     f.offsets = zeroWords(blocks)
     f.through = zeroWords(blocks)
