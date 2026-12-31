@@ -33,7 +33,7 @@ function(check_program name)
 endfunction()
 
 foreach(name values calls numbers jumps sections widths merges strides updates turned behind leaving long last counts
-        bytes choices late answers globals labels kinds assembly bodies narrow
+        recall highest handover shifts inplace bytes choices late answers globals labels kinds assembly bodies narrow
         unions)
     check_program(${name})
     # What a compiler gives its optimizer. The functions can go into their callers here.
@@ -41,8 +41,8 @@ foreach(name values calls numbers jumps sections widths merges strides updates t
 endforeach()
 # Optimized bitcode keeps its numbers in merges instead of variables.
 foreach(level 1 2)
-    foreach(name values jumps sections merges strides updates long last counts bytes choices late answers globals labels
-            kinds assembly narrow unions)
+    foreach(name values jumps sections merges strides updates long last recall highest handover shifts inplace counts
+            bytes choices late answers globals labels kinds assembly narrow unions)
         check_program(${name} -O${level} -fno-vectorize -fno-slp-vectorize)
     endforeach()
 endforeach()
