@@ -3613,16 +3613,19 @@ if(BUILD_TESTING)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
        AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64)$")
-        add_test(
-            NAME compiler.emit.native-object
-            COMMAND ${CMAKE_COMMAND}
-                -DCOMPILER=$<TARGET_FILE:foundationc>
-                -DCC=${CMAKE_C_COMPILER}
-                -DRUNTIME=$<TARGET_FILE:foundation_runtime>
-                -DWITH_LLVM=ON
-                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-object-test
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-object.cmake
-        )
+        foreach(part RANGE 1 4)
+            add_test(
+                NAME compiler.emit.native-object.${part}
+                COMMAND ${CMAKE_COMMAND}
+                    -DPART=${part}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DCC=${CMAKE_C_COMPILER}
+                    -DRUNTIME=$<TARGET_FILE:foundation_runtime>
+                    -DWITH_LLVM=ON
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/native-object-test-${part}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-object.cmake
+            )
+        endforeach()
         if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             add_test(
                 NAME compiler.emit.native-bitcode
