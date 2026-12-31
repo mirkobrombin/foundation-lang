@@ -273,15 +273,19 @@ fn irWriteLadder(&w irWriter, &machine nativeMachine, row u64) void {
     const count = w.ladders.rows.at(row * 6 + 3)
     const other = w.ladders.rows.at(row * 6 + 4)
     const source = irSource(&w, &machine, register, 0)
+    if base != 0 && source != 0 {
+        irMemoryOperand(&machine, wide, false, 0x8d, 1, 0,
+            irLocation { base = source displacement = irOpposite(base) })
+    }
     // mov eax, source, which also clears the upper half of a narrow number
-    if source != 0 || !wide {
+    if base == 0 && (source != 0 || !wide) {
         const prefix u64 = if source >= 8 { 0x44 } else { 0x40 }
         const full = prefix | (if wide { 8 } else { 0 })
         if full != 0x40 { x64(&machine, full, 1) }
         x64(&machine, 0xc089 | (source % 8 << 11), 2)
     }
     // sub eax, base; cmp eax, count - 1; ja
-    if base != 0 {
+    if base != 0 && source == 0 {
         if wide { x64(&machine, 0x48, 1) }
         x64(&machine, 0x2d, 1)
         x64(&machine, base, 4)

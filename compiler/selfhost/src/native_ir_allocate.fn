@@ -730,6 +730,16 @@ fn irClobbersCounter(instruction irInstruction) bool {
     }
 }
 
+/// Whether an instruction takes over RCX only once it has read its operands.
+fn irCountsInPlace(item irInstruction) bool {
+    match item.operation {
+        Call: true
+        ShiftLeft: true
+        ShiftRight: true
+        _: false
+    }
+}
+
 /// Whether a sum or a difference with an operand in memory needs RCX.
 fn irAluCounter(&allocation irAllocation, item irInstruction, index bool) bool {
     if item.real { index } else { !irReadsDirect(&allocation, item) }
@@ -1189,7 +1199,14 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
             }
             if !unit.arm {
                 if irClobbersData(instruction) { discard busy.add(at * 2 + 1) }
-                if irClobbersCounter(instruction) { discard counters.add(at * 2) }
+                if irClobbersCounter(instruction) {
+                    // What a shift or a call reads can still come from there.
+                    const after u64 = if irCountsInPlace(instruction) { 1 } else { 0 }
+                    discard counters.add(at * 2 + after)
+                    if instruction.right != 0 && after != 0 {
+                        demand.hint(instruction.right, 1, true, weight)
+                    }
+                }
             }
             if match instruction.operation { Call: true _: false } {
                 const call = irReadCall(&unit, instruction.call)
@@ -1532,7 +1549,7 @@ fn irReserveClobbers(&occupied irOccupied, &busy wordTable, &counters wordTable)
     i = 0
     while i < counters.len() {
         const position = counters.at(i)
-        occupied.reserve(1, position, position + 2)
+        occupied.reserve(1, position, position / 2 * 2 + 2)
         i += 1
     }
 }
@@ -1785,6 +1802,10 @@ fn irAssignHomes(
             best = physical
             bestCost = total
         }
+        // A value that is wanted in RCX goes there where nothing else needs it.
+        const wanted = if exchange && !real && !kept { bonuses.at(1) } else { 0 }
+        if wanted != 0 && crossed == 0 && offset - wanted < bestCost &&
+            !irOverlaps(&allocation, &occupied, 1, register) { best = 1 }
         if best == nowhere && exchange && !real && !kept {
             best = irExchange(&allocation, &demand, &occupied, register, crossed)
         }
