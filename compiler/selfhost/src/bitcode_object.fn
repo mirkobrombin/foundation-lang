@@ -276,8 +276,30 @@ fn bitcodeWriteFunction(
     const chars = module.chars.length
     module.kept = false
     module.seek(id)
-    const known = bitcodeTakeGrown(&module, &c.body, id)
-    if !known && (!readBitcodeBody(&module, &c.body, id) || !bitcodeGrow(&module, &c.body, false)) {
+    var known = false
+    var read = false
+    if module.once {
+        read = readBitcodeBody(&module, &c.body, id)
+        if read && module.refusal.IsNone() && bitcodeOnceBody(&module, &machine, &c.body) {
+            module.values.truncate(module.base)
+            module.lists.shrink(lists)
+            module.chars.length = chars
+            return true
+        }
+        // A body that was kept for its callers is the one that the other way wants.
+        if read && module.grown.at(id) != 0 {
+            read = false
+            module.values.truncate(module.base)
+            module.lists.shrink(lists)
+            module.chars.length = chars
+            module.seek(id)
+        }
+    }
+    if !read {
+        known = bitcodeTakeGrown(&module, &c.body, id)
+        read = known || readBitcodeBody(&module, &c.body, id)
+    }
+    if !read || !known && !bitcodeGrow(&module, &c.body, false) {
         module.refuse("the function " + module.name(id) + " is damaged")
         return false
     }
@@ -479,6 +501,7 @@ fn compileBitcode($file byteTable) Result<own bytes.Bytes, String> {
     const opened = openBitcode($file) else { return .Err("the file holds no bitcode of LLVM") }
     const read = openBitcodeModule($opened) else { return .Err("the file holds no single module") }
     var module = read
+    module.once = bitcodeOnceAsked()
     const stream = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
     var machine = nativeMachine { stream = stream }
     var object = bitcodeObject {}
