@@ -2382,13 +2382,14 @@ fn irEmitPart(
     }
     const uses = machine.partUses.len()
     irWriteBody(&w, &machine, &unit, &function, input)
+    var rough = replace machine.stream with $stream
+    var marks = replace machine.sites with $sites
+    // A refused instruction ends the writing early, and then the blocks behind it have no place.
+    if machine.failed return 0
     w.estimates = replace w.offsets with zeroWords(unit.blocks.len())
     w.measured = replace w.jumps with newWordTable()
     if machine.lined { w.placement = irMeasurePlaces(&w, &unit) }
     w.final = true
-    var rough = replace machine.stream with $stream
-    var marks = replace machine.sites with $sites
-    if machine.failed return 0
     if machine.partUses.len() == uses && irCopies(&w, &machine, &unit, &marks) {
         irCopyBody(&w, &machine, &unit, &rough, &marks)
         irCloseBody(&w, &machine, &unit, &function, input)
