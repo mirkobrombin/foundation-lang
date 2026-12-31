@@ -88,7 +88,7 @@ if(LLDB)
     set(scripts "${CMAKE_CURRENT_LIST_DIR}/../tools/debugger/foundation_lldb.py")
     execute_process(
         COMMAND "${LLDB}" -b --no-lldbinit -o "command script import \"${scripts}\""
-            -o "breakpoint set -n std.map.Place" -o "breakpoint set -n main.seen" -o run -o up
+            -o "breakpoint set -F std.map.Place" -o "breakpoint set -F main.seen" -o run -o up
             -o "breakpoint delete 1" -o continue -o up -o "frame variable" "${WORK}/values"
         OUTPUT_VARIABLE shown ERROR_VARIABLE shown TIMEOUT 120)
     foreach(expected "fn Place\\(" "label = tag\\(12\\)" "\\] = main.double"

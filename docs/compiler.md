@@ -285,6 +285,9 @@ lldb -o "command script import share/foundation/debugger/foundation_lldb.py" ./p
 
 `print/r` in gdb and `frame variable --raw` in lldb show the fields behind a value.
 
+The lldb of Xcode 26.3 and older does not find `main.main` with `b` or `breakpoint set -n`, because
+of the dot. `breakpoint set -F main.main` works in old and new ones.
+
 The [target options](language.md#target-selection) select an LLVM triple, CPU, features, sysroot,
 and Clang. Without them, both compilers keep the host toolchain and produce the same output as
 before. With them, the compiler identifies the selected Clang, compiles the runtime and native C
