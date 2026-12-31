@@ -585,6 +585,11 @@ uint64_t foundation_runtime_string_builder_open(void);
 /* A builder that has room for a number of bytes before it grows. */
 uint64_t foundation_runtime_string_builder_open_with(uint64_t capacity);
 void foundation_runtime_string_builder_append(uint64_t handle, const fdn_string *value);
+/* Add one part of a JSON text. A byte that is not zero goes before it, and one after a String. */
+void foundation_runtime_json_write_sign(uint64_t handle, uint8_t before, uint8_t sign);
+void foundation_runtime_json_write_word(uint64_t handle, uint8_t before, const fdn_string *value);
+void foundation_runtime_json_write_text(uint64_t handle, uint8_t before, const fdn_string *value,
+                                        uint8_t after);
 bool foundation_runtime_string_builder_append_code_point(uint64_t handle, uint64_t value);
 fdn_string foundation_runtime_string_builder_finish(uint64_t handle);
 void foundation_runtime_string_builder_close(uint64_t handle);

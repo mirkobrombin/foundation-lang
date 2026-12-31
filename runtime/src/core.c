@@ -3602,6 +3602,121 @@ void foundation_runtime_string_builder_append(uint64_t handle, const fdn_string 
     builder->length = required;
 }
 
+void foundation_runtime_json_write_sign(uint64_t handle, uint8_t before, uint8_t sign) {
+    fdn_string_builder *builder = fdn_builder(handle);
+    fdn_builder_reserve(builder, builder->length + 2U);
+    if (before != 0) builder->data[builder->length++] = (char)before;
+    builder->data[builder->length++] = (char)sign;
+}
+
+void foundation_runtime_json_write_word(uint64_t handle, uint8_t before, const fdn_string *value) {
+    fdn_string_builder *builder = fdn_builder(handle);
+    if (SIZE_MAX - builder->length - 1U < value->length) {
+        fdn_panic_cstr("string length overflow");
+    }
+    fdn_builder_reserve(builder, builder->length + value->length + 1U);
+    if (before != 0) builder->data[builder->length++] = (char)before;
+    if (value->length != 0) {
+        (void)memcpy(builder->data + builder->length, value->data, value->length);
+        builder->length += value->length;
+    }
+}
+
+/* Count the bytes up to the first one that JSON wants escaped: a quote, a backslash or a control
+   character. */
+static size_t fdn_json_plain_run(const char *data, size_t length) {
+    size_t at = 0;
+#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+    while (length - at >= 16) {
+        const __m128i block = _mm_loadu_si128((const __m128i *)(const void *)(data + at));
+        const __m128i found = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi8(block, _mm_set1_epi8('"')),
+                         _mm_cmpeq_epi8(block, _mm_set1_epi8('\\'))),
+            _mm_cmpeq_epi8(_mm_max_epu8(block, _mm_set1_epi8(31)), _mm_set1_epi8(31)));
+        if (_mm_movemask_epi8(found) != 0) break;
+        at += 16;
+    }
+#endif
+    while (length - at >= 8) {
+        uint64_t word;
+        (void)memcpy(&word, data + at, sizeof(word));
+        const uint64_t ones = UINT64_C(0x0101010101010101);
+        const uint64_t quote = word ^ (ones * '"');
+        const uint64_t slash = word ^ (ones * '\\');
+        /* A byte is marked wrongly at most behind one that is marked rightly. */
+        const uint64_t found = ((quote - ones) & ~quote) | ((slash - ones) & ~slash) |
+                               ((word - ones * 32U) & ~word);
+        if ((found & (ones * 0x80U)) != 0) break;
+        at += 8;
+    }
+    while (at < length) {
+        const unsigned char byte = (unsigned char)data[at];
+        if (byte == '"' || byte == '\\' || byte < 32) break;
+        ++at;
+    }
+    return at;
+}
+
+static void fdn_json_write_escape(fdn_string_builder *builder, unsigned char byte) {
+    static const char digits[] = "0123456789abcdef";
+    char letter = 0;
+    switch (byte) {
+        case '"': letter = '"'; break;
+        case '\\': letter = '\\'; break;
+        case 8: letter = 'b'; break;
+        case 9: letter = 't'; break;
+        case 10: letter = 'n'; break;
+        case 12: letter = 'f'; break;
+        case 13: letter = 'r'; break;
+        default: break;
+    }
+    char *out = builder->data + builder->length;
+    out[0] = '\\';
+    if (letter != 0) {
+        out[1] = letter;
+        builder->length += 2;
+        return;
+    }
+    out[1] = 'u';
+    out[2] = '0';
+    out[3] = '0';
+    out[4] = digits[byte >> 4];
+    out[5] = digits[byte & 15];
+    builder->length += 6;
+}
+
+void foundation_runtime_json_write_text(uint64_t handle, uint8_t before, const fdn_string *value,
+                                        uint8_t after) {
+    fdn_string_builder *builder = fdn_builder(handle);
+    const char *data = value->data;
+    size_t left = value->length;
+    /* The four signs around the text and one escape always have room. */
+    if (SIZE_MAX - builder->length < 10U || SIZE_MAX - builder->length - 10U < left) {
+        fdn_panic_cstr("string length overflow");
+    }
+    fdn_builder_reserve(builder, builder->length + left + 10U);
+    if (before != 0) builder->data[builder->length++] = (char)before;
+    builder->data[builder->length++] = '"';
+    while (left != 0) {
+        const size_t run = fdn_json_plain_run(data, left);
+        if (run != 0) {
+            (void)memcpy(builder->data + builder->length, data, run);
+            builder->length += run;
+            data += run;
+            left -= run;
+        }
+        if (left != 0) {
+            fdn_json_write_escape(builder, (unsigned char)*data);
+            ++data;
+            --left;
+            if (SIZE_MAX - builder->length - 10U < left) fdn_panic_cstr("string length overflow");
+            fdn_builder_reserve(builder, builder->length + left + 10U);
+        }
+    }
+    builder->data[builder->length++] = '"';
+    if (after != 0) builder->data[builder->length++] = (char)after;
+}
+
 bool foundation_runtime_string_builder_append_code_point(uint64_t handle, uint64_t value) {
     char bytes[4];
     size_t length;

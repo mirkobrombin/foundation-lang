@@ -48,6 +48,18 @@ extern c fn readPlainString(
     &result String
 ) u64 as foundation_runtime_json_read_plain_string
 
+extern c fn openText() u64 as foundation_runtime_string_builder_open
+extern c fn finishText(handle u64) String as foundation_runtime_string_builder_finish
+extern c fn closeText(handle u64) void as foundation_runtime_string_builder_close
+extern c fn putSign(handle u64, before u8, sign u8) void as foundation_runtime_json_write_sign
+extern c fn putWord(handle u64, before u8, value String) void as foundation_runtime_json_write_word
+extern c fn putText(
+    handle u64,
+    before u8,
+    value String,
+    after u8
+) void as foundation_runtime_json_write_text
+
 extern c fn scanNumber(
     value String,
     &offset u64
@@ -1182,6 +1194,14 @@ fn Stringify($value Value) Result<String, WriteError> {
 }
 
 fn StringifyWithOptions($value Value, options StringifyOptions) Result<String, WriteError> {
+    if options.MaxDepth <= 512 {
+        const handle = openText()
+        const status = putValue(handle, 0, value, 0, options.MaxDepth)
+        if status == 0 return .Ok(finishText(handle))
+        closeText(handle)
+        if status == 1 return .Err(WriteError { Kind = .DepthLimit })
+        return .Err(WriteError { Kind = .InvalidNumber })
+    }
     var builder = text.NewBuilder()
     var state = writer {
         stack = frameStack { top = .None spare = .None depth = 0 }
@@ -1201,6 +1221,82 @@ fn StringifyWithOptions($value Value, options StringifyOptions) Result<String, W
         return .Err(WriteError { Kind = .Builder })
     }
     .Ok(result)
+}
+
+// Writes a value after a sign, which is zero for none. The value stays as it is. Returns zero, one
+// for a value that is too deep or two for a number that is none.
+fn putValue(handle u64, before u8, value Value, depth u64, most u64) i32 {
+    if depth > most return 1
+    match value {
+        Null: putWord(handle, before, "null")
+        Bool(state): putWord(handle, before, "true" if state else "false")
+        Number(number): {
+            var end u64 = 0
+            if !scanNumber(number, &end) || end != text.ByteLen(number) return 2
+            putWord(handle, before, number)
+        }
+        Text(content): putText(handle, before, content, 0)
+        Array(array): { return putArray(handle, before, array, depth, most) }
+        Object(object): { return putObject(handle, before, object, depth, most) }
+    }
+    0
+}
+
+fn putArray(handle u64, before u8, array Array, depth u64, most u64) i32 {
+    putSign(handle, before, 91)
+    var sign u8 = 0
+    var at = array.first
+    while at < array.items.Len() {
+        const status = putValue(handle, sign, array.items[at], depth + 1, most)
+        if status != 0 return status
+        sign = 44
+        at += 1
+    }
+    putSign(handle, 0, 93)
+    0
+}
+
+fn putObject(handle u64, before u8, object Object, depth u64, most u64) i32 {
+    putSign(handle, before, 123)
+    const count = object.fields.Len()
+    var at = object.first
+    // Most objects have their keys in order already.
+    var sorted = true
+    while at + 1 < count && sorted {
+        sorted = text.Compare(object.fields[at].key, object.fields[at + 1].key) <= 0
+        at += 1
+    }
+    var order = rows.New<usize>()
+    if !sorted {
+        order = keyOrder(object)
+    }
+    var sign u8 = 0
+    at = object.first
+    while at < count {
+        var place = at
+        if !sorted { place = order[at - object.first] }
+        putText(handle, sign, object.fields[place].key, 58)
+        const status = putValue(handle, 0, object.fields[place].value, depth + 1, most)
+        if status != 0 return status
+        sign = 44
+        at += 1
+    }
+    putSign(handle, 0, 125)
+    0
+}
+
+// The places of the fields of an object in the order of their keys.
+fn keyOrder(object Object) rows.Array<usize> {
+    var order = rows.New<usize>()
+    var at = object.first
+    while at < object.fields.Len() {
+        order.Push(at)
+        at += 1
+    }
+    rows.Sort<usize>(&order, fn(left usize, right usize) i32 capture(object) {
+        text.Compare(object.fields[left].key, object.fields[right].key)
+    })
+    order
 }
 
 struct writer {
