@@ -411,11 +411,13 @@ check_count(countones 0 "66646e5f70726f636573736f725f77696465"
     --triple x86_64-unknown-linux-gnu --cpu x86-64-v3)
 # cnt and addv
 check_code(countones "de5b200edebb310e" --triple aarch64-unknown-linux-gnu)
-# The steps for processors without the instruction.
-check_status(0 "${COMPILER}" emit-native "${cases}/countones.fn" -o main.o)
-check_status(0 ${link} -std=c11 -O2 main.o "${RUNTIME}" "${cases}/countones.c" -lm -pthread
-    -o program)
-check_status(0 "${WORK}/program")
+# The steps for processors without the instruction, which only x86-64 has.
+if(host_processor STREQUAL "x86_64")
+    check_status(0 "${COMPILER}" emit-native "${cases}/countones.fn" -o main.o)
+    check_status(0 ${link} -std=c11 -O2 main.o "${RUNTIME}" "${cases}/countones.c" -lm
+        -pthread -o program)
+    check_status(0 "${WORK}/program")
+endif()
 function(check_count_facts)
     set(backends forge c)
     if(WITH_LLVM)
