@@ -31,6 +31,13 @@ wchar_t *fdn_process_windows_environment(const fdn_process *process);
 int32_t fdn_process_windows_cwd(const fdn_process *process,
                                 wchar_t **working_directory);
 #else
+/* macOS 26 has the function under its POSIX name and warns about the older one. */
+#if defined(__APPLE__) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ >= 260000
+#define FDN_SPAWN_ADD_CHDIR posix_spawn_file_actions_addchdir
+#else
+#define FDN_SPAWN_ADD_CHDIR posix_spawn_file_actions_addchdir_np
+#endif
+
 int32_t fdn_process_posix_status(int error);
 char **fdn_process_posix_argv(const fdn_process *process);
 char **fdn_process_posix_environment(const fdn_process *process);
