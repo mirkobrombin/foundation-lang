@@ -478,6 +478,101 @@ static size_t fdn_utf8_three_byte_prefix(const char *value, size_t length) {
     return offset;
 }
 
+/* What is wrong with two bytes in a row, one bit for each kind. A pair is wrong when its bit is in
+   all three tables: of the first byte's high and low half, and of the second byte's high half. */
+enum {
+    FDN_UTF8_SHORT = 0x01,      /* a first byte without the next one */
+    FDN_UTF8_LONG = 0x02,       /* a next byte after an ASCII one */
+    FDN_UTF8_OVER_3 = 0x04,     /* three bytes for less than U+0800 */
+    FDN_UTF8_LARGE = 0x08,      /* above U+10FFFF, from F4 90 on */
+    FDN_UTF8_SURROGATE = 0x10,  /* U+D800 to U+DFFF */
+    FDN_UTF8_OVER_2 = 0x20,     /* two bytes for ASCII */
+    FDN_UTF8_OUTER = 0x40,      /* F0 80 to F0 8F, and F5 80 on */
+    FDN_UTF8_TWO = 0x80,        /* two next bytes, which the length decides */
+    FDN_UTF8_ANY = FDN_UTF8_SHORT | FDN_UTF8_LONG | FDN_UTF8_TWO
+};
+
+#define FDN_UTF8_TABLE(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)                             \
+    _mm256_setr_epi8((char)(a), (char)(b), (char)(c), (char)(d), (char)(e), (char)(f), (char)(g),  \
+                     (char)(h), (char)(i), (char)(j), (char)(k), (char)(l), (char)(m), (char)(n),  \
+                     (char)(o), (char)(p), (char)(a), (char)(b), (char)(c), (char)(d), (char)(e),  \
+                     (char)(f), (char)(g), (char)(h), (char)(i), (char)(j), (char)(k), (char)(l),  \
+                     (char)(m), (char)(n), (char)(o), (char)(p))
+
+/* Check text of any script 32 bytes at a time. Give the start of the first character that is left
+   for the plain loop, or SIZE_MAX when the text is wrong. The first byte must start a character. */
+__attribute__((target("avx2"), noinline))
+static size_t fdn_utf8_valid_blocks(const char *value, size_t length) {
+    const __m256i first_high = FDN_UTF8_TABLE(
+        FDN_UTF8_LONG, FDN_UTF8_LONG, FDN_UTF8_LONG, FDN_UTF8_LONG, FDN_UTF8_LONG, FDN_UTF8_LONG,
+        FDN_UTF8_LONG, FDN_UTF8_LONG, FDN_UTF8_TWO, FDN_UTF8_TWO, FDN_UTF8_TWO, FDN_UTF8_TWO,
+        FDN_UTF8_SHORT | FDN_UTF8_OVER_2, FDN_UTF8_SHORT,
+        FDN_UTF8_SHORT | FDN_UTF8_OVER_3 | FDN_UTF8_SURROGATE,
+        FDN_UTF8_SHORT | FDN_UTF8_LARGE | FDN_UTF8_OUTER);
+    const int beyond = FDN_UTF8_ANY | FDN_UTF8_LARGE | FDN_UTF8_OUTER;
+    const __m256i first_low = FDN_UTF8_TABLE(
+        FDN_UTF8_ANY | FDN_UTF8_OVER_3 | FDN_UTF8_OVER_2 | FDN_UTF8_OUTER,
+        FDN_UTF8_ANY | FDN_UTF8_OVER_2, FDN_UTF8_ANY, FDN_UTF8_ANY, FDN_UTF8_ANY | FDN_UTF8_LARGE,
+        beyond, beyond, beyond, beyond, beyond, beyond, beyond, beyond,
+        beyond | FDN_UTF8_SURROGATE, beyond, beyond);
+    const int next = FDN_UTF8_LONG | FDN_UTF8_OVER_2 | FDN_UTF8_TWO;
+    const __m256i second_high = FDN_UTF8_TABLE(
+        FDN_UTF8_SHORT, FDN_UTF8_SHORT, FDN_UTF8_SHORT, FDN_UTF8_SHORT, FDN_UTF8_SHORT,
+        FDN_UTF8_SHORT, FDN_UTF8_SHORT, FDN_UTF8_SHORT, next | FDN_UTF8_OVER_3 | FDN_UTF8_OUTER,
+        next | FDN_UTF8_OVER_3 | FDN_UTF8_LARGE, next | FDN_UTF8_SURROGATE | FDN_UTF8_LARGE,
+        next | FDN_UTF8_SURROGATE | FDN_UTF8_LARGE, FDN_UTF8_SHORT, FDN_UTF8_SHORT, FDN_UTF8_SHORT,
+        FDN_UTF8_SHORT);
+    const __m256i half = _mm256_set1_epi8(0x0f);
+    const __m256i top = _mm256_set1_epi8((char)0x80);
+    __m256i before = _mm256_setzero_si256();
+    __m256i wrong = _mm256_setzero_si256();
+    size_t offset = 0;
+    while (length - offset >= 32) {
+        const __m256i block = _mm256_loadu_si256((const __m256i_u *)(value + offset));
+        if (_mm256_testz_si256(_mm256_or_si256(block, before), top)) {
+            offset += 32;
+            before = block;
+            while (length - offset >= 128) {
+                const __m256i a = _mm256_loadu_si256((const __m256i_u *)(value + offset));
+                const __m256i b = _mm256_loadu_si256((const __m256i_u *)(value + offset + 32));
+                const __m256i c = _mm256_loadu_si256((const __m256i_u *)(value + offset + 64));
+                const __m256i d = _mm256_loadu_si256((const __m256i_u *)(value + offset + 96));
+                if (!_mm256_testz_si256(
+                        _mm256_or_si256(_mm256_or_si256(a, b), _mm256_or_si256(c, d)), top)) {
+                    break;
+                }
+                offset += 128;
+            }
+            continue;
+        }
+        const __m256i across = _mm256_permute2x128_si256(before, block, 0x21);
+        const __m256i one = _mm256_alignr_epi8(block, across, 15);
+        const __m256i two = _mm256_alignr_epi8(block, across, 14);
+        const __m256i three = _mm256_alignr_epi8(block, across, 13);
+        const __m256i pairs = _mm256_and_si256(
+            _mm256_and_si256(
+                _mm256_shuffle_epi8(first_high, _mm256_and_si256(_mm256_srli_epi16(one, 4), half)),
+                _mm256_shuffle_epi8(first_low, _mm256_and_si256(one, half))),
+            _mm256_shuffle_epi8(second_high, _mm256_and_si256(_mm256_srli_epi16(block, 4), half)));
+        /* The third and fourth byte of a character must be the second of two next bytes. */
+        const __m256i late = _mm256_and_si256(
+            _mm256_or_si256(_mm256_subs_epu8(two, _mm256_set1_epi8(0x60)),
+                            _mm256_subs_epu8(three, _mm256_set1_epi8(0x70))),
+            top);
+        wrong = _mm256_or_si256(wrong, _mm256_xor_si256(late, pairs));
+        before = block;
+        offset += 32;
+    }
+    if (!_mm256_testz_si256(wrong, wrong)) return SIZE_MAX;
+    /* The last character may go on behind the blocks. */
+    for (size_t back = 1; back <= 3 && back <= offset; ++back) {
+        const unsigned char byte = (unsigned char)value[offset - back];
+        if (byte >= 0xc0) return offset - back;
+        if (byte < 0x80) break;
+    }
+    return offset;
+}
+
 bool fdn_utf8_valid(const char *value, size_t length) {
     if (length >= 128 && fdn_utf8_has_avx2()) {
         if ((unsigned char)value[0] < 0x80) {
@@ -487,6 +582,12 @@ bool fdn_utf8_valid(const char *value, size_t length) {
         }
         if (length >= 96 && ((unsigned char)value[0] & 0xf0) == 0xe0) {
             const size_t prefix = fdn_utf8_three_byte_prefix(value, length);
+            value += prefix;
+            length -= prefix;
+        }
+        if (length >= 64) {
+            const size_t prefix = fdn_utf8_valid_blocks(value, length);
+            if (prefix == SIZE_MAX) return false;
             value += prefix;
             length -= prefix;
         }
