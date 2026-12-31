@@ -75,6 +75,29 @@ fn irAddsBase(
     .None
 }
 
+/// Mark the loops with a product that a sum could follow. The table is empty if there are none.
+fn irLoopProducts(&unit irUnit) wordTable {
+    const works = irOperationBit(.Multiply) | irOperationBit(.ShiftLeft)
+    var products = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop == 0 || block.cold continue
+        var at = block.start
+        while at < block.end {
+            at += 1
+            if !unit.instructions.among(at - 1, works) ||
+                irFactor(irReadInstruction(&unit, at - 1), unit.arm) == 0 continue
+            if products.len() == 0 { products = zeroWords(unit.loops.len() + 1) }
+            products.set(block.loop, 1)
+            break
+        }
+    }
+    products
+}
+
 /// Follow the multiple of a counter with a sum of its own. A processor multiplies once in each
 /// cycle and adds up to five times. Both sides drop the same bits when they are too long.
 fn irStepLoop(&unit irUnit, loop u64, &definitions wordTable, room u64) bool {
@@ -218,12 +241,14 @@ fn irFollowSteps(&unit irUnit, &steps wordTable) void {
 
 fn irStepProducts(&unit irUnit) bool {
     if unit.loops.len() == 0 || !unit.instructions.holds(.Multiply) return false
+    var products = irLoopProducts(&unit)
+    if products.len() == 0 return false
     var definitions = irCountDefinitions(&unit)
     const room = irCandidates(unit.arm)
     var found = false
     var loop = unit.loops.len()
     while loop > 0 {
-        if irStepLoop(&unit, loop, &definitions, room) { found = true }
+        if products.at(loop) != 0 && irStepLoop(&unit, loop, &definitions, room) { found = true }
         loop -= 1
     }
     found

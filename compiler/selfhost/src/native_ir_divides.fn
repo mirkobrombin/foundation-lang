@@ -37,6 +37,7 @@ fn irMasksOneBit(&unit irUnit, start u64, test irInstruction, place u64) bool {
 
 /// A single bit is what its mask is when it is not zero, which needs no number to compare with.
 fn irAskOneBit(&unit irUnit) void {
+    const asks = irOperationBit(.Branch) | irOperationBit(.Set)
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -44,8 +45,9 @@ fn irAskOneBit(&unit irUnit) void {
         i += 1
         var at = block.start
         while at < block.end {
-            var test = irReadInstruction(&unit, at)
             at += 1
+            if !unit.instructions.among(at - 1, asks) continue
+            var test = irReadInstruction(&unit, at - 1)
             if !irAsksNumber(test) || test.literal == 0 ||
                 (test.literal & (test.literal - 1)) != 0 ||
                 !irMasksOneBit(&unit, block.start, test, at - 1) continue

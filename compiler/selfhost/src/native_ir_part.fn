@@ -134,7 +134,8 @@ fn irOpenTransfers(&unit irUnit) void {
     var apart = false
     var i u64 = 0
     while i < unit.instructions.len() {
-        if irComesApart(&reach, &forms, irReadInstruction(&unit, i)) { apart = true }
+        if unit.instructions.among(i, irOperationBit(.Transfer)) &&
+            irComesApart(&reach, &forms, irReadInstruction(&unit, i)) { apart = true }
         i += 1
     }
     if !apart return
