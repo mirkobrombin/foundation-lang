@@ -1,0 +1,45 @@
+import std.simd
+
+extern c fn scaled(value f64, exponent i32) f64 as ldexp
+
+struct Row {
+    lanes Vector<f64, 4>
+    step f64
+}
+
+// A number that only the running program knows.
+fn number(value f64) f64 {
+    scaled(value, 0)
+}
+
+fn row(start f64) Row {
+    Row {
+        lanes = Vector<f64, 4>.Of(
+            number(start), number(start + 1.0), number(start + 2.0), number(start + 3.0)
+        )
+        step = number(0.5)
+    }
+}
+
+/// Every round copies a record and reads its vector whole, so the copy is not made word by word.
+fn walk(&rows [4]Row, rounds usize) f64 {
+    var total = Vector<f64, 4>.Splat(0.0)
+    var rest f64 = 0.0
+    var i usize = 0
+    while i < rounds {
+        const r = rows[i & 3]
+        total = total.Add(r.lanes.Truncate())
+        rest = rest * r.step + 1.0
+        i += 1
+    }
+    const lanes = total.ToArray()
+    lanes[0] + lanes[1] + lanes[2] + lanes[3] + rest
+}
+
+fn main() i32 {
+    var rows = [row(1.5), row(2.5), row(3.5), row(4.5)]
+    // The lanes add up to 10, 14, 18 and 22, and the rest goes 1, 1.5, 1.75, 1.875.
+    if walk(&rows, 1) != 11.0 || walk(&rows, 2) != 25.5 return 1
+    if walk(&rows, 4) != 65.875 return 2
+    0
+}

@@ -356,8 +356,18 @@ fn irVectorCall(
     .Some(irValue {})
 }
 
-/// Give the integers of ToI64 if they fit into 32 bits, and leave the others to the body of
-/// the function, which the caller writes next. Returns the block behind both, or zero.
+/// The integers of ToI64 while the body of the function looks at those that may not fit.
+struct irWholeLanes {
+    lanes irValue
+    // Where the result goes, and a register for that of the body, which nothing reads.
+    target u64
+    spare u64
+    // The block behind the body.
+    behind u64
+}
+
+/// Give the integers of ToI64, which fit into 32 bits, and leave those that may not to the body
+/// of the function, which the caller writes next. The body panics unless they fit all the same.
 fn irIntegerLanes(
     &b irBuilder,
     &machine nativeMachine,
@@ -365,12 +375,12 @@ fn irIntegerLanes(
     id u64,
     &values arena<irPassed>,
     sink irSink
-) u64 {
+) Option<irWholeLanes> {
     const work = irVectorWorkOf(&machine, &program, id)
-    if work.opcode != 0xe6 return 0
-    const first = match sink {
+    if work.opcode != 0xe6 return .None
+    const target = match sink {
         Fields(register): register
-        _: { return 0 }
+        _: { return .None }
     }
     const given = irPassedVector(&b, &values, 0)
     // VCVTTPD2DQ gives the lowest integer for a number that does not fit. It is the only one
@@ -386,7 +396,6 @@ fn irIntegerLanes(
         right = sizes.register
     })
     const weight = b.weight
-    const usual = b.reserve(weight, false)
     const rare = b.reserve(weight / 64, true)
     const behind = b.reserve(weight, false)
     irBranch(&b, irComparison {
@@ -394,14 +403,20 @@ fn irIntegerLanes(
         wide = false
         left = lowest
         right = irValue {}
-    }, rare, usual)
-    b.begin(usual)
-    // VPMOVSXDQ
-    const whole = irVector(&b, 0x25, irValue {}, lanes, 0)
-    b.move(first, whole)
-    b.jump(behind)
+    }, rare, behind)
     b.begin(rare)
-    behind
+    const spare = irNewRegister(&b.unit)
+    b.unit.markVector(spare)
+    .Some(irWholeLanes { lanes = lanes target = target spare = spare behind = behind })
+}
+
+/// Both ways meet where the integers get their 64 bits.
+fn irJoinLanes(&b irBuilder, whole irWholeLanes) void {
+    b.jump(whole.behind)
+    b.begin(whole.behind)
+    // VPMOVSXDQ
+    const wide = irVector(&b, 0x25, irValue {}, whole.lanes, 0)
+    b.move(whole.target, wide)
 }
 
 fn irVectorResult(
@@ -732,7 +747,9 @@ fn irWriteVector(
         Store: {
             const address = irAddressOf(&w, &machine, item)
             const source = irSourceVector(&w, &machine, &unit, item.right, 0)
-            irVexMemory(&machine, irWholeMove(0x11), source, 0, address)
+            var move = irWholeMove(0x11)
+            move.full = item.width == 32
+            irVexMemory(&machine, move, source, 0, address)
         }
         Vector: irWriteLanes(&w, &machine, &unit, item)
         _: panic("this operation takes no vectors")
