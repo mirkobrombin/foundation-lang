@@ -201,6 +201,8 @@ fn irTotalFits(&total irTotal) bool {
     if !match total.sum.operation { Add: true _: false } return false
     const term = total.read(total.term)
     const trap = total.sum.trap
+    // Sums of unsigned bytes stay as they are: PSADBW does them faster than these lanes.
+    if total.packing.width == 1 && term.other == 0 && !term.signed return false
     if total.sum.wide && !term.full return false
     if !total.sum.wide && total.packing.width == 4 return false
     trap == 0 || trap == 0x80 || trap == 0x82 && !term.negative()
