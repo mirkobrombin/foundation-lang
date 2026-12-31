@@ -16,8 +16,21 @@ struct bitcodeOnce {
     // Where the word of each value lies from the frame pointer, or zero while it has none.
     slots wordTable = newWordTable()
     // 1: the word holds the value. 2: another block or a merge reads it. 4: the value is the
-    // address of storage that starts there. 8: it is a merge.
+    // address of storage that starts there. 8: it is a merge. 16: the address of the storage
+    // goes somewhere. 32: the storage is one number, whose bits stand above the marks. 64: that
+    // number lives in a register, which stands where the place in the frame would.
     marks wordTable = newWordTable()
+    // How often the storage of a number is read and written, by a guess from the loops around.
+    weights wordTable = newWordTable()
+    // How many loops start at each block and end behind it, and the weight of the block now.
+    opens wordTable = newWordTable()
+    closes wordTable = newWordTable()
+    depth u64 = 0
+    weight u64 = 1
+    calls u64 = 0
+    // The registers for values that no variable has, and the ones to give back with their words.
+    temps u64 = 0xfc7
+    saved wordTable = newWordTable()
     // One more than the block that defines each value.
     blocks wordTable = newWordTable()
     // One more than the value in each register.
@@ -35,6 +48,24 @@ struct bitcodeOnce {
     offsets wordTable = newWordTable()
     jumps wordTable = newWordTable()
     failed bool = false
+    // The step being written and the end of its block. A step can write the next one with itself.
+    now u64 = 0
+    end u64 = 0
+    joined bool = false
+    // One more than an address that the next step reads or writes, and the place that it is.
+    placed u64 = 0
+    place onceMemory = onceMemory { at = irLocation { base = 5 } }
+    // The result being written went straight to the variable that the next step stores it in.
+    stored bool = false
+    // One more than the block that a block leads to at once, if it does nothing else.
+    through wordTable = newWordTable()
+}
+
+/// A place in memory that an instruction names: registers and a distance, or one more than a symbol
+/// and a distance from it.
+struct onceMemory {
+    at irLocation
+    symbol u64 = 0
 }
 
 /// Whether the private switch asks for this way.
@@ -45,9 +76,6 @@ fn bitcodeOnceAsked() bool {
         None: false
     }
 }
-
-/// The registers that hold values: those that a call does not keep.
-fn onceRegisters() u64 { 0xfc7 }
 
 /// The register of an argument by its number.
 fn onceArgument(index u64) u64 {
@@ -146,7 +174,7 @@ fn onceForget(&f bitcodeOnce) void {
 }
 
 fn onceEvictAll(&f bitcodeOnce, &machine nativeMachine) void {
-    var left = f.used
+    var left = f.used & f.temps
     while left != 0 {
         const register = irLowest(left)
         left = left & (left - 1)
@@ -160,7 +188,7 @@ fn onceUnpin(&f bitcodeOnce, register u64) void { f.pinned = f.pinned & ~(irBit(
 
 /// A register that holds nothing and that the instruction does not need yet.
 fn onceTake(&f bitcodeOnce, &machine nativeMachine) u64 {
-    const free = onceRegisters() & ~(f.used | f.pinned)
+    const free = f.temps & ~(f.used | f.pinned)
     if free != 0 {
         const register = irLowest(free)
         oncePin(&f, register)
@@ -172,7 +200,7 @@ fn onceTake(&f bitcodeOnce, &machine nativeMachine) u64 {
         register = (register + 1) % 16
         tries += 1
         const bit = irBit() << register
-        if (onceRegisters() & bit) != 0 && (f.pinned & bit) == 0 { break }
+        if (f.temps & bit) != 0 && (f.pinned & bit) == 0 { break }
     }
     if tries == 16 { f.failed = true }
     f.next = register
@@ -288,6 +316,8 @@ fn onceRead(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, value
         onceHold(&f, register, local)
     }
     onceSpend(&f, local)
+    // The register of a variable is never free for a result.
+    if ((f.temps >> register) & 1) == 0 { f.died = false }
     register
 }
 
@@ -301,6 +331,10 @@ fn onceCopy(&f bitcodeOnce, &machine nativeMachine, from u64, died bool) u64 {
 
 /// Say that a register holds the result of a step.
 fn onceDefine(&f bitcodeOnce, &machine nativeMachine, value u64, register u64) void {
+    if f.stored {
+        f.stored = false
+        return
+    }
     if value == 0 return
     const local = value - 1 - f.base
     if (f.marks.at(local) & 2) != 0 { onceKeep(&f, &machine, local, register) }
@@ -341,6 +375,85 @@ fn onceExtend(
     irMoveRegister(&machine, target, from)
 }
 
+/// Encode an instruction with a register and a place in memory. Behind the place the instruction
+/// has that many bytes of a number.
+fn onceOperand(
+    &machine nativeMachine,
+    wide bool,
+    byte bool,
+    opcode u64,
+    length u64,
+    register u64,
+    place onceMemory,
+    behind u64
+) void {
+    if place.symbol == 0 {
+        irMemoryOperand(&machine, wide, byte, opcode, length, register, place.at)
+        return
+    }
+    irPrefix(&machine, wide, byte && register >= 4, register, 16, 0)
+    x64(&machine, opcode, length)
+    x64(&machine, 0x05 + register % 8 * 8, 1)
+    const distance = irDisplace(place.at.displacement, irOpposite(behind))
+    nativeNoteOuter(&machine, place.symbol - 1, distance, 1)
+}
+
+/// The place that an address leads to. Storage of the frame and a symbol need no register.
+fn onceMemoryOf(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    value u64
+) onceMemory {
+    if f.placed == value + 1 {
+        f.placed = 0
+        return f.place
+    }
+    if onceLocal(&f, &module, value) {
+        const local = value - f.base
+        if (f.marks.at(local) & 4) != 0 && f.homes.at(local) == 0 {
+            onceSpend(&f, local)
+            return onceMemory { at = irLocation { base = 5 displacement = f.slots.at(local) } }
+        }
+    } else {
+        const found = bitcodeResolve(&module, value)
+        if match found.form { Symbol: irFitsImmediate(found.second, true) _: false } {
+            const global = module.global(found.first)
+            if global.near && !global.thread {
+                const at = irLocation { base = 5 displacement = found.second }
+                return onceMemory { at = at symbol = found.first + 1 }
+            }
+        }
+    }
+    const register = onceRead(&f, &machine, &module, value)
+    onceMemory { at = irLocation { base = register } }
+}
+
+/// Whether a value has one use, and that in its own block.
+fn onceAlone(&f bitcodeOnce, value u64) bool {
+    if value == 0 return false
+    const local = value - 1 - f.base
+    f.left.at(local) == 1 && (f.marks.at(local) & 2) == 0
+}
+
+/// A constant that an instruction of that many bits can hold in itself.
+fn onceImmediate(&f bitcodeOnce, &module bitcodeModule, value u64, bits u64) Option<u64> {
+    const number = onceNumber(&f, &module, value) else { return .None }
+    if bits == 64 && !irFitsImmediate(number, true) return .None
+    .Some(number)
+}
+
+/// Compute with a register and a number: the opcode extension says what.
+fn onceWithNumber(&machine nativeMachine, wide bool, way u64, target u64, number u64) void {
+    if irShortDisplacement(number) {
+        irRegisters(&machine, wide, false, 0x83, 1, way, target)
+        x64(&machine, number & 255, 1)
+        return
+    }
+    irRegisters(&machine, wide, false, 0x81, 1, way, target)
+    x64(&machine, irLow(number), 4)
+}
+
 fn onceUse(&f bitcodeOnce, value u64, block u64) void {
     if value < f.base return
     const local = value - f.base
@@ -349,7 +462,25 @@ fn onceUse(&f bitcodeOnce, value u64, block u64) void {
         return
     }
     f.left.raise(local)
-    if f.blocks.at(local) != block + 1 { f.marks.set(local, f.marks.at(local) | 2) }
+    var marks = f.marks.at(local)
+    if (marks & 4) != 0 { marks = marks | 16 }
+    if f.blocks.at(local) != block + 1 { marks = marks | 2 }
+    f.marks.set(local, marks)
+}
+
+/// Count a load or a store through an address. Storage of one number that is only read and
+/// written whole can live in a register.
+fn onceAccess(&f bitcodeOnce, value u64, bits u64, block u64, plain bool) void {
+    if plain && value >= f.base && value - f.base < f.count {
+        const local = value - f.base
+        const marks = f.marks.at(local)
+        if (marks & 32) != 0 && (marks >> 8) == bits {
+            f.left.raise(local)
+            f.weights.set(local, f.weights.at(local) + f.weight)
+            return
+        }
+    }
+    onceUse(&f, value, block)
 }
 
 /// Whether a call is one that this way writes, and count what it reads.
@@ -361,6 +492,7 @@ fn onceCountCall(
     block u64
 ) bool {
     if step.kind != 0 && step.kind != 8 && step.kind != 9 return false
+    f.calls += 1
     const shape = module.typeOf(step.type)
     const none = match module.typeOf(shape.size).kind { Void: true _: false }
     if !none && onceBits(&module, shape.size) == 0 return false
@@ -397,7 +529,7 @@ fn onceCountMerge(&f bitcodeOnce, &body bitcodeBody, step bitcodeStep) bool {
         i += 2
         if value < f.base continue
         if value - f.base >= f.count return false
-        f.marks.set(value - f.base, f.marks.at(value - f.base) | 2)
+        f.marks.set(value - f.base, f.marks.at(value - f.base) | 18)
     }
     true
 }
@@ -412,7 +544,11 @@ fn onceCountStorage(&f bitcodeOnce, &module bitcodeModule, step bitcodeStep) boo
     f.frame = firAlignUp(f.frame + (if size == 0 { 1 } else { size }), alignment)
     const local = step.value - 1 - f.base
     f.slots.set(local, irOpposite(f.frame))
-    f.marks.set(local, f.marks.at(local) | 4)
+    const bits = onceBits(&module, step.type)
+    var marks u64 = 4
+    if step.c == 1 && bits >= 8 { marks = 36 | (bits << 8) }
+    if f.left.at(local) != 0 { marks = marks | 16 }
+    f.marks.set(local, (f.marks.at(local) & 3) | marks)
     true
 }
 
@@ -432,6 +568,12 @@ fn onceCountStep(
     const bits = onceBits(&module, step.type)
     if code == 11 return bits != 0 && onceCountMerge(&f, &body, step)
     if code == 1 || code > 14 && code != 17 return false
+    // On x86-64 a load or a store of a word is whole in every order of memory.
+    if code == 13 || code == 14 {
+        onceAccess(&f, step.a, bits, block, step.kind == 0 && step.flags == 0)
+        if code == 14 { onceUse(&f, step.b, block) }
+        return bits != 0
+    }
     onceUse(&f, step.a, block)
     if code == 0 {
         onceUse(&f, step.b, block)
@@ -463,13 +605,179 @@ fn onceCountStep(
     }
     if code == 8 return true
     if code == 9 return step.kind == 0 && bits >= 8
-    // On x86-64 a load or a store of a word is whole in every order of memory.
-    if code == 13 return bits != 0
-    if code == 14 {
-        onceUse(&f, step.b, block)
-        return bits != 0
-    }
     bits != 0
+}
+
+/// Note a way from a block to another one. One that leads back closes a loop.
+fn onceWay(&f bitcodeOnce, block u64, target u64) void {
+    if target > block return
+    f.opens.raise(target)
+    f.closes.raise(block)
+}
+
+/// Find the loops by the ways that lead back in the order of the blocks.
+fn onceFindLoops(&f bitcodeOnce, &body bitcodeBody) void {
+    const blocks = body.blocks()
+    f.opens = zeroWords(blocks)
+    f.closes = zeroWords(blocks)
+    var block u64 = 0
+    while block < blocks {
+        const last = body.step(body.starts.at(block + 1) - 1)
+        match last.work {
+            Jump: onceWay(&f, block, last.a)
+            Branch: {
+                onceWay(&f, block, last.b)
+                onceWay(&f, block, last.c)
+            }
+            Switch: {
+                onceWay(&f, block, last.b)
+                var i u64 = 1
+                while i < last.count {
+                    onceWay(&f, block, body.lists.at(last.list + i))
+                    i += 2
+                }
+            }
+            _: {}
+        }
+        block += 1
+    }
+}
+
+/// Give registers to the numbers in storage that are read and written most. Those that live
+/// through calls come last where the function calls nothing, because they cost a word each.
+fn onceSeat(&f bitcodeOnce, &body bitcodeBody) void {
+    var seats = newWordTable()
+    if f.calls == 0 {
+        discard seats.add(11)
+        discard seats.add(10)
+        if body.parameters < 6 { discard seats.add(9) }
+        if body.parameters < 5 { discard seats.add(8) }
+    }
+    discard seats.add(3)
+    discard seats.add(12)
+    discard seats.add(13)
+    discard seats.add(14)
+    discard seats.add(15)
+    const end = body.starts.at(1)
+    var seat u64 = 0
+    while seat < seats.len() {
+        var best u64 = 0
+        var most u64 = 0
+        var id u64 = 0
+        while id < end {
+            const value = body.value(id)
+            id += 1
+            if value == 0 continue
+            const local = value - 1 - f.base
+            if (f.marks.at(local) & 112) == 32 && f.weights.at(local) > most {
+                most = f.weights.at(local)
+                best = local + 1
+            }
+        }
+        if best == 0 return
+        const register = seats.at(seat)
+        seat += 1
+        f.marks.set(best - 1, f.marks.at(best - 1) | 64)
+        f.slots.set(best - 1, register)
+        f.temps = f.temps & ~(irBit() << register)
+        if register == 3 || register >= 12 {
+            f.frame += 8
+            discard f.saved.add(register)
+            discard f.saved.add(irOpposite(f.frame))
+        }
+    }
+}
+
+/// One more than the register that the storage behind an address lives in, or zero.
+fn onceSeatOf(&f bitcodeOnce, value u64) u64 {
+    if value < f.base || value - f.base >= f.count return 0
+    const local = value - f.base
+    if (f.marks.at(local) & 64) == 0 return 0
+    f.slots.at(local) + 1
+}
+
+/// Free the register of a variable for a new number. A value that still names the old one moves.
+fn onceVacate(&f bitcodeOnce, &machine nativeMachine, register u64) void {
+    const held = f.holds.at(register)
+    if held == 0 return
+    onceRelease(&f, register)
+    if f.left.at(held - 1) == 0 return
+    const other = onceTake(&f, &machine)
+    irMoveRegister(&machine, other, register)
+    onceHold(&f, other, held - 1)
+}
+
+/// One more than the register of the variable that the next step stores the result of this one
+/// in, if nothing else reads the result. Zero otherwise.
+fn onceWanted(&f bitcodeOnce, &body bitcodeBody, step bitcodeStep) u64 {
+    if !onceAlone(&f, step.value) || f.now + 1 >= f.end return 0
+    const ahead = body.step(f.now + 1)
+    const plain = match ahead.work { Store: ahead.kind == 0 && ahead.flags == 0 _: false }
+    if !plain || ahead.b + 1 != step.value return 0
+    onceSeatOf(&f, ahead.a)
+}
+
+/// The register for a result: that of the variable that the next step stores it in, and then the
+/// store is done with this step, or a free one.
+fn onceResult(&f bitcodeOnce, &machine nativeMachine, &body bitcodeBody, step bitcodeStep) u64 {
+    const seat = onceWanted(&f, &body, step)
+    if seat == 0 return onceTake(&f, &machine)
+    f.joined = true
+    f.stored = true
+    onceVacate(&f, &machine, seat - 1)
+    seat - 1
+}
+
+/// The register for a result that starts as a copy of an operand, in the same way. The other
+/// operand must not lie in the register of the variable.
+fn onceInto(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &body bitcodeBody,
+    step bitcodeStep,
+    from u64,
+    died bool,
+    other u64
+) u64 {
+    const seat = onceWanted(&f, &body, step)
+    if seat == 0 || other == seat - 1 return onceCopy(&f, &machine, from, died)
+    f.joined = true
+    f.stored = true
+    onceVacate(&f, &machine, seat - 1)
+    irMoveRegister(&machine, seat - 1, from)
+    seat - 1
+}
+
+/// Whether a step only computes a value, so that it can go if nothing reads the value.
+fn onceIdle(step bitcodeStep) bool {
+    match step.work {
+        Binary: step.kind < 3 || step.kind > 6
+        Load: step.kind == 0 && step.flags == 0
+        Cast: true
+        Compare: true
+        Choose: true
+        Place: true
+        Freeze: true
+        _: false
+    }
+}
+
+/// Count the uses that a step would have had as done, without code.
+fn onceSkip(&f bitcodeOnce, &module bitcodeModule, &body bitcodeBody, step bitcodeStep) void {
+    const base = f.base
+    if onceLocal(&f, &module, step.a) { onceSpend(&f, step.a - base) }
+    const two = match step.work { Binary: true Compare: true Choose: true _: false }
+    if two && onceLocal(&f, &module, step.b) { onceSpend(&f, step.b - base) }
+    if match step.work { Choose: true _: false } && onceLocal(&f, &module, step.c) {
+        onceSpend(&f, step.c - base)
+    }
+    if !match step.work { Place: true _: false } return
+    var i u64 = 0
+    while i < step.count {
+        const index = body.lists.at(step.list + 1 + i)
+        i += 1
+        if onceLocal(&f, &module, index) { onceSpend(&f, index - base) }
+    }
 }
 
 /// Count the uses of all values, and say whether this way writes every step of the body.
@@ -489,10 +797,14 @@ fn onceCount(&f bitcodeOnce, &module bitcodeModule, &body bitcodeBody) bool {
         f.blocks.set(i, 1)
         i += 1
     }
+    onceFindLoops(&f, &body)
     const blocks = body.blocks()
     var block u64 = 0
     var id u64 = 0
     while block < blocks {
+        const opened = f.opens.at(block)
+        f.depth += opened
+        f.weight = irBit() << (if f.depth > 3 { 9 } else { f.depth * 3 })
         const end = body.starts.at(block + 1)
         while id < end {
             const step = body.step(id)
@@ -503,8 +815,11 @@ fn onceCount(&f bitcodeOnce, &module bitcodeModule, &body bitcodeBody) bool {
             }
             if !onceCountStep(&f, &module, &body, step, block) || f.failed return false
         }
+        const closed = f.closes.at(block)
+        f.depth -= closed
         block += 1
     }
+    onceSeat(&f, &body)
     true
 }
 
@@ -593,6 +908,41 @@ fn onceLeave(
     onceJump(&f, &machine, 0xe9, block, target)
 }
 
+/// Go one of two ways by the flags: the opcode jumps where the test holds. Nothing is in a
+/// register any more.
+fn onceWays(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep,
+    block u64,
+    opcode u64
+) void {
+    const yes = onceMerges(&body, step.b)
+    if !onceMerges(&body, step.c) {
+        if yes || step.b == block + 1 {
+            onceJump(&f, &machine, opcode ^ 1, block, step.c)
+            onceLeave(&f, &machine, &module, &body, block, step.b)
+            return
+        }
+        onceJump(&f, &machine, opcode, block, step.b)
+        onceJump(&f, &machine, 0xe9, block, step.c)
+        return
+    }
+    if !yes {
+        onceJump(&f, &machine, opcode, block, step.b)
+        onceLeave(&f, &machine, &module, &body, block, step.c)
+        return
+    }
+    const other = x64Branch(&machine, opcode)
+    onceFill(&f, &machine, &module, &body, block, step.c)
+    // The other way follows here, so this jump stays.
+    onceJump(&f, &machine, 0xe9, body.blocks(), step.c)
+    x64PatchHere(&machine, other)
+    onceLeave(&f, &machine, &module, &body, block, step.b)
+}
+
 fn onceBranch(
     &f bitcodeOnce,
     &machine nativeMachine,
@@ -609,28 +959,7 @@ fn onceBranch(
     }
     irRegisters(&machine, false, true, 0xf6, 1, 0, test)
     x64(&machine, 1, 1)
-    const yes = onceMerges(&body, step.b)
-    if !onceMerges(&body, step.c) {
-        if yes || step.b == block + 1 {
-            onceJump(&f, &machine, 0x84, block, step.c)
-            onceLeave(&f, &machine, &module, &body, block, step.b)
-            return
-        }
-        onceJump(&f, &machine, 0x85, block, step.b)
-        onceJump(&f, &machine, 0xe9, block, step.c)
-        return
-    }
-    if !yes {
-        onceJump(&f, &machine, 0x85, block, step.b)
-        onceLeave(&f, &machine, &module, &body, block, step.c)
-        return
-    }
-    const other = x64Branch(&machine, 0x85)
-    onceFill(&f, &machine, &module, &body, block, step.c)
-    // The other way follows here, so this jump stays.
-    onceJump(&f, &machine, 0xe9, body.blocks(), step.c)
-    x64PatchHere(&machine, other)
-    onceLeave(&f, &machine, &module, &body, block, step.b)
+    onceWays(&f, &machine, &module, &body, step, block, 0x85)
 }
 
 /// Compare a register with a number of its width. The spare register takes one that is too long.
@@ -737,11 +1066,24 @@ fn onceShift(
     &f bitcodeOnce,
     &machine nativeMachine,
     &module bitcodeModule,
+    &body bitcodeBody,
     step bitcodeStep,
     bits u64
 ) void {
     const left = onceRead(&f, &machine, &module, step.a)
     const died = f.died
+    const way u64 = if step.kind == 7 { 4 } else { if step.kind == 8 { 5 } else { 7 } }
+    match onceNumber(&f, &module, step.b) {
+        Some(count): {
+            const target = onceInto(&f, &machine, &body, step, left, died, 16)
+            if bits < 32 && step.kind != 7 { onceExtend(&machine, target, target, bits, step.kind == 9, false) }
+            irRegisters(&machine, bits == 64, false, 0xc1, 1, way, target)
+            x64(&machine, count & (if bits == 64 { 63 } else { 31 }), 1)
+            onceDefine(&f, &machine, step.value, target)
+            return
+        }
+        None: {}
+    }
     const right = onceRead(&f, &machine, &module, step.b)
     oncePin(&f, 1)
     const target = onceCopy(&f, &machine, left, died && left != 1)
@@ -750,12 +1092,17 @@ fn onceShift(
         irRegisters(&machine, false, false, 0x8b, 1, 1, right)
     }
     if bits < 32 && step.kind != 7 { onceExtend(&machine, target, target, bits, step.kind == 9, false) }
-    const way u64 = if step.kind == 7 { 4 } else { if step.kind == 8 { 5 } else { 7 } }
     irRegisters(&machine, bits == 64, false, 0xd3, 1, way, target)
     onceDefine(&f, &machine, step.value, target)
 }
 
-fn onceBinary(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, step bitcodeStep) void {
+fn onceBinary(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep
+) void {
     const bits = onceBits(&module, step.type)
     const kind = step.kind
     if kind >= 3 && kind <= 6 {
@@ -763,40 +1110,97 @@ fn onceBinary(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, ste
         return
     }
     if kind >= 7 && kind <= 9 {
-        onceShift(&f, &machine, &module, step, bits)
+        onceShift(&f, &machine, &module, &body, step, bits)
         return
     }
-    const left = onceRead(&f, &machine, &module, step.a)
+    // A constant stands on the right where the order does not matter.
+    const turns = kind != 1 && !onceLocal(&f, &module, step.a) && onceLocal(&f, &module, step.b)
+    const first = if turns { step.b } else { step.a }
+    const second = if turns { step.a } else { step.b }
+    const number = onceImmediate(&f, &module, second, bits)
+    const left = onceRead(&f, &machine, &module, first)
     const died = f.died
-    const right = onceRead(&f, &machine, &module, step.b)
-    const target = onceCopy(&f, &machine, left, died)
     const wide = bits == 64
-    if kind == 2 { irRegisters(&machine, wide, false, 0xaf0f, 2, target, right) } else {
-        var opcode u64 = 0x31
-        if kind == 0 { opcode = 0x01 }
-        if kind == 1 { opcode = 0x29 }
-        if kind == 10 { opcode = 0x21 }
-        if kind == 11 { opcode = 0x09 }
-        irRegisters(&machine, wide, false, opcode, 1, right, target)
+    var opcode u64 = 0x31
+    if kind == 0 { opcode = 0x01 }
+    if kind == 1 { opcode = 0x29 }
+    if kind == 10 { opcode = 0x21 }
+    if kind == 11 { opcode = 0x09 }
+    match number {
+        Some(found): {
+            if kind == 2 {
+                const product = if died { left } else { onceResult(&f, &machine, &body, step) }
+                irRegisters(&machine, wide, false, 0x69, 1, product, left)
+                x64(&machine, irLow(found), 4)
+                onceDefine(&f, &machine, step.value, product)
+                return
+            }
+            const target = onceInto(&f, &machine, &body, step, left, died, 16)
+            onceWithNumber(&machine, wide, opcode >> 3, target, found)
+            onceDefine(&f, &machine, step.value, target)
+        }
+        None: {
+            const right = onceRead(&f, &machine, &module, second)
+            const target = onceInto(&f, &machine, &body, step, left, died, right)
+            if kind == 2 { irRegisters(&machine, wide, false, 0xaf0f, 2, target, right) } else {
+                irRegisters(&machine, wide, false, opcode, 1, right, target)
+            }
+            onceDefine(&f, &machine, step.value, target)
+        }
     }
-    onceDefine(&f, &machine, step.value, target)
 }
 
-fn onceCompare(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, step bitcodeStep) void {
+/// Compare two numbers. A jump or a wider number that is the only reader takes the flags.
+fn onceCompare(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep,
+    block u64
+) void {
     const bits = onceBits(&module, step.type)
+    const number = if bits == 1 { Option<u64>.None } else { onceImmediate(&f, &module, step.b, bits) }
     const left = onceRead(&f, &machine, &module, step.a)
-    const right = onceRead(&f, &machine, &module, step.b)
-    if bits == 1 {
-        // Only the lowest bit counts, and it stays what it was.
-        onceExtend(&machine, left, left, 1, false, false)
-        onceExtend(&machine, right, right, 1, false, false)
+    match number {
+        Some(found): onceCompareNumber(&machine, left, 0, bits, bitcodeUnsigned(found, bits))
+        None: {
+            const right = onceRead(&f, &machine, &module, step.b)
+            if bits == 1 {
+                // Only the lowest bit counts, and it stays what it was.
+                onceExtend(&machine, left, left, 1, false, false)
+                onceExtend(&machine, right, right, 1, false, false)
+            }
+            if bits == 16 { x64(&machine, 0x66, 1) }
+            if bits == 8 { irRegisters(&machine, false, true, 0x38, 1, right, left) } else {
+                irRegisters(&machine, bits == 64, false, 0x39, 1, right, left)
+            }
+        }
     }
-    if bits == 16 { x64(&machine, 0x66, 1) }
-    if bits == 8 { irRegisters(&machine, false, true, 0x38, 1, right, left) } else {
-        irRegisters(&machine, bits == 64, false, 0x39, 1, right, left)
+    const condition = bitcodeConditionOf(step.kind)
+    const set = ((condition + 0x10) << 8) | 0x0f
+    if onceAlone(&f, step.value) && f.now + 1 < f.end {
+        const ahead = body.step(f.now + 1)
+        if ahead.a + 1 == step.value && match ahead.work { Branch: true _: false } {
+            f.joined = true
+            onceForget(&f)
+            if ahead.b == ahead.c {
+                onceLeave(&f, &machine, &module, &body, block, ahead.b)
+                return
+            }
+            onceWays(&f, &machine, &module, &body, ahead, block, condition)
+            return
+        }
+        if ahead.a + 1 == step.value && match ahead.work { Cast: ahead.kind == 1 _: false } {
+            f.joined = true
+            const wider = onceTake(&f, &machine)
+            irRegisters(&machine, false, true, set, 2, 0, wider)
+            irRegisters(&machine, false, true, 0xb60f, 2, wider, wider)
+            onceDefine(&f, &machine, ahead.value, wider)
+            return
+        }
     }
     const target = onceTake(&f, &machine)
-    const set = (bitcodeConditionOf(step.kind) + 0x10) << 8 | 0x0f
     irRegisters(&machine, false, true, set, 2, 0, target)
     onceDefine(&f, &machine, step.value, target)
 }
@@ -817,22 +1221,97 @@ fn onceCast(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, step 
     onceDefine(&f, &machine, step.value, target)
 }
 
-fn onceLoad(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, step bitcodeStep) void {
+/// Read memory. A wider number that is the only reader comes straight from there.
+fn onceLoad(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep
+) void {
     const bits = onceBits(&module, step.type)
-    const place = onceRead(&f, &machine, &module, step.a)
-    const target = if f.died { place } else { onceTake(&f, &machine) }
-    const from = irLocation { base = place }
-    if bits >= 32 { irMemoryOperand(&machine, bits == 64, false, 0x8b, 1, target, from) } else {
-        irMemoryOperand(&machine, false, false, if bits == 16 { 0xb70f } else { 0xb60f }, 2, target, from)
+    const seat = onceSeatOf(&f, step.a)
+    var widens = false
+    var ahead = step
+    if bits != 1 && bits != 64 && onceAlone(&f, step.value) && f.now + 1 < f.end {
+        ahead = body.step(f.now + 1)
+        widens = ahead.a + 1 == step.value &&
+            match ahead.work { Cast: ahead.kind == 1 || ahead.kind == 2 _: false }
+    }
+    if seat != 0 {
+        if widens {
+            f.joined = true
+            const wider = onceTake(&f, &machine)
+            onceExtend(&machine, wider, seat - 1, bits, ahead.kind == 2, onceBits(&module, ahead.type) == 64)
+            onceDefine(&f, &machine, ahead.value, wider)
+            return
+        }
+        // The value is the register of the variable until that is written again.
+        var same = seat - 1
+        if f.holds.at(same) != 0 {
+            same = onceTake(&f, &machine)
+            irMoveRegister(&machine, same, seat - 1)
+        }
+        onceDefine(&f, &machine, step.value, same)
+        return
+    }
+    const place = onceMemoryOf(&f, &machine, &module, step.a)
+    const short u64 = if bits == 16 { 0xb70f } else { 0xb60f }
+    const target = if widens { onceTake(&f, &machine) } else { onceResult(&f, &machine, &body, step) }
+    if widens {
+        f.joined = true
+        const signed = ahead.kind == 2
+        const wide = signed && onceBits(&module, ahead.type) == 64
+        if bits == 32 {
+            onceOperand(&machine, wide, false, if wide { 0x63 } else { 0x8b }, 1, target, place, 0)
+        } else {
+            onceOperand(&machine, wide, false, if signed { short + 0x0800 } else { short }, 2, target, place, 0)
+        }
+        onceDefine(&f, &machine, ahead.value, target)
+        return
+    }
+    if bits >= 32 { onceOperand(&machine, bits == 64, false, 0x8b, 1, target, place, 0) } else {
+        onceOperand(&machine, false, false, short, 2, target, place, 0)
     }
     onceDefine(&f, &machine, step.value, target)
 }
 
 fn onceStore(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, step bitcodeStep) void {
     const bits = onceBits(&module, step.type)
-    const place = onceRead(&f, &machine, &module, step.a)
+    const seat = onceSeatOf(&f, step.a)
+    if seat != 0 {
+        match onceNumber(&f, &module, step.b) {
+            Some(found): {
+                onceVacate(&f, &machine, seat - 1)
+                irLoadLiteral(&machine, seat - 1, found, true)
+            }
+            None: {
+                const from = onceRead(&f, &machine, &module, step.b)
+                if from != seat - 1 {
+                    onceVacate(&f, &machine, seat - 1)
+                    irMoveRegister(&machine, seat - 1, from)
+                }
+            }
+        }
+        return
+    }
+    const place = onceMemoryOf(&f, &machine, &module, step.a)
+    const number = if step.kind == 6 { Option<u64>.None } else { onceImmediate(&f, &module, step.b, bits) }
+    match number {
+        Some(found): {
+            if bits == 16 { x64(&machine, 0x66, 1) }
+            if bits <= 8 {
+                onceOperand(&machine, false, false, 0xc6, 1, 0, place, 1)
+                x64(&machine, found & (if bits == 1 { 1 } else { 255 }), 1)
+                return
+            }
+            onceOperand(&machine, bits == 64, false, 0xc7, 1, 0, place, if bits == 16 { 2 } else { 4 })
+            if bits == 16 { x64(&machine, found & 65535, 2) } else { x64(&machine, irLow(found), 4) }
+            return
+        }
+        None: {}
+    }
     const value = onceRead(&f, &machine, &module, step.b)
-    const into = irLocation { base = place }
     // A truth is a whole byte in memory.
     if bits == 1 { onceExtend(&machine, value, value, 1, false, false) }
     // The strongest order wants the store before every later load: an exchange does that.
@@ -843,44 +1322,54 @@ fn onceStore(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, step
     }
     const short u64 = if step.kind == 6 { 0x86 } else { 0x88 }
     if bits == 16 { x64(&machine, 0x66, 1) }
-    if bits <= 8 { irMemoryOperand(&machine, false, true, short, 1, word, into) } else {
-        irMemoryOperand(&machine, bits == 64, false, short + 1, 1, word, into)
+    if bits <= 8 { onceOperand(&machine, false, true, short, 1, word, place, 0) } else {
+        onceOperand(&machine, bits == 64, false, short + 1, 1, word, place, 0)
     }
 }
 
-/// Add an index times the size of what it counts to an address.
+/// Add an index times the size of what it counts to a place. An instruction takes one index
+/// with a size of up to eight bytes; everything else is computed first.
 fn onceStride(
     &f bitcodeOnce,
     &machine nativeMachine,
     &module bitcodeModule,
-    target u64,
+    place onceMemory,
     index u64,
     stride u64
-) void {
+) onceMemory {
     const bits = onceBitsOf(&module, index)
     const word = onceRead(&f, &machine, &module, index)
-    if stride == 0 return
+    const died = f.died
+    if stride == 0 return place
     if stride >> 31 != 0 {
         f.failed = true
-        return
+        return place
     }
-    const scaled = if f.died { word } else { onceTake(&f, &machine) }
-    onceExtend(&machine, scaled, word, bits, true, true)
-    if stride != 1 {
-        if (stride & (stride - 1)) == 0 {
-            irRegisters(&machine, true, false, 0xc1, 1, 4, scaled)
-            x64(&machine, irLowest(stride), 1)
-        } else {
-            irRegisters(&machine, true, false, 0x69, 1, scaled, scaled)
-            x64(&machine, stride, 4)
-        }
+    var from = place
+    if from.symbol != 0 || from.at.index != 16 {
+        const flat = onceTake(&f, &machine)
+        onceOperand(&machine, true, false, 0x8d, 1, flat, from, 0)
+        from = onceMemory { at = irLocation { base = flat } }
     }
-    irRegisters(&machine, true, false, 0x01, 1, scaled, target)
-    onceUnpin(&f, scaled)
-    onceUnpin(&f, word)
+    var scaled = word
+    if bits < 64 {
+        if !died { scaled = onceTake(&f, &machine) }
+        onceExtend(&machine, scaled, word, bits, true, true)
+    }
+    const direct = stride == 1 || stride == 2 || stride == 4 || stride == 8
+    if !direct {
+        const product = if bits < 64 || died { scaled } else { onceTake(&f, &machine) }
+        irRegisters(&machine, true, false, 0x69, 1, product, scaled)
+        x64(&machine, stride, 4)
+        scaled = product
+    }
+    from.at.index = scaled
+    from.at.scale = if direct { stride } else { 1 }
+    from
 }
 
-/// The address of a part of a value: a field of a record or an element of an array.
+/// The address of a part of a value: a field of a record or an element of an array. A load or
+/// a store that is its only reader takes the place without a register for it.
 fn oncePlace(
     &f bitcodeOnce,
     &machine nativeMachine,
@@ -888,9 +1377,7 @@ fn oncePlace(
     &body bitcodeBody,
     step bitcodeStep
 ) void {
-    const start = onceRead(&f, &machine, &module, step.a)
-    const died = f.died
-    const target = onceCopy(&f, &machine, start, died)
+    var place = onceMemoryOf(&f, &machine, &module, step.a)
     var distance u64 = 0
     var type = body.lists.at(step.list)
     var i u64 = 0
@@ -913,19 +1400,28 @@ fn oncePlace(
                 const count = bitcodeSpread(found, onceBitsOf(&module, index))
                 distance = irDisplace(distance, bitcodeProduct(count, stride))
             }
-            None: onceStride(&f, &machine, &module, target, index, stride)
+            None: {
+                place.at.displacement = irDisplace(place.at.displacement, distance)
+                distance = 0
+                place = onceStride(&f, &machine, &module, place, index, stride)
+            }
         }
     }
-    if distance != 0 {
-        if irFitsImmediate(distance, true) {
-            const place = irLocation { base = target displacement = distance }
-            irMemoryOperand(&machine, true, false, 0x8d, 1, target, place)
-        } else {
-            const far = onceTake(&f, &machine)
-            x64LoadConstant(&machine, far, distance)
-            irRegisters(&machine, true, false, 0x01, 1, far, target)
+    place.at.displacement = irDisplace(place.at.displacement, distance)
+    if !irFitsImmediate(place.at.displacement, true) {
+        f.failed = true
+        return
+    }
+    if onceAlone(&f, step.value) && f.now + 1 < f.end {
+        const ahead = body.step(f.now + 1)
+        if ahead.a + 1 == step.value && match ahead.work { Load: true Store: true _: false } {
+            f.place = place
+            f.placed = step.value
+            return
         }
     }
+    const target = onceResult(&f, &machine, &body, step)
+    onceOperand(&machine, true, false, 0x8d, 1, target, place, 0)
     onceDefine(&f, &machine, step.value, target)
 }
 
@@ -1039,6 +1535,12 @@ fn onceReturn(
     const result = f.result
     if step.flags == 0 && result != 0 { onceFetch(&f, &machine, &module, result - 1, 0) }
     onceForget(&f)
+    var i u64 = 0
+    while i < f.saved.len() {
+        const word = irLocation { base = 5 displacement = f.saved.at(i + 1) }
+        irMemoryOperand(&machine, true, false, 0x8b, 1, f.saved.at(i), word)
+        i += 2
+    }
     x64(&machine, 0xc9, 1)
     x64(&machine, 0xc3, 1)
 }
@@ -1051,12 +1553,21 @@ fn onceStep(
     step bitcodeStep,
     block u64
 ) void {
+    if step.value != 0 && onceIdle(step) {
+        const local = step.value - 1 - f.base
+        if f.left.at(local) == 0 && (f.marks.at(local) & 2) == 0 {
+            onceSkip(&f, &module, &body, step)
+            f.placed = 0
+            f.pinned = 0
+            return
+        }
+    }
     match step.work {
-        Binary: onceBinary(&f, &machine, &module, step)
+        Binary: onceBinary(&f, &machine, &module, &body, step)
         Cast: onceCast(&f, &machine, &module, step)
         Place: oncePlace(&f, &machine, &module, &body, step)
         Choose: onceChoose(&f, &machine, &module, step)
-        Compare: onceCompare(&f, &machine, &module, step)
+        Compare: onceCompare(&f, &machine, &module, &body, step, block)
         Return: onceReturn(&f, &machine, &module, &body, step)
         Jump: {
             onceForget(&f)
@@ -1068,7 +1579,7 @@ fn onceStep(
             onceForget(&f)
             x64(&machine, 0x0b0f, 2)
         }
-        Load: onceLoad(&f, &machine, &module, step)
+        Load: onceLoad(&f, &machine, &module, &body, step)
         Store: onceStore(&f, &machine, &module, step)
         Call: onceCall(&f, &machine, &module, &body, step)
         Freeze: {
@@ -1079,7 +1590,8 @@ fn onceStep(
         }
         _: {}
     }
-    f.pinned = 0
+    // The registers of a place stay until the next step has used it.
+    if f.placed == 0 { f.pinned = 0 }
 }
 
 /// Open the frame and say where the arguments are.
@@ -1090,6 +1602,12 @@ fn onceOpen(&f bitcodeOnce, &machine nativeMachine, &body bitcodeBody) u64 {
     const size = machine.stream.len()
     x64(&machine, 0, 4)
     var i u64 = 0
+    while i < f.saved.len() {
+        const word = irLocation { base = 5 displacement = f.saved.at(i + 1) }
+        irMemoryOperand(&machine, true, false, 0x89, 1, f.saved.at(i), word)
+        i += 2
+    }
+    i = 0
     while i < body.parameters {
         if i >= 6 {
             f.slots.set(i, 16 + (i - 6) * 8)
@@ -1113,6 +1631,7 @@ fn bitcodeOnceBody(&module bitcodeModule, &machine nativeMachine, &body bitcodeB
     f.slots = zeroWords(count)
     f.marks = zeroWords(count)
     f.blocks = zeroWords(count)
+    f.weights = zeroWords(count)
     f.holds = zeroWords(16)
     if !onceCount(&f, &module, &body) return false
     const before = machine.stream.len()
@@ -1123,15 +1642,21 @@ fn bitcodeOnceBody(&module bitcodeModule, &machine nativeMachine, &body bitcodeB
     const size = onceOpen(&f, &machine, &body)
     const blocks = body.blocks()
     f.offsets = zeroWords(blocks)
+    f.through = zeroWords(blocks)
     var block u64 = 0
     var id u64 = 0
     while block < blocks && !f.failed {
         f.offsets.set(block, machine.stream.len())
         const end = body.starts.at(block + 1)
+        const first = body.step(id)
+        if match first.work { Jump: !onceMerges(&body, first.a) _: false } { f.through.set(block, first.a + 1) }
         while id < end && !f.failed {
             const step = body.step(id)
+            f.now = id
+            f.end = end
+            f.joined = false
             onceStep(&f, &machine, &module, &body, step, block)
-            id += 1
+            id += if f.joined { 2 } else { 1 }
         }
         block += 1
     }
@@ -1144,7 +1669,13 @@ fn bitcodeOnceBody(&module bitcodeModule, &machine nativeMachine, &body bitcodeB
     x64PatchWord(&machine, size, firAlignUp(f.frame, 16))
     var i u64 = 0
     while i < f.jumps.len() {
-        x64Relative(&machine, f.jumps.at(i), f.offsets.at(f.jumps.at(i + 1)))
+        var target = f.jumps.at(i + 1)
+        var tries u64 = 0
+        while f.through.at(target) != 0 && tries < 8 {
+            target = f.through.at(target) - 1
+            tries += 1
+        }
+        x64Relative(&machine, f.jumps.at(i), f.offsets.at(target))
         i += 2
     }
     var global = module.global(body.function)
