@@ -1579,19 +1579,11 @@ task writeResponse<E>(
 ) own ConnectionOutcome<E> {
     const Response { Status Headers Body } = response
     const serialized = serializeResponseHead(Status, $Headers, Body)
-    const writing = writer.WriteText($serialized)
-    const headerWritten = $writing.wait()
-    const ServerWriteOutcome { Writer as activeWriter Value as headerValue } = headerWritten
-    headerValue else error {
-        return own ConnectionOutcome<E> {
-            Router = router
-            cors = cors
-            Value = .Err(.Network(error = error))
-        }
-    }
-    const bodyWriting = activeWriter.WriteBytes($Body)
-    const bodyWritten = $bodyWriting.wait()
-    const ServerWriteOutcome { Writer Value } = bodyWritten
+    // The head and the body leave in one write.
+    const whole = wholeResponse($serialized, $Body)
+    const writing = writer.WriteBytes($whole)
+    const written = $writing.wait()
+    const ServerWriteOutcome { Writer Value } = written
     discard Writer
     const result Result<void, ServeError<E>> = match Value {
         Ok: .Ok
@@ -1602,6 +1594,34 @@ task writeResponse<E>(
         cors = cors
         Value = result
     }
+}
+
+// The bytes of a response: its head with its body after it.
+fn wholeResponse($head String, $body own bytes.Bytes) own bytes.Bytes {
+    const size = byteLength(body)
+    if size == 0 {
+        discard body
+        return bytes.FromText(head)
+    }
+    const made = bytes.NewBuilder(text.ByteLen(head) + size) else error {
+        discard error
+        panic("HTTP response builder invariant failed")
+    }
+    var builder = made
+    const first = bytes.FromText(head)
+    builder.Write(first) else error {
+        discard error
+        panic("HTTP response builder invariant failed")
+    }
+    builder.Write(body) else error {
+        discard error
+        panic("HTTP response builder invariant failed")
+    }
+    const whole = builder.Finish() else error {
+        discard error
+        panic("HTTP response builder invariant failed")
+    }
+    whole
 }
 
 task readRequest($reader own ServerReader) ReadOutcome {
