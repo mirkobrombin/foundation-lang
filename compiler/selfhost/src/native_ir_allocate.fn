@@ -1824,7 +1824,8 @@ fn irAssignHomes(
         const wanted = if exchange && !real && !kept { bonuses.at(1) } else { 0 }
         if wanted != 0 && crossed == 0 && offset - wanted < bestCost &&
             !irOverlaps(&allocation, &occupied, 1, register) { best = 1 }
-        if best == nowhere && exchange && !real && !kept {
+        // To move others pays for a value that is used often, and RCX is worth something as well.
+        if best == nowhere && exchange && !real && !kept && weight >= irWeightUnit() * 8 {
             best = irExchange(&allocation, &demand, &occupied, register, crossed)
         }
         if best != nowhere {
