@@ -1,5 +1,7 @@
 package std.json
 
+import std.array as rows
+import std.map
 import std.text
 
 extern c fn keyHash(value String) u64 as foundation_runtime_string_hash_fnv1a
@@ -184,455 +186,106 @@ fn discardFrame($selected Option<openFrame>) bool {
     }
 }
 
-struct valueRelease {
-    pending Option<own item>
-    items Option<own itemBlock>
-    back Option<own itemBlock> = .None
-    fields Option<own field>
-
-    fn run(&self) void {
-        var running = true
-        while running {
-            while self.releaseItem() {}
-            while self.releaseField() {}
-            running = self.openPending()
-        }
-    }
-
-    fn releaseItem(&self) bool {
-        const selected = replace self.items with .None
-        match selected {
-            None: {
-                const remaining = replace self.back with .None
-                match remaining {
-                    None: false
-                    Some(node): self.acceptItem($node)
-                }
+// Sends the values of a list to the end one by one, so that a deep tree ends without deep calls.
+fn releaseValues(&pending rows.Array<Value>) void {
+    while true {
+        const next = pending.Pop() else { break }
+        match next {
+            Array(inner): {
+                var open = inner
+                moveValues(&open.items, &pending)
             }
-            Some(node): self.acceptItem($node)
-        }
-    }
-
-    fn acceptItem(&self, $node own itemBlock) bool {
-        const value = popBlock(&self.items, $node)
-        self.keep($value)
-        true
-    }
-
-    fn releaseField(&self) bool {
-        const selected = replace self.fields with .None
-        match selected {
-            None: false
-            Some(node): self.acceptField($node)
-        }
-    }
-
-    fn acceptField(&self, $node own field) bool {
-        const field { key value next } = node
-        discard key
-        self.fields = next
-        self.keep($value)
-        true
-    }
-
-    fn keep(&self, $value Value) void {
-        match value {
-            Array(array): self.hold(.Array(array))
-            Object(object): self.hold(.Object(object))
-            Null: {}
-            Bool(state): {
-                discard state
+            Object(inner): {
+                var open = inner
+                moveValues(&open.values, &pending)
             }
-            Number(number): {
-                discard number
-            }
-            Text(content): {
-                discard content
-            }
-        }
-    }
-
-    fn hold(&self, $value Value) void {
-        const previous = replace self.pending with .None
-        self.pending = .Some(own item { value = value next = previous })
-    }
-
-    fn openPending(&self) bool {
-        const selected = replace self.pending with .None
-        match selected {
-            None: false
-            Some(node): self.open($node)
-        }
-    }
-
-    fn open(&self, $node own item) bool {
-        const item { value next } = node
-        self.pending = next
-        match value {
-            Array(array): self.takeArray($array)
-            Object(object): {
-                self.fields = takeFields($object)
-            }
-            Null: {}
-            Bool(state): {
-                discard state
-            }
-            Number(number): {
-                discard number
-            }
-            Text(content): {
-                discard content
-            }
-        }
-        true
-    }
-
-    fn takeArray(&self, $array own Array) void {
-        var drained = array
-        drained.length = 0
-        self.items = replace drained.head with .None
-        self.back = replace drained.back with .None
-        const first = replace drained.small with .None
-        self.keepSmall($first)
-    }
-
-    fn keepSmall(&self, $first Option<own item>) void {
-        var current = first
-        while true {
-            const selected = replace current with .None
-            match selected {
-                None: { return }
-                Some(node): {
-                    const item { value next } = node
-                    current = next
-                    self.keep($value)
-                }
-            }
+            _: {}
         }
     }
 }
 
-fn takeFields($object own Object) Option<own field> {
-    var drained = object
-    drained.length = 0
-    replace drained.fields with .None
-}
-
-struct item {
-    value Value
-    next Option<own item>
-}
-
-struct field {
-    key String
-    value Value
-    next Option<own field>
-}
-
-struct itemBlock {
-    values [8]Value
-    literals u16 = 0
-    first u8 = 0
-    used u8 = 1
-    next Option<own itemBlock>
-}
-
-fn popBlock(&head Option<own itemBlock>, $node own itemBlock) Value {
-    var block = node
-    const value Value = if block.literals == 0 {
-        replace block.values[usize.From(block.first)] with .Null
-    } else {
-        const tag = (block.literals >> (u16.From(block.first) * 2)) & 3
-        if tag == 1 {
-            .Null
-        } else {
-            .Bool(tag == 3)
-        }
-    }
-    block.first += 1
-    if block.first == block.used {
-        head = replace block.next with .None
-        return value
-    }
-    head = .Some($block)
-    value
-}
-
-fn newBlock($value Value, $next Option<own itemBlock>) own itemBlock {
-    own itemBlock {
-        values = [value, .Null, .Null, .Null, .Null, .Null, .Null, .Null]
-        next = next
+fn moveValues(&from rows.Array<Value>, &to rows.Array<Value>) void {
+    while true {
+        const value = from.Pop() else { break }
+        to.Push($value)
     }
 }
 
-fn appendBlock($previous Option<own itemBlock>, $value Value) own itemBlock {
-    match previous {
-        None: newBlock($value, .None)
-        Some(node): {
-            var block = node
-            if usize.From(block.used) == len(block.values) {
-                return newBlock($value, .Some($block))
-            }
-            const empty = replace block.values[usize.From(block.used)] with value
-            discard empty
-            block.used += 1
-            block
-        }
-    }
-}
-
-struct itemReverse {
-    current Option<own itemBlock>
-    result Option<own itemBlock>
-
-    fn step(&self, $selected Option<own itemBlock>) bool {
-        match selected {
-            None: false
-            Some(node): self.accept($node)
-        }
-    }
-
-    fn accept(&self, $node own itemBlock) bool {
-        var current = node
-        const previous = replace self.result with .None
-        self.current = replace current.next with previous
-        self.result = .Some($current)
-        true
-    }
-}
-
-struct fieldReverse {
-    current Option<own field>
-    result Option<own field>
-
-    fn step(&self, $selected Option<own field>) bool {
-        match selected {
-            None: false
-            Some(node): self.accept($node)
-        }
-    }
-
-    fn accept(&self, $node own field) bool {
-        var current = node
-        const previous = replace self.result with .None
-        self.current = replace current.next with previous
-        self.result = .Some($current)
-        true
-    }
-}
-
-fn reverseFields($head Option<own field>, $tail Option<own field>) Option<own field> {
-    var state = fieldReverse { current = head result = tail }
-    var running = true
-    while running {
-        const selected = replace state.current with .None
-        running = state.step($selected)
-    }
-    const fieldReverse { current result } = state
-    discard current
-    result
-}
-
-struct fieldSearch {
-    current Option<own field>
-    result Option<own field>
-    found bool
-
-    fn step(&self, expected String, $selected Option<own field>) bool {
-        match selected {
-            None: false
-            Some(node): self.accept(expected, $node)
-        }
-    }
-
-    fn accept(&self, expected String, $node own field) bool {
-        var current = node
-        if text.Equal(current.key, expected) {
-            self.found = true
-        }
-        const previous = replace self.result with .None
-        self.current = replace current.next with previous
-        self.result = .Some($current)
-        true
-    }
-}
-
-struct fieldTake {
-    current Option<own field>
-    remaining Option<own field>
-    value Option<Value>
-    found bool
-
-    fn step(&self, expected String, $selected Option<own field>) bool {
-        match selected {
-            None: false
-            Some(node): self.accept(expected, $node)
-        }
-    }
-
-    fn accept(&self, expected String, $node own field) bool {
-        if !self.found && text.Equal(node.key, expected) {
-            const field { key value next } = node
-            discard key
-            self.value = .Some(value)
-            self.found = true
-            self.current = next
-        } else {
-            var current = node
-            const previous = replace self.remaining with .None
-            self.current = replace current.next with previous
-            self.remaining = .Some($current)
-        }
-        true
-    }
-}
-
+// The values of a JSON array, one after the other in a single block of memory.
 struct Array {
-    small Option<own item> = .None
-    head Option<own itemBlock>
-    back Option<own itemBlock> = .None
+    items rows.Array<Value>
+    // The values before this position were taken out.
+    first usize
     length u64
 
     fn drop(&self) void {
-        var release = valueRelease {
-            pending = .None
-            items = replace self.head with .None
-            back = replace self.back with .None
-            fields = .None
-        }
-        const first = replace self.small with .None
-        release.keepSmall($first)
-        release.run()
+        var held = replace self.items with rows.New<Value>()
+        releaseValues(&held)
     }
 
     fn Len(self) u64 {
         self.length
     }
 
-    fn refill(&self) void {
-        var state = itemReverse {
-            current = replace self.back with .None
-            result = .None
-        }
-        var running = true
-        while running {
-            const selected = replace state.current with .None
-            running = state.step($selected)
-        }
-        const itemReverse { current result } = state
-        discard current
-        self.head = result
-    }
-
-    fn takeFirst(&self) Option<own itemBlock> {
-        const current = replace self.head with .None
-        match current {
-            None: {
-                if self.length == 0 return .None
-                self.refill()
-                replace self.head with .None
-            }
-            Some(node): .Some(node)
-        }
-    }
-
     fn PopFront(&self) Option<Value> {
-        if self.length <= 2 {
-            const first = replace self.small with .None
-            match first {
-                None: {}
-                Some(node): {
-                    const item { value next } = node
-                    self.small = next
-                    self.length -= 1
-                    return .Some(value)
-                }
-            }
-        }
-        const current = self.takeFirst()
-        match current {
-            None: .None
-            Some(node): {
-                const value = popBlock(&self.head, $node)
-                self.length -= 1
-                .Some(value)
-            }
-        }
+        if self.length == 0 return .None
+        const at = self.first
+        self.first = at + 1
+        self.length -= 1
+        .Some(replace self.items[at] with Value.Null)
     }
 
     fn addLiteralBlock(&self, tags u16) void {
-        const previous = replace self.back with .None
-        self.back = .Some(own itemBlock {
-            values = [.Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null]
-            literals = tags
-            used = 8
-            next = previous
-        })
+        var index u16 = 0
+        while index < 8 {
+            const tag = (tags >> (index * 2)) & 3
+            if tag == 1 {
+                self.items.Push(Value.Null)
+            } else {
+                self.items.Push(Value.Bool(tag == 3))
+            }
+            index += 1
+        }
         self.length += 8
     }
 
     fn addValueBlock(&self, $values [8]Value) void {
-        const previous = replace self.back with .None
-        self.back = .Some(own itemBlock {
-            values = values
-            used = 8
-            next = previous
-        })
+        var held = values
+        var index usize = 0
+        while index < 8 {
+            self.items.Push(replace held[index] with Value.Null)
+            index += 1
+        }
         self.length += 8
     }
 
     fn Add(&self, $value Value) void {
-        if self.length == 0 {
-            self.small = .Some(own item { value = value next = .None })
-            self.length = 1
-            return
-        }
-        if self.length <= 2 {
-            const first = replace self.small with .None
-            match first {
-                None: {}
-                Some(node): {
-                    if self.length == 1 {
-                        var head = node
-                        head.next = .Some(own item { value = value next = .None })
-                        self.small = .Some($head)
-                        self.length = 2
-                        return
-                    }
-                    const item { value as firstValue next } = node
-                    const second = match next {
-                        None: panic("JSON array prefix is incomplete")
-                        Some(found): found
-                    }
-                    const item { value as secondValue next as tail } = second
-                    discard tail
-                    self.back = .Some(own itemBlock {
-                        values = [firstValue, secondValue, value, .Null, .Null, .Null, .Null, .Null]
-                        used = 3
-                        next = .None
-                    })
-                    self.length = 3
-                    return
-                }
-            }
-        }
-        const previous = replace self.back with .None
-        self.back = .Some(appendBlock($previous, $value))
+        self.items.Push($value)
         self.length += 1
     }
 }
 
+struct sortedField {
+    key String
+    value Value
+}
+
+fn fieldOrder(left sortedField, right sortedField) i32 {
+    text.Compare(left.key, right.key)
+}
+
+// The keys and values of a JSON object in the order they were added, each kind in a single block
+// of memory.
 struct Object {
-    fields Option<own field>
+    keys rows.Array<String>
+    values rows.Array<Value>
+    // The fields before this position were taken out.
+    first usize
     length u64
 
     fn drop(&self) void {
-        var release = valueRelease {
-            pending = .None
-            items = .None
-            fields = replace self.fields with .None
-        }
-        release.run()
+        var held = replace self.values with rows.New<Value>()
+        releaseValues(&held)
     }
 
     fn Len(self) u64 {
@@ -641,172 +294,94 @@ struct Object {
 
     // Copies the first remaining key without removing its value.
     fn FirstKey(&self) Option<String> {
-        const selected = replace self.fields with .None
-        match selected {
-            None: .None
-            Some(node): restoreFirstField(&self, $node)
-        }
+        if self.length == 0 return .None
+        const at = self.first
+        .Some(text.Copy(self.keys[at]))
     }
 
-    fn pushFront(&self, $key String, $value Value) void {
-        const previous = replace self.fields with .None
-        self.fields = .Some(own field { key = key value = value next = previous })
-        self.length = self.length + 1
+    fn append(&self, $key String, $value Value) void {
+        self.keys.Push($key)
+        self.values.Push($value)
+        self.length += 1
     }
 
-    fn reverse(&self) void {
-        const selected = replace self.fields with .None
-        self.fields = reverseFields($selected, .None)
+    fn find(self, expected String) Option<usize> {
+        const count = self.keys.Len()
+        var at = self.first
+        while at < count {
+            if text.Equal(self.keys[at], expected) return .Some(at)
+            at += 1
+        }
+        .None
     }
 
-    fn hasKeyAndReverse(&self, expected String) bool {
-        var state = fieldSearch {
-            current = replace self.fields with .None
-            result = .None
-            found = false
-        }
-        var running = true
-        while running {
-            const selected = replace state.current with .None
-            running = state.step(expected, $selected)
-        }
-        const fieldSearch { current result found } = state
-        discard current
-        self.fields = result
-        found
+    fn has(self, expected String) bool {
+        self.find(expected).IsSome()
     }
 
     fn Take(&self, expected String) Option<Value> {
-        var state = fieldTake {
-            current = replace self.fields with .None
-            remaining = .None
-            value = .None
-            found = false
-        }
-        var running = true
-        while running {
-            const selected = replace state.current with .None
-            running = state.step(expected, $selected)
-        }
-        const fieldTake { current remaining value found } = state
-        discard current
-        self.fields = reverseFields($remaining, .None)
-        if found {
-            self.length = self.length - 1
-        }
-        value
+        const at = self.find(expected) else { return .None }
+        self.length -= 1
+        discard self.keys.Remove(at)
+        .Some(self.values.Remove(at))
     }
 
     fn Set(&self, $key String, $value Value) Result<void, ObjectError> {
-        if self.hasKeyAndReverse(key) {
-            self.reverse()
+        if self.has(key) {
             discard key
             discard value
             return .Err(.DuplicateKey)
         }
-        self.pushFront($key, $value)
-        self.reverse()
+        self.append($key, $value)
         .Ok
     }
 
     fn sort(&self) void {
-        const fields = replace self.fields with .None
-        self.fields = sortFields($fields, self.length)
+        if self.length <= 1 return
+        var fields = rows.New<sortedField>()
+        while true {
+            const value = self.values.Pop() else { break }
+            const key = self.keys.Pop() else { break }
+            if self.keys.Len() < self.first {
+                discard key
+                discard value
+                continue
+            }
+            fields.Push(sortedField { key = key value = value })
+        }
+        self.keys.Clear()
+        self.values.Clear()
+        self.first = 0
+        rows.Sort<sortedField>(&fields, fieldOrder)
+        var held = rows.New<sortedField>()
+        while true {
+            const field = fields.Pop() else { break }
+            held.Push($field)
+        }
+        while true {
+            const field = held.Pop() else { break }
+            const sortedField { key value } = field
+            self.keys.Push($key)
+            self.values.Push($value)
+        }
     }
 
     // Removes the first remaining key and value in object order.
     fn PopFront(&self) Option<ObjectEntry> {
-        const selected = replace self.fields with .None
-        match selected {
-            None: .None
-            Some(node): popField(&self, $node)
-        }
+        if self.length == 0 return .None
+        const at = self.first
+        self.first = at + 1
+        self.length -= 1
+        .Some(ObjectEntry {
+            Key = replace self.keys[at] with ""
+            Value = replace self.values[at] with Value.Null
+        })
     }
 }
 
 struct ObjectEntry {
     Key String
     Value Value
-}
-
-fn sortFields($fields Option<own field>, length u64) Option<own field> {
-    if length <= 1 return fields
-    const leftLength = length / 2
-    var split = fieldReverse { current = fields result = .None }
-    var remaining = leftLength
-    while remaining > 0 {
-        const selected = replace split.current with .None
-        if !split.step($selected) {
-            panic("JSON object length invariant failed")
-        }
-        remaining -= 1
-    }
-    const fieldReverse { current as right result as left } = split
-    mergeFields(sortFields($left, leftLength), sortFields($right, length - leftLength))
-}
-
-struct fieldMerge {
-    left Option<own field>
-    right Option<own field>
-    reversed Option<own field>
-
-    fn step(&self) bool {
-        const left = replace self.left with .None
-        match left {
-            None: false
-            Some(node): self.choose($node)
-        }
-    }
-
-    fn choose(&self, $left own field) bool {
-        const right = replace self.right with .None
-        match right {
-            None: {
-                self.left = .Some($left)
-                false
-            }
-            Some(node): {
-                self.mergePair($left, $node)
-                true
-            }
-        }
-    }
-
-    fn mergePair(&self, $left own field, $right own field) void {
-        if text.Compare(left.key, right.key) <= 0 {
-            var selected = left
-            const previous = replace self.reversed with .None
-            self.left = replace selected.next with previous
-            self.right = .Some($right)
-            self.reversed = .Some($selected)
-        } else {
-            var selected = right
-            const previous = replace self.reversed with .None
-            self.right = replace selected.next with previous
-            self.left = .Some($left)
-            self.reversed = .Some($selected)
-        }
-    }
-
-}
-
-fn mergeFields($left Option<own field>, $right Option<own field>) Option<own field> {
-    var merge = fieldMerge { left = left right = right reversed = .None }
-    while merge.step() {}
-    const fieldMerge { left as restLeft right as restRight reversed } = merge
-    match restLeft {
-        None: reverseFields($reversed, $restRight)
-        Some(node): {
-            discard restRight
-            reverseFields($reversed, .Some($node))
-        }
-    }
-}
-
-fn restoreFirstField(&object Object, $node own field) Option<String> {
-    const result = text.Copy(node.key)
-    object.fields = .Some($node)
-    .Some(result)
 }
 
 enum Value {
@@ -818,93 +393,35 @@ enum Value {
     Object(own Object)
 }
 
-struct parsedHash {
-    values [8]u64 = [0, 0, 0, 0, 0, 0, 0, 0]
-    count usize = 0
-    zero hashBranch = hashBranch {}
-    one hashBranch = hashBranch {}
-
-    fn insert(&self, hash u64, bits u64) bool {
-        var index usize = 0
-        while index < self.count {
-            if self.values[index] == hash return false
-            index += 1
-        }
-        if self.count < len(self.values) {
-            self.values[self.count] = hash
-            self.count += 1
-            return true
-        }
-        if (bits & 1) == 0 {
-            return self.zero.insert(hash, bits >> 1)
-        }
-        self.one.insert(hash, bits >> 1)
-    }
-}
-
-struct hashBranch {
-    node Option<own parsedHash> = .None
-
-    fn insert(&self, hash u64, bits u64) bool {
-        const current = replace self.node with .None
-        match current {
-            None: {
-                self.node = .Some(own parsedHash {
-                    values = [hash, 0, 0, 0, 0, 0, 0, 0]
-                    count = 1
-                })
-                true
-            }
-            Some(node): {
-                var entry = node
-                const inserted = entry.insert(hash, bits)
-                self.node = .Some($entry)
-                inserted
-            }
-        }
-    }
-}
-
+// The keys of an object with many fields, to tell a second use of one.
 struct parsedObject {
-    hashes hashBranch
+    seen map.Map<String, bool>
     object own Object
 
     fn insertKey(&self, key String) bool {
-        const hash = keyHash(key)
-        if self.hashes.insert(hash, hash) return true
-        const duplicate = self.object.hasKeyAndReverse(key)
-        self.object.reverse()
-        !duplicate
+        if self.seen.Has(key) return false
+        discard self.seen.Set(text.Copy(key), true)
+        true
     }
 
     fn append(&self, $key String, $value Value) void {
-        self.object.pushFront($key, $value)
+        self.object.append($key, $value)
     }
 
     fn finish(&self) own Object {
-        var result = replace self.object with newObject()
-        result.reverse()
-        result
+        replace self.object with newObject()
     }
 }
 
 fn indexObject($source own Object) own parsedObject {
-    var fields = source
-    var hashes = hashBranch {}
-    var prefix Option<own field> = .None
-    while true {
-        const extracted = replace fields.fields with .None
-        var node = match extracted {
-            None: { break }
-            Some(field): field
-        }
-        const hash = keyHash(node.key)
-        discard hashes.insert(hash, hash)
-        fields.fields = replace node.next with replace prefix with .None
-        prefix = .Some($node)
+    var seen = map.NewText<bool>()
+    const count = source.keys.Len()
+    var at usize = 0
+    while at < count {
+        discard seen.Set(text.Copy(source.keys[at]), true)
+        at += 1
     }
-    fields.fields = reverseFields($prefix, .None)
-    own parsedObject { hashes = hashes object = fields }
+    own parsedObject { seen = seen object = source }
 }
 
 struct parser {
@@ -1103,9 +620,7 @@ struct parser {
 
     fn parseKey(&self, source String, &object Object) Result<String, Error> {
         const key = self.readKey(source) else error { return .Err(error) }
-        const duplicate = object.hasKeyAndReverse(key)
-        object.reverse()
-        if duplicate {
+        if object.has(key) {
             return .Err(parseError(.DuplicateKey, self.offset))
         }
         self.keySeparator(source) else error { return .Err(error) }
@@ -1280,10 +795,9 @@ struct parser {
         $value Value
     ) Result<bool, Error> {
         var fields = object
-        fields.pushFront($key, $value)
+        fields.append($key, $value)
         const closed = self.delimiter(source, 125) else error { return .Err(error) }
         if closed {
-            fields.reverse()
             self.pending = .Some(.Object(fields))
             return .Ok(true)
         }
@@ -1303,10 +817,9 @@ struct parser {
                 return .Ok(true)
             }
             const value = self.parseScalar(source, byte) else error { return .Err(error) }
-            fields.pushFront($key, $value)
+            fields.append($key, $value)
             const closed = self.delimiter(source, 125) else error { return .Err(error) }
             if closed {
-                fields.reverse()
                 self.pending = .Some(.Object(fields))
                 return .Ok(true)
             }
@@ -1407,19 +920,12 @@ struct parser {
     }
 }
 
-fn popField(&object Object, $node own field) Option<ObjectEntry> {
-    const field { key value next } = node
-    object.fields = next
-    object.length = object.length - 1
-    .Some(ObjectEntry { Key = key Value = value })
-}
-
 fn newArray() own Array {
-    own Array { head = .None length = 0 }
+    own Array { items = rows.New<Value>() first = 0 length = 0 }
 }
 
 fn newObject() own Object {
-    own Object { fields = .None length = 0 }
+    own Object { keys = rows.New<String>() values = rows.New<Value>() first = 0 length = 0 }
 }
 
 fn parseError(kind ErrorKind, offset u64) Error {
