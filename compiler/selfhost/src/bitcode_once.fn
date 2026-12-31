@@ -581,7 +581,7 @@ fn onceCountStep(
     if code == 7 || code == 10 return true
     if code == 12 return onceCountStorage(&f, &module, step)
     if code == 15 return onceCountCall(&f, &module, &body, step, block)
-    if code == 6 && step.flags == 0 return true
+    if code == 6 && step.flags == 0 || code == 16 return true
     const bits = onceBits(&module, step.type)
     if code == 11 return bits != 0 && onceCountMerge(&f, &body, step)
     if code > 14 && code != 17 return false
@@ -811,7 +811,7 @@ fn onceSkip(&f bitcodeOnce, &module bitcodeModule, &body bitcodeBody, step bitco
 
 /// Count the uses of all values, and say whether this way writes every step of the body.
 fn onceCount(&f bitcodeOnce, &module bitcodeModule, &body bitcodeBody) bool {
-    if body.twice || body.fixed return false
+    if body.fixed return false
     const global = module.global(body.function)
     const shape = module.typeOf(global.type)
     if global.alignment > 16 return false
@@ -852,7 +852,8 @@ fn onceCount(&f bitcodeOnce, &module bitcodeModule, &body bitcodeBody) bool {
         f.depth -= closed
         block += 1
     }
-    onceSeat(&f, &body)
+    // Where a call can return twice, a variable in a register would lose what it got between.
+    if !body.twice { onceSeat(&f, &body) }
     true
 }
 
@@ -1689,6 +1690,8 @@ fn onceStep(
         Load: onceLoad(&f, &machine, &module, &body, step)
         Store: onceStore(&f, &machine, &module, step)
         Call: onceCall(&f, &machine, &module, &body, step)
+        // Only the strongest order asks for more than the processor does by itself.
+        Fence: { if step.kind == 6 { x64(&machine, 0xf0ae0f, 3) } }
         Freeze: {
             const from = onceRead(&f, &machine, &module, step.a)
             const died = f.died
