@@ -223,6 +223,7 @@ fn irFoldLiteral(&constants irConstants, &item irInstruction) bool {
         Check: {}
         Branch: { if item.memory return changed }
         Set: {}
+        Bits: { return irFoldOnes(&constants, &item) || changed }
         _: { return changed }
     }
     if item.right == 0 || constants.has(item.right) {
@@ -259,6 +260,19 @@ fn irFoldBelow(&constants irConstants, &item irInstruction) bool {
     item.right = 0
     item.literal = value
     item.trap = 0x86
+    true
+}
+
+/// Count the ones of a literal.
+fn irFoldOnes(&constants irConstants, &item irInstruction) bool {
+    if item.condition != 6 || !constants.has(item.left) return false
+    var rest = constants.values.at(item.left)
+    var ones u64 = 0
+    while rest != 0 {
+        rest = rest & (rest - 1)
+        ones += 1
+    }
+    irHoldLiteral(&item, ones)
     true
 }
 

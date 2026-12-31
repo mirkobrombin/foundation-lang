@@ -609,12 +609,18 @@ fn llvmEmitKnownWork(
             count + " = call i64 @" + name + "(i64 " + value + ", i1 false)")
         return count
     }
-    if match work { Swap: true _: false } {
-        llvmRequireExternal(&module, "llvm.bswap.i64", "i64 @llvm.bswap.i64(i64)")
-        const swapped = llvmNextTemporary(&state)
+    const turns = match work {
+        Swap: "bswap"
+        Ones: "ctpop"
+        _: ""
+    }
+    if turns != "" {
+        const name = "llvm." + turns + ".i64"
+        llvmRequireExternal(&module, name, "i64 @" + name + "(i64)")
+        const turned = llvmNextTemporary(&state)
         llvmInstruction(&builder, &state,
-            swapped + " = call i64 @llvm.bswap.i64(i64 " + value + ")")
-        return swapped
+            turned + " = call i64 @" + name + "(i64 " + value + ")")
+        return turned
     }
     if match work { SameBytes: true _: false } {
         const byte = llvmOrderedArgument(&call, &values, 1)

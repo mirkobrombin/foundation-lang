@@ -23,6 +23,7 @@ struct irWriter {
     measured wordTable = newWordTable()
     fixups own arena<irFixup> = newArena<irFixup>()
     stubs own arena<irStub> = newArena<irStub>()
+    counts own arena<irCount> = newArena<irCount>()
     origin u64 = 0
     // End of the code that opens the frame.
     opening u64 = 0
@@ -1216,6 +1217,7 @@ fn irWriteStubs(
     &function firFunction,
     input String
 ) void {
+    irWriteCounts(&w, &machine, &unit)
     var i u64 = 0
     while i < w.stubs.len() {
         const stub = w.stubs.take(i) else { panic("register stub is missing") }
@@ -1770,6 +1772,7 @@ fn irWriteBody(
     w.jumps.clear()
     w.fixups.clear()
     w.stubs.clear()
+    w.counts.clear()
     w.trace.start(unit.sites.len(), unit.scopes.len())
     const framed = w.framed
     const early = w.early

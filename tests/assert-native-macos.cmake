@@ -50,7 +50,7 @@ foreach(name stack kinds)
         --native "${CMAKE_CURRENT_LIST_DIR}/fixtures/blocking_${name}.c" -o program)
     run(0 "${WORK}/program")
 endforeach()
-foreach(name alignedtasks bitops closurestore contractdispatch division dynamicfill
+foreach(name alignedtasks bitops closurestore contractdispatch countones division dynamicfill
     edgecounter floatround liftedwords literaldivisor loopbounds packedloops realtests
     recordstride resultflags selfcalls smalltotals suspendlive tailcalls taskrecord threaddata
     turnedloops variantalign vectorroom widebits workflowtag)

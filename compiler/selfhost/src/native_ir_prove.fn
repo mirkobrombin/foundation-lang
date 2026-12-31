@@ -397,6 +397,7 @@ fn irSizeReason(instruction irInstruction, fact irFact) irReason {
             if !literal || instruction.literal >= bits return irReason {}
             return irReason { left = true bits = bits - instruction.literal }
         }
+        Bits: { return irReason { holds = irCountsOnes(instruction) && bits >= 7 } }
         _: {}
     }
     irReason {}
@@ -429,6 +430,7 @@ fn irLimitReason(instruction irInstruction, fact irFact) irReason {
         And: irReason { holds = fits left = true right = !literal }
         Choose: irReason { left = fits both = !literal }
         ShiftRight: irReason { left = !instruction.signed }
+        Bits: irReason { holds = irCountsOnes(instruction) && fact.limit > 64 }
         _: irReason {}
     }
 }
@@ -546,6 +548,10 @@ fn irReasonFor(instruction irInstruction, fact irFact) irReason {
                 holds = !fact.signed && !fact.above && fact.wide && !instruction.signed &&
                     instruction.width < 8
             }
+        }
+        // A count is at most 64, but it can be zero.
+        Bits: {
+            return irReason { holds = irCountsOnes(instruction) && (fact.signed || !fact.above) }
         }
         _: {}
     }
