@@ -100,6 +100,10 @@ fn irSkipBlocks(&unit irUnit, &allocation irAllocation) void {
             Branch: {
                 last.taken = passages.at(last.taken)
                 last.other = passages.at(last.other)
+                // Nothing is left to choose between two ways to the same block.
+                if last.taken == last.other && last.trap == 0 {
+                    last = irInstruction { operation = .Jump taken = last.taken spot = last.spot }
+                }
             }
             _: { continue }
         }

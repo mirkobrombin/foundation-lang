@@ -270,7 +270,8 @@ fn irNameHighest(&unit irUnit) void {
     var i u64 = 0
     var found = false
     while i < unit.instructions.len() && !found {
-        found = irCountsAbove(irReadInstruction(&unit, i))
+        const item = irReadInstruction(&unit, i)
+        found = irCountsAbove(item) || irNamesHighest(item)
         i += 1
     }
     if !found return
@@ -278,10 +279,32 @@ fn irNameHighest(&unit irUnit) void {
     var definitions = irCountDefinitions(&unit)
     // By the register with such zeros, the word that has them.
     var words = zeroWords(unit.registers + 1)
+    // The place of a highest bit, by the registers that hold it and that count from the other end.
+    var places = zeroWords(unit.registers + 1)
+    var turned = zeroWords(unit.registers + 1)
     i = 0
     while i < unit.instructions.len() {
         const item = irReadInstruction(&unit, i)
         i += 1
+        const once = item.target != 0 && definitions.at(item.target) == 1
+        if once && irNamesHighest(item) { places.set(item.target, 32) }
+        const last = irTurnsPlace(&numbers, item)
+        if last != 0 {
+            const from = if item.right == 0 { item.left } else { item.right }
+            if turned.at(from) != 0 && places.at(from) == last {
+                unit.instructions.set(i - 1, irInstruction {
+                    operation = .Copy
+                    target = item.target
+                    left = turned.at(from)
+                    spot = item.spot
+                })
+            } else {
+                if once && item.right == 0 && turned.at(from) == 0 && places.at(from) == 32 {
+                    turned.set(item.target, from)
+                    places.set(item.target, last)
+                }
+            }
+        }
         if irCountsAbove(item) && definitions.at(item.target) == 1 &&
             definitions.at(item.left) == 1 { words.set(item.target, item.left) }
         const takes = match item.operation { Subtract: true _: false } && !item.memory &&
@@ -295,6 +318,24 @@ fn irNameHighest(&unit irUnit) void {
             spot = item.spot
         })
     }
+}
+
+/// The highest place that an instruction counts down from, 31 less a register or a register with
+/// these bits turned over, or zero.
+fn irTurnsPlace(&numbers irNumbers, item irInstruction) u64 {
+    if item.memory || item.left == 0 return 0
+    match item.operation {
+        Xor: if item.right == 0 && item.literal == 31 { 31 } else { 0 }
+        Subtract: {
+            const known = item.right != 0 && numbers.known.at(item.left) != 0
+            if known && numbers.values.at(item.left) == 31 { 31 } else { 0 }
+        }
+        _: 0
+    }
+}
+
+fn irNamesHighest(item irInstruction) bool {
+    item.condition == 6 && match item.operation { Bits: true _: false }
 }
 
 fn irCountsAbove(item irInstruction) bool {

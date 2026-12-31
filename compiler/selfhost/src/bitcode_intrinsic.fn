@@ -483,6 +483,16 @@ fn bitcodeWordFunction(
             const guard = irMaterialize(&c.b, end)
             word = bitcodeCompute(&c.b, .Or, true, false, word, if bits < 31 { end } else { guard })
         }
+        if !low && positive && bits == 32 && !c.b.unit.arm {
+            // What names the highest bit turns the number of zeros above it around again.
+            const highest = c.b.define(irInstruction {
+                operation = .Bits
+                condition = 6
+                left = word.register
+            })
+            const last = irValue { literal = bits - 1 }
+            return bitcodeAsWord(bitcodeCompute(&c.b, .Xor, false, false, highest, last), 1)
+        }
         const count = c.b.define(irInstruction {
             operation = .Bits
             condition = if low { 0 } else { 1 }
