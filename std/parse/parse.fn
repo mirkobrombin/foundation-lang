@@ -160,10 +160,78 @@ fn U64Records(
 }
 
 fn I64(value String) Result<i64, IntegerError> {
+    // A number of digits alone, with a minus at most, is read where it is.
+    const plain = plainWhole(value)
+    if plain.found return .Ok(plain.value)
     var result i64 = 0
     const status = parseI64Native(value, &result)
     if status == 0 return .Ok(result)
     .Err(integerError(status))
+}
+
+// Reads the whole number that a part of a text holds, from one byte to the one before another,
+// without a copy of the part.
+fn I64Part(value String, start u64, end u64) Result<i64, IntegerError> {
+    if start > end || end > text.ByteLen(value) return .Err(.Invalid)
+    const plain = plainWholeIn(value, usize.From(start), usize.From(end))
+    if plain.found return .Ok(plain.value)
+    const part = text.Slice(value, start, end) else { return .Err(.Invalid) }
+    I64(part)
+}
+
+fn plainWholeIn(data [u8], start usize, end usize) wholeRead {
+    const size = end - start
+    if size == 0 || size > 18 return wholeRead { found = false value = 0 }
+    var at = start
+    var negative = false
+    if data[at] == 45 {
+        negative = true
+        at += 1
+    }
+    if at == end return wholeRead { found = false value = 0 }
+    var total i64 = 0
+    while at < end {
+        const code = data[at]
+        if code < 48 || code > 57 return wholeRead { found = false value = 0 }
+        total = total * 10 + i64.From(code) - 48
+        at += 1
+    }
+    if negative {
+        const zero i64 = 0
+        return wholeRead { found = true value = zero - total }
+    }
+    wholeRead { found = true value = total }
+}
+
+struct wholeRead {
+    found bool
+    value i64
+}
+
+// Reads up to eighteen digits, which always fit, with a minus before them or none. Anything
+// else is left to the long way.
+fn plainWhole(data [u8]) wholeRead {
+    const size = len(data)
+    if size == 0 || size > 18 return wholeRead { found = false value = 0 }
+    var at usize = 0
+    var negative = false
+    if data[0] == 45 {
+        negative = true
+        at = 1
+    }
+    if at == size return wholeRead { found = false value = 0 }
+    var total i64 = 0
+    while at < size {
+        const code = data[at]
+        if code < 48 || code > 57 return wholeRead { found = false value = 0 }
+        total = total * 10 + i64.From(code) - 48
+        at += 1
+    }
+    if negative {
+        const zero i64 = 0
+        return wholeRead { found = true value = zero - total }
+    }
+    wholeRead { found = true value = total }
 }
 
 fn integerError(status i32) IntegerError {

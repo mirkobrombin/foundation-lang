@@ -1,6 +1,7 @@
 package std.split
 
 import std.array
+import std.simd
 import std.text
 
 extern c fn openBuilder(size u64) u64 as foundation_runtime_string_builder_open_with
@@ -10,6 +11,8 @@ extern c fn finish(builder u64) String as foundation_runtime_string_builder_fini
 // The parts of a text between separators, the empty ones included. An empty separator gives the
 // whole text.
 fn Split(value String, separator String) array.Array<String> {
+    // A separator of one byte is looked for in the bytes of the text.
+    if text.ByteLen(separator) == 1 return splitAt(value, firstByte(separator))
     var parts = array.New<String>()
     const size = text.ByteLen(value)
     const width = text.ByteLen(separator)
@@ -21,6 +24,44 @@ fn Split(value String, separator String) array.Array<String> {
     }
     parts.Push(piece(value, start, size))
     parts
+}
+
+// A part of a text: where its first byte lies and where the byte after its last one does.
+struct Part {
+    Start u64
+    End u64
+}
+
+// Where the parts of a text between separators lie, the empty ones included. Nothing is copied:
+// `Piece` gives the text of a part, and `parse.I64Part` reads a number where it is.
+fn Cuts(value String, separator String) array.Array<Part> {
+    var parts = array.New<Part>()
+    parts.Reserve(8)
+    const size = text.ByteLen(value)
+    const width = text.ByteLen(separator)
+    var start u64 = 0
+    if width == 1 {
+        const mark = firstByte(separator)
+        while true {
+            const end = byteFrom(value, start, mark)
+            parts.Push(Part { Start = start End = end })
+            if end >= size { break }
+            start = end + 1
+        }
+        return parts
+    }
+    while width != 0 {
+        const at = text.FindFrom(value, separator, start) else { break }
+        parts.Push(Part { Start = start End = at })
+        start = at + width
+    }
+    parts.Push(Part { Start = start End = size })
+    parts
+}
+
+// The text of a part that `Cuts` found.
+fn Piece(value String, part Part) String {
+    piece(value, part.Start, part.End)
 }
 
 // The words of a text, which any run of ASCII white space separates.
@@ -45,14 +86,47 @@ fn Lines(value String) array.Array<String> {
     const size = text.ByteLen(value)
     var start u64 = 0
     while start < size {
-        const end = text.FindFrom(value, "\n", start) else {
-            lines.Push(piece(value, start, size))
-            break
-        }
+        const end = byteFrom(value, start, 10)
         lines.Push(piece(value, start, end))
         start = end + 1
     }
     lines
+}
+
+fn splitAt(value String, mark u8) array.Array<String> {
+    var parts = array.New<String>()
+    parts.Reserve(8)
+    const size = text.ByteLen(value)
+    var start u64 = 0
+    while true {
+        const end = byteFrom(value, start, mark)
+        parts.Push(piece(value, start, end))
+        if end >= size { break }
+        start = end + 1
+    }
+    parts
+}
+
+fn firstByte(data [u8]) u8 {
+    data[0]
+}
+
+// The place of the first byte of a kind from a position on, or the length when there is none.
+// Sixteen bytes are looked at together while that many are left.
+fn byteFrom(data [u8], from u64, mark u8) u64 {
+    const size = len(data)
+    var at = usize.From(from)
+    const wanted = Vector<u8, 16>.Splat(mark)
+    while at + 16 <= size {
+        const first = Vector<u8, 16>.Read(data, at).Equal(wanted).First()
+        if first < 16 return u64.From(at + first)
+        at += 16
+    }
+    while at < size {
+        if data[at] == mark { break }
+        at += 1
+    }
+    u64.From(at)
 }
 
 // Joins texts with a separator between them.

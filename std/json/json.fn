@@ -12,10 +12,30 @@ extern c fn matchesAt(
     part String
 ) bool as foundation_runtime_string_matches_at
 
-extern c fn nextJsonByte(
-    value String,
-    &offset u64
-) u64 as foundation_runtime_string_next_json_byte
+// Goes over white space and returns the byte that follows, or 256 at the end.
+fn nextJsonByte(data [u8], &offset u64) u64 {
+    const size = u64.From(len(data))
+    var index u64 = offset + 0
+    while index < size {
+        const byte = data[usize.From(index)]
+        if byte != 32 && byte != 9 && byte != 10 && byte != 13 {
+            offset = index
+            return u64.From(byte)
+        }
+        index += 1
+    }
+    offset = index
+    256
+}
+
+// The hash of the bytes of a key, in 32 bits.
+fn keyMark(data [u8]) u64 {
+    var hash u64 = 2166136261
+    for code in data {
+        hash = ((hash ^ u64.From(code)) * 16777619) & 4294967295
+    }
+    hash
+}
 
 extern c fn nextStringByte(
     value String,
@@ -279,6 +299,8 @@ fn fieldOrder(left sortedField, right sortedField) i32 {
 struct Object {
     keys rows.Array<String>
     values rows.Array<Value>
+    // The hash of each key, so that most keys are told apart without looking at their bytes.
+    marks rows.Array<u64>
     // The fields before this position were taken out.
     first usize
     length u64
@@ -300,6 +322,7 @@ struct Object {
     }
 
     fn append(&self, $key String, $value Value) void {
+        self.marks.Push(keyMark(key))
         self.keys.Push($key)
         self.values.Push($value)
         self.length += 1
@@ -307,9 +330,10 @@ struct Object {
 
     fn find(self, expected String) Option<usize> {
         const count = self.keys.Len()
+        const mark = keyMark(expected)
         var at = self.first
         while at < count {
-            if text.Equal(self.keys[at], expected) return .Some(at)
+            if self.marks[at] == mark && self.keys[at] == expected return .Some(at)
             at += 1
         }
         .None
@@ -323,6 +347,7 @@ struct Object {
         const at = self.find(expected) else { return .None }
         self.length -= 1
         discard self.keys.Remove(at)
+        discard self.marks.Remove(at)
         .Some(self.values.Remove(at))
     }
 
@@ -351,6 +376,7 @@ struct Object {
         }
         self.keys.Clear()
         self.values.Clear()
+        self.marks.Clear()
         self.first = 0
         rows.Sort<sortedField>(&fields, fieldOrder)
         var held = rows.New<sortedField>()
@@ -361,6 +387,7 @@ struct Object {
         while true {
             const field = held.Pop() else { break }
             const sortedField { key value } = field
+            self.marks.Push(keyMark(key))
             self.keys.Push($key)
             self.values.Push($value)
         }
@@ -801,7 +828,7 @@ struct parser {
             self.pending = .Some(.Object(fields))
             return .Ok(true)
         }
-        if fields.length == 8 {
+        if fields.length == 64 {
             return self.resumeIndexedObject(source, indexObject($fields))
         }
         self.resumeObject(source, $fields)
@@ -823,7 +850,7 @@ struct parser {
                 self.pending = .Some(.Object(fields))
                 return .Ok(true)
             }
-            if fields.length == 8 {
+            if fields.length == 64 {
                 return self.resumeIndexedObject(source, indexObject($fields))
             }
         }
@@ -925,7 +952,10 @@ fn newArray() own Array {
 }
 
 fn newObject() own Object {
-    own Object { keys = rows.New<String>() values = rows.New<Value>() first = 0 length = 0 }
+    own Object {
+        keys = rows.New<String>() values = rows.New<Value>() marks = rows.New<u64>() first = 0
+        length = 0
+    }
 }
 
 fn parseError(kind ErrorKind, offset u64) Error {
