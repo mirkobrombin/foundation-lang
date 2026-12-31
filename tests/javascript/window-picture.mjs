@@ -45,8 +45,16 @@ async function use() {
             clientX: x, clientY: y, button, buttons: 1, pointerType: 'mouse' }));
         point('pointerdown', 180, 510, 0);
         point('pointermove', 440, 120, -1);
-        pass(400);
     }`);
+    // A press counts only a part of a long pause, so the time goes on from frame to frame.
+    await evaluate(`(async () => {
+        const frame = () => new Promise((done) => requestAnimationFrame(done));
+        for (let step = 0; step < 10; step += 1) {
+            pass(40);
+            await frame();
+            await frame();
+        }
+    })()`);
     await save('used');
 }
 

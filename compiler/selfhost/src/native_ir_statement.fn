@@ -1406,6 +1406,7 @@ fn irLowerWhole(
     b.unit.alone = machine.alone
     b.unit.arm = machine.arm
     b.unit.windows = machine.windows
+    b.spreads = !function.taskFunction
     irOpenLocals(&b, &function)
     irOpenUnit(&b)
     var passing = irPassingOf(&machine, false)
@@ -1452,6 +1453,7 @@ fn irLowerWhole(
     if function.taskFunction && !irCloseTask(&b, &machine, &function, result, dispatch) {
         return false
     }
+    var berths = irSettleBerths(&b)
     if b.frames != 0 {
         const bodies = if b.unit.arm && b.frames > 5 { b.frames } else { 5 }
         b.unit.storage += irFrameSize() * bodies
@@ -1462,6 +1464,7 @@ fn irLowerWhole(
         b.unit.storage += 8
         b.unit.linked = b.unit.storage
     }
+    if b.spreads { irPlaceBerths(&b, &berths) }
     match b.crowd {
         None: true
         Some(place): { discard place false }

@@ -152,45 +152,36 @@ fn irAskCarry(&test irInstruction) void {
 
 /// Let choices take the flags of the comparison or the mask that they ask about, where nothing else
 /// reads its answer. It then stands right before them and leaves no word behind.
-fn irFoldAnswers(&unit irUnit, &readers wordTable) void {
-    const chooses = unit.instructions.holds(.Choose)
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        irFoldMask(&unit, &readers, block)
-        if !chooses continue
-        var at = block.start
-        while at < block.end {
-            const first = at
-            at += 1
-            const count = irChoicesAt(&unit, block, first)
-            if count == 0 || readers.at(unit.instructions.index(first)) != count continue
-            const word = unit.instructions.index(first)
-            const from = irComparedBefore(&unit, block, word, first) else { continue }
-            var test = irReadInstruction(&unit, from)
-            var place = from
-            while place + 1 < first {
-                unit.instructions.set(place, irReadInstruction(&unit, place + 1))
-                place += 1
-            }
-            const masks = match test.operation { And: true _: false }
-            if !masks { irAskCarry(&test) }
-            test.target = 0
-            unit.instructions.set(first - 1, test)
-            at = first
-            while at < first + count {
-                var item = irReadInstruction(&unit, at)
-                item.index = 0
-                if !masks {
-                    item.condition = if item.condition == 0x85 { test.condition } else {
-                        test.condition ^ 1
-                    }
+fn irFoldAnswers(&unit irUnit, &readers wordTable, block irBlock) void {
+    var at = block.start
+    while at < block.end {
+        const first = at
+        at += 1
+        const count = irChoicesAt(&unit, block, first)
+        if count == 0 || readers.at(unit.instructions.index(first)) != count continue
+        const word = unit.instructions.index(first)
+        const from = irComparedBefore(&unit, block, word, first) else { continue }
+        var test = irReadInstruction(&unit, from)
+        var place = from
+        while place + 1 < first {
+            unit.instructions.set(place, irReadInstruction(&unit, place + 1))
+            place += 1
+        }
+        const masks = match test.operation { And: true _: false }
+        if !masks { irAskCarry(&test) }
+        test.target = 0
+        unit.instructions.set(first - 1, test)
+        at = first
+        while at < first + count {
+            var item = irReadInstruction(&unit, at)
+            item.index = 0
+            if !masks {
+                item.condition = if item.condition == 0x85 { test.condition } else {
+                    test.condition ^ 1
                 }
-                unit.instructions.set(at, item)
-                at += 1
             }
+            unit.instructions.set(at, item)
+            at += 1
         }
     }
 }

@@ -1,0 +1,513 @@
+package foundation.compiler
+
+/// Where values lie in the frame. While a function is lowered nobody knows yet which of them
+/// something reaches by address, so every value gets a place that it shares with no other. After
+/// that those with an address share the storage as their lifetimes allow, and the others lie
+/// behind it on their own, where the passes tell them apart by their place. In the end those that
+/// are left share that part as far as they are never needed at the same time.
+
+/// The steps of sixteen bytes that stay free between two places while a function is lowered. An
+/// address a little outside of its value still tells whose it is.
+fn irBerthGap() u64 { 4096 }
+
+/// Storage beyond this many steps is shared as lifetimes allow in any case.
+fn irMostBerths() u64 { 4096 }
+
+/// One more than the claim that a place in the frame belongs to, or zero. The claims come in the
+/// order of their places, with so many free steps between them.
+fn irClaimAt(&claims wordTable, displacement u64, gap u64) u64 {
+    const depth = irFrameDepth(displacement)
+    const slack = gap * 8
+    var low u64 = 0
+    var high = claims.len()
+    while low < high {
+        const middle = (low + high) / 2
+        if (claims.at(middle) >> 32) * 16 + slack < depth { low = middle + 1 } else { high = middle }
+    }
+    if low == claims.len() || depth + slack <= irLow(claims.at(low)) * 16 return 0
+    low + 1
+}
+
+/// How claims move: where they are, and by how much the places in each change.
+struct irBerths {
+    claims wordTable
+    gap u64
+    moves wordTable = newWordTable()
+
+    fn moved(&self, displacement u64) u64 {
+        const gap = self.gap
+        const claim = irClaimAt(&self.claims, displacement, gap)
+        if claim == 0 return displacement
+        irDisplace(displacement, self.moves.at(claim - 1))
+    }
+}
+
+/// Move everything that names a place in the frame.
+fn irMoveBerths(&unit irUnit, &berths irBerths) void {
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const at = i
+        i += 1
+        if !unit.instructions.placed(at) continue
+        var item = irReadInstruction(&unit, at)
+        if item.frame { item.displacement = berths.moved(item.displacement) }
+        const fills = match item.operation { Transfer: item.right == 0 _: false }
+        if fills { item.literal = berths.moved(item.literal) }
+        unit.instructions.set(at, item)
+    }
+    irMoveValues(&unit.arguments, &berths)
+    irMoveValues(&unit.parameters, &berths)
+    i = 0
+    while i < unit.names.len() {
+        const at = i
+        i += 6
+        if unit.names.at(at + 2) != 3 || unit.names.at(at + 3) != 0 continue
+        const place = unit.names.at(at + 4)
+        unit.names.set(at + 4, berths.moved(place))
+    }
+}
+
+fn irMoveValues(&values irValues, &berths irBerths) void {
+    var i u64 = 0
+    while i < values.len() {
+        var value = values.at(i)
+        if value.stored || value.wide {
+            value.literal = berths.moved(value.literal)
+            values.set(i, value)
+        }
+        i += 1
+    }
+}
+
+/// The claims that something names for more than a plain read or write, one more than zero each.
+fn irNamedClaims(&unit irUnit) wordTable {
+    var named = newWordTable()
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        irListNamed(&unit, item, &named)
+        i += 1
+    }
+    i = 0
+    while i < unit.parameters.len() {
+        const value = unit.parameters.at(i)
+        if value.stored || value.wide { discard named.add(value.literal) }
+        i += 1
+    }
+    var found = zeroWords(unit.claims.len())
+    i = 0
+    while i < named.len() {
+        const claim = irClaimAt(&unit.claims, named.at(i), irBerthGap())
+        if claim != 0 { found.set(claim - 1, 1) }
+        i += 1
+    }
+    found
+}
+
+/// Whether two values can lie at the same place by their scopes: so they would if every claim
+/// ended with its statement or block.
+fn irScopesPart(one u64, other u64) bool {
+    irLow(one) < other >> 32 && irLow(other) < one >> 32
+}
+
+/// Close the gaps between the claims with an address that the others leave.
+fn irPackNamed(&claims wordTable, &named wordTable) void {
+    if claims.len() > irMostNeighbors() return
+    var placed = newWordTable()
+    var scopes = newWordTable()
+    var i u64 = 0
+    while i < claims.len() {
+        const at = i
+        i += 1
+        if named.at(at) == 0 continue
+        const scope = claims.at(at)
+        const steps = (scope >> 32) - irLow(scope)
+        var start u64 = 0
+        var k u64 = 0
+        while k < placed.len() {
+            const taken = placed.at(k)
+            const free = taken >> 32 <= start || start + steps <= irLow(taken) ||
+                irScopesPart(scope, scopes.at(k))
+            k += 1
+            if free continue
+            start = taken >> 32
+            k = 0
+        }
+        const claim = start | ((start + steps) << 32)
+        discard placed.add(claim)
+        discard scopes.add(scope)
+        claims.set(at, claim)
+    }
+}
+
+/// Give the claims of a function that is lowered their places. The frames of inlined bodies come
+/// between the two parts.
+fn irSettleBerths(&b irBuilder) irBerths {
+    var berths = irBerths { claims = b.unit.claims.copy() gap = irBerthGap() }
+    const count = b.unit.claims.len()
+    if count == 0 || !b.spreads return berths
+    const whole = b.unit.resident || b.unit.anchors.len() != 0
+    var named = if whole { oneWords(count) } else { irNamedClaims(&b.unit) }
+    b.unit.berths = b.berths.copy()
+    if !whole { irPackNamed(&b.berths, &named) }
+    var storage u64 = 0
+    var i u64 = 0
+    while i < count {
+        const end = b.berths.at(i) >> 32
+        if named.at(i) != 0 && end > storage { storage = end }
+        i += 1
+    }
+    b.unit.storage = storage * 16
+    berths.moves = named
+    berths
+}
+
+fn irPlaceBerths(&b irBuilder, &berths irBerths) void {
+    const count = berths.claims.len()
+    if count == 0 return
+    const base = (b.unit.storage + 15) / 16
+    var alone u64 = 0
+    var i u64 = 0
+    while i < count {
+        const claim = berths.claims.at(i)
+        if berths.moves.at(i) == 0 { alone += (claim >> 32) - irLow(claim) }
+        i += 1
+    }
+    const shares = alone > irMostBerths()
+    var top = base
+    var last = base
+    i = 0
+    while i < count {
+        const claim = berths.claims.at(i)
+        const shared = b.berths.at(i)
+        const steps = (claim >> 32) - irLow(claim)
+        var start = irLow(shared)
+        if berths.moves.at(i) == 0 {
+            start = if shares { base + start } else { top }
+            top = start + steps
+            if top > last { last = top }
+        }
+        b.unit.claims.set(i, start | ((start + steps) << 32))
+        berths.moves.set(i, irDisplace(claim >> 32, irOpposite(start + steps)) * 16)
+        i += 1
+    }
+    irMoveBerths(&b.unit, &berths)
+    if last == base return
+    b.unit.storage = last * 16
+    if shares return
+    b.unit.apartFrom = base + 1
+}
+
+/// The values without an address that something still uses, and which of them must lie apart.
+struct irNeighbors {
+    // The step where they start, and by step behind it one more than the number of its value.
+    base u64
+    owner wordTable
+    // By value: its claim, how it is used, and one bit for every other that must lie apart.
+    claims wordTable = newWordTable()
+    uses wordTable = newWordTable()
+    words u64 = 0
+    apart wordTable = newWordTable()
+
+    /// One more than the number of the value that holds these bytes, or zero. Bytes of two values
+    /// at once are an error.
+    fn holder(&self, displacement u64, width u64) Option<u64> {
+        const depth = irFrameDepth(displacement)
+        const wide u64 = if width == 0 { 1 } else { width }
+        // What the caller passed lies on the other side of the frame.
+        if depth <= self.base * 16 || depth > irLasting() / 2 return .Some(0)
+        const last = (depth - 1) / 16
+        if depth < wide || last - self.base >= self.owner.len() return .None
+        const first = (depth - wide) / 16
+        if first < self.base return .None
+        const found = self.owner.at(last - self.base)
+        if found == 0 || found != self.owner.at(first - self.base) { .None } else { .Some(found) }
+    }
+
+    fn part(&self, one u64, other u64) void {
+        const words = self.words
+        irSetBit(&self.apart, one * words, other)
+        irSetBit(&self.apart, other * words, one)
+    }
+
+    fn parted(&self, one u64, other u64) bool {
+        const words = self.words
+        irHasBit(&self.apart, one * words, other)
+    }
+}
+
+/// How a value without an address is used: at its place, by a name that a debugger looks up, or in
+/// a way that says nothing about when.
+fn irPlainUse() u64 { 1 }
+
+fn irNamedUse() u64 { 2 }
+
+fn irOpenUse() u64 { 4 }
+
+/// More values than this only close up.
+fn irMostNeighbors() u64 { 512 }
+
+fn irListNeighbors(&unit irUnit, base u64) irNeighbors {
+    var near = irNeighbors { base = base owner = zeroWords(unit.storage / 16 - base) }
+    var i u64 = 0
+    while i < unit.claims.len() {
+        const claim = unit.claims.at(i)
+        i += 1
+        if irLow(claim) < base continue
+        const number = near.claims.add(claim) + 1
+        discard near.uses.add(0)
+        var step = irLow(claim)
+        while step < claim >> 32 {
+            near.owner.set(step - base, number)
+            step += 1
+        }
+    }
+    near
+}
+
+/// Note how bytes of the frame are used. Return whether they belong to one value at most.
+fn irNoteBerth(&near irNeighbors, displacement u64, width u64, use u64) bool {
+    const found = near.holder(displacement, width) else { return false }
+    if found != 0 { near.uses.set(found - 1, near.uses.at(found - 1) | use) }
+    true
+}
+
+fn irNoteValues(&near irNeighbors, &values irValues) bool {
+    var i u64 = 0
+    while i < values.len() {
+        const value = values.at(i)
+        i += 1
+        if (value.stored || value.wide) && !irNoteBerth(&near, value.literal, 0, irOpenUse()) {
+            return false
+        }
+    }
+    true
+}
+
+/// Note every use of the values without an address. Return whether each lies in one of them.
+fn irNoteUses(&unit irUnit, &near irNeighbors) bool {
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const at = i
+        i += 1
+        if !unit.instructions.placed(at) continue
+        const item = irReadInstruction(&unit, at)
+        const filled = irFilledBy(item)
+        const read = if item.index == 0 { irFrameRead(item) } else { 0 }
+        if filled.width != 0 && !irNoteBerth(&near, filled.place, filled.width, irPlainUse()) ||
+            read != 0 && !irNoteBerth(&near, item.displacement, read, irPlainUse()) return false
+        const plain = read != 0 || filled.width != 0 && filled.place == item.displacement
+        if item.frame && !plain && !irNoteBerth(&near, item.displacement, 0, irOpenUse()) return false
+    }
+    if !irNoteValues(&near, &unit.arguments) || !irNoteValues(&near, &unit.parameters) return false
+    i = 0
+    while i < unit.names.len() {
+        const at = i
+        i += 6
+        if unit.names.at(at + 2) != 3 || unit.names.at(at + 3) != 0 continue
+        const size = irLow(unit.names.at(at + 5))
+        if !irNoteBerth(&near, unit.names.at(at + 4), size, irNamedUse()) return false
+    }
+    true
+}
+
+/// The values that something may have written by the start of every block, one bit for each.
+fn irFindWritten(&unit irUnit, &near irNeighbors, &successors wordTable) wordTable {
+    const words = near.words
+    const none = unit.blocks.len()
+    var written = zeroWords((none + 1) * words)
+    var fills = zeroWords(none * words)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            if !unit.instructions.placed(place) continue
+            const filled = irFilledBy(irReadInstruction(&unit, place))
+            if filled.width == 0 continue
+            const found = near.holder(filled.place, filled.width) else { continue }
+            if found != 0 { irSetBit(&fills, id * words, found - 1) }
+        }
+    }
+    var changed = true
+    while changed {
+        changed = false
+        i = 0
+        while i < unit.order.len() {
+            const id = unit.order.at(i)
+            var side u64 = 0
+            while side < 2 {
+                const next = successors.at(i * 2 + side)
+                side += 1
+                if next == none continue
+                var word u64 = 0
+                while word < words {
+                    const out = written.at(id * words + word) | fills.at(id * words + word)
+                    const now = written.at(next * words + word)
+                    if (out & ~now) != 0 {
+                        written.set(next * words + word, now | out)
+                        changed = true
+                    }
+                    word += 1
+                }
+            }
+            i += 1
+        }
+    }
+    written
+}
+
+/// Values lie apart when one is written while the other holds something that is read later.
+fn irPartNeighbors(&unit irUnit, &near irNeighbors) void {
+    const count = near.claims.len()
+    near.words = count / 64 + 1
+    near.apart = zeroWords(count * near.words)
+    // The words of the frame that hold them, for what is read later.
+    var read = zeroWords(unit.storage / 8)
+    var step u64 = 0
+    while step < near.owner.len() {
+        const number = near.owner.at(step)
+        if number != 0 && near.uses.at(number - 1) != 0 {
+            read.set((near.base + step) * 2, 1)
+            read.set((near.base + step) * 2 + 1, 1)
+        }
+        step += 1
+    }
+    var unread = irFindUnread(&unit, &read, false)
+    var successors = irListSuccessors(&unit)
+    var written = irFindWritten(&unit, &near, &successors)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        unread.open(id)
+        var at = block.end
+        while at > block.start {
+            at -= 1
+            if !unit.instructions.placed(at) continue
+            const item = irReadInstruction(&unit, at)
+            const filled = irFilledBy(item)
+            const width = irFrameRead(item)
+            if filled.width != 0 {
+                const found = near.holder(filled.place, filled.width) else { continue }
+                if found != 0 {
+                    irPartWritten(&unit, &near, &unread, found - 1, &written, block, id, at)
+                    // A copy reads and writes in one go.
+                    if width != 0 {
+                        const from = near.holder(item.displacement, width) else { continue }
+                        if from != 0 && from != found { near.part(from - 1, found - 1) }
+                    }
+                }
+                unread.write(filled.place, filled.width)
+            }
+            if width != 0 { unread.read(item.displacement, width) }
+        }
+    }
+}
+
+/// Part a value that an instruction writes from those that are read behind it. One that nothing
+/// has written yet has nothing to lose.
+fn irPartWritten(
+    &unit irUnit,
+    &near irNeighbors,
+    &unread irUnread,
+    value u64,
+    &written wordTable,
+    block irBlock,
+    id u64,
+    at u64
+) void {
+    var other u64 = 0
+    while other < near.claims.len() {
+        const one = other
+        other += 1
+        if one == value || near.uses.at(one) == 0 || near.parted(one, value) continue
+        const claim = near.claims.at(one)
+        const size = ((claim >> 32) - irLow(claim)) * 16
+        if !unread.reads(irFrameOffset((claim >> 32) * 16), size) continue
+        if !irHasBit(&written, id * near.words, one) {
+            // It is new in this block, if at all.
+            var before = false
+            var step = block.start
+            while step < at && !before {
+                if unit.instructions.placed(step) {
+                    const filled = irFilledBy(irReadInstruction(&unit, step))
+                    if filled.width != 0 {
+                        before = match near.holder(filled.place, filled.width) {
+                            Some(found): found == one + 1
+                            None: true
+                        }
+                    }
+                }
+                step += 1
+            }
+            if !before continue
+        }
+        near.part(value, one)
+    }
+}
+
+/// Whether two values can share a place. Those with a name do so only as their scopes allow.
+fn irMayShare(&near irNeighbors, &shared wordTable, one u64, other u64) bool {
+    const uses = near.uses.at(one) | near.uses.at(other)
+    if (uses & irOpenUse()) != 0 || near.parted(one, other) return false
+    if (uses & irNamedUse()) == 0 return true
+    irScopesPart(shared.at(one), shared.at(other))
+}
+
+/// Give the values without an address that are left their places for good.
+fn irCloseBerths(&unit irUnit) void {
+    if unit.apartFrom == 0 return
+    const base = unit.apartFrom - 1
+    unit.apartFrom = 0
+    var near = irListNeighbors(&unit, base)
+    if near.claims.len() == 0 || !irNoteUses(&unit, &near) return
+    // Where each would lie by its scope. What came later has no such place.
+    var shared = newWordTable()
+    var left u64 = 0
+    var i u64 = 0
+    while i < unit.claims.len() {
+        if irLow(unit.claims.at(i)) >= base {
+            if near.uses.at(shared.len()) != 0 { left += 1 }
+            discard shared.add(if i < unit.berths.len() { unit.berths.at(i) } else { 0 })
+        }
+        i += 1
+    }
+    const shares = left > 1 && left <= irMostNeighbors()
+    if shares { irPartNeighbors(&unit, &near) }
+    var berths = irBerths { claims = near.claims.copy() gap = 0 }
+    var starts = newWordTable()
+    var top = base
+    i = 0
+    while i < near.claims.len() {
+        const claim = near.claims.at(i)
+        const steps = (claim >> 32) - irLow(claim)
+        var start = if shares { base } else { top }
+        if near.uses.at(i) != 0 {
+            // The lowest place that is free of all that must lie apart.
+            var other u64 = 0
+            while shares && other < i {
+                const one = other
+                other += 1
+                const taken = starts.at(one)
+                const placed = near.claims.at(one)
+                const end = taken + (placed >> 32) - irLow(placed)
+                if near.uses.at(one) == 0 || end <= start || start + steps <= taken ||
+                    irMayShare(&near, &shared, i, one) continue
+                start = end
+                other = 0
+            }
+            if start + steps > top { top = start + steps }
+        }
+        discard starts.add(start)
+        discard berths.moves.add(irDisplace(claim >> 32, irOpposite(start + steps)) * 16)
+        i += 1
+    }
+    irMoveBerths(&unit, &berths)
+    unit.storage = top * 16
+}
