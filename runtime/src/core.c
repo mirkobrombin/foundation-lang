@@ -571,9 +571,10 @@ fdn_frame **fdn_frame_open(fdn_frame *frame, const char *package_name, const cha
    nothing in it is aligned.
 
    A frame with three as its native boundary holds the same, and it lies right below the saved RBP
-   of its function. Its callers may have linked no frame at all. Such a caller leaves an
-   instruction behind its call that does nothing and holds the distance from the return address to
-   a place, and it keeps its own RBP, so that the callers can be followed on the stack. A place ends
+   of its function. Its callers may have linked no frame at all. Such a caller leaves the distance
+   from the return address to a place, in a table of its module that is searched by that address
+   or else in an instruction behind its call that does nothing, and it keeps its own RBP, so
+   that the callers can be followed on the stack. A place ends
    with its own distance from the start of its table. Code that only passes a call on leaves a
    distance that no table reaches, and a trace goes on with its caller. */
 #define FDN_FRAME_RECORDED 2
@@ -663,11 +664,93 @@ typedef struct fdn_frame_return {
     const char *address;
 } fdn_frame_return;
 
-/* The distance that a caller left behind its call, or zero. Padding never holds one. */
+#if defined(__linux__) && defined(__x86_64__)
+/* The calls of a module that leave no frame, in a table that its linker gathers between two names
+   of the module: for each one the distance from the entry to the address that the call returns
+   to, and the distance from there to its place. A module without the table has both names at one
+   address. */
+typedef struct fdn_frame_listed {
+    int32_t address;
+    uint32_t distance;
+} fdn_frame_listed;
+
+extern const fdn_frame_listed __start_fdn_returns[] __attribute__((weak, visibility("hidden")));
+extern const fdn_frame_listed __stop_fdn_returns[] __attribute__((weak, visibility("hidden")));
+
+static uintptr_t fdn_frame_listed_address(const fdn_frame_listed *entry) {
+    return (uintptr_t)entry + (uintptr_t)(intptr_t)entry->address;
+}
+
+/* The distance that the table holds for a return address, or zero. A panic reads it, also where
+   nothing can be allocated or locked, so the only state is whether the entries were found in
+   the order of their addresses: 1 when they are, 2 when a search has to try each one. */
+static uint32_t fdn_frame_listed_distance(const char *address) {
+    static atomic_int ordered;
+    const uintptr_t start = (uintptr_t)__start_fdn_returns;
+    const uintptr_t stop = (uintptr_t)__stop_fdn_returns;
+    const uintptr_t wanted = (uintptr_t)address;
+    const fdn_frame_listed *entries = (const fdn_frame_listed *)start;
+    size_t count;
+    size_t low = 0;
+    size_t high;
+    size_t index;
+    int order;
+    if (start >= stop || start % _Alignof(fdn_frame_listed) != 0 ||
+        (stop - start) % sizeof(*entries) != 0) {
+        return 0;
+    }
+    count = (stop - start) / sizeof(*entries);
+    high = count;
+    order = atomic_load_explicit(&ordered, memory_order_relaxed);
+    if (order == 0) {
+        order = 1;
+        for (index = 1; index < count; ++index) {
+            if (fdn_frame_listed_address(&entries[index - 1]) >=
+                fdn_frame_listed_address(&entries[index])) {
+                order = 2;
+                break;
+            }
+        }
+        atomic_store_explicit(&ordered, order, memory_order_relaxed);
+    }
+    if (order == 2) {
+        for (index = 0; index < count; ++index) {
+            if (fdn_frame_listed_address(&entries[index]) == wanted) {
+                return entries[index].distance;
+            }
+        }
+        return 0;
+    }
+    while (low < high) {
+        const size_t middle = low + (high - low) / 2;
+        const uintptr_t found = fdn_frame_listed_address(&entries[middle]);
+        if (found == wanted) {
+            return entries[middle].distance;
+        }
+        if (found < wanted) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return 0;
+}
+#else
+static uint32_t fdn_frame_listed_distance(const char *address) {
+    (void)address;
+    return 0;
+}
+#endif
+
+/* The distance that a caller left for its call, in the table or behind the call, or zero.
+   Padding never holds one. */
 static uint32_t fdn_frame_returned(const char *address) {
     static const unsigned char mark[3] = {0x0f, 0x1f, 0x80};
-    uint32_t distance;
+    uint32_t distance = fdn_frame_listed_distance(address);
     size_t index;
+    if (distance != 0) {
+        return distance;
+    }
     for (index = 0; index < sizeof(mark); ++index) {
         if ((unsigned char)address[index] != mark[index]) {
             return 0;
@@ -710,6 +793,10 @@ static const fdn_frame *fdn_frame_next(fdn_frame_walk *walk) {
             continue;
         }
         (void)memcpy(&place, caller.address + distance, sizeof(place));
+        /* The table of a place lies behind the code that calls: anything else is no place. */
+        if (place.distance >= distance) {
+            break;
+        }
         memset(&walk->shown, 0, sizeof(walk->shown));
         walk->shown.package_name = caller.address + distance - place.distance;
         walk->shown.line = place.distance;
