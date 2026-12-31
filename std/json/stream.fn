@@ -274,12 +274,8 @@ struct Reader {
 
     fn Value(&self, source String, &value Value) bool {
         var state = self.parser(source)
-        const found = state.readValue(source, self.depth) else error {
-            discard error
-            return self.fail()
-        }
+        if !state.readValue(source, source, self.depth, &value) return self.fail()
         self.offset = state.offset
-        value = found
         true
     }
 
@@ -319,6 +315,7 @@ struct Reader {
             stack = frameStack { top = .None spare = .None depth = 0 }
             pending = .None
             result = .None
+            failure = parseError(.UnexpectedEnd, 0)
         }
     }
 }
