@@ -172,9 +172,17 @@ struct openSSLServerReader implements ServerReader {
         spawn readOpenSSLServerLine($self, limit)
     }
 
-    fn ReadLines($self, limit u64, most u64) Task<own ServerReadLinesOutcome> {
+    fn ReadLines(
+        $self,
+        limit u64,
+        most u64,
+        deadline Option<net.Deadline>
+    ) Task<own ServerReadLinesOutcome> {
+        discard deadline
         spawn readOpenSSLServerLines($self, limit, most)
     }
+
+    fn HasDeadlines(self) bool { false }
 
     fn ReadExact($self, length u64) Task<own ServerReadOutcome> {
         spawn readOpenSSLServerExact($self, length)

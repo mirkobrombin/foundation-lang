@@ -1424,20 +1424,33 @@ int32_t foundation_runtime_bytes_builder_append_byte(uint64_t handle, uint64_t v
     return 0;
 }
 
+static int32_t fdn_bytes_builder_put(fdn_bytes_builder *builder, const void *data,
+                                     size_t length) {
+    if (!fdn_bytes_builder_reserve(builder, length)) {
+        return 2;
+    }
+    if (length != 0) {
+        (void)memcpy(builder->data + builder->length, data, length);
+        builder->length += length;
+    }
+    return 0;
+}
+
 int32_t foundation_runtime_bytes_builder_append(uint64_t handle, uint64_t value_handle) {
     fdn_bytes_builder *builder = fdn_bytes_builder_value(handle);
     const fdn_bytes *value = fdn_bytes_value(value_handle);
     if (builder == NULL || value == NULL) {
         return 1;
     }
-    if (!fdn_bytes_builder_reserve(builder, value->length)) {
-        return 2;
+    return fdn_bytes_builder_put(builder, value->data, value->length);
+}
+
+int32_t foundation_runtime_bytes_builder_append_text(uint64_t handle, const fdn_string *value) {
+    fdn_bytes_builder *builder = fdn_bytes_builder_value(handle);
+    if (builder == NULL || value == NULL) {
+        return 1;
     }
-    if (value->length != 0) {
-        (void)memcpy(builder->data + builder->length, value->data, value->length);
-        builder->length += value->length;
-    }
-    return 0;
+    return fdn_bytes_builder_put(builder, value->data, value->length);
 }
 
 int32_t foundation_runtime_bytes_builder_set_byte(uint64_t handle, uint64_t index,

@@ -10,6 +10,7 @@ import std.net
 import std.parse
 import std.pattern as portablePattern
 import std.text
+import std.time
 
 // Declares one statically discoverable HTTP endpoint.
 attribute Route(method Method, path String) targets(fn, method)
@@ -76,18 +77,11 @@ struct Request {
     Headers own collections.List<HeaderValue>
     Params own collections.List<Parameter>
 
-    fn Param(&self, name String) Option<String> {
-        var active = replace self.Params with collections.NewList<Parameter>()
-        var reversed = collections.NewList<Parameter>()
+    fn Param(self, name String) Option<String> {
         var result Option<String> = .None
-        while !active.IsEmpty() {
-            const parameter = parameterValue(active.PopFront())
-            if parameter.Name == name {
-                result = .Some(text.Copy(parameter.Value))
-            }
-            reversed.PushFront($parameter)
+        for parameter in self.Params {
+            if parameter.Name == name { result = .Some(text.Copy(parameter.Value)) }
         }
-        self.Params = reverseParameters($reversed)
         result
     }
 
@@ -99,25 +93,12 @@ struct Request {
         queryValueAfter(self.Body, name, 0)
     }
 
-    fn Header(&self, name String) Option<String> {
-        var active = replace self.Headers with collections.NewList<HeaderValue>()
-        var reversed = collections.NewList<HeaderValue>()
-        var result Option<String> = .None
-        var found = false
-        while !active.IsEmpty() {
-            const header = headerValue(active.PopFront())
-            if !found && equalFoldAscii(header.Name, name) {
-                result = .Some(text.Copy(header.Value))
-                found = true
-            }
-            reversed.PushFront($header)
-        }
-        self.Headers = reverseHeaders($reversed)
-        result
+    fn Header(self, name String) Option<String> {
+        headerNamed(self.Headers, name)
     }
 
     // Reports whether Content-Type selects JSON, including parameters.
-    fn IsJSON(&self) bool {
+    fn IsJSON(self) bool {
         const contentType = self.Header("Content-Type")
         match contentType {
             None: false
@@ -138,65 +119,42 @@ struct Response {
     }
 
     // Returns the first response header using ASCII case-insensitive matching.
-    fn Header(&self, name String) Option<String> {
-        var active = replace self.Headers with collections.NewList<HeaderValue>()
-        var reversed = collections.NewList<HeaderValue>()
-        var result Option<String> = .None
-        var found = false
-        while !active.IsEmpty() {
-            const header = headerValue(active.PopFront())
-            if !found && equalFoldAscii(header.Name, name) {
-                result = .Some(text.Copy(header.Value))
-                found = true
-            }
-            reversed.PushFront($header)
-        }
-        self.Headers = reverseHeaders($reversed)
-        result
+    fn Header(self, name String) Option<String> {
+        headerNamed(self.Headers, name)
     }
 
     // Replaces every matching response header with one canonical value.
     fn SetHeader(&self, name String, value String) void {
-        var active = replace self.Headers with collections.NewList<HeaderValue>()
-        var reversed = collections.NewList<HeaderValue>()
-        var replaced = false
-        while !active.IsEmpty() {
-            const header = headerValue(active.PopFront())
-            if equalFoldAscii(header.Name, name) {
-                if !replaced {
-                    reversed.PushFront(HeaderValue {
-                        Name = text.Copy(name)
-                        Value = text.Copy(value)
-                    })
-                    replaced = true
-                }
-                discard header
-            } else {
-                reversed.PushFront($header)
-            }
+        const place = headerFrom(self.Headers, name, 0) else {
+            self.AddHeader(name, value)
+            return
         }
-        if !replaced {
-            reversed.PushFront(HeaderValue {
-                Name = text.Copy(name)
-                Value = text.Copy(value)
-            })
+        self.Headers[place] = HeaderValue { Name = text.Copy(name) Value = text.Copy(value) }
+        while true {
+            const extra = headerFrom(self.Headers, name, place + 1) else { return }
+            discard self.Headers.Remove(extra)
         }
-        self.Headers = reverseHeaders($reversed)
     }
 
     // Appends one response header without replacing existing values.
     fn AddHeader(&self, name String, value String) void {
-        var active = replace self.Headers with collections.NewList<HeaderValue>()
-        var reversed = collections.NewList<HeaderValue>()
-        while !active.IsEmpty() {
-            reversed.PushFront(headerValue(active.PopFront()))
-        }
-        reversed.PushFront(HeaderValue {
-            Name = text.Copy(name)
-            Value = text.Copy(value)
-        })
-        self.Headers = reverseHeaders($reversed)
+        self.Headers.PushBack(HeaderValue { Name = text.Copy(name) Value = text.Copy(value) })
     }
+}
+
+fn headerNamed(headers [HeaderValue], name String) Option<String> {
+    const place = headerFrom(headers, name, 0) else { return .None }
+    .Some(text.Copy(headers[place].Value))
+}
+
+// The place of the first header with a name, from a place on.
+fn headerFrom(headers [HeaderValue], name String, start usize) Option<usize> {
+    var place = start
+    while place < len(headers) {
+        if equalFoldAscii(headers[place].Name, name) return .Some(place)
+        place += 1
+    }
+    .None
 }
 
 enum RegistrationError {
@@ -291,14 +249,6 @@ struct routePattern {
     path String
 }
 
-struct routeTableSearch {
-    found bool
-    pathSeen bool
-    id u64
-    params own collections.List<Parameter>
-    rank String
-}
-
 // Stores validated route metadata without owning application handlers.
 struct RouteTable {
     routes own collections.List<routePattern>
@@ -315,7 +265,7 @@ struct RouteTable {
             return .Err(error)
         }
         discard valid
-        const available = tableRegistrationConflict(&self, id, method, path) else error {
+        const available = tableRegistrationConflict(self, id, method, path) else error {
             return .Err(error)
         }
         discard available
@@ -328,15 +278,26 @@ struct RouteTable {
         method Method,
         path String
     ) Result<RouteMatch, MatchError> {
-        const selected = findTableRoute(&self, method, path)
-        const routeTableSearch { found pathSeen id params rank } = selected
-        discard rank
-        if !found {
-            discard params
+        var found Option<usize> = .None
+        var pathSeen = false
+        for place in 0..len(self.routes) {
+            if !patternMatches(self.routes[place].path, path) { continue }
+            pathSeen = true
+            if !methodEqual(self.routes[place].method, method) { continue }
+            const better = match found {
+                None: true
+                Some(best): patternOutranks(self.routes[place].path, self.routes[best].path)
+            }
+            if better { found = .Some(place) }
+        }
+        const best = found else {
             if pathSeen return .Err(.MethodNotAllowed)
             return .Err(.NotFound)
         }
-        .Ok(RouteMatch { Id = id Params = params })
+        .Ok(RouteMatch {
+            Id = self.routes[best].id
+            Params = patternParameters(self.routes[best].path, path)
+        })
     }
 }
 
@@ -384,7 +345,8 @@ struct routerMiddleware<E> {
     path String
     order i32
     sequence u64
-    handler own Middleware<E>
+    // Empty while this middleware handles a request.
+    handler Option<own Middleware<E>>
 }
 
 struct pathCursor {
@@ -422,11 +384,6 @@ struct parameterNames {
     value String
 }
 
-struct pathMatch {
-    params own collections.List<Parameter>
-    rank String
-}
-
 enum componentError {
     Malformed
 }
@@ -461,14 +418,6 @@ struct componentCursor {
     }
 }
 
-struct routeSearch {
-    found bool
-    pathSeen bool
-    pattern String
-    params own collections.List<Parameter>
-    rank String
-}
-
 struct Router<E> implements Application<E> {
     routes own collections.List<own route<E>>
     middleware own collections.List<own routerMiddleware<E>>
@@ -487,7 +436,7 @@ struct Router<E> implements Application<E> {
             return .Err(error)
         }
         discard valid
-        const available = registrationConflict(&self, method, path) else error {
+        const available = registrationConflict(self, method, path) else error {
             return .Err(error)
         }
         discard available
@@ -545,7 +494,7 @@ struct Router<E> implements Application<E> {
         ) Result<Response, DispatchError<E>>
     ) Result<void, MiddlewareRegistrationError> {
         if !validMiddlewareGroup(prefix) return .Err(.InvalidGroup)
-        if !routerScopeExists(&self, .Group, .GET, prefix) return .Err(.UnknownGroup)
+        if !routerScopeExists(self, .Group, .GET, prefix) return .Err(.UnknownGroup)
         registerRouterMiddleware(
             &self,
             .Group,
@@ -564,7 +513,7 @@ struct Router<E> implements Application<E> {
         $middleware own Middleware<E>
     ) Result<void, MiddlewareRegistrationError> {
         if !validMiddlewareGroup(prefix) return .Err(.InvalidGroup)
-        if !routerScopeExists(&self, .Group, .GET, prefix) return .Err(.UnknownGroup)
+        if !routerScopeExists(self, .Group, .GET, prefix) return .Err(.UnknownGroup)
         registerRouterMiddleware(
             &self,
             .Group,
@@ -586,7 +535,7 @@ struct Router<E> implements Application<E> {
             fn($Request) Result<Response, DispatchError<E>>
         ) Result<Response, DispatchError<E>>
     ) Result<void, MiddlewareRegistrationError> {
-        if !routerScopeExists(&self, .Route, method, path) return .Err(.UnknownRoute)
+        if !routerScopeExists(self, .Route, method, path) return .Err(.UnknownRoute)
         registerRouterMiddleware(
             &self,
             .Route,
@@ -605,7 +554,7 @@ struct Router<E> implements Application<E> {
         order i32,
         $middleware own Middleware<E>
     ) Result<void, MiddlewareRegistrationError> {
-        if !routerScopeExists(&self, .Route, method, path) return .Err(.UnknownRoute)
+        if !routerScopeExists(self, .Route, method, path) return .Err(.UnknownRoute)
         registerRouterMiddleware(
             &self,
             .Route,
@@ -621,152 +570,104 @@ struct Router<E> implements Application<E> {
         &self,
         $request Request
     ) Result<Response, DispatchError<E>> {
-        dispatchGlobalMiddleware(&self, $request)
+        dispatchGlobalMiddleware(&self, 0, $request)
     }
 }
 
+// Runs the middleware of the whole router from a place on, then finds the route.
 fn dispatchGlobalMiddleware<E>(
     &router Router<E>,
+    place usize,
     $request Request
 ) Result<Response, DispatchError<E>> {
-    if router.middleware.IsEmpty() return dispatchMatchedRoute(&router, $request)
-
-    const current = middlewareValue(router.middleware.PopFront())
-    const routerMiddleware { scope method path order sequence handler } = current
-    if middlewareScopeScore(scope) != 0 {
-        router.middleware.PushFront(own routerMiddleware<E> {
-            scope = scope
-            method = method
-            path = path
-            order = order
-            sequence = sequence
-            handler = handler
-        })
-        return dispatchMatchedRoute(&router, $request)
+    if place >= len(router.middleware) ||
+        middlewareScopeScore(router.middleware[place].scope) != 0 {
+        return dispatchMatchedRoute(&router, place, $request)
     }
-
-    var activeHandler = handler
-    const handled = activeHandler.Handle(
+    var handler = activeMiddleware(replace router.middleware[place].handler with .None)
+    const handled = handler.Handle(
         $request,
         fn(
             $nextRequest Request
-        ) Result<Response, DispatchError<E>> capture(&router) {
-            dispatchGlobalMiddleware(&router, $nextRequest)
+        ) Result<Response, DispatchError<E>> capture(&router, place) {
+            dispatchGlobalMiddleware(&router, place + 1, $nextRequest)
         }
     )
-    router.middleware.PushFront(own routerMiddleware<E> {
-        scope = scope
-        method = method
-        path = path
-        order = order
-        sequence = sequence
-        handler = activeHandler
-    })
+    router.middleware[place].handler = .Some(handler)
     handled
 }
 
 fn dispatchMatchedRoute<E>(
     &router Router<E>,
+    place usize,
     $request Request
 ) Result<Response, DispatchError<E>> {
-    const selected = findRoute(&router, request.Method, request.Path)
-    const routeSearch { found pathSeen pattern params rank } = selected
-    discard rank
-    if !found {
-        discard params
+    var found Option<usize> = .None
+    var pathSeen = false
+    for index in 0..len(router.routes) {
+        if !patternMatches(router.routes[index].path, request.Path) { continue }
+        pathSeen = true
+        if !methodEqual(router.routes[index].method, request.Method) { continue }
+        const better = match found {
+            None: true
+            Some(best): patternOutranks(router.routes[index].path, router.routes[best].path)
+        }
+        if better { found = .Some(index) }
+    }
+    const best = found else {
         if pathSeen return .Err(.MethodNotAllowed)
         return .Err(.NotFound)
     }
-    var activeRequest = request
-    const previousParams = replace activeRequest.Params with params
-    discard previousParams
-    dispatchScopedMiddleware(
-        &router,
-        activeRequest.Method,
-        pattern,
-        $activeRequest
-    )
+    var active = request
+    active.Params = patternParameters(router.routes[best].path, active.Path)
+    dispatchScopedMiddleware(&router, place, best, $active)
 }
 
+// Runs the middleware of a group or a route from a place on, then the handler of the route.
 fn dispatchScopedMiddleware<E>(
     &router Router<E>,
-    expectedMethod Method,
-    pattern String,
+    start usize,
+    target usize,
     $request Request
 ) Result<Response, DispatchError<E>> {
-    if router.middleware.IsEmpty() {
-        return dispatchRoute(&router, expectedMethod, pattern, $request)
+    var place = start
+    while place < len(router.middleware) {
+        if middlewareApplies(
+            router.middleware[place].scope,
+            router.middleware[place].method,
+            router.middleware[place].path,
+            router.routes[target].method,
+            router.routes[target].path
+        ) {
+            break
+        }
+        place += 1
     }
-
-    const current = middlewareValue(router.middleware.PopFront())
-    const routerMiddleware { scope method path order sequence handler } = current
-    const applies = middlewareApplies(scope, method, path, expectedMethod, pattern)
-    const nextPattern = text.Copy(pattern)
-    var activeHandler = handler
-    const handled = if applies {
-        activeHandler.Handle(
-            $request,
-            fn(
-                $nextRequest Request
-            ) Result<Response, DispatchError<E>> capture(&router, expectedMethod, $nextPattern) {
-                dispatchScopedMiddleware(
-                    &router,
-                    expectedMethod,
-                    nextPattern,
-                    $nextRequest
-                )
-            }
-        )
-    } else {
-        discard nextPattern
-        dispatchScopedMiddleware(&router, expectedMethod, pattern, $request)
+    if place >= len(router.middleware) {
+        const handled = router.routes[target].handler.Handle($request)
+        return match handled {
+            Ok(response): .Ok(response)
+            Err(error): .Err(.Handler(error = error))
+        }
     }
-    router.middleware.PushFront(own routerMiddleware<E> {
-        scope = scope
-        method = method
-        path = path
-        order = order
-        sequence = sequence
-        handler = activeHandler
-    })
+    var handler = activeMiddleware(replace router.middleware[place].handler with .None)
+    const handled = handler.Handle(
+        $request,
+        fn(
+            $nextRequest Request
+        ) Result<Response, DispatchError<E>> capture(&router, place, target) {
+            dispatchScopedMiddleware(&router, place + 1, target, $nextRequest)
+        }
+    )
+    router.middleware[place].handler = .Some(handler)
     handled
 }
 
-fn dispatchRoute<E>(
-    &router Router<E>,
-    expectedMethod Method,
-    pattern String,
-    $request Request
-) Result<Response, DispatchError<E>> {
-    var active = replace router.routes with newRouteList<E>()
-    var processed = newRouteList<E>()
-
-    while !active.IsEmpty() {
-        const current = routeValue(active.PopFront())
-        const route { method path handler } = current
-        if path == pattern && methodEqual(method, expectedMethod) {
-            const handled = handler.Handle($request)
-            processed.PushFront(own route<E> {
-                method = method
-                path = path
-                handler = handler
-            })
-            moveRemainingRoutes(&processed, $active)
-            router.routes = reverseRoutes($processed)
-            return match handled {
-                Ok(response): .Ok(response)
-                Err(error): .Err(.Handler(error = error))
-            }
-        }
-        processed.PushFront(own route<E> {
-            method = method
-            path = path
-            handler = handler
-        })
+fn activeMiddleware<E>($value Option<own Middleware<E>>) own Middleware<E> {
+    match value {
+        Some(handler): handler
+        None: panic("HTTP middleware runs inside itself")
     }
-
-    router.routes = reverseRoutes($processed)
-    .Err(.NotFound)
 }
 
 struct corsPolicy {
@@ -792,8 +693,16 @@ contract ServerConnection {
 // Owns a request stream without exposing a concrete TCP reader to Server.
 contract ServerReader {
     fn ReadLine($self, limit u64) Task<own ServerReadLineOutcome>
-    // Reads lines up to an empty one, at most `most` of them, in one task.
-    fn ReadLines($self, limit u64, most u64) Task<own ServerReadLinesOutcome>
+    // Reads lines up to an empty one, at most `most` of them, in one task. A deadline ends it.
+    fn ReadLines(
+        $self,
+        limit u64,
+        most u64,
+        deadline Option<net.Deadline>
+    ) Task<own ServerReadLinesOutcome>
+    // Tells whether ReadLines ends at its deadline. Only then a connection stays open for more
+    // than one request.
+    fn HasDeadlines(self) bool
     fn ReadExact($self, length u64) Task<own ServerReadOutcome>
 }
 
@@ -881,9 +790,16 @@ struct tcpServerReader implements ServerReader {
         spawn readTcpServerLine($self, limit)
     }
 
-    fn ReadLines($self, limit u64, most u64) Task<own ServerReadLinesOutcome> {
-        spawn readTcpServerLines($self, limit, most)
+    fn ReadLines(
+        $self,
+        limit u64,
+        most u64,
+        deadline Option<net.Deadline>
+    ) Task<own ServerReadLinesOutcome> {
+        spawn readTcpServerLines($self, limit, most, deadline)
     }
+
+    fn HasDeadlines(self) bool { true }
 
     fn ReadExact($self, length u64) Task<own ServerReadOutcome> {
         spawn readTcpServerExact($self, length)
@@ -942,10 +858,11 @@ task readTcpServerLine(
 task readTcpServerLines(
     $reader own tcpServerReader,
     limit u64,
-    most u64
+    most u64,
+    deadline Option<net.Deadline>
 ) own ServerReadLinesOutcome {
     const tcpServerReader { reader as tcpReader } = reader
-    const reading = spawn net.ReadLines($tcpReader, limit, most)
+    const reading = spawn net.ReadLines($tcpReader, limit, most, deadline)
     const outcome = $reading.wait()
     const net.ReadLinesOutcome { Reader Lines End } = outcome
     own ServerReadLinesOutcome {
@@ -1028,6 +945,7 @@ struct Server<E> {
     }
 
     // Serves established connections concurrently until cancellation is observed before accept.
+    // A connection takes one request after the other, and closes when none comes for five seconds.
     fn ServeUntil(
         $self,
         $cancellation concurrent.Cancellation
@@ -1041,17 +959,6 @@ struct ServeOutcome<E> {
     Value Result<void, ServeError<E>>
 }
 
-struct ReadOutcome {
-    Reader own ServerReader
-    Value Result<Request, ReadError>
-}
-
-struct ConnectionOutcome<E> {
-    Router own Application<E>
-    cors corsPolicy
-    Value Result<void, ServeError<E>>
-}
-
 struct applicationDispatch<E> {
     request Request
     reply Sender<applicationDispatchResult<E>>
@@ -1061,30 +968,17 @@ struct applicationDispatchResult<E> {
     Value Result<Response, DispatchError<E>>
 }
 
-struct sharedApplication<E> implements Application<E> {
-    sender Sender<applicationDispatch<E>>
-
-    fn Dispatch(
-        &self,
-        $request Request
-    ) Result<Response, DispatchError<E>> {
-        const pending = spawn dispatchShared<E>(self.sender.clone(), $request)
-        $pending.wait()
-    }
-}
-
-// Creates an empty router whose handlers share one explicit error type.
 fn NewRouter<E>() own Router<E> {
     own Router<E> {
-        routes = newRouteList<E>()
-        middleware = newMiddlewareList<E>()
+        routes = collections.NewList<own route<E>>()
+        middleware = collections.NewList<own routerMiddleware<E>>()
         nextMiddlewareSequence = 0
     }
 }
 
 // Creates an empty route table for compiler-generated application dispatch.
 fn NewRouteTable() own RouteTable {
-    own RouteTable { routes = newRoutePatternList() }
+    own RouteTable { routes = collections.NewList<routePattern>() }
 }
 
 // Binds an HTTP server. Port zero asks the operating system to choose a port.
@@ -1189,13 +1083,13 @@ task serveConcurrent<E>(
             failure = .Some(error)
             break
         }
-        const proxy own Application<E> = own sharedApplication<E> {
-            sender = sender.clone()
-        }
-        const handling = spawn handleConcurrentConnection<E>(
-            $proxy,
+        // Connections that wait for another request leave room for new ones.
+        const kept = !bounded && connections.Count() < 128
+        const handling = spawn serveConnection<E>(
+            sender.clone(),
             cloneCORSPolicy(cors),
-            $connection
+            $connection,
+            kept
         )
         requireConnectionAdmission(connections.Add($handling))
         accepted += 1
@@ -1267,47 +1161,101 @@ fn dispatchApplication<E>(
     }
 }
 
-task dispatchShared<E>(
-    $sender Sender<applicationDispatch<E>>,
-    $request Request
-) Result<Response, DispatchError<E>> {
-    const Channel { sender as reply receiver } =
-        channel<applicationDispatchResult<E>>(0)
-    select {
-        sender.send(applicationDispatch<E> {
-            request = request
-            reply = reply
-        }): {
-            const received = receiver.receive()
-            return match received {
-                Ok(value): {
-                    const applicationDispatchResult { Value } = value
-                    Value
-                }
-                Err(error): sharedDispatchFailed<E>(error)
-            }
-        }
-        else error: return sharedDispatchFailed<E>(error)
+// Serves the requests of one connection, one after the other.
+task serveConnection<E>(
+    $application Sender<applicationDispatch<E>>,
+    $cors corsPolicy,
+    $connection own ServerConnection,
+    kept bool
+) bool {
+    const remote = connection.PeerAddress() else error {
+        discard error
+        return true
     }
+    const pair = connection.Split() else error {
+        discard error
+        return true
+    }
+    const ServerStreamPair { Reader Writer } = pair
+    var reader = Reader
+    var writer = Writer
+    var open = kept && reader.HasDeadlines()
+    const Channel { sender as reply receiver as answers } =
+        channel<applicationDispatchResult<E>>(1)
+    var deadline Option<net.Deadline> = .None
+    while true {
+        const reading = reader.ReadLines(headLineLimit, headLineCount, deadline)
+        const headRead = $reading.wait()
+        const ServerReadLinesOutcome { Reader as headReader Lines End } = headRead
+        reader = headReader
+        const head = requestFrom($Lines, End) else error {
+            discard error
+            return true
+        }
+        var request = head
+        if request.ContentLength != 0 {
+            const bodyReading = reader.ReadExact(request.ContentLength)
+            const bodyRead = $bodyReading.wait()
+            const ServerReadOutcome { Reader as bodyReader Value } = bodyRead
+            reader = bodyReader
+            const body = Value else error {
+                discard error
+                return true
+            }
+            request.Body = body
+        }
+        request.RemoteAddress = text.Copy(remote)
+        if asksToClose(request) { open = false }
+        const id = requestID(request)
+        const origin = requestOrigin(request)
+        const bodyless = methodEqual(request.Method, .HEAD)
+        request.RequestID = id
+        var response = Empty(204)
+        if cors.enabled && methodEqual(request.Method, .OPTIONS) {
+            discard request
+        } else {
+            const asked = application.send(applicationDispatch<E> {
+                request = request
+                reply = reply.clone()
+            })
+            asked else error { return dispatchFailed(error) }
+            const answered = answers.receive() else error { return dispatchFailed(error) }
+            const applicationDispatchResult { Value } = answered
+            const made = Value else error {
+                discard error
+                return true
+            }
+            response = made
+        }
+        applyTransportHeaders(&response, cors, origin, id)
+        const whole = responseBytes($response, open, bodyless)
+        const writing = writer.WriteBytes($whole)
+        const sent = $writing.wait()
+        const ServerWriteOutcome { Writer as nextWriter Value as written } = sent
+        writer = nextWriter
+        written else error {
+            discard error
+            return true
+        }
+        if !open return true
+        const next = net.DeadlineAfter(time.Seconds(5)) else error {
+            discard error
+            return true
+        }
+        deadline = .Some(next)
+    }
+    true
 }
 
-fn sharedDispatchFailed<E>(error ChannelError) never {
+fn dispatchFailed(error ChannelError) never {
     discard error
     panic("web application dispatcher invariant failed")
 }
 
-task handleConcurrentConnection<E>(
-    $application own Application<E>,
-    $cors corsPolicy,
-    $connection own ServerConnection
-) bool {
-    const handling = spawn handleConnection<E>($application, $cors, $connection)
-    const outcome = $handling.wait()
-    const ConnectionOutcome { Router cors as completedCORS Value } = outcome
-    discard Router
-    discard completedCORS
-    discard Value
-    true
+// Tells whether the client wants no other request on this connection.
+fn asksToClose(request Request) bool {
+    const value = request.Header("Connection") else { return false }
+    equalFoldAscii(value, "close")
 }
 
 fn cloneCORSPolicy(value corsPolicy) corsPolicy {
@@ -1347,132 +1295,72 @@ task serveOne<E>($server own Server<E>) own ServeOutcome<E> {
     const accepting = listener.Accept()
     const accepted = $accepting.wait()
     const ServerAcceptOutcome { Listener Value } = accepted
+    var active = own Server<E> { listener = Listener router = router cors = cors }
     const connection = Value else error {
-        return own ServeOutcome<E> {
-            Server = own Server<E> {
-                listener = Listener
-                router = router
-                cors = cors
-            }
-            Value = .Err(.Network(error = error))
-        }
+        return own ServeOutcome<E> { Server = active Value = .Err(.Network(error = error)) }
     }
-    const finishing = spawn finishAccepted<E>($Listener, $router, $cors, $connection)
-    const result = $finishing.wait()
-    result
-}
-
-task finishAccepted<E>(
-    $listener own ServerListener,
-    $router own Application<E>,
-    $cors corsPolicy,
-    $connection own ServerConnection
-) own ServeOutcome<E> {
-    const handling = spawn handleConnection<E>($router, $cors, $connection)
-    const handled = $handling.wait()
-    const ConnectionOutcome { Router cors as nextCORS Value } = handled
-    own ServeOutcome<E> {
-        Server = own Server<E> {
-            listener = listener
-            router = Router
-            cors = nextCORS
-        }
-        Value = Value
-    }
-}
-
-task handleConnection<E>(
-    $router own Application<E>,
-    $cors corsPolicy,
-    $connection own ServerConnection
-) own ConnectionOutcome<E> {
-    const remoteAddress = connection.PeerAddress() else error {
-        return own ConnectionOutcome<E> {
-            Router = router
-            cors = cors
-            Value = .Err(.Network(error = error))
-        }
+    const remote = connection.PeerAddress() else error {
+        return own ServeOutcome<E> { Server = active Value = .Err(.Network(error = error)) }
     }
     const pair = connection.Split() else error {
-        return own ConnectionOutcome<E> {
-            Router = router
-            cors = cors
-            Value = .Err(.Network(error = error))
-        }
+        return own ServeOutcome<E> { Server = active Value = .Err(.Network(error = error)) }
     }
     const ServerStreamPair { Reader Writer } = pair
-    const reading = spawn readRequest($Reader)
-    const readOutcome = $reading.wait()
-    const ReadOutcome { Reader as readerAfter Value as read } = readOutcome
-    discard readerAfter
-    const request = read else error {
-        return finishReadError<E>($router, $cors, $Writer, $error)
+    const reading = Reader.ReadLines(headLineLimit, headLineCount, .None)
+    const headRead = $reading.wait()
+    const ServerReadLinesOutcome { Reader as reader Lines End } = headRead
+    const head = requestFrom($Lines, End) else error {
+        return own ServeOutcome<E> { Server = active Value = .Err(serveErrorFrom<E>(error)) }
     }
-    var preparedRequest = request
-    preparedRequest.RemoteAddress = remoteAddress
-    const dispatching = spawn dispatchRequest<E>(
-        $router,
-        $cors,
-        $Writer,
-        $preparedRequest
-    )
-    const result = $dispatching.wait()
-    result
+    var request = head
+    if request.ContentLength != 0 {
+        const bodyReading = reader.ReadExact(request.ContentLength)
+        const bodyRead = $bodyReading.wait()
+        const ServerReadOutcome { Reader as bodyReader Value as bodyValue } = bodyRead
+        discard bodyReader
+        const body = bodyValue else error {
+            return own ServeOutcome<E> {
+                Server = active
+                Value = .Err(serveErrorFrom<E>(bodyReadError(error)))
+            }
+        }
+        request.Body = body
+    }
+    request.RemoteAddress = remote
+    const id = requestID(request)
+    const origin = requestOrigin(request)
+    const bodyless = methodEqual(request.Method, .HEAD)
+    request.RequestID = id
+    var response = Empty(204)
+    if active.cors.enabled && methodEqual(request.Method, .OPTIONS) {
+        discard request
+    } else {
+        const dispatched = active.router.Dispatch($request)
+        const made = responseForDispatch(active.router, $dispatched) else error {
+            return own ServeOutcome<E> { Server = active Value = .Err(.Handler(error = error)) }
+        }
+        response = made
+    }
+    applyTransportHeaders(&response, active.cors, origin, id)
+    const whole = responseBytes($response, false, bodyless)
+    const writing = Writer.WriteBytes($whole)
+    const sent = $writing.wait()
+    const ServerWriteOutcome { Writer as writer Value as written } = sent
+    discard writer
+    written else error {
+        return own ServeOutcome<E> { Server = active Value = .Err(.Network(error = error)) }
+    }
+    own ServeOutcome<E> { Server = active Value = .Ok }
 }
 
-fn finishReadError<E>(
-    $router own Application<E>,
-    $cors corsPolicy,
-    $writer own ServerWriter,
-    $error ReadError
-) own ConnectionOutcome<E> {
-    discard writer
-    const mapped ServeError<E> = match error {
+fn serveErrorFrom<E>($error ReadError) ServeError<E> {
+    match error {
         Network(error): .Network(error = error)
         Protocol(error): .Protocol(error = error)
     }
-    own ConnectionOutcome<E> {
-        Router = router
-        cors = cors
-        Value = .Err(mapped)
-    }
 }
 
-task dispatchRequest<E>(
-    $router own Application<E>,
-    $cors corsPolicy,
-    $writer own ServerWriter,
-    $request Request
-) own ConnectionOutcome<E> {
-    var activeRouter = router
-    var preparedRequest = request
-    const id = requestID(&preparedRequest)
-    const origin = requestOrigin(&preparedRequest)
-    preparedRequest.RequestID = id
-    if cors.enabled && methodEqual(preparedRequest.Method, .OPTIONS) {
-        var preflight = Empty(204)
-        applyTransportHeaders(&preflight, cors, origin, id)
-        const preflightWriting = spawn writeResponse<E>(
-            $activeRouter,
-            $cors,
-            $writer,
-            $preflight
-        )
-        const preflightResult = $preflightWriting.wait()
-        return preflightResult
-    }
-    const dispatched = activeRouter.Dispatch($preparedRequest)
-    const response = responseForDispatch(activeRouter, $dispatched) else error {
-        return finishHandlerError<E>($activeRouter, $cors, $writer, $error)
-    }
-    var preparedResponse = response
-    applyTransportHeaders(&preparedResponse, cors, origin, id)
-    const writing = spawn writeResponse<E>($activeRouter, $cors, $writer, $preparedResponse)
-    const result = $writing.wait()
-    result
-}
-
-fn requestID(&request Request) UUID {
+fn requestID(request Request) UUID {
     const supplied = request.Header("X-Request-ID")
     match supplied {
         None: UUID.NewV7()
@@ -1488,7 +1376,7 @@ fn invalidRequestID(error UUIDError) UUID {
     UUID.NewV7()
 }
 
-fn requestOrigin(&request Request) String {
+fn requestOrigin(request Request) String {
     match request.Header("Origin") {
         None: ""
         Some(origin): origin
@@ -1543,20 +1431,6 @@ fn disabledCORS() corsPolicy {
     corsPolicy { enabled = false allowAny = false origins = "\n" }
 }
 
-fn finishHandlerError<E>(
-    $router own Application<E>,
-    $cors corsPolicy,
-    $writer own ServerWriter,
-    $error E
-) own ConnectionOutcome<E> {
-    discard writer
-    own ConnectionOutcome<E> {
-        Router = router
-        cors = cors
-        Value = .Err(.Handler(error = error))
-    }
-}
-
 fn responseForDispatch<E>(
     application Application<E>,
     $value Result<Response, DispatchError<E>>
@@ -1571,152 +1445,68 @@ fn responseForDispatch<E>(
     }
 }
 
-task writeResponse<E>(
-    $router own Application<E>,
-    $cors corsPolicy,
-    $writer own ServerWriter,
-    $response Response
-) own ConnectionOutcome<E> {
+// The bytes of a response, its head with its body after it, so that both leave in one write.
+fn responseBytes($response Response, open bool, bodyless bool) own bytes.Bytes {
     const Response { Status Headers Body } = response
-    const serialized = serializeResponseHead(Status, $Headers, Body)
-    // The head and the body leave in one write.
-    const whole = wholeResponse($serialized, $Body)
-    const writing = writer.WriteBytes($whole)
-    const written = $writing.wait()
-    const ServerWriteOutcome { Writer Value } = written
-    discard Writer
-    const result Result<void, ServeError<E>> = match Value {
-        Ok: .Ok
-        Err(error): .Err(.Network(error = error))
-    }
-    own ConnectionOutcome<E> {
-        Router = router
-        cors = cors
-        Value = result
-    }
-}
-
-// The bytes of a response: its head with its body after it.
-fn wholeResponse($head String, $body own bytes.Bytes) own bytes.Bytes {
-    const size = byteLength(body)
-    if size == 0 {
-        discard body
+    const size = byteLength(Body)
+    const head = responseHead(Status, Headers, size, open)
+    if size == 0 || bodyless || Status == 204 {
+        discard Body
         return bytes.FromText(head)
     }
-    const made = bytes.NewBuilder(text.ByteLen(head) + size) else error {
-        discard error
-        panic("HTTP response builder invariant failed")
-    }
+    const made = bytes.NewBuilder(text.ByteLen(head) + size) else error { return responseTooLarge(error) }
     var builder = made
-    const first = bytes.FromText(head)
-    builder.Write(first) else error {
-        discard error
-        panic("HTTP response builder invariant failed")
-    }
-    builder.Write(body) else error {
-        discard error
-        panic("HTTP response builder invariant failed")
-    }
-    const whole = builder.Finish() else error {
-        discard error
-        panic("HTTP response builder invariant failed")
-    }
+    builder.WriteText(head) else error { return responseTooLarge(error) }
+    builder.Write(Body) else error { return responseTooLarge(error) }
+    const whole = builder.Finish() else error { return responseTooLarge(error) }
     whole
 }
 
-task readRequest($reader own ServerReader) ReadOutcome {
-    const lineLimit u64 = 8192
-    const headerLimit usize = 100
-    // The request line and the headers come in one read: one header more than the limit, so
-    // that one too many is seen.
-    const reading = reader.ReadLines(lineLimit, 102)
-    const outcome = $reading.wait()
-    const ServerReadLinesOutcome { Reader as active Lines End as ended } = outcome
-    var lines = Lines
-    if lines.Len() == 0 {
-        match ended {
-            Failed(error): {
-                return ReadOutcome { Reader = active Value = .Err(.Network(error = error)) }
-            }
-            Closed: {
-                return ReadOutcome { Reader = active Value = .Err(.Protocol(error = .Closed)) }
-            }
-            _: {}
-        }
-        lines.Push("")
-    }
-    const requestLine = replace lines[0] with ""
-    const parsed = parseRequestLine($requestLine) else error {
-        return ReadOutcome {
-            Reader = active
-            Value = .Err(.Protocol(error = error))
-        }
-    }
-    var request = parsed
-    var headers = collections.NewList<HeaderValue>()
-    var index usize = 1
-    while index < lines.Len() {
-        if index > headerLimit {
-            return ReadOutcome {
-                Reader = active
-                Value = .Err(.Protocol(error = .TooManyHeaders))
-            }
-        }
-        const line = replace lines[index] with ""
-        const header = parseHeader($line) else error {
-            return ReadOutcome {
-                Reader = active
-                Value = .Err(.Protocol(error = error))
-            }
-        }
-        const acceptedHeader = acceptBodyHeader(&request, $header) else error {
-            return ReadOutcome {
-                Reader = active
-                Value = .Err(.Protocol(error = error))
-            }
-        }
-        headers.PushFront($acceptedHeader)
-        index += 1
-    }
-    // Lines that were read are judged before the way their run ended.
-    match ended {
-        Failed(error): {
-            return ReadOutcome { Reader = active Value = .Err(.Network(error = error)) }
-        }
-        Closed: {
-            return ReadOutcome { Reader = active Value = .Err(.Protocol(error = .Closed)) }
-        }
-        Full: {
-            return ReadOutcome {
-                Reader = active
-                Value = .Err(.Protocol(error = .TooManyHeaders))
-            }
-        }
-        Empty: {}
-    }
-    var complete = request
-    complete.Headers = reverseHeaders($headers)
-    if complete.ContentLength == 0 {
-        return ReadOutcome { Reader = active Value = .Ok(complete) }
-    }
-    const bodyReading = active.ReadExact(complete.ContentLength)
-    const bodyOutcome = $bodyReading.wait()
-    const ServerReadOutcome { Reader as bodyReader Value as bodyValue } = bodyOutcome
-    const body = bodyValue else error {
-        return bodyReadFailure($bodyReader, error)
-    }
-    complete.Body = body
-    ReadOutcome { Reader = bodyReader Value = .Ok(complete) }
+fn responseTooLarge(error bytes.Error) never {
+    discard error
+    panic("HTTP response builder invariant failed")
 }
 
-fn bodyReadFailure($reader own ServerReader, error net.Error) ReadOutcome {
-    if netErrorIsClosed(error) {
-        return ReadOutcome {
-            Reader = reader
-            Value = .Err(.Protocol(error = .BodyTruncated))
+// The longest line of a request head, and its lines: the request line, 100 headers and one more,
+// so that one too many is seen.
+const headLineLimit u64 = 8192
+const headLineCount u64 = 102
+
+// Reads the head of a request from its lines. They are judged before the way their run ended.
+fn requestFrom($values rows.Array<String>, ended net.LinesEnd) Result<Request, ReadError> {
+    var lines = values
+    if lines.Len() == 0 {
+        match ended {
+            Failed(error): { return .Err(.Network(error = error)) }
+            Closed: { return .Err(.Protocol(error = .Closed)) }
+            _: { return .Err(.Protocol(error = .MalformedRequestLine)) }
         }
     }
-    ReadOutcome { Reader = reader Value = .Err(.Network(error = error)) }
+    const first = parseRequestLine(lines[0]) else error {
+        return .Err(.Protocol(error = error))
+    }
+    var request = first
+    for index in 1..lines.Len() {
+        if index > 100 return .Err(.Protocol(error = .TooManyHeaders))
+        const header = parseHeader(lines[index]) else error {
+            return .Err(.Protocol(error = error))
+        }
+        acceptBodyHeader(&request, header) else error { return .Err(.Protocol(error = error)) }
+        request.Headers.PushFront($header)
+    }
+    match ended {
+        Failed(error): { return .Err(.Network(error = error)) }
+        Closed: { return .Err(.Protocol(error = .Closed)) }
+        Full: { return .Err(.Protocol(error = .TooManyHeaders)) }
+        Empty: {}
+    }
+    request.Headers.Reverse()
+    .Ok(request)
+}
+
+fn bodyReadError(error net.Error) ReadError {
+    if netErrorIsClosed(error) return .Protocol(error = .BodyTruncated)
+    .Network(error = error)
 }
 
 fn netErrorIsClosed(error net.Error) bool {
@@ -1735,13 +1525,6 @@ fn netErrorIsClosed(error net.Error) bool {
     }
 }
 
-fn requestLineValue($value Option<String>) Result<String, ProtocolError> {
-    match value {
-        None: .Err(.Closed)
-        Some(line): .Ok(line)
-    }
-}
-
 fn requiredOffset(value Option<u64>) Result<u64, ProtocolError> {
     match value {
         None: .Err(.MalformedRequestLine)
@@ -1756,7 +1539,7 @@ fn headerOffset(value Option<u64>) Result<u64, ProtocolError> {
     }
 }
 
-fn parseRequestLine($line String) Result<Request, ProtocolError> {
+fn parseRequestLine(line String) Result<Request, ProtocolError> {
     const firstSpace = requiredOffset(text.Find(line, " ")) else error {
         return .Err(error)
     }
@@ -1917,7 +1700,7 @@ fn hexValue(value u64) u64 {
     16
 }
 
-fn parseHeader($line String) Result<HeaderValue, ProtocolError> {
+fn parseHeader(line String) Result<HeaderValue, ProtocolError> {
     const separator = headerOffset(text.Find(line, ":")) else error {
         return .Err(error)
     }
@@ -1932,73 +1715,41 @@ fn parseHeader($line String) Result<HeaderValue, ProtocolError> {
     .Ok(HeaderValue { Name = name Value = value })
 }
 
-fn bodyHeaderError(header HeaderValue) Option<ProtocolError> {
-    if equalFoldAscii(header.Name, "Transfer-Encoding") {
-        return .Some(.BodyUnsupported)
-    }
-    if !equalFoldAscii(header.Name, "Content-Length") return .None
+// Takes the length of the body from its header and refuses a body of another kind.
+fn acceptBodyHeader(&request Request, header HeaderValue) Result<void, ProtocolError> {
+    if equalFoldAscii(header.Name, "Transfer-Encoding") return .Err(.BodyUnsupported)
+    if !equalFoldAscii(header.Name, "Content-Length") return .Ok
     const length = parse.U64(header.Value) else error {
         discard error
-        return .Some(.InvalidContentLength)
+        return .Err(.InvalidContentLength)
     }
-    if length > 1048576 return .Some(.BodyTooLarge)
-    .None
+    if length > 1048576 return .Err(.BodyTooLarge)
+    if request.hasContentLength return .Err(.InvalidContentLength)
+    request.ContentLength = length
+    request.hasContentLength = true
+    .Ok
 }
 
-fn acceptBodyHeader(
-    &request Request,
-    $header HeaderValue
-) Result<HeaderValue, ProtocolError> {
-    match bodyHeaderError(header) {
-        None: acceptBodyLength(&request, $header)
-        Some(error): .Err(error)
-    }
-}
-
-fn acceptBodyLength(
-    &request Request,
-    $header HeaderValue
-) Result<HeaderValue, ProtocolError> {
-    if equalFoldAscii(header.Name, "Content-Length") {
-        if request.hasContentLength return .Err(.InvalidContentLength)
-        const length = parse.U64(header.Value) else error {
-            discard error
-            return .Err(.InvalidContentLength)
-        }
-        request.ContentLength = length
-        request.hasContentLength = true
-    }
-    .Ok(header)
-}
-
-fn serializeResponseHead(
-    status i32,
-    $headers own collections.List<HeaderValue>,
-    body bytes.Bytes
-) String {
+fn responseHead(status i32, headers [HeaderValue], size u64, open bool) String {
     var builder = text.NewBuilder()
     writeText(&builder, "HTTP/1.1 ")
     writeText(&builder, format.I32(status))
     writeText(&builder, " ")
     writeText(&builder, statusText(status))
     writeText(&builder, "\r\n")
-
-    var activeHeaders = headers
-    while !activeHeaders.IsEmpty() {
-        const header = headerValue(activeHeaders.PopFront())
-        if status != 204 || !equalFoldAscii(header.Name, "Content-Length") {
-            writeText(&builder, header.Name)
-            writeText(&builder, ": ")
-            writeText(&builder, header.Value)
-            writeText(&builder, "\r\n")
-        }
+    for header in headers {
+        if status == 204 && equalFoldAscii(header.Name, "Content-Length") { continue }
+        writeText(&builder, header.Name)
+        writeText(&builder, ": ")
+        writeText(&builder, header.Value)
+        writeText(&builder, "\r\n")
     }
     if status != 204 {
         writeText(&builder, "Content-Length: ")
-        writeText(&builder, format.U64(byteLength(body)))
+        writeText(&builder, format.U64(size))
         writeText(&builder, "\r\n")
     }
-    writeText(&builder, "Connection: close\r\n\r\n")
+    writeText(&builder, if open { "\r\n" } else { "Connection: close\r\n\r\n" })
     const result = builder.Finish() else error {
         discard error
         panic("HTTP response builder invariant failed")
@@ -2310,30 +2061,21 @@ fn validateConstraints(value String) Result<bool, RegistrationError> {
 }
 
 fn registrationConflict<E>(
-    &router Router<E>,
+    router Router<E>,
     method Method,
     path String
 ) Result<bool, RegistrationError> {
-    var active = replace router.routes with newRouteList<E>()
-    var reversed = newRouteList<E>()
     var result Option<RegistrationError> = .None
-    while !active.IsEmpty() {
-        const current = routeValue(active.PopFront())
-        const route { method as currentMethod path as currentPath handler } = current
-        if patternsEquivalent(currentPath, path) && methodEqual(currentMethod, method) {
+    for place in 0..len(router.routes) {
+        if patternsEquivalent(router.routes[place].path, path) &&
+            methodEqual(router.routes[place].method, method) {
             result = .Some(.DuplicateRoute)
         } else {
-            if patternsAmbiguous(currentPath, path) {
+            if patternsAmbiguous(router.routes[place].path, path) {
                 result = .Some(.AmbiguousRoute)
             }
         }
-        reversed.PushFront(own route<E> {
-            method = currentMethod
-            path = currentPath
-            handler = handler
-        })
     }
-    router.routes = reverseRoutes($reversed)
     match result {
         None: .Ok(true)
         Some(error): .Err(error)
@@ -2341,34 +2083,20 @@ fn registrationConflict<E>(
 }
 
 fn routerScopeExists<E>(
-    &router Router<E>,
+    router Router<E>,
     scope middlewareScope,
     method Method,
     path String
 ) bool {
-    var active = replace router.routes with newRouteList<E>()
-    var reversed = newRouteList<E>()
-    var found = false
-    while !active.IsEmpty() {
-        const current = routeValue(active.PopFront())
-        const route { method as currentMethod path as currentPath handler } = current
+    for place in 0..len(router.routes) {
         if middlewareScopeScore(scope) == 1 {
-            if routeInMiddlewareGroup(currentPath, path) {
-                found = true
-            }
+            if routeInMiddlewareGroup(router.routes[place].path, path) return true
         } else {
-            if currentPath == path && methodEqual(currentMethod, method) {
-                found = true
-            }
+            if router.routes[place].path == path &&
+                methodEqual(router.routes[place].method, method) return true
         }
-        reversed.PushFront(own route<E> {
-            method = currentMethod
-            path = currentPath
-            handler = handler
-        })
     }
-    router.routes = reverseRoutes($reversed)
-    found
+    false
 }
 
 fn registerRouterMiddleware<E>(
@@ -2379,7 +2107,7 @@ fn registerRouterMiddleware<E>(
     order i32,
     $handler own Middleware<E>
 ) Result<void, MiddlewareRegistrationError> {
-    if middlewareOrderExists(&router, scope, method, path, order) {
+    if middlewareOrderExists(router, scope, method, path, order) {
         return .Err(.DuplicateOrder)
     }
     const middleware = own routerMiddleware<E> {
@@ -2388,77 +2116,34 @@ fn registerRouterMiddleware<E>(
         path = path
         order = order
         sequence = router.nextMiddlewareSequence
-        handler = handler
+        handler = .Some(handler)
     }
     router.nextMiddlewareSequence = router.nextMiddlewareSequence + 1
-    insertRouterMiddleware(&router, $middleware)
+    // The list stays in order: the new one goes after those that come before it.
+    var after = collections.NewList<own routerMiddleware<E>>()
+    while !router.middleware.IsEmpty() {
+        if compareRouterMiddleware(middleware, router.middleware[0]) < 0 { break }
+        after.PushFront(router.middleware.Remove(0))
+    }
+    router.middleware.PushFront($middleware)
+    while !after.IsEmpty() { router.middleware.PushFront(after.Remove(0)) }
     .Ok
 }
 
-fn insertRouterMiddleware<E>(
-    &router Router<E>,
-    $middleware own routerMiddleware<E>
-) void {
-    const active = replace router.middleware with newMiddlewareList<E>()
-    router.middleware = insertSortedMiddleware($active, $middleware)
-}
-
-fn insertSortedMiddleware<E>(
-    $values own collections.List<own routerMiddleware<E>>,
-    $middleware own routerMiddleware<E>
-) own collections.List<own routerMiddleware<E>> {
-    var active = values
-    if active.IsEmpty() {
-        active.PushFront($middleware)
-        return active
-    }
-    const current = middlewareValue(active.PopFront())
-    if compareRouterMiddleware(middleware, current) < 0 {
-        active.PushFront($current)
-        active.PushFront($middleware)
-        return active
-    }
-    const inserted = insertSortedMiddleware($active, $middleware)
-    var result = inserted
-    result.PushFront($current)
-    result
-}
-
 fn middlewareOrderExists<E>(
-    &router Router<E>,
+    router Router<E>,
     scope middlewareScope,
     method Method,
     path String,
     order i32
 ) bool {
-    var active = replace router.middleware with newMiddlewareList<E>()
-    var reversed = newMiddlewareList<E>()
-    var found = false
-    while !active.IsEmpty() {
-        const current = middlewareValue(active.PopFront())
-        const routerMiddleware {
-            scope as currentScope
-            method as currentMethod
-            path as currentPath
-            order as currentOrder
-            sequence
-            handler
-        } = current
-        if middlewareScopeScore(currentScope) == middlewareScopeScore(scope) &&
-            currentPath == path && methodEqual(currentMethod, method) && currentOrder == order {
-            found = true
-        }
-        reversed.PushFront(own routerMiddleware<E> {
-            scope = currentScope
-            method = currentMethod
-            path = currentPath
-            order = currentOrder
-            sequence = sequence
-            handler = handler
-        })
+    for place in 0..len(router.middleware) {
+        if middlewareScopeScore(router.middleware[place].scope) == middlewareScopeScore(scope) &&
+            router.middleware[place].path == path &&
+            methodEqual(router.middleware[place].method, method) &&
+            router.middleware[place].order == order return true
     }
-    router.middleware = reverseMiddlewares($reversed)
-    found
+    false
 }
 
 fn compareRouterMiddleware<E>(
@@ -2489,39 +2174,23 @@ fn compareRouterMiddleware<E>(
 }
 
 fn tableRegistrationConflict(
-    &table RouteTable,
+    table RouteTable,
     id u64,
     method Method,
     path String
 ) Result<bool, RegistrationError> {
-    var active = replace table.routes with newRoutePatternList()
-    var reversed = newRoutePatternList()
     var result Option<RegistrationError> = .None
-    while !active.IsEmpty() {
-        const current = routePatternValue(active.PopFront())
-        const routePattern {
-            id as currentId
-            method as currentMethod
-            path as currentPath
-        } = current
-        if currentId == id {
+    for route in table.routes {
+        if route.id == id {
             result = .Some(.DuplicateId)
-        } else {
-            if patternsEquivalent(currentPath, path) && methodEqual(currentMethod, method) {
-                result = .Some(.DuplicateRoute)
-            } else {
-                if patternsAmbiguous(currentPath, path) {
-                    result = .Some(.AmbiguousRoute)
-                }
-            }
+            continue
         }
-        reversed.PushFront(routePattern {
-            id = currentId
-            method = currentMethod
-            path = currentPath
-        })
+        if patternsEquivalent(route.path, path) && methodEqual(route.method, method) {
+            result = .Some(.DuplicateRoute)
+            continue
+        }
+        if patternsAmbiguous(route.path, path) { result = .Some(.AmbiguousRoute) }
     }
-    table.routes = reverseRoutePatterns($reversed)
     match result {
         None: .Ok(true)
         Some(error): .Err(error)
@@ -2567,188 +2236,125 @@ fn patternsAmbiguous(left String, right String) bool {
     false
 }
 
-fn findRoute<E>(
-    &router Router<E>,
-    method Method,
-    path String
-) routeSearch {
-    var active = replace router.routes with newRouteList<E>()
-    var reversed = newRouteList<E>()
-    var result = routeSearch {
-        found = false
-        pathSeen = false
-        pattern = ""
-        params = collections.NewList<Parameter>()
-        rank = ""
+// One segment of a path, by its bytes. The slashes at both ends of the path do not count.
+struct segments {
+    // Where the segment starts and ends.
+    start usize
+    stop usize
+    offset usize
+    end usize
+
+    fn More(self) bool { self.offset < self.end }
+
+    fn Next(&self, path [u8]) void {
+        self.start = self.offset
+        while self.offset < self.end && path[self.offset] != 47 { self.offset += 1 }
+        self.stop = self.offset
+        if self.offset < self.end { self.offset += 1 }
     }
-    while !active.IsEmpty() {
-        const current = routeValue(active.PopFront())
-        const route { method as currentMethod path as currentPath handler } = current
-        const inspected = match matchRoutePattern(currentPath, path) {
-            None: false
-            Some(matched): acceptPathMatch(&result, currentMethod, method, currentPath, $matched)
-        }
-        discard inspected
-        reversed.PushFront(own route<E> {
-            method = currentMethod
-            path = currentPath
-            handler = handler
-        })
-    }
-    router.routes = reverseRoutes($reversed)
-    result
 }
 
-fn findTableRoute(
-    &table RouteTable,
-    method Method,
-    path String
-) routeTableSearch {
-    var active = replace table.routes with newRoutePatternList()
-    var reversed = newRoutePatternList()
-    var result = routeTableSearch {
-        found = false
-        pathSeen = false
-        id = 0
-        params = collections.NewList<Parameter>()
-        rank = ""
-    }
-    while !active.IsEmpty() {
-        const current = routePatternValue(active.PopFront())
-        const routePattern {
-            id as currentId
-            method as currentMethod
-            path as currentPath
-        } = current
-        const inspected = match matchRoutePattern(currentPath, path) {
-            None: false
-            Some(matched): acceptTablePathMatch(
-                &result,
-                currentId,
-                currentMethod,
-                method,
-                $matched
-            )
-        }
-        discard inspected
-        reversed.PushFront(routePattern {
-            id = currentId
-            method = currentMethod
-            path = currentPath
-        })
-    }
-    table.routes = reverseRoutePatterns($reversed)
-    result
+fn segmentsOf(path [u8]) segments {
+    var start usize = 0
+    while start < len(path) && path[start] == 47 { start += 1 }
+    var end = len(path)
+    while end > start && path[end - 1] == 47 { end -= 1 }
+    segments { start = start stop = start offset = start end = end }
 }
 
-fn acceptTablePathMatch(
-    &result routeTableSearch,
-    currentId u64,
-    currentMethod Method,
-    requestedMethod Method,
-    $matched own pathMatch
-) bool {
-    result.pathSeen = true
-    const pathMatch { params rank } = matched
-    if methodEqual(currentMethod, requestedMethod) &&
-        (!result.found || text.Compare(rank, result.rank) > 0) {
-        const previous = replace result.params with params
-        discard previous
-        result.found = true
-        result.id = currentId
-        result.rank = rank
-    } else {
-        discard params
-    }
-    true
+// Tells what a segment of a pattern takes: 0 the rest of the path, 1 any segment, 2 itself.
+fn segmentKind(pattern [u8], start usize, stop usize) i32 {
+    const length = stop - start
+    if length < 3 || pattern[start] != 123 || pattern[stop - 1] != 125 return 2
+    if length >= 4 && pattern[start + 1] == 42 { 0 } else { 1 }
 }
 
-fn acceptPathMatch(
-    &result routeSearch,
-    currentMethod Method,
-    requestedMethod Method,
-    currentPath String,
-    $matched own pathMatch
-) bool {
-    result.pathSeen = true
-    const pathMatch { params rank } = matched
-    if methodEqual(currentMethod, requestedMethod) &&
-        (!result.found || text.Compare(rank, result.rank) > 0) {
-        const previous = replace result.params with params
-        discard previous
-        result.found = true
-        result.pattern = text.Copy(currentPath)
-        result.rank = rank
-    } else {
-        discard params
-    }
-    true
+// Where the name of a parameter ends: at its constraints or at the brace.
+fn parameterEnd(pattern [u8], at segments) usize {
+    var place = at.start + 1
+    while place < at.stop - 1 && pattern[place] != 58 { place += 1 }
+    place
 }
 
-fn matchRoutePattern(pattern String, path String) Option<own pathMatch> {
-    var patterns = newPathCursor(pattern)
-    var values = newPathCursor(path)
-    var params = collections.NewList<Parameter>()
-    var rank = text.NewBuilder()
-
-    while patterns.HasNext() {
-        const segment = patterns.Next()
-        if isCatchAllSegment(segment) {
-            writeText(&rank, "0")
-            params.PushFront(Parameter {
-                Name = catchAllName(segment)
-                Value = values.Remaining()
-            })
-            return completePathMatch($params, $rank)
-        }
-        if !values.HasNext() {
-            discard params
-            discard rank.Close()
-            return .None
-        }
-
-        const value = values.Next()
-        if isParameterSegment(segment) {
-            const parameterSpec { name constraints } = parameterSpecFor(segment)
-            if !constraintsMatch(constraints, value) {
-                discard params
-                discard rank.Close()
-                return .None
-            }
-            writeText(&rank, "1")
-            params.PushFront(Parameter { Name = name Value = value })
+fn patternMatches(pattern String, path String) bool {
+    var wanted = segmentsOf(pattern)
+    var given = segmentsOf(path)
+    while wanted.More() {
+        wanted.Next(pattern)
+        const kind = segmentKind(pattern, wanted.start, wanted.stop)
+        if kind == 0 return true
+        if !given.More() return false
+        given.Next(path)
+        if kind == 1 {
+            const name = parameterEnd(pattern, wanted)
+            if name + 1 < wanted.stop && !constraintsMatch(
+                slice(pattern, u64.From(name + 1), u64.From(wanted.stop - 1)),
+                slice(path, u64.From(given.start), u64.From(given.stop))
+            ) return false
         } else {
-            if segment != value {
-                discard params
-                discard rank.Close()
-                return .None
-            }
-            writeText(&rank, "2")
+            if !sameSegment(pattern, wanted, path, given) return false
         }
     }
-
-    if values.HasNext() {
-        discard params
-        discard rank.Close()
-        return .None
-    }
-    writeText(&rank, "3")
-    completePathMatch($params, $rank)
+    !given.More()
 }
 
-fn completePathMatch(
-    $params own collections.List<Parameter>,
-    $rank own text.Builder
-) Option<own pathMatch> {
-    var builder = rank
-    const value = builder.Finish() else error {
-        discard error
-        panic("HTTP route rank builder invariant failed")
+fn sameSegment(left [u8], here segments, right [u8], there segments) bool {
+    const length = here.stop - here.start
+    if there.stop - there.start != length return false
+    for place in 0..length {
+        if left[here.start + place] != right[there.start + place] return false
     }
-    .Some(own pathMatch {
-        params = reverseParameters($params)
-        rank = value
-    })
+    true
+}
+
+// Of two patterns that match a path, the one that says more of it goes first.
+fn patternOutranks(left String, right String) bool {
+    var here = segmentsOf(left)
+    var there = segmentsOf(right)
+    while true {
+        const mine = nextRank(left, &here)
+        const other = nextRank(right, &there)
+        if mine != other return mine > other
+        if mine == 0 || mine == 3 return false
+    }
+    false
+}
+
+fn nextRank(pattern String, &at segments) i32 {
+    if !at.More() return 3
+    at.Next(pattern)
+    segmentKind(pattern, at.start, at.stop)
+}
+
+// The parameters of a path that a pattern matches, in the order of the pattern.
+fn patternParameters(pattern String, path String) own collections.List<Parameter> {
+    var params = collections.NewList<Parameter>()
+    var wanted = segmentsOf(pattern)
+    var given = segmentsOf(path)
+    while wanted.More() {
+        wanted.Next(pattern)
+        const kind = segmentKind(pattern, wanted.start, wanted.stop)
+        if kind == 0 {
+            params.PushFront(Parameter {
+                Name = slice(pattern, u64.From(wanted.start + 2), u64.From(wanted.stop - 1))
+                Value = slice(path, u64.From(given.offset), u64.From(given.end))
+            })
+            break
+        }
+        given.Next(path)
+        if kind == 1 {
+            params.PushFront(Parameter {
+                Name = slice(
+                    pattern,
+                    u64.From(wanted.start + 1),
+                    u64.From(parameterEnd(pattern, wanted))
+                )
+                Value = slice(path, u64.From(given.start), u64.From(given.stop))
+            })
+        }
+    }
+    params.Reverse()
+    params
 }
 
 fn constraintsMatch(constraints String, value String) bool {
@@ -2874,138 +2480,4 @@ fn addName(&names parameterNames, name String) void {
         panic("HTTP route names builder invariant failed")
     }
     names.value = value
-}
-
-fn moveRemainingRoutes<E>(
-    &target collections.List<own route<E>>,
-    $source own collections.List<own route<E>>
-) void {
-    var remaining = source
-    while !remaining.IsEmpty() {
-        target.PushFront(routeValue(remaining.PopFront()))
-    }
-}
-
-fn reverseRoutes<E>(
-    $values own collections.List<own route<E>>
-) own collections.List<own route<E>> {
-    var source = values
-    var result = newRouteList<E>()
-    while !source.IsEmpty() {
-        result.PushFront(routeValue(source.PopFront()))
-    }
-    result
-}
-
-fn reverseMiddlewares<E>(
-    $values own collections.List<own routerMiddleware<E>>
-) own collections.List<own routerMiddleware<E>> {
-    var source = values
-    var result = newMiddlewareList<E>()
-    while !source.IsEmpty() {
-        result.PushFront(middlewareValue(source.PopFront()))
-    }
-    result
-}
-
-fn reverseRoutePatterns(
-    $values own collections.List<routePattern>
-) own collections.List<routePattern> {
-    var source = values
-    var result = newRoutePatternList()
-    while !source.IsEmpty() {
-        result.PushFront(routePatternValue(source.PopFront()))
-    }
-    result
-}
-
-fn reverseHeaders(
-    $values own collections.List<HeaderValue>
-) own collections.List<HeaderValue> {
-    var source = values
-    var result = collections.NewList<HeaderValue>()
-    while !source.IsEmpty() {
-        result.PushFront(headerValue(source.PopFront()))
-    }
-    result
-}
-
-fn reverseParameters(
-    $values own collections.List<Parameter>
-) own collections.List<Parameter> {
-    var source = values
-    var result = collections.NewList<Parameter>()
-    while !source.IsEmpty() {
-        result.PushFront(parameterValue(source.PopFront()))
-    }
-    result
-}
-
-fn newRouteList<E>() own collections.List<own route<E>> {
-    collections.NewList<own route<E>>()
-}
-
-fn newMiddlewareList<E>() own collections.List<own routerMiddleware<E>> {
-    collections.NewList<own routerMiddleware<E>>()
-}
-
-fn newRoutePatternList() own collections.List<routePattern> {
-    collections.NewList<routePattern>()
-}
-
-fn routeValue<E>($value Option<own route<E>>) own route<E> {
-    match value {
-        None: missingRoute<E>()
-        Some(current): current
-    }
-}
-
-fn middlewareValue<E>(
-    $value Option<own routerMiddleware<E>>
-) own routerMiddleware<E> {
-    match value {
-        None: missingMiddleware<E>()
-        Some(current): current
-    }
-}
-
-fn routePatternValue($value Option<routePattern>) routePattern {
-    match value {
-        None: missingRoutePattern()
-        Some(current): current
-    }
-}
-
-fn missingRoute<E>() own route<E> {
-    panic("HTTP router entry invariant failed")
-}
-
-fn missingMiddleware<E>() own routerMiddleware<E> {
-    panic("HTTP middleware entry invariant failed")
-}
-
-fn missingRoutePattern() routePattern {
-    panic("HTTP route table entry invariant failed")
-}
-
-fn headerValue($value Option<HeaderValue>) HeaderValue {
-    match value {
-        None: missingHeader()
-        Some(header): header
-    }
-}
-
-fn parameterValue($value Option<Parameter>) Parameter {
-    match value {
-        None: missingParameter()
-        Some(parameter): parameter
-    }
-}
-
-fn missingParameter() Parameter {
-    panic("HTTP parameter invariant failed")
-}
-
-fn missingHeader() HeaderValue {
-    panic("HTTP header invariant failed")
 }

@@ -1,37 +1,153 @@
 package std.collections
 
-// Values with the newest one first.
+import std.array
+import std.concurrent
+import std.memory
+
+// Values with the newest one first. They stand one after the other, so a list also works as a
+// fixed array: values[index], for, and a loan to a [T] parameter, with the head at index zero.
+@sequence(items, count)
+@concurrent.Transferable()
 struct List<T> {
-    values block<T>
+    // The first value. The last one always ends where the memory ends.
+    @concurrent.TransferableHandle()
+    items *T
+    count usize
+    // The free places before the first value.
+    before usize
 
     fn Len(self) i32 {
-        self.values.length()
+        const length = i32.From(self.count) else {
+            panic("a collection has more values than its length can tell")
+        }
+        length
     }
 
     fn IsEmpty(self) bool {
-        self.values.count == 0
+        self.count == 0
     }
 
     // Returns a copy of the value at index, with the head at index zero.
     fn At(&self, index i32, clone fn(T) T) Option<T> {
-        self.values.copyOf(index, clone)
+        const place = usize.From(index) else { return .None }
+        if place >= self.count return .None
+        // SAFETY: bounds: the place belongs to a value of the list.
+        unsafe { return .Some(clone(*(self.items + place))) }
     }
 
     fn PushFront(&self, $value T) void {
-        self.values.addFirst($value)
+        if self.before == 0 { self.grow() }
+        // SAFETY: bounds: the place before the first value is free.
+        unsafe {
+            self.items = self.items - 1
+            moveInto(self.items, $value)
+        }
+        self.before = self.before - 1
+        self.count = self.count + 1
+    }
+
+    // Adds a value after the last one. The values before it move by one place, so this is for a
+    // few values. A queue takes many of them.
+    fn PushBack(&self, $value T) void {
+        if self.before == 0 { self.grow() }
+        const count = self.count
+        // SAFETY: bounds: the values move to the free place before them, which frees the last one.
+        unsafe {
+            const start = self.items - 1
+            for place in 0..count { moveInto(start + place, moveFrom(start + place + 1)) }
+            moveInto(start + count, $value)
+            self.items = start
+        }
+        self.before = self.before - 1
+        self.count = count + 1
     }
 
     fn PopFront(&self) Option<T> {
-        self.values.takeFirst()
+        if self.count == 0 return .None
+        const taken = self.items
+        self.count = self.count - 1
+        self.before = self.before + 1
+        // SAFETY: initialization: the value was alive and the list no longer covers it.
+        unsafe {
+            self.items = taken + 1
+            return .Some(moveFrom(taken))
+        }
+    }
+
+    // Takes the value at an index out and closes the gap. The rest keeps its order.
+    fn Remove(&self, index usize) T {
+        if index >= self.count { panic("list index is out of range") }
+        // SAFETY: bounds: the index belongs to a value, and those before it move over its place.
+        unsafe {
+            const taken = moveFrom(self.items + index)
+            var place = index
+            while place > 0 {
+                moveInto(self.items + place, moveFrom(self.items + place - 1))
+                place -= 1
+            }
+            self.items = self.items + 1
+            self.count = self.count - 1
+            self.before = self.before + 1
+            return taken
+        }
+    }
+
+    // Puts the last value first, in the same memory.
+    fn Reverse(&self) void {
+        var left usize = 0
+        var right = self.count
+        while left + 1 < right {
+            right -= 1
+            // SAFETY: bounds: both places belong to values, and they are not the same one.
+            unsafe {
+                const held = moveFrom(self.items + left)
+                moveInto(self.items + left, moveFrom(self.items + right))
+                moveInto(self.items + right, held)
+            }
+            left += 1
+        }
     }
 
     fn Clear(&self) void {
-        self.values.clear()
+        while self.count > 0 { discard self.PopFront() }
+    }
+
+    // Moves the values to the end of larger memory, so that there is room before them.
+    fn grow(&self) void {
+        const count = self.count
+        const fresh = count + 4
+        const items = reserve<T>(fresh + count)
+        // SAFETY: bounds: every value moves once, and the new memory has room for all of them.
+        unsafe {
+            if count > 0 {
+                copyMemory(pointerCast<*void>(items + fresh), pointerCast<*void>(self.items),
+                    count * sizeOf<T>())
+            }
+            self.release()
+            self.items = items + fresh
+        }
+        self.before = fresh
+    }
+
+    // Releases the memory, whose values are gone.
+    fn release(&self) void {
+        const room = self.before + self.count
+        if room == 0 return
+        // SAFETY: allocation: the memory starts before the free places and is released once.
+        unsafe {
+            memory.Release(pointerCast<*void>(self.items - self.before), room * sizeOf<T>())
+        }
+    }
+
+    fn drop(&self) void {
+        self.Clear()
+        self.release()
     }
 }
 
 fn NewList<T>() own List<T> {
-    own List<T> { values = emptyBlock<T>() }
+    // SAFETY: initialization: a null list has no place and is never read.
+    unsafe { return own List<T> { items = null<*T>() count = 0 before = 0 } }
 }
 
 // Values that compare equal keep their order.
@@ -40,6 +156,6 @@ fn Sort<T>(
     compare fn(T, T) i32
 ) own List<T> {
     var sorted = values
-    sorted.values.sort(compare)
+    array.Sort(&sorted, compare)
     sorted
 }

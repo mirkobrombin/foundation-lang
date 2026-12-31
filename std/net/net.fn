@@ -658,12 +658,23 @@ task ReadLineLimited($reader own TcpReader, limit u64) ReadLineOutcome {
 }
 
 // Reads UTF-8 lines up to an empty one, at most `most` of them, each within the byte limit. One
-// task reads them all, so the head of a request costs one task and not one for each line.
-task ReadLines($reader own TcpReader, limit u64, most u64) ReadLinesOutcome {
+// task reads them all, so the head of a request costs one task and not one for each line. A
+// deadline ends it with a timeout.
+task ReadLines(
+    $reader own TcpReader,
+    limit u64,
+    most u64,
+    deadline Option<Deadline>
+) ReadLinesOutcome {
     var lines = array.New<String>()
+    // A deadline that never comes.
+    const latest = match deadline {
+        Some(at): at.nanoseconds
+        None: 18446744073709551615
+    }
     while u64.From(lines.Len()) < most {
         var line = ""
-        const status = readLineNative(reader.handle, limit, &line)
+        const status = readLineUntilNative(reader.handle, limit, latest, &line)
         if status == 9 {
             return ReadLinesOutcome { Reader = reader Lines = lines End = .Closed }
         }

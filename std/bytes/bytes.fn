@@ -103,6 +103,10 @@ extern c fn appendNative(
     handle u64,
     value u64
 ) i32 as foundation_runtime_bytes_builder_append
+extern c fn appendTextNative(
+    handle u64,
+    value String
+) i32 as foundation_runtime_bytes_builder_append_text
 extern c fn setByteNative(
     handle u64,
     index u64,
@@ -329,6 +333,14 @@ struct Builder {
         if status == 1 {
             return .Err(.Closed)
         }
+        .Err(.TooLarge)
+    }
+
+    // Appends the UTF-8 bytes of a text.
+    fn WriteText(&self, value String) Result<void, Error> {
+        const status = appendTextNative(self.handle, value)
+        if status == 0 return .Ok
+        if status == 1 return .Err(.Closed)
         .Err(.TooLarge)
     }
 
