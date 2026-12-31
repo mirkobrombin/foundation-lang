@@ -32,6 +32,8 @@ struct fdn_reactor_operation {
     int32_t status;
     bool completed;
     bool cancellation_requested;
+    /* The task waits, so its own thread can wake it at once. */
+    bool parked;
 };
 
 struct fdn_reactor {
@@ -224,6 +226,7 @@ bool fdn_reactor_poll(fdn_reactor_operation **slot, void *context,
     operation->status = 0;
     operation->completed = false;
     operation->cancellation_requested = false;
+    operation->parked = false;
     fdn_reactor_lock(reactor);
     if (reactor->operations == SIZE_MAX) {
         fdn_panic_cstr("reactor operation count overflow");
@@ -249,6 +252,7 @@ bool fdn_reactor_poll(fdn_reactor_operation **slot, void *context,
     *slot = operation;
     fdn_task_park_current(operation, NULL, FDN_REACTOR_WAIT,
                           fdn_reactor_cancel_wait);
+    operation->parked = true;
     if (fdn_task_cancellation_requested(current)) {
         fdn_reactor_request_cancellation(operation);
     }
@@ -267,6 +271,15 @@ void fdn_reactor_complete(fdn_reactor_operation *operation, int32_t status) {
         return;
     }
     reactor = operation->reactor;
+    if (reactor == fdn_reactor_current && operation->parked) {
+        if (operation->completed) {
+            fdn_panic_cstr("reactor operation completed twice");
+        }
+        operation->status = status;
+        operation->completed = true;
+        fdn_task_wake(operation->task, FDN_REACTOR_READY);
+        return;
+    }
     fdn_reactor_lock(reactor);
     if (operation->completed) {
         fdn_panic_cstr("reactor operation completed twice");

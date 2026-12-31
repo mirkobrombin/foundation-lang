@@ -16,6 +16,7 @@ struct fdn_task {
     struct fdn_task *next;
     struct fdn_task *before;
     struct fdn_task *supervisor_next;
+    struct fdn_task *supervisor_before;
     void *supervisor;
     struct fdn_task *waiter;
     struct fdn_task *waiting_on;
@@ -54,6 +55,13 @@ fdn_task_external_source *fdn_task_external_source_open(
     fdn_task_external_wake_fn wake, void *context);
 void fdn_task_external_source_notify(fdn_task_external_source *source);
 void fdn_task_external_source_close(fdn_task_external_source *source);
+/* Waits until the deadline, or until interrupt is called from any thread. The deadline 0 is over
+   already, and UINT64_MAX never comes. */
+typedef void (*fdn_task_wait_fn)(void *context, uint64_t deadline_nanoseconds);
+typedef void (*fdn_task_interrupt_fn)(void *context);
+/* Makes this thread wait in there when no task of it can go on. NULL ends that. */
+void fdn_task_set_wait_source(fdn_task_wait_fn wait, fdn_task_interrupt_fn interrupt,
+                              void *context);
 void fdn_task_transfer_out(fdn_task *task);
 /* attach publishes the source to notify when cancel starts returning true, and
  * NULL once that source is about to close. */

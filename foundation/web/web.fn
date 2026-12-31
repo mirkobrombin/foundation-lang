@@ -6,6 +6,7 @@ import std.bytes
 import std.collections
 import std.concurrent
 import std.format
+import std.memory
 import std.net
 import std.parse
 import std.pattern as portablePattern
@@ -959,13 +960,128 @@ struct ServeOutcome<E> {
     Value Result<void, ServeError<E>>
 }
 
-struct applicationDispatch<E> {
-    request Request
-    reply Sender<applicationDispatchResult<E>>
+// What the connections of one server have in common.
+struct common<E> {
+    // Empty while a connection uses it.
+    application Option<own Application<E>>
+    // The connections that are open.
+    count usize
+    // Those who wait for the application, and the server when it waits for room. To drop a sender
+    // ends the wait of the other side.
+    waiting own collections.Queue<Sender<bool>>
+    server Option<Sender<bool>>
 }
 
-struct applicationDispatchResult<E> {
-    Value Result<Response, DispatchError<E>>
+// Reaches what the connections have in common. All of them run on one executor, and none holds a
+// reference to it across a wait, so there is one reader or writer at a time. The server owns the
+// memory and frees it after the last connection ended.
+@concurrent.Transferable()
+struct sharedCommon<E> {
+    @concurrent.TransferableHandle()
+    place *common<E>
+
+    fn Busy(self) bool {
+        // SAFETY: lifetime: the server keeps the memory while a connection is open.
+        unsafe { return isEmpty((*self.place).application) }
+    }
+
+    // Asks for a sign when the application is free.
+    fn Await(self, $sign Sender<bool>) void {
+        // SAFETY: aliasing: no other reference is alive in this call.
+        unsafe { (*self.place).waiting.Enqueue($sign) }
+    }
+
+    // Answers a request. The application must be free. A handler that waits lets other
+    // connections run, and they find the application busy.
+    fn Answer(self, $request Request) Result<Response, DispatchError<E>> {
+        var application = self.take()
+        const answer = dispatchApplication<E>(&application, $request)
+        self.give($application)
+        answer
+    }
+
+    fn take(self) own Application<E> {
+        // SAFETY: aliasing: no other reference is alive in this call.
+        unsafe {
+            const none Option<own Application<E>> = .None
+            const held = replace (*self.place).application with none
+            return match held {
+                Some(application): application
+                None: panic("web application is busy")
+            }
+        }
+    }
+
+    fn give(self, $application own Application<E>) void {
+        // SAFETY: aliasing: no other reference is alive in this call.
+        unsafe {
+            (*self.place).application = .Some(application)
+            discard (*self.place).waiting.Dequeue()
+        }
+    }
+
+    fn Count(self) usize {
+        // SAFETY: lifetime: the server keeps the memory while a connection is open.
+        unsafe { return (*self.place).count }
+    }
+
+    fn Enter(self) void {
+        // SAFETY: aliasing: no other reference is alive in this call.
+        unsafe { (*self.place).count += 1 }
+    }
+
+    fn Leave(self) void {
+        // SAFETY: aliasing: no other reference is alive in this call.
+        unsafe {
+            (*self.place).count -= 1
+            const none Option<Sender<bool>> = .None
+            discard replace (*self.place).server with none
+        }
+    }
+
+    // Asks for a sign when a connection ends.
+    fn AwaitRoom(self, $sign Sender<bool>) void {
+        // SAFETY: aliasing: no other reference is alive in this call.
+        unsafe { (*self.place).server = .Some(sign) }
+    }
+}
+
+// Owns the memory of what the connections have in common.
+struct commonMemory<E> {
+    place *common<E>
+
+    fn Share(self) sharedCommon<E> { sharedCommon<E> { place = self.place } }
+
+    fn drop(&self) void {
+        // SAFETY: allocation: the memory holds one value and is released once.
+        unsafe {
+            discard moveFrom(self.place)
+            memory.Release(pointerCast<*void>(self.place), sizeOf<common<E>>())
+        }
+    }
+}
+
+fn newCommon<E>($application own Application<E>) own commonMemory<E> {
+    // SAFETY: allocation: the memory has room for the value that moves there.
+    unsafe {
+        const found = memory.Allocate(sizeOf<common<E>>())
+        if isNull(found) { panic("out of memory") }
+        const place = pointerCast<*common<E>>(found)
+        moveInto(place, common<E> {
+            application = .Some(application)
+            count = 0
+            waiting = collections.NewQueue<Sender<bool>>()
+            server = .None
+        })
+        return own commonMemory<E> { place = place }
+    }
+}
+
+fn isEmpty<T>(value Option<T>) bool {
+    match value {
+        None: true
+        Some(held): false
+    }
 }
 
 fn NewRouter<E>() own Router<E> {
@@ -1059,21 +1175,20 @@ task serveConcurrent<E>(
     }
 
     const Server { listener router cors } = server
-    const capacity u64 = 256
-    const Channel { sender receiver } = channel<applicationDispatch<E>>(capacity)
-    const application = spawn serveApplication<E>($receiver, $router)
-    var connections = worker.NewGroup<bool>(capacity)
+    // Freed last: what is declared after it ends first.
+    const state = newCommon<E>($router)
+    const shared = state.Share()
+    const connections = worker.NewSupervisor()
     var activeListener = listener
     var accepted u64 = 0
     var failure Option<net.Error> = .None
 
     while !cancellation.IsRequested() && (!bounded || accepted < requests) {
-        if connections.Count() >= 256 {
-            const waiting = $connections.Next()
-            const completed = $waiting.wait()
-            const worker.GroupNext { Group Value } = completed
-            connections = Group
-            requireConnectionCompletion($Value)
+        while shared.Count() >= 256 {
+            const Channel { sender receiver } = channel<bool>(1)
+            shared.AwaitRoom($sender)
+            const signed = receiver.receive()
+            discard signed
         }
         const accepting = activeListener.Accept()
         const acceptedValue = $accepting.wait()
@@ -1084,31 +1199,22 @@ task serveConcurrent<E>(
             break
         }
         // Connections that wait for another request leave room for new ones.
-        const kept = !bounded && connections.Count() < 128
-        const handling = spawn serveConnection<E>(
-            sender.clone(),
+        const kept = !bounded && shared.Count() < 128
+        shared.Enter()
+        connections.Start(spawn serveConnection<E>(
+            shared,
             cloneCORSPolicy(cors),
             $connection,
             kept
-        )
-        requireConnectionAdmission(connections.Add($handling))
+        ))
         accepted += 1
     }
 
-    while connections.Count() > 0 {
-        const waiting = $connections.Next()
-        const completed = $waiting.wait()
-        const worker.GroupNext { Group Value } = completed
-        connections = Group
-        requireConnectionCompletion($Value)
-    }
     const stopping = connections.ShutdownTask()
-    discard $stopping.wait()
-    discard sender
-    const restored = $application.wait()
+    $stopping.wait()
     const active = own Server<E> {
         listener = activeListener
-        router = restored
+        router = shared.take()
         cors = cors
     }
     match failure {
@@ -1118,35 +1224,6 @@ task serveConcurrent<E>(
             Value = .Err(.Network(error = error))
         }
     }
-}
-
-task serveApplication<E>(
-    $receiver Receiver<applicationDispatch<E>>,
-    $application own Application<E>
-) own Application<E> {
-    var inbox = receiver
-    var active = application
-    while true {
-        const received = inbox.receive()
-        match received {
-            Ok(dispatch): {
-                const applicationDispatch { request reply } = dispatch
-                const value = dispatchApplication<E>(&active, $request)
-                const delivered = reply.send(applicationDispatchResult<E> {
-                    Value = value
-                })
-                match delivered {
-                    Ok: {}
-                    Err(error): { discard error }
-                }
-            }
-            Err(error): {
-                discard error
-                break
-            }
-        }
-    }
-    active
 }
 
 fn dispatchApplication<E>(
@@ -1161,27 +1238,36 @@ fn dispatchApplication<E>(
     }
 }
 
-// Serves the requests of one connection, one after the other.
 task serveConnection<E>(
-    $application Sender<applicationDispatch<E>>,
+    shared sharedCommon<E>,
     $cors corsPolicy,
     $connection own ServerConnection,
     kept bool
-) bool {
+) void {
+    const answering = spawn answerConnection<E>(shared, $cors, $connection, kept)
+    $answering.wait()
+    shared.Leave()
+}
+
+// Serves the requests of one connection, one after the other.
+task answerConnection<E>(
+    shared sharedCommon<E>,
+    $cors corsPolicy,
+    $connection own ServerConnection,
+    kept bool
+) void {
     const remote = connection.PeerAddress() else error {
         discard error
-        return true
+        return
     }
     const pair = connection.Split() else error {
         discard error
-        return true
+        return
     }
     const ServerStreamPair { Reader Writer } = pair
     var reader = Reader
     var writer = Writer
     var open = kept && reader.HasDeadlines()
-    const Channel { sender as reply receiver as answers } =
-        channel<applicationDispatchResult<E>>(1)
     var deadline Option<net.Deadline> = .None
     while true {
         const reading = reader.ReadLines(headLineLimit, headLineCount, deadline)
@@ -1190,7 +1276,7 @@ task serveConnection<E>(
         reader = headReader
         const head = requestFrom($Lines, End) else error {
             discard error
-            return true
+            return
         }
         var request = head
         if request.ContentLength != 0 {
@@ -1200,7 +1286,7 @@ task serveConnection<E>(
             reader = bodyReader
             const body = Value else error {
                 discard error
-                return true
+                return
             }
             request.Body = body
         }
@@ -1214,16 +1300,16 @@ task serveConnection<E>(
         if cors.enabled && methodEqual(request.Method, .OPTIONS) {
             discard request
         } else {
-            const asked = application.send(applicationDispatch<E> {
-                request = request
-                reply = reply.clone()
-            })
-            asked else error { return dispatchFailed(error) }
-            const answered = answers.receive() else error { return dispatchFailed(error) }
-            const applicationDispatchResult { Value } = answered
-            const made = Value else error {
+            while shared.Busy() {
+                const Channel { sender receiver } = channel<bool>(1)
+                shared.Await($sender)
+                const signed = receiver.receive()
+                discard signed
+            }
+            const answered = shared.Answer($request)
+            const made = answered else error {
                 discard error
-                return true
+                return
             }
             response = made
         }
@@ -1235,21 +1321,15 @@ task serveConnection<E>(
         writer = nextWriter
         written else error {
             discard error
-            return true
+            return
         }
-        if !open return true
+        if !open return
         const next = net.DeadlineAfter(time.Seconds(5)) else error {
             discard error
-            return true
+            return
         }
         deadline = .Some(next)
     }
-    true
-}
-
-fn dispatchFailed(error ChannelError) never {
-    discard error
-    panic("web application dispatcher invariant failed")
 }
 
 // Tells whether the client wants no other request on this connection.
@@ -1263,30 +1343,6 @@ fn cloneCORSPolicy(value corsPolicy) corsPolicy {
         enabled = value.enabled
         allowAny = value.allowAny
         origins = text.Copy(value.origins)
-    }
-}
-
-fn requireConnectionAdmission($value Result<void, worker.GroupError>) void {
-    match value {
-        Ok: {}
-        Err(error): {
-            discard error
-            panic("web connection admission invariant failed")
-        }
-    }
-}
-
-fn requireConnectionCompletion($value Result<bool, worker.GroupError>) void {
-    match value {
-        Ok(completed): {
-            if !completed {
-                panic("web connection completion invariant failed")
-            }
-        }
-        Err(error): {
-            discard error
-            panic("web connection completion invariant failed")
-        }
     }
 }
 

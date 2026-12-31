@@ -124,6 +124,13 @@ extern c fn readLineNative(
     &line String
 ) i32 as foundation_runtime_net_read_line_start
 
+// Reads a line that arrived already. Returns -1 when there is none yet.
+extern c fn readLineNowNative(
+    reader u64,
+    limit u64,
+    &line String
+) i32 as foundation_runtime_net_read_line_now
+
 @callback(cancel = foundation_runtime_net_read_line_cancel)
 extern c fn readLineUntilNative(
     reader u64,
@@ -674,7 +681,11 @@ task ReadLines(
     }
     while u64.From(lines.Len()) < most {
         var line = ""
-        const status = readLineUntilNative(reader.handle, limit, latest, &line)
+        var status = readLineNowNative(reader.handle, limit, &line)
+        if status == -1 {
+            const waited = readLineUntilNative(reader.handle, limit, latest, &line)
+            status = waited
+        }
         if status == 9 {
             return ReadLinesOutcome { Reader = reader Lines = lines End = .Closed }
         }

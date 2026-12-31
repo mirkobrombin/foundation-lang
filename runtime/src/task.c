@@ -73,6 +73,9 @@ struct fdn_task_external_source {
 struct fdn_task_external_hub {
     fdn_task_external_source *sources;
     bool notified;
+    /* Set while the thread waits in its wait source, so that a notice ends that wait. */
+    fdn_task_interrupt_fn interrupt;
+    void *interrupt_context;
 #if defined(_WIN32)
     CRITICAL_SECTION lock;
     CONDITION_VARIABLE ready;
@@ -102,6 +105,9 @@ struct fdn_task_executor_mailbox {
 static FDN_THREAD_LOCAL fdn_task_external_hub *fdn_task_external_current;
 static FDN_THREAD_LOCAL fdn_task_executor_mailbox *fdn_task_executor_current;
 static FDN_THREAD_LOCAL size_t fdn_supervisor_count;
+static FDN_THREAD_LOCAL fdn_task_wait_fn fdn_task_wait_source;
+static FDN_THREAD_LOCAL fdn_task_interrupt_fn fdn_task_wait_interrupt;
+static FDN_THREAD_LOCAL void *fdn_task_wait_context;
 
 static void fdn_task_wake_local(fdn_task *task, unsigned int status);
 
@@ -237,6 +243,8 @@ static fdn_task_external_hub *fdn_task_external_open_hub(void) {
     fdn_task_external_hub *hub = fdn_alloc(sizeof(*hub));
     hub->sources = NULL;
     hub->notified = false;
+    hub->interrupt = NULL;
+    hub->interrupt_context = NULL;
 #if defined(_WIN32)
     InitializeCriticalSection(&hub->lock);
     InitializeConditionVariable(&hub->ready);
@@ -289,6 +297,16 @@ static void fdn_task_external_wait(bool has_deadline,
         fdn_panic_cstr("task external wait has no source");
     }
     fdn_task_external_lock(hub);
+    if (!hub->notified && fdn_task_wait_source != NULL) {
+        hub->interrupt = fdn_task_wait_interrupt;
+        hub->interrupt_context = fdn_task_wait_context;
+        fdn_task_external_unlock(hub);
+        fdn_task_wait_source(fdn_task_wait_context,
+                             has_deadline ? deadline_nanoseconds : UINT64_MAX);
+        fdn_task_external_lock(hub);
+        hub->interrupt = NULL;
+        hub->notified = true;
+    }
     while (!hub->notified) {
         if (!has_deadline) {
 #if defined(_WIN32)
@@ -458,6 +476,7 @@ static void fdn_task_run_one(void) {
     if (++fdn_task_turns >= FDN_TASK_BUSY_TURNS) {
         fdn_task_turns = 0;
         (void)fdn_task_poll_idle_sources();
+        if (fdn_task_wait_source != NULL) fdn_task_wait_source(fdn_task_wait_context, 0);
     }
     fdn_task *task = fdn_task_dequeue();
     while (task == NULL) {
@@ -492,6 +511,24 @@ static void fdn_task_run_one(void) {
     fdn_task_step(task);
 }
 
+static void fdn_supervisor_remove(fdn_supervisor *supervisor, fdn_task *task) {
+    if (task->supervisor_before == NULL) {
+        supervisor->head = task->supervisor_next;
+    } else {
+        task->supervisor_before->supervisor_next = task->supervisor_next;
+    }
+    if (task->supervisor_next == NULL) {
+        supervisor->tail = task->supervisor_before;
+    } else {
+        task->supervisor_next->supervisor_before = task->supervisor_before;
+    }
+    task->supervisor_next = NULL;
+    task->supervisor_before = NULL;
+    task->supervisor = NULL;
+}
+
+static void fdn_task_release(fdn_task *task, void *result, bool move_result);
+
 static void fdn_task_step(fdn_task *task) {
     fdn_task *previous = fdn_task_current;
     fdn_task_current = task;
@@ -513,9 +550,16 @@ static void fdn_task_step(fdn_task *task) {
         }
         task->ready = true;
         fdn_task_wake_waiter(task);
+        fdn_supervisor *supervisor = task->supervisor;
+        if (supervisor != NULL && !supervisor->closed) {
+            /* Nobody waits for it, so its memory does not stay until the supervisor closes. */
+            fdn_supervisor_remove(supervisor, task);
+            fdn_task_release(task, NULL, false);
+        }
         return;
     }
-    if (task->waiting_on == NULL && task->cancel_wait == NULL) {
+    /* A wait that ended before the step did has put the task in the queue already. */
+    if (task->waiting_on == NULL && task->cancel_wait == NULL && !task->queued) {
         fdn_task_enqueue(task);
     }
 }
@@ -557,6 +601,7 @@ fdn_task *fdn_task_spawn(void *frame, fdn_task_poll_fn poll,
     task->next = NULL;
     task->before = NULL;
     task->supervisor_next = NULL;
+    task->supervisor_before = NULL;
     task->supervisor = NULL;
     task->waiter = NULL;
     task->waiting_on = NULL;
@@ -840,6 +885,13 @@ void fdn_task_set_timer_source(fdn_task_idle_wake_fn wake,
     fdn_task_timer_sleep = sleep;
 }
 
+void fdn_task_set_wait_source(fdn_task_wait_fn wait, fdn_task_interrupt_fn interrupt,
+                              void *context) {
+    fdn_task_wait_source = wait;
+    fdn_task_wait_interrupt = interrupt;
+    fdn_task_wait_context = context;
+}
+
 fdn_task_external_source *fdn_task_external_source_open(
     fdn_task_external_wake_fn wake, void *context) {
     fdn_task_external_source *source;
@@ -867,14 +919,20 @@ void fdn_task_external_source_notify(fdn_task_external_source *source) {
     }
     hub = source->hub;
     fdn_task_external_lock(hub);
-    hub->notified = true;
+    if (!hub->notified) {
+        hub->notified = true;
+        if (hub->interrupt != NULL) {
+            hub->interrupt(hub->interrupt_context);
+        } else {
 #if defined(_WIN32)
-    WakeConditionVariable(&hub->ready);
+            WakeConditionVariable(&hub->ready);
 #else
-    if (pthread_cond_signal(&hub->ready) != 0) {
-        fdn_panic_cstr("task external source signal failed");
-    }
+            if (pthread_cond_signal(&hub->ready) != 0) {
+                fdn_panic_cstr("task external source signal failed");
+            }
 #endif
+        }
+    }
     fdn_task_external_unlock(hub);
 }
 
@@ -1007,12 +1065,7 @@ static fdn_task_poll fdn_supervisor_join_poll(void *raw, bool cancellation_reque
             return FDN_TASK_READY;
         }
         frame->current = frame->supervisor->head;
-        frame->supervisor->head = frame->current->supervisor_next;
-        if (frame->supervisor->head == NULL) {
-            frame->supervisor->tail = NULL;
-        }
-        frame->current->supervisor_next = NULL;
-        frame->current->supervisor = NULL;
+        fdn_supervisor_remove(frame->supervisor, frame->current);
     }
 }
 
@@ -1049,12 +1102,7 @@ static void fdn_supervisor_join(fdn_supervisor *supervisor, bool cancel) {
     while (supervisor->head != NULL) {
         task = supervisor->head;
         fdn_task_run_until(task);
-        supervisor->head = task->supervisor_next;
-        if (supervisor->head == NULL) {
-            supervisor->tail = NULL;
-        }
-        task->supervisor_next = NULL;
-        task->supervisor = NULL;
+        fdn_supervisor_remove(supervisor, task);
         fdn_task_release(task, NULL, false);
     }
 }
@@ -1077,7 +1125,12 @@ void foundation_runtime_supervisor_adopt(uint64_t handle, fdn_task *task) {
         task->waiter != NULL) {
         fdn_panic_cstr("invalid supervised task");
     }
+    if (task->ready) {
+        fdn_task_release(task, NULL, false);
+        return;
+    }
     task->supervisor = supervisor;
+    task->supervisor_before = supervisor->tail;
     if (supervisor->tail == NULL) {
         supervisor->head = task;
     } else {

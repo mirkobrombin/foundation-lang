@@ -1,7 +1,9 @@
 #if !defined(_WIN32) && !defined(__FreeBSD__)
 #define _POSIX_C_SOURCE 200809L
 #if defined(__linux__)
-#define _DEFAULT_SOURCE
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #elif defined(__APPLE__)
 #define _DARWIN_C_SOURCE
 #endif
@@ -9,6 +11,7 @@
 
 #include "foundation/runtime.h"
 #include "bytes_internal.h"
+#include "task_internal.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -37,6 +40,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -86,7 +90,9 @@ typedef struct pollfd fdn_net_pollfd;
 
 typedef struct fdn_net_connection {
     fdn_net_socket socket;
+    /* What arrived and nobody took: read_length bytes from read_first on. */
     char *read_data;
+    size_t read_first;
     size_t read_length;
     size_t read_capacity;
     size_t references;
@@ -105,6 +111,8 @@ typedef struct fdn_net_listener {
     fdn_net_socket socket;
     char *local_path;
     size_t references;
+    /* The requests that wait for a connection, under the lock. */
+    struct fdn_net_request *waiting;
 #if defined(_WIN32)
     CRITICAL_SECTION lock;
 #else
@@ -143,16 +151,15 @@ typedef enum fdn_net_read_mode {
 } fdn_net_read_mode;
 
 typedef struct fdn_net_request {
-    struct fdn_net_request *next;
     fdn_reactor_operation *operation;
+    struct fdn_net_service *service;
     fdn_net_request_kind kind;
     fdn_net_socket socket;
     uint64_t deadline;
-    bool cancelled;
-    bool closed;
     union {
         struct {
             fdn_net_listener *listener;
+            struct fdn_net_request *next;
             uint64_t *result;
         } accept;
         struct {
@@ -177,17 +184,18 @@ typedef struct fdn_net_request {
     } value;
 } fdn_net_request;
 
+/* The requests of the tasks of one thread. The thread waits for them itself when none of its tasks
+   can go on, so nothing here needs a lock. Another thread only writes a byte to end that wait. */
 typedef struct fdn_net_service {
-    fdn_net_request *requests;
-    /* Without a request the thread waits a moment for the next one before it ends. It does not
-       count as a live service then. */
-    bool resting;
+    fdn_net_request **requests;
+    /* The first one is wake_read. Request i waits on the descriptor i + 1. */
+    fdn_net_pollfd *descriptors;
+    size_t count;
+    size_t capacity;
 #if defined(_WIN32)
-    CRITICAL_SECTION lock;
     SOCKET wake_read;
     SOCKET wake_write;
 #else
-    pthread_mutex_t lock;
     int wake_read;
     int wake_write;
 #endif
@@ -214,12 +222,13 @@ static atomic_uint_fast64_t fdn_net_requests_count;
 static atomic_uint_fast64_t fdn_net_services_count;
 #endif
 
-static fdn_net_service *fdn_net_current_service;
+#if defined(_MSC_VER)
+#define FDN_NET_THREAD_LOCAL __declspec(thread)
+#else
+#define FDN_NET_THREAD_LOCAL _Thread_local FDN_RUNTIME_TLS_MODEL
+#endif
 
-/* How long the thread of the service waits for a request before it ends. */
-#define FDN_NET_REST_MILLISECONDS 100
-
-static void fdn_net_service_signal(fdn_net_service* service);
+static FDN_NET_THREAD_LOCAL fdn_net_service *fdn_net_current_service;
 
 static void fdn_net_global_enter(void) {
 #if defined(_WIN32)
@@ -237,26 +246,6 @@ static void fdn_net_global_leave(void) {
 #else
     if (pthread_mutex_unlock(&fdn_net_global_lock) != 0) {
         fdn_panic_cstr("network global unlock failed");
-    }
-#endif
-}
-
-static void fdn_net_service_enter(fdn_net_service *service) {
-#if defined(_WIN32)
-    EnterCriticalSection(&service->lock);
-#else
-    if (pthread_mutex_lock(&service->lock) != 0) {
-        fdn_panic_cstr("network service lock failed");
-    }
-#endif
-}
-
-static void fdn_net_service_leave(fdn_net_service *service) {
-#if defined(_WIN32)
-    LeaveCriticalSection(&service->lock);
-#else
-    if (pthread_mutex_unlock(&service->lock) != 0) {
-        fdn_panic_cstr("network service unlock failed");
     }
 #endif
 }
@@ -825,6 +814,7 @@ int32_t foundation_runtime_net_listen(const fdn_string *address, uint64_t port,
     listener = fdn_alloc(sizeof(*listener));
     listener->socket = native_socket;
     listener->local_path = NULL;
+    listener->waiting = NULL;
     listener->references = 1;
 #if defined(_WIN32)
     InitializeCriticalSection(&listener->lock);
@@ -891,6 +881,7 @@ int32_t foundation_runtime_net_local_listen(const fdn_string *path,
     listener = fdn_alloc(sizeof(*listener));
     listener->socket = native_socket;
     listener->local_path = native_path;
+    listener->waiting = NULL;
     listener->references = 1;
     if (pthread_mutex_init(&listener->lock, NULL) != 0) {
         (void)unlink(native_path);
@@ -986,36 +977,20 @@ static void fdn_net_listener_release(fdn_net_listener *listener) {
     }
 }
 
-static void fdn_net_listener_stop_accepts(fdn_net_listener *listener) {
-    fdn_net_service *service;
-    fdn_net_request *request;
-    fdn_net_global_enter();
-    service = fdn_net_current_service;
-    if (service != NULL) {
-        fdn_net_service_enter(service);
-        for (request = service->requests; request != NULL; request = request->next) {
-            if (request->kind == FDN_NET_REQUEST_ACCEPT &&
-                request->value.accept.listener == listener) {
-                request->closed = true;
-            }
-        }
-        fdn_net_service_signal(service);
-        fdn_net_service_leave(service);
-    }
-    fdn_net_global_leave();
-}
+static void fdn_net_service_signal(fdn_net_service *service);
 
 static void fdn_net_listener_close(fdn_net_listener *listener) {
-    fdn_net_socket socket = FDN_NET_INVALID_SOCKET;
     fdn_net_listener_enter(listener);
-    if (listener->socket != FDN_NET_INVALID_SOCKET) {
-        socket = listener->socket;
-        listener->socket = FDN_NET_INVALID_SOCKET;
+    const fdn_net_socket socket = listener->socket;
+    listener->socket = FDN_NET_INVALID_SOCKET;
+    /* A request leaves the list under the lock before its thread frees it. */
+    for (fdn_net_request *request = listener->waiting; request != NULL;
+         request = request->value.accept.next) {
+        fdn_net_service_signal(request->service);
     }
     fdn_net_listener_leave(listener);
     if (socket != FDN_NET_INVALID_SOCKET) {
         fdn_net_close_socket(socket);
-        fdn_net_listener_stop_accepts(listener);
     }
 }
 
@@ -1071,6 +1046,7 @@ static fdn_net_connection *fdn_net_connection_open(fdn_net_socket socket) {
     fdn_net_connection *connection = fdn_alloc(sizeof(*connection));
     connection->socket = socket;
     connection->read_data = NULL;
+    connection->read_first = 0;
     connection->read_length = 0;
     connection->read_capacity = 0;
     connection->references = 1;
@@ -1419,15 +1395,13 @@ static void fdn_net_service_signal(fdn_net_service *service) {
 static void fdn_net_service_drain(fdn_net_service *service) {
     char bytes[64];
 #if defined(_WIN32)
-    while (recv(service->wake_read, bytes, (int)sizeof(bytes), 0) > 0) {
-    }
-    if (!fdn_net_would_block(WSAGetLastError())) {
+    if (recv(service->wake_read, bytes, (int)sizeof(bytes), 0) < 0 &&
+        !fdn_net_would_block(WSAGetLastError())) {
         fdn_panic_cstr("network service wake drain failed");
     }
 #else
-    while (read(service->wake_read, bytes, sizeof(bytes)) > 0) {
-    }
-    if (errno != EAGAIN && errno != EWOULDBLOCK) {
+    if (read(service->wake_read, bytes, sizeof(bytes)) < 0 && errno != EAGAIN &&
+        errno != EWOULDBLOCK && errno != EINTR) {
         fdn_panic_cstr("network service wake drain failed");
     }
 #endif
@@ -1436,120 +1410,112 @@ static void fdn_net_service_drain(fdn_net_service *service) {
 static void fdn_net_service_destroy(fdn_net_service *service) {
     fdn_net_close_socket(service->wake_read);
     fdn_net_close_socket(service->wake_write);
-#if defined(_WIN32)
-    DeleteCriticalSection(&service->lock);
-#else
-    if (pthread_mutex_destroy(&service->lock) != 0) {
-        fdn_panic_cstr("network service destroy failed");
-    }
-#endif
-    const bool resting = service->resting;
+    free(service->requests);
+    free(service->descriptors);
     free(service);
-    if (!resting) fdn_net_count_remove(&fdn_net_services_count);
 }
 
-static fdn_net_service *fdn_net_service_open(void) {
-    /* A resting service is no block that the program holds, so it is not counted as one. */
-    fdn_net_service *service = malloc(sizeof(*service));
+#if defined(_WIN32)
+static INIT_ONCE fdn_net_service_once = INIT_ONCE_STATIC_INIT;
+static DWORD fdn_net_service_key = FLS_OUT_OF_INDEXES;
+
+static void WINAPI fdn_net_service_leave_thread(void *raw) {
+    fdn_net_current_service = NULL;
+    if (raw != NULL) fdn_net_service_destroy(raw);
+}
+
+static BOOL CALLBACK fdn_net_service_init(PINIT_ONCE once, void *parameter, void **context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    fdn_net_service_key = FlsAlloc(fdn_net_service_leave_thread);
+    return fdn_net_service_key != FLS_OUT_OF_INDEXES;
+}
+
+static bool fdn_net_service_register(fdn_net_service *service) {
+    return InitOnceExecuteOnce(&fdn_net_service_once, fdn_net_service_init, NULL, NULL) &&
+           FlsSetValue(fdn_net_service_key, service);
+}
+#else
+static pthread_once_t fdn_net_service_once = PTHREAD_ONCE_INIT;
+static pthread_key_t fdn_net_service_key;
+static bool fdn_net_service_key_ready;
+
+static void fdn_net_service_leave_thread(void *raw) {
+    fdn_net_current_service = NULL;
+    fdn_net_service_destroy(raw);
+}
+
+static void fdn_net_service_init(void) {
+    fdn_net_service_key_ready =
+        pthread_key_create(&fdn_net_service_key, fdn_net_service_leave_thread) == 0;
+}
+
+static bool fdn_net_service_register(fdn_net_service *service) {
+    return pthread_once(&fdn_net_service_once, fdn_net_service_init) == 0 &&
+           fdn_net_service_key_ready &&
+           pthread_setspecific(fdn_net_service_key, service) == 0;
+}
+#endif
+
+/* The service stays with its thread and is no block that the program holds, so its memory is not
+   counted as one. */
+static fdn_net_service *fdn_net_service_here(void) {
+    fdn_net_service *service = fdn_net_current_service;
+    if (service != NULL) return service;
+    service = calloc(1, sizeof(*service));
     if (service == NULL) return NULL;
-    service->requests = NULL;
-    service->resting = false;
-#if defined(_WIN32)
-    InitializeCriticalSection(&service->lock);
-    service->wake_read = INVALID_SOCKET;
-    service->wake_write = INVALID_SOCKET;
-#else
-    if (pthread_mutex_init(&service->lock, NULL) != 0) {
-        free(service);
-        fdn_panic_cstr("network service initialization failed");
-    }
-    service->wake_read = -1;
-    service->wake_write = -1;
-#endif
+    service->wake_read = FDN_NET_INVALID_SOCKET;
+    service->wake_write = FDN_NET_INVALID_SOCKET;
     if (!fdn_net_service_wake_open(service)) {
-#if defined(_WIN32)
-        DeleteCriticalSection(&service->lock);
-#else
-        if (pthread_mutex_destroy(&service->lock) != 0) {
-            fdn_panic_cstr("network service destroy failed");
-        }
-#endif
         free(service);
         return NULL;
     }
-    fdn_net_count_add(&fdn_net_services_count);
+    if (!fdn_net_service_register(service)) {
+        fdn_net_service_destroy(service);
+        return NULL;
+    }
+    fdn_net_current_service = service;
     return service;
 }
 
-static size_t fdn_net_service_count(fdn_net_service *service) {
-    size_t count = 0;
-    fdn_net_request *request;
-    for (request = service->requests; request != NULL; request = request->next) {
-        if (count == SIZE_MAX) {
-            fdn_panic_cstr("network request count overflow");
-        }
-        ++count;
-    }
-    return count;
+static bool fdn_net_service_grow(fdn_net_service *service) {
+    if (service->count < service->capacity) return true;
+    const size_t capacity = service->capacity == 0 ? 16 : service->capacity * 2;
+    if (capacity < service->capacity || capacity >= SIZE_MAX / sizeof(fdn_net_pollfd)) return false;
+    fdn_net_request **requests =
+        realloc(service->requests, capacity * sizeof(*requests));
+    if (requests == NULL) return false;
+    service->requests = requests;
+    fdn_net_pollfd *descriptors =
+        realloc(service->descriptors, (capacity + 1) * sizeof(*descriptors));
+    if (descriptors == NULL) return false;
+    service->descriptors = descriptors;
+    service->capacity = capacity;
+    return true;
 }
 
-static bool fdn_net_service_stop_if_empty(fdn_net_service *service) {
-    bool stop = false;
-    fdn_net_global_enter();
-    fdn_net_service_enter(service);
-    if (service->requests == NULL && fdn_net_current_service == service) {
-        fdn_net_current_service = NULL;
-        stop = true;
-    }
-    fdn_net_service_leave(service);
-    fdn_net_global_leave();
-    if (stop) {
-        fdn_net_service_destroy(service);
-    }
-    return stop;
-}
-
-static bool fdn_net_service_remove(fdn_net_service *service,
-                                   fdn_net_request *request) {
-    fdn_net_request **slot;
-    fdn_net_service_enter(service);
-    for (slot = &service->requests; *slot != NULL; slot = &(*slot)->next) {
-        if (*slot == request) {
-            *slot = request->next;
-            request->next = NULL;
-            fdn_net_service_leave(service);
-            return true;
-        }
-    }
-    fdn_net_service_leave(service);
-    return false;
-}
-
-static void fdn_net_service_rest(fdn_net_service *service) {
-    fdn_net_service_enter(service);
-    if (service->requests == NULL && !service->resting) {
-        service->resting = true;
-        fdn_net_count_remove(&fdn_net_services_count);
-    }
-    fdn_net_service_leave(service);
-}
-
-static void fdn_net_service_finish(fdn_net_service *service,
-                                   fdn_net_request *request, int32_t status) {
+/* Ends a request that is no longer in the list of its service. */
+static void fdn_net_request_finish(fdn_net_request *request, int32_t status) {
     fdn_reactor_operation *operation = request->operation;
-    if (!fdn_net_service_remove(service, request)) {
-        fdn_panic_cstr("network service lost request");
-    }
-    if (request->kind == FDN_NET_REQUEST_CONNECT &&
-        request->socket != FDN_NET_INVALID_SOCKET) {
+    if (request->kind == FDN_NET_REQUEST_ACCEPT) {
+        fdn_net_listener *listener = request->value.accept.listener;
+        fdn_net_listener_enter(listener);
+        fdn_net_request **slot = &listener->waiting;
+        while (*slot != request) {
+            if (*slot == NULL) fdn_panic_cstr("network listener lost request");
+            slot = &(*slot)->value.accept.next;
+        }
+        *slot = request->value.accept.next;
+        fdn_net_listener_leave(listener);
+    } else if (request->kind == FDN_NET_REQUEST_CONNECT &&
+               request->socket != FDN_NET_INVALID_SOCKET) {
         fdn_net_close_socket(request->socket);
-    } else if (request->kind == FDN_NET_REQUEST_WRITE_ALL &&
-               status != FDN_NET_OK) {
+    } else if (request->kind == FDN_NET_REQUEST_WRITE_ALL && status != FDN_NET_OK) {
         fdn_net_close_half(request->value.write.connection, false);
     }
     fdn_dealloc(request);
     fdn_net_count_remove(&fdn_net_requests_count);
-    fdn_net_service_rest(service);
     fdn_reactor_complete(operation, status);
 }
 
@@ -1667,148 +1633,129 @@ static void fdn_net_read_close(fdn_net_connection *connection) {
     }
 }
 
-static int32_t fdn_net_read_publish(fdn_net_request *request, size_t length,
-                                    size_t consumed) {
-    fdn_net_connection *connection = request->value.read.connection;
-    size_t text_length = length;
+/* Hands out length bytes of what arrived and forgets the first consumed ones. */
+static int32_t fdn_net_read_publish(fdn_net_connection *connection, fdn_net_read_mode mode,
+                                    size_t length, size_t consumed, fdn_string *text,
+                                    uint64_t *bytes) {
+    const char *source = connection->read_data + connection->read_first;
     char *data = NULL;
-    const bool line = request->value.read.mode == FDN_NET_READ_LINE;
-    const bool binary = request->value.read.mode == FDN_NET_READ_EXACT_BYTES ||
-                        request->value.read.mode == FDN_NET_READ_SOME_BYTES;
-    if (line && text_length != 0 &&
-        connection->read_data[text_length - 1] == '\r') {
-        --text_length;
-    }
-    if (!binary && !fdn_utf8_valid(connection->read_data, text_length)) {
+    const bool binary = mode == FDN_NET_READ_EXACT_BYTES || mode == FDN_NET_READ_SOME_BYTES;
+    if (!binary && !fdn_utf8_valid(source, length)) {
         connection->read_length = 0;
         fdn_net_read_close(connection);
         return FDN_NET_INVALID_UTF8;
     }
-    if (text_length != 0) {
-        data = fdn_alloc(text_length);
-        (void)memcpy(data, connection->read_data, text_length);
-    }
-    if (consumed < connection->read_length) {
-        (void)memmove(connection->read_data, connection->read_data + consumed,
-                     connection->read_length - consumed);
+    if (length != 0) {
+        data = fdn_alloc(length);
+        (void)memcpy(data, source, length);
     }
     connection->read_length -= consumed;
+    connection->read_first = connection->read_length == 0 ? 0 : connection->read_first + consumed;
     if (binary) {
         uint64_t handle = 0;
-        if (fdn_bytes_adopt((uint8_t *)data, text_length, text_length,
-                            &handle) != 0) {
+        if (fdn_bytes_adopt((uint8_t *)data, length, length, &handle) != 0) {
             if (data != NULL) {
-                (void)memset(data, 0, text_length);
+                (void)memset(data, 0, length);
                 fdn_dealloc(data);
             }
             return FDN_NET_IO;
         }
-        *request->value.read.bytes_result = handle;
-    } else if (text_length == 0) {
-        *request->value.read.text_result = fdn_string_static("", 0);
+        *bytes = handle;
+    } else if (length == 0) {
+        *text = fdn_string_static("", 0);
     } else {
         /* The task may end before it takes the text, so every byte of the string is written. */
-        *(fdn_text *)(void *)request->value.read.text_result = (fdn_text){data, text_length, 1};
+        *(fdn_text *)(void *)text = (fdn_text){data, length, 1};
     }
     return FDN_NET_OK;
 }
 
-static int32_t fdn_net_read_buffered(fdn_net_request *request) {
-    fdn_net_connection *connection = request->value.read.connection;
-    if (request->value.read.mode == FDN_NET_READ_EXACT_TEXT ||
-        request->value.read.mode == FDN_NET_READ_EXACT_BYTES) {
-        if (connection->read_length >= request->value.read.limit) {
-            return fdn_net_read_publish(request, request->value.read.limit,
-                                        request->value.read.limit);
-        }
-        if (connection->read_eof) {
-            return FDN_NET_EOF;
-        }
-        return FDN_NET_PENDING;
-    }
-    if (request->value.read.mode == FDN_NET_READ_SOME_BYTES) {
-        if (connection->read_length != 0) {
-            const size_t length =
-                connection->read_length < request->value.read.limit
-                    ? connection->read_length
-                    : request->value.read.limit;
-            return fdn_net_read_publish(request, length, length);
-        }
-        return connection->read_eof ? FDN_NET_EOF : FDN_NET_PENDING;
-    }
-    size_t offset;
-    for (offset = 0; offset < connection->read_length; ++offset) {
-        if (connection->read_data[offset] == '\n') {
-            size_t text_length = offset;
-            if (text_length != 0 && connection->read_data[text_length - 1] == '\r') {
-                --text_length;
-            }
-            if (text_length > request->value.read.limit) {
-                connection->read_length = 0;
-                fdn_net_read_close(connection);
-                return FDN_NET_LINE_TOO_LONG;
-            }
-            return fdn_net_read_publish(request, offset, offset + 1);
-        }
-    }
-    size_t text_length = connection->read_length;
-    if (text_length != 0 && connection->read_data[text_length - 1] == '\r') {
-        --text_length;
-    }
-    if (text_length > request->value.read.limit) {
+/* Reads a line from what arrived already. */
+static int32_t fdn_net_read_line_buffered(fdn_net_connection *connection, size_t limit,
+                                          fdn_string *text) {
+    const size_t arrived = connection->read_length;
+    if (arrived == 0) return connection->read_eof ? FDN_NET_EOF : FDN_NET_PENDING;
+    const char *source = connection->read_data + connection->read_first;
+    const char *end = memchr(source, '\n', arrived);
+    const size_t whole = end == NULL ? arrived : (size_t)(end - source);
+    const size_t length = whole != 0 && source[whole - 1] == '\r' ? whole - 1 : whole;
+    if (length > limit) {
         connection->read_length = 0;
         fdn_net_read_close(connection);
         return FDN_NET_LINE_TOO_LONG;
     }
-    if (connection->read_eof) {
-        if (connection->read_length == 0) {
-            return FDN_NET_EOF;
-        }
-        return fdn_net_read_publish(request, connection->read_length,
-                                    connection->read_length);
-    }
-    return FDN_NET_PENDING;
+    if (end == NULL && !connection->read_eof) return FDN_NET_PENDING;
+    return fdn_net_read_publish(connection, FDN_NET_READ_LINE, length,
+                                end == NULL ? arrived : whole + 1, text, NULL);
 }
 
-static void fdn_net_read_append(fdn_net_connection *connection, const char *data,
-                                size_t length) {
-    size_t required;
-    if (SIZE_MAX - connection->read_length < length) {
+static int32_t fdn_net_read_buffered(fdn_net_request *request) {
+    fdn_net_connection *connection = request->value.read.connection;
+    const fdn_net_read_mode mode = request->value.read.mode;
+    const size_t limit = request->value.read.limit;
+    if (mode == FDN_NET_READ_LINE) {
+        return fdn_net_read_line_buffered(connection, limit, request->value.read.text_result);
+    }
+    size_t length = limit;
+    if (mode == FDN_NET_READ_SOME_BYTES && connection->read_length < limit) {
+        length = connection->read_length;
+    }
+    if (connection->read_length < length || (length == 0 && mode == FDN_NET_READ_SOME_BYTES)) {
+        return connection->read_eof ? FDN_NET_EOF : FDN_NET_PENDING;
+    }
+    return fdn_net_read_publish(connection, mode, length, length,
+                                request->value.read.text_result,
+                                request->value.read.bytes_result);
+}
+
+#define FDN_NET_READ_ROOM ((size_t)4096)
+
+/* Makes room behind what arrived and returns how much there is. */
+static size_t fdn_net_read_room(fdn_net_connection *connection) {
+    const size_t used = connection->read_first + connection->read_length;
+    if (connection->read_capacity - used >= FDN_NET_READ_ROOM) {
+        return connection->read_capacity - used;
+    }
+    if (SIZE_MAX / 2 - connection->read_length < FDN_NET_READ_ROOM) {
         fdn_panic_cstr("network read buffer overflow");
     }
-    required = connection->read_length + length;
-    if (required > connection->read_capacity) {
-        size_t capacity = connection->read_capacity == 0 ? 4096 : connection->read_capacity;
-        char *grown;
-        while (capacity < required) {
-            if (capacity > SIZE_MAX / 2) {
-                capacity = required;
-            } else {
-                capacity *= 2;
-            }
+    const size_t required = connection->read_length + FDN_NET_READ_ROOM;
+    /* What was taken leaves its place, as long as that frees half of the memory. */
+    if (required > connection->read_capacity || connection->read_first < connection->read_length) {
+        size_t capacity =
+            connection->read_capacity == 0 ? FDN_NET_READ_ROOM : connection->read_capacity;
+        while (capacity < required || capacity == connection->read_capacity) {
+            capacity *= 2;
         }
-        grown = fdn_alloc(capacity);
+        char *grown = fdn_alloc(capacity);
         if (connection->read_length != 0) {
-            (void)memcpy(grown, connection->read_data, connection->read_length);
+            (void)memcpy(grown, connection->read_data + connection->read_first,
+                         connection->read_length);
         }
         fdn_dealloc(connection->read_data);
         connection->read_data = grown;
         connection->read_capacity = capacity;
+    } else {
+        (void)memmove(connection->read_data, connection->read_data + connection->read_first,
+                      connection->read_length);
     }
-    (void)memcpy(connection->read_data + connection->read_length, data, length);
-    connection->read_length = required;
+    connection->read_first = 0;
+    return connection->read_capacity - connection->read_length;
 }
 
 static int32_t fdn_net_read_ready(fdn_net_request *request) {
-    char bytes[4096];
+    fdn_net_connection *connection = request->value.read.connection;
     for (;;) {
+        const size_t room = fdn_net_read_room(connection);
+        char *place = connection->read_data + connection->read_first + connection->read_length;
 #if defined(_WIN32)
-        const int count = recv(request->socket, bytes, (int)sizeof(bytes), 0);
+        const int count =
+            recv(request->socket, place, room > (size_t)INT_MAX ? INT_MAX : (int)room, 0);
 #else
-        const ssize_t count = recv(request->socket, bytes, sizeof(bytes), 0);
+        const ssize_t count = recv(request->socket, place, room, 0);
 #endif
         if (count > 0) {
-            fdn_net_read_append(request->value.read.connection, bytes, (size_t)count);
+            connection->read_length += (size_t)count;
             const int32_t status = fdn_net_read_buffered(request);
             if (status != FDN_NET_PENDING) {
                 return status;
@@ -1816,7 +1763,7 @@ static int32_t fdn_net_read_ready(fdn_net_request *request) {
             continue;
         }
         if (count == 0) {
-            request->value.read.connection->read_eof = true;
+            connection->read_eof = true;
             return fdn_net_read_buffered(request);
         }
         const int error = fdn_net_last_error();
@@ -1865,286 +1812,159 @@ static int32_t fdn_net_write_ready(fdn_net_request *request) {
     return FDN_NET_OK;
 }
 
-static bool fdn_net_deadline_expired(const fdn_net_request *request,
-                                     uint64_t now) {
-    return request->deadline != UINT64_MAX && now >= request->deadline;
+static short fdn_net_request_events(const fdn_net_request *request) {
+    return request->kind == FDN_NET_REQUEST_ACCEPT || request->kind == FDN_NET_REQUEST_READ_LINE
+               ? FDN_NET_POLL_READ
+               : FDN_NET_POLL_WRITE;
 }
 
-static int fdn_net_poll_timeout(fdn_net_request **requests, size_t count,
-                                uint64_t now) {
-    uint64_t minimum = UINT64_MAX;
-    size_t index;
-    for (index = 0; index < count; ++index) {
-        const uint64_t deadline = requests[index]->deadline;
-        if (deadline < minimum) {
-            minimum = deadline;
+static int32_t fdn_net_request_ready(fdn_net_request *request) {
+    switch (request->kind) {
+        case FDN_NET_REQUEST_ACCEPT:
+            return fdn_net_accept_ready(request);
+        case FDN_NET_REQUEST_CONNECT:
+            return fdn_net_connect_ready(request);
+        case FDN_NET_REQUEST_READ_LINE:
+            return fdn_net_read_ready(request);
+        case FDN_NET_REQUEST_WRITE_ALL:
+            break;
+    }
+    return fdn_net_write_ready(request);
+}
+
+/* Sleeps until a descriptor is ready or the deadline is over. */
+static int fdn_net_poll(fdn_net_pollfd *descriptors, size_t count, uint64_t deadline) {
+    uint64_t remaining = UINT64_MAX;
+    if (deadline == 0) {
+        remaining = 0;
+    } else if (deadline != UINT64_MAX) {
+        const uint64_t now = foundation_runtime_time_monotonic_nanoseconds();
+        remaining = deadline > now ? deadline - now : 0;
+    }
+#if defined(__linux__)
+    if (remaining == UINT64_MAX || remaining == 0) {
+        return poll(descriptors, (nfds_t)count, remaining == 0 ? 0 : -1);
+    }
+    const struct timespec limit = {
+        .tv_sec = (time_t)(remaining / UINT64_C(1000000000)),
+        .tv_nsec = (long)(remaining % UINT64_C(1000000000)),
+    };
+    return ppoll(descriptors, (nfds_t)count, &limit, NULL);
+#else
+    int milliseconds = -1;
+    if (remaining != UINT64_MAX) {
+        uint64_t whole = remaining / UINT64_C(1000000);
+#if defined(_WIN32)
+        if (remaining % UINT64_C(1000000) != 0) ++whole;
+#else
+        if (whole == 0 && remaining != 0) {
+            const struct timespec rest = {.tv_sec = 0, .tv_nsec = (long)remaining};
+            (void)nanosleep(&rest, NULL);
         }
+#endif
+        milliseconds = whole > (uint64_t)INT_MAX ? INT_MAX : (int)whole;
     }
-    if (minimum == UINT64_MAX) {
-        return -1;
-    }
-    if (minimum <= now) {
-        return 0;
-    }
-    const uint64_t remaining = minimum - now;
-    uint64_t milliseconds = remaining / UINT64_C(1000000);
-    if (remaining % UINT64_C(1000000) != 0) {
-        ++milliseconds;
-    }
-    if (milliseconds > (uint64_t)INT_MAX) {
-        return INT_MAX;
-    }
-    return (int)milliseconds;
-}
-
-static int fdn_net_poll(fdn_net_pollfd *descriptors, size_t count,
-                        int timeout) {
 #if defined(_WIN32)
     if (count > (size_t)ULONG_MAX) {
         fdn_panic_cstr("network poll descriptor count overflow");
     }
-    return WSAPoll(descriptors, (ULONG)count, timeout);
+    return WSAPoll(descriptors, (ULONG)count, milliseconds);
 #else
-    return poll(descriptors, (nfds_t)count, timeout);
+    return poll(descriptors, (nfds_t)count, milliseconds);
+#endif
 #endif
 }
 
-static int32_t fdn_net_process_request(fdn_net_request* request, short events, bool closed,
-                                       bool cancelled, bool timed_out) {
-    if (closed) {
-        return FDN_NET_CLOSED;
+static void fdn_net_service_wait(void *context, uint64_t deadline) {
+    fdn_net_service *service = context;
+    uint64_t first = deadline;
+    const size_t count = service->count;
+    for (size_t index = 0; index < count; ++index) {
+        if (service->requests[index]->deadline < first) first = service->requests[index]->deadline;
     }
-    if (cancelled) {
-        return FDN_NET_CANCELLED;
+    const int ready = fdn_net_poll(service->descriptors, count + 1, first);
+    if (ready < 0) {
+        if (fdn_net_interrupted(fdn_net_last_error())) return;
+        fdn_panic_cstr("network service poll failed");
     }
-    if (timed_out) {
-        return FDN_NET_TIMEOUT;
-    }
-    if ((events & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-        if (request->kind == FDN_NET_REQUEST_ACCEPT) {
-            return fdn_net_accept_ready(request);
+    const bool woken = ready > 0 && service->descriptors[0].revents != 0;
+    if (woken) fdn_net_service_drain(service);
+    if (ready == 0 && first == deadline) return;
+    uint64_t now = 0;
+    size_t kept = 0;
+    for (size_t index = 0; index < count; ++index) {
+        fdn_net_request *request = service->requests[index];
+        int32_t status = FDN_NET_PENDING;
+        /* Whoever closes a listener wakes its requests, because its descriptor tells nothing. */
+        if ((ready > 0 && service->descriptors[index + 1].revents != 0) ||
+            (woken && request->kind == FDN_NET_REQUEST_ACCEPT)) {
+            status = fdn_net_request_ready(request);
         }
-        if (request->kind == FDN_NET_REQUEST_CONNECT) {
-            return fdn_net_connect_ready(request);
+        if (status == FDN_NET_PENDING && request->deadline != UINT64_MAX) {
+            if (now == 0) now = foundation_runtime_time_monotonic_nanoseconds();
+            if (now >= request->deadline) status = FDN_NET_TIMEOUT;
         }
-        if (request->kind == FDN_NET_REQUEST_READ_LINE) {
-            return fdn_net_read_ready(request);
-        }
-        return fdn_net_write_ready(request);
-    }
-    if (request->kind == FDN_NET_REQUEST_ACCEPT &&
-        (events & FDN_NET_POLL_READ) != 0) {
-        return fdn_net_accept_ready(request);
-    }
-    if (request->kind == FDN_NET_REQUEST_CONNECT &&
-        (events & FDN_NET_POLL_WRITE) != 0) {
-        return fdn_net_connect_ready(request);
-    }
-    if (request->kind == FDN_NET_REQUEST_READ_LINE &&
-        (events & FDN_NET_POLL_READ) != 0) {
-        return fdn_net_read_ready(request);
-    }
-    if (request->kind == FDN_NET_REQUEST_WRITE_ALL &&
-        (events & FDN_NET_POLL_WRITE) != 0) {
-        return fdn_net_write_ready(request);
-    }
-    return FDN_NET_PENDING;
-}
-
-#if defined(_WIN32)
-static DWORD WINAPI fdn_net_service_thread(void *raw)
-#else
-static void *fdn_net_service_thread(void *raw)
-#endif
-{
-    fdn_net_service *service = raw;
-    for (;;) {
-        size_t count;
-        size_t index;
-        fdn_net_pollfd *descriptors;
-        fdn_net_request **requests;
-        fdn_net_request *request;
-        fdn_net_request *completed = NULL;
-        int32_t completion_status = FDN_NET_PENDING;
-
-        fdn_net_service_enter(service);
-        count = fdn_net_service_count(service);
-        if (count == 0) {
-            fdn_net_service_leave(service);
-            fdn_net_pollfd wake;
-            (void)memset(&wake, 0, sizeof(wake));
-            wake.fd = service->wake_read;
-            wake.events = FDN_NET_POLL_READ;
-            const int woken = fdn_net_poll(&wake, 1, FDN_NET_REST_MILLISECONDS);
-            if (woken < 0 && !fdn_net_interrupted(fdn_net_last_error())) {
-                fdn_panic_cstr("network service poll failed");
-            }
-            if (woken > 0) fdn_net_service_drain(service);
-            if (woken == 0 && fdn_net_service_stop_if_empty(service)) break;
+        if (status != FDN_NET_PENDING) {
+            fdn_net_request_finish(request, status);
             continue;
         }
-        descriptors = fdn_alloc((count + 1) * sizeof(*descriptors));
-        requests = fdn_alloc(count * sizeof(*requests));
-        (void)memset(descriptors, 0, (count + 1) * sizeof(*descriptors));
-        descriptors[0].fd = service->wake_read;
-        descriptors[0].events = FDN_NET_POLL_READ;
-        index = 0;
-        /* A request that ended before this look has no signal left to wake the poll. */
-        bool ended = false;
-        for (request = service->requests; request != NULL; request = request->next) {
-            if (request->cancelled || request->closed) ended = true;
-            if (index >= count) {
-                fdn_panic_cstr("network request snapshot overflow");
-            }
-            requests[index] = request;
-            descriptors[index + 1].fd = request->socket;
-            descriptors[index + 1].events =
-                request->kind == FDN_NET_REQUEST_ACCEPT ||
-                        request->kind == FDN_NET_REQUEST_READ_LINE
-                    ? FDN_NET_POLL_READ
-                    : FDN_NET_POLL_WRITE;
-            ++index;
-        }
-        if (index != count) {
-            fdn_panic_cstr("network request snapshot mismatch");
-        }
-        fdn_net_service_leave(service);
-
-        const int timeout = ended ? 0
-                                  : fdn_net_poll_timeout(
-                                        requests, count,
-                                        foundation_runtime_time_monotonic_nanoseconds());
-        const int poll_result = fdn_net_poll(descriptors, count + 1, timeout);
-        if (poll_result < 0) {
-            const int error = fdn_net_last_error();
-            fdn_dealloc(requests);
-            fdn_dealloc(descriptors);
-            if (fdn_net_interrupted(error)) {
-                continue;
-            }
-            fdn_panic_cstr("network service poll failed");
-        }
-        if (descriptors[0].revents != 0) {
-            fdn_net_service_drain(service);
-        }
-        for (index = 0; index < count; ++index) {
-            request = requests[index];
-            fdn_net_service_enter(service);
-            const bool closed = request->closed;
-            const bool cancelled = request->cancelled;
-            fdn_net_service_leave(service);
-            const bool timed_out = fdn_net_deadline_expired(
-                request, foundation_runtime_time_monotonic_nanoseconds());
-            if (!closed && !cancelled && !timed_out &&
-                descriptors[index + 1].revents == 0) {
-                continue;
-            }
-            completion_status = fdn_net_process_request(request, descriptors[index + 1].revents,
-                                                        closed, cancelled, timed_out);
-            if (completion_status != FDN_NET_PENDING) {
-                completed = request;
-                break;
-            }
-        }
-        fdn_dealloc(requests);
-        fdn_dealloc(descriptors);
-        if (completed != NULL) {
-            fdn_net_service_finish(service, completed, completion_status);
-        }
+        service->requests[kept] = request;
+        service->descriptors[++kept] = (fdn_net_pollfd){
+            .fd = request->socket, .events = fdn_net_request_events(request)};
     }
-#if defined(_WIN32)
-    return 0;
-#else
-    return NULL;
-#endif
+    service->count = kept;
+    if (kept == 0) {
+        fdn_net_count_remove(&fdn_net_services_count);
+        fdn_task_set_wait_source(NULL, NULL, NULL);
+    }
 }
 
-static bool fdn_net_service_start_thread(fdn_net_service *service) {
-#if defined(_WIN32)
-    HANDLE thread = CreateThread(NULL, 0, fdn_net_service_thread, service, 0, NULL);
-    if (thread == NULL) {
-        return false;
-    }
-    if (CloseHandle(thread) == 0) {
-        fdn_panic_cstr("network service thread detach failed");
-    }
-    return true;
-#else
-    pthread_attr_t attributes;
-    pthread_t thread;
-    if (pthread_attr_init(&attributes) != 0) {
-        return false;
-    }
-    if (pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED) != 0) {
-        (void)pthread_attr_destroy(&attributes);
-        return false;
-    }
-    const int result = pthread_create(&thread, &attributes,
-                                      fdn_net_service_thread, service);
-    if (pthread_attr_destroy(&attributes) != 0) {
-        fdn_panic_cstr("network service thread attribute destroy failed");
-    }
-    return result == 0;
-#endif
-}
+static void fdn_net_service_interrupt(void *context) { fdn_net_service_signal(context); }
 
-static bool fdn_net_submit(fdn_net_request *request) {
-    fdn_net_service *service;
-    bool created = false;
-    fdn_net_global_enter();
-    service = fdn_net_current_service;
-    if (service == NULL) {
-        service = fdn_net_service_open();
-        if (service == NULL) {
-            fdn_net_global_leave();
-            return false;
-        }
-        fdn_net_current_service = service;
-        created = true;
+/* Lets the thread wait for a request. The request moves to memory of its own. */
+static bool fdn_net_submit(const fdn_net_request *asked) {
+    fdn_net_service *service = fdn_net_service_here();
+    if (service == NULL || !fdn_net_service_grow(service)) return false;
+    fdn_net_request *request = fdn_alloc(sizeof(*request));
+    *request = *asked;
+    request->service = service;
+    if (request->kind == FDN_NET_REQUEST_ACCEPT) {
+        fdn_net_listener *listener = request->value.accept.listener;
+        request->value.accept.next = listener->waiting;
+        listener->waiting = request;
     }
-    fdn_net_service_enter(service);
-    if (service->resting) {
-        service->resting = false;
-        fdn_net_count_add(&fdn_net_services_count);
-    }
-    request->next = service->requests;
-    service->requests = request;
-    fdn_net_service_leave(service);
+    service->descriptors[0] =
+        (fdn_net_pollfd){.fd = service->wake_read, .events = FDN_NET_POLL_READ};
+    service->requests[service->count] = request;
+    service->descriptors[service->count + 1] = (fdn_net_pollfd){
+        .fd = request->socket, .events = fdn_net_request_events(request)};
     fdn_net_count_add(&fdn_net_requests_count);
-    if (created && !fdn_net_service_start_thread(service)) {
-        if (!fdn_net_service_remove(service, request)) {
-            fdn_panic_cstr("network service lost failed submission");
-        }
-        fdn_net_current_service = NULL;
-        fdn_net_count_remove(&fdn_net_requests_count);
-        fdn_net_service_destroy(service);
-        fdn_net_global_leave();
-        return false;
+    if (service->count++ == 0) {
+        fdn_net_count_add(&fdn_net_services_count);
+        fdn_task_set_wait_source(fdn_net_service_wait, fdn_net_service_interrupt, service);
     }
-    if (!created) {
-        fdn_net_service_signal(service);
-    }
-    fdn_net_global_leave();
     return true;
 }
 
+/* A task is cancelled by its own thread, which has its requests. */
 static void fdn_net_cancel(fdn_reactor_operation *operation) {
-    fdn_net_service *service;
-    fdn_net_request *request;
-    fdn_net_global_enter();
-    service = fdn_net_current_service;
-    if (service != NULL) {
-        fdn_net_service_enter(service);
-        for (request = service->requests; request != NULL; request = request->next) {
-            if (request->operation == operation) {
-                request->cancelled = true;
-                fdn_net_service_signal(service);
-                break;
-            }
+    fdn_net_service *service = fdn_net_current_service;
+    if (service == NULL) return;
+    for (size_t index = 0; index < service->count; ++index) {
+        fdn_net_request *request = service->requests[index];
+        if (request->operation != operation) continue;
+        --service->count;
+        for (size_t place = index; place < service->count; ++place) {
+            service->requests[place] = service->requests[place + 1];
+            service->descriptors[place + 1] = service->descriptors[place + 2];
         }
-        fdn_net_service_leave(service);
+        if (service->count == 0) {
+            fdn_net_count_remove(&fdn_net_services_count);
+            fdn_task_set_wait_source(NULL, NULL, NULL);
+        }
+        fdn_net_request_finish(request, FDN_NET_CANCELLED);
+        return;
     }
-    fdn_net_global_leave();
 }
 
 void foundation_runtime_net_accept_start(uint64_t listener_handle,
@@ -2152,7 +1972,7 @@ void foundation_runtime_net_accept_start(uint64_t listener_handle,
                                          fdn_reactor_operation *operation) {
     fdn_net_listener *listener =
         (fdn_net_listener *)(uintptr_t)listener_handle;
-    fdn_net_request *request;
+    fdn_net_request request;
     if (connection == NULL || operation == NULL) {
         fdn_panic_cstr("invalid network accept operation");
     }
@@ -2167,32 +1987,28 @@ void foundation_runtime_net_accept_start(uint64_t listener_handle,
         fdn_reactor_complete(operation, FDN_NET_CLOSED);
         return;
     }
-    request = fdn_alloc(sizeof(*request));
-    (void)memset(request, 0, sizeof(*request));
-    request->operation = operation;
-    request->kind = FDN_NET_REQUEST_ACCEPT;
-    request->socket = listener->socket;
-    request->deadline = UINT64_MAX;
-    request->value.accept.listener = listener;
-    request->value.accept.result = connection;
+    (void)memset(&request, 0, sizeof(request));
+    request.operation = operation;
+    request.kind = FDN_NET_REQUEST_ACCEPT;
+    request.socket = listener->socket;
+    request.deadline = UINT64_MAX;
+    request.value.accept.listener = listener;
+    request.value.accept.result = connection;
     fdn_net_listener_leave(listener);
-    /* A connection that waits already is taken here, without the thread of the service. */
-    const int32_t status = fdn_net_accept_ready(request);
+    /* A connection that waits already is taken here, without a wait. */
+    const int32_t status = fdn_net_accept_ready(&request);
     if (status != FDN_NET_PENDING) {
-        fdn_dealloc(request);
         fdn_reactor_complete(operation, status);
         return;
     }
     fdn_net_listener_enter(listener);
-    if (listener->socket != request->socket) {
+    if (listener->socket != request.socket) {
         fdn_net_listener_leave(listener);
-        fdn_dealloc(request);
         fdn_reactor_complete(operation, FDN_NET_CLOSED);
         return;
     }
-    if (!fdn_net_submit(request)) {
+    if (!fdn_net_submit(&request)) {
         fdn_net_listener_leave(listener);
-        fdn_dealloc(request);
         fdn_reactor_complete(operation, FDN_NET_IO);
         return;
     }
@@ -2207,7 +2023,7 @@ static void fdn_net_connect_start(uint64_t address_handle, uint64_t deadline,
                                   uint64_t *connection,
                                   fdn_reactor_operation *operation) {
     fdn_net_addresses *addresses = (fdn_net_addresses *)(uintptr_t)address_handle;
-    fdn_net_request *request;
+    fdn_net_request request;
     int32_t status;
     if (connection == NULL || operation == NULL) {
         fdn_panic_cstr("invalid network connect operation");
@@ -2222,23 +2038,20 @@ static void fdn_net_connect_start(uint64_t address_handle, uint64_t deadline,
         fdn_reactor_complete(operation, FDN_NET_TIMEOUT);
         return;
     }
-    request = fdn_alloc(sizeof(*request));
-    (void)memset(request, 0, sizeof(*request));
-    request->operation = operation;
-    request->kind = FDN_NET_REQUEST_CONNECT;
-    request->socket = FDN_NET_INVALID_SOCKET;
-    request->deadline = deadline;
-    request->value.connect.addresses = addresses;
-    request->value.connect.result = connection;
-    status = fdn_net_connect_next(request);
+    (void)memset(&request, 0, sizeof(request));
+    request.operation = operation;
+    request.kind = FDN_NET_REQUEST_CONNECT;
+    request.socket = FDN_NET_INVALID_SOCKET;
+    request.deadline = deadline;
+    request.value.connect.addresses = addresses;
+    request.value.connect.result = connection;
+    status = fdn_net_connect_next(&request);
     if (status != FDN_NET_PENDING) {
-        fdn_dealloc(request);
         fdn_reactor_complete(operation, status);
         return;
     }
-    if (!fdn_net_submit(request)) {
-        fdn_net_close_socket(request->socket);
-        fdn_dealloc(request);
+    if (!fdn_net_submit(&request)) {
+        fdn_net_close_socket(request.socket);
         fdn_reactor_complete(operation, FDN_NET_IO);
     }
 }
@@ -2265,7 +2078,7 @@ static void fdn_net_read_start(uint64_t reader, uint64_t limit,
                                fdn_reactor_operation *operation,
                                fdn_net_read_mode mode) {
     fdn_net_connection *connection = (fdn_net_connection *)(uintptr_t)reader;
-    fdn_net_request *request;
+    fdn_net_request request;
     fdn_net_socket socket;
     int32_t status;
     const bool binary = mode == FDN_NET_READ_EXACT_BYTES ||
@@ -2307,29 +2120,42 @@ static void fdn_net_read_start(uint64_t reader, uint64_t limit,
         fdn_reactor_complete(operation, FDN_NET_CLOSED);
         return;
     }
-    request = fdn_alloc(sizeof(*request));
-    (void)memset(request, 0, sizeof(*request));
-    request->operation = operation;
-    request->kind = FDN_NET_REQUEST_READ_LINE;
-    request->socket = socket;
-    request->deadline = deadline;
-    request->value.read.connection = connection;
-    request->value.read.limit = limit > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)limit;
-    request->value.read.text_result = text;
-    request->value.read.bytes_result = bytes;
-    request->value.read.mode = mode;
-    status = fdn_net_read_buffered(request);
-    /* What the other side sent already is read here, without the thread of the service. */
-    if (status == FDN_NET_PENDING) status = fdn_net_read_ready(request);
+    (void)memset(&request, 0, sizeof(request));
+    request.operation = operation;
+    request.kind = FDN_NET_REQUEST_READ_LINE;
+    request.socket = socket;
+    request.deadline = deadline;
+    request.value.read.connection = connection;
+    request.value.read.limit = limit > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)limit;
+    request.value.read.text_result = text;
+    request.value.read.bytes_result = bytes;
+    request.value.read.mode = mode;
+    status = fdn_net_read_buffered(&request);
+    /* What the other side sent already is read here, without a wait. */
+    if (status == FDN_NET_PENDING) status = fdn_net_read_ready(&request);
     if (status != FDN_NET_PENDING) {
-        fdn_dealloc(request);
         fdn_reactor_complete(operation, status);
         return;
     }
-    if (!fdn_net_submit(request)) {
-        fdn_dealloc(request);
+    if (!fdn_net_submit(&request)) {
         fdn_reactor_complete(operation, FDN_NET_IO);
     }
+}
+
+int32_t foundation_runtime_net_read_line_now(uint64_t reader, uint64_t limit, fdn_string *line) {
+    fdn_net_connection *connection = (fdn_net_connection *)(uintptr_t)reader;
+    if (line == NULL) {
+        fdn_panic_cstr("invalid network read operation");
+    }
+    fdn_string_drop(line);
+    *line = fdn_string_static("", 0);
+    if (connection == NULL) return FDN_NET_CLOSED;
+    fdn_net_connection_enter(connection);
+    const bool open = connection->read_open;
+    fdn_net_connection_leave(connection);
+    if (!open) return FDN_NET_CLOSED;
+    return fdn_net_read_line_buffered(
+        connection, limit > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)limit, line);
 }
 
 void foundation_runtime_net_read_line_start(uint64_t reader, uint64_t limit,
@@ -2405,7 +2231,7 @@ static void fdn_net_write_start(uint64_t writer, const char *data,
                                 size_t length, uint64_t deadline,
                                 fdn_reactor_operation *operation) {
     fdn_net_connection *connection = (fdn_net_connection *)(uintptr_t)writer;
-    fdn_net_request *request;
+    fdn_net_request request;
     fdn_net_socket socket;
     int32_t status;
     if (operation == NULL) {
@@ -2432,27 +2258,24 @@ static void fdn_net_write_start(uint64_t writer, const char *data,
         fdn_reactor_complete(operation, FDN_NET_OK);
         return;
     }
-    request = fdn_alloc(sizeof(*request));
-    (void)memset(request, 0, sizeof(*request));
-    request->operation = operation;
-    request->kind = FDN_NET_REQUEST_WRITE_ALL;
-    request->socket = socket;
-    request->deadline = deadline;
-    request->value.write.connection = connection;
-    request->value.write.data = data;
-    request->value.write.length = length;
-    status = fdn_net_write_ready(request);
+    (void)memset(&request, 0, sizeof(request));
+    request.operation = operation;
+    request.kind = FDN_NET_REQUEST_WRITE_ALL;
+    request.socket = socket;
+    request.deadline = deadline;
+    request.value.write.connection = connection;
+    request.value.write.data = data;
+    request.value.write.length = length;
+    status = fdn_net_write_ready(&request);
     if (status != FDN_NET_PENDING) {
         if (status != FDN_NET_OK) {
             fdn_net_close_half(connection, false);
         }
-        fdn_dealloc(request);
         fdn_reactor_complete(operation, status);
         return;
     }
-    if (!fdn_net_submit(request)) {
+    if (!fdn_net_submit(&request)) {
         fdn_net_close_half(connection, false);
-        fdn_dealloc(request);
         fdn_reactor_complete(operation, FDN_NET_IO);
     }
 }

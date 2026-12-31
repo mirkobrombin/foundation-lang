@@ -559,6 +559,8 @@ void foundation_runtime_net_reader_close(uint64_t reader);
 void foundation_runtime_net_writer_close(uint64_t writer);
 void foundation_runtime_net_controller_close(uint64_t controller);
 void foundation_runtime_net_controller_abort(uint64_t controller);
+/* Reads a line that arrived already. Returns -1 when there is none yet. */
+int32_t foundation_runtime_net_read_line_now(uint64_t reader, uint64_t limit, fdn_string *line);
 void foundation_runtime_net_read_line_start(uint64_t reader, uint64_t limit,
                                             fdn_string *line,
                                             fdn_reactor_operation *operation);
