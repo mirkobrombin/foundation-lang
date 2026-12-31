@@ -1,6 +1,7 @@
 """Show Foundation values in lldb. Load it with: command script import foundation_lldb.py"""
 
 import codecs
+import pathlib
 
 import lldb
 
@@ -10,6 +11,14 @@ MOST = 1024
 TEXT = ["data", "length", "state"]
 LOST = "<not available>"
 BROKEN = "<invalid>"
+
+
+def sdk():
+    """The folder with the sources of the standard library, which debug info names without it."""
+    for folder in pathlib.Path(__file__).resolve().parents:
+        if (folder / "std").is_dir() and (folder / "foundation").is_dir():
+            return folder
+    return None
 
 
 def word(value):
@@ -281,6 +290,20 @@ class Variant:
         return self.payload if index == 0 else None
 
 
+def find_sources(debugger, *_):
+    """Say where the standard library is. Debug info looks for it where the program was built."""
+    module = debugger.GetSelectedTarget().GetModuleAtIndex(0)
+    for i in range(module.GetNumCompileUnits() if sdk() else 0):
+        built = module.GetCompileUnitAtIndex(i).GetFileSpec()
+        if (built.GetFilename() or "").endswith(".fn"):
+            for name in ("std", "foundation"):
+                places = ["%s/%s" % (folder, name) for folder in (built.GetDirectory(), sdk())]
+                quoted = ['"%s"' % place.replace("\\", "\\\\").replace('"', '\\"')
+                          for place in places]
+                debugger.HandleCommand("settings append target.source-map " + " ".join(quoted))
+            return
+
+
 def __lldb_init_module(debugger, _):
     def run(command):
         result = lldb.SBCommandReturnObject()
@@ -303,4 +326,8 @@ def __lldb_init_module(debugger, _):
         "--recognizer-function foundation_lldb.is_variant")
     run("synthetic add -l foundation_lldb.Variant "
         "--recognizer-function foundation_lldb.is_variant")
+    find_sources(debugger)
+    # For a program that comes after this script, as in an editor.
+    debugger.HandleCommand("command script add -o -f foundation_lldb.find_sources "
+                           "foundation-sources")
     debugger.HandleCommand("type category enable foundation")

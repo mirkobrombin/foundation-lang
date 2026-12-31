@@ -9427,6 +9427,16 @@ if(BUILD_TESTING)
                     -DGDB=${FOUNDATION_GDB}
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-debug-values.cmake
             )
+            add_test(
+                NAME compiler.debug.command-${backend}
+                COMMAND ${CMAKE_COMMAND}
+                    -DBACKEND=${backend}
+                    -DCOMPILER=$<TARGET_FILE:foundationc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/debug/values.fn
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/debug-command-${backend}-test
+                    -DGDB=${FOUNDATION_GDB}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-debug-command.cmake
+            )
         endforeach()
         add_test(
             NAME compiler.debug.gdb
