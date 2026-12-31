@@ -289,17 +289,19 @@ fn bitcodeMoved(&module bitcodeModule, type u64) u64 {
     if way != 0 { way } else { type + (irBit() << 32) }
 }
 
-fn bitcodeSurveyBody(&module bitcodeModule, &steps wordTable, &lists wordTable, base u64, count u64, parameters u64) bitcodeSurvey {
+fn bitcodeSurveyBody(&module bitcodeModule, &body bitcodeBody, count u64) bitcodeSurvey {
+    const base = body.base
+    const parameters = body.parameters
     var survey = bitcodeSurvey { spots = zeroWords(count) rows = zeroWords(parameters * 2) }
     var i u64 = 0
     while i < parameters && i < count {
         survey.spots.set(i, i + 1)
         i += 1
     }
-    const end = steps.length / 4
+    const end = body.steps.length / 4
     var at u64 = 0
     while at < end {
-        const row = steps.record(at, 4)
+        const row = body.steps.record(at, 4)
         var shape u64 = 0
         var first u64 = 0
         var second u64 = 0
@@ -349,7 +351,7 @@ fn bitcodeSurveyBody(&module bitcodeModule, &steps wordTable, &lists wordTable, 
         var k = (first >> 32) + 2 - stride
         const last = k + (shape >> 32)
         while k < last {
-            survey.keep(survey.spot(lists.at(k), base))
+            survey.keep(survey.spot(body.lists.at(k), base))
             k += stride
         }
     }
@@ -357,13 +359,14 @@ fn bitcodeSurveyBody(&module bitcodeModule, &steps wordTable, &lists wordTable, 
 }
 
 /// Everything that a call is given goes to code that this one does not see.
-fn bitcodeKeepArguments(&survey bitcodeSurvey, &steps wordTable, &lists wordTable, base u64, at u64) void {
-    const list = steps.word(at, 4, 1) >> 32
-    const end = list + (steps.word(at, 4, 0) >> 32)
-    survey.keep(survey.spot(irLow(steps.word(at, 4, 2)), base))
+fn bitcodeKeepArguments(&survey bitcodeSurvey, &body bitcodeBody, at u64) void {
+    const base = body.base
+    const list = body.steps.word(at, 4, 1) >> 32
+    const end = list + (body.steps.word(at, 4, 0) >> 32)
+    survey.keep(survey.spot(irLow(body.steps.word(at, 4, 2)), base))
     var i = list
     while i < end {
-        survey.keep(survey.spot(lists.at(i), base))
+        survey.keep(survey.spot(body.lists.at(i), base))
         i += 1
     }
 }
@@ -1596,7 +1599,7 @@ fn bitcodePlanBodies(
             module.patterns.restore(found - 1, $pattern)
             if worth continue
         }
-        bitcodeKeepArguments(&survey, &body.steps, &body.lists, body.base, at)
+        bitcodeKeepArguments(&survey, &body, at)
     }
     grown
 }
@@ -1620,14 +1623,16 @@ fn bitcodeSettleConstants(&module bitcodeModule, first u64) void {
 /// Return false if the function is damaged.
 fn bitcodeWalkFunction(&module bitcodeModule, &body bitcodeBody, plans bool, closing bool) bool {
     const count = module.values.len() - body.base
-    var survey = bitcodeSurveyBody(&module, &body.steps, &body.lists, body.base, count, body.parameters)
+    const base = body.base
+    const parameters = body.parameters
+    var survey = bitcodeSurveyBody(&module, &body, count)
     var walk = bitcodeWalk {}
     var grown = body.stepCount()
     if plans { grown = bitcodePlanBodies(&module, &body, &survey, &walk.plan) } else {
         var i u64 = 0
         while i < survey.calls.length {
             const at = survey.calls.at(i)
-            bitcodeKeepArguments(&survey, &body.steps, &body.lists, body.base, at)
+            bitcodeKeepArguments(&survey, &body, at)
             i += 1
         }
     }
@@ -1682,8 +1687,9 @@ fn bitcodeWalkFunction(&module bitcodeModule, &body bitcodeBody, plans bool, clo
         walk.open(0, 1, 0)
         walk.first = module.values.len()
         const end = source.starts.at(1)
-        bitcodeWalkStorage(&module, &walk, &source.steps, &survey.rows, body.parameters, end,
-            &source.names, body.base)
+        var names = replace source.names with newWordTable()
+        bitcodeWalkStorage(&module, &walk, &source.steps, &survey.rows, parameters, end, &names, base)
+        source.names = names
         i = 0
         while i < walk.plan.length / 3 {
             const cells = walk.cells.length / 4
@@ -1691,9 +1697,11 @@ fn bitcodeWalkFunction(&module bitcodeModule, &body bitcodeBody, plans bool, clo
             var pattern = taken
             walk.plan.set(i * 3 + 2, cells)
             const last = pattern.starts.at(1)
+            const given = pattern.parameters
             var none = newWordTable()
-            bitcodeWalkStorage(&module, &walk, &pattern.steps, &pattern.uses, pattern.parameters, last,
-                &none, 0)
+            var uses = replace pattern.uses with newWordTable()
+            bitcodeWalkStorage(&module, &walk, &pattern.steps, &uses, given, last, &none, 0)
+            pattern.uses = uses
             module.patterns.restore(walk.plan.at(i * 3 + 1) - 1, $pattern)
             i += 1
         }
