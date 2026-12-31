@@ -1,0 +1,101 @@
+package foundation.compiler
+
+import std.memory
+
+/// The names that a program gives to the first byte of its table of returns and
+/// to the byte behind it. The runtime searches between them for a trace.
+fn linkReturnsName(stop bool) u64 {
+    // SAFETY: Each literal lives as long as the process.
+    unsafe {
+        if stop return u64.From(pointerAddress(cString("__stop_fdn_returns")))
+        return u64.From(pointerAddress(cString("__start_fdn_returns")))
+    }
+}
+
+fn linkReturnsNamed(name u64, length u64) bool { linkNamed(name, length, "fdn_returns") }
+
+fn linkStoreByte(address u64, value u64) void {
+    // SAFETY: Callers pass addresses inside a block that they own.
+    unsafe {
+        const byte = u8.From(value & 255) else { panic("byte is out of range") }
+        *pointerFromAddress<*u8>(usize.From(address)) = byte
+    }
+}
+
+/// The table when there is one, or else any section that the program loads:
+/// both names then stand for one place, and the table is empty.
+fn linkReturnsSection(&link nativeLink) u64 {
+    if link.returns.len() != 0 return link.returns.at(0)
+    var i u64 = 0
+    while i * linkSectionFields() < link.sections.len() {
+        if link.sections.at(i * linkSectionFields() + 2) == linkKindNumber(.Text) return i
+        i += 1
+    }
+    linkFail(&link)
+    0
+}
+
+/// Define the two names of the table of returns, if the program asks for them
+/// and defines neither. Joining the tables of several objects needs a full linker.
+fn linkNameReturns(&link nativeLink) void {
+    if link.returns.len() > 1 {
+        linkFail(&link)
+        return
+    }
+    var wanted = false
+    for stop in [false, true] {
+        const name = linkReturnsName(stop)
+        const length u64 = if stop { 18 } else { 19 }
+        const id = linkFind(&link, name, length, linkHash(name, length)) else { continue }
+        if linkGlobal(&link, id, 3) < 2 { wanted = true }
+    }
+    if !wanted return
+    const section = linkReturnsSection(&link)
+    if link.failed return
+    var object u64 = 0
+    while (object + 1) * linkObjectFields() < link.objects.len() &&
+        link.objects.at((object + 1) * linkObjectFields() + 1) <= section {
+        object += 1
+    }
+    const index = section - link.objects.at(object * linkObjectFields() + 1)
+    var size u64 = 0
+    if link.returns.len() != 0 { size = link.sections.at(section * linkSectionFields() + 1) }
+    var block u64 = 0
+    // SAFETY: The block is new and holds two symbols of 24 bytes.
+    unsafe {
+        const fresh = memory.Allocate(48)
+        if isNull(fresh) {
+            linkFail(&link)
+            return
+        }
+        block = u64.From(pointerAddress(fresh))
+    }
+    discard link.blocks.add(block)
+    discard link.blocks.add(48)
+    for stop in [false, true] {
+        const symbol = if stop { block + 24 } else { block }
+        var value u64 = 0
+        if stop { value = size }
+        var i u64 = 0
+        while i < 24 {
+            linkStoreByte(symbol + i, 0)
+            i += 1
+        }
+        // A global name without a type, in the section of the table.
+        linkStoreByte(symbol + 4, 16)
+        linkStoreByte(symbol + 6, index)
+        linkStoreByte(symbol + 7, index >> 8)
+        i = 0
+        while i < 8 {
+            linkStoreByte(symbol + 8 + i, value >> (i * 8))
+            i += 1
+        }
+        const name = linkReturnsName(stop)
+        const length u64 = if stop { 18 } else { 19 }
+        const id = linkFind(&link, name, length, linkHash(name, length)) else { continue }
+        if linkGlobal(&link, id, 3) >= 2 continue
+        linkSetGlobal(&link, id, 3, 3)
+        linkSetGlobal(&link, id, 4, object)
+        linkSetGlobal(&link, id, 5, symbol)
+    }
+}

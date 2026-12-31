@@ -117,6 +117,14 @@ struct nativeUnitWriter {
             if !self.word(start) || !self.word(end) return false
             known += 1
         }
+        if !self.count(sites.returns.len() / 2) return false
+        known = 0
+        while known < sites.returns.len() {
+            const at = sites.returns.at(known)
+            const distance = sites.returns.at(known + 1)
+            if !self.layout.returned(at, distance) || !self.word(at) || !self.word(distance) return false
+            known += 2
+        }
         if !self.references(code, &sites.calls, false) return false
         if !self.references(code, &sites.literals, true) return false
         if !self.count(sites.reals.len()) return false

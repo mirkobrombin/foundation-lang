@@ -189,6 +189,14 @@ struct nativeUnitReader {
             discard sites.records.add(start)
             discard sites.records.add(end)
         }
+        const returns = self.count(data, 8) else { return .None }
+        while sites.returns.len() < returns * 2 {
+            const at = self.word(data) else { return .None }
+            const distance = self.word(data) else { return .None }
+            if !self.layout.returned(at, distance) return .None
+            discard sites.returns.add(at)
+            discard sites.returns.add(distance)
+        }
         if !self.references(data, code, &sites.calls, false) return .None
         if !self.references(data, code, &sites.literals, true) return .None
         const reals = self.count(data, 12) else { return .None }

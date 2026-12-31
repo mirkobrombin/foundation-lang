@@ -3,10 +3,10 @@ package foundation.compiler
 import std.bytes
 import std.text
 
-/// FNU v7 uses little-endian u32 words for lengths, counts and offsets.
+/// FNU v8 uses little-endian u32 words for lengths, counts and offsets.
 /// Each reference table introduces its names at the first use of each local index.
 fn nativeUnitMagic() u64 {
-    0x07554e46
+    0x08554e46
 }
 
 fn nativeUnitLimit() u64 {
@@ -256,6 +256,16 @@ struct nativeUnitLayout {
     fn part(&self, code bytes.Bytes, site nativePartSite) bool {
         self.arm && site.target < self.size && site.target % 4 == 0 &&
             self.operand(code, site.offset, .Address)
+    }
+
+    /// Take the place that a call without a frame returns to. Each one lies behind
+    /// the one before, and its distance ends at a place of this unit or says that
+    /// a trace goes on with the caller.
+    fn returned(&self, at u64, distance u64) bool {
+        if self.arm || at < self.next || at == 0 || at > self.size return false
+        self.next = at + 1
+        distance == irTracePassed() ||
+            distance < self.size && self.size - distance >= at + irTracePlaceSize()
     }
 
     /// Take a table of call places. An entry either comes next or is known already,

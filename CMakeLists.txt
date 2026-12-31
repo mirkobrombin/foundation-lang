@@ -3662,6 +3662,17 @@ if(BUILD_TESTING)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/forge-library-test
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-forge-library.cmake
         )
+        add_test(
+            NAME compiler.build.returns-table
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DCC=${CMAKE_C_COMPILER}
+                -DREADELF=${CMAKE_READELF}
+                -DRUNTIME=$<TARGET_FILE:foundation_runtime>
+                -DDIRECTORY=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/panic/returns
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/returns-table-test
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-returns-table.cmake
+        )
     endif()
     if(TARGET foundation_native_runtime AND NOT CMAKE_CROSSCOMPILING)
         set(shipped_backends c llvm)

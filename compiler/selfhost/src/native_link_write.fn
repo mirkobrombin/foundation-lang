@@ -875,6 +875,7 @@ fn linkNativeProgram(&objects arena<String>, archive String, outputPath String, 
     if link.failed return false
     const library = linkMap(&link, archive)
     if !link.failed { linkReadMapped(&link, library, true) }
+    if !link.failed { linkNameReturns(&link) }
     if link.failed || linkGlobal(&link, main, 3) < 2 || linkGlobal(&link, start, 3) >= 2 return false
     for name in ["libc.so.6", "libm.so.6"] {
         const file = path.Join(directory, name)
