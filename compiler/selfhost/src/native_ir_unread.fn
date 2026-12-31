@@ -72,7 +72,7 @@ struct irFilled {
 }
 
 fn irFilledBy(item irInstruction) irFilled {
-    if item.condition != 0 || item.index != 0 return irFilled {}
+    if item.condition != 0 && !irStoresAnswer(item) || item.index != 0 return irFilled {}
     match item.operation {
         Store: irFilled { place = item.displacement width = if item.frame { item.width } else { 0 } }
         Clear: irFilled { place = item.displacement width = if item.frame { item.size } else { 0 } }
@@ -87,7 +87,7 @@ fn irFrameRead(item irInstruction) u64 {
     match item.operation {
         Load: item.width
         // Such a store looks at what is there.
-        Store: if item.condition != 0 { item.width } else { 0 }
+        Store: if item.condition != 0 && !irStoresAnswer(item) { item.width } else { 0 }
         Branch: if item.memory { item.width } else { 0 }
         Transfer: item.size
         _: 0

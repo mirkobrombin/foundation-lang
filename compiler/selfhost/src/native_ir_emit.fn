@@ -655,6 +655,12 @@ fn irWriteUpdate(
 
 fn irWriteStore(&w irWriter, &machine nativeMachine, item irInstruction) void {
     var address = irAddressOf(&w, &machine, item)
+    if irStoresAnswer(item) {
+        // The address left the flags alone.
+        const opcode u64 = 0x0f + (item.condition + 16) * 256
+        irMemoryOperand(&machine, false, false, opcode, 2, 0, address)
+        return
+    }
     const literal = item.right == 0 && irFitsImmediate(item.literal, item.width == 8)
     var source u64 = if item.right == 0 { 16 } else { irHome(&w, item.right) }
     if !literal && source == 16 {
@@ -1869,7 +1875,9 @@ fn irWriteInstruction(
             irKeep(&w, &machine, item.target, target)
         }
         Set: {
-            irWriteCompare(&w, &machine, item)
+            // Without an operand it shows the flags of the mask before it.
+            const shown = item.left == 0 && item.right == 0 && item.literal == 0 && !item.real
+            if !shown { irWriteCompare(&w, &machine, item) }
             if item.target == 0 return
             const target = irTarget(&w, item.target)
             const opcode u64 = 0x0f + (item.condition + 16) * 256
