@@ -456,7 +456,7 @@ fn irSettleWalked(&unit irUnit, &known wordTable) irAllocation {
     irArrange(&unit, true)
     irOpenTransfers(&unit)
     const lifted = irKeepPlaces(&unit, true)
-    irReadOrigins(&unit)
+    discard irReadOrigins(&unit)
     discard irRecallWords(&unit)
     if irDropStores(&unit, lifted) { irClean(&unit) }
     irNameHighest(&unit)
@@ -480,7 +480,10 @@ fn irSettleWalked(&unit irUnit, &known wordTable) irAllocation {
     if irCopyTails(&unit) { irArrange(&unit, false) }
     if irJoinBytes(&unit) { irClean(&unit) }
     if irSlideSteps(&unit) { irCleanWays(&unit) }
-    if !unit.arm { irFoldFloats(&unit) }
+    if !unit.arm {
+        if irFoldRepeated(&unit) { irClean(&unit) }
+        irFoldFloats(&unit)
+    }
     if irReturnBehindCalls(&unit) { irArrange(&unit, false) }
     irDelayFrame(&unit)
     if !unit.arm { irReadApartFirst(&unit) }
@@ -609,6 +612,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irFoldWhole(&unit)
     irMoveHeads(&unit)
     discard irSkipTests(&unit)
+    discard irSkipSettled(&unit)
     irMarkCold(&unit)
     irSpreadReturns(&unit)
     irArrange(&unit, true)
@@ -628,7 +632,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
     }
     // From here on a word of the frame that no pointer leads to is a value like any other.
-    irReadOrigins(&unit)
+    if irReadOrigins(&unit) { discard irDropStores(&unit, false) }
     irOpenTransfers(&unit)
     const lifted = irKeepPlaces(&unit, true)
     if irDropStores(&unit, lifted) { irClean(&unit) }
@@ -758,7 +762,10 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if !unit.arm && irFoldSteps(&unit) { irCleanWays(&unit) }
     if irComputeInPlace(&unit) { irCleanWays(&unit) }
     if irSlideSteps(&unit) { irCleanWays(&unit) }
-    if !unit.arm { irFoldFloats(&unit) }
+    if !unit.arm {
+        if irFoldRepeated(&unit) { irClean(&unit) }
+        irFoldFloats(&unit)
+    }
     if irFoldReturns(&unit) { irClean(&unit) }
     if irReturnBehindCalls(&unit) { irArrange(&unit, false) }
     irDelayFrame(&unit)

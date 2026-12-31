@@ -1,0 +1,167 @@
+package foundation.compiler
+
+/// A short block that ends in a test, where a block that leads to it settles the answer: an
+/// inlined body writes the tag of its result, and the block behind looks at it at once. The first
+/// block takes over the little work in between and goes on where the test leads.
+
+/// The most instructions in front of such a test.
+fn irSettledWork() u64 { 6 }
+
+/// The number in a place of the frame at the end of a block, if the block wrote it.
+fn irLastStored(&unit irUnit, block irBlock, displacement u64, width u64) Option<u64> {
+    const writers = irMemoryWriters() & ~irOperationBit(.Load)
+    var at = block.end
+    while at > block.start {
+        at -= 1
+        if !unit.instructions.among(at, writers) continue
+        const item = irReadInstruction(&unit, at)
+        const filled = irFilledBy(item)
+        if filled.width == 0 return .None
+        if !irShareBytes(filled.place, filled.width, displacement, width) continue
+        const stores = match item.operation { Store: true _: false }
+        if stores && item.condition == 0 && !item.real && item.right == 0 &&
+            filled.place == displacement && filled.width == width return .Some(item.literal)
+        return .None
+    }
+    .None
+}
+
+/// The number that a register holds behind some instructions of a second block, when the first one
+/// leads there.
+fn irSettledNumber(
+    &unit irUnit,
+    from irBlock,
+    behind irBlock,
+    end u64,
+    register u64
+) Option<u64> {
+    var held = register
+    var at = end
+    while at > behind.start {
+        at -= 1
+        if unit.instructions.target(at) != held continue
+        const item = irReadInstruction(&unit, at)
+        match item.operation {
+            Copy: {
+                if item.real || item.memory || item.frame || item.right != 0 return .None
+                if item.left == 0 return .Some(item.literal)
+                held = item.left
+            }
+            Load: {
+                if item.real || item.signed return .None
+                return irLastStored(&unit, from, item.displacement, item.width)
+            }
+            _: { return .None }
+        }
+    }
+    at = from.end
+    while at > from.start {
+        at -= 1
+        if unit.instructions.target(at) != held continue
+        const item = irReadInstruction(&unit, at)
+        return if irWritesNumber(item) && !item.real { .Some(item.literal) } else { .None }
+    }
+    .None
+}
+
+/// Whether the first block can do an instruction that stands in front of the test.
+fn irMovesAhead(item irInstruction) bool {
+    match item.operation {
+        Empty: true
+        Copy: !item.memory && !item.frame
+        Load: item.frame && item.index == 0 && item.condition == 0
+        Check: !item.memory && !item.real && item.right == 0
+        _: false
+    }
+}
+
+/// Where a block goes on when it settles the test at the end of the next one, or that next block.
+fn irBehindSettled(&unit irUnit, from irBlock, id u64) u64 {
+    const block = irReadBlock(&unit, id)
+    const size = block.end - block.start
+    if size < 2 || size > irSettledWork() ||
+        unit.instructions.code(block.end - 1) != irOperationCode(.Branch) return id
+    // Control enters a loop through its first block only.
+    if block.loop != 0 && unit.heads.at(block.loop - 1) == id return id
+    const test = irReadInstruction(&unit, block.end - 1)
+    if test.memory || test.real || test.right != 0 || test.left == 0 return id
+    var at = block.start
+    while at < block.end - 1 {
+        const item = irReadInstruction(&unit, at)
+        if !irMovesAhead(item) return id
+        if match item.operation { Check: true _: false } {
+            const number = irSettledNumber(&unit, from, block, at, item.left) else { return id }
+            const fails = irNumbersMeet(item.trap, item.wide, number, item.literal) else {
+                return id
+            }
+            if fails return id
+        }
+        at += 1
+    }
+    const number = irSettledNumber(&unit, from, block, block.end - 1, test.left) else { return id }
+    const met = irNumbersMeet(test.condition, test.wide, number, test.literal) else { return id }
+    if met { test.taken } else { test.other }
+}
+
+/// Lead blocks past the tests that they settle. Return whether one was.
+fn irSkipSettled(&unit irUnit) bool {
+    var chosen = newWordTable()
+    var found = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var next u64 = 0
+        if block.end != block.start &&
+            unit.instructions.code(block.end - 1) == irOperationCode(.Jump) {
+            const taken = irReadInstruction(&unit, block.end - 1).taken
+            const behind = irBehindSettled(&unit, block, taken)
+            if behind != taken {
+                next = behind + 1
+                found = true
+            }
+        }
+        discard chosen.add(next)
+    }
+    if !found return false
+    var output = irInstructions {}
+    var starts = newWordTable()
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        const next = chosen.at(i)
+        i += 1
+        discard starts.add(output.len())
+        const end = if next == 0 { block.end } else { block.end - 1 }
+        var at = block.start
+        while at < end {
+            discard output.add(irReadInstruction(&unit, at))
+            at += 1
+        }
+        if next == 0 continue
+        var last = irReadInstruction(&unit, end)
+        const passed = irReadBlock(&unit, last.taken)
+        at = passed.start
+        while at < passed.end - 1 {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            if match item.operation { Copy: true Load: true _: false } { discard output.add(item) }
+        }
+        last.taken = next - 1
+        discard output.add(last)
+    }
+    discard starts.add(output.len())
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        var block = irReadBlock(&unit, id)
+        block.start = starts.at(i)
+        block.end = starts.at(i + 1)
+        unit.blocks.set(id, block)
+        i += 1
+    }
+    unit.instructions = output
+    true
+}

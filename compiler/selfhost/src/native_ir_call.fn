@@ -1089,7 +1089,8 @@ fn irPassMemory(
         lane += 1
         if stacked {
             discard passing.next(false, true)
-            if !place.frame {
+            // In registers the words of a short value can come straight from where they were made.
+            if !place.frame || lanes <= irLanesInRegisters() {
                 var held = irLoad(&b, place, .U64)
                 held.stacked = true
                 discard words.add(held)
@@ -1107,6 +1108,9 @@ fn irPassMemory(
         discard words.add(word)
     }
 }
+
+/// How many words of a value on the stack go there through registers.
+fn irLanesInRegisters() u64 { 8 }
 
 fn irWordLimit() u64 { 65536 }
 

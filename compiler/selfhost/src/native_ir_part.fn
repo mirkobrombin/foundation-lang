@@ -62,6 +62,48 @@ fn irListReads(&unit irUnit) irReadForms {
     forms
 }
 
+/// How plain instructions write the words of the frame: zero for a word that nobody writes, one for
+/// writes that differ or go beyond a word, and otherwise the one form that every write has.
+fn irListWrites(&unit irUnit) irReadForms {
+    var forms = irReadForms { words = zeroWords(unit.storage / 8 + 1) }
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const at = i
+        i += 1
+        if !unit.instructions.placed(at) continue
+        const item = irReadInstruction(&unit, at)
+        const filled = irFilledBy(item)
+        const plain = item.condition == 0 && match item.operation { Store: true _: false }
+        if filled.width != 0 {
+            forms.read(filled.place, filled.width, plain, item.real)
+            continue
+        }
+        // Whatever else names a place may write it.
+        if item.frame && irFrameRead(item) == 0 {
+            const depth = irFrameDepth(item.displacement)
+            const width = if depth < irLargestStep() { depth } else { irLargestStep() }
+            forms.read(item.displacement, width, false, false)
+        }
+    }
+    forms
+}
+
+/// Whether a transfer takes a value out of the frame that plain writes made there word by word, so
+/// that each word can go where the value belongs.
+fn irGoesApart(&reach irReach, &writes irReadForms, item irInstruction) bool {
+    if !match item.operation { Transfer: item.frame && item.right != 0 _: false } return false
+    if item.size == 0 || item.size % 8 != 0 || item.size > irPartLimit() * 8 return false
+    if irFrameDepth(item.displacement) % 8 != 0 || reach.covers(item.displacement, item.size) {
+        return false
+    }
+    var at u64 = 0
+    while at < item.size {
+        if writes.at(irDisplace(item.displacement, at)) == 1 return false
+        at += 8
+    }
+    true
+}
+
 /// Whether a transfer fills words of the frame that only plain reads use, at least one of them.
 fn irComesApart(&reach irReach, &forms irReadForms, item irInstruction) bool {
     if !match item.operation { Transfer: item.right == 0 _: false } return false
@@ -82,16 +124,22 @@ fn irComesApart(&reach irReach, &forms irReadForms, item irInstruction) bool {
     false
 }
 
-/// Copy the words of a transfer one by one, each in the form that its reads have.
+/// Copy the words of a transfer one by one, each in the form that its reads or writes have.
+/// Without a write there is nothing to copy.
 fn irTakeApart(
     &unit irUnit,
     &forms irReadForms,
     &output irInstructions,
     item irInstruction
 ) void {
+    const leaves = item.right != 0
     var at u64 = 0
     while at < item.size {
-        const form = forms.at(irDisplace(item.literal, at))
+        const form = forms.at(irDisplace(if leaves { item.displacement } else { item.literal }, at))
+        if leaves && form == 0 {
+            at += 8
+            continue
+        }
         const single = form > 1
         const real = single && form % 2 == 1
         const offset = at + if single { (form - 2) % 16 / 2 } else { 0 }
@@ -116,8 +164,9 @@ fn irTakeApart(
             real = real
             wide = width == 8
             width = width
+            left = item.right
             right = word
-            frame = true
+            frame = !leaves
             displacement = irDisplace(item.literal, offset)
             spot = item.spot
         })
@@ -131,11 +180,16 @@ fn irOpenTransfers(&unit irUnit) void {
     var reach = irFindReach(&unit, false)
     if reach.whole return
     var forms = irListReads(&unit)
+    var writes = irListWrites(&unit)
     var apart = false
     var i u64 = 0
     while i < unit.instructions.len() {
-        if unit.instructions.among(i, irOperationBit(.Transfer)) &&
-            irComesApart(&reach, &forms, irReadInstruction(&unit, i)) { apart = true }
+        if unit.instructions.among(i, irOperationBit(.Transfer)) {
+            const item = irReadInstruction(&unit, i)
+            if irComesApart(&reach, &forms, item) || irGoesApart(&reach, &writes, item) {
+                apart = true
+            }
+        }
         i += 1
     }
     if !apart return
@@ -152,7 +206,13 @@ fn irOpenTransfers(&unit irUnit) void {
             at += 1
             if irComesApart(&reach, &forms, item) {
                 irTakeApart(&unit, &forms, &output, item)
-            } else { discard output.add(item) }
+                continue
+            }
+            if irGoesApart(&reach, &writes, item) {
+                irTakeApart(&unit, &writes, &output, item)
+                continue
+            }
+            discard output.add(item)
         }
         block.start = start
         block.end = output.len()

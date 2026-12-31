@@ -1054,6 +1054,11 @@ fn irWriteCall(
         if place < irStackPlace() continue
         const offset = place - irStackPlace() + (if w.windows { irHomeSpace() } else { 0 })
         const outgoingWord = irLocation { base = 4 displacement = offset }
+        if !source.stored && source.register != 0 && !unit.isReal(source.register) {
+            const held = irSource(&w, &machine, source.register, 0)
+            irMemoryOperand(&machine, true, false, 0x89, 1, held, outgoingWord)
+            continue
+        }
         if source.stored {
             const origin = irLocation { base = 5 displacement = source.literal }
             // Word by word, as in irWriteTransfer: the parts of a record were often written just now.
