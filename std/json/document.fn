@@ -227,9 +227,8 @@ fn tapeHashOf(data [u8]) u64 {
     tapeHash(data, 0, u64.From(len(data)))
 }
 
-// Where the plain part of a long string ends: at its quote, a backslash or a control character.
-// Sixteen bytes are looked at together while none of them can end it. The loop after that
-// decides, so a byte that only seems to end it costs time and nothing else.
+// Where the plain part of a string ends: at its quote, a backslash or a control character.
+// Sixteen bytes are looked at together.
 fn tapePlainEnd(data [u8], from u64) u64 {
     const size = u64.From(len(data))
     var at = from
@@ -238,17 +237,19 @@ fn tapePlainEnd(data [u8], from u64) u64 {
     const control = Vector<u8, 16>.Splat(31)
     while at + 16 <= size {
         const block = Vector<u8, 16>.Read(data, usize.From(at))
-        var first = block.Equal(quote).First()
-        const escaped = block.Equal(slash).First()
-        if escaped < first { first = escaped }
-        const low = block.LessEqual(control).First()
-        if low < first { first = low }
-        if first < 16 {
-            at += u64.From(first)
-            break
-        }
+        const marks = block.Equal(quote).Or(block.Equal(slash))
+        const ends = marks.Or(block.LessEqual(control))
+        const first = ends.First()
+        if first < 16 return at + u64.From(first)
         at += 16
     }
+    tapePlainRest(data, at)
+}
+
+// The same for the last bytes of a document.
+fn tapePlainRest(data [u8], from u64) u64 {
+    const size = u64.From(len(data))
+    var at = from
     while at < size {
         const code = data[usize.From(at)]
         if code == 34 || code == 92 || code < 32 { break }

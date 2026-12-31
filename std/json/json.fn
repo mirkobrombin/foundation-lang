@@ -58,6 +58,12 @@ extern c fn readPlainString(
     &result String
 ) u64 as foundation_runtime_json_read_plain_string
 
+extern c fn takePart(
+    value String,
+    start u64,
+    end u64,
+    &result String
+) i32 as foundation_runtime_string_slice
 extern c fn openText() u64 as foundation_runtime_string_builder_open
 extern c fn finishText(handle u64) String as foundation_runtime_string_builder_finish
 extern c fn closeText(handle u64) void as foundation_runtime_string_builder_close
@@ -245,11 +251,17 @@ fn releaseValues(&pending rows.Array<Value>) void {
         match next {
             Array(inner): {
                 var open = inner
-                collectItems(&open.items, &pending)
+                if open.nests {
+                    open.nests = false
+                    collectItems(&open.items, &pending)
+                }
             }
             Object(inner): {
                 var open = inner
-                collectFields(&open.fields, &pending)
+                if open.nests {
+                    open.nests = false
+                    collectFields(&open.fields, &pending)
+                }
             }
             _: {}
         }
@@ -283,8 +295,11 @@ struct Array {
     // The values before this position were taken out.
     first usize
     length u64
+    // Whether a list or an object was ever among the values.
+    nests bool
 
     fn drop(&self) void {
+        if !self.nests return
         var pending = rows.New<Value>()
         collectItems(&self.items, &pending)
         releaseValues(&pending)
@@ -327,6 +342,7 @@ struct Array {
     }
 
     fn Add(&self, $value Value) void {
+        if holdsMore(value) { self.nests = true }
         self.items.Push($value)
         self.length += 1
     }
@@ -350,8 +366,11 @@ struct Object {
     // The fields before this position were taken out.
     first usize
     length u64
+    // Whether a list or an object was ever among the values.
+    nests bool
 
     fn drop(&self) void {
+        if !self.nests return
         var pending = rows.New<Value>()
         collectFields(&self.fields, &pending)
         releaseValues(&pending)
@@ -369,6 +388,7 @@ struct Object {
     }
 
     fn append(&self, $key String, $value Value) void {
+        if holdsMore(value) { self.nests = true }
         const mark = keyMark(key)
         self.fields.Push(slot { mark = mark key = key value = value })
         self.length += 1
@@ -631,7 +651,7 @@ struct parser {
         const byte = u64.From(data[usize.From(self.offset)])
         if byte == 34 {
             var content = ""
-            if !self.readText(source, &content) return false
+            if !self.readText(source, data, &content) return false
             into = .Text(content)
             return true
         }
@@ -653,13 +673,22 @@ struct parser {
         true
     }
 
-    fn readText(&self, source String, &into String) bool {
-        self.offset += 1
-        const start = self.offset
-        const byte = readPlainString(source, &self.offset, &into)
-        if byte == 34 return true
-        if byte == 256 return self.fail(.UnexpectedEnd, self.offset)
-        if byte != 92 return self.fail(.InvalidString, self.offset)
+    // Reads a string from its quote on. Most have no escapes: their text is what stands between
+    // the quotes.
+    fn readText(&self, source String, data [u8], &into String) bool {
+        const start = self.offset + 1
+        const end = tapePlainEnd(data, start)
+        if end < self.length && data[usize.From(end)] == 34 {
+            self.offset = end + 1
+            return takePart(source, start, end, &into) == 0
+        }
+        self.readHardText(source, start, end, &into)
+    }
+
+    fn readHardText(&self, source String, start u64, end u64, &into String) bool {
+        self.offset = end
+        if end >= self.length return self.fail(.UnexpectedEnd, end)
+        if readByte(source, end) != 92 return self.fail(.InvalidString, end)
         const content = self.parseEscapedString(source, start) else error {
             self.failure = error
             return false
@@ -702,6 +731,7 @@ struct parser {
             const byte = u64.From(data[usize.From(self.offset)])
             const number = byte == 45 || isDigit(byte)
             const string = byte == 34
+            if byte == 91 || byte == 123 { items.nests = true }
             var tags u16 = 0
             if items.length >= 8 && (byte == 110 || byte == 116 || byte == 102) &&
                 self.length - self.offset >= 40 && scanLiteralBlock(source, &self.offset, &tags) {
@@ -750,7 +780,7 @@ struct parser {
                 return self.fail(.UnexpectedToken, self.offset)
             }
             var key = ""
-            if !self.readText(source, &key) return false
+            if !self.readText(source, data, &key) return false
             const mark = keyMark(key)
             if fields.findMarked(mark, key).IsSome() {
                 return self.fail(.DuplicateKey, self.offset)
@@ -764,6 +794,7 @@ struct parser {
             fields.fields.Push(slot { mark = mark key = key value = Value.Null })
             fields.length += 1
             if !self.readMember(source, data, depth, &fields.fields[at].value) return false
+            if holdsMore(fields.fields[at].value) { fields.nests = true }
             const end = self.readEnd(data, 125)
             if end == 1 {
                 into = .Object(fields)
@@ -1176,11 +1207,11 @@ struct parser {
 }
 
 fn newArray() own Array {
-    own Array { items = rows.New<Value>() first = 0 length = 0 }
+    own Array { items = rows.New<Value>() first = 0 length = 0 nests = false }
 }
 
 fn newObject() own Object {
-    own Object { fields = rows.New<slot>() first = 0 length = 0 }
+    own Object { fields = rows.New<slot>() first = 0 length = 0 nests = false }
 }
 
 fn parseError(kind ErrorKind, offset u64) Error {
