@@ -868,11 +868,48 @@ fn irReads(&unit irUnit, &share irShare, register u64) u64 {
     holder
 }
 
+/// Whether a test leads to the head of a loop that changes a register.
+fn irTestsRound(&unit irUnit, &share irShare, test irInstruction, register u64) bool {
+    var side u64 = 0
+    while side < 2 {
+        var next = if side == 0 { test.taken } else { test.other }
+        side += 1
+        var block = irReadBlock(&unit, next)
+        if block.end == block.start + 1 {
+            const only = irReadInstruction(&unit, block.start)
+            if match only.operation { Jump: true _: false } {
+                next = only.taken
+                block = irReadBlock(&unit, next)
+            }
+        }
+        if block.loop == 0 || unit.heads.at(block.loop - 1) != next continue
+        var join = share.meetings.firsts.at(share.tree.numbers.at(next))
+        while join != 0 {
+            if share.meetings.joins.at(join * 2 - 2) == register return true
+            join = share.meetings.joins.at(join * 2 - 1)
+        }
+    }
+    false
+}
+
+/// The register that a test looks at. What it proves is known about that register alone where ways
+/// meet, so in front of a loop and at the end of a round it stays with the one that the loop
+/// changes.
+fn irTests(&unit irUnit, &share irShare, test irInstruction, register u64) u64 {
+    const other = irReads(&unit, &share, register)
+    if other == register || irTestsRound(&unit, &share, test, register) { register } else { other }
+}
+
 /// Let an instruction read the first registers that hold its operands.
 fn irForwardReads(&unit irUnit, &share irShare, at u64) irInstruction {
     var item = irReadInstruction(&unit, at)
-    const left = irReads(&unit, &share, item.left)
-    const right = irReads(&unit, &share, item.right)
+    const tests = match item.operation { Branch: true _: false } && !item.memory && !item.real
+    const left = if tests { irTests(&unit, &share, item, item.left) } else {
+        irReads(&unit, &share, item.left)
+    }
+    const right = if tests { irTests(&unit, &share, item, item.right) } else {
+        irReads(&unit, &share, item.right)
+    }
     const index = irReads(&unit, &share, item.index)
     if left != item.left || right != item.right || index != item.index {
         item.left = left
