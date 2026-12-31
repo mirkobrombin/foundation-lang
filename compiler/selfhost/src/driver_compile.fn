@@ -998,40 +998,49 @@ fn linkCompilerProgram(
     status
 }
 
-fn runCompilerRun(
+/// Reports a target whose programs this machine cannot run.
+fn runsOnHost(command String, input String, &options compilerNativeOptions) bool {
+    const target = resolveBackendTarget(input, &options) else { return false }
+    if !target.cross return true
+    var found = newDiagnostics()
+    found.reportError(
+        "FDN8011",
+        command + " cannot execute code built for " + target.selection.triple + " on this host",
+        compilerTargetSpan())
+    compilerTargetFailure(input, $found)
+    false
+}
+
+/// Builds a program for a command that runs it on this machine, in a directory of its own that
+/// the caller removes. A status other than 0 leaves none behind.
+fn buildTemporaryProgram(
     input String,
     &options compilerNativeOptions,
-    &arguments arena<String>
+    &directory String
 ) i32 {
-    var target = match resolveBackendTarget(input, &options) {
-        None: {
-            return 1
-        }
-        Some(value): value
-    }
-    if target.cross {
-        var found = newDiagnostics()
-        found.reportError(
-            "FDN8011",
-            "run cannot execute code built for " + target.selection.triple + " on this host",
-            compilerTargetSpan())
-        compilerTargetFailure(input, $found)
-        return 1
-    }
-    discard target
     const temporary = match createCompilerTempDirectory() {
         None: {
             return 1
         }
         Some(value): value
     }
-    const executable = compilerExecutablePath(temporary, "program")
-    const status = runCompilerBuild(input, executable, &options)
-    if status != 0 {
-        removeCompilerTempDirectory(temporary)
-        return status
-    }
-    const result = runCompiledProgram(executable, &arguments)
+    const status = runCompilerBuild(
+        input, compilerExecutablePath(temporary, "program"), &options)
+    if status != 0 { removeCompilerTempDirectory(temporary) }
+    directory = temporary
+    status
+}
+
+fn runCompilerRun(
+    input String,
+    &options compilerNativeOptions,
+    &arguments arena<String>
+) i32 {
+    var temporary = ""
+    if !runsOnHost("run", input, &options) return 1
+    const status = buildTemporaryProgram(input, &options, &temporary)
+    if status != 0 return status
+    const result = runCompiledProgram(compilerExecutablePath(temporary, "program"), &arguments)
     removeCompilerTempDirectory(temporary)
     result
 }

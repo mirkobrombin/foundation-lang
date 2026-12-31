@@ -290,8 +290,8 @@ selects the Clang, which the compiler identifies with `--version` and a probe co
 the search path. A host build with
 `--triple` set to the host triple produces the same output as a build without it.
 
-`run`, and `test` without `--no-run`, report `FDN8011` for a cross build because the host cannot
-execute the result. `test --no-run -o <directory>` builds one executable per test as
+`run`, `debug`, and `test` without `--no-run`, report `FDN8011` for a cross build because the host
+cannot execute the result. `test --no-run -o <directory>` builds one executable per test as
 `<directory>/test-<index>`, prints `built <name> <path>` for each, and ends with `<count> built`.
 `emit-llvm` writes the module with the triple and data layout of the selected target.
 

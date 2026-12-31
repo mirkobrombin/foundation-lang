@@ -108,6 +108,9 @@ if(NOT module MATCHES "target triple = \"${CROSS_TRIPLE}\"")
 endif()
 
 expect_diagnostic("cross run" FDN8011 run "${project}" ${backend_option} ${cross_options})
+if(NOT "${backend_option}" MATCHES "c$")
+    expect_diagnostic("cross debug" FDN8011 debug "${project}" ${backend_option} ${cross_options})
+endif()
 expect_diagnostic("cross test without --no-run" FDN8011 test "${project}" ${backend_option}
                   ${cross_options})
 expect_diagnostic("cross build without a sysroot" FDN8010 build "${project}"

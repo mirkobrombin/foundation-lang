@@ -60,6 +60,11 @@ fn compilerUsage() String {
         "[--backend <llvm|c|forge|native>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
         "[<target-option>]... [-- <argument>...]\n" +
+        "  foundationc debug <source-or-project> " +
+        "[--backend <llvm|forge|native>] [--native <input>] " +
+        "[--native-link <library>]... [--library-path <directory>]... " +
+        "[<target-option>]... [-- <argument>...]\n" +
+        "  foundationc debug --adapter\n" +
         "  foundationc test <source-or-project> " +
         "[--backend <llvm|c|forge|native>] [--native <input>] " +
         "[--native-link <library>]... [--library-path <directory>]... " +
@@ -788,6 +793,15 @@ fn runCompilerCommand(args [String]) Option<i32> {
                 compilerArgument(args, 1),
                 &options,
                 &programArguments))
+    }
+    if command == "debug" && len(args) == 2 && compilerArgument(args, 1) == "--adapter" {
+        return .Some(runDebugAdapter())
+    }
+    if command == "debug" && len(args) >= 2 {
+        var options = newCompilerNativeOptions()
+        var programArguments = newArena<String>()
+        if !parseCompilerRunArguments(args, &options, &programArguments) return .None
+        return .Some(runCompilerDebug(compilerArgument(args, 1), &options, &programArguments))
     }
     if command == "test" && len(args) >= 2 {
         var options = newCompilerNativeOptions()
