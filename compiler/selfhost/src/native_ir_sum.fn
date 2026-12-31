@@ -35,14 +35,10 @@ fn irSumAddress(item irInstruction, product irInstruction, other u64) Option<irI
 
 /// Let an address in memory multiply its index, where nothing else reads the product.
 fn irScaleAddress(&unit irUnit, &readers wordTable, block irBlock, at u64) void {
+    const touching = irOperationBit(.Load) | irOperationBit(.Store) | irOperationBit(.Address)
+    if !unit.instructions.among(at, touching) return
     var item = irReadInstruction(&unit, at)
-    const touches = match item.operation {
-        Load: true
-        Store: true
-        Address: true
-        _: false
-    }
-    if !touches || item.memory || item.index == 0 || item.scale != 1 return
+    if item.memory || item.index == 0 || item.scale != 1 return
     var product = item.index
     var from = irScaledBy(&unit, &readers, block, at, product)
     if from == 0 && item.left != 0 && !item.frame {

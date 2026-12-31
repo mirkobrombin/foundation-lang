@@ -159,9 +159,8 @@ fn irLoadedForCheck(
 
 /// A word that is loaded only for one check needs no register. The address takes the place of the
 /// first operand, and the second one is what the word is compared with.
-fn irFoldChecks(&unit irUnit) void {
+fn irFoldChecks(&unit irUnit, &readers wordTable) void {
     if !unit.instructions.holds(.Check) return
-    var readers = irCountReaders(&unit)
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -220,9 +219,8 @@ fn irWriterFor(
 }
 
 /// Read the sixteen bytes of a group where their address says, without a register for it.
-fn irFoldGroups(&unit irUnit) void {
+fn irFoldGroups(&unit irUnit, &readers wordTable) void {
     if !unit.instructions.holds(.Bits) return
-    var readers = newWordTable()
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -233,7 +231,6 @@ fn irFoldGroups(&unit irUnit) void {
             var item = irReadInstruction(&unit, at)
             at += 1
             if !match item.operation { Bits: item.condition == 3 _: false } continue
-            if readers.len() == 0 { readers = irCountReaders(&unit) }
             const from = irWriterFor(&unit, &readers, block, at - 1, item.left) else { continue }
             const address = irReadInstruction(&unit, from)
             if !match address.operation { Address: !address.frame && address.left != 0 _: false } {

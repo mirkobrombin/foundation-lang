@@ -454,6 +454,60 @@ fn irSettleWalked(&unit irUnit, &known wordTable) irAllocation {
     discard irSkipTests(&unit)
     irSpreadReturns(&unit)
     irArrange(&unit, true)
+    irOpenTransfers(&unit)
+    const lifted = irKeepPlaces(&unit, true)
+    irReadOrigins(&unit)
+    if irDropStores(&unit, lifted) { irClean(&unit) }
+    if irHasZones(&unit) { irSettleZones(&unit) } else { irSettleLoops(&unit) }
+    if irHasTurns(&unit) && irJoinTurns(&unit) { irClean(&unit) }
+    irFitWords(&unit)
+    irForwardCopies(&unit)
+    irKnowCopies(&unit, &known)
+    irJoinCopies(&unit, &known)
+    irClean(&unit)
+    if irSkipTests(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+        irKnowCopies(&unit, &known)
+        irJoinCopies(&unit, &known)
+        irClean(&unit)
+    }
+    if irFoldLiterals(&unit) { irArrange(&unit, true) }
+    irCleanWays(&unit)
+    if irDropStores(&unit, lifted) { irClean(&unit) }
+    // ARM64 compares registers only.
+    if !unit.arm { irFoldCompares(&unit) }
+    irArrange(&unit, false)
+    if irCopyTails(&unit) { irArrange(&unit, false) }
+    if irJoinBytes(&unit) { irClean(&unit) }
+    if irSlideSteps(&unit) { irCleanWays(&unit) }
+    if !unit.arm { irFoldFloats(&unit) }
+    irDelayFrame(&unit)
+    if !unit.arm { irFoldSums(&unit) }
+    irFoldOperands(&unit)
+    irPlaceValues(&unit)
+}
+
+/// Let instructions take over what only they read. None of them gets another reader by that, so one
+/// count serves all.
+fn irFoldOperands(&unit irUnit) void {
+    irPartChoices(&unit)
+    var readers = irCountReaders(&unit)
+    irFoldAnswers(&unit, &readers)
+    if unit.arm return
+    // Nothing else looks at what the checks read from here on.
+    irFoldChecks(&unit, &readers)
+    irFoldGroups(&unit, &readers)
+    irFoldWords(&unit, &readers)
+    irFoldLongLoads(&unit, &readers)
+}
+
+/// What pays only for code that runs many times: the passes over the loops of a unit, or of a
+/// zone of one.
+fn irSettleLoops(&unit irUnit) void {
+    if !irHasLoops(&unit) return
+    var known = zeroWords(unit.registers * 5)
+    irArrange(&unit, true)
     irCleanWays(&unit)
     irForwardCopies(&unit)
     if irFoldLiterals(&unit) { irArrange(&unit, true) }
@@ -464,17 +518,11 @@ fn irSettleWalked(&unit irUnit, &known wordTable) irAllocation {
     }
     if irJoinEnds(&unit) { irArrange(&unit, true) }
     if irUnrollLoops(&unit) { irForwardCopies(&unit) }
-    irOpenTransfers(&unit)
-    const lifted = irKeepPlaces(&unit, true)
-    irReadOrigins(&unit)
-    if irDropStores(&unit, lifted) { irClean(&unit) }
-    if irHasLoops(&unit) {
-        // Rounds pay for a closer look at what is known on each way.
-        if irShareValues(&unit, true) {
-            irArrange(&unit, true)
-            irClean(&unit)
-        }
-    } else { irFitWords(&unit) }
+    // Rounds pay for a closer look at what is known on each way.
+    if irShareValues(&unit, true) {
+        irArrange(&unit, true)
+        irClean(&unit)
+    }
     irForwardCopies(&unit)
     irKnowCopies(&unit, &known)
     irJoinCopies(&unit, &known)
@@ -489,7 +537,6 @@ fn irSettleWalked(&unit irUnit, &known wordTable) irAllocation {
     }
     if irFoldLiterals(&unit) { irArrange(&unit, true) }
     irCleanWays(&unit)
-    if irDropStores(&unit, lifted) { irClean(&unit) }
     irHoist(&unit)
     // A packed loop ends by clearing the upper halves, where a vector can live.
     if unit.vectors.len() == 0 && irPackLoops(&unit) {
@@ -505,27 +552,10 @@ fn irSettleWalked(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
         irClean(&unit)
     }
-    if irJoinTurns(&unit) { irClean(&unit) }
     // ARM64 compares registers only.
     if !unit.arm { irFoldCompares(&unit) }
     irHoistLiterals(&unit)
     discard irJoinRounds(&unit)
-    irArrange(&unit, false)
-    if irCopyTails(&unit) { irArrange(&unit, false) }
-    if irJoinBytes(&unit) { irClean(&unit) }
-    if irSlideSteps(&unit) { irCleanWays(&unit) }
-    if !unit.arm { irFoldFloats(&unit) }
-    irDelayFrame(&unit)
-    if !unit.arm { irFoldSums(&unit) }
-    irFoldAnswers(&unit)
-    // Nothing else looks at what the checks read from here on.
-    if !unit.arm {
-        irFoldChecks(&unit)
-        irFoldGroups(&unit)
-        irFoldWords(&unit)
-        irFoldLongLoads(&unit)
-    }
-    irPlaceValues(&unit)
 }
 
 /// Give back the storage of a unit that nothing names any more, so that it may need no frame.
@@ -716,13 +746,6 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irFoldSums(&unit)
         irAddCarries(&unit)
     }
-    irFoldAnswers(&unit)
-    // Nothing else looks at what the checks read from here on.
-    if !unit.arm {
-        irFoldChecks(&unit)
-        irFoldGroups(&unit)
-        irFoldWords(&unit)
-        irFoldLongLoads(&unit)
-    }
+    irFoldOperands(&unit)
     irPlaceValues(&unit)
 }

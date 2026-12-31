@@ -1,0 +1,777 @@
+package foundation.compiler
+
+/// A part of a unit that is worth the passes over loops: an outermost loop with the block in
+/// front of it. It becomes a unit of its own for them. What it reads from outside comes in as
+/// parameters, and a call at the end of every way out names what the rest of the unit reads.
+struct irZone {
+    // The number of the outermost loop, which stands for the zone.
+    loop u64
+    // Where its blocks start among those of all zones, and how many there are.
+    first u64
+    count u64 = 0
+    // The loops inside of it follow their outermost one.
+    loops u64 = 0
+    broken bool = false
+}
+
+struct irZones {
+    // By block: the loop that stands for its zone, or zero.
+    inside wordTable
+    // By loop: one more than its zone.
+    numbers wordTable
+    zones wordTable = newWordTable()
+    // The blocks of all zones, those of each in a row and in their order.
+    members wordTable = newWordTable()
+    // By register: the loop of the only zone that writes it, or that reads it. Everything outside
+    // counts as one more zone, and several of them as another.
+    writes wordTable
+    reads wordTable
+    // By register, block or loop of the unit: one more than its number in the zone in work.
+    registers wordTable
+    blocks wordTable
+
+    fn zone(&self, id u64) irZone {
+        irZone {
+            loop = self.zones.word(id, 5, 0)
+            first = self.zones.word(id, 5, 1)
+            count = self.zones.word(id, 5, 2)
+            loops = self.zones.word(id, 5, 3)
+            broken = self.zones.word(id, 5, 4) != 0
+        }
+    }
+}
+
+/// The numbers of a zone in work, and what they stand for outside of it.
+struct irOutline {
+    unit irUnit
+    registers wordTable = newWordTable()
+    // The blocks outside that ways lead to, with their places behind those of the zone.
+    exits wordTable = newWordTable()
+    // The registers that the rest of the unit reads.
+    leaving wordTable = newWordTable()
+    // How many registers, blocks and loops came from outside.
+    known u64 = 0
+    blocks u64 = 0
+    loops u64 = 0
+    calls u64 = 0
+    // The block that all ways out but the common one share.
+    last u64 = 0
+}
+
+/// The function of a call that only names registers.
+fn irNamesOnly() u64 { 0xffff }
+
+/// Note that a zone mentions a register. Several zones that do count as one of their own.
+fn irNoteMention(&table wordTable, register u64, zone u64, several u64) void {
+    const known = table.at(register)
+    if known == zone return
+    table.set(register, if known == 0 { zone } else { several })
+}
+
+/// Find the zones of a unit, and where every register is written and read.
+fn irFindZones(&unit irUnit) irZones {
+    const loops = unit.loops.len()
+    var found = irZones {
+        inside = zeroWords(unit.blocks.len())
+        numbers = zeroWords(loops + 1)
+        writes = newWordTable()
+        reads = newWordTable()
+        registers = newWordTable()
+        blocks = zeroWords(unit.blocks.len())
+    }
+    var tops = zeroWords(loops + 1)
+    var i u64 = 1
+    while i <= loops {
+        const parent = irLoopAt(&unit, i).parent
+        tops.set(i, if parent == 0 { i } else { tops.at(parent) })
+        i += 1
+    }
+    i = 1
+    while i <= loops {
+        const top = i
+        i += 1
+        const before = irLoopAt(&unit, top).before
+        const first = unit.heads.at(top - 1)
+        const head = irReadBlock(&unit, first)
+        const front = irReadBlock(&unit, before)
+        if tops.at(top) != top || head.cold || head.aside || front.cold || front.start == front.end continue
+        while i <= loops && tops.at(i) == top { i += 1 }
+        found.numbers.set(top, found.zones.len() / 5 + 1)
+        found.inside.set(before, top)
+        discard found.zones.add(top)
+        discard found.zones.add(0)
+        discard found.zones.add(0)
+        discard found.zones.add(i - top)
+        discard found.zones.add(0)
+    }
+    if found.zones.len() == 0 return found
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop == 0 || block.cold || block.aside continue
+        const top = tops.at(block.loop)
+        if found.numbers.at(top) != 0 { found.inside.set(id, top) }
+    }
+    irListMembers(&unit, &found)
+    irFindMentions(&unit, &found)
+    found
+}
+
+/// List the blocks of every zone, and break the zones that something enters elsewhere.
+fn irListMembers(&unit irUnit, &found irZones) void {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const top = found.inside.at(id)
+        i += 1
+        if top != 0 {
+            const at = found.numbers.at(top) * 5 - 5
+            found.zones.set(at + 2, found.zones.at(at + 2) + 1)
+        }
+        const block = irReadBlock(&unit, id)
+        var side u64 = 0
+        while side < 2 {
+            const next = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            const other = found.inside.at(next)
+            if other == 0 continue
+            const front = irLoopAt(&unit, other).before == next
+            if front != (other != top) { found.zones.set(found.numbers.at(other) * 5 - 1, 1) }
+        }
+    }
+    var sum u64 = 0
+    i = 0
+    while i * 5 < found.zones.len() {
+        const count = found.zones.at(i * 5 + 2)
+        found.zones.set(i * 5 + 1, sum)
+        found.zones.set(i * 5 + 2, 0)
+        sum += count
+        i += 1
+    }
+    found.members = zeroWords(sum)
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const top = found.inside.at(id)
+        i += 1
+        if top == 0 continue
+        const at = found.numbers.at(top) * 5 - 5
+        const count = found.zones.at(at + 2)
+        // The passes start with the block in front of the loop.
+        if (count == 0) != (irLoopAt(&unit, top).before == id) { found.zones.set(at + 4, 1) }
+        found.members.set(found.zones.at(at + 1) + count, id)
+        found.zones.set(at + 2, count + 1)
+    }
+}
+
+fn irFindMentions(&unit irUnit, &found irZones) void {
+    const outside = unit.loops.len() + 1
+    const several = outside + 1
+    const calls = irOperationCode(.Call)
+    found.writes = zeroWords(unit.registers + 1)
+    found.reads = zeroWords(unit.registers + 1)
+    found.registers = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < unit.parameters.len() {
+        found.writes.set(unit.parameters.at(i).register, outside)
+        i += 1
+    }
+    found.writes.set(unit.environment, outside)
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        const top = found.inside.at(id)
+        const zone = if top == 0 { outside } else { top }
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const named = unit.instructions.named(at)
+            irNoteMention(&found.writes, named.target, zone, several)
+            irNoteMention(&found.reads, named.left, zone, several)
+            irNoteMention(&found.reads, named.right, zone, several)
+            irNoteMention(&found.reads, named.index, zone, several)
+            if named.code == calls {
+                const call = unit.instructions.call(at)
+                operands.clear()
+                irArguments(&unit, call, &operands)
+                var k u64 = 0
+                while k < operands.len() {
+                    irNoteMention(&found.reads, operands.at(k), zone, several)
+                    k += 1
+                }
+            }
+            at += 1
+        }
+    }
+}
+
+/// Whether the loops of a unit are worth a closer look apart from the rest of it. That takes loops
+/// of the shape that a zone has and more code around them than inside, in a unit that is not small.
+fn irHasZones(&unit irUnit) bool {
+    if unit.names.len() != 0 || unit.leaping || unit.resident || unit.traced || unit.resumes.len() != 0 {
+        return false
+    }
+    var inside u64 = 0
+    var often u64 = 0
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.cold continue
+        const size = block.end - block.start
+        if block.loop != 0 { inside += size } else { if block.weight > irWeightUnit() { often += size } }
+    }
+    const all = unit.instructions.len()
+    all > 200 && often * 4 < all && inside * 2 < all
+}
+
+/// Let a register have the traits of one in another unit.
+fn irTakeTraits(&unit irUnit, register u64, &from irUnit, other u64) void {
+    if !from.isReal(other) return
+    unit.markReal(register)
+    if from.isVector(other) { unit.markVector(register) }
+    if from.isPack(other) { unit.markPack(register) }
+    if from.isWide(other) { unit.markWide(register) }
+}
+
+/// The number of a register in a zone.
+fn irInZone(&unit irUnit, &found irZones, &outline irOutline, register u64, zone u64) u64 {
+    if register == 0 return 0
+    const known = found.registers.at(register)
+    if known != 0 return known
+    const number = outline.registers.add(register)
+    found.registers.set(register, number)
+    outline.unit.registers = number
+    irTakeTraits(&outline.unit, number, &unit, register)
+    const writer = found.writes.at(register)
+    if writer != zone { discard outline.unit.parameters.add(irValue { register = number }) }
+    const reader = found.reads.at(register)
+    if writer != 0 && reader != 0 && reader != zone { discard outline.leaving.add(register) }
+    number
+}
+
+/// The number of a block in a zone. One outside becomes a way out.
+fn irBlockInZone(&unit irUnit, &found irZones, &outline irOutline, block u64) u64 {
+    const known = found.blocks.at(block)
+    if known != 0 return known - 1
+    const weight = irReadBlock(&unit, block).weight
+    const cold = irReadBlock(&unit, block).cold
+    const number = outline.unit.blocks.add(irBlock {
+        weight = weight
+        cold = cold
+        referenced = true
+        begun = true
+        kept = true
+    })
+    found.blocks.set(block, number + 1)
+    discard outline.exits.add(block)
+    number
+}
+
+/// Add the instructions of a block of the unit to that of a zone.
+fn irCopyIn(&unit irUnit, &found irZones, &outline irOutline, block irBlock, zone u64) void {
+    const calls = irOperationCode(.Call)
+    const ways = irOperationBit(.Jump) | irOperationBit(.Branch)
+    var at = block.start
+    while at < block.end {
+        const from = at
+        const named = unit.instructions.named(from)
+        at += 1
+        if named.code == 0 continue
+        const place = outline.unit.instructions.follow(&unit.instructions, from)
+        const target = irInZone(&unit, &found, &outline, named.target, zone)
+        const left = irInZone(&unit, &found, &outline, named.left, zone)
+        const right = irInZone(&unit, &found, &outline, named.right, zone)
+        const index = irInZone(&unit, &found, &outline, named.index, zone)
+        outline.unit.instructions.rename(place, irNamed {
+            code = named.code
+            target = target
+            left = left
+            right = right
+            index = index
+        })
+        if named.code == calls {
+            const entry = unit.instructions.call(from)
+            var call = irReadCall(&unit, entry)
+            const first = call.first
+            const words = irCallWords(call)
+            call.first = outline.unit.arguments.len()
+            var i u64 = 0
+            while i < words {
+                var value = irReadArgument(&unit, first + i)
+                value.register = irInZone(&unit, &found, &outline, value.register, zone)
+                discard outline.unit.arguments.add(value)
+                i += 1
+            }
+            const number = outline.unit.calls.add(call)
+            outline.unit.instructions.enter(place, number)
+        }
+        if ((ways >> named.code) & 1) != 0 {
+            const next = unit.instructions.taken(from)
+            const taken = irBlockInZone(&unit, &found, &outline, next)
+            var other u64 = 0
+            if named.code != irOperationCode(.Jump) {
+                const behind = unit.instructions.other(from)
+                other = irBlockInZone(&unit, &found, &outline, behind)
+            }
+            outline.unit.instructions.lead(place, taken, other)
+        }
+    }
+}
+
+/// End a way out with a call that names what the rest of the unit reads.
+fn irNameLeaving(&found irZones, &outline irOutline) void {
+    if outline.leaving.len() != 0 {
+        const first = outline.unit.arguments.len()
+        const count = outline.leaving.len()
+        var i u64 = 0
+        while i < count {
+            const register = found.registers.at(outline.leaving.at(i))
+            discard outline.unit.arguments.add(irValue { register = register })
+            i += 1
+        }
+        const call = outline.unit.calls.add(irCall {
+            entry = .Short
+            function = irNamesOnly()
+            first = first
+            count = count
+            leaf = true
+            settles = true
+        })
+        discard outline.unit.instructions.add(irInstruction { operation = .Call call = call })
+    }
+    discard outline.unit.instructions.add(irInstruction { operation = .Return })
+}
+
+/// Make a unit of a zone.
+fn irOpenZone(&unit irUnit, &found irZones, zone irZone) irOutline {
+    var outline = irOutline {
+        unit = irUnit {
+            storage = unit.storage
+            foreign = unit.foreign
+            alone = unit.alone
+            arm = unit.arm
+            windows = unit.windows
+            common = unit.common
+            wideRows = unit.wideRows
+            apart = unit.apart
+            walked = unit.walked
+        }
+        blocks = zone.count
+        loops = zone.loops
+    }
+    outline.unit.claims = replace unit.claims with newWordTable()
+    discard outline.registers.add(0)
+    var i u64 = 0
+    while i < zone.count {
+        const id = found.members.at(zone.first + i)
+        found.blocks.set(id, i + 1)
+        var block = irReadBlock(&unit, id)
+        block.loop = if block.loop < zone.loop { 0 } else { block.loop - zone.loop + 1 }
+        discard outline.unit.blocks.add(block)
+        discard outline.unit.order.add(i)
+        i += 1
+    }
+    i = 0
+    while i < zone.count {
+        const from = irReadBlock(&unit, found.members.at(zone.first + i))
+        var block = irReadBlock(&outline.unit, i)
+        block.start = outline.unit.instructions.len()
+        irCopyIn(&unit, &found, &outline, from, zone.loop)
+        block.end = outline.unit.instructions.len()
+        outline.unit.blocks.set(i, block)
+        i += 1
+    }
+    outline.known = outline.unit.registers
+    // What stands for a block that the zone does not have, such as the front of a cold loop.
+    const none = outline.unit.blocks.add(irBlock { cold = true })
+    i = 0
+    while i < zone.loops {
+        const edges = irLoopAt(&unit, zone.loop + i)
+        const head = found.blocks.at(unit.heads.at(zone.loop + i - 1))
+        const before = found.blocks.at(edges.before)
+        const after = found.blocks.at(edges.after)
+        discard outline.unit.loops.add(irLoopEdges {
+            parent = if i == 0 { 0 } else { edges.parent - zone.loop + 1 }
+            before = if before == 0 { none } else { before - 1 }
+            after = if after == 0 { none } else { after - 1 }
+        })
+        discard outline.unit.heads.add(if head == 0 { none } else { head - 1 })
+        i += 1
+    }
+    outline.last = outline.unit.blocks.add(irBlock {
+        weight = 1
+        cold = true
+        referenced = true
+        begun = true
+        kept = true
+    })
+    const common = irLoopAt(&outline.unit, 1).after
+    i = 0
+    while i < outline.exits.len() {
+        const id = zone.count + i
+        var block = irReadBlock(&outline.unit, id)
+        i += 1
+        block.start = outline.unit.instructions.len()
+        if id == common { irNameLeaving(&found, &outline) } else {
+            const last = outline.last
+            discard outline.unit.instructions.add(irInstruction { operation = .Jump taken = last })
+        }
+        block.end = outline.unit.instructions.len()
+        outline.unit.blocks.set(id, block)
+        discard outline.unit.order.add(id)
+    }
+    const behind = outline.last
+    var last = irReadBlock(&outline.unit, behind)
+    last.start = outline.unit.instructions.len()
+    irNameLeaving(&found, &outline)
+    last.end = outline.unit.instructions.len()
+    const place = outline.last
+    outline.unit.blocks.set(place, last)
+    discard outline.unit.order.add(place)
+    // The numbers are for the next zone from here on.
+    i = 0
+    while i < zone.count {
+        found.blocks.set(found.members.at(zone.first + i), 0)
+        i += 1
+    }
+    i = 0
+    while i < outline.exits.len() {
+        found.blocks.set(outline.exits.at(i), 0)
+        i += 1
+    }
+    i = 1
+    while i <= outline.known {
+        found.registers.set(outline.registers.at(i), 0)
+        i += 1
+    }
+    outline
+}
+
+/// Add a range of instructions of a zone to those of the unit.
+fn irCopyOut(
+    &unit irUnit,
+    &outline irOutline,
+    &whole irInstructions,
+    &blocks wordTable,
+    start u64,
+    end u64
+) void {
+    const calls = irOperationCode(.Call)
+    const ways = irOperationBit(.Jump) | irOperationBit(.Branch)
+    var at = start
+    while at < end {
+        const from = at
+        const named = outline.unit.instructions.named(from)
+        at += 1
+        if named.code == 0 continue
+        const place = whole.follow(&outline.unit.instructions, from)
+        whole.rename(place, irNamed {
+            code = named.code
+            target = outline.registers.at(named.target)
+            left = outline.registers.at(named.left)
+            right = outline.registers.at(named.right)
+            index = outline.registers.at(named.index)
+        })
+        if named.code == calls {
+            const entry = outline.unit.instructions.call(from)
+            var call = irReadCall(&outline.unit, entry)
+            const first = call.first
+            const words = irCallWords(call)
+            call.first = unit.arguments.len()
+            var i u64 = 0
+            while i < words {
+                var value = irReadArgument(&outline.unit, first + i)
+                value.register = outline.registers.at(value.register)
+                discard unit.arguments.add(value)
+                i += 1
+            }
+            const number = unit.calls.add(call)
+            whole.enter(place, number)
+        }
+        if ((ways >> named.code) & 1) != 0 {
+            const next = outline.unit.instructions.taken(from)
+            const behind = outline.unit.instructions.other(from)
+            const taken = blocks.at(next)
+            whole.lead(place, taken, if named.code == irOperationCode(.Jump) { 0 } else { blocks.at(behind) })
+        }
+    }
+}
+
+/// The place of the call in a block that names what the rest of the unit reads, or its end.
+fn irLeavingAt(&outline irOutline, block irBlock) u64 {
+    var at = block.start
+    while at < block.end {
+        const from = at
+        at += 1
+        const code = outline.unit.instructions.code(from)
+        if code == irOperationCode(.Return) return from
+        if code != irOperationCode(.Call) continue
+        const entry = outline.unit.instructions.call(from)
+        const call = irReadCall(&outline.unit, entry)
+        if call.function == irNamesOnly() && match call.entry { Short: true _: false } return from
+    }
+    block.end
+}
+
+/// Copy what a way out of a zone holds now to the registers that the rest of the unit reads.
+fn irSettleLeaving(&unit irUnit, &outline irOutline, &whole irInstructions, at u64) void {
+    if outline.unit.instructions.code(at) != irOperationCode(.Call) return
+    const entry = outline.unit.instructions.call(at)
+    const call = irReadCall(&outline.unit, entry)
+    var changed = newWordTable()
+    var meets = false
+    var i u64 = 0
+    while i < call.count {
+        const value = irReadArgument(&outline.unit, call.first + i)
+        const target = outline.leaving.at(i)
+        if value.register == 0 || outline.registers.at(value.register) != target { discard changed.add(i) }
+        i += 1
+    }
+    i = 0
+    while i < changed.len() && !meets {
+        const value = irReadArgument(&outline.unit, call.first + changed.at(i))
+        const source = outline.registers.at(value.register)
+        var k u64 = 0
+        while k < changed.len() {
+            if source == outline.leaving.at(changed.at(k)) { meets = true }
+            k += 1
+        }
+        i += 1
+    }
+    var pass u64 = 0
+    const first = unit.registers
+    while pass < 2 {
+        i = 0
+        while i < changed.len() {
+            const target = outline.leaving.at(changed.at(i))
+            i += 1
+            const value = irReadArgument(&outline.unit, call.first + changed.at(i - 1))
+            var item = irInstruction {
+                operation = .Copy
+                target = target
+                left = outline.registers.at(value.register)
+                literal = value.literal
+            }
+            if meets && pass == 0 {
+                unit.registers += 1
+                item.target = unit.registers
+                if unit.isReal(target) {
+                    irCopyTraits(&unit, item.target, target)
+                }
+            }
+            if meets && pass == 1 { item.left = first + i }
+            discard whole.add(item)
+        }
+        if !meets return
+        pass += 1
+    }
+}
+
+/// Let a register have the traits of another one of its unit.
+fn irCopyTraits(&unit irUnit, register u64, other u64) void {
+    if unit.isVector(other) { unit.markVector(register) }
+    if unit.isPack(other) { unit.markPack(register) }
+    if unit.isWide(other) { unit.markWide(register) }
+    if unit.isReal(other) { unit.markReal(register) }
+}
+
+/// Put a zone back in its place. The blocks go to the end of the order.
+fn irCloseZone(
+    &unit irUnit,
+    &found irZones,
+    &outline irOutline,
+    &whole irInstructions,
+    &order wordTable,
+    zone irZone
+) void {
+    unit.claims = replace outline.unit.claims with newWordTable()
+    var i = outline.known + 1
+    while i <= outline.unit.registers {
+        unit.registers += 1
+        const register = unit.registers
+        irTakeTraits(&unit, register, &outline.unit, i)
+        discard outline.registers.add(register)
+        i += 1
+    }
+    const loops = unit.loops.len()
+    const exits = outline.exits.len()
+    var blocks = newWordTable()
+    // The blocks between the zone and what follows, each with its number in the zone.
+    var bridges = newWordTable()
+    i = 0
+    while i < outline.unit.blocks.len() {
+        var block = irReadBlock(&outline.unit, i)
+        const id = i
+        i += 1
+        if id < zone.count {
+            discard blocks.add(found.members.at(zone.first + id))
+            continue
+        }
+        if id < zone.count + exits {
+            const target = outline.exits.at(id - zone.count)
+            var bridge = target
+            if irBridges(&outline, block) {
+                block.loop = 0
+                block.kept = false
+                block.aside = false
+                bridge = unit.blocks.add(block)
+                discard bridges.add(id)
+            }
+            discard blocks.add(bridge)
+            continue
+        }
+        if id <= outline.last {
+            discard blocks.add(0)
+            continue
+        }
+        const added = unit.blocks.add(block)
+        discard blocks.add(added)
+    }
+    i = 0
+    while i < outline.unit.order.len() {
+        const id = outline.unit.order.at(i)
+        i += 1
+        if id >= zone.count && id <= outline.last continue
+        var block = irReadBlock(&outline.unit, id)
+        const start = whole.len()
+        irCopyOut(&unit, &outline, &whole, &blocks, block.start, block.end)
+        block.start = start
+        block.end = whole.len()
+        if block.loop != 0 {
+            block.loop = if block.loop <= zone.loops { block.loop + zone.loop - 1 } else {
+                loops + block.loop - zone.loops
+            }
+        }
+        unit.blocks.set(blocks.at(id), block)
+        discard order.add(blocks.at(id))
+    }
+    i = 0
+    while i < bridges.len() {
+        const id = bridges.at(i)
+        i += 1
+        const given = irReadBlock(&outline.unit, id)
+        var block = irReadBlock(&unit, blocks.at(id))
+        block.start = whole.len()
+        var end = irLeavingAt(&outline, given)
+        const shares = end == given.end
+        if shares { end -= 1 }
+        irCopyOut(&unit, &outline, &whole, &blocks, given.start, end)
+        if shares {
+            const behind = outline.last
+            const last = irReadBlock(&outline.unit, behind)
+            const place = irLeavingAt(&outline, last)
+            irCopyOut(&unit, &outline, &whole, &blocks, last.start, place)
+            irSettleLeaving(&unit, &outline, &whole, place)
+        } else { irSettleLeaving(&unit, &outline, &whole, end) }
+        const target = outline.exits.at(id - zone.count)
+        discard whole.add(irInstruction { operation = .Jump taken = target })
+        block.end = whole.len()
+        unit.blocks.set(blocks.at(id), block)
+        discard order.add(blocks.at(id))
+    }
+    // A zone in work keeps its first block, and every other one comes behind it.
+    i = 0
+    while i < outline.unit.loops.len() {
+        const edges = irLoopAt(&outline.unit, i + 1)
+        const outer = edges.parent
+        const known = i < zone.loops
+        const old = if known { irLoopAt(&unit, zone.loop + i) } else { irLoopEdges { parent = 0 before = 0 after = 0 } }
+        const parent u64 = if outer == 0 { 0 } else {
+            if outer <= zone.loops { outer + zone.loop - 1 } else { loops + outer - zone.loops }
+        }
+        const gone = edges.before == outline.last - 1 || edges.after == outline.last - 1
+        const placed = irLoopEdges {
+            parent = parent
+            before = if edges.before == outline.last - 1 { old.before } else { blocks.at(edges.before) }
+            after = if gone && edges.after == outline.last - 1 { old.after } else { blocks.at(edges.after) }
+        }
+        const head = outline.unit.heads.at(i)
+        if known { unit.loops.set(zone.loop + i - 1, placed) } else {
+            discard unit.loops.add(placed)
+            discard unit.heads.add(0)
+        }
+        const place = if known { zone.loop + i - 1 } else { loops + i - zone.loops }
+        if head != outline.last - 1 { unit.heads.set(place, blocks.at(head)) }
+        i += 1
+    }
+    var splits = replace outline.unit.splits with newWordTable()
+    irNameOutside(&unit.splits, &splits, &outline.registers)
+    var asides = replace outline.unit.asides with newWordTable()
+    irNameOutside(&unit.asides, &asides, &outline.registers)
+}
+
+/// Add the registers of a list of a zone by their names outside.
+fn irNameOutside(&into wordTable, &from wordTable, &names wordTable) void {
+    var i u64 = 0
+    while i < from.len() {
+        discard into.add(names.at(from.at(i)))
+        i += 1
+    }
+}
+
+/// Whether a way out of a zone has work of its own now.
+fn irBridges(&outline irOutline, block irBlock) bool {
+    if block.start == block.end return false
+    const at = irLeavingAt(&outline, block)
+    if at == block.end {
+        const behind = outline.last
+        const last = irReadBlock(&outline.unit, behind)
+        const place = irLeavingAt(&outline, last)
+        return block.end != block.start + 1 || place != last.start || irLeavesOther(&outline, place)
+    }
+    at != block.start || irLeavesOther(&outline, at)
+}
+
+/// Whether what the rest of the unit reads lives in other registers now.
+fn irLeavesOther(&outline irOutline, at u64) bool {
+    if outline.unit.instructions.code(at) != irOperationCode(.Call) return false
+    const entry = outline.unit.instructions.call(at)
+    const call = irReadCall(&outline.unit, entry)
+    var i u64 = 0
+    while i < call.count {
+        const value = irReadArgument(&outline.unit, call.first + i)
+        if value.register == 0 || outline.registers.at(value.register) != outline.leaving.at(i) return true
+        i += 1
+    }
+    false
+}
+
+/// Run the passes over loops on each zone of a unit. The rest of the unit stays as it is.
+fn irSettleZones(&unit irUnit) void {
+    if unit.loops.len() == 0 return
+    var found = irFindZones(&unit)
+    if found.zones.len() == 0 return
+    var whole = irInstructions {}
+    whole.words.reserve(unit.instructions.words.len())
+    var order = newWordTable()
+    var given = unit.order.copy()
+    var i u64 = 0
+    while i < given.len() {
+        const id = given.at(i)
+        const top = found.inside.at(id)
+        i += 1
+        if top != 0 && !found.zone(found.numbers.at(top) - 1).broken {
+            const zone = found.zone(found.numbers.at(top) - 1)
+            if irLoopAt(&unit, top).before != id continue
+            var outline = irOpenZone(&unit, &found, zone)
+            irSettleLoops(&outline.unit)
+            irCloseZone(&unit, &found, &outline, &whole, &order, zone)
+            continue
+        }
+        var block = irReadBlock(&unit, id)
+        const start = whole.len()
+        whole.take(&unit.instructions, block.start, block.end)
+        block.start = start
+        block.end = whole.len()
+        unit.blocks.set(id, block)
+        discard order.add(id)
+    }
+    unit.instructions = whole
+    unit.order = order
+}
