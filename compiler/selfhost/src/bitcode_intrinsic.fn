@@ -466,11 +466,18 @@ fn bitcodeWordFunction(
     }
     if bitcodeIs(name, "ctlz") || bitcodeIs(name, "cttz") {
         const low = bitcodeIs(name, "cttz")
-        var word = bitcodeRegister(&c, &module, first, 1)
-        if bits <= 32 {
+        // Nothing has to come of a word that is zero if the second argument says so.
+        const never = bitcodeArgument(&c, step, 1)
+        const positive = match bitcodeNumberIn(bitcodeSee(&c, &module, never)) {
+            Some(number): number != 0
+            None: false
+        }
+        const free = low && positive
+        var word = bitcodeRegister(&c, &module, first, if free { 0 } else { 1 })
+        if bits <= 32 && !free {
             word = c.b.define(irInstruction { operation = .Extend width = 4 left = word.register })
         }
-        if low && bits < 64 {
+        if low && bits < 64 && !positive {
             // A bit behind the last one ends the count.
             const end = irValue { literal = irBit() << bits }
             const guard = irMaterialize(&c.b, end)
@@ -480,6 +487,7 @@ fn bitcodeWordFunction(
             operation = .Bits
             condition = if low { 0 } else { 1 }
             left = word.register
+            literal = if positive || low && bits < 64 { 1 } else { 0 }
         })
         if low || bits == 64 { return bitcodeAsWord(count, 1) }
         const rest = irValue { literal = 64 - bits }

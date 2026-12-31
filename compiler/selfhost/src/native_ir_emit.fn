@@ -846,6 +846,9 @@ fn irWriteCopy(&w irWriter, &machine nativeMachine, item irInstruction) void {
         if home < 16 {
             irFetch(&w, &machine, item.left, home)
         } else {
+            const slot = w.allocation.slots.at(item.target)
+            const stays = irHome(&w, item.left) == 16 && w.allocation.slots.at(item.left) == slot
+            if home == 16 && (slot == 0 || stays) return
             const source = irSource(&w, &machine, item.left, 0)
             irKeep(&w, &machine, item.target, source)
         }

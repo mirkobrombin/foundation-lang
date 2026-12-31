@@ -340,6 +340,15 @@ fn bitcodeCompare(&c bitcodeCoder, &module bitcodeModule, step bitcodeStep) bitc
         left = right
         right = first
     }
+    // Only zero is not above zero, and not above or equal to one.
+    if right.register == 0 && right.literal == 1 && (condition == 0x82 || condition == 0x83) {
+        condition = condition + 2
+        right.literal = 0
+    }
+    if right.register == 0 && right.literal == 0 {
+        if condition == 0x86 { condition = 0x84 }
+        if condition == 0x87 { condition = 0x85 }
+    }
     bitcodeView {
         sight = .Test
         condition = condition
