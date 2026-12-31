@@ -591,6 +591,7 @@ fn irDropStorage(&unit irUnit) void {
 /// Give every value of a unit its place, once nothing changes the values themselves any more.
 fn irPlaceValues(&unit irUnit) irAllocation {
     irDropStorage(&unit)
+    irCloseBerths(&unit)
     irWriteDirect(&unit)
     irMarkLast(&unit)
     var allocation = irAllocate(&unit)
@@ -630,8 +631,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irReadOrigins(&unit)
     irOpenTransfers(&unit)
     const lifted = irKeepPlaces(&unit, true)
-    const covered = irDropCovered(&unit)
-    if irDropStores(&unit, lifted) || covered { irClean(&unit) }
+    if irDropStores(&unit, lifted) { irClean(&unit) }
     discard irPartValues(&unit)
     if irShareValues(&unit, true) {
         irArrange(&unit, true)

@@ -1,0 +1,254 @@
+package foundation.compiler
+
+/// Which words of the frame something reads later, for those that no pointer leads to. Values that
+/// never live at the same time share words, so a read counts only on the ways that lead to it.
+struct irUnread {
+    // By word of the frame: one more than its number among those that something reads, or zero.
+    numbers wordTable
+    count u64 = 0
+    // The words that hold one bit for each of them.
+    words u64 = 0
+    // By block: what is read from its start on, and from its end on.
+    entry wordTable = newWordTable()
+    exit wordTable = newWordTable()
+    // What is read from the place on that the walk through a block has come to.
+    now wordTable = newWordTable()
+    // The words with a name, which a debugger can read at the end of every block.
+    held wordTable = newWordTable()
+
+    /// Whether something reads a part of a place from here on.
+    fn reads(&self, displacement u64, width u64) bool {
+        const depth = irFrameDepth(displacement)
+        if depth > self.numbers.len() * 8 || depth < width || width == 0 return true
+        var slot = (depth - width) / 8
+        while slot <= (depth - 1) / 8 {
+            const number = self.numbers.at(slot)
+            if number != 0 && irHasBit(&self.now, 0, number - 1) return true
+            slot += 1
+        }
+        false
+    }
+
+    /// Going backwards, a read needs the words that it touches.
+    fn read(&self, displacement u64, width u64) void {
+        const depth = irFrameDepth(displacement)
+        if depth > self.numbers.len() * 8 || depth < width || width == 0 return
+        var slot = (depth - width) / 8
+        while slot <= (depth - 1) / 8 {
+            const number = self.numbers.at(slot)
+            if number != 0 { irSetBit(&self.now, 0, number - 1) }
+            slot += 1
+        }
+    }
+
+    /// Going backwards, nothing needs the words any more that a write fills.
+    fn write(&self, displacement u64, width u64) void {
+        const depth = irFrameDepth(displacement)
+        if depth > self.numbers.len() * 8 || depth < width return
+        var slot = (depth - width + 7) / 8
+        while slot < depth / 8 {
+            const number = self.numbers.at(slot)
+            slot += 1
+            if number == 0 continue
+            const at = (number - 1) / 64
+            self.now.set(at, self.now.at(at) & ~(irBit() << ((number - 1) % 64)))
+        }
+    }
+
+    /// Start at the end of a block.
+    fn open(&self, id u64) void {
+        var word u64 = 0
+        while word < self.words {
+            self.now.set(word, self.exit.at(id * self.words + word))
+            word += 1
+        }
+    }
+}
+
+/// The place in the frame that an instruction fills on its own, and how wide it is, or zero.
+struct irFilled {
+    place u64 = 0
+    width u64 = 0
+}
+
+fn irFilledBy(item irInstruction) irFilled {
+    if item.condition != 0 || item.index != 0 return irFilled {}
+    match item.operation {
+        Store: irFilled { place = item.displacement width = if item.frame { item.width } else { 0 } }
+        Clear: irFilled { place = item.displacement width = if item.frame { item.size } else { 0 } }
+        Transfer: irFilled { place = item.literal width = if item.right == 0 { item.size } else { 0 } }
+        _: irFilled {}
+    }
+}
+
+/// How many bytes of the frame an instruction reads at its place, or zero.
+fn irFrameRead(item irInstruction) u64 {
+    if !item.frame return 0
+    match item.operation {
+        Load: item.width
+        // Such a store looks at what is there.
+        Store: if item.condition != 0 { item.width } else { 0 }
+        Branch: if item.memory { item.width } else { 0 }
+        Transfer: item.size
+        _: 0
+    }
+}
+
+fn irHoldNamed(&unit irUnit, &unread irUnread) void {
+    var i u64 = 0
+    while i < unit.names.len() {
+        const at = i
+        i += 6
+        if unit.names.at(at + 2) != 3 || unit.names.at(at + 3) != 0 continue
+        const size = irLow(unit.names.at(at + 5))
+        unread.read(unit.names.at(at + 4), if size == 0 { 1 } else { size })
+    }
+    unread.held = unread.now.copy()
+}
+
+/// Follow what is read later through all blocks, by a debugger as well if names count.
+fn irFindUnread(&unit irUnit, &read wordTable, named bool) irUnread {
+    var unread = irUnread { numbers = zeroWords(read.len()) }
+    // Every block keeps the instructions that touch the frame, from its end on.
+    var touching = newWordTable()
+    var ends = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.end
+        while at > block.start {
+            at -= 1
+            if !unit.instructions.placed(at) continue
+            const item = irReadInstruction(&unit, at)
+            if irFilledBy(item).width != 0 || irFrameRead(item) != 0 { discard touching.add(at) }
+        }
+        discard ends.add(touching.len())
+    }
+    i = 0
+    while i < read.len() {
+        if read.at(i) != 0 {
+            unread.count += 1
+            unread.numbers.set(i, unread.count)
+        }
+        i += 1
+    }
+    const words = unread.count / 64 + 1
+    unread.words = words
+    unread.now = zeroWords(words)
+    unread.held = zeroWords(words)
+    if named { irHoldNamed(&unit, &unread) }
+    unread.entry = zeroWords(unit.blocks.len() * words)
+    unread.exit = zeroWords(unit.blocks.len() * words)
+    const none = unit.blocks.len()
+    var successors = irListSuccessors(&unit)
+    // When the start of each block last changed, and when each ordered block was last looked at.
+    var moved = zeroWords(none + 1)
+    var visited = zeroWords(unit.order.len())
+    var time u64 = 1
+    var changed = true
+    while changed {
+        changed = false
+        i = unit.order.len()
+        while i > 0 {
+            i -= 1
+            const id = unit.order.at(i)
+            const taken = successors.at(i * 2)
+            const other = successors.at(i * 2 + 1)
+            const last = visited.at(i)
+            if last != 0 && moved.at(taken) <= last && moved.at(other) <= last continue
+            time += 1
+            visited.set(i, time)
+            var word u64 = 0
+            while word < words {
+                var out u64 = 0
+                if taken != none { out = unread.entry.at(taken * words + word) }
+                if other != none { out = out | unread.entry.at(other * words + word) }
+                out = out | unread.held.at(word)
+                unread.exit.set(id * words + word, out)
+                unread.now.set(word, out)
+                word += 1
+            }
+            var step u64 = if i == 0 { 0 } else { ends.at(i - 1) }
+            const end = ends.at(i)
+            while step < end {
+                const item = irReadInstruction(&unit, touching.at(step))
+                const filled = irFilledBy(item)
+                if filled.width != 0 { unread.write(filled.place, filled.width) }
+                const width = irFrameRead(item)
+                if width != 0 { unread.read(item.displacement, width) }
+                step += 1
+            }
+            word = 0
+            while word < words {
+                const now = unread.now.at(word)
+                if unread.entry.at(id * words + word) != now {
+                    unread.entry.set(id * words + word, now)
+                    // A block that leads to itself has to be looked at again.
+                    moved.set(id, time + 1)
+                    changed = true
+                }
+                word += 1
+            }
+        }
+    }
+    unread
+}
+
+/// Drop what is written to a place in the frame that nothing reads later. What a pointer can lead
+/// to stays. Returns whether something is gone.
+fn irDropStores(&unit irUnit, kept bool) bool {
+    if unit.claims.len() == 0 return false
+    var reach = irFindReach(&unit, false)
+    if reach.whole return false
+    var read = zeroWords(unit.storage / 8)
+    var fills u64 = 0
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const at = i
+        i += 1
+        if !unit.instructions.placed(at) continue
+        const item = irReadInstruction(&unit, at)
+        const width = irFrameRead(item)
+        if width != 0 { irMarkRead(&read, item.displacement, width) }
+        const filled = irFilledBy(item)
+        if filled.width != 0 && !reach.covers(filled.place, filled.width) { fills += 1 }
+    }
+    if fills == 0 return false
+    irMarkNames(&unit, &read)
+    var unread = irFindUnread(&unit, &read, true)
+    var lost = zeroWords(unit.storage / 8)
+    var dropped = false
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        unread.open(id)
+        var at = block.end
+        while at > block.start {
+            at -= 1
+            if !unit.instructions.placed(at) continue
+            const item = irReadInstruction(&unit, at)
+            const filled = irFilledBy(item)
+            if filled.width != 0 {
+                if !reach.covers(filled.place, filled.width) &&
+                    !unread.reads(filled.place, filled.width) {
+                    unit.instructions.set(at, irInstruction { operation = .Empty })
+                    // Its name goes with a value that nothing reads anywhere.
+                    if !irReadsWords(&read, filled.place, filled.width) {
+                        irMarkRead(&lost, filled.place, filled.width)
+                    }
+                    dropped = true
+                    continue
+                }
+                unread.write(filled.place, filled.width)
+            }
+            const width = irFrameRead(item)
+            if width != 0 { unread.read(item.displacement, width) }
+        }
+    }
+    if dropped { irMoveNames(&unit, &lost, kept) }
+    dropped
+}
