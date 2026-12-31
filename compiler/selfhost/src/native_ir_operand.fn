@@ -159,38 +159,31 @@ fn irLoadedForCheck(
 
 /// A word that is loaded only for one check needs no register. The address takes the place of the
 /// first operand, and the second one is what the word is compared with.
-fn irFoldChecks(&unit irUnit, &readers wordTable) void {
-    if !unit.instructions.holds(.Check) return
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        var at = block.start
-        while at < block.end {
-            var item = irReadInstruction(&unit, at)
-            at += 1
-            if !match item.operation { Check: true _: false } || !item.wide || item.memory ||
-                item.real || item.left == item.right ||
-                (item.right == 0 && !irFitsImmediate(item.literal, true)) continue
-            var other = item.right
-            var found = irLoadedForCheck(&unit, &readers, block, at - 1, item.left)
-            if found.IsNone() {
-                found = irLoadedForCheck(&unit, &readers, block, at - 1, item.right)
-                other = item.left
-                item.trap = irSwapCondition(item.trap)
-            }
-            const from = found else { continue }
-            const load = irReadInstruction(&unit, from)
-            item.memory = true
-            item.width = 8
-            item.right = other
-            item.left = load.left
-            item.frame = load.frame
-            item.displacement = load.displacement
-            unit.instructions.set(at - 1, item)
-            unit.instructions.set(from, irInstruction { operation = .Empty })
+fn irFoldChecks(&unit irUnit, &readers wordTable, block irBlock) void {
+    var at = block.start
+    while at < block.end {
+        var item = irReadInstruction(&unit, at)
+        at += 1
+        if !match item.operation { Check: true _: false } || !item.wide || item.memory ||
+            item.real || item.left == item.right ||
+            (item.right == 0 && !irFitsImmediate(item.literal, true)) continue
+        var other = item.right
+        var found = irLoadedForCheck(&unit, &readers, block, at - 1, item.left)
+        if found.IsNone() {
+            found = irLoadedForCheck(&unit, &readers, block, at - 1, item.right)
+            other = item.left
+            item.trap = irSwapCondition(item.trap)
         }
+        const from = found else { continue }
+        const load = irReadInstruction(&unit, from)
+        item.memory = true
+        item.width = 8
+        item.right = other
+        item.left = load.left
+        item.frame = load.frame
+        item.displacement = load.displacement
+        unit.instructions.set(at - 1, item)
+        unit.instructions.set(from, irInstruction { operation = .Empty })
     }
 }
 
@@ -219,29 +212,22 @@ fn irWriterFor(
 }
 
 /// Read the sixteen bytes of a group where their address says, without a register for it.
-fn irFoldGroups(&unit irUnit, &readers wordTable) void {
-    if !unit.instructions.holds(.Bits) return
-    var i u64 = 0
-    while i < unit.order.len() {
-        const id = unit.order.at(i)
-        const block = irReadBlock(&unit, id)
-        i += 1
-        var at = block.start
-        while at < block.end {
-            var item = irReadInstruction(&unit, at)
-            at += 1
-            if !match item.operation { Bits: item.condition == 3 _: false } continue
-            const from = irWriterFor(&unit, &readers, block, at - 1, item.left) else { continue }
-            const address = irReadInstruction(&unit, from)
-            if !match address.operation { Address: !address.frame && address.left != 0 _: false } {
-                continue
-            }
-            item.left = address.left
-            item.index = address.index
-            item.scale = address.scale
-            item.displacement = address.displacement
-            unit.instructions.set(at - 1, item)
-            unit.instructions.set(from, irInstruction { operation = .Empty })
+fn irFoldGroups(&unit irUnit, &readers wordTable, block irBlock) void {
+    var at = block.start
+    while at < block.end {
+        var item = irReadInstruction(&unit, at)
+        at += 1
+        if !match item.operation { Bits: item.condition == 3 _: false } continue
+        const from = irWriterFor(&unit, &readers, block, at - 1, item.left) else { continue }
+        const address = irReadInstruction(&unit, from)
+        if !match address.operation { Address: !address.frame && address.left != 0 _: false } {
+            continue
         }
+        item.left = address.left
+        item.index = address.index
+        item.scale = address.scale
+        item.displacement = address.displacement
+        unit.instructions.set(at - 1, item)
+        unit.instructions.set(from, irInstruction { operation = .Empty })
     }
 }

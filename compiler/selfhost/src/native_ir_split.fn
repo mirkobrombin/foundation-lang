@@ -485,10 +485,7 @@ fn irSettleWalked(&unit irUnit, &known wordTable) irAllocation {
     if !unit.arm { irFoldFloats(&unit) }
     if irReturnBehindCalls(&unit) { irArrange(&unit, false) }
     irDelayFrame(&unit)
-    if !unit.arm {
-        irReadApartFirst(&unit)
-        irFoldSums(&unit)
-    }
+    if !unit.arm { irReadApartFirst(&unit) }
     irFoldOperands(&unit)
     irPlaceValues(&unit)
 }
@@ -498,19 +495,35 @@ fn irSettleWalked(&unit irUnit, &known wordTable) irAllocation {
 fn irFoldOperands(&unit irUnit) void {
     if unit.instructions.holds(.Choose) { irPartChoices(&unit) }
     var readers = irCountReaders(&unit)
-    irFoldAnswers(&unit, &readers)
-    if unit.arm return
-    // Nothing else looks at what the checks read from here on.
-    irFoldChecks(&unit, &readers)
-    irFoldGroups(&unit, &readers)
-    irFoldWords(&unit, &readers)
-    irFoldLongLoads(&unit, &readers)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        // What a block does not hold needs no look.
+        var held u64 = 0
+        var at = block.start
+        while at < block.end {
+            held = held | (irBit() << unit.instructions.code(at))
+            at += 1
+        }
+        if !unit.arm { irFoldSums(&unit, &readers, block) }
+        if (held & irOperationBit(.And)) != 0 { irFoldMask(&unit, &readers, block) }
+        if (held & irOperationBit(.Choose)) != 0 { irFoldAnswers(&unit, &readers, block) }
+        if unit.arm continue
+        if (held & irOperationBit(.Set)) != 0 { irFoldTruths(&unit, &readers, block) }
+        // Nothing else looks at what the checks read from here on.
+        if (held & irOperationBit(.Check)) != 0 { irFoldChecks(&unit, &readers, block) }
+        if (held & irOperationBit(.Bits)) != 0 { irFoldGroups(&unit, &readers, block) }
+        irFoldWords(&unit, &readers, block)
+        if (held & irOperationBit(.Extend)) != 0 { irFoldLongLoads(&unit, &readers, block) }
+    }
 }
 
 /// What pays only for code that runs many times: the passes over the loops of a unit, or of a
 /// zone of one.
 fn irSettleLoops(&unit irUnit) void {
-    if !irHasLoops(&unit) return
+    if !irHasLoops(&unit) || !irHasTightLoop(&unit) return
     var known = zeroWords(unit.registers * 5)
     irArrange(&unit, true)
     irCleanWays(&unit)
@@ -579,6 +592,7 @@ fn irDropStorage(&unit irUnit) void {
 /// Give every value of a unit its place, once nothing changes the values themselves any more.
 fn irPlaceValues(&unit irUnit) irAllocation {
     irDropStorage(&unit)
+    irCloseBerths(&unit)
     irWriteDirect(&unit)
     irMarkLast(&unit)
     var allocation = irAllocate(&unit)
@@ -618,8 +632,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irReadOrigins(&unit)
     irOpenTransfers(&unit)
     const lifted = irKeepPlaces(&unit, true)
-    const covered = irDropCovered(&unit)
-    if irDropStores(&unit, lifted) || covered { irClean(&unit) }
+    if irDropStores(&unit, lifted) { irClean(&unit) }
     discard irPartValues(&unit)
     if irShareValues(&unit, true) {
         irArrange(&unit, true)
@@ -751,9 +764,37 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if irPartEarly(&unit) { irArrange(&unit, false) }
     if !unit.arm {
         irReadApartFirst(&unit)
-        irFoldSums(&unit)
         irAddCarries(&unit)
     }
     irFoldOperands(&unit)
     irPlaceValues(&unit)
+}
+
+/// Whether some loop runs without a call, apart from what is cold.
+fn irHasTightLoop(&unit irUnit) bool {
+    if !unit.instructions.holds(.Call) return true
+    const calls = irOperationCode(.Call)
+    // One more for every loop with a call, by its number.
+    var broken = zeroWords(unit.loops.len() + 1)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop == 0 || block.cold || block.aside || broken.at(block.loop) != 0 continue
+        var at = block.start
+        while at < block.end && unit.instructions.code(at) != calls { at += 1 }
+        if at == block.end continue
+        var loop = block.loop
+        while loop != 0 && broken.at(loop) == 0 {
+            broken.set(loop, 1)
+            loop = irLoopAt(&unit, loop).parent
+        }
+    }
+    i = 1
+    while i < broken.len() {
+        if broken.at(i) == 0 return true
+        i += 1
+    }
+    false
 }

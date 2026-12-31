@@ -302,6 +302,10 @@ struct irUnit {
     // Where every claim starts and ends in the storage, in steps of sixteen bytes. The
     // end is the upper half of the word.
     claims wordTable = newWordTable()
+    // One more than the step from which on each claim is alone and has no address, or zero.
+    apartFrom u64 = 0
+    // Where each claim would lie if it shared the storage as scopes allow.
+    berths wordTable = newWordTable()
     // Frames of inlined bodies around the calls that need them, and how many fit there.
     frames u64 = 0
     bodies u64 = 0
@@ -461,6 +465,10 @@ struct irBuilder {
     floor u64 = 0
     // Storage that no other value shares, in pairs of a start and an end.
     alone wordTable = newWordTable()
+    // Whether every claim gets a place that no other has until the function is lowered, and where
+    // each would lie if it shared the storage.
+    spreads bool = false
+    berths wordTable = newWordTable()
     pending own arena<irOwned> = newArena<irOwned>()
     // What a return and a jump out of a loop leave alone.
     barrier u64 = 0
@@ -540,9 +548,19 @@ struct irBuilder {
             const first = self.crowd else { self.place }
             self.crowd = .Some(first)
         }
-        discard self.unit.claims.add(from | (self.top / 16 << 32))
+        const shared = from | (self.top / 16 << 32)
         if self.top > self.unit.storage { self.unit.storage = self.top }
-        const offset = irFrameOffset(self.top)
+        var end = self.top / 16
+        if self.spreads {
+            const count = self.unit.claims.len()
+            const before u64 = if count == 0 { 0 } else { self.unit.claims.at(count - 1) >> 32 }
+            const start = before + irBerthGap()
+            end = start + end - from
+            if end >= 1 << 31 { self.crowd = .Some(self.place) }
+            discard self.unit.claims.add(start | (end << 32))
+            discard self.berths.add(shared)
+        } else { discard self.unit.claims.add(shared) }
+        const offset = irFrameOffset(end * 16)
         irMemory { frame = true displacement = offset }
     }
 

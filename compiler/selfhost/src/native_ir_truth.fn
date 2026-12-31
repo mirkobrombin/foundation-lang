@@ -1,0 +1,58 @@
+package foundation.compiler
+
+/// Whether a store writes the answer of the test right before it as a byte. Its condition is that
+/// of the test then.
+fn irStoresAnswer(store irInstruction) bool {
+    store.condition >= 0x80 && match store.operation { Store: true _: false }
+}
+
+/// Let an answer take the flags of the mask that it asks about, and a store the answer itself,
+/// where nothing else reads the word in between.
+fn irFoldTruths(&unit irUnit, &readers wordTable, block irBlock) void {
+    var at = block.start
+    while at < block.end {
+        const place = at
+        at += 1
+        if !match unit.instructions.operation(place) { Set: true _: false } continue
+        var answer = irReadInstruction(&unit, place)
+        if answer.real || answer.memory || answer.target == 0 continue
+        if irAsksZero(answer) && answer.left != 0 && readers.at(answer.left) == 1 {
+            if irMoveMask(&unit, block, answer, place) {
+                answer.left = 0
+                unit.instructions.set(place, answer)
+            }
+        }
+        if readers.at(answer.target) != 1 continue
+        while at < block.end && irVacant(&unit, at) { at += 1 }
+        if at == block.end || !match unit.instructions.operation(at) { Store: true _: false } continue
+        var store = irReadInstruction(&unit, at)
+        if store.width != 1 || store.right != answer.target || store.condition != 0 ||
+            store.real || store.left == 0 && !store.frame || store.left == answer.target ||
+            store.index == answer.target continue
+        store.right = 0
+        store.literal = 0
+        store.condition = answer.condition
+        unit.instructions.set(at, store)
+        answer.target = 0
+        unit.instructions.set(place, if answer.left != 0 { answer } else {
+            irInstruction { operation = .Empty }
+        })
+    }
+}
+
+/// Put the mask that an answer asks about right before it, where only its flags are left.
+fn irMoveMask(&unit irUnit, block irBlock, answer irInstruction, place u64) bool {
+    const from = irComparedBefore(&unit, block, answer.left, place) else { return false }
+    var mask = irReadInstruction(&unit, from)
+    if !match mask.operation { And: true _: false } || mask.memory || mask.wide != answer.wide {
+        return false
+    }
+    var at = from
+    while at + 1 < place {
+        unit.instructions.set(at, irReadInstruction(&unit, at + 1))
+        at += 1
+    }
+    mask.target = 0
+    unit.instructions.set(place - 1, mask)
+    true
+}
