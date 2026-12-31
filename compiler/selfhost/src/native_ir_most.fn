@@ -123,6 +123,7 @@ fn irFindLimits(&unit irUnit) irLimits {
         grown = zeroWords(unit.registers + 1)
     }
     var written = zeroWords(unit.registers + 1)
+    // Every instruction that writes a register, and when it was looked at last.
     var writers = newWordTable()
     var i u64 = 0
     while i < unit.instructions.len() {
@@ -130,6 +131,7 @@ fn irFindLimits(&unit irUnit) irLimits {
         if target != 0 {
             written.set(target, 1)
             discard writers.add(i)
+            discard writers.add(0)
         }
         i += 1
     }
@@ -142,6 +144,9 @@ fn irFindLimits(&unit irUnit) irLimits {
         if written.at(i) == 0 || unit.isReal(i) { limits.most.set(i, irAllOnes(true)) }
         i += 1
     }
+    // When each register grew last. What reads only older numbers says the same again.
+    var grew = zeroWords(unit.registers + 1)
+    var time u64 = 0
     var changed = true
     while changed {
         changed = false
@@ -150,12 +155,17 @@ fn irFindLimits(&unit irUnit) irLimits {
         i = 0
         while i < writers.len() {
             const at = writers.at(i)
-            i += 1
-            const target = unit.instructions.target(at)
-            const held = limits.most.at(target)
+            const seen = writers.at(i + 1)
+            i += 2
+            time += 1
+            const named = unit.instructions.named(at)
+            const held = limits.most.at(named.target)
             if held == irAllOnes(true) continue
+            const same = seen != 0 && grew.at(named.left) < seen && grew.at(named.right) < seen
             writers.set(open, at)
-            open += 1
+            writers.set(open + 1, if same { seen } else { time })
+            open += 2
+            if same continue
             const item = irReadInstruction(&unit, at)
             const given = irMostOf(&limits, item)
             if given <= held continue
@@ -165,6 +175,7 @@ fn irFindLimits(&unit irUnit) irLimits {
                 if given <= irAllOnes(false) { irAllOnes(false) } else { irAllOnes(true) }
             }
             limits.most.set(item.target, next)
+            grew.set(item.target, time)
             changed = true
         }
         writers.shrink(open)
