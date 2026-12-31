@@ -1,0 +1,245 @@
+package foundation.compiler
+
+/// Which function of LLVM the one round writes by itself, without a call: a number from one on,
+/// or 255 for all the others.
+fn onceKnownCode(name String) u64 {
+    if bitcodeIs(name, "expect") || bitcodeIs(name, "expect.with.probability") ||
+        bitcodeIs(name, "launder.invariant.group") || bitcodeIs(name, "strip.invariant.group") ||
+        bitcodeIs(name, "ptr.annotation") { return 1 }
+    if bitcodeIs(name, "fmuladd") { return 2 }
+    if bitcodeIs(name, "fabs") { return 3 }
+    if bitcodeIs(name, "ctlz") { return 4 }
+    if bitcodeIs(name, "cttz") { return 5 }
+    if bitcodeIs(name, "abs") { return 6 }
+    if bitcodeIs(name, "is.constant") { return 7 }
+    if bitcodeIs(name, "fshl") { return 10 }
+    if bitcodeIs(name, "fshr") { return 11 }
+    if bitcodeIs(name, "bswap") { return 12 }
+    if bitcodeIs(name, "sqrt") { return 13 }
+    if bitcodeIs(name, "smax") { return 14 }
+    if bitcodeIs(name, "smin") { return 15 }
+    if bitcodeIs(name, "umax") { return 16 }
+    if bitcodeIs(name, "umin") { 17 } else { 255 }
+}
+
+/// Whether the one round writes this use of a function of LLVM, and count what it reads.
+fn onceCountKnown(
+    &f bitcodeOnce,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep,
+    block u64,
+    known u64,
+    type u64
+) bool {
+    if known == 255 return false
+    var reads u64 = 1
+    if known == 7 { reads = 0 }
+    if known >= 14 { reads = 2 }
+    if known == 2 || known == 10 || known == 11 { reads = 3 }
+    if step.count < reads || step.count == 0 || step.value == 0 return false
+    var i u64 = 0
+    while i < reads {
+        const value = body.lists.at(step.list + i)
+        if onceBitsOf(&module, value) == 0 return false
+        onceUse(&f, value, block)
+        i += 1
+    }
+    const bits = onceBits(&module, type)
+    const real = onceRealType(&module, type)
+    if known == 1 return bits != 0
+    if known == 2 || known == 3 || known == 13 return real && bits != 0
+    if real return false
+    if known == 4 || known == 5 return bits >= 8 && step.count == 2
+    if known == 7 return bits == 1
+    if known == 12 return bits >= 16
+    bits >= 32
+}
+
+/// The second argument of a count of zeros says that the word is never zero.
+fn onceNeverZero(&f bitcodeOnce, &module bitcodeModule, &body bitcodeBody, step bitcodeStep) bool {
+    match onceNumber(&f, &module, body.lists.at(step.list + 1)) {
+        Some(number): number != 0
+        None: false
+    }
+}
+
+/// Count the zeros below the lowest bit that is set. A bit behind a narrow number ends the count.
+fn onceCountLow(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    target u64,
+    bits u64,
+    never bool
+) void {
+    if bits < 64 {
+        irRegisters(&machine, true, false, 0xba0f, 2, 5, target)
+        x64(&machine, bits, 1)
+        irRegisters(&machine, true, false, 0xbc0f, 2, target, target)
+        return
+    }
+    if never {
+        irRegisters(&machine, true, false, 0xbc0f, 2, target, target)
+        return
+    }
+    const all = onceTake(&f, &machine)
+    irLoadLiteral(&machine, all, 64, false)
+    irRegisters(&machine, true, false, 0xbc0f, 2, target, target)
+    irRegisters(&machine, true, false, 0x440f, 2, target, all)
+}
+
+/// Count the zeros above the highest bit that is set: the place of that bit, turned around.
+/// The register holds the number with zeros above it.
+fn onceCountHigh(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    target u64,
+    bits u64,
+    never bool
+) void {
+    const wide = bits == 64
+    if never { irRegisters(&machine, wide, false, 0xbd0f, 2, target, target) } else {
+        const all = onceTake(&f, &machine)
+        irLoadLiteral(&machine, all, bits * 2 - 1, false)
+        irRegisters(&machine, wide, false, 0xbd0f, 2, target, target)
+        irRegisters(&machine, false, false, 0x440f, 2, target, all)
+    }
+    irRegisters(&machine, false, false, 0x83, 1, 6, target)
+    x64(&machine, bits - 1, 1)
+}
+
+/// Shift two words as one by a count, which lies in RCX, and keep the half that the name says.
+fn onceFunnel(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep,
+    bits u64,
+    left bool
+) void {
+    const high = onceRead(&f, &machine, &module, body.lists.at(step.list))
+    const low = onceRead(&f, &machine, &module, body.lists.at(step.list + 1))
+    const count = onceRead(&f, &machine, &module, body.lists.at(step.list + 2))
+    oncePin(&f, 1)
+    const target = onceTake(&f, &machine)
+    irMoveRegister(&machine, target, if left { high } else { low })
+    var other = if left { low } else { high }
+    if other == 1 && count != 1 {
+        other = onceTake(&f, &machine)
+        irMoveRegister(&machine, other, 1)
+    }
+    if count != 1 {
+        onceEvict(&f, &machine, 1)
+        irRegisters(&machine, false, false, 0x8b, 1, 1, count)
+    }
+    irRegisters(&machine, bits == 64, false, if left { 0xa50f } else { 0xad0f }, 2, other, target)
+    onceDefine(&f, &machine, step.value, target)
+}
+
+/// The larger or the smaller one of two numbers.
+fn onceExtreme(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep,
+    bits u64,
+    known u64
+) void {
+    const first = onceRead(&f, &machine, &module, body.lists.at(step.list))
+    const second = onceRead(&f, &machine, &module, body.lists.at(step.list + 1))
+    const target = onceTake(&f, &machine)
+    const wide = bits == 64
+    irMoveRegister(&machine, target, first)
+    irRegisters(&machine, wide, false, 0x39, 1, second, target)
+    var move u64 = 0x470f
+    if known == 14 { move = 0x4c0f }
+    if known == 15 { move = 0x4f0f }
+    if known == 16 { move = 0x420f }
+    irRegisters(&machine, wide, false, move, 2, target, second)
+    onceDefine(&f, &machine, step.value, target)
+}
+
+/// Write what a function of LLVM stands for.
+fn onceKnown(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    &body bitcodeBody,
+    step bitcodeStep,
+    known u64
+) void {
+    const bits = onceBitsOf(&module, step.value - 1)
+    const first = body.lists.at(step.list)
+    if known == 7 {
+        const target = onceTake(&f, &machine)
+        const constant = onceNumber(&f, &module, first).IsSome()
+        irLoadLiteral(&machine, target, if constant { 1 } else { 0 }, false)
+        onceDefine(&f, &machine, step.value, target)
+        return
+    }
+    if known == 2 || known == 13 {
+        onceRealIn(&f, &machine, &module, first, 0, bits)
+        const prefix = onceRealPrefix(bits)
+        if known == 13 { onceSse(&machine, prefix, false, 0x51, 0, 0) } else {
+            // The product and the sum are rounded one after the other.
+            onceRealIn(&f, &machine, &module, body.lists.at(step.list + 1), 1, bits)
+            onceSse(&machine, prefix, false, 0x59, 0, 1)
+            onceRealIn(&f, &machine, &module, body.lists.at(step.list + 2), 1, bits)
+            onceSse(&machine, prefix, false, 0x58, 0, 1)
+        }
+        onceRealOut(&f, &machine, &body, step, 0, bits)
+        return
+    }
+    if known == 10 || known == 11 {
+        onceFunnel(&f, &machine, &module, &body, step, bits, known == 10)
+        return
+    }
+    if known >= 14 {
+        onceExtreme(&f, &machine, &module, &body, step, bits, known)
+        return
+    }
+    const from = onceRead(&f, &machine, &module, first)
+    const died = f.died
+    if known == 4 {
+        const never = onceNeverZero(&f, &module, &body, step)
+        const target = if died { from } else { onceTake(&f, &machine) }
+        if bits < 64 { onceExtend(&machine, target, from, bits, false, false) } else {
+            irMoveRegister(&machine, target, from)
+        }
+        onceCountHigh(&f, &machine, target, bits, never)
+        onceDefine(&f, &machine, step.value, target)
+        return
+    }
+    const target = onceCopy(&f, &machine, from, died)
+    const wide = bits == 64
+    if known == 3 {
+        irRegisters(&machine, wide, false, 0xba0f, 2, 6, target)
+        x64(&machine, bits - 1, 1)
+    }
+    if known == 5 {
+        const never = onceNeverZero(&f, &module, &body, step)
+        onceCountLow(&f, &machine, target, bits, never)
+    }
+    if known == 6 {
+        const sign = onceTake(&f, &machine)
+        irMoveRegister(&machine, sign, target)
+        irRegisters(&machine, wide, false, 0xc1, 1, 7, sign)
+        x64(&machine, bits - 1, 1)
+        irRegisters(&machine, wide, false, 0x31, 1, sign, target)
+        irRegisters(&machine, wide, false, 0x29, 1, sign, target)
+    }
+    if known == 12 {
+        if bits == 16 {
+            x64(&machine, 0x66, 1)
+            irRegisters(&machine, false, false, 0xc1, 1, 0, target)
+            x64(&machine, 8, 1)
+        } else {
+            irPrefix(&machine, wide, false, 0, 16, target)
+            x64(&machine, 0x0f, 1)
+            x64(&machine, 0xc8 + target % 8, 1)
+        }
+    }
+    onceDefine(&f, &machine, step.value, target)
+}

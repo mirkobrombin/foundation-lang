@@ -1,7 +1,6 @@
 package foundation.compiler
 
 import std.env
-import std.text
 
 /// Writes the code of a function in one round over its steps, without a register unit between.
 /// A value lives in a register until its block ends. What another block or a merge reads has a
@@ -510,8 +509,12 @@ fn onceCountCall(
         const found = bitcodeResolve(&module, step.a)
         if !match found.form { Symbol: found.second == 0 _: false } return false
         const global = module.global(found.first)
-        if !global.defined && text.StartsWith(module.name(found.first), "llvm.") {
-            if global.moves == 0 || count != 4 return false
+        if global.known != 0 {
+            if global.moves == 0 {
+                f.calls -= 1
+                return onceCountKnown(&f, &module, &body, step, block, global.known, shape.size)
+            }
+            if count != 4 return false
             count = 3
         }
     }
@@ -1521,7 +1524,12 @@ fn onceCall(
     var count = step.count
     if named {
         symbol = bitcodeResolve(&module, step.a).first
-        const moves = module.global(symbol).moves
+        const global = module.global(symbol)
+        const moves = global.moves
+        if moves == 0 && global.known != 0 {
+            onceKnown(&f, &machine, &module, &body, step, global.known)
+            return
+        }
         if moves != 0 {
             symbol = module.helper(if moves == 2 { "memset" } else { "memmove" })
             count = 3
