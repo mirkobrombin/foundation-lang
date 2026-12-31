@@ -73,10 +73,10 @@ fn irGlideHolds(
     &inside wordTable,
     latch u64,
     glide irGlide,
-    rounds u64,
+    &glides irGlides,
     wide bool
 ) bool {
-    const whole = irTimes(glide.distance, rounds)
+    const whole = irTimes(glide.distance, glides.rounds)
     var operands = newWordTable()
     var i u64 = 0
     while i < inside.len() {
@@ -108,7 +108,18 @@ fn irGlideHolds(
             }
             const named = if later { glide.fresh } else { glide.register }
             const item = irReadInstruction(&unit, place)
-            if irSlidAddress(unit.arm, item, named, whole).IsNone() return false
+            const slid = irSlidAddress(unit.arm, item, named, whole) else { return false }
+            const other = if item.left == named { item.index } else { item.left }
+            if other == 0 || other == named continue
+            // The displacement has to hold the moves of both registers together.
+            k = 0
+            while k * 8 < glides.rows.len() {
+                const earlier = glides.at(k)
+                k += 1
+                if other != earlier.register && other != earlier.fresh continue
+                const distance = irTimes(earlier.distance, glides.rounds)
+                if irSlidAddress(unit.arm, slid, other, distance).IsNone() return false
+            }
         }
     }
     true
@@ -170,7 +181,7 @@ fn irFindGlides(
                     unit.instructions.left(copy) == register &&
                     !irReadsShown(&unit, &inside, latch, shown) { glide.shown = copy }
             }
-            if irGlideHolds(&unit, &inside, latch, glide, rounds, item.wide) { glides.add(glide) }
+            if irGlideHolds(&unit, &inside, latch, glide, &glides, item.wide) { glides.add(glide) }
         }
     }
     glides

@@ -1005,6 +1005,15 @@ fn irJoinRound(
     body
 }
 
+/// The test at the end of a round, which leads back to the head below the limit.
+fn irPackTest(test irInstruction, head u64) bool {
+    match test.operation {
+        Branch: !test.memory && !test.real && test.wide && test.condition == 0x82 &&
+            test.left != 0 && test.taken == head && test.other != head
+        _: false
+    }
+}
+
 fn irPackLoop(&unit irUnit, &ways wordTable, &reach irReach, loop u64) bool {
     const head = unit.heads.at(loop - 1)
     var inside = newWordTable()
@@ -1022,9 +1031,7 @@ fn irPackLoop(&unit irUnit, &ways wordTable, &reach irReach, loop u64) bool {
     const enter = irReadInstruction(&unit, entry.end - 1)
     if !match enter.operation { Jump: true _: false } || enter.taken != head return false
     const test = irReadInstruction(&unit, body.end - 1)
-    if !match test.operation { Branch: true _: false } || test.memory || test.real ||
-        !test.wide || test.condition != 0x82 || test.left == 0 || test.taken != head ||
-        test.other == head return false
+    if !irPackTest(test, head) return false
     var packing = irPacking {
         loop = loop
         head = head
@@ -1412,6 +1419,23 @@ fn irStoresLane(&unit irUnit, block irBlock) bool {
     false
 }
 
+/// Whether a loop has a test that can end a round of packed work.
+fn irHasPackTest(&unit irUnit) bool {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop == 0 || block.cold || block.start == block.end continue
+        const at = block.end - 1
+        if unit.instructions.code(at) != irOperationCode(.Branch) continue
+        const test = irReadInstruction(&unit, at)
+        const head = unit.heads.at(block.loop - 1)
+        if irPackTest(test, head) return true
+    }
+    false
+}
+
 /// Run several rounds at once in loops that work on memory. Return whether there was one.
 fn irPackLoops(&unit irUnit) bool {
     if unit.registers > 20000 return false
@@ -1419,6 +1443,7 @@ fn irPackLoops(&unit irUnit) bool {
     const count = unit.loops.len()
     if count == 0 return false
     irNameFrame(&unit)
+    if !irHasPackTest(&unit) return false
     var ways = irCountWays(&unit)
     var reach = irFindReach(&unit, true)
     var loop u64 = 1

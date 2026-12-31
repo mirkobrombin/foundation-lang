@@ -212,6 +212,8 @@ fn irFindMentions(&unit irUnit, &found irZones) void {
 /// Whether the loops of a unit are worth a closer look apart from the rest of it. That takes loops
 /// of the shape that a zone has and more code around them than inside, in a unit that is not small.
 fn irHasZones(&unit irUnit) bool {
+    const all = unit.instructions.len()
+    if all <= 200 || unit.loops.len() == 0 return false
     if unit.names.len() != 0 || unit.leaping || unit.resident || unit.traced || unit.resumes.len() != 0 {
         return false
     }
@@ -226,8 +228,7 @@ fn irHasZones(&unit irUnit) bool {
         const size = block.end - block.start
         if block.loop != 0 { inside += size } else { if block.weight > irWeightUnit() { often += size } }
     }
-    const all = unit.instructions.len()
-    all > 200 && often * 4 < all && inside * 2 < all
+    often * 4 < all && inside * 2 < all
 }
 
 /// Let a register have the traits of one in another unit.

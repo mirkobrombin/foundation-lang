@@ -19,10 +19,12 @@ struct irStretch {
     inside wordTable
 }
 
-/// How many rounds stand in a row, by the instructions of one. In longer ones the test is a small
-/// part, which loops that run a few rounds pay back with the tests around them.
-fn irStretchRounds(size u64) u64 {
-    if size <= 12 { 4 } else { 0 }
+/// A short round can stand in a row of four or eight. A pair still pays for longer rounds that
+/// work on floats.
+fn irStretchRounds(size u64, real bool) u64 {
+    if size <= 5 || real && size == 6 return 8
+    if size <= 12 return 4
+    if real && size <= 24 { 2 } else { 0 }
 }
 
 /// Whether an instruction reads or writes a place of the frame that a wide register can keep.
@@ -102,6 +104,7 @@ fn irFindStretch(&unit irUnit, loop u64) Option<irStretch> {
     var latch = unit.blocks.len()
     var inside = newWordTable()
     var size u64 = 0
+    var real = false
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -138,10 +141,13 @@ fn irFindStretch(&unit irUnit, loop u64) Option<irStretch> {
                 Store: !block.cold && !irKeepsPack(item)
                 _: !block.cold
             }
-            if counts { size += 1 }
+            if counts {
+                size += 1
+                real = real || item.real
+            }
         }
     }
-    const rounds = irStretchRounds(size)
+    const rounds = irStretchRounds(size, real)
     if rounds == 0 || latch == unit.blocks.len() return .None
     const last = irReadBlock(&unit, latch)
     var test = irReadInstruction(&unit, last.end - 1)

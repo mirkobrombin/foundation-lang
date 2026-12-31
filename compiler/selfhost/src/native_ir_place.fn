@@ -26,11 +26,12 @@ fn irLoopHeads(&unit irUnit) wordTable {
 }
 
 fn irHasLoops(&unit irUnit) bool {
-    var heads = irLoopHeads(&unit)
     var i u64 = 0
-    while i < heads.len() {
-        if heads.at(i) != 0 return true
+    while i < unit.heads.len() {
+        const id = unit.heads.at(i)
+        const head = irReadBlock(&unit, id)
         i += 1
+        if !head.cold && !head.aside && head.loop == i return true
     }
     false
 }
