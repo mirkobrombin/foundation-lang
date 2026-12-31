@@ -1,0 +1,81 @@
+package foundation.compiler
+
+/// Whether an instruction on x86-64 works in the register of its first operand, so that a value
+/// that something reads later needs a copy in front of it.
+fn irWorksOver(item irInstruction) bool {
+    if item.real || item.target == 0 || item.left == 0 || item.target == item.left return false
+    match item.operation {
+        Subtract: item.right != 0
+        And: true
+        Or: true
+        Xor: true
+        ShiftLeft: true
+        ShiftRight: true
+        Negate: true
+        Not: true
+        Multiply: item.right != 0
+        _: false
+    }
+}
+
+/// Whether an instruction reads one register and writes another without a copy.
+fn irWritesApart(item irInstruction) bool {
+    if item.real || item.memory || item.trap != 0 || item.target == 0 || item.left == 0 ||
+        item.right != 0 || item.index != 0 || item.target == item.left return false
+    match item.operation {
+        Extend: true
+        Add: true
+        Subtract: item.literal != 0x80000000
+        Multiply: true
+        _: false
+    }
+}
+
+/// Let what writes another register read a value before what works in its place, where these two are
+/// all that read it. The second one then needs no copy.
+fn irReadApartFirst(&unit irUnit) void {
+    var uses = irUses {
+        readers = newWordTable()
+        values = newWordTable()
+    }
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            const plain = match unit.instructions.operation(place) {
+                Subtract: true
+                And: true
+                Or: true
+                Xor: true
+                ShiftLeft: true
+                ShiftRight: true
+                Negate: true
+                Not: true
+                Multiply: true
+                _: false
+            }
+            if !plain continue
+            const item = irReadInstruction(&unit, place)
+            if !irWorksOver(item) || item.trap != 0 continue
+            if uses.readers.len() == 0 { uses = irCountUses(&unit) }
+            if uses.readers.at(item.left) != 2 || uses.values.at(item.left) != 1 continue
+            const end = if block.end - place > 24 { place + 24 } else { block.end }
+            var next = place + 1
+            while next < end && unit.instructions.left(next) != item.left { next += 1 }
+            if next == end continue
+            const other = irReadInstruction(&unit, next)
+            if !irWritesApart(other) || uses.values.at(other.target) != 1 continue
+            while next > place {
+                const before = irReadInstruction(&unit, next - 1)
+                unit.instructions.set(next, before)
+                next -= 1
+            }
+            unit.instructions.set(place, other)
+        }
+    }
+}
