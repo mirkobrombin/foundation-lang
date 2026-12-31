@@ -179,6 +179,9 @@ typedef struct fdn_net_request {
 
 typedef struct fdn_net_service {
     fdn_net_request *requests;
+    /* Without a request the thread waits a moment for the next one before it ends. It does not
+       count as a live service then. */
+    bool resting;
 #if defined(_WIN32)
     CRITICAL_SECTION lock;
     SOCKET wake_read;
@@ -212,6 +215,9 @@ static atomic_uint_fast64_t fdn_net_services_count;
 #endif
 
 static fdn_net_service *fdn_net_current_service;
+
+/* How long the thread of the service waits for a request before it ends. */
+#define FDN_NET_REST_MILLISECONDS 100
 
 static void fdn_net_service_signal(fdn_net_service* service);
 
@@ -1437,20 +1443,24 @@ static void fdn_net_service_destroy(fdn_net_service *service) {
         fdn_panic_cstr("network service destroy failed");
     }
 #endif
-    fdn_dealloc(service);
-    fdn_net_count_remove(&fdn_net_services_count);
+    const bool resting = service->resting;
+    free(service);
+    if (!resting) fdn_net_count_remove(&fdn_net_services_count);
 }
 
 static fdn_net_service *fdn_net_service_open(void) {
-    fdn_net_service *service = fdn_alloc(sizeof(*service));
+    /* A resting service is no block that the program holds, so it is not counted as one. */
+    fdn_net_service *service = malloc(sizeof(*service));
+    if (service == NULL) return NULL;
     service->requests = NULL;
+    service->resting = false;
 #if defined(_WIN32)
     InitializeCriticalSection(&service->lock);
     service->wake_read = INVALID_SOCKET;
     service->wake_write = INVALID_SOCKET;
 #else
     if (pthread_mutex_init(&service->lock, NULL) != 0) {
-        fdn_dealloc(service);
+        free(service);
         fdn_panic_cstr("network service initialization failed");
     }
     service->wake_read = -1;
@@ -1464,7 +1474,7 @@ static fdn_net_service *fdn_net_service_open(void) {
             fdn_panic_cstr("network service destroy failed");
         }
 #endif
-        fdn_dealloc(service);
+        free(service);
         return NULL;
     }
     fdn_net_count_add(&fdn_net_services_count);
@@ -1515,7 +1525,16 @@ static bool fdn_net_service_remove(fdn_net_service *service,
     return false;
 }
 
-static bool fdn_net_service_finish(fdn_net_service *service,
+static void fdn_net_service_rest(fdn_net_service *service) {
+    fdn_net_service_enter(service);
+    if (service->requests == NULL && !service->resting) {
+        service->resting = true;
+        fdn_net_count_remove(&fdn_net_services_count);
+    }
+    fdn_net_service_leave(service);
+}
+
+static void fdn_net_service_finish(fdn_net_service *service,
                                    fdn_net_request *request, int32_t status) {
     fdn_reactor_operation *operation = request->operation;
     if (!fdn_net_service_remove(service, request)) {
@@ -1530,9 +1549,8 @@ static bool fdn_net_service_finish(fdn_net_service *service,
     }
     fdn_dealloc(request);
     fdn_net_count_remove(&fdn_net_requests_count);
-    const bool stopped = fdn_net_service_stop_if_empty(service);
+    fdn_net_service_rest(service);
     fdn_reactor_complete(operation, status);
-    return stopped;
 }
 
 static int32_t fdn_net_accept_ready(fdn_net_request *request) {
@@ -1951,13 +1969,30 @@ static void *fdn_net_service_thread(void *raw)
 
         fdn_net_service_enter(service);
         count = fdn_net_service_count(service);
+        if (count == 0) {
+            fdn_net_service_leave(service);
+            fdn_net_pollfd wake;
+            (void)memset(&wake, 0, sizeof(wake));
+            wake.fd = service->wake_read;
+            wake.events = FDN_NET_POLL_READ;
+            const int woken = fdn_net_poll(&wake, 1, FDN_NET_REST_MILLISECONDS);
+            if (woken < 0 && !fdn_net_interrupted(fdn_net_last_error())) {
+                fdn_panic_cstr("network service poll failed");
+            }
+            if (woken > 0) fdn_net_service_drain(service);
+            if (woken == 0 && fdn_net_service_stop_if_empty(service)) break;
+            continue;
+        }
         descriptors = fdn_alloc((count + 1) * sizeof(*descriptors));
-        requests = count == 0 ? NULL : fdn_alloc(count * sizeof(*requests));
+        requests = fdn_alloc(count * sizeof(*requests));
         (void)memset(descriptors, 0, (count + 1) * sizeof(*descriptors));
         descriptors[0].fd = service->wake_read;
         descriptors[0].events = FDN_NET_POLL_READ;
         index = 0;
+        /* A request that ended before this look has no signal left to wake the poll. */
+        bool ended = false;
         for (request = service->requests; request != NULL; request = request->next) {
+            if (request->cancelled || request->closed) ended = true;
             if (index >= count) {
                 fdn_panic_cstr("network request snapshot overflow");
             }
@@ -1975,17 +2010,10 @@ static void *fdn_net_service_thread(void *raw)
         }
         fdn_net_service_leave(service);
 
-        if (count == 0) {
-            fdn_dealloc(descriptors);
-            if (fdn_net_service_stop_if_empty(service)) {
-                break;
-            }
-            fdn_dealloc(requests);
-            continue;
-        }
-
-        const int timeout = fdn_net_poll_timeout(
-            requests, count, foundation_runtime_time_monotonic_nanoseconds());
+        const int timeout = ended ? 0
+                                  : fdn_net_poll_timeout(
+                                        requests, count,
+                                        foundation_runtime_time_monotonic_nanoseconds());
         const int poll_result = fdn_net_poll(descriptors, count + 1, timeout);
         if (poll_result < 0) {
             const int error = fdn_net_last_error();
@@ -2007,7 +2035,7 @@ static void *fdn_net_service_thread(void *raw)
             fdn_net_service_leave(service);
             const bool timed_out = fdn_net_deadline_expired(
                 request, foundation_runtime_time_monotonic_nanoseconds());
-            if (!cancelled && !timed_out &&
+            if (!closed && !cancelled && !timed_out &&
                 descriptors[index + 1].revents == 0) {
                 continue;
             }
@@ -2020,9 +2048,8 @@ static void *fdn_net_service_thread(void *raw)
         }
         fdn_dealloc(requests);
         fdn_dealloc(descriptors);
-        if (completed != NULL &&
-            fdn_net_service_finish(service, completed, completion_status)) {
-            break;
+        if (completed != NULL) {
+            fdn_net_service_finish(service, completed, completion_status);
         }
     }
 #if defined(_WIN32)
@@ -2076,6 +2103,10 @@ static bool fdn_net_submit(fdn_net_request *request) {
         created = true;
     }
     fdn_net_service_enter(service);
+    if (service->resting) {
+        service->resting = false;
+        fdn_net_count_add(&fdn_net_services_count);
+    }
     request->next = service->requests;
     service->requests = request;
     fdn_net_service_leave(service);
@@ -2144,6 +2175,21 @@ void foundation_runtime_net_accept_start(uint64_t listener_handle,
     request->deadline = UINT64_MAX;
     request->value.accept.listener = listener;
     request->value.accept.result = connection;
+    fdn_net_listener_leave(listener);
+    /* A connection that waits already is taken here, without the thread of the service. */
+    const int32_t status = fdn_net_accept_ready(request);
+    if (status != FDN_NET_PENDING) {
+        fdn_dealloc(request);
+        fdn_reactor_complete(operation, status);
+        return;
+    }
+    fdn_net_listener_enter(listener);
+    if (listener->socket != request->socket) {
+        fdn_net_listener_leave(listener);
+        fdn_dealloc(request);
+        fdn_reactor_complete(operation, FDN_NET_CLOSED);
+        return;
+    }
     if (!fdn_net_submit(request)) {
         fdn_net_listener_leave(listener);
         fdn_dealloc(request);
@@ -2273,6 +2319,8 @@ static void fdn_net_read_start(uint64_t reader, uint64_t limit,
     request->value.read.bytes_result = bytes;
     request->value.read.mode = mode;
     status = fdn_net_read_buffered(request);
+    /* What the other side sent already is read here, without the thread of the service. */
+    if (status == FDN_NET_PENDING) status = fdn_net_read_ready(request);
     if (status != FDN_NET_PENDING) {
         fdn_dealloc(request);
         fdn_reactor_complete(operation, status);
