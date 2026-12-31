@@ -282,6 +282,15 @@ fn irWriteAlu(&w irWriter, &machine nativeMachine, item irInstruction) void {
             right = item.left
         }
     }
+    // The lower bytes of another register come alone without a copy.
+    const masks = match item.operation { And: right == 0 && item.trap == 0 _: false }
+    if masks && (item.literal == 255 || item.literal == 65535) && irHome(&w, left) != target {
+        var part = item
+        part.width = if item.literal == 255 { 1 } else { 2 }
+        part.signed = false
+        irWriteExtend(&w, &machine, part)
+        return
+    }
     // An address can add a distance, and take one away, without a copy.
     const added = match item.operation {
         Add: item.literal
