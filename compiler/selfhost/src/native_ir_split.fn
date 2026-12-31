@@ -523,7 +523,7 @@ fn irFoldOperands(&unit irUnit) void {
 /// What pays only for code that runs many times: the passes over the loops of a unit, or of a
 /// zone of one.
 fn irSettleLoops(&unit irUnit) void {
-    if !irHasLoops(&unit) return
+    if !irHasLoops(&unit) || !irHasTightLoop(&unit) return
     var known = zeroWords(unit.registers * 5)
     irArrange(&unit, true)
     irCleanWays(&unit)
@@ -768,4 +768,33 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     }
     irFoldOperands(&unit)
     irPlaceValues(&unit)
+}
+
+/// Whether some loop runs without a call, apart from what is cold.
+fn irHasTightLoop(&unit irUnit) bool {
+    if !unit.instructions.holds(.Call) return true
+    const calls = irOperationCode(.Call)
+    // One more for every loop with a call, by its number.
+    var broken = zeroWords(unit.loops.len() + 1)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop == 0 || block.cold || block.aside || broken.at(block.loop) != 0 continue
+        var at = block.start
+        while at < block.end && unit.instructions.code(at) != calls { at += 1 }
+        if at == block.end continue
+        var loop = block.loop
+        while loop != 0 && broken.at(loop) == 0 {
+            broken.set(loop, 1)
+            loop = irLoopAt(&unit, loop).parent
+        }
+    }
+    i = 1
+    while i < broken.len() {
+        if broken.at(i) == 0 return true
+        i += 1
+    }
+    false
 }
