@@ -115,6 +115,19 @@ fn irListLoose(&unit irUnit) wordTable {
     loose
 }
 
+/// Whether an instruction names a place of the frame for itself or for calls that keep no address,
+/// so that no pointer leads there once the calls of the unit are over.
+fn irOnlyLends(item irInstruction, &loose wordTable) bool {
+    // An index stays inside its value, so such an access gives nobody an address.
+    item.frame && match item.operation {
+        Address: item.index == 0 && loose.at(item.target) == 0
+        Load: true
+        Store: true
+        Branch: item.memory
+        _: false
+    }
+}
+
 /// Find what a pointer can reach: every claim that holds a place whose address
 /// the unit takes. Every address starts inside the value that it leads through.
 ///
@@ -135,15 +148,7 @@ fn irFindReach(&unit irUnit, after bool) irReach {
         if !unit.instructions.placed(at) &&
             !match unit.instructions.operation(at) { Call: true _: false } continue
         const item = irReadInstruction(&unit, at)
-        // An index stays inside its value, so such an access gives nobody an address.
-        const lent = after && item.frame && match item.operation {
-            Address: item.index == 0 && loose.at(item.target) == 0
-            Load: true
-            Store: true
-            Branch: item.memory
-            _: false
-        }
-        if !lent { irListNamed(&unit, item, &named) }
+        if !after || !irOnlyLends(item, &loose) { irListNamed(&unit, item, &named) }
     }
     i = 0
     while i < unit.parameters.len() {
@@ -151,8 +156,99 @@ fn irFindReach(&unit irUnit, after bool) irReach {
         if value.stored || value.wide { discard named.add(value.literal) }
         i += 1
     }
+    // A zone holds pointers that the unit around it made.
+    irAddWords(&named, &unit.named)
+    if !after { irAddWords(&named, &unit.lent) }
     irSpreadReach(&unit, &named, &reach)
     reach
+}
+
+fn irAddWords(&into wordTable, &from wordTable) void {
+    var i u64 = 0
+    while i < from.len() {
+        discard into.add(from.at(i))
+        i += 1
+    }
+}
+
+/// Note for the zones of a unit what they cannot see in their own instructions: the places of the
+/// frame that the unit names by address. A place that only calls borrow counts as lent, unless
+/// its address goes into another zone than the one that makes it.
+fn irNoteReached(&unit irUnit, &reads wordTable, &writes wordTable) void {
+    const outside = unit.loops.len() + 1
+    const several = outside + 1
+    var loose = irListLoose(&unit)
+    // The registers of those addresses, each with its place.
+    var borrowed = newWordTable()
+    var named = newWordTable()
+    var lent = newWordTable()
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const at = i
+        i += 1
+        if !unit.instructions.placed(at) &&
+            !match unit.instructions.operation(at) { Call: true _: false } continue
+        const item = irReadInstruction(&unit, at)
+        if !irOnlyLends(item, &loose) {
+            irListNamed(&unit, item, &named)
+            continue
+        }
+        irListNamed(&unit, item, &lent)
+        if match item.operation { Address: true _: false } {
+            discard borrowed.add(item.target)
+            discard borrowed.add(item.displacement)
+        }
+    }
+    i = 0
+    while i < unit.parameters.len() {
+        const value = unit.parameters.at(i)
+        if value.stored || value.wide { discard named.add(value.literal) }
+        i += 1
+    }
+    unit.lent = lent
+    if borrowed.len() == 0 {
+        unit.named = named
+        return
+    }
+    var crosses = zeroWords(unit.registers + 1)
+    i = 1
+    while i <= unit.registers {
+        const read = reads.at(i)
+        if read == several || read != 0 && read != outside && read != writes.at(i) {
+            crosses.set(i, 1)
+        }
+        i += 1
+    }
+    const passing = irOperationBit(.Copy) | irOperationBit(.Choose)
+    var handing = newWordTable()
+    i = 0
+    while i < unit.instructions.len() {
+        if unit.instructions.among(i, passing) && irHandsOn(irReadInstruction(&unit, i)) {
+            discard handing.add(i)
+        }
+        i += 1
+    }
+    // What is handed on goes where its next holder goes.
+    var changed = handing.len() != 0
+    while changed {
+        changed = false
+        i = handing.len()
+        while i != 0 {
+            i -= 1
+            const item = irReadInstruction(&unit, handing.at(i))
+            if crosses.at(item.target) == 0 ||
+                crosses.at(item.left) != 0 && crosses.at(item.right) != 0 continue
+            crosses.set(item.left, 1)
+            crosses.set(item.right, 1)
+            changed = true
+        }
+    }
+    i = 0
+    while i < borrowed.len() {
+        if crosses.at(borrowed.at(i)) != 0 { discard named.add(borrowed.at(i + 1)) }
+        i += 2
+    }
+    unit.named = named
 }
 
 fn irSpreadReach(&unit irUnit, &named wordTable, &reach irReach) void {

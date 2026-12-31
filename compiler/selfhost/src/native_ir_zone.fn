@@ -377,6 +377,9 @@ fn irOpenZone(&unit irUnit, &found irZones, zone irZone) irOutline {
         loops = zone.loops
     }
     outline.unit.claims = replace unit.claims with newWordTable()
+    outline.unit.anchors = replace unit.anchors with newWordTable()
+    outline.unit.named = replace unit.named with newWordTable()
+    outline.unit.lent = replace unit.lent with newWordTable()
     discard outline.registers.add(0)
     var i u64 = 0
     while i < zone.count {
@@ -602,6 +605,9 @@ fn irCloseZone(
     zone irZone
 ) void {
     unit.claims = replace outline.unit.claims with newWordTable()
+    unit.anchors = replace outline.unit.anchors with newWordTable()
+    unit.named = replace outline.unit.named with newWordTable()
+    unit.lent = replace outline.unit.lent with newWordTable()
     var i = outline.known + 1
     while i <= outline.unit.registers {
         unit.registers += 1
@@ -758,6 +764,7 @@ fn irSettleZones(&unit irUnit) void {
     if unit.loops.len() == 0 return
     var found = irFindZones(&unit)
     if found.zones.len() == 0 return
+    irNoteReached(&unit, &found.reads, &found.writes)
     var whole = irInstructions {}
     whole.words.reserve(unit.instructions.words.len())
     var order = newWordTable()
@@ -785,4 +792,6 @@ fn irSettleZones(&unit irUnit) void {
     }
     unit.instructions = whole
     unit.order = order
+    unit.named.clear()
+    unit.lent.clear()
 }
