@@ -1,0 +1,156 @@
+import std.simd
+
+extern c fn scaled(value f64, exponent i32) f64 as ldexp
+
+struct Prices {
+    rows [24]f64
+}
+
+struct Kept {
+    first i64
+    cells [4]i64
+    last i64
+}
+
+// A number that only the running program knows.
+fn number(value f64) f64 {
+    scaled(value, 0)
+}
+
+fn price(&prices Prices, cell i64) f64 {
+    const place = usize.From(cell) else { panic("a cell before the prices") }
+    prices.rows[place]
+}
+
+fn four(a f64, b f64, c f64, d f64) Vector<f64, 4> {
+    Vector<f64, 4>.Of(number(a), number(b), number(c), number(d))
+}
+
+// Every function here takes four prices with one test for the signs of their cells, and then
+// uses the array once more. All but before and early need the 64 bits of each integer. The
+// ones that call themselves keep a frame of their own. They borrow the numbers, because a
+// vector that is handed on would lie where the array does.
+
+fn byLane(&prices Prices, &numbers Vector<f64, 4>, lane usize, again usize) i64 {
+    if again != 0 return byLane(&prices, &numbers, lane, again - 1)
+    const cells = numbers.ToI64().ToArray()
+    const left = price(&prices, cells[0]) + price(&prices, cells[1])
+    const right = price(&prices, cells[2]) + price(&prices, cells[3])
+    if left + right != 42.0 return -1
+    cells[lane]
+}
+
+fn weighed(&cells [4]i64, again usize) i64 {
+    if again != 0 return weighed(&cells, again - 1)
+    ((cells[0] * 100 + cells[1]) * 100 + cells[2]) * 100 + cells[3]
+}
+
+fn lent(&prices Prices, &numbers Vector<f64, 4>, again usize) i64 {
+    if again != 0 return lent(&prices, &numbers, again - 1)
+    var cells = numbers.ToI64().ToArray()
+    const left = price(&prices, cells[0]) + price(&prices, cells[1])
+    const right = price(&prices, cells[2]) + price(&prices, cells[3])
+    if left + right != 42.0 return -1
+    weighed(&cells, again)
+}
+
+fn weighedRecord(&kept Kept, again usize) i64 {
+    if again != 0 return weighedRecord(&kept, again - 1)
+    weighed(&kept.cells, again) * 100 + kept.first * 10 + kept.last
+}
+
+fn copied(&prices Prices, &numbers Vector<f64, 4>, again usize) i64 {
+    if again != 0 return copied(&prices, &numbers, again - 1)
+    const cells = numbers.ToI64().ToArray()
+    const left = price(&prices, cells[0]) + price(&prices, cells[1])
+    const right = price(&prices, cells[2]) + price(&prices, cells[3])
+    if left + right != 42.0 return -1
+    var kept = Kept { first = 1 cells = cells last = 2 }
+    weighedRecord(&kept, again)
+}
+
+fn changed(&prices Prices, &numbers Vector<f64, 4>, again usize) i64 {
+    if again != 0 return changed(&prices, &numbers, again - 1)
+    var cells = numbers.ToI64().ToArray()
+    const left = price(&prices, cells[0]) + price(&prices, cells[1])
+    const right = price(&prices, cells[2]) + price(&prices, cells[3])
+    if left + right != 42.0 return -1
+    cells[1] = 5
+    cells[1] * 100 + cells[0]
+}
+
+fn priced(&prices Prices, &numbers Vector<f64, 4>) f64 {
+    const cells = numbers.ToI64().ToArray()
+    const left = price(&prices, cells[0]) + price(&prices, cells[1])
+    const right = price(&prices, cells[2]) + price(&prices, cells[3])
+    left + right
+}
+
+fn joined(&numbers Vector<f64, 4>) i64 {
+    const cells = numbers.ToI64().ToArray()
+    ((cells[3] * 10 + cells[2]) * 10 + cells[1]) * 10 + cells[0]
+}
+
+/// The second array takes the place of the first one, and its integers can be negative.
+fn shared(
+    &prices Prices,
+    &numbers Vector<f64, 4>,
+    &others Vector<f64, 4>,
+    again usize
+) i64 {
+    if again != 0 return shared(&prices, &numbers, &others, again - 1)
+    if priced(&prices, &numbers) != 42.0 return -1
+    joined(&others)
+}
+
+/// A number that comes from a cell has a test of its own, in the same variable too.
+fn before(&prices Prices, &numbers Vector<f64, 4>, again usize) f64 {
+    if again != 0 return before(&prices, &numbers, again - 1)
+    const cells = numbers.ToI64().ToArray()
+    var cell = cells[0]
+    const first = price(&prices, cell)
+    cell -= 6
+    const left = first + price(&prices, cell) + price(&prices, cells[1])
+    left + price(&prices, cells[2]) + price(&prices, cells[3])
+}
+
+/// Not every comparison with a number asks for the sign.
+fn early(&prices Prices, &numbers Vector<f64, 4>, again usize) f64 {
+    if again != 0 return early(&prices, &numbers, again - 1)
+    const cells = numbers.ToI64().ToArray()
+    const first = price(&prices, cells[0])
+    if cells[0] < 5 { panic("a cell too early") }
+    const left = first + price(&prices, cells[1])
+    left + price(&prices, cells[2]) + price(&prices, cells[3])
+}
+
+fn main(args [String]) i32 {
+    var prices = Prices { rows = [0.0; 24] }
+    var i usize = 0
+    var value = 0.0
+    while i < 24 {
+        prices.rows[i] = value
+        value += 1.0
+        i += 1
+    }
+    var cells = four(3.0, 7.0, 13.0, 19.0)
+    var later = four(9.0, 7.0, 13.0, 19.0)
+    var others = four(-1.0, 2.0, -3.0, 4.0)
+    const again = len(args)
+    if again == 1 {
+        discard before(&prices, &cells, 1)
+        return 2
+    }
+    if again == 2 {
+        discard early(&prices, &cells, 1)
+        return 3
+    }
+    if byLane(&prices, &cells, 0, 1) != 3 || byLane(&prices, &cells, 1, 1) != 7 return 4
+    if byLane(&prices, &cells, 2, 1) != 13 || byLane(&prices, &cells, 3, 1) != 19 return 5
+    if lent(&prices, &cells, 1) != 3071319 return 6
+    if copied(&prices, &cells, 1) != 307131912 return 7
+    if changed(&prices, &cells, 1) != 503 return 8
+    if shared(&prices, &cells, &others, 1) != 3719 return 9
+    if before(&prices, &later, 1) != 51.0 || early(&prices, &later, 1) != 48.0 return 10
+    0
+}

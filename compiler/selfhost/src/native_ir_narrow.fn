@@ -1,0 +1,527 @@
+package foundation.compiler
+
+/// Arrays of four integers in the frame that only take what ToI64 gives. Each of them fits into
+/// 32 bits, so the array can hold them as they come, side by side in sixteen bytes.
+///
+/// An extension with the sign takes a step of its own on some processors, so this pays only for
+/// integers that have a test for their signs and are read without one.
+struct irNarrowRows {
+    // The register with the integers of 32 bits for every write of such an array.
+    lanes wordTable
+    // How deep the array starts that owns the eight bytes at each depth, or one for bytes that
+    // something else writes too.
+    owners wordTable
+
+    fn claim(&self, depth u64, width u64, owner u64) void {
+        if width == 0 || depth < width return
+        var word = (depth - width) / 8 + 1
+        while word <= (depth + 7) / 8 && word < self.owners.len() {
+            const known = self.owners.at(word)
+            self.owners.set(word, if known == 0 || known == owner { owner } else { 1 })
+            word += 1
+        }
+    }
+
+    /// How deep the array of a place starts, or zero for a place outside of such arrays.
+    fn owner(&self, displacement u64) u64 {
+        const word = irFrameDepth(displacement) / 8
+        if word >= self.owners.len() { return 0 }
+        const owner = self.owners.at(word)
+        if owner == 1 { 0 } else { owner }
+    }
+}
+
+/// The integers of 32 bits that a store writes with 64 bits each, or zero.
+fn irNarrowStored(&unit irUnit, block irBlock, at u64) u64 {
+    const item = irReadInstruction(&unit, at)
+    if !match item.operation { Store: true _: false } || item.width != 32 || !item.frame ||
+        item.index != 0 || item.condition != 0 || irFrameDepth(item.displacement) % 8 != 0 ||
+        !unit.isVector(item.right) return 0
+    const from = irWrittenBefore(&unit, block, at, item.right) else { return 0 }
+    const wide = irReadInstruction(&unit, from)
+    const widens = match wide.operation { Vector: wide.condition == 0x25 _: false }
+    if !widens || wide.memory return 0
+    match irWrittenBefore(&unit, block, at, wide.right) {
+        Some(last): if last < from { wide.right } else { 0 }
+        None: wide.right
+    }
+}
+
+/// Note what an instruction writes to the frame, or reads there in a way of its own.
+fn irOwnRow(&rows irNarrowRows, item irInstruction, narrow bool) void {
+    const depth = irFrameDepth(item.displacement)
+    match item.operation {
+        Store: {
+            if item.frame { rows.claim(depth, item.width, if narrow { depth } else { 1 }) }
+        }
+        Clear: { if item.frame { rows.claim(depth, item.size, 1) } }
+        Transfer: { if item.right == 0 { rows.claim(irFrameDepth(item.literal), item.size, 1) } }
+        // A comparison with memory reads all of a word.
+        Branch: { if item.memory && item.frame { rows.claim(depth, item.width, 1) } }
+        _: {}
+    }
+}
+
+/// Give up the arrays that something reads in another way than integer by integer.
+fn irKeepRows(&unit irUnit, &rows irNarrowRows) bool {
+    var reach = irFindReach(&unit, false)
+    if reach.whole return false
+    var forms = irListReads(&unit)
+    const plain = irReadForm(0, 8, false)
+    var any = false
+    var i u64 = 0
+    while i < rows.lanes.len() {
+        const at = i
+        i += 1
+        if rows.lanes.at(at) == 0 continue
+        const place = irReadInstruction(&unit, at).displacement
+        const depth = irFrameDepth(place)
+        var fits = !reach.covers(place, 32)
+        var read = false
+        var lane u64 = 0
+        while fits && lane < 4 {
+            const word = depth / 8 - lane
+            const form = forms.words.at(word)
+            fits = rows.owners.at(word) == depth && (form == 0 || form == plain)
+            if form != 0 { read = true }
+            lane += 1
+        }
+        if fits && read { any = true } else { rows.claim(depth, 32, 1) }
+    }
+    any
+}
+
+/// Store the integers of the given chains with 32 bits where all that reads them can extend them.
+fn irNarrowArrays(&unit irUnit, &marks irSignedMarks) void {
+    if unit.claims.len() == 0 return
+    var rows = irNarrowRows {
+        lanes = zeroWords(unit.instructions.len())
+        owners = zeroWords(unit.storage / 8 + 1)
+    }
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const none u64 = 0
+            const lanes = if marks.at(at) == 1 { irNarrowStored(&unit, block, at) } else { none }
+            rows.lanes.set(at, lanes)
+            irOwnRow(&rows, irReadInstruction(&unit, at), lanes != 0)
+            at += 1
+        }
+    }
+    if !irKeepRows(&unit, &rows) return
+    var lost = zeroWords(unit.storage / 8)
+    i = 0
+    while i < unit.instructions.len() {
+        const given = irReadInstruction(&unit, i)
+        const item = irNarrowAccess(&rows, given, i, marks.at(i) == 2)
+        if item.width != given.width {
+            unit.instructions.set(i, item)
+            if given.width == 32 { irMarkRead(&lost, given.displacement, 32) }
+        }
+        i += 1
+    }
+    // A debugger would read them with 64 bits.
+    irMoveNames(&unit, &lost, false)
+    irDropWide(&unit)
+}
+
+/// A write or a read of an array with integers of 32 bits, or the instruction as it was.
+fn irNarrowAccess(&rows irNarrowRows, given irInstruction, at u64, positive bool) irInstruction {
+    var item = given
+    const reads = match item.operation { Load: true _: false }
+    if !item.frame || (!reads && rows.lanes.at(at) == 0) return item
+    const owner = rows.owner(item.displacement)
+    if owner == 0 return item
+    if reads {
+        const lane = (owner - irFrameDepth(item.displacement)) / 8
+        item.displacement = irDisplace(item.displacement, irOpposite(lane * 4))
+        item.signed = !positive
+        item.wide = !positive
+        item.kept = if positive { 0 } else { 1 }
+        item.width = 4
+        return item
+    }
+    item.right = rows.lanes.at(at)
+    item.width = 16
+    item
+}
+
+/// Drop the integers of 64 bits that nothing reads any more.
+fn irDropWide(&unit irUnit) void {
+    var readers = irCountReaders(&unit)
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const item = irReadInstruction(&unit, i)
+        i += 1
+        const widens = match item.operation { Vector: item.condition == 0x25 _: false }
+        if widens && readers.at(item.target) == 0 {
+            unit.instructions.set(i - 1, irInstruction { operation = .Empty })
+        }
+    }
+}
+
+/// What the instructions of chains do: one for a write of their integers, and two for a read
+/// where none of them is negative.
+struct irSignedMarks {
+    words wordTable = newWordTable()
+
+    fn at(&self, place u64) u64 {
+        const none u64 = 0
+        if place < self.words.len() { self.words.at(place) } else { none }
+    }
+
+    fn mark(&self, place u64, kind u64) void {
+        while self.words.len() <= place { discard self.words.add(0) }
+        self.words.set(place, kind)
+    }
+}
+
+/// How long the code from the conversion to the last test of a sign can be.
+fn irSignedLimit() u64 { 80 }
+
+/// The code behind a conversion that tests the sign of all four integers, one after another.
+struct irSignedChain {
+    // Where the conversion, its integers of 32 bits and the test of their sizes are.
+    from u64
+    lanes u64
+    sizes u64
+    test u64
+    // The blocks up to the last test. Only the one before leads to each, but for the first.
+    blocks wordTable = newWordTable()
+    // One for each of them that ends with such a test.
+    signed wordTable = newWordTable()
+    // The registers that hold integers, each before one more than the number of its integer.
+    held wordTable = newWordTable()
+    // Whether the sign of each integer has had its test.
+    tested wordTable = zeroWords(4)
+    signs u64 = 0
+    // Where the array of the integers lies once it is written, and what writes and reads it.
+    row u64 = 0
+    store u64 = 0
+    loads wordTable = newWordTable()
+    length u64 = 0
+
+    /// Follow one instruction, which can store integers of 32 bits as wider ones. Return whether
+    /// a copy of it could run in its place.
+    fn follow(&self, item irInstruction, at u64, stored u64) bool {
+        self.length += 1
+        if self.length > irSignedLimit() return false
+        if item.target != 0 && item.target == self.lanes return false
+        if match item.operation { Store: true _: false } {
+            if stored != self.lanes || self.row != 0 return false
+            self.row = item.displacement
+            self.store = at
+            return true
+        }
+        self.hold(item.target, self.taken(item))
+        if self.reads(item) { discard self.loads.add(at) }
+        irLeavesMemory(item)
+    }
+
+    /// Whether an instruction reads the array of the integers.
+    fn reads(&self, item irInstruction) bool {
+        const depth = irFrameDepth(item.displacement)
+        const row = irFrameDepth(self.row)
+        self.row != 0 && item.frame && item.index == 0 && item.width == 8 && !item.real &&
+            depth <= row && row - depth < 32 && (row - depth) % 8 == 0 &&
+            match item.operation { Load: true _: false }
+    }
+
+    /// One more than the number of the integer that an instruction puts into its register, or zero.
+    fn taken(&self, item irInstruction) u64 {
+        if self.reads(item) {
+            return (irFrameDepth(self.row) - irFrameDepth(item.displacement)) / 8 + 1
+        }
+        const copies = item.left != 0 && match item.operation { Copy: item.wide _: false }
+        if copies { self.integer(item.left) } else { 0 }
+    }
+
+    /// One more than the number of the integer in a register, or zero.
+    fn integer(&self, register u64) u64 {
+        var i u64 = 0
+        while i < self.held.len() {
+            if self.held.at(i) == register return self.held.at(i + 1)
+            i += 2
+        }
+        0
+    }
+
+    fn hold(&self, register u64, integer u64) void {
+        if register == 0 return
+        var i u64 = 0
+        while i < self.held.len() {
+            if self.held.at(i) == register {
+                self.held.set(i + 1, integer)
+                return
+            }
+            i += 2
+        }
+        discard self.held.add(register)
+        discard self.held.add(integer)
+    }
+
+    /// Note a test of a sign, which leads to a panic for a negative integer.
+    fn note(&self, test irInstruction, taken bool) bool {
+        const asks = test.condition == if taken { 0x8c } else { 0x8d }
+        if !asks || test.memory || test.real || !test.wide || test.right != 0 ||
+            test.literal != 0 || test.left == 0 return false
+        const integer = self.integer(test.left)
+        if integer == 0 return false
+        if self.tested.at(integer - 1) == 0 { self.signs += 1 }
+        self.tested.set(integer - 1, 1)
+        true
+    }
+}
+
+/// The conversion whose integers a block tests for their sizes at its end.
+fn irSignedStart(&unit irUnit, id u64) Option<irSignedChain> {
+    const block = irReadBlock(&unit, id)
+    if block.cold || block.end == block.start return .None
+    const branch = irReadInstruction(&unit, block.end - 1)
+    if !match branch.operation { Branch: true _: false } || branch.condition != 0x85 ||
+        branch.memory || branch.real || branch.right != 0 || branch.literal != 0 ||
+        !irReadBlock(&unit, branch.taken).cold return .None
+    const test = irWrittenBefore(&unit, block, block.end - 1, branch.left) else { return .None }
+    const signs = irReadInstruction(&unit, test)
+    const asks = match signs.operation { Vector: signs.condition == 0x50 _: false }
+    if !asks || signs.width != 4 return .None
+    const sizes = irWrittenBefore(&unit, block, test, signs.right) else { return .None }
+    const size = irReadInstruction(&unit, sizes)
+    const measures = match size.operation { Vector: size.condition == 0x1e _: false }
+    if !measures || size.memory return .None
+    var at = sizes + 1
+    while at < block.end {
+        if unit.instructions.target(at) == size.right return .None
+        at += 1
+    }
+    .Some(irSignedChain { from = id lanes = size.right sizes = sizes test = test })
+}
+
+fn irPanics(&unit irUnit, block irBlock) bool {
+    block.end != block.start &&
+        match irReadInstruction(&unit, block.end - 1).operation { Panic: true _: false }
+}
+
+/// Whether only rare code leads to a block, but for one other block.
+fn irRareBeside(&unit irUnit, id u64, beside u64) bool {
+    var i u64 = 0
+    while i < unit.order.len() {
+        const from = unit.order.at(i)
+        const block = irReadBlock(&unit, from)
+        i += 1
+        if from == beside || block.cold || block.end == block.start continue
+        const last = irReadInstruction(&unit, block.end - 1)
+        const led = irLeadTo(last, id, unit.blocks.len())
+        if led.taken != last.taken || led.other != last.other return false
+    }
+    true
+}
+
+/// Follow the code from the conversion to the last of four tests of a sign.
+fn irFollowSigns(&unit irUnit, &chain irSignedChain, &ways wordTable) bool {
+    const start = irReadBlock(&unit, chain.from)
+    var id = irReadInstruction(&unit, start.end - 1).other
+    while chain.signs < 4 {
+        const block = irReadBlock(&unit, id)
+        const first = chain.blocks.len() == 0
+        if block.cold || block.loop != start.loop || block.end == block.start || id == chain.from ||
+            (!first && ways.at(id) != 1) || chain.length > irSignedLimit() return false
+        discard chain.blocks.add(id)
+        discard chain.signed.add(0)
+        var at = block.start
+        while at + 1 < block.end {
+            const stored = irNarrowStored(&unit, block, at)
+            if !chain.follow(irReadInstruction(&unit, at), at, stored) return false
+            at += 1
+        }
+        const next = irPastSign(&unit, &chain, at) else { return false }
+        id = next
+    }
+    chain.length <= irSignedLimit() && irRareBeside(&unit, chain.blocks.at(0), chain.from)
+}
+
+/// The block that follows if nothing fails at the end of one, whose test of a sign it notes. A
+/// failure has to panic, so a negative integer never leaves here without one.
+fn irPastSign(&unit irUnit, &chain irSignedChain, at u64) Option<u64> {
+    const last = irReadInstruction(&unit, at)
+    chain.length += 1
+    match last.operation {
+        Jump: { return .Some(last.taken) }
+        Branch: {}
+        _: { return .None }
+    }
+    const taken = irReadBlock(&unit, last.taken).cold
+    if taken == irReadBlock(&unit, last.other).cold return .None
+    const fails = irReadBlock(&unit, if taken { last.taken } else { last.other })
+    if !irPanics(&unit, fails) return .None
+    const drops = chain.note(last, taken)
+    chain.signed.set(chain.blocks.len() - 1, if drops { 1 } else { 0 })
+    .Some(if taken { last.other } else { last.taken })
+}
+
+/// The registers that some block reads before it writes them. The others live in one block only.
+fn irReadAcross(&unit irUnit) wordTable {
+    var across = zeroWords(unit.registers + 1)
+    // The last block, counted from one, that wrote each register.
+    var written = zeroWords(unit.registers + 1)
+    var operands = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            irOperandsAt(&unit, at, &operands)
+            irNoteAcross(&operands, &written, &across, i)
+            written.set(unit.instructions.target(at), i)
+            at += 1
+        }
+    }
+    across
+}
+
+/// Note the operands that the block with a given number, counted from one, did not write yet.
+fn irNoteAcross(&operands wordTable, &written wordTable, &across wordTable, block u64) void {
+    var i u64 = 0
+    while i < operands.len() {
+        const operand = operands.at(i)
+        if written.at(operand) != block { across.set(operand, 1) }
+        i += 1
+    }
+}
+
+/// Whether nothing but the branch reads the sizes and what their test finds.
+fn irAsksOnce(&unit irUnit, &chain irSignedChain, &across wordTable) bool {
+    const size = irReadInstruction(&unit, chain.sizes).target
+    const found = irReadInstruction(&unit, chain.test).target
+    if across.at(size) != 0 || across.at(found) != 0 return false
+    var i u64 = 0
+    var reads u64 = 0
+    var operands = newWordTable()
+    const end = irReadBlock(&unit, chain.from).end
+    var at = chain.sizes + 1
+    while at < end {
+        irOperandsAt(&unit, at, &operands)
+        at += 1
+        i = 0
+        while i < operands.len() {
+            if operands.at(i) == size || operands.at(i) == found { reads += 1 }
+            i += 1
+        }
+    }
+    reads == 2
+}
+
+/// Test the signs of four integers at once where each of them has a test that panics. A copy of
+/// the code with all of its tests runs if one is negative, so that the panic stays the same.
+fn irTestSigns(&unit irUnit) void {
+    if unit.vectors.len() == 0 return
+    // Copies read what the code did, so only the ways into its blocks change with them.
+    var ways = newWordTable()
+    var across = newWordTable()
+    var marks = irSignedMarks {}
+    const count = unit.order.len()
+    var i u64 = 0
+    while i < count {
+        const id = unit.order.at(i)
+        i += 1
+        const found = irSignedStart(&unit, id) else { continue }
+        var chain = found
+        if ways.len() == 0 {
+            ways = irCountWays(&unit)
+            across = irReadAcross(&unit)
+        }
+        if irFollowSigns(&unit, &chain, &ways) && irAsksOnce(&unit, &chain, &across) {
+            const first = unit.blocks.len()
+            irPartSigns(&unit, &chain, &marks)
+            irCountCopies(&unit, &ways, first)
+        }
+    }
+    if unit.order.len() == count return
+    irNarrowArrays(&unit, &marks)
+    irArrange(&unit, false)
+}
+
+/// Count the ways that the copies of a chain add to the blocks from before them.
+fn irCountCopies(&unit irUnit, &ways wordTable, first u64) void {
+    var id = first
+    while id < unit.blocks.len() {
+        const block = irReadBlock(&unit, id)
+        id += 1
+        var side u64 = 0
+        while side < 2 {
+            const target = irSuccessor(&unit, block, side) else { break }
+            side += 1
+            if target < ways.len() { ways.set(target, ways.at(target) + 1) }
+        }
+    }
+}
+
+/// Copy the code of a chain for negative integers and drop the tests from the code itself.
+fn irPartSigns(&unit irUnit, &chain irSignedChain, &marks irSignedMarks) void {
+    const start = irReadBlock(&unit, chain.from)
+    const entry = irReadInstruction(&unit, start.end - 1)
+    const added = unit.blocks.len()
+    // What led to the first block beside the conversion now leads to its copy.
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if id == chain.from || block.end == block.start continue
+        const last = irReadInstruction(&unit, block.end - 1)
+        unit.instructions.set(block.end - 1, irLeadTo(last, entry.other, added))
+    }
+    marks.mark(chain.store, 1)
+    i = 0
+    while i < chain.loads.len() {
+        marks.mark(chain.loads.at(i), 2)
+        i += 1
+    }
+    i = 0
+    while i < chain.blocks.len() {
+        const id = chain.blocks.at(i)
+        i += 1
+        const block = irReadBlock(&unit, id)
+        const from = unit.instructions.len()
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            const copy = unit.instructions.add(item)
+            if at == chain.store { marks.mark(copy, 1) }
+            at += 1
+        }
+        if i < chain.blocks.len() {
+            const last = irReadInstruction(&unit, at - 1)
+            const next = irLeadTo(last, chain.blocks.at(i), added + i)
+            unit.instructions.set(unit.instructions.len() - 1, next)
+        }
+        var model = block
+        model.cold = true
+        model.weight = irReadBlock(&unit, entry.taken).weight
+        discard unit.order.add(irAddBlock(&unit, from, model, false))
+        if chain.signed.at(i - 1) == 0 continue
+        const last = irReadInstruction(&unit, at - 1)
+        const next = if irReadBlock(&unit, last.taken).cold { last.other } else { last.taken }
+        irAlways(&unit, at - 1, next)
+    }
+    var test = irReadInstruction(&unit, chain.test)
+    test.right = chain.lanes
+    unit.instructions.set(chain.test, test)
+    unit.instructions.set(chain.sizes, irInstruction { operation = .Empty })
+}
+
+/// A jump or a branch that leads to another block where it led to a given one.
+fn irLeadTo(given irInstruction, from u64, into u64) irInstruction {
+    var item = given
+    const branches = match item.operation { Branch: true _: false }
+    const jumps = match item.operation { Jump: true _: false }
+    if (branches || jumps) && item.taken == from { item.taken = into }
+    if branches && item.other == from { item.other = into }
+    item
+}

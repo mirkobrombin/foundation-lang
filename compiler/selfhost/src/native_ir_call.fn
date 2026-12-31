@@ -659,12 +659,12 @@ fn irCallFunction(
         Some(value): { return .Some(value) }
         None: {}
     }
-    const behind = irIntegerLanes(&b, &machine, &program, id, &values, sink)
-    const result = irCallBody(&b, &machine, &program, id, leaf, &values, &type, sink, span)
-    if behind != 0 {
-        b.jump(behind)
-        b.begin(behind)
+    const whole = irIntegerLanes(&b, &machine, &program, id, &values, sink) else {
+        return irCallBody(&b, &machine, &program, id, leaf, &values, &type, sink, span)
     }
+    const spare irSink = .Fields(whole.spare)
+    const result = irCallBody(&b, &machine, &program, id, leaf, &values, &type, spare, span)
+    irJoinLanes(&b, whole)
     result
 }
 
