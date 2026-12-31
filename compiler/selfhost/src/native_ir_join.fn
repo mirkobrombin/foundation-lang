@@ -41,25 +41,27 @@ fn irContinuations(&unit irUnit, &reached wordTable) wordTable {
         ways.set(i, ways.at(i) * 2)
         i += 1
     }
-    var pass u64 = 0
-    while pass < 2 {
-        i = 0
-        while i < unit.order.len() {
-            const id = unit.order.at(i)
-            i += 1
-            if reached.at(id) == 0 continue
-            const block = irReadBlock(&unit, id)
-            if pass == 0 {
-                irCountWay(&unit, &ways, block, 0)
-                irCountWay(&unit, &ways, block, 1)
-                continue
-            }
-            const next = irJumpsTo(&unit, block) else { continue }
-            const behind = irReadBlock(&unit, next)
-            if ways.at(next) == 1 && !behind.kept && behind.loop == block.loop &&
-                behind.cold == block.cold && behind.aside == block.aside { joined.set(next, 1) }
-        }
-        pass += 1
+    // The blocks that end in a jump.
+    var jumping = newWordTable()
+    i = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        if reached.at(id) == 0 continue
+        const block = irReadBlock(&unit, id)
+        irCountWay(&unit, &ways, block, 0)
+        irCountWay(&unit, &ways, block, 1)
+        if irJumpsTo(&unit, block).IsSome() { discard jumping.add(id) }
+    }
+    i = 0
+    while i < jumping.len() {
+        const block = irReadBlock(&unit, jumping.at(i))
+        i += 1
+        const next = irJumpsTo(&unit, block) else { continue }
+        if ways.at(next) != 1 continue
+        const behind = irReadBlock(&unit, next)
+        if !behind.kept && behind.loop == block.loop && behind.cold == block.cold &&
+            behind.aside == block.aside { joined.set(next, 1) }
     }
     joined
 }

@@ -258,15 +258,24 @@ fn irArrange(&unit irUnit, keep bool) void {
     instructions.words.reserve(unit.instructions.words.len())
     var order = newWordTable()
     order.reserve(unit.order.len())
+    // The blocks that stand aside follow the others, and the cold ones come last.
+    var aside = newWordTable()
+    var cold = newWordTable()
     var pass u64 = 0
     while pass < 3 {
+        const waiting = if pass == 1 { aside.len() } else { cold.len() }
+        const count = if pass == 0 { unit.order.len() } else { waiting }
         var i u64 = 0
-        while i < unit.order.len() {
-            const id = unit.order.at(i)
+        while i < count {
+            const later = if pass == 1 { aside.at(i) } else { if pass == 2 { cold.at(i) } else { 0 } }
+            const id = if pass == 0 { unit.order.at(i) } else { later }
             i += 1
+            if pass == 0 && (reached.at(id) == 0 || joined.at(id) != 0) continue
             var block = irReadBlock(&unit, id)
-            const place u64 = if block.cold { 2 } else { if block.aside { 1 } else { 0 } }
-            if reached.at(id) == 0 || place != pass || joined.at(id) != 0 continue
+            if pass == 0 && (block.cold || block.aside) {
+                discard if block.cold { cold.add(id) } else { aside.add(id) }
+                continue
+            }
             const start = instructions.len()
             var part = block
             while true {
