@@ -1,0 +1,57 @@
+// The numbers come through a function of C, so none is known before the program runs.
+extern c fn absolute(value i32) i32 as abs
+
+/// Each argument moves on to the next shift that loses a bit or a sign.
+fn wide(one i32, way usize) bool {
+    const natural = u64.From(one) else { return true }
+    const word = u32.From(one) else { return true }
+    const long = i64.From(one)
+    if way == 1 return natural * 9223372036854775808 << 1 == 0
+    if way == 2 return natural * 1152921504606846976 << 4 == 0
+    if way == 3 return natural * 2 << 63 == 0
+    if way == 4 return word * 2147483648 << 1 == 0
+    if way == 5 return word * 268435456 << 4 == 0
+    if way == 6 return long * 4611686018427387904 << 1 == 0
+    if way == 7 return (long * -4611686018427387904 - 1) << 1 == 0
+    if way == 8 return one * 1073741824 << 1 == 0
+    if way == 9 return (one * -1073741824 - 1) << 1 == 0
+    false
+}
+
+fn short(one i32, way usize) bool {
+    const byte = u8.From(one) else { return true }
+    const small = i8.From(one) else { return true }
+    const half = u16.From(one) else { return true }
+    const lower = i16.From(one) else { return true }
+    if way == 10 return byte * 32 << 3 == 0
+    if way == 11 return byte * 255 << 7 == 0
+    if way == 12 return small * 64 << 1 == 0
+    if way == 13 return small * -65 << 1 == 0
+    if way == 14 return small << 7 == 0
+    if way == 15 return half * 65535 << 15 == 0
+    if way == 16 return lower * 16384 << 1 == 0
+    if way == 17 return lower * -32767 << 15 == 0
+    false
+}
+
+// The first round loses the sign.
+fn fillTwice(&row [i64], value i64, until usize) void {
+    var i usize = 0
+    while i < until { row[i] = value << 1 i += 1 }
+}
+
+fn main(args [String]) i32 {
+    const one = absolute(-1)
+    if wide(one, len(args)) || short(one, len(args)) return 1
+    if len(args) == 18 {
+        var row [40]i64 = [0; 40]
+        fillTwice(&row, i64.From(one) * -4611686018427387905, len(args) + 22)
+        return 1
+    }
+    if len(args) == 19 {
+        var row [40]i64 = [0; 40]
+        fillTwice(&row, i64.From(one) * 4611686018427387904, len(args) + 21)
+        return 1
+    }
+    0
+}
