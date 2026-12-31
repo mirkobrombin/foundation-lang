@@ -1,0 +1,74 @@
+import std.array
+
+// Loops whose indexes all stay below a length if the last one does. Some of the lengths come from
+// a list that the loop itself writes to, and one list changes its length halfway.
+fn blended(left [u64], right [u64], limit usize) u64 {
+    var next = array.Filled<u64>(len(right) + 1, 3)
+    for i in 0..limit {
+        var best = left[i] + right[i]
+        if next[i] < best { best = next[i] + 1 }
+        next[i + 1] = best
+    }
+    next[len(right)] + next[limit]
+}
+
+fn rounds(left [u64], right [u64]) u64 {
+    var before = array.Filled<u64>(len(right) + 1, 1)
+    var after = array.Filled<u64>(len(right) + 1, 0)
+    for i in 0..len(left) {
+        after[0] = left[i]
+        for j in 0..len(right) {
+            var best = before[j] + right[j]
+            if before[j + 1] < best { best = before[j + 1] + 2 }
+            if after[j] < best { best = after[j] + 1 }
+            after[j + 1] = best
+        }
+        const held = replace before with after
+        after = held
+    }
+    before[len(right)]
+}
+
+fn grown(count usize) u64 {
+    var list = array.New<u64>()
+    list.Push(1)
+    var i usize = 0
+    while i < count {
+        const value = list[i]
+        if value % 3 != 0 { list.Push(value + 1) }
+        list.Push(value * 2 % 1000)
+        i += 1
+    }
+    var sum u64 = 0
+    for j in 0..count { sum += list[j] * u64.From(j) }
+    sum + u64.From(list.Len())
+}
+
+fn split(left [u64], right [u64], from usize, to usize) u64 {
+    var sum u64 = 0
+    var i = from
+    while i < to {
+        sum += left[i] * 2 + right[i + 1]
+        i += 1
+    }
+    sum
+}
+
+fn main() i32 {
+    const left [9]u64 = [4, 8, 15, 16, 23, 42, 7, 1, 90]
+    const right [9]u64 = [2, 3, 5, 7, 11, 13, 17, 19, 23]
+    var size usize = 0
+    while size < 10 {
+        const last usize = if size == 9 { 8 } else { size }
+        print(blended(left[0..size], right[0..size], size))
+        print(rounds(left[0..size], right[0..size]))
+        print(split(left[0..size], right, 0, last))
+        size += 1
+    }
+    print(split(left, right, 8, 3))
+    print(split(left[0..0], right[0..0], 5, 5))
+    print(grown(0))
+    print(grown(1))
+    print(grown(200))
+    0
+}

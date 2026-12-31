@@ -988,11 +988,18 @@ struct irDemand {
     heads wordTable
     // The same for registers with which one should not share a home.
     shuns wordTable
+    // The physical register that a call or the caller wants most for each register, plus one, and
+    // how much.
+    places wordTable
+    wishes wordTable
 
     fn hint(&self, register u64, other u64, physical bool, weight u64) void {
         const next = self.heads.at(register)
         const wanted = other * 2 + (if physical { 1 } else { 0 })
         self.heads.set(register, self.list(wanted, weight, next))
+        if !physical || self.places.at(register) != 0 && self.wishes.at(register) >= weight return
+        self.places.set(register, other + 1)
+        self.wishes.set(register, weight)
     }
 
     fn list(&self, wanted u64, weight u64, next u64) u64 {
@@ -1076,6 +1083,8 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
         weights = zeroWords(unit.registers + 1)
         heads = zeroWords(unit.registers + 1)
         shuns = zeroWords(unit.registers + 1)
+        places = zeroWords(unit.registers + 1)
+        wishes = zeroWords(unit.registers + 1)
     }
     var chains = irChains {
         blocks = zeroWords(unit.registers + 1)
@@ -1341,11 +1350,12 @@ fn irOverlaps(&allocation irAllocation, &occupied irOccupied, row u64, register 
 /// How much each physical register would save the copies of a register.
 fn irHintBonuses(&allocation irAllocation, &demand irDemand, register u64, &bonuses wordTable) void {
     const first = demand.heads.at(register)
-    irSumHints(&allocation, &demand.hints, first, &bonuses)
+    irSumHints(&allocation, &demand, first, &bonuses)
 }
 
-/// Add up the weights of a list of hints by the homes that they name.
-fn irSumHints(&allocation irAllocation, &hints wordTable, first u64, &bonuses wordTable) void {
+/// Add up the weights of a list of hints by the homes that they name. A register without a home yet
+/// will most likely go where a call wants it.
+fn irSumHints(&allocation irAllocation, &demand irDemand, first u64, &bonuses wordTable) void {
     var physical u64 = 0
     while physical < bonuses.len() {
         bonuses.set(physical, 0)
@@ -1354,15 +1364,16 @@ fn irSumHints(&allocation irAllocation, &hints wordTable, first u64, &bonuses wo
     var at = first
     while at != 0 {
         const hint = at * 3 - 3
-        const other = hints.at(hint)
-        const wanted = if other % 2 == 1 { other / 2 + 1 } else {
-            allocation.homes.at(other / 2)
+        const other = demand.hints.at(hint)
+        var weight = demand.hints.at(hint + 1)
+        var wanted = if other % 2 == 1 { other / 2 + 1 } else { allocation.homes.at(other / 2) }
+        if wanted == 0 && allocation.slots.at(other / 2) == 0 {
+            wanted = demand.places.at(other / 2)
+            const wish = demand.wishes.at(other / 2)
+            weight = (if wish < weight { wish } else { weight }) / 2
         }
-        if wanted != 0 {
-            const total = bonuses.at(wanted - 1) + hints.at(hint + 1)
-            bonuses.set(wanted - 1, total)
-        }
-        at = hints.at(hint + 2)
+        if wanted != 0 { bonuses.set(wanted - 1, bonuses.at(wanted - 1) + weight) }
+        at = demand.hints.at(hint + 2)
     }
 }
 
@@ -1693,7 +1704,7 @@ fn irAssignHomes(
         const crossed = allocation.around.costs.at(register)
         irHintBonuses(&allocation, &demand, register, &bonuses)
         const shuns = demand.shuns.at(register)
-        if shuns != 0 { irSumHints(&allocation, &demand.hints, shuns, &copies) }
+        if shuns != 0 { irSumHints(&allocation, &demand, shuns, &copies) }
         const weight = demand.weights.at(register)
         const real = unit.isReal(register)
         const kept = allocation.kept.len() != 0 && irHasBit(&allocation.kept, 0, register)

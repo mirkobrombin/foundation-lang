@@ -80,6 +80,76 @@ fn lowerSemanticBlock(
     lowered
 }
 
+/// The condition whose two values a local integer takes in an assignment.
+fn lowerChosenAssignment(
+    &source program,
+    &function firFunction,
+    target u64,
+    operation firAssignmentOperator,
+    value u64
+) Option<conditionalExpression> {
+    if !firPlainStore(operation) || !monomorphU64Present(firPlainLocal(&function, target)) {
+        return .None
+    }
+    var type = cExpressionTypeAt(&function, target)
+    if !isSemanticInteger(&type) return .None
+    const node = source.expressions.take(value) else { panic("expression slot is empty") }
+    const choice = node.value.Choice()
+    source.expressions.restore(value, $node)
+    choice
+}
+
+/// Lower such an assignment as a branch that assigns in each way. The passes over branches know
+/// it then.
+fn lowerAssignmentWays(
+    &source program,
+    &model semanticModel,
+    &function firFunction,
+    &expressionMap lowerMap,
+    &statementMap lowerMap,
+    &blockMap lowerMap,
+    target u64,
+    choice conditionalExpression,
+    span sourceSpan
+) firStatementValue {
+    const condition = lowerSemanticExpression(
+        &source, &model, &function, &expressionMap, &statementMap, &blockMap, choice.condition)
+    const first = lowerSemanticBlock(
+        &source, &model, &function, &expressionMap, &statementMap, &blockMap, choice.thenBlock)
+    const one = lowerSemanticExpression(
+        &source, &model, &function, &expressionMap, &statementMap, &blockMap, choice.thenValue)
+    lowerAssignmentWay(&function, first, target, one, span)
+    const second = lowerSemanticBlock(
+        &source, &model, &function, &expressionMap, &statementMap, &blockMap, choice.elseBlock)
+    const other = lowerSemanticExpression(
+        &source, &model, &function, &expressionMap, &statementMap, &blockMap, choice.elseValue)
+    const local = firPlainLocal(&function, target) else { panic("assignment target is no local") }
+    const type = cExpressionTypeAt(&function, target)
+    const again = addFirExpression(
+        &function, .Local(firLocalExpression { local = local }), $type, span)
+    lowerAssignmentWay(&function, second, again, other, span)
+    .IfValue(firIfStatement { condition = condition thenBlock = first elseBlock = .Some(second) })
+}
+
+/// Assign a value at the end of a block.
+fn lowerAssignmentWay(
+    &function firFunction,
+    id u64,
+    target u64,
+    value u64,
+    span sourceSpan
+) void {
+    const statement = addFirStatement(&function, .Assignment(firAssignmentStatement {
+        target = target
+        operation = .Assign
+        value = value
+    }), span)
+    const taken = function.blocks.take(id) else { panic("FIR block slot is empty") }
+    var block = taken
+    discard block.statements.add(statement)
+    function.blocks.restore(id, $block)
+}
+
 fn lowerSemanticStatement(
     &source program,
     &model semanticModel,
@@ -157,15 +227,26 @@ fn lowerSemanticStatement(
             statementValue.StructDestructure(current)
         }
         Assignment(payload): {
-            loweredValue = .Assignment(firAssignmentStatement {
-                target = lowerSemanticExpression(
-                    &source, &model, &function, &expressionMap,
-                    &statementMap, &blockMap, payload.target)
-                operation = lowerAssignmentOperator(payload.operation)
-                value = lowerSemanticExpression(
-                    &source, &model, &function, &expressionMap,
-                    &statementMap, &blockMap, payload.value)
-            })
+            const target = lowerSemanticExpression(
+                &source, &model, &function, &expressionMap,
+                &statementMap, &blockMap, payload.target)
+            const operation = lowerAssignmentOperator(payload.operation)
+            const choice = lowerChosenAssignment(&source, &function, target, operation, payload.value)
+            match choice {
+                Some(found): {
+                    loweredValue = lowerAssignmentWays(&source, &model, &function, &expressionMap,
+                        &statementMap, &blockMap, target, found, span)
+                }
+                None: {
+                    loweredValue = .Assignment(firAssignmentStatement {
+                        target = target
+                        operation = operation
+                        value = lowerSemanticExpression(
+                            &source, &model, &function, &expressionMap,
+                            &statementMap, &blockMap, payload.value)
+                    })
+                }
+            }
             statementValue.Assignment(payload)
         }
         Expression(payload): {

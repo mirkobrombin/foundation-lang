@@ -612,6 +612,7 @@ fn irReadsLongLiteral(item irInstruction, arm bool) bool {
         !irLongWord(if factor == 0 { item.literal } else { factor }, arm) return false
     match item.operation {
         Check: true
+        Set: item.left != 0
         Branch: item.left != 0 && !irTestsLowest(item)
         Add: item.trap == 0
         Subtract: item.trap == 0
@@ -663,14 +664,16 @@ fn irKeepSoleLiterals(&unit irUnit, &places wordTable, &definitions wordTable) v
 /// needs it only once. The outer loops go first.
 fn irHoistLiterals(&unit irUnit) void {
     const room = irCandidates(unit.arm)
+    // Only a loop that names many words needs to know which of them live together.
+    var pressure = irPressure { live = irLiveness { words = 0 } moved = newWordTable() }
     var loop u64 = 1
     while loop <= unit.loops.len() {
-        if irHasEntry(&unit, loop) { irHoistLoopLiterals(&unit, loop, room) }
+        if irHasEntry(&unit, loop) { irHoistLoopLiterals(&unit, loop, &pressure, room) }
         loop += 1
     }
 }
 
-fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
+fn irHoistLoopLiterals(&unit irUnit, loop u64, &pressure irPressure, room u64) void {
     const short u64 = if unit.arm { 0xfff } else { 0xffff }
     var places = newWordTable()
     var copies = false
@@ -699,6 +702,15 @@ fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
     }
     var use = irMeasureLoop(&unit, loop)
     if use.calls return
+    if use.count >= room {
+        // Not all of the words that several blocks name live at the same time.
+        if pressure.moved.len() == 0 {
+            pressure.live = irComputeLiveness(&unit)
+            pressure.moved = zeroWords(unit.blocks.len())
+        }
+        use.count = irLoopPressure(&unit, &pressure, &use, loop)
+    }
+    const words = use.count
     var moved = irInstructions {}
     var joined = newWordTable()
     // The literal that most instructions read comes first.
@@ -728,6 +740,7 @@ fn irHoistLoopLiterals(&unit irUnit, loop u64, room u64) void {
             unit.instructions.set(at - 1, item)
         }
     }
+    if pressure.moved.len() != 0 { pressure.add(&unit, loop, use.count - words) }
     const before = irLoopAt(&unit, loop).before
     irAppendMoved(&unit, before, &moved)
     if joined.len() == 0 return

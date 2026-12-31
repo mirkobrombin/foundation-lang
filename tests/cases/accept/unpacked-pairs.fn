@@ -1,0 +1,73 @@
+// A pair comes out of a result, goes from one place to the next and into its halves. The last place
+// can lie half on the first one, where the result was.
+struct Half { size u64 }
+
+struct Halves { Low own Half High own Half }
+
+enum Fault {
+    Empty
+    Odd
+}
+
+fn split(size u64) Result<Halves, Fault> {
+    if size == 0 return .Err(.Empty)
+    if size % 2 == 1 return .Err(.Odd)
+    .Ok(Halves { Low = own Half { size = size / 2 } High = own Half { size = size * 3 } })
+}
+
+fn halvesOr($value Result<Halves, Fault>) Halves {
+    const halves = value else error {
+        discard error
+        panic("no halves")
+    }
+    halves
+}
+
+fn boxedOr($value Result<own Half, Fault>) own Half {
+    const half = value else error {
+        discard error
+        panic("no half")
+    }
+    half
+}
+
+fn boxed(size u64) Result<own Half, Fault> {
+    if size == 0 return .Err(.Empty)
+    .Ok(own Half { size = size + 1 })
+}
+
+fn turned(size u64) u64 {
+    const first = boxedOr($boxed(size))
+    const halves = halvesOr(split(first.size * 2))
+    const Halves { Low High } = halves
+    const back = Halves { Low = High High = Low }
+    const again = back
+    const Halves { Low as low High as high } = again
+    const sum = low.size * 1000 + high.size
+    discard low
+    discard high
+    sum
+}
+
+fn kept(size u64) u64 {
+    const halves = halvesOr(split(size))
+    const Halves { Low High } = halves
+    discard Low
+    const job = spawn grown($High, size)
+    const after = $job.wait()
+    const Halves { Low as low High as high } = after
+    low.size * 1000 + high.size
+}
+
+task grown($half own Half, size u64) Halves {
+    const more = half.size + size
+    Halves { Low = half High = own Half { size = more } }
+}
+
+fn main() i32 {
+    print(turned(1))
+    print(turned(20))
+    print(kept(4))
+    print(kept(50))
+    0
+}

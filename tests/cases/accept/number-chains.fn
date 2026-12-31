@@ -1,0 +1,92 @@
+import std.format
+
+// Numbers that every round makes out of the last one, cut to their lowest bits.
+fn plain(seed u64, turns u64) u64 {
+    var x = seed
+    var out u64 = 0
+    var i u64 = 0
+    while i < turns {
+        x = (x * 1103515245 + 12345) & 2147483647
+        out = out ^ (x >> 3)
+        i += 1
+    }
+    out + x
+}
+
+fn small(seed u32, turns u64) u32 {
+    var x = seed & 1023
+    var i u64 = 0
+    while i < turns {
+        x = (x * 1021 + 7) % 4096
+        i += 1
+    }
+    x
+}
+
+fn wide(seed u64, turns u64) u64 {
+    var x = seed & 4294967295
+    var i u64 = 0
+    while i < turns {
+        x = (x * 4294967291 + 4294967295) & 4294967295
+        i += 1
+    }
+    x
+}
+
+fn long(seed u64, turns u64) u64 {
+    var x = seed & 1048575
+    var i u64 = 0
+    while i < turns {
+        x = (x * 16777213 + 5) & 1099511627775
+        x = x & 1099511627519
+        i += 1
+    }
+    x
+}
+
+// The cut gets wider, narrower and moves on in the same round.
+fn mixed(seed u64, turns u64) u64 {
+    var x = seed & 255
+    var y = seed & 15
+    var out u64 = 0
+    var i u64 = 0
+    while i < turns {
+        x = (x * 77 + 3) & 255
+        y = (y * 5 + x) & 63
+        x = (x * 13 + 200 - 5) & 1023
+        x = (x * 3) & 511
+        out += x * 2 + y
+        y = (y * 3 + 1) & 31
+        i += 1
+    }
+    out * 100 + y
+}
+
+fn two(seed u64, turns i64) u64 {
+    var x = seed & 65535
+    var y = x
+    var i i64 = 0
+    while i < turns {
+        const before = x
+        x = (y * 25173 + 13849) & 65535
+        y = (before * 75 + 74) & 65535
+        i += 1
+    }
+    x * 65536 + y
+}
+
+fn main() i32 {
+    var turns u64 = 0
+    while turns < 12 {
+        print(plain(42 + turns, turns))
+        turns += 5
+    }
+    print(plain(1844674407, 1003))
+    print(small(77, 1002))
+    print(wide(77, 1001))
+    print(long(77, 1003))
+    print(mixed(77, 1001))
+    print(two(77, 1002))
+    print(two(9, 3))
+    0
+}

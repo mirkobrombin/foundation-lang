@@ -140,6 +140,31 @@ fn irSeparates(&unit irUnit, &places wordTable, limit u64) bool {
     true
 }
 
+/// Let the first blocks return on their own where they jump to a return that others lead to as well.
+/// What stands in front of the frame can then leave without it. Return whether one does.
+fn irReturnEarly(&unit irUnit) bool {
+    if unit.arm || unit.resident || unit.library || !unit.delayed return false
+    var found = false
+    var i u64 = 0
+    while i < unit.order.len() && i < irEarlyLimit() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end && irNeedsNoFrame(irReadInstruction(&unit, at)) { at += 1 }
+        if at < block.end || block.end == block.start return found
+        const last = irReadInstruction(&unit, block.end - 1)
+        if !match last.operation { Jump: true _: false } continue
+        const target = irReadBlock(&unit, last.taken)
+        if target.end != target.start + 1 continue
+        const leaving = irReadInstruction(&unit, target.start)
+        if !match leaving.operation { Return: true _: false } || leaving.size != 0 continue
+        unit.instructions.set(block.end - 1, leaving)
+        found = true
+    }
+    found
+}
+
 /// Where the frame could open if the first blocks had registers of their own.
 fn irPlainStart(&unit irUnit) u64 {
     var limit u64 = 0

@@ -540,6 +540,24 @@ fn irWriteCompare(&w irWriter, &machine nativeMachine, item irInstruction) void 
 
 /// Load the second word, test and let CMOVcc replace it. Neither MOV changes the flags, so the
 /// choices behind one test share it.
+/// Add the carry, or one without it, to a word. Moves on the way there leave the flags alone.
+fn irWriteCarried(&w irWriter, &machine nativeMachine, item irInstruction) void {
+    // Without the carry, adding one is taking away minus one and the carry.
+    const plain = item.condition == 0x82
+    const form u64 = if plain != item.signed { 2 } else { 3 }
+    const literal u64 = if plain { 0 } else { 255 }
+    if item.left == item.target && irHome(&w, item.target) == 16 {
+        irMemoryOperand(&machine, item.wide, false, 0x83, 1, form, irSlot(&w, item.target))
+        x64(&machine, literal, 1)
+        return
+    }
+    const target = irTarget(&w, item.target)
+    irFetch(&w, &machine, item.left, target)
+    irRegisters(&machine, item.wide, false, 0x83, 1, form, target)
+    x64(&machine, literal, 1)
+    irKeep(&w, &machine, item.target, target)
+}
+
 fn irWriteChoice(&w irWriter, &machine nativeMachine, item irInstruction) void {
     const target = irTarget(&w, item.target)
     const left = irHome(&w, item.left)
@@ -1614,6 +1632,7 @@ fn irWriteInstruction(
             irKeep(&w, &machine, item.target, target)
         }
         Choose: irWriteChoice(&w, &machine, item)
+        Carry: irWriteCarried(&w, &machine, item)
         Check: {
             if item.memory { irWriteMemoryCompare(&w, &machine, item) } else {
                 irWriteCompare(&w, &machine, item)

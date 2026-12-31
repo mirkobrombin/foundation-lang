@@ -24,6 +24,8 @@ struct flowGroup {
     bits wordTable = newWordTable()
     // The counter in the rounds of the next register, if they read it.
     count irValue = irValue {}
+    // The number that each step has in every round, or zero where it is none or not known.
+    factors wordTable = newWordTable()
     // Zeros for the totals that need them.
     zero irValue = irValue {}
 
@@ -287,14 +289,18 @@ fn flowLoop(
     var i u64 = 1
     while i <= round.len() {
         const step = round.step(i)
+        var factor u64 = 0
         const value = match step.work {
             Outside: {
                 const word = words.at(i - 1)
+                if word.register == 0 && !row.real { factor = flowBits(word.literal, round.width) }
                 irSpreadGroup(&b, row, word)
             }
             Number: irFillGroup(&b, row, flowBits(step.a, round.width), round.width)
             _: irValue {}
         }
+        if match step.work { Number: !row.real _: false } { factor = flowBits(step.a, round.width) }
+        discard group.factors.add(factor)
         discard steady.add(value)
         i += 1
     }
@@ -570,18 +576,8 @@ fn flowSteps(&b irBuilder, &round flowRound, &group flowGroup, &steady irValues)
                         const turned = against.at(i) != 0
                         irTestLanes(&b, row, flowTestOf(step.kind, turned), left, right)
                     }
-                    Multiply: {
-                        const left = group.value(step.a, part)
-                        const right = group.value(step.b, part)
-                        if row.real { irGroup(&b, row, 0x59, left, right) } else {
-                            irMultiplyGroup(&b, row, left, right)
-                        }
-                    }
-                    Excess: {
-                        const left = group.value(step.a, part)
-                        const right = group.value(step.b, part)
-                        flowExcess(&b, row, left, right)
-                    }
+                    Multiply: flowMultiply(&b, &group, step, part)
+                    Excess: flowMultiply(&b, &group, step, part)
                     Counter: flowCount(&b, &group)
                     Ones: {
                         const left = group.value(step.a, part)
@@ -719,6 +715,42 @@ fn flowShiftLanes(&b irBuilder, row irRow, value irValue, count u64, up bool) ir
     const base u64 = if up { 0xf0 } else { 0xd0 }
     const kind u64 = if row.width == 8 { 3 } else { row.width / 2 }
     irGroup(&b, row, base + kind, value, by)
+}
+
+/// The product of two steps, or ones in the lanes where it can need more bits than they have. A
+/// number that every round multiplies by takes less work.
+fn flowMultiply(&b irBuilder, &group flowGroup, step flowStep, part u64) irValue {
+    const row = group.row
+    const left = group.value(step.a, part)
+    const right = group.value(step.b, part)
+    if row.real return irGroup(&b, row, 0x59, left, right)
+    const excess = match step.work { Excess: true _: false }
+    const second = group.factors.at(step.b - 1)
+    const factor = if second != 0 { second } else { group.factors.at(step.a - 1) }
+    const other = if second != 0 { left } else { right }
+    const highest = irBit() << (row.width * 8 - 1)
+    if factor != 0 && (!row.signed || factor < highest) {
+        if excess return flowPassesLimit(&b, row, other, factor)
+        const places = irBitCount(factor) - 1
+        if (factor & (factor - 1)) == 0 {
+            if places == 1 return irGroup(&b, row, flowOpcode(.Add, row.width), other, other)
+            if row.width > 1 return flowShiftLanes(&b, row, other, places, true)
+        }
+    }
+    if excess { flowExcess(&b, row, left, right) } else { irMultiplyGroup(&b, row, left, right) }
+}
+
+/// Ones in the lanes whose product with a positive number leaves their type.
+fn flowPassesLimit(&b irBuilder, row irRow, value irValue, factor u64) irValue {
+    const highest = irBit() << (row.width * 8 - 1)
+    const most = if row.signed { highest - 1 } else { highest - 1 + highest }
+    const above = irFillGroup(&b, row, most / factor, row.width)
+    const over = irTestLanes(&b, row, .Greater, value, above)
+    if !row.signed return over
+    const least = flowBits(irOpposite(highest / factor), row.width)
+    const below = irFillGroup(&b, row, least, row.width)
+    const under = irTestLanes(&b, row, .Less, value, below)
+    irGroup(&b, row, 0xeb, over, under)
 }
 
 /// Ones in the lanes where the product of two numbers can need more bits than they have.

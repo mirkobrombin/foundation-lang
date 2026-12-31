@@ -1,0 +1,61 @@
+import std.format
+
+// Short functions that call each other, also around three corners and next to a call of their own.
+fn even(n u64, step u64) u64 {
+    if n == 0 { return step }
+    odd(n - 1, step + 1)
+}
+
+fn odd(n u64, step u64) u64 {
+    if n == 0 { return step * 2 }
+    even(n - 1, step ^ 3) + 1
+}
+
+fn first(n i64, sum i64) i64 {
+    if n <= 0 { return sum }
+    second(n - 1, sum + n) - 1
+}
+
+fn second(n i64, sum i64) i64 {
+    if n % 5 == 0 { return third(n - 2, sum) + third(n - 3, -sum) }
+    third(n - 1, sum * 3 % 1000)
+}
+
+fn third(n i64, sum i64) i64 {
+    if n < 0 { return sum - n }
+    first(n - 1, sum ^ n)
+}
+
+fn left(n u32, seed u32) u32 {
+    if n < 2 { return seed % 17 }
+    left(n - 1, seed + 1) + right(n - 2, seed * 2 % 1001)
+}
+
+fn right(n u32, seed u32) u32 {
+    if n < 1 { return 1 }
+    left(n - 1, seed) + right(n / 2, seed / 3)
+}
+
+fn text(n u64) String {
+    if n == 0 { return "." }
+    other(n - 1) + "a"
+}
+
+fn other(n u64) String {
+    if n == 0 { return "!" }
+    text(n - 1) + "b"
+}
+
+fn main() i32 {
+    print(even(200, 5))
+    print(even(201, 5))
+    print(odd(200, 5))
+    print(first(40, 0))
+    print(second(41, 7))
+    print(third(39, -7))
+    print(left(18, 3))
+    print(right(18, 3))
+    print(text(9))
+    print(other(4))
+    0
+}

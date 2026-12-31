@@ -521,6 +521,56 @@ fn irUnrollLoop(&unit irUnit, counted irCounted) void {
         discard order.add(id)
     }
     unit.order = order
+    // What the loop needed once has no place of its own any more.
+    if !irHandsNamed(&unit, counted, &inside, &homes, &named) { irLetJoin(&unit, before) }
+    const after = irLoopAt(&unit, counted.loop).after
+    irLetJoin(&unit, after)
+}
+
+/// Whether a loop hands a word that a debugger shows from one round to the next. In one block with
+/// the first round its first value would become a part of what reads it, and be nowhere.
+fn irHandsNamed(
+    &unit irUnit,
+    counted irCounted,
+    &inside wordTable,
+    &homes wordTable,
+    &named wordTable
+) bool {
+    var handed = zeroWords(named.len())
+    var some = false
+    var i u64 = 0
+    while i < inside.len() {
+        const block = irReadBlock(&unit, inside.at(i))
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const target = unit.instructions.target(at)
+            at += 1
+            if target == counted.counter || homes.at(target) != irLasting() ||
+                named.at(target) == 0 || unit.isReal(target) continue
+            handed.set(target, 1)
+            some = true
+        }
+    }
+    if !some return false
+    // One that every round writes before it reads it starts anew.
+    var live = irComputeLiveness(&unit)
+    var registers = newWordTable()
+    irListLive(&live, unit.heads.at(counted.loop - 1), true, &registers)
+    i = 0
+    while i < registers.len() {
+        const register = registers.at(i)
+        i += 1
+        if register < handed.len() && handed.at(register) != 0 return true
+    }
+    false
+}
+
+/// Let a block become a part of the one that leads to it.
+fn irLetJoin(&unit irUnit, id u64) void {
+    var block = irReadBlock(&unit, id)
+    block.kept = false
+    unit.blocks.set(id, block)
 }
 
 /// Write out the rounds of loops with a small number of them, which turns the counter into

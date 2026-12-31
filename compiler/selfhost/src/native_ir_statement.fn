@@ -102,6 +102,14 @@ fn irWantsAlone(&b irBuilder, &type semanticType, storage nativeStorage) bool {
     firFloatingKind(element.kind) || firIntegerBits(element.kind, 64) != 0
 }
 
+/// Storage for a value. What is large and plain is worth following from one copy to the next,
+/// which needs a place that nothing else ever has.
+fn irClaimValue(&b irBuilder, &machine nativeMachine, storage nativeStorage) irMemory {
+    if storage.stride < 64 || storage.stride > irWholeBytes() || storage.alignment > 16 || b.cold ||
+        nativeManaged(&machine, storage.cleanup) return b.claimFor(storage)
+    b.claimAlone(storage.stride)
+}
+
 fn irBindValue(
     &b irBuilder,
     &machine nativeMachine,
@@ -118,7 +126,7 @@ fn irBindValue(
             const slot = match home {
                 Some(place): place
                 None: if irWantsAlone(&b, &type, storage) { b.claimAlone(storage.stride) } else {
-                    b.claimFor(storage)
+                    irClaimValue(&b, &machine, storage)
                 }
             }
             b.retain()

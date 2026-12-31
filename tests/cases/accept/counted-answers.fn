@@ -1,0 +1,99 @@
+import std.array
+import std.format
+
+// Numbers that go up or down by one where something holds.
+fn multiples(values [u64], by u64) u64 {
+    var threes u64 = 0
+    var tens u64 = 0
+    var others u64 = 0
+    var evens u64 = 0
+    for value in values {
+        if value % 3 == 0 { threes += 1 }
+        if value % 10 != 0 { tens += 1 }
+        if value % by == 0 { others += 1 }
+        if value % 6 == 0 { evens += 2 }
+    }
+    threes * 1000000 + tens * 10000 + others * 100 + evens
+}
+
+fn narrow(values [u32]) u32 {
+    var out u32 = 7
+    for value in values {
+        if value % 7 == 0 { out += 1 }
+        if value < 4000000000 { out += 1 }
+        if value >= 4294967295 { out += 1 }
+        if value == 0 { out += 1 }
+    }
+    out
+}
+
+fn between(values [i64], low i64, high i64) i64 {
+    var out i64 = 0
+    for value in values {
+        if value < low { out -= 1 }
+        if value > high { out += 1 }
+        if value == 0 { out -= 1 }
+        if value != low { out += 1 }
+    }
+    out
+}
+
+fn limits(values [u64], limit u64) u64 {
+    var out u64 = 1000
+    for value in values {
+        if value <= 18446744073709551614 { out += 1 }
+        if value > 9223372036854775807 { out -= 1 }
+        if value <= 2147483647 { out += 1 }
+        if value > limit { out -= 1 }
+        if limit <= value { out += 1 }
+        if value <= 2147483646 { out += 1 }
+    }
+    out
+}
+
+fn small(first u8, turns u64) u8 {
+    var out = first
+    var value u64 = 1
+    var turn u64 = 0
+    while turn < turns {
+        value = (value * 13 + 5) % 256
+        if value < 100 { out = (out + 1) & 127 }
+        turn += 1
+    }
+    out
+}
+
+// The number is asked for itself, so its comparison cannot wait.
+fn moving(values [u64]) u64 {
+    var count u64 = 0
+    var last u64 = 3
+    for value in values {
+        const less = value < last
+        last = value % 100
+        if less { count += 1 }
+        if last < count { count += 1 }
+    }
+    count * 100 + last
+}
+
+fn main() i32 {
+    var words = array.New<u64>()
+    const kept [13]u64 = [0, 1, 3, 10, 12, 30, 33, 9223372036854775807, 9223372036854775808,
+        18446744073709551615, 18446744073709551614, 2147483647, 2147483646]
+    for value in kept { words.Push(value) }
+    var short = array.New<u32>()
+    const shortKept [7]u32 = [0, 7, 6, 4294967295, 4294967288, 4000000000, 3999999999]
+    for value in shortKept { short.Push(value) }
+    var signed = array.New<i64>()
+    const signedKept [6]i64 = [-5, 0, 5, 9, -9223372036854775807, 9223372036854775807]
+    for value in signedKept { signed.Push(value) }
+    print(multiples(words, 9))
+    print(multiples(words, 4))
+    print(narrow(short))
+    print(between(signed, -5, 5))
+    print(limits(words, 30))
+    print(limits(words, 18446744073709551615))
+    print(small(0, 300))
+    print(moving(words))
+    0
+}

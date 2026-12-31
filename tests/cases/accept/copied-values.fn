@@ -1,0 +1,111 @@
+import std.format
+
+// Values that are copied whole, read in parts, and written again in some ways only.
+const side usize = 3
+
+const size usize = 9
+
+struct Grid { cells [9]i64 }
+
+struct Wide { cells [6]f64 mark u8 }
+
+struct Two { left Grid right Grid }
+
+fn times(a Grid, b Grid) Grid {
+    var out = Grid { cells = [0; 9] }
+    for i in 0..side {
+        for j in 0..side {
+            var sum i64 = 0
+            for k in 0..side { sum += a.cells[i * 3 + k] * b.cells[k * 3 + j] }
+            out.cells[i * 3 + j] = sum % 1009
+        }
+    }
+    out
+}
+
+fn raise(&grid Grid, by i64) void {
+    for i in 0..size { grid.cells[i] += by }
+}
+
+fn total(grid Grid) i64 {
+    var sum i64 = 0
+    for i in 0..size { sum = sum * 7 + grid.cells[i] }
+    sum
+}
+
+// The copy outlives a write to what it came from, but only in one of the ways.
+fn sometimes(start Grid, turns i64) i64 {
+    var now = start
+    var out i64 = 0
+    var turn i64 = 0
+    while turn < turns {
+        const before = now
+        if turn % 3 == 1 { now.cells[4] = turn }
+        if turn % 5 == 2 { raise(&now, turn) }
+        out = (out * 31 + before.cells[4] * 3 + now.cells[4] + before.cells[8]) % 1000003
+        turn += 1
+    }
+    out
+}
+
+fn swapped(first Grid, second Grid, turns i64) i64 {
+    var both = Two { left = first right = second }
+    var turn i64 = 0
+    var out i64 = 0
+    while turn < turns {
+        const kept = both.left
+        both.left = both.right
+        both.right = kept
+        both.left.cells[2] += 1
+        out = (out * 13 + both.left.cells[2] - both.right.cells[2] + kept.cells[0]) % 1000003
+        turn += 1
+    }
+    out + total(both.left) % 1000 + total(both.right) % 1000
+}
+
+// Only some parts are written again behind the first fill.
+fn partly(from i64, some bool) i64 {
+    var grid = Grid { cells = [from; 9] }
+    grid.cells[0] = 1
+    grid.cells[1] = 2
+    if some { grid.cells[2] = 3 }
+    var other = grid
+    grid = Grid { cells = [0; 9] }
+    grid.cells[3] = other.cells[2]
+    other.cells[5] = grid.cells[3] + grid.cells[8]
+    total(grid) % 100003 + total(other) % 100003
+}
+
+fn wide(start Wide, step f64) Wide {
+    var out = Wide { cells = [0.0; 6] mark = start.mark + 1 }
+    for i in 0..side {
+        out.cells[i * 2] = 0.0 + start.cells[i * 2] * step
+        out.cells[i * 2 + 1] = 0.0 + start.cells[i * 2 + 1] * step
+    }
+    out
+}
+
+fn picked(grid Grid, at usize) i64 {
+    const copy = grid
+    var next = copy
+    next.cells[at] = 100
+    copy.cells[at] * 1000 + next.cells[at] + next.cells[(at + 1) % 9]
+}
+
+fn main() i32 {
+    var one = Grid { cells = [1, 2, 3, 4, 5, 6, 7, 8, 9] }
+    const base = one
+    for _ in 0..50 { one = times(one, base) }
+    print(total(one))
+    raise(&one, 5)
+    print(total(one) - total(base))
+    print(sometimes(base, 40))
+    print(swapped(base, one, 25))
+    print(partly(8, true) + partly(9, false))
+    var held = Wide { cells = [1.0, -2.0, 3.5, -0.0, 0.25, 6.0] mark = 1 }
+    for _ in 0..4 { held = wide(held, 1.5) }
+    for cell in held.cells { print(cell) }
+    print(held.mark)
+    for at in 0..size { print(picked(one, at)) }
+    0
+}

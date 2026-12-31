@@ -1,0 +1,76 @@
+// Values that a round computes from their last state, some of which can be written where they are.
+const half usize = 4
+
+const few usize = 8
+
+const many usize = 16
+
+struct Row { cells [8]f64 }
+
+struct Counts { cells [16]u32 }
+
+struct Pair {
+    left [4]u64
+    right [4]u64
+}
+
+fn halves(row Row) Row {
+    var out = row
+    for i in 0..few { out.cells[i] = row.cells[i] * 0.5 + 1.0 }
+    out
+}
+
+// Each number needs the old state of another one.
+fn turned(row Row) Row {
+    var out = Row { cells = [0.0; 8] }
+    for i in 0..few { out.cells[i] = row.cells[7 - i] + 1.0 }
+    out
+}
+
+fn mixed(counts Counts) Counts {
+    var out = Counts { cells = [0; 16] }
+    for i in 0..many { out.cells[i] = counts.cells[(i + 5) % 16] % 1000 * 3 + 1 }
+    out.cells[3] = out.cells[2] + counts.cells[15] % 7
+    out
+}
+
+fn crossed(pair Pair) Pair {
+    Pair { left = pair.right right = [pair.left[1], pair.left[2], pair.left[3], pair.left[0] + 1] }
+}
+
+fn partly(counts Counts, round u32) Counts {
+    var out = counts
+    out.cells[0] = counts.cells[1] % 100
+    if round % 3 == 0 { out.cells[1] = out.cells[0] + 2 }
+    out
+}
+
+fn main() i32 {
+    var row = Row { cells = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] }
+    var other = row
+    var counts = Counts { cells = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] }
+    var third = counts
+    var pair = Pair { left = [1, 2, 3, 4] right = [5, 6, 7, 8] }
+    var round u32 = 0
+    while round < 101 {
+        row = halves(row)
+        other = turned(other)
+        counts = mixed(counts)
+        third = partly(third, round)
+        pair = crossed(pair)
+        round += 1
+    }
+    for i in 0..few {
+        print(row.cells[i])
+        print(other.cells[i])
+    }
+    for i in 0..many {
+        print(counts.cells[i])
+        print(third.cells[i])
+    }
+    for i in 0..half {
+        print(pair.left[i])
+        print(pair.right[i])
+    }
+    0
+}

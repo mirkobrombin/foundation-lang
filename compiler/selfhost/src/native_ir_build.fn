@@ -36,8 +36,9 @@ fn irOwedValue(
         return .Some(irMemory {})
     }
     const storage = nativeStorageFor(&machine, &program, &type, 0) else { return .None }
-    const size = storage.stride * storage.count
-    const slot = b.claimAligned(size, storage.alignment)
+    const slot = if storage.count == 1 { irClaimValue(&b, &machine, storage) } else {
+        b.claimAligned(storage.stride * storage.count, storage.alignment)
+    }
     if !irConstruct(&b, &machine, &program, &function, id, slot) return .None
     match irCarrierOf(&machine, &program, &type) {
         Memory(found): {
@@ -885,7 +886,7 @@ fn irOverwrite(
         return irSettleOwed(&b, &machine, mark)
     }
     if !firPlainStore(item.operation) return false
-    const slot = b.claimFor(storage)
+    const slot = irClaimValue(&b, &machine, storage)
     if !irConstruct(&b, &machine, &program, &function, item.value, slot) return false
     if !b.open return true
     if !irDropAt(&b, &machine, address, storage) return false

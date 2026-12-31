@@ -192,7 +192,7 @@ fn irCallInto(
         }
         Memory(storage): match sink {
             Memory(place): sink
-            _: irSink.Memory(b.claimFor(storage))
+            _: irSink.Memory(irClaimValue(&b, &machine, storage))
         }
     }
     if match call.kind { MoveFrom: true _: false } {
@@ -369,7 +369,7 @@ fn irLowerArgument(
                 }
             }
             const place = irTakenPlace(&b, &function, id) else {
-                const slot = b.claimFor(storage)
+                const slot = irClaimValue(&b, &machine, storage)
                 b.passing = string && irPassesOn(&function, id)
                 if !irConstruct(&b, &machine, &program, &function, id, slot) return .None
                 b.passing = false
@@ -475,7 +475,11 @@ fn irInlines(
         if known / 2 == id return if known % 2 == 1 { copied } else { 0 }
         i += 1
     }
-    const accepted = irInlinable(&machine, &program, id, &callee, copied)
+    var accepted = irInlinable(&machine, &program, id, &callee, copied)
+    if !accepted {
+        accepted = irUnfoldsPair(&machine, &program, &callee, id)
+        if accepted { b.met = machine.compiled }
+    }
     discard b.judged.add(id * 2 + (if accepted { 1 } else { 0 }))
     if accepted return copied
     if b.loop == 0 || b.unit.registers > irSplitLimit() || program.shared.at(id) return 0
@@ -709,7 +713,9 @@ fn irCallBody(
         const mark = irMark(&b)
         discard b.unit.inlined.add(id)
         const outer = replace b.level with level
+        if mark.depth == 0 { machine.unfolds = b.met }
         result = irInlineCall(&b, &machine, &program, &callee, id, &values, &type, sink, span)
+        if mark.depth == 0 { machine.unfolds = 0 }
         b.level = outer
         inlined = irValuePresent(result)
         // A body that moves here must not cost the loops their own registers.

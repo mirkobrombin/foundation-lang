@@ -35,6 +35,8 @@ struct irReloads {
     words u64 = 0
     entry wordTable = newWordTable()
     state wordTable = newWordTable()
+    // One for each block that has to be followed again, because more is unknown at its start.
+    waiting wordTable = newWordTable()
 }
 
 /// The places of a unit. Their instructions lie apart from the other words.
@@ -425,6 +427,7 @@ fn irPassReloads(&reloads irReloads, target u64) bool {
         }
         i += 1
     }
+    if changed { reloads.waiting.set(target, 1) }
     changed
 }
 
@@ -445,14 +448,17 @@ fn irSolveReloads(&unit irUnit, &reloads irReloads) void {
         }
         i += 1
     }
+    reloads.waiting = oneWords(unit.blocks.len())
     var changed = true
     while changed {
         changed = false
         i = 0
         while i < unit.order.len() {
             const id = unit.order.at(i)
-            const block = irReadBlock(&unit, id)
             i += 1
+            if reloads.waiting.at(id) == 0 continue
+            reloads.waiting.set(id, 0)
+            const block = irReadBlock(&unit, id)
             irOpenReloads(&reloads, id)
             var at = block.start
             while at < block.end {

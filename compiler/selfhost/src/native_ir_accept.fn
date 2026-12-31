@@ -401,6 +401,62 @@ fn irWorthBody(started u64, size u64, length u64, cold bool, repeats bool) bool 
     !cold && (length < 1500 || repeats) && length < started * 2 + 200
 }
 
+/// Where the functions that a short function calls stand in their list, and how many there are.
+fn irListCalled(&machine nativeMachine, &callee firFunction, id u64) irSlots {
+    while machine.calledSpans.len() <= id * 2 + 1 { discard machine.calledSpans.add(0) }
+    if machine.calledSpans.at(id * 2) == 0 {
+        machine.calledSpans.set(id * 2, machine.called.len() + 1)
+        const count = if callee.hasBody && callee.expressions.len() <= 64 {
+            callee.expressions.len()
+        } else { 0 }
+        var i u64 = 0
+        while i < count {
+            match nativeOperand(&callee, i) {
+                Call(call): {
+                    if cCallKindFunction(call.kind) { discard machine.called.add(call.function) }
+                }
+                _: {}
+            }
+            i += 1
+        }
+        machine.calledSpans.set(id * 2 + 1, machine.called.len())
+    }
+    irSlots {
+        first = machine.calledSpans.at(id * 2) - 1
+        end = machine.calledSpans.at(id * 2 + 1)
+    }
+}
+
+/// Whether a short callee calls the function being compiled back.
+fn irCallsBack(&machine nativeMachine, &callee firFunction, id u64) bool {
+    if machine.compiled == 0 || machine.compiled == id + 1 return false
+    const called = irListCalled(&machine, &callee, id)
+    var at = called.first
+    while at < called.end {
+        if machine.called.at(at) + 1 == machine.compiled return true
+        at += 1
+    }
+    false
+}
+
+/// Whether two short functions that call each other become one: the callee lies in the caller, and
+/// only the call back is left, which is half of the calls.
+fn irUnfoldsPair(
+    &machine nativeMachine,
+    &program firProgram,
+    &callee firFunction,
+    id u64
+) bool {
+    if !irCallsBack(&machine, &callee, id) return false
+    const caller = machine.compiled
+    if !irUnfolds(&machine, &program, &callee, caller - 1) return false
+    // What is judged here holds for this caller alone.
+    const outer = replace machine.unfolds with caller
+    const accepted = irAcceptedFunction(&machine, &program, &callee, irMovedLevels() + 1)
+    machine.unfolds = outer
+    accepted
+}
+
 fn irTooLong(&function firFunction, times u64) bool {
     function.expressions.len() > times * irLongestBody() || function.statements.len() > times * 40
 }

@@ -67,19 +67,25 @@ fn irAddEntry(&unit irUnit, model irBlock, head u64) u64 {
     irAddBlock(&unit, start, plain, false)
 }
 
-/// Make such a test once in front of a loop that is there twice then, for either answer. No round
-/// asks again, and each of the two is free of what only the other one needs.
-fn irPartLoop(&unit irUnit, &steady irSteady) void {
-    const loop = steady.loop
+/// A loop that is there twice, with a block in front of each that leads to it.
+struct irTwice {
+    first u64
+    second u64
+    // The names of the blocks and loops in the second one.
+    round irRound
+}
+
+/// Write a loop a second time behind itself. Its test in front has to choose one of the two.
+fn irCopyLoop(&unit irUnit, loop u64, &inside wordTable) irTwice {
     const edges = irLoopAt(&unit, loop)
     const head = unit.heads.at(loop - 1)
     const model = irReadBlock(&unit, edges.before)
     const first = irAddEntry(&unit, model, head)
-    var round = irOpenRound(&unit, loop, &steady.inside, true)
+    var round = irOpenRound(&unit, loop, &inside, true)
     var added = newWordTable()
     var i u64 = 0
-    while i < steady.inside.len() {
-        const id = steady.inside.at(i)
+    while i < inside.len() {
+        const id = inside.at(i)
         const block = irReadBlock(&unit, id)
         i += 1
         const copy = irRenewed(&round.blocks, id)
@@ -100,25 +106,34 @@ fn irPartLoop(&unit irUnit, &steady irSteady) void {
     const second = irAddEntry(&unit, model, irRenewed(&round.blocks, head))
     discard added.add(second)
     i = 0
-    while i < steady.inside.len() {
-        discard added.add(irRenewed(&round.blocks, steady.inside.at(i)))
+    while i < inside.len() {
+        discard added.add(irRenewed(&round.blocks, inside.at(i)))
         i += 1
     }
     irSetEntry(&unit, loop, first)
     irSetEntry(&unit, irRenewed(&round.loops, loop), second)
-    const test = steady.test
-    const asking = irReadBlock(&unit, steady.block)
-    irAlways(&unit, asking.end - 1, test.taken)
-    const copied = irReadBlock(&unit, irRenewed(&round.blocks, steady.block))
-    irAlways(&unit, copied.end - 1, irRenewed(&round.blocks, test.other))
-    var asks = test
-    asks.taken = first
-    asks.other = second
-    unit.instructions.set(model.end - 1, asks)
     var before = newWordTable()
     discard before.add(first)
     irInsertBlocks(&unit, edges.before, &before)
-    irInsertBlocks(&unit, steady.inside.at(steady.inside.len() - 1), &added)
+    irInsertBlocks(&unit, inside.at(inside.len() - 1), &added)
+    irTwice { first = first second = second round = $round }
+}
+
+/// Make such a test once in front of a loop that is there twice then, for either answer. No round
+/// asks again, and each of the two is free of what only the other one needs.
+fn irPartLoop(&unit irUnit, &steady irSteady) void {
+    const before = irLoopAt(&unit, steady.loop).before
+    const end = irReadBlock(&unit, before).end
+    var twice = irCopyLoop(&unit, steady.loop, &steady.inside)
+    const test = steady.test
+    const asking = irReadBlock(&unit, steady.block)
+    irAlways(&unit, asking.end - 1, test.taken)
+    const copied = irReadBlock(&unit, irRenewed(&twice.round.blocks, steady.block))
+    irAlways(&unit, copied.end - 1, irRenewed(&twice.round.blocks, test.other))
+    var asks = test
+    asks.taken = twice.first
+    asks.other = twice.second
+    unit.instructions.set(end - 1, asks)
 }
 
 fn irSetEntry(&unit irUnit, loop u64, before u64) void {

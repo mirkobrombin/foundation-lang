@@ -1,0 +1,100 @@
+package foundation.compiler
+
+/// How far a value and its copy may lie apart, and how far the readers of the value behind it.
+fn irOnwardReach() u64 { 48 }
+
+/// A register that takes over a value which others still read from where it was computed.
+struct irOnward {
+    // The instruction that computes the value, and the last one that reads it.
+    made u64
+    last u64
+}
+
+/// The instruction before a copy that computes its value, if nothing between them has to do with
+/// the register that takes it over.
+fn irComputedBefore(&unit irUnit, block irBlock, at u64, value u64, target u64) Option<u64> {
+    var operands = newWordTable()
+    var place = at
+    while place > block.start && at - place < irOnwardReach() {
+        place -= 1
+        const written = unit.instructions.target(place)
+        if written == value return .Some(place)
+        if written == target return .None
+        irOperandsAt(&unit, place, &operands)
+        if irLists(&operands, target) return .None
+    }
+    .None
+}
+
+/// Whether every later reader of a value can read the register that took it over, if there is one.
+fn irReadOnward(&unit irUnit, block irBlock, at u64, value u64, target u64) Option<u64> {
+    var operands = newWordTable()
+    var place = at + 1
+    var last u64 = 0
+    var replaced = false
+    while place < block.end {
+        if place - at > irOnwardReach() return .None
+        irOperandsAt(&unit, place, &operands)
+        if irLists(&operands, value) {
+            const calls = match unit.instructions.operation(place) { Call: true _: false }
+            if replaced || calls return .None
+            last = place
+        }
+        const written = unit.instructions.target(place)
+        if written == value return .None
+        if written == target { replaced = true }
+        place += 1
+    }
+    if last == 0 { .None } else { .Some(last) }
+}
+
+fn irFindOnward(&unit irUnit, block irBlock, at u64) Option<irOnward> {
+    const copy = irReadInstruction(&unit, at)
+    const value = copy.left
+    if value == 0 || value == copy.target || !copy.wide || copy.memory || copy.right != 0 ||
+        copy.index != 0 || unit.isReal(value) || unit.isReal(copy.target) return .None
+    const made = irComputedBefore(&unit, block, at, value, copy.target) else { return .None }
+    const last = irReadOnward(&unit, block, at, value, copy.target) else { return .None }
+    .Some(irOnward { made = made last = last })
+}
+
+/// A loop often computes the next value of a variable, puts it there and goes on with the first
+/// one, which takes two registers for one number. Compute it in place and read it from there.
+/// Return whether there was one.
+fn irComputeInPlace(&unit irUnit) bool {
+    const copying = irOperationBit(.Copy)
+    var homes = newWordTable()
+    var changed = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            const place = at
+            at += 1
+            if !unit.instructions.among(place, copying) continue
+            const onward = irFindOnward(&unit, block, place) else { continue }
+            const value = unit.instructions.left(place)
+            const target = unit.instructions.target(place)
+            if homes.len() == 0 { homes = irFindShort(&unit) }
+            if homes.at(value) != id + 1 continue
+            var k = onward.made + 1
+            var made = irReadInstruction(&unit, onward.made)
+            made.target = target
+            unit.instructions.set(onward.made, made)
+            while k <= onward.last {
+                var item = irReadInstruction(&unit, k)
+                if item.left == value { item.left = target }
+                if item.right == value { item.right = target }
+                if item.index == value { item.index = target }
+                unit.instructions.set(k, item)
+                k += 1
+            }
+            unit.instructions.set(place, irInstruction { operation = .Empty })
+            changed = true
+        }
+    }
+    changed
+}

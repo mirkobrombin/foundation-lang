@@ -471,10 +471,11 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
     }
     // From here on a word of the frame that no pointer leads to is a value like any other.
+    irReadOrigins(&unit)
     irOpenTransfers(&unit)
     const lifted = irKeepPlaces(&unit, true)
-    irReadOrigins(&unit)
-    if irDropStores(&unit, lifted) { irClean(&unit) }
+    const covered = irDropCovered(&unit)
+    if irDropStores(&unit, lifted) || covered { irClean(&unit) }
     discard irPartValues(&unit)
     if irShareValues(&unit, true) {
         irArrange(&unit, true)
@@ -515,6 +516,13 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     // Each copy has fewer values of its own that stay the same.
     if irPartLoops(&unit) { fewer = true }
     if fewer { irHoist(&unit) }
+    // The copy of a loop without checks can start with more of what stays the same.
+    if irAskRanges(&unit) {
+        discard irPartValues(&unit)
+        irArrange(&unit, true)
+        irClean(&unit)
+        irHoist(&unit)
+    }
     if !unit.arm { irLiftVectors(&unit) }
     // A mask that stays the same in a loop is in front of it by now.
     if !unit.arm && irFoldBits(&unit) { irClean(&unit) }
@@ -557,6 +565,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
         irClean(&unit)
     }
+    if irLeapAhead(&unit) { irClean(&unit) }
     if irJoinTurns(&unit) { irClean(&unit) }
     // ARM64 compares registers only.
     if !unit.arm { irFoldCompares(&unit) }
@@ -584,15 +593,21 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         if irPairSides(&unit) { irCleanWays(&unit) }
         irPairFloats(&unit)
     }
+    if irWriteStraight(&unit) { irClean(&unit) }
     // A step that moved leaves the one behind that every round still writes.
     if !unit.arm && irFoldSteps(&unit) { irCleanWays(&unit) }
+    if irComputeInPlace(&unit) { irCleanWays(&unit) }
     if irSlideSteps(&unit) { irCleanWays(&unit) }
     if !unit.arm { irFoldFloats(&unit) }
     if irFoldReturns(&unit) { irClean(&unit) }
     irDelayFrame(&unit)
+    if irReturnEarly(&unit) { irArrange(&unit, false) }
     if irPeekCalls(&unit) { irArrange(&unit, false) }
     if irPartEarly(&unit) { irArrange(&unit, false) }
-    if !unit.arm { irFoldSums(&unit) }
+    if !unit.arm {
+        irFoldSums(&unit)
+        irAddCarries(&unit)
+    }
     irFoldAnswers(&unit)
     // Nothing else looks at what the checks read from here on.
     if !unit.arm {
