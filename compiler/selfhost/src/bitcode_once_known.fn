@@ -12,6 +12,8 @@ fn onceKnownCode(name String) u64 {
     if bitcodeIs(name, "cttz") { return 5 }
     if bitcodeIs(name, "abs") { return 6 }
     if bitcodeIs(name, "is.constant") { return 7 }
+    if bitcodeIs(name, "va_start") { return 8 }
+    if bitcodeIs(name, "va_copy") { return 9 }
     if bitcodeIs(name, "fshl") { return 10 }
     if bitcodeIs(name, "fshr") { return 11 }
     if bitcodeIs(name, "bswap") { return 12 }
@@ -33,6 +35,14 @@ fn onceCountKnown(
     type u64
 ) bool {
     if known == 255 return false
+    if known == 8 || known == 9 {
+        // The list of arguments starts where the named ones end, or is a copy of another list.
+        const lists = known - 7
+        if step.count != lists || known == 8 && f.area == 0 return false
+        onceUse(&f, body.lists.at(step.list), block)
+        if known == 9 { onceUse(&f, body.lists.at(step.list + 1), block) }
+        return true
+    }
     var reads u64 = 1
     if known == 7 { reads = 0 }
     if known >= 14 { reads = 2 }
@@ -161,6 +171,52 @@ fn onceExtreme(
     onceDefine(&f, &machine, step.value, target)
 }
 
+/// Start the list of the arguments without a name: how far the registers are used up, where
+/// the stack goes on, and where the registers are kept.
+fn onceStartArguments(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    list u64
+) void {
+    var place = onceMemoryOf(&f, &machine, &module, list)
+    onceOperand(&machine, false, false, 0xc7, 1, 0, place, 4)
+    x64(&machine, f.words * 8, 4)
+    place.at.displacement = irDisplace(place.at.displacement, 4)
+    onceOperand(&machine, false, false, 0xc7, 1, 0, place, 4)
+    x64(&machine, 48 + f.reals * 16, 4)
+    const address = onceTake(&f, &machine)
+    const above = irLocation { base = 5 displacement = 16 + f.stacked * 8 }
+    irMemoryOperand(&machine, true, false, 0x8d, 1, address, above)
+    place.at.displacement = irDisplace(place.at.displacement, 4)
+    onceOperand(&machine, true, false, 0x89, 1, address, place, 0)
+    const kept = irLocation { base = 5 displacement = f.area }
+    irMemoryOperand(&machine, true, false, 0x8d, 1, address, kept)
+    place.at.displacement = irDisplace(place.at.displacement, 8)
+    onceOperand(&machine, true, false, 0x89, 1, address, place, 0)
+}
+
+/// Copy a list of arguments: three words.
+fn onceCopyArguments(
+    &f bitcodeOnce,
+    &machine nativeMachine,
+    &module bitcodeModule,
+    into u64,
+    from u64
+) void {
+    var target = onceMemoryOf(&f, &machine, &module, into)
+    var source = onceMemoryOf(&f, &machine, &module, from)
+    const word = onceTake(&f, &machine)
+    var i u64 = 0
+    while i < 3 {
+        onceOperand(&machine, true, false, 0x8b, 1, word, source, 0)
+        onceOperand(&machine, true, false, 0x89, 1, word, target, 0)
+        source.at.displacement = irDisplace(source.at.displacement, 8)
+        target.at.displacement = irDisplace(target.at.displacement, 8)
+        i += 1
+    }
+}
+
 /// Write what a function of LLVM stands for.
 fn onceKnown(
     &f bitcodeOnce,
@@ -170,8 +226,16 @@ fn onceKnown(
     step bitcodeStep,
     known u64
 ) void {
-    const bits = onceBitsOf(&module, step.value - 1)
     const first = body.lists.at(step.list)
+    if known == 8 {
+        onceStartArguments(&f, &machine, &module, first)
+        return
+    }
+    if known == 9 {
+        onceCopyArguments(&f, &machine, &module, first, body.lists.at(step.list + 1))
+        return
+    }
+    const bits = onceBitsOf(&module, step.value - 1)
     if known == 7 {
         const target = onceTake(&f, &machine)
         const constant = onceNumber(&f, &module, first).IsSome()

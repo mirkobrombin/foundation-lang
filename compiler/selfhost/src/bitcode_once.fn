@@ -61,6 +61,12 @@ struct bitcodeOnce {
     // Where each argument of the call being written goes: a general register, sixteen more than
     // a vector register, or 32 for the stack.
     spots wordTable = newWordTable()
+    // In a function that takes any count of arguments: where the registers that can hold them
+    // are kept, and how many words, floats and words of the stack the named ones take.
+    area u64 = 0
+    words u64 = 0
+    reals u64 = 0
+    stacked u64 = 0
 }
 
 /// A place in memory that an instruction names: registers and a distance, or one more than a symbol
@@ -808,7 +814,11 @@ fn onceCount(&f bitcodeOnce, &module bitcodeModule, &body bitcodeBody) bool {
     if body.twice || body.fixed return false
     const global = module.global(body.function)
     const shape = module.typeOf(global.type)
-    if shape.variadic || global.alignment > 16 return false
+    if global.alignment > 16 return false
+    if shape.variadic {
+        f.frame = 176
+        f.area = irOpposite(f.frame)
+    }
     var i u64 = 0
     while i < body.parameters {
         const traits = module.attributes.at(global.attributes, i + 1)
@@ -1691,6 +1701,27 @@ fn onceStep(
     if f.placed == 0 { f.pinned = 0 }
 }
 
+/// Keep the registers that hold arguments without a name. The caller says in AL whether any
+/// vector register holds one.
+fn onceSaveArguments(&f bitcodeOnce, &machine nativeMachine) void {
+    var i = f.words
+    while i < 6 {
+        const word = irLocation { base = 5 displacement = irDisplace(f.area, i * 8) }
+        irMemoryOperand(&machine, true, false, 0x89, 1, onceArgument(i), word)
+        i += 1
+    }
+    if f.reals == 8 return
+    x64(&machine, 0xc084, 2)
+    const none = x64Branch(&machine, 0x84)
+    i = f.reals
+    while i < 8 {
+        const word = irLocation { base = 5 displacement = irDisplace(f.area, 48 + i * 16) }
+        irMemoryOperand(&machine, false, false, 0x290f, 2, i, word)
+        i += 1
+    }
+    x64PatchHere(&machine, none)
+}
+
 /// Open the frame and say where the arguments are.
 fn onceOpen(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, &body bitcodeBody) u64 {
     x64(&machine, 0x55, 1)
@@ -1729,6 +1760,10 @@ fn onceOpen(&f bitcodeOnce, &machine nativeMachine, &module bitcodeModule, &body
         irMemoryOperand(&machine, false, false, 0xd60f, 2, reals, word)
         reals += 1
     }
+    f.words = words
+    f.reals = reals
+    f.stacked = stacked
+    if f.area != 0 { onceSaveArguments(&f, &machine) }
     size
 }
 
