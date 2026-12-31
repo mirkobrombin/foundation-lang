@@ -272,9 +272,6 @@ In a release, Forge also applies the optimizations that would hide variables fro
 foundationc build . -o app --release
 ```
 
-The SDK has scripts that make gdb and lldb show a `String` as text, `Array`, `Map`, slices and
-`sequence.Part` with their items, and an enum with the variant it holds. Load the one for your
-debugger, from `share/foundation/debugger` in the SDK or from `tools/debugger` in this repository:
 `foundationc debug` builds a program and opens it in gdb, or in lldb where there is no gdb and on
 macOS. The debugger waits for commands, and the program is removed when it ends:
 

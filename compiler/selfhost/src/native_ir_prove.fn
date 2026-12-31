@@ -366,6 +366,10 @@ fn irSizeReason(instruction irInstruction, fact irFact) irReason {
         Load: {
             return irReason { holds = !instruction.signed && instruction.width * 8 <= bits }
         }
+        Extend: {
+            const plain = !instruction.signed
+            return irReason { holds = plain && instruction.width * 8 <= bits left = plain }
+        }
         _: { if !instruction.wide return irReason {} }
     }
     match instruction.operation {
@@ -381,6 +385,10 @@ fn irSizeReason(instruction irInstruction, fact irFact) irReason {
         Add: { return irSumReason(instruction, bits) }
         Subtract: { return irReason { left = irKeptWithin(instruction) == 0x82 } }
         And: { return irReason { holds = fits left = true right = !literal } }
+        // No bit is in the result that neither word has, and a choice is one of them.
+        Or: { return irReason { left = fits both = !literal } }
+        Xor: { return irReason { left = fits both = !literal } }
+        Choose: { return irReason { left = fits both = !literal } }
         Multiply: {
             const factor = irBitCount(instruction.literal)
             if !literal || factor == 0 || factor >= bits return irReason {}
@@ -410,6 +418,14 @@ fn irLimitReason(instruction irInstruction, fact irFact) irReason {
                     irBit() << (instruction.width * 8) <= fact.limit
             }
         }
+        Extend: {
+            const plain = !instruction.signed
+            return irReason {
+                holds = plain && instruction.width < 8 &&
+                    irBit() << (instruction.width * 8) <= fact.limit
+                left = plain
+            }
+        }
         _: { if !instruction.wide return irReason {} }
     }
     match instruction.operation {
@@ -421,6 +437,7 @@ fn irLimitReason(instruction irInstruction, fact irFact) irReason {
         Copy: irReason { holds = fits && instruction.left == 0 left = instruction.left != 0 }
         Subtract: irReason { left = irKeptWithin(instruction) == 0x82 }
         And: irReason { holds = fits left = true right = !literal }
+        Choose: irReason { left = fits both = !literal }
         ShiftRight: irReason { left = !instruction.signed }
         _: irReason {}
     }

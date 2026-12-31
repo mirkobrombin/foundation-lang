@@ -1605,6 +1605,38 @@ check_least_length()
 check_filled_length()
 check_evaluation(bytesjoined "2193091617 9419256773598757109 569161602 46978\n2193078049 2193031201 2181688353 553760642\n3070304598 13186857839513105706 1445003703 439\n3070296406 3070296150 3070828886 1442906551\n16864907 72434227252374111 2337669377 257\n16843147 16842891 17389195 2332098817\n16878528 72492729877815188 3230335233 257\n16843200 16842944 17402816 3221291265\n")
 check_joined_bytes()
+# A program that stops in each of these ways, given as the argument and the place.
+function(check_stops name diagnostic)
+    check_status(0 "${COMPILER}" emit-native "${cases}/${name}.fn" -o stops.o)
+    check_status(0 ${link} stops.o "${RUNTIME}" -lm -pthread -o stops)
+    foreach(case ${ARGN})
+        string(REGEX MATCH "^([a-z]+):(.*)" case "${case}")
+        set(mode "${CMAKE_MATCH_1}")
+        set(place "${CMAKE_MATCH_2}")
+        execute_process(COMMAND "${WORK}/stops" "${mode}" RESULT_VARIABLE status
+            ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+        if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES "main[.]${mode} " OR
+           NOT trace MATCHES "${diagnostic}.*${name}[.]fn:${place}[)]")
+            message(FATAL_ERROR "missing check in ${name} ${mode}: ${status}: ${trace}")
+        endif()
+    endforeach()
+endfunction()
+check_evaluation(namehash "")
+check_listing(namehash 0 7 "fffe6d027a")
+check_stops(namehash "u64 overflow" wide:3:36 word:3:36 choice:3:36 taken:3:36 literal:3:36
+    otherwise:3:36 joined:81:17)
+check_evaluation(choicefit "")
+check_listing(choicefit 0 6 "cmp +[$]0xa,")
+check_evaluation(choiceindex "")
+check_stops(choiceindex "index out of bounds" first:12:30 second:27:30 literal:42:30
+    extended:54:30)
+check_evaluation(endloops "")
+check_listing(endloops 0 23 "ud2")
+check_evaluation(loopends "")
+check_stops(loopends "index out of bounds" moved:9:29 shrunk:21:29 other:33:29 beyond:44:29
+    opposite:55:29 reached:66:29 joined:79:29 exchanged:92:29 halved:104:29 signed:117:29
+    numbered:128:29 tabled:140:21)
+check_evaluation(loophead "")
 check_bounds(variantbounds "" "index out of bounds.*variantbounds.fn:7:27")
 check_bounds(guarded "24\n" "")
 check_bounds(constant "8\n" "")

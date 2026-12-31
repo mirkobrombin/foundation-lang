@@ -1,0 +1,178 @@
+import std.array
+
+fn moved(data [u8], last usize) u64 {
+    var end = last
+    var sum u64 = 0
+    var at usize = 0
+    if end > len(data) return 1
+    while at < end {
+        sum += u64.From(data[at])
+        at += 1
+        if sum % 2 == 1 { end += 1 }
+    }
+    sum
+}
+
+fn shrunk(&data array.Array<u8>, end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if end > data.Len() return 1
+    while at < end {
+        sum += u64.From(data[at])
+        at += 1
+        if sum > 10 { data.Truncate(2) }
+    }
+    sum
+}
+
+fn other(data [u8], more [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if end > len(more) return 1
+    while at < end {
+        sum += u64.From(data[at])
+        at += 1
+    }
+    sum
+}
+
+fn beyond(data [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if end > len(data) + 1 return 1
+    while at < end {
+        sum += u64.From(data[at])
+        at += 1
+    }
+    sum
+}
+
+fn opposite(data [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if end < len(data) return 1
+    while at < end {
+        sum += u64.From(data[at])
+        at += 1
+    }
+    sum
+}
+
+fn reached(data [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if end > len(data) return 1
+    while at <= end {
+        sum += u64.From(data[at])
+        at += 1
+    }
+    sum
+}
+
+fn joined(data [u8], end usize, test bool) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if test {
+        if end > len(data) return 1
+    }
+    while at < end {
+        sum += u64.From(data[at])
+        at += 1
+    }
+    sum
+}
+
+fn exchanged(data [u8], last usize, longer usize) u64 {
+    var end = last
+    var sum u64 = 0
+    var at usize = 0
+    if end > len(data) return 1
+    end = longer
+    while at < end {
+        sum += u64.From(data[at])
+        at += 1
+    }
+    sum
+}
+
+fn halved(data [u8], more [u8], end u32) u64 {
+    const size = u32.From(len(more)) else { return 1 }
+    var sum u64 = 0
+    var at u32 = 0
+    if end > size return 1
+    while at < end {
+        sum += u64.From(data[usize.From(at)])
+        at += 1
+    }
+    sum
+}
+
+fn signed(data [u8], end i64) u64 {
+    const size = i64.From(len(data)) else { return 1 }
+    var sum u64 = 0
+    var at i64 = 0
+    if end > size + 1 return 1
+    while at < end {
+        const place = usize.From(at) else { return 1 }
+        sum += u64.From(data[place])
+        at += 1
+    }
+    sum
+}
+
+fn numbered(data [u8], end usize) u64 {
+    var sum u64 = 0
+    var at usize = 0
+    if end > 8 return 1
+    while at < end {
+        sum += u64.From(data[at])
+        at += 1
+    }
+    sum
+}
+
+fn tabled(end usize) u64 {
+    const table [8]u64 = [3, 1, 4, 1, 5, 9, 2, 6]
+    var sum u64 = 0
+    var at usize = 0
+    if end > 9 return 1
+    while at < end {
+        sum += table[at]
+        at += 1
+    }
+    sum
+}
+
+fn code(value u64) i32 {
+    if value == 7 { 3 } else { 4 }
+}
+
+fn main(args [String]) i32 {
+    var bytes = array.Filled<u8>(len(args) + 5, 7)
+    const more = array.Filled<u8>(len(args) + 9, 7)
+    const size = len(bytes)
+    if len(args) == 0 {
+        if other(bytes, more, size) != 35 || beyond(bytes, size) != 35 return 4
+        if opposite(bytes, size) != 35 || opposite(bytes, 1) != 1 return 5
+        if joined(bytes, size, true) != 35 || joined(bytes, size + 1, true) != 1 return 6
+        if moved(bytes, 9) != 1 return 7
+        if exchanged(bytes, 1, size) != 35 || halved(bytes, more, 5) != 35 return 8
+        if signed(bytes, 5) != 35 || signed(bytes, -5) != 0 || signed(bytes, 9) != 1 return 9
+        if numbered(bytes, size) != 35 || numbered(bytes, 9) != 1 || tabled(8) != 31 return 10
+        if shrunk(&bytes, 2) != 14 return 11
+        return 0
+    }
+    if args[0] == "exchanged" { return code(exchanged(bytes, 1, size + 1)) }
+    if args[0] == "halved" { return code(halved(bytes, more, 7)) }
+    if args[0] == "signed" { return code(signed(bytes, 7)) }
+    if args[0] == "numbered" { return code(numbered(bytes, size + 1)) }
+    if args[0] == "tabled" { return code(tabled(size + 3)) }
+    if args[0] == "moved" { return code(moved(bytes, size)) }
+    if args[0] == "shrunk" { return code(shrunk(&bytes, size)) }
+    if args[0] == "other" { return code(other(bytes, more, size + 1)) }
+    if args[0] == "beyond" { return code(beyond(bytes, size + 1)) }
+    if args[0] == "opposite" { return code(opposite(bytes, size + 1)) }
+    if args[0] == "reached" { return code(reached(bytes, size)) }
+    if args[0] == "joined" { return code(joined(bytes, size + 1, len(args) == 2)) }
+    2
+}

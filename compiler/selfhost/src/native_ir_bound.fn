@@ -1,9 +1,9 @@
 package foundation.compiler
 
-/// A relation between two registers at some point: the first lies below the second as an unsigned
-/// word, or both hold the same. Facts are numbered by the checks that need them.
+/// A relation between two registers at some point, as unsigned words: the first lies below the
+/// second, or is at most as large. Facts are numbered by the checks that need them.
 struct irBounds {
-    // Two registers and the kind of each fact: one for the same value, zero for below.
+    // Two registers and the kind of each fact: one for at most as large, zero for below.
     facts wordTable = newWordTable()
     // The first fact plus one that names a register, and the next one after each fact by either
     // of its registers.
@@ -30,7 +30,7 @@ struct irBounds {
 
     fn second(&self, id u64) u64 { self.facts.at(id * 3 + 1) }
 
-    fn same(&self, id u64) bool { self.facts.at(id * 3 + 2) != 0 }
+    fn most(&self, id u64) bool { self.facts.at(id * 3 + 2) != 0 }
 
     fn next(&self, id u64, register u64) u64 {
         self.links.at(id * 2 + if self.first(id) == register { 0 } else { 1 })
@@ -39,24 +39,25 @@ struct irBounds {
     fn holds(&self, id u64) bool { irHasBit(&self.state, 0, id) }
 
     /// The place of a fact plus one, or zero.
-    fn find(&self, first u64, second u64, same bool) u64 {
+    fn find(&self, first u64, second u64, most bool) u64 {
         var at = self.heads.at(first)
         while at != 0 {
             const id = at - 1
-            if self.same(id) == same && (self.first(id) == first && self.second(id) == second ||
-                same && self.first(id) == second && self.second(id) == first) return at
+            if self.most(id) == most && self.first(id) == first && self.second(id) == second {
+                return at
+            }
             at = self.next(id, first)
         }
         0
     }
 
-    fn add(&self, first u64, second u64, same bool) void {
+    fn add(&self, first u64, second u64, most bool) void {
         if first == 0 || second == 0 || first == second || self.len() >= irBoundLimit() ||
-            self.find(first, second, same) != 0 return
+            self.find(first, second, most) != 0 return
         const id = self.len()
         discard self.facts.add(first)
         discard self.facts.add(second)
-        discard self.facts.add(if same { 1 } else { 0 })
+        discard self.facts.add(if most { 1 } else { 0 })
         discard self.links.add(self.heads.at(first))
         discard self.links.add(self.heads.at(second))
         self.heads.set(first, id + 1)
@@ -99,10 +100,10 @@ struct irBounds {
         self.numbers.at(limit - self.registers - 1) <= self.numbers.at(other - self.registers - 1)
     }
 
-    fn proven(&self, first u64, second u64, same bool) bool {
-        if first == second return same
+    fn proven(&self, first u64, second u64, most bool) bool {
+        if first == second return most
         if first == 0 || second == 0 return false
-        const at = self.find(first, second, same)
+        const at = self.find(first, second, most)
         at != 0 && self.holds(at - 1)
     }
 }
@@ -311,19 +312,19 @@ fn irSpreadBounds(
     while next < bounds.len() {
         const first = bounds.first(next)
         const second = bounds.second(next)
-        const same = bounds.same(next)
+        const most = bounds.most(next)
         next += 1
         var at u64 = if first > unit.registers { 0 } else { sources.heads.at(first) }
         while at != 0 {
-            bounds.add(sources.partner(at), second, same)
+            bounds.add(sources.partner(at), second, most)
             at = sources.before(at)
         }
         at = if second > unit.registers { 0 } else { sources.heads.at(second) }
         while at != 0 {
-            bounds.add(first, sources.partner(at), same)
+            bounds.add(first, sources.partner(at), most)
             at = sources.before(at)
         }
-        if same continue
+        if most continue
         at = if first > unit.registers { 0 } else { rivals.heads.at(first) }
         while at != 0 {
             bounds.add(rivals.partner(at), second, true)
@@ -339,7 +340,7 @@ fn irLearnBelow(&bounds irBounds, first u64, second u64) void {
     while at != 0 {
         const id = at - 1
         at = bounds.next(id, first)
-        if bounds.same(id) || bounds.first(id) != first continue
+        if bounds.most(id) || bounds.first(id) != first continue
         const limit = bounds.second(id)
         const reaches = bounds.reaches(second, limit) || bounds.proven(second, limit, true) ||
             irNumberBetween(&bounds, second, limit)
@@ -373,6 +374,20 @@ fn irNumberBetween(&bounds irBounds, limit u64, register u64) bool {
     false
 }
 
+/// Record that one register is at most as large as another, for every fact that this proves.
+fn irLearnMost(&bounds irBounds, first u64, second u64) void {
+    var at = bounds.heads.at(first)
+    while at != 0 {
+        const id = at - 1
+        at = bounds.next(id, first)
+        if !bounds.most(id) || bounds.first(id) != first continue
+        const limit = bounds.second(id)
+        if bounds.reaches(second, limit) || bounds.proven(second, limit, true) {
+            irSetBit(&bounds.state, 0, id)
+        }
+    }
+}
+
 /// Follow what an instruction does to the facts.
 fn irFollowBounds(&bounds irBounds, item irInstruction) void {
     if irChecksBelow(item) || irChecksAbove(item) {
@@ -395,7 +410,7 @@ fn irFollowBounds(&bounds irBounds, item irInstruction) void {
         at = bounds.next(id, target)
         const first = if bounds.first(id) == target { source } else { bounds.first(id) }
         const second = if bounds.second(id) == target { source } else { bounds.second(id) }
-        if source != 0 && bounds.proven(first, second, bounds.same(id)) {
+        if source != 0 && bounds.proven(first, second, bounds.most(id)) {
             irSetBit(&bounds.state, 0, id)
         } else { irForgetBit(&bounds.state, id) }
     }
@@ -422,7 +437,7 @@ fn irLearnLeastOf(&bounds irBounds, register u64, least u64) void {
     while at != 0 {
         const id = at - 1
         at = bounds.next(id, register)
-        if bounds.same(id) || bounds.second(id) != register ||
+        if bounds.most(id) || bounds.second(id) != register ||
             bounds.first(id) <= bounds.registers continue
         const number = bounds.numbers.at(bounds.first(id) - bounds.registers - 1)
         if number < least { irSetBit(&bounds.state, 0, id) }
@@ -436,7 +451,7 @@ fn irLearnNumber(&bounds irBounds, register u64, value u64) void {
     while at != 0 {
         const id = at - 1
         at = bounds.next(id, register)
-        if bounds.same(id) || bounds.first(id) != register ||
+        if bounds.most(id) || bounds.first(id) != register ||
             bounds.second(id) <= bounds.registers continue
         const number = bounds.numbers.at(bounds.second(id) - bounds.registers - 1)
         if value < number { irSetBit(&bounds.state, 0, id) }
@@ -464,7 +479,10 @@ fn irLearnBranch(&bounds irBounds, item irInstruction, condition u64) void {
     if !irBranchesBelow(item) return
     const limit = bounds.limit(item)
     if condition == 0x82 { irLearnBelow(&bounds, item.left, limit) }
-    if condition == 0x87 && item.right != 0 { irLearnBelow(&bounds, item.right, item.left) }
+    if condition == 0x82 || condition == 0x86 { irLearnMost(&bounds, item.left, limit) }
+    if item.right == 0 return
+    if condition == 0x87 { irLearnBelow(&bounds, item.right, item.left) }
+    if condition == 0x83 || condition == 0x87 { irLearnMost(&bounds, item.right, item.left) }
 }
 
 fn irPassBounds(&bounds irBounds, target u64) bool {

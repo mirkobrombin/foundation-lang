@@ -1,0 +1,78 @@
+import std.array
+
+fn first(data [u8], other usize) u64 {
+    const table [10]u64 = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3]
+    var sum u64 = 0
+    var at usize = 0
+    while at < len(data) {
+        const letter = u64.From(data[at])
+        const low = usize.From(data[at]) & 7
+        var place = low
+        if letter >= 65 && letter <= 90 { place = other } else { place = low }
+        sum = sum * 3 + table[place] & 65535
+        at += 1
+    }
+    sum
+}
+
+fn second(data [u8], other usize) u64 {
+    const table [10]u64 = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3]
+    var sum u64 = 0
+    var at usize = 0
+    while at < len(data) {
+        const letter = u64.From(data[at])
+        const low = usize.From(data[at]) & 7
+        var place = low
+        if letter >= 65 && letter <= 90 { place = low } else { place = other }
+        sum = sum * 3 + table[place] & 65535
+        at += 1
+    }
+    sum
+}
+
+fn literal(data [u8]) u64 {
+    const table [10]u64 = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3]
+    var sum u64 = 0
+    var at usize = 0
+    while at < len(data) {
+        const letter = u64.From(data[at])
+        const low = usize.From(data[at]) & 7
+        var place = low
+        if letter >= 65 && letter <= 90 { place = low } else { place = 10 }
+        sum = sum * 3 + table[place] & 65535
+        at += 1
+    }
+    sum
+}
+
+fn extended(data [u8], other usize) u64 {
+    const table [10]u64 = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3]
+    var sum u64 = 0
+    var at usize = 0
+    while at < len(data) {
+        const place = (usize.From(data[at]) + other) & 4294967295
+        sum = sum * 3 + table[place] & 65535
+        at += 1
+    }
+    sum
+}
+
+fn code(value u64) i32 {
+    if value == 7 { 3 } else { 4 }
+}
+
+fn main(args [String]) i32 {
+    var bytes = array.Filled<u8>(3, 2)
+    bytes[1] = 70
+    const other = len(args) + 9
+    if len(args) == 0 {
+        if first(bytes, other) != 49 return 1
+        if second(bytes, other) != 36 return 2
+        return 0
+    }
+    if args[0] == "first" { return code(first(bytes, other)) }
+    if args[0] == "second" { return code(second(bytes, other)) }
+    if args[0] == "literal" { return code(literal(bytes)) }
+    if args[0] == "extended" { return code(extended(bytes, other)) }
+    2
+}
