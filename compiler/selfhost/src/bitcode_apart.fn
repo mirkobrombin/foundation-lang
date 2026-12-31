@@ -1,0 +1,126 @@
+package foundation.compiler
+
+/// Where an address leads: a value that it starts from, and the distance to it.
+struct bitcodeAnchor {
+    value u64
+    offset u64 = 0
+}
+
+/// The start of an address, behind all constant distances.
+fn bitcodeAnchorOf(&module bitcodeModule, &walk bitcodeWalk, place u64) bitcodeAnchor {
+    var anchor = bitcodeAnchor { value = place }
+    var steps u64 = 0
+    while steps < 16 {
+        steps += 1
+        anchor.value = walk.leader(anchor.value)
+        if anchor.value < walk.first || anchor.value >= module.values.len() ||
+            bitcodeSettled(&module, anchor.value) return anchor
+        const at = module.values.rows.word(anchor.value, 4, 3)
+        const shape = walk.into.steps.word(at, 4, 0)
+        if walk.into.steps.word(at, 4, 3) >> 32 != anchor.value + 1 || (shape & 255) != 3 return anchor
+        const list = walk.into.steps.word(at, 4, 1) >> 32
+        const distance = bitcodeDistance(&module, &walk, list, shape >> 32) else { return anchor }
+        anchor.offset = irDisplace(anchor.offset, distance)
+        anchor.value = irLow(walk.into.steps.word(at, 4, 2))
+    }
+    anchor
+}
+
+/// How far the indexes of a place lead, if all of them are constants.
+fn bitcodeDistance(&module bitcodeModule, &walk bitcodeWalk, list u64, count u64) Option<u64> {
+    var type = walk.into.lists.at(list)
+    var distance u64 = 0
+    var i u64 = 0
+    while i < count {
+        const index = walk.into.lists.at(list + 1 + i)
+        const number = bitcodeKnown(&module, index) else { return .None }
+        const around = module.typeOf(type)
+        const record = i != 0 && match around.kind { Record: true _: false }
+        i += 1
+        if record {
+            distance = irDisplace(distance, module.types.offset(around, number))
+            type = module.types.field(around, number)
+            continue
+        }
+        if i != 1 { type = around.inner }
+        const steps = bitcodeSpread(number, bitcodeBitsOf(&module, index))
+        distance = irDisplace(distance, bitcodeProduct(steps, module.types.stride(type)))
+    }
+    .Some(distance)
+}
+
+/// Whether what a load reads lies apart from what a store wrote in the same run of the code.
+fn bitcodeLiesApart(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    read bitcodeAnchor,
+    size u64,
+    wrote bitcodeAnchor,
+    width u64
+) bool {
+    if size == 0 || width == 0 return false
+    var from = read
+    var into = wrote
+    const symbols = bitcodeIsSymbol(&module, from.value) && bitcodeIsSymbol(&module, into.value)
+    if symbols {
+        const first = module.values.at(from.value)
+        const second = module.values.at(into.value)
+        if first.first != second.first return false
+        from.offset = irDisplace(from.offset, first.second)
+        into.offset = irDisplace(into.offset, second.second)
+    }
+    if symbols || from.value == into.value {
+        const ahead = irDisplace(from.offset, irOpposite(into.offset))
+        return if ahead >> 63 == 0 { ahead >= width } else { irOpposite(ahead) >= size }
+    }
+    // Storage of the function shares no byte with other storage, with a global, or with what an
+    // argument leads to.
+    bitcodeIsApart(&module, &walk, from.value, into.value) ||
+        bitcodeIsApart(&module, &walk, into.value, from.value)
+}
+
+fn bitcodeIsSymbol(&module bitcodeModule, value u64) bool {
+    value < module.values.len() && match module.values.at(value).form { Symbol: true _: false }
+}
+
+fn bitcodeIsApart(&module bitcodeModule, &walk bitcodeWalk, storage u64, other u64) bool {
+    walk.cell(storage).IsSome() && (walk.cell(other).IsSome() || other < walk.first ||
+        bitcodeIsSymbol(&module, other))
+}
+
+/// Look for a load of the same bytes, or a store to them, before the stores that lie apart.
+fn bitcodeFindBefore(
+    &module bitcodeModule,
+    &walk bitcodeWalk,
+    shape u64,
+    first u64,
+    place u64
+) Option<u64> {
+    var memory = walk.before(walk.memory)
+    if memory == 0 return .None
+    const read = bitcodeAnchorOf(&module, &walk, place)
+    const size = module.types.stride(irLow(first))
+    var version = walk.memory
+    var steps u64 = 0
+    while memory != 0 && steps < 8 {
+        steps += 1
+        const target = walk.writes.word(version - 2, 4, 1)
+        const wrote = bitcodeAnchorOf(&module, &walk, target)
+        const width = walk.writes.word(version - 2, 4, 2)
+        if !bitcodeLiesApart(&module, &walk, read, size, wrote, width) return .None
+        match bitcodeFindSame(&module, &walk, shape, first, place, memory, irBit() << 33) {
+            Some(value): { return .Some(value) }
+            None: {}
+        }
+        version = memory
+        memory = walk.before(version)
+    }
+    .None
+}
+
+/// Whether a call writes no memory that the program can see.
+fn bitcodeCallsStill(&module bitcodeModule, target u64) bool {
+    if !bitcodeIsSymbol(&module, target) return false
+    const global = module.global(module.values.at(target).first)
+    global.kind == 1 && module.attributes.still(global.attributes)
+}
