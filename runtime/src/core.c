@@ -1511,6 +1511,133 @@ FDN_COLD_PATH static void *fdn_block_resize(void *value, size_t previous, size_t
 }
 #endif
 
+#if defined(__linux__) && defined(FDN_MEMORY_THREAD_CACHE) && UINTPTR_MAX > 0xffffffffU
+#define FDN_MEMORY_FIELD 1
+/* Small blocks are cut from one range of addresses that the process takes once and never gives
+   back. A run of the range holds blocks of one class, so the place of a block tells its class and
+   nobody asks the C library. The system gives memory to a page of the range when a block on it is
+   first written. Where the range cannot be had, every block comes from malloc as before. */
+enum { FDN_FIELD_RUN_SHIFT = 16, FDN_FIELD_CLASSES = 64 };
+#define FDN_FIELD_BYTES ((size_t)1 << 36)
+#define FDN_FIELD_RUN ((size_t)1 << FDN_FIELD_RUN_SHIFT)
+/* No block of a program lies in the upper half of the addresses. */
+#define FDN_FIELD_CLOSED ((uintptr_t)1 << 63)
+
+typedef struct fdn_field_run {
+    char *next;
+    char *end;
+} fdn_field_run;
+
+/* The released blocks of a class that no thread keeps, each with the next one in its first word. */
+typedef struct fdn_field_spare {
+    atomic_flag busy;
+    _Atomic(void *) first;
+} fdn_field_spare;
+
+static _Atomic(uintptr_t) fdn_field_base = FDN_FIELD_CLOSED;
+static uint8_t *fdn_field_kinds;
+static _Atomic(uintptr_t) fdn_field_used;
+static pthread_once_t fdn_field_once = PTHREAD_ONCE_INIT;
+static fdn_field_spare fdn_field_spares[FDN_FIELD_CLASSES];
+static _Thread_local FDN_RUNTIME_TLS_MODEL fdn_field_run fdn_field_runs[FDN_FIELD_CLASSES];
+
+static bool fdn_runtime_is_permanent(const void *symbol);
+
+static FDN_ALWAYS_INLINE bool fdn_field_holds(const void *value) {
+    return (uintptr_t)value - atomic_load_explicit(&fdn_field_base, memory_order_relaxed) <
+        FDN_FIELD_BYTES;
+}
+
+/* The class of a block of the range. */
+static FDN_ALWAYS_INLINE size_t fdn_field_kind(const void *value) {
+    const uintptr_t at =
+        (uintptr_t)value - atomic_load_explicit(&fdn_field_base, memory_order_relaxed);
+    return (size_t)fdn_field_kinds[at >> FDN_FIELD_RUN_SHIFT] - 1U;
+}
+
+static void fdn_field_open(void) {
+    /* A program that looks for misused memory has to see every block, and the range of an object
+       that the process unloads would stay behind. */
+    if (dlsym(RTLD_DEFAULT, "__asan_init") != NULL || !fdn_runtime_is_permanent(&fdn_field_once)) {
+        return;
+    }
+    const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+    void *kinds = mmap(NULL, FDN_FIELD_BYTES >> FDN_FIELD_RUN_SHIFT, PROT_READ | PROT_WRITE, flags,
+                       -1, 0);
+    if (kinds == MAP_FAILED) return;
+    void *range = mmap(NULL, FDN_FIELD_BYTES, PROT_READ | PROT_WRITE, flags, -1, 0);
+    if (range == MAP_FAILED) {
+        (void)munmap(kinds, FDN_FIELD_BYTES >> FDN_FIELD_RUN_SHIFT);
+        return;
+    }
+    fdn_field_kinds = kinds;
+    atomic_store_explicit(&fdn_field_base, (uintptr_t)range, memory_order_release);
+}
+
+/* A block that another thread released, or the first one of a new run. */
+FDN_COLD_PATH static void *fdn_field_more(size_t bin, size_t stride) {
+    if (pthread_once(&fdn_field_once, fdn_field_open) != 0) return NULL;
+    const uintptr_t base = atomic_load_explicit(&fdn_field_base, memory_order_acquire);
+    if (base == FDN_FIELD_CLOSED) return NULL;
+    fdn_field_spare *spare = &fdn_field_spares[bin];
+    if (atomic_load_explicit(&spare->first, memory_order_relaxed) != NULL) {
+        while (atomic_flag_test_and_set_explicit(&spare->busy, memory_order_acquire)) {}
+        void **found = atomic_load_explicit(&spare->first, memory_order_relaxed);
+        if (found != NULL) atomic_store_explicit(&spare->first, found[0], memory_order_relaxed);
+        atomic_flag_clear_explicit(&spare->busy, memory_order_release);
+        if (found != NULL) {
+            found[1] = NULL;
+            return found;
+        }
+    }
+    const uintptr_t at = atomic_fetch_add_explicit(&fdn_field_used, FDN_FIELD_RUN,
+                                                   memory_order_relaxed);
+    if (at >= FDN_FIELD_BYTES) {
+        atomic_store_explicit(&fdn_field_used, FDN_FIELD_BYTES, memory_order_relaxed);
+        return NULL;
+    }
+    fdn_field_kinds[at >> FDN_FIELD_RUN_SHIFT] = (uint8_t)(bin + 1U);
+    fdn_field_run *run = &fdn_field_runs[bin];
+    run->next = (char *)(base + at) + stride;
+    run->end = (char *)(base + at) + FDN_FIELD_RUN;
+    return (void *)(base + at);
+}
+
+/* A new block of a class, or null where the range cannot give one. */
+static FDN_ALWAYS_INLINE void *fdn_field_take(size_t bin) {
+    fdn_field_run *run = &fdn_field_runs[bin];
+    /* The bytes of the class and the word that malloc would put before them. */
+    const size_t stride = 32U + 16U * bin;
+    if (FDN_LIKELY((size_t)(run->end - run->next) >= stride)) {
+        void *value = run->next;
+        run->next += stride;
+        return value;
+    }
+    return fdn_field_more(bin, stride);
+}
+
+/* Leave a block of the range to whichever thread asks for its class next. */
+FDN_COLD_PATH static void fdn_field_spare_put(void *value) {
+    fdn_field_spare *spare = &fdn_field_spares[fdn_field_kind(value)];
+    void **block = value;
+    while (atomic_flag_test_and_set_explicit(&spare->busy, memory_order_acquire)) {}
+    block[0] = atomic_load_explicit(&spare->first, memory_order_relaxed);
+    atomic_store_explicit(&spare->first, value, memory_order_relaxed);
+    atomic_flag_clear_explicit(&spare->busy, memory_order_release);
+}
+#endif
+
+/* Give a block back to where it came from. */
+static void fdn_block_free(void *value) {
+#if defined(FDN_MEMORY_FIELD)
+    if (fdn_field_holds(value)) {
+        fdn_field_spare_put(value);
+        return;
+    }
+#endif
+    free(value);
+}
+
 static int32_t fdn_try_alloc_fresh(size_t size, void **result) {
 #if defined(FOUNDATION_FREESTANDING)
     void *value = fdn_hook_alloc(size == 0 ? 1 : size);
@@ -1565,7 +1692,7 @@ static void fdn_dealloc_fresh(void *value) {
 #if defined(FOUNDATION_FREESTANDING)
     fdn_hook_free(value);
 #else
-    free(value);
+    fdn_block_free(value);
 #endif
 }
 
@@ -1674,7 +1801,9 @@ static void fdn_byte_cache_destroy(void *context) {
     void *pending[FDN_BYTE_CACHE_COUNT];
     memcpy(pending, cache->slots, sizeof(pending));
     *cache = (fdn_byte_cache){0};
-    for (unsigned index = 0; index < FDN_BYTE_CACHE_COUNT; ++index) free(pending[index]);
+    for (unsigned index = 0; index < FDN_BYTE_CACHE_COUNT; ++index) {
+        if (pending[index] != NULL) fdn_block_free(pending[index]);
+    }
 }
 
 /* Whether the loader keeps the object of this map until the process ends. */
@@ -1778,8 +1907,8 @@ enum {
     FDN_MEMORY_SMALLEST = 24,
     FDN_MEMORY_LARGEST = FDN_MEMORY_SMALLEST + FDN_MEMORY_STEP * (FDN_MEMORY_CLASSES - 1),
     /* The bytes of released blocks that a thread keeps at first, and at most. */
-    FDN_MEMORY_ROOM = 4 * 1024 * 1024,
-    FDN_MEMORY_ROOM_LIMIT = 32 * 1024 * 1024,
+    FDN_MEMORY_ROOM = 64 * 1024 * 1024,
+    FDN_MEMORY_ROOM_LIMIT = 1024 * 1024 * 1024,
 };
 
 static inline size_t fdn_memory_class(size_t size) {
@@ -1855,7 +1984,7 @@ static void fdn_memory_cache_destroy(void *context) {
         while (block != NULL) {
             fdn_memory_block *next = *--top;
             block->mark = 0;
-            free(block);
+            fdn_block_free(block);
             block = next;
         }
         free(base);
@@ -2016,6 +2145,14 @@ FDN_COLD_PATH static int32_t fdn_memory_allocate_slow(size_t size, void **result
             fdn_cached_memory.refused = 0;
         }
 #endif
+#if defined(FDN_MEMORY_FIELD)
+        void *cut = fdn_field_take(bin);
+        if (FDN_LIKELY(cut != NULL)) {
+            if (!fdn_record_allocation()) return FDN_ALLOCATION_OVERFLOW;
+            *result = cut;
+            return FDN_ALLOCATION_OK;
+        }
+#endif
     }
     return fdn_try_alloc_fresh(size, result);
 }
@@ -2046,6 +2183,12 @@ void *fdn_alloc(size_t size) {
 
 void fdn_dealloc(void *value) {
     if (value == NULL) return;
+#if defined(FDN_MEMORY_FIELD)
+    if (FDN_LIKELY(fdn_field_holds(value))) {
+        fdn_memory_put(value, fdn_field_kind(value));
+        return;
+    }
+#endif
 #if defined(FDN_MEMORY_THREAD_CACHE)
     const size_t usable = malloc_usable_size(value);
     if (FDN_LIKELY(usable >= FDN_MEMORY_SMALLEST &&
@@ -2083,6 +2226,17 @@ void fdn_text_append(fdn_text *value, const fdn_text *more) {
         char *bytes = (char *)(uintptr_t)value->data;
         const size_t from = (size_t)((uintptr_t)second.data - (uintptr_t)bytes);
         const bool own = from < first.length;
+#if defined(FDN_MEMORY_FIELD)
+        if (fdn_field_holds(bytes)) {
+            char *grown = fdn_alloc(fdn_text_room(length));
+            (void)memcpy(grown, bytes, first.length);
+            (void)memcpy(grown + first.length, own ? grown + from : second.data, second.length);
+            fdn_dealloc(bytes);
+            value->data = grown;
+            value->length = length;
+            return;
+        }
+#endif
         /* The block may come from C code, so only realloc knows how large it is. */
         bytes = realloc(bytes, fdn_text_room(length));
         if (bytes == NULL) fdn_panic_allocation(FDN_ALLOCATION_FAILED);
