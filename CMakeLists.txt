@@ -641,6 +641,7 @@ add_library(foundation_shell_cache OBJECT compiler/src/shell_cache.c)
 target_include_directories(foundation_shell_cache PRIVATE runtime/include)
 add_library(foundation_shell_host OBJECT
     compiler/src/companion_process.c
+    compiler/src/native_state.c
     compiler/src/object_file.c
     compiler/src/process_memory.c
     compiler/src/shell_batch.c
@@ -5000,6 +5001,16 @@ if(BUILD_TESTING)
                 -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/accept/native-systems.out
                 -DBACKEND=${native_systems_backend}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-run-native-single.cmake
+        )
+    endforeach()
+    foreach(native_objects_backend IN ITEMS forge llvm c)
+        add_test(
+            NAME compiler.run.native-objects-${native_objects_backend}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tests
+                -DBACKEND=${native_objects_backend}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-native-objects.cmake
         )
     endforeach()
     foreach(native_source_path_backend IN ITEMS llvm c)

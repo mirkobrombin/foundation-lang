@@ -348,27 +348,26 @@ fn compilerAddSharedLibraryArguments(
     true
 }
 
+/// Add what the C files of the build became, and the other inputs as they are.
 fn compilerAddNativeInputs(
     &command process.Command,
     generated String,
     &inputs arena<String>
 ) bool {
-    if inputs.len() == 0 return true
-    if !compilerAddArgument(&command, "-I") ||
-        !compilerAddArgument(&command, path.Parent(generated)) {
-        return false
-    }
+    var included = false
     var index u64 = 0
     while index < inputs.len() {
-        const input = match inputs.take(index) {
-            None: panic("native input slot is empty")
-            Some(value): value
-        }
-        const added = compilerAddPrefixMap(&command, path.Parent(input), "source") &&
-            compilerAddArgument(&command, input)
-        inputs.restore(index, $input)
-        if !added return false
+        const input = cStringAt(&inputs, index)
         index += 1
+        const extension = path.Extension(input)
+        const object = extension == ".o" || extension == ".a" || extension == ".obj" || extension == ".lib"
+        if !object && !included {
+            if !compilerAddArgument(&command, "-I") ||
+                !compilerAddArgument(&command, path.Parent(generated)) return false
+            included = true
+        }
+        if !object && !compilerAddPrefixMap(&command, path.Parent(input), "source") ||
+            !compilerAddArgument(&command, input) return false
     }
     true
 }
@@ -624,18 +623,6 @@ fn compilerRelayRecorded(output process.Output, &record buildRecord) bool {
     compilerRelayOutput(output, true)
 }
 
-/// Compile the C inputs one by one, so that each one names the headers it read,
-/// and put the objects in their place.
-fn compilerAddProgramInputs(
-    &command process.Command,
-    generated String,
-    &options compilerNativeOptions,
-    compiled bool
-) bool {
-    if compiled return compilerAddNativeInputs(&command, generated, &options.companion.objects)
-    compilerAddNativeInputs(&command, generated, &options.inputs)
-}
-
 fn compileGeneratedProgram(
     compiler String,
     ltoClang String,
@@ -653,11 +640,9 @@ fn compileGeneratedProgram(
     const directory = path.Parent(generated)
     var runtimeArchive = compilerRuntimeArchive(compiler, sdkRoot, &target)
     const direct = !verifyAllocations && linkerDirect(compiler, runtimeArchive, &target, &options)
-    const separate = direct || options.record.valid && !target.toolchain
-    if separate {
-        const status = companionFinish(compiler, sdkRoot, directory, &options)
-        if status != 0 return status
-    }
+    const flags = companionFlags(&target, verifyAllocations)
+    const compiled = companionFinish(compiler, sdkRoot, directory, flags, outputPath, &options)
+    if compiled != 0 return compiled
     if direct && linkGeneratedProgram(generated, outputPath, runtimeArchive, &options) return 0
     const recording = options.record.valid
     var command = match openCompilerProcess(compiler) {
@@ -707,7 +692,7 @@ fn compileGeneratedProgram(
         !compilerAddArgument(
         &command,
         path.Join(path.Join(sdkRoot, "runtime"), "include")
-    ) || !compilerAddProgramInputs(&command, generated, &options, separate) ||
+    ) || !compilerAddNativeInputs(&command, generated, &options.companion.objects) ||
         (!text.IsEmpty(runtimeArchive) &&
         !compilerAddArgument(&command, path.Normalize(runtimeArchive))) ||
         !compilerAddTargetPlatformLinks(&command, &target) {
@@ -906,6 +891,24 @@ fn compilerAddStaticRuntime(
     true
 }
 
+/// The arguments that every C file takes when it joins the link-time
+/// optimization of the program.
+fn compilerLlvmFlags(
+    &target compilerBuildTarget,
+    lto String,
+    triple String,
+    shared bool,
+    verifyAllocations bool
+) String {
+    var flags = ""
+    if target.toolchain { flags = companionTargetFlags(&target) }
+    if compilerLinuxX86Cpu(&target) { flags = flags + "-march=" + target.selection.cpu + "\n" }
+    flags = flags + lto + "\n-O3\n-std=c11\n-Wall\n-Wextra\n-Wpedantic\n" +
+        "-Wno-unused-command-line-argument\n-Werror\n"
+    if sameTarget(target.platform, .MacOS) { flags = flags + "-Xclang\n-triple\n-Xclang\n" + triple + "\n" }
+    flags + companionSharedFlags(&target, shared, verifyAllocations)
+}
+
 // Links the program with the runtime through LLVM link-time optimization, so
 // the runtime's checked operations, strings, and allocation inline into the
 // program. The SDK's Clang drives the link with lld and hands the runtime
@@ -943,6 +946,15 @@ fn compileGeneratedLlvm(
         InheritEnvironment = true
         OutputLimit = 67108864
     }
+    const cache = match copyFirStringOption(options.incrementalCache) {
+        None: ""
+        Some(value): value
+    }
+    const lto = "-flto=full" if text.IsEmpty(cache) else "-flto=thin"
+    const flags = compilerLlvmFlags(
+        &target, lto, triple, options.sharedPackages.len() != 0, verifyAllocations)
+    const compiled = companionFinish(clang, sdkRoot, path.Parent(generated), flags, outputPath, &options)
+    if compiled != 0 return compiled
     const enforceLimit = sameTarget(hostTargetPlatform(), .Linux) && options.codegenMemoryMiB != 0
     const executable = "/bin/sh" if enforceLimit else text.Copy(clang)
     const opened = process.Open(executable, $processOptions) else error {
@@ -961,11 +973,6 @@ fn compileGeneratedLlvm(
             return 1
         }
     }
-    const cache = match copyFirStringOption(options.incrementalCache) {
-        None: ""
-        Some(value): value
-    }
-    const lto = "-flto=full" if text.IsEmpty(cache) else "-flto=thin"
     if target.toolchain && !compilerAddTargetOptions(&command, &target, true) return 1
     if compilerLinuxX86Cpu(&target) &&
         !compilerAddArgument(&command, "-march=" + target.selection.cpu) return 1
@@ -1061,7 +1068,7 @@ fn compileGeneratedLlvm(
         !compilerAddArgument(
         &command,
         path.Join(path.Join(sdkRoot, "runtime"), "include")
-    ) || !compilerAddNativeInputs(&command, generated, &options.inputs) ||
+    ) || !compilerAddNativeInputs(&command, generated, &options.companion.objects) ||
         !compilerAddLlvmPlatformLinks(&command, &target, &options) {
         return 1
     }

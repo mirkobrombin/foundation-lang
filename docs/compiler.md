@@ -176,6 +176,14 @@ LLVM `opt` is available. The module summary and hash let ThinLTO cache the runti
 alongside application code. Incremental links fall back to `foundation-runtime.bc`
 when the indexed file is absent. Full LTO continues to use the original bitcode.
 
+Builds, runs and tests keep the objects of C files, from `native_source` in a package or from
+`--native`, in `$FOUNDATION_HOME/native-objects-v1`, or in the directory given with
+`--incremental-cache`. A file is compiled again when its contents, a header it includes, the
+options, the environment that the C compiler reads or the C compiler itself change. A file that
+names `__DATE__` or `__TIME__`, or that makes the C compiler print something, is always compiled.
+Several files compile at the same time. The compiler removes objects that no build has used for a
+week. Set `FOUNDATION_NO_NATIVE_CACHE=1` to keep nothing.
+
 With LLVM, use `foundationc build <source-or-project> -o <executable> --incremental-cache <directory>`
 to reuse native code for unchanged source modules in subsequent host builds. This uses ThinLTO
 and requires matching Clang and LLD on Linux or macOS. The compiler checks and lowers the whole

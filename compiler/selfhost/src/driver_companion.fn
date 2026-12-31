@@ -1,5 +1,6 @@
 package foundation.compiler
 
+import std.bytes
 import std.format
 import std.fs
 import std.io
@@ -12,19 +13,27 @@ extern c fn finishCompanion(child u64) i32 as foundation_companion_finish
 
 extern c fn stopCompanion(child u64) void as foundation_companion_stop
 
-/// The C files of a build. Their compilers work while this one reads the
-/// program, and stop when the build ends early.
+/// The C files of a build. Their compilers work side by side, for Forge while
+/// this one reads the program, and stop when the build ends early.
 struct companionBuild {
     directory String = ""
     compiler String = ""
     sdkRoot String = ""
+    // The arguments that every C file takes, one on each line.
+    flags String = ""
     // One process for each input, and zero for one that is not running.
     children wordTable = newWordTable()
     // Whether each process had the generated header.
     informed wordTable = newWordTable()
     header bool = false
+    // The digest of the generated header.
+    abi String = ""
     // What to link in place of the inputs.
     objects own arena<String>
+    // What earlier builds kept, and the name and the answer for each input.
+    store own nativeObjectStore = newNativeObjectStore()
+    keys own arena<String> = newArena<String>()
+    kept own arena<nativeObjectAnswer> = newArena<nativeObjectAnswer>()
 
     fn stop(&self) void {
         var index u64 = 0
@@ -37,6 +46,9 @@ struct companionBuild {
         self.children.clear()
         self.informed.clear()
         self.header = false
+        self.abi = ""
+        self.keys.clear()
+        self.kept.clear()
         self.objects.clear()
         const directory = replace self.directory with ""
         if !text.IsEmpty(directory) { removeCompilerTempDirectory(directory) }
@@ -61,6 +73,10 @@ fn companionHeader(&options compilerNativeOptions, generated String) bool {
     }
     if !writeCompilerScratch(place, header) return false
     options.companion.header = true
+    match buildDigest(bytes.FromText(header)) {
+        None: {}
+        Some(digest): { options.companion.abi = digest }
+    }
     true
 }
 
@@ -68,9 +84,49 @@ fn companionFile(directory String, index u64, extension String) String {
     path.Join(directory, "native-" + format.U64(index) + extension)
 }
 
-/// The command for one C file, with an argument on each line.
+/// The arguments that every C file of a build takes from Forge and the C
+/// backend. A file must mean the same whichever of them compiles it.
+fn companionFlags(
+    &target compilerBuildTarget,
+    verifyAllocations bool
+) String {
+    var flags = ""
+    if target.toolchain { flags = companionTargetFlags(&target) }
+    flags = flags + "-std=c11\n-O2\n-fno-strict-aliasing\n-Wall\n-Wextra\n-Wpedantic\n" +
+        "-Wno-psabi\n-Wno-type-limits\n-Werror\n"
+    if sameTarget(target.platform, .Linux) { flags = flags + "-fstack-clash-protection\n" }
+    const shared = target.sharedRuntime
+    flags + companionSharedFlags(&target, shared, verifyAllocations)
+}
+
+fn companionTargetFlags(&target compilerBuildTarget) String {
+    var flags = ""
+    var arguments = compilerTargetArguments(&target, false)
+    var index u64 = 0
+    while index < arguments.len() {
+        flags = flags + cStringAt(&arguments, index) + "\n"
+        index += 1
+    }
+    flags
+}
+
+fn companionSharedFlags(
+    &target compilerBuildTarget,
+    shared bool,
+    verifyAllocations bool
+) String {
+    var flags = ""
+    const sanitizer = compilerSanitizer()
+    if verifyAllocations { flags = flags + "-DFOUNDATION_VERIFY_ALLOCATIONS=1\n" }
+    if shared { flags = flags + "-DFOUNDATION_SHARED_RUNTIME=1\n" }
+    if !text.IsEmpty(sanitizer) { flags = flags + "-fsanitize=" + sanitizer + "\n" }
+    if !sameTarget(target.platform, .Windows) { flags = flags + "-pthread\n" }
+    flags
+}
+
+/// The arguments of one C file after the compiler, one on each line.
 fn companionCommand(
-    compiler String,
+    flags String,
     directory String,
     sdkRoot String,
     &inputs arena<String>,
@@ -78,15 +134,16 @@ fn companionCommand(
 ) String {
     const include = path.Join(path.Join(sdkRoot, "runtime"), "include")
     const input = cStringAt(&inputs, index)
-    const object = companionFile(directory, index, ".o")
-    const rules = companionFile(directory, index, ".d")
-    var command = compiler + "\n-std=c11\n-O2\n-Wall\n-Wextra\n-Wpedantic\n-Werror\n-pthread\n-c\n" +
-        input + "\n-I\n" + include + "\n-I\n" + directory + "\n-MD\n-MF\n" + rules + "\n-o\n" + object
+    var command = flags + "-c\n" + input + "\n-I\n" + include + "\n-I\n" + directory + "\n-MD\n-MF\n" +
+        companionFile(directory, index, ".d") + "\n-o\n" + companionFile(directory, index, ".o")
+    var maps = newArena<String>()
     var other u64 = 0
     while other < inputs.len() {
         const parent = path.Parent(cStringAt(&inputs, other))
-        if !text.IsEmpty(parent) { command = command + "\n-ffile-prefix-map=" + projectSourceIdentity(parent) + "=source" }
         other += 1
+        if text.IsEmpty(parent) || arenaContainsString(&maps, parent) continue
+        command = command + "\n-ffile-prefix-map=" + projectSourceIdentity(parent) + "=source"
+        discard maps.add(text.Copy(parent))
     }
     command
 }
@@ -96,7 +153,13 @@ fn companionLimit() u64 { 8 }
 
 /// Start the compilers of the C files before the program is read, when this
 /// build is going to compile them one by one.
-fn companionPrepare(input String, &target compilerBuildTarget, &options compilerNativeOptions) void {
+fn companionPrepare(
+    input String,
+    outputPath String,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions
+) void {
+    if !companionHasSource(&options) return
     if target.toolchain || !match options.backend { Native: true _: false } return
     const compiler = compilerProgram(.C)
     const root = findProjectSdkRoot(input) else { return }
@@ -104,7 +167,23 @@ fn companionPrepare(input String, &target compilerBuildTarget, &options compiler
         const archive = compilerRuntimeArchive(compiler, root, &target)
         if !linkerDirect(compiler, archive, &target, &options) return
     }
-    if companionHasSource(&options) { discard companionOpen(compiler, root, "", &options) }
+    companionStore(outputPath, &options)
+    discard companionOpen(compiler, root, "", companionFlags(&target, false), &options)
+}
+
+/// Look for earlier objects anew: files can change between two builds.
+fn companionStore(outputPath String, &options compilerNativeOptions) void {
+    var cache = ""
+    if !options.automaticThinCache {
+        match copyFirStringOption(options.incrementalCache) {
+            None: {}
+            Some(value): { cache = value }
+        }
+    }
+    var store = newNativeObjectStore()
+    store.written = buildWritten { output = buildPlace(outputPath) }
+    nativeObjectOpen(&store, cache)
+    options.companion.store = store
 }
 
 fn companionHasSource(&options compilerNativeOptions) bool {
@@ -120,6 +199,7 @@ fn companionOpen(
     compiler String,
     sdkRoot String,
     generated String,
+    flags String,
     &options compilerNativeOptions
 ) bool {
     options.companion.stop()
@@ -127,26 +207,73 @@ fn companionOpen(
     options.companion.directory = directory
     options.companion.compiler = text.Copy(compiler)
     options.companion.sdkRoot = text.Copy(sdkRoot)
+    options.companion.flags = text.Copy(flags)
     if !companionHeader(&options, generated) return false
     var index u64 = 0
     while index < options.inputs.len() {
         discard options.companion.children.add(0)
         discard options.companion.informed.add(0)
+        discard options.companion.keys.add("")
+        discard options.companion.kept.add(nativeObjectAnswer {})
         if index < companionLimit() { companionStart(&options, index) }
         index += 1
     }
     true
 }
 
+/// Take one C file from an earlier build, or start its compiler.
 fn companionStart(&options compilerNativeOptions, index u64) void {
     if index >= options.inputs.len() ||
         path.Extension(cStringAt(&options.inputs, index)) != ".c" return
     const directory = text.Copy(options.companion.directory)
     const compiler = text.Copy(options.companion.compiler)
     const root = text.Copy(options.companion.sdkRoot)
-    const command = companionCommand(compiler, directory, root, &options.inputs, index)
-    options.companion.children.set(index, startCompanion(command, companionFile(directory, index, ".log")))
+    const flags = text.Copy(options.companion.flags)
+    const input = cStringAt(&options.inputs, index)
     options.companion.informed.set(index, if options.companion.header { 1 } else { 0 })
+    // The temporary directory has another name in every build.
+    const named = companionCommand(flags, "@", root, &options.inputs, index)
+    const key = nativeObjectKey(&options.companion.store, compiler, input, named) else { "" }
+    discard options.companion.keys.take(index)
+    options.companion.keys.restore(index, text.Copy(key))
+    if !text.IsEmpty(key) {
+        const header = text.Copy(options.companion.abi)
+        const answer = nativeObjectFind(&options.companion.store, key, header)
+        const settled = answer.waits || !text.IsEmpty(answer.object)
+        discard options.companion.kept.take(index)
+        options.companion.kept.restore(index, $answer)
+        if settled return
+    }
+    const command = compiler + "\n" + companionCommand(flags, directory, root, &options.inputs, index)
+    options.companion.children.set(index, startCompanion(command, companionFile(directory, index, ".log")))
+}
+
+/// Whether an earlier build kept the object of this input. Records what its
+/// compiler read then.
+fn companionKept(&options compilerNativeOptions, index u64) bool {
+    const kept = options.companion.kept.take(index) else { panic("kept object slot is empty") }
+    options.companion.kept.restore(index, nativeObjectAnswer {})
+    if text.IsEmpty(kept.object) return false
+    options.companion.store.found += 1
+    const length = text.ByteLen(kept.files)
+    var start u64 = 0
+    while start < length {
+        var end = start
+        while end < length && packageByteAt(kept.files, end) != 10 { end += 1 }
+        options.record.file(packageSlice(kept.files, start, end))
+        options.record.distinct(packageSlice(kept.files, start, end))
+        start = end + 1
+    }
+    discard options.companion.objects.add(text.Copy(kept.object))
+    true
+}
+
+/// Whether this input waits for the generated header.
+fn companionWaits(&options compilerNativeOptions, index u64) bool {
+    const answer = options.companion.kept.take(index) else { panic("kept object slot is empty") }
+    const waits = answer.waits
+    options.companion.kept.restore(index, $answer)
+    waits
 }
 
 /// The exit code of one compiler, or none when it did not start.
@@ -157,19 +284,26 @@ fn companionWait(&options compilerNativeOptions, index u64) Option<i32> {
     .Some(finishCompanion(child))
 }
 
-/// Wait for the C files of the build and list what to link. Show what every
-/// compiler reports, and return the exit code of the first that failed.
+/// Compile the C files of the build, or take the objects of an earlier one, and
+/// list what to link. Show what every compiler reports, and return the exit
+/// code of the first that failed.
 fn companionFinish(
     compiler String,
     sdkRoot String,
     generated String,
+    flags String,
+    outputPath String,
     &options compilerNativeOptions
 ) i32 {
     if options.inputs.len() == 0 return 0
     const ready = !text.IsEmpty(options.companion.directory) &&
         options.companion.compiler == compiler && options.companion.sdkRoot == sdkRoot &&
+        options.companion.flags == flags && options.companion.objects.len() == 0 &&
         options.companion.children.len() == options.inputs.len()
-    if !ready && !companionOpen(compiler, sdkRoot, generated, &options) return 1
+    if !ready {
+        companionStore(outputPath, &options)
+        if !companionOpen(compiler, sdkRoot, generated, flags, &options) return 1
+    }
     const directory = text.Copy(options.companion.directory)
     var failure = 0
     var index u64 = 0
@@ -181,6 +315,17 @@ fn companionFinish(
             if extension != ".o" && extension != ".a" { options.record.valid = false }
             options.record.file(input)
             discard options.companion.objects.add($input)
+            index += 1
+            continue
+        }
+        if companionWaits(&options, index) {
+            if !options.companion.header && !companionHeader(&options, generated) return 1
+            companionStart(&options, index)
+        }
+        const parent = path.Parent(input)
+        if companionKept(&options, index) {
+            options.record.directory("." if text.IsEmpty(parent) else parent, false)
+            companionStart(&options, index + companionLimit())
             index += 1
             continue
         }
@@ -214,17 +359,31 @@ fn companionFinish(
             index += 1
             continue
         }
+        options.companion.store.compiled += 1
+        const object = companionFile(directory, index, ".o")
         match fs.ReadTextSync(companionFile(directory, index, ".d"), 16777216) {
-            Ok(found): buildRecordDependencies(&options.record, found, directory)
+            Ok(found): {
+                buildRecordDependencies(&options.record, found, directory)
+                const key = cStringAt(&options.companion.keys, index)
+                if !text.IsEmpty(key) && text.IsEmpty(report) {
+                    var files = buildRuleNames(found)
+                    const header = text.Copy(options.companion.abi)
+                    nativeObjectKeep(
+                        &options.companion.store, key, input, object, &files, directory, header)
+                }
+            }
             Err(error): {
                 discard error
                 options.record.valid = false
             }
         }
-        const parent = path.Parent(input)
         options.record.directory("." if text.IsEmpty(parent) else parent, false)
-        discard options.companion.objects.add(companionFile(directory, index, ".o"))
+        discard options.companion.objects.add($object)
         index += 1
+    }
+    if compilerTimingEnabled() {
+        discard io.WriteStderrText("foundationc: C files kept " + format.U64(options.companion.store.found) +
+            " compiled " + format.U64(options.companion.store.compiled) + "\n")
     }
     failure
 }

@@ -71,6 +71,7 @@ endif()
 
 add_executable(foundationc "${generated}"
     compiler/src/companion_process.c
+    compiler/src/native_state.c
     compiler/src/object_file.c
     compiler/src/process_memory.c
     compiler/src/shell_cache.c
