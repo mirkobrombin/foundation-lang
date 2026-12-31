@@ -521,6 +521,9 @@ struct parser {
     result Option<Value>
     // How many lists and objects are open around the value that is read by calls.
     depth u64
+    // How many fields the last object at a depth had. The next one there is often alike, and its
+    // list gets room for them at once.
+    usual [16]u64
     // Why the reading of a value stopped.
     failure Error
 
@@ -660,7 +663,7 @@ struct parser {
     fn readValue(&self, source String, data [u8], depth u64, &into Value) bool {
         if depth > self.maxDepth return self.fail(.DepthLimit, self.offset) != 0
         const at = tapeSpaces(data, self.offset)
-        if at >= self.length return self.fail(.UnexpectedEnd, at) != 0
+        if at >= u64.From(len(data)) return self.fail(.UnexpectedEnd, at) != 0
         self.depth = depth
         const end = self.readKnown(source, data, at, &into)
         if end == 0 return false
@@ -720,9 +723,10 @@ struct parser {
     }
 
     fn readArray(&self, source String, data [u8], from u64, &into Value) u64 {
+        const size = u64.From(len(data))
         var at = tapeSpaces(data, from + 1)
         var items = newArray()
-        if at < self.length && data[usize.From(at)] == 93 {
+        if at < size && data[usize.From(at)] == 93 {
             into = .Array(items)
             return at + 1
         }
@@ -731,7 +735,7 @@ struct parser {
         var before u8 = 0
         while true {
             if tooDeep return self.fail(.DepthLimit, at)
-            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            if at >= size return self.fail(.UnexpectedEnd, at)
             const byte = data[usize.From(at)]
             if byte == 91 || byte == 123 { items.nests = true }
             const end u64 = if items.length < 8 { 0 } else {
@@ -746,7 +750,7 @@ struct parser {
             }
             before = byte
             at = tapeSpaces(data, at)
-            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            if at >= size return self.fail(.UnexpectedEnd, at)
             const next = data[usize.From(at)]
             at += 1
             if next == 93 {
@@ -781,17 +785,20 @@ struct parser {
     }
 
     fn readObject(&self, source String, data [u8], from u64, &into Value) u64 {
+        const size = u64.From(len(data))
         var at = tapeSpaces(data, from + 1)
         var fields = newObject()
-        if at < self.length && data[usize.From(at)] == 125 {
+        if at < size && data[usize.From(at)] == 125 {
             into = .Object(fields)
             return at + 1
         }
         const tooDeep = self.depth >= self.maxDepth
         self.depth += 1
+        const level = usize.From(self.depth & 15)
+        fields.fields.Reserve(usize.From(self.usual[level]))
         var bits u64 = 0
         while true {
-            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            if at >= size return self.fail(.UnexpectedEnd, at)
             if data[usize.From(at)] != 34 return self.fail(.UnexpectedToken, at)
             // The key and the value go straight to the place where they stay.
             const last = fields.fields.Len()
@@ -809,22 +816,23 @@ struct parser {
             }
             if !fields.markLast(mark, &bits) return self.fail(.DuplicateKey, at)
             at = tapeSpaces(data, at)
-            if at >= self.length || data[usize.From(at)] != 58 {
+            if at >= size || data[usize.From(at)] != 58 {
                 return self.fail(.UnexpectedToken, at)
             }
             at = tapeSpaces(data, at + 1)
             if tooDeep return self.fail(.DepthLimit, at)
-            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            if at >= size return self.fail(.UnexpectedEnd, at)
             const byte = data[usize.From(at)]
             if byte == 91 || byte == 123 { fields.nests = true }
             at = self.readKnown(source, data, at, &fields.fields[last].value)
             if at == 0 return 0
             at = tapeSpaces(data, at)
-            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            if at >= size return self.fail(.UnexpectedEnd, at)
             const next = data[usize.From(at)]
             at += 1
             if next == 125 {
                 self.depth -= 1
+                self.usual[level] = fields.length & 63
                 into = .Object(fields)
                 return at
             }
@@ -1249,6 +1257,21 @@ fn newArray() own Array {
     own Array { items = rows.New<Value>() first = 0 length = 0 nests = false }
 }
 
+// A reader of a text from a place on.
+fn newParser(source String, offset u64, maxDepth u64) parser {
+    parser {
+        offset = offset
+        length = text.ByteLen(source)
+        maxDepth = maxDepth
+        stack = frameStack { top = .None spare = .None depth = 0 }
+        pending = .None
+        result = .None
+        depth = 0
+        usual = [0; 16]
+        failure = parseError(.UnexpectedEnd, 0)
+    }
+}
+
 fn newObject() own Object {
     own Object { fields = rows.New<slot>() first = 0 length = 0 nests = false }
 }
@@ -1330,16 +1353,7 @@ fn Parse(source String) Result<Value, Error> {
 }
 
 fn ParseWithOptions(source String, options ParseOptions) Result<Value, Error> {
-    var state = parser {
-        offset = 0
-        length = text.ByteLen(source)
-        maxDepth = options.MaxDepth
-        stack = frameStack { top = .None spare = .None depth = 0 }
-        pending = .None
-        result = .None
-        depth = 0
-        failure = parseError(.UnexpectedEnd, 0)
-    }
+    var state = newParser(source, 0, options.MaxDepth)
     const value = state.parseDocument(source) else error {
         return .Err(error)
     }
