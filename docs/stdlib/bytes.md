@@ -52,6 +52,9 @@ the callback. `ClaimRuntimeHandle` transfers one runtime allocation back into a 
 Mutable storage is never exposed. Application code should use typed byte operations instead of
 persisting or comparing handles.
 
+`FromArray` makes a value of an `array.Array<u8>` and keeps its memory, so nothing is copied.
+`AppendTo` adds the bytes of a value at the end of an array.
+
 `CopyFromRaw` copies a native byte range into owned `Bytes`. `Bytes.CopyToRaw` copies the complete
 value into caller-owned native storage and rejects a destination with insufficient capacity. These
 operations are for native adapters that cannot exchange runtime handles. The caller remains

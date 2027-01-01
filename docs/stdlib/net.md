@@ -24,6 +24,13 @@ fn TcpConnection.SplitControlled($self) Result<ControlledStream, Error>
 task ReadLine(reader own TcpReader) ReadLineOutcome
 task ReadLineLimited(reader own TcpReader, limit u64) ReadLineOutcome
 task ReadLineLimitedUntil(reader own TcpReader, limit u64, deadline Deadline) ReadLineOutcome
+task ReadLines(
+    reader own TcpReader,
+    limit u64,
+    most u64,
+    deadline Option<Deadline>
+) ReadLinesOutcome
+fn LineAt(lines [u8], start usize) Line
 task ReadExact(reader own TcpReader, length u64) ReadOutcome
 task ReadExactUntil(reader own TcpReader, length u64, deadline Deadline) ReadOutcome
 task ReadExactBytes(reader own TcpReader, length u64) ReadBytesOutcome
@@ -91,6 +98,15 @@ and ordered as private IPv4, public IPv4, private IPv6, public IPv6, then loopba
 `ReadLineLimited` uses the caller's byte limit. The limit covers returned UTF-8 bytes, excluding
 the removed line ending. `Option.None` means EOF before another line; `Some("")` is an empty line.
 Invalid UTF-8 and oversized lines close the read half before returning an error.
+
+`ReadLines` reads lines up to an empty one, at most `most` of them, each within the byte limit, and
+returns them as one text with their line endings. `End` says why it stopped: the empty line came, the
+stream was closed, `most` lines came, or an error. `LineAt` finds the line that starts at a place of
+that text: the bytes from `Start` to before `End` are the line, and `Next` is where another one
+starts.
+
+`TcpWriter.WriteReady` writes as many bytes as the connection takes at once and returns how many
+that was. It never waits. `WriteAllBytes` writes the rest.
 
 `ReadExact` waits for exactly the requested number of UTF-8 bytes. It consumes only those bytes
 and preserves any following bytes for the next read. EOF before the requested length is an error.
