@@ -1797,18 +1797,10 @@ check_bounds(besides "" "index out of bounds")
 check_bounds(overwrite "" "usize overflow")
 # A function that never stops calling itself runs out of stack. The test sets how much there is,
 # because without a limit the end is gigabytes away.
-# A core limit of one byte leaves out the program that collects crashes: on some systems it reads
-# such a stack for minutes.
 check_status(0 "${COMPILER}" emit-native "${cases}/endlesscalls.fn" -o main.o)
 check_status(0 ${link} main.o "${RUNTIME}" -lm -pthread -o program)
-find_program(prlimit NAMES prlimit)
-if(prlimit)
-    set(bounded "${prlimit}" --stack=8388608 --core=1)
-else()
-    set(bounded sh -c "ulimit -s 8192 && exec \"$@\"" sh)
-endif()
 foreach(mode "" "one" "one;two")
-    execute_process(COMMAND ${bounded} "${WORK}/program" ${mode}
+    execute_process(COMMAND sh -c "ulimit -s 8192 && exec \"$@\"" sh "${WORK}/program" ${mode}
         RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE trace TIMEOUT 30)
     # A sanitizer catches the signal and exits with 1.
     if(NOT "${status} ${trace}" MATCHES "[Ss]egmentation|SIGSEGV|Sanitizer: stack-overflow")
