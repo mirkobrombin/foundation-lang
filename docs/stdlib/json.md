@@ -39,11 +39,13 @@ only costs heap.
 
 ```foundation
 fn ParseDocument(source String) Option<own Document>
+fn TakeDocument($source String) Option<own Document>
 fn TokenAt(self, index u64) Option<Token>
 fn CopyText(self, index u64) Option<String>
 ```
 
 `ParseDocument` copies the input and validates the whole document, including duplicate object keys.
+`TakeDocument` does the same and keeps the text that it gets, so a large one is not in memory twice.
 It returns `.None` on invalid input. It accepts up to 128 open containers and up to 536,870,911
 input bytes and tokens. Use `Parse` for a mutable tree or a parse error with a byte offset.
 

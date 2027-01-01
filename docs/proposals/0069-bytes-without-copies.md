@@ -40,6 +40,9 @@ fn AppendRaw<T generic.Copy>(&to Array<T>, source *const T, count usize) void
 fn Detach<T>($values Array<T>) Loose<T>
 ```
 
+`json.TakeDocument($source String)` reads a document as `ParseDocument` does and keeps the text that it
+gets instead of a copy.
+
 `json.Writer` gets `Label` for a key that is JSON already, and `F64` and `F32`, which return false for
 a number that JSON has no text for.
 

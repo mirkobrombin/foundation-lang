@@ -43,11 +43,36 @@ fn limits(size u64, value u64) u64 {
     sum
 }
 
+// An object with as many keys as asked. The last one is the same as another one when a place is
+// given, and written with an escape when it says so.
+fn object(count i32, same i32, escaped bool) String {
+    var out = text.NewBuilder()
+    discard out.Write("{")
+    for index in 0..count {
+        discard out.Write(f"\"key ${index}\":{\"in\":[${index}]},")
+    }
+    const name = if escaped { "\\u006bey" } else { "key" }
+    discard out.Write(f"\"${name} ${same}\":1}")
+    const made = out.Finish() else { return "" }
+    made
+}
+
+fn reads($source String) bool {
+    const size = text.ByteLen(source)
+    match json.TakeDocument($source) {
+        Some(document): {
+            const root = document.TokenAt(0) else { return false }
+            size != 0 && root.Next > 2
+        }
+        None: false
+    }
+}
+
 fn main() i32 {
-    const words = ["b", "a", "bb", "ab", "", "abcdefghijklmnopqrstuvw", "abcdefghijklmnopqrstuvwx"]
+    const parts = ["b", "a", "bb", "ab", "", "abcdefghijklmnopqrstuvw", "abcdefghijklmnopqrstuvwx"]
     var line = text.NewBuilder()
-    for left in words {
-        for right in words {
+    for left in parts {
+        for right in parts {
             const one = pair { first = text.Copy(left) second = longer(right) }
             const other = pair { first = text.Copy(right) second = longer(left) }
             const sign = order(one, other)
@@ -67,6 +92,19 @@ fn main() i32 {
         const spelled = document.CopyText(index) else { "-" }
         print(f"${index} ${token.ByteLen} ${token.Next} ${spelled}")
         index += 1
+    }
+    for count in [2, 20, 63, 64, 65, 300] {
+        const fresh = reads(object(count, count, false)) && reads(object(count, count, true))
+        const last = reads(object(count, count - 1, false)) || reads(object(count, 0, false))
+        const spelled = reads(object(count, count - 1, true)) || reads(object(count, 1, true))
+        print(f"${count} ${fresh} ${last} ${spelled}")
+    }
+    const words = json.TakeDocument("[\"a\\n\\u00e9\\ud83c\\udf38\", \"b\", \"\\\\\"]") else { return 3 }
+    for place in 1..4 {
+        const at = u64.From(place) else { return 4 }
+        const token = words.TokenAt(at) else { return 5 }
+        const spelled = words.CopyText(at) else { return 6 }
+        print(f"${token.ByteLen} ${spelled}")
     }
     for broken in ["{\"a\":1,\"a\":2}", "[01]", "{\"a\" 1}", "\"\\x\"", "[1,]", "{", "", "\"a\nb\""] {
         const read = json.ParseDocument(broken)
