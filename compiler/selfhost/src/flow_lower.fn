@@ -171,7 +171,113 @@ fn flowRunGroups(
         b.begin(rest)
         return true
     }
-    if widePays {
+    flowStretches(&b, &machine, &function, &round, &places, &words, limit, rest)
+    true
+}
+
+/// Whether a total only has room for the rounds of a stretch, whatever it starts with.
+fn flowNeedsStretches(&round flowRound) bool {
+    var i u64 = 0
+    while i < round.totals() {
+        const total = round.total(i)
+        i += 1
+        const bits u64 = if total.short { 32 } else { 64 }
+        if flowSums(total.fold) && total.value != 0 && !total.noted && bits < total.bits + 24 {
+            return true
+        }
+    }
+    false
+}
+
+/// Run the groups, up to 16384 rounds at once where a total may not have room for more. Each
+/// stretch asks for the room again, so that one test is enough for all of its rounds.
+fn flowStretches(
+    &b irBuilder,
+    &machine nativeMachine,
+    &function firFunction,
+    &round flowRound,
+    &places irValues,
+    &words irValues,
+    limit irValue,
+    rest u64
+) void {
+    if !flowNeedsStretches(&round) {
+        discard flowSizes(&b, &machine, &function, &round, &places, &words, limit, rest)
+        b.begin(rest)
+        return
+    }
+    const weight = b.weight
+    const index = flowHeld(&b, round.counter)
+    const before = b.reserve(weight, false)
+    const after = b.reserve(weight, false)
+    irKeepBlock(&b, before)
+    irKeepBlock(&b, after)
+    irBranch(&b, flowAtLeast(limit, index), before, rest)
+    const outer = b.loop
+    b.begin(before)
+    b.loop = b.unit.loops.add(irLoopEdges { parent = outer before = before after = after }) + 1
+    const again = b.reserve(weight, false)
+    const long = b.reserve(weight, false)
+    const ready = b.reserve(weight, false)
+    const done = b.reserve(weight, false)
+    const more = b.reserve(weight, false)
+    irKeepBlock(&b, done)
+    discard b.unit.heads.add(again)
+    b.jump(again)
+    b.begin(again)
+    const left = flowCompute(&b, .Subtract, limit, index)
+    const end = irValue { register = b.register() }
+    b.move(end.register, limit)
+    irBranch(&b, flowAtLeast(left, irValue { literal = 16385 }), long, ready)
+    b.begin(long)
+    const reached = flowCompute(&b, .Add, index, irValue { literal = 16384 })
+    b.move(end.register, reached)
+    b.jump(ready)
+    b.begin(ready)
+    const rounds = flowSizes(&b, &machine, &function, &round, &places, &words, end, done)
+    b.begin(done)
+    const whole = irComparison { condition = 0x84 wide = true left = end right = limit }
+    irBranch(&b, whole, after, more)
+    b.begin(more)
+    // Groups that stopped early leave at least one of them behind.
+    const behind = flowCompute(&b, .Subtract, end, index)
+    irBranch(&b, flowAtLeast(behind, irValue { literal = rounds }), after, again)
+    b.loop = outer
+    b.begin(after)
+    b.jump(rest)
+    b.begin(rest)
+}
+
+/// Whether a total has longer lanes than the elements.
+fn flowWidens(&round flowRound) bool {
+    var i u64 = 0
+    while i < round.totals() {
+        const total = round.total(i)
+        i += 1
+        if flowSums(total.fold) && total.value != 0 && round.width < flowSumWidth(&round, total) {
+            return true
+        }
+    }
+    false
+}
+
+/// Write the loops for the sizes of registers that pay, the widest first. Return how many rounds
+/// a group of the last one has.
+fn flowSizes(
+    &b irBuilder,
+    &machine nativeMachine,
+    &function firFunction,
+    &round flowRound,
+    &places irValues,
+    &words irValues,
+    limit irValue,
+    rest u64
+) u64 {
+    const wide = flowRowOf(&round, 32, false)
+    const narrow = flowRowOf(&round, 16, machine.arm)
+    const narrowPays = flowPays(&round, narrow)
+    var rounds u64 = 0
+    if !machine.arm && flowPays(&round, wide) {
         const next = b.reserve(b.weight, false)
         irKeepBlock(&b, next)
         const asks = !machine.wideRows
@@ -192,20 +298,30 @@ fn flowRunGroups(
             }, go, next)
             b.begin(go)
         }
-        const parts = flowParts(&round)
+        const parts = flowParts(&round, wide)
+        rounds = parts * wide.lanes
         flowLoop(&b, &function, &round, &places, &words, limit, wide, parts, next, asks)
         b.begin(next)
     }
     if narrowPays {
         // What is left behind wide groups is little on most processors.
-        const most = flowParts(&round)
+        const most = flowParts(&round, narrow)
         const parts u64 = if machine.arm { most } else {
             if machine.wideRows || most == 1 { 1 } else { 2 }
         }
-        flowLoop(&b, &function, &round, &places, &words, limit, narrow, parts, rest, false)
+        rounds = parts * narrow.lanes
+        if machine.arm && parts > 1 && flowWidens(&round) {
+            // Up to three of four registers would be left for the loop as it was.
+            const next = b.reserve(b.weight, false)
+            irKeepBlock(&b, next)
+            flowLoop(&b, &function, &round, &places, &words, limit, narrow, parts, next, false)
+            b.begin(next)
+            rounds = narrow.lanes
+        }
+        const last = rounds / narrow.lanes
+        flowLoop(&b, &function, &round, &places, &words, limit, narrow, last, rest, false)
     } else { b.jump(rest) }
-    b.begin(rest)
-    true
+    rounds
 }
 
 /// The only sequence that the rounds write, if they do nothing else than copy the elements of
@@ -353,8 +469,18 @@ fn flowLoop(
 }
 
 /// The registers for each step. Several of them keep a processor from waiting for its last sums.
-fn flowParts(&round flowRound) u64 {
-    if round.len() <= 2 { 4 } else { if round.len() <= 8 { 2 } else { 1 } }
+/// Where sums of short elements take many instructions, it has enough to do before it needs them.
+fn flowParts(&round flowRound, row irRow) u64 {
+    const most u64 = if round.len() <= 2 { 4 } else { if round.len() <= 8 { 2 } else { 1 } }
+    if most == 1 || round.width > 2 || !flowWidens(&round) return most
+    if row.arm return 2
+    var i u64 = 0
+    while i < round.totals() {
+        const total = round.total(i)
+        if flowTotalCost(&round, row, total) >= 4 return 1
+        i += 1
+    }
+    most
 }
 
 /// How many groups a round of the loop runs, by what they cost. More than one only pays because
@@ -541,6 +667,7 @@ fn flowNeeded(&round flowRound) wordTable {
     while i < round.totals() {
         const total = round.total(i)
         flowReadsStep(&needed, total.value)
+        flowReadsStep(&needed, total.other)
         flowReadsStep(&needed, total.mask)
         i += 1
     }

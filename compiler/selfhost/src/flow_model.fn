@@ -123,6 +123,10 @@ struct flowTotal {
     // too much for the total.
     noted bool = false
     fold flowFold = .Sum
+    // The elements that the first ones are multiplied by, or zero. A product has twice the bits.
+    other u64 = 0
+    // Whether the total has four bytes.
+    short bool = false
 }
 
 /// What the rounds of a loop do. Several of them can run at once because nothing in here depends
@@ -139,7 +143,7 @@ struct flowRound {
     width u64 = 0
     signed bool = false
     real bool = false
-    // Eight words for each total.
+    // Ten words for each total.
     sums wordTable = newWordTable()
     // Two words for each write, the sequence and the value. The last one for a sequence counts.
     stores wordTable = newWordTable()
@@ -193,10 +197,10 @@ struct flowRound {
         self.add(flowStep { work = .Xor a = second b = taken })
     }
 
-    fn totals(&self) u64 { self.sums.len() / 8 }
+    fn totals(&self) u64 { self.sums.len() / 10 }
 
     fn total(&self, index u64) flowTotal {
-        const row = index * 8
+        const row = index * 10
         flowTotal {
             local = self.sums.at(row)
             value = self.sums.at(row + 1)
@@ -206,6 +210,8 @@ struct flowRound {
             bits = self.sums.at(row + 5)
             noted = self.sums.at(row + 6) != 0
             fold = flowFoldOf(self.sums.at(row + 7))
+            other = self.sums.at(row + 8)
+            short = self.sums.at(row + 9) != 0
         }
     }
 
@@ -218,6 +224,8 @@ struct flowRound {
         discard self.sums.add(total.bits)
         discard self.sums.add(if total.noted { 1 } else { 0 })
         discard self.sums.add(flowFoldCode(total.fold))
+        discard self.sums.add(total.other)
+        discard self.sums.add(if total.short { 1 } else { 0 })
     }
 
     /// What the round wrote last into a sequence, or zero.

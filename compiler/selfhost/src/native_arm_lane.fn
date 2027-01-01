@@ -34,6 +34,9 @@ enum armLane {
     Halves
     // The bits that are one in each byte.
     Ones
+    // The left operand plus the sums of neighbouring lanes of half the width.
+    PairsOnto
+    PairsOntoSigned
 }
 
 /// The codes stay clear of the opcodes that groups of both processors share.
@@ -60,12 +63,14 @@ fn armLaneCode(work armLane) u64 {
         Sums: 0x41
         Halves: 0x42
         Ones: 0x43
+        PairsOnto: 0x44
+        PairsOntoSigned: 0x45
     }
 }
 
 /// The instruction for a code without its registers, or zero.
 fn armOwnLaneWord(code u64, size u64) u64 {
-    if code < 0x30 || code > 0x43 return 0
+    if code < 0x30 || code > 0x45 return 0
     // cmhs, cmge and the like count the size of a lane in two bits.
     const lane u64 = if size == 8 { 0xc00000 } else { size / 2 << 22 }
     const double u64 = if size == 8 { 0x400000 } else { 0 }
@@ -97,12 +102,18 @@ fn armOwnLaneWord(code u64, size u64) u64 {
     if code == 0x42 return 0x4ea00800
     // cnt
     if code == 0x43 return 0x4e205800
+    // uadalp and sadalp
+    if code == 0x44 return 0x6e206800 | lane
+    if code == 0x45 return 0x4e206800 | lane
     // umaxp
     0x6ea0a400
 }
 
 /// Whether the instruction for a code reads one register.
 fn armTakesOne(code u64) bool { code >= 0x35 && code <= 0x38 || code == 0x3f || code == 0x42 || code == 0x43 }
+
+/// Whether the instruction for a code adds to its left operand.
+fn armAddsOnto(code u64) bool { code == 0x44 || code == 0x45 }
 
 /// Whether the instruction for a code fills each lane with ones or zeros.
 fn armFillsLanes(code u64) bool { code >= 0x30 && code <= 0x33 || code == 0x3f }
@@ -253,4 +264,41 @@ fn armLongProducts(&b irBuilder, row irRow, left irValue, right irValue) irValue
     const second = armLaneGroup(&b, row, .LowerParts, right, right, 4)
     const lower = armLaneGroup(&b, row, .LowProducts, first, second, 4)
     irGroup(&b, row, 0xd4, lower, upper)
+}
+
+/// Add neighbouring lanes to the lanes of a sum, which have twice the width.
+fn armAddPairs(
+    &b irBuilder,
+    row irRow,
+    sums irValue,
+    lanes irValue,
+    width u64,
+    signed bool
+) irValue {
+    armLaneGroup(&b, row, if signed { .PairsOntoSigned } else { .PairsOnto }, sums, lanes, width)
+}
+
+/// Add the products of two groups to the lanes of a sum, which have at least four times the width.
+fn armAddProducts(
+    &b irBuilder,
+    row irRow,
+    sums irValue,
+    left irValue,
+    right irValue,
+    wanted u64,
+    signed bool
+) irValue {
+    const width = row.width
+    const below armLane = if signed { .LowProductsSigned } else { .LowProducts }
+    const above armLane = if signed { .HighProductsSigned } else { .HighProducts }
+    const low = armLaneGroup(&b, row, below, left, right, width)
+    const high = armLaneGroup(&b, row, above, left, right, width)
+    if wanted == width * 4 {
+        const some = armAddPairs(&b, row, sums, low, width * 2, signed)
+        return armAddPairs(&b, row, some, high, width * 2, signed)
+    }
+    const pairs armLane = if signed { .PairsSigned } else { .Pairs }
+    const some = armLaneGroup(&b, row, pairs, low, irValue {}, width * 2)
+    const both = armAddPairs(&b, row, some, high, width * 2, signed)
+    armAddPairs(&b, row, sums, both, width * 4, signed)
 }

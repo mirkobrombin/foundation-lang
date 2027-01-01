@@ -1406,6 +1406,79 @@ check_code(counterloops "[0-9a-f][0-9a-f]5[89ab]204e" --triple aarch64-unknown-l
 # UMAX and MUL of four numbers on ARM64
 check_code(grouploops "[0-9a-f][0-9a-f]6[4-7][ab][0-9a-f]6e" --triple aarch64-unknown-linux-gnu)
 check_code(grouploops "[0-9a-f][0-9a-f]9[c-f][ab][0-9a-f]4e" --triple aarch64-unknown-linux-gnu)
+check_evaluation(smalltotals "")
+# PMADDWD for products of bytes and for sums of halves with a sign, PMULHW and PMULHUW for those of
+# halves
+check_listing(smalltotals 200 700 "vpmaddwd ")
+check_listing(smalltotals 7 28 "vpmulhw ")
+check_listing(smalltotals 3 14 "vpmulhuw ")
+# SADALP and UADALP into lanes of 32 and of 64 bits, also behind SMULL2 and UMULL2
+foreach(pattern IN ITEMS "6[89ab]604e" "6[89ab]a04e" "6[89ab]606e" "6[89ab]a06e"
+        "c[0-3][23][0-9a-f]4e" "c[0-3][23][0-9a-f]6e" "c[0-3][67][0-9a-f]4e"
+        "c[0-3][67][0-9a-f]6e")
+    check_code(smalltotals "[0-9a-f][0-9a-f]${pattern}" --triple aarch64-unknown-linux-gnu)
+endforeach()
+function(check_total_panics)
+    foreach(backend IN ITEMS forge c)
+        check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+            "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/smalltotals.fn"
+            --backend "${backend}" -o program)
+        foreach(mode IN ITEMS returning rising short long limit head wrapped unsigned high
+                past from late low deep top edge)
+            set(pattern "i32 overflow.*main[.]shortsUp .*fn:21:39.*main[.]returning ")
+            if(mode STREQUAL "rising")
+                set(pattern "u64 overflow.*main[.]bytesUp .*fn:5:27.*main[.]rising ")
+            elseif(mode STREQUAL "long")
+                set(pattern "i32 overflow.*main[.]dotUp .*fn:73:9.*main[.]main ")
+            elseif(mode STREQUAL "limit")
+                set(pattern "index out of bounds.*main[.]partUp .*main[.]main ")
+            elseif(mode STREQUAL "head")
+                set(pattern "index out of bounds.*main[.]headUp .*main[.]main ")
+            elseif(mode STREQUAL "wrapped")
+                set(pattern "index out of bounds.*main[.]onceUp .*main[.]main ")
+            elseif(mode STREQUAL "unsigned")
+                set(pattern "u32 overflow.*main[.]pixelsUp .*main[.]main ")
+            elseif(mode STREQUAL "high")
+                set(pattern "i32 overflow.*main[.]highUp .*main[.]main ")
+            elseif(mode STREQUAL "past" OR mode STREQUAL "from")
+                set(pattern "index out of bounds.*main[.]${mode}Up .*main[.]main ")
+            elseif(mode STREQUAL "late")
+                set(pattern "index out of bounds.*main[.]onceUp .*main[.]main ")
+            elseif(mode STREQUAL "low" OR mode STREQUAL "edge")
+                set(pattern "i32 overflow.*main[.]${mode}Up .*main[.]main ")
+            elseif(mode STREQUAL "deep")
+                set(pattern "i64 overflow.*main[.]deepUp .*main[.]main ")
+            elseif(mode STREQUAL "top")
+                set(pattern "u32 overflow.*main[.]topUp .*main[.]main ")
+            elseif(mode STREQUAL "short")
+                set(pattern "index out of bounds.*main[.]dotUp .*fn:73:45.*main[.]main ")
+            endif()
+            execute_process(COMMAND "${WORK}/program" "${mode}" RESULT_VARIABLE status
+                ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+            if(NOT status STREQUAL "1" OR output OR NOT trace MATCHES "${pattern}")
+                message(FATAL_ERROR "incorrect ${mode} total (${backend}): ${status}, ${trace}")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+check_total_panics()
+check_evaluation(longtotals "")
+function(check_long_total_panics)
+    foreach(backend IN ITEMS forge c)
+        check_status(0 "${CMAKE_COMMAND}" -E env "FOUNDATION_C_RUNTIME_ARCHIVE=${RUNTIME}"
+            "FOUNDATION_C_COMPILER=${CC}" "${COMPILER}" build "${cases}/longtotals.fn"
+            --backend "${backend}" -o program)
+        foreach(mode IN ITEMS full least)
+            execute_process(COMMAND "${WORK}/program" "${mode}" RESULT_VARIABLE status
+                ERROR_VARIABLE trace OUTPUT_VARIABLE output TIMEOUT 10)
+            if(NOT status STREQUAL "1" OR output OR
+                    NOT trace MATCHES "i32 overflow.*main[.]shortsUp .*fn:9:27.*main[.]main ")
+                message(FATAL_ERROR "incorrect ${mode} total (${backend}): ${status}, ${trace}")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+check_long_total_panics()
 # ADDP of sixteen bytes joins the bits of a mask on ARM64.
 check_code(vectorlife "[0-9a-f][0-9a-f]b[c-f][23][0-9a-f]4e" --triple aarch64-unknown-linux-gnu)
 check_evaluation(vectorframe "")
@@ -1993,7 +2066,7 @@ function(check_wide_vectors)
     if(NOT flags)
         return()
     endif()
-    set(names vectors vectorlife vectorpanic vectorroom grouploops counterloops countones
+    set(names vectors vectorlife vectorpanic vectorroom grouploops counterloops countones smalltotals longtotals
         vectorcopy vectorframe vectorcells vectorsigned vectorrows)
     foreach(type IN LISTS vector_types)
         list(APPEND names shapes-${type})
@@ -2046,7 +2119,8 @@ extern unsigned char fdn_processor_wide;
 __attribute__((constructor)) static void narrow(void) { fdn_processor_wide = 0; }
 __attribute__((destructor)) static void check(void) { if (fdn_processor_wide) _exit(3); }
 ")
-    set(names vectors vectorlife vectorroom grouploops counterloops)
+    set(names vectors vectorlife vectorroom grouploops counterloops smalltotals
+        longtotals)
     foreach(type IN LISTS vector_types)
         list(APPEND names shapes-${type})
     endforeach()

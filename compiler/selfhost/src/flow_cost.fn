@@ -19,7 +19,7 @@ fn flowPays(&round flowRound, row irRow) bool {
     while i < round.totals() {
         const total = round.total(i)
         i += 1
-        single += 2
+        single += if total.other == 0 { 2 } else { 3 }
         grouped += flowTotalCost(&round, row, total)
     }
     single += round.stores.len() / 2
@@ -102,13 +102,32 @@ fn flowTotalCost(&round flowRound, row irRow, total flowTotal) u64 {
         Sum: {
             if total.value == 0 return if masked == 0 { 0 } else { 4 }
             const noted u64 = if !total.noted { 0 } else { if round.signed { 3 } else { 1 } }
-            const widens u64 = if round.width == 8 || total.noted && round.width == 4 { 0 } else {
-                if round.width == 1 && !round.signed { 1 } else { 5 }
-            }
-            1 + masked + noted + widens
+            1 + masked + noted + if total.other == 0 {
+                flowWidenCost(row, round.width, flowSumWidth(&round, total))
+            } else { flowProductsCost(row, flowSumWidth(&round, total)) }
         }
         Least: if irPickOpcode(row, false) != 0 { 1 + masked * 3 } else { flowTestCost(row, 1) + 4 }
         Most: if irPickOpcode(row, true) != 0 { 1 + masked * 3 } else { flowTestCost(row, 1) + 4 }
         _: 1 + masked * 3
     }
+}
+
+/// What it costs to add up the lanes of a group until they are wide enough.
+fn flowWidenCost(row irRow, width u64, wanted u64) u64 {
+    if width == wanted return 0
+    // The last step adds to the sum as well.
+    if row.arm return irBitCount(wanted / width) - 2
+    if width == 1 && !row.signed return 1
+    const each u64 = if row.signed { 4 } else { 3 }
+    const steps = irBitCount(wanted / width) - 1
+    // One instruction adds neighbours of two bytes with a sign.
+    if row.signed && width <= 2 { steps * each - 3 } else { steps * each }
+}
+
+/// The same for the products of two groups.
+fn flowProductsCost(row irRow, wanted u64) u64 {
+    if row.arm return if wanted == row.width * 4 { 3 } else { 4 }
+    const more = flowWidenCost(row, row.width * 4, wanted)
+    if row.width == 2 return 5 + flowWidenCost(row, 4, 8) * 2
+    more + if row.signed { 9 } else { 7 }
 }
