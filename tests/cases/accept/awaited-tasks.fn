@@ -1,0 +1,201 @@
+import std.concurrent
+import std.format
+import std.text
+
+// Tasks that another one starts and waits for at once, beside others that want a turn.
+
+struct Note {
+    Text String
+
+    fn drop(&self) void {
+        print("drop " + self.Text)
+    }
+}
+
+enum Fault {
+    Odd(i32)
+}
+
+@tasklocal
+var Depth i32 = 0
+
+fn deeper() i32 {
+    Depth.Edit(fn(&depth i32) i32 {
+        depth += 1
+        depth + 0
+    })
+}
+
+task leaf($name String, value i32) i32 {
+    print(name + " leaf " + format.I32(value) + " depth " + format.I32(deeper()))
+    value * 2
+}
+
+task middle($name String, value i32) i32 {
+    discard deeper()
+    const pending = spawn leaf(text.Copy(name), value + 1)
+    const found = $pending.wait()
+    print(name + " middle depth " + format.I32(deeper()))
+    found + 1
+}
+
+task outer($name String, count i32) i32 {
+    discard deeper()
+    var sum = 0
+    for index in 0..count {
+        const pending = spawn middle(text.Copy(name), index)
+        const one = $pending.wait()
+        sum += one
+        const again = spawn middle(text.Copy(name), index + 10)
+        const more = $again.wait()
+        sum += more
+    }
+    print(name + " outer depth " + format.I32(deeper()))
+    sum
+}
+
+task keep($note own Note, value i32) Result<own Note, Fault> {
+    if value % 2 == 1 return .Err(.Odd(value))
+    const local = own Note { Text = "local of " + note.Text }
+    discard deeper()
+    print("keep " + note.Text + " beside " + local.Text)
+    .Ok(note)
+}
+
+task pass(value i32) Result<String, Fault> {
+    const note = own Note { Text = "note " + format.I32(value) }
+    const pending = spawn keep($note, value)
+    const kept = $pending.wait()
+    const held = kept else error { return .Err(error) }
+    .Ok("passed " + held.Text)
+}
+
+task spread(value i32) i32 {
+    const pass = spawn pass(value)
+    const result = $pass.wait()
+    match result {
+        Ok(found): {
+            print(found)
+            1
+        }
+        Err(error): match error {
+            Odd(number): {
+                print("odd " + format.I32(number))
+                0 - number
+            }
+        }
+    }
+}
+
+// Calls itself, so its body cannot lie in itself for ever.
+task countDown(from i32) i32 {
+    if from == 0 return 0
+    const next = spawn countDown(from - 1)
+    const below = $next.wait()
+    below + from
+}
+
+// Nothing comes on the channel, so each turn takes a millisecond.
+task nap(turns i32) void {
+    const Channel { sender receiver } = channel<i32>(1)
+    for turn in 0..turns {
+        select {
+            const value = receiver.receive(): discard value
+            timeout 1.milliseconds: {}
+            else error: discard error
+        }
+    }
+    discard sender
+}
+
+task slow($name String, delay i32) String {
+    const pause = spawn nap(delay)
+    $pause.wait()
+    name + " slept"
+}
+
+task sleeper($name String, delay i32) void {
+    const pending = spawn slow(text.Copy(name), delay)
+    const told = $pending.wait()
+    print(told)
+}
+
+task offer($sender Sender<i32>, value i32) bool {
+    const sent = sender.send(value)
+    match sent {
+        Ok: true
+        Err(error): {
+            discard error
+            false
+        }
+    }
+}
+
+task produce($sender Sender<i32>) void {
+    const pending = spawn offer($sender, 41)
+    const done = $pending.wait()
+    print(if done { "sent" } else { "not sent" })
+}
+
+task take($receiver Receiver<i32>) void {
+    const received = receiver.receive()
+    match received {
+        Ok(value): print("received " + format.I32(value))
+        Err(error): {
+            discard error
+            print("closed")
+        }
+    }
+}
+
+task watch($cancel concurrent.Cancellation) bool {
+    const pause = spawn nap(1)
+    $pause.wait()
+    cancel.IsRequested()
+}
+
+task supervise($cancel concurrent.Cancellation) void {
+    const pending = spawn watch($cancel)
+    const stopped = $pending.wait()
+    print(if stopped { "stopped" } else { "went on" })
+}
+
+fn main() i32 {
+    const first = spawn outer("a", 2)
+    const second = spawn outer("b", 2)
+    const firstValue = $first.wait()
+    print("a " + format.I32(firstValue))
+    const secondValue = $second.wait()
+    print("b " + format.I32(secondValue))
+    print("root depth " + format.I32(deeper()))
+
+    for value in 4..6 {
+        const pending = spawn spread(value)
+        const pendingValue = $pending.wait()
+        print(format.I32(pendingValue))
+    }
+
+    const down = spawn countDown(40)
+    const downValue = $down.wait()
+    print(format.I32(downValue))
+
+    const late = spawn sleeper("late", 60)
+    const early = spawn sleeper("early", 5)
+    $late.wait()
+    $early.wait()
+
+    const Channel { sender receiver } = channel<i32>(0)
+    const producing = spawn produce($sender)
+    const taking = spawn take($receiver)
+    $taking.wait()
+    $producing.wait()
+
+    const source = concurrent.NewCancellationSource()
+    const watched = spawn supervise(source.Token())
+    source.Cancel()
+    $watched.wait()
+
+    // Dropping a task stops it, and what it holds ends.
+    discard spawn sleeper("dropped", 1)
+    0
+}

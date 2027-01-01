@@ -1,0 +1,110 @@
+package main
+
+import std.array
+import std.bits
+import std.bytes
+import std.net
+import std.text
+
+// The bytes of a text, repeated so that the end lies at every distance from a block of sixteen.
+fn filled(count u64) String {
+    var out = text.NewBuilder()
+    for i in none()..count {
+        discard out.WriteCodePoint(97 + i % 26)
+    }
+    const made = out.Finish() else { return "" }
+    made
+}
+
+fn none() u64 { 0 }
+
+fn origin() usize { 0 }
+
+fn sameHashes() bool {
+    var ok = true
+    for size in none()..40 {
+        const word = filled(size)
+        const alone = bits.HashPart(word, 0, size)
+        for before in none()..12 {
+            // The hash depends on the bytes alone, not on what stands around them.
+            const wide = f"${filled(before)}${word}"
+            const wider = f"${wide}###"
+            const from = before
+            const to = from + size
+            if bits.HashPart(wide, from, to) != alone { ok = false }
+            if bits.HashPart(wider, from, to) != alone { ok = false }
+        }
+    }
+    ok
+}
+
+fn distinctHashes() u64 {
+    var seen = array.New<u64>()
+    var twice u64 = 0
+    for size in none()..60 {
+        const word = filled(size)
+        const hash = bits.HashPart(word, 0, size)
+        for i in origin()..seen.Len() {
+            if seen[i] == hash { twice += 1 }
+        }
+        seen.Push(hash)
+    }
+    twice
+}
+
+fn findsEveryPlace() bool {
+    var ok = true
+    for size in origin() + 1..50 {
+        for place in origin()..size {
+            var data = array.New<u8>()
+            for i in origin()..size { data.Push(if i == place { 33 } else { 46 }) }
+            for start in origin()..size {
+                const expected = if start <= place { place } else { size }
+                if text.FindByte(data, start, size, 33) != expected { ok = false }
+            }
+            if text.FindByte(data, 0, place, 33) != place { ok = false }
+        }
+    }
+    ok
+}
+
+fn lines(data [u8]) void {
+    var at usize = 0
+    while at < len(data) {
+        const line = net.LineAt(data, at)
+        print(f"line ${at} to ${line.End}, next ${line.Next}")
+        at = line.Next
+    }
+}
+
+fn bytesIn(data bytes.Bytes) u64 {
+    const count = data.Len() else { return 0 }
+    count
+}
+
+fn moved() void {
+    var values = array.New<u8>()
+    const letters [5]u8 = [65, 66, 67, 68, 69]
+    for code in letters { values.Push(code) }
+    const owned = bytes.FromArray($values)
+    print(f"${bytesIn(owned)} bytes")
+    var page = array.New<u8>()
+    page.Push(60)
+    owned.AppendTo(&page) else error {
+        discard error
+        print("not added")
+        return
+    }
+    page.Push(62)
+    print(text.Part("<ABCDE>", 1, 6))
+    print(f"${page.Len()} in the page, the last ${page[page.Len() - 1]}")
+    const empty = bytes.FromArray(array.New<u8>())
+    print(f"${bytesIn(empty)} bytes")
+}
+
+fn main() i32 {
+    print(f"${sameHashes()} ${distinctHashes()} ${findsEveryPlace()}")
+    lines("GET / HTTP/1.1\r\nHost: a\r\n\r\nx: y\r\n")
+    moved()
+    0
+}

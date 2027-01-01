@@ -1,0 +1,99 @@
+package tests.accept.movedArguments
+
+import std.array
+
+struct Wide {
+    first String
+    second String
+    third String
+    numbers array.Array<u64>
+    a u64
+    b u64
+    c u64
+}
+
+fn rounds(count u64) u64 { count }
+
+fn note(from String, number u64) String { f"${from} number ${number} long enough to be on the heap" }
+
+fn wide(number u64) Wide {
+    var numbers = array.New<u64>()
+    numbers.Push(number)
+    numbers.Push(number * 2)
+    Wide {
+        first = note("first", number)
+        second = note("second", number)
+        third = note("third", number)
+        numbers = $numbers
+        a = number
+        b = number + 1
+        c = number + 2
+    }
+}
+
+fn total($value Wide) u64 {
+    var sum = value.a + value.b + value.c
+    for number in value.numbers { sum += number }
+    sum + u64.From(len(value.first)) + u64.From(len(value.second)) + u64.From(len(value.third))
+}
+
+fn turned($value Wide, by u64) Wide {
+    if by == 0 return value
+    if by > 90 {
+        for step in 0..rounds(3) {
+            if step == 2 return wide(by)
+        }
+    }
+    var next = value
+    next.a += by
+    next.numbers.Push(by)
+    turned($next, by - 1)
+}
+
+fn joined($left String, $right String) String { f"${left} / ${right}" }
+
+fn picked(number u64) String {
+    // The value of the match moves its own locals away in rounds before the call that returns.
+    joined($match number % 2 {
+        0: {
+            var text = ""
+            for step in 0..rounds(3) {
+                const piece = note("piece", number + step)
+                text = joined($text, $piece)
+            }
+            text
+        }
+        _: { note("odd", number) }
+    }, $note("end", number))
+}
+
+fn early(number u64, keep bool) u64 {
+    const value = wide(number)
+    const other = wide(number + 1)
+    if keep return total($value) + total($other)
+    return total($other)
+}
+
+fn through(number u64) u64 {
+    var sum u64 = 0
+    for step in 0..rounds(4) {
+        const value = wide(number + step)
+        if step == 1 { continue }
+        sum += total($turned($value, step))
+    }
+    sum
+}
+
+fn main() i32 {
+    var value = wide(5)
+    value = turned($value, 3)
+    value = turned($value, 0)
+    print(f"${value.a} ${value.first} ${len(value.numbers)}")
+    print(f"${total($value)}")
+    for number in 0..rounds(4) {
+        print(picked(number))
+        print(f"${early(number, number % 2 == 0)} ${through(number)}")
+    }
+    print(f"${total($turned($wide(1), 95))}")
+    0
+}
