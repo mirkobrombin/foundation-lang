@@ -1,13 +1,77 @@
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#endif
+#endif
+
 #include "foundation/runtime.h"
 
 #include <stdint.h>
 #include <stdlib.h>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 
 static void require(bool condition) {
     if (!condition) {
         abort();
     }
 }
+
+#if !defined(_WIN32)
+/* An abort ends both directions, but the number of the descriptor is free for the next socket only
+   when nobody holds a half any more: a transfer on another thread may still use it. */
+static void abort_keeps_the_descriptor(bool reader_first) {
+    char directory[] = "/tmp/fdn-net-XXXXXX";
+    char path[64];
+    struct sockaddr_un address;
+    uint64_t connection = 0;
+    uint64_t reader = 0;
+    uint64_t writer = 0;
+    uint64_t controller = 0;
+    require(mkdtemp(directory) != NULL);
+    (void)snprintf(path, sizeof(path), "%s/peer", directory);
+    (void)memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    (void)memcpy(address.sun_path, path, strlen(path) + 1);
+    const int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    require(listener >= 0);
+    require(bind(listener, (const struct sockaddr *)&address, (socklen_t)sizeof(address)) == 0);
+    require(listen(listener, 1) == 0);
+    const int descriptor = dup(listener);
+    require(descriptor >= 0);
+    require(close(descriptor) == 0);
+    const fdn_string name = fdn_string_static(path, strlen(path));
+    require(foundation_runtime_net_local_dial(&name, &connection) == 0);
+    require(fcntl(descriptor, F_GETFD) != -1);
+    require(foundation_runtime_net_split_controlled(connection, &reader, &writer,
+                                                    &controller) == 0);
+    foundation_runtime_net_connection_close(connection);
+    foundation_runtime_net_controller_abort(controller);
+    if (reader_first) {
+        foundation_runtime_net_reader_close(reader);
+    } else {
+        foundation_runtime_net_writer_close(writer);
+    }
+    require(fcntl(descriptor, F_GETFD) != -1);
+    if (reader_first) {
+        foundation_runtime_net_writer_close(writer);
+    } else {
+        foundation_runtime_net_reader_close(reader);
+    }
+    require(fcntl(descriptor, F_GETFD) == -1);
+    require(foundation_runtime_net_live_connections() == 0);
+    require(close(listener) == 0);
+    require(unlink(path) == 0);
+    require(rmdir(directory) == 0);
+}
+#endif
 
 int main(void) {
     const size_t baseline = fdn_live_allocations();
@@ -142,6 +206,10 @@ int main(void) {
     require(foundation_runtime_net_live_connections() == 0);
     require(foundation_runtime_net_live_requests() == 0);
     require(foundation_runtime_net_live_services() == 0);
+#if !defined(_WIN32)
+    abort_keeps_the_descriptor(true);
+    abort_keeps_the_descriptor(false);
+#endif
     require(fdn_live_allocations() == baseline);
     return 0;
 }
