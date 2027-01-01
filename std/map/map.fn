@@ -78,14 +78,15 @@ struct Map<K, V> {
     // that is already there does not change.
     fn Place(&self, $key K, $value V) usize {
         const mark = self.mark(key)
+        const word = self.word(key)
         if self.count != 0 {
-            match self.look(key, mark, self.word(key)) {
+            match self.look(key, mark, word) {
                 Some(slot): { return self.spot(slot) }
                 None: {}
             }
         }
         if self.count == self.room { self.grow(self.count + 1) }
-        self.add($key, $value, mark)
+        self.addWithWord($key, $value, mark, word)
     }
 
     // Sets the value of a key and returns the one it had.
@@ -239,6 +240,20 @@ struct Map<K, V> {
         // SAFETY: bounds: every block has room past the count.
         unsafe {
             if self.rule.words { *(self.words + at) = self.word(key) }
+            moveInto(self.keys + at, $key)
+            moveInto(self.values + at, $value)
+        }
+        self.tie(mark, spot)
+        self.count = usize.From(spot) + 1
+        at
+    }
+
+    fn addWithWord(&self, $key K, $value V, mark u64, word u64) usize {
+        const at = self.count
+        const spot = halfOf(u64.From(at))
+        // SAFETY: bounds: every block has room past the count.
+        unsafe {
+            if self.rule.words { *(self.words + at) = word }
             moveInto(self.keys + at, $key)
             moveInto(self.values + at, $value)
         }

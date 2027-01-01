@@ -97,7 +97,9 @@ struct Buffer {
         unsafe {
             *(self.block + self.count) = low
         }
-        self.count += 1
+        // The capacity guard proves that this increment cannot wrap.
+        const next = usize.From(bits.Add(u64.From(self.count), 1))
+        self.count = next
     }
 
     // Adds a number of `size` bytes, the highest byte first.
