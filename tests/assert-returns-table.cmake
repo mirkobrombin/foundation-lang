@@ -30,15 +30,18 @@ function(check_returns_trace program)
 endfunction()
 
 # The object of a program lists the calls that leave no frame beside its code, and
-# no instruction behind a call holds a place.
+# no instruction behind a call holds a place. On ARM64 every call has a frame.
 check_returns_step("${COMPILER}" emit-native deep.fn -o "${WORK}/deep.o")
-check_returns_step("${READELF}" -SW "${WORK}/deep.o")
-if(NOT output MATCHES "fdn_returns +PROGBITS [^\n]* AL ")
-    message(FATAL_ERROR "the object has no table of returns:\n${output}")
-endif()
-file(READ "${WORK}/deep.o" code HEX)
-if(code MATCHES "e8........0f1f80(0[1-9a-f]|[1-9a-f].)")
-    message(FATAL_ERROR "a call of the object still leaves its place behind it")
+cmake_host_system_information(RESULT host_processor QUERY OS_PLATFORM)
+if(host_processor STREQUAL "x86_64")
+    check_returns_step("${READELF}" -SW "${WORK}/deep.o")
+    if(NOT output MATCHES "fdn_returns +PROGBITS [^\n]* AL ")
+        message(FATAL_ERROR "the object has no table of returns:\n${output}")
+    endif()
+    file(READ "${WORK}/deep.o" code HEX)
+    if(code MATCHES "e8........0f1f80(0[1-9a-f]|[1-9a-f].)")
+        message(FATAL_ERROR "a call of the object still leaves its place behind it")
+    endif()
 endif()
 
 # The trace is the same from the linker of the compiler and from the one of the
