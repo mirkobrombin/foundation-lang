@@ -90,7 +90,16 @@ struct irRooms {
             i += 3
             if self.writers.at(low) < 2 || self.starts(low, i - 3) continue
             self.spread(low)
-            var k u64 = 0
+            // What one fact says alone needs no second one.
+            var k = i - 3
+            while k < count {
+                const to = self.state.at(k + 1)
+                if self.state.at(k) == low && self.state.at(k + 2) == self.reach.at(to) {
+                    self.reach.set(to, 0)
+                }
+                k += 3
+            }
+            k = 0
             while k < count {
                 const high = self.state.at(k + 1)
                 k += 3
