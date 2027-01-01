@@ -226,9 +226,10 @@ fn buildRecordSources(&record buildRecord, &sources arena<projectSource>, input 
         const source = sources.take(index) else { panic("project source slot is empty") }
         const identity = text.Copy(source.identity)
         // Sources that the compiler itself provides have no file. Some of them have the name of one
-        // in the library, which would take their place.
-        const made = path.IsAbsolute(identity) && projectSdkLibraryInput(library, identity) &&
-            !buildFilePresent(identity)
+        // in the library, which would take their place. One follows from the other sources.
+        const made = path.IsAbsolute(identity) && !buildFilePresent(identity) &&
+            (projectSdkLibraryInput(library, identity) ||
+                path.FileName(identity) == projectGeneratedName())
         const provided = made || !path.IsAbsolute(identity)
         if made { record.absent(identity) }
         if !provided { record.source(identity, source.contents) }
