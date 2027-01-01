@@ -875,8 +875,13 @@ fn runCompilerBuildWithOverlays(
     const place = buildResultPlace(input, &options, &overlays)
     if buildResultReuse(place, outputPath) return 0
     if place.usable { options.record = newBuildRecord(outputPath, place.cache) }
+    const given = options.inputs.len() + options.links.len() + options.libraryPaths.len()
     const prepared = prepareCompilerExecutable(input, .Production, target.platform, &options)
     if prepared != 0 return prepared
+    // What a package links comes from places that the record does not know.
+    if options.inputs.len() + options.links.len() + options.libraryPaths.len() != given {
+        options.record.valid = false
+    }
     companionPrepare(input, outputPath, &target, &options)
     const status = compileCompilerProgram(input, outputPath, place, &target, &options, &overlays)
     options.companion.stop()
