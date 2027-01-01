@@ -396,11 +396,34 @@ fn nativeEmitUnit(
     input String,
     &target nativeCallTarget
 ) bool {
+    match replace machine.cache with .None {
+        None: {}
+        Some(found): {
+            var cache = found
+            const taken = nativeTakePlan(&machine, &cache, &function, id, &target)
+            cache.last = .None
+            machine.cache = .Some(cache)
+            if taken return true
+            if machine.failed return false
+        }
+    }
+    irStartJudging(&machine)
     const lowered = irLowerVersions(&machine, &program, &function) else { return false }
     var unit = lowered
     const note = nativeBeginNote(&machine, &unit)
     machine.planned = .Some(unit)
     if !nativePlannedUnit(&machine, &program, &function, id, input, &target) return false
     nativeEndNote(&machine, note, id)
+    match replace machine.cache with .None {
+        None: {}
+        Some(found): {
+            var cache = found
+            match replace cache.last with .None {
+                None: {}
+                Some(payload): nativeKeepPlan(&machine, &cache, id, note, payload)
+            }
+            machine.cache = .Some(cache)
+        }
+    }
     true
 }

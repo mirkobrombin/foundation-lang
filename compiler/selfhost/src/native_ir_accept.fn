@@ -152,12 +152,16 @@ fn irAcceptedCall(
         if irAsksForMemory(&program, call.function) { machine.fills += 1 }
         return true
     }
-    if level == irMovedLevels() + 1 && machine.unfolds == call.function + 1 return true
+    if level == irMovedLevels() + 1 && machine.unfolds == call.function + 1 {
+        machine.met += 1
+        return true
+    }
     if firNumberWorks(&program, call.function) return true
     if irAlwaysWorks(irMethodOf(&machine, &program, call.function)) return true
     // The slot of a function being compiled is empty. A call of it stays a call.
     const selected = program.functions.take(call.function) else {
         machine.keeps += 1
+        machine.met += 1
         return irKeepsCalls(&machine)
     }
     var callee = selected
@@ -167,6 +171,7 @@ fn irAcceptedCall(
         const starts = callee.hasBody && machine.fusing && irKeepsCalls(&machine)
         program.functions.restore(call.function, $callee)
         machine.keeps += 1
+        machine.met += 1
         return starts
     }
     const accepted = if callee.hasBody {
@@ -371,8 +376,8 @@ fn irInlineDepth() u64 { irMovedLevels() + 8 }
 
 /// An inlined body enters no frame. What it calls must be inlined as well,
 /// need no frame, or be an import. Where frames open for such a call, it must be
-/// on a slow path. The answer is the same wherever the call is: a function that
-/// comes back to itself is refused from every side.
+/// on a slow path. The answer is kept for all functions, except where it depends on the one being
+/// compiled.
 fn irInlinable(
     &machine nativeMachine,
     &program firProgram,
@@ -390,17 +395,38 @@ fn irInlinable(
     while machine.judged.len() <= at { discard machine.judged.add(0) }
     const known = machine.judged.at(at)
     if (known & 4) != 0 { machine.keeps += 1 }
-    if known != 0 return known != 1
+    if (known & 8) != 0 { machine.fills += 1 }
+    if (known & 16) != 0 { machine.met += 1 }
+    if known != 0 return (known & 2) != 0
     const fits = moved || !irTooLong(&callee, 1) || irKeepsVectors(&machine, &program, &callee)
     const kept = machine.keeps
     const filled = machine.fills
+    const met = machine.met
     const accepted = fits && irAcceptedFunction(&machine, &program, &callee, level)
+    if !accepted {
+        // What a refused body holds stays behind its call.
+        machine.keeps = kept
+        machine.fills = filled
+    }
     // One bit for a body with calls in it, and one for a body that asks for memory.
     var judged u64 = if accepted { 2 } else { 1 }
     if accepted && machine.keeps != kept { judged += 4 }
     if accepted && machine.fills != filled { judged += 8 }
+    if machine.met != met {
+        judged += 16
+        discard machine.passing.add(at)
+    }
     machine.judged.set(at, judged)
     accepted
+}
+
+/// Forget what was judged for the function before.
+fn irStartJudging(&machine nativeMachine) void {
+    while machine.passing.len() != 0 {
+        const last = machine.passing.len() - 1
+        machine.judged.set(machine.passing.at(last), 0)
+        machine.passing.truncate(last)
+    }
 }
 
 /// What is known of an accepted body: four when it has calls, and eight when it asks for memory.
@@ -433,6 +459,7 @@ fn irUnfolds(
     var calls u64 = 0
     i = 0
     while i < function.expressions.len() {
+        irFoldNamedCall(&program, &function, i)
         match nativeOperand(&function, i) {
             Call(call): {
                 if cCallKindFunction(call.kind) && call.function == id { calls += 1 }
@@ -457,7 +484,12 @@ fn irWorthBody(started u64, size u64, length u64, cold bool, repeats bool) bool 
 }
 
 /// Where the functions that a short function calls stand in their list, and how many there are.
-fn irListCalled(&machine nativeMachine, &callee firFunction, id u64) irSlots {
+fn irListCalled(
+    &machine nativeMachine,
+    &program firProgram,
+    &callee firFunction,
+    id u64
+) irSlots {
     while machine.calledSpans.len() <= id * 2 + 1 { discard machine.calledSpans.add(0) }
     if machine.calledSpans.at(id * 2) == 0 {
         machine.calledSpans.set(id * 2, machine.called.len() + 1)
@@ -466,6 +498,7 @@ fn irListCalled(&machine nativeMachine, &callee firFunction, id u64) irSlots {
         } else { 0 }
         var i u64 = 0
         while i < count {
+            irFoldNamedCall(&program, &callee, i)
             match nativeOperand(&callee, i) {
                 Call(call): {
                     if cCallKindFunction(call.kind) { discard machine.called.add(call.function) }
@@ -483,9 +516,14 @@ fn irListCalled(&machine nativeMachine, &callee firFunction, id u64) irSlots {
 }
 
 /// Whether a short callee calls the function being compiled back.
-fn irCallsBack(&machine nativeMachine, &callee firFunction, id u64) bool {
+fn irCallsBack(
+    &machine nativeMachine,
+    &program firProgram,
+    &callee firFunction,
+    id u64
+) bool {
     if machine.compiled == 0 || machine.compiled == id + 1 return false
-    const called = irListCalled(&machine, &callee, id)
+    const called = irListCalled(&machine, &program, &callee, id)
     var at = called.first
     while at < called.end {
         if machine.called.at(at) + 1 == machine.compiled return true
@@ -502,7 +540,7 @@ fn irUnfoldsPair(
     &callee firFunction,
     id u64
 ) bool {
-    if !irCallsBack(&machine, &callee, id) return false
+    if !irCallsBack(&machine, &program, &callee, id) return false
     const caller = machine.compiled
     if !irUnfolds(&machine, &program, &callee, caller - 1) return false
     // What is judged here holds for this caller alone.

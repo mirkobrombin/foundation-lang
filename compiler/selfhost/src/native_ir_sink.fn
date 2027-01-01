@@ -5,13 +5,15 @@ package foundation.compiler
 struct irSunk {
     // One bit for every loop and place.
     bits wordTable = newWordTable()
+    // The same for the places that only the blocks on the common way put off. A call in another
+    // block gets their address, and finds them in the frame.
+    apart wordTable = newWordTable()
     words u64 = 0
     any bool = false
 
-    fn has(&self, loop u64, bit u64) bool {
-        const row = loop * self.words
-        irHasBit(&self.bits, row, bit)
-    }
+    fn has(&self, loop u64, bit u64) bool { irHasBit(&self.bits, loop * self.words, bit) }
+
+    fn hasApart(&self, loop u64, bit u64) bool { irHasBit(&self.apart, loop * self.words, bit) }
 }
 
 /// More work than this is not worth a store less in every round.
@@ -53,14 +55,19 @@ fn irLookPlaces(&reloads irReloads, &known wordTable, item irInstruction, at u64
     }
 }
 
+/// Whether a block of a loop puts writes off: all do, or only those on the common way.
+fn irPutsOff(&unit irUnit, id u64, loop u64, apart bool) bool {
+    irBlockInLoop(&unit, id, loop) && !(apart && irStandsBy(irReadBlock(&unit, id)))
+}
+
 /// What the writes of every place in a loop weigh.
-fn irWeighStores(&unit irUnit, &reloads irReloads, loop u64) wordTable {
+fn irWeighStores(&unit irUnit, &reloads irReloads, loop u64, apart bool) wordTable {
     var weights = zeroWords(reloads.bits)
     var i u64 = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
         i += 1
-        if !irBlockInLoop(&unit, id, loop) continue
+        if !irPutsOff(&unit, id, loop, apart) continue
         const block = irReadBlock(&unit, id)
         var at = block.start
         while at < block.end {
@@ -76,7 +83,7 @@ fn irWeighStores(&unit irUnit, &reloads irReloads, loop u64) wordTable {
 }
 
 /// How often control leaves a loop.
-fn irWeighExits(&unit irUnit, loop u64) u64 {
+fn irWeighExits(&unit irUnit, loop u64, apart bool) u64 {
     var weight u64 = 0
     var i u64 = 0
     while i < unit.order.len() {
@@ -84,12 +91,13 @@ fn irWeighExits(&unit irUnit, loop u64) u64 {
         i += 1
         if !irBlockInLoop(&unit, id, loop) continue
         const block = irReadBlock(&unit, id)
+        if apart && irStandsBy(block) continue
         var side u64 = 0
         while side < 2 {
             match irSuccessor(&unit, block, side) {
                 Some(target): {
                     const next = irReadBlock(&unit, target)
-                    if !irInsideLoop(&unit, next.loop, loop) {
+                    if !irInsideLoop(&unit, next.loop, loop) || (apart && irStandsBy(next)) {
                         weight += if next.weight < block.weight { next.weight } else {
                             block.weight
                         }
@@ -108,10 +116,13 @@ fn irFindSunk(&unit irUnit, &reloads irReloads, &known wordTable) irSunk {
     var sunk = irSunk { words = reloads.words }
     const loops = unit.loops.len()
     sunk.bits = zeroWords((loops + 1) * reloads.words)
+    sunk.apart = zeroWords((loops + 1) * reloads.words)
     if loops * unit.instructions.len() > irSinkLimit() return sunk
+    var returning = irFindReturning(&unit)
     var loop u64 = 1
     while loop <= loops {
-        irSinkLoop(&unit, &reloads, &known, &sunk, loop)
+        irSinkLoop(&unit, &reloads, &known, &sunk, loop, false)
+        if returning.len() != 0 { irSinkLoop(&unit, &reloads, &known, &sunk, loop, true) }
         loop += 1
     }
     sunk
@@ -122,22 +133,30 @@ fn irSinkLoop(
     &reloads irReloads,
     &known wordTable,
     &sunk irSunk,
-    loop u64
+    loop u64,
+    apart bool
 ) void {
     const head = unit.heads.at(loop - 1)
     if irReadBlock(&unit, head).cold return
-    var weights = irWeighStores(&unit, &reloads, loop)
+    var weights = irWeighStores(&unit, &reloads, loop, apart)
     if !irAnyWord(&weights) return
     irOpenReloads(&reloads, head)
-    const leaving = irWeighExits(&unit, loop)
+    const leaving = irWeighExits(&unit, loop, apart)
     var left = irKeepSinkable(&reloads, &weights, leaving)
     var before = zeroWords(reloads.words)
     var i u64 = 0
     while i < unit.order.len() && left {
         const id = unit.order.at(i)
         i += 1
-        if !irBlockInLoop(&unit, id, loop) continue
+        if !irPutsOff(&unit, id, loop, apart) continue
         const block = irReadBlock(&unit, id)
+        // A block apart can come back without the register.
+        var word u64 = 0
+        while word < reloads.words && apart {
+            const held = reloads.entry.at(id * reloads.words + word)
+            reloads.state.set(word, reloads.state.at(word) & held)
+            word += 1
+        }
         var at = block.start
         while at < block.end {
             const item = irReadInstruction(&unit, at)
@@ -162,7 +181,10 @@ fn irSinkLoop(
     sunk.any = true
     i = 0
     while i < reloads.words {
-        sunk.bits.set(loop * reloads.words + i, reloads.state.at(i))
+        const at = loop * reloads.words + i
+        if apart {
+            sunk.apart.set(at, reloads.state.at(i) & ~sunk.bits.at(at))
+        } else { sunk.bits.set(at, reloads.state.at(i)) }
         i += 1
     }
 }
@@ -194,13 +216,26 @@ fn irAnyWord(&words wordTable) bool {
 }
 
 /// Whether a loop around a block writes a place when it is over.
-fn irWaitsFor(&unit irUnit, &sunk irSunk, loop u64, bit u64) bool {
-    var at = loop
+fn irWaitsFor(&unit irUnit, &sunk irSunk, block irBlock, bit u64) bool {
+    const common = !irStandsBy(block)
+    var at = block.loop
     while at != 0 {
-        if sunk.has(at, bit) return true
+        if sunk.has(at, bit) || common && sunk.hasApart(at, bit) return true
         at = irLoopAt(&unit, at).parent
     }
     false
+}
+
+/// Whether a block does nothing but give up, so that nobody reads the frame any more.
+fn irOnlyPanics(&unit irUnit, block irBlock) bool {
+    if block.start == block.end return false
+    const plain = irOperationBit(.Copy) | irOperationBit(.Empty) | irOperationBit(.Panic)
+    var at = block.start
+    while at < block.end {
+        if !unit.instructions.among(at, plain) return false
+        at += 1
+    }
+    match unit.instructions.operation(block.end - 1) { Panic: true _: false }
 }
 
 /// Write the places that the loops between two blocks put off.
@@ -209,11 +244,14 @@ fn irWriteSunk(
     &reloads irReloads,
     &sunk irSunk,
     &output irInstructions,
-    from u64,
+    from irBlock,
     to u64
 ) void {
-    const goal = irReadBlock(&unit, to).loop
-    if irInsideLoop(&unit, goal, from) return
+    const goal = irReadBlock(&unit, to)
+    const inside = irInsideLoop(&unit, goal.loop, from.loop)
+    if inside && irStandsBy(goal) == irStandsBy(from) return
+    // What waits in some blocks only is of no use to one that gives up.
+    if inside && irOnlyPanics(&unit, goal) return
     var i u64 = 0
     while i < reloads.places.len() {
         const kept = reloads.places.at(i)
@@ -238,7 +276,7 @@ fn irSunkBlock(
     &reloads irReloads,
     &sunk irSunk,
     &added wordTable,
-    from u64,
+    from irBlock,
     to u64
 ) u64 {
     var unused = irInstructions {}
@@ -271,11 +309,11 @@ fn irLeaveSunk(&unit irUnit, &reloads irReloads, &sunk irSunk, keep bool) void {
             at += 1
             if at == block.end && block.loop != 0 {
                 match item.operation {
-                    Jump: irWriteSunk(&unit, &reloads, &sunk, &output, block.loop, item.taken)
+                    Jump: irWriteSunk(&unit, &reloads, &sunk, &output, block, item.taken)
                     Branch: {
-                        item.taken = irSunkBlock(&unit, &reloads, &sunk, &added, block.loop,
+                        item.taken = irSunkBlock(&unit, &reloads, &sunk, &added, block,
                             item.taken)
-                        item.other = irSunkBlock(&unit, &reloads, &sunk, &added, block.loop,
+                        item.other = irSunkBlock(&unit, &reloads, &sunk, &added, block,
                             item.other)
                     }
                     _: {}
@@ -294,7 +332,7 @@ fn irLeaveSunk(&unit irUnit, &reloads irReloads, &sunk irSunk, keep bool) void {
             discard order.add(between)
             var part = irReadBlock(&unit, between)
             part.start = output.len()
-            irWriteSunk(&unit, &reloads, &sunk, &output, block.loop, target)
+            irWriteSunk(&unit, &reloads, &sunk, &output, block, target)
             discard output.add(irInstruction { operation = .Jump taken = target })
             part.end = output.len()
             unit.blocks.set(between, part)

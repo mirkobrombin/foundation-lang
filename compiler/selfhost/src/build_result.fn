@@ -28,7 +28,8 @@ fn buildResultSettings(&hash bytes.Sha256) bool {
     const names = [
         "COMPILER_PATH", "GCC_EXEC_PREFIX", "GCC_SPECS", "LD_RUN_PATH", "LD_LIBRARY_PATH",
         "LD_PRELOAD", "SOURCE_DATE_EPOCH", "GNUTARGET", "LDEMULATION", "LTO", "TMPDIR",
-        "FOUNDATION_TEST_RUNTIME_ARCHIVE", "FOUNDATION_TEST_RUNTIME_SANITIZER"
+        "FOUNDATION_TEST_RUNTIME_ARCHIVE", "FOUNDATION_TEST_RUNTIME_SANITIZER",
+        "FOUNDATION_HOME", "XDG_CACHE_HOME", "HOME"
     ]
     for name in names {
         const value = compilerConfiguredProgram(name, "")
@@ -72,7 +73,7 @@ fn buildToolFile(program String) Option<String> {
 }
 
 /// Where the result of this build would be kept. An unusable place
-/// leaves nothing: packages, shared imports and other targets always build.
+/// leaves nothing: shared imports and other targets always build.
 fn buildResultPlace(
     input String,
     &options compilerNativeOptions,
@@ -82,8 +83,9 @@ fn buildResultPlace(
     const cache = copyFirStringOption(options.incrementalCache) else { return buildResult {} }
     if !compilerTargetOptionsEmpty(options.target) || overlays.len() != 0 ||
         options.sharedPackages.len() != 0 || options.fnRoots.len() != 0 ||
-        options.resident || options.debugging || !text.IsEmpty(compilerSanitizer()) ||
-        optionStringPresent(discoverPackageManifest(input)) return buildResult {}
+        options.resident || options.debugging || !text.IsEmpty(compilerSanitizer()) {
+        return buildResult {}
+    }
     const compiler = process.Executable() else error { discard error return buildResult {} }
     const root = findProjectSdkRoot(input) else { return buildResult {} }
     const tool = buildToolFile(compilerProgram(.C)) else { return buildResult {} }
@@ -93,10 +95,12 @@ fn buildResultPlace(
     discard single.add($current)
     discard single.add($root)
     discard single.add($tool)
+    // A manifest that appears or goes away makes another project of the same input.
+    discard single.add(match discoverPackageManifest(input) { Some(found): found None: "" })
     discard single.add(if compilerKeepsDebug(&options) { "" } else { "release" })
     discard single.add(match linkLibraryDirectory() { Some(found): found None: "" })
     var hash = bytes.NewSha256()
-    if !fnshcache.WriteText(&hash, "foundation-build/v3\n") ||
+    if !fnshcache.WriteText(&hash, "foundation-build/v4\n") ||
         !fnshcache.DigestCompiler(&hash, compiler) ||
         !buildResultSettings(&hash) ||
         !buildResultValues(&hash, "build", &single) ||
@@ -169,6 +173,46 @@ fn buildResultKeep(place buildResult, &record buildRecord, outputPath String) vo
     discard storeCompilerScratch(place.record, digest + "\n" + record.lines)
 }
 
+fn buildFilePresent(file String) bool {
+    const present = fs.Exists(file) else error { discard error return false }
+    present
+}
+
+/// The folder of the package that a source belongs to, or nothing.
+fn buildPackageRoot(identity String) Option<String> {
+    var directory = path.Parent(identity)
+    while !text.IsEmpty(directory) {
+        if buildFilePresent(path.Join(directory, "foundation.package")) return .Some(directory)
+        const parent = path.Parent(directory)
+        if parent == directory break
+        directory = parent
+    }
+    .None
+}
+
+/// Record what chose the sources of a package: its manifest, its lock, and the names in the folder
+/// that holds the source.
+fn buildRecordPackage(&record buildRecord, identity String, &seen arena<String>) void {
+    const directory = path.Parent(identity)
+    if arenaContainsString(&seen, directory) return
+    discard seen.add(text.Copy(directory))
+    const root = buildPackageRoot(identity) else { return }
+    // The folders between the source and the package say which packages it has.
+    var tree = text.Copy(directory)
+    while tree != root && path.Parent(tree) != root { tree = path.Parent(tree) }
+    const mark = "tree " + tree
+    if !arenaContainsString(&seen, mark) {
+        record.directory(tree, true)
+        discard seen.add($mark)
+    }
+    const owner = "package " + root
+    if arenaContainsString(&seen, owner) return
+    discard seen.add($owner)
+    record.file(path.Join(root, "foundation.package"))
+    const lock = path.Join(root, "foundation.lock")
+    if buildFilePresent(lock) { record.file(lock) } else { record.absent(lock) }
+}
+
 /// Record the sources of a checked project and the SDK directories that chose them.
 fn buildRecordSources(&record buildRecord, &sources arena<projectSource>, input String, root String) void {
     if isRealDirectory(input) { record.directory(input, true) }
@@ -181,12 +225,20 @@ fn buildRecordSources(&record buildRecord, &sources arena<projectSource>, input 
     while index < sources.len() {
         const source = sources.take(index) else { panic("project source slot is empty") }
         const identity = text.Copy(source.identity)
-        // Sources that the compiler itself provides have no file.
-        const provided = !path.IsAbsolute(identity)
+        // Sources that the compiler itself provides have no file. Some of them have the name of one
+        // in the library, which would take their place.
+        const made = path.IsAbsolute(identity) && projectSdkLibraryInput(library, identity) &&
+            !buildFilePresent(identity)
+        const provided = made || !path.IsAbsolute(identity)
+        if made { record.absent(identity) }
         if !provided { record.source(identity, source.contents) }
         sources.restore(index, $source)
         index += 1
-        if provided || !projectSdkLibraryInput(library, identity) continue
+        if provided continue
+        if !projectSdkLibraryInput(library, identity) {
+            buildRecordPackage(&record, identity, &seen)
+            continue
+        }
         const directory = path.Parent(identity)
         if arenaContainsString(&seen, directory) continue
         if directory != library.standard && directory != library.framework {

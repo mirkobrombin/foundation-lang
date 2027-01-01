@@ -69,6 +69,49 @@ fn nativeReserveTable(
     true
 }
 
+/// Find the methods for every table. Lowering notes those it meets, and code from an earlier build
+/// names tables without it.
+fn nativeFindTables(&machine nativeMachine, &program firProgram) void {
+    var i u64 = 0
+    while i < program.functions.len() {
+        // A missing function is being compiled, so its tables are noted.
+        const selected = program.functions.take(i) else {
+            i += 1
+            continue
+        }
+        var function = selected
+        var k u64 = 0
+        while k < function.expressions.len() {
+            const taken = function.expressions.take(k) else { panic("FIR expression slot is empty") }
+            var expression = taken
+            const framed = match irAcceptedForm(&expression.value) { Framed: true _: false }
+            function.expressions.restore(k, $expression)
+            if framed {
+                match nativeOperand(&function, k) {
+                    ContractValue(item): {
+                        var conversion = item
+                        nativeNoteTable(&machine, &conversion)
+                    }
+                    _: {}
+                }
+            }
+            k += 1
+        }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+}
+
+fn nativeNoteTable(&machine nativeMachine, &conversion firContractExpression) void {
+    if conversion.concreteType.kind != .StructValue return
+    const surface = conversion.contractType.declaration
+    const key = nativeTableKey(surface, conversion.concreteType.declaration, surface)
+    if addSemanticTableSymbol(&machine.tables.uses, key, machine.tables.targets.len()) {
+        discard machine.tables.targets.add(
+            copyFirContractMethodTargetArena(&conversion.methodTargets))
+    }
+}
+
 /// Write the table of a type for a contract, and those that its default
 /// methods need.
 fn nativeWriteTables(
@@ -78,6 +121,9 @@ fn nativeWriteTables(
     record u64
 ) bool {
     const key = nativeTableKey(surface, record, surface)
+    if !monomorphU64Present(findSemanticTableSymbol(&machine.tables.uses, key)) {
+        nativeFindTables(&machine, &program)
+    }
     const use = findSemanticTableSymbol(&machine.tables.uses, key) else { return false }
     const held = machine.tables.targets.take(use) else { return false }
     var taken = $held

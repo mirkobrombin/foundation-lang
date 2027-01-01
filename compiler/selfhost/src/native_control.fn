@@ -91,6 +91,9 @@ fn nativeObject(
     machine.compact = machine.alone && exports.len() == 0
     machine.advanced = program.targetArchitecture == "x86_64_v3"
     irNoteShapes(&machine, &program)
+    nativeRecordLayouts(&machine, &program)
+    var tick = compilerTimingStamp(compilerTimingEnabled())
+    nativeOpenPlans(&machine, &program, &exports, input)
     if library {
         nativeVariantLayouts(&machine, &program)
         if !nativeContractLayouts(&machine, &program) return .None
@@ -107,10 +110,18 @@ fn nativeObject(
     const mainSize = machine.stream.len()
     if !nativeEmitExports(&machine, &program, &exports, input) return .None
     if !nativeResolveCalls(&machine, &program, input) || machine.rejected != 0 return .None
+    compilerReportTime(tick, "  functions")
+    tick = compilerTimingStamp(tick != 0)
     match replace machine.cache with .None {
         None: {}
-        Some(active): active.report()
+        Some(active): {
+            var cache = active
+            nativeWritePlans(cache.root, &cache.plans)
+            cache.report()
+        }
     }
+    compilerReportTime(tick, "  plan writing")
+    tick = compilerTimingStamp(tick != 0)
     if !nativeFinishData(&machine, &program) return .None
     var debug = nativeDebug {}
     var notes = coffNotes { types = nativeDebugBuffer() symbols = nativeDebugBuffer() }
@@ -120,5 +131,6 @@ fn nativeObject(
         }
     }
     machine.named = debug.named.len() / 3
+    compilerReportTime(tick, "  data and debug")
     x64Finish(&machine, mainSize, &debug, $notes)
 }

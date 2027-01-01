@@ -109,12 +109,7 @@ fn irNameTable(
     if conversion.concreteType.kind != .StructValue return .None
     const surface = conversion.contractType.declaration
     const record = conversion.concreteType.declaration
-    const key = nativeTableKey(surface, record, surface)
-    const next = machine.tables.targets.len()
-    if addSemanticTableSymbol(&machine.tables.uses, key, next) {
-        discard machine.tables.targets.add(
-            copyFirContractMethodTargetArena(&conversion.methodTargets))
-    }
+    nativeNoteTable(&machine, &conversion)
     .Some(irTableAddress(&b, surface, record, surface))
 }
 

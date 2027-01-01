@@ -79,13 +79,18 @@ fn irMoveValues(&values irValues, &berths irBerths) void {
     }
 }
 
-/// The claims that something names for more than a plain read or write, one more than zero each.
+/// The claims that something names for more than a plain read or write: one for those that calls
+/// only borrow, and two for those that a pointer can lead to afterwards.
 fn irNamedClaims(&unit irUnit) wordTable {
+    var loose = irListLoose(&unit)
     var named = newWordTable()
+    var lent = newWordTable()
     var i u64 = 0
     while i < unit.instructions.len() {
         const item = irReadInstruction(&unit, i)
-        irListNamed(&unit, item, &named)
+        if irOnlyLends(item, &loose) { irListNamed(&unit, item, &lent) } else {
+            irListNamed(&unit, item, &named)
+        }
         i += 1
     }
     i = 0
@@ -95,13 +100,18 @@ fn irNamedClaims(&unit irUnit) wordTable {
         i += 1
     }
     var found = zeroWords(unit.claims.len())
-    i = 0
-    while i < named.len() {
-        const claim = irClaimAt(&unit.claims, named.at(i), irBerthGap())
-        if claim != 0 { found.set(claim - 1, 1) }
+    irMarkClaims(&unit, &found, &lent, 1)
+    irMarkClaims(&unit, &found, &named, 2)
+    found
+}
+
+fn irMarkClaims(&unit irUnit, &found wordTable, &places wordTable, kind u64) void {
+    var i u64 = 0
+    while i < places.len() {
+        const claim = irClaimAt(&unit.claims, places.at(i), irBerthGap())
+        if claim != 0 { found.set(claim - 1, kind) }
         i += 1
     }
-    found
 }
 
 /// Whether two values can lie at the same place by their scopes: so they would if every claim
@@ -110,16 +120,19 @@ fn irScopesPart(one u64, other u64) bool {
     irLow(one) < other >> 32 && irLow(other) < one >> 32
 }
 
-/// Close the gaps between the claims with an address that the others leave.
+/// Close the gaps between the claims with an address that the others leave. A value that calls only
+/// borrow shares no place with one that a pointer leads to, which would count for both.
 fn irPackNamed(&claims wordTable, &named wordTable) void {
     if claims.len() > irMostNeighbors() return
     var placed = newWordTable()
     var scopes = newWordTable()
+    var kinds = newWordTable()
     var i u64 = 0
     while i < claims.len() {
         const at = i
         i += 1
         if named.at(at) == 0 continue
+        const kind = named.at(at)
         const scope = claims.at(at)
         const steps = (scope >> 32) - irLow(scope)
         var start u64 = 0
@@ -127,7 +140,7 @@ fn irPackNamed(&claims wordTable, &named wordTable) void {
         while k < placed.len() {
             const taken = placed.at(k)
             const free = taken >> 32 <= start || start + steps <= irLow(taken) ||
-                irScopesPart(scope, scopes.at(k))
+                kind == kinds.at(k) && irScopesPart(scope, scopes.at(k))
             k += 1
             if free continue
             start = taken >> 32
@@ -136,6 +149,7 @@ fn irPackNamed(&claims wordTable, &named wordTable) void {
         const claim = start | ((start + steps) << 32)
         discard placed.add(claim)
         discard scopes.add(scope)
+        discard kinds.add(kind)
         claims.set(at, claim)
     }
 }

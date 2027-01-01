@@ -1,0 +1,95 @@
+package foundation.compiler
+
+/// Whether a block is not on the common way.
+fn irStandsBy(block irBlock) bool { block.cold || block.aside }
+
+/// The blocks of loops apart from the common way that go back to it: a call in there can change what it got the
+/// address of, so nothing behind them knows the places of the frame any more.
+fn irFindReturning(&unit irUnit) wordTable {
+    var returning = zeroWords(unit.blocks.len())
+    var found = false
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if !irStandsBy(block) || block.end == block.start continue
+        if !match unit.instructions.operation(block.end - 1) { Jump: true _: false } continue
+        const target = unit.instructions.taken(block.end - 1)
+        const next = irReadBlock(&unit, target)
+        if irStandsBy(next) || next.loop == 0 continue
+        returning.set(id, 1)
+        found = true
+    }
+    if !found return newWordTable()
+    returning
+}
+
+/// Read the places again at the end of the blocks apart that alone hide them from the others. The
+/// loop around then has them in registers all the time.
+fn irRefillPlaces(&unit irUnit) void {
+    var returning = irFindReturning(&unit)
+    if returning.len() == 0 return
+    var reloads = irReloads { reach = irFindReach(&unit, true) }
+    irGatherReloads(&unit, &reloads, true)
+    if reloads.bits == 0 return
+    reloads.lends = irFindLends(&unit)
+    irSolveReloads(&unit, &reloads)
+    var sure = reloads.entry.copy()
+    reloads.away = returning.copy()
+    irSolveReloads(&unit, &reloads)
+    var output = irInstructions {}
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        var block = irReadBlock(&unit, id)
+        i += 1
+        const start = output.len()
+        var at = block.start
+        while at < block.end {
+            const item = irReadInstruction(&unit, at)
+            at += 1
+            if at == block.end && returning.at(id) != 0 {
+                irAddRefills(&unit, &reloads, &sure, &output, item.taken)
+            }
+            discard output.add(item)
+        }
+        block.start = start
+        block.end = output.len()
+        unit.blocks.set(id, block)
+    }
+    unit.instructions = output
+}
+
+/// Read what every other way to a block knows.
+fn irAddRefills(
+    &unit irUnit,
+    &reloads irReloads,
+    &sure wordTable,
+    &output irInstructions,
+    target u64
+) void {
+    var bit u64 = 0
+    while bit < reloads.bits {
+        const row = target * reloads.words
+        const wanted = irHasBit(&reloads.entry, row, bit) && !irHasBit(&sure, row, bit)
+        bit += 1
+        if !wanted continue
+        var load = reloads.places.samples.at(reloads.owners.at(bit - 1))
+        const reads = match load.operation { Load: true _: false }
+        if !reads {
+            load = irInstruction {
+                operation = .Load
+                real = load.real
+                wide = load.width == 8
+                width = load.width
+                frame = true
+                displacement = load.displacement
+            }
+        }
+        unit.registers += 1
+        load.target = unit.registers
+        load.other = 0
+        discard output.add(load)
+    }
+}

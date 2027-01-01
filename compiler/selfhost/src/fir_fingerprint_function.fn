@@ -159,6 +159,18 @@ fn firFunctionFingerprint(
 ) String {
     var out = firFingerprint { lineOrigin = function.sourceSpan.line }
     out.string(context)
+    firFingerprintFunction(&out, &keys, &function, id, input)
+    firFinishFingerprint(&out, &keys)
+}
+
+/// What a function is, without the types and signatures that it refers to.
+fn firFingerprintFunction(
+    &out firFingerprint,
+    &keys firCacheIndex,
+    &function firFunction,
+    id u64,
+    input String
+) void {
     firFingerprintTarget(&out, &keys, id)
     out.string(function.name)
     out.string(function.packageName)
@@ -174,5 +186,4 @@ fn firFunctionFingerprint(
     firFingerprintSynthetic(&out, &keys, &function)
     firFingerprintLocals(&out, &keys, &function)
     firFingerprintBody(&out, &keys, &function)
-    firFinishFingerprint(&out, &keys)
 }
