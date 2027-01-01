@@ -594,8 +594,7 @@ fn irSettleLoops(&unit irUnit) void {
     if irFoldLiterals(&unit) { irArrange(&unit, true) }
     irCleanWays(&unit)
     irHoist(&unit)
-    // A packed loop ends by clearing the upper halves, where a vector can live.
-    if unit.vectors.len() == 0 && irPackLoops(&unit) {
+    if irPackLoops(&unit) {
         irArrange(&unit, true)
         irClean(&unit)
     }
@@ -728,8 +727,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if !unit.arm { irLiftVectors(&unit) }
     // A mask that stays the same in a loop is in front of it by now.
     if !unit.arm && irFoldBits(&unit) { irClean(&unit) }
-    // A packed loop ends by clearing the upper halves, where a vector can live.
-    if unit.vectors.len() == 0 && irPackLoops(&unit) {
+    if irPackLoops(&unit) {
         irArrange(&unit, true)
         irClean(&unit)
     }

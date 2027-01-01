@@ -1488,6 +1488,40 @@ fn irHasPackTest(&unit irUnit) bool {
     false
 }
 
+/// The loops where a vector lives, by number. A packed loop ends by clearing the upper halves of
+/// all registers, so it has to be another one. Nothing if the unit has no vectors.
+fn irLoopsAroundVectors(&unit irUnit) wordTable {
+    if unit.vectors.len() == 0 return newWordTable()
+    // Only vectors matter here.
+    var left = newFlagTable()
+    var register u64 = 0
+    while register <= unit.registers {
+        discard left.add(!unit.isVector(register))
+        register += 1
+    }
+    var live = irLivenessWithout(&unit, &left)
+    var held = zeroWords(unit.loops.len() + 1)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop == 0 || held.at(block.loop) != 0 continue
+        if irEntersLive(&live, id) || irHoldsVectors(&unit, block) { held.set(block.loop, 1) }
+    }
+    held
+}
+
+/// Whether a register lives at the entry of a block.
+fn irEntersLive(&live irLiveness, block u64) bool {
+    var word u64 = 0
+    while word < live.words {
+        if live.entry.at(block * live.words + word) != 0 return true
+        word += 1
+    }
+    false
+}
+
 /// Run several rounds at once in loops that work on memory. Return whether there was one.
 fn irPackLoops(&unit irUnit) bool {
     if unit.registers > 20000 return false
@@ -1498,9 +1532,13 @@ fn irPackLoops(&unit irUnit) bool {
     if !irHasPackTest(&unit) return false
     var ways = irCountWays(&unit)
     var reach = irFindReach(&unit, true)
+    var held = irLoopsAroundVectors(&unit)
     var loop u64 = 1
     while loop <= count {
-        if !irHasInner(&unit, loop) && irPackLoop(&unit, &ways, &reach, loop) { changed = true }
+        const taken = loop < held.len() && held.at(loop) != 0
+        if !taken && !irHasInner(&unit, loop) && irPackLoop(&unit, &ways, &reach, loop) {
+            changed = true
+        }
         loop += 1
     }
     if changed { irOpenClears(&unit) }
