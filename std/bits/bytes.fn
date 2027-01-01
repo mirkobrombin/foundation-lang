@@ -1,5 +1,7 @@
 package std.bits
 
+import std.compiler
+
 // Numbers read from bytes, the lowest byte first, as x86-64 and ARM64 keep them in memory. A read
 // that does not fit in the bytes stops the program, like an index outside of a list.
 
@@ -68,4 +70,44 @@ fn requireBytes(length usize, at usize, count usize) void {
     if count > length || at > length - count {
         panic("a read goes past the end of the bytes")
     }
+}
+
+@compiler.Operation(.HashWord)
+extern c fn mixWord(value u64, first u64, second u64) u64 as foundation_runtime_hash_word
+
+// Mixes a word into a hash.
+fn mixed(hash u64, word u64) u64 {
+    // SAFETY: abi: the runtime takes three plain words.
+    unsafe { return mixWord(word, hash, 10498075355594880537) }
+}
+
+// Returns a hash of the bytes from one place up to another. It depends on nothing but the bytes,
+// so somebody can look for texts that share it: compare the bytes too.
+fn HashPart(data [u8], from u64, to u64) u64 {
+    var hash = to - from
+    var at = from
+    while to - at >= 8 {
+        hash = mixed(hash, ReadU64(data, usize.From(at)))
+        at += 8
+    }
+    const rest = (to - from) & 7
+    if rest == 0 return hash
+    mixed(hash, lastBytes(data, to, rest))
+}
+
+// The bytes before a place as a word. There are one to seven, and they come with those before
+// them, which fall off, where the data has as many.
+fn lastBytes(data [u8], to u64, count u64) u64 {
+    if to < 8 return firstBytes(data, to - count, to)
+    ReadU64(data, usize.From(to - 8)) >> ((64 - count * 8) & 63)
+}
+
+fn firstBytes(data [u8], from u64, to u64) u64 {
+    var word u64 = 0
+    var last = to
+    while last > from {
+        last -= 1
+        word = (word << 8) | u64.From(data[usize.From(last)])
+    }
+    word
 }

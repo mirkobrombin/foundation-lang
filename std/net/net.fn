@@ -3,6 +3,7 @@ package std.net
 import std.array
 import std.bytes
 import std.concurrent
+import std.text as texts
 import std.time
 
 // Classifies portable DNS, TCP, deadline, and stream failures.
@@ -124,12 +125,14 @@ extern c fn readLineNative(
     &line String
 ) i32 as foundation_runtime_net_read_line_start
 
-// Reads a line that arrived already. Returns -1 when there is none yet.
-extern c fn readLineNowNative(
+@callback(cancel = foundation_runtime_net_read_line_cancel)
+extern c fn readLinesUntilNative(
     reader u64,
     limit u64,
-    &line String
-) i32 as foundation_runtime_net_read_line_now
+    most u64,
+    deadline u64,
+    &lines String
+) i32 as foundation_runtime_net_read_lines_until_start
 
 @callback(cancel = foundation_runtime_net_read_line_cancel)
 extern c fn readLineUntilNative(
@@ -196,6 +199,12 @@ extern c fn writeAllUntilNative(
     text String,
     deadline u64
 ) i32 as foundation_runtime_net_write_all_until_start
+
+extern c fn writeReadyNative(
+    writer u64,
+    data *const u8,
+    length u64
+) u64 as foundation_runtime_net_write_ready
 
 @callback(cancel = foundation_runtime_net_write_all_cancel)
 extern c fn writeAllBytesNative(
@@ -378,6 +387,18 @@ struct TcpReader {
 struct TcpWriter {
     handle u64
 
+    // Writes what the connection takes at once, without a wait, and returns how many bytes that
+    // was. A closed or failed connection takes none, and the next write tells why.
+    fn WriteReady(&self, value [u8]) usize {
+        if len(value) == 0 return 0
+        // SAFETY: bounds: the runtime reads the bytes of the value during the call only.
+        unsafe {
+            return usize.From(
+                writeReadyNative(self.handle, addressOf(value[0]), u64.From(len(value)))
+            )
+        }
+    }
+
     fn drop(&self) void {
         const handle = replace self.handle with 0
         if handle != 0 {
@@ -456,8 +477,9 @@ enum LinesEnd {
 struct ReadLinesOutcome {
     // Restores the reader after completion, EOF, or failure.
     Reader own TcpReader
-    // Holds the lines that came before the end, without the empty one.
-    Lines array.Array<String>
+    // Holds the lines that came before the end, each with its break, without the empty one.
+    // LineAt finds them.
+    Lines String
     // Tells how the run ended.
     End LinesEnd
 }
@@ -664,44 +686,46 @@ task ReadLineLimited($reader own TcpReader, limit u64) ReadLineOutcome {
     ReadLineOutcome { Reader = reader Value = .Err(errorFor(status)) }
 }
 
-// Reads UTF-8 lines up to an empty one, at most `most` of them, each within the byte limit. One
-// task reads them all, so the head of a request costs one task and not one for each line. A
-// deadline ends it with a timeout.
+// Reads UTF-8 lines up to an empty one, at most `most` of them, each within the byte limit. They
+// come as one text, so the head of a request costs one task and one block of memory. A deadline
+// ends it with a timeout.
 task ReadLines(
     $reader own TcpReader,
     limit u64,
     most u64,
     deadline Option<Deadline>
 ) ReadLinesOutcome {
-    var lines = array.New<String>()
+    var lines = ""
     // A deadline that never comes.
     const latest = match deadline {
         Some(at): at.nanoseconds
         None: 18446744073709551615
     }
-    while u64.From(lines.Len()) < most {
-        var line = ""
-        var status = readLineNowNative(reader.handle, limit, &line)
-        if status == -1 {
-            const waited = readLineUntilNative(reader.handle, limit, latest, &line)
-            status = waited
-        }
-        if status == 9 {
-            return ReadLinesOutcome { Reader = reader Lines = lines End = .Closed }
-        }
-        if status != 0 {
-            return ReadLinesOutcome {
-                Reader = reader
-                Lines = lines
-                End = .Failed(errorFor(status))
-            }
-        }
-        if line == "" {
-            return ReadLinesOutcome { Reader = reader Lines = lines End = .Empty }
-        }
-        lines.Push($line)
-    }
-    ReadLinesOutcome { Reader = reader Lines = lines End = .Full }
+    const status = readLinesUntilNative(reader.handle, limit, most, latest, &lines)
+    ReadLinesOutcome { Reader = reader Lines = lines End = linesEnd(status) }
+}
+
+fn linesEnd(status i32) LinesEnd {
+    if status == 0 return .Empty
+    if status == 9 return .Closed
+    if status == 13 return .Full
+    .Failed(errorFor(status))
+}
+
+// Where a line stands in a text, without its break, and where the next one starts.
+struct Line {
+    Start usize
+    End usize
+    Next usize
+}
+
+// The line that starts at a place. A break is a line feed with or without a carriage return.
+fn LineAt(lines [u8], start usize) Line {
+    const size = len(lines)
+    const feed = texts.FindByte(lines, start, size, 10)
+    var end = feed
+    if feed > start && lines[feed - 1] == 13 { end = feed - 1 }
+    Line { Start = start End = end Next = if feed < size { feed + 1 } else { size } }
 }
 
 // Reads one bounded UTF-8 line before an absolute monotonic deadline.

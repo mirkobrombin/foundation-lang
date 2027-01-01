@@ -1,5 +1,8 @@
 package std.text
 
+import std.bits
+import std.simd
+
 enum RangeError {
     OutOfBounds
     InvalidBoundary
@@ -10,11 +13,10 @@ enum BuilderError {
     InvalidCodePoint
 }
 
-extern c fn copyNative(value String) String as foundation_runtime_string_copy
+extern c fn fromNative(data *const u8, size u64) String as foundation_runtime_string_from
 extern c fn containsNative(value String, part String) bool as foundation_runtime_string_contains
 extern c fn startsWithNative(value String, prefix String) bool as foundation_runtime_string_starts_with
 extern c fn endsWithNative(value String, suffix String) bool as foundation_runtime_string_ends_with
-extern c fn sliceNative(value String, start u64, end u64, &result String) i32 as foundation_runtime_string_slice
 extern c fn byteAtNative(value String, index u64, &result u64) i32 as foundation_runtime_string_byte_at
 extern c fn findNative(value String, part String, &result u64) bool as foundation_runtime_string_find
 extern c fn findFromNative(
@@ -84,9 +86,18 @@ fn NewBuilder() own Builder {
 }
 
 fn Copy(value String) String {
+    copyPart(value, 0, len(value))
+}
+
+// The bytes from a place to the one before another, which the caller knows to be a text.
+fn copyPart(data [u8], start usize, end usize) String {
     // An empty text needs no call.
-    if value == "" return ""
-    copyNative(value)
+    if start >= end return ""
+    const size = u64.From(end - start)
+    // SAFETY: bounds: the part ends inside of the data, and the runtime copies it at once.
+    unsafe {
+        return fromNative(addressOf(data[start]), size)
+    }
 }
 
 fn ByteLen(value String) u64 {
@@ -95,6 +106,37 @@ fn ByteLen(value String) u64 {
 
 fn IsEmpty(value String) bool {
     ByteLen(value) == 0
+}
+
+// The place of the first byte of a kind from a start to before a limit, or the limit when there is
+// none. Sixteen bytes are looked at together while the data has that many.
+fn FindByte(data [u8], start usize, limit usize, wanted u8) usize {
+    if limit > len(data) { panic("byte search past the end") }
+    const many = Vector<u8, 16>.Splat(wanted)
+    var at = start
+    while at < limit {
+        if at + 16 > len(data) { break }
+        const first = Vector<u8, 16>.Read(data, at).Equal(many).First()
+        if first < 16 {
+            const found = at + first
+            return if found < limit { found } else { limit }
+        }
+        at += 16
+    }
+    // The last sixteen bytes of the data, without those that were looked at.
+    if at < limit && len(data) >= 16 {
+        const from = len(data) - 16
+        const same = Vector<u8, 16>.Read(data, from).Equal(many).Bits()
+        const found = u64.From(same) >> u64.From(at - from)
+        if found == 0 return limit
+        const place = at + usize.From(bits.TrailingZeros(found))
+        return if place < limit { place } else { limit }
+    }
+    while at < limit {
+        if data[at] == wanted return at
+        at += 1
+    }
+    limit
 }
 
 fn Contains(value String, part String) bool {
@@ -119,16 +161,36 @@ fn EndsWith(value String, suffix String) bool {
     endsWithNative(value, suffix)
 }
 
+// The part of a text from a byte to before another one. A part that lies outside of the text, or
+// that splits a character, panics. Slice returns an error instead.
+fn Part(value String, start usize, end usize) String { cutPart(value, start, end) }
+
+fn cutPart(data [u8], start usize, end usize) String {
+    if start > end || end > len(data) || !startsCharacter(data, start) ||
+        !startsCharacter(data, end) {
+        panic("text part outside of the text or inside a character")
+    }
+    copyPart(data, start, end)
+}
+
+fn startsCharacter(data [u8], place usize) bool {
+    place >= len(data) || (data[place] & 192) != 128
+}
+
 fn Slice(value String, start u64, end u64) Result<String, RangeError> {
-    var result = ""
-    const status = sliceNative(value, start, end, &result)
-    if status == 0 {
-        return .Ok(result)
+    if start > end || end > u64.From(len(value)) return .Err(.OutOfBounds)
+    pieceOf(value, usize.From(start), usize.From(end))
+}
+
+// A part of a text that lies inside of it, unless one of its ends splits a character.
+fn pieceOf(data [u8], start usize, end usize) Result<String, RangeError> {
+    if end < len(data) && (data[end] & 192) == 128 return .Err(.InvalidBoundary)
+    if start >= end return .Ok("")
+    if (data[start] & 192) == 128 return .Err(.InvalidBoundary)
+    // SAFETY: bounds: the part ends inside of the data, and the runtime copies it at once.
+    unsafe {
+        return .Ok(fromNative(addressOf(data[start]), u64.From(end - start)))
     }
-    if status == 1 {
-        return .Err(.OutOfBounds)
-    }
-    .Err(.InvalidBoundary)
 }
 
 fn ByteAt(value String, index u64) Result<u64, RangeError> {
@@ -245,7 +307,6 @@ fn blankAt(value String, index u64) bool {
 
 // The part between two offsets that are known to be boundaries.
 fn piece(value String, start u64, end u64) String {
-    var part = ""
-    if sliceNative(value, start, end, &part) != 0 { panic("text offsets are not boundaries") }
+    const part = Slice(value, start, end) else { panic("text offsets are not boundaries") }
     part
 }

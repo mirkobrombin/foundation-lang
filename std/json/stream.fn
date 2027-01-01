@@ -45,6 +45,12 @@ struct Writer {
         self.before = 0
     }
 
+    // Writes a key that is JSON already: its quotes, its escapes and the colon behind it.
+    fn Label(&self, encoded String) void {
+        putWord(self.handle, self.before, encoded)
+        self.before = 0
+    }
+
     fn Text(&self, value String) void {
         putText(self.handle, self.before, value, 0)
         self.before = 44
@@ -62,6 +68,19 @@ struct Writer {
     fn Unsigned(&self, value u64) void {
         putWhole(self.handle, self.before, value, false)
         self.before = 44
+    }
+
+    // Writes a number with a point. Returns false for one that JSON has no text for.
+    fn F64(&self, value f64) bool {
+        const written = putReal(self.handle, self.before, value, 17)
+        self.before = 44
+        written
+    }
+
+    fn F32(&self, value f32) bool {
+        const written = putReal(self.handle, self.before, f64.From(value), 9)
+        self.before = 44
+        written
     }
 
     // Writes a number that a text holds. Returns false when the text is no JSON number.

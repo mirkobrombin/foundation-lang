@@ -158,6 +158,24 @@ struct block<T> {
     room usize
 }
 
+// The memory of an array that nobody owns any more: whoever holds it has to release it.
+struct Loose<T> {
+    Items *T
+    Count usize
+    Room usize
+}
+
+// Takes the memory out of an array with the values in it.
+fn Detach<T>($values Array<T>) Loose<T> {
+    var from = values
+    const taken = Loose<T> { Items = from.items Count = from.count Room = from.room }
+    // SAFETY: initialization: an array without room has no place and is never read.
+    unsafe { from.items = null<*T>() }
+    from.count = 0
+    from.room = 0
+    taken
+}
+
 // Moves a full block of values to one with more room. The array itself stays with its owner, so
 // adding a value never sends it away.
 fn grow<T>(items *T, had usize) block<T> {
@@ -223,6 +241,19 @@ fn Append<T generic.Copy>(&to Array<T>, values [T]) void {
             pointerCast<*const void>(addressOf(values[0])), more * sizeOf<T>())
     }
     to.count = to.count + more
+}
+
+// Adds values that lie one after the other in memory at the end.
+// SAFETY: source must be readable for count values during the call, and not lie in the array.
+fn AppendRaw<T generic.Copy>(&to Array<T>, source *const T, count usize) void {
+    if count == 0 return
+    to.Reserve(count)
+    // SAFETY: bounds: the block has room for the values past the count.
+    unsafe {
+        copyBytes(pointerCast<*void>(to.items + to.count), pointerCast<*const void>(source),
+            count * sizeOf<T>())
+    }
+    to.count = to.count + count
 }
 
 // Adds as many copies of a value as asked at the end, as the zeros of a table that grows.

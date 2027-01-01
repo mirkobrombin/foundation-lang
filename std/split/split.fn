@@ -112,21 +112,8 @@ fn firstByte(data [u8]) u8 {
 }
 
 // The place of the first byte of a kind from a position on, or the length when there is none.
-// Sixteen bytes are looked at together while that many are left.
 fn byteFrom(data [u8], from u64, mark u8) u64 {
-    const size = len(data)
-    var at = usize.From(from)
-    const wanted = Vector<u8, 16>.Splat(mark)
-    while at + 16 <= size {
-        const first = Vector<u8, 16>.Read(data, at).Equal(wanted).First()
-        if first < 16 return u64.From(at + first)
-        at += 16
-    }
-    while at < size {
-        if data[at] == mark { break }
-        at += 1
-    }
-    u64.From(at)
+    u64.From(text.FindByte(data, usize.From(from), len(data), mark))
 }
 
 // Joins texts with a separator between them.
