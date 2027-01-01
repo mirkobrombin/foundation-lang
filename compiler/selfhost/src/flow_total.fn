@@ -7,8 +7,8 @@ package foundation.compiler
 
 /// The bytes of the lanes that hold the sums of a total.
 fn flowSumWidth(&round flowRound, total flowTotal) u64 {
-    // Where the total is as wide as the elements, only its own bits count.
-    if total.noted && round.width == 4 { 4 } else { 8 }
+    // Only the bits of the total itself count.
+    if total.short && round.width <= 4 { 4 } else { 8 }
 }
 
 fn flowOpenTotals(
@@ -185,16 +185,97 @@ fn flowAddTotal(&b irBuilder, &round flowRound, &group flowGroup, index u64) voi
             const all = irGroup(&b, row, 0xeb, known, size)
             b.move(known.register, all)
         }
-        var width = round.width
         const signed = round.signed && total.value != 0
-        while width < wanted {
-            lanes = flowWiden(&b, row, group.zero, lanes, width, signed)
-            width = if width == 1 && !signed && !row.arm { 8 } else { width * 2 }
+        const more = if total.other == 0 {
+            flowAddLanes(&b, row, group.zero, sums, lanes, wanted, signed)
+        } else {
+            const second = group.value(total.other, part)
+            flowAddProducts(&b, row, group.zero, sums, lanes, second, wanted, signed)
         }
-        const more = irGroup(&b, row, flowOpcode(.Add, wanted), sums, lanes)
         b.move(sums.register, more)
         part += 1
     }
+}
+
+/// Add the elements of a group to sums whose lanes have at least their width.
+fn flowAddLanes(
+    &b irBuilder,
+    row irRow,
+    zero irValue,
+    sums irValue,
+    first irValue,
+    wanted u64,
+    signed bool
+) irValue {
+    var lanes = first
+    var width = row.width
+    while width < wanted {
+        // The last step adds to the sums as well.
+        if row.arm && width * 2 == wanted return armAddPairs(&b, row, sums, lanes, width, signed)
+        lanes = flowWiden(&b, row, zero, lanes, width, signed)
+        width = if width == 1 && !signed && !row.arm { 8 } else { width * 2 }
+    }
+    irGroup(&b, row, flowOpcode(.Add, wanted), sums, lanes)
+}
+
+/// Add the products of two groups to sums whose lanes have at least four times their width.
+fn flowAddProducts(
+    &b irBuilder,
+    row irRow,
+    zero irValue,
+    sums irValue,
+    left irValue,
+    right irValue,
+    wanted u64,
+    signed bool
+) irValue {
+    if row.arm return armAddProducts(&b, row, sums, left, right, wanted, signed)
+    var lanes = flowProducts(&b, row, zero, left, right, signed)
+    if row.width * 4 < wanted { lanes = flowWiden(&b, row, zero, lanes, 4, signed) }
+    irGroup(&b, row, flowOpcode(.Add, wanted), sums, lanes)
+}
+
+/// The products of two groups of elements on x86-64, added up until the lanes have four times the
+/// width.
+fn flowProducts(
+    &b irBuilder,
+    row irRow,
+    zero irValue,
+    left irValue,
+    right irValue,
+    signed bool
+) irValue {
+    if row.width == 1 {
+        // PMADDWD multiplies lanes of two bytes and adds the products of neighbours.
+        var first = flowLongLanes(&b, row, zero, left, signed)
+        var second = flowLongLanes(&b, row, zero, right, signed)
+        const low = irGroup(&b, row, 0xf5, first.at(0), second.at(0))
+        const high = irGroup(&b, row, 0xf5, first.at(1), second.at(1))
+        return irGroup(&b, row, flowOpcode(.Add, 4), low, high)
+    }
+    // PMULLW with PMULHW or PMULHUW, and PUNPCKLWD and PUNPCKHWD to join the halves.
+    const lower = irGroup(&b, row, 0xd5, left, right)
+    const upper = irGroup(&b, row, if signed { 0xe5 } else { 0xe4 }, left, right)
+    const low = irGroup(&b, row, 0x61, lower, upper)
+    const high = irGroup(&b, row, 0x69, lower, upper)
+    const first = flowWiden(&b, row, zero, low, 4, signed)
+    const second = flowWiden(&b, row, zero, high, 4, signed)
+    irGroup(&b, row, flowOpcode(.Add, 8), first, second)
+}
+
+/// The bytes of a group in lanes of two: those of the lower half, and those of the upper one.
+fn flowLongLanes(
+    &b irBuilder,
+    row irRow,
+    zero irValue,
+    lanes irValue,
+    signed bool
+) irValues {
+    const upper = if signed { irMoreLanes(&b, row, zero, lanes) } else { zero }
+    var both = irValues {}
+    discard both.add(irGroup(&b, row, 0x60, lanes, upper))
+    discard both.add(irGroup(&b, row, 0x68, lanes, upper))
+    both
 }
 
 /// The sums of neighbouring lanes in lanes of twice the width, or of eight bytes at once.
@@ -211,6 +292,11 @@ fn flowWiden(
     }
     // PSADBW
     if width == 1 && !signed return irGroup(&b, row, 0xf6, lanes, zero)
+    // PMADDWD multiplies lanes of two bytes and adds the products of neighbours.
+    if width == 2 && signed {
+        const ones = irFillGroup(&b, row, 1, 2)
+        return irGroup(&b, row, 0xf5, lanes, ones)
+    }
     var upper = zero
     if signed {
         var short = row

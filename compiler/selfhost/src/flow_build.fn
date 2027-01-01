@@ -7,6 +7,8 @@ struct flowReader {
     // The locals of the round with their values, and those of outside that it changes.
     names wordTable = newWordTable()
     values wordTable = newWordTable()
+    // The locals of the round that hold an element in a longer type, each with its step.
+    longs wordTable = newWordTable()
     // The local that holds an element of the sequence of the loop, plus one.
     element u64 = 0
     counted bool = false
@@ -23,6 +25,15 @@ struct flowReader {
     fn name(&self, local u64, value u64) void {
         discard self.names.add(local)
         discard self.values.add(value)
+    }
+
+    fn long(&self, local u64) u64 {
+        var i u64 = 0
+        while i < self.longs.len() {
+            if self.longs.at(i) == local return self.longs.at(i + 1)
+            i += 2
+        }
+        0
     }
 
     fn grows(&self, local u64) bool {
@@ -296,7 +307,9 @@ fn flowLocal(
     if local == reader.round.counter && !truth && !reader.counted {
         return reader.round.add(flowStep { work = .Counter })
     }
-    if local == reader.round.counter || reader.grows(local) || truth return 0
+    if local == reader.round.counter || reader.grows(local) || truth || reader.long(local) != 0 {
+        return 0
+    }
     // It holds what was there when the round began.
     if reader.element == local + 1 return reader.round.add(flowStep { work = .Element a = 1 })
     const declaration = cLocalAt(&function, local)
@@ -511,9 +524,13 @@ fn flowStatement(
     discard span
     match value {
         Variable(item): {
-            const step = flowValue(&reader, &program, &function, item.initializer, mask, 8)
+            const from = flowNarrowest(&function, item.initializer)
+            const step = flowValue(&reader, &program, &function, from, mask, 8)
             if step == 0 return false
-            reader.name(item.local, step)
+            if from == item.initializer { reader.name(item.local, step) } else {
+                discard reader.longs.add(item.local)
+                discard reader.longs.add(step)
+            }
             true
         }
         Assignment(item): flowAssign(&reader, &program, &function, item, mask)
@@ -543,12 +560,14 @@ fn flowWay(&reader flowReader, &program firProgram, &function firFunction, block
     const totals = reader.round.sums.len()
     const stores = reader.round.stores.len()
     const names = reader.names.len()
+    const longs = reader.longs.len()
     if flowBlock(&reader, &program, &function, block, mask, depth) return
     reader.counted = false
     reader.round.sums.shrink(totals)
     reader.round.stores.shrink(stores)
     reader.names.shrink(names)
     reader.values.shrink(names)
+    reader.longs.shrink(longs)
     reader.round.leave(mask)
 }
 
@@ -571,6 +590,7 @@ fn flowAssign(
         discard reader.round.stores.add(stored)
         return true
     }
+    if reader.long(local) != 0 return false
     const known = reader.named(local)
     if known != 0 {
         const changed = flowAssigned(&reader, &program, &function, item, known, mask)
@@ -639,14 +659,15 @@ fn flowTotalOf(
                 mask = mask
                 factor = number
                 less = less
-                bits = 16
+                bits = irBitCount(number)
+                short = width == 4
             })
             return true
         }
         None: {}
     }
-    const from = flowNarrowest(&function, item.value)
-    const value = flowValue(&reader, &program, &function, from, mask, 8)
+    if flowTotalOfProducts(&reader, &program, &function, local, item.value, mask, less) return true
+    const value = flowShort(&reader, &program, &function, item.value, mask)
     if value == 0 || reader.round.real return false
     const bits = reader.round.bits(value, 8)
     reader.round.addTotal(flowTotal {
@@ -655,7 +676,81 @@ fn flowTotalOf(
         mask = mask
         less = less
         bits = bits
-        noted = width * 8 < bits + 24
+        // A stretch of rounds has room for shorter elements.
+        noted = width * 8 < bits + if reader.round.width < 4 { 16 } else { 24 }
+        short = width == 4
+    })
+    true
+}
+
+/// The step of an element behind conversions that keep every value, or zero.
+fn flowShort(
+    &reader flowReader,
+    &program firProgram,
+    &function firFunction,
+    id u64,
+    mask u64
+) u64 {
+    const from = flowNarrowest(&function, id)
+    match flowPlainName(&function, from) {
+        Some(local): {
+            const long = reader.long(local)
+            if long != 0 return long
+        }
+        None: {}
+    }
+    flowValue(&reader, &program, &function, from, mask, 8)
+}
+
+/// The bytes of the element behind a factor, or zero if it is none that is shorter.
+fn flowShortWidth(&reader flowReader, &function firFunction, id u64) u64 {
+    const from = flowNarrowest(&function, id)
+    match flowPlainName(&function, from) {
+        Some(local): { if reader.long(local) != 0 return reader.round.width }
+        None: {}
+    }
+    var type = cExpressionTypeAt(&function, from)
+    flowWidth(&type)
+}
+
+/// A total of the products of two elements, in a type that holds each of these. They have one or
+/// two bytes, since the total needs room for the products of many rounds.
+fn flowTotalOfProducts(
+    &reader flowReader,
+    &program firProgram,
+    &function firFunction,
+    local u64,
+    id u64,
+    mask u64,
+    less bool
+) bool {
+    const from = flowNarrowest(&function, id)
+    const item = firComparisonOf(&function, from) else { return false }
+    if !match item.operation { Multiply: true _: false } return false
+    const short = flowShortWidth(&reader, &function, item.left)
+    const same = flowShortWidth(&reader, &function, item.right) == short
+    if short == 0 || short > 2 || !same return false
+    const first = flowShort(&reader, &program, &function, item.left, mask)
+    if first == 0 return false
+    const second = flowShort(&reader, &program, &function, item.right, mask)
+    if second == 0 return false
+    var kind = cExpressionTypeAt(&function, from)
+    const sign u64 = if isSignedSemanticInteger(&kind) && !reader.round.signed { 1 } else { 0 }
+    if flowWidth(&kind) * 8 < short * 16 + sign return false
+    var type = cLocalTypeAt(&function, local)
+    const width = flowWidth(&type)
+    const bits = if reader.round.signed { short * 16 - 1 } else {
+        reader.round.bits(first, 8) + reader.round.bits(second, 8)
+    }
+    if width < short * 4 return false
+    reader.round.addTotal(flowTotal {
+        local = local
+        value = first
+        other = second
+        mask = mask
+        less = less
+        bits = bits
+        short = width == 4
     })
     true
 }
@@ -731,8 +826,8 @@ fn flowPick(&reader flowReader, &program firProgram, &function firFunction, item
     const change = match value { Assignment(found): found _: { return false } }
     if !match change.operation { Assign: true _: false } return false
     const local = firPlainLocal(&function, change.target) else { return false }
-    if reader.named(local) != 0 || local == reader.round.counter || reader.element == local + 1 ||
-        reader.grows(local) return false
+    if reader.named(local) != 0 || reader.long(local) != 0 || local == reader.round.counter ||
+        reader.element == local + 1 || reader.grows(local) return false
     const right = flowReads(&function, test.right, local)
     if !right && !flowReads(&function, test.left, local) return false
     const larger = match test.operation {

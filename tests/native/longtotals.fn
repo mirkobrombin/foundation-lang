@@ -1,0 +1,182 @@
+import std.array
+import std.bits
+
+// Lists that are longer than the 16384 rounds after which the groups of a loop ask for the room of
+// a total again. The loops that count down do one round after the other.
+
+fn shortsUp(values [i16], start i32) i32 {
+    var total = start
+    for value in values { total += i32.From(value) }
+    total
+}
+
+fn shortsDown(values [i16], start i32) i32 {
+    var total = start
+    var i = len(values)
+    while i > 0 {
+        i -= 1
+        total += i32.From(values[i])
+    }
+    total
+}
+
+fn halvesUp(values [u16], from usize, start u32) u32 {
+    var total = start
+    var i = from
+    while i < len(values) {
+        total += u32.From(values[i])
+        i += 1
+    }
+    total
+}
+
+fn halvesDown(values [u16], from usize, start u32) u32 {
+    var total = start
+    var i = len(values)
+    while i > from {
+        i -= 1
+        total += u32.From(values[i])
+    }
+    total
+}
+
+fn pixelsUp(a [u8], b [u8], start u32) u32 {
+    var total = start
+    for i in 0..len(a) { total += u32.From(a[i]) * u32.From(b[i]) }
+    total
+}
+
+fn pixelsDown(a [u8], b [u8], start u32) u32 {
+    var total = start
+    var i = len(a)
+    while i > 0 {
+        i -= 1
+        total += u32.From(a[i]) * u32.From(b[i])
+    }
+    total
+}
+
+// Takes products away, and only in some of the rounds.
+fn dropUp(a [i8], b [i8], start i32) i32 {
+    var total = start
+    for i in 0..len(a) {
+        if a[i] > b[i] { total -= i32.From(a[i]) * i32.From(b[i]) }
+    }
+    total
+}
+
+fn dropDown(a [i8], b [i8], start i32) i32 {
+    var total = start
+    var i = len(a)
+    while i > 0 {
+        i -= 1
+        if a[i] > b[i] { total -= i32.From(a[i]) * i32.From(b[i]) }
+    }
+    total
+}
+
+// Leaves in the middle of a group.
+fn untilUp(values [i16], last i16) i32 {
+    var total i32 = 0
+    var i usize = 0
+    while i < len(values) {
+        if values[i] == last { break }
+        total += i32.From(values[i])
+        i += 1
+    }
+    total
+}
+
+fn untilDown(values [i16], last i16) i32 {
+    var end usize = 0
+    while end < len(values) && values[end] != last { end += 1 }
+    var total i32 = 0
+    while end > 0 {
+        end -= 1
+        total += i32.From(values[end])
+    }
+    total
+}
+
+// Writes what it adds.
+fn storeUp(&out [i16], values [i16], start i32) i32 {
+    var total = start
+    for i in 0..len(out) {
+        out[i] = values[i]
+        total += i32.From(values[i])
+    }
+    total
+}
+
+fn check(size usize) bool {
+    var shorts = array.New<i16>()
+    var halves = array.New<u16>()
+    var bytes = array.New<u8>()
+    var others = array.New<u8>()
+    var first = array.New<i8>()
+    var second = array.New<i8>()
+    var copies = array.New<i16>()
+    var state u64 = 88172645463325252
+    while len(shorts) < size {
+        state = bits.Add(bits.Mul(state ^ (state >> 29), 6364136223846793005), 1442695040888963407)
+        const word = i32.From(state & 65535) else { return false }
+        const short = i16.From(word - 32768) else { return false }
+        const half = u16.From(state >> 16 & 65535) else { return false }
+        const byte = u8.From(state >> 32 & 255) else { return false }
+        const other = u8.From(state >> 40 & 255) else { return false }
+        const wide = i32.From(state >> 48 & 255) else { return false }
+        const long = i32.From(state >> 56) else { return false }
+        const one = i8.From(wide - 128) else { return false }
+        const two = i8.From(long - 128) else { return false }
+        shorts.Push(short)
+        halves.Push(half)
+        bytes.Push(byte)
+        others.Push(other)
+        first.Push(one)
+        second.Push(two)
+        copies.Push(0)
+    }
+    if shortsUp(shorts, -5) != shortsDown(shorts, -5) return false
+    if halvesUp(halves, 0, 7) != halvesDown(halves, 0, 7) return false
+    if size > 9 && halvesUp(halves, 9, 7) != halvesDown(halves, 9, 7) return false
+    if halvesUp(halves, size + 3, 7) != 7 return false
+    if pixelsUp(bytes, others, 3) != pixelsDown(bytes, others, 3) return false
+    if dropUp(first, second, 11) != dropDown(first, second, 11) return false
+    if untilUp(shorts, 12345) != untilDown(shorts, 12345) return false
+    if storeUp(&copies, shorts, 1) != shortsDown(shorts, 1) return false
+    shortsDown(copies, 1) == shortsDown(shorts, 1)
+}
+
+// The total reaches the end of its type, and then goes back.
+fn edge(value i16, count usize, more i16, back i16) i32 {
+    var values = array.New<i16>()
+    while len(values) < count { values.Push(value) }
+    values.Push(more)
+    while len(values) < count + 21 { values.Push(back) }
+    shortsUp(values, 0)
+}
+
+// 65538 times 32767 leaves room for one more.
+fn full(more i16) i32 { edge(32767, 65538, more, -32768) }
+
+// 65536 times -32768 leaves room for nothing.
+fn least(more i16) i32 { edge(-32768, 65536, more, 32767) }
+
+fn main(args [String]) i32 {
+    if len(args) > 0 {
+        discard if args[0] == "full" { full(2) } else { least(-1) }
+        return 0
+    }
+    var size usize = 16380
+    while size < 16420 {
+        if !check(size) return 1
+        size += 1
+    }
+    const sizes [10]usize = [0, 1, 8, 15, 16, 17, 32767, 32768, 32769, 50000]
+    for other in sizes {
+        if !check(other) return 2
+    }
+    if full(1) != 2147483647 - 655360 return 3
+    if least(0) != -2147483648 + 655340 return 4
+    0
+}

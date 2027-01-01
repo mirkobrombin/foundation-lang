@@ -105,6 +105,13 @@ fn armWriteLanes(&w armWriter, &machine nativeMachine, item irInstruction) void 
     }
     const right = armSourcePack(&w, &machine, item.right, 31)
     const floats = armFloatsOf(opcode)
+    if armAddsOnto(opcode) {
+        if target == right { target = 30 }
+        armMovePack(&machine, target, left)
+        arm(&machine, lone | (right << 5) | target)
+        armKeepPack(&w, &machine, item.target, target)
+        return
+    }
     if lone != 0 || floats != 0 {
         const word = if lone != 0 { lone } else { floats ^ armPrecision(item.width) }
         arm(&machine, armTriple(word, target, left, right))

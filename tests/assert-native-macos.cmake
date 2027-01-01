@@ -51,9 +51,9 @@ foreach(name stack kinds)
     run(0 "${WORK}/program")
 endforeach()
 foreach(name alignedtasks bitops closurestore contractdispatch countones division dynamicfill
-    edgecounter floatround literaldivisor loopbounds realtests recordstride resultflags
-    selfcalls suspendlive tailcalls taskrecord threaddata turnedloops variantalign vectorroom
-    widebits workflowtag)
+    edgecounter floatround literaldivisor longtotals loopbounds realtests recordstride resultflags
+    selfcalls smalltotals suspendlive tailcalls taskrecord threaddata turnedloops variantalign
+    vectorroom widebits workflowtag)
     run(0 ${driver} build "${cases}/${name}.fn" --backend forge -o program)
     run(0 "${WORK}/program")
 endforeach()
