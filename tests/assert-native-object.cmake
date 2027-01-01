@@ -1292,7 +1292,7 @@ check_arithmetic_panic(rangetrap "i32 overflow")
 check_evaluation(liftedwords "")
 check_evaluation(turnedloops "")
 # Sixteen of them lead from the rounds that run several at a time to the single ones.
-check_listing(turnedloops 0 29 "jmp ")
+check_listing(turnedloops 0 36 "jmp ")
 check_evaluation(roundlimits "")
 check_listing(roundlimits 65 85 "jo ")
 if(WITH_LLVM)

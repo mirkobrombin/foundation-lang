@@ -52,16 +52,17 @@ file(REMOVE_RECURSE "${cache}")
 
 # Recursive functions keep their own fragments.
 set(source [=[fn leaf(n i32) i32 {
-    if n > 1000 return leaf(n - 1)
+    if n > 1000 return leaf(n - 1) + leaf(n - 1)
     n + 2
 }
 
 fn wrap(n i32) i32 {
+    if n > 1000 return wrap(n - 1) + wrap(n - 1)
     leaf(n) + 1
 }
 
 fn other(n i32) i32 {
-    if n > 1000 return other(n - 1)
+    if n > 1000 return other(n - 1) + other(n - 1)
     n + 4
 }
 
@@ -124,12 +125,15 @@ set(record [=[struct Pair {
 }
 
 fn get(pair Pair) i32 {
-    if pair.first > 1000 return get(pair)
+    if pair.first > 1000 {
+        const next = Pair { first = pair.first - 1 other = pair.other }
+        return get(next) + get(next)
+    }
     pair.first
 }
 
 fn stable(n i32) i32 {
-    if n > 1000 return stable(n - 1)
+    if n > 1000 return stable(n - 1) + stable(n - 1)
     n - 1
 }
 
@@ -166,7 +170,7 @@ if(NOT before STREQUAL after OR NOT marker STREQUAL "unchanged")
     message(FATAL_ERROR "failed cache request modified existing output")
 endif()
 set(channel_source [=[fn capacity(n u64) u64 {
-    if n > 1000 return capacity(n - 1)
+    if n > 1000 return capacity(n - 1) + capacity(n - 1)
     2
 }
 
@@ -277,7 +281,7 @@ function(check_cached_data)
 export c var sample i32 as regular = 13
 
 fn get(n i32) i32 {
-    if n > 1000 return get(n - 1)
+    if n > 1000 return get(n - 1) + get(n - 1)
     // SAFETY: this program reads the static variable on its only thread.
     unsafe {
         return sample
@@ -486,12 +490,12 @@ struct Root {
 }
 
 fn read(root Root) i32 {
-    if root.branch.leaf.first > 1000 return read(root)
+    if root.branch.leaf.first > 1000 return read(root) + read(root)
     root.branch.leaf.first
 }
 
 fn stable(n i32) i32 {
-    if n > 1000 return stable(n - 1)
+    if n > 1000 return stable(n - 1) + stable(n - 1)
     n
 }
 
@@ -524,7 +528,7 @@ function(check_layout_query)
 }
 
 fn count(n usize) usize {
-    if n > 1000 return count(n - 1)
+    if n > 1000 return count(n - 1) + count(n - 1)
     width(n) + 1
 }
 
