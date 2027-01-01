@@ -62,6 +62,11 @@ def text_of(value):
     if words[1] == 0:
         return '""'
     error = lldb.SBError()
+    # A length that is wrong leads out of the memory of the program.
+    last = (words[0] + words[1] - 1) & (1 << 64) - 1
+    value.GetProcess().ReadMemory(last, 1, error)
+    if not error.Success():
+        return BROKEN
     data = value.GetProcess().ReadMemory(words[0], min(words[1], MOST), error)
     return quoted(data, words[1] > MOST) if error.Success() and data else BROKEN
 

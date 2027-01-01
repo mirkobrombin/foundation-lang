@@ -85,6 +85,8 @@ def text_of(value):
     if words[1] == 0:
         return '""'
     try:
+        # A length that is wrong leads out of the memory of the program.
+        gdb.selected_inferior().read_memory(words[0] + words[1] - 1, 1)
         data = gdb.selected_inferior().read_memory(words[0], min(words[1], limit))
     except (gdb.error, OverflowError):
         return BROKEN
