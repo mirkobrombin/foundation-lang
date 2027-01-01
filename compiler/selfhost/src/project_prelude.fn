@@ -163,3 +163,29 @@ fn keepPreludeSources(&deferred arena<preludeFile>, &sources arena<projectSource
         })
     }
 }
+
+/// Keep the source texts for diagnostics without consuming the deferred records. A later derived
+/// source can then reject the incremental path if it names one of these files.
+fn keepPreludeSourcesForState(&deferred arena<preludeFile>, &sources arena<projectSource>) void {
+    var index u64 = 0
+    while index < deferred.len() {
+        const taken = deferred.take(index) else { panic("prelude slot is empty") }
+        var file = taken
+        const input = projectInputFile {
+            identity = text.Copy(file.input.identity)
+            displayPath = text.Copy(file.input.displayPath)
+            contents = .None
+        }
+        const projectInputFile { identity displayPath contents as provided } = input
+        discard provided
+        const contents = replace file.contents with ""
+        discard sources.add(projectSource {
+            path = displayPath
+            contents = contents
+            identity = identity
+            packageName = "std.prelude"
+        })
+        deferred.restore(index, $file)
+        index += 1
+    }
+}

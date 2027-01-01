@@ -12,14 +12,6 @@ struct parsedProjectFile {
     sourcePath String
 }
 
-struct loadedProject {
-    program own program
-    sources own arena<projectSource>
-    linkSymbols Option<own projectSymbolTable> = .None
-    languageLevel u32 = 1
-    reported bool = false
-}
-
 // Unsaved source text that replaces or adds one project source.
 struct projectOverlay {
     path String
@@ -31,6 +23,29 @@ struct projectInputFile {
     identity String
     displayPath String
     contents Option<String>
+}
+
+/// The input state that a derived source can extend without reading the project again.
+struct projectLoadState {
+    inputs own arena<projectInputFile>
+    seen own arena<String>
+    files own arena<own parsedProjectFile>
+    deferred own arena<preludeFile>
+    projectSources u64
+    checked u64
+    packaged bool
+    sdkRoot String
+}
+
+struct loadedProject {
+    program own program
+    sources own arena<projectSource>
+    linkSymbols Option<own projectSymbolTable> = .None
+    languageLevel u32 = 1
+    reported bool = false
+    trimBodies bool = false
+    postponed Option<own postponedFiles> = .None
+    state Option<own projectLoadState> = .None
 }
 
 enum projectMode {

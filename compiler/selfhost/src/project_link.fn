@@ -216,8 +216,15 @@ fn addProjectSymbol(
 fn collectProjectSymbols(
     &files arena<own parsedProjectFile>
 ) own projectSymbolTable {
+    collectProjectSymbolsFrom(&files, 0)
+}
+
+fn collectProjectSymbolsFrom(
+    &files arena<own parsedProjectFile>,
+    start u64
+) own projectSymbolTable {
     var result = newProjectSymbolTable()
-    var fileIndex u64 = 0
+    var fileIndex = start
     while fileIndex < files.len() {
         var file = match files.take(fileIndex) {
             None: panic("project file slot is empty")

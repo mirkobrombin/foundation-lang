@@ -23,6 +23,7 @@ fn projectExtentReached(extent projectExtent) bool { match extent { Reached: tru
 /// parsed ones, and the place of its source.
 struct postponedFiles {
     enabled bool = false
+    record bool = false
     places wordTable = newWordTable()
     writesValues bool = false
     asksLists bool = false
@@ -494,4 +495,152 @@ fn parsePostponedFiles(
         discard replace file.program with replace parsed.program with newProgram()
         files.restore(place, $file)
     }
+}
+
+/// One library function name in one source, and whether the reached names keep its body.
+struct libraryBodyMark {
+    source u64
+    name u64
+    stay bool
+}
+
+struct libraryBodyTable {
+    entries own arena<libraryBodyMark>
+    index hashIndex
+}
+
+fn newLibraryBodyTable() own libraryBodyTable {
+    own libraryBodyTable { entries = newArena<libraryBodyMark>() index = newHashIndex() }
+}
+
+fn libraryBodyFind(&table libraryBodyTable, source u64, name u64) Option<u64> {
+    const hash = nameIn(source, name)
+    var position = table.index.first(hash)
+    while position != 0 {
+        const mark = match table.entries.take(position - 1) {
+            None: panic("library body slot is empty")
+            Some(value): value
+        }
+        const found = mark.source == source && mark.name == name
+        table.entries.restore(position - 1, $mark)
+        if found return .Some(position - 1)
+        position = table.index.next(position, hash)
+    }
+    .None
+}
+
+fn addLibraryBodyMark(&table libraryBodyTable, source u64, name u64, stay bool) void {
+    match libraryBodyFind(&table, source, name) {
+        None: {
+            discard table.entries.add(libraryBodyMark { source = source name = name stay = stay })
+            table.index.add(nameIn(source, name))
+        }
+        Some(index): {
+            var mark = match table.entries.take(index) {
+                None: panic("library body slot is empty")
+                Some(value): value
+            }
+            mark.stay = mark.stay || stay
+            table.entries.restore(index, $mark)
+        }
+    }
+}
+
+fn libraryBodyStays(&table libraryBodyTable, source u64, name u64) bool {
+    match libraryBodyFind(&table, source, name) {
+        None: true
+        Some(index): {
+            const mark = match table.entries.take(index) {
+                None: panic("library body slot is empty")
+                Some(value): value
+            }
+            const stay = mark.stay
+            table.entries.restore(index, $mark)
+            stay
+        }
+    }
+}
+
+/// Keep the declarations of the first load, but analyze and lower only the library bodies that the
+/// project and its derived source reach. This is the body-level form of parsePostponedFiles.
+fn trimReachedBodies(&loaded loadedProject) void {
+    if !loaded.trimBodies return
+    var postponed = match replace loaded.postponed with .None {
+        None: {
+            loaded.trimBodies = false
+            return
+        }
+        Some(value): value
+    }
+    var words = newWordSet()
+    var functions = libraryFunctions {}
+    var texts = newArena<byteTable>()
+    var known = newArena<sourceNames>()
+    var late u64 = 0
+    var source u64 = 0
+    while source < loaded.sources.len() {
+        var contents = sourceBytes(&loaded.sources, source)
+        var names = readSourceNames(&contents, sourcePackage(&loaded.sources, source))
+        if late < postponed.places.len() && postponed.places.at(late + 1) == source {
+            late += 2
+            listLibraryFunctions(&contents, source, &names, &functions, &words)
+        } else {
+            const length = contents.length
+            words.read(&contents, &names, 0, length)
+        }
+        discard texts.add($contents)
+        discard known.add($names)
+        source += 1
+    }
+    if postponed.writesValues { addNames(&words, "format", textFunctionNames()) }
+    markLibraryFunctions(&functions, &texts, &known, &words)
+    var count u64 = 0
+    while postponed.asksLists && count != words.count {
+        count = words.count
+        addListNames(&words)
+        markLibraryFunctions(&functions, &texts, &known, &words)
+    }
+    var bodies = newLibraryBodyTable()
+    var index u64 = 0
+    while index < functions.count() {
+        const first = index * 5
+        addLibraryBodyMark(
+            &bodies, functions.words.at(first), functions.words.at(first + 3),
+            functions.words.at(first + 4) != 0)
+        index += 1
+    }
+    // A closure body is analyzed through its enclosing function. Keep every function in a
+    // source that has a closure, so trimming cannot leave an unanalyzed closure to lower.
+    var closureSources = newWordSet()
+    var closureIndex u64 = 0
+    while closureIndex < loaded.program.functions.len() {
+        const declaration = match loaded.program.functions.take(closureIndex) {
+            None: panic("function slot is empty")
+            Some(value): value
+        }
+        if declaration.closure { closureSources.add(declaration.span.source + 1) }
+        loaded.program.functions.restore(closureIndex, $declaration)
+        closureIndex += 1
+    }
+    var functionIndex u64 = 0
+    while functionIndex < loaded.program.functions.len() {
+        var declaration = match loaded.program.functions.take(functionIndex) {
+            None: panic("function slot is empty")
+            Some(value): value
+        }
+        if declaration.hasBody && !declaration.closure &&
+            !closureSources.has(declaration.span.source + 1) {
+            const simple = projectDefaultAlias(declaration.name)
+            const home = if text.IsEmpty(declaration.ownerType) {
+                packageHash(declaration.packageName)
+            } else { 0 }
+            const name = nameIn(home, packageHash(simple))
+            if !libraryBodyStays(&bodies, declaration.span.source, name) {
+                declaration.hasBody = false
+            }
+        }
+        loaded.program.functions.restore(functionIndex, $declaration)
+        functionIndex += 1
+    }
+    loaded.trimBodies = false
 }

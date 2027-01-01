@@ -823,12 +823,16 @@ fn parseProjectInputs(
     &loaded loadedProject,
     &files arena<own parsedProjectFile>,
     &postponed postponedFiles,
+    start u64,
+    sourceStart u64,
     &diagnostics diagnostics
 ) void {
     const library = sdkLibraryOf(sdkRoot)
-    // Every input before this one has its source.
-    var index = loaded.sources.len()
+    var index = start
+    var sourceID = sourceStart
     while index < inputs.len() {
+        const currentSource = sourceID
+        sourceID += 1
         const input = match inputs.take(index) {
             None: panic("project input slot is empty")
             Some(value): value
@@ -872,21 +876,22 @@ fn parseProjectInputs(
                 "FDN0005" if invalidUtf8 else "FDN3001",
                 "source file is not valid UTF-8" if invalidUtf8 else "cannot read source file",
                 sourceSpan {
-                offset = 0 length = 0 line = 1 column = 1 source = index
+                offset = 0 length = 0 line = 1 column = 1 source = currentSource
             })
             index += 1
             continue
         }
         const sourceText = text.Copy(contents)
-        const late = postponed.enabled && projectTrims(library, identity, contents)
+        const trims = postponed.record && projectTrims(library, identity, contents)
+        const late = postponed.enabled && trims
         if late {
             var whole = byteTableOf(bytes.FromText(contents))
             contents = packageSlice(sourceText, 0, librarySourceHeader(&whole))
         }
         const scannedTokens { tokens diagnostics as scanDiagnostics } = scanTokens(
-            $bytes.FromText(contents), index)
+            $bytes.FromText(contents), currentSource)
         var parsed = parse(
-            $tokens, $scanDiagnostics, index == 0, target)
+            $tokens, $scanDiagnostics, currentSource == 0, target)
         const parsedDiagnostics = replace parsed.diagnostics with newDiagnostics()
         mergeProjectDiagnostics($parsedDiagnostics, &diagnostics)
         var source = replace parsed.program with newProgram()
@@ -894,7 +899,7 @@ fn parseProjectInputs(
             diagnostics.reportError(
                 "FDN3003", "project source must declare a package",
                 sourceSpan {
-                offset = 0 length = 0 line = 1 column = 1 source = index
+                offset = 0 length = 0 line = 1 column = 1 source = currentSource
             })
         }
         if !source.hasPackageDeclaration {
@@ -917,9 +922,9 @@ fn parseProjectInputs(
         }
         const declaresLocals = programDeclaresLocalVariables(&source)
         var vectors = replace source.vectors with newArena<String>()
-        if late { noteLibraryVectors(sourceText, &vectors) }
+        if trims { noteLibraryVectors(sourceText, &vectors) }
         // The package shows two examples when it is a project itself, as for its reference.
-        if index == 0 && source.packageName == "std.simd" {
+        if currentSource == 0 && source.packageName == "std.simd" {
             discard vectors.add("f64x4")
             discard vectors.add("u8x16")
         }
@@ -950,9 +955,9 @@ fn parseProjectInputs(
         const place = files.add(own parsedProjectFile {
             program = source sourcePath = text.Copy(displayPath)
         })
-        if late {
+        if trims {
             discard postponed.places.add(place)
-            discard postponed.places.add(index)
+            discard postponed.places.add(currentSource)
         }
         index += 1
     }
@@ -1041,8 +1046,85 @@ fn loadProjectInternal(
         completeSdk, &overlays, false, .Whole)
 }
 
+fn compilerGeneratedSource(contents String) bool {
+    text.Contains(contents, "// foundation:generated package/v1") ||
+        text.Contains(contents, "// foundation:generated application/v1")
+}
+
+// Application declarations are derived only when the root source declares a
+// package and no source is already generated; a package-less source file is
+// compiled as written.
+fn compilerDerivesApplication(&sources arena<projectSource>) bool {
+    if sources.len() == 0 return false
+    const first = match sources.take(0) {
+        None: panic("project source slot is empty")
+        Some(value): value
+    }
+    const result = !text.IsEmpty(first.packageName)
+    sources.restore(0, $first)
+    if !result return false
+    var index u64 = 0
+    while index < sources.len() {
+        const value = match sources.take(index) {
+            None: panic("project source slot is empty")
+            Some(value): value
+        }
+        const generated = compilerGeneratedSource(value.contents)
+        sources.restore(index, $value)
+        if generated return false
+        index += 1
+    }
+    true
+}
+
 /// The name of the source that the compiler writes for a project. No file has it.
 fn projectGeneratedName() String { ".foundation.generated.fn" }
+
+/// Read and retain the project inputs before deciding whether derivation needs every function body.
+/// Attributes and services are conservative markers; an existing generated source keeps the old path.
+fn projectApplicationInputs(
+    &inputs arena<projectInputFile>,
+    &overlays arena<projectOverlay>,
+    start u64
+) bool {
+    var derived = false
+    var index u64 = 0
+    while index < start && index < inputs.len() {
+        var input = match inputs.take(index) {
+            None: panic("project input slot is empty")
+            Some(value): value
+        }
+        var contents = replace input.contents with .None
+        if !optionStringPresent(contents) {
+            contents = projectOverlayContents(&overlays, input.identity)
+        }
+        if !optionStringPresent(contents) {
+            const read = fs.ReadTextSync(input.identity, 67108864)
+            match read {
+                Ok(value): { contents = .Some(value) }
+                Err(error): { discard error }
+            }
+        }
+        match contents {
+            None: {}
+            Some(value): {
+                if compilerGeneratedSource(value) {
+                    input.contents = .Some(value)
+                    inputs.restore(index, $input)
+                    return false
+                }
+                if text.Contains(value, "@") || text.Contains(value, "service ") ||
+                    text.Contains(value, "Service ") {
+                    derived = true
+                }
+                input.contents = .Some(value)
+            }
+        }
+        inputs.restore(index, $input)
+        index += 1
+    }
+    derived
+}
 
 fn loadProjectInternalLinked(
     input String,
@@ -1111,25 +1193,39 @@ fn loadProjectInternalLinked(
             }
         }
     }
+    const deriveBodies = projectExtentReached(extent) && !optionStringPresent(generated) &&
+        projectApplicationInputs(&inputs, &overlays, preludeStart)
+    loaded.trimBodies = deriveBodies
     if projectExtentNamed(extent) && !completeSdk && !retainSymbols && overlays.len() == 0 &&
         !optionStringPresent(generated) {
         deferred = deferPrelude(&inputs, preludeStart)
     }
     const sdkRoot = sdkRootOf(input)
     const packaged = projectInputIsDirectoryOrPackage(input)
-    var postponed = postponedFiles { enabled = projectExtentReached(extent) }
+    var postponed = own postponedFiles {
+        enabled = projectExtentReached(extent) && !deriveBodies
+        record = projectExtentReached(extent)
+    }
     var checked u64 = 0
+    var parseStart u64 = 0
     var reading = true
     while reading {
+        const sourceStart = loaded.sources.len()
         parseProjectInputs(&inputs, &seen, sdkRoot, packaged, target, &overlays, &loaded, &files,
-            &postponed, &diagnostics)
+            &postponed, parseStart, sourceStart, &diagnostics)
+        parseStart = inputs.len()
         reading = !diagnostics.hasErrors() &&
             requirePrelude(&deferred, &loaded.sources, &checked, &inputs)
     }
-    if !diagnostics.hasErrors() {
+    if postponed.enabled && !diagnostics.hasErrors() {
         parsePostponedFiles(&postponed, &loaded, &files, target, &diagnostics)
     }
-    keepPreludeSources(&deferred, &loaded.sources)
+    const retainLoadState = !retainSymbols && compilerDerivesApplication(&loaded.sources)
+    if retainLoadState {
+        keepPreludeSourcesForState(&deferred, &loaded.sources)
+    } else {
+        keepPreludeSources(&deferred, &loaded.sources)
+    }
     if diagnostics.hasErrors() return .Some(loaded)
     appendProjectOptionPredicates(&loaded, &files, target, &diagnostics)
 
@@ -1149,10 +1245,279 @@ fn loadProjectInternalLinked(
         appendProjectProgram(&loaded.program, $program)
         index += 1
     }
-    if retainSymbols {
+    if retainSymbols || retainLoadState {
         loaded.linkSymbols = .Some(symbols)
     }
+    if retainLoadState {
+        if deriveBodies { loaded.postponed = .Some($postponed) }
+        loaded.state = .Some(own projectLoadState {
+            inputs = inputs
+            seen = seen
+            files = files
+            deferred = deferred
+            projectSources = preludeStart
+            checked = loaded.sources.len()
+            packaged = packaged
+            sdkRoot = text.Copy(sdkRoot)
+        })
+    }
     .Some(loaded)
+}
+
+fn projectHasMain(&source program) bool {
+    var index u64 = 0
+    while index < source.functions.len() {
+        var function = match source.functions.take(index) {
+            None: panic("function slot is empty")
+            Some(value): value
+        }
+        const main = function.name == "main"
+        source.functions.restore(index, $function)
+        if main return true
+        index += 1
+    }
+    false
+}
+
+/// Add one import to the synthetic file that has its source ID, for the package cycle check.
+fn projectGraphImport(&files arena<own parsedProjectFile>, declaration importDeclaration) void {
+    const sourceID = declaration.span.source
+    if sourceID >= files.len() return
+    var file = match files.take(sourceID) {
+        None: panic("project file slot is empty")
+        Some(value): value
+    }
+    discard file.program.imports.add(importDeclaration {
+        packageName = text.Copy(declaration.packageName)
+        alias = text.Copy(declaration.alias)
+        span = declaration.span
+    })
+    files.restore(sourceID, $file)
+}
+
+/// Build the package graph without copying the expressions of the files that are already linked.
+fn projectGraphFiles(
+    &loaded loadedProject,
+    &state projectLoadState,
+    firstFile u64
+) own arena<own parsedProjectFile> {
+    var files = newArena<own parsedProjectFile>()
+    var sourceIndex u64 = 0
+    while sourceIndex < loaded.sources.len() {
+        const source = match loaded.sources.take(sourceIndex) {
+            None: panic("project source slot is empty")
+            Some(value): value
+        }
+        var program = newProgram()
+        program.packageName = text.Copy(source.packageName)
+        program.hasPackageDeclaration = true
+        discard files.add(own parsedProjectFile {
+            program = program
+            sourcePath = text.Copy(source.path)
+        })
+        loaded.sources.restore(sourceIndex, $source)
+        sourceIndex += 1
+    }
+    var importIndex u64 = 0
+    while importIndex < loaded.program.imports.len() {
+        const declaration = match loaded.program.imports.take(importIndex) {
+            None: panic("import slot is empty")
+            Some(value): value
+        }
+        projectGraphImport(&files, declaration)
+        loaded.program.imports.restore(importIndex, $declaration)
+        importIndex += 1
+    }
+    var fileIndex = firstFile
+    while fileIndex < state.files.len() {
+        var file = match state.files.take(fileIndex) {
+            None: panic("project file slot is empty")
+            Some(value): value
+        }
+        importIndex = 0
+        while importIndex < file.program.imports.len() {
+            const declaration = match file.program.imports.take(importIndex) {
+                None: panic("import slot is empty")
+                Some(value): value
+            }
+            projectGraphImport(&files, declaration)
+            file.program.imports.restore(importIndex, $declaration)
+            importIndex += 1
+        }
+        state.files.restore(fileIndex, $file)
+        fileIndex += 1
+    }
+    files
+}
+
+/// Whether any identifier in an old source names one of the new top-level declarations. The hash
+/// set makes this one pass over the old text, rather than one text search per declaration.
+fn projectOldSourceNeedsReload(&names wordSet, contents String) bool {
+    var contentsBytes = byteTableOf(bytes.FromText(contents))
+    const length = contentsBytes.length
+    var at u64 = 0
+    while at < length {
+        const first = at
+        const word = hashWord(&contentsBytes, &at, length)
+        if at == first {
+            at += 1
+        } else if names.has(word) {
+            return true
+        }
+    }
+    false
+}
+
+/// Parse only the derived source and the inputs that it adds, then link the new files. The program
+/// is appended after every check has passed, so the caller can reject the attempt without a partial
+/// program. False requires the whole load.
+fn appendGeneratedProjectLinked(
+    &loaded loadedProject,
+    &state projectLoadState,
+    &postponed postponedFiles,
+    &symbols projectSymbolTable,
+    contents String,
+    target targetPlatform,
+    &overlays arena<projectOverlay>,
+    &trial diagnostics
+) bool {
+    if loaded.sources.len() == 0 return false
+    const first = match loaded.sources.take(0) {
+        None: panic("project source slot is empty")
+        Some(value): value
+    }
+    const generatedPath = path.Join(path.Parent(first.identity), projectGeneratedName())
+    const generatedDisplayPath = projectDisplayPath(
+        path.Join(path.Parent(first.path), projectGeneratedName()))
+    loaded.sources.restore(0, $first)
+    if arenaContainsString(&state.seen, generatedPath) return false
+    const firstFile = state.files.len()
+    const start = state.inputs.len()
+    addProjectInputOverlay(
+        &state.inputs, &state.seen, generatedPath, generatedDisplayPath, contents)
+    const sourceStart = loaded.sources.len()
+    parseProjectInputs(
+        &state.inputs, &state.seen, state.sdkRoot, state.packaged, target, &overlays,
+        &loaded, &state.files, &postponed, start, sourceStart, &trial)
+    if trial.hasErrors() return false
+    // A deferred prelude file already has a source slot. Bringing it back would duplicate it.
+    if requirePrelude(&state.deferred, &loaded.sources, &state.checked, &state.inputs) return false
+    var graphFiles = projectGraphFiles(&loaded, &state, firstFile)
+    rejectProjectCycles(&graphFiles, &trial)
+    if trial.hasErrors() return false
+    var additions = collectProjectSymbolsFrom(&state.files, firstFile)
+    var index u64 = 0
+    while index < additions.entries.len() {
+        const declaration = match additions.entries.take(index) {
+            None: panic("project symbol slot is empty")
+            Some(value): value
+        }
+        if !text.IsEmpty(declaration.name) {
+            const existing = findProjectDeclaration(
+                &symbols, declaration.packageName, declaration.name,
+                declaration.function, declaration.attributeDeclaration)
+            if existing.found {
+                additions.entries.restore(index, $declaration)
+                return false
+            }
+        }
+        addProjectSymbol(
+            &symbols, declaration.packageName, declaration.name, declaration.exported,
+            declaration.function, declaration.attributeDeclaration)
+        additions.entries.restore(index, $declaration)
+        index += 1
+    }
+    // The first load linked the old files before these declarations existed. If an old source
+    // names one of them, only a whole reload can resolve that reference with the new symbols.
+    var newNames = newWordSet()
+    index = 0
+    while index < additions.entries.len() {
+        const declaration = match additions.entries.take(index) {
+            None: panic("project symbol slot is empty")
+            Some(value): value
+        }
+        if !text.IsEmpty(declaration.name) { newNames.add(packageHash(declaration.name)) }
+        additions.entries.restore(index, $declaration)
+        index += 1
+    }
+    var oldSource u64 = 0
+    while oldSource < state.projectSources && oldSource < sourceStart {
+        const source = match loaded.sources.take(oldSource) {
+            None: panic("project source slot is empty")
+            Some(value): value
+        }
+        const needed = projectOldSourceNeedsReload(&newNames, source.contents)
+        loaded.sources.restore(oldSource, $source)
+        if needed return false
+        oldSource += 1
+    }
+    var foundMain = projectHasMain(&loaded.program)
+    index = firstFile
+    while index < state.files.len() {
+        var file = match state.files.take(index) {
+            None: panic("project file slot is empty")
+            Some(value): value
+        }
+        foundMain = linkProjectFile(
+            &file, &symbols, &trial, foundMain, target, state.sdkRoot)
+        state.files.restore(index, $file)
+        if trial.hasErrors() return false
+        index += 1
+    }
+    index = firstFile
+    while index < state.files.len() {
+        var file = match state.files.take(index) {
+            None: panic("project file slot is empty")
+            Some(value): value
+        }
+        const parsedProjectFile { program sourcePath } = file
+        discard sourcePath
+        appendProjectProgram(&loaded.program, $program)
+        index += 1
+    }
+    true
+}
+
+/// Add a derived source and only its new inputs. False restores the source count and requires the
+/// whole load. The input state and symbols are released in either case.
+fn appendGeneratedProjectSource(
+    &loaded loadedProject,
+    contents String,
+    target targetPlatform,
+    &overlays arena<projectOverlay>,
+    &diagnostics diagnostics
+) bool {
+    var state = match replace loaded.state with .None {
+        None: { return false }
+        Some(value): value
+    }
+    var postponed = match replace loaded.postponed with .None {
+        None: own postponedFiles {}
+        Some(value): value
+    }
+    var symbols = match replace loaded.linkSymbols with .None {
+        None: {
+            loaded.postponed = .Some($postponed)
+            loaded.state = .Some(state)
+            return false
+        }
+        Some(value): value
+    }
+    const sourceMark = loaded.sources.len()
+    var trial = newDiagnostics()
+    const added = appendGeneratedProjectLinked(
+        &loaded, &state, &postponed, &symbols, contents, target, &overlays, &trial)
+    if !added {
+        loaded.sources.truncate(sourceMark)
+        loaded.postponed = .None
+        loaded.linkSymbols = .None
+        discard trial
+        return false
+    }
+    if loaded.trimBodies { loaded.postponed = .Some($postponed) }
+    loaded.linkSymbols = .Some(symbols)
+    mergeProjectDiagnostics($trial, &diagnostics)
+    true
 }
 
 fn loadProject(

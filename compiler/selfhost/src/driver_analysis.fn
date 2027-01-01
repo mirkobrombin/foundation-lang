@@ -120,25 +120,31 @@ fn analyzeCompilerProjectWithOverlays(
         None: {}
         Some(source): {
             var reloaded = newDiagnostics()
-            const complete = loadProjectInternal(
-                input, &reloaded, mode, target, .Some(text.Copy(source)), completeSdk, &overlays)
-            const reloadFailed = reloaded.hasErrors()
-            collectCompilerDiagnostics($reloaded, &result.diagnostics)
-            match complete {
-                None: {
+            if appendGeneratedProjectSource(&loaded, source, target, &overlays, &reloaded) {
+                collectCompilerDiagnostics($reloaded, &result.diagnostics)
+            } else {
+                const complete = loadProjectInternal(
+                    input, &reloaded, mode, target, .Some(text.Copy(source)), completeSdk, &overlays)
+                const reloadFailed = reloaded.hasErrors()
+                collectCompilerDiagnostics($reloaded, &result.diagnostics)
+                match complete {
+                    None: {
+                        result.loaded = loaded
+                        return result
+                    }
+                    Some(value): {
+                        loaded = value
+                    }
+                }
+                if reloadFailed {
                     result.loaded = loaded
                     return result
                 }
-                Some(value): {
-                    loaded = value
-                }
-            }
-            if reloadFailed {
-                result.loaded = loaded
-                return result
             }
         }
     }
+    loaded.linkSymbols = .None
+    loaded.state = .None
     const analysis = analyzeProgram(
         &loaded.program,
         analyzeOptions {

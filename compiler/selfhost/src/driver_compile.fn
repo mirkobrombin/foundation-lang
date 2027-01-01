@@ -28,37 +28,6 @@ struct loweredProgram {
     program own firProgram
 }
 
-fn compilerGeneratedSource(contents String) bool {
-    text.Contains(contents, "// foundation:generated package/v1") ||
-        text.Contains(contents, "// foundation:generated application/v1")
-}
-
-// Application declarations are derived only when the root source declares a
-// package and no source is already generated; a package-less source file is
-// compiled as written.
-fn compilerDerivesApplication(&sources arena<projectSource>) bool {
-    if sources.len() == 0 return false
-    const first = match sources.take(0) {
-        None: panic("project source slot is empty")
-        Some(value): value
-    }
-    const result = !text.IsEmpty(first.packageName)
-    sources.restore(0, $first)
-    if !result return false
-    var index u64 = 0
-    while index < sources.len() {
-        const value = match sources.take(index) {
-            None: panic("project source slot is empty")
-            Some(value): value
-        }
-        const generated = compilerGeneratedSource(value.contents)
-        sources.restore(index, $value)
-        if generated return false
-        index += 1
-    }
-    true
-}
-
 fn loadCheckedProgram(
     input String,
     requireMain bool,
@@ -152,15 +121,19 @@ fn loadCompilerProjectLinked(
     match generated {
         None: {}
         Some(source): {
-            const complete = loadProjectInternalLinked(input, &found, mode, target,
-                .Some(text.Copy(source)), completeSdk, &overlays, retainSymbols, .Whole)
-            const reloadFailed = found.hasErrors()
-            loaded = match complete {
-                None: {
-                    writeCompilerDiagnostics($found, &loaded.sources, input)
-                    return .None
+            var reloadFailed = false
+            if retainSymbols || shellPrelude ||
+                !appendGeneratedProjectSource(&loaded, source, target, &overlays, &found) {
+                const complete = loadProjectInternalLinked(input, &found, mode, target,
+                    .Some(text.Copy(source)), completeSdk, &overlays, retainSymbols, .Whole)
+                reloadFailed = found.hasErrors()
+                loaded = match complete {
+                    None: {
+                        writeCompilerDiagnostics($found, &loaded.sources, input)
+                        return .None
+                    }
+                    Some(value): value
                 }
-                Some(value): value
             }
             if found.len() != 0 {
                 writeCompilerDiagnostics($found, &loaded.sources, input)
@@ -168,6 +141,10 @@ fn loadCompilerProjectLinked(
             }
             if reloadFailed return .None
         }
+    }
+    if !retainSymbols {
+        loaded.linkSymbols = .None
+        loaded.state = .None
     }
     loaded.reported = reported
     .Some(loaded)
@@ -269,16 +246,21 @@ fn loadReachedProgram(input String, target targetPlatform) Option<own loweredPro
         match application {
             None: {}
             Some(source): {
-                const complete = loadProjectInternalLinked(input, &found, .Production, target,
-                    .Some(source), false, &overlays, false, .Reached)
-                project = match complete {
-                    None: { return .None }
-                    Some(value): value
+                if !appendGeneratedProjectSource(&project, source, target, &overlays, &found) {
+                    const complete = loadProjectInternalLinked(input, &found, .Production, target,
+                        .Some(source), false, &overlays, false, .Reached)
+                    project = match complete {
+                        None: { return .None }
+                        Some(value): value
+                    }
+                    if found.hasErrors() return .None
                 }
-                if found.hasErrors() return .None
             }
         }
     }
+    project.linkSymbols = .None
+    project.state = .None
+    if project.trimBodies { trimReachedBodies(&project) }
     compilerReportTime(phaseStart, "load")
     phaseStart = compilerTimingStamp(phaseStart != 0)
     const semanticAnalysis { model diagnostics as analyzed } = analyzeProgram(
