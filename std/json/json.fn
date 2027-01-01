@@ -553,8 +553,6 @@ struct parser {
     length u64
     maxDepth u64
     stack frameStack
-    pending Option<Value>
-    result Option<Value>
     // How many lists and objects are open around the value that is read by calls.
     depth u64
     // How many fields the last object at a depth had. The next one there is often alike, and its
@@ -922,71 +920,102 @@ struct parser {
     }
 
     fn parseDocument(&self, source String) Result<Value, Error> {
-        // Calls of its own read a document of usual depth. One that may nest deeper than the
-        // stack of calls allows is read step by step.
-        if self.maxDepth <= 512 {
+        // Calls of its own read a document of usual depth. One that nests deeper than the stack of
+        // calls allows is read step by step.
+        if self.maxDepth > 512 && nestsBeyond(source, self.offset, 512) return self.readDeep(source)
+        var value = Value.Null
+        if !self.readValue(source, source, 0, &value) return .Err(self.failure)
+        .Ok(value)
+    }
+
+    // Reads a document with the open lists and objects in a stack of its own.
+    fn readDeep(&self, source String) Result<Value, Error> {
+        while true {
+            const byte = nextJsonByte(source, &self.offset)
+            if self.stack.depth > self.maxDepth return .Err(parseError(.DepthLimit, self.offset))
+            if byte == 256 return .Err(parseError(.UnexpectedEnd, self.offset))
             var value = Value.Null
-            if !self.readValue(source, source, 0, &value) return .Err(self.failure)
-            return .Ok(value)
-        }
-        var running = true
-        while running {
-            const more = self.step(source) else error {
-                return .Err(error)
+            var opened = false
+            if byte == 91 || byte == 123 {
+                self.offset += 1
+                // A closing bracket is two behind its opening one.
+                opened = nextJsonByte(source, &self.offset) != byte + 2
+                if !opened { self.offset += 1 }
+                if byte == 91 {
+                    if opened { self.stack.push(.Items(newArray()), "") } else {
+                        value = .Array(newArray())
+                    }
+                } else {
+                    if opened {
+                        self.openFields(source, newObject()) else error { return .Err(error) }
+                    } else { value = .Object(newObject()) }
+                }
+            } else {
+                const scalar = self.parseScalar(source, byte) else error { return .Err(error) }
+                value = scalar
             }
-            running = more
+            while !opened {
+                const around = self.stack.pop() else { return .Ok(value) }
+                const closed = self.attach(source, $around, $value) else error {
+                    return .Err(error)
+                }
+                value = .Null
+                match closed {
+                    None: { opened = true }
+                    Some(whole): { value = whole }
+                }
+            }
         }
-        const result = replace self.result with .None
-        match result {
-            None: panic("JSON parser result invariant failed")
-            Some(value): .Ok(value)
-        }
+        .Err(self.failure)
     }
 
-    fn step(&self, source String) Result<bool, Error> {
-        const ready = replace self.pending with .None
-        match ready {
-            None: self.startValue(source)
-            Some(value): self.attachValue(source, $value)
-        }
+    // Reads the next key of an object, which then waits for its value.
+    fn openFields(&self, source String, $object own Object) Result<void, Error> {
+        var fields = object
+        const key = self.parseKey(source, &fields) else error { return .Err(error) }
+        self.stack.push(.Fields(fields), $key)
+        .Ok
     }
 
-    fn startValue(&self, source String) Result<bool, Error> {
-        if self.stack.depth > self.maxDepth {
-            return .Err(parseError(.DepthLimit, self.offset))
-        }
-        const byte = nextJsonByte(source, &self.offset)
-        if byte == 256 {
-            return .Err(parseError(.UnexpectedEnd, self.offset))
-        }
-        if byte == 91 {
-            return self.openArray(source)
-        }
-        if byte == 123 {
-            return self.openObject(source)
-        }
-        const value = self.parseScalar(source, byte) else error {
-            return .Err(error)
-        }
-        self.attachValue(source, $value)
+    fn openIndexed(&self, source String, $object own parsedObject) Result<void, Error> {
+        var fields = object
+        const key = self.parseIndexedKey(source, &fields) else error { return .Err(error) }
+        self.stack.push(.ParsedFields(fields), $key)
+        .Ok
     }
 
-    fn openArray(&self, source String) Result<bool, Error> {
-        self.offset = self.offset + 1
-        if nextJsonByte(source, &self.offset) == 93 {
-            self.offset = self.offset + 1
-            return self.attachValue(source, .Array(newArray()))
+    // Puts a value into the list or object around it, and returns that one if it ends there.
+    fn attach(&self, source String, $around openFrame, $value Value) Result<Option<Value>, Error> {
+        const openFrame { container key } = around
+        match container {
+            Items(array): {
+                discard key
+                var items = array
+                items.Add($value)
+                const closed = self.delimiter(source, 93) else error { return .Err(error) }
+                if closed return .Ok(.Some(.Array(items)))
+                self.stack.push(.Items(items), "")
+            }
+            Fields(object): {
+                var fields = object
+                fields.append($key, $value)
+                const closed = self.delimiter(source, 125) else error { return .Err(error) }
+                if closed return .Ok(.Some(.Object(fields)))
+                if fields.length == 64 {
+                    self.openIndexed(source, indexObject($fields)) else error { return .Err(error) }
+                } else {
+                    self.openFields(source, $fields) else error { return .Err(error) }
+                }
+            }
+            ParsedFields(object): {
+                var fields = object
+                fields.append($key, $value)
+                const closed = self.delimiter(source, 125) else error { return .Err(error) }
+                if closed return .Ok(.Some(.Object(fields.finish())))
+                self.openIndexed(source, $fields) else error { return .Err(error) }
+            }
         }
-        self.resumeArray(source, newArray())
-    }
-
-    fn openObject(&self, source String) Result<bool, Error> {
-        self.offset = self.offset + 1
-        if nextJsonByte(source, &self.offset) == 125 {
-            self.offset = self.offset + 1
-            return self.attachValue(source, .Object(newObject()))
-        }
-        self.resumeObject(source, newObject())
+        .Ok(.None)
     }
 
     fn parseKey(&self, source String, &object Object) Result<String, Error> {
@@ -1024,90 +1053,6 @@ struct parser {
         self.offset = self.offset + 1
         self.skipWhitespace(source)
         .Ok
-    }
-
-    fn attachValue(&self, source String, $value Value) Result<bool, Error> {
-        const selected = self.stack.pop()
-        match selected {
-            None: self.finish($value)
-            Some(open): self.attachTo(source, $open, $value)
-        }
-    }
-
-    fn finish(&self, $value Value) Result<bool, Error> {
-        self.result = .Some(value)
-        .Ok(false)
-    }
-
-    fn attachTo(&self, source String, $open openFrame, $value Value) Result<bool, Error> {
-        const openFrame { container key } = open
-        match container {
-            Items(array): self.attachItem(source, $array, $key, $value)
-            Fields(object): self.attachField(source, $object, $key, $value)
-            ParsedFields(object): self.attachIndexedField(source, $object, $key, $value)
-        }
-    }
-
-    fn attachItem(
-        &self,
-        source String,
-        $array own Array,
-        $key String,
-        $value Value
-    ) Result<bool, Error> {
-        discard key
-        var items = array
-        items.Add($value)
-        const closed = self.delimiter(source, 93) else error { return .Err(error) }
-        if closed {
-            self.pending = .Some(.Array(items))
-            return .Ok(true)
-        }
-        self.resumeArray(source, $items)
-    }
-
-    fn resumeArray(&self, source String, $array own Array) Result<bool, Error> {
-        var items = array
-        var previousWasNumber = false
-        var previousWasString = false
-        while true {
-            // The local array contributes one level before its next child is read.
-            if self.stack.depth >= self.maxDepth {
-                return .Err(parseError(.DepthLimit, self.offset))
-            }
-            if self.offset >= self.length {
-                return .Err(parseError(.UnexpectedEnd, self.offset))
-            }
-            const byte = readByte(source, self.offset)
-            if byte == 91 || byte == 123 {
-                self.stack.push(.Items(items), "")
-                return .Ok(true)
-            }
-            const number = byte == 45 || isDigit(byte)
-            const string = byte == 34
-            var tags u16 = 0
-            if items.length >= 8 && (byte == 110 || byte == 116 || byte == 102) &&
-                self.length - self.offset >= 40 &&
-                scanLiteralBlock(source, &self.offset, &tags) {
-                items.addLiteralBlock(tags)
-            } else {
-                const packed = (number && previousWasNumber &&
-                    self.tryNumberBlock(source, &items)) ||
-                    (string && previousWasString && self.tryStringBlock(source, &items))
-                if !packed {
-                    const value = self.parseScalar(source, byte) else error { return .Err(error) }
-                    items.Add($value)
-                }
-            }
-            previousWasNumber = number
-            previousWasString = string
-            const closed = self.delimiter(source, 93) else error { return .Err(error) }
-            if closed {
-                self.pending = .Some(.Array(items))
-                return .Ok(true)
-            }
-        }
-        .Ok(false)
     }
 
     fn tryNumberBlock(&self, source String, &items Array) bool {
@@ -1158,96 +1103,6 @@ struct parser {
         true
     }
 
-    fn attachField(
-        &self,
-        source String,
-        $object own Object,
-        $key String,
-        $value Value
-    ) Result<bool, Error> {
-        var fields = object
-        fields.append($key, $value)
-        const closed = self.delimiter(source, 125) else error { return .Err(error) }
-        if closed {
-            self.pending = .Some(.Object(fields))
-            return .Ok(true)
-        }
-        if fields.length == 64 {
-            return self.resumeIndexedObject(source, indexObject($fields))
-        }
-        self.resumeObject(source, $fields)
-    }
-
-    fn resumeObject(&self, source String, $object own Object) Result<bool, Error> {
-        var fields = object
-        while true {
-            const key = self.parseKey(source, &fields) else error { return .Err(error) }
-            const byte = self.memberByte(source) else error { return .Err(error) }
-            if byte == 91 || byte == 123 {
-                self.stack.push(.Fields(fields), $key)
-                return .Ok(true)
-            }
-            const value = self.parseScalar(source, byte) else error { return .Err(error) }
-            fields.append($key, $value)
-            const closed = self.delimiter(source, 125) else error { return .Err(error) }
-            if closed {
-                self.pending = .Some(.Object(fields))
-                return .Ok(true)
-            }
-            if fields.length == 64 {
-                return self.resumeIndexedObject(source, indexObject($fields))
-            }
-        }
-        .Ok(false)
-    }
-
-    fn attachIndexedField(
-        &self,
-        source String,
-        $object own parsedObject,
-        $key String,
-        $value Value
-    ) Result<bool, Error> {
-        var fields = object
-        fields.append($key, $value)
-        const closed = self.delimiter(source, 125) else error { return .Err(error) }
-        if closed {
-            self.pending = .Some(.Object(fields.finish()))
-            return .Ok(true)
-        }
-        self.resumeIndexedObject(source, $fields)
-    }
-
-    fn resumeIndexedObject(&self, source String, $object own parsedObject) Result<bool, Error> {
-        var fields = object
-        while true {
-            const key = self.parseIndexedKey(source, &fields) else error { return .Err(error) }
-            const byte = self.memberByte(source) else error { return .Err(error) }
-            if byte == 91 || byte == 123 {
-                self.stack.push(.ParsedFields(fields), $key)
-                return .Ok(true)
-            }
-            const value = self.parseScalar(source, byte) else error { return .Err(error) }
-            fields.append($key, $value)
-            const closed = self.delimiter(source, 125) else error { return .Err(error) }
-            if closed {
-                self.pending = .Some(.Object(fields.finish()))
-                return .Ok(true)
-            }
-        }
-        .Ok(false)
-    }
-
-    fn memberByte(&self, source String) Result<u64, Error> {
-        if self.stack.depth >= self.maxDepth {
-            return .Err(parseError(.DepthLimit, self.offset))
-        }
-        if self.offset >= self.length {
-            return .Err(parseError(.UnexpectedEnd, self.offset))
-        }
-        .Ok(readByte(source, self.offset))
-    }
-
     fn delimiter(&self, source String, closing u64) Result<bool, Error> {
         const delimiter = nextJsonByte(source, &self.offset)
         if delimiter == 256 {
@@ -1296,14 +1151,35 @@ fn newArray() own Array {
 }
 
 // A reader of a text from a place on.
+// Whether the lists and objects of a text lie deeper in each other than a number.
+fn nestsBeyond(data [u8], from u64, most u64) bool {
+    const size = u64.From(len(data))
+    var at = from
+    var depth u64 = 0
+    var inside = false
+    while at < size {
+        const byte = data[bits.Index(at)]
+        at += 1
+        if byte == 34 { inside = !inside }
+        if inside {
+            if byte == 92 { at += 1 }
+            continue
+        }
+        if byte == 91 || byte == 123 {
+            depth += 1
+            if depth > most return true
+        }
+        if (byte == 93 || byte == 125) && depth > 0 { depth -= 1 }
+    }
+    false
+}
+
 fn newParser(source String, offset u64, maxDepth u64) parser {
     parser {
         offset = offset
         length = text.ByteLen(source)
         maxDepth = maxDepth
         stack = frameStack { top = .None spare = .None depth = 0 }
-        pending = .None
-        result = .None
         depth = 0
         usual = [0; 16]
         failure = parseError(.UnexpectedEnd, 0)
