@@ -1968,11 +1968,10 @@ function(check_wide_vectors)
     # extends them. Integers that can be negative keep the test of their sizes, and so do those
     # with a rare way that does not fail or too much code before the last cell.
     set(level --triple x86_64-unknown-linux-gnu --cpu x86-64-v3)
-    # The body of total stands in main once for each of its three calls, and one of them has both
-    # of its rounds in a row. Each round has one conversion with its test right behind it, and
-    # four reads in the code for negative cells.
-    check_listing(vectorcells 4 4 "vcvttpd2dq[^\n]*\n[^\n]*vmovmskps" ${level})
-    check_listing(vectorcells 16 16 "movslq +-0x" ${level})
+    # Each copy of the body of total has one conversion with its test right behind it, and four
+    # reads in the code for negative cells.
+    check_listing(vectorcells 1 4 "vcvttpd2dq[^\n]*\n[^\n]*vmovmskps" ${level})
+    check_listing(vectorcells 4 16 "movslq +-0x" ${level})
     check_listing(vectorsigned 0 0 "vcvttpd2dq[^\n]*\n[^\n]*vmovmskps" ${level})
     check_listing(vectorsigned 0 0 "movslq +-0x" ${level})
     # One conversion for each function with four prices, all of them with one test. The two that do
