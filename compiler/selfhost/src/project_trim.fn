@@ -319,11 +319,40 @@ fn listLibraryFunctions(
 }
 
 /// Whether a build can leave out functions of a file. Variables of a thread run code that no
-/// name shows. The vectors of a file are known when it is read as a whole.
+/// name shows.
 fn projectTrims(library sdkLibrary, identity String, contents String) bool {
     if text.IsEmpty(library.standard) return false
     projectPathWithin(identity, library.standard) &&
-        !text.Contains(contents, "Vector<") && !text.Contains(contents, "@threadlocal") && !text.Contains(contents, "@tasklocal")
+        !text.Contains(contents, "@threadlocal") && !text.Contains(contents, "@tasklocal")
+}
+
+/// Add the structs behind the vectors that a library source writes, as its parser would.
+fn noteLibraryVectors(source String, &vectors arena<String>) void {
+    if !text.Contains(source, "Vector<") return
+    var contents = byteTableOf(bytes.FromText(source))
+    const length = contents.length
+    var at u64 = 0
+    while at < length {
+        if contents.at(at) != 86 || !lineStarts(&contents, at, length, "Vector<") {
+            at += 1
+            continue
+        }
+        const start = at + 7
+        at = start
+        while at < length && isIdentifierPart(contents.at(at)) { at += 1 }
+        const end = at
+        if at + 2 >= length || contents.at(at) != 44 continue
+        at += 2
+        var lanes u64 = 0
+        while at < length && contents.at(at) > 47 && contents.at(at) < 58 && lanes < 1000 {
+            lanes = lanes * 10 + contents.at(at) - 48
+            at += 1
+        }
+        const shape = vectorShapeFor(packageSlice(source, start, end), lanes)
+        if shape.lanes == 0 continue
+        const name = vectorStructName(shape)
+        if !arenaContainsString(&vectors, name) { discard vectors.add($name) }
+    }
 }
 
 fn sourceBytes(&sources arena<projectSource>, index u64) byteTable {
