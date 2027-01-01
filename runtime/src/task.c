@@ -534,6 +534,10 @@ static void fdn_task_step(fdn_task *task) {
     fdn_task *previous = fdn_task_current;
     fdn_task_current = task;
     const fdn_task_poll result = task->poll(task->frame, task->cancellation_requested);
+#if defined(FDN_FRAME_OUTSIDE)
+    /* The task left its stack, and what it noted there with it. */
+    fdn_frame_outside_slot = NULL;
+#endif
     fdn_task_current = previous;
     if (result != FDN_TASK_PENDING && result != FDN_TASK_READY) {
         fdn_panic_cstr("invalid task poll result");
@@ -565,11 +569,17 @@ static void fdn_task_step(fdn_task *task) {
     }
 }
 
-static void fdn_task_run_until(fdn_task *target) {
+static void fdn_task_run_turns(fdn_task *target) {
     while (!target->ready) {
         fdn_task_poll_transfer_cancellation();
         fdn_task_run_one();
     }
+}
+
+/* A trace of any task that runs meanwhile goes on with the code that waits here. */
+static void fdn_task_run_until(fdn_task *target) {
+    if (target->ready) return;
+    FDN_ENTER_GENERATED(fdn_task_run_turns(target));
 }
 
 static void fdn_task_release(fdn_task *task, void *result, bool move_result) {
@@ -707,7 +717,7 @@ bool fdn_task_poll_wait(fdn_task **task, void *result) {
     /* The other task is the only one that waits for a turn, so its turn is now. */
     if (fdn_task_queue_head == owned && fdn_task_queue_tail == owned && fdn_task_step_in_place()) {
         fdn_task_remove_queued(owned);
-        fdn_task_step(owned);
+        FDN_ENTER_GENERATED(fdn_task_step(owned));
         if (owned->ready) {
             /* Tasks that became ready meanwhile go before this one, as in the queue. */
             if (fdn_task_queue_head != NULL) return false;
