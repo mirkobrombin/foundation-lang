@@ -71,7 +71,8 @@ struct nativeCache {
 fn nativeOpenCache(
     &program firProgram,
     directory String,
-    library bool
+    library bool,
+    exporting bool
 ) Option<own nativeCache> {
     if text.IsEmpty(directory) return .None
     const location = path.Join(directory, "native-v2")
@@ -86,6 +87,8 @@ fn nativeOpenCache(
     identity.flag(nativeAlone(&program))
     identity.flag(program.describe)
     identity.flag(library)
+    // C can read an optional owner only in the layout with a tag.
+    identity.flag(exporting)
     if !fnshcache.DigestCompiler(&identity.hash, compiler) return .None
     const context = identity.finish()
     if !context return .None
