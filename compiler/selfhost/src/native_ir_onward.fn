@@ -22,6 +22,9 @@ fn irComputedBefore(&unit irUnit, block irBlock, at u64, value u64, target u64) 
         if written == target return .None
         irOperandsAt(&unit, place, &operands)
         if irLists(&operands, target) return .None
+        // What a call gets lies apart from it and keeps its name.
+        const calls = match unit.instructions.operation(place) { Call: true _: false }
+        if calls && irLists(&operands, value) return .None
     }
     .None
 }
