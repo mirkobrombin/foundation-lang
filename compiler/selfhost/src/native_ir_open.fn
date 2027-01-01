@@ -16,6 +16,7 @@ struct irCheckpoint {
     loops u64
     heads u64
     workers u64
+    resumes u64
     masks u64
     signs u64
     pending u64
@@ -69,6 +70,7 @@ fn irMark(&b irBuilder) irCheckpoint {
         loops = b.unit.loops.len()
         heads = b.unit.heads.len()
         workers = b.unit.workers.len()
+        resumes = b.unit.resumes.len()
         masks = b.unit.masks.len()
         signs = b.unit.signs.len()
         pending = b.pending.len()
@@ -123,6 +125,7 @@ fn irRewind(&b irBuilder, mark irCheckpoint) void {
     b.unit.loops.words.shrink(mark.loops * 3)
     b.unit.heads.shrink(mark.heads)
     b.unit.workers.truncate(mark.workers)
+    b.unit.resumes.shrink(mark.resumes)
     var register = b.unit.registers
     while register > mark.registers {
         if b.unit.isReal(register) {
