@@ -705,20 +705,20 @@ int main(void) {
         {"x                ", 0, false},
     };
     for (size_t at = 0; at < sizeof(numbers) / sizeof(numbers[0]); ++at) {
-        const fdn_string source = fdn_string_static(numbers[at].text, strlen(numbers[at].text));
+        const fdn_string number = fdn_string_static(numbers[at].text, strlen(numbers[at].text));
         fdn_string copy = fdn_string_static("", 0);
         fdn_text text = fdn_text_static("", 0);
         uint64_t copy_end = 0;
         uint64_t text_end = 0;
-        const bool copied = foundation_runtime_json_read_number(&source, &copy_end, &copy);
-        const bool found = foundation_text_json_number(&source, &text_end, &text);
+        const bool read = foundation_runtime_json_read_number(&number, &copy_end, &copy);
+        const bool found = foundation_text_json_number(&number, &text_end, &text);
         const fdn_string lent = fdn_text_lend(&text);
         const size_t length = numbers[at].found ? (size_t)numbers[at].end : 0;
-        const bool equal = copied == numbers[at].found && found == copied &&
+        const bool equal = read == numbers[at].found && found == read &&
                            copy_end == numbers[at].end && text_end == copy_end &&
                            copy.length == length && lent.length == length &&
-                           memcmp(copy.data, source.data, length) == 0 &&
-                           memcmp(lent.data, source.data, length) == 0;
+                           memcmp(copy.data, number.data, length) == 0 &&
+                           memcmp(lent.data, number.data, length) == 0;
         fdn_string_drop(&copy);
         fdn_text_drop(&text);
         if (!equal) return 32;
