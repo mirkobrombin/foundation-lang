@@ -1286,8 +1286,10 @@ methods parser {
         const body = self.parseBlock(inferredReturn || returnType.name != "void")
         self.openLoops = around
         const id = self.program.functions.len()
+        self.closures += 1
+        const owner = if text.IsEmpty(self.closureOwner) { "" } else { self.closureOwner + "." }
         discard self.program.functions.add($own functionDeclaration {
-            name = "$closure_" + decimalText(id)
+            name = owner + "$closure_" + decimalText(self.closures)
             typeParameters = copyStringList(&self.activeTypeParameters)
             parameters = reverseList($parameters)
             returnType = returnType

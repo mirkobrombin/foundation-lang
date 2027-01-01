@@ -1042,8 +1042,9 @@ fn loadProjectInternal(
     completeSdk bool,
     &overlays arena<projectOverlay>
 ) Option<own loadedProject> {
+    var derived = derivedSource {}
     loadProjectInternalLinked(input, &diagnostics, mode, target, generated,
-        completeSdk, &overlays, false, .Whole)
+        completeSdk, &overlays, false, .Whole, &derived)
 }
 
 fn compilerGeneratedSource(contents String) bool {
@@ -1135,7 +1136,8 @@ fn loadProjectInternalLinked(
     completeSdk bool,
     &overlays arena<projectOverlay>,
     retainSymbols bool,
-    extent projectExtent
+    extent projectExtent,
+    &derived derivedSource
 ) Option<own loadedProject> {
     var loaded = own loadedProject {
         program = newProgram()
@@ -1165,7 +1167,10 @@ fn loadProjectInternalLinked(
         inputs.restore(index, $value)
         index += 1
     }
-    match generated {
+    var made = copyFirStringOption(generated)
+    if made.IsNone() { made = derivedFind(&derived, &inputs, preludeStart) }
+    const complete = made.IsSome()
+    match made {
         None: {}
         Some(contents): {
             if inputs.len() != 0 {
@@ -1193,11 +1198,11 @@ fn loadProjectInternalLinked(
             }
         }
     }
-    const deriveBodies = projectExtentReached(extent) && !optionStringPresent(generated) &&
+    const deriveBodies = projectExtentReached(extent) && !complete &&
         projectApplicationInputs(&inputs, &overlays, preludeStart)
     loaded.trimBodies = deriveBodies
     if projectExtentNamed(extent) && !completeSdk && !retainSymbols && overlays.len() == 0 &&
-        !optionStringPresent(generated) {
+        !complete {
         deferred = deferPrelude(&inputs, preludeStart)
     }
     const sdkRoot = sdkRootOf(input)

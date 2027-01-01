@@ -1,0 +1,234 @@
+package foundation.compiler
+
+import foundation.fnshcache
+import std.bytes
+import std.fs
+import std.path
+import std.process
+import std.text
+
+/// The source that the compiler wrote for a project in an earlier build. It follows from the
+/// declarations alone, so an edit inside a function leaves it as it is, and the project is then
+/// loaded once instead of once without it and once with it.
+struct derivedSource {
+    // Where the source is kept, or nothing when this load keeps none.
+    place String = ""
+    library sdkLibrary = sdkLibrary { standard = "" framework = "" }
+    record buildRecord = buildRecord { started = 0 valid = false }
+    // Whether this load used the source that an earlier build kept.
+    found bool = false
+    // The digest of the declarations of the project, and how many sources it covers.
+    key String = ""
+    sources u64 = 0
+}
+
+fn derivedModeName(mode projectMode) String { match mode { Production: "program" Test: "tests" } }
+
+fn derivedPlace(
+    input String,
+    cache Option<String>,
+    mode projectMode,
+    target targetPlatform
+) derivedSource {
+    const directory = copyFirStringOption(cache) else { return derivedSource {} }
+    if text.IsEmpty(directory) return derivedSource {}
+    const compiler = process.Executable() else error { discard error return derivedSource {} }
+    const root = findProjectSdkRoot(input) else { return derivedSource {} }
+    var hash = bytes.NewSha256()
+    var values = newArena<String>()
+    discard values.add(projectSourceIdentity(input))
+    discard values.add(derivedModeName(mode))
+    discard values.add(text.Copy(targetPlatformName(target)))
+    discard values.add(text.Copy(root))
+    if !fnshcache.WriteText(&hash, "foundation-derived/v1\n") ||
+        !fnshcache.DigestCompiler(&hash, compiler) || !buildResultSettings(&hash) ||
+        !buildResultValues(&hash, "derived", &values) {
+        return derivedSource {}
+    }
+    const digest = hash.Finish() else error { discard error return derivedSource {} }
+    const place = path.Join(path.Join(directory, "derived-v1"), fnshcache.DigestHex(digest))
+    const record = newBuildRecord(place, directory)
+    derivedSource { place = place library = sdkLibraryOf(root) record = record }
+}
+
+/// Where the body of a function opens, or zero when its text leaves a doubt about that. Only
+/// what comes before is part of the declaration.
+fn derivedBodyStart(&contents byteTable, start u64, last u64, indent u64, test bool) u64 {
+    var open u64 = 0
+    var at = start
+    while open == 0 {
+        const end = lineEnd(&contents, at, last)
+        if end >= last return 0
+        const first = at == start
+        if end > at && contents.at(end - 1) == 123 &&
+            (first || lineIndent(&contents, at, end) == indent) {
+            open = end - 1
+        }
+        at = end + 1
+    }
+    var round u64 = 0
+    at = start
+    while at < open {
+        const byte = contents.at(at)
+        if byte == 123 || byte == 34 && !test return 0
+        if byte == 40 { round += 1 }
+        if byte == 41 {
+            if round == 0 return 0
+            round -= 1
+        }
+        at += 1
+    }
+    if round != 0 return 0
+    // The braces have to close at the last one and not before.
+    var depth u64 = 0
+    at = open
+    while at < last {
+        const byte = contents.at(at)
+        if byte == 123 { depth += 1 }
+        if byte == 125 {
+            depth -= 1
+            if depth == 0 return if at + 1 == last { open } else { 0 }
+        }
+        at += 1
+    }
+    0
+}
+
+/// Whether a line leaves a text open, so that the lines after it can be something else than code.
+fn derivedOpenText(contents String) bool {
+    const length = text.ByteLen(contents)
+    var open = false
+    var at u64 = 0
+    while at < length {
+        const byte = packageByteAt(contents, at)
+        if byte == 10 && open return true
+        if byte == 92 && open { at += 1 }
+        if byte == 34 { open = !open }
+        at += 1
+    }
+    open
+}
+
+/// Write a source without the bodies of its functions and tests.
+fn derivedDeclarations(&hash bytes.Sha256, contents String) bool {
+    const length = text.ByteLen(contents)
+    if text.Contains(contents, "/*") || text.Contains(contents, "\"\"\"") ||
+        text.Contains(contents, "`") || text.Contains(contents, "\t") ||
+        text.Contains(contents, "\r") || derivedOpenText(contents) {
+        return fnshcache.WriteText(&hash, contents)
+    }
+    var data = byteTableOf(bytes.FromText(contents))
+    var at u64 = 0
+    var rest u64 = 0
+    while at < length {
+        const end = lineEnd(&data, at, length)
+        const indent = lineIndent(&data, at, end)
+        const start = at + indent
+        const test = indent == 0 && lineStarts(&data, start, end, "test \"")
+        if test || (indent == 0 || indent == 4) && lineStarts(&data, start, end, "fn ") {
+            const last = libraryFunctionEnd(&data, start, end, indent)
+            if last != 0 {
+                const open = derivedBodyStart(&data, start, last, indent, test)
+                if open != 0 {
+                    if !fnshcache.WriteText(&hash, packageSlice(contents, rest, open)) return false
+                    rest = last
+                }
+                at = last + 1
+                continue
+            }
+        }
+        at = end + 1
+    }
+    fnshcache.WriteText(&hash, packageSlice(contents, rest, length))
+}
+
+/// Read the sources of a project, which stay with the inputs, and give the source that an earlier
+/// build derived from the same declarations.
+fn derivedFind(
+    &derived derivedSource,
+    &inputs arena<projectInputFile>,
+    count u64
+) Option<String> {
+    if text.IsEmpty(derived.place) return .None
+    var hash = bytes.NewSha256()
+    var made = false
+    var index u64 = 0
+    while index < count {
+        const taken = inputs.take(index) else { panic("project input slot is empty") }
+        var input = taken
+        var contents = replace input.contents with .None
+        if contents.IsNone() {
+            match fs.ReadTextSync(input.identity, 67108864) {
+                Ok(value): { contents = .Some(value) }
+                Err(error): { discard error }
+            }
+        }
+        var written = false
+        match contents {
+            None: {}
+            Some(value): {
+                made = made || compilerGeneratedSource(value)
+                written = fnshcache.WriteEntryHeader(&hash, input.identity, index) &&
+                    derivedDeclarations(&hash, value)
+                input.contents = .Some(value)
+            }
+        }
+        inputs.restore(index, $input)
+        if !written || made {
+            derived.place = ""
+            return .None
+        }
+        index += 1
+    }
+    const digest = hash.Finish() else error { discard error derived.place = "" return .None }
+    derived.key = fnshcache.DigestHex(digest)
+    derived.sources = count
+    const stored = fs.ReadTextSync(derived.place, 67108864) else error { discard error return .None }
+    const length = text.ByteLen(stored)
+    if length <= 130 return .None
+    const payload = packageSlice(stored, 65, length)
+    const checked = buildDigest(bytes.FromText(payload)) else { return .None }
+    if packageSlice(stored, 0, 64) != checked ||
+        packageSlice(payload, 0, 64) != derived.key return .None
+    const end = text.Find(payload, "\n\n") else { return .None }
+    if !buildRecordCurrent(packageSlice(payload, 65, end + 1)) return .None
+    derived.found = true
+    .Some(packageSlice(payload, end + 2, text.ByteLen(payload)))
+}
+
+/// Keep a derived source for the builds that follow. Failing to do so only costs their time.
+fn derivedKeep(&derived derivedSource, &sources arena<projectSource>, contents String) void {
+    if text.IsEmpty(derived.place) || text.IsEmpty(derived.key) return
+    var record = replace derived.record with buildRecord { started = 0 valid = false }
+    var covered u64 = 0
+    var directories = newArena<String>()
+    var index u64 = 0
+    while index < sources.len() {
+        const source = sources.take(index) else { panic("project source slot is empty") }
+        const identity = text.Copy(source.identity)
+        if projectSdkLibraryInput(derived.library, identity) {
+            if buildFilePresent(identity) {
+                record.source(identity, source.contents)
+            } else {
+                record.absent(identity)
+            }
+            const directory = path.Parent(identity)
+            if !arenaContainsString(&directories, directory) {
+                record.directory(directory, false)
+                discard directories.add($directory)
+            }
+        } else {
+            // What the compiler itself provides has no full path and follows from its digest.
+            if path.IsAbsolute(identity) { covered += 1 }
+        }
+        sources.restore(index, $source)
+        index += 1
+    }
+    // The digest has to cover every source that is not part of the library.
+    if covered != derived.sources || !record.valid return
+    fs.CreateDirectory(path.Parent(derived.place)) else error { discard error return }
+    if compilerPathIsSymbolicLink(path.Parent(derived.place)) return
+    const payload = derived.key + "\n" + record.lines + "\n" + contents
+    const digest = buildDigest(bytes.FromText(payload)) else { return }
+    discard storeCompilerScratch(derived.place, digest + "\n" + payload)
+}

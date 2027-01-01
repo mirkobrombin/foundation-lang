@@ -1,5 +1,7 @@
 package foundation.compiler
 
+import std.text
+
 fn firFingerprintCaptureMode(&out firFingerprint, mode firCaptureMode) void {
     match mode {
         Copy: out.string("Copy")
@@ -130,6 +132,17 @@ fn firFingerprintSynthetic(
     }
 }
 
+/// The name of a local for the fingerprint. The compiler numbers its own locals, which start with a
+/// dollar sign, through the whole program. Without the number, an edit elsewhere changes nothing.
+fn firLocalName(name String) String {
+    if !text.StartsWith(name, "$") return text.Copy(name)
+    var end = text.ByteLen(name)
+    while end > 1 && packageByteAt(name, end - 1) >= 48 && packageByteAt(name, end - 1) <= 57 {
+        end -= 1
+    }
+    packageSlice(name, 0, end)
+}
+
 fn firFingerprintLocals(&out firFingerprint, &keys firCacheIndex, &function firFunction) void {
     out.numbers(&function.parameters)
     out.number(function.locals.len())
@@ -137,7 +150,7 @@ fn firFingerprintLocals(&out firFingerprint, &keys firCacheIndex, &function firF
     while i < function.locals.len() && !out.failed {
         const selected = function.locals.take(i) else { out.failed = true return }
         var local = selected
-        out.string(local.name)
+        out.string(firLocalName(local.name))
         firFingerprintType(&out, &keys, &local.type)
         out.flag(local.mutableBinding)
         out.flag(local.captured)

@@ -171,8 +171,19 @@ fn writeNativeProgramObject(
         i += 1
     }
     firAnswerDrops(&program)
-    firBindFunctions(&program, !isLibrary && tests.len() == 0)
-    firNoteRanges(&program, !isLibrary && tests.len() == 0)
+    // While a program is being written, every function stands on its own: what its callers pass
+    // does not change it, and one with a single caller does not move there. An edit then compiles
+    // few functions, and the tests take what the program has.
+    const closed = program.release && !isLibrary && tests.len() == 0
+    if !program.release {
+        i = 0
+        while i < program.shared.len() {
+            program.shared.set(i, true)
+            i += 1
+        }
+    }
+    firBindFunctions(&program, closed)
+    firNoteRanges(&program, closed)
     firNoteSettling(&program)
     firNoteHeld(&program)
     var cache Option<own nativeCache> = .None

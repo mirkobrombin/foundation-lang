@@ -480,6 +480,8 @@ methods parser {
             .LeftParen, "FDN1004", "expected ( after function name")
         var parameters = collections.NewList<parameter>()
         self.defaultOwner = if external { "" } else { text.Copy(name.text) }
+        self.closureOwner = text.Copy(name.text)
+        self.closures = 0
         var variadic = false
         if !self.check(.RightParen) {
             var more = true
@@ -729,9 +731,12 @@ methods parser {
         }
         const name = self.expectToken(
             .StringLiteral, "FDN1181", "expected test name")
+        const testName = "$test." + decimalText(start.span.offset)
+        self.closureOwner = text.Copy(testName)
+        self.closures = 0
         const body = self.parseBlock(false)
         functionDeclaration {
-            name = "$test." + decimalText(start.span.offset)
+            name = testName
             typeParameters = collections.NewList<String>()
             parameters = collections.NewList<parameter>()
             returnType = namedType("void", start.span)
@@ -794,6 +799,8 @@ methods parser {
             parseParameters = self.matchToken(.Comma)
         }
         self.defaultOwner = owner + "." + name.text
+        self.closureOwner = text.Copy(self.defaultOwner)
+        self.closures = 0
         if parseParameters && !self.check(.RightParen) {
             var more = true
             while more {

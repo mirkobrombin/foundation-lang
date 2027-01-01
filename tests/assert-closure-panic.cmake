@@ -57,7 +57,7 @@ if(run_result EQUAL 0)
 endif()
 
 string(FIND "${run_error}" "foundation panic: closure failure" message_frame)
-string(FIND "${run_error}" "at main.$closure_1 (${SOURCE}:7:9)" closure_frame)
+string(FIND "${run_error}" "at main.main.$closure_1 (${SOURCE}:7:9)" closure_frame)
 string(FIND "${run_error}" "at main.invoke (${SOURCE}:2:5)" invoke_frame)
 string(FIND "${run_error}" "at main.main (${SOURCE}:9:5)" main_frame)
 if(message_frame LESS 0 OR closure_frame LESS 0 OR invoke_frame LESS 0 OR main_frame LESS 0 OR

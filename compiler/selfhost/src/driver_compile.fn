@@ -88,8 +88,9 @@ fn loadCompilerProjectLinked(
 ) Option<own loadedProject> {
     var found = newDiagnostics()
     var reported = false
+    var kept = derivedSource {}
     const selected = loadProjectInternalLinked(input, &found, mode, target,
-        .None, completeSdk, &overlays, retainSymbols, .Named)
+        .None, completeSdk, &overlays, retainSymbols, .Named, &kept)
     const loadFailed = found.hasErrors()
     var loaded = match selected {
         None: {
@@ -125,7 +126,7 @@ fn loadCompilerProjectLinked(
             if retainSymbols || shellPrelude ||
                 !appendGeneratedProjectSource(&loaded, source, target, &overlays, &found) {
                 const complete = loadProjectInternalLinked(input, &found, mode, target,
-                    .Some(text.Copy(source)), completeSdk, &overlays, retainSymbols, .Whole)
+                    .Some(text.Copy(source)), completeSdk, &overlays, retainSymbols, .Whole, &kept)
                 reloadFailed = found.hasErrors()
                 loaded = match complete {
                     None: {
@@ -226,29 +227,36 @@ fn loadLoweredProject(
     loadLoweredProjectWithOverlays(input, requireMain, mode, target, completeSdk, &overlays)
 }
 
-/// Load the program of an executable without the library functions that nothing names. Return
-/// none for a program with an error, which the whole load reports.
-fn loadReachedProgram(input String, target targetPlatform) Option<own loweredProgram> {
+/// Load the program of an executable, or of the tests of a project, without the library functions
+/// that nothing names. Return none for a program with an error, which the whole load reports.
+fn loadReachedProgram(
+    input String,
+    mode projectMode,
+    target targetPlatform,
+    cache Option<String>
+) Option<own loweredProgram> {
     var phaseStart = compilerTimingStamp(compilerTimingEnabled())
     var overlays = newArena<projectOverlay>()
     var found = newDiagnostics()
-    const selected = loadProjectInternalLinked(input, &found, .Production, target,
-        .None, false, &overlays, false, .Reached)
+    var kept = derivedPlace(input, cache, mode, target)
+    const selected = loadProjectInternalLinked(input, &found, mode, target,
+        .None, false, &overlays, false, .Reached, &kept)
     var project = match selected {
         None: { return .None }
         Some(value): value
     }
     if found.hasErrors() return .None
-    if compilerDerivesApplication(&project.sources) {
+    if !kept.found && compilerDerivesApplication(&project.sources) {
         var derived = newDiagnostics()
         const application = deriveApplicationSource(&project.program, &derived, false)
         if derived.len() != 0 return .None
         match application {
             None: {}
             Some(source): {
+                derivedKeep(&kept, &project.sources, source)
                 if !appendGeneratedProjectSource(&project, source, target, &overlays, &found) {
-                    const complete = loadProjectInternalLinked(input, &found, .Production, target,
-                        .Some(source), false, &overlays, false, .Reached)
+                    const complete = loadProjectInternalLinked(input, &found, mode, target,
+                        .Some(source), false, &overlays, false, .Reached, &kept)
                     project = match complete {
                         None: { return .None }
                         Some(value): value
@@ -265,7 +273,11 @@ fn loadReachedProgram(input String, target targetPlatform) Option<own loweredPro
     phaseStart = compilerTimingStamp(phaseStart != 0)
     const semanticAnalysis { model diagnostics as analyzed } = analyzeProgram(
         &project.program,
-        analyzeOptions { requireMain = true retainInvalidModel = false target = target })
+        analyzeOptions {
+        requireMain = match mode { Production: true Test: false }
+        retainInvalidModel = false
+        target = target
+    })
     if analyzed.hasErrors() return .None
     var semantic = match model {
         None: { return .None }
@@ -289,14 +301,28 @@ fn loadReachedProgram(input String, target targetPlatform) Option<own loweredPro
     .Some(own loweredProgram { loaded = project program = lowered })
 }
 
+/// Load the program that runs the tests of a project.
+fn loadTestProgram(
+    input String,
+    target targetPlatform,
+    cache Option<String>
+) Option<own loweredProgram> {
+    match loadReachedProgram(input, .Test, target, cache) {
+        Some(value): { return .Some(value) }
+        None: {}
+    }
+    loadLoweredProgram(input, false, .Test, target)
+}
+
 /// Load the program of an executable.
 fn loadExecutableProgram(
     input String,
     target targetPlatform,
-    &overlays arena<projectOverlay>
+    &overlays arena<projectOverlay>,
+    cache Option<String>
 ) Option<own loweredProgram> {
     if overlays.len() == 0 {
-        match loadReachedProgram(input, target) {
+        match loadReachedProgram(input, .Production, target, cache) {
             Some(value): { return .Some(value) }
             None: {}
         }
@@ -892,7 +918,7 @@ fn compileCompilerProgram(
 ) i32 {
     reserveCompilerHeap(compilerHeapSize())
     const checking = compilerTimingStamp(compilerTimingEnabled())
-    const selected = loadExecutableProgram(input, target.platform, &overlays)
+    const selected = loadExecutableProgram(input, target.platform, &overlays, options.incrementalCache)
     compilerReportTime(checking, "load/check/lower")
     var lowered = match selected {
         None: {
@@ -1177,12 +1203,7 @@ fn runCompilerTests(
     }
     const prepared = prepareCompilerExecutable(input, .Test, target.platform, &options)
     if prepared != 0 return prepared
-    const selected = loadLoweredProgram(
-        input,
-        false,
-        .Test,
-        target.platform
-    )
+    const selected = loadTestProgram(input, target.platform, options.incrementalCache)
     var lowered = match selected {
         None: {
             return 1
