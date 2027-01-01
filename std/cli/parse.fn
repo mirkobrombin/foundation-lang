@@ -223,11 +223,11 @@ struct parser {
     fn find(self, name String, short bool) Option<Flag> {
         var out Option<Flag> = .None
         for flag in self.flags {
-                const long = !short && text.Equal(flag.Name, name)
-                if long || (short && text.Equal(flag.Short, name)) {
-                    out = .Some(copyFlag(flag))
-                }
+            const long = !short && text.Equal(flag.Name, name)
+            if long || (short && text.Equal(flag.Short, name)) {
+                out = .Some(copyFlag(flag))
             }
+        }
         out
     }
 
@@ -442,23 +442,23 @@ struct parser {
     fn place(&self, command Command, placed array.Array<String>) void {
         var needed usize = 0
         for argument in command.arguments {
-                if !argument.Optional {
-                    needed += 1
-                }
+            if !argument.Optional {
+                needed += 1
             }
+        }
         var at usize = 0
         for argument in command.arguments {
-                if !argument.Optional {
-                    needed -= 1
-                }
-                var left = placed.Len() - at
-                left = left - needed if left > needed else 0
-                if left > 1 && !argument.Repeated {
-                    left = 1
-                }
-                self.fillArgument(argument, placed, at, left)
-                at += left
+            if !argument.Optional {
+                needed -= 1
             }
+            var left = placed.Len() - at
+            left = left - needed if left > needed else 0
+            if left > 1 && !argument.Repeated {
+                left = 1
+            }
+            self.fillArgument(argument, placed, at, left)
+            at += left
+        }
         const extra = wordAt(placed, at) else {
             return
         }
@@ -523,8 +523,8 @@ fn hasChoice(choices String, value String) bool {
     var found = false
     const choicesLeft = choicesOf(choices)
     for choice in choicesLeft {
-            found = found || text.Equal(choice, value)
-        }
+        found = found || text.Equal(choice, value)
+    }
     found
 }
 
@@ -533,20 +533,20 @@ fn spaced(choices String) String {
     var out = ""
     const parts = choicesOf(choices)
     for index in 0..parts.Len() {
- 
-            if index > 0 {
-                out += ", "
-            }
-            out += parts[index]
+
+        if index > 0 {
+            out += ", "
         }
+        out += parts[index]
+    }
     out
 }
 
 fn commandNames(command Command) array.Array<String> {
     var out = array.New<String>()
     for inner in command.commands {
-            out.Push(text.Copy(inner.name))
-        }
+        out.Push(text.Copy(inner.name))
+    }
     out
 }
 
@@ -563,13 +563,13 @@ fn hint(word String, names array.Array<String>, dashes String) String {
     var best = text.ByteLen(word) / 3 + 1
     var out = ""
     for name in names {
-            const far = distance(word, name)
-            if far <= best && (out == "" || far < best) {
-                best = far
-                const start = "; did you mean " + text.Copy(dashes)
-                out = start + name + "?"
-            }
+        const far = distance(word, name)
+        if far <= best && (out == "" || far < best) {
+            best = far
+            const start = "; did you mean " + text.Copy(dashes)
+            out = start + name + "?"
         }
+    }
     out
 }
 
