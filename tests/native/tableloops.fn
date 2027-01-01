@@ -1,0 +1,27 @@
+import std.array
+
+/// The letters of a text that the loop only reads. Their address is taken once, in front of it.
+fn letters(data [u8], digits [u8]) u64 {
+    var sum u64 = 0
+    for code in data { sum = (sum ^ u64.From(digits[usize.From(code & 15)])) * 3 & 65535 }
+    sum
+}
+
+fn spelled(data [u8]) u64 { letters(data, "0123456789abcdef") }
+
+/// A table of numbers that never change.
+fn mixed(data [u8]) u64 {
+    const table [10]u64 = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3]
+    var sum u64 = 0
+    for code in data { sum = (sum ^ table[usize.From(code & 7)]) * 3 & 65535 }
+    sum
+}
+
+fn main() i32 {
+    var data = array.New<u8>()
+    var code u8 = 0
+    while code < 200 { data.Push(code) code += 1 }
+    if mixed(data) != 25161 return 1
+    if spelled(data) != 55312 return 2
+    0
+}

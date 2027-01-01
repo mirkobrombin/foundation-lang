@@ -260,7 +260,8 @@ fn irHoistLoop(
                 use.written.at(instruction.index) == 0
             const picks = irPicksWord(instruction) && use.written.at(instruction.index) == 0
             const names = irNamesFrame(instruction)
-            const free = (lasts || picks || names || irComputes(instruction)) && (instruction.trap == 0 || first) &&
+            const settled = lasts || picks || names || irNamesData(instruction) || irComputes(instruction)
+            const free = settled && (instruction.trap == 0 || first) &&
                 definitions.at(instruction.target) == 1 &&
                 use.written.at(instruction.left) == 0 &&
                 (instruction.right == 0 || use.written.at(instruction.right) == 0)
@@ -303,6 +304,14 @@ fn irMostSpared() u64 { 6 }
 /// Whether an instruction gives the address of a place in the frame.
 fn irNamesFrame(item irInstruction) bool {
     match item.operation { Address: item.frame && item.target != 0 && item.index == 0 _: false }
+}
+
+/// Whether an instruction gives the address of a text or of data that stays where it is. The data of
+/// a thread does not, and the address of code is mostly read by a call alone.
+fn irNamesData(item irInstruction) bool {
+    const named = item.condition == 0 || item.condition == 4 || item.condition == 6 ||
+        item.condition == 7 || item.condition == 8
+    match item.operation { Name: named && !item.signed && item.target != 0 _: false }
 }
 
 /// Whether an instruction only picks one of two words that are there.
@@ -894,6 +903,9 @@ fn irCheckLoop(&unit irUnit, loop u64) void {
 
 /// Whether two instructions do the same with the same operands.
 fn irSameWork(first irInstruction, second irInstruction) bool {
+    // Where a table comes from is a part of its name.
+    const named = match first.operation { Name: true _: false }
+    if named && first.other != second.other return false
     first.real == second.real && first.size == second.size &&
         first.wide == second.wide && first.signed == second.signed && first.left == second.left &&
         first.right == second.right && first.index == second.index &&
