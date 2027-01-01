@@ -2597,6 +2597,73 @@ int32_t foundation_runtime_net_datagram_join_ipv4(uint64_t handle,
     return FDN_NET_OK;
 }
 
+/* Whether a part of an IPv4 address starts with a needless zero, which some systems read as octal. */
+static bool fdn_net_padded_part(const fdn_string *host) {
+    for (size_t i = 0; i + 1 < host->length; ++i) {
+        const char next = host->data[i + 1];
+        if (host->data[i] == '0' && next >= '0' && next <= '9' &&
+            (i == 0 || host->data[i - 1] == '.')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Fills in the address of a host that is a number of the family. A name, an address with a zone,
+   one of another family and one that systems read in different ways are left to the resolver. */
+static bool fdn_net_numeric_address(const fdn_string *host, uint64_t port, int family,
+                                    struct sockaddr_storage *storage, int *length) {
+    char text[INET6_ADDRSTRLEN];
+    /* inet_pton of macOS takes a zone and drops it. */
+    if (host->length >= sizeof(text) || memchr(host->data, '%', host->length) != NULL ||
+        fdn_net_padded_part(host)) {
+        return false;
+    }
+    (void)memcpy(text, host->data, host->length);
+    text[host->length] = '\0';
+    (void)memset(storage, 0, sizeof(*storage));
+    if (family == AF_INET) {
+        struct sockaddr_in *value = (struct sockaddr_in *)storage;
+        value->sin_family = AF_INET;
+        value->sin_port = htons((uint16_t)port);
+        *length = (int)sizeof(*value);
+        return inet_pton(AF_INET, text, &value->sin_addr) == 1;
+    }
+    if (family == AF_INET6) {
+        struct sockaddr_in6 *value = (struct sockaddr_in6 *)storage;
+        value->sin6_family = AF_INET6;
+        value->sin6_port = htons((uint16_t)port);
+        *length = (int)sizeof(*value);
+        if (inet_pton(AF_INET6, text, &value->sin6_addr) != 1) {
+            return false;
+        }
+        /* macOS takes the second group of an address of one link for its zone. */
+        const uint8_t *bytes = value->sin6_addr.s6_addr;
+        return bytes[0] != 0xfe || (bytes[1] & 0xc0) != 0x80 || (bytes[2] | bytes[3]) == 0;
+    }
+    return false;
+}
+
+static int32_t fdn_net_datagram_resolve(const fdn_string *host, uint64_t port, int family,
+                                        struct addrinfo **result) {
+    struct addrinfo hints;
+    char service[6];
+    char *native_host = fdn_alloc(host->length + 1);
+    (void)memcpy(native_host, host->data, host->length);
+    native_host[host->length] = '\0';
+    if (snprintf(service, sizeof(service), "%u", (unsigned int)port) <= 0) {
+        fdn_dealloc(native_host);
+        return FDN_NET_INVALID_ADDRESS;
+    }
+    (void)memset(&hints, 0, sizeof(hints));
+    hints.ai_family = family;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    const int error = getaddrinfo(native_host, service, &hints, result);
+    fdn_dealloc(native_host);
+    return error == 0 ? FDN_NET_OK : FDN_NET_RESOLVE_FAILED;
+}
+
 int32_t foundation_runtime_net_datagram_send(uint64_t handle,
                                              const fdn_string *host,
                                              uint64_t port,
@@ -2607,11 +2674,11 @@ int32_t foundation_runtime_net_datagram_send(uint64_t handle,
     const uint8_t *data = NULL;
     size_t length = 0;
     int local_length;
-    struct addrinfo hints;
+    struct sockaddr_storage numeric_address;
+    int numeric_length = 0;
+    struct addrinfo numeric;
     struct addrinfo *result = NULL;
     struct addrinfo *item;
-    char *native_host;
-    char service[6];
     int status = FDN_NET_IO;
     if (datagram == NULL || datagram->socket == FDN_NET_INVALID_SOCKET) {
         return FDN_NET_CLOSED;
@@ -2622,13 +2689,6 @@ int32_t foundation_runtime_net_datagram_send(uint64_t handle,
     if (fdn_bytes_view(bytes_handle, &data, &length) != 0 || length > 65507) {
         return FDN_NET_INVALID_LIMIT;
     }
-    native_host = fdn_alloc(host->length + 1);
-    (void)memcpy(native_host, host->data, host->length);
-    native_host[host->length] = '\0';
-    if (snprintf(service, sizeof(service), "%u", (unsigned int)port) <= 0) {
-        fdn_dealloc(native_host);
-        return FDN_NET_INVALID_ADDRESS;
-    }
 #if defined(_WIN32)
     local_length = (int)sizeof(local_address);
 #else
@@ -2636,7 +2696,6 @@ int32_t foundation_runtime_net_datagram_send(uint64_t handle,
         socklen_t value = (socklen_t)sizeof(local_address);
         if (getsockname(datagram->socket, (struct sockaddr *)&local_address,
                         &value) != 0) {
-            fdn_dealloc(native_host);
             return FDN_NET_IO;
         }
         local_length = (int)value;
@@ -2645,21 +2704,25 @@ int32_t foundation_runtime_net_datagram_send(uint64_t handle,
 #if defined(_WIN32)
     if (getsockname(datagram->socket, (struct sockaddr *)&local_address,
                     &local_length) != 0) {
-        fdn_dealloc(native_host);
         return FDN_NET_IO;
     }
 #endif
     (void)local_length;
-    (void)memset(&hints, 0, sizeof(hints));
-    hints.ai_family = local_address.ss_family;
-    hints.ai_socktype = SOCK_DGRAM;
-    hints.ai_protocol = IPPROTO_UDP;
-    if (getaddrinfo(native_host, service, &hints, &result) != 0) {
-        fdn_dealloc(native_host);
-        return FDN_NET_RESOLVE_FAILED;
+    if (fdn_net_numeric_address(host, port, local_address.ss_family, &numeric_address,
+                                &numeric_length)) {
+        (void)memset(&numeric, 0, sizeof(numeric));
+        numeric.ai_addr = (struct sockaddr *)&numeric_address;
+        numeric.ai_addrlen = (socklen_t)numeric_length;
+        item = &numeric;
+    } else {
+        const int32_t resolved =
+            fdn_net_datagram_resolve(host, port, local_address.ss_family, &result);
+        if (resolved != FDN_NET_OK) {
+            return resolved;
+        }
+        item = result;
     }
-    fdn_dealloc(native_host);
-    for (item = result; item != NULL; item = item->ai_next) {
+    for (; item != NULL; item = item->ai_next) {
         int sent;
         do {
 #if defined(_WIN32)
@@ -2677,7 +2740,9 @@ int32_t foundation_runtime_net_datagram_send(uint64_t handle,
             break;
         }
     }
-    freeaddrinfo(result);
+    if (result != NULL) {
+        freeaddrinfo(result);
+    }
     return status;
 }
 
