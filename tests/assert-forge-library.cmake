@@ -76,18 +76,25 @@ if(symbols MATCHES " 0 FUNC +LOCAL +DEFAULT +[0-9]+ [^\n]*callable")
     message(FATAL_ERROR "the library names an entry without code: ${CMAKE_MATCH_0}")
 endif()
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef suffix)
-foreach(pass IN ITEMS cold warm)
+# The same build again takes its finished program, and without that one the functions it kept.
+set(reused_cold "misses [1-9][0-9]* writes [1-9]")
+set(reused_kept "build result reused")
+set(reused_warm "native cache hits [1-9][0-9]* misses 0 writes 0 skipped 0")
+foreach(pass IN ITEMS cold kept warm)
+    if(pass STREQUAL "warm")
+        file(REMOVE_RECURSE "${shared}/cache-${suffix}/result-v1")
+    endif()
     execute_process(COMMAND "${CMAKE_COMMAND}" -E env FOUNDATION_BUILD_TIMINGS=1
         "${COMPILER}" build "${shared}/consumer" --backend forge
         --library-path "${bundle}/lib" --incremental-cache "${shared}/cache-${suffix}"
         -o "${shared}/${pass}"
         RESULT_VARIABLE status ERROR_VARIABLE trace TIMEOUT 120)
-    if(NOT status STREQUAL "0" OR (pass STREQUAL "warm" AND NOT trace MATCHES
-            "build result reused|native cache hits [1-9][0-9]* misses 0 writes 0 skipped 0"))
+    if(NOT status STREQUAL "0" OR NOT trace MATCHES "${reused_${pass}}")
         message(FATAL_ERROR "Shared consumer ${pass}: ${status}: ${trace}")
     endif()
     check_shared_run("${bundle}" "${pass}")
 endforeach()
+check_library_step("${CMAKE_COMMAND}" -E compare_files "${shared}/cold" "${shared}/kept")
 check_library_step("${CMAKE_COMMAND}" -E compare_files "${shared}/cold" "${shared}/warm")
 
 if(LLVM_COMPILER)
