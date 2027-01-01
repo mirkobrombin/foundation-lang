@@ -99,7 +99,7 @@ typedef struct fdn_net_connection {
     size_t read_capacity;
     size_t references;
     bool full_open;
-    atomic_bool read_open;
+    bool read_open;
     bool write_open;
     bool read_eof;
 #if defined(_WIN32)

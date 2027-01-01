@@ -54,9 +54,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#elif !defined(_WIN32)
+#include <sched.h>
+#endif
 #if defined(__linux__)
 #include <errno.h>
-#include <sched.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -77,7 +81,6 @@
 #include <stdatomic.h>
 #define FDN_UTF8_AVX2 1
 #elif defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
-#include <intrin.h>
 #define FDN_PROCESSOR_WIDE 1
 #endif
 #if defined(__aarch64__) && defined(__ARM_NEON) && \
@@ -4418,8 +4421,8 @@ fdn_text foundation_text_bool(bool value) {
 }
 
 /* Write a number from its last digit, two digits for each division. */
-#if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) && \
-    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#if defined(_MSC_VER) || ((defined(__GNUC__) || defined(__clang__)) && \
+    defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
 /* The eight decimal digits of a number below 10^8, the first one in the lowest byte. Each step
    splits every group of digits into its upper and lower half. */
 static uint64_t fdn_decimal_digits(uint64_t value) {
@@ -4428,6 +4431,16 @@ static uint64_t fdn_decimal_digits(uint64_t value) {
     const uint64_t pairs = hundreds | (fours - hundreds * 100U) << 16U;
     const uint64_t tens = ((pairs * 103U) >> 10U) & UINT64_C(0x000f000f000f000f);
     return tens | (pairs - tens * 10U) << 8U;
+}
+
+static unsigned fdn_lowest_bit(uint64_t value) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    unsigned long index;
+    (void)_BitScanForward64(&index, value);
+    return (unsigned)index;
+#else
+    return (unsigned)__builtin_ctzll(value);
+#endif
 }
 
 /* Every group of eight digits is written with one store. A processor that reads the text right
@@ -4443,7 +4456,7 @@ static size_t fdn_write_integer(char *data, uint64_t value, bool negative) {
     }
     const uint64_t digits = fdn_decimal_digits(value);
     /* The last digit stays, also when it is a zero. */
-    const unsigned leading = (unsigned)__builtin_ctzll(digits | UINT64_C(1) << 56U) / 8U;
+    const unsigned leading = fdn_lowest_bit(digits | UINT64_C(1) << 56U) / 8U;
     uint64_t word = (digits | zeros) >> (8U * leading);
     size_t length = 8U - leading;
     char last = 0;
@@ -4461,6 +4474,20 @@ static size_t fdn_write_integer(char *data, uint64_t value, bool negative) {
     }
     return length;
 }
+
+#else
+static size_t fdn_write_integer(char *data, uint64_t value, bool negative) {
+    char buffer[24];
+    size_t start = sizeof(buffer);
+    do {
+        buffer[--start] = (char)('0' + (char)(value % 10U));
+        value /= 10U;
+    } while (value != 0);
+    if (negative) buffer[--start] = '-';
+    memcpy(data, buffer + start, sizeof(buffer) - start);
+    return sizeof(buffer) - start;
+}
+#endif
 
 static fdn_string fdn_format_integer(uint64_t value, bool negative) {
     char *data = fdn_alloc(value < (negative ? UINT64_C(10000000) : UINT64_C(100000000)) ? 8U : 24U);
@@ -4481,37 +4508,6 @@ static fdn_text fdn_text_integer(uint64_t value, bool negative) {
     return fdn_text_copy(bytes, length);
 #endif
 }
-#else
-static fdn_string fdn_format_integer(uint64_t value, bool negative) {
-    static const char pairs[] = "00010203040506070809101112131415161718192021222324"
-                                "25262728293031323334353637383940414243444546474849"
-                                "50515253545556575859606162636465666768697071727374"
-                                "75767778798081828384858687888990919293949596979899";
-    char buffer[24];
-    size_t start = sizeof(buffer);
-    while (value >= 100U) {
-        const size_t pair = (size_t)(value % 100U) * 2U;
-        value /= 100U;
-        start -= 2U;
-        memcpy(buffer + start, pairs + pair, 2U);
-    }
-    if (value >= 10U) {
-        start -= 2U;
-        memcpy(buffer + start, pairs + (size_t)value * 2U, 2U);
-    } else {
-        buffer[--start] = (char)('0' + (char)value);
-    }
-    if (negative) {
-        buffer[--start] = '-';
-    }
-    return foundation_runtime_string_copy(
-        &(fdn_string){buffer + start, sizeof(buffer) - start, 0});
-}
-
-static fdn_text fdn_text_integer(uint64_t value, bool negative) {
-    return fdn_text_take(fdn_format_integer(value, negative));
-}
-#endif
 
 #define FDN_DEFINE_SIGNED_FORMAT(TYPE, NAME)                                              \
     fdn_string foundation_runtime_format_##NAME(TYPE value) {                            \
