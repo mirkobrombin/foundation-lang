@@ -190,9 +190,10 @@ fn writeNativeProgramObject(
     firAnswerDrops(&program)
     // While a program is being written, every function stands on its own: what its callers pass
     // does not change it, and one with a single caller does not move there. An edit then compiles
-    // few functions, and the tests take what the program has.
+    // few functions, and the tests take what the program has. An object that leaves the compiler is
+    // finished, like a release.
     const closed = program.release && !isLibrary && tests.len() == 0
-    if !program.release {
+    if !program.release && lifetime != .Published {
         i = 0
         while i < program.shared.len() {
             program.shared.set(i, true)
