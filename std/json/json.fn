@@ -6,8 +6,6 @@ import std.map
 import std.memory
 import std.text
 
-extern c fn keyHash(value String) u64 as foundation_runtime_string_hash_fnv1a
-
 extern c fn matchesAt(
     value String,
     offset u64,
@@ -1291,33 +1289,17 @@ fn Stringify($value Value) Result<String, WriteError> {
 }
 
 fn StringifyWithOptions($value Value, options StringifyOptions) Result<String, WriteError> {
-    if options.MaxDepth <= 512 {
-        const handle = openText()
-        const status = putValue(handle, 0, value, 0, options.MaxDepth)
-        if status == 0 return .Ok(finishText(handle))
-        closeText(handle)
-        if status == 1 return .Err(WriteError { Kind = .DepthLimit })
-        return .Err(WriteError { Kind = .InvalidNumber })
-    }
-    var builder = text.NewBuilder()
-    var state = writer {
-        stack = frameStack { top = .None spare = .None depth = 0 }
-        next = .Some(value)
-        maxDepth = options.MaxDepth
-    }
-    var running = true
-    while running {
-        const more = state.step(&builder) else error {
-            discard builder.Close()
-            return .Err(error)
-        }
-        running = more
-    }
-    const result = builder.Finish() else error {
-        discard error
-        return .Err(WriteError { Kind = .Builder })
-    }
-    .Ok(result)
+    const handle = openText()
+    var status i32 = 0
+    // Calls of its own write a value of usual depth. One that nests deeper than the stack of calls
+    // allows is taken apart step by step.
+    if options.MaxDepth > 512 && holdsDeeper(value, 512) {
+        status = putDeep(handle, $value, options.MaxDepth)
+    } else { status = putValue(handle, 0, value, 0, options.MaxDepth) }
+    if status == 0 return .Ok(finishText(handle))
+    closeText(handle)
+    if status == 1 return .Err(WriteError { Kind = .DepthLimit })
+    .Err(WriteError { Kind = .InvalidNumber })
 }
 
 // Writes a value after a sign, which is zero for none. The value stays as it is. Returns zero, one
@@ -1396,265 +1378,93 @@ fn keyOrder(object Object) rows.Array<usize> {
     order
 }
 
-struct writer {
-    stack frameStack
-    next Option<Value>
-    maxDepth u64
-
-    fn step(&self, &builder text.Builder) Result<bool, WriteError> {
-        const selected = replace self.next with .None
-        match selected {
-            None: self.resume(&builder, false)
-            Some(value): self.start(&builder, $value)
-        }
-    }
-
-    fn start(&self, &builder text.Builder, $value Value) Result<bool, WriteError> {
-        if self.stack.depth > self.maxDepth {
-            discard value
-            return .Err(WriteError { Kind = .DepthLimit })
-        }
-        match value {
-            Null: self.scalar(&builder, "null")
-            Bool(state): self.scalar(&builder, "true" if state else "false")
-            Number(number): self.number(&builder, number)
-            Text(content): self.text(&builder, content)
-            Array(array): self.openArray(&builder, $array)
-            Object(object): self.openObject(&builder, $object)
-        }
-    }
-
-    fn scalar(&self, &builder text.Builder, value String) Result<bool, WriteError> {
-        writeRaw(&builder, value) else error {
-            return .Err(error)
-        }
-        self.resume(&builder, false)
-    }
-
-    fn number(&self, &builder text.Builder, value String) Result<bool, WriteError> {
-        writeNumber(&builder, value) else error {
-            return .Err(error)
-        }
-        self.resume(&builder, false)
-    }
-
-    fn text(&self, &builder text.Builder, value String) Result<bool, WriteError> {
-        writeString(&builder, value) else error {
-            return .Err(error)
-        }
-        self.resume(&builder, false)
-    }
-
-    fn openArray(&self, &builder text.Builder, $array own Array) Result<bool, WriteError> {
-        writeRaw(&builder, "[") else error {
-            return .Err(error)
-        }
-        self.nextItem(&builder, $array, true)
-    }
-
-    fn openObject(&self, &builder text.Builder, $object own Object) Result<bool, WriteError> {
-        var fields = object
-        fields.sort()
-        writeRaw(&builder, "{") else error {
-            return .Err(error)
-        }
-        self.nextField(&builder, $fields, true)
-    }
-
-    fn resume(&self, &builder text.Builder, opened bool) Result<bool, WriteError> {
-        const selected = self.stack.pop()
-        match selected {
-            None: .Ok(false)
-            Some(open): self.continueFrame(&builder, $open, opened)
-        }
-    }
-
-    fn continueFrame(
-        &self,
-        &builder text.Builder,
-        $open openFrame,
-        opened bool
-    ) Result<bool, WriteError> {
-        const openFrame { container key } = open
-        discard key
-        match container {
-            Items(array): self.nextItem(&builder, $array, opened)
-            Fields(object): self.nextField(&builder, $object, opened)
-            ParsedFields(object): panic("JSON writer found a parser frame")
-        }
-    }
-
-    fn nextItem(
-        &self,
-        &builder text.Builder,
-        $array own Array,
-        opened bool
-    ) Result<bool, WriteError> {
-        var items = array
-        if items.Len() == 0 {
-            writeRaw(&builder, "]") else error {
-                return .Err(error)
-            }
-            return .Ok(true)
-        }
-        if !opened {
-            writeRaw(&builder, ",") else error {
-                return .Err(error)
+// Whether the lists and objects of a value lie deeper in each other than a number.
+fn holdsDeeper(value Value, most u64) bool {
+    match value {
+        Array(array): {
+            if most == 0 return true
+            var at = array.first
+            while at < array.items.Len() {
+                if holdsDeeper(array.items[at], most - 1) return true
+                at += 1
             }
         }
-        self.next = items.PopFront()
-        self.stack.push(.Items(items), "")
-        .Ok(true)
-    }
-
-    fn nextField(
-        &self,
-        &builder text.Builder,
-        $object own Object,
-        opened bool
-    ) Result<bool, WriteError> {
-        var fields = object
-        if fields.Len() == 0 {
-            writeRaw(&builder, "}") else error {
-                return .Err(error)
-            }
-            return .Ok(true)
-        }
-        if !opened {
-            writeRaw(&builder, ",") else error {
-                return .Err(error)
+        Object(object): {
+            if most == 0 return true
+            var at = object.first
+            while at < object.fields.Len() {
+                if holdsDeeper(object.fields[at].value, most - 1) return true
+                at += 1
             }
         }
-        const selected = fields.PopFront()
-        const current = match selected {
-            None: missingEntry()
-            Some(found): found
-        }
-        const ObjectEntry { Key as key Value as value } = current
-        writeString(&builder, key) else error {
-            discard value
-            return .Err(error)
-        }
-        writeRaw(&builder, ":") else error {
-            discard value
-            return .Err(error)
-        }
-        self.next = .Some(value)
-        self.stack.push(.Fields(fields), "")
-        .Ok(true)
+        _: {}
     }
+    false
 }
 
-fn writeNumber(
-    &builder text.Builder,
-    value String
-) Result<void, WriteError> {
-    const length = text.ByteLen(value)
-    var end u64 = 0
-    if !scanNumber(value, &end) || end != length {
-        return .Err(WriteError { Kind = .InvalidNumber })
-    }
-    writeRaw(&builder, value)
-}
-
-fn writeString(
-    &builder text.Builder,
-    value String
-) Result<void, WriteError> {
-    writeRaw(&builder, "\"") else error {
-        return .Err(error)
-    }
-    const length = text.ByteLen(value)
-    var segment u64 = 0
-    var offset u64 = 0
-    while offset < length {
-        const byte = readByte(value, offset)
-        if byte == 34 || byte == 92 || byte < 32 {
-            writeRange(&builder, value, segment, offset) else error {
-                return .Err(error)
+// Writes a value as putValue does, with the open lists and objects in a stack of its own.
+fn putDeep(handle u64, $value Value, most u64) i32 {
+    var stack = frameStack { top = .None spare = .None depth = 0 }
+    var next = value
+    var sign u8 = 0
+    while true {
+        if stack.depth > most return 1
+        const current = replace next with Value.Null
+        if holdsMore(current) {
+            match current {
+                Array(array): {
+                    putSign(handle, sign, 91)
+                    stack.push(.Items(array), "")
+                }
+                Object(object): {
+                    var fields = object
+                    fields.sort()
+                    putSign(handle, sign, 123)
+                    stack.push(.Fields(fields), "")
+                }
+                _: {}
             }
-            writeEscapedByte(&builder, byte) else error {
-                return .Err(error)
-            }
-            segment = offset + 1
+            sign = 0
+        } else {
+            const status = putValue(handle, sign, current, 0, most)
+            if status != 0 return status
+            sign = 44
         }
-        offset = offset + 1
+        var found = false
+        while !found {
+            const around = stack.pop() else { return 0 }
+            const openFrame { container key } = around
+            discard key
+            match container {
+                Items(array): {
+                    var items = array
+                    match items.PopFront() {
+                        None: { putSign(handle, 0, 93) }
+                        Some(item): {
+                            next = item
+                            found = true
+                            stack.push(.Items(items), "")
+                        }
+                    }
+                }
+                Fields(object): {
+                    var fields = object
+                    match fields.PopFront() {
+                        None: { putSign(handle, 0, 125) }
+                        Some(entry): {
+                            const ObjectEntry { Key as name Value as held } = entry
+                            putText(handle, sign, name, 58)
+                            sign = 0
+                            next = held
+                            found = true
+                            stack.push(.Fields(fields), "")
+                        }
+                    }
+                }
+                ParsedFields(object): panic("JSON writer found a parser frame")
+            }
+            if !found { sign = 44 }
+        }
     }
-    const tail = if segment == 0 && length != 0 {
-        writeRaw(&builder, value)
-    } else {
-        writeRange(&builder, value, segment, length)
-    }
-    match tail {
-        Ok: writeRaw(&builder, "\"")
-        Err(error): .Err(error)
-    }
-}
-
-fn writeEscapedByte(
-    &builder text.Builder,
-    value u64
-) Result<void, WriteError> {
-    if value == 34 return writeRaw(&builder, "\\\"")
-    if value == 92 return writeRaw(&builder, "\\\\")
-    if value == 8 return writeRaw(&builder, "\\b")
-    if value == 9 return writeRaw(&builder, "\\t")
-    if value == 10 return writeRaw(&builder, "\\n")
-    if value == 12 return writeRaw(&builder, "\\f")
-    if value == 13 return writeRaw(&builder, "\\r")
-    writeRaw(&builder, "\\u00") else error {
-        return .Err(error)
-    }
-    writeHexDigit(&builder, value / 16) else error {
-        return .Err(error)
-    }
-    writeHexDigit(&builder, value % 16)
-}
-
-fn writeHexDigit(
-    &builder text.Builder,
-    value u64
-) Result<void, WriteError> {
-    const code = value + 48 if value < 10 else value + 87
-    const written = builder.WriteCodePoint(code) else error {
-        discard error
-        return .Err(WriteError { Kind = .Builder })
-    }
-    if !written {
-        return .Err(WriteError { Kind = .Builder })
-    }
-    .Ok
-}
-
-fn writeRange(
-    &builder text.Builder,
-    value String,
-    start u64,
-    end u64
-) Result<void, WriteError> {
-    if start == end return .Ok
-    const part = readSlice(value, start, end)
-    writeRaw(&builder, part)
-}
-
-fn writeRaw(
-    &builder text.Builder,
-    value String
-) Result<void, WriteError> {
-    const written = builder.Write(value) else error {
-        discard error
-        return .Err(WriteError { Kind = .Builder })
-    }
-    if !written {
-        return .Err(WriteError { Kind = .Builder })
-    }
-    .Ok
-}
-
-fn missingValue() Value {
-    panic("JSON writer value invariant failed")
-}
-
-fn missingEntry() ObjectEntry {
-    panic("JSON writer object invariant failed")
+    0
 }
