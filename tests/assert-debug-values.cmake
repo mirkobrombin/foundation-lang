@@ -33,6 +33,8 @@ set var items.count = 1152921504606846976
 print items
 set var line.length = 1152921504606846976
 print line
+set var line.length = 72057594037927935
+print line
 set var states.items[0].tag = 77
 print states.items[0]
 kill
@@ -68,7 +70,7 @@ Found = {value = {name = \"bed\", price = 9}}}"
         "= tag\\(12\\)\n"
         "= Next\\(0x[0-9a-f]+\\)\n"
         [[= "perch(é|\\xe9)\\u{9}0"\.\.\.]]
-        "= <invalid>\n.*= <invalid>\n.*= <invalid>\n"
+        "= <invalid>\n.*= <invalid>\n.*= <invalid>\n.*= <invalid>\n"
         "= {tag = Sold, Sold = 80, "
         "type = struct std.map.Map<String, i32>\n"
         "type = struct std.array.Array<Option<i64>>\n")

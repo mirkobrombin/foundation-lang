@@ -8,6 +8,9 @@ import lldb
 WORD = (1 << 64) - 1
 # The most bytes of a text, and the most keys of a map to look for a name.
 MOST = 1024
+# No list or text ends above this. ARM64 ignores the upper byte of an address, so a place above it
+# can look like memory of the program.
+ROOM = 1 << 56
 TEXT = ["data", "length", "state"]
 LOST = "<not available>"
 BROKEN = "<invalid>"
@@ -61,6 +64,8 @@ def text_of(value):
         return quoted(inside[:length], False) if length <= 23 else BROKEN
     if words[1] == 0:
         return '""'
+    if words[0] % ROOM + words[1] > ROOM:
+        return BROKEN
     error = lldb.SBError()
     # A length that is wrong leads out of the memory of the program.
     last = (words[0] + words[1] - 1) & (1 << 64) - 1
@@ -91,9 +96,11 @@ def text_summary(value, _):
 def readable(value, items, count):
     """Whether the last item lies in memory of the program."""
     size = items.GetType().GetPointeeType().GetByteSize()
-    last = word(items) + count * size - 1
     if count == 0 or size == 0:
         return True
+    if word(items) % ROOM + count * size > ROOM:
+        return False
+    last = word(items) + count * size - 1
     error = lldb.SBError()
     if last <= WORD:
         value.GetProcess().ReadMemory(last, 1, error)
