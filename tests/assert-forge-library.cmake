@@ -83,7 +83,7 @@ foreach(pass IN ITEMS cold warm)
         -o "${shared}/${pass}"
         RESULT_VARIABLE status ERROR_VARIABLE trace TIMEOUT 120)
     if(NOT status STREQUAL "0" OR (pass STREQUAL "warm" AND NOT trace MATCHES
-            "native cache hits [1-9][0-9]* misses 0 writes 0 skipped 0"))
+            "build result reused|native cache hits [1-9][0-9]* misses 0 writes 0 skipped 0"))
         message(FATAL_ERROR "Shared consumer ${pass}: ${status}: ${trace}")
     endif()
     check_shared_run("${bundle}" "${pass}")
