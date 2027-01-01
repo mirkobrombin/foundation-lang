@@ -284,6 +284,25 @@ fn semanticFunctionExported(
     value
 }
 
+/// The library takes the number for the memory of a value without a check, so only packages under
+/// std and foundation can hand one over outside of unsafe.
+fn checkSemanticHandleClaim(
+    &analyzer semanticAnalyzer,
+    &source program,
+    function u64,
+    span sourceSpan
+) void {
+    if analyzer.state.unsafeDepth != 0 || function >= source.functions.len() return
+    const declaration = source.functions.take(function) else { panic("function slot is empty") }
+    const claims = declaration.name == "std.bytes.ClaimRuntimeHandle"
+    source.functions.restore(function, $declaration)
+    if !claims return
+    const caller = currentSemanticPackage(&analyzer, &source)
+    if text.StartsWith(caller, "std.") || text.StartsWith(caller, "foundation.") return
+    analyzer.diagnostics.reportError(
+        "FDN2213", "bytes.ClaimRuntimeHandle requires an unsafe block", span)
+}
+
 fn semanticFunctionPackage(
     &source program,
     function u64
@@ -638,6 +657,7 @@ fn semanticFunctionValueType(
         analyzer.diagnostics.reportError(
             "FDN2019", "main cannot be used as a value", span)
     }
+    checkSemanticHandleClaim(&analyzer, &source, function, span)
     if semanticFunctionTask(&source, function) {
         analyzer.diagnostics.reportError(
             "FDN2163", "task cannot be used as a function value", span)

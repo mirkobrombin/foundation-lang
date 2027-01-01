@@ -103,6 +103,41 @@ execute_process(COMMAND ${native_build} -o "${output}-direct" WORKING_DIRECTORY 
 execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${output}" "${output}-direct"
     COMMAND_ERROR_IS_FATAL ANY)
 
+# A function that C can call changes the layout of optional owners in the whole program.
+set(optional [=[struct Item {
+    size i32
+}
+
+fn make(n i32) Option<own Item> {
+    if n > 1000 return make(n - 1)
+    if n == 0 return .None
+    .Some(own Item { size = n })
+}
+
+fn main() i32 {
+    const first = match make(0) {
+        None: 4
+        Some(item): item.size
+    }
+    const second = match make(3) {
+        None: 40
+        Some(item): item.size
+    }
+    first + second
+}
+]=])
+file(WRITE "${input}" "${optional}")
+check_reuse(0 2 7)
+file(WRITE "${input}" "${optional}
+extern c fn twice(n i32) i32 as test_twice {
+    n * 2
+}
+")
+check_reuse(0 3 7)
+file(WRITE "${input}" "${optional}")
+check_reuse(2 0 7)
+file(REMOVE_RECURSE "${cache}")
+
 # Debug ranges of code that is never written come out the same from the cache.
 set(adapters "${CMAKE_CURRENT_LIST_DIR}/cases/accept/adapters.fn")
 foreach(kind IN ITEMS clean cold warm)

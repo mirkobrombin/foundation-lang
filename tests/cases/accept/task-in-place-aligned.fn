@@ -1,0 +1,76 @@
+@layout(c)
+@align(64)
+struct place {
+    size u64
+}
+
+struct wide {
+    from String
+    place place
+}
+
+// Returning from an arm takes back the attempt to run this task in the one that waits for it, and the
+// attempt had a register for the base of its aligned storage.
+task first($letters Receiver<wide>, limit u64) Option<u64> {
+    var v0 = limit + 1
+    var v1 = limit + 2
+    var v2 = limit + 3
+    var found u64 = 0
+    select {
+        const one = letters.receive(): {
+            found = one.place.size
+        }
+        timeout limit: {}
+        else error: {
+            return .None
+        }
+    }
+    .Some(found + (v0 & 1) + (v1 & 1) + (v2 & 1))
+}
+
+fn measure(&one wide, depth u64) u64 {
+    if depth == 0 return one.place.size
+    one.place.size += 1
+    const found = measure(&one, depth - 1)
+    one.place.size -= 1
+    found - 1
+}
+
+fn filled(size u64) wide { wide { from = "c" + "d" place = place { size = size } } }
+
+task outer($receiver Receiver<wide>, count u64) u64 {
+    const waiting = spawn first($receiver, 1000000000)
+    const waited = $waiting.wait()
+    const one = waited else {
+        return 9
+    }
+    var sum = one
+    var i u64 = 0
+    while i < count {
+        const a = i * 3 + sum
+        const b = a + 7
+        const c = (a ^ b) + i
+        var mine = filled(c)
+        if measure(&mine, 3) != c return 1
+        if mine.from != "cd" return 2
+        sum += c & 3
+        i += 1
+    }
+    if sum < one return 3
+    5
+}
+
+task send($sender Sender<wide>) void {
+    discard sender.send(filled(5))
+}
+
+fn main() i32 {
+    const Channel { sender receiver } = channel<wide>(1)
+    const sending = spawn send($sender)
+    $sending.wait()
+    const doing = spawn outer($receiver, 300)
+    const size = $doing.wait()
+    if size != 5 return 1
+    print("aligned")
+    0
+}
