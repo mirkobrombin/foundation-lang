@@ -1,0 +1,237 @@
+package test.datagram_halves
+
+import foundation.worker
+import std.net
+import std.time
+
+// One task waits for datagrams while another one sends on the same socket.
+
+const rounds = 200
+
+struct side {
+    halves net.ControlledDatagrams
+    port u64
+}
+
+fn open() side {
+    const socket = net.OpenDatagram("127.0.0.1", 0, false) else error {
+        discard error
+        panic("no socket")
+    }
+    const port = socket.Port
+    const halves = socket.SplitControlled() else error {
+        discard error
+        panic("no halves")
+    }
+    side { halves = halves port = port }
+}
+
+fn soon(milliseconds u64) net.Deadline {
+    const deadline = net.DeadlineAfter(time.Milliseconds(milliseconds)) else error {
+        discard error
+        panic("no deadline")
+    }
+    deadline
+}
+
+fn name(error net.Error) String {
+    if error == .Timeout return "timeout"
+    if error == .Closed return "closed"
+    if error == .InvalidAddress return "invalid address"
+    if error == .ResolveFailed return "resolve failed"
+    "another failure"
+}
+
+fn send(&sender net.UdpSender, peer net.UdpPeer, value String) void {
+    const sent = sender.SendReady(peer, value) else error {
+        print(f"send: ${name(error)}")
+        return
+    }
+    if !sent { print("no room") }
+}
+
+task pause(microseconds u64) void {
+    const Channel { sender receiver } = channel<i32>(1)
+    select {
+        const value = receiver.receive(): discard value
+        timeout microseconds * 1000: {}
+        else error: discard error
+    }
+    discard sender
+}
+
+// Receives datagrams until one fails, and tells how many came and why there are no more.
+task count($receiver own net.UdpReceiver, most i32, deadline net.Deadline) String {
+    var active = receiver
+    var received = 0
+    while received < most {
+        const waiting = spawn net.ReceivePeerUntil($active, 64, deadline)
+        const outcome = $waiting.wait()
+        const net.PeerReceiveOutcome { Receiver Value } = outcome
+        active = Receiver
+        const datagram = Value else error { return f"${received} ${name(error)}" }
+        discard datagram
+        received += 1
+    }
+    f"${received} all"
+}
+
+task report($receiver own net.UdpReceiver, $results Sender<String>) void {
+    const counting = spawn count($receiver, rounds, soon(20000))
+    const counted = $counting.wait()
+    results.send($counted) else error {
+        discard error
+        return
+    }
+}
+
+// Receives one datagram and tells what it holds.
+task take($receiver own net.UdpReceiver, limit u64, from net.UdpPeer) own net.UdpReceiver {
+    const waiting = spawn net.ReceivePeerUntil($receiver, limit, soon(20000))
+    const outcome = $waiting.wait()
+    const net.PeerReceiveOutcome { Receiver Value } = outcome
+    const datagram = Value else error {
+        print(f"receive: ${name(error)}")
+        return Receiver
+    }
+    const known = datagram.Peer == from
+    const text = datagram.Data.Text() else { "no text" }
+    print(f"received <${text}> ${known}")
+    Receiver
+}
+
+fn resolve(sender net.UdpSender, $host String, port u64) net.UdpPeer {
+    const resolving = sender.ResolvePeer($host, port)
+    const resolved = $resolving.wait()
+    const peer = resolved else error {
+        print(f"resolve: ${name(error)}")
+        return net.UdpPeer { High = 0 Low = 0 Port = 0 Zone = 0 IsSix = false }
+    }
+    peer
+}
+
+// Sends while the other half waits, on this thread or on another one.
+task exchange(parallel bool) void {
+    const side { halves port } = open()
+    const net.ControlledDatagrams { Sender Receiver Controller } = halves
+    var sender = Sender
+    const resolving = sender.ResolvePeer("127.0.0.1", port)
+    const resolved = $resolving.wait()
+    const peer = resolved else error {
+        print(f"resolve: ${name(error)}")
+        return
+    }
+    const Channel { sender as results receiver as counted } = channel<String>(1)
+    const pool = worker.NewPool(1)
+    const supervisor = worker.NewSupervisor()
+    if parallel {
+        pool.Start(spawn report($Receiver, $results))
+    } else {
+        supervisor.Start(spawn report($Receiver, $results))
+    }
+    for index in 0..rounds {
+        send(&sender, peer, f"datagram ${index}")
+        if index % 20 == 0 {
+            const waiting = spawn pause(500)
+            $waiting.wait()
+        }
+    }
+    const counting = counted.receive()
+    const result = counting else { "no result" }
+    print(f"${parallel}: ${result}")
+    supervisor.Shutdown()
+    pool.Shutdown()
+    discard Controller
+}
+
+// Ends a receive that waits on another thread.
+task abort() void {
+    const side { halves port } = open()
+    const net.ControlledDatagrams { Sender Receiver Controller } = halves
+    var sender = Sender
+    var controller = Controller
+    const resolving = sender.ResolvePeer("127.0.0.1", port)
+    const resolved = $resolving.wait()
+    const peer = resolved else error {
+        print(f"resolve: ${name(error)}")
+        return
+    }
+    const Channel { sender as results receiver as counted } = channel<String>(1)
+    const pool = worker.NewPool(1)
+    pool.Start(spawn report($Receiver, $results))
+    const waiting = spawn pause(5000)
+    $waiting.wait()
+    print(f"abort: ${controller.Abort()} ${controller.Abort()}")
+    const counting = counted.receive()
+    const result = counting else { "no result" }
+    print(result)
+    send(&sender, peer, "late")
+    pool.Shutdown()
+}
+
+fn main() i32 {
+    const together = spawn exchange(false)
+    $together.wait()
+    const apart = spawn exchange(true)
+    $apart.wait()
+    const aborting = spawn abort()
+    $aborting.wait()
+
+    const side { halves as first port as firstPort } = open()
+    const net.ControlledDatagrams {
+        Sender as opened
+        Receiver as firstReceiver
+        Controller as firstController
+    } = first
+    var sender = opened
+    const home = resolve(sender, "127.0.0.1", firstPort)
+    const named = resolve(sender, "localhost", firstPort)
+    const address = home.Address() else { "no address" }
+    print(f"${address} ${home.Port == firstPort} ${home == named}")
+
+    const side { halves as second port as secondPort } = open()
+    const net.ControlledDatagrams {
+        Sender as secondSender
+        Receiver as secondReceiver
+        Controller as secondController
+    } = second
+    var receiver = secondReceiver
+    // A half works without the other one.
+    discard firstReceiver
+    discard secondSender
+    const peer = resolve(sender, "127.0.0.1", secondPort)
+    send(&sender, peer, "")
+    send(&sender, peer, "longer than the limit")
+    const empty = spawn take($receiver, 6, home)
+    receiver = $empty.wait()
+    const cut = spawn take($receiver, 6, home)
+    receiver = $cut.wait()
+
+    const late = spawn count($receiver, 1, soon(5))
+    print($late.wait())
+    // The receiver is gone with that task, and nobody has the port.
+    send(&sender, peer, "nobody")
+    send(&sender, peer, "nobody")
+    discard secondController
+    discard firstController
+
+    discard resolve(sender, "::1", 9)
+    send(&sender, net.UdpPeer { High = 0 Low = 1 Port = 9 Zone = 0 IsSix = true }, "six")
+    send(&sender, net.UdpPeer { High = 1 Low = 1 Port = 9 Zone = 0 IsSix = false }, "four")
+
+    // A dropped task cancels its receive.
+    const side { halves as third port as thirdPort } = open()
+    const net.ControlledDatagrams {
+        Sender as thirdSender
+        Receiver as thirdReceiver
+        Controller as thirdController
+    } = third
+    const dropped = spawn count($thirdReceiver, 1, soon(20000))
+    const waiting = spawn pause(1000)
+    $waiting.wait()
+    discard dropped
+    discard thirdSender
+    discard thirdController
+    print(f"done ${thirdPort > 0}")
+    0
+}
