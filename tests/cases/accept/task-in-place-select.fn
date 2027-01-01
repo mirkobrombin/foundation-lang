@@ -1,0 +1,54 @@
+struct letter {
+    from String
+    to String
+    body String
+    size u64
+}
+
+// Returning from an arm takes back the attempt to run this task in the one that waits for it, with
+// more blocks than what follows it.
+task first($letters Receiver<letter>, limit u64) Option<letter> {
+    var found Option<letter> = .None
+    var left = limit
+    var rounds u64 = 0
+    while left > 1000 {
+        if left % 3 == 0 {
+            left -= 1
+        } else { if left % 5 == 0 {
+                left -= 2
+            } else {
+                left /= 2
+            } }
+        rounds += 1
+    }
+    if rounds == 0 return .None
+    select {
+        const one = letters.receive(): {
+            found = .Some(one)
+        }
+        timeout limit: {}
+        else error: {
+            return .None
+        }
+    }
+    found
+}
+
+task outer() u64 {
+    const Channel { sender receiver } = channel<letter>(1)
+    discard sender.send(letter { from = "a" + "b" to = "c" body = "d" size = 5 })
+    const waiting = spawn first($receiver, 1000000000)
+    const waited = $waiting.wait()
+    const one = waited else {
+        return 0
+    }
+    one.size
+}
+
+fn main() i32 {
+    const doing = spawn outer()
+    const size = $doing.wait()
+    if size != 5 return 1
+    print("first")
+    0
+}
