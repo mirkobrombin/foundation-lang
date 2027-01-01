@@ -1,0 +1,67 @@
+import std.net
+import std.text
+import std.time
+
+task push($writer own net.TcpWriter, $content String) bool {
+    const writing = spawn net.WriteAll($writer, $content)
+    const written = $writing.wait()
+    const net.WriteOutcome { Writer Value } = written
+    discard Writer
+    Value else error { return false }
+    true
+}
+
+task run() i32 {
+    const listener = net.Listen("127.0.0.1", 0) else error { return 2 }
+    const port = listener.Port
+    const dialing = spawn net.Connect("127.0.0.1", port)
+    const dialed = $dialing.wait()
+    const slow = dialed else error { return 3 }
+    const again = spawn net.Connect("127.0.0.1", port)
+    const redialed = $again.wait()
+    const next = redialed else error { return 4 }
+
+    // The first client reads nothing. The server waits for a while and gives it up, with most of the
+    // text still to send.
+    const accepting = spawn net.Accept($listener)
+    const accepted = $accepting.wait()
+    const net.AcceptOutcome { Listener Value as taken } = accepted
+    const first = taken else error { return 5 }
+    const stream = first.SplitControlled() else error { return 6 }
+    const net.ControlledStream { Reader Writer Controller } = stream
+    const pushing = spawn push($Writer, text.Repeat("private data of the first client ", 1000000))
+    const deadline = net.DeadlineAfter(time.Milliseconds(50)) else error { return 7 }
+    const reading = spawn net.ReadSomeBytesUntil($Reader, 1, deadline)
+    const outcome = $reading.wait()
+    const net.ReadSomeBytesOutcome { Reader as reader Value as answer } = outcome
+    match answer {
+        Ok(some): {}
+        Err(error): {}
+    }
+    var controller = Controller
+    discard controller.Abort()
+    discard reader
+
+    // It takes the next client and sends it nothing.
+    const more = spawn net.Accept($Listener)
+    const welcomed = $more.wait()
+    const net.AcceptOutcome { Listener as last Value as other } = welcomed
+    const second = other else error { return 8 }
+    const pair = next.Split() else error { return 9 }
+    const net.StreamPair { Reader as incoming Writer as outgoing } = pair
+    const limit = net.DeadlineAfter(time.Milliseconds(500)) else error { return 10 }
+    const hearing = spawn net.ReadExactUntil($incoming, 32, limit)
+    const heard = $hearing.wait()
+    const net.ReadOutcome { Reader as rest Value as received } = heard
+    const line = received else error {
+        print("the second client received nothing")
+        return 0
+    }
+    print(line)
+    1
+}
+
+fn main() i32 {
+    const running = spawn run()
+    $running.wait()
+}

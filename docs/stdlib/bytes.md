@@ -49,6 +49,8 @@ on replacement, deletion, and final close. Application code should prefer the fr
 first-party packages that exchange owned bytes with the runtime ABI. `RuntimeHandle` borrows one
 opaque handle for a call. `TakeRuntimeHandle` consumes a `Bytes` owner and transfers its handle to
 the callback. `ClaimRuntimeHandle` transfers one runtime allocation back into a `Bytes` owner.
+The library cannot check the number, so outside `std` and `foundation` this call is valid only in
+`unsafe` (`FDN2213`).
 Mutable storage is never exposed. Application code should use typed byte operations instead of
 persisting or comparing handles.
 

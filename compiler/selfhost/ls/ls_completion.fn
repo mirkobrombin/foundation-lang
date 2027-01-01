@@ -534,6 +534,9 @@ fn lsAddContractCompletions(
     current.model.contracts.restore(contractId, $contractValue)
 }
 
+// The compiler writes these methods for its own calls in Marshal and Unmarshal.
+fn lsGeneratedMethod(name String) bool { text.StartsWith(name, "FoundationSerializer") }
+
 fn lsAddReceiverMethods(
     &items lsCompletionItems,
     &current lsCompletionView,
@@ -553,7 +556,8 @@ fn lsAddReceiverMethods(
         const selected = optionReceiverPresent(function.receiver) &&
             !(skipDrop && name == "drop") && function.packageName == packageName &&
             metadataShortName(function.ownerType) == metadataShortName(ownerName) &&
-            lsAccessible(function.packageName, function.exported, currentPackage)
+            lsAccessible(function.packageName, function.exported, currentPackage) &&
+            !lsGeneratedMethod(name)
         if selected {
             const detail = lsFunctionDetail(&function)
             const snippet = lsFunctionCallSnippet(&function, name)
