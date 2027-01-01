@@ -3,6 +3,7 @@ package std.json
 import std.array as rows
 import std.bits
 import std.map
+import std.memory
 import std.text
 
 extern c fn keyHash(value String) u64 as foundation_runtime_string_hash_fnv1a
@@ -302,6 +303,27 @@ fn collectFields(&from rows.Array<slot>, &to rows.Array<Value>) void {
     }
 }
 
+// Ends what the values of a list or an object hold, deep ones without deep calls.
+fn releaseItems(&from rows.Array<Value>) void {
+    var pending = rows.New<Value>()
+    collectItems(&from, &pending)
+    releaseValues(&pending)
+}
+
+fn releaseFields(&from rows.Array<slot>) void {
+    var pending = rows.New<Value>()
+    collectFields(&from, &pending)
+    releaseValues(&pending)
+}
+
+// Releases the block of values that were all taken out, without a look at what stayed behind.
+fn releaseEmptied<T>($values rows.Array<T>) void {
+    const loose = rows.Detach($values)
+    // SAFETY: allocation: the block had this size, and every value in it was replaced with one that
+    // owns nothing.
+    unsafe { memory.Release(pointerCast<*void>(loose.Items), loose.Room * sizeOf<T>()) }
+}
+
 // The values of a JSON array, one after the other in a single block of memory.
 struct Array {
     items rows.Array<Value>
@@ -312,10 +334,10 @@ struct Array {
     nests bool
 
     fn drop(&self) void {
-        if !self.nests return
-        var pending = rows.New<Value>()
-        collectItems(&self.items, &pending)
-        releaseValues(&pending)
+        if !self.nests && self.length != 0 return
+        if self.length != 0 { releaseItems(&self.items) } else {
+            releaseEmptied<Value>($(replace self.items with rows.New<Value>()))
+        }
     }
 
     fn Len(self) u64 {
@@ -383,10 +405,10 @@ struct Object {
     nests bool
 
     fn drop(&self) void {
-        if !self.nests return
-        var pending = rows.New<Value>()
-        collectFields(&self.fields, &pending)
-        releaseValues(&pending)
+        if !self.nests && self.length != 0 return
+        if self.length != 0 { releaseFields(&self.fields) } else {
+            releaseEmptied<slot>($(replace self.fields with rows.New<slot>()))
+        }
     }
 
     fn Len(self) u64 {
