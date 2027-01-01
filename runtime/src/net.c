@@ -2681,23 +2681,6 @@ int32_t foundation_runtime_net_datagram_send(uint64_t handle,
     return status;
 }
 
-static int fdn_net_datagram_timeout(uint64_t deadline) {
-    const uint64_t now = foundation_runtime_time_monotonic_nanoseconds();
-    uint64_t milliseconds;
-    if (deadline == UINT64_MAX) {
-        return -1;
-    }
-    if (deadline <= now) {
-        return 0;
-    }
-    const uint64_t remaining = deadline - now;
-    milliseconds = remaining / UINT64_C(1000000);
-    if (remaining % UINT64_C(1000000) != 0) {
-        ++milliseconds;
-    }
-    return milliseconds > (uint64_t)INT_MAX ? INT_MAX : (int)milliseconds;
-}
-
 static int32_t fdn_net_datagram_peer(const struct sockaddr_storage *peer,
                                      int peer_length, fdn_string *address,
                                      uint64_t *port) {
@@ -2748,9 +2731,12 @@ int32_t foundation_runtime_net_datagram_receive(
     descriptor.events = FDN_NET_POLL_READ;
     descriptor.revents = 0;
     for (;;) {
-        const int ready = fdn_net_poll(&descriptor, 1,
-                                       fdn_net_datagram_timeout(deadline));
+        const int ready = fdn_net_poll(&descriptor, 1, deadline);
         if (ready == 0) {
+            /* Some systems wait for whole milliseconds and come back early. */
+            if (deadline > foundation_runtime_time_monotonic_nanoseconds()) {
+                continue;
+            }
             return FDN_NET_TIMEOUT;
         }
         if (ready < 0) {

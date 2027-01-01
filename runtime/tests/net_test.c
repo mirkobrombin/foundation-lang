@@ -116,6 +116,12 @@ int main(void) {
                 receiver, UINT64_C(32),
                 foundation_runtime_time_monotonic_nanoseconds(),
                 &received, &received_address, &received_port) == 11);
+    const uint64_t deadline = foundation_runtime_time_monotonic_nanoseconds() +
+                              UINT64_C(20000000);
+    require(foundation_runtime_net_datagram_receive(
+                receiver, UINT64_C(32), deadline,
+                &received, &received_address, &received_port) == 11);
+    require(foundation_runtime_time_monotonic_nanoseconds() >= deadline);
     require(foundation_runtime_net_datagram_join_ipv4(sender, &loopback) == 1);
     require(foundation_runtime_net_datagram_join_ipv4(sender, &multicast) == 0);
     foundation_runtime_net_datagram_close(&sender);
