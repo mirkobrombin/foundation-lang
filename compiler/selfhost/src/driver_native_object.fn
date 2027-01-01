@@ -100,7 +100,18 @@ fn writeNativeObject(
     }
     source.instances.enabled = optionStringPresent(cacheDirectory)
     const tick = compilerTimingStamp(compilerTimingEnabled())
-    var program = firBackendProgram(&source, testEntry, library, 0)
+    const again = resumeActive(&source)
+    var head Option<own programResume> = .None
+    if !again { head = replace source.resume with .None }
+    const made = if again { resumeProgram(&source) } else {
+        .Some(firBackendProgram(&source, testEntry, library, 0))
+    }
+    const ready = made else {
+        source.missed = true
+        return false
+    }
+    var program = ready
+    if !again { program.resume = head }
     compilerReportTime(tick, "  instances")
     program.targetArchitecture = text.Copy(source.targetArchitecture)
     program.targetSystem = source.targetSystem
@@ -110,8 +121,10 @@ fn writeNativeObject(
     source.instances.enabled = false
     var tests = newWordTable()
     if monomorphU64Present(testEntry) { discard tests.add(program.main) }
-    writeNativeProgramObject(&program, input, outputPath, cacheDirectory,
+    const written = writeNativeProgramObject(&program, input, outputPath, cacheDirectory,
         lifetime, isLibrary, &tests)
+    source.missed = program.missed
+    written
 }
 
 /// Write one program that holds several tests and runs the one its argument names.
@@ -124,7 +137,21 @@ fn writeNativeTestObject(
 ) bool {
     var tests = newWordTable()
     source.instances.enabled = optionStringPresent(cacheDirectory)
-    var program = monomorphizeTestProgram(&source, &selected, &tests)
+    const again = resumeActive(&source)
+    var head Option<own programResume> = .None
+    if !again { head = replace source.resume with .None }
+    const made = if again { resumeTests(&source, &selected, &tests) } else {
+        .Some(monomorphizeTestProgram(&source, &selected, &tests))
+    }
+    const ready = made else {
+        source.missed = true
+        return false
+    }
+    var program = ready
+    if !again {
+        program.resume = head
+        program.tests = tests.copy()
+    }
     program.main = tests.at(0)
     program.targetArchitecture = text.Copy(source.targetArchitecture)
     program.targetSystem = source.targetSystem
@@ -132,8 +159,10 @@ fn writeNativeTestObject(
     program.release = source.release
     program.sharesRuntime = source.sharesRuntime
     source.instances.enabled = false
-    writeNativeProgramObject(&program, input, outputPath, cacheDirectory,
+    const written = writeNativeProgramObject(&program, input, outputPath, cacheDirectory,
         .LinkInput, false, &tests)
+    source.missed = program.missed
+    written
 }
 
 /// Report a value for macOS in a section that the program names. Forge keeps only its own ones.
@@ -160,7 +189,9 @@ fn writeNativeProgramObject(
     &tests wordTable
 ) bool {
     if nativeRefusesSections(&program) return false
-    const teardown = firProgramUsesLocals(&program)
+    const resumed = resumeActive(&program)
+    if !resumed { program.teardown = firProgramUsesLocals(&program) }
+    const teardown = program.teardown
     var exports = newWordTable()
     var i u64 = 0
     while i < program.functions.len() {
@@ -190,6 +221,17 @@ fn writeNativeProgramObject(
     firNoteSettling(&program)
     firNoteHeld(&program)
     compilerReportTime(tick, "  notes")
+    tick = compilerTimingStamp(tick != 0)
+    resumeNote(&program)
+    if resumed && !resumeAgrees(&program) {
+        program.missed = true
+        return false
+    }
+    var image = imageCodec { writing = true }
+    if !resumed { imageFindConversions(&program) }
+    const kept = resumeWrite(&program, &image)
+    compilerReportTime(tick, "  image")
+    tick = compilerTimingStamp(tick != 0)
     var cache Option<own nativeCache> = .None
     match cacheDirectory {
         None: {}
@@ -204,9 +246,17 @@ fn writeNativeProgramObject(
     const result = nativeObject(&program, &exports, input,
         &tests, teardown, isLibrary, $cache)
     tick = compilerTimingStamp(tick != 0)
+    if program.missed return false
     const object = result else {
         compilerProcessFailure("unsupported operation or encoding limit in native program")
         return false
+    }
+    if kept { resumeKeep(&program, $image) }
+    compilerReportTime(tick, "  image writing")
+    tick = compilerTimingStamp(tick != 0)
+    if compilerTimingEnabled() {
+        const digest = buildDigest(object) else { "" }
+        resumeTell("object digest " + digest)
     }
     if !nativePublishObject(outputPath, object, lifetime) {
         compilerProcessFailure("cannot write " + outputPath)
@@ -214,4 +264,13 @@ fn writeNativeProgramObject(
     }
     compilerReportTime(tick, "  object writing")
     true
+}
+
+/// Whether a program goes on from the one of an earlier build.
+fn resumeActive(&program firProgram) bool {
+    const held = replace program.resume with .None
+    const found = held else { return false }
+    const active = found.active
+    program.resume = .Some(found)
+    active
 }

@@ -251,10 +251,28 @@ fn instantiateMonomorphContract(
     &source firProgram,
     &value semanticType
 ) semanticType {
+    var outer = monomorphRequests {}
+    state.asked.enter(&outer)
+    const made = makeMonomorphContract(&state, &source, &value)
+    discard state.asked.leave(&outer)
+    state.asked.note(3, made.declaration)
+    made
+}
+
+fn makeMonomorphContract(
+    &state monomorphizer,
+    &source firProgram,
+    &value semanticType
+) semanticType {
     const key = monomorphTypeKey(&value)
     match findSemanticTableSymbol(&state.contracts, key) {
         Some(id): { return declaredSemanticType(.ContractValue, id) }
         None: {}
+    }
+    if state.resumed {
+        const known = resumeKnown(&state, 3, firInstanceType(&source, &value))
+        discard addSemanticTableSymbol(&state.contracts, key, known)
+        return declaredSemanticType(.ContractValue, known)
     }
     if value.declaration >= source.contracts.len() {
         panic("contract declaration is out of range")
@@ -369,10 +387,28 @@ fn instantiateMonomorphStruct(
     &source firProgram,
     &value semanticType
 ) semanticType {
+    var outer = monomorphRequests {}
+    state.asked.enter(&outer)
+    const made = makeMonomorphStruct(&state, &source, &value)
+    discard state.asked.leave(&outer)
+    state.asked.note(1, made.declaration)
+    made
+}
+
+fn makeMonomorphStruct(
+    &state monomorphizer,
+    &source firProgram,
+    &value semanticType
+) semanticType {
     const key = monomorphTypeKey(&value)
     match findSemanticTableSymbol(&state.structs, key) {
         Some(id): { return declaredSemanticType(.StructValue, id) }
         None: {}
+    }
+    if state.resumed {
+        const known = resumeKnown(&state, 1, firInstanceType(&source, &value))
+        discard addSemanticTableSymbol(&state.structs, key, known)
+        return declaredSemanticType(.StructValue, known)
     }
     if value.declaration >= source.structs.len() {
         panic("struct declaration is out of range")
@@ -465,10 +501,28 @@ fn instantiateMonomorphEnum(
     &source firProgram,
     &value semanticType
 ) semanticType {
+    var outer = monomorphRequests {}
+    state.asked.enter(&outer)
+    const made = makeMonomorphEnum(&state, &source, &value)
+    discard state.asked.leave(&outer)
+    state.asked.note(2, made.declaration)
+    made
+}
+
+fn makeMonomorphEnum(
+    &state monomorphizer,
+    &source firProgram,
+    &value semanticType
+) semanticType {
     const key = monomorphTypeKey(&value)
     match findSemanticTableSymbol(&state.enums, key) {
         Some(id): { return declaredSemanticType(.EnumValue, id) }
         None: {}
+    }
+    if state.resumed {
+        const known = resumeKnown(&state, 2, firInstanceType(&source, &value))
+        discard addSemanticTableSymbol(&state.enums, key, known)
+        return declaredSemanticType(.EnumValue, known)
     }
     if value.declaration >= source.enums.len() {
         panic("enum declaration is out of range")

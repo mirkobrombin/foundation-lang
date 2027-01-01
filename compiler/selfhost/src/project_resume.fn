@@ -1,0 +1,366 @@
+package foundation.compiler
+
+import foundation.fnshcache
+import std.bytes
+import std.format
+import std.fs
+import std.path
+import std.text
+
+/// Get ready to go on from the earlier build: find the functions whose text changed, and leave out
+/// every body that neither they nor their code need.
+fn openResume(&project loadedProject, library sdkLibrary, place String, context String, whole bool) Option<own programResume> {
+    if text.IsEmpty(place) return .None
+    var resume = own programResume { place = text.Copy(place) context = text.Copy(context) }
+    if !resumeSources(&resume, &project.sources, library) return .None
+    resumeEarlier(&resume, &project, whole)
+    .Some(resume)
+}
+
+fn resumeSources(&resume programResume, &sources arena<projectSource>, library sdkLibrary) bool {
+    var hash = bytes.NewSha256()
+    var i u64 = 0
+    while i < sources.len() {
+        const source = sources.take(i) else { panic("project source slot is empty") }
+        const part = projectSdkLibraryInput(library, source.identity)
+        const written = fnshcache.WriteEntryHeader(&hash, source.identity, i) &&
+            (!part || fnshcache.WriteText(&hash, source.contents))
+        discard resume.sources.add(if part { "" } else { text.Copy(source.contents) })
+        sources.restore(i, $source)
+        if !written return false
+        i += 1
+    }
+    const digest = hash.Finish() else error { discard error return false }
+    resumeTell("resume sources " + format.U64(sources.len()) + " " + fnshcache.DigestHex(digest))
+    resume.context = resume.context + fnshcache.DigestHex(digest)
+    true
+}
+
+fn resumeEarlier(&resume programResume, &project loadedProject, whole bool) void {
+    const read = resumeRead(resume.place) else { return }
+    var image = read
+    var magic u64 = 0
+    image.number(&magic)
+    if magic != resumeMagic() return
+    var context = ""
+    image.string(&context)
+    const alike = context == resume.context
+    var sources = newArena<String>()
+    imageTexts(&image, &sources)
+    if image.broken return
+    // Source, first line and last line of every function with another body.
+    var changed = newWordTable()
+    var same = !whole && alike && sources.len() == resume.sources.len()
+    if !same && !whole { resumeTell("resume finds other settings or sources") }
+    var i u64 = 0
+    while same && i < sources.len() {
+        const old = cStringAt(&sources, i)
+        const fresh = cStringAt(&resume.sources, i)
+        same = old == fresh || resumeCompare(old, fresh, i, &changed)
+        if !same { resumeTell("resume finds other declarations") }
+        i += 1
+    }
+    var program = newFirProgram()
+    imageProgram(&image, &program)
+    imageTexts(&image, &program.planKeys)
+    image.words(&program.looks)
+    if image.broken || image.cursor != image.data.length ||
+        program.planKeys.len() != program.functions.len() return
+    if !same {
+        // The code of a function that stays the same still looks at the same bodies.
+        resume.names = copyFirStringArena(&program.instances.functions)
+        resume.looks = program.looks.copy()
+        return
+    }
+    resumeChoose(&resume, &program, &changed)
+    resumeCount(&resume)
+    resumeTrim(&resume, &program, &project.program, &changed)
+    resume.program = .Some(program)
+    resume.active = true
+}
+
+/// The first line of every function of a source, where its body starts and ends, and where the
+/// function does. Nothing when
+/// its text leaves a doubt.
+fn resumeBodies(&data byteTable, contents String) Option<wordTable> {
+    if text.Contains(contents, "/*") || text.Contains(contents, "\"\"\"") ||
+        text.Contains(contents, "`") || text.Contains(contents, "\t") ||
+        text.Contains(contents, "\r") || derivedOpenText(contents) return .None
+    var spans = newWordTable()
+    const length = data.length
+    var at u64 = 0
+    var line u64 = 1
+    while at < length {
+        const end = lineEnd(&data, at, length)
+        const indent = lineIndent(&data, at, end)
+        const start = at + indent
+        const test = indent == 0 && lineStarts(&data, start, end, "test \"")
+        if test || (indent == 0 || indent == 4) && lineStarts(&data, start, end, "fn ") {
+            const last = libraryFunctionEnd(&data, start, end, indent)
+            var open u64 = 0
+            if last != 0 { open = derivedBodyStart(&data, start, last, indent, test) }
+            if open != 0 {
+                discard spans.add(line)
+                discard spans.add(open)
+                discard spans.add(last)
+                discard spans.add(at)
+                while at <= last {
+                    if at == length || data.at(at) == 10 { line += 1 }
+                    at += 1
+                }
+                continue
+            }
+        }
+        line += 1
+        at = end + 1
+    }
+    .Some(spans)
+}
+
+/// Note the functions that differ between two texts with the same declarations on the same lines.
+fn resumeCompare(old String, fresh String, source u64, &changed wordTable) bool {
+    var left = byteTableOf(bytes.FromText(old))
+    var right = byteTableOf(bytes.FromText(fresh))
+    const before = resumeBodies(&left, old) else { return false }
+    const after = resumeBodies(&right, fresh) else { return false }
+    var first = before
+    var second = after
+    if first.len() != second.len() return false
+    var i u64 = 0
+    var from u64 = 0
+    var to u64 = 0
+    while i < first.len() {
+        if first.at(i) != second.at(i) ||
+            packageSlice(old, from, first.at(i + 1)) != packageSlice(fresh, to, second.at(i + 1)) return false
+        from = first.at(i + 2)
+        to = second.at(i + 2)
+        const body = packageSlice(fresh, second.at(i + 1), to)
+        if packageSlice(old, first.at(i + 1), from) != body {
+            var lines u64 = 0
+            var at = second.at(i + 1)
+            while at < to {
+                if right.at(at) == 10 { lines += 1 }
+                at += 1
+            }
+            var others u64 = 0
+            at = first.at(i + 1)
+            while at < from {
+                if left.at(at) == 10 { others += 1 }
+                at += 1
+            }
+            if lines != others return false
+            discard changed.add(source)
+            discard changed.add(first.at(i))
+            at = second.at(i + 3)
+            while at < second.at(i + 1) {
+                if right.at(at) == 10 { lines += 1 }
+                at += 1
+            }
+            discard changed.add(first.at(i) + lines)
+        }
+        i += 4
+    }
+    packageSlice(old, from, left.length) == packageSlice(fresh, to, right.length)
+}
+
+fn resumeInside(&changed wordTable, source u64, line u64, exact bool) bool {
+    var i u64 = 0
+    while i < changed.len() {
+        if changed.at(i) == source && (line == changed.at(i + 1) ||
+            !exact && line > changed.at(i + 1) && line <= changed.at(i + 2)) return true
+        i += 3
+    }
+    false
+}
+
+/// Choose the functions to make again: those with another text, and those whose code may hold
+/// theirs. The bodies that these may look at come along.
+fn resumeChoose(&resume programResume, &program firProgram, &changed wordTable) void {
+    const count = program.functions.len()
+    resume.again = flagTable { words = zeroWords(count) }
+    resume.done = flagTable { words = zeroWords(count) }
+    var levels = zeroWords(count)
+    var open = newWordTable()
+    // Who asks for a function, as pairs of one that is asked for and one that asks.
+    var heads = zeroWords(count)
+    var links = newWordTable()
+    var i u64 = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        if resumeInside(&changed, function.sourceSpan.source, function.sourceSpan.line,
+                !function.closure) && function.hasBody {
+            resume.again.set(i, true)
+            discard open.add(i)
+        }
+        var k u64 = 0
+        while k < function.requests.len() {
+            const asked = function.requests.at(k)
+            k += 1
+            if (asked & 3) != 0 || asked / 4 >= count continue
+            discard links.add(i)
+            discard links.add(heads.at(asked / 4))
+            heads.set(asked / 4, links.len())
+        }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    var next u64 = 0
+    while next < open.len() {
+        const id = open.at(next)
+        next += 1
+        const taken = program.functions.take(id) else { panic("FIR function slot is empty") }
+        var function = taken
+        const fits = resumeFits(&function) || function.closure
+        program.functions.restore(id, $function)
+        var link = if fits { heads.at(id) } else { 0 }
+        while link != 0 {
+            const from = links.at(link - 2)
+            link = links.at(link - 1)
+            if resume.again.at(from) continue
+            resume.again.set(from, true)
+            discard open.add(from)
+        }
+    }
+    resume.wanted = resume.again.copy()
+    // The entry of a program is made in every build. A program of tests has one of its own.
+    if program.tests.len() == 0 && program.main < count && !resume.wanted.at(program.main) {
+        resume.wanted.set(program.main, true)
+        discard open.add(program.main)
+    }
+    next = 0
+    while next < open.len() {
+        const id = open.at(next)
+        next += 1
+        resumeReach(&resume, &program, &open, &levels, id)
+    }
+}
+
+/// Add the bodies that the code of a function may hold, with the level where they would lie.
+fn resumeReach(
+    &resume programResume,
+    &program firProgram,
+    &open wordTable,
+    &levels wordTable,
+    id u64
+) void {
+    var look = resumeFirst(&program.looks, id * 4294967296)
+    if look < program.looks.len() && program.looks.at(look) / 4294967296 == id {
+        while look < program.looks.len() && program.looks.at(look) / 4294967296 == id {
+            const target = program.looks.at(look) & 4294967295
+            look += 1
+            if resume.wanted.at(target) continue
+            resume.wanted.set(target, true)
+            levels.set(target, levels.at(id) + 1)
+            discard open.add(target)
+        }
+        return
+    }
+    // Nothing is known about this one: take all that it can reach.
+    const level = levels.at(id) + 1
+    if level > 8 return
+    const taken = program.functions.take(id) else { panic("FIR function slot is empty") }
+    var function = taken
+    var asked = function.requests.copy()
+    program.functions.restore(id, $function)
+    var i u64 = 0
+    while i < asked.len() {
+        const kind = asked.at(i) & 3
+        var target = asked.at(i) / 4
+        i += 1
+        if kind == 1 {
+            const record = program.structs.take(target) else { panic("struct slot is empty") }
+            const release = record.dropFunction
+            program.structs.restore(target, $record)
+            target = match release { Some(found): found None: program.functions.len() }
+        } else { if kind != 0 continue }
+        if target >= program.functions.len() || resume.wanted.at(target) continue
+        const selected = program.functions.take(target) else { panic("FIR function slot is empty") }
+        var callee = selected
+        const fits = callee.hasBody && resumeFits(&callee) && (level <= 4 || callee.expressionCount <= 24)
+        program.functions.restore(target, $callee)
+        if !fits continue
+        resume.wanted.set(target, true)
+        levels.set(target, level)
+        discard open.add(target)
+    }
+}
+
+/// Leave out the bodies of all other functions of the sources.
+fn resumeTrim(&resume programResume, &earlier firProgram, &source program, &changed wordTable) void {
+    var places = newWordSet()
+    var i u64 = 0
+    while i < earlier.functions.len() {
+        const taken = earlier.functions.take(i) else { panic("FIR function slot is empty") }
+        if resume.wanted.at(i) { places.add(nameIn(taken.sourceSpan.source + 1, taken.sourceSpan.line)) }
+        earlier.functions.restore(i, $taken)
+        i += 1
+    }
+    i = 0
+    while i < changed.len() {
+        places.add(nameIn(changed.at(i) + 1, changed.at(i + 1)))
+        i += 3
+    }
+    // A closure goes with the function around it: the last that starts before it.
+    var starts = newWordTable()
+    i = 0
+    while i < source.functions.len() {
+        const taken = source.functions.take(i) else { panic("function slot is empty") }
+        if !taken.closure && taken.hasBody {
+            discard starts.add(taken.span.source * 4294967296 + taken.span.offset)
+            discard starts.add(if places.has(nameIn(taken.span.source + 1, taken.span.line)) { 1 } else { 0 })
+        }
+        source.functions.restore(i, $taken)
+        i += 1
+    }
+    var order = newWordTable()
+    i = 0
+    while i < starts.len() {
+        discard order.add(starts.at(i) * 2 + starts.at(i + 1))
+        i += 2
+    }
+    sortWords(&order)
+    i = 0
+    while i < source.functions.len() {
+        const taken = source.functions.take(i) else { panic("function slot is empty") }
+        var declaration = taken
+        if declaration.hasBody {
+            const place = (declaration.span.source * 4294967296 + declaration.span.offset) * 2 + 1
+            var low u64 = 0
+            var high = order.len()
+            while low < high {
+                const middle = (low + high) / 2
+                if order.at(middle) <= place { low = middle + 1 } else { high = middle }
+            }
+            if low != 0 && (order.at(low - 1) & 1) == 0 {
+                declaration.hasBody = false
+                declaration.omitted = true
+            }
+        }
+        source.functions.restore(i, $declaration)
+        i += 1
+    }
+}
+
+fn resumeCount(&resume programResume) void {
+    var again u64 = 0
+    var wanted u64 = 0
+    var i u64 = 0
+    while i < resume.again.len() {
+        if resume.again.at(i) { again += 1 }
+        if resume.wanted.at(i) { wanted += 1 }
+        i += 1
+    }
+    resumeTell("resume makes " + format.U64(again) + " of " + format.U64(i) + " with " + format.U64(wanted) + " bodies")
+}
+
+/// The place of the first word in order that is not below a value.
+fn resumeFirst(&words wordTable, value u64) u64 {
+    var low u64 = 0
+    var high = words.len()
+    while low < high {
+        const middle = (low + high) / 2
+        if words.at(middle) < value { low = middle + 1 } else { high = middle }
+    }
+    low
+}

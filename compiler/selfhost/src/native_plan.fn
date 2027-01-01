@@ -292,7 +292,10 @@ fn nativeOpenPlans(
     out.number(exports.len())
     const context = out.finish()
     var tick = compilerTimingStamp(compilerTimingEnabled())
-    cache.plans.keys = nativePlanKeys(&program, &cache.keys, input, context)
+    if program.planKeys.len() == 0 {
+        program.planKeys = nativePlanKeys(&program, &cache.keys, input, context)
+    }
+    cache.plans.keys = copyStringArena(&program.planKeys)
     compilerReportTime(tick, "  plan keys")
     tick = compilerTimingStamp(tick != 0)
     nativeReadPlans(cache.directory, &cache.plans)
@@ -465,8 +468,6 @@ fn nativeKeepPlan(
     open nativeOpenNote,
     payload bytes.Bytes
 ) void {
-    const key = cStringAt(&cache.plans.keys, id)
-    if key == "" return
     var spots = newWordTable()
     var names = newArena<String>()
     var at = open.scopes
@@ -492,6 +493,13 @@ fn nativeKeepPlan(
         i += 1
     }
     const body = writer.data.bytes() else { return }
+    var key = cStringAt(&cache.plans.keys, id)
+    if key == "" {
+        // Nothing but the code itself tells what it came from.
+        const digest = nativeUnitChecksum("code", body) else { return }
+        key = "code " + digest
+        setArenaValue(&cache.plans.keys, id, text.Copy(key))
+    }
     const place = cache.plans.entries.len()
     match insertSemanticSymbol(&cache.plans.lookup, key, place) {
         Some(known): {

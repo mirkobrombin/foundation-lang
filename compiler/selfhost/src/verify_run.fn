@@ -2203,6 +2203,7 @@ fn verifyLanguageTwo(
             }
             const spec = declaration.specFunction
             const hasBody = declaration.hasBody
+            const omitted = declaration.omitted
             const span = declaration.span
             const body = declaration.body
             const name = text.Copy(declaration.name)
@@ -2211,6 +2212,11 @@ fn verifyLanguageTwo(
             const total = declaration.total ||
                 hasNamedAttribute(&declaration.attributes, "total")
             project.program.functions.restore(index, $declaration)
+            // The build before this one checked it.
+            if omitted {
+                index += 1
+                continue
+            }
             if spec {
                 vVerifySpecFunction(
                     &ctx, &project.program, &model, index, &report,

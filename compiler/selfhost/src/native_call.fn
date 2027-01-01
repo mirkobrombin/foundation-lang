@@ -293,6 +293,7 @@ fn nativeResolveSite(
             machine.twin = .Some(value)
         }
         machine.compiled = site.function + 1
+        discard machine.looks.add(site.function * 4294967296 + site.function)
         const ok = nativeReachTarget(
             &machine, &program, &callee, &target, site, external, bridge, input)
         machine.compiled = 0
@@ -406,6 +407,10 @@ fn nativeEmitUnit(
             if taken return true
             if machine.failed return false
         }
+    }
+    if function.omitted {
+        resumeMissed(&program, &function)
+        return false
     }
     irStartJudging(&machine)
     const lowered = irLowerVersions(&machine, &program, &function) else { return false }

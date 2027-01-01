@@ -1,0 +1,38 @@
+package test.serializer_tree
+
+import foundation.serializer
+import std.array
+import std.format
+import std.text
+
+@serializer.Serializable()
+struct Branch {
+    Name String
+    Children array.Array<Branch>
+}
+
+fn branch(name String) Branch { Branch { Name = text.Copy(name) Children = array.New<Branch>() } }
+
+fn count(&tree Branch) u64 {
+    var total u64 = 1
+    var i usize = 0
+    while i < tree.Children.Len() {
+        total += count(&tree.Children[i])
+        i += 1
+    }
+    total
+}
+
+fn main() i32 {
+    var root = branch("root")
+    var left = branch("left")
+    left.Children.Push(branch("leaf"))
+    root.Children.Push($left)
+    root.Children.Push(branch("right"))
+    const written = root.Marshal() else { return 1 }
+    print(written)
+    const read = Branch.Unmarshal(written) else { return 2 }
+    var again = read
+    print(format.U64(count(&again)))
+    0
+}

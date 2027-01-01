@@ -263,7 +263,7 @@ fn firNarrowCall(&program firProgram, &ranges firRanges, call firRangeCall) bool
     const taken = program.functions.take(call.function) else { return false }
     var callee = taken
     var fits = false
-    if callee.parameters.len() == call.parts.count {
+    if callee.parameters.len() == call.parts.count && resumeSees(&program, &callee, call.function) {
         match firOnlyResult(&callee) {
             Some(result): {
                 var trial = firNarrowTrial(&ranges, &callee, call, program.pointerBits)

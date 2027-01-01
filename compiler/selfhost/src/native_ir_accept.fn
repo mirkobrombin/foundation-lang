@@ -1,5 +1,7 @@
 package foundation.compiler
 
+import std.format
+
 fn irWordKind(kind semanticTypeKind) bool {
     nativeScalar(kind) || firFloatingKind(kind) || kind == .Raw || kind == .RawConst
 }
@@ -9,7 +11,7 @@ fn irOrdinaryFunction(&function firFunction) bool {
 }
 
 fn irPlainFunction(&function firFunction) bool {
-    function.typeParameterCount == 0 && !function.variadic && !function.blocking &&
+    function.typeParameterCount == 0 && !(function.omitted && function.generated) && !function.variadic && !function.blocking &&
         !function.callback && !function.sessionImport && !function.sharedImport &&
         !function.sessionDefinition
 }
@@ -388,9 +390,10 @@ fn irInlinable(
     const moved = level <= irMovedLevels()
     const most u64 = if moved { 4 } else { 2 }
     // Deep down only bodies that are hardly longer than their call.
-    if level > irMovedLevels() + 4 && callee.expressions.len() > 24 return false
+    if level > irMovedLevels() + 4 && irBodyLength(&callee) > 24 return false
     if level > irInlineDepth() || irTooLong(&callee, most) ||
         callee.returnType.kind == .Never return false
+    if !irLooks(&machine, &program, &callee, id) return false
     const at = id * irInlineDepth() + level - 1
     while machine.judged.len() <= at { discard machine.judged.add(0) }
     const known = machine.judged.at(at)
@@ -402,7 +405,9 @@ fn irInlinable(
     const kept = machine.keeps
     const filled = machine.fills
     const met = machine.met
+    const outer = replace machine.judging with id + 1
     const accepted = fits && irAcceptedFunction(&machine, &program, &callee, level)
+    machine.judging = outer
     if !accepted {
         // What a refused body holds stays behind its call.
         machine.keeps = kept
@@ -418,6 +423,29 @@ fn irInlinable(
     }
     machine.judged.set(at, judged)
     accepted
+}
+
+/// Note that the code of a function depends on the body of another one. Only a build that goes on
+/// from an earlier one can lack that body.
+fn irLooks(
+    &machine nativeMachine,
+    &program firProgram,
+    &callee firFunction,
+    id u64
+) bool {
+    if callee.omitted {
+        resumeMissed(&program, &callee)
+        const asker = if machine.compiled == 0 { program.main } else { machine.compiled - 1 }
+        resumeTell("resume asker " + format.U64(asker) + " judging " + format.U64(machine.judging) + " callee " + format.U64(id))
+        return false
+    }
+    // The entry of the program comes before all calls.
+    const holder = if machine.compiled != 0 { machine.compiled - 1 } else { program.main }
+    discard machine.looks.add(holder * 4294967296 + id)
+    // A body that looks at no other is known as well.
+    discard machine.looks.add(id * 4294967296 + id)
+    if machine.judging != 0 { discard machine.looks.add((machine.judging - 1) * 4294967296 + id) }
+    true
 }
 
 /// Forget what was judged for the function before.
@@ -445,6 +473,7 @@ fn irUnfolds(
     id u64
 ) bool {
     if machine.arm || !machine.alone || !function.hasBody || function.taskFunction ||
+        function.omitted ||
         function.expressions.len() > 64 return false
     // Larger values stay in the frame, and the outer body would move them there and back.
     var i u64 = 0
@@ -550,7 +579,14 @@ fn irUnfoldsPair(
     accepted
 }
 
+fn irBodyLength(&function firFunction) u64 {
+    if function.omitted { function.expressionCount } else { function.expressions.len() }
+}
+
 fn irTooLong(&function firFunction, times u64) bool {
+    if function.omitted {
+        return function.expressionCount > times * irLongestBody() || function.statementCount > times * 40
+    }
     function.expressions.len() > times * irLongestBody() || function.statements.len() > times * 40
 }
 

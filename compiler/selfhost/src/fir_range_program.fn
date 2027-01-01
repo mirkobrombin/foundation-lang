@@ -173,6 +173,15 @@ fn firRangeReturn(&program firProgram, &calls firRangeCalls, id u64, depth u64) 
     }
     const taken = program.functions.take(id) else { return }
     var function = taken
+    if function.omitted {
+        var k u64 = 0
+        while k < function.result.len() {
+            calls.returns.set(id * 5 + k, function.result.at(k))
+            k += 1
+        }
+        program.functions.restore(id, $function)
+        return
+    }
     const small = firRangeSmall(&function)
     program.functions.restore(id, $function)
     if !small return
@@ -398,6 +407,15 @@ fn firNoteRanges(&program firProgram, single bool) void {
     }
     i = 0
     while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        function.result.clear()
+        if calls.returns.at(i * 5) != 0 { function.result.append(&calls.returns, i * 5, 5) }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    i = 0
+    while i < count {
         var at = calls.starts.at(i)
         while at < calls.starts.at(i + 1) {
             const target = calls.targets.at(at)
@@ -438,6 +456,7 @@ fn firRangeVisit(&program firProgram, &calls firRangeCalls, id u64) void {
     const taken = program.functions.take(id) else { panic("FIR function slot is empty") }
     var function = taken
     var slow = newWordTable()
+    program.reading = id
     const readable = function.typeParameterCount == 0 && !firSynthetic(&function) &&
         firHasEntryBlock(&function)
     if calls.selves.at(id) {
