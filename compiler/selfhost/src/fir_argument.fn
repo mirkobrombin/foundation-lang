@@ -270,8 +270,8 @@ fn firSliceElement(&type semanticType) Option<semanticTypeKind> {
     if target != .Slice return .None
     var slice = semanticTypeArgument(&type, 0)
     if slice.kind != .Slice || slice.arguments.len() != 1 return .None
-    const element = semanticTypeArgument(&slice, 0)
-    .Some(element.kind)
+    const elementKind = semanticTypeArgumentKind(&slice, 0)
+    .Some(elementKind)
 }
 
 fn firStringSlice(&type semanticType) bool {
@@ -283,8 +283,8 @@ fn firStringSlice(&type semanticType) bool {
 fn firLoanKind(&type semanticType) Option<semanticTypeKind> {
     if type.kind != .View && type.kind != .Edit return .None
     if type.arguments.len() != 1 return .None
-    const target = semanticTypeArgument(&type, 0)
-    .Some(target.kind)
+    const targetKind = semanticTypeArgumentKind(&type, 0)
+    .Some(targetKind)
 }
 
 fn firRecordLoan(&type semanticType) bool {
@@ -299,6 +299,6 @@ fn firEnumLoan(&type semanticType) bool {
 
 fn firStringView(&type semanticType) bool {
     if type.kind != .View || type.arguments.len() != 1 return false
-    const target = semanticTypeArgument(&type, 0)
-    target.kind == .StringValue
+    const targetKind = semanticTypeArgumentKind(&type, 0)
+    targetKind == .StringValue
 }

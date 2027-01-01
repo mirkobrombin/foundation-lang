@@ -154,8 +154,8 @@ fn containsNestedSemanticBorrow(&type semanticType, allowRoot bool) bool {
 fn containsBareSemanticSlice(&type semanticType) bool {
     if type.kind == .Slice return true
     if (type.kind == .View || type.kind == .Edit) && type.arguments.len() == 1 {
-        var target = semanticTypeArgument(&type, 0)
-        if target.kind == .Slice return false
+        const targetKind = semanticTypeArgumentKind(&type, 0)
+        if targetKind == .Slice return false
     }
     var index u64 = 0
     while index < type.arguments.len() {
@@ -703,9 +703,9 @@ fn resolveSemanticType(
     }
     if (base.kind == .Raw || base.kind == .RawConst) &&
         base.arguments.len() != 0 {
-        var pointee = semanticTypeArgument(&base, 0)
-        if pointee.kind == .View || pointee.kind == .Edit || pointee.kind == .Slice ||
-            pointee.kind == .Never || pointee.kind == .ContractValue {
+        const pointeeKind = semanticTypeArgumentKind(&base, 0)
+        if pointeeKind == .View || pointeeKind == .Edit || pointeeKind == .Slice ||
+            pointeeKind == .Never || pointeeKind == .ContractValue {
             analyzer.diagnostics.reportError(
                 "FDN2214",
                 "raw pointer must name a value that can be stored",
@@ -2606,7 +2606,7 @@ fn isSemanticRuntimeTaskReturn(
         return false
     }
     if type.kind != .Task || type.arguments.len() != 1 return false
-    semanticTypeArgument(&type, 0).kind == .Void
+    semanticTypeArgumentKind(&type, 0) == .Void
 }
 
 fn isSemanticCParameterType(
@@ -2636,7 +2636,7 @@ fn isSemanticCParameterType(
     packageName == "foundation.worker" &&
         (symbol == "foundation_runtime_supervisor_adopt" ||
         symbol == "foundation_runtime_pool_submit") && type.kind == .Task &&
-        type.arguments.len() == 1 && semanticTypeArgument(&type, 0).kind == .Void
+        type.arguments.len() == 1 && semanticTypeArgumentKind(&type, 0) == .Void
 }
 
 fn resolveSemanticCLayouts(

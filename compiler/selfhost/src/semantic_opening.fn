@@ -96,7 +96,7 @@ fn openSemanticMatch(
         }
         if valid && opens {
             arm.variant = "Some" if option else "Ok"
-            if result && semanticTypeArgument(&matched, 0).kind == .Void {
+            if result && semanticTypeArgumentKind(&matched, 0) == .Void {
                 arm.binding = .None
                 arm.expression = .None
             }
@@ -143,7 +143,7 @@ fn openSemanticFailure(
         return false
     }
     var held Option<u64> = .None
-    if !option && semanticTypeArgument(&matched, 1).kind != .Void {
+    if !option && semanticTypeArgumentKind(&matched, 1) != .Void {
         arm.binding = .Some(openedFailureVariant())
         held = .Some(semanticNewName(&source, openedFailureVariant(), span))
     }

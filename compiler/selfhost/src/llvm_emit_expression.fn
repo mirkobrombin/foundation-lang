@@ -523,8 +523,8 @@ fn llvmEmitOwnershipExpression(
             if (operandType.kind == .View ||
                 operandType.kind == .Edit) &&
                 operandType.arguments.len() == 1 {
-                var borrowedTarget = semanticTypeArgument(&operandType, 0)
-                borrowedSlice = borrowedTarget.kind == .Slice
+                const borrowedTargetKind = semanticTypeArgumentKind(&operandType, 0)
+                borrowedSlice = borrowedTargetKind == .Slice
             }
             if operandType.kind == .Slice ||
                 borrowedSlice {
@@ -934,9 +934,9 @@ fn llvmEmitExpressionValue(
             const local = llvmLocal(&state, read.local)
             if localType.kind == .View &&
                 localType.arguments.len() == 1 {
-                var target = semanticTypeArgument(&localType, 0)
-                if target.kind == .Slice ||
-                    target.kind == .ContractValue {
+                const targetKind = semanticTypeArgumentKind(&localType, 0)
+                if targetKind == .Slice ||
+                    targetKind == .ContractValue {
                     const loaded = llvmLoad(
                         &program,
                         &builder, &state, &localType, local)

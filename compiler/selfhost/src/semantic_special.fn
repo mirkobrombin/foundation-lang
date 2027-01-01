@@ -760,7 +760,7 @@ fn analyzeSemanticSpecialFunction(
         analyzer.model.functions.restore(function, $semantic)
         if !isSemanticResult(&source, &returnType) ||
             returnType.arguments.len() != 2 ||
-            semanticTypeArgument(&returnType, 0).kind != .Void {
+            semanticTypeArgumentKind(&returnType, 0) != .Void {
             analyzer.diagnostics.reportError(
                 "FDN2199",
                 "state transition must return Result<void, E>",
@@ -827,8 +827,8 @@ fn analyzeSemanticSpecialFunction(
         var validReturn = isSemanticOption(&source, &returnType) &&
             returnType.arguments.len() == 1
         if validReturn {
-            var payload = semanticTypeArgument(&returnType, 0)
-            validReturn = payload.kind == .U64
+            const payloadKind = semanticTypeArgumentKind(&returnType, 0)
+            validReturn = payloadKind == .U64
         }
         if !validReturn {
             analyzer.diagnostics.reportError(

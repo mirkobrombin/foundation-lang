@@ -173,15 +173,15 @@ fn semanticNewOperandAllowed(&source program, expression u64) bool {
 fn semanticBorrowsArray(&expected semanticExpected) bool {
     if !expected.present || expected.type.kind != .View && expected.type.kind != .Edit ||
         expected.type.arguments.len() != 1 return false
-    var target = semanticTypeArgument(&expected.type, 0)
-    target.kind == .Array
+    const targetKind = semanticTypeArgumentKind(&expected.type, 0)
+    targetKind == .Array
 }
 
 fn semanticBorrowsSlice(&expected semanticExpected) bool {
     if !expected.present || expected.type.kind != .View && expected.type.kind != .Edit ||
         expected.type.arguments.len() != 1 return false
-    const target = semanticTypeArgument(&expected.type, 0)
-    target.kind == .Slice
+    const targetKind = semanticTypeArgumentKind(&expected.type, 0)
+    targetKind == .Slice
 }
 
 fn analyzeSemanticOwnership(

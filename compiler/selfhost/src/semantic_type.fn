@@ -171,6 +171,14 @@ fn semanticTypeArgument(&value semanticType, index u64) semanticType {
     result
 }
 
+/// The kind of an argument, without a copy of it.
+fn semanticTypeArgumentKind(&value semanticType, index u64) semanticTypeKind {
+    const argument = value.arguments.take(index) else { panic("semantic type argument slot is empty") }
+    const kind = argument.kind
+    value.arguments.restore(index, $argument)
+    kind
+}
+
 fn sameSemanticType(&left semanticType, &right semanticType) bool {
     if !sameSemanticTypeKind(left.kind, right.kind) ||
         left.declaration != right.declaration ||

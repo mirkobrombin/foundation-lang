@@ -691,22 +691,22 @@ fn cEmitOwnershipExpression(
     }
     if firOwnershipView(ownership.operation) && valueType.kind != .View return operand
     if valueType.arguments.len() == 1 {
-        var target = semanticTypeArgument(&valueType, 0)
-        if target.kind == .Own && operandType.kind == .Own {
+        const targetKind = semanticTypeArgumentKind(&valueType, 0)
+        if targetKind == .Own && operandType.kind == .Own {
             operand.value = "&" + operand.value
             return operand
         }
-        if target.kind == .ContractValue &&
+        if targetKind == .ContractValue &&
             operandType.kind == .ContractValue {
             return operand
         }
-        if target.kind == .Slice {
+        if targetKind == .Slice {
             if operandType.kind == .Slice return operand
             if (operandType.kind == .View ||
                 operandType.kind == .Edit) &&
                 operandType.arguments.len() == 1 {
-                var borrowed = semanticTypeArgument(&operandType, 0)
-                if borrowed.kind == .Slice return operand
+                const borrowedKind = semanticTypeArgumentKind(&operandType, 0)
+                if borrowedKind == .Slice return operand
             }
             var arrayType = copySemanticType(&operandType)
             var pointer = false
@@ -731,8 +731,8 @@ fn cEmitOwnershipExpression(
     if operandType.kind == .Own || operandType.kind == .View ||
         operandType.kind == .Edit {
         if operandType.kind == .Own && operandType.arguments.len() == 1 {
-            var owned = semanticTypeArgument(&operandType, 0)
-            if owned.kind == .ContractValue {
+            const ownedKind = semanticTypeArgumentKind(&operandType, 0)
+            if ownedKind == .ContractValue {
                 operand.value = "*" + operand.value
             }
         }
@@ -1186,9 +1186,9 @@ fn cEmitExpressionValue(
             var localType = cLocalTypeAt(&function, read.local)
             const localValue = cLocalValue(&function, read.local, state.taskPoll)
             if localType.kind == .View && localType.arguments.len() == 1 {
-                var target = semanticTypeArgument(&localType, 0)
-                if target.kind == .Slice ||
-                    target.kind == .ContractValue {
+                const targetKind = semanticTypeArgumentKind(&localType, 0)
+                if targetKind == .Slice ||
+                    targetKind == .ContractValue {
                     return cEmitted($localValue, false)
                 }
             }

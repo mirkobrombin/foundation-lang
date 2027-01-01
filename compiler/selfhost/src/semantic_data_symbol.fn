@@ -561,13 +561,13 @@ fn semanticConstantCall(
     const typeArgumentCount = listLength(&probe.typeArguments)
     if probe.text == "cString" && argumentCount == 1 && typeArgumentCount == 0 &&
         type.kind == .RawConst && type.arguments.len() == 1 {
-        var pointee = semanticTypeArgument(&type, 0)
+        const pointeeKind = semanticTypeArgumentKind(&type, 0)
         const argument = match probe.children.PopFront() {
             None: panic("call argument list invariant failed")
             Some(value): value
         }
         const literal = semanticConstantProbeAt(&source, argument)
-        if pointee.kind == .U8 && literal.kind == "String" {
+        if pointeeKind == .U8 && literal.kind == "String" {
             result.kind = .CString
             result.text = text.Copy(literal.text)
             return result

@@ -86,12 +86,12 @@ fn firPlanWait(&function firFunction, wait firTaskWaitExpression) firWaitPlan {
     if handle.kind != .Task || handle.arguments.len() != 1 {
         panic("invalid task wait operand")
     }
-    const result = semanticTypeArgument(&handle, 0)
+    const resultKind = semanticTypeArgumentKind(&handle, 0)
     const local = match value {
         Move(found): Option<u64>.Some(found.local)
         _: Option<u64>.None
     }
-    firWaitPlan { local = local span = span empty = result.kind == .Void }
+    firWaitPlan { local = local span = span empty = resultKind == .Void }
 }
 
 fn firPollHandle(plan firWaitPlan, destination Option<u64>) u64 {
