@@ -11,6 +11,9 @@ WORD = (1 << 64) - 1
 # The most bytes of a text and the most items of a list, even without a limit in gdb: a length can
 # be garbage.
 MOST = 1 << 20
+# No list or text ends above this. ARM64 ignores the upper byte of an address, so a place above it
+# can look like memory of the program.
+ROOM = 1 << 56
 TEXT = ["data", "length", "state"]
 LOST = "<optimized out>"
 BROKEN = "<invalid>"
@@ -84,6 +87,8 @@ def text_of(value):
         return quoted(inside[:min(length, limit)], length > limit)
     if words[1] == 0:
         return '""'
+    if words[0] % ROOM + words[1] > ROOM:
+        return BROKEN
     try:
         # A length that is wrong leads out of the memory of the program.
         gdb.selected_inferior().read_memory(words[0] + words[1] - 1, 1)
@@ -121,6 +126,8 @@ def readable(items, count):
     size = items.type.strip_typedefs().target().sizeof
     if count == 0 or size == 0:
         return True
+    if word(items) % ROOM + count * size > ROOM:
+        return False
     try:
         gdb.selected_inferior().read_memory(word(items) + count * size - 1, 1)
         return True
