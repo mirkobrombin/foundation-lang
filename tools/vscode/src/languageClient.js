@@ -59,23 +59,23 @@ class MessageReader {
     }
 }
 
-function executableName() {
-    return process.platform === "win32" ? "foundation-ls.exe" : "foundation-ls";
-}
-
 function platformDirectory() {
     return `${process.platform}-${process.arch}`;
 }
 
 function findLanguageServer(vscode, extensionPath) {
+    return findTool(vscode, extensionPath, "foundation-ls", "languageServer.path");
+}
+
+function findTool(vscode, extensionPath, tool, setting) {
     const configured = vscode.workspace
         .getConfiguration("foundation")
-        .get("languageServer.path", "");
+        .get(setting, "");
     if (configured) {
         return configured;
     }
 
-    const name = executableName();
+    const name = process.platform === "win32" ? `${tool}.exe` : tool;
     const bundled = path.join(extensionPath, "bin", platformDirectory(), name);
     if (fs.existsSync(bundled)) {
         return bundled;
@@ -1084,5 +1084,6 @@ module.exports = {
     MessageReader,
     encodeMessage,
     findLanguageServer,
+    findTool,
     platformDirectory
 };

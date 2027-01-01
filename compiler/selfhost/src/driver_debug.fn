@@ -94,17 +94,47 @@ fn becomeProgram(program String, &arguments arena<String>) i32 {
     0
 }
 
+fn backendDescribes(&options compilerNativeOptions) bool {
+    const described = match options.backend { C: false _: true }
+    if !described {
+        compilerProcessFailure("debug requires LLVM or Forge; C output has no debug info")
+    }
+    described
+}
+
+fn collectsDebugInfo(&options compilerNativeOptions, target targetPlatform) bool {
+    options.debugging && sameTarget(target, .MacOS) && sameTarget(hostTargetPlatform(), .MacOS)
+}
+
+/// Copies the debug info next to a program for macOS. The linker leaves it in the objects, which
+/// do not outlive the build.
+fn collectDebugInfo(program String) i32 {
+    const opened = process.Open("dsymutil", process.DefaultOptions()) else error {
+        discard error
+        compilerProcessFailure("cannot prepare dsymutil")
+        return 1
+    }
+    var command = opened
+    for argument in [text.Copy(program), "-o", program + ".dSYM"] {
+        if !compilerAddArgument(&command, argument) return 1
+    }
+    const output = command.Capture() else error {
+        discard error
+        compilerProcessFailure("cannot start dsymutil; install the command line tools of Xcode")
+        return 1
+    }
+    if !compilerRelayOutput(output, false) return 1
+    output.ExitCode
+}
+
 /// Builds a program and opens it in a debugger, which waits for commands.
 fn runCompilerDebug(
     input String,
     &options compilerNativeOptions,
     &programArguments arena<String>
 ) i32 {
-    const described = match options.backend { C: false _: true }
-    if !described {
-        compilerProcessFailure("debug requires LLVM or Forge; C output has no debug info")
-        return 2
-    }
+    if !backendDescribes(&options) return 2
+    options.debugging = true
     if !runsOnHost("debug", input, &options) return 1
     const debugger = selectDebugger(input) else { return 1 }
     var temporary = ""

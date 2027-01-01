@@ -108,9 +108,7 @@ Windows and Mach-O for macOS. It uses the host C toolchain for the runtime and e
 inputs, not for translating Foundation functions. On Linux for x86-64 a built-in linker joins
 ordinary programs with the runtime and the C library. Other inputs, ARM64 and the other systems use
 the linker of the C toolchain.
-On macOS Forge does not support shared Foundation packages or `@section`, and lldb finds the lines
-of a program only while its object exists: write it with `emit-native` and link it by hand to keep
-it. `dsymutil` does not find them yet, so crash reports show no lines.
+On macOS Forge does not support shared Foundation packages or `@section`.
 A function whose locals need a gigabyte of stack or more is rejected with the
 line that reaches the limit. The original `--backend native` spelling
 selects Forge and shares the same incremental cache.
@@ -267,11 +265,15 @@ foundationc debug examples/hello -- first second
 It takes the options of `run`. `FOUNDATION_DEBUGGER` names another gdb or lldb. It is taken for an
 lldb when the name of the file, without its folder, contains `lldb`. The debugger shows a `String`
 as text, `Array`, `Map`, slices and `sequence.Part` with their items, and an enum with the variant
-it holds, and it finds the sources of the standard library. On macOS lldb does not find the lines of
-the program yet.
+it holds, and it finds the sources of the standard library.
 `foundationc debug --adapter` speaks the Debug Adapter Protocol over standard input and output, for
 editors, with gdb 14 or lldb 19 and newer. The editor builds the program and names it in its
 `launch` request.
+
+`foundationc debug <source-or-project> -o <executable>` takes the options of `build` except
+`--resident` and leaves the program for a debugger that starts later. On macOS the debug info lies
+in the objects, which a build removes, so this command also writes it to `<executable>.dSYM` with
+`dsymutil`, and LLVM uses no incremental cache.
 
 For a program that exists already, load the script for your debugger, from
 `share/foundation/debugger` in the SDK or from `tools/debugger` in this repository:
@@ -282,6 +284,9 @@ lldb -o "command script import share/foundation/debugger/foundation_lldb.py" ./p
 ```
 
 `print/r` in gdb and `frame variable --raw` in lldb show the fields behind a value.
+
+The lldb of Xcode 26.3 and older does not find `main.main` with `b` or `breakpoint set -n`, because
+of the dot. `breakpoint set -F main.main` works in old and new ones.
 
 The [target options](language.md#target-selection) select an LLVM triple, CPU, features, sysroot,
 and Clang. Without them, both compilers keep the host toolchain and produce the same output as
