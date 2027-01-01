@@ -12,6 +12,10 @@ import std.text
 /// build, and what it asked for there is asked for again. Whatever this cannot answer without a
 /// body that it left out makes the build start again with all of them.
 struct programResume {
+    // The functions with a caller that they do not lie in, as in verdicts.
+    refused wordSet = newWordSet()
+    // The functions that are made again because their own text changed.
+    edited flagTable = newFlagTable()
     place String
     context String
     // The sources of this build: what they are called, and their text. Those of the library stand
@@ -39,6 +43,8 @@ struct programResume {
     // at: the names of its functions, and pairs as in looks.
     names own arena<String> = newArena<String>()
     looks wordTable = newWordTable()
+    verdicts wordTable = newWordTable()
+    passed wordTable = newWordTable()
 }
 
 /// The earlier program while a resumed monomorphization takes instances from it.
@@ -478,11 +484,37 @@ fn resumeSettle(&state monomorphizer, &source firProgram) void {
         const look = state.names.program.looks.at(i)
         const from = look / 4294967296
         const to = look & 4294967295
-        const target = if to == resumeComplete() { to + 1 } else { map.functions.at(to) }
+        const held = resumeHolds(to)
+        const target = if to == resumeComplete() { to + 1 } else {
+            map.functions.at(if held { to - resumeHeld() } else { to })
+        }
         if map.functions.at(from) != 0 && target != 0 && !resume.again.at(from) {
-            discard state.result.looks.add((map.functions.at(from) - 1) * 4294967296 + target - 1)
+            discard state.result.looks.add((map.functions.at(from) - 1) * 4294967296 + target - 1 +
+                (if held { resumeHeld() } else { 0 }))
         }
         i += 1
+    }
+    i = 0
+    while i < state.names.program.verdicts.len() {
+        const verdict = state.names.program.verdicts.at(i)
+        const width = irInlineDepth() * 64
+        const place = map.functions.at(verdict / width)
+        if place != 0 && !resume.again.at(verdict / width) {
+            discard state.result.verdicts.add((place - 1) * width + verdict % width)
+        }
+        i += 1
+    }
+    i = 0
+    while i < state.names.program.passed.len() {
+        const way = state.names.program.passed.at(i)
+        const verdict = state.names.program.passed.at(i + 1)
+        const width = irInlineDepth() * 64
+        const place = map.functions.at(verdict / width)
+        if place != 0 && !resume.again.at(verdict / width) {
+            discard state.result.passed.add(way)
+            discard state.result.passed.add((place - 1) * width + verdict % width)
+        }
+        i += 2
     }
     state.result.resume = .Some(resume)
 }
@@ -641,7 +673,7 @@ fn resumeFacts(&old firFunction, &fresh firFunction) bool {
     true
 }
 
-fn resumeMagic() u64 { 20270102 }
+fn resumeMagic() u64 { 20270107 }
 
 /// Write the program with its sources for the next build. The keys of the functions follow once
 /// their code is there.
@@ -667,6 +699,8 @@ fn resumeKeep(&program firProgram, $image imageCodec) void {
     var codec = image
     imageTexts(&codec, &program.planKeys)
     codec.words(&program.looks)
+    codec.words(&program.verdicts)
+    codec.words(&program.passed)
     const payload = codec.data.bytes() else { return }
     const name = path.FileName(resume.place)
     const checksum = nativeUnitChecksum(name, payload) else { return }
@@ -714,13 +748,36 @@ fn resumeLooks(&program firProgram, &keys firCacheIndex, &fresh wordTable) void 
                 discard places.add(place)
                 k += 1
             }
+            const width = irInlineDepth() * 64
+            k = 0
+            while k < resume.verdicts.len() {
+                const place = places.at(resume.verdicts.at(k) / width)
+                if place != 0 { discard program.verdicts.add((place - 1) * width + resume.verdicts.at(k) % width) }
+                k += 1
+            }
+            k = 0
+            while k < resume.passed.len() {
+                const verdict = resume.passed.at(k + 1)
+                const place = places.at(verdict / width)
+                if place != 0 {
+                    discard program.passed.add(resume.passed.at(k))
+                    discard program.passed.add((place - 1) * width + verdict % width)
+                }
+                k += 2
+            }
             k = 0
             while k < resume.looks.len() {
                 const look = resume.looks.at(k)
                 const from = places.at(look / 4294967296)
                 const seen = look & 4294967295
-                const to = if seen == resumeComplete() { seen + 1 } else { places.at(seen) }
-                if from != 0 && to != 0 { discard program.looks.add((from - 1) * 4294967296 + to - 1) }
+                const held = resumeHolds(seen)
+                const to = if seen == resumeComplete() { seen + 1 } else {
+                    places.at(if held { seen - resumeHeld() } else { seen })
+                }
+                if from != 0 && to != 0 {
+                    discard program.looks.add((from - 1) * 4294967296 + to - 1 +
+                        (if held { resumeHeld() } else { 0 }))
+                }
                 k += 1
             }
             program.resume = .Some(resume)

@@ -66,6 +66,8 @@ fn resumeEarlier(&resume programResume, &project loadedProject, whole bool) void
     imageProgram(&image, &program)
     imageTexts(&image, &program.planKeys)
     image.words(&program.looks)
+    image.words(&program.verdicts)
+    image.words(&program.passed)
     if image.broken || image.cursor != image.data.length ||
         program.planKeys.len() != program.functions.len() return
     if same && !resumeUnique(&program.instances) {
@@ -76,6 +78,10 @@ fn resumeEarlier(&resume programResume, &project loadedProject, whole bool) void
         // The code of a function that stays the same still looks at the same bodies.
         resume.names = copyFirStringArena(&program.instances.functions)
         resume.looks = program.looks.copy()
+        if resumeAlike(&identities, &sources, &resume) {
+            resume.verdicts = program.verdicts.copy()
+            resume.passed = program.passed.copy()
+        }
         return
     }
     resumeChoose(&resume, &program, &plan)
@@ -85,6 +91,24 @@ fn resumeEarlier(&resume programResume, &project loadedProject, whole bool) void
     resume.active = true
 }
 
+/// Whether all sources of the earlier build are there and say the same.
+fn resumeAlike(&identities arena<String>, &sources arena<String>, &resume programResume) bool {
+    var i u64 = 0
+    while i < identities.len() {
+        const name = cStringAt(&identities, i)
+        var same = false
+        var k u64 = 0
+        while k < resume.identities.len() && !same {
+            same = cStringAt(&resume.identities, k) == name &&
+                cStringAt(&resume.sources, k) == cStringAt(&sources, i)
+            k += 1
+        }
+        if !same return false
+        i += 1
+    }
+    true
+}
+
 fn resumeOther(place String) String {
     const name = if path.FileName(place) == "resume-tests" { "resume-program" } else { "resume-tests" }
     path.Join(path.Parent(place), name)
@@ -92,6 +116,11 @@ fn resumeOther(place String) String {
 
 /// The note that all bodies which the code of a function looks at are known.
 fn resumeComplete() u64 { 4294967295 }
+
+/// Added to the number of a function in a look: its body lies in the code of the other one.
+fn resumeHeld() u64 { 2147483648 }
+
+fn resumeHolds(look u64) bool { look >= resumeHeld() && look != resumeComplete() }
 
 fn resumeUnique(&names firInstanceNames) bool {
     resumeUniqueNames(&names.functions) && resumeUniqueNames(&names.records) &&
@@ -539,6 +568,7 @@ struct resumeGraph {
 fn resumeChoose(&resume programResume, &program firProgram, &plan resumeEdit) void {
     const count = program.functions.len()
     resume.again = flagTable { words = zeroWords(count) }
+    resume.edited = flagTable { words = zeroWords(count) }
     resume.records = flagTable { words = zeroWords(program.structs.len()) }
     resume.variants = flagTable { words = zeroWords(program.enums.len()) }
     resume.contracts = flagTable { words = zeroWords(program.contracts.len()) }
@@ -563,6 +593,7 @@ fn resumeChoose(&resume programResume, &program firProgram, &plan resumeEdit) vo
         if all || numbered && place != source + 1 || function.hasBody && place != 0 &&
             resumeInside(&plan.changed, place - 1, function.sourceSpan.line, !function.closure) {
             resume.again.set(i, true)
+            resume.edited.set(i, true)
             discard open.add(i * 4)
         }
         program.functions.restore(i, $function)
@@ -612,7 +643,7 @@ fn resumeChoose(&resume programResume, &program firProgram, &plan resumeEdit) vo
         const look = program.looks.at(i)
         const to = look & 4294967295
         i += 1
-        if to == resumeComplete() continue
+        if to >= resumeHeld() continue
         discard chain.add(look / 4294967296)
         discard chain.add(lookers.at(to))
         lookers.set(to, chain.len())
@@ -640,6 +671,11 @@ fn resumeChoose(&resume programResume, &program firProgram, &plan resumeEdit) vo
         }
     }
     resume.wanted = resume.again.copy()
+    i = 0
+    while i < program.passed.len() {
+        if (program.passed.at(i + 1) & 2) == 0 { resume.refused.add(program.passed.at(i + 1) / 64 * 64 + 1) }
+        i += 2
+    }
 }
 
 fn resumeAgain(&resume programResume, &open wordTable, node u64) void {
@@ -659,7 +695,14 @@ fn resumeAgain(&resume programResume, &open wordTable, node u64) void {
     discard open.add(node)
 }
 
-/// Add the bodies that the code of a function may hold, with the level where they would lie.
+/// Whether a function still has to be followed: not when that happened, but when it came as a part
+/// of known code only.
+fn resumeOpens(&resume programResume, &levels wordTable, id u64) bool {
+    !resume.wanted.at(id) || levels.at(id) == resumeComplete()
+}
+
+/// Add the bodies that the code of a function may hold, with the level where they would lie. What
+/// the code of a function that keeps its text held before is known, and comes without more.
 fn resumeReach(
     &resume programResume,
     &program firProgram,
@@ -667,13 +710,57 @@ fn resumeReach(
     &levels wordTable,
     id u64
 ) void {
-    var look = resumeFirst(&program.looks, id * 4294967296)
+    if levels.at(id) == resumeComplete() return
+    if resume.again.at(id) || id == program.main && program.tests.len() == 0 {
+        var at = resumeFirst(&program.looks, id * 4294967296)
+        var known = false
+        while at < program.looks.len() && program.looks.at(at) / 4294967296 == id {
+            const look = program.looks.at(at) & 4294967295
+            at += 1
+            if look == resumeComplete() { known = true }
+            if !resumeHolds(look) || resume.wanted.at(look - resumeHeld()) continue
+            resume.wanted.set(look - resumeHeld(), true)
+            if resume.edited.at(id) {
+                levels.set(look - resumeHeld(), levels.at(id) + 1)
+                discard open.add(look - resumeHeld())
+            } else { levels.set(look - resumeHeld(), resumeComplete()) }
+        }
+        if known && !resume.edited.at(id) return
+    }
+    const first = resumeFirst(&program.looks, id * 4294967296)
     var complete = false
+    // What the earlier build looked at for this function holds also the bodies inside of others.
+    // Those come with the ones that hold them, and not at all when these lie in no caller.
+    var inner = newWordSet()
+    var look = first
     while look < program.looks.len() && program.looks.at(look) / 4294967296 == id {
         const target = program.looks.at(look) & 4294967295
         look += 1
         if target == resumeComplete() || target == id && levels.at(id) != 0 { complete = true }
-        if target == resumeComplete() || resume.wanted.at(target) continue
+        if target >= resumeHeld() || target == id continue
+        var nested = resumeFirst(&program.looks, target * 4294967296)
+        while nested < program.looks.len() && program.looks.at(nested) / 4294967296 == target {
+            const held = program.looks.at(nested) & 4294967295
+            nested += 1
+            if held != target && held < resumeHeld() { inner.add(held + 1) }
+        }
+    }
+    const held = program.functions.take(id) else { panic("FIR function slot is empty") }
+    var body = held
+    var direct = newWordSet()
+    var k u64 = 0
+    while k < body.requests.len() {
+        if (body.requests.at(k) & 3) == 0 { direct.add(body.requests.at(k) / 4 + 1) }
+        k += 1
+    }
+    program.functions.restore(id, $body)
+    look = first
+    while look < program.looks.len() && program.looks.at(look) / 4294967296 == id {
+        const target = program.looks.at(look) & 4294967295
+        look += 1
+        if target >= resumeHeld() || !resumeOpens(&resume, &levels, target) continue
+        if inner.has(target + 1) && !direct.has(target + 1) continue
+        if resumeRefused(&resume, &program, id, target) continue
         resume.wanted.set(target, true)
         levels.set(target, levels.at(id) + 1)
         discard open.add(target)
@@ -697,7 +784,8 @@ fn resumeReach(
             program.structs.restore(target, $record)
             target = match release { Some(found): found None: program.functions.len() }
         } else { if kind != 0 continue }
-        if target >= program.functions.len() || resume.wanted.at(target) continue
+        if target >= program.functions.len() || !resumeOpens(&resume, &levels, target) continue
+        if resumeRefused(&resume, &program, id, target) continue
         const selected = program.functions.take(target) else { panic("FIR function slot is empty") }
         var callee = selected
         const fits = callee.hasBody && resumeFits(&callee) && (level <= 4 || callee.expressionCount <= 24)
@@ -709,6 +797,26 @@ fn resumeReach(
     }
 }
 
+/// Whether it is known that the body of a function never lies in a caller, so that the code of one
+/// needs no look at it. A function that calls its caller back may become one with it.
+fn resumeRefused(&resume programResume, &program firProgram, asker u64, id u64) bool {
+    if resume.again.at(id) return false
+    const word = (id * irInlineDepth() + irMovedLevels()) * 64 + 1
+    const at = resumeFirst(&program.verdicts, word)
+    const plain = at < program.verdicts.len() && program.verdicts.at(at) == word
+    if !plain && !resume.refused.has(word) return false
+    const taken = program.functions.take(id) else { return false }
+    var function = taken
+    var refused = function.statementCount != 1
+    var i u64 = 0
+    while i < function.requests.len() {
+        if function.requests.at(i) == asker * 4 { refused = false }
+        i += 1
+    }
+    program.functions.restore(id, $function)
+    refused
+}
+
 /// The functions of the sources with a body, in the order of their text.
 struct resumeBodyList {
     // Source and place in it, and the number of the declaration.
@@ -718,6 +826,7 @@ struct resumeBodyList {
     fixed flagTable = newFlagTable()
     keep flagTable = newFlagTable()
     read flagTable = newFlagTable()
+    asked flagTable = newFlagTable()
 }
 
 /// Leave out the bodies of all functions but those that are made again, those that their code may
@@ -775,10 +884,14 @@ fn resumeKeepBodies(
         discard list.fixed.add(!free && (simple == "drop" || simple == "Next"))
         discard list.keep.add(false)
         discard list.read.add(false)
+        discard list.asked.add(false)
         project.program.functions.restore(id, $taken)
         i += 1
     }
+    // The words of all texts that are read, and those of the changed ones with what they lead to.
+    // Only the changed ones can hold a body that they did not hold before.
     var words = newWordSet()
+    var fresh = newWordSet()
     var texts = newArena<byteTable>()
     var known = newArena<sourceNames>()
     i = 0
@@ -788,12 +901,14 @@ fn resumeKeepBodies(
         if plan.all.at(i) {
             const length = contents.length
             words.read(&contents, &names, 0, length)
+            fresh.read(&contents, &names, 0, length)
         }
         discard texts.add($contents)
         discard known.add($names)
         i += 1
     }
     addNames(&words, "format", textFunctionNames())
+    addNames(&fresh, "format", textFunctionNames())
     const edited = plan.names.count != 0
     var next u64 = 0
     var changed = true
@@ -805,9 +920,10 @@ fn resumeKeepBodies(
             resumeReach(&resume, &earlier, &open, &levels, id)
         }
         addListNames(&words)
+        addListNames(&fresh)
         i = 0
         while i < list.ids.len() {
-            if list.keep.at(i) && list.read.at(i) {
+            if list.keep.at(i) && list.read.at(i) && (list.asked.at(i) || !fresh.has(list.names.at(i))) {
                 i += 1
                 continue
             }
@@ -815,7 +931,9 @@ fn resumeKeepBodies(
             const taken = project.program.functions.take(list.ids.at(i)) else { panic("function slot is empty") }
             const line = taken.span.line
             project.program.functions.restore(list.ids.at(i), $taken)
-            var keep = plan.all.at(source) || resumeInside(&plan.changed, source, line, true)
+            const edits = plan.all.at(source) || resumeInside(&plan.changed, source, line, true)
+            const called = fresh.has(list.names.at(i))
+            var keep = edits
             var read = keep
             const key = nameIn(source + 1, line)
             var at = resumeFirst(&places, key * 16777216)
@@ -844,9 +962,11 @@ fn resumeKeepBodies(
                     var function = held
                     const fits = function.hasBody && resumeFits(&function)
                     earlier.functions.restore(id, $function)
-                    if fits {
+                    // Only the code that names it can tell who asks.
+                    if fits && (called || list.fixed.at(i)) && !resumeRefused(&resume, &earlier, id, id) {
                         keep = true
                         resume.wanted.set(id, true)
+                        if levels.at(id) == resumeComplete() { levels.set(id, 1) }
                         discard open.add(id)
                     }
                 }
@@ -854,6 +974,25 @@ fn resumeKeepBodies(
             if keep && !list.keep.at(i) {
                 list.keep.set(i, true)
                 changed = true
+            }
+            if called && !plain && !list.asked.at(i) {
+                // A changed text may call any instance of a function with type arguments.
+                list.asked.set(i, true)
+                at = first
+                while at < places.len() && places.at(at) / 16777216 == key {
+                    const id = places.at(at) & 16777215
+                    at += 1
+                    const held = earlier.functions.take(id) else { panic("FIR function slot is empty") }
+                    var function = held
+                    const fits = function.hasBody && resumeFits(&function)
+                    earlier.functions.restore(id, $function)
+                    if !fits || !resumeOpens(&resume, &levels, id) ||
+                        resumeRefused(&resume, &earlier, id, id) continue
+                    resume.wanted.set(id, true)
+                    levels.set(id, 1)
+                    discard open.add(id)
+                    changed = true
+                }
             }
             if read && !list.read.at(i) {
                 list.read.set(i, true)
@@ -869,6 +1008,7 @@ fn resumeKeepBodies(
                         end = list.order.at(i + 1) & 268435455
                     }
                     words.read(&contents, &names, start, end)
+                    if edits || called { fresh.read(&contents, &names, start, end) }
                     known.restore(source, $names)
                     texts.restore(source, $contents)
                 }
