@@ -1,8 +1,32 @@
 package std.buffer
 
+import std.bits
 import std.bytes
 import std.concurrent
 import std.memory
+
+extern c fn fromNative(data *const u8, size u64) String as foundation_runtime_string_from
+
+// The bytes of a block where they lie, for as long as the block does not change.
+@sequence(items, count)
+struct held {
+    items *u8
+    count usize
+}
+
+// Reports whether every byte stands for a character on its own.
+fn isPlain(data [u8]) bool {
+    var at usize = 0
+    while at + 8 <= len(data) {
+        if (bits.ReadU64(data, at) & 9259542123273814144) != 0 return false
+        at += 8
+    }
+    while at < len(data) {
+        if data[at] > 127 return false
+        at += 1
+    }
+    true
+}
 
 fn smaller(left usize, right usize) usize
 {
@@ -217,8 +241,19 @@ struct Buffer {
 
     // Adds the bytes of a text.
     fn AddText(&self, part String) void {
-        const held = bytes.FromText(part)
-        self.AddBytes(held)
+        self.addData(part)
+    }
+
+    fn addData(&self, part [u8]) void {
+        const size = len(part)
+        if size == 0 return
+        self.reserve(size)
+        // SAFETY: bounds: the block has room for that many bytes after the
+        // count, and a text never lies inside of a block.
+        unsafe {
+            copyMemory(self.block + self.count, addressOf(part[0]), size)
+        }
+        self.count += size
     }
 
     // Adds bytes of the standard library.
@@ -371,6 +406,15 @@ struct Buffer {
 
     // Returns the bytes as a text, or nothing when they are not UTF-8.
     fn Text(self) Option<String> {
+        if self.count == 0 return .Some("")
+        const now = held { items = self.block count = self.count }
+        if isPlain(now) {
+            // SAFETY: bounds: the block holds count bytes, which are text, and
+            // the runtime copies them at once.
+            unsafe {
+                return .Some(fromNative(self.block, u64.From(self.count)))
+            }
+        }
         const held = self.Bytes()
         const out = held.Text() else {
             return .None
