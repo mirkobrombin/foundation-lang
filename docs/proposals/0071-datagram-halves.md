@@ -1,6 +1,6 @@
 # 0071: Send and receive on one UDP socket
 
-Status: proposed
+Status: accepted
 
 ## User problem
 
