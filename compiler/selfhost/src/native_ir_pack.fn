@@ -76,6 +76,8 @@ struct irPacking {
     roomFrom u64 = 0
     roomTo u64 = 0
     late bool = false
+    // Registers of the body that something behind the loop reads.
+    lasting wordTable = newWordTable()
     // What comparisons left in registers, six words each, and by register whether one did.
     masks wordTable = newWordTable()
     asked wordTable
@@ -612,7 +614,8 @@ fn irMarkFollowing(&unit irUnit, &packing irPacking, exit u64) wordTable {
 
 /// Whether the values of a round stay in it: the body writes each register once and before it
 /// reads it, and nothing behind the last round reads it. Blocks that only a round can lead to
-/// may do so, because only the loop as it was leaves in the middle.
+/// may do so, because only the loop as it was leaves in the middle. What a body without choices
+/// leaves for later is listed, for it can be the same in every round.
 fn irPackPrivate(&unit irUnit, &packing irPacking, block irBlock, exit u64) bool {
     var operands = newWordTable()
     var seen = zeroWords(unit.registers + 1)
@@ -656,13 +659,40 @@ fn irPackPrivate(&unit irUnit, &packing irPacking, block irBlock, exit u64) bool
             var k u64 = 0
             while k < operands.len() {
                 const operand = operands.at(k)
-                if operand != packing.index && packing.written.at(operand) != 0 &&
-                    !irIsTotal(&packing, operand) return false
                 k += 1
+                if operand == packing.index || packing.written.at(operand) == 0 ||
+                    irIsTotal(&packing, operand) || irHolds(&packing.lasting, operand) continue
+                if packing.inside.len() != 1 return false
+                discard packing.lasting.add(operand)
             }
         }
     }
     true
+}
+
+/// Whether each value that is read behind the loop is the same in every round.
+fn irLastsFixed(&packing irPacking) bool {
+    var i u64 = 0
+    while i < packing.lasting.len() {
+        const fixed = match packing.kind(packing.lasting.at(i)) { Fixed: true _: false }
+        if !fixed return false
+        i += 1
+    }
+    true
+}
+
+/// Give what is read behind the loop its value, which was computed in front of it.
+fn irKeepLasting(&unit irUnit, &packing irPacking) void {
+    var i u64 = 0
+    while i < packing.lasting.len() {
+        const register = packing.lasting.at(i)
+        discard unit.instructions.add(irInstruction {
+            operation = .Copy
+            target = register
+            left = packing.bases.at(register)
+        })
+        i += 1
+    }
 }
 
 /// How two places with the same base compare: zero if nothing is known, one if they are far
@@ -1096,6 +1126,7 @@ fn irPackLoop(&unit irUnit, &ways wordTable, &reach irReach, loop u64) bool {
         at += 1
         if !irPackStep(&unit, &packing, item) return false
     }
+    if !irLastsFixed(&packing) return false
     if !packing.stepped || packing.width == 0 || packing.streams.len() == 0 ||
         packing.spread.len() > irMostSpread() return false
     if packing.leaves != 0 && !irStoresNothing(&unit, &packing) return false
@@ -1366,6 +1397,7 @@ fn irWritePacked(
     discard added.add(choose)
     // What is left after the groups of rounds.
     var start = unit.instructions.len()
+    irKeepLasting(&unit, &packing)
     var rest = test
     rest.left = packing.index
     rest.taken = plain
