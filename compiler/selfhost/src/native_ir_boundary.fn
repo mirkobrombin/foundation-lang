@@ -734,7 +734,7 @@ fn irOpenGate(
         gate.environment = irPartParameter(&b)
         discard gate.crossing.next(false)
     }
-    gate.enters = !machine.arm && !machine.windows && !machine.library && !irOwnsCalls(&machine)
+    gate.enters = irLibrariesEnter(&machine)
     .Some(gate)
 }
 
@@ -834,6 +834,12 @@ fn irCrossesAny(&machine nativeMachine, &program firProgram, &function firFuncti
         if irCrosses(&machine, &program, &type) return true
     }
     false
+}
+
+/// Whether the code of a library can enter a function, so that a trace has to find the way back to
+/// the call that led into the library.
+fn irLibrariesEnter(&machine nativeMachine) bool {
+    !machine.arm && !machine.windows && !machine.library && !irOwnsCalls(&machine)
 }
 
 /// An entry that takes what a function takes and enters another one with it.

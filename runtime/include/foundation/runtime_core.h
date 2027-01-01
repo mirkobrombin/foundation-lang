@@ -416,6 +416,8 @@ extern FDN_FRAME_SLOT_VISIBILITY FDN_FRAME_SLOT_STORAGE FDN_RUNTIME_TLS_MODEL
 #define FDN_FRAME_OUTSIDE 1
 extern FDN_FRAME_SLOT_VISIBILITY FDN_FRAME_SLOT_STORAGE FDN_RUNTIME_TLS_MODEL
     const char *fdn_frame_outside_slot;
+/* Tell a shared runtime where a program keeps the places of its calls, before the first of them. */
+void fdn_frame_lend_returns(const void *start, const void *stop);
 /* Keep that place while code that calls no trace of its own enters generated code. */
 void fdn_frame_enter_generated(fdn_frame *frame);
 void fdn_frame_leave_generated(fdn_frame *frame);

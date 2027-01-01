@@ -826,6 +826,15 @@ typedef struct fdn_frame_listed {
 extern const fdn_frame_listed __start_fdn_returns[] __attribute__((weak, visibility("hidden")));
 extern const fdn_frame_listed __stop_fdn_returns[] __attribute__((weak, visibility("hidden")));
 
+/* The table of the program, when the runtime is a library that programs share. */
+static const fdn_frame_listed *fdn_lent_returns;
+static const fdn_frame_listed *fdn_lent_returns_end;
+
+void fdn_frame_lend_returns(const void *start, const void *stop) {
+    fdn_lent_returns = start;
+    fdn_lent_returns_end = stop;
+}
+
 static uintptr_t fdn_frame_listed_address(const fdn_frame_listed *entry) {
     return (uintptr_t)entry + (uintptr_t)(intptr_t)entry->address;
 }
@@ -835,8 +844,9 @@ static uintptr_t fdn_frame_listed_address(const fdn_frame_listed *entry) {
    the order of their addresses: 1 when they are, 2 when a search has to try each one. */
 static uint32_t fdn_frame_listed_distance(const char *address) {
     static atomic_int ordered;
-    const uintptr_t start = (uintptr_t)__start_fdn_returns;
-    const uintptr_t stop = (uintptr_t)__stop_fdn_returns;
+    const bool lent = fdn_lent_returns != NULL;
+    const uintptr_t start = (uintptr_t)(lent ? fdn_lent_returns : __start_fdn_returns);
+    const uintptr_t stop = (uintptr_t)(lent ? fdn_lent_returns_end : __stop_fdn_returns);
     const uintptr_t wanted = (uintptr_t)address;
     const fdn_frame_listed *entries = (const fdn_frame_listed *)start;
     size_t count;
@@ -1903,6 +1913,7 @@ FDN_COLD_PATH static void fdn_field_spare_put(void *value) {
 }
 #endif
 
+#if !defined(FOUNDATION_FREESTANDING)
 /* Give a block back to where it came from. */
 static void fdn_block_free(void *value) {
 #if defined(FDN_MEMORY_FIELD)
@@ -1913,6 +1924,7 @@ static void fdn_block_free(void *value) {
 #endif
     free(value);
 }
+#endif
 
 static int32_t fdn_try_alloc_fresh(size_t size, void **result) {
 #if defined(FOUNDATION_FREESTANDING)
@@ -4008,7 +4020,8 @@ static FDN_ALWAYS_INLINE bool fdn_json_marked(uint64_t word) {
    character. */
 static size_t fdn_json_plain_run(const char *data, size_t length) {
     size_t at = 0;
-#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+#if !defined(FOUNDATION_FREESTANDING) && \
+    (defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC)))
     while (length - at >= 16) {
         const __m128i block = _mm_loadu_si128((const __m128i *)(const void *)(data + at));
         const __m128i found = _mm_or_si128(
@@ -4041,7 +4054,8 @@ static FDN_ALWAYS_INLINE bool fdn_json_copy_plain(char *to, const char *from, si
         size_t at = 0;
         while (true) {
             uint64_t words[2];
-#if defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+#if !defined(FOUNDATION_FREESTANDING) && \
+    (defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC)))
             (void)words;
             const __m128i block = _mm_loadu_si128((const __m128i *)(const void *)(from + at));
             const __m128i found = _mm_or_si128(

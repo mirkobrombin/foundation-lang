@@ -52,7 +52,8 @@ fn nativeProgramEntry(
     if !nativeContractLayouts(&machine, &program) return false
     const id = program.main
     var target = nativeCallTarget {}
-    var unit = irEntryUnit(id, machine.entryParameters != 0, &tests, teardown)
+    var unit = irEntryUnit(id, machine.entryParameters != 0, &tests, teardown,
+        machine.listed && program.sharesRuntime)
     if !irEmit(&machine, &unit, &function, input, &target) return false
     target = nativeCallTarget { address = machine.stream.len() + 1 }
     if !nativeEmitUnit(&machine, &program, &function, id, input, &target) &&

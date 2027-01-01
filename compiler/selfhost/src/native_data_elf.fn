@@ -62,6 +62,14 @@ fn nativeGlobalSymbol(
             return true
         }
     }
+    // The linker makes these names only for a program that has the table.
+    const named = nativeSymbolName(&machine.sites.calls.names, index)
+    if named == "__start_fdn_returns" || named == "__stop_fdn_returns" {
+        nativeWord(&output, name, 4)
+        nativeWord(&output, 32, 1)
+        nativeWord(&output, 0, 19)
+        return true
+    }
     nativeExternal(&output, name)
     true
 }
