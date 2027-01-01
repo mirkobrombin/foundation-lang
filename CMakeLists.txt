@@ -11807,6 +11807,16 @@ if(BUILD_TESTING)
             -DCODE=FDN2213
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
     )
+    foreach(claim_case bytes-claim-safe bytes-claim-value bytes-claim-step)
+        add_test(
+            NAME compiler.check.${claim_case}
+            COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:foundationc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cases/reject/${claim_case}.fn
+                -DCODE=FDN2213
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-reject.cmake
+        )
+    endforeach()
     add_test(
         NAME compiler.check.raw-value-c
         COMMAND ${CMAKE_COMMAND}

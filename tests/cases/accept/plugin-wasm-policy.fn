@@ -181,6 +181,11 @@ fn metadataErrorCode(kind plugin.WasmMetadataErrorKind) i32 {
     }
 }
 
+fn claimed(input u64) Result<own bytes.Bytes, bytes.Error> {
+    // SAFETY: The host gives the input to this call alone, and nobody else frees it.
+    unsafe { return bytes.ClaimRuntimeHandle(input) }
+}
+
 extern c fn TestCapability(
     context u64,
     operation String,
@@ -189,7 +194,7 @@ extern c fn TestCapability(
 ) i32 as foundation_test_wasm_capability {
     discard context
     discard operation
-    const value = bytes.ClaimRuntimeHandle(input) else error {
+    const value = claimed(input) else error {
         discard error
         return 3
     }

@@ -290,6 +290,11 @@ fn rejectModule(
     }
 }
 
+fn claimed(input u64) Result<own bytes.Bytes, bytes.Error> {
+    // SAFETY: The host gives the input to this call alone, and nobody else frees it.
+    unsafe { return bytes.ClaimRuntimeHandle(input) }
+}
+
 extern c fn WamrTestCapability(
     context u64,
     operation String,
@@ -298,7 +303,7 @@ extern c fn WamrTestCapability(
 ) i32 as foundation_test_wamr_capability {
     discard context
     if operation != "invoke" return 3
-    const value = bytes.ClaimRuntimeHandle(input) else error {
+    const value = claimed(input) else error {
         discard error
         return 3
     }
