@@ -3704,7 +3704,8 @@ if(BUILD_TESTING)
     endif()
     if(forge_programs AND NOT CMAKE_CROSSCOMPILING)
         foreach(temporary_case loop-return-temporaries loop-temporary-order
-            expression-temporary-order task-temporary-order task-in-place-select)
+            expression-temporary-order task-temporary-order task-in-place-select
+            task-in-place-aligned)
             foreach(temporary_backend forge llvm c)
                 add_test(
                     NAME compiler.run.${temporary_case}.${temporary_backend}
