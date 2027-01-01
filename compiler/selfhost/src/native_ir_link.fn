@@ -51,7 +51,7 @@ fn irTakesOver(instruction irInstruction) bool {
 
 /// Whether an instruction can leave its result where its left operand was.
 fn irWorksInPlace(item irInstruction) bool {
-    item.left != 0 && item.right == 0 && item.index == 0 && !item.memory && item.scale == 1 &&
+    item.left != 0 && item.index == 0 && !item.memory && item.scale == 1 &&
         match item.operation {
         Add: true
         Subtract: true
@@ -75,8 +75,11 @@ fn irRenames(&unit irUnit, instruction irInstruction) bool {
     }
 }
 
+/// What the table says about each value that passes through RAX.
+fn irLinkWords() u64 { 4 }
+
 /// Find the values that can pass through RAX, and return each register with the
-/// one its reader writes and the one that it comes from. A copy that would pass
+/// one its reader writes and the two that it comes from. A copy that would pass
 /// through it goes away.
 fn irFindLinks(&unit irUnit) wordTable {
     var links = newWordTable()
@@ -129,7 +132,10 @@ fn irFindLinks(&unit irUnit) wordTable {
                 } else {
                     discard links.add(last)
                     discard links.add(if irLinkable(instruction) { instruction.target } else { 0 })
-                    discard links.add(if irWorksInPlace(origin) { origin.left } else { 0 })
+                    const settles = irWorksInPlace(origin)
+                    const swaps = settles && !origin.memory && irSwaps(origin.operation)
+                    discard links.add(if settles { origin.left } else { 0 })
+                    discard links.add(if swaps { origin.right } else { 0 })
                 }
             }
             before = at - 1
@@ -145,17 +151,18 @@ fn irFindLinks(&unit irUnit) wordTable {
 }
 
 /// Let a value that passes through RAX use the register of the result it goes
-/// into while nothing else holds it, or else that of the value it comes from
+/// into while nothing else holds it, or else that of a value it comes from
 /// where that ends there. Both save the copies around RAX. RCX
 /// stays with the emitter, which needs it for operands of the frame.
 fn irForward(&allocation irAllocation, &occupied irOccupied, &links wordTable) void {
     // A result can pass on itself, so the last reader comes first.
     var i = links.len()
     while i != 0 {
-        i -= 3
+        i -= irLinkWords()
         const register = links.at(i)
+        if allocation.homes.at(register) != 1 continue
         var side u64 = 1
-        while side < 3 {
+        while side < irLinkWords() {
             const home = allocation.homes.at(links.at(i + side))
             side += 1
             if home < 3 || home > 16 || irOverlaps(&allocation, &occupied, home - 1, register) {

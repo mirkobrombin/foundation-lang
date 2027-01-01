@@ -1058,9 +1058,39 @@ struct irDemand {
     }
 }
 
-/// Whether the result on vector registers can take the place of the right operand as well.
+/// Whether the result can take the place of the right operand as well.
 fn irEndsInRight(&unit irUnit, item irInstruction) bool {
-    !unit.arm && item.real && !item.memory && item.right != item.left && irSwapsReals(item)
+    if unit.arm || item.right == item.left return false
+    // One of the two values is there already, and the other one moves in under the condition.
+    if match item.operation { Choose: true _: false } return true
+    item.real && !item.memory && irSwapsReals(item)
+}
+
+/// The loops with a call in their own blocks, by number.
+fn irCallingLoops(&unit irUnit) wordTable {
+    var calling = zeroWords(unit.loops.len() + 1)
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        if block.loop == 0 || block.cold || calling.at(block.loop) != 0 continue
+        var at = block.start
+        while at < block.end {
+            if irCallsAt(&unit, at) {
+                calling.set(block.loop, 1)
+                break
+            }
+            at += 1
+        }
+    }
+    calling
+}
+
+/// Whether an operation on words gives the same with its operands the other way around.
+fn irSwapsWords(&unit irUnit, item irInstruction) bool {
+    !unit.arm && !item.real && !item.memory && item.left != 0 && item.right != 0 &&
+        irSwaps(item.operation)
 }
 
 /// Whether the result costs a copy more in the place of the right operand, which has to
@@ -1126,7 +1156,12 @@ fn irFrameOperand(item irInstruction) u64 {
     }
 }
 
-fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand {
+fn irMeasureDemand(
+    &unit irUnit,
+    &plan irAllocation,
+    &busy wordTable,
+    &counters wordTable
+) irDemand {
     var demand = irDemand {
         weights = zeroWords(unit.registers + 1)
         heads = zeroWords(unit.registers + 1)
@@ -1154,6 +1189,7 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
         i += 1
     }
     if unit.environment != 0 { demand.hint(unit.environment, 10, true, irWeightUnit()) }
+    var calling = irCallingLoops(&unit)
     i = 0
     while i < unit.order.len() {
         const id = unit.order.at(i)
@@ -1195,7 +1231,18 @@ fn irMeasureDemand(&unit irUnit, &busy wordTable, &counters wordTable) irDemand 
                         demand.hint(instruction.target, place, true, weight)
                     }
                     _: {
-                        demand.pair(instruction.target, instruction.left, weight)
+                        if irSwapsWords(&unit, instruction) &&
+                            irMeets(&plan, instruction.target, instruction.left) {
+                            // Only the other operand can leave its register to the result.
+                            demand.pair(instruction.target, instruction.right, weight)
+                        } else { demand.pair(instruction.target, instruction.left, weight) }
+                        if block.loop != 0 && calling.at(block.loop) == 0 &&
+                            irSwapsWords(&unit, instruction) &&
+                            !irMeets(&plan, instruction.target, instruction.right) {
+                            // The emitter turns them around, which is the second choice. Where
+                            // calls leave few registers, the longer values need them more.
+                            demand.pair(instruction.target, instruction.right, weight / 2)
+                        }
                         if irEndsInRight(&unit, instruction) {
                             demand.pair(instruction.target, instruction.right, weight)
                         }
@@ -1468,7 +1515,7 @@ fn irFindHomes(
     while link < links.len() {
         const register = links.at(link)
         plan.homes.set(register, 1)
-        link += 3
+        link += irLinkWords()
     }
     var occupied = irOccupied {
         words = words
@@ -1518,7 +1565,7 @@ fn irAllocate(&unit irUnit) irAllocation {
     irFindSame(&unit, &plan)
     var busy = newWordTable()
     var known = newWordTable()
-    var demand = irMeasureDemand(&unit, &busy, &known)
+    var demand = irMeasureDemand(&unit, &plan, &busy, &known)
     var sorted = irPriorities(&unit, &plan, &demand, false)
     const arm = unit.arm
     var tries u64 = 0
@@ -1551,6 +1598,7 @@ fn irAllocate(&unit irUnit) irAllocation {
             // ends, and few values follow more than two others.
             var turns u64 = 0
             while turns < 3 && irReviseHomes(&unit, &plan, &demand, &sorted, &occupied) { turns += 1 }
+            irForward(&plan, &occupied, &links)
             if !arm { plan.taken = replace occupied.bits with newWordTable() }
             return plan
         }
