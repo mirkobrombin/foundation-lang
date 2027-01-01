@@ -37,6 +37,8 @@ struct irReloads {
     state wordTable = newWordTable()
     // One for each block that has to be followed again, because more is unknown at its start.
     waiting wordTable = newWordTable()
+    // One for each block whose ways out are left aside while the places are followed.
+    away wordTable = newWordTable()
 }
 
 /// The places of a unit. Their instructions lie apart from the other words.
@@ -465,6 +467,7 @@ fn irSolveReloads(&unit irUnit, &reloads irReloads) void {
                 irFollow(&reloads, irReadInstruction(&unit, at), at)
                 at += 1
             }
+            if reloads.away.len() != 0 && reloads.away.at(id) != 0 continue
             var side u64 = 0
             while side < 2 {
                 match irSuccessor(&unit, block, side) {
@@ -755,7 +758,7 @@ fn irDropReloads(&unit irUnit, &retreat irRetreat, alone bool) bool {
                 continue
             }
             const bit = reloads.places.bit(use - 1)
-            const waits = sunk.any && bit != 0 && irWaitsFor(&unit, &sunk, block.loop, bit - 1)
+            const waits = sunk.any && bit != 0 && irWaitsFor(&unit, &sunk, block, bit - 1)
             if !waits { discard output.add(instruction) }
             const extent = extents.at(instruction.right)
             const narrow = instruction.right != 0 && instruction.width < 8 &&
