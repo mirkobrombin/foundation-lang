@@ -1,0 +1,508 @@
+package foundation.compiler
+
+import std.bytes
+import std.fs
+import std.path
+import std.text
+
+/// Code of an earlier build that a function can take without being lowered again. Which functions
+/// end up inlined is known only after lowering, so the key covers everything that lowering can
+/// reach: the bodies, signatures and types behind every call, however deep.
+struct nativePlans {
+    // By function, its key. An empty one stands for a function without one, which is always lowered.
+    keys own arena<String> = newArena<String>()
+    lookup own semanticSymbolTable = newSemanticSymbolTable()
+    entries own arena<nativePlan> = newArena<nativePlan>()
+    changed bool = false
+    used u64 = 0
+}
+
+struct nativePlan {
+    key String
+    // The unit, then the bodies inlined into it for a debugger: three words each and the name of
+    // the function.
+    body own bytes.Bytes
+    used bool = false
+}
+
+fn nativePlansName() String { "plans" }
+
+/// The plans of a large program take more than one unit may.
+fn nativePlansLimit() u64 { 268435456 }
+
+fn nativePlansMagic() u64 { 0x014e4c50 }
+
+/// What a function or a type refers to, as one graph. Functions come first, then records, enums
+/// and contracts.
+struct nativePlanGraph {
+    digests own arena<String> = newArena<String>()
+    spans wordTable = newWordTable()
+    targets wordTable = newWordTable()
+
+    fn close(&self, $digest String) void {
+        discard self.digests.add($digest)
+        discard self.spans.add(self.targets.len())
+    }
+
+    fn first(&self, node u64) u64 { if node == 0 { 0 } else { self.spans.at(node - 1) } }
+}
+
+struct nativeReachBases {
+    records u64
+    variants u64
+    contracts u64
+}
+
+fn nativeReachEdges(&graph nativePlanGraph, &edges arena<firCacheEdge>, bases nativeReachBases) void {
+    var i u64 = 0
+    while i < edges.len() {
+        const edge = edges.take(i) else { panic("fingerprint edge slot is empty") }
+        edges.restore(i, edge)
+        i += 1
+        const target = match edge {
+            Function(id): id
+            Record(id): bases.records + id
+            Variant(id): bases.variants + id
+            Contract(id): bases.contracts + id
+        }
+        discard graph.targets.add(target)
+    }
+}
+
+fn nativeReachShapes(
+    &graph nativePlanGraph,
+    &shapes arena<firCacheShape>,
+    bases nativeReachBases
+) void {
+    var i u64 = 0
+    while i < shapes.len() {
+        const found = shapes.take(i) else { panic("fingerprint shape slot is empty") }
+        var shape = found
+        nativeReachEdges(&graph, &shape.dependencies, bases)
+        graph.close(text.Copy(shape.digest))
+        shapes.restore(i, $shape)
+        i += 1
+    }
+}
+
+/// Number the groups of nodes that reach each other, so that a group comes after those it reaches.
+fn nativeReachGroups(&graph nativePlanGraph, count u64) wordTable {
+    var groups = newWordTable()
+    var order = newWordTable()
+    var low = newWordTable()
+    while groups.len() < count {
+        discard groups.add(0)
+        discard order.add(0)
+        discard low.add(0)
+    }
+    var open = newWordTable()
+    var walk = newWordTable()
+    var visited u64 = 0
+    var closed u64 = 0
+    var root u64 = 0
+    while root < count {
+        if order.at(root) == 0 {
+            discard walk.add(root)
+            discard walk.add(graph.first(root))
+        }
+        while walk.len() != 0 {
+            const node = walk.at(walk.len() - 2)
+            const at = walk.at(walk.len() - 1)
+            if order.at(node) == 0 {
+                visited += 1
+                order.set(node, visited)
+                low.set(node, visited)
+                discard open.add(node)
+            }
+            if at < graph.spans.at(node) {
+                walk.set(walk.len() - 1, at + 1)
+                const next = graph.targets.at(at)
+                if order.at(next) == 0 {
+                    discard walk.add(next)
+                    discard walk.add(graph.first(next))
+                } else {
+                    if groups.at(next) == 0 && order.at(next) < low.at(node) {
+                        low.set(node, order.at(next))
+                    }
+                }
+                continue
+            }
+            walk.truncate(walk.len() - 2)
+            if walk.len() != 0 {
+                const parent = walk.at(walk.len() - 2)
+                if low.at(node) < low.at(parent) { low.set(parent, low.at(node)) }
+            }
+            if low.at(node) != order.at(node) continue
+            closed += 1
+            while true {
+                const member = open.at(open.len() - 1)
+                open.truncate(open.len() - 1)
+                groups.set(member, closed)
+                if member == node break
+            }
+        }
+        root += 1
+    }
+    groups
+}
+
+/// The nodes of each group, one group after the other.
+fn nativeReachMembers(&groups wordTable, &starts wordTable) wordTable {
+    var count u64 = 0
+    var i u64 = 0
+    while i < groups.len() {
+        if groups.at(i) > count { count = groups.at(i) }
+        i += 1
+    }
+    i = 0
+    while i < count + 2 {
+        discard starts.add(0)
+        i += 1
+    }
+    i = 0
+    while i < groups.len() {
+        starts.set(groups.at(i) + 1, starts.at(groups.at(i) + 1) + 1)
+        i += 1
+    }
+    i = 1
+    while i < starts.len() {
+        starts.set(i, starts.at(i) + starts.at(i - 1))
+        i += 1
+    }
+    var next = newWordTable()
+    i = 0
+    while i < starts.len() {
+        discard next.add(starts.at(i))
+        i += 1
+    }
+    var members = newWordTable()
+    while members.len() < groups.len() { discard members.add(0) }
+    i = 0
+    while i < groups.len() {
+        const group = groups.at(i)
+        members.set(next.at(group), i)
+        next.set(group, next.at(group) + 1)
+        i += 1
+    }
+    members
+}
+
+fn nativeReachDigest(&parts arena<String>, &out firFingerprint) void {
+    sortArena<String>(&parts, compareCompilerSourcePath)
+    out.number(parts.len())
+    var previous = ""
+    var i u64 = 0
+    while i < parts.len() {
+        const part = cStringAt(&parts, i)
+        if part == "" { out.failed = true }
+        if part != previous { out.string(part) }
+        previous = part
+        i += 1
+    }
+}
+
+/// Give every function the key of all that it reaches.
+fn nativePlanKeys(&program firProgram, &keys firCacheIndex, input String, context String) own arena<String> {
+    const count = program.functions.len()
+    const records = count
+    const variants = records + keys.layouts.len()
+    const contracts = variants + keys.tags.len()
+    const bases = nativeReachBases { records = records variants = variants contracts = contracts }
+    var graph = nativePlanGraph {}
+    var i u64 = 0
+    while i < count {
+        const selected = program.functions.take(i) else { panic("function slot is empty") }
+        var function = selected
+        var out = firFingerprint { lineOrigin = function.sourceSpan.line }
+        out.number(function.sourceSpan.line)
+        out.flag(program.shared.at(i))
+        firFingerprintSignature(&out, &keys, &function)
+        firFingerprintFunction(&out, &keys, &function, i, input)
+        nativeReachEdges(&graph, &out.edges, bases)
+        program.functions.restore(i, $function)
+        graph.close(out.finish())
+        i += 1
+    }
+    nativeReachShapes(&graph, &keys.layouts, bases)
+    nativeReachShapes(&graph, &keys.tags, bases)
+    nativeReachShapes(&graph, &keys.contractLayouts, bases)
+    const nodes = graph.digests.len()
+    var groups = nativeReachGroups(&graph, nodes)
+    var starts = newWordTable()
+    var members = nativeReachMembers(&groups, &starts)
+    var digests = newArena<String>()
+    discard digests.add("")
+    var group u64 = 1
+    while group + 1 < starts.len() {
+        var inside = newArena<String>()
+        var outside = newArena<String>()
+        var at = starts.at(group)
+        while at < starts.at(group + 1) {
+            const node = members.at(at)
+            discard inside.add(cStringAt(&graph.digests, node))
+            var edge = graph.first(node)
+            while edge < graph.spans.at(node) {
+                const next = groups.at(graph.targets.at(edge))
+                if next != group { discard outside.add(cStringAt(&digests, next)) }
+                edge += 1
+            }
+            at += 1
+        }
+        var out = firFingerprint {}
+        nativeReachDigest(&inside, &out)
+        nativeReachDigest(&outside, &out)
+        discard digests.add(out.finish())
+        group += 1
+    }
+    var result = newArena<String>()
+    i = 0
+    while i < count {
+        var key = ""
+        const reached = cStringAt(&digests, groups.at(i))
+        if reached != "" {
+            var out = firFingerprint {}
+            out.string(context)
+            out.string(reached)
+            out.string(cStringAt(&graph.digests, i))
+            key = out.finish()
+        }
+        discard result.add($key)
+        i += 1
+    }
+    result
+}
+
+/// Find what earlier builds left for the functions as they are before any of them is lowered.
+fn nativeOpenPlans(
+    &machine nativeMachine,
+    &program firProgram,
+    &exports wordTable,
+    input String
+) void {
+    const selected = replace machine.cache with .None
+    const found = selected else { return }
+    var cache = found
+    var out = firFingerprint {}
+    out.string("plan-v1")
+    out.string(cache.context)
+    out.flag(machine.compact)
+    out.flag(machine.listed)
+    out.flag(machine.advanced)
+    out.flag(program.release)
+    out.number(exports.len())
+    const context = out.finish()
+    var tick = compilerTimingStamp(compilerTimingEnabled())
+    cache.plans.keys = nativePlanKeys(&program, &cache.keys, input, context)
+    compilerReportTime(tick, "  plan keys")
+    tick = compilerTimingStamp(tick != 0)
+    nativeReadPlans(cache.directory, &cache.plans)
+    compilerReportTime(tick, "  plan reading")
+    machine.cache = .Some(cache)
+}
+
+fn nativeReadPlans(directory String, &plans nativePlans) void {
+    const data = fs.ReadBytesSync(path.Join(directory, nativePlansName()), nativePlansLimit())
+        else { return }
+    const length = data.Len() else { return }
+    if length <= 64 return
+    const header = data.Slice(0, 64) else { return }
+    const stored = header.Text() else { return }
+    const payload = data.Slice(64, length) else { return }
+    const expected = nativeUnitChecksum(nativePlansName(), payload) else { return }
+    if stored != expected return
+    var reader = nativeUnitReader { limit = length - 64 }
+    const magic = reader.word(payload) else { return }
+    if magic != nativePlansMagic() return
+    const count = reader.word(payload) else { return }
+    var i u64 = 0
+    while i < count {
+        const plan = nativeReadPlan(&reader, payload) else { return }
+        discard insertSemanticSymbol(&plans.lookup, plan.key, plans.entries.len())
+        discard plans.entries.add($plan)
+        i += 1
+    }
+}
+
+fn nativeReadPlan(&reader nativeUnitReader, data bytes.Bytes) Option<nativePlan> {
+    const key = reader.string(data) else { return .None }
+    const body = reader.blob(data) else { return .None }
+    .Some(nativePlan { key = key body = body })
+}
+
+/// Keep what this build used, and what others left there as long as it is not much more.
+fn nativeWritePlans(root fs.RootWriter, &plans nativePlans) void {
+    if !plans.changed return
+    var writer = nativeUnitWriter { data = newByteTable() layout = nativeUnitLayout { size = 0 } }
+    const spare = plans.used / 2 + 64
+    var left u64 = 0
+    var count u64 = 0
+    var i = plans.entries.len()
+    var kept = newWordTable()
+    while i != 0 {
+        i -= 1
+        const plan = plans.entries.take(i) else { return }
+        const used = plan.used
+        plans.entries.restore(i, $plan)
+        if !used {
+            left += 1
+            if left > spare continue
+        }
+        discard kept.add(i)
+        count += 1
+    }
+    writer.data.word(nativePlansMagic(), 4)
+    writer.data.word(count, 4)
+    // Later entries are the newer ones, and stay so.
+    while kept.len() != 0 {
+        const at = kept.at(kept.len() - 1)
+        kept.truncate(kept.len() - 1)
+        const found = plans.entries.take(at) else { return }
+        var plan = found
+        const written = nativeWritePlan(&writer, &plan)
+        plans.entries.restore(at, $plan)
+        if !written || writer.data.length + 64 > nativePlansLimit() return
+    }
+    const payload = writer.data.bytes() else { return }
+    const checksum = nativeUnitChecksum(nativePlansName(), payload) else { return }
+    const opened = bytes.NewBuilder(nativePlansLimit()) else { return }
+    var data = opened
+    data.Write(bytes.FromText(checksum)) else { return }
+    data.Write(payload) else { return }
+    const file = data.Finish() else { return }
+    match root.WriteCacheFile(nativePlansName(), file) {
+        Ok: {}
+        Err(error): { discard error }
+    }
+}
+
+fn nativeWritePlan(&writer nativeUnitWriter, &plan nativePlan) bool {
+    const length = plan.body.Len() else { return false }
+    if length > nativeUnitLimit() return false
+    writer.data.word(text.ByteLen(plan.key), 4)
+    writer.data.append(bytes.FromText(plan.key))
+    writer.data.word(length, 4)
+    writer.data.append(plan.body)
+    true
+}
+
+/// Take the code of a function from an earlier build, with its notes for a debugger.
+fn nativeTakePlan(
+    &machine nativeMachine,
+    &cache nativeCache,
+    &function firFunction,
+    id u64,
+    &target nativeCallTarget
+) bool {
+    const key = cStringAt(&cache.plans.keys, id)
+    if key == "" return false
+    const at = findSemanticTableSymbol(&cache.plans.lookup, key) else { return false }
+    const found = cache.plans.entries.take(at) else { return false }
+    var plan = found
+    const taken = nativeJoinPlan(&machine, &cache.keys, &plan, &function, id, &target)
+    if taken && !plan.used {
+        plan.used = true
+        cache.plans.used += 1
+    }
+    cache.plans.entries.restore(at, $plan)
+    if taken {
+        cache.hits += 1
+        cache.same += 1
+    }
+    taken
+}
+
+fn nativeJoinPlan(
+    &machine nativeMachine,
+    &keys firCacheIndex,
+    &plan nativePlan,
+    &function firFunction,
+    id u64,
+    &target nativeCallTarget
+) bool {
+    const length = plan.body.Len() else { return false }
+    var reader = nativeUnitReader { limit = length }
+    const payload = reader.blob(plan.body) else { return false }
+    const noted = reader.numbers(plan.body) else { return false }
+    var spots = noted
+    const decoded = nativeDecodeUnit(payload, &keys, machine.arm) else { return false }
+    var unit = decoded
+    if unit.factory != function.taskFunction ||
+        !nativeLinesFit(machine.arm, &unit.sites, function.sourceSpan.line) return false
+    var functions = newWordTable()
+    var i u64 = 0
+    while i * 3 < spots.len() {
+        const name = reader.string(plan.body) else { return false }
+        var function u64 = 0
+        if name != "" {
+            const number = keys.functions.resolve(name) else { return false }
+            function = number + 1
+        }
+        discard functions.add(function)
+        i += 1
+    }
+    const note = nativeOpenNotes(&machine)
+    i = 0
+    while i < functions.len() {
+        discard machine.sites.notes.scopes.add(spots.at(i * 3))
+        discard machine.sites.notes.scopes.add(spots.at(i * 3 + 1))
+        discard machine.sites.notes.scopes.add(spots.at(i * 3 + 2))
+        discard machine.sites.notes.scopes.add(functions.at(i))
+        i += 1
+    }
+    if !nativeAppendUnit(&machine, &unit, &target, function.sourceSpan.line) {
+        machine.failed = true
+        return false
+    }
+    nativeEndNote(&machine, note, id)
+    true
+}
+
+/// Keep the code of a function for the builds that reach the same.
+fn nativeKeepPlan(
+    &machine nativeMachine,
+    &cache nativeCache,
+    id u64,
+    open nativeOpenNote,
+    payload bytes.Bytes
+) void {
+    const key = cStringAt(&cache.plans.keys, id)
+    if key == "" return
+    var spots = newWordTable()
+    var names = newArena<String>()
+    var at = open.scopes
+    while at < machine.sites.notes.scopes.len() {
+        discard spots.add(machine.sites.notes.scopes.at(at))
+        discard spots.add(machine.sites.notes.scopes.at(at + 1))
+        discard spots.add(machine.sites.notes.scopes.at(at + 2))
+        const function = machine.sites.notes.scopes.at(at + 3)
+        if function == 0 { discard names.add("") } else {
+            const name = cache.keys.functions.name(function - 1) else { return }
+            discard names.add($name)
+        }
+        at += 4
+    }
+    const size = payload.Len() else { return }
+    var writer = nativeUnitWriter { data = newByteTable() layout = nativeUnitLayout { size = 0 } }
+    if !writer.word(size) return
+    writer.data.append(payload)
+    if !writer.numbers(&spots) return
+    var i u64 = 0
+    while i < names.len() {
+        if !writer.string(cStringAt(&names, i)) return
+        i += 1
+    }
+    const body = writer.data.bytes() else { return }
+    const place = cache.plans.entries.len()
+    match insertSemanticSymbol(&cache.plans.lookup, key, place) {
+        Some(known): {
+            discard known
+            return
+        }
+        None: {}
+    }
+    discard cache.plans.entries.add(nativePlan {
+        key = key body = body used = true
+    })
+    cache.plans.used += 1
+    cache.plans.changed = true
+}

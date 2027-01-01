@@ -138,14 +138,19 @@ struct nativeOpenNote {
     values u64
 }
 
-fn nativeBeginNote(&machine nativeMachine, &unit irUnit) nativeOpenNote {
-    const open = nativeOpenNote {
+fn nativeOpenNotes(&machine nativeMachine) nativeOpenNote {
+    machine.sites.notes.last = 0
+    nativeOpenNote {
         parts = machine.sites.notes.parts.len()
         rows = machine.sites.notes.rows.len()
         scopes = machine.sites.notes.scopes.len()
         values = machine.sites.notes.values.len()
     }
-    machine.sites.notes.last = 0
+}
+
+/// Note the bodies inlined into the unit that comes next.
+fn nativeBeginNote(&machine nativeMachine, &unit irUnit) nativeOpenNote {
+    const open = nativeOpenNotes(&machine)
     var i u64 = 0
     while i < unit.scopes.len() {
         const scope = unit.scopes.take(i) else { return open }

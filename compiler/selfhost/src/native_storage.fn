@@ -532,6 +532,16 @@ fn nativeBareTag(&machine nativeMachine, id u64) u64 {
 }
 
 /// Lay out a result before its size decides how a call returns it.
+/// Lay out every record before the first function. What is asked about a record later must not
+/// depend on the functions compiled before.
+fn nativeRecordLayouts(&machine nativeMachine, &program firProgram) void {
+    var i u64 = 0
+    while i < program.structs.len() {
+        discard nativeRecordLayout(&machine, &program, i, 0)
+        i += 1
+    }
+}
+
 fn nativePlanResult(&machine nativeMachine, &program firProgram, &type semanticType) void {
     if type.kind != .StructValue && type.kind != .Array return
     discard nativeStorageFor(&machine, &program, &type, 0)

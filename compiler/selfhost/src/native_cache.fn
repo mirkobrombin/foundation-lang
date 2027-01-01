@@ -57,14 +57,20 @@ struct nativeCache {
     misses u64 = 0
     writes u64 = 0
     skipped u64 = 0
+    // Hits that took no lowering either.
+    same u64 = 0
     // The fingerprint of every function that others hold inlined, by its number.
     bodies own arena<String> = newArena<String>()
+    plans nativePlans = nativePlans {}
+    // The unit written or read last, for the plan of its function.
+    last Option<own bytes.Bytes> = .None
 
     fn report(self) void {
         if !compilerTimingEnabled() return
         discard io.WriteStderrText("foundationc: native cache hits " + format.U64(self.hits) +
             " misses " + format.U64(self.misses) + " writes " + format.U64(self.writes) +
-            " skipped " + format.U64(self.skipped) + "\n")
+            " skipped " + format.U64(self.skipped) +
+            " as before " + format.U64(self.same) + "\n")
     }
 }
 
