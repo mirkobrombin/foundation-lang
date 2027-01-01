@@ -9,10 +9,12 @@
         "vscode": "^1.90.0"
     },
     "categories": [
-        "Programming Languages"
+        "Programming Languages",
+        "Debuggers"
     ],
     "activationEvents": [
         "onLanguage:foundation",
+        "onDebugResolve:foundation",
         "onCommand:foundation.openCompositeType",
         "onCommand:foundation.openTypeDefinition",
         "onCommand:foundation.showOutput"
@@ -115,12 +117,100 @@
                     "default": "",
                     "description": "Path to foundation-ls. Empty uses the SDK or workspace build."
                 },
+                "foundation.compiler.path": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Path to foundationc. Empty uses the workspace build or PATH."
+                },
+                "foundation.debugger.path": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Path to gdb or lldb. Empty uses the one of the system."
+                },
                 "foundation.inlayHints.emptyTests": {
                     "type": "boolean",
                     "default": true,
                     "description": "Show the resolved is empty meaning after typed !value tests."
                 }
             }
-        }
+        },
+        "breakpoints": [
+            {
+                "language": "foundation"
+            }
+        ],
+        "debuggers": [
+            {
+                "type": "foundation",
+                "label": "Foundation",
+                "languages": [
+                    "foundation"
+                ],
+                "configurationAttributes": {
+                    "launch": {
+                        "properties": {
+                            "source": {
+                                "type": "string",
+                                "description": "Source file or project to build and debug.",
+                                "default": "${workspaceFolder}"
+                            },
+                            "buildArgs": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                },
+                                "description": "Options of the build, such as --backend forge.",
+                                "default": []
+                            },
+                            "program": {
+                                "type": "string",
+                                "description": "Program that exists already. Nothing is built."
+                            },
+                            "args": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                },
+                                "description": "Arguments of the program.",
+                                "default": []
+                            },
+                            "cwd": {
+                                "type": "string",
+                                "description": "Working directory. Empty uses that of the source."
+                            },
+                            "env": {
+                                "type": "object",
+                                "additionalProperties": {
+                                    "type": "string"
+                                },
+                                "description": "Environment variables to add.",
+                                "default": {}
+                            }
+                        }
+                    }
+                },
+                "initialConfigurations": [
+                    {
+                        "type": "foundation",
+                        "request": "launch",
+                        "name": "Debug Foundation",
+                        "source": "${workspaceFolder}"
+                    }
+                ],
+                "configurationSnippets": [
+                    {
+                        "label": "Foundation: Debug",
+                        "description": "Build a Foundation project and debug it.",
+                        "body": {
+                            "type": "foundation",
+                            "request": "launch",
+                            "name": "Debug Foundation",
+                            "source": "^\"\\${workspaceFolder}\"",
+                            "args": []
+                        }
+                    }
+                ]
+            }
+        ]
     }
 }

@@ -140,17 +140,39 @@ fn machoPlaceData(&machine nativeMachine, &object machoObject, length u64) Optio
 /// Add a symbol. The name that C gives something has an underscore in front here.
 fn machoAddSymbol(&object machoObject, name String, kind u64, section u64, value u64) u64 {
     const start = object.strings.len()
-    nativeWord(&object.symbols, start, 4)
+    machoWriteSymbol(&object, start, kind, section, value)
+    nativeTerminatedText(&object.strings, name)
+    object.count - 1
+}
+
+fn machoWriteSymbol(
+    &object machoObject,
+    name u64,
+    kind u64,
+    section u64,
+    value u64
+) void {
+    nativeWord(&object.symbols, name, 4)
     nativeWord(&object.symbols, kind, 1)
     nativeWord(&object.symbols, section, 1)
     nativeWord(&object.symbols, 0, 2)
     nativeWord(&object.symbols, value, 8)
-    nativeTerminatedText(&object.strings, name)
     object.count += 1
-    object.count - 1
 }
 
-fn machoAddSymbols(&machine nativeMachine, &object machoObject) bool {
+/// Name the functions for debuggers.
+fn machoAddFunctions(&object machoObject, &debug nativeDebug) void {
+    const first = object.strings.len()
+    const names = replace debug.names with nativeDebugBuffer()
+    nativeAppend(&object.strings, $names)
+    var i u64 = 0
+    while i < debug.named.len() {
+        machoWriteSymbol(&object, first + debug.named.at(i), 14, 1, debug.named.at(i + 1))
+        i += 3
+    }
+}
+
+fn machoAddSymbols(&machine nativeMachine, &object machoObject, &debug nativeDebug) bool {
     nativeWord(&object.strings, 0, 1)
     discard machoAddSymbol(&object, "l_foundation_code", 14, 1, 0)
     if machine.tables.size != 0 {
@@ -161,6 +183,7 @@ fn machoAddSymbols(&machine nativeMachine, &object machoObject) bool {
         machine.globals.restore(last, $tables)
     }
     if !machoAddThreads(&machine, &object) return false
+    machoAddFunctions(&object, &debug)
     object.shown = object.count
     if !machine.library { discard machoAddSymbol(&object, "_main", 15, 1, 0) }
     var i u64 = 0
@@ -364,7 +387,8 @@ fn machoWriteThreads(
 }
 
 /// Add the sections for debuggers. A place in another section is a plain number here, and only
-/// addresses of code need the linker.
+/// addresses of code need the linker. They name the section, since dsymutil looks for the function
+/// at the address and not for the symbol.
 fn machoWriteDebug(
     &debug nativeDebug,
     &held arena<machoSection>,
@@ -391,7 +415,9 @@ fn machoWriteDebug(
             const width = part.links.at(k + 1)
             machoPatch(&output, section.start + at, width, part.links.at(k + 3))
             if part.links.at(k + 2) == 0 {
-                machoRelocate(&section.links, at, 0, 0, if width == 8 { 3 } else { 2 }, false)
+                const power u64 = if width == 8 { 3 } else { 2 }
+                nativeWord(&section.links, at, 4)
+                nativeWord(&section.links, 1 | (power << 25), 4)
             }
             k += 4
         }
@@ -531,7 +557,7 @@ fn nativeMachoObject(
     const length = code.Len() else error { discard error return .None }
     var object = machoObject {}
     const end = machoPlaceData(&machine, &object, length) else { return .None }
-    if !machoAddSymbols(&machine, &object) || !machoLinkCode(&machine, &object) return .None
+    if !machoAddSymbols(&machine, &object, &debug) || !machoLinkCode(&machine, &object) return .None
     var body = nativeBuffer { data = newByteTable() limit = nativeCodeLimit() }
     body.append(code)
     if body.failed || !machoWriteData(&machine, &object, &body) return .None

@@ -1,0 +1,22 @@
+package ledger.book
+
+struct Income {
+    Total i64
+
+    // Both types have a function of this name, and each calls itself, so neither goes away.
+    fn Settle(&self, left i64) i64 {
+        if left == 0 return self.Total
+        self.Total += left
+        self.Settle(left - 1) + self.Total
+    }
+}
+
+struct Costs {
+    Total i64
+
+    fn Settle(&self, left i64) i64 {
+        if left == 0 return self.Total
+        self.Total -= left
+        self.Settle(left - 1) - self.Total
+    }
+}

@@ -69,6 +69,16 @@ request(disconnect)
 debug(0 "${requests}" --adapter)
 expect("^Content-Length: [0-9]+" "\"command\": \"initialize\", [^\n]*\"success\": true")
 
+debug(0 "" "${SOURCE}" -o "${WORK}/kept" --backend "${BACKEND}")
+if(NOT EXISTS "${WORK}/kept")
+    message(FATAL_ERROR "debug -o leaves no program")
+endif()
+debug(2 "" "${SOURCE}" -o "${WORK}/kept" --resident --backend "${BACKEND}")
+expect("debug does not support --resident")
+debug(0 "show args
+quit 0
+" "${SOURCE}" --backend "${BACKEND}" -- -o)
+expect("\"-o\"")
 debug(2 "" "${SOURCE}" --backend c)
 expect("debug requires LLVM or Forge; C output has no debug info")
 set(ENV{FOUNDATION_DEBUGGER} "${WORK}/missing")
