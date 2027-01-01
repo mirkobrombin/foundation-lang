@@ -62,6 +62,9 @@ struct wordSet {
         false
     }
 
+    /// Whether something calls a method with a name.
+    fn calls(&self, name String) bool { self.has(nameIn(0, packageHash(name))) }
+
     fn put(&self, word u64) void {
         const mask = self.cells.len() - 1
         var at = word & mask
@@ -278,17 +281,21 @@ fn listLibraryFunctions(
     const everywhere = names.home == packageHash("prelude")
     var typed = false
     var attributed = false
+    var operation = length
     while at < length {
         const end = lineEnd(&contents, at, length)
         const indent = lineIndent(&contents, at, end)
         const start = at + indent
         const marked = attributed
+        const named = operation
         attributed = lineStarts(&contents, start, end, "@")
+        // This attribute only says which instruction a method of a vector stands for.
+        operation = if lineStarts(&contents, start, end, "@compiler.Operation(") { at } else { length }
         if indent == 0 && end > at && !lineStarts(&contents, at, end, "//") {
             typed = lineStarts(&contents, at, end, "struct ") ||
                 lineStarts(&contents, at, end, "methods ")
         }
-        const plain = !marked && (indent == 0 && !everywhere || (indent == 4 && typed)) &&
+        const plain = (!marked || named != length) && (indent == 0 && !everywhere || (indent == 4 && typed)) &&
             lineStarts(&contents, start, end, "fn ")
         if plain {
             const last = libraryFunctionEnd(&contents, start, end, indent)
@@ -297,9 +304,10 @@ fn listLibraryFunctions(
             const fixed = lineStarts(&contents, name, end, "drop(") ||
                 lineStarts(&contents, name, end, "Next(")
             if last != 0 && !fixed {
-                words.read(&contents, &names, rest, start)
+                const first = if named != length { named } else { start }
+                words.read(&contents, &names, rest, first)
                 const word = hashWord(&contents, &name, end)
-                functions.add(source, start, last, nameIn(if indent == 0 { names.home } else { 0 }, word))
+                functions.add(source, first, last, nameIn(if indent == 0 { names.home } else { 0 }, word))
                 rest = last
                 at = last + 1
                 continue
@@ -338,6 +346,15 @@ fn addNames(&words wordSet, owner String, list String) void {
     var names = sourceNames { home = packageHash(owner) }
     const length = contents.length
     words.read(&contents, &names, 0, length)
+}
+
+/// Add the functions of std.sequence behind the calls on lists that are there.
+fn addListNames(&words wordSet) void {
+    addNames(&words, "sequence", partFunctionName())
+    if words.calls("Sort") { addNames(&words, "sequence", "SortNumbers SortTexts") }
+    if words.calls("First") { addNames(&words, "sequence", "FirstValue FirstText") }
+    if words.calls("Last") { addNames(&words, "sequence", "LastValue LastText") }
+    if words.calls("Contains") { addNames(&words, "sequence", "ContainsValue") }
 }
 
 /// Mark the functions that some text that stays names, and what those name in turn.
@@ -421,8 +438,14 @@ fn parsePostponedFiles(
         source += 1
     }
     if postponed.writesValues { addNames(&words, "format", textFunctionNames()) }
-    if postponed.asksLists { addNames(&words, "sequence", sequenceFunctionNames()) }
     markLibraryFunctions(&functions, &texts, &known, &words)
+    // What stays may call more on a list.
+    var count u64 = 0
+    while postponed.asksLists && count != words.count {
+        count = words.count
+        addListNames(&words)
+        markLibraryFunctions(&functions, &texts, &known, &words)
+    }
     var next u64 = 0
     late = 0
     while late < postponed.places.len() {
