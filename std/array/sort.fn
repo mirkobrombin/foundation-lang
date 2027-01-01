@@ -147,7 +147,7 @@ fn placeByKeyOnce<T>(
     low u64,
     mask u64
 ) void {
-    const room = usize.From(mask + 1)
+    const room = bits.Index(mask + 1)
     const table = room * sizeOf<usize>()
     // SAFETY: bounds: the starts come from the same keys that are placed. With one pass the
     // current position is also the position of the value in the spare block.
@@ -179,7 +179,7 @@ fn placeByKeyMany<T>(
 ) void {
     const keySize = count * sizeOf<u64>()
     const indexSize = count * sizeOf<usize>()
-    const room = usize.From(mask + 1)
+    const room = bits.Index(mask + 1)
     const table = room * sizeOf<usize>()
     // SAFETY: bounds: every key and index is written before it is read. The indices follow
     // their keys through each pass and always address a value in the spare block.
@@ -276,6 +276,5 @@ fn countKeys(
 
 // The chosen bits of one key, as a position.
 fn keyBits(key u64, low u64, shift u64, mask u64) usize {
-    const found = usize.From(((key - low) >> shift) & mask)
-    found
+    bits.Index(((key - low) >> shift) & mask)
 }
