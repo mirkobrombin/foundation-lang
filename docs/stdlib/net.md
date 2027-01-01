@@ -15,6 +15,12 @@ task SendDatagram($socket own UdpSocket, $host String, port u64,
                   $value own bytes.Bytes) DatagramSendOutcome
 task ReceiveDatagramUntil($socket own UdpSocket, limit u64,
                           deadline Deadline) DatagramReceiveOutcome
+fn UdpSocket.SplitControlled($self) Result<ControlledDatagrams, Error>
+fn UdpSender.ResolvePeer(self, $host String, port u64) Task<Result<UdpPeer, Error>>
+fn UdpSender.SendReady(&self, peer UdpPeer, value [u8]) Result<bool, Error>
+task ReceivePeerUntil($receiver own UdpReceiver, limit u64, deadline Deadline) PeerReceiveOutcome
+fn UdpController.Abort(&self) bool
+fn UdpPeer.Address(self) Result<String, Error>
 task LocalAddresses(includeLoopback bool) Result<own collections.List<String>, Error>
 fn TcpListener.Control(self) Result<own TcpListenerController, Error>
 fn TcpListenerController.Close(&self) bool
@@ -89,6 +95,25 @@ the platform send call run on the bounded blocking executor.
 monotonic deadline. Its `Datagram` contains the exact bytes plus the sender's numeric address and
 port. The limit must be between 1 byte and 16 MiB. A datagram larger than the limit is truncated by
 the operating system; the unread suffix is not retained.
+
+`UdpSocket.SplitControlled` consumes the socket and returns a `Sender`, a `Receiver` and a
+`Controller`, so one task can wait for datagrams while another one sends on the same socket. They
+can move to other threads. A half works without the other one, and the last one closes the socket.
+`UdpController.Abort` ends a receive that waits, on any thread, and every later send and receive
+with `Error.Closed`. Dropping the controller without aborting leaves the two halves active.
+
+`UdpSender.ResolvePeer` looks a host up once, in the address family of the socket, and takes the
+first address. A number needs no lookup. The `UdpPeer` holds the address and the port as numbers,
+can be copied and compared with `==`, and is also what a received datagram names as its sender.
+
+`UdpSender.SendReady` sends one datagram at once and never waits. It returns false when the system
+has no room for it now. No failure closes the sender, and nobody reports that the other side was not
+there. An empty datagram is valid in both directions.
+
+`ReceivePeerUntil` waits through the callback reactor, without a worker thread. Its limit and the
+truncation are those of `ReceiveDatagramUntil`, and a datagram that came before the call is returned
+even when the deadline is over. The outcome restores the receiver beside a `PeerDatagram` with the
+bytes and the `Peer`.
 
 `LocalAddresses` returns usable numeric addresses from active interfaces. Link-local, multicast,
 and unspecified addresses are excluded. Loopback addresses are optional. Results are deduplicated

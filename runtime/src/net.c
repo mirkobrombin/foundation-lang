@@ -63,6 +63,8 @@ enum {
     FDN_NET_INVALID_LIMIT = 12,
     /* As many lines as were asked for came, and none of them was empty. */
     FDN_NET_FULL = 13,
+    /* The system has no room for a datagram now. */
+    FDN_NET_NO_ROOM = 14,
     FDN_NET_PENDING = -1,
 };
 
@@ -124,6 +126,22 @@ typedef struct fdn_net_listener {
 
 typedef struct fdn_net_datagram {
     fdn_net_socket socket;
+    /* The rest is for the halves of a split socket. The lock guards it, except for what arrives,
+       which belongs to the receiver. */
+    size_t references;
+    bool sender_open;
+    bool receiver_open;
+    bool aborted;
+    bool six;
+    /* The receive that waits for a datagram. */
+    struct fdn_net_request *waiting;
+    uint8_t *data;
+    size_t capacity;
+#if defined(_WIN32)
+    CRITICAL_SECTION lock;
+#else
+    pthread_mutex_t lock;
+#endif
 } fdn_net_datagram;
 
 static fdn_net_connection *fdn_net_connection_open(fdn_net_socket socket);
@@ -143,6 +161,7 @@ typedef enum fdn_net_request_kind {
     FDN_NET_REQUEST_CONNECT,
     FDN_NET_REQUEST_READ_LINE,
     FDN_NET_REQUEST_WRITE_ALL,
+    FDN_NET_REQUEST_RECEIVE,
 } fdn_net_request_kind;
 
 typedef enum fdn_net_read_mode {
@@ -188,6 +207,16 @@ typedef struct fdn_net_request {
             size_t length;
             size_t offset;
         } write;
+        struct {
+            fdn_net_datagram *datagram;
+            size_t limit;
+            uint64_t *bytes;
+            uint64_t *high;
+            uint64_t *low;
+            uint64_t *port;
+            uint32_t *zone;
+            bool *six;
+        } receive;
     } value;
 } fdn_net_request;
 
@@ -293,6 +322,26 @@ static void fdn_net_listener_leave(fdn_net_listener* listener) {
 #else
     if (pthread_mutex_unlock(&listener->lock) != 0) {
         fdn_panic_cstr("network listener unlock failed");
+    }
+#endif
+}
+
+static void fdn_net_datagram_enter(fdn_net_datagram *datagram) {
+#if defined(_WIN32)
+    EnterCriticalSection(&datagram->lock);
+#else
+    if (pthread_mutex_lock(&datagram->lock) != 0) {
+        fdn_panic_cstr("network datagram lock failed");
+    }
+#endif
+}
+
+static void fdn_net_datagram_leave(fdn_net_datagram *datagram) {
+#if defined(_WIN32)
+    LeaveCriticalSection(&datagram->lock);
+#else
+    if (pthread_mutex_unlock(&datagram->lock) != 0) {
+        fdn_panic_cstr("network datagram unlock failed");
     }
 #endif
 }
@@ -1524,6 +1573,11 @@ static void fdn_net_request_finish(fdn_net_request *request, int32_t status) {
         fdn_net_close_half(request->value.write.connection, false);
     } else if (request->kind == FDN_NET_REQUEST_READ_LINE) {
         status = fdn_net_read_lines_failed(request, status);
+    } else if (request->kind == FDN_NET_REQUEST_RECEIVE) {
+        fdn_net_datagram *datagram = request->value.receive.datagram;
+        fdn_net_datagram_enter(datagram);
+        datagram->waiting = NULL;
+        fdn_net_datagram_leave(datagram);
     }
     fdn_dealloc(request);
     fdn_net_count_remove(&fdn_net_requests_count);
@@ -1894,10 +1948,20 @@ static int32_t fdn_net_write_ready(fdn_net_request *request) {
 }
 
 static short fdn_net_request_events(const fdn_net_request *request) {
-    return request->kind == FDN_NET_REQUEST_ACCEPT || request->kind == FDN_NET_REQUEST_READ_LINE
+    return request->kind == FDN_NET_REQUEST_ACCEPT || request->kind == FDN_NET_REQUEST_READ_LINE ||
+                   request->kind == FDN_NET_REQUEST_RECEIVE
                ? FDN_NET_POLL_READ
                : FDN_NET_POLL_WRITE;
 }
+
+static bool fdn_net_datagram_aborted(fdn_net_datagram *datagram) {
+    fdn_net_datagram_enter(datagram);
+    const bool aborted = datagram->aborted;
+    fdn_net_datagram_leave(datagram);
+    return aborted;
+}
+
+static int32_t fdn_net_receive_ready(fdn_net_request *request);
 
 static int32_t fdn_net_request_ready(fdn_net_request *request) {
     switch (request->kind) {
@@ -1907,6 +1971,8 @@ static int32_t fdn_net_request_ready(fdn_net_request *request) {
             return fdn_net_connect_ready(request);
         case FDN_NET_REQUEST_READ_LINE:
             return fdn_net_read_ready(request);
+        case FDN_NET_REQUEST_RECEIVE:
+            return fdn_net_receive_ready(request);
         case FDN_NET_REQUEST_WRITE_ALL:
             break;
     }
@@ -1980,6 +2046,9 @@ static void fdn_net_service_wait(void *context, uint64_t deadline) {
         if ((ready > 0 && service->descriptors[index + 1].revents != 0) ||
             (woken && request->kind == FDN_NET_REQUEST_ACCEPT)) {
             status = fdn_net_request_ready(request);
+        } else if (woken && request->kind == FDN_NET_REQUEST_RECEIVE &&
+                   fdn_net_datagram_aborted(request->value.receive.datagram)) {
+            status = FDN_NET_CLOSED;
         }
         if (status == FDN_NET_PENDING && request->deadline != UINT64_MAX) {
             if (now == 0) now = foundation_runtime_time_monotonic_nanoseconds();
@@ -2013,6 +2082,8 @@ static bool fdn_net_submit(const fdn_net_request *asked) {
         fdn_net_listener *listener = request->value.accept.listener;
         request->value.accept.next = listener->waiting;
         listener->waiting = request;
+    } else if (request->kind == FDN_NET_REQUEST_RECEIVE) {
+        request->value.receive.datagram->waiting = request;
     }
     service->descriptors[0] =
         (fdn_net_pollfd){.fd = service->wake_read, .events = FDN_NET_POLL_READ};
@@ -2555,7 +2626,17 @@ int32_t foundation_runtime_net_datagram_open(const fdn_string *address,
         }
     }
     datagram = fdn_alloc(sizeof(*datagram));
+    (void)memset(datagram, 0, sizeof(*datagram));
     datagram->socket = native_socket;
+#if defined(_WIN32)
+    InitializeCriticalSection(&datagram->lock);
+#else
+    if (pthread_mutex_init(&datagram->lock, NULL) != 0) {
+        fdn_dealloc(datagram);
+        fdn_net_close_socket(native_socket);
+        fdn_panic_cstr("network datagram initialization failed");
+    }
+#endif
     fdn_net_count_add(&fdn_net_datagrams_count);
     *handle = (uint64_t)(uintptr_t)datagram;
     *bound_port = fdn_net_sockaddr_port(&storage);
@@ -2664,6 +2745,21 @@ static int32_t fdn_net_datagram_resolve(const fdn_string *host, uint64_t port, i
     return error == 0 ? FDN_NET_OK : FDN_NET_RESOLVE_FAILED;
 }
 
+static int fdn_net_send_to(fdn_net_socket socket, const uint8_t *data, size_t length,
+                           const struct sockaddr *address, int address_length) {
+    int sent;
+    do {
+#if defined(_WIN32)
+        sent = sendto(socket, (const char *)data, (int)length, 0, address, address_length);
+#else
+        const ssize_t count = sendto(socket, data, length, fdn_net_send_flags(), address,
+                                     (socklen_t)address_length);
+        sent = count > INT_MAX ? INT_MAX : (int)count;
+#endif
+    } while (sent < 0 && fdn_net_interrupted(fdn_net_last_error()));
+    return sent;
+}
+
 int32_t foundation_runtime_net_datagram_send(uint64_t handle,
                                              const fdn_string *host,
                                              uint64_t port,
@@ -2723,18 +2819,8 @@ int32_t foundation_runtime_net_datagram_send(uint64_t handle,
         item = result;
     }
     for (; item != NULL; item = item->ai_next) {
-        int sent;
-        do {
-#if defined(_WIN32)
-            sent = sendto(datagram->socket, (const char *)data, (int)length, 0,
-                          item->ai_addr, (int)item->ai_addrlen);
-#else
-            const ssize_t count = sendto(datagram->socket, data, length,
-                                         fdn_net_send_flags(), item->ai_addr,
-                                         item->ai_addrlen);
-            sent = count > INT_MAX ? INT_MAX : (int)count;
-#endif
-        } while (sent < 0 && fdn_net_interrupted(fdn_net_last_error()));
+        const int sent = fdn_net_send_to(datagram->socket, data, length, item->ai_addr,
+                                         (int)item->ai_addrlen);
         if (sent >= 0 && (size_t)sent == length) {
             status = FDN_NET_OK;
             break;
@@ -2769,6 +2855,25 @@ static int32_t fdn_net_datagram_peer(const struct sockaddr_storage *peer,
     return FDN_NET_OK;
 }
 
+static int fdn_net_receive_from(fdn_net_socket socket, uint8_t *data, size_t limit,
+                                struct sockaddr_storage *peer, int *peer_length) {
+    int count;
+    do {
+        *peer_length = (int)sizeof(*peer);
+#if defined(_WIN32)
+        count = recvfrom(socket, (char *)data, (int)limit, 0, (struct sockaddr *)peer,
+                         peer_length);
+#else
+        socklen_t native_length = (socklen_t)*peer_length;
+        const ssize_t received =
+            recvfrom(socket, data, limit, 0, (struct sockaddr *)peer, &native_length);
+        *peer_length = (int)native_length;
+        count = received > INT_MAX ? INT_MAX : (int)received;
+#endif
+    } while (count < 0 && fdn_net_interrupted(fdn_net_last_error()));
+    return count;
+}
+
 int32_t foundation_runtime_net_datagram_receive(
     uint64_t handle, uint64_t limit, uint64_t deadline,
     uint64_t *bytes_handle, fdn_string *address, uint64_t *port) {
@@ -2777,7 +2882,7 @@ int32_t foundation_runtime_net_datagram_receive(
     fdn_net_pollfd descriptor;
     uint8_t *data;
     struct sockaddr_storage peer;
-    int peer_length = (int)sizeof(peer);
+    int peer_length;
     int count;
     if (bytes_handle == NULL || address == NULL || port == NULL) {
         fdn_panic_cstr("network datagram receive output is null");
@@ -2813,19 +2918,7 @@ int32_t foundation_runtime_net_datagram_receive(
         break;
     }
     data = fdn_alloc((size_t)limit);
-    do {
-#if defined(_WIN32)
-        count = recvfrom(datagram->socket, (char *)data, (int)limit, 0,
-                         (struct sockaddr *)&peer, &peer_length);
-#else
-        socklen_t native_length = (socklen_t)peer_length;
-        const ssize_t received = recvfrom(datagram->socket, data, (size_t)limit,
-                                          0, (struct sockaddr *)&peer,
-                                          &native_length);
-        peer_length = (int)native_length;
-        count = received > INT_MAX ? INT_MAX : (int)received;
-#endif
-    } while (count < 0 && fdn_net_interrupted(fdn_net_last_error()));
+    count = fdn_net_receive_from(datagram->socket, data, (size_t)limit, &peer, &peer_length);
     if (count < 0) {
         fdn_dealloc(data);
         return FDN_NET_IO;
@@ -2846,6 +2939,20 @@ int32_t foundation_runtime_net_datagram_receive(
     return FDN_NET_OK;
 }
 
+static void fdn_net_datagram_destroy(fdn_net_datagram *datagram) {
+    fdn_net_close_socket(datagram->socket);
+    fdn_dealloc(datagram->data);
+#if defined(_WIN32)
+    DeleteCriticalSection(&datagram->lock);
+#else
+    if (pthread_mutex_destroy(&datagram->lock) != 0) {
+        fdn_panic_cstr("network datagram destroy failed");
+    }
+#endif
+    fdn_dealloc(datagram);
+    fdn_net_count_remove(&fdn_net_datagrams_count);
+}
+
 void foundation_runtime_net_datagram_close(uint64_t *handle) {
     fdn_net_datagram *datagram;
     if (handle == NULL || *handle == 0) {
@@ -2853,10 +2960,404 @@ void foundation_runtime_net_datagram_close(uint64_t *handle) {
     }
     datagram = (fdn_net_datagram *)(uintptr_t)*handle;
     *handle = 0;
-    fdn_net_close_socket(datagram->socket);
-    datagram->socket = FDN_NET_INVALID_SOCKET;
-    fdn_dealloc(datagram);
-    fdn_net_count_remove(&fdn_net_datagrams_count);
+    fdn_net_datagram_destroy(datagram);
+}
+
+int32_t foundation_runtime_net_datagram_split_controlled(uint64_t *handle, uint64_t *sender,
+                                                         uint64_t *receiver,
+                                                         uint64_t *controller, bool *six) {
+    struct sockaddr_storage local;
+#if defined(_WIN32)
+    int length = (int)sizeof(local);
+#else
+    socklen_t length = (socklen_t)sizeof(local);
+#endif
+    if (handle == NULL || sender == NULL || receiver == NULL || controller == NULL ||
+        six == NULL) {
+        fdn_panic_cstr("network datagram split output is null");
+    }
+    *sender = 0;
+    *receiver = 0;
+    *controller = 0;
+    *six = false;
+    fdn_net_datagram *datagram = (fdn_net_datagram *)(uintptr_t)*handle;
+    if (datagram == NULL) {
+        return FDN_NET_CLOSED;
+    }
+    if (getsockname(datagram->socket, (struct sockaddr *)&local, &length) != 0 ||
+        !fdn_net_nonblocking(datagram->socket)) {
+        return FDN_NET_IO;
+    }
+    datagram->six = local.ss_family == AF_INET6;
+    datagram->references = 3;
+    datagram->sender_open = true;
+    datagram->receiver_open = true;
+    *sender = *handle;
+    *receiver = *handle;
+    *controller = *handle;
+    *six = datagram->six;
+    *handle = 0;
+    return FDN_NET_OK;
+}
+
+/* Gives up a half, or the controller when half is null. The socket closes with the last half. */
+static void fdn_net_datagram_release(fdn_net_datagram *datagram, bool *half) {
+    fdn_net_socket socket = FDN_NET_INVALID_SOCKET;
+    fdn_net_datagram_enter(datagram);
+    if (half != NULL) {
+        *half = false;
+        if (!datagram->sender_open && !datagram->receiver_open) {
+            socket = datagram->socket;
+            datagram->socket = FDN_NET_INVALID_SOCKET;
+        }
+    }
+    const bool destroy = --datagram->references == 0;
+    fdn_net_datagram_leave(datagram);
+    fdn_net_close_socket(socket);
+    if (destroy) {
+        fdn_net_datagram_destroy(datagram);
+    }
+}
+
+void foundation_runtime_net_datagram_sender_close(uint64_t handle) {
+    fdn_net_datagram *datagram = (fdn_net_datagram *)(uintptr_t)handle;
+    if (datagram != NULL) {
+        fdn_net_datagram_release(datagram, &datagram->sender_open);
+    }
+}
+
+void foundation_runtime_net_datagram_receiver_close(uint64_t handle) {
+    fdn_net_datagram *datagram = (fdn_net_datagram *)(uintptr_t)handle;
+    if (datagram != NULL) {
+        fdn_net_datagram_release(datagram, &datagram->receiver_open);
+    }
+}
+
+void foundation_runtime_net_datagram_controller_close(uint64_t handle) {
+    fdn_net_datagram *datagram = (fdn_net_datagram *)(uintptr_t)handle;
+    if (datagram != NULL) {
+        fdn_net_datagram_release(datagram, NULL);
+    }
+}
+
+/* The socket stays open until the halves are gone, because their threads may be using it. */
+void foundation_runtime_net_datagram_controller_abort(uint64_t handle) {
+    fdn_net_datagram *datagram = (fdn_net_datagram *)(uintptr_t)handle;
+    if (datagram == NULL) {
+        return;
+    }
+    fdn_net_datagram_enter(datagram);
+    datagram->aborted = true;
+    /* A request leaves the datagram under the lock before its thread frees it. */
+    if (datagram->waiting != NULL) {
+        fdn_net_service_signal(datagram->waiting->service);
+    }
+    fdn_net_datagram_leave(datagram);
+    fdn_net_datagram_release(datagram, NULL);
+}
+
+typedef struct fdn_net_peer {
+    uint64_t high;
+    uint64_t low;
+    uint64_t port;
+    uint32_t zone;
+    bool six;
+} fdn_net_peer;
+
+static uint64_t fdn_net_big_read(const uint8_t *bytes) {
+    uint64_t value = 0;
+    for (size_t index = 0; index < 8; ++index) value = value << 8 | bytes[index];
+    return value;
+}
+
+static void fdn_net_big_write(uint8_t *bytes, uint64_t value) {
+    for (size_t index = 8; index-- > 0; value >>= 8) bytes[index] = (uint8_t)value;
+}
+
+static bool fdn_net_peer_from(const struct sockaddr_storage *storage, fdn_net_peer *peer) {
+    (void)memset(peer, 0, sizeof(*peer));
+    if (storage->ss_family == AF_INET) {
+        peer->low = ntohl(((const struct sockaddr_in *)storage)->sin_addr.s_addr);
+    } else if (storage->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *value = (const struct sockaddr_in6 *)storage;
+        const uint8_t *address = (const uint8_t *)&value->sin6_addr;
+        peer->high = fdn_net_big_read(address);
+        peer->low = fdn_net_big_read(address + 8);
+        peer->zone = (uint32_t)value->sin6_scope_id;
+        peer->six = true;
+    } else {
+        return false;
+    }
+    peer->port = fdn_net_sockaddr_port(storage);
+    return true;
+}
+
+/* Returns the length of the address, or zero for numbers that are none. */
+static int fdn_net_peer_to(const fdn_net_peer *peer, struct sockaddr_storage *storage) {
+    (void)memset(storage, 0, sizeof(*storage));
+    if (peer->port == 0 || peer->port > UINT64_C(65535)) return 0;
+    if (!peer->six) {
+        struct sockaddr_in *value = (struct sockaddr_in *)storage;
+        if (peer->high != 0 || peer->low > UINT32_MAX) return 0;
+        value->sin_family = AF_INET;
+        value->sin_port = htons((uint16_t)peer->port);
+        value->sin_addr.s_addr = htonl((uint32_t)peer->low);
+        return (int)sizeof(*value);
+    }
+    struct sockaddr_in6 *value = (struct sockaddr_in6 *)storage;
+    uint8_t *address = (uint8_t *)&value->sin6_addr;
+    value->sin6_family = AF_INET6;
+    value->sin6_port = htons((uint16_t)peer->port);
+    fdn_net_big_write(address, peer->high);
+    fdn_net_big_write(address + 8, peer->low);
+    value->sin6_scope_id = peer->zone;
+    return (int)sizeof(*value);
+}
+
+int32_t foundation_runtime_net_peer_numeric(const fdn_string *host, uint64_t port, bool six,
+                                            uint64_t *high, uint64_t *low) {
+    struct sockaddr_storage storage;
+    fdn_net_peer peer;
+    int length = 0;
+    if (high == NULL || low == NULL) {
+        fdn_panic_cstr("network peer output is null");
+    }
+    if (!fdn_net_host_valid(host) || port == 0 || port > UINT64_C(65535)) {
+        return FDN_NET_INVALID_ADDRESS;
+    }
+    if (!fdn_net_numeric_address(host, port, six ? AF_INET6 : AF_INET, &storage, &length)) {
+        return FDN_NET_RESOLVE_FAILED;
+    }
+    (void)fdn_net_peer_from(&storage, &peer);
+    *high = peer.high;
+    *low = peer.low;
+    return FDN_NET_OK;
+}
+
+int32_t foundation_runtime_net_peer_resolve(const fdn_string *host, uint64_t port, bool six,
+                                            uint64_t *high, uint64_t *low, uint32_t *zone) {
+    struct sockaddr_storage storage;
+    fdn_net_peer peer;
+    struct addrinfo *result = NULL;
+    if (high == NULL || low == NULL || zone == NULL) {
+        fdn_panic_cstr("network peer output is null");
+    }
+    if (!fdn_net_host_valid(host) || port == 0 || port > UINT64_C(65535)) {
+        return FDN_NET_INVALID_ADDRESS;
+    }
+    int32_t status = fdn_net_datagram_resolve(host, port, six ? AF_INET6 : AF_INET, &result);
+    if (status != FDN_NET_OK) {
+        return status;
+    }
+    status = FDN_NET_RESOLVE_FAILED;
+    if (result != NULL && result->ai_addr != NULL && result->ai_addrlen <= sizeof(storage)) {
+        (void)memset(&storage, 0, sizeof(storage));
+        (void)memcpy(&storage, result->ai_addr, result->ai_addrlen);
+        if (fdn_net_peer_from(&storage, &peer) && peer.six == six) {
+            *high = peer.high;
+            *low = peer.low;
+            *zone = peer.zone;
+            status = FDN_NET_OK;
+        }
+    }
+    if (result != NULL) {
+        freeaddrinfo(result);
+    }
+    return status;
+}
+
+int32_t foundation_runtime_net_peer_text(uint64_t high, uint64_t low, uint32_t zone, bool six,
+                                         fdn_string *address) {
+    /* The text leaves the port out, but an address has one. */
+    const fdn_net_peer peer = {.high = high, .low = low, .port = 1, .zone = zone, .six = six};
+    struct sockaddr_storage storage;
+    uint64_t port = 0;
+    if (address == NULL) {
+        fdn_panic_cstr("network peer text output is null");
+    }
+    const int length = fdn_net_peer_to(&peer, &storage);
+    if (length == 0) {
+        return FDN_NET_INVALID_ADDRESS;
+    }
+    fdn_net_global_enter();
+    const bool started = fdn_net_platform_start();
+    fdn_net_global_leave();
+    if (!started) {
+        return FDN_NET_IO;
+    }
+    return fdn_net_datagram_peer(&storage, length, address, &port);
+}
+
+/* Windows tells a socket that nobody took a datagram it sent before. */
+static bool fdn_net_datagram_unheard(int error) {
+#if defined(_WIN32)
+    return error == WSAECONNRESET || error == WSAENETRESET;
+#else
+    (void)error;
+    return false;
+#endif
+}
+
+static bool fdn_net_datagram_no_room(int error) {
+#if defined(_WIN32)
+    return fdn_net_would_block(error) || error == WSAENOBUFS;
+#else
+    return fdn_net_would_block(error) || error == ENOBUFS;
+#endif
+}
+
+int32_t foundation_runtime_net_datagram_send_ready(uint64_t sender, uint64_t high, uint64_t low,
+                                                   uint64_t port, uint32_t zone, bool six,
+                                                   const uint8_t *data, uint64_t length) {
+    const fdn_net_peer peer = {.high = high, .low = low, .port = port, .zone = zone, .six = six};
+    fdn_net_datagram *datagram = (fdn_net_datagram *)(uintptr_t)sender;
+    struct sockaddr_storage address;
+    if (data == NULL && length != 0) {
+        fdn_panic_cstr("invalid network datagram send");
+    }
+    if (datagram == NULL) {
+        return FDN_NET_CLOSED;
+    }
+    if (length > UINT64_C(65507)) {
+        return FDN_NET_INVALID_LIMIT;
+    }
+    const int address_length = fdn_net_peer_to(&peer, &address);
+    if (address_length == 0 || six != datagram->six) {
+        return FDN_NET_INVALID_ADDRESS;
+    }
+    if (fdn_net_datagram_aborted(datagram)) {
+        return FDN_NET_CLOSED;
+    }
+    for (;;) {
+        /* The socket is open as long as this half is. */
+        if (fdn_net_send_to(datagram->socket, data, (size_t)length,
+                            (const struct sockaddr *)&address, address_length) >= 0) {
+            return FDN_NET_OK;
+        }
+        const int error = fdn_net_last_error();
+        if (fdn_net_datagram_unheard(error)) {
+            continue;
+        }
+        return fdn_net_datagram_no_room(error) ? FDN_NET_NO_ROOM : FDN_NET_IO;
+    }
+}
+
+/* Windows reports a datagram above the limit as an error, after it filled the buffer. */
+static bool fdn_net_datagram_cut(int error) {
+#if defined(_WIN32)
+    return error == WSAEMSGSIZE;
+#else
+    (void)error;
+    return false;
+#endif
+}
+
+static int32_t fdn_net_receive_ready(fdn_net_request *request) {
+    fdn_net_datagram *datagram = request->value.receive.datagram;
+    struct sockaddr_storage address;
+    int address_length;
+    fdn_net_peer peer;
+    if (fdn_net_datagram_aborted(datagram)) {
+        return FDN_NET_CLOSED;
+    }
+    for (;;) {
+        int count = fdn_net_receive_from(request->socket, datagram->data,
+                                         request->value.receive.limit, &address,
+                                         &address_length);
+        if (count < 0) {
+            const int error = fdn_net_last_error();
+            if (fdn_net_datagram_unheard(error)) {
+                continue;
+            }
+            if (!fdn_net_datagram_cut(error)) {
+                return fdn_net_would_block(error) ? FDN_NET_PENDING : FDN_NET_IO;
+            }
+            count = (int)request->value.receive.limit;
+        }
+        if (!fdn_net_peer_from(&address, &peer)) {
+            return FDN_NET_IO;
+        }
+        uint8_t *data = NULL;
+        if (count != 0) {
+            data = fdn_alloc((size_t)count);
+            (void)memcpy(data, datagram->data, (size_t)count);
+        }
+        if (fdn_bytes_adopt(data, (size_t)count, (size_t)count, request->value.receive.bytes) !=
+            0) {
+            fdn_dealloc(data);
+            return FDN_NET_IO;
+        }
+        *request->value.receive.high = peer.high;
+        *request->value.receive.low = peer.low;
+        *request->value.receive.port = peer.port;
+        *request->value.receive.zone = peer.zone;
+        *request->value.receive.six = peer.six;
+        return FDN_NET_OK;
+    }
+}
+
+void foundation_runtime_net_datagram_receive_until_start(
+    uint64_t receiver, uint64_t limit, uint64_t deadline, uint64_t *bytes, uint64_t *high,
+    uint64_t *low, uint64_t *port, uint32_t *zone, bool *six, fdn_reactor_operation *operation) {
+    /* No datagram is longer. */
+    const size_t longest = 65535;
+    fdn_net_datagram *datagram = (fdn_net_datagram *)(uintptr_t)receiver;
+    fdn_net_request request;
+    if (bytes == NULL || high == NULL || low == NULL || port == NULL || zone == NULL ||
+        six == NULL || operation == NULL) {
+        fdn_panic_cstr("invalid network datagram receive");
+    }
+    *bytes = 0;
+    if (datagram == NULL) {
+        fdn_reactor_complete(operation, FDN_NET_CLOSED);
+        return;
+    }
+    if (limit == 0 || limit > UINT64_C(16777216)) {
+        fdn_reactor_complete(operation, FDN_NET_INVALID_LIMIT);
+        return;
+    }
+    (void)memset(&request, 0, sizeof(request));
+    request.operation = operation;
+    request.kind = FDN_NET_REQUEST_RECEIVE;
+    request.socket = datagram->socket;
+    request.deadline = deadline;
+    request.value.receive.datagram = datagram;
+    request.value.receive.limit = limit > longest ? longest : (size_t)limit;
+    request.value.receive.bytes = bytes;
+    request.value.receive.high = high;
+    request.value.receive.low = low;
+    request.value.receive.port = port;
+    request.value.receive.zone = zone;
+    request.value.receive.six = six;
+    if (datagram->capacity < request.value.receive.limit) {
+        fdn_dealloc(datagram->data);
+        datagram->data = fdn_alloc(request.value.receive.limit);
+        datagram->capacity = request.value.receive.limit;
+    }
+    /* A datagram that arrived already is taken here, without a wait, and is not late. */
+    int32_t status = fdn_net_receive_ready(&request);
+    if (status == FDN_NET_PENDING && deadline != UINT64_MAX &&
+        foundation_runtime_time_monotonic_nanoseconds() >= deadline) {
+        status = FDN_NET_TIMEOUT;
+    }
+    if (status != FDN_NET_PENDING) {
+        fdn_reactor_complete(operation, status);
+        return;
+    }
+    fdn_net_datagram_enter(datagram);
+    if (datagram->aborted) {
+        status = FDN_NET_CLOSED;
+    } else if (!fdn_net_submit(&request)) {
+        status = FDN_NET_IO;
+    }
+    fdn_net_datagram_leave(datagram);
+    if (status != FDN_NET_PENDING) {
+        fdn_reactor_complete(operation, status);
+    }
+}
+
+void foundation_runtime_net_datagram_receive_cancel(fdn_reactor_operation *operation) {
+    fdn_net_cancel(operation);
 }
 
 static int fdn_net_local_rank(const struct sockaddr *address,

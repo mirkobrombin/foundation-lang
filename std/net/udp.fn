@@ -1,0 +1,284 @@
+package std.net
+
+import std.bytes
+import std.concurrent
+
+// The halves of a UDP socket: one task waits for datagrams while another one sends on the same
+// socket.
+
+// Holds the numeric address and the port of the other side. It can be copied, kept and compared.
+struct UdpPeer {
+    // Holds the upper half of an address of IPv6, and zero for IPv4.
+    High u64
+    // Holds the lower half, or all 32 bits of IPv4.
+    Low u64
+    // Holds the port.
+    Port u64
+    // Names the interface of an address of IPv6 that is local to a link.
+    Zone u32
+    // Tells whether the address is one of IPv6.
+    IsSix bool
+
+    // Writes the numeric IP address without its port.
+    fn Address(self) Result<String, Error> {
+        var address = ""
+        const status = peerTextNative(self.High, self.Low, self.Zone, self.IsSix, &address)
+        if status == 0 return .Ok(address)
+        .Err(errorFor(status))
+    }
+}
+
+extern c fn splitDatagramNative(
+    &handle u64,
+    &sender u64,
+    &receiver u64,
+    &controller u64,
+    &six bool
+) i32 as foundation_runtime_net_datagram_split_controlled
+
+extern c fn closeDatagramSenderNative(
+    sender u64
+) void as foundation_runtime_net_datagram_sender_close
+
+extern c fn closeDatagramReceiverNative(
+    receiver u64
+) void as foundation_runtime_net_datagram_receiver_close
+
+extern c fn closeDatagramControllerNative(
+    controller u64
+) void as foundation_runtime_net_datagram_controller_close
+
+extern c fn abortDatagramControllerNative(
+    controller u64
+) void as foundation_runtime_net_datagram_controller_abort
+
+extern c fn numericPeerNative(
+    host String,
+    port u64,
+    six bool,
+    &high u64,
+    &low u64
+) i32 as foundation_runtime_net_peer_numeric
+
+@blocking
+extern c fn resolvePeerNative(
+    host String,
+    port u64,
+    six bool,
+    &high u64,
+    &low u64,
+    &zone u32
+) i32 as foundation_runtime_net_peer_resolve
+
+extern c fn peerTextNative(
+    high u64,
+    low u64,
+    zone u32,
+    six bool,
+    &address String
+) i32 as foundation_runtime_net_peer_text
+
+extern c fn sendReadyNative(
+    sender u64,
+    high u64,
+    low u64,
+    port u64,
+    zone u32,
+    six bool,
+    data *const u8,
+    length u64
+) i32 as foundation_runtime_net_datagram_send_ready
+
+@callback(cancel = foundation_runtime_net_datagram_receive_cancel)
+extern c fn receiveUntilNative(
+    receiver u64,
+    limit u64,
+    deadline u64,
+    &value u64,
+    &high u64,
+    &low u64,
+    &port u64,
+    &zone u32,
+    &six bool
+) i32 as foundation_runtime_net_datagram_receive_until_start
+
+methods UdpSocket {
+    // Consumes the socket and produces halves that work at the same time, with control for
+    // aborting both.
+    fn SplitControlled($self) Result<ControlledDatagrams, Error> {
+        var socket = self
+        var sender u64 = 0
+        var receiver u64 = 0
+        var controller u64 = 0
+        var six = false
+        const status = splitDatagramNative(
+            &socket.handle,
+            &sender,
+            &receiver,
+            &controller,
+            &six
+        )
+        if status == 0 {
+            return .Ok(ControlledDatagrams {
+                Sender = own UdpSender { handle = sender six = six }
+                Receiver = own UdpReceiver { handle = receiver }
+                Controller = own UdpController { handle = controller }
+            })
+        }
+        .Err(errorFor(status))
+    }
+}
+
+// Owns the sending half of one UDP socket.
+@concurrent.Transferable()
+struct UdpSender {
+    handle u64
+    six bool
+
+    // Looks a host up for this socket. An address in numbers needs no blocking call.
+    fn ResolvePeer(self, $host String, port u64) Task<Result<UdpPeer, Error>> {
+        spawn resolvePeer($host, port, self.six)
+    }
+
+    // Sends one complete datagram at once, without a wait. False means that the system has no room
+    // for it now. A failure leaves the sender open.
+    fn SendReady(&self, peer UdpPeer, value [u8]) Result<bool, Error> {
+        var status i32 = 0
+        // SAFETY: bounds: the runtime reads the bytes of the value during the call only.
+        unsafe {
+            const data = if len(value) == 0 { null<*const u8>() } else { addressOf(value[0]) }
+            status = sendReadyNative(
+                self.handle,
+                peer.High,
+                peer.Low,
+                peer.Port,
+                peer.Zone,
+                peer.IsSix,
+                data,
+                u64.From(len(value))
+            )
+        }
+        if status == 0 return .Ok(true)
+        if status == 14 return .Ok(false)
+        .Err(errorFor(status))
+    }
+
+    fn drop(&self) void {
+        const handle = replace self.handle with 0
+        if handle != 0 {
+            closeDatagramSenderNative(handle)
+        }
+    }
+}
+
+// Owns the receiving half of one UDP socket.
+@concurrent.Transferable()
+struct UdpReceiver {
+    handle u64
+
+    fn drop(&self) void {
+        const handle = replace self.handle with 0
+        if handle != 0 {
+            closeDatagramReceiverNative(handle)
+        }
+    }
+}
+
+// Owns cancellation control for both halves of one split UDP socket.
+@concurrent.Transferable()
+struct UdpController {
+    handle u64
+
+    // Ends a pending receive and all later work of both halves, and releases this controller.
+    fn Abort(&self) bool {
+        const handle = replace self.handle with 0
+        if handle == 0 return false
+        abortDatagramControllerNative(handle)
+        true
+    }
+
+    fn drop(&self) void {
+        const handle = replace self.handle with 0
+        if handle != 0 {
+            closeDatagramControllerNative(handle)
+        }
+    }
+}
+
+// Owns independent halves of a UDP socket and shared abort control.
+@concurrent.Transferable()
+struct ControlledDatagrams {
+    Sender own UdpSender
+    Receiver own UdpReceiver
+    Controller own UdpController
+}
+
+// Contains one complete UDP datagram and who sent it.
+struct PeerDatagram {
+    // Owns the exact received payload.
+    Data own bytes.Bytes
+    // Names the sender, ready for an answer.
+    Peer UdpPeer
+}
+
+// Restores a receiver beside one received datagram.
+struct PeerReceiveOutcome {
+    // Restores the receiver after completion, timeout, or failure.
+    Receiver own UdpReceiver
+    // Contains one complete datagram or its typed failure.
+    Value Result<PeerDatagram, Error>
+}
+
+task resolvePeer($host String, port u64, six bool) Result<UdpPeer, Error> {
+    var high u64 = 0
+    var low u64 = 0
+    var zone u32 = 0
+    const numeric = numericPeerNative(host, port, six, &high, &low)
+    if numeric == 0 {
+        return .Ok(UdpPeer { High = high Low = low Port = port Zone = zone IsSix = six })
+    }
+    // A failed lookup means a host that is no number of this family.
+    if numeric != 2 return .Err(errorFor(numeric))
+    const resolved = resolvePeerNative(host, port, six, &high, &low, &zone)
+    if resolved == 0 {
+        return .Ok(UdpPeer { High = high Low = low Port = port Zone = zone IsSix = six })
+    }
+    .Err(errorFor(resolved))
+}
+
+// Receives one bounded datagram before an absolute monotonic deadline, without a blocked thread.
+task ReceivePeerUntil(
+    $receiver own UdpReceiver,
+    limit u64,
+    deadline Deadline
+) PeerReceiveOutcome {
+    var handle u64 = 0
+    var high u64 = 0
+    var low u64 = 0
+    var port u64 = 0
+    var zone u32 = 0
+    var six = false
+    const status = receiveUntilNative(
+        receiver.handle,
+        limit,
+        deadline.nanoseconds,
+        &handle,
+        &high,
+        &low,
+        &port,
+        &zone,
+        &six
+    )
+    if status != 0 {
+        return PeerReceiveOutcome { Receiver = receiver Value = .Err(errorFor(status)) }
+    }
+    const data = bytes.ClaimRuntimeHandle(handle) else error {
+        discard error
+        return PeerReceiveOutcome { Receiver = receiver Value = .Err(.Io) }
+    }
+    const peer = UdpPeer { High = high Low = low Port = port Zone = zone IsSix = six }
+    PeerReceiveOutcome {
+        Receiver = receiver
+        Value = .Ok(PeerDatagram { Data = data Peer = peer })
+    }
+}
