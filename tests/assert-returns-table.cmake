@@ -6,6 +6,10 @@ endif()
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 file(READ "${DIRECTORY}/deep.stderr" expected)
+set(link "${CC}")
+if(NOT "$ENV{FOUNDATION_TEST_SANITIZER}" STREQUAL "")
+    list(APPEND link "-fsanitize=$ENV{FOUNDATION_TEST_SANITIZER}")
+endif()
 
 function(check_returns_step)
     execute_process(COMMAND ${ARGN} WORKING_DIRECTORY "${DIRECTORY}"
@@ -56,7 +60,7 @@ if(runtime)
         elseif(mode STREQUAL "stripped")
             set(options -Wl,--strip-all)
         endif()
-        check_returns_step("${CC}" ${options} "${WORK}/deep.o" "${runtime}"
+        check_returns_step(${link} ${options} "${WORK}/deep.o" "${runtime}"
             -pthread -ldl -lm -o "${WORK}/${mode}")
         check_returns_trace("${WORK}/${mode}")
     endforeach()

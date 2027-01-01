@@ -1721,12 +1721,13 @@ check_falling_index()
 check_bounds(earlytrap "" "u64 overflow.*main[.]doubled.*main[.]between")
 check_bounds(besides "" "index out of bounds")
 check_bounds(overwrite "" "usize overflow")
-# A function that never stops calling itself runs out of stack.
+# A function that never stops calling itself runs out of stack. The test sets how much there is,
+# because without a limit the end is gigabytes away.
 check_status(0 "${COMPILER}" emit-native "${cases}/endlesscalls.fn" -o main.o)
 check_status(0 ${link} main.o "${RUNTIME}" -lm -pthread -o program)
 foreach(mode "" "one" "one;two")
-    execute_process(COMMAND "${WORK}/program" ${mode} RESULT_VARIABLE status
-        OUTPUT_QUIET ERROR_VARIABLE trace TIMEOUT 30)
+    execute_process(COMMAND sh -c "ulimit -s 8192 && exec \"$@\"" sh "${WORK}/program" ${mode}
+        RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE trace TIMEOUT 30)
     # A sanitizer catches the signal and exits with 1.
     if(NOT "${status} ${trace}" MATCHES "[Ss]egmentation|SIGSEGV|Sanitizer: stack-overflow")
         message(FATAL_ERROR "endlesscalls ${mode}: expected the end of the stack, got ${status}")
