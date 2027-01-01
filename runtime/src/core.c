@@ -1772,9 +1772,34 @@ static void *fdn_block_alloc(size_t size) {
     return malloc(size == 0 ? 1 : size);
 }
 
+/* The C library gives a large block back to the system as soon as it is free, and asks for zeroed
+   pages again when the next one comes. Work that is done many times spends half its time there. It
+   keeps up to this much from the first large block on. Larger blocks still go straight back. */
+enum { FDN_KEPT_FROM = 65536, FDN_KEPT_BYTES = 32 * 1024 * 1024 };
+
+static void fdn_memory_keep(size_t size) {
+#if defined(__GLIBC__)
+    static _Atomic bool kept = false;
+    if (size < FDN_KEPT_FROM || atomic_load_explicit(&kept, memory_order_relaxed) ||
+        atomic_exchange_explicit(&kept, true, memory_order_relaxed)) {
+        return;
+    }
+    /* What the user of the program asked for stays. */
+    if (getenv("MALLOC_TRIM_THRESHOLD_") != NULL || getenv("MALLOC_MMAP_THRESHOLD_") != NULL ||
+        getenv("GLIBC_TUNABLES") != NULL) {
+        return;
+    }
+    (void)mallopt(M_MMAP_THRESHOLD, FDN_KEPT_BYTES);
+    (void)mallopt(M_TRIM_THRESHOLD, FDN_KEPT_BYTES);
+#else
+    (void)size;
+#endif
+}
+
 /* realloc keeps the place in the line only while the block stays where it is. The way of the small
    blocks has no use for what this keeps on the stack. */
 FDN_COLD_PATH static void *fdn_block_resize(void *value, size_t previous, size_t size) {
+    fdn_memory_keep(size);
     const bool grows = fdn_block_room(size) > fdn_block_room(previous);
     if (size > previous) size = fdn_block_room(size);
     void *moved = realloc(value, size);
@@ -2489,6 +2514,9 @@ FDN_COLD_PATH static int32_t fdn_memory_allocate_slow(size_t size, void **result
         }
 #endif
     }
+#if !defined(FOUNDATION_FREESTANDING)
+    fdn_memory_keep(size);
+#endif
     return fdn_try_alloc_fresh(size, result);
 }
 
