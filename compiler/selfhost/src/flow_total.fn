@@ -15,15 +15,19 @@ fn flowOpenTotals(
     &b irBuilder,
     &function firFunction,
     &round flowRound,
-    &group flowGroup
+    &group flowGroup,
+    rounds irValue
 ) void {
     const row = group.row
+    const bounded = flowBoundsFirst(&round, row)
     var i u64 = 0
     while i < round.totals() {
         const total = round.total(i)
         i += 1
+        if total.noted && bounded && group.bound.register == 0 { flowBound(&b, &group, rounds) }
         const adds = flowSums(total.fold) && (total.value != 0 || total.mask != flowAlways())
-        const widens = round.width < flowSumWidth(&round, total) || total.noted && round.signed
+        const widens = round.width < flowSumWidth(&round, total) ||
+            total.noted && round.signed && !bounded
         if adds && widens && group.zero.register == 0 {
             group.zero = irValue { register = flowNoLanes(&b, row) }
         }
@@ -40,6 +44,33 @@ fn flowOpenTotals(
         }
         discard group.bits.add(if total.noted { flowNoLanes(&b, row) } else { 0 })
     }
+}
+
+/// Whether the elements get a bound before the loop, which then needs one addition for each group
+/// to compare them with it. Otherwise their highest bit tells it behind the loop.
+fn flowBoundsFirst(&round flowRound, row irRow) bool {
+    round.signed && round.width == 8 && !row.arm
+}
+
+/// Choose the bound so that the sum of all rounds stays below an eighth of what a word holds.
+fn flowBound(&b irBuilder, &group flowGroup, rounds irValue) void {
+    const some = flowCompute(&b, .Or, rounds, irValue { literal = 1 })
+    const highest = b.define(irInstruction {
+        operation = .Bits
+        left = some.register
+        condition = 6
+    })
+    const reach = flowCompute(&b, .Subtract, irValue { literal = 60 }, highest)
+    const bound = flowCompute(&b, .ShiftLeft, irValue { literal = 1 }, reach)
+    group.reach = reach
+    group.bound = irSpreadGroup(&b, group.row, bound)
+}
+
+/// Whether all elements were within the bound: none left it after the bound was added.
+fn flowTestBound(&b irBuilder, &group flowGroup, word irValue) void {
+    const reach = group.reach
+    const twice = flowCompute(&b, .ShiftLeft, irValue { literal = 2 }, reach)
+    flowNeed(&b, &group, irComparison { condition = 0x82 wide = true left = word right = twice })
 }
 
 /// The number that changes nothing when it is joined with another one.
@@ -142,9 +173,13 @@ fn flowAddTotal(&b irBuilder, &round flowRound, &group flowGroup, index u64) voi
         }
         if total.noted {
             var size = lanes
-            if round.signed {
-                const signs = irMoreLanes(&b, row, group.zero, lanes)
-                size = irGroup(&b, row, 0xef, lanes, signs)
+            if group.bound.register != 0 {
+                size = irGroup(&b, row, flowOpcode(.Add, 8), lanes, group.bound)
+            } else {
+                if round.signed {
+                    const signs = irMoreLanes(&b, row, group.zero, lanes)
+                    size = irGroup(&b, row, 0xef, lanes, signs)
+                }
             }
             const known = irValue { register = group.bits.at(index) }
             const all = irGroup(&b, row, 0xeb, known, size)
@@ -237,6 +272,12 @@ fn flowCloseTotals(
         const known = irValue { register = group.bits.at(i - 1) }
         const joined = flowJoinLanes(&b, row, .Or, 8, known)
         var word = flowLowWord(&b, joined)
+        if group.bound.register != 0 {
+            flowTestBound(&b, &group, word)
+            const reach = group.reach
+            flowTestTotal(&b, &function, &round, &group, total, reach, rounds)
+            continue
+        }
         var width u64 = 8
         while width > round.width {
             width /= 2

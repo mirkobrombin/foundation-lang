@@ -28,6 +28,10 @@ struct flowGroup {
     factors wordTable = newWordTable()
     // Zeros for the totals that need them.
     zero irValue = irValue {}
+    // Two to this power bounds every element of a noted total, if this was chosen before the
+    // first group, and lanes with that number.
+    reach irValue = irValue {}
+    bound irValue = irValue {}
 
     fn value(&self, step u64, part u64) irValue { self.values.at((step - 1) * self.parts + part) }
 }
@@ -317,7 +321,7 @@ fn flowLoop(
         discard steady.add(value)
         i += 1
     }
-    flowOpenTotals(&b, &function, &round, &group)
+    flowOpenTotals(&b, &function, &round, &group, left)
     const end = b.reserve(weight, false)
     irKeepBlock(&b, end)
     const turns = flowTurns(&round, &group)

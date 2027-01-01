@@ -1,0 +1,62 @@
+package main
+
+import std.array
+
+// Sums of numbers with a sign whose size grows from one bit to all of them, from totals at both
+// ends. Groups of rounds add them only while no step can overflow.
+fn sum(values [i64], from i64) i64 {
+    var total = from
+    var i usize = 0
+    while i < len(values) {
+        total += values[i]
+        i += 1
+    }
+    total
+}
+
+fn less(values [i64], from i64) i64 {
+    var total = from
+    for value in values { total -= value }
+    total
+}
+
+fn above(values [i64], least i64) i64 {
+    var total i64 = 0
+    for value in values { if value > least { total += value } }
+    total
+}
+
+fn mix(hash i64, value i64) i64 { (hash ^ value) % 4294967291 * 1000003 + (hash >> 32) }
+
+fn main() i32 {
+    var hash i64 = 1469598103
+    var length usize = 1
+    while length < 400 {
+        var bits i64 = 0
+        var size i64 = 1
+        while bits < 62 {
+            // Neighbours cancel each other, so that large numbers do not overflow.
+            var values = array.New<i64>()
+            var i usize = 0
+            while i < length {
+                values.Push(if i % 2 == 0 { size } else { -size })
+                i += 1
+            }
+            hash = mix(hash, sum(values, 0))
+            hash = mix(hash, less(values, 0))
+            hash = mix(hash, sum(values, 9223372036854775807 - size))
+            hash = mix(hash, sum(values, -9223372036854775807))
+            hash = mix(hash, less(values, 9223372036854775807))
+            hash = mix(hash, above(values, -size - 1))
+            values[length / 2] = size - 1
+            hash = mix(hash, sum(values, 5))
+            values[length / 2] = -1 - size
+            hash = mix(hash, sum(values, 5))
+            bits += 1
+            size *= 2
+        }
+        length = length * 3 / 2 + 1
+    }
+    print(hash)
+    0
+}
