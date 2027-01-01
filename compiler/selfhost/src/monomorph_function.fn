@@ -278,7 +278,7 @@ fn monomorphCallExpression(
     var operands = callOperands
     if cCallKindCCallback(kind) { state.result.hasCCallbacks = true }
     const function = if cCallKindDataAddress(kind) {
-        resumeData(&state, &source, calledFunction)
+        resumeData(&state, calledFunction)
     } else { calledFunction }
     if cCallKindDataAddress(kind) { markFirDataSymbolUsed(&state.result.dataSymbols, function) }
     if monomorphCallKindFunction(kind) {
@@ -1026,16 +1026,25 @@ fn makeMonomorphFunction(
         panic("monomorphization function limit exceeded")
     }
     var id = state.result.functions.len()
+    var fresh = true
     if state.resumed {
         const declared = source.functions.take(function) else { panic("source function slot is empty") }
         var declaration = declared
         const name = firInstanceFunction(&source, &declaration, &arguments, &receiver, receiverPresent)
+        const gone = declaration.omitted
         source.functions.restore(function, $declaration)
-        id = resumeKnown(&state, 0, name)
-        discard addSemanticTableSymbol(&state.functions, key, id)
-        if !resumeOpens(&state, id) return id
-    } else {
-        discard addSemanticTableSymbol(&state.functions, key, id)
+        const found = resumeFunction(&state, &source, name)
+        const step = found.step
+        if step == .Known || gone {
+            if step != .Known { resumeWants(&state, name) }
+            discard addSemanticTableSymbol(&state.functions, key, found.id)
+            return found.id
+        }
+        fresh = step == .Fresh
+        if !fresh { id = found.id }
+    }
+    discard addSemanticTableSymbol(&state.functions, key, id)
+    if fresh {
         discard state.result.functions.add(own newFirFunction())
         discard state.result.shared.add(false)
     }
@@ -1053,11 +1062,12 @@ fn makeMonomorphFunction(
     }
     source.functions.restore(function, $original)
     var instance = functionCopy
-    if state.result.instances.enabled && !state.resumed {
+    if state.result.instances.enabled && fresh {
         const name = firInstanceFunction(
             &source, &instance, &arguments, &receiver, receiverPresent)
         discard state.result.instances.functions.add($name)
     }
+    instance.argued = arguments.len() != 0 || receiverPresent
     instance.generic = instance.generic || receiverPresent
     if instance.generic {
         const start = text.ByteLen(monomorphUnsigned(function))

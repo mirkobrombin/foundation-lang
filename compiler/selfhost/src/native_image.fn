@@ -333,6 +333,7 @@ fn imageStruct(&c imageCodec, &value firStruct) void {
     c.flag(&value.cUnion)
     c.shape(&value.vector)
     c.string(&value.argumentNames)
+    c.words(&value.requests)
     match replace value.flexible with .None {
         Some(found): {
             var member = found
@@ -385,6 +386,7 @@ fn imageEnum(&c imageCodec, &value firEnum) void {
     c.flag(&value.builtin)
     c.flag(&value.stateMachine)
     c.string(&value.argumentNames)
+    c.words(&value.requests)
 }
 
 fn imageMethod(&c imageCodec, &value firContractMethod) void {
@@ -408,6 +410,7 @@ fn imageContract(&c imageCodec, &value firContract) void {
     imageMethods(&c, &value.methodList)
     c.flag(&value.exported)
     imageTypes(&c, &value.parents)
+    c.words(&value.requests)
 }
 
 fn imageConstant(&c imageCodec, &value firConstant) void {
@@ -496,6 +499,8 @@ fn imageFunction(&c imageCodec, &value firFunction) void {
     c.words(&value.requests)
     c.number(&value.expressionCount)
     c.number(&value.statementCount)
+    c.flag(&value.argued)
+    imageConversions(&c, &value.conversions)
     imageFacts(&c, &value)
     if !c.writing { value.omitted = value.hasBody }
 }
@@ -577,8 +582,6 @@ fn imageProgram(&c imageCodec, &program firProgram) void {
     imageContracts(&c, &program.contracts)
     imageFunctions(&c, &program.functions)
     imageDatas(&c, &program.dataSymbols)
-    imageConversions(&c, &program.conversions)
-    c.flag(&program.teardown)
     c.words(&program.tests)
     c.words(&program.copiedStructs.words)
     c.words(&program.copiedEnums.words)
@@ -863,32 +866,64 @@ fn imageConversion(&c imageCodec, &value firContractExpression) void {
     imageTargets(&c, &value.methodTargets)
 }
 
-/// Every conversion to a contract in the bodies of a program, one for each pair of types.
+/// Every conversion to a contract in a program, one for each pair of types, in the order of the
+/// functions that hold them. Each function keeps its own for the next build.
 fn imageFindConversions(&program firProgram) void {
     var seen = newSemanticSymbolTable()
+    program.conversions = newArena<firContractExpression>()
     var i u64 = 0
     while i < program.functions.len() {
         const selected = program.functions.take(i) else { panic("FIR function slot is empty") }
         var function = selected
+        if !function.omitted { imageFunctionConversions(&function) }
         var k u64 = 0
-        while k < function.expressions.len() {
-            match nativeOperand(&function, k) {
-                ContractValue(item): {
-                    var conversion = item
-                    const surface = conversion.contractType.declaration
-                    const key = nativeTableKey(surface, conversion.concreteType.declaration, surface)
-                    if conversion.concreteType.kind == .StructValue &&
-                        addSemanticTableSymbol(&seen, key, program.conversions.len()) {
-                        discard program.conversions.add($conversion)
-                    }
-                }
-                _: {}
+        while k < function.conversions.len() {
+            const taken = function.conversions.take(k) else { panic("conversion slot is empty") }
+            var conversion = taken
+            const key = imageConversionKey(&conversion)
+            if addSemanticTableSymbol(&seen, key, program.conversions.len()) {
+                discard program.conversions.add(imageCopyConversion(&conversion))
             }
+            function.conversions.restore(k, $conversion)
             k += 1
         }
         program.functions.restore(i, $function)
         i += 1
     }
+}
+
+fn imageCopyConversion(&value firContractExpression) firContractExpression {
+    firContractExpression {
+        value = value.value
+        concreteType = copySemanticType(&value.concreteType)
+        contractType = copySemanticType(&value.contractType)
+        methodTargets = copyFirContractMethodTargetArena(&value.methodTargets)
+    }
+}
+
+fn imageConversionKey(&conversion firContractExpression) String {
+    const surface = conversion.contractType.declaration
+    nativeTableKey(surface, conversion.concreteType.declaration, surface)
+}
+
+fn imageFunctionConversions(&function firFunction) void {
+    var seen = newSemanticSymbolTable()
+    var found = newArena<firContractExpression>()
+    var k u64 = 0
+    while k < function.expressions.len() {
+        match nativeOperand(&function, k) {
+            ContractValue(item): {
+                var conversion = item
+                if conversion.concreteType.kind == .StructValue &&
+                    addSemanticTableSymbol(&seen, imageConversionKey(&conversion), found.len()) {
+                    discard found.add($conversion)
+                }
+            }
+            _: {}
+        }
+        k += 1
+    }
+    function.conversions = found
 }
 
 fn emptyImageLocal() firLocal {

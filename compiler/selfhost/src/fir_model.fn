@@ -609,6 +609,10 @@ struct firFunction {
     // The instances that its text asks for, each once and in that order: four times the number, and
     // the kind in the rest.
     requests wordTable = newWordTable()
+    // Whether it is made for some type arguments or for the receiver of a contract.
+    argued bool = false
+    // The conversions to a contract in a body that is left out, one for each pair of types.
+    conversions own arena<firContractExpression> = newArena<firContractExpression>()
 }
 
 struct firStructField {
@@ -647,6 +651,7 @@ struct firStruct {
     vector vectorShape = vectorShape {}
     // The types that stand for its parameters, as a debugger shows them: "<String, i32>".
     argumentNames String = ""
+    requests wordTable = newWordTable()
 }
 
 struct firEnumVariant {
@@ -665,6 +670,7 @@ struct firEnum {
     attributes own arena<firAttributeUse>
     stateMachine bool
     argumentNames String = ""
+    requests wordTable = newWordTable()
 }
 
 struct firContractMethod {
@@ -689,6 +695,7 @@ struct firContract {
     exported bool
     attributes own arena<firAttributeUse>
     parents arena<semanticType>
+    requests wordTable = newWordTable()
 }
 
 struct firProgram {
@@ -741,7 +748,6 @@ struct firProgram {
     tests wordTable = newWordTable()
     // The bodies that the code of each function looked at, in order, as its number and the other.
     looks wordTable = newWordTable()
-    teardown bool = false
     // Whether each struct and enum is copied.
     copiedStructs flagTable = newFlagTable()
     copiedEnums flagTable = newFlagTable()

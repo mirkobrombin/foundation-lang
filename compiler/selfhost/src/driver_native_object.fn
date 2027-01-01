@@ -100,18 +100,11 @@ fn writeNativeObject(
     }
     source.instances.enabled = optionStringPresent(cacheDirectory)
     const tick = compilerTimingStamp(compilerTimingEnabled())
-    const again = resumeActive(&source)
-    var head Option<own programResume> = .None
-    if !again { head = replace source.resume with .None }
-    const made = if again { resumeProgram(&source) } else {
-        .Some(firBackendProgram(&source, testEntry, library, 0))
-    }
-    const ready = made else {
+    var program = firBackendProgram(&source, testEntry, library, 0)
+    if program.missed {
         source.missed = true
         return false
     }
-    var program = ready
-    if !again { program.resume = head }
     compilerReportTime(tick, "  instances")
     program.targetArchitecture = text.Copy(source.targetArchitecture)
     program.targetSystem = source.targetSystem
@@ -137,21 +130,12 @@ fn writeNativeTestObject(
 ) bool {
     var tests = newWordTable()
     source.instances.enabled = optionStringPresent(cacheDirectory)
-    const again = resumeActive(&source)
-    var head Option<own programResume> = .None
-    if !again { head = replace source.resume with .None }
-    const made = if again { resumeTests(&source, &selected, &tests) } else {
-        .Some(monomorphizeTestProgram(&source, &selected, &tests))
-    }
-    const ready = made else {
+    var program = monomorphizeTestProgram(&source, &selected, &tests)
+    if program.missed {
         source.missed = true
         return false
     }
-    var program = ready
-    if !again {
-        program.resume = head
-        program.tests = tests.copy()
-    }
+    program.tests = tests.copy()
     program.main = tests.at(0)
     program.targetArchitecture = text.Copy(source.targetArchitecture)
     program.targetSystem = source.targetSystem
@@ -190,8 +174,7 @@ fn writeNativeProgramObject(
 ) bool {
     if nativeRefusesSections(&program) return false
     const resumed = resumeActive(&program)
-    if !resumed { program.teardown = firProgramUsesLocals(&program) }
-    const teardown = program.teardown
+    const teardown = firProgramUsesLocals(&program)
     var exports = newWordTable()
     var i u64 = 0
     while i < program.functions.len() {
@@ -223,13 +206,13 @@ fn writeNativeProgramObject(
     compilerReportTime(tick, "  notes")
     tick = compilerTimingStamp(tick != 0)
     resumeNote(&program)
-    if resumed && !resumeAgrees(&program) {
+    if resumed && !resumeAgrees(&program, exports.len()) {
         program.missed = true
         return false
     }
     var image = imageCodec { writing = true }
-    if !resumed { imageFindConversions(&program) }
-    const kept = resumeWrite(&program, &image)
+    imageFindConversions(&program)
+    const kept = resumeWrite(&program, &image, exports.len())
     compilerReportTime(tick, "  image")
     tick = compilerTimingStamp(tick != 0)
     var cache Option<own nativeCache> = .None
