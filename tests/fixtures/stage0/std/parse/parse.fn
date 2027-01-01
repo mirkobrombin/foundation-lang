@@ -1,0 +1,518 @@
+package std.parse
+
+import std.text
+
+extern c fn parseU64Native(value String, &result u64) i32 as foundation_runtime_parse_u64
+@target(hosted)
+extern c fn parseU64RecordsNative(
+    value String,
+    separator u8,
+    &offset u64,
+    &first u64,
+    &count usize
+) i32 as foundation_runtime_parse_u64_records
+extern c fn parseI64Native(value String, &result i64) i32 as foundation_runtime_parse_i64
+@target(hosted)
+extern c fn parseF32Native(value String, &result f32) i32 as foundation_runtime_parse_f32
+@target(hosted)
+extern c fn prefixNative(value String, &result f64) u64 as foundation_runtime_parse_f64_prefix
+@target(hosted)
+extern c fn parseF64Native(value String, &result f64) i32 as foundation_runtime_parse_f64
+
+enum IntegerError {
+    Empty
+    Invalid
+    Overflow
+}
+
+// Caller-owned storage for unsigned decimal record parsing.
+struct U64RecordBatch {
+    Values [8]u64 = [0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+enum BooleanError {
+    Empty
+    Invalid
+}
+
+enum FloatError {
+    Empty
+    Invalid
+    OutOfRange
+}
+
+// Parses an ASCII boolean token after trimming Unicode whitespace.
+fn Bool(value String) Result<bool, BooleanError> {
+    var start u64 = 0
+    var end = text.ByteLen(value)
+    var width = whitespaceWidthForward(value, start, end)
+    while width != 0 {
+        start = start + width
+        width = whitespaceWidthForward(value, start, end)
+    }
+    width = whitespaceWidthBackward(value, start, end)
+    while width != 0 {
+        end = end - width
+        width = whitespaceWidthBackward(value, start, end)
+    }
+    if start == end {
+        return .Err(.Empty)
+    }
+    if tokenEquals(value, start, end, "1") || tokenEquals(value, start, end, "t") ||
+        tokenEquals(value, start, end, "true") || tokenEquals(value, start, end, "yes") ||
+        tokenEquals(value, start, end, "y") || tokenEquals(value, start, end, "on") {
+        return .Ok(true)
+    }
+    if tokenEquals(value, start, end, "0") || tokenEquals(value, start, end, "f") ||
+        tokenEquals(value, start, end, "false") || tokenEquals(value, start, end, "no") ||
+        tokenEquals(value, start, end, "n") || tokenEquals(value, start, end, "off") {
+        return .Ok(false)
+    }
+    .Err(.Invalid)
+}
+
+// Parses a decimal, hexadecimal, or special IEEE 754 binary32 value.
+@target(hosted)
+fn F32(value String) Result<f32, FloatError> {
+    var result f32 = 0.0
+    const status = parseF32Native(value, &result)
+    if status == 0 return .Ok(result)
+    .Err(floatError(status))
+}
+
+// Parses a decimal, hexadecimal, or special IEEE 754 binary64 value.
+@target(hosted)
+fn F64(value String) Result<f64, FloatError> {
+    // A plain number of few digits is read where it is.
+    const plain = plainReal(value)
+    if plain.found return .Ok(plain.value)
+    var result f64 = 0.0
+    const status = parseF64Native(value, &result)
+    if status == 0 return .Ok(result)
+    .Err(floatError(status))
+}
+
+// The number at the start of a text.
+struct FloatPrefix {
+    Value f64
+    // The bytes that the number takes with the spaces before it, and 0 when there is none.
+    Length u64
+}
+
+// Reads the number at the start of a text and leaves what follows it. A number that is too large
+// is infinite.
+@target(hosted)
+fn F64Prefix(value String) FloatPrefix {
+    var result f64 = 0.0
+    const length = prefixNative(value, &result)
+    FloatPrefix { Value = result Length = length }
+}
+
+fn U64(value String) Result<u64, IntegerError> {
+    var result u64 = 0
+    const status = parseU64Native(value, &result)
+    if status == 0 return .Ok(result)
+    .Err(integerError(status))
+}
+
+// Parses a number in a base from 2 to 36, with letters of either case after the digits. Another
+// base panics.
+fn U64Base(value String, base u32) Result<u64, IntegerError> {
+    if base < 2 || base > 36 { panic("number base must be from 2 to 36") }
+    const size = text.ByteLen(value)
+    if size == 0 return .Err(.Empty)
+    const width = u64.From(base)
+    const largest u64 = 18446744073709551615
+    var result u64 = 0
+    var index u64 = 0
+    var overflows = false
+    while index < size {
+        const digit = digitValue(value, index)
+        if digit >= width return .Err(.Invalid)
+        if result > (largest - digit) / width { overflows = true }
+        if !overflows { result = result * width + digit }
+        index += 1
+    }
+    if overflows return .Err(.Overflow)
+    .Ok(result)
+}
+
+// The value of a digit or a letter, and 36 for any other byte.
+fn digitValue(value String, index u64) u64 {
+    const code = text.ByteAt(value, index) else { return 36 }
+    if code >= 48 && code <= 57 return code - 48
+    if code >= 65 && code <= 90 return code - 55
+    if code >= 97 && code <= 122 return code - 87
+    36
+}
+
+// Parses up to eight unsigned decimal records separated by an ASCII non-digit byte.
+// Advances offset past the last parsed record and its separator, when present.
+// Returns zero at end of input. An invalid or overflowing record is left unconsumed.
+@target(hosted)
+fn U64Records(
+    value String,
+    separator u8,
+    &offset u64,
+    &records U64RecordBatch
+) Result<usize, IntegerError> {
+    var count usize = 0
+    const status = parseU64RecordsNative(value, separator, &offset, &records.Values[0], &count)
+    if status == 0 return .Ok(count)
+    .Err(integerError(status))
+}
+
+fn I64(value String) Result<i64, IntegerError> {
+    // A number of digits alone, with a minus at most, is read where it is.
+    const plain = plainWhole(value)
+    if plain.found return .Ok(plain.value)
+    var result i64 = 0
+    const status = parseI64Native(value, &result)
+    if status == 0 return .Ok(result)
+    .Err(integerError(status))
+}
+
+// Reads the whole number that a part of a text holds, from one byte to the one before another,
+// without a copy of the part.
+fn I64Part(value String, start u64, end u64) Result<i64, IntegerError> {
+    if start > end || end > text.ByteLen(value) return .Err(.Invalid)
+    const plain = plainWholeIn(value, usize.From(start), usize.From(end))
+    if plain.found return .Ok(plain.value)
+    const part = text.Slice(value, start, end) else { return .Err(.Invalid) }
+    I64(part)
+}
+
+fn plainWholeIn(data [u8], start usize, end usize) wholeRead {
+    const size = end - start
+    if size == 0 || size > 18 return wholeRead { found = false value = 0 }
+    var at = start
+    var negative = false
+    if data[at] == 45 {
+        negative = true
+        at += 1
+    }
+    if at == end return wholeRead { found = false value = 0 }
+    var total i64 = 0
+    while at < end {
+        const code = data[at]
+        if code < 48 || code > 57 return wholeRead { found = false value = 0 }
+        total = total * 10 + i64.From(code) - 48
+        at += 1
+    }
+    if negative {
+        const zero i64 = 0
+        return wholeRead { found = true value = zero - total }
+    }
+    wholeRead { found = true value = total }
+}
+
+struct realRead {
+    found bool
+    value f64
+}
+
+// Ten to a power of at most fifteen, which a float holds exactly.
+fn tenTo(power i32) f64 {
+    var out f64 = 1.0
+    var left = power
+    while left > 0 {
+        out = out * 10.0
+        left -= 1
+    }
+    out
+}
+
+// Reads a decimal number of at most fifteen digits, with a point inside it or none and a minus
+// before it or none. Its digits are a whole number below 2^53 and the power of ten under them is
+// exact too, so one division gives the nearest float, which is what the long way gives. Any
+// other spelling is left to the long way.
+fn plainReal(data [u8]) realRead {
+    const none = realRead { found = false value = 0.0 }
+    const size = len(data)
+    if size == 0 || size > 17 return none
+    var at usize = 0
+    var negative = false
+    if data[0] == 45 {
+        negative = true
+        at = 1
+    }
+    if at >= size return none
+    const first = data[at]
+    if first < 48 || first > 57 return none
+    // A zero stands alone before the point.
+    if first == 48 && at + 1 < size && data[at + 1] != 46 return none
+    // The first nine digits and the six after them, each in a number that converts exactly.
+    var high i32 = 0
+    var low i32 = 0
+    var lowDigits i32 = 0
+    var digits i32 = 0
+    var fraction i32 = 0
+    var pointed = false
+    while at < size {
+        const code = data[at]
+        at += 1
+        if code == 46 {
+            if pointed || at >= size return none
+            pointed = true
+            continue
+        }
+        if code < 48 || code > 57 return none
+        const digit = i32.From(code) - 48
+        if digits < 9 {
+            high = high * 10 + digit
+        } else {
+            if digits >= 15 return none
+            low = low * 10 + digit
+            lowDigits += 1
+        }
+        digits += 1
+        if pointed { fraction += 1 }
+    }
+    var value = f64.From(high) * tenTo(lowDigits) + f64.From(low)
+    value = value / tenTo(fraction)
+    if negative { value = -value }
+    realRead { found = true value = value }
+}
+
+struct wholeRead {
+    found bool
+    value i64
+}
+
+// Reads up to eighteen digits, which always fit, with a minus before them or none. Anything
+// else is left to the long way.
+fn plainWhole(data [u8]) wholeRead {
+    const size = len(data)
+    if size == 0 || size > 18 return wholeRead { found = false value = 0 }
+    var at usize = 0
+    var negative = false
+    if data[0] == 45 {
+        negative = true
+        at = 1
+    }
+    if at == size return wholeRead { found = false value = 0 }
+    var total i64 = 0
+    while at < size {
+        const code = data[at]
+        if code < 48 || code > 57 return wholeRead { found = false value = 0 }
+        total = total * 10 + i64.From(code) - 48
+        at += 1
+    }
+    if negative {
+        const zero i64 = 0
+        return wholeRead { found = true value = zero - total }
+    }
+    wholeRead { found = true value = total }
+}
+
+fn integerError(status i32) IntegerError {
+    if status == 1 return .Empty
+    if status == 3 return .Overflow
+    .Invalid
+}
+
+fn I8(value String) Result<i8, IntegerError> {
+    const parsed = I64(value) else error {
+        return .Err(error)
+    }
+    const converted = i8.From(parsed) else error {
+        discard error
+        return .Err(.Overflow)
+    }
+    .Ok(converted)
+}
+
+fn I16(value String) Result<i16, IntegerError> {
+    const parsed = I64(value) else error {
+        return .Err(error)
+    }
+    const converted = i16.From(parsed) else error {
+        discard error
+        return .Err(.Overflow)
+    }
+    .Ok(converted)
+}
+
+fn I32(value String) Result<i32, IntegerError> {
+    const parsed = I64(value) else error {
+        return .Err(error)
+    }
+    const converted = i32.From(parsed) else error {
+        discard error
+        return .Err(.Overflow)
+    }
+    .Ok(converted)
+}
+
+@target(hosted)
+fn Isize(value String) Result<isize, IntegerError> {
+    const parsed = I64(value) else error {
+        return .Err(error)
+    }
+    .Ok(isize.From(parsed))
+}
+
+@target(freestanding)
+fn Isize(value String) Result<isize, IntegerError> {
+    const parsed = I64(value) else error {
+        return .Err(error)
+    }
+    const converted = isize.From(parsed) else error {
+        discard error
+        return .Err(.Overflow)
+    }
+    .Ok(converted)
+}
+
+fn U8(value String) Result<u8, IntegerError> {
+    const parsed = U64(value) else error {
+        return .Err(error)
+    }
+    const converted = u8.From(parsed) else error {
+        discard error
+        return .Err(.Overflow)
+    }
+    .Ok(converted)
+}
+
+fn U16(value String) Result<u16, IntegerError> {
+    const parsed = U64(value) else error {
+        return .Err(error)
+    }
+    const converted = u16.From(parsed) else error {
+        discard error
+        return .Err(.Overflow)
+    }
+    .Ok(converted)
+}
+
+fn U32(value String) Result<u32, IntegerError> {
+    const parsed = U64(value) else error {
+        return .Err(error)
+    }
+    const converted = u32.From(parsed) else error {
+        discard error
+        return .Err(.Overflow)
+    }
+    .Ok(converted)
+}
+
+@target(hosted)
+fn Usize(value String) Result<usize, IntegerError> {
+    const parsed = U64(value) else error {
+        return .Err(error)
+    }
+    .Ok(usize.From(parsed))
+}
+
+@target(freestanding)
+fn Usize(value String) Result<usize, IntegerError> {
+    const parsed = U64(value) else error {
+        return .Err(error)
+    }
+    const converted = usize.From(parsed) else error {
+        discard error
+        return .Err(.Overflow)
+    }
+    .Ok(converted)
+}
+
+fn floatError(status i32) FloatError {
+    if status == 1 return .Empty
+    if status == 3 return .OutOfRange
+    .Invalid
+}
+
+fn tokenEquals(value String, start u64, end u64, expected String) bool {
+    const length = end - start
+    if length != text.ByteLen(expected) {
+        return false
+    }
+    var offset u64 = 0
+    while offset < length {
+        if asciiLower(byteAt(value, start + offset)) != byteAt(expected, offset) {
+            return false
+        }
+        offset = offset + 1
+    }
+    true
+}
+
+fn byteAt(value String, index u64) u64 {
+    const byte = text.ByteAt(value, index) else error {
+        discard error
+        panic("boolean parser byte invariant failed")
+    }
+    byte
+}
+
+fn asciiLower(value u64) u64 {
+    value + 32 if value >= 65 && value <= 90 else value
+}
+
+fn isASCIIWhitespace(value u64) bool {
+    value == 32 || (value >= 9 && value <= 13)
+}
+
+fn whitespaceWidthForward(value String, start u64, end u64) u64 {
+    if start >= end {
+        return 0
+    }
+    const first = byteAt(value, start)
+    if isASCIIWhitespace(first) {
+        return 1
+    }
+    const remaining = end - start
+    if remaining >= 2 && first == 194 {
+        const second = byteAt(value, start + 1)
+        if second == 133 || second == 160 {
+            return 2
+        }
+    }
+    if remaining < 3 {
+        return 0
+    }
+    const second = byteAt(value, start + 1)
+    const third = byteAt(value, start + 2)
+    if first == 225 && second == 154 && third == 128 {
+        return 3
+    }
+    if first == 226 && second == 128 &&
+        ((third >= 128 && third <= 138) || third == 168 || third == 169 || third == 175) {
+        return 3
+    }
+    if first == 226 && second == 129 && third == 159 {
+        return 3
+    }
+    3 if first == 227 && second == 128 && third == 128 else 0
+}
+
+fn whitespaceWidthBackward(value String, start u64, end u64) u64 {
+    if end <= start {
+        return 0
+    }
+    const last = byteAt(value, end - 1)
+    if isASCIIWhitespace(last) {
+        return 1
+    }
+    const remaining = end - start
+    if remaining >= 2 && byteAt(value, end - 2) == 194 && (last == 133 || last == 160) {
+        return 2
+    }
+    if remaining < 3 {
+        return 0
+    }
+    const first = byteAt(value, end - 3)
+    const second = byteAt(value, end - 2)
+    if first == 225 && second == 154 && last == 128 {
+        return 3
+    }
+    if first == 226 && second == 128 &&
+        ((last >= 128 && last <= 138) || last == 168 || last == 169 || last == 175) {
+        return 3
+    }
+    if first == 226 && second == 129 && last == 159 {
+        return 3
+    }
+    3 if first == 227 && second == 128 && last == 128 else 0
+}

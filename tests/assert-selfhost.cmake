@@ -330,7 +330,7 @@ foreach(backend IN ITEMS llvm c)
         "-DBACKEND=${backend}")
     run_checked("${backend} conditional move cleanup test" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/conditional-move-cleanup.fn" --backend "${backend}")
-    run_checked("${backend} JSON key cleanup test" "${COMPILER}" test
+    run_checked("${backend} JSON key cleanup test" ${WITH_WHOLE_LIBRARY} "${COMPILER}" test
         "${ROOT}/tests/cases/accept/json-take-key-cleanup.fn" --backend "${backend}")
     run_checked("${backend} raw pointer cast test" "${COMPILER}" test
         "${ROOT}/tests/cases/accept/raw-pointer-cast.fn" --backend "${backend}")
