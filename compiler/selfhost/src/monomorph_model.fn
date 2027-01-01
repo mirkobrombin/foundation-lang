@@ -2,6 +2,41 @@ package foundation.compiler
 
 import std.format
 
+/// What the text of the instance being made asks for, each instance once.
+struct monomorphRequests {
+    values wordTable = newWordTable()
+    frame u64 = 0
+    frames u64 = 0
+    // By kind and number, the last frame that asked.
+    marks wordTable = newWordTable()
+
+    fn note(&self, kind u64, id u64) void {
+        const value = id * 4 + kind
+        while self.marks.len() <= value { discard self.marks.extend(value + 64 - self.marks.len()) }
+        if self.marks.at(value) == self.frame return
+        self.marks.set(value, self.frame)
+        // An instance made in between may have taken the mark.
+        var i u64 = 0
+        while i < self.values.len() {
+            if self.values.at(i) == value return
+            i += 1
+        }
+        discard self.values.add(value)
+    }
+
+    fn enter(&self, &outer monomorphRequests) void {
+        outer.frame = self.frame
+        outer.values = replace self.values with newWordTable()
+        self.frames += 1
+        self.frame = self.frames
+    }
+
+    fn leave(&self, &outer monomorphRequests) wordTable {
+        self.frame = outer.frame
+        replace self.values with replace outer.values with newWordTable()
+    }
+}
+
 struct monomorphizer {
     result own firProgram
     structs own semanticSymbolTable
@@ -15,6 +50,9 @@ struct monomorphizer {
     // asks for its own record before the fields are there.
     copiedStructs flagTable
     copiedEnums flagTable
+    resumed bool = false
+    names monomorphNames = monomorphNames {}
+    asked monomorphRequests = monomorphRequests {}
 }
 
 fn newMonomorphizer() own monomorphizer {

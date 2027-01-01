@@ -297,6 +297,7 @@ fn prepareSemanticAnalyzer(
     &source program,
     options analyzeOptions
 ) own semanticAnalyzer {
+    var tick = compilerTimingStamp(compilerTimingEnabled())
     var analyzer = newSemanticAnalyzer(&source, options)
     analyzer.state.deferRecordPointees = true
     declareSemanticTypes(&analyzer, &source)
@@ -312,13 +313,18 @@ fn prepareSemanticAnalyzer(
     resolveSemanticCLayouts(&analyzer, &source)
     checkSemanticRecordPointees(&analyzer, &source)
     resolveSemanticSequences(&analyzer, &source)
+    compilerReportTime(tick, "  types")
+    tick = compilerTimingStamp(tick != 0)
     resolveSemanticAttributeDeclarations(&analyzer, &source)
     declareSemanticFunctions(&analyzer, &source)
     checkSemanticConstants(&analyzer, &source)
     declareSemanticDataSymbols(&analyzer, &source)
     resolveSemanticAppliedAttributes(&analyzer, &source)
     verifySemanticImplementations(&analyzer, &source)
+    compilerReportTime(tick, "  declarations")
+    tick = compilerTimingStamp(tick != 0)
     analyzeSemanticFunctions(&analyzer, &source)
+    compilerReportTime(tick, "  bodies")
     rejectSemanticPolymorphicRecursion(&analyzer, &source)
     analyzer
 }

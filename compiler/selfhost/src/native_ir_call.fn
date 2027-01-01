@@ -528,7 +528,7 @@ fn irHandOver(&b irBuilder, mark u64) void {
 /// a path that hardly runs, and grows a long function only where it repeats.
 fn irWorthInlining(&b irBuilder, &callee firFunction) bool {
     const length = b.unit.instructions.len()
-    const short = callee.expressions.len() <= 24
+    const short = irBodyLength(&callee) <= 24
     if length >= (if short && b.loop != 0 { 40000 } else { 6000 }) return false
     if short return true
     !b.cold && (length < 1500 || b.loop != 0)
@@ -543,7 +543,7 @@ fn irWorthCopy(
     id u64,
     level u64
 ) bool {
-    const size = callee.expressions.len()
+    const size = irBodyLength(&callee)
     if level <= irMovedLevels() || size <= 12 return true
     const judged = irJudged(&machine, id, level)
     // What asks for memory behind a condition makes room for more, which happens now and then.
@@ -643,18 +643,25 @@ fn irIgnores(&program firProgram, id u64, parameter u64) bool {
     var callee = selected
     var ignores = callee.hasBody && irOrdinaryFunction(&callee) && parameter < callee.parameters.len()
     if ignores {
-        const local = cU64At(&callee.parameters, parameter)
-        ignores = !cLocalAt(&callee, local).captured
-        var i u64 = 0
-        while ignores && i < callee.expressions.len() {
-            const glance = firGlanceAt(&callee, i)
-            i += 1
-            match glance.local { Some(found): { ignores = found != local } None: {} }
-            match glance.called { Some(found): { ignores = ignores && found != local } None: {} }
-            if glance.closure && irCaptures(&callee, i - 1, local) { ignores = false }
+        ignores = if callee.omitted { callee.unread.at(parameter) != 0 } else {
+            irNeverReads(&callee, parameter)
         }
     }
     program.functions.restore(id, $callee)
+    ignores
+}
+
+fn irNeverReads(&function firFunction, parameter u64) bool {
+    const local = cU64At(&function.parameters, parameter)
+    var ignores = !cLocalAt(&function, local).captured
+    var i u64 = 0
+    while ignores && i < function.expressions.len() {
+        const glance = firGlanceAt(&function, i)
+        i += 1
+        match glance.local { Some(found): { ignores = found != local } None: {} }
+        match glance.called { Some(found): { ignores = ignores && found != local } None: {} }
+        if glance.closure && irCaptures(&function, i - 1, local) { ignores = false }
+    }
     ignores
 }
 
@@ -875,7 +882,7 @@ fn irCallBody(
     }
     var result Option<irValue> = .None
     var inlined = false
-    if level != 0 && level <= irInlineDepth() {
+    if level != 0 && level <= irInlineDepth() && irNoteBody(&machine, &program, &callee, id) {
         const mark = irMark(&b)
         discard b.unit.inlined.add(id)
         const outer = replace b.level with level

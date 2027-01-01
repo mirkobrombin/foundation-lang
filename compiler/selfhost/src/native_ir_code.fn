@@ -435,6 +435,10 @@ fn irEnterClosure(
     const moved = irMovedLevels()
     const level = (if b.level < moved { moved } else { b.level }) + 1
     var result Option<irValue> = .None
+    if !irTooLong(&callee, 2) {
+        discard irLooks(&machine, &program, &callee, id)
+        discard irNoteBody(&machine, &program, &callee, id)
+    }
     if irHasCaptures(&callee) && !firChangesCaptures(&callee) &&
         irOrdinaryFunction(&callee) && irWorthInlining(&b, &callee) &&
         irInlinable(&machine, &program, id, &callee, level) {

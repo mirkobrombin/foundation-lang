@@ -133,10 +133,11 @@ fn irFuses(&b irBuilder, &machine nativeMachine, &program firProgram, &function 
     var callee = selected
     const known = callee.taskFunction && callee.hasBody && !callee.sharedImport && !callee.closure
     var fits = false
-    if known && (callee.expressions.len() <= 96 || !program.shared.at(call.function)) {
+    if known && (irBodyLength(&callee) <= 96 || !program.shared.at(call.function)) {
         const outer = replace machine.fusing with true
         fits = irInlinable(&machine, &program, call.function, &callee, irMovedLevels() + 1)
         machine.fusing = outer
+        if fits { fits = irNoteBody(&machine, &program, &callee, call.function) }
     }
     program.functions.restore(call.function, $callee)
     fits

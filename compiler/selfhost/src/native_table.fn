@@ -73,6 +73,14 @@ fn nativeReserveTable(
 /// names tables without it.
 fn nativeFindTables(&machine nativeMachine, &program firProgram) void {
     var i u64 = 0
+    while i < program.conversions.len() {
+        const taken = program.conversions.take(i) else { panic("conversion slot is empty") }
+        var conversion = taken
+        nativeNoteTable(&machine, &conversion)
+        program.conversions.restore(i, $conversion)
+        i += 1
+    }
+    i = 0
     while i < program.functions.len() {
         // A missing function is being compiled, so its tables are noted.
         const selected = program.functions.take(i) else {

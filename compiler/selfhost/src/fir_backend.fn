@@ -58,6 +58,11 @@ fn firUseTexts(&program firProgram) void {
     while id < program.functions.len() {
         const found = program.functions.take(id) else { panic("missing FIR function") }
         var function = found
+        if function.omitted {
+            program.functions.restore(id, $function)
+            id += 1
+            continue
+        }
         if !function.hasBody && text.StartsWith(function.packageName, "std.") {
             const symbol = copyFirStringOption(function.cSymbol) else { "" }
             const writer = firTextWriter(symbol)

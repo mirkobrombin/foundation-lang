@@ -1143,6 +1143,7 @@ fn loadProjectInternalLinked(
         program = newProgram()
         sources = newArena<projectSource>()
     }
+    var tick = compilerTimingStamp(compilerTimingEnabled())
     var languageLevel u32 = 1
     var preludeStart u64 = 0
     const selected = collectProjectInputs(
@@ -1154,6 +1155,8 @@ fn loadProjectInternalLinked(
         }
         Some(value): value
     }
+    compilerReportTime(tick, "  inputs")
+    tick = compilerTimingStamp(tick != 0)
     var files = newArena<own parsedProjectFile>()
     var seen = newArena<String>()
     var index u64 = 0
@@ -1205,6 +1208,8 @@ fn loadProjectInternalLinked(
         !complete {
         deferred = deferPrelude(&inputs, preludeStart)
     }
+    compilerReportTime(tick, "  derived")
+    tick = compilerTimingStamp(tick != 0)
     const sdkRoot = sdkRootOf(input)
     const packaged = projectInputIsDirectoryOrPackage(input)
     var postponed = own postponedFiles {
@@ -1222,9 +1227,13 @@ fn loadProjectInternalLinked(
         reading = !diagnostics.hasErrors() &&
             requirePrelude(&deferred, &loaded.sources, &checked, &inputs)
     }
+    compilerReportTime(tick, "  headers")
+    tick = compilerTimingStamp(tick != 0)
     if postponed.enabled && !diagnostics.hasErrors() {
         parsePostponedFiles(&postponed, &loaded, &files, target, &diagnostics)
     }
+    compilerReportTime(tick, "  library bodies")
+    tick = compilerTimingStamp(tick != 0)
     const retainLoadState = !retainSymbols && compilerDerivesApplication(&loaded.sources)
     if retainLoadState {
         keepPreludeSourcesForState(&deferred, &loaded.sources)
@@ -1236,6 +1245,8 @@ fn loadProjectInternalLinked(
 
     var symbols = collectProjectSymbols(&files)
     rejectProjectCycles(&files, &diagnostics)
+    compilerReportTime(tick, "  symbols")
+    tick = compilerTimingStamp(tick != 0)
     var foundMain = false
     index = 0
     while index < files.len() {
@@ -1250,6 +1261,8 @@ fn loadProjectInternalLinked(
         appendProjectProgram(&loaded.program, $program)
         index += 1
     }
+    compilerReportTime(tick, "  linking")
+    tick = compilerTimingStamp(tick != 0)
     if retainSymbols || retainLoadState {
         loaded.linkSymbols = .Some(symbols)
     }

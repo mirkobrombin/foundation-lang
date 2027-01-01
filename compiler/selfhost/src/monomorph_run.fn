@@ -16,7 +16,14 @@ fn finishMonomorphizer(
         preserveSourceTypes
         copiedStructs
         copiedEnums
+        resumed
+        names
+        asked
     } = state
+    discard resumed
+    discard names
+    discard asked
+    var finished = result
     discard structs
     discard enums
     discard contracts
@@ -24,9 +31,9 @@ fn finishMonomorphizer(
     discard methodIndex
     discard methodsIndexed
     discard preserveSourceTypes
-    discard copiedStructs
-    discard copiedEnums
-    result
+    finished.copiedStructs = copiedStructs
+    finished.copiedEnums = copiedEnums
+    finished
 }
 
 /// The last step of every program that goes to a backend.
@@ -41,7 +48,7 @@ fn monomorphizeProgramEntry(
     &source firProgram,
     entry u64
 ) own firProgram {
-    var state = newMonomorphizer()
+    var state = resumeMonomorphizer(&source)
     state.result.instances.enabled = source.instances.enabled
     instantiateMonomorphDataSymbols(&state, &source, false, "")
     var arguments = emptyArena<semanticType>()
@@ -56,6 +63,7 @@ fn monomorphizeProgramEntry(
         }
         index += 1
     }
+    resumeSettle(&state, &source)
     if source.consumeBodies {
         source.functions = newArena<own firFunction>()
         source.structs = newArena<own firStruct>()
@@ -84,7 +92,7 @@ fn monomorphizeTestProgram(
     &tests wordTable,
     &entries wordTable
 ) own firProgram {
-    var state = newMonomorphizer()
+    var state = resumeMonomorphizer(&source)
     state.result.instances.enabled = source.instances.enabled
     instantiateMonomorphDataSymbols(&state, &source, false, "")
     var index u64 = 0
@@ -102,6 +110,7 @@ fn monomorphizeTestProgram(
         }
         index += 1
     }
+    resumeSettle(&state, &source)
     var result = finishProgram($state)
     result.main = result.functions.len()
     if source.emitNativeHeader {

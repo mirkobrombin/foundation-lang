@@ -1,0 +1,993 @@
+package foundation.compiler
+
+import std.bytes
+import std.text
+
+/// Writes a program without the bodies of its functions, or reads one back. Every field is named
+/// once for both ways, so they cannot drift apart.
+struct imageCodec {
+    data byteTable = newByteTable()
+    cursor u64 = 0
+    writing bool = false
+    broken bool = false
+    names own semanticSymbolTable = newSemanticSymbolTable()
+    texts own arena<String> = newArena<String>()
+
+    fn number(&self, &value u64) void {
+        if self.writing {
+            var rest = value + 0
+            while rest > 127 {
+                self.data.word((rest & 127) | 128, 1)
+                rest = rest >> 7
+            }
+            self.data.word(rest, 1)
+            return
+        }
+        value = 0
+        var shift u64 = 0
+        while shift < 64 {
+            if self.cursor >= self.data.length {
+                self.broken = true
+                return
+            }
+            const byte = self.data.at(self.cursor)
+            self.cursor += 1
+            value = value | ((byte & 127) << shift)
+            if byte < 128 return
+            shift += 7
+        }
+        self.broken = true
+    }
+
+    fn flag(&self, &value bool) void {
+        var word u64 = if value { 1 } else { 0 }
+        self.number(&word)
+        value = word != 0
+    }
+
+    /// A text is written where it comes first, and by its number after that.
+    fn string(&self, &value String) void {
+        if self.writing {
+            const known = self.names.len()
+            var id = internSemanticName(&self.names, value)
+            self.number(&id)
+            if id != known return
+            var size = text.ByteLen(value)
+            self.number(&size)
+            self.data.append(bytes.FromText(value))
+            return
+        }
+        var id u64 = 0
+        self.number(&id)
+        if self.broken return
+        if id < self.texts.len() {
+            value = cStringAt(&self.texts, id)
+            return
+        }
+        var size u64 = 0
+        self.number(&size)
+        if id != self.texts.len() || size > self.data.length - self.cursor {
+            self.broken = true
+            return
+        }
+        const read = self.data.text(self.cursor, size) else {
+            self.broken = true
+            return
+        }
+        self.cursor += size
+        value = text.Copy(read)
+        discard self.texts.add($read)
+    }
+
+    fn words(&self, &values wordTable) void {
+        var count = values.len()
+        self.number(&count)
+        var i u64 = 0
+        while i < count && !self.broken {
+            var word u64 = if self.writing { values.at(i) } else { 0 }
+            self.number(&word)
+            if !self.writing { discard values.add(word) }
+            i += 1
+        }
+    }
+
+    fn maybe(&self, &value Option<u64>) void {
+        var word u64 = match value { None: 0 Some(found): found + 1 }
+        self.number(&word)
+        value = if word == 0 { .None } else { .Some(word - 1) }
+    }
+
+    fn symbol(&self, &value Option<String>) void {
+        var present = optionStringPresent(copyFirStringOption(value))
+        self.flag(&present)
+        if !present return
+        var name = match copyFirStringOption(value) {
+            Some(found): found
+            None: ""
+        }
+        self.string(&name)
+        value = .Some(name)
+    }
+
+    fn span(&self, &value sourceSpan) void {
+        self.number(&value.offset)
+        self.number(&value.length)
+        self.number(&value.line)
+        self.number(&value.column)
+        self.number(&value.source)
+    }
+
+    fn shape(&self, &value vectorShape) void {
+        self.number(&value.lanes)
+        self.number(&value.bits)
+        self.flag(&value.real)
+        self.flag(&value.signed)
+    }
+
+    fn type(&self, &value semanticType) void {
+        var code = imageTypeCode(value.kind)
+        self.number(&code)
+        self.number(&value.declaration)
+        value.kind = imageTypeOf(code)
+        imageTypes(&self, &value.arguments)
+    }
+}
+
+fn imageTypeCode(kind semanticTypeKind) u64 {
+    match kind {
+        Invalid: 0
+        Void: 1
+        Never: 2
+        I8: 3
+        I16: 4
+        I32: 5
+        I64: 6
+        U8: 7
+        U16: 8
+        U32: 9
+        U64: 10
+        Isize: 11
+        Usize: 12
+        F32: 13
+        F64: 14
+        Bool: 15
+        StringValue: 16
+        Raw: 17
+        RawConst: 18
+        Array: 19
+        Slice: 20
+        Own: 21
+        View: 22
+        Edit: 23
+        Parameter: 24
+        StructValue: 25
+        EnumValue: 26
+        ContractValue: 27
+        Function: 28
+        Task: 29
+        Channel: 30
+        Sender: 31
+        Receiver: 32
+    }
+}
+
+fn imageTypeOf(code u64) semanticTypeKind {
+    if code == 1 return .Void
+    if code == 2 return .Never
+    if code == 3 return .I8
+    if code == 4 return .I16
+    if code == 5 return .I32
+    if code == 6 return .I64
+    if code == 7 return .U8
+    if code == 8 return .U16
+    if code == 9 return .U32
+    if code == 10 return .U64
+    if code == 11 return .Isize
+    if code == 12 return .Usize
+    if code == 13 return .F32
+    if code == 14 return .F64
+    if code == 15 return .Bool
+    if code == 16 return .StringValue
+    if code == 17 return .Raw
+    if code == 18 return .RawConst
+    if code == 19 return .Array
+    if code == 20 return .Slice
+    if code == 21 return .Own
+    if code == 22 return .View
+    if code == 23 return .Edit
+    if code == 24 return .Parameter
+    if code == 25 return .StructValue
+    if code == 26 return .EnumValue
+    if code == 27 return .ContractValue
+    if code == 28 return .Function
+    if code == 29 return .Task
+    if code == 30 return .Channel
+    if code == 31 return .Sender
+    if code == 32 return .Receiver
+    .Invalid
+}
+
+fn imageConstantCode(kind firConstantKind) u64 {
+    match kind {
+        Zero: 0
+        Integer: 1
+        Floating: 2
+        Boolean: 3
+        Null: 4
+        CString: 5
+        Text: 6
+        Function: 7
+        Struct: 8
+        Array: 9
+    }
+}
+
+fn imageConstantOf(code u64) firConstantKind {
+    if code == 1 return .Integer
+    if code == 2 return .Floating
+    if code == 3 return .Boolean
+    if code == 4 return .Null
+    if code == 5 return .CString
+    if code == 6 return .Text
+    if code == 7 return .Function
+    if code == 8 return .Struct
+    if code == 9 return .Array
+    .Zero
+}
+
+fn imageReceiver(&c imageCodec, &value Option<firReceiverKind>) void {
+    var code u64 = match value {
+        None: 0
+        Some(kind): match kind { View: 1 Edit: 2 Own: 3 }
+    }
+    c.number(&code)
+    value = if code == 0 { .None } else { .Some(imageReceiverOf(code)) }
+}
+
+fn imageReceiverOf(code u64) firReceiverKind {
+    if code == 2 return .Edit
+    if code == 3 return .Own
+    .View
+}
+
+fn imageTypes(&c imageCodec, &values arena<semanticType>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            c.type(&value)
+            values.restore(i, $value)
+        } else {
+            var value = invalidSemanticType()
+            c.type(&value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageTexts(&c imageCodec, &values arena<String>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            c.string(&value)
+            values.restore(i, $value)
+        } else {
+            var value = ""
+            c.string(&value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageFields(&c imageCodec, &values arena<firStructField>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageField(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = firStructField { name = "" type = invalidSemanticType() exported = false attributes = newArena<firAttributeUse>() hasDefault = false }
+            imageField(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageField(&c imageCodec, &value firStructField) void {
+    c.string(&value.name)
+    c.type(&value.type)
+    c.flag(&value.exported)
+    c.flag(&value.hasDefault)
+    c.number(&value.alignment)
+    c.number(&value.bits)
+}
+
+fn imageStruct(&c imageCodec, &value firStruct) void {
+    c.string(&value.name)
+    c.string(&value.sourcePath)
+    c.span(&value.sourceSpan)
+    c.number(&value.typeParameterCount)
+    imageFields(&c, &value.fields)
+    imageTypes(&c, &value.implementations)
+    c.flag(&value.exported)
+    c.maybe(&value.dropFunction)
+    c.flag(&value.serviceType)
+    c.words(&value.implementationDelegates.words)
+    c.flag(&value.cLayout)
+    c.flag(&value.packed)
+    c.number(&value.alignment)
+    c.flag(&value.cUnion)
+    c.shape(&value.vector)
+    c.string(&value.argumentNames)
+    c.words(&value.requests)
+    match replace value.flexible with .None {
+        Some(found): {
+            var member = found
+            var present = true
+            c.flag(&present)
+            c.string(&member.name)
+            c.type(&member.element)
+            value.flexible = .Some(member)
+        }
+        None: {
+            var present = false
+            c.flag(&present)
+            if !present return
+            var member = firFlexibleMember { name = "" element = invalidSemanticType() }
+            c.string(&member.name)
+            c.type(&member.element)
+            value.flexible = .Some(member)
+        }
+    }
+}
+
+fn imageVariant(&c imageCodec, &value firEnumVariant) void {
+    c.string(&value.name)
+    match replace value.payload with .None {
+        Some(found): {
+            var type = found
+            var present = true
+            c.flag(&present)
+            c.type(&type)
+            value.payload = .Some(type)
+        }
+        None: {
+            var present = false
+            c.flag(&present)
+            if present {
+                var type = invalidSemanticType()
+                c.type(&type)
+                value.payload = .Some(type)
+            }
+        }
+    }
+    c.flag(&value.exported)
+}
+
+fn imageEnum(&c imageCodec, &value firEnum) void {
+    c.string(&value.name)
+    c.number(&value.typeParameterCount)
+    imageVariants(&c, &value.variants)
+    c.flag(&value.exported)
+    c.flag(&value.builtin)
+    c.flag(&value.stateMachine)
+    c.string(&value.argumentNames)
+    c.words(&value.requests)
+}
+
+fn imageMethod(&c imageCodec, &value firContractMethod) void {
+    var receiver Option<firReceiverKind> = .Some(value.receiver)
+    imageReceiver(&c, &receiver)
+    value.receiver = match receiver { Some(found): found None: .View }
+    c.string(&value.name)
+    c.type(&value.returnType)
+    imageTypes(&c, &value.parameters)
+    c.words(&value.readParameters.words)
+    imageTexts(&c, &value.parameterNames)
+    c.flag(&value.exported)
+    c.number(&value.originContract)
+    imageTypes(&c, &value.originArguments)
+    c.maybe(&value.defaultFunction)
+}
+
+fn imageContract(&c imageCodec, &value firContract) void {
+    c.string(&value.name)
+    c.number(&value.typeParameterCount)
+    imageMethods(&c, &value.methodList)
+    c.flag(&value.exported)
+    imageTypes(&c, &value.parents)
+    c.words(&value.requests)
+}
+
+fn imageConstant(&c imageCodec, &value firConstant) void {
+    var code = imageConstantCode(value.kind)
+    c.number(&code)
+    value.kind = imageConstantOf(code)
+    c.type(&value.type)
+    c.number(&value.magnitude)
+    c.flag(&value.negative)
+    c.flag(&value.boolean)
+    c.string(&value.text)
+    c.number(&value.function)
+    imageConstants(&c, &value.elements)
+}
+
+fn emptyImageConstant() firConstant {
+    var type = invalidSemanticType()
+    newFirConstant(&type)
+}
+
+fn imageData(&c imageCodec, &value firDataSymbol) void {
+    c.string(&value.name)
+    c.string(&value.packageName)
+    c.string(&value.cSymbol)
+    c.type(&value.type)
+    var kind u64 = match value.kind { Import: 0 Constant: 1 Variable: 2 }
+    c.number(&kind)
+    value.kind = if kind == 0 { .Import } else { if kind == 1 { .Constant } else { .Variable } }
+    c.flag(&value.threadLocal)
+    c.symbol(&value.section)
+    c.span(&value.span)
+    c.flag(&value.list)
+    c.flag(&value.used)
+    match replace value.initializer with .None {
+        Some(found): {
+            var constant = found
+            var present = true
+            c.flag(&present)
+            imageConstant(&c, &constant)
+            value.initializer = .Some(constant)
+        }
+        None: {
+            var present = false
+            c.flag(&present)
+            if !present return
+            var constant = emptyImageConstant()
+            imageConstant(&c, &constant)
+            value.initializer = .Some(constant)
+        }
+    }
+}
+
+fn emptyImageData() firDataSymbol {
+    firDataSymbol {
+        name = ""
+        packageName = ""
+        cSymbol = ""
+        type = invalidSemanticType()
+        kind = .Import
+        threadLocal = false
+        section = .None
+        initializer = .None
+        span = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
+    }
+}
+
+fn imageLocal(&c imageCodec, &value firLocal) void {
+    c.string(&value.name)
+    c.type(&value.type)
+    c.flag(&value.mutableBinding)
+    c.flag(&value.captured)
+    var mode u64 = match value.captureMode { Copy: 0 Own: 1 View: 2 Edit: 3 }
+    c.number(&mode)
+    value.captureMode = if mode == 0 { .Copy } else { if mode == 1 { .Own } else { if mode == 2 { .View } else { .Edit } } }
+    c.flag(&value.borrowedClosure)
+    c.string(&value.sessionSlot)
+    c.flag(&value.sessionImport)
+}
+
+/// What the rest of a program has to know of a function that it does not compile again.
+fn imageFunction(&c imageCodec, &value firFunction) void {
+    c.words(&value.parameters)
+    imageLocals(&c, &value.locals)
+    c.words(&value.heldLocals)
+    c.words(&value.declaredLines)
+    c.words(&value.requests)
+    c.number(&value.expressionCount)
+    c.number(&value.statementCount)
+    c.flag(&value.argued)
+    imageConversions(&c, &value.conversions)
+    imageFacts(&c, &value)
+    if !c.writing { value.omitted = value.hasBody }
+}
+
+/// What the code of other functions depends on, apart from a body that lies in them.
+fn imageFacts(&c imageCodec, &value firFunction) void {
+    c.string(&value.name)
+    c.string(&value.packageName)
+    c.string(&value.sourcePath)
+    c.number(&value.source)
+    c.number(&value.sourceSpan.line)
+    c.number(&value.sourceSpan.column)
+    c.number(&value.sourceSpan.source)
+    c.type(&value.returnType)
+    c.words(&value.readParameters.words)
+    c.flag(&value.exported)
+    c.flag(&value.diverges)
+    c.symbol(&value.cSymbol)
+    c.flag(&value.hasBody)
+    c.flag(&value.closure)
+    c.flag(&value.method)
+    imageReceiver(&c, &value.receiver)
+    c.flag(&value.taskFunction)
+    c.flag(&value.blocking)
+    c.flag(&value.callback)
+    c.symbol(&value.callbackCancelSymbol)
+    c.symbol(&value.testName)
+    c.flag(&value.actionFunction)
+    c.flag(&value.constructor)
+    c.flag(&value.variadic)
+    c.flag(&value.sessionDefinition)
+    c.flag(&value.sessionImport)
+    c.flag(&value.sharedImport)
+    c.flag(&value.sharedExport)
+    c.string(&value.stableSymbol)
+    c.number(&value.specializationHash)
+    c.flag(&value.settles)
+    c.flag(&value.writesTexts)
+    c.shape(&value.operation.shape)
+    value.operation.work = imageWork(&c, value.operation.work)
+    c.number(&value.operation.code)
+    c.flag(&value.quiet)
+    c.flag(&value.generic)
+    c.flag(&value.holds)
+    c.flag(&value.generated)
+    c.number(&value.constant)
+    c.words(&value.result)
+    c.words(&value.unread)
+    var i u64 = 0
+    while c.writing && i < value.parameters.len() {
+        const id = value.parameters.at(i)
+        var local = cLocalAt(&value, id)
+        imageLocal(&c, &local)
+        i += 1
+    }
+    while !c.writing && !c.broken && i < value.parameters.len() {
+        var local = emptyImageLocal()
+        imageLocal(&c, &local)
+        i += 1
+    }
+}
+
+fn imageProgram(&c imageCodec, &program firProgram) void {
+    c.number(&program.main)
+    c.string(&program.targetArchitecture)
+    c.number(&program.pointerBits)
+    c.flag(&program.describe)
+    c.flag(&program.release)
+    c.flag(&program.sharesRuntime)
+    c.flag(&program.hasCCallbacks)
+    c.flag(&program.instances.enabled)
+    imageTexts(&c, &program.instances.functions)
+    imageTexts(&c, &program.instances.records)
+    imageTexts(&c, &program.instances.contracts)
+    imageTexts(&c, &program.instances.variants)
+    imageTexts(&c, &program.debugSources)
+    imageStructs(&c, &program.structs)
+    imageEnums(&c, &program.enums)
+    imageContracts(&c, &program.contracts)
+    imageFunctions(&c, &program.functions)
+    imageDatas(&c, &program.dataSymbols)
+    c.words(&program.tests)
+    c.words(&program.copiedStructs.words)
+    c.words(&program.copiedEnums.words)
+    c.words(&program.shared.words)
+    c.words(&program.cases.first)
+    c.words(&program.cases.made.words)
+    c.words(&program.cases.seenStructs.words)
+    c.words(&program.cases.seenEnums.words)
+}
+
+fn imageVariants(&c imageCodec, &values arena<firEnumVariant>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageVariant(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = firEnumVariant { name = "" payload = .None exported = false attributes = newArena<firAttributeUse>() }
+            imageVariant(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageMethods(&c imageCodec, &values arena<firContractMethod>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageMethod(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = firContractMethod {
+                receiver = .View
+                name = ""
+                returnType = invalidSemanticType()
+                parameters = emptyArena<semanticType>()
+                readParameters = newFlagTable()
+                parameterNames = newArena<String>()
+                exported = false
+                attributes = newArena<firAttributeUse>()
+                parameterAttributes = newArena<own arena<firAttributeUse>>()
+                originContract = 0
+                originArguments = emptyArena<semanticType>()
+                defaultFunction = .None
+            }
+            imageMethod(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageConstants(&c imageCodec, &values arena<firConstant>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageConstant(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = emptyImageConstant()
+            imageConstant(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageDatas(&c imageCodec, &values arena<firDataSymbol>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageData(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = emptyImageData()
+            imageData(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageLocals(&c imageCodec, &values arena<firLocal>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageLocal(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = emptyImageLocal()
+            imageLocal(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageContracts(&c imageCodec, &values arena<firContract>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageContract(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = firContract {
+                name = ""
+                typeParameterCount = 0
+                methodList = newArena<firContractMethod>()
+                exported = false
+                attributes = newArena<firAttributeUse>()
+                parents = emptyArena<semanticType>()
+            }
+            imageContract(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageStructs(&c imageCodec, &values arena<own firStruct>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageStruct(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = own firStruct {
+                name = ""
+                sourcePath = ""
+                sourceSpan = sourceSpan { offset = 0 length = 0 line = 0 column = 0 source = 0 }
+                typeParameterCount = 0
+                fields = newArena<firStructField>()
+                implementations = emptyArena<semanticType>()
+                exported = false
+                dropFunction = .None
+                attributes = newArena<firAttributeUse>()
+                serviceType = false
+                implementationDelegates = newOptionalTable()
+            }
+            imageStruct(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageEnums(&c imageCodec, &values arena<own firEnum>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageEnum(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = own firEnum {
+                name = ""
+                typeParameterCount = 0
+                variants = newArena<firEnumVariant>()
+                exported = false
+                builtin = false
+                attributes = newArena<firAttributeUse>()
+                stateMachine = false
+            }
+            imageEnum(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageFunctions(&c imageCodec, &values arena<own firFunction>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageFunction(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = own newFirFunction()
+            imageFunction(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageTargets(&c imageCodec, &values arena<firContractMethodTarget>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageTarget(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = firContractMethodTarget {
+                function = 0
+                typeArguments = emptyArena<semanticType>()
+                contractDefault = false
+                defaultContract = invalidSemanticType()
+                delegatePath = newWordTable()
+            }
+            imageTarget(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageConversions(&c imageCodec, &values arena<firContractExpression>) void {
+    var count = values.len()
+    c.number(&count)
+    var i u64 = 0
+    while i < count && !c.broken {
+        if c.writing {
+            const taken = values.take(i) else { panic("image slot is empty") }
+            var value = taken
+            imageConversion(&c, &value)
+            values.restore(i, $value)
+        } else {
+            var value = firContractExpression {
+                value = 0
+                concreteType = invalidSemanticType()
+                contractType = invalidSemanticType()
+                methodTargets = newArena<firContractMethodTarget>()
+            }
+            imageConversion(&c, &value)
+            discard values.add($value)
+        }
+        i += 1
+    }
+}
+
+fn imageTarget(&c imageCodec, &value firContractMethodTarget) void {
+    c.number(&value.function)
+    imageTypes(&c, &value.typeArguments)
+    c.flag(&value.contractDefault)
+    c.type(&value.defaultContract)
+    c.words(&value.delegatePath)
+}
+
+fn imageConversion(&c imageCodec, &value firContractExpression) void {
+    c.type(&value.concreteType)
+    c.type(&value.contractType)
+    imageTargets(&c, &value.methodTargets)
+}
+
+/// Every conversion to a contract in a program, one for each pair of types, in the order of the
+/// functions that hold them. Each function keeps its own for the next build.
+fn imageFindConversions(&program firProgram) void {
+    var seen = newSemanticSymbolTable()
+    program.conversions = newArena<firContractExpression>()
+    var i u64 = 0
+    while i < program.functions.len() {
+        const selected = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = selected
+        if !function.omitted { imageFunctionConversions(&function) }
+        var k u64 = 0
+        while k < function.conversions.len() {
+            const taken = function.conversions.take(k) else { panic("conversion slot is empty") }
+            var conversion = taken
+            const key = imageConversionKey(&conversion)
+            if addSemanticTableSymbol(&seen, key, program.conversions.len()) {
+                discard program.conversions.add(imageCopyConversion(&conversion))
+            }
+            function.conversions.restore(k, $conversion)
+            k += 1
+        }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+}
+
+fn imageCopyConversion(&value firContractExpression) firContractExpression {
+    firContractExpression {
+        value = value.value
+        concreteType = copySemanticType(&value.concreteType)
+        contractType = copySemanticType(&value.contractType)
+        methodTargets = copyFirContractMethodTargetArena(&value.methodTargets)
+    }
+}
+
+fn imageConversionKey(&conversion firContractExpression) String {
+    const surface = conversion.contractType.declaration
+    nativeTableKey(surface, conversion.concreteType.declaration, surface)
+}
+
+fn imageFunctionConversions(&function firFunction) void {
+    var seen = newSemanticSymbolTable()
+    var found = newArena<firContractExpression>()
+    var k u64 = 0
+    while k < function.expressions.len() {
+        match nativeOperand(&function, k) {
+            ContractValue(item): {
+                var conversion = item
+                if conversion.concreteType.kind == .StructValue &&
+                    addSemanticTableSymbol(&seen, imageConversionKey(&conversion), found.len()) {
+                    discard found.add($conversion)
+                }
+            }
+            _: {}
+        }
+        k += 1
+    }
+    function.conversions = found
+}
+
+fn emptyImageLocal() firLocal {
+    firLocal {
+        name = ""
+        type = invalidSemanticType()
+        mutableBinding = false
+        captured = false
+        captureMode = .Copy
+        borrowedClosure = false
+    }
+}
+
+/// The work of a function by its name, which stays the same when the list of works changes.
+fn imageWork(&c imageCodec, work firWork) firWork {
+    var name = if c.writing { imageWorkName(work) } else { "" }
+    c.string(&name)
+    firWorkNamed(name)
+}
+
+fn imageWorkName(work firWork) String {
+    match work {
+        None: ""
+        Add: "Add"
+        Subtract: "Subtract"
+        Multiply: "Multiply"
+        Divide: "Divide"
+        And: "And"
+        Or: "Or"
+        Xor: "Xor"
+        Min: "Min"
+        Max: "Max"
+        Ones: "Ones"
+        LeadingZeros: "LeadingZeros"
+        TrailingZeros: "TrailingZeros"
+        Swap: "Swap"
+        Sqrt: "Sqrt"
+        Magnitude: "Magnitude"
+        Floor: "Floor"
+        Ceiling: "Ceiling"
+        Truncate: "Truncate"
+        Convert: "Convert"
+        ToI64: "ToI64"
+        Equal: "Equal"
+        NotEqual: "NotEqual"
+        Less: "Less"
+        LessEqual: "LessEqual"
+        Greater: "Greater"
+        GreaterEqual: "GreaterEqual"
+        Splat: "Splat"
+        FromArray: "FromArray"
+        ToArray: "ToArray"
+        Load: "Load"
+        Store: "Store"
+        Select: "Select"
+        Shuffle: "Shuffle"
+        SelectedFirst: "SelectedFirst"
+        Bits: "Bits"
+        Any: "Any"
+        All: "All"
+        Count: "Count"
+        First: "First"
+        HashWord: "HashWord"
+        SameBytes: "SameBytes"
+        MultiplyHigh: "MultiplyHigh"
+    }
+}

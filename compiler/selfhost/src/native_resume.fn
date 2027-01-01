@@ -1,0 +1,826 @@
+package foundation.compiler
+
+import std.bytes
+import std.fs
+import std.io
+import std.path
+import std.text
+
+/// A build that compiles only the functions that changed, and takes the rest of the program from
+/// the one before it. It walks through the program as every build does, so that all instances get
+/// the numbers that they have without it. An instance that stays the same comes from the earlier
+/// build, and what it asked for there is asked for again. Whatever this cannot answer without a
+/// body that it left out makes the build start again with all of them.
+struct programResume {
+    // The functions with a caller that they do not lie in, as in verdicts.
+    refused wordSet = newWordSet()
+    // The functions that are made again because their own text changed.
+    edited flagTable = newFlagTable()
+    place String
+    context String
+    // The sources of this build: what they are called, and their text. Those of the library stand
+    // with a digest.
+    identities own arena<String> = newArena<String>()
+    sources own arena<String> = newArena<String>()
+    // The program of the earlier build, while this one goes on from it.
+    active bool = false
+    program Option<own firProgram> = .None
+    // The place that each source of the earlier build has in this one, plus one.
+    places wordTable = newWordTable()
+    exports u64 = 0
+    // By function of the earlier build: whether its code is made again, and whether its body is
+    // here at all.
+    again flagTable = newFlagTable()
+    wanted flagTable = newFlagTable()
+    // By type of the earlier build: whether it is made again, as structs, enums and contracts.
+    records flagTable = newFlagTable()
+    variants flagTable = newFlagTable()
+    contracts flagTable = newFlagTable()
+    // The functions made again and what they were before.
+    numbers wordTable = newWordTable()
+    before own arena<own firFunction> = newArena<own firFunction>()
+    // What an earlier build that this one cannot go on from knew about the bodies that code looks
+    // at: the names of its functions, and pairs as in looks.
+    names own arena<String> = newArena<String>()
+    looks wordTable = newWordTable()
+    verdicts wordTable = newWordTable()
+    passed wordTable = newWordTable()
+}
+
+/// The earlier program while a resumed monomorphization takes instances from it.
+struct monomorphNames {
+    functions own firCacheNames = own firCacheNames {}
+    records own firCacheNames = own firCacheNames {}
+    variants own firCacheNames = own firCacheNames {}
+    contracts own firCacheNames = own firCacheNames {}
+    symbols own semanticSymbolTable = newSemanticSymbolTable()
+    plain own semanticSymbolTable = newSemanticSymbolTable()
+    program own firProgram = newFirProgram()
+    plan own programResume = own programResume { place = "" context = "" }
+    // The number that each instance and each data symbol has now, plus one.
+    map resumeMap = resumeMap {}
+    done flagTable = newFlagTable()
+    // By new number: whether it came from the earlier build as it was.
+    taken wordSet = newWordSet()
+    opened wordSet = newWordSet()
+}
+
+struct resumeMap {
+    functions wordTable = newWordTable()
+    records wordTable = newWordTable()
+    variants wordTable = newWordTable()
+    contracts wordTable = newWordTable()
+    data wordTable = newWordTable()
+    lost bool = false
+
+    fn find(&self, kind u64, id u64) u64 {
+        const found = if kind == 1 { resumeWord(&self.records, id) } else {
+            if kind == 2 { resumeWord(&self.variants, id) } else {
+                if kind == 3 { resumeWord(&self.contracts, id) } else {
+                    if id < 1073741824 { resumeWord(&self.functions, id) } else {
+                        resumeWord(&self.data, id - 1073741824)
+                    }
+                }
+            }
+        }
+        if found == 0 {
+            self.lost = true
+            return 1073741823
+        }
+        if kind == 0 && id >= 1073741824 return 1073741823 + found
+        found - 1
+    }
+
+    fn type(&self, &value semanticType) void {
+        const kind u64 = if value.kind == .StructValue { 1 } else {
+            if value.kind == .EnumValue { 2 } else { if value.kind == .ContractValue { 3 } else { 0 } }
+        }
+        if kind != 0 { value.declaration = self.find(kind, value.declaration) }
+        self.types(&value.arguments)
+    }
+
+    fn types(&self, &values arena<semanticType>) void {
+        var i u64 = 0
+        while i < values.len() {
+            const taken = values.take(i) else { panic("type slot is empty") }
+            var value = taken
+            self.type(&value)
+            values.restore(i, $value)
+            i += 1
+        }
+    }
+
+    fn requests(&self, &values wordTable) void {
+        var i u64 = 0
+        while i < values.len() {
+            const value = values.at(i)
+            values.set(i, self.find(value & 3, value / 4) * 4 + (value & 3))
+            i += 1
+        }
+    }
+
+    fn function(&self, &value firFunction) void {
+        self.type(&value.returnType)
+        var i u64 = 0
+        while i < value.locals.len() {
+            const taken = value.locals.take(i) else { panic("local slot is empty") }
+            var local = taken
+            self.type(&local.type)
+            value.locals.restore(i, $local)
+            i += 1
+        }
+        self.requests(&value.requests)
+        i = 0
+        while i < value.conversions.len() {
+            const taken = value.conversions.take(i) else { panic("conversion slot is empty") }
+            var conversion = taken
+            self.type(&conversion.concreteType)
+            self.type(&conversion.contractType)
+            var k u64 = 0
+            while k < conversion.methodTargets.len() {
+                const held = conversion.methodTargets.take(k) else { panic("method slot is empty") }
+                var target = held
+                target.function = self.find(0, target.function)
+                self.types(&target.typeArguments)
+                self.type(&target.defaultContract)
+                conversion.methodTargets.restore(k, $target)
+                k += 1
+            }
+            value.conversions.restore(i, $conversion)
+            i += 1
+        }
+    }
+}
+
+fn resumeWord(&values wordTable, id u64) u64 {
+    if id >= values.len() return 0
+    values.at(id)
+}
+
+fn resumeMissed(&program firProgram, &function firFunction) void {
+    program.missed = true
+    resumeTell("resume needs " + function.packageName + "." + function.name)
+}
+
+fn resumeTruth(value u64) Option<bool> {
+    if value == 0 return .None
+    .Some(value == 2)
+}
+
+/// A monomorphizer that goes on from the earlier build, when this one does.
+fn resumeMonomorphizer(&source firProgram) own monomorphizer {
+    var state = newMonomorphizer()
+    const held = replace source.resume with .None
+    const found = held else { return state }
+    var resume = found
+    const earlier = replace resume.program with .None
+    const known = earlier else {
+        state.result.resume = .Some(resume)
+        return state
+    }
+    state.resumed = true
+    state.names.program = known
+    state.names.functions.bind(copyFirStringArena(&state.names.program.instances.functions))
+    state.names.records.bind(copyFirStringArena(&state.names.program.instances.records))
+    state.names.variants.bind(copyFirStringArena(&state.names.program.instances.variants))
+    state.names.contracts.bind(copyFirStringArena(&state.names.program.instances.contracts))
+    state.names.map.functions = zeroWords(state.names.program.functions.len())
+    state.names.map.records = zeroWords(state.names.program.structs.len())
+    state.names.map.variants = zeroWords(state.names.program.enums.len())
+    state.names.map.contracts = zeroWords(state.names.program.contracts.len())
+    state.names.done = flagTable { words = zeroWords(state.names.program.functions.len()) }
+    var i u64 = 0
+    while i < source.dataSymbols.len() {
+        const symbol = firDataSymbolAt(&source.dataSymbols, i)
+        discard addSemanticTableSymbol(&state.names.symbols, resumeSymbol(symbol), i)
+        i += 1
+    }
+    i = 0
+    while i < state.names.program.dataSymbols.len() {
+        const symbol = firDataSymbolAt(&state.names.program.dataSymbols, i)
+        discard state.names.map.data.add(match findSemanticTableSymbol(&state.names.symbols, resumeSymbol(symbol)) {
+            None: 0
+            Some(place): place + 1
+        })
+        i += 1
+    }
+    i = 0
+    while i < source.functions.len() {
+        const taken = source.functions.take(i) else { panic("source function slot is empty") }
+        var function = taken
+        const plain = !function.omitted && function.typeParameterCount == 0 && !function.closure &&
+            !function.generic
+        const name = if plain { resumeName(&source, &function) } else { "" }
+        source.functions.restore(i, $function)
+        if plain { discard addSemanticTableSymbol(&state.names.plain, name, i) }
+        i += 1
+    }
+    state.names.plan = resume
+    state
+}
+
+fn resumeMisses(&state monomorphizer, message String) void {
+    state.result.missed = true
+    resumeTell("resume misses " + message)
+}
+
+/// Whether an instance has been made already, has to be made, or has to get its body now.
+enum resumeStep { Known Fresh Open }
+
+struct resumeFound {
+    step resumeStep
+    id u64
+}
+
+fn resumeFunction(&state monomorphizer, &source firProgram, name String) resumeFound {
+    const old = state.names.functions.resolve(name) else {
+        return resumeFound { step = .Fresh id = 0 }
+    }
+    const made = state.names.map.functions.at(old)
+    const bodied = state.names.plan.wanted.at(old) || state.names.plan.again.at(old)
+    if made != 0 {
+        if !bodied || state.names.done.at(old) return resumeFound { step = .Known id = made - 1 }
+        state.names.done.set(old, true)
+        state.names.opened.add(made)
+        return resumeFound { step = .Open id = made - 1 }
+    }
+    if bodied {
+        state.names.done.set(old, true)
+        state.names.map.functions.set(old, state.result.functions.len() + 1)
+        return resumeFound { step = .Fresh id = 0 }
+    }
+    resumeFound { step = .Known id = resumeTake(&state, &source, 0, old) }
+}
+
+/// Take a type from the earlier build when it is there and stays the same.
+fn resumeAdopt(&state monomorphizer, &source firProgram, kind u64, name String) Option<u64> {
+    const found = if kind == 1 { state.names.records.resolve(name) } else {
+        if kind == 2 { state.names.variants.resolve(name) } else { state.names.contracts.resolve(name) }
+    }
+    const old = found else { return .None }
+    const touched = if kind == 1 { state.names.plan.records.at(old) } else {
+        if kind == 2 { state.names.plan.variants.at(old) } else { state.names.plan.contracts.at(old) }
+    }
+    if touched return .None
+    .Some(resumeTake(&state, &source, kind, old))
+}
+
+/// Note the number of a type that is made again.
+fn resumeMade(&state monomorphizer, kind u64, name String, id u64) void {
+    if !state.resumed return
+    const found = if kind == 1 { state.names.records.resolve(name) } else {
+        if kind == 2 { state.names.variants.resolve(name) } else { state.names.contracts.resolve(name) }
+    }
+    const old = found else { return }
+    if kind == 1 { state.names.map.records.set(old, id + 1) } else {
+        if kind == 2 { state.names.map.variants.set(old, id + 1) } else {
+            state.names.map.contracts.set(old, id + 1)
+        }
+    }
+}
+
+/// Ask for an instance of the earlier build as the code of another one does.
+fn resumeTake(&state monomorphizer, &source firProgram, kind u64, old u64) u64 {
+    if state.result.missed return 0
+    if kind == 0 && old >= 1073741824 return 0
+    if kind == 1 return resumeTakeRecord(&state, &source, old)
+    if kind == 2 return resumeTakeVariant(&state, &source, old)
+    if kind == 3 return resumeTakeContract(&state, &source, old)
+    const made = state.names.map.functions.at(old)
+    if made != 0 return made - 1
+    const name = cStringAt(&state.names.program.instances.functions, old)
+    if state.names.plan.again.at(old) {
+        const function = findSemanticTableSymbol(&state.names.plain, name) else {
+            resumeMisses(&state, name)
+            return 0
+        }
+        var none = emptyArena<semanticType>()
+        return instantiateMonomorphFunction(&state, &source, function, &none)
+    }
+    const id = state.result.functions.len()
+    state.names.map.functions.set(old, id + 1)
+    const taken = state.names.program.functions.take(old) else { panic("earlier function is missing") }
+    var function = taken
+    state.names.program.functions.restore(old, own newFirFunction())
+    var asked = function.requests.copy()
+    resumeMove(&state.names.plan, &function.sourceSpan)
+    discard state.result.functions.add($function)
+    discard state.result.shared.add(false)
+    discard state.result.instances.functions.add($name)
+    state.names.taken.add(id + 1)
+    resumeReplay(&state, &source, $asked)
+    id
+}
+
+fn resumeMove(&resume programResume, &span sourceSpan) void {
+    const place = resumeWord(&resume.places, span.source)
+    if place != 0 { span.source = place - 1 }
+}
+
+fn resumeReplay(&state monomorphizer, &source firProgram, $requests wordTable) void {
+    var asked = requests
+    var i u64 = 0
+    while i < asked.len() && !state.result.missed {
+        discard resumeTake(&state, &source, asked.at(i) & 3, asked.at(i) / 4)
+        i += 1
+    }
+}
+
+fn resumeTakeRecord(&state monomorphizer, &source firProgram, old u64) u64 {
+    const made = state.names.map.records.at(old)
+    if made != 0 return made - 1
+    const name = cStringAt(&state.names.program.instances.records, old)
+    if state.names.plan.records.at(old) {
+        resumeMisses(&state, name)
+        return 0
+    }
+    const id = state.result.structs.len()
+    state.names.map.records.set(old, id + 1)
+    const taken = state.names.program.structs.take(old) else { panic("earlier struct is missing") }
+    var record = taken
+    state.names.program.structs.restore(old, own emptyFirStruct())
+    resumeMove(&state.names.plan, &record.sourceSpan)
+    const asked = record.requests.copy()
+    discard state.result.structs.add($record)
+    discard state.copiedStructs.add(state.names.program.copiedStructs.at(old))
+    discard state.result.instances.records.add($name)
+    state.names.taken.add((id + 1) * 4 + 1073741825)
+    resumeReplay(&state, &source, $asked)
+    id
+}
+
+fn resumeTakeVariant(&state monomorphizer, &source firProgram, old u64) u64 {
+    const made = state.names.map.variants.at(old)
+    if made != 0 return made - 1
+    const name = cStringAt(&state.names.program.instances.variants, old)
+    if state.names.plan.variants.at(old) {
+        resumeMisses(&state, name)
+        return 0
+    }
+    const id = state.result.enums.len()
+    state.names.map.variants.set(old, id + 1)
+    const taken = state.names.program.enums.take(old) else { panic("earlier enum is missing") }
+    var declaration = taken
+    state.names.program.enums.restore(old, own emptyFirEnum())
+    const asked = declaration.requests.copy()
+    discard state.result.enums.add($declaration)
+    discard state.copiedEnums.add(state.names.program.copiedEnums.at(old))
+    discard state.result.instances.variants.add($name)
+    state.names.taken.add((id + 1) * 4 + 1073741826)
+    resumeReplay(&state, &source, $asked)
+    id
+}
+
+fn resumeTakeContract(&state monomorphizer, &source firProgram, old u64) u64 {
+    const made = state.names.map.contracts.at(old)
+    if made != 0 return made - 1
+    const name = cStringAt(&state.names.program.instances.contracts, old)
+    if state.names.plan.contracts.at(old) {
+        resumeMisses(&state, name)
+        return 0
+    }
+    const id = state.result.contracts.len()
+    state.names.map.contracts.set(old, id + 1)
+    const taken = state.names.program.contracts.take(old) else { panic("earlier contract is missing") }
+    var declaration = taken
+    state.names.program.contracts.restore(old, emptyFirContract())
+    const asked = declaration.requests.copy()
+    discard state.result.contracts.add($declaration)
+    discard state.result.instances.contracts.add($name)
+    state.names.taken.add((id + 1) * 4 + 1073741827)
+    resumeReplay(&state, &source, $asked)
+    id
+}
+
+fn resumeData(&state monomorphizer, id u64) u64 {
+    state.asked.note(0, 1073741824 + id)
+    id
+}
+
+fn resumeSymbol(symbol firDataSymbol) String {
+    symbol.packageName + "\n" + symbol.cSymbol + "\n" + symbol.name
+}
+
+/// Once all roots are there, give what came from the earlier build the new numbers.
+fn resumeSettle(&state monomorphizer, &source firProgram) void {
+    if !state.resumed return
+    var i u64 = 0
+    while i < state.names.done.len() && !state.result.missed {
+        if state.names.map.functions.at(i) != 0 && !state.names.done.at(i) &&
+            (state.names.plan.wanted.at(i) || state.names.plan.again.at(i)) {
+            const name = cStringAt(&state.names.program.instances.functions, i)
+            match findSemanticTableSymbol(&state.names.plain, name) {
+                None: {}
+                Some(function): {
+                    var none = emptyArena<semanticType>()
+                    discard instantiateMonomorphFunction(&state, &source, function, &none)
+                }
+            }
+        }
+        i += 1
+    }
+    if state.result.missed return
+    var map = replace state.names.map with resumeMap {}
+    var kept = newFlagTable()
+    i = 0
+    while i < state.result.functions.len() {
+        const has = state.names.taken.has(i + 1) && !state.names.opened.has(i + 1)
+        discard kept.add(has)
+        discard state.result.planKeys.add("")
+        if has {
+            const taken = state.result.functions.take(i) else { panic("FIR function slot is empty") }
+            var function = taken
+            map.function(&function)
+            state.result.functions.restore(i, $function)
+        }
+        i += 1
+    }
+    resumeSettleTypes(&state, &map)
+    if map.lost {
+        resumeMisses(&state, "a number")
+        return
+    }
+    // Only a function that stays as it was can trust what it knew about one that is made again.
+    var asked = flagTable { words = zeroWords(state.result.functions.len()) }
+    i = 0
+    while i < state.result.functions.len() {
+        if kept.at(i) {
+            const taken = state.result.functions.take(i) else { panic("FIR function slot is empty") }
+            var function = taken
+            var k u64 = 0
+            while k < function.requests.len() {
+                const value = function.requests.at(k)
+                if (value & 3) == 0 && value / 4 < asked.len() { asked.set(value / 4, true) }
+                k += 1
+            }
+            state.result.functions.restore(i, $function)
+        }
+        i += 1
+    }
+    var resume = replace state.names.plan with own programResume { place = "" context = "" }
+    i = 0
+    while i < map.functions.len() {
+        const place = map.functions.at(i)
+        if place != 0 {
+            if !resume.again.at(i) {
+                const key = cStringAt(&state.names.program.planKeys, i)
+                setArenaValue(&state.result.planKeys, place - 1, $key)
+            } else {
+                if asked.at(place - 1) {
+                    const taken = state.names.program.functions.take(i) else { panic("earlier function is missing") }
+                    var function = taken
+                    resumeMove(&resume, &function.sourceSpan)
+                    map.function(&function)
+                    state.names.program.functions.restore(i, own newFirFunction())
+                    discard resume.numbers.add(place - 1)
+                    discard resume.before.add($function)
+                }
+            }
+        }
+        i += 1
+    }
+    i = 0
+    while i < state.names.program.looks.len() {
+        const look = state.names.program.looks.at(i)
+        const from = look / 4294967296
+        const to = look & 4294967295
+        const held = resumeHolds(to)
+        const target = if to == resumeComplete() { to + 1 } else {
+            map.functions.at(if held { to - resumeHeld() } else { to })
+        }
+        if map.functions.at(from) != 0 && target != 0 && !resume.again.at(from) {
+            discard state.result.looks.add((map.functions.at(from) - 1) * 4294967296 + target - 1 +
+                (if held { resumeHeld() } else { 0 }))
+        }
+        i += 1
+    }
+    i = 0
+    while i < state.names.program.verdicts.len() {
+        const verdict = state.names.program.verdicts.at(i)
+        const width = irInlineDepth() * 64
+        const place = map.functions.at(verdict / width)
+        if place != 0 && !resume.again.at(verdict / width) {
+            discard state.result.verdicts.add((place - 1) * width + verdict % width)
+        }
+        i += 1
+    }
+    i = 0
+    while i < state.names.program.passed.len() {
+        const way = state.names.program.passed.at(i)
+        const verdict = state.names.program.passed.at(i + 1)
+        const width = irInlineDepth() * 64
+        const place = map.functions.at(verdict / width)
+        if place != 0 && !resume.again.at(verdict / width) {
+            discard state.result.passed.add(way)
+            discard state.result.passed.add((place - 1) * width + verdict % width)
+        }
+        i += 2
+    }
+    state.result.resume = .Some(resume)
+}
+
+fn resumeSettleTypes(&state monomorphizer, &map resumeMap) void {
+    var i u64 = 0
+    while i < state.result.structs.len() {
+        if state.names.taken.has((i + 1) * 4 + 1073741825) {
+            const taken = state.result.structs.take(i) else { panic("struct slot is empty") }
+            var record = taken
+            map.types(&record.implementations)
+            var k u64 = 0
+            while k < record.fields.len() {
+                const held = record.fields.take(k) else { panic("field slot is empty") }
+                var field = held
+                map.type(&field.type)
+                record.fields.restore(k, $field)
+                k += 1
+            }
+            match record.dropFunction {
+                None: {}
+                Some(function): { record.dropFunction = .Some(map.find(0, function)) }
+            }
+            match replace record.flexible with .None {
+                None: {}
+                Some(found): {
+                    var member = found
+                    map.type(&member.element)
+                    record.flexible = .Some(member)
+                }
+            }
+            map.requests(&record.requests)
+            state.result.structs.restore(i, $record)
+        }
+        i += 1
+    }
+    i = 0
+    while i < state.result.enums.len() {
+        if state.names.taken.has((i + 1) * 4 + 1073741826) {
+            const taken = state.result.enums.take(i) else { panic("enum slot is empty") }
+            var declaration = taken
+            var k u64 = 0
+            while k < declaration.variants.len() {
+                const held = declaration.variants.take(k) else { panic("variant slot is empty") }
+                var variant = held
+                match replace variant.payload with .None {
+                    None: {}
+                    Some(found): {
+                        var payload = found
+                        map.type(&payload)
+                        variant.payload = .Some(payload)
+                    }
+                }
+                declaration.variants.restore(k, $variant)
+                k += 1
+            }
+            map.requests(&declaration.requests)
+            state.result.enums.restore(i, $declaration)
+        }
+        i += 1
+    }
+    i = 0
+    while i < state.result.contracts.len() {
+        if state.names.taken.has((i + 1) * 4 + 1073741827) {
+            const taken = state.result.contracts.take(i) else { panic("contract slot is empty") }
+            var declaration = taken
+            map.types(&declaration.parents)
+            var k u64 = 0
+            while k < declaration.methodList.len() {
+                const held = declaration.methodList.take(k) else { panic("method slot is empty") }
+                var method = held
+                map.type(&method.returnType)
+                map.types(&method.parameters)
+                declaration.methodList.restore(k, $method)
+                k += 1
+            }
+            map.requests(&declaration.requests)
+            state.result.contracts.restore(i, $declaration)
+        }
+        i += 1
+    }
+}
+
+fn resumeTell(message String) void {
+    if compilerTimingEnabled() { discard io.WriteStderrText("foundationc: " + message + "\n") }
+}
+
+/// Note what later builds and the code of other functions ask about every body that is here.
+fn resumeNote(&program firProgram) void {
+    var i u64 = 0
+    while i < program.functions.len() {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        if !function.omitted {
+            function.expressionCount = function.expressions.len()
+            function.statementCount = function.statements.len()
+            function.generated = firSynthetic(&function)
+            function.constant = match firBooleanSummary(&function) {
+                None: 0
+                Some(value): if value { 2 } else { 1 }
+            }
+            function.unread.clear()
+            var k u64 = 0
+            while k < function.parameters.len() {
+                const unread = function.hasBody && irNeverReads(&function, k)
+                discard function.unread.add(if unread { 1 } else { 0 })
+                k += 1
+            }
+            function.declaredLines = nativeDeclaredLines(&function)
+        }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+}
+
+fn resumeFits(&function firFunction) bool {
+    function.statementCount == 1 ||
+        function.expressionCount <= 2 * irLongestBody() && function.statementCount <= 80
+}
+
+/// Whether the functions made again are for all others what they were.
+fn resumeAgrees(&program firProgram, exports u64) bool {
+    const held = replace program.resume with .None
+    const found = held else { return true }
+    var resume = found
+    var same = resume.exports == exports
+    if !same { resumeTell("resume finds other exports") }
+    var i u64 = 0
+    while i < resume.numbers.len() && same {
+        const id = resume.numbers.at(i)
+        const taken = resume.before.take(i) else { panic("resumed function is missing") }
+        const made = program.functions.take(id) else { panic("FIR function slot is empty") }
+        var old = taken
+        var fresh = made
+        same = resumeFacts(&old, &fresh) && (resumeFits(&old) || !resumeFits(&fresh))
+        if !same { resumeTell("resume finds another " + fresh.name) }
+        resume.before.restore(i, $old)
+        program.functions.restore(id, $fresh)
+        i += 1
+    }
+    program.resume = .Some(resume)
+    same
+}
+
+fn resumeFacts(&old firFunction, &fresh firFunction) bool {
+    var left = imageCodec { writing = true }
+    var right = imageCodec { writing = true }
+    imageFacts(&left, &old)
+    imageFacts(&right, &fresh)
+    if left.data.length != right.data.length return false
+    var i u64 = 0
+    while i < left.data.length {
+        if left.data.at(i) != right.data.at(i) return false
+        i += 1
+    }
+    true
+}
+
+fn resumeMagic() u64 { 20270107 }
+
+/// Write the program with its sources for the next build. The keys of the functions follow once
+/// their code is there.
+fn resumeWrite(&program firProgram, &image imageCodec, exports u64) bool {
+    const held = replace program.resume with .None
+    const found = held else { return false }
+    var resume = found
+    var magic = resumeMagic()
+    image.number(&magic)
+    image.string(&resume.context)
+    imageTexts(&image, &resume.identities)
+    imageTexts(&image, &resume.sources)
+    var exported = exports
+    image.number(&exported)
+    imageProgram(&image, &program)
+    program.resume = .Some(resume)
+    true
+}
+
+fn resumeKeep(&program firProgram, $image imageCodec) void {
+    const held = replace program.resume with .None
+    const resume = held else { return }
+    var codec = image
+    imageTexts(&codec, &program.planKeys)
+    codec.words(&program.looks)
+    codec.words(&program.verdicts)
+    codec.words(&program.passed)
+    const payload = codec.data.bytes() else { return }
+    const name = path.FileName(resume.place)
+    const checksum = nativeUnitChecksum(name, payload) else { return }
+    const length = payload.Len() else { return }
+    const opened = bytes.NewBuilder(length + 64) else { return }
+    var data = opened
+    data.Write(bytes.FromText(checksum)) else { return }
+    data.Write(payload) else { return }
+    const file = data.Finish() else { return }
+    const root = fs.OpenRoot(path.Parent(resume.place)) else { return }
+    match root.WriteCacheFile(name, file) {
+        Ok: {}
+        Err(error): { discard error }
+    }
+}
+
+/// Read what the earlier build left, as far as its sources.
+fn resumeRead(place String) Option<imageCodec> {
+    const data = fs.ReadBytesSync(place, nativePlansLimit()) else { return .None }
+    const length = data.Len() else { return .None }
+    if length <= 64 return .None
+    const header = data.Slice(0, 64) else { return .None }
+    const stored = header.Text() else { return .None }
+    const payload = data.Slice(64, length) else { return .None }
+    const expected = nativeUnitChecksum(path.FileName(place), payload) else { return .None }
+    if stored != expected return .None
+    .Some(imageCodec { data = byteTableOf(payload) })
+}
+
+/// Keep what this build found out about the bodies that code looks at, with what is known of the
+/// functions that it did not compile.
+fn resumeLooks(&program firProgram, &keys firCacheIndex, &fresh wordTable) void {
+    match replace program.resume with .None {
+        None: {}
+        Some(found): {
+            var resume = found
+            var places = newWordTable()
+            var k u64 = 0
+            while k < resume.names.len() && resume.looks.len() != 0 {
+                var place u64 = 0
+                match keys.functions.resolve(cStringAt(&resume.names, k)) {
+                    None: {}
+                    Some(id): { place = id + 1 }
+                }
+                discard places.add(place)
+                k += 1
+            }
+            const width = irInlineDepth() * 64
+            k = 0
+            while k < resume.verdicts.len() {
+                const place = places.at(resume.verdicts.at(k) / width)
+                if place != 0 { discard program.verdicts.add((place - 1) * width + resume.verdicts.at(k) % width) }
+                k += 1
+            }
+            k = 0
+            while k < resume.passed.len() {
+                const verdict = resume.passed.at(k + 1)
+                const place = places.at(verdict / width)
+                if place != 0 {
+                    discard program.passed.add(resume.passed.at(k))
+                    discard program.passed.add((place - 1) * width + verdict % width)
+                }
+                k += 2
+            }
+            k = 0
+            while k < resume.looks.len() {
+                const look = resume.looks.at(k)
+                const from = places.at(look / 4294967296)
+                const seen = look & 4294967295
+                const held = resumeHolds(seen)
+                const to = if seen == resumeComplete() { seen + 1 } else {
+                    places.at(if held { seen - resumeHeld() } else { seen })
+                }
+                if from != 0 && to != 0 {
+                    discard program.looks.add((from - 1) * 4294967296 + to - 1 +
+                        (if held { resumeHeld() } else { 0 }))
+                }
+                k += 1
+            }
+            program.resume = .Some(resume)
+        }
+    }
+    const count = program.glances.len()
+    fresh.append(&program.glances, 0, count)
+    // A judgement is made once in a build, so this build may have seen only a part of what an
+    // earlier one noted. A note too many costs a body to read and changes no code.
+    var both = program.looks.copy()
+    const more = fresh.len()
+    both.append(&fresh, 0, more)
+    sortWords(&both)
+    var all = newWordTable()
+    var i u64 = 0
+    while i < both.len() {
+        if i == 0 || both.at(i) != both.at(i - 1) { discard all.add(both.at(i)) }
+        i += 1
+    }
+    program.looks = all
+}
+
+/// What the instance of a function without type arguments is called.
+fn resumeName(&source firProgram, &function firFunction) String {
+    var none = emptyArena<semanticType>()
+    var receiver = monomorphDefaultReceiver {
+        concrete = invalidSemanticType()
+        contractType = invalidSemanticType()
+    }
+    firInstanceFunction(&source, &function, &none, &receiver, false)
+}
+
+/// Whether a note about one function may read the body of another, which only matters when that is
+/// a single statement.
+fn resumeSees(&program firProgram, &callee firFunction, id u64) bool {
+    const count = if callee.omitted { callee.statementCount } else { callee.statements.len() }
+    if !callee.hasBody || count != 1 || !isSemanticInteger(&callee.returnType) return false
+    if callee.omitted {
+        resumeMissed(&program, &callee)
+        return false
+    }
+    discard program.glances.add(program.reading * 4294967296 + id)
+    true
+}
+
+fn resumeWants(&state monomorphizer, name String) void { resumeMisses(&state, "the body of " + name) }

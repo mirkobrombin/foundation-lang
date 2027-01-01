@@ -1,5 +1,7 @@
 package foundation.compiler
 
+import std.bytes
+
 fn irWordKind(kind semanticTypeKind) bool {
     nativeScalar(kind) || firFloatingKind(kind) || kind == .Raw || kind == .RawConst
 }
@@ -9,7 +11,7 @@ fn irOrdinaryFunction(&function firFunction) bool {
 }
 
 fn irPlainFunction(&function firFunction) bool {
-    function.typeParameterCount == 0 && !function.variadic && !function.blocking &&
+    function.typeParameterCount == 0 && !(function.omitted && function.generated) && !function.variadic && !function.blocking &&
         !function.callback && !function.sessionImport && !function.sharedImport &&
         !function.sessionDefinition
 }
@@ -154,6 +156,7 @@ fn irAcceptedCall(
     }
     if level == irMovedLevels() + 1 && machine.unfolds == call.function + 1 {
         machine.met += 1
+        machine.bound += 1
         return true
     }
     if firNumberWorks(&program, call.function) return true
@@ -162,6 +165,7 @@ fn irAcceptedCall(
     const selected = program.functions.take(call.function) else {
         machine.keeps += 1
         machine.met += 1
+        if call.function == irHolder(&machine, &program) { machine.bound += 1 }
         return irKeepsCalls(&machine)
     }
     var callee = selected
@@ -388,21 +392,51 @@ fn irInlinable(
     const moved = level <= irMovedLevels()
     const most u64 = if moved { 4 } else { 2 }
     // Deep down only bodies that are hardly longer than their call.
-    if level > irMovedLevels() + 4 && callee.expressions.len() > 24 return false
+    if level > irMovedLevels() + 4 && irBodyLength(&callee) > 24 {
+        irNoteLook(&machine, &program, id)
+        return false
+    }
     if level > irInlineDepth() || irTooLong(&callee, most) ||
         callee.returnType.kind == .Never return false
     const at = id * irInlineDepth() + level - 1
     while machine.judged.len() <= at { discard machine.judged.add(0) }
-    const known = machine.judged.at(at)
+    var known = machine.judged.at(at)
+    if known == 0 && callee.omitted && at < machine.recalled.len() {
+        // The answer of the earlier build needs no body.
+        known = machine.recalled.at(at)
+        machine.judged.set(at, known)
+    }
+    const way = irWayTo(&machine, &program, id, level, true)
+    const any = irWayTo(&machine, &program, id, level, false)
+    if known == 0 && callee.omitted {
+        known = irPassedAnswer(&machine, &program, way)
+        // No body holds a call of a test or of the entry, so they judge like any other caller.
+        if known == 0 && irUncalled(&machine, &program) { known = irPassedAnswer(&machine, &program, any) }
+        if known != 0 {
+            machine.judged.set(at, known)
+            discard machine.passing.add(at)
+        }
+    }
+    if known != 0 && callee.omitted { irNoteLook(&machine, &program, id) } else {
+        if !irLooks(&machine, &program, &callee, id) return false
+    }
     if (known & 4) != 0 { machine.keeps += 1 }
     if (known & 8) != 0 { machine.fills += 1 }
     if (known & 16) != 0 { machine.met += 1 }
+    if (known & 32) != 0 { machine.bound += 1 }
     if known != 0 return (known & 2) != 0
     const fits = moved || !irTooLong(&callee, 1) || irKeepsVectors(&machine, &program, &callee)
     const kept = machine.keeps
     const filled = machine.fills
     const met = machine.met
+    const outer = replace machine.judging with id + 1
+    const before = replace machine.way with way
+    const wide = replace machine.wide with any
+    const bound = machine.bound
     const accepted = fits && irAcceptedFunction(&machine, &program, &callee, level)
+    machine.judging = outer
+    machine.way = before
+    machine.wide = wide
     if !accepted {
         // What a refused body holds stays behind its call.
         machine.keeps = kept
@@ -414,10 +448,185 @@ fn irInlinable(
     if accepted && machine.fills != filled { judged += 8 }
     if machine.met != met {
         judged += 16
+        if machine.bound != bound { judged += 32 }
         discard machine.passing.add(at)
+        if way != 0 {
+            discard machine.passed.add(way)
+            discard machine.passed.add(at * 64 + judged)
+        }
+        if any != 0 && machine.bound == bound {
+            discard machine.passed.add(any)
+            discard machine.passed.add(at * 64 + judged)
+        }
     }
     machine.judged.set(at, judged)
     accepted
+}
+
+/// Note that the code of a function depends on the body of another one. Only a build that goes on
+/// from an earlier one can lack that body.
+fn irLooks(
+    &machine nativeMachine,
+    &program firProgram,
+    &callee firFunction,
+    id u64
+) bool {
+    if callee.omitted {
+        resumeMissed(&program, &callee)
+        return false
+    }
+    irNoteLook(&machine, &program, id)
+    true
+}
+
+/// Note that the code of a function holds the body of another one, which the next build needs to
+/// make that code again.
+fn irNoteBody(&machine nativeMachine, &program firProgram, &callee firFunction, id u64) bool {
+    const holder = irHolder(&machine, &program)
+    discard machine.looks.add(holder * 4294967296 + resumeHeld() + id)
+    if !callee.omitted return true
+    resumeMissed(&program, &callee)
+    false
+}
+
+fn irNoteLook(&machine nativeMachine, &program firProgram, id u64) void {
+    const holder = irHolder(&machine, &program)
+    discard machine.looks.add(holder * 4294967296 + id)
+    // A body that looks at no other is known as well.
+    discard machine.looks.add(id * 4294967296 + id)
+    if machine.judging != 0 { discard machine.looks.add((machine.judging - 1) * 4294967296 + id) }
+}
+
+/// The function whose code is being made. The entry of the program comes before all others.
+fn irHolder(&machine nativeMachine, &program firProgram) u64 {
+    if machine.compiled != 0 { machine.compiled - 1 } else { program.main }
+}
+
+fn irUncalled(&machine nativeMachine, &program firProgram) bool {
+    const holder = irHolder(&machine, &program)
+    if holder == program.main return true
+    var i u64 = 0
+    while i < program.tests.len() {
+        if program.tests.at(i) == holder return true
+        i += 1
+    }
+    false
+}
+
+/// A number for the way from the function being compiled through the bodies being judged to one
+/// more, which stays the same as long as the names do.
+fn irWayTo(&machine nativeMachine, &program firProgram, id u64, level u64, single bool) u64 {
+    if program.ways.len() <= id return 0
+    var way = if single { machine.way } else { machine.wide }
+    if machine.judging == 0 { way = if single { program.ways.at(irHolder(&machine, &program)) } else { 1 } }
+    var flags u64 = if machine.unfolds != 0 { 1 } else { 0 }
+    if machine.fusing { flags += 2 }
+    irMixWay(irMixWay(way, program.ways.at(id)), level * 4 + flags) | 1
+}
+
+fn irMixWay(left u64, right u64) u64 {
+    const mixed = (left ^ (right >> 7)) & 4294967295
+    const low = mixed * 2654435761 + (right & 4294967295)
+    const high = ((left >> 32) + (right >> 32) + (low >> 29)) & 4294967295
+    ((high * 2246822519) & 4294967295) * 4294967296 + ((low ^ high) & 4294967295)
+}
+
+/// Number the functions by their names while those are there.
+fn irNoteNames(&program firProgram) void {
+    program.ways = newWordTable()
+    var i u64 = 0
+    while i < program.instances.functions.len() {
+        discard program.ways.add(irTextNumber(cStringAt(&program.instances.functions, i)))
+        i += 1
+    }
+}
+
+fn irTextNumber(name String) u64 {
+    var contents = byteTableOf(bytes.FromText(name))
+    const length = contents.length
+    var left u64 = 2166136261
+    var right u64 = length
+    var at u64 = 0
+    while at < length {
+        left = ((left ^ contents.at(at)) * 16777619) & 4294967295
+        right = ((right + contents.at(at) + (left >> 7)) * 65599) & 4294967295
+        at += 1
+    }
+    (left * 4294967296 + right) | 1
+}
+
+/// What the earlier build answered on the same way, or zero.
+fn irPassedAnswer(&machine nativeMachine, &program firProgram, way u64) u64 {
+    const count = program.passed.len()
+    if count == 0 || way == 0 return 0
+    if machine.answers.len() == 0 {
+        var size u64 = 64
+        while size < count * 2 { size *= 2 }
+        machine.answers = zeroWords(size)
+        var i u64 = 0
+        while i < count {
+            var at = (program.passed.at(i) >> 1) & (size - 1)
+            while machine.answers.at(at) != 0 { at = (at + 1) & (size - 1) }
+            machine.answers.set(at, i + 1)
+            i += 2
+        }
+    }
+    const mask = machine.answers.len() - 1
+    var at = (way >> 1) & mask
+    while machine.answers.at(at) != 0 {
+        const place = machine.answers.at(at) - 1
+        if program.passed.at(place) == way return program.passed.at(place + 1) & 63
+        at = (at + 1) & mask
+    }
+    0
+}
+
+/// Take the answers of the earlier build about bodies that are what they were.
+fn irRecallVerdicts(&machine nativeMachine, &program firProgram) void {
+    if program.verdicts.len() == 0 return
+    machine.recalled = zeroWords(program.functions.len() * irInlineDepth())
+    var i u64 = 0
+    while i < program.verdicts.len() {
+        const verdict = program.verdicts.at(i)
+        machine.recalled.set(verdict / 64, verdict & 63)
+        i += 1
+    }
+}
+
+/// Keep for the next build the answers that hold for every caller.
+fn irKeepVerdicts(&machine nativeMachine, &program firProgram) void {
+    irStartJudging(&machine)
+    if program.verdicts.len() != 0 && machine.recalled.len() == 0 { irRecallVerdicts(&machine, &program) }
+    program.verdicts = newWordTable()
+    // A way that was judged again has the newer answer.
+    var known = newWordSet()
+    var all = newWordTable()
+    var k u64 = 0
+    while k < machine.passed.len() {
+        if !known.has(machine.passed.at(k)) {
+            known.add(machine.passed.at(k))
+            discard all.add(machine.passed.at(k))
+            discard all.add(machine.passed.at(k + 1))
+        }
+        k += 2
+    }
+    k = 0
+    while k < program.passed.len() {
+        if !known.has(program.passed.at(k)) {
+            discard all.add(program.passed.at(k))
+            discard all.add(program.passed.at(k + 1))
+        }
+        k += 2
+    }
+    program.passed = all
+    var i u64 = 0
+    const count = program.functions.len() * irInlineDepth()
+    while i < count {
+        var judged = if i < machine.judged.len() { machine.judged.at(i) } else { 0 }
+        if judged == 0 && i < machine.recalled.len() { judged = machine.recalled.at(i) }
+        if judged != 0 && (judged & 16) == 0 { discard program.verdicts.add(i * 64 + judged) }
+        i += 1
+    }
 }
 
 /// Forget what was judged for the function before.
@@ -445,6 +654,7 @@ fn irUnfolds(
     id u64
 ) bool {
     if machine.arm || !machine.alone || !function.hasBody || function.taskFunction ||
+        function.omitted ||
         function.expressions.len() > 64 return false
     // Larger values stay in the frame, and the outer body would move them there and back.
     var i u64 = 0
@@ -523,6 +733,17 @@ fn irCallsBack(
     id u64
 ) bool {
     if machine.compiled == 0 || machine.compiled == id + 1 return false
+    if callee.omitted {
+        // What it asks for holds all that it calls.
+        var asks = false
+        var i u64 = 0
+        while i < callee.requests.len() {
+            if callee.requests.at(i) == (machine.compiled - 1) * 4 { asks = true }
+            i += 1
+        }
+        if !asks || callee.expressionCount > 64 return false
+    }
+    if irBodyLength(&callee) <= 64 && !irNoteBody(&machine, &program, &callee, id) return false
     const called = irListCalled(&machine, &program, &callee, id)
     var at = called.first
     while at < called.end {
@@ -550,7 +771,14 @@ fn irUnfoldsPair(
     accepted
 }
 
+fn irBodyLength(&function firFunction) u64 {
+    if function.omitted { function.expressionCount } else { function.expressions.len() }
+}
+
 fn irTooLong(&function firFunction, times u64) bool {
+    if function.omitted {
+        return function.expressionCount > times * irLongestBody() || function.statementCount > times * 40
+    }
     function.expressions.len() > times * irLongestBody() || function.statements.len() > times * 40
 }
 

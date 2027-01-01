@@ -169,7 +169,7 @@ fn firNoteHeld(&program firProgram) void {
     while i < count {
         const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
         var function = taken
-        const foreign = firForeignLoans(&function)
+        const foreign = if function.omitted { function.holds } else { firForeignLoans(&function) }
         any = any || foreign || firMeetsStrangers(&function)
         program.functions.restore(i, $function)
         discard found.holds.add(foreign)
@@ -202,6 +202,14 @@ fn firNoteHeld(&program firProgram) void {
             program.functions.restore(from, $function)
             site = found.sites.at(at + 2)
         }
+    }
+    i = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        function.holds = found.holds.at(i)
+        program.functions.restore(i, $function)
+        i += 1
     }
 }
 

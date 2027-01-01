@@ -128,6 +128,24 @@ struct byteTable {
         }
     }
 
+    /// A part of the bytes as text, or nothing when they are no text.
+    fn text(&self, start u64, length u64) Option<String> {
+        if start > self.length || length > self.length - start return .None
+        // SAFETY: The whole part lies below the length.
+        unsafe {
+            const part = bytes.CopyFromRaw(
+                pointerCast<*const u8>(self.data + usize.From(start)), length) else error {
+                discard error
+                return .None
+            }
+            const value = part.Text() else error {
+                discard error
+                return .None
+            }
+            return .Some(value)
+        }
+    }
+
     fn drop(&self) void {
         // SAFETY: The table owns its block and releases it once.
         unsafe {

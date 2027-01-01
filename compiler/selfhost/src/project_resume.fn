@@ -1,0 +1,1063 @@
+package foundation.compiler
+
+import std.bytes
+import std.format
+import std.path
+import std.text
+
+/// Get ready to go on from the earlier build: find the functions whose text changed, and leave out
+/// every body that neither they nor their code need.
+fn openResume(&project loadedProject, library sdkLibrary, place String, context String, whole bool) Option<own programResume> {
+    if text.IsEmpty(place) return .None
+    var resume = own programResume { place = text.Copy(place) context = text.Copy(context) }
+    if !resumeSources(&resume, &project.sources, library) return .None
+    resumeEarlier(&resume, &project, whole)
+    .Some(resume)
+}
+
+/// A digest starts with this, which no source does.
+fn resumeMark() String { "digest:" }
+
+fn resumeSources(&resume programResume, &sources arena<projectSource>, library sdkLibrary) bool {
+    var i u64 = 0
+    while i < sources.len() {
+        const source = sources.take(i) else { panic("project source slot is empty") }
+        var held = text.Copy(source.contents)
+        if projectSdkLibraryInput(library, source.identity) {
+            held = ""
+            match buildDigest(bytes.FromText(source.contents)) {
+                None: {}
+                Some(digest): { held = resumeMark() + digest }
+            }
+        }
+        const known = held != "" || source.contents == ""
+        discard resume.identities.add(text.Copy(source.identity))
+        discard resume.sources.add($held)
+        sources.restore(i, $source)
+        if !known return false
+        i += 1
+    }
+    true
+}
+
+fn resumeEarlier(&resume programResume, &project loadedProject, whole bool) void {
+    // The tests and the program hold the same functions, so the first build of one learns what the
+    // other found out about the bodies that code looks at.
+    const mine = compilerPathIsFile(resume.place)
+    const from = if mine { text.Copy(resume.place) } else { resumeOther(resume.place) }
+    const read = resumeRead(from) else { return }
+    var image = read
+    var magic u64 = 0
+    image.number(&magic)
+    if magic != resumeMagic() return
+    var context = ""
+    image.string(&context)
+    const alike = mine && context == resume.context
+    var identities = newArena<String>()
+    var sources = newArena<String>()
+    imageTexts(&image, &identities)
+    imageTexts(&image, &sources)
+    image.number(&resume.exports)
+    if image.broken return
+    var plan = resumeEdit {}
+    var same = !whole && alike && plan.compare(&identities, &sources, &resume, &project.sources)
+    if !same && !whole { resumeTell("resume finds other settings") }
+    var program = newFirProgram()
+    imageProgram(&image, &program)
+    imageTexts(&image, &program.planKeys)
+    image.words(&program.looks)
+    image.words(&program.verdicts)
+    image.words(&program.passed)
+    if image.broken || image.cursor != image.data.length ||
+        program.planKeys.len() != program.functions.len() return
+    if same && !resumeUnique(&program.instances) {
+        resumeTell("resume finds a name twice")
+        same = false
+    }
+    if !same {
+        // The code of a function that stays the same still looks at the same bodies.
+        resume.names = copyFirStringArena(&program.instances.functions)
+        resume.looks = program.looks.copy()
+        if resumeAlike(&identities, &sources, &resume) {
+            resume.verdicts = program.verdicts.copy()
+            resume.passed = program.passed.copy()
+        }
+        return
+    }
+    resumeChoose(&resume, &program, &plan)
+    resumeKeepBodies(&resume, &program, &project, &plan)
+    resumeCount(&resume)
+    resume.program = .Some(program)
+    resume.active = true
+}
+
+/// Whether all sources of the earlier build are there and say the same.
+fn resumeAlike(&identities arena<String>, &sources arena<String>, &resume programResume) bool {
+    var i u64 = 0
+    while i < identities.len() {
+        const name = cStringAt(&identities, i)
+        var same = false
+        var k u64 = 0
+        while k < resume.identities.len() && !same {
+            same = cStringAt(&resume.identities, k) == name &&
+                cStringAt(&resume.sources, k) == cStringAt(&sources, i)
+            k += 1
+        }
+        if !same return false
+        i += 1
+    }
+    true
+}
+
+fn resumeOther(place String) String {
+    const name = if path.FileName(place) == "resume-tests" { "resume-program" } else { "resume-tests" }
+    path.Join(path.Parent(place), name)
+}
+
+/// The note that all bodies which the code of a function looks at are known.
+fn resumeComplete() u64 { 4294967295 }
+
+/// Added to the number of a function in a look: its body lies in the code of the other one.
+fn resumeHeld() u64 { 2147483648 }
+
+fn resumeHolds(look u64) bool { look >= resumeHeld() && look != resumeComplete() }
+
+fn resumeUnique(&names firInstanceNames) bool {
+    resumeUniqueNames(&names.functions) && resumeUniqueNames(&names.records) &&
+        resumeUniqueNames(&names.contracts) && resumeUniqueNames(&names.variants)
+}
+
+fn resumeUniqueNames(&names arena<String>) bool {
+    var seen = newSemanticSymbolTable()
+    var i u64 = 0
+    while i < names.len() {
+        if !addSemanticTableSymbol(&seen, cStringAt(&names, i), i) return false
+        i += 1
+    }
+    true
+}
+
+/// What changed between two builds.
+struct resumeEdit {
+    // By source of this build: the place in the earlier build plus one, whether it belongs to the
+    // library, and whether all of it is made again.
+    olds wordTable = newWordTable()
+    library flagTable = newFlagTable()
+    all flagTable = newFlagTable()
+    // By source of the earlier build, whether all of it is made again.
+    gone flagTable = newFlagTable()
+    // Source of this build, first line and last line of every function with another body.
+    changed wordTable = newWordTable()
+    // The names of declarations that changed, and of all types in a source that is made again.
+    names wordSet = newWordSet()
+    types wordSet = newWordSet()
+
+    fn compare(
+        &self,
+        &identities arena<String>,
+        &before arena<String>,
+        &resume programResume,
+        &sources arena<projectSource>
+    ) bool {
+        var known = newSemanticSymbolTable()
+        var i u64 = 0
+        while i < identities.len() {
+            if !addSemanticTableSymbol(&known, cStringAt(&identities, i), i) return false
+            discard resume.places.add(0)
+            discard self.gone.add(false)
+            i += 1
+        }
+        var moved = newFlagTable()
+        i = 0
+        while i < resume.sources.len() {
+            const fresh = cStringAt(&resume.sources, i)
+            const part = text.StartsWith(fresh, resumeMark())
+            discard self.library.add(part)
+            discard self.all.add(false)
+            discard moved.add(false)
+            match findSemanticTableSymbol(&known, cStringAt(&resume.identities, i)) {
+                None: {
+                    discard self.olds.add(0)
+                    if !part {
+                        self.all.set(i, true)
+                        moved.set(i, true)
+                        resumeBlocks(fresh, "", &self.names)
+                    }
+                }
+                Some(place): {
+                    discard self.olds.add(place + 1)
+                    resume.places.set(place, i + 1)
+                    const old = cStringAt(&before, place)
+                    if old != fresh {
+                        if part return false
+                        self.source(old, fresh, i, place, &moved)
+                    }
+                }
+            }
+            i += 1
+        }
+        i = 0
+        while i < resume.places.len() {
+            if resume.places.at(i) == 0 && !text.StartsWith(cStringAt(&before, i), resumeMark()) {
+                self.gone.set(i, true)
+                resumeBlocks(cStringAt(&before, i), "", &self.names)
+            }
+            i += 1
+        }
+        self.spread(&resume, &before, &moved)
+        i = 0
+        while i < self.all.len() {
+            if self.all.at(i) {
+                const home = packageHash(sourcePackage(&sources, i))
+                resumeTypes(cStringAt(&resume.sources, i), home, &self.types)
+                if self.olds.at(i) != 0 {
+                    resumeTypes(cStringAt(&before, self.olds.at(i) - 1), home, &self.types)
+                }
+            }
+            i += 1
+        }
+        true
+    }
+
+    fn source(&self, old String, fresh String, id u64, place u64, &moved flagTable) void {
+        match resumeCompare(old, fresh, id, &self.changed) {
+            0: {}
+            1: {
+                self.all.set(id, true)
+                self.gone.set(place, true)
+            }
+            _: {
+                self.all.set(id, true)
+                self.gone.set(place, true)
+                moved.set(id, true)
+                resumeBlocks(old, fresh, &self.names)
+                resumeBlocks(fresh, old, &self.names)
+            }
+        }
+    }
+
+    /// A source that names a changed declaration is made again, and a declaration that names one
+    /// counts as changed.
+    fn spread(&self, &resume programResume, &before arena<String>, &moved flagTable) void {
+        var more = self.names.count != 0
+        while more {
+            more = false
+            var i u64 = 0
+            while i < self.all.len() {
+                if !self.library.at(i) && !moved.at(i) {
+                    const contents = cStringAt(&resume.sources, i)
+                    if resumeMentions(contents, &self.names) {
+                        self.all.set(i, true)
+                        if self.olds.at(i) != 0 { self.gone.set(self.olds.at(i) - 1, true) }
+                        const count = self.names.count
+                        resumeTouch(contents, &self.names)
+                        if self.names.count != count { more = true }
+                    }
+                }
+                i += 1
+            }
+        }
+    }
+}
+
+/// A declaration at the start of a line with all that belongs to it. Its text leaves out the
+/// bodies of functions.
+struct resumeBlock {
+    start u64
+    end u64
+    // The body, when it is a function.
+    open u64 = 0
+}
+
+fn resumeListBlocks(&data byteTable) own arena<resumeBlock> {
+    var blocks = newArena<resumeBlock>()
+    const length = data.length
+    var at u64 = 0
+    var start u64 = 0
+    while at < length {
+        const end = lineEnd(&data, at, length)
+        const plain = end > at && lineIndent(&data, at, end) == 0 && data.at(at) != 125 &&
+            data.at(at) != 41 && !lineStarts(&data, at, end, "//") && !lineStarts(&data, at, end, "@")
+        if plain {
+            if at != start { discard blocks.add(resumeBlock { start = start end = at }) }
+            start = at
+            if lineStarts(&data, at, end, "fn ") || lineStarts(&data, at, end, "test \"") ||
+                lineStarts(&data, at, end, "task ") {
+                const last = libraryFunctionEnd(&data, at, end, 0)
+                if last != 0 {
+                    const test = lineStarts(&data, at, end, "test \"")
+                    const open = derivedBodyStart(&data, at, last, 0, test)
+                    discard blocks.add(resumeBlock { start = at end = last open = open })
+                    start = last
+                    at = last
+                    continue
+                }
+            }
+        }
+        at = end + 1
+    }
+    if start < length { discard blocks.add(resumeBlock { start = start end = length }) }
+    blocks
+}
+
+/// Add the names that a text declares in blocks that another text does not have.
+fn resumeBlocks(contents String, other String, &names wordSet) void {
+    var known = newSemanticSymbolTable()
+    var data = byteTableOf(bytes.FromText(other))
+    var blocks = resumeListBlocks(&data)
+    var i u64 = 0
+    while i < blocks.len() {
+        discard addSemanticTableSymbol(&known, resumeBlockText(&blocks, i, other), i)
+        i += 1
+    }
+    data = byteTableOf(bytes.FromText(contents))
+    blocks = resumeListBlocks(&data)
+    i = 0
+    while i < blocks.len() {
+        const missing = match findSemanticTableSymbol(&known, resumeBlockText(&blocks, i, contents)) {
+            None: true
+            Some(found): {
+                discard found
+                false
+            }
+        }
+        if missing { resumeDeclares(&data, resumeBlockAt(&blocks, i), &names) }
+        i += 1
+    }
+}
+
+fn resumeBlockAt(&blocks arena<resumeBlock>, id u64) resumeBlock {
+    const block = blocks.take(id) else { panic("block slot is empty") }
+    blocks.restore(id, block)
+    block
+}
+
+fn resumeBlockText(&blocks arena<resumeBlock>, id u64, contents String) String {
+    const block = resumeBlockAt(&blocks, id)
+    const end = if block.open != 0 { block.open } else { block.end }
+    text.Trim(packageSlice(contents, block.start, end))
+}
+
+/// Add the name of a declaration. What belongs to a type shows in the functions that use it.
+fn resumeDeclares(&data byteTable, block resumeBlock, &names wordSet) void {
+    const end = lineEnd(&data, block.start, block.end)
+    // What a source imports changes that source alone.
+    if lineStarts(&data, block.start, end, "import ") return
+    var common = resumeCommon()
+    var next = block.start
+    while next < end {
+        const first = next
+        const word = hashWord(&data, &next, end)
+        if next == first {
+            next += 1
+            continue
+        }
+        if common.has(word) continue
+        names.add(word)
+        return
+    }
+}
+
+/// The words that stand in front of the name of a declaration.
+fn resumeCommon() wordSet {
+    var common = newWordSet()
+    var data = byteTableOf(bytes.FromText("package import fn struct enum const var own extern c task test " +
+            "type contract methods state machine workflow saga action service attribute blocking callback async"))
+    const length = data.length
+    var at u64 = 0
+    while at < length {
+        common.add(hashWord(&data, &at, length))
+        at += 1
+    }
+    common
+}
+
+/// Whether some word of a text is one of the names.
+fn resumeMentions(contents String, &names wordSet) bool {
+    var data = byteTableOf(bytes.FromText(contents))
+    const length = data.length
+    resumeMentionsIn(&data, 0, length, &names)
+}
+
+fn resumeMentionsIn(&data byteTable, start u64, end u64, &names wordSet) bool {
+    var at = start
+    while at < end {
+        const first = at
+        const word = hashWord(&data, &at, end)
+        if at == first {
+            at += 1
+            continue
+        }
+        if names.has(word) return true
+    }
+    false
+}
+
+/// Add the names of the declarations that mention a changed one.
+fn resumeTouch(contents String, &names wordSet) void {
+    var data = byteTableOf(bytes.FromText(contents))
+    var blocks = resumeListBlocks(&data)
+    var i u64 = 0
+    while i < blocks.len() {
+        const block = resumeBlockAt(&blocks, i)
+        const end = if block.open != 0 { block.open } else { block.end }
+        if resumeMentionsIn(&data, block.start, end, &names) { resumeDeclares(&data, block, &names) }
+        i += 1
+    }
+}
+
+/// Add the names of all types of a text with their package.
+fn resumeTypes(contents String, home u64, &types wordSet) void {
+    var data = byteTableOf(bytes.FromText(contents))
+    const length = data.length
+    var at u64 = 0
+    while at < length {
+        const end = lineEnd(&data, at, length)
+        if end > at && lineIndent(&data, at, end) == 0 && !lineStarts(&data, at, end, "//") {
+            var next = at
+            while next < end {
+                const first = next
+                const word = hashWord(&data, &next, end)
+                if next == first {
+                    next += 1
+                    continue
+                }
+                types.add(nameIn(home, word))
+            }
+        }
+        at = end + 1
+    }
+}
+
+/// Whether a type with the full name of its declaration comes from a source that is made again.
+fn resumeTouched(&plan resumeEdit, name String) bool {
+    if plan.types.count == 0 return false
+    var data = byteTableOf(bytes.FromText(name))
+    var at u64 = 0
+    var home u64 = 0
+    var last u64 = 0
+    const length = data.length
+    while at < length {
+        const first = at
+        const word = hashWord(&data, &at, length)
+        if at == first {
+            at += 1
+            continue
+        }
+        home = last
+        last = word
+    }
+    plan.types.has(nameIn(home, last))
+}
+
+/// The first line of every function of a source, where its body starts and ends, and where the
+/// function does. Nothing when
+/// its text leaves a doubt.
+fn resumeBodies(&data byteTable, contents String) Option<wordTable> {
+    if text.Contains(contents, "/*") || text.Contains(contents, "\"\"\"") ||
+        text.Contains(contents, "`") || text.Contains(contents, "\t") ||
+        text.Contains(contents, "\r") || derivedOpenText(contents) return .None
+    var spans = newWordTable()
+    const length = data.length
+    var at u64 = 0
+    var line u64 = 1
+    while at < length {
+        const end = lineEnd(&data, at, length)
+        const indent = lineIndent(&data, at, end)
+        const start = at + indent
+        const test = indent == 0 && lineStarts(&data, start, end, "test \"")
+        if test || (indent == 0 || indent == 4) && lineStarts(&data, start, end, "fn ") {
+            const last = libraryFunctionEnd(&data, start, end, indent)
+            var open u64 = 0
+            if last != 0 { open = derivedBodyStart(&data, start, last, indent, test) }
+            if open != 0 {
+                discard spans.add(line)
+                discard spans.add(open)
+                discard spans.add(last)
+                discard spans.add(at)
+                while at <= last {
+                    if at == length || data.at(at) == 10 { line += 1 }
+                    at += 1
+                }
+                continue
+            }
+        }
+        line += 1
+        at = end + 1
+    }
+    .Some(spans)
+}
+
+/// Compare two texts: nothing when only bodies changed and all lines kept their places, one when
+/// only bodies changed, and two otherwise. In the first case the functions are noted.
+fn resumeCompare(old String, fresh String, source u64, &changed wordTable) u64 {
+    var left = byteTableOf(bytes.FromText(old))
+    var right = byteTableOf(bytes.FromText(fresh))
+    const before = resumeBodies(&left, old) else { return 2 }
+    const after = resumeBodies(&right, fresh) else { return 2 }
+    var first = before
+    var second = after
+    if first.len() != second.len() return 2
+    var found = newWordTable()
+    var lines = true
+    var i u64 = 0
+    var from u64 = 0
+    var to u64 = 0
+    while i < first.len() {
+        if packageSlice(old, from, first.at(i + 1)) != packageSlice(fresh, to, second.at(i + 1)) return 2
+        from = first.at(i + 2)
+        to = second.at(i + 2)
+        if packageSlice(old, first.at(i + 1), from) != packageSlice(fresh, second.at(i + 1), to) {
+            const size = resumeLines(&right, second.at(i + 1), to)
+            if resumeLines(&left, first.at(i + 1), from) != size { lines = false }
+            discard found.add(source)
+            discard found.add(second.at(i))
+            discard found.add(second.at(i) + resumeLines(&right, second.at(i + 3), second.at(i + 1)) + size)
+        }
+        i += 4
+    }
+    if packageSlice(old, from, left.length) != packageSlice(fresh, to, right.length) return 2
+    if !lines return 1
+    const count = found.len()
+    changed.append(&found, 0, count)
+    0
+}
+
+fn resumeLines(&data byteTable, start u64, end u64) u64 {
+    var lines u64 = 0
+    var at = start
+    while at < end {
+        if data.at(at) == 10 { lines += 1 }
+        at += 1
+    }
+    lines
+}
+
+fn resumeInside(&changed wordTable, source u64, line u64, exact bool) bool {
+    var i u64 = 0
+    while i < changed.len() {
+        if changed.at(i) == source && (line == changed.at(i + 1) ||
+            !exact && line > changed.at(i + 1) && line <= changed.at(i + 2)) return true
+        i += 3
+    }
+    false
+}
+
+/// Everything in the earlier program that asks for something, as lists by what is asked for: a
+/// function, a struct, an enum or a contract, each with its kind in the low bits.
+struct resumeGraph {
+    heads wordTable = newWordTable()
+    links wordTable = newWordTable()
+
+    fn note(&self, asker u64, &requests wordTable) void {
+        var i u64 = 0
+        while i < requests.len() {
+            const asked = requests.at(i)
+            i += 1
+            if (asked & 3) == 0 && asked / 4 >= 1073741824 continue
+            while self.heads.len() <= asked { discard self.heads.extend(asked + 1024 - self.heads.len()) }
+            discard self.links.add(asker)
+            discard self.links.add(self.heads.at(asked))
+            self.heads.set(asked, self.links.len())
+        }
+    }
+}
+
+/// Choose what to make again: what comes from a changed text, what holds a type from there, and
+/// what has code in it from there. The bodies that these may look at come along.
+fn resumeChoose(&resume programResume, &program firProgram, &plan resumeEdit) void {
+    const count = program.functions.len()
+    resume.again = flagTable { words = zeroWords(count) }
+    resume.edited = flagTable { words = zeroWords(count) }
+    resume.records = flagTable { words = zeroWords(program.structs.len()) }
+    resume.variants = flagTable { words = zeroWords(program.enums.len()) }
+    resume.contracts = flagTable { words = zeroWords(program.contracts.len()) }
+    var open = newWordTable()
+    var graph = resumeGraph {}
+    // For each function: whether its callers change with it at all, and whether they have to be
+    // made again because only they know how to make it.
+    var near = flagTable { words = zeroWords(count) }
+    var hidden = flagTable { words = zeroWords(count) }
+    var i u64 = 0
+    while i < count {
+        const taken = program.functions.take(i) else { panic("FIR function slot is empty") }
+        var function = taken
+        graph.note(i * 4, &function.requests)
+        const source = function.sourceSpan.source
+        const place = resumeWord(&resume.places, source)
+        const all = source < plan.gone.len() && plan.gone.at(source)
+        const plain = !function.closure && !function.argued
+        const numbered = function.closure || optionStringPresent(copyFirStringOption(function.testName))
+        hidden.set(i, !plain)
+        near.set(i, all || !plain || resumeFits(&function))
+        if all || numbered && place != source + 1 || function.hasBody && place != 0 &&
+            resumeInside(&plan.changed, place - 1, function.sourceSpan.line, !function.closure) {
+            resume.again.set(i, true)
+            resume.edited.set(i, true)
+            discard open.add(i * 4)
+        }
+        program.functions.restore(i, $function)
+        i += 1
+    }
+    i = 0
+    while i < program.structs.len() {
+        const taken = program.structs.take(i) else { panic("struct slot is empty") }
+        var record = taken
+        graph.note(i * 4 + 1, &record.requests)
+        if resumeTouched(&plan, record.name) {
+            resume.records.set(i, true)
+            discard open.add(i * 4 + 1)
+        }
+        program.structs.restore(i, $record)
+        i += 1
+    }
+    i = 0
+    while i < program.enums.len() {
+        const taken = program.enums.take(i) else { panic("enum slot is empty") }
+        var declaration = taken
+        graph.note(i * 4 + 2, &declaration.requests)
+        if resumeTouched(&plan, declaration.name) {
+            resume.variants.set(i, true)
+            discard open.add(i * 4 + 2)
+        }
+        program.enums.restore(i, $declaration)
+        i += 1
+    }
+    i = 0
+    while i < program.contracts.len() {
+        const taken = program.contracts.take(i) else { panic("contract slot is empty") }
+        var declaration = taken
+        graph.note(i * 4 + 3, &declaration.requests)
+        if resumeTouched(&plan, declaration.name) {
+            resume.contracts.set(i, true)
+            discard open.add(i * 4 + 3)
+        }
+        program.contracts.restore(i, $declaration)
+        i += 1
+    }
+    // Who looked at the body of a function.
+    var lookers = zeroWords(count)
+    var chain = newWordTable()
+    i = 0
+    while i < program.looks.len() {
+        const look = program.looks.at(i)
+        const to = look & 4294967295
+        i += 1
+        if to >= resumeHeld() continue
+        discard chain.add(look / 4294967296)
+        discard chain.add(lookers.at(to))
+        lookers.set(to, chain.len())
+    }
+    var next u64 = 0
+    while next < open.len() {
+        const node = open.at(next)
+        next += 1
+        const id = node / 4
+        const kind = node & 3
+        var link = resumeWord(&graph.heads, node)
+        while link != 0 {
+            const asker = graph.links.at(link - 2)
+            link = graph.links.at(link - 1)
+            const type = (asker & 3) != 0
+            if kind == 0 && (if type { !hidden.at(id) } else { !near.at(id) }) continue
+            resumeAgain(&resume, &open, asker)
+        }
+        if kind != 0 continue
+        link = lookers.at(id)
+        while link != 0 {
+            const from = chain.at(link - 2)
+            link = chain.at(link - 1)
+            resumeAgain(&resume, &open, from * 4)
+        }
+    }
+    resume.wanted = resume.again.copy()
+    i = 0
+    while i < program.passed.len() {
+        if (program.passed.at(i + 1) & 2) == 0 { resume.refused.add(program.passed.at(i + 1) / 64 * 64 + 1) }
+        i += 2
+    }
+}
+
+fn resumeAgain(&resume programResume, &open wordTable, node u64) void {
+    const id = node / 4
+    const kind = node & 3
+    const known = if kind == 0 { resume.again.at(id) } else {
+        if kind == 1 { resume.records.at(id) } else {
+            if kind == 2 { resume.variants.at(id) } else { resume.contracts.at(id) }
+        }
+    }
+    if known return
+    if kind == 0 { resume.again.set(id, true) } else {
+        if kind == 1 { resume.records.set(id, true) } else {
+            if kind == 2 { resume.variants.set(id, true) } else { resume.contracts.set(id, true) }
+        }
+    }
+    discard open.add(node)
+}
+
+/// Whether a function still has to be followed: not when that happened, but when it came as a part
+/// of known code only.
+fn resumeOpens(&resume programResume, &levels wordTable, id u64) bool {
+    !resume.wanted.at(id) || levels.at(id) == resumeComplete()
+}
+
+/// Add the bodies that the code of a function may hold, with the level where they would lie. What
+/// the code of a function that keeps its text held before is known, and comes without more.
+fn resumeReach(
+    &resume programResume,
+    &program firProgram,
+    &open wordTable,
+    &levels wordTable,
+    id u64
+) void {
+    if levels.at(id) == resumeComplete() return
+    if resume.again.at(id) || id == program.main && program.tests.len() == 0 {
+        var at = resumeFirst(&program.looks, id * 4294967296)
+        var known = false
+        while at < program.looks.len() && program.looks.at(at) / 4294967296 == id {
+            const look = program.looks.at(at) & 4294967295
+            at += 1
+            if look == resumeComplete() { known = true }
+            if !resumeHolds(look) || resume.wanted.at(look - resumeHeld()) continue
+            resume.wanted.set(look - resumeHeld(), true)
+            if resume.edited.at(id) {
+                levels.set(look - resumeHeld(), levels.at(id) + 1)
+                discard open.add(look - resumeHeld())
+            } else { levels.set(look - resumeHeld(), resumeComplete()) }
+        }
+        if known && !resume.edited.at(id) return
+    }
+    const first = resumeFirst(&program.looks, id * 4294967296)
+    var complete = false
+    // What the earlier build looked at for this function holds also the bodies inside of others.
+    // Those come with the ones that hold them, and not at all when these lie in no caller.
+    var inner = newWordSet()
+    var look = first
+    while look < program.looks.len() && program.looks.at(look) / 4294967296 == id {
+        const target = program.looks.at(look) & 4294967295
+        look += 1
+        if target == resumeComplete() || target == id && levels.at(id) != 0 { complete = true }
+        if target >= resumeHeld() || target == id continue
+        var nested = resumeFirst(&program.looks, target * 4294967296)
+        while nested < program.looks.len() && program.looks.at(nested) / 4294967296 == target {
+            const held = program.looks.at(nested) & 4294967295
+            nested += 1
+            if held != target && held < resumeHeld() { inner.add(held + 1) }
+        }
+    }
+    const held = program.functions.take(id) else { panic("FIR function slot is empty") }
+    var body = held
+    var direct = newWordSet()
+    var k u64 = 0
+    while k < body.requests.len() {
+        if (body.requests.at(k) & 3) == 0 { direct.add(body.requests.at(k) / 4 + 1) }
+        k += 1
+    }
+    program.functions.restore(id, $body)
+    look = first
+    while look < program.looks.len() && program.looks.at(look) / 4294967296 == id {
+        const target = program.looks.at(look) & 4294967295
+        look += 1
+        if target >= resumeHeld() || !resumeOpens(&resume, &levels, target) continue
+        if inner.has(target + 1) && !direct.has(target + 1) continue
+        if resumeRefused(&resume, &program, id, target) continue
+        resume.wanted.set(target, true)
+        levels.set(target, levels.at(id) + 1)
+        discard open.add(target)
+    }
+    if complete return
+    // Nothing is known about this one: take all that it can reach.
+    const level = levels.at(id) + 1
+    if level > 8 return
+    const taken = program.functions.take(id) else { panic("FIR function slot is empty") }
+    var function = taken
+    var asked = function.requests.copy()
+    program.functions.restore(id, $function)
+    var i u64 = 0
+    while i < asked.len() {
+        const kind = asked.at(i) & 3
+        var target = asked.at(i) / 4
+        i += 1
+        if kind == 1 {
+            const record = program.structs.take(target) else { panic("struct slot is empty") }
+            const release = record.dropFunction
+            program.structs.restore(target, $record)
+            target = match release { Some(found): found None: program.functions.len() }
+        } else { if kind != 0 continue }
+        if target >= program.functions.len() || !resumeOpens(&resume, &levels, target) continue
+        if resumeRefused(&resume, &program, id, target) continue
+        const selected = program.functions.take(target) else { panic("FIR function slot is empty") }
+        var callee = selected
+        const fits = callee.hasBody && resumeFits(&callee) && (level <= 4 || callee.expressionCount <= 24)
+        program.functions.restore(target, $callee)
+        if !fits continue
+        resume.wanted.set(target, true)
+        levels.set(target, level)
+        discard open.add(target)
+    }
+}
+
+/// Whether it is known that the body of a function never lies in a caller, so that the code of one
+/// needs no look at it. A function that calls its caller back may become one with it.
+fn resumeRefused(&resume programResume, &program firProgram, asker u64, id u64) bool {
+    if resume.again.at(id) return false
+    const word = (id * irInlineDepth() + irMovedLevels()) * 64 + 1
+    const at = resumeFirst(&program.verdicts, word)
+    const plain = at < program.verdicts.len() && program.verdicts.at(at) == word
+    if !plain && !resume.refused.has(word) return false
+    const taken = program.functions.take(id) else { return false }
+    var function = taken
+    var refused = function.statementCount != 1
+    var i u64 = 0
+    while i < function.requests.len() {
+        if function.requests.at(i) == asker * 4 { refused = false }
+        i += 1
+    }
+    program.functions.restore(id, $function)
+    refused
+}
+
+/// The functions of the sources with a body, in the order of their text.
+struct resumeBodyList {
+    // Source and place in it, and the number of the declaration.
+    order wordTable = newWordTable()
+    ids wordTable = newWordTable()
+    names wordTable = newWordTable()
+    fixed flagTable = newFlagTable()
+    keep flagTable = newFlagTable()
+    read flagTable = newFlagTable()
+    asked flagTable = newFlagTable()
+}
+
+/// Leave out the bodies of all functions but those that are made again, those that their code may
+/// look at, and those that they name and that the earlier program cannot answer for.
+fn resumeKeepBodies(
+    &resume programResume,
+    &earlier firProgram,
+    &project loadedProject,
+    &plan resumeEdit
+) void {
+    // The instances of each place of a source, as the place and the number in one word.
+    var places = newWordTable()
+    var i u64 = 0
+    while i < earlier.functions.len() {
+        const taken = earlier.functions.take(i) else { panic("FIR function slot is empty") }
+        const place = resumeWord(&resume.places, taken.sourceSpan.source)
+        if place != 0 { discard places.add(nameIn(place, taken.sourceSpan.line) * 16777216 + i) }
+        earlier.functions.restore(i, $taken)
+        i += 1
+    }
+    sortWords(&places)
+    var open = newWordTable()
+    var levels = zeroWords(earlier.functions.len())
+    i = 0
+    while i < resume.wanted.len() {
+        if resume.wanted.at(i) { discard open.add(i) }
+        i += 1
+    }
+    // The entry of a program is made in every build. A program of tests has one of its own.
+    if earlier.tests.len() == 0 && earlier.main < resume.wanted.len() && !resume.wanted.at(earlier.main) {
+        resume.wanted.set(earlier.main, true)
+        discard open.add(earlier.main)
+    }
+    var list = resumeBodyList {}
+    var offsets = newWordTable()
+    i = 0
+    while i < project.program.functions.len() {
+        const taken = project.program.functions.take(i) else { panic("function slot is empty") }
+        if !taken.closure && taken.hasBody {
+            discard offsets.add((taken.span.source * 268435456 + taken.span.offset) * 1048576 + i)
+        }
+        project.program.functions.restore(i, $taken)
+        i += 1
+    }
+    sortWords(&offsets)
+    i = 0
+    while i < offsets.len() {
+        const id = offsets.at(i) & 1048575
+        const taken = project.program.functions.take(id) else { panic("function slot is empty") }
+        const simple = projectDefaultAlias(taken.name)
+        const free = text.IsEmpty(taken.ownerType)
+        discard list.order.add(offsets.at(i) / 1048576)
+        discard list.ids.add(id)
+        discard list.names.add(nameIn(if free { packageHash(taken.packageName) } else { 0 }, packageHash(simple)))
+        discard list.fixed.add(!free && (simple == "drop" || simple == "Next"))
+        discard list.keep.add(false)
+        discard list.read.add(false)
+        discard list.asked.add(false)
+        project.program.functions.restore(id, $taken)
+        i += 1
+    }
+    // The words of all texts that are read, and those of the changed ones with what they lead to.
+    // Only the changed ones can hold a body that they did not hold before.
+    var words = newWordSet()
+    var fresh = newWordSet()
+    var texts = newArena<byteTable>()
+    var known = newArena<sourceNames>()
+    i = 0
+    while i < project.sources.len() {
+        var contents = sourceBytes(&project.sources, i)
+        var names = readSourceNames(&contents, sourcePackage(&project.sources, i))
+        if plan.all.at(i) {
+            const length = contents.length
+            words.read(&contents, &names, 0, length)
+            fresh.read(&contents, &names, 0, length)
+        }
+        discard texts.add($contents)
+        discard known.add($names)
+        i += 1
+    }
+    addNames(&words, "format", textFunctionNames())
+    addNames(&fresh, "format", textFunctionNames())
+    const edited = plan.names.count != 0
+    var next u64 = 0
+    var changed = true
+    while changed {
+        changed = false
+        while next < open.len() {
+            const id = open.at(next)
+            next += 1
+            resumeReach(&resume, &earlier, &open, &levels, id)
+        }
+        addListNames(&words)
+        addListNames(&fresh)
+        i = 0
+        while i < list.ids.len() {
+            if list.keep.at(i) && list.read.at(i) && (list.asked.at(i) || !fresh.has(list.names.at(i))) {
+                i += 1
+                continue
+            }
+            const source = list.order.at(i) / 268435456
+            const taken = project.program.functions.take(list.ids.at(i)) else { panic("function slot is empty") }
+            const line = taken.span.line
+            project.program.functions.restore(list.ids.at(i), $taken)
+            const edits = plan.all.at(source) || resumeInside(&plan.changed, source, line, true)
+            const called = fresh.has(list.names.at(i))
+            var keep = edits
+            var read = keep
+            const key = nameIn(source + 1, line)
+            var at = resumeFirst(&places, key * 16777216)
+            // Only its own text can tell whether a function that nobody uses is still right.
+            if edited && !plan.library.at(source) && (at == places.len() || places.at(at) / 16777216 != key) {
+                keep = true
+            }
+            const first = at
+            var plain = at < places.len() && places.at(at) / 16777216 == key
+            while at < places.len() && places.at(at) / 16777216 == key {
+                const id = places.at(at) & 16777215
+                at += 1
+                if resume.wanted.at(id) { keep = true }
+                if resume.again.at(id) { read = true }
+                const held = earlier.functions.take(id) else { panic("FIR function slot is empty") }
+                if held.argued { plain = false }
+                earlier.functions.restore(id, $held)
+            }
+            if !keep && (list.fixed.at(i) && !plain || words.has(list.names.at(i))) {
+                if !plain {
+                    keep = true
+                    read = !list.fixed.at(i) || plan.library.at(source)
+                } else {
+                    const id = places.at(first) & 16777215
+                    const held = earlier.functions.take(id) else { panic("FIR function slot is empty") }
+                    var function = held
+                    const fits = function.hasBody && resumeFits(&function)
+                    earlier.functions.restore(id, $function)
+                    // Only the code that names it can tell who asks.
+                    if fits && (called || list.fixed.at(i)) && !resumeRefused(&resume, &earlier, id, id) {
+                        keep = true
+                        resume.wanted.set(id, true)
+                        if levels.at(id) == resumeComplete() { levels.set(id, 1) }
+                        discard open.add(id)
+                    }
+                }
+            }
+            if keep && !list.keep.at(i) {
+                list.keep.set(i, true)
+                changed = true
+            }
+            if called && !plain && !list.asked.at(i) {
+                // A changed text may call any instance of a function with type arguments.
+                list.asked.set(i, true)
+                at = first
+                while at < places.len() && places.at(at) / 16777216 == key {
+                    const id = places.at(at) & 16777215
+                    at += 1
+                    const held = earlier.functions.take(id) else { panic("FIR function slot is empty") }
+                    var function = held
+                    const fits = function.hasBody && resumeFits(&function)
+                    earlier.functions.restore(id, $function)
+                    if !fits || !resumeOpens(&resume, &levels, id) ||
+                        resumeRefused(&resume, &earlier, id, id) continue
+                    resume.wanted.set(id, true)
+                    levels.set(id, 1)
+                    discard open.add(id)
+                    changed = true
+                }
+            }
+            if read && !list.read.at(i) {
+                list.read.set(i, true)
+                changed = true
+                if !plan.all.at(source) {
+                    const held = texts.take(source) else { panic("source is missing") }
+                    var contents = held
+                    const given = known.take(source) else { panic("source has no names") }
+                    var names = given
+                    const start = list.order.at(i) & 268435455
+                    var end = contents.length
+                    if i + 1 < list.ids.len() && list.order.at(i + 1) / 268435456 == source {
+                        end = list.order.at(i + 1) & 268435455
+                    }
+                    words.read(&contents, &names, start, end)
+                    if edits || called { fresh.read(&contents, &names, start, end) }
+                    known.restore(source, $names)
+                    texts.restore(source, $contents)
+                }
+            }
+            i += 1
+        }
+    }
+    i = 0
+    while i < project.program.functions.len() {
+        const taken = project.program.functions.take(i) else { panic("function slot is empty") }
+        var declaration = taken
+        if declaration.hasBody {
+            // A closure goes with the function around it: the last that starts before it.
+            const place = declaration.span.source * 268435456 + declaration.span.offset
+            var low u64 = 0
+            var high = list.order.len()
+            while low < high {
+                const middle = (low + high) / 2
+                if list.order.at(middle) <= place { low = middle + 1 } else { high = middle }
+            }
+            if low != 0 && !list.keep.at(low - 1) {
+                declaration.hasBody = false
+                declaration.omitted = true
+            }
+        }
+        project.program.functions.restore(i, $declaration)
+        i += 1
+    }
+}
+
+fn resumeCount(&resume programResume) void {
+    var again u64 = 0
+    var wanted u64 = 0
+    var i u64 = 0
+    while i < resume.again.len() {
+        if resume.again.at(i) { again += 1 }
+        if resume.wanted.at(i) { wanted += 1 }
+        i += 1
+    }
+    resumeTell("resume makes " + format.U64(again) + " of " + format.U64(i) + " with " + format.U64(wanted) + " bodies")
+}
+
+/// The place of the first word in order that is not below a value.
+fn resumeFirst(&words wordTable, value u64) u64 {
+    var low u64 = 0
+    var high = words.len()
+    while low < high {
+        const middle = (low + high) / 2
+        if words.at(middle) < value { low = middle + 1 } else { high = middle }
+    }
+    low
+}

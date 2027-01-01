@@ -251,10 +251,33 @@ fn instantiateMonomorphContract(
     &source firProgram,
     &value semanticType
 ) semanticType {
+    var outer = monomorphRequests {}
+    state.asked.enter(&outer)
+    const made = makeMonomorphContract(&state, &source, &value)
+    discard state.asked.leave(&outer)
+    state.asked.note(3, made.declaration)
+    made
+}
+
+fn makeMonomorphContract(
+    &state monomorphizer,
+    &source firProgram,
+    &value semanticType
+) semanticType {
     const key = monomorphTypeKey(&value)
     match findSemanticTableSymbol(&state.contracts, key) {
         Some(id): { return declaredSemanticType(.ContractValue, id) }
         None: {}
+    }
+    if state.resumed {
+        const named = firInstanceType(&source, &value)
+        match resumeAdopt(&state, &source, 3, named) {
+            None: {}
+            Some(id): {
+                discard addSemanticTableSymbol(&state.contracts, key, id)
+                return declaredSemanticType(.ContractValue, id)
+            }
+        }
     }
     if value.declaration >= source.contracts.len() {
         panic("contract declaration is out of range")
@@ -263,7 +286,9 @@ fn instantiateMonomorphContract(
     discard addSemanticTableSymbol(&state.contracts, key, id)
     discard state.result.contracts.add(emptyFirContract())
     if state.result.instances.enabled {
-        discard state.result.instances.contracts.add(firInstanceType(&source, &value))
+        const named = firInstanceType(&source, &value)
+        resumeMade(&state, 3, named, id)
+        discard state.result.instances.contracts.add($named)
     }
     const selected = match source.contracts.take(value.declaration) {
         None: panic("source contract slot is empty")
@@ -354,6 +379,7 @@ fn instantiateMonomorphContract(
                 &state, &source, &substituted))
         parentIndex += 1
     }
+    instance.requests = replace state.asked.values with newWordTable()
     setArenaValue(&state.result.contracts, id, $instance)
     declaredSemanticType(.ContractValue, id)
 }
@@ -369,10 +395,33 @@ fn instantiateMonomorphStruct(
     &source firProgram,
     &value semanticType
 ) semanticType {
+    var outer = monomorphRequests {}
+    state.asked.enter(&outer)
+    const made = makeMonomorphStruct(&state, &source, &value)
+    discard state.asked.leave(&outer)
+    state.asked.note(1, made.declaration)
+    made
+}
+
+fn makeMonomorphStruct(
+    &state monomorphizer,
+    &source firProgram,
+    &value semanticType
+) semanticType {
     const key = monomorphTypeKey(&value)
     match findSemanticTableSymbol(&state.structs, key) {
         Some(id): { return declaredSemanticType(.StructValue, id) }
         None: {}
+    }
+    if state.resumed {
+        const named = firInstanceType(&source, &value)
+        match resumeAdopt(&state, &source, 1, named) {
+            None: {}
+            Some(id): {
+                discard addSemanticTableSymbol(&state.structs, key, id)
+                return declaredSemanticType(.StructValue, id)
+            }
+        }
     }
     if value.declaration >= source.structs.len() {
         panic("struct declaration is out of range")
@@ -382,7 +431,9 @@ fn instantiateMonomorphStruct(
     discard state.result.structs.add(own emptyFirStruct())
     discard state.copiedStructs.add(monomorphRecordTypeCopy(&source, &value))
     if state.result.instances.enabled {
-        discard state.result.instances.records.add(firInstanceType(&source, &value))
+        const named = firInstanceType(&source, &value)
+        resumeMade(&state, 1, named, id)
+        discard state.result.instances.records.add($named)
     }
     const selected = match source.structs.take(value.declaration) {
         None: panic("source struct slot is empty")
@@ -456,6 +507,7 @@ fn instantiateMonomorphStruct(
                     &state, &source, function, &value.arguments))
         }
     }
+    instance.requests = replace state.asked.values with newWordTable()
     setArenaValue(&state.result.structs, id, $own instance)
     declaredSemanticType(.StructValue, id)
 }
@@ -465,10 +517,33 @@ fn instantiateMonomorphEnum(
     &source firProgram,
     &value semanticType
 ) semanticType {
+    var outer = monomorphRequests {}
+    state.asked.enter(&outer)
+    const made = makeMonomorphEnum(&state, &source, &value)
+    discard state.asked.leave(&outer)
+    state.asked.note(2, made.declaration)
+    made
+}
+
+fn makeMonomorphEnum(
+    &state monomorphizer,
+    &source firProgram,
+    &value semanticType
+) semanticType {
     const key = monomorphTypeKey(&value)
     match findSemanticTableSymbol(&state.enums, key) {
         Some(id): { return declaredSemanticType(.EnumValue, id) }
         None: {}
+    }
+    if state.resumed {
+        const named = firInstanceType(&source, &value)
+        match resumeAdopt(&state, &source, 2, named) {
+            None: {}
+            Some(id): {
+                discard addSemanticTableSymbol(&state.enums, key, id)
+                return declaredSemanticType(.EnumValue, id)
+            }
+        }
     }
     if value.declaration >= source.enums.len() {
         panic("enum declaration is out of range")
@@ -478,7 +553,9 @@ fn instantiateMonomorphEnum(
     discard state.result.enums.add(own emptyFirEnum())
     discard state.copiedEnums.add(monomorphRecordTypeCopy(&source, &value))
     if state.result.instances.enabled {
-        discard state.result.instances.variants.add(firInstanceType(&source, &value))
+        const named = firInstanceType(&source, &value)
+        resumeMade(&state, 2, named, id)
+        discard state.result.instances.variants.add($named)
     }
     const selected = match source.enums.take(value.declaration) {
         None: panic("source enum slot is empty")
@@ -521,6 +598,7 @@ fn instantiateMonomorphEnum(
         })
         variantIndex += 1
     }
+    instance.requests = replace state.asked.values with newWordTable()
     setArenaValue(&state.result.enums, id, $own instance)
     declaredSemanticType(.EnumValue, id)
 }

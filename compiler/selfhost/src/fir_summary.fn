@@ -37,7 +37,7 @@ fn firBooleanSummary(&function firFunction) Option<bool> {
 fn firCallBoolean(&program firProgram, id u64) Option<bool> {
     const selected = program.functions.take(id) else { panic("missing function summary") }
     var callee = selected
-    const value = firBooleanSummary(&callee)
+    const value = if callee.omitted { resumeTruth(callee.constant) } else { firBooleanSummary(&callee) }
     program.functions.restore(id, $callee)
     value
 }

@@ -592,6 +592,27 @@ struct firFunction {
     quiet bool = false
     // Pairs of an expression and the local that keeps its value across suspensions.
     heldTemporaries wordTable = newWordTable()
+    // Whether its code comes from an earlier build, so that nothing may look for its body here, and
+    // the line that declares each of its locals.
+    omitted bool = false
+    declaredLines wordTable = newWordTable()
+    // What others ask about a body that is left out: how long it is, the range of its result, the
+    // parameters it never reads, and the truth value it always gives.
+    expressionCount u64 = 0
+    statementCount u64 = 0
+    result wordTable = newWordTable()
+    unread wordTable = newWordTable()
+    constant u64 = 0
+    generated bool = false
+    // Whether it hands what it is lent to native code that may keep it.
+    holds bool = false
+    // The instances that its text asks for, each once and in that order: four times the number, and
+    // the kind in the rest.
+    requests wordTable = newWordTable()
+    // Whether it is made for some type arguments or for the receiver of a contract.
+    argued bool = false
+    // The conversions to a contract in a body that is left out, one for each pair of types.
+    conversions own arena<firContractExpression> = newArena<firContractExpression>()
 }
 
 struct firStructField {
@@ -630,6 +651,7 @@ struct firStruct {
     vector vectorShape = vectorShape {}
     // The types that stand for its parameters, as a debugger shows them: "<String, i32>".
     argumentNames String = ""
+    requests wordTable = newWordTable()
 }
 
 struct firEnumVariant {
@@ -648,6 +670,7 @@ struct firEnum {
     attributes own arena<firAttributeUse>
     stateMachine bool
     argumentNames String = ""
+    requests wordTable = newWordTable()
 }
 
 struct firContractMethod {
@@ -672,6 +695,7 @@ struct firContract {
     exported bool
     attributes own arena<firAttributeUse>
     parents arena<semanticType>
+    requests wordTable = newWordTable()
 }
 
 struct firProgram {
@@ -711,6 +735,31 @@ struct firProgram {
     strictTypes Option<bool> = .None
     // The cases that the program makes of its enums, see firNoteCases.
     cases firMadeCases = firMadeCases {}
+    // The key of every function for code of an earlier build, when it is known.
+    planKeys own arena<String> = newArena<String>()
+    // What the next build needs to compile only what changed, and the earlier build in this one.
+    resume Option<own programResume> = .None
+    // Whether this build needs a body that it left out. It has to start again with all of them.
+    missed bool = false
+    // The function that the notes are about, and the bodies they looked at, as in looks.
+    reading u64 = 0
+    glances wordTable = newWordTable()
+    // The functions of the tests that it holds, in order.
+    tests wordTable = newWordTable()
+    // The bodies that the code of each function looked at, in order, as its number and the other.
+    looks wordTable = newWordTable()
+    // Whether the body of a function can lie in a caller: the function, the level and the answer in
+    // one word.
+    verdicts wordTable = newWordTable()
+    // The same where the answer holds for one caller alone: a number for the way from that caller
+    // to the function by their names, and behind it the word as above.
+    passed wordTable = newWordTable()
+    ways wordTable = newWordTable()
+    // Whether each struct and enum is copied.
+    copiedStructs flagTable = newFlagTable()
+    copiedEnums flagTable = newFlagTable()
+    // The conversions to contracts in the bodies that are left out.
+    conversions own arena<firContractExpression> = newArena<firContractExpression>()
 }
 
 fn newFirFunction() firFunction {

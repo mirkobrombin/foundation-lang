@@ -258,7 +258,7 @@ fn monomorphCallExpression(
 ) firExpressionValue {
     const firCallExpression {
         kind
-        function
+        function as calledFunction
         typeArguments
         arguments as callOperands
         argumentDrops
@@ -277,6 +277,9 @@ fn monomorphCallExpression(
     discard argumentSources
     var operands = callOperands
     if cCallKindCCallback(kind) { state.result.hasCCallbacks = true }
+    const function = if cCallKindDataAddress(kind) {
+        resumeData(&state, calledFunction)
+    } else { calledFunction }
     if cCallKindDataAddress(kind) { markFirDataSymbolUsed(&state.result.dataSymbols, function) }
     if monomorphCallKindFunction(kind) {
         var callArguments = substituteMonomorphTypes(
@@ -975,6 +978,23 @@ fn instantiateMonomorphFunctionSpecialized(
     $defaultReceiver Option<monomorphDefaultReceiver>,
     &captureReads flagTable
 ) u64 {
+    var outer = monomorphRequests {}
+    state.asked.enter(&outer)
+    const made = makeMonomorphFunction(
+        &state, &source, function, &arguments, $defaultReceiver, &captureReads)
+    discard state.asked.leave(&outer)
+    state.asked.note(0, made)
+    made
+}
+
+fn makeMonomorphFunction(
+    &state monomorphizer,
+    &source firProgram,
+    function u64,
+    &arguments arena<semanticType>,
+    $defaultReceiver Option<monomorphDefaultReceiver>,
+    &captureReads flagTable
+) u64 {
     var receiver = monomorphDefaultReceiver {
         concrete = invalidSemanticType()
         contractType = invalidSemanticType()
@@ -1005,10 +1025,29 @@ fn instantiateMonomorphFunctionSpecialized(
     if state.functions.len() >= 1048576 {
         panic("monomorphization function limit exceeded")
     }
-    const id = state.result.functions.len()
+    var id = state.result.functions.len()
+    var fresh = true
+    if state.resumed {
+        const declared = source.functions.take(function) else { panic("source function slot is empty") }
+        var declaration = declared
+        const name = firInstanceFunction(&source, &declaration, &arguments, &receiver, receiverPresent)
+        const gone = declaration.omitted
+        source.functions.restore(function, $declaration)
+        const found = resumeFunction(&state, &source, name)
+        const step = found.step
+        if step == .Known || gone {
+            if step != .Known { resumeWants(&state, name) }
+            discard addSemanticTableSymbol(&state.functions, key, found.id)
+            return found.id
+        }
+        fresh = step == .Fresh
+        if !fresh { id = found.id }
+    }
     discard addSemanticTableSymbol(&state.functions, key, id)
-    discard state.result.functions.add(own newFirFunction())
-    discard state.result.shared.add(false)
+    if fresh {
+        discard state.result.functions.add(own newFirFunction())
+        discard state.result.shared.add(false)
+    }
     const selected = match source.functions.take(function) {
         None: panic("source function slot is empty")
         Some(found): found
@@ -1023,11 +1062,12 @@ fn instantiateMonomorphFunctionSpecialized(
     }
     source.functions.restore(function, $original)
     var instance = functionCopy
-    if state.result.instances.enabled {
+    if state.result.instances.enabled && fresh {
         const name = firInstanceFunction(
             &source, &instance, &arguments, &receiver, receiverPresent)
         discard state.result.instances.functions.add($name)
     }
+    instance.argued = arguments.len() != 0 || receiverPresent
     instance.generic = instance.generic || receiverPresent
     if instance.generic {
         const start = text.ByteLen(monomorphUnsigned(function))
@@ -1112,6 +1152,7 @@ fn instantiateMonomorphFunctionSpecialized(
         instance.expressions = newArena<own firExpression>()
         instance.statements = newArena<own firStatement>()
         instance.blocks = newArena<firBlock>()
+        instance.requests = replace state.asked.values with newWordTable()
         setArenaValue(&state.result.functions, id, $own instance)
         return id
     }
@@ -1127,6 +1168,7 @@ fn instantiateMonomorphFunctionSpecialized(
     )
     monomorphFunctionStatements(&state, &source, &instance, &arguments)
     monomorphFunctionWorkflow(&state, &source, &instance, &arguments)
+    instance.requests = replace state.asked.values with newWordTable()
     setArenaValue(&state.result.functions, id, $own instance)
     id
 }

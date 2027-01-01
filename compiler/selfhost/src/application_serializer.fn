@@ -358,6 +358,7 @@ fn applicationPlanSerializers(
             } else {
                 var plan = applicationSerializerPlan {
                     type = typeIndex
+                    number = model.serializers.len()
                     fields = newArena<applicationSerializerField>()
                     encoder = .None
                     decoder = .None
@@ -539,13 +540,13 @@ fn applicationPlanSerializers(
 }
 
 fn applicationSerializerHelperName(
-    type u64,
+    number u64,
     field u64,
     suffix String,
     decode bool
 ) String {
     "foundationSerializer" + ("Decode" if decode else "Encode") +
-        format.U64(type) + "Field" + format.U64(field) + suffix
+        format.U64(number) + "Field" + format.U64(field) + suffix
 }
 
 fn applicationSerializerZeroValue(
@@ -894,7 +895,7 @@ fn applicationEmitSerializerMethods(
                 }
                 const suffix = format.U64(plan.field)
                 const helper = applicationSerializerHelperName(
-                    serializer.type, plan.field, "", false)
+                    serializer.number, plan.field, "", false)
                 const key = applicationSerializerFieldKey(&model, &field, &plan)
                 applicationAppend(
                     &output,
@@ -970,7 +971,7 @@ fn applicationEmitSerializerMethods(
                 const suffix = format.U64(plan.field)
                 const key = applicationSerializerFieldKey(&model, &field, &plan)
                 const helper = applicationSerializerHelperName(
-                    serializer.type, plan.field, "", true)
+                    serializer.number, plan.field, "", true)
                 applicationAppend(
                     &output,
                     "        const fieldKey" + suffix + " = " + key + "\n" +
@@ -1055,7 +1056,7 @@ fn applicationEmitSerializers(
                         &model,
                         &field.type,
                         applicationSerializerHelperName(
-                            serializer.type, plan.field, "", false),
+                            serializer.number, plan.field, "", false),
                         false,
                         &output
                     )
@@ -1064,7 +1065,7 @@ fn applicationEmitSerializers(
                         &model,
                         &field.type,
                         applicationSerializerHelperName(
-                            serializer.type, plan.field, "", true),
+                            serializer.number, plan.field, "", true),
                         true,
                         &output
                     )
@@ -1073,7 +1074,7 @@ fn applicationEmitSerializers(
                         &model,
                         &field.type,
                         applicationSerializerHelperName(
-                            serializer.type, plan.field, "Direct", false),
+                            serializer.number, plan.field, "Direct", false),
                         false,
                         false,
                         &output
@@ -1083,7 +1084,7 @@ fn applicationEmitSerializers(
                         &model,
                         &field.type,
                         applicationSerializerHelperName(
-                            serializer.type, plan.field, "Direct", true),
+                            serializer.number, plan.field, "Direct", true),
                         true,
                         false,
                         &output

@@ -1,10 +1,12 @@
 package foundation.compiler
 
 import std.bytes
+import foundation.fnshcache
 import std.format
 import std.fs
 import std.io
 import std.path
+import std.process
 import std.text
 import std.time
 
@@ -233,7 +235,10 @@ fn loadReachedProgram(
     input String,
     mode projectMode,
     target targetPlatform,
-    cache Option<String>
+    cache Option<String>,
+    place String,
+    context String,
+    whole bool
 ) Option<own loweredProgram> {
     var phaseStart = compilerTimingStamp(compilerTimingEnabled())
     var overlays = newArena<projectOverlay>()
@@ -271,6 +276,9 @@ fn loadReachedProgram(
     if project.trimBodies { trimReachedBodies(&project) }
     compilerReportTime(phaseStart, "load")
     phaseStart = compilerTimingStamp(phaseStart != 0)
+    const resume = openResume(&project, kept.library, place, context, whole)
+    compilerReportTime(phaseStart, "earlier build")
+    phaseStart = compilerTimingStamp(phaseStart != 0)
     const semanticAnalysis { model diagnostics as analyzed } = analyzeProgram(
         &project.program,
         analyzeOptions {
@@ -278,7 +286,10 @@ fn loadReachedProgram(
         retainInvalidModel = false
         target = target
     })
-    if analyzed.hasErrors() return .None
+    if analyzed.hasErrors() {
+        if compilerTimingEnabled() { writeCompilerDiagnostics($analyzed, &project.sources, input) }
+        return .None
+    }
     var semantic = match model {
         None: { return .None }
         Some(value): value
@@ -287,7 +298,10 @@ fn loadReachedProgram(
     phaseStart = compilerTimingStamp(phaseStart != 0)
     var verification = newDiagnostics()
     verifyLanguageTwo(&project, &semantic, &verification, target)
-    if verification.hasErrors() return .None
+    if verification.hasErrors() {
+        if compilerTimingEnabled() { writeCompilerDiagnostics($verification, &project.sources, input) }
+        return .None
+    }
     compilerReportTime(phaseStart, "verification")
     project.reported = found.len() + analyzed.len() + verification.len() != 0
     if found.len() != 0 { writeCompilerDiagnostics($found, &project.sources, input) }
@@ -296,7 +310,8 @@ fn loadReachedProgram(
         writeCompilerDiagnostics($verification, &project.sources, input)
     }
     phaseStart = compilerTimingStamp(phaseStart != 0)
-    const lowered = lowerProgram(&project.program, &semantic)
+    var lowered = lowerProgram(&project.program, &semantic)
+    if !project.reported { lowered.resume = resume }
     compilerReportTime(phaseStart, "lower")
     .Some(own loweredProgram { loaded = project program = lowered })
 }
@@ -305,9 +320,12 @@ fn loadReachedProgram(
 fn loadTestProgram(
     input String,
     target targetPlatform,
-    cache Option<String>
+    cache Option<String>,
+    place String,
+    context String,
+    whole bool
 ) Option<own loweredProgram> {
-    match loadReachedProgram(input, .Test, target, cache) {
+    match loadReachedProgram(input, .Test, target, cache, place, context, whole) {
         Some(value): { return .Some(value) }
         None: {}
     }
@@ -319,10 +337,13 @@ fn loadExecutableProgram(
     input String,
     target targetPlatform,
     &overlays arena<projectOverlay>,
-    cache Option<String>
+    cache Option<String>,
+    place String,
+    context String,
+    whole bool
 ) Option<own loweredProgram> {
     if overlays.len() == 0 {
-        match loadReachedProgram(input, .Production, target, cache) {
+        match loadReachedProgram(input, .Production, target, cache, place, context, whole) {
             Some(value): { return .Some(value) }
             None: {}
         }
@@ -918,7 +939,10 @@ fn compileCompilerProgram(
 ) i32 {
     reserveCompilerHeap(compilerHeapSize())
     const checking = compilerTimingStamp(compilerTimingEnabled())
-    const selected = loadExecutableProgram(input, target.platform, &overlays, options.incrementalCache)
+    const context = resumeContext(input, &target, &options)
+    const where = if text.IsEmpty(context) { "" } else { resumePlace(options.incrementalCache, "program") }
+    const selected = loadExecutableProgram(
+        input, target.platform, &overlays, options.incrementalCache, where, context, options.whole)
     compilerReportTime(checking, "load/check/lower")
     var lowered = match selected {
         None: {
@@ -939,6 +963,11 @@ fn compileCompilerProgram(
     if options.record.valid { buildRecordSources(&options.record, &project.sources, input, root) }
     discard project
     const status = linkCompilerProgram(input, outputPath, root, $program, &target, &options)
+    if options.missed {
+        options.missed = false
+        options.whole = true
+        return compileCompilerProgram(input, outputPath, place, &target, &options, &overlays)
+    }
     if status == 0 && options.record.valid {
         const compiler = text.Copy(options.tools.compiler)
         const compiled = options.inputs.len() != 0
@@ -1013,6 +1042,7 @@ fn linkCompilerProgram(
         input, &emissionProgram, &target, &options, temporary, "program", .None, &noTests,
         !text.IsEmpty(ltoClang))
     compilerReportTime(emitting, "emit")
+    options.missed = emissionProgram.missed
     discard emissionProgram
     const generated = match written {
         None: {
@@ -1154,6 +1184,7 @@ fn runCompilerTestSuite(
     const generated = writeCompilerGeneratedProgram(
         input, &program, &target, &options, temporary, "tests", .None, &tests,
         !text.IsEmpty(ltoClang)) else {
+        options.missed = program.missed
         return 1
     }
     const compiled = compileGeneratedProgram(
@@ -1203,7 +1234,9 @@ fn runCompilerTests(
     }
     const prepared = prepareCompilerExecutable(input, .Test, target.platform, &options)
     if prepared != 0 return prepared
-    const selected = loadTestProgram(input, target.platform, options.incrementalCache)
+    const context = if noRun { "" } else { resumeContext(input, &target, &options) }
+    const where = if text.IsEmpty(context) { "" } else { resumePlace(options.incrementalCache, "tests") }
+    const selected = loadTestProgram(input, target.platform, options.incrementalCache, where, context, options.whole)
     var lowered = match selected {
         None: {
             return 1
@@ -1254,8 +1287,21 @@ fn runCompilerTests(
         C: false
     }
     if suite {
-        const result = runCompilerTestSuite(
+        var result = runCompilerTestSuite(
             input, &lowered.program, &target, &options, root, compiler, ltoClang, temporary)
+        if options.missed {
+            options.missed = false
+            options.whole = true
+            const again = loadTestProgram(input, target.platform, options.incrementalCache, where, context, true)
+            result = match again {
+                None: 1
+                Some(value): {
+                    lowered = value
+                    runCompilerTestSuite(input, &lowered.program, &target, &options, root,
+                        compiler, ltoClang, temporary)
+                }
+            }
+        }
         removeCompilerTempDirectory(temporary)
         return result
     }
@@ -1314,4 +1360,34 @@ fn runCompilerTests(
         return 0
     }
     compilerTestSummary(passed, tests)
+}
+
+/// What a build has to share with the one it goes on from, or nothing when it starts from scratch.
+fn resumeContext(
+    input String,
+    &target compilerBuildTarget,
+    &options compilerNativeOptions
+) String {
+    const native = match options.backend { Native: true _: false }
+    if !native || target.release || options.sharedPackages.len() != 0 ||
+        !sameTarget(target.platform, .Linux) || !optionStringPresent(options.incrementalCache) return ""
+    const architecture = nativeBuildLevel(&target) else { return "" }
+    if text.StartsWith(architecture, "aarch64") return ""
+    const compiler = process.Executable() else error { discard error return "" }
+    var out = firFingerprint {}
+    out.string("resume-v1")
+    if !fnshcache.DigestCompiler(&out.hash, compiler) return ""
+    out.string(architecture)
+    out.flag(target.describe)
+    out.string(projectSourceIdentity(input))
+    out.string(input)
+    out.finish()
+}
+
+fn resumePlace(cache Option<String>, name String) String {
+    const directory = copyFirStringOption(cache) else { return "" }
+    if text.IsEmpty(directory) return ""
+    const location = path.Join(directory, "native-v2")
+    if compilerPathIsSymbolicLink(location) return ""
+    path.Join(location, "resume-" + name)
 }
