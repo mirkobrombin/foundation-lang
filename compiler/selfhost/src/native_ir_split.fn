@@ -456,7 +456,7 @@ fn irSettleWalked(&unit irUnit, &known wordTable) irAllocation {
     irArrange(&unit, true)
     irOpenTransfers(&unit)
     const lifted = irKeepPlaces(&unit, true)
-    irReadOrigins(&unit)
+    discard irReadOrigins(&unit)
     discard irRecallWords(&unit)
     if irDropStores(&unit, lifted) { irClean(&unit) }
     irNameHighest(&unit)
@@ -480,12 +480,51 @@ fn irSettleWalked(&unit irUnit, &known wordTable) irAllocation {
     if irCopyTails(&unit) { irArrange(&unit, false) }
     if irJoinBytes(&unit) { irClean(&unit) }
     if irSlideSteps(&unit) { irCleanWays(&unit) }
-    if !unit.arm { irFoldFloats(&unit) }
+    if !unit.arm {
+        if irFoldRepeated(&unit) { irClean(&unit) }
+        irFoldFloats(&unit)
+    }
     if irReturnBehindCalls(&unit) { irArrange(&unit, false) }
     irDelayFrame(&unit)
     if !unit.arm { irReadApartFirst(&unit) }
     irFoldOperands(&unit)
     irPlaceValues(&unit)
+}
+
+/// The largest copy of a known size that needs no call.
+fn irOpenCopyLimit() u64 { 32 }
+
+/// Copy few bytes in place where a call of the runtime would do it, once their number is known.
+fn irOpenCopies(&unit irUnit) void {
+    if unit.arm || !unit.instructions.holds(.Call) return
+    const calls = irOperationBit(.Call)
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const at = i
+        i += 1
+        if !unit.instructions.among(at, calls) continue
+        const id = unit.instructions.call(at)
+        const call = irReadCall(&unit, id)
+        if call.count != 3 || call.symbol == 0 && !call.foreign continue
+        const size = irReadArgument(&unit, call.first + 2)
+        // Three bytes have no two halves.
+        if size.register != 0 || size.literal == 0 || size.literal == 3 ||
+            size.literal > irOpenCopyLimit() || size.stored || size.wide continue
+        const target = irReadArgument(&unit, call.first)
+        const source = irReadArgument(&unit, call.first + 1)
+        if target.register == 0 || source.register == 0 || target.stacked || source.stacked continue
+        const site = irReadInstruction(&unit, at).site
+        const copies = if call.symbol != 0 {
+            cStringAt(&unit.symbols, call.symbol - 1) == "memcpy"
+        } else { irEnters(&unit, site, "foundation_runtime_memory_copy") }
+        if !copies continue
+        unit.instructions.set(at, irInstruction {
+            operation = .Transfer
+            size = size.literal
+            left = source.register
+            right = target.register
+        })
+    }
 }
 
 /// Let instructions take over what only they read. None of them gets another reader by that, so one
@@ -514,6 +553,7 @@ fn irFoldOperands(&unit irUnit) void {
         if (held & irOperationBit(.Check)) != 0 { irFoldChecks(&unit, &readers, block) }
         if (held & irOperationBit(.Bits)) != 0 { irFoldGroups(&unit, &readers, block) }
         irFoldWords(&unit, &readers, block)
+        if (held & irOperationBit(.ShiftRight)) != 0 { irFoldHighLoads(&unit, &readers, block) }
         if (held & irOperationBit(.Extend)) != 0 { irFoldLongLoads(&unit, &readers, block) }
     }
 }
@@ -590,6 +630,7 @@ fn irDropStorage(&unit irUnit) void {
 
 /// Give every value of a unit its place, once nothing changes the values themselves any more.
 fn irPlaceValues(&unit irUnit) irAllocation {
+    irOpenCopies(&unit)
     irDropStorage(&unit)
     irCloseBerths(&unit)
     irWriteDirect(&unit)
@@ -609,6 +650,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irFoldWhole(&unit)
     irMoveHeads(&unit)
     discard irSkipTests(&unit)
+    discard irSkipSettled(&unit)
     irMarkCold(&unit)
     irSpreadReturns(&unit)
     irArrange(&unit, true)
@@ -628,7 +670,7 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
         irArrange(&unit, true)
     }
     // From here on a word of the frame that no pointer leads to is a value like any other.
-    irReadOrigins(&unit)
+    if irReadOrigins(&unit) { discard irDropStores(&unit, false) }
     irOpenTransfers(&unit)
     const lifted = irKeepPlaces(&unit, true)
     if irDropStores(&unit, lifted) { irClean(&unit) }
@@ -657,6 +699,10 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     irCleanWays(&unit)
     if irDropStores(&unit, lifted) { irClean(&unit) }
     if irFoldSets(&unit) { irClean(&unit) }
+    if irDropRooms(&unit) {
+        irArrange(&unit, true)
+        irClean(&unit)
+    }
     if irDropBounds(&unit) {
         irArrange(&unit, true)
         irClean(&unit)
@@ -760,7 +806,10 @@ fn irSettle(&unit irUnit, &known wordTable) irAllocation {
     if !unit.arm && irFoldSteps(&unit) { irCleanWays(&unit) }
     if irComputeInPlace(&unit) { irCleanWays(&unit) }
     if irSlideSteps(&unit) { irCleanWays(&unit) }
-    if !unit.arm { irFoldFloats(&unit) }
+    if !unit.arm {
+        if irFoldRepeated(&unit) { irClean(&unit) }
+        irFoldFloats(&unit)
+    }
     if irFoldReturns(&unit) { irClean(&unit) }
     if irReturnBehindCalls(&unit) { irArrange(&unit, false) }
     irDelayFrame(&unit)

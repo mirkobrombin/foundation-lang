@@ -446,6 +446,15 @@ int32_t fdn_bytes_adopt(uint8_t *data, size_t length, size_t capacity,
     return 0;
 }
 
+uint64_t foundation_runtime_bytes_take_raw(uint8_t *source, uint64_t length, uint64_t room) {
+    uint64_t handle = 0;
+    if (room > (uint64_t)SIZE_MAX ||
+        fdn_bytes_adopt(source, (size_t)length, (size_t)room, &handle) != 0) {
+        fdn_panic_cstr("invalid byte memory");
+    }
+    return handle;
+}
+
 int32_t fdn_bytes_view(uint64_t handle, const uint8_t **data, size_t *length) {
     const fdn_bytes *value = (const fdn_bytes *)(uintptr_t)handle;
     if (value == NULL || data == NULL || length == NULL) {
@@ -1025,6 +1034,145 @@ static int fdn_normalize_decimal_point(char *buffer, size_t capacity, int length
     return (int)(prefix_length + 1 + suffix_length);
 }
 
+#if defined(__SIZEOF_INT128__)
+#define FDN_EXACT_DECIMALS 19U
+
+__extension__ typedef unsigned __int128 fdn_decimal_wide;
+
+static const uint64_t fdn_decimal_powers[FDN_EXACT_DECIMALS + 1U] = {
+    UINT64_C(1), UINT64_C(10), UINT64_C(100), UINT64_C(1000), UINT64_C(10000), UINT64_C(100000),
+    UINT64_C(1000000), UINT64_C(10000000), UINT64_C(100000000), UINT64_C(1000000000),
+    UINT64_C(10000000000), UINT64_C(100000000000), UINT64_C(1000000000000),
+    UINT64_C(10000000000000), UINT64_C(100000000000000), UINT64_C(1000000000000000),
+    UINT64_C(10000000000000000), UINT64_C(100000000000000000), UINT64_C(1000000000000000000),
+    UINT64_C(10000000000000000000)};
+
+/* A number apart in its whole part and the 64 bits behind the point, or false where it has others. */
+static bool fdn_decimal_split(double value, uint64_t *whole, uint64_t *part) {
+    uint64_t bits;
+    (void)memcpy(&bits, &value, sizeof(bits));
+    const unsigned int power = (unsigned int)(bits >> 52U) & 0x7ffU;
+    uint64_t digits = bits & UINT64_C(0xfffffffffffff);
+    *whole = 0;
+    *part = 0;
+    if (power == 0) return digits == 0;
+    digits |= UINT64_C(1) << 52U;
+    if (power >= 1075U) {
+        if (power > 1085U) return false;
+        *whole = digits << (power - 1075U);
+        return true;
+    }
+    const unsigned int below = 1075U - power;
+    if (below > 64U) return false;
+    if (below < 53U) *whole = digits >> below;
+    *part = below == 64U ? digits : digits << (64U - below);
+    return true;
+}
+
+/* Rounds what is behind the point to some decimals, to the even one when both are as near. */
+static uint64_t fdn_decimal_round(uint64_t *whole, uint64_t part, unsigned int decimals) {
+    const uint64_t power = fdn_decimal_powers[decimals];
+    const fdn_decimal_wide scaled = (fdn_decimal_wide)part * power;
+    const uint64_t rest = (uint64_t)scaled;
+    uint64_t digits = (uint64_t)(scaled >> 64U);
+    const uint64_t half = UINT64_C(1) << 63U;
+    const uint64_t last = decimals == 0 ? *whole : digits;
+    if (rest > half || (rest == half && (last & 1U) != 0)) digits += 1;
+    if (digits == power) {
+        digits = 0;
+        *whole += 1;
+    }
+    return digits;
+}
+
+static unsigned int fdn_decimal_count(uint64_t value) {
+    unsigned int count = 1;
+    while (count <= FDN_EXACT_DECIMALS && value >= fdn_decimal_powers[count]) ++count;
+    return count;
+}
+
+static int fdn_decimal_write(char *buffer, bool negative, uint64_t whole, uint64_t digits,
+                             unsigned int decimals) {
+    int length = 0;
+    if (negative) buffer[length++] = '-';
+    const unsigned int count = fdn_decimal_count(whole);
+    for (unsigned int place = count; place > 0; --place) {
+        buffer[length + (int)place - 1] = (char)('0' + whole % 10U);
+        whole /= 10U;
+    }
+    length += (int)count;
+    if (decimals != 0) {
+        buffer[length++] = '.';
+        for (unsigned int place = decimals; place > 0; --place) {
+            buffer[length + (int)place - 1] = (char)('0' + digits % 10U);
+            digits /= 10U;
+        }
+        length += (int)decimals;
+    }
+    buffer[length] = '\0';
+    return length;
+}
+
+/* Rounds a number to some digits as "%.*g" does. The digits behind the point end before their
+   zeros. It leaves numbers alone that need an exponent or more bits. */
+static bool fdn_decimal_general(double value, unsigned int precision, uint64_t *whole,
+                                uint64_t *digits, unsigned int *decimals) {
+    uint64_t part;
+    if (!fdn_decimal_split(value, whole, &part)) return false;
+    *digits = 0;
+    *decimals = 0;
+    unsigned int before = 0;
+    if (*whole != 0) {
+        const unsigned int count = fdn_decimal_count(*whole);
+        if (count > precision) return false;
+        if (part == 0) return true;
+        *decimals = precision - count;
+    } else {
+        if (part == 0) return true;
+        while (before < 4U &&
+               (uint64_t)(((fdn_decimal_wide)part * fdn_decimal_powers[before + 1U]) >> 64U) == 0) {
+            ++before;
+        }
+        if (before == 4U || precision + before > FDN_EXACT_DECIMALS) return false;
+        *decimals = precision + before;
+    }
+    *digits = fdn_decimal_round(whole, part, *decimals);
+    if (*decimals == 0 && precision <= FDN_EXACT_DECIMALS &&
+        *whole >= fdn_decimal_powers[precision]) {
+        return false;
+    }
+    if (*digits == 0) {
+        *decimals = 0;
+        return true;
+    }
+    while (*digits % 10000U == 0) {
+        *digits /= 10000U;
+        *decimals -= 4U;
+    }
+    while (*digits % 10U == 0) {
+        *digits /= 10U;
+        *decimals -= 1U;
+    }
+    return true;
+}
+#endif
+
+/* Writes a finite number with some significant digits. */
+static int fdn_write_general(char *buffer, size_t capacity, unsigned int precision, double value) {
+#if defined(__SIZEOF_INT128__)
+    uint64_t whole;
+    uint64_t digits;
+    unsigned int decimals;
+    if (precision == 0) precision = 1;
+    if (fdn_decimal_general(value, precision, &whole, &digits, &decimals)) {
+        return fdn_decimal_write(buffer, signbit(value) != 0, whole, digits, decimals);
+    }
+#endif
+    const int length = snprintf(buffer, capacity, "%.*g", (int)precision, value);
+    if (length < 0 || (size_t)length >= capacity) return length;
+    return fdn_normalize_decimal_point(buffer, capacity, length);
+}
+
 fdn_string foundation_runtime_format_f32(float value) {
     if (isnan(value)) {
         return foundation_runtime_string_copy(&(fdn_string){"NaN", 3, 0});
@@ -1035,11 +1183,20 @@ fdn_string foundation_runtime_format_f32(float value) {
             &(fdn_string){text, signbit(value) ? (size_t)9 : (size_t)8, 0});
     }
     char buffer[32];
-    int length = snprintf(buffer, sizeof(buffer), "%.9g", (double)value);
-    if (length >= 0 && (size_t)length < sizeof(buffer)) {
-        length = fdn_normalize_decimal_point(buffer, sizeof(buffer), length);
-    }
+    const int length = fdn_write_general(buffer, sizeof(buffer), 9, (double)value);
     return fdn_format_result("f32", buffer, sizeof(buffer), length);
+}
+
+bool foundation_runtime_json_write_real(uint64_t handle, uint8_t before, double value,
+                                        uint32_t digits) {
+    if (!isfinite(value)) return false;
+    char *to = foundation_runtime_string_builder_room(handle, 40);
+    *to = (char)before;
+    to += before != 0;
+    const int length = fdn_write_general(to, 32, digits, value);
+    if (length < 0 || length >= 32) fdn_panic_cstr("f64 formatting failed");
+    foundation_runtime_string_builder_take(handle, (size_t)length + (before != 0));
+    return true;
 }
 
 static fdn_string fdn_format_special(double value) {
@@ -1056,10 +1213,7 @@ fdn_string foundation_runtime_format_f64(double value) {
         return fdn_format_special(value);
     }
     char buffer[32];
-    int length = snprintf(buffer, sizeof(buffer), "%.17g", value);
-    if (length >= 0 && (size_t)length < sizeof(buffer)) {
-        length = fdn_normalize_decimal_point(buffer, sizeof(buffer), length);
-    }
+    const int length = fdn_write_general(buffer, sizeof(buffer), 17, value);
     return fdn_format_result("f64", buffer, sizeof(buffer), length);
 }
 
@@ -1069,6 +1223,16 @@ fdn_string foundation_runtime_format_f64_fixed(double value, uint32_t decimals) 
     }
     /* The largest value has 309 digits before the point. */
     char buffer[448];
+#if defined(__SIZEOF_INT128__)
+    uint64_t whole;
+    uint64_t part;
+    if (decimals <= FDN_EXACT_DECIMALS && fdn_decimal_split(value, &whole, &part)) {
+        const uint64_t digits = fdn_decimal_round(&whole, part, decimals);
+        const int written =
+            fdn_decimal_write(buffer, signbit(value) != 0, whole, digits, decimals);
+        return fdn_format_result("f64", buffer, sizeof(buffer), written);
+    }
+#endif
     const int precision = decimals > UINT32_C(100) ? 100 : (int)decimals;
     int length = snprintf(buffer, sizeof(buffer), "%.*f", precision, value);
     if (length >= 0 && (size_t)length < sizeof(buffer)) {
@@ -1082,11 +1246,8 @@ fdn_string foundation_runtime_format_f64_general(double value, uint32_t digits) 
         return fdn_format_special(value);
     }
     char buffer[40];
-    const int precision = digits > UINT32_C(17) ? 17 : (int)digits;
-    int length = snprintf(buffer, sizeof(buffer), "%.*g", precision, value);
-    if (length >= 0 && (size_t)length < sizeof(buffer)) {
-        length = fdn_normalize_decimal_point(buffer, sizeof(buffer), length);
-    }
+    const unsigned int precision = digits > UINT32_C(17) ? 17U : (unsigned int)digits;
+    const int length = fdn_write_general(buffer, sizeof(buffer), precision, value);
     return fdn_format_result("f64", buffer, sizeof(buffer), length);
 }
 
@@ -1125,6 +1286,19 @@ fdn_string foundation_runtime_format_f64_shortest(double value) {
     }
     char digits[24];
     char buffer[48];
+#if defined(__SIZEOF_INT128__)
+    /* Fifteen digits that read back are the shortest, and both numbers here are exact. */
+    uint64_t whole;
+    uint64_t behind;
+    unsigned int decimals;
+    if (fdn_decimal_general(value, 15, &whole, &behind, &decimals) &&
+        (double)(whole * fdn_decimal_powers[decimals] + behind) /
+                (double)fdn_decimal_powers[decimals] == fabs(value)) {
+        const int written =
+            fdn_decimal_write(buffer, signbit(value) != 0, whole, behind, decimals);
+        return fdn_format_result("f64", buffer, sizeof(buffer), written);
+    }
+#endif
     int exponent = 0;
     int length = 0;
     const int count = fdn_shortest_digits(fabs(value), digits, &exponent);
@@ -1357,9 +1531,14 @@ void foundation_runtime_uuid_v4(uint64_t *high, uint64_t *low) {
 
 void foundation_runtime_uuid_v7(uint64_t *high, uint64_t *low) {
     static bool initialized;
-    static uint64_t last_high;
     static uint64_t last_low;
-    uint64_t words[2];
+    uint64_t words[2] = {0, 0};
+#if defined(_WIN32)
+    static uint64_t last_high;
+#else
+    static _Atomic uint64_t shared_high;
+    uint64_t last_high;
+#endif
     const uint64_t milliseconds = fdn_uuid_unix_milliseconds();
     bool exhausted = false;
 
@@ -1369,12 +1548,17 @@ void foundation_runtime_uuid_v7(uint64_t *high, uint64_t *low) {
     if (milliseconds > UINT64_C(0xffffffffffff)) {
         fdn_panic_cstr("UUID v7 timestamp is out of range");
     }
-    fdn_random_words(words, sizeof(words));
 #if defined(_WIN32)
+    fdn_random_words(words, sizeof(words));
     AcquireSRWLockExclusive(&fdn_uuid_lock);
 #else
+    /* Only the first value of a millisecond is random, and the last one never goes back. */
+    if (milliseconds > (atomic_load_explicit(&shared_high, memory_order_relaxed) >> 16U)) {
+        fdn_random_words(words, sizeof(words));
+    }
     while (atomic_flag_test_and_set_explicit(&fdn_uuid_lock, memory_order_acquire)) {
     }
+    last_high = atomic_load_explicit(&shared_high, memory_order_relaxed);
 #endif
     if (!initialized || milliseconds > (last_high >> 16U)) {
         *high = (milliseconds << 16U) | UINT64_C(0x7000) |
@@ -1396,7 +1580,11 @@ void foundation_runtime_uuid_v7(uint64_t *high, uint64_t *low) {
     }
     if (!exhausted) {
         initialized = true;
+#if defined(_WIN32)
         last_high = *high;
+#else
+        atomic_store_explicit(&shared_high, *high, memory_order_relaxed);
+#endif
         last_low = *low;
     }
 #if defined(_WIN32)

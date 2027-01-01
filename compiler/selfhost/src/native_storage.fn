@@ -151,6 +151,11 @@ struct nativeVariantInfo {
     pair bool = true
     // Of two variants, one more than the tag of the only one that owns nothing.
     idle u64 = 0
+    // The tags whose payload is a text, when they follow each other: the first one and how many.
+    // Then the first tag of the others that own something, or the count of all tags.
+    texts u64 = 0
+    textCount u64 = 0
+    others u64 = 0
     // The value is an owner, and a null pointer stands for the idle variant.
     bare bool = false
 }
@@ -274,6 +279,7 @@ fn nativeComputeVariant(
         tag += 1
     }
     if count == 2 && layout.managed { layout.idle = idle }
+    nativeNoteTexts(&program, id, count, &layout)
     if machine.compact && nativeBareVariant(&program, id, idle) {
         layout.bare = true
         layout.alignment = 8
@@ -283,6 +289,37 @@ fn nativeComputeVariant(
     if !nativePlaceVariant(&machine, &program, id, &layout, depth) return .None
     if layout.stride > nativeStorageLimit() return .None
     .Some(layout)
+}
+
+/// Note which tags hold texts. They are released in place, without the routine of the enum.
+fn nativeNoteTexts(
+    &program firProgram,
+    id u64,
+    count u64,
+    &layout nativeVariantInfo
+) void {
+    var others = count
+    var first u64 = 0
+    var total u64 = 0
+    var last u64 = 0
+    var tag u64 = 0
+    while tag < count {
+        var type = firEnumPayloadType(&program, id, tag)
+        if firTypeRequiresDrop(&program, &type) {
+            if type.kind == .StringValue {
+                if total == 0 { first = tag }
+                total += 1
+                last = tag
+            } else {
+                if tag < others { others = tag }
+            }
+        }
+        tag += 1
+    }
+    layout.others = others
+    if total == 0 || last - first + 1 != total return
+    layout.texts = first
+    layout.textCount = total
 }
 
 /// Whether an enum is one owner or nothing. An owner is never null, so it needs no tag.
@@ -475,6 +512,12 @@ fn nativeManaged(&machine nativeMachine, cleanup nativeCleanup) bool {
 }
 
 /// One more than the tag that says an enum of this kind has nothing to release, or zero.
+fn nativeKnownVariant(&machine nativeMachine, id u64) Option<nativeVariantInfo> {
+    const state = machine.variants.take(id) else { return .None }
+    machine.variants.restore(id, state)
+    match state { Ready(plan): .Some(plan) _: .None }
+}
+
 fn nativeIdleTag(&machine nativeMachine, id u64) u64 {
     const state = machine.variants.take(id) else { return 0 }
     machine.variants.restore(id, state)

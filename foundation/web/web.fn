@@ -2,6 +2,7 @@ package foundation.web
 
 import std.array as rows
 import foundation.worker
+import std.bits
 import std.bytes
 import std.collections
 import std.concurrent
@@ -58,6 +59,12 @@ struct HeaderValue {
     Value String
 }
 
+enum connectionWish {
+    Unsaid
+    Close
+    Other
+}
+
 struct Parameter {
     Name String
     Value String
@@ -75,6 +82,10 @@ struct Request {
     Body String = ""
     ContentLength u64 = 0
     hasContentLength bool = false
+    // What the headers say that every request is asked for: whether the first Connection asks to
+    // close, and whether there is a request identifier.
+    connection connectionWish = .Unsaid
+    identified bool = false
     Headers own collections.List<HeaderValue>
     Params own collections.List<Parameter>
 
@@ -248,6 +259,8 @@ struct routePattern {
     id u64
     method Method
     path String
+    fixed bool
+    stem usize
 }
 
 // Stores validated route metadata without owning application handlers.
@@ -270,7 +283,11 @@ struct RouteTable {
             return .Err(error)
         }
         discard available
-        self.routes.PushFront(routePattern { id = id method = method path = path })
+        const fixed = fixedPath(path)
+        const stem = stemOf(path)
+        self.routes.PushFront(
+            routePattern { id = id method = method path = path fixed = fixed stem = stem }
+        )
         .Ok
     }
 
@@ -281,8 +298,13 @@ struct RouteTable {
     ) Result<RouteMatch, MatchError> {
         var found Option<usize> = .None
         var pathSeen = false
+        const plain = fixedPath(path)
         for place in 0..len(self.routes) {
-            if !patternMatches(self.routes[place].path, path) { continue }
+            const fixed = self.routes[place].fixed && plain
+            if plain && !hasStem(path, self.routes[place].path, self.routes[place].stem) {
+                continue
+            }
+            if !routeMatches(self.routes[place].path, path, fixed) { continue }
             pathSeen = true
             if !methodEqual(self.routes[place].method, method) { continue }
             const better = match found {
@@ -305,6 +327,12 @@ struct RouteTable {
 struct route<E> {
     method Method
     path String
+    fixed bool
+    // How many bytes stand in every path of the route that has nothing around it, and what comes
+    // after them. Only a pattern that starts with one slash has these steps.
+    stem usize
+    stepped bool
+    steps rows.Array<routeStep>
     handler own Handler<E>
 }
 
@@ -441,9 +469,17 @@ struct Router<E> implements Application<E> {
             return .Err(error)
         }
         discard available
+        const fixed = fixedPath(path)
+        const stem = stemOf(path)
+        const stepped = hasSteps(path)
+        const steps = stepsOf(path, if stepped { stem } else { len(path) })
         self.routes.PushFront(own route<E> {
             method = method
             path = path
+            fixed = fixed
+            stepped = stepped
+            steps = steps
+            stem = stem
             handler = handler
         })
         .Ok
@@ -605,8 +641,15 @@ fn dispatchMatchedRoute<E>(
 ) Result<Response, DispatchError<E>> {
     var found Option<usize> = .None
     var pathSeen = false
+    const plain = fixedPath(request.Path)
     for index in 0..len(router.routes) {
-        if !patternMatches(router.routes[index].path, request.Path) { continue }
+        if plain && router.routes[index].stepped {
+            const stem = router.routes[index].stem
+            if !hasStem(request.Path, router.routes[index].path, stem) { continue }
+            if !stepsMatch(request.Path, router.routes[index].steps, stem) { continue }
+        } else {
+            if !patternMatches(router.routes[index].path, request.Path) { continue }
+        }
         pathSeen = true
         if !methodEqual(router.routes[index].method, request.Method) { continue }
         const better = match found {
@@ -619,8 +662,16 @@ fn dispatchMatchedRoute<E>(
         if pathSeen return .Err(.MethodNotAllowed)
         return .Err(.NotFound)
     }
+    if router.routes[best].fixed && request.Params.IsEmpty() {
+        if place >= len(router.middleware) return answerRoute(&router, best, $request)
+        return dispatchScopedMiddleware(&router, place, best, $request)
+    }
     var active = request
-    active.Params = patternParameters(router.routes[best].path, active.Path)
+    active.Params = if plain && router.routes[best].stepped {
+        stepParameters(active.Path, router.routes[best].steps, router.routes[best].stem)
+    } else {
+        patternParameters(router.routes[best].path, active.Path)
+    }
     dispatchScopedMiddleware(&router, place, best, $active)
 }
 
@@ -644,13 +695,7 @@ fn dispatchScopedMiddleware<E>(
         }
         place += 1
     }
-    if place >= len(router.middleware) {
-        const handled = router.routes[target].handler.Handle($request)
-        return match handled {
-            Ok(response): .Ok(response)
-            Err(error): .Err(.Handler(error = error))
-        }
-    }
+    if place >= len(router.middleware) return answerRoute(&router, target, $request)
     var handler = activeMiddleware(replace router.middleware[place].handler with .None)
     const handled = handler.Handle(
         $request,
@@ -662,6 +707,18 @@ fn dispatchScopedMiddleware<E>(
     )
     router.middleware[place].handler = .Some(handler)
     handled
+}
+
+fn answerRoute<E>(
+    &router Router<E>,
+    target usize,
+    $request Request
+) Result<Response, DispatchError<E>> {
+    const handled = router.routes[target].handler.Handle($request)
+    match handled {
+        Ok(response): .Ok(response)
+        Err(error): .Err(.Handler(error = error))
+    }
 }
 
 fn activeMiddleware<E>($value Option<own Middleware<E>>) own Middleware<E> {
@@ -703,12 +760,19 @@ contract ServerReader {
     ) Task<own ServerReadLinesOutcome>
     // Tells whether ReadLines ends at its deadline. Only then a connection stays open for more
     // than one request.
-    fn HasDeadlines(self) bool
+    fn HasDeadlines(self) bool { false }
     fn ReadExact($self, length u64) Task<own ServerReadOutcome>
 }
 
 // Owns a response stream without exposing a concrete TCP writer to Server.
 contract ServerWriter {
+    // Writes what the connection takes at once, without a wait, and returns how many bytes that
+    // was. The rest, or the reason of a failure, is for WriteBytes.
+    fn WriteReady(&self, value [u8]) usize {
+        discard value
+        0
+    }
+
     fn WriteText($self, $value String) Task<own ServerWriteOutcome>
     fn WriteBytes($self, $value own bytes.Bytes) Task<own ServerWriteOutcome>
 }
@@ -729,7 +793,7 @@ struct ServerReadLineOutcome {
 struct ServerReadLinesOutcome {
     Reader own ServerReader
     // Holds the lines that came before the end, without the empty one.
-    Lines rows.Array<String>
+    Lines String
     End net.LinesEnd
 }
 
@@ -810,6 +874,8 @@ struct tcpServerReader implements ServerReader {
 // Adapts the standard TCP writer to the owned Server writer contract.
 struct tcpServerWriter implements ServerWriter {
     writer own net.TcpWriter
+
+    fn WriteReady(&self, value [u8]) usize { self.writer.WriteReady(value) }
 
     fn WriteText($self, $value String) Task<own ServerWriteOutcome> {
         spawn writeTcpServerText($self, $value)
@@ -1202,11 +1268,11 @@ task serveConcurrent<E>(
         const kept = !bounded && shared.Count() < 128
         shared.Enter()
         connections.Start(spawn serveConnection<E>(
-            shared,
-            cloneCORSPolicy(cors),
-            $connection,
-            kept
-        ))
+                shared,
+                cloneCORSPolicy(cors),
+                $connection,
+                kept
+            ))
         accepted += 1
     }
 
@@ -1268,13 +1334,14 @@ task answerConnection<E>(
     var reader = Reader
     var writer = Writer
     var open = kept && reader.HasDeadlines()
+    var page = rows.New<u8>()
     var deadline Option<net.Deadline> = .None
     while true {
         const reading = reader.ReadLines(headLineLimit, headLineCount, deadline)
         const headRead = $reading.wait()
         const ServerReadLinesOutcome { Reader as headReader Lines End } = headRead
         reader = headReader
-        const head = requestFrom($Lines, End) else error {
+        const head = requestFrom(Lines, End) else error {
             discard error
             return
         }
@@ -1293,35 +1360,37 @@ task answerConnection<E>(
         request.RemoteAddress = text.Copy(remote)
         if asksToClose(request) { open = false }
         const id = requestID(request)
-        const origin = requestOrigin(request)
+        const origin = if cors.enabled { requestOrigin(request) } else { "" }
         const bodyless = methodEqual(request.Method, .HEAD)
         request.RequestID = id
-        var response = Empty(204)
-        if cors.enabled && methodEqual(request.Method, .OPTIONS) {
-            discard request
-        } else {
-            while shared.Busy() {
-                const Channel { sender receiver } = channel<bool>(1)
-                shared.Await($sender)
-                const signed = receiver.receive()
-                discard signed
-            }
-            const answered = shared.Answer($request)
-            const made = answered else error {
+        const asked = cors.enabled && methodEqual(request.Method, .OPTIONS)
+        while !asked && shared.Busy() {
+            const Channel { sender receiver } = channel<bool>(1)
+            shared.Await($sender)
+            const signed = receiver.receive()
+            discard signed
+        }
+        const answered = if asked { permission<E>($request) } else { shared.Answer($request) }
+        const made = answered else error {
+            discard error
+            return
+        }
+        var response = made
+        applyTransportHeaders(&response, cors, origin, id)
+        // The memory of a usual response serves the next one too.
+        if page.Len() > pageKept { page = rows.New<u8>() } else { page.Clear() }
+        writeResponse(&page, $response, open, bodyless, id)
+        const taken = writer.WriteReady(page)
+        if taken < page.Len() {
+            const rest = rows.CopyOf<u8>(page[taken..page.Len()])
+            const writing = writer.WriteBytes(bytes.FromArray($rest))
+            const sent = $writing.wait()
+            const ServerWriteOutcome { Writer as nextWriter Value as written } = sent
+            writer = nextWriter
+            written else error {
                 discard error
                 return
             }
-            response = made
-        }
-        applyTransportHeaders(&response, cors, origin, id)
-        const whole = responseBytes($response, open, bodyless)
-        const writing = writer.WriteBytes($whole)
-        const sent = $writing.wait()
-        const ServerWriteOutcome { Writer as nextWriter Value as written } = sent
-        writer = nextWriter
-        written else error {
-            discard error
-            return
         }
         if !open return
         const next = net.DeadlineAfter(time.Seconds(5)) else error {
@@ -1332,10 +1401,19 @@ task answerConnection<E>(
     }
 }
 
+// The answer to a browser that asks what another origin may send, which the headers of the policy
+// give.
+fn permission<E>($request Request) Result<Response, DispatchError<E>> {
+    discard request
+    .Ok(Empty(204))
+}
+
 // Tells whether the client wants no other request on this connection.
 fn asksToClose(request Request) bool {
-    const value = request.Header("Connection") else { return false }
-    equalFoldAscii(value, "close")
+    match request.connection {
+        Close: true
+        _: false
+    }
 }
 
 fn cloneCORSPolicy(value corsPolicy) corsPolicy {
@@ -1365,7 +1443,7 @@ task serveOne<E>($server own Server<E>) own ServeOutcome<E> {
     const reading = Reader.ReadLines(headLineLimit, headLineCount, .None)
     const headRead = $reading.wait()
     const ServerReadLinesOutcome { Reader as reader Lines End } = headRead
-    const head = requestFrom($Lines, End) else error {
+    const head = requestFrom(Lines, End) else error {
         return own ServeOutcome<E> { Server = active Value = .Err(serveErrorFrom<E>(error)) }
     }
     var request = head
@@ -1398,8 +1476,9 @@ task serveOne<E>($server own Server<E>) own ServeOutcome<E> {
         response = made
     }
     applyTransportHeaders(&response, active.cors, origin, id)
-    const whole = responseBytes($response, false, bodyless)
-    const writing = Writer.WriteBytes($whole)
+    var page = rows.New<u8>()
+    writeResponse(&page, $response, false, bodyless, id)
+    const writing = Writer.WriteBytes(bytes.FromArray($page))
     const sent = $writing.wait()
     const ServerWriteOutcome { Writer as writer Value as written } = sent
     discard writer
@@ -1417,6 +1496,7 @@ fn serveErrorFrom<E>($error ReadError) ServeError<E> {
 }
 
 fn requestID(request Request) UUID {
+    if !request.identified return UUID.NewV7()
     const supplied = request.Header("X-Request-ID")
     match supplied {
         None: UUID.NewV7()
@@ -1445,8 +1525,9 @@ fn applyTransportHeaders(
     origin String,
     id UUID
 ) void {
-    response.SetHeader("X-Request-ID", id.String())
+    // The head of the response names the identifier behind the other headers.
     if !policy.enabled return
+    response.SetHeader("X-Request-ID", id.String())
     if policy.allowAny {
         response.SetHeader("Access-Control-Allow-Origin", "*")
     } else {
@@ -1501,21 +1582,27 @@ fn responseForDispatch<E>(
     }
 }
 
-// The bytes of a response, its head with its body after it, so that both leave in one write.
-fn responseBytes($response Response, open bool, bodyless bool) own bytes.Bytes {
+// The longest response whose memory a connection keeps for the next one.
+const pageKept usize = 4096
+
+// Writes a response, its head with its body after it, so that both leave in one write.
+fn writeResponse(
+    &page rows.Array<u8>,
+    $response Response,
+    open bool,
+    bodyless bool,
+    id UUID
+) void {
     const Response { Status Headers Body } = response
     const size = byteLength(Body)
-    const head = responseHead(Status, Headers, size, open)
-    if size == 0 || bodyless || Status == 204 {
-        discard Body
-        return bytes.FromText(head)
-    }
-    const made = bytes.NewBuilder(text.ByteLen(head) + size) else error { return responseTooLarge(error) }
-    var builder = made
-    builder.WriteText(head) else error { return responseTooLarge(error) }
-    builder.Write(Body) else error { return responseTooLarge(error) }
-    const whole = builder.Finish() else error { return responseTooLarge(error) }
-    whole
+    const silent = size == 0 || bodyless || Status == 204
+    page.Reserve(256 + (if silent { 0 } else { usize.From(size) }))
+    writeHead(&page, Status, Headers, size, open, id)
+    if !silent { putBytes(&page, Body) }
+}
+
+fn putBytes(&page rows.Array<u8>, body bytes.Bytes) void {
+    body.AppendTo(&page) else error { responseTooLarge(error) }
 }
 
 fn responseTooLarge(error bytes.Error) never {
@@ -1529,25 +1616,40 @@ const headLineLimit u64 = 8192
 const headLineCount u64 = 102
 
 // Reads the head of a request from its lines. They are judged before the way their run ended.
-fn requestFrom($values rows.Array<String>, ended net.LinesEnd) Result<Request, ReadError> {
-    var lines = values
-    if lines.Len() == 0 {
+fn requestFrom(lines String, ended net.LinesEnd) Result<Request, ReadError> {
+    requestIn(lines, lines, ended)
+}
+
+// The same for a text and its bytes.
+fn requestIn(
+    lines String,
+    data [u8],
+    ended net.LinesEnd
+) Result<Request, ReadError> {
+    const size = len(data)
+    if size == 0 {
         match ended {
             Failed(error): { return .Err(.Network(error = error)) }
             Closed: { return .Err(.Protocol(error = .Closed)) }
             _: { return .Err(.Protocol(error = .MalformedRequestLine)) }
         }
     }
-    const first = parseRequestLine(lines[0]) else error {
+    const top = net.LineAt(data, 0)
+    const first = parseRequestLine(lines, data, top.End) else error {
         return .Err(.Protocol(error = error))
     }
     var request = first
-    for index in 1..lines.Len() {
-        if index > 100 return .Err(.Protocol(error = .TooManyHeaders))
-        const header = parseHeader(lines[index]) else error {
+    var place = top.Next
+    var count = 0
+    while place < size {
+        count += 1
+        if count > 100 return .Err(.Protocol(error = .TooManyHeaders))
+        const line = net.LineAt(data, place)
+        place = line.Next
+        const header = parseHeader(lines, data, line) else error {
             return .Err(.Protocol(error = error))
         }
-        acceptBodyHeader(&request, header) else error { return .Err(.Protocol(error = error)) }
+        acceptHeader(&request, header) else error { return .Err(.Protocol(error = error)) }
         request.Headers.PushFront($header)
     }
     match ended {
@@ -1581,68 +1683,56 @@ fn netErrorIsClosed(error net.Error) bool {
     }
 }
 
-fn requiredOffset(value Option<u64>) Result<u64, ProtocolError> {
-    match value {
-        None: .Err(.MalformedRequestLine)
-        Some(offset): .Ok(offset)
+// Whether a part of a text is a given word.
+fn hasWord(data [u8], start usize, end usize, word [u8]) bool {
+    const size = len(word)
+    if end - start != size return false
+    var place usize = 0
+    while place + 8 <= size {
+        if bits.ReadU64(data, start + place) != bits.ReadU64(word, place) return false
+        place += 8
     }
+    while place < size {
+        if data[start + place] != word[place] return false
+        place += 1
+    }
+    true
 }
 
-fn headerOffset(value Option<u64>) Result<u64, ProtocolError> {
-    match value {
-        None: .Err(.MalformedHeader)
-        Some(offset): .Ok(offset)
-    }
-}
-
-fn parseRequestLine(line String) Result<Request, ProtocolError> {
-    const firstSpace = requiredOffset(text.Find(line, " ")) else error {
-        return .Err(error)
-    }
-    if firstSpace == 0 return .Err(.MalformedRequestLine)
-    const afterMethod = slice(line, firstSpace + 1, text.ByteLen(line))
-    const relativeSecond = requiredOffset(text.Find(afterMethod, " ")) else error {
-        return .Err(error)
-    }
-    if relativeSecond == 0 return .Err(.MalformedRequestLine)
-    const secondSpace = firstSpace + 1 + relativeSecond
-    if secondSpace + 1 >= text.ByteLen(line) return .Err(.MalformedRequestLine)
-
-    const methodText = slice(line, 0, firstSpace)
-    const target = slice(line, firstSpace + 1, secondSpace)
-    const version = slice(line, secondSpace + 1, text.ByteLen(line))
-    const method = parseMethod(methodText) else error {
-        return .Err(error)
-    }
-    if version != "HTTP/1.1" return .Err(.UnsupportedVersion)
-    if !text.StartsWith(target, "/") return .Err(.MalformedRequestLine)
-    const path = pathFromTarget(target)
+// Reads the request line, which ends at a place of the text.
+fn parseRequestLine(
+    line String,
+    data [u8],
+    size usize
+) Result<Request, ProtocolError> {
+    const first = text.FindByte(data, 0, size, 32)
+    if first == 0 || first == size return .Err(.MalformedRequestLine)
+    const second = text.FindByte(data, first + 1, size, 32)
+    if second == first + 1 || second + 1 >= size return .Err(.MalformedRequestLine)
+    const method = parseMethod(data, first) else error { return .Err(error) }
+    if !hasWord(data, second + 1, size, "HTTP/1.1") return .Err(.UnsupportedVersion)
+    if data[first + 1] != 47 return .Err(.MalformedRequestLine)
+    const stop = text.FindByte(data, first + 1, second, 63)
     .Ok(Request {
         Method = method
-        Target = target
-        Path = path
-        Version = version
+        Target = slice(line, u64.From(first + 1), u64.From(second))
+        Path = slice(line, u64.From(first + 1), u64.From(stop))
+        Version = "HTTP/1.1"
         Headers = collections.NewList<HeaderValue>()
         Params = collections.NewList<Parameter>()
     })
 }
 
-fn parseMethod(value String) Result<Method, ProtocolError> {
-    if value == "GET" return .Ok(.GET)
-    if value == "POST" return .Ok(.POST)
-    if value == "PUT" return .Ok(.PUT)
-    if value == "PATCH" return .Ok(.PATCH)
-    if value == "DELETE" return .Ok(.DELETE)
-    if value == "HEAD" return .Ok(.HEAD)
-    if value == "OPTIONS" return .Ok(.OPTIONS)
+// The method that the first bytes of a line name.
+fn parseMethod(line [u8], end usize) Result<Method, ProtocolError> {
+    if hasWord(line, 0, end, "GET") return .Ok(.GET)
+    if hasWord(line, 0, end, "POST") return .Ok(.POST)
+    if hasWord(line, 0, end, "PUT") return .Ok(.PUT)
+    if hasWord(line, 0, end, "PATCH") return .Ok(.PATCH)
+    if hasWord(line, 0, end, "DELETE") return .Ok(.DELETE)
+    if hasWord(line, 0, end, "HEAD") return .Ok(.HEAD)
+    if hasWord(line, 0, end, "OPTIONS") return .Ok(.OPTIONS)
     .Err(.UnsupportedMethod)
-}
-
-fn pathFromTarget(target String) String {
-    match text.Find(target, "?") {
-        None: text.Copy(target)
-        Some(offset): slice(target, 0, offset)
-    }
 }
 
 fn queryValue(target String, name String) Option<String> {
@@ -1756,25 +1846,53 @@ fn hexValue(value u64) u64 {
     16
 }
 
-fn parseHeader(line String) Result<HeaderValue, ProtocolError> {
-    const separator = headerOffset(text.Find(line, ":")) else error {
-        return .Err(error)
-    }
-    if separator == 0 return .Err(.MalformedHeader)
-    const name = slice(line, 0, separator)
-    var start = separator + 1
-    const length = text.ByteLen(line)
-    while start < length && byteAt(line, start) == 32 {
-        start = start + 1
-    }
-    const value = slice(line, start, length)
-    .Ok(HeaderValue { Name = name Value = value })
+fn parseHeader(
+    lines String,
+    data [u8],
+    line net.Line
+) Result<HeaderValue, ProtocolError> {
+    const separator = text.FindByte(data, line.Start, line.End, 58)
+    if separator == line.Start || separator == line.End return .Err(.MalformedHeader)
+    const start = skipSpaces(data, separator + 1, line.End)
+    .Ok(HeaderValue {
+        Name = slice(lines, u64.From(line.Start), u64.From(separator))
+        Value = slice(lines, u64.From(start), u64.From(line.End))
+    })
 }
 
-// Takes the length of the body from its header and refuses a body of another kind.
-fn acceptBodyHeader(&request Request, header HeaderValue) Result<void, ProtocolError> {
-    if equalFoldAscii(header.Name, "Transfer-Encoding") return .Err(.BodyUnsupported)
-    if !equalFoldAscii(header.Name, "Content-Length") return .Ok
+fn skipSpaces(data [u8], from usize, limit usize) usize {
+    var place = from
+    while place < limit && data[place] == 32 { place += 1 }
+    place
+}
+
+// Takes the length of the body and what else every request is asked for from a header, and refuses
+// a body of another kind.
+fn acceptHeader(&request Request, header HeaderValue) Result<void, ProtocolError> {
+    // The names that matter here have these lengths.
+    const width = len(header.Name)
+    if width == 10 && equalFoldAscii(header.Name, "Connection") {
+        const said = match request.connection {
+            Unsaid: false
+            _: true
+        }
+        if !said {
+            request.connection = if equalFoldAscii(header.Value, "close") {
+                connectionWish.Close
+            } else {
+                connectionWish.Other
+            }
+        }
+        return .Ok
+    }
+    if width == 12 && equalFoldAscii(header.Name, "X-Request-ID") {
+        request.identified = true
+        return .Ok
+    }
+    if width == 17 && equalFoldAscii(header.Name, "Transfer-Encoding") {
+        return .Err(.BodyUnsupported)
+    }
+    if width != 14 || !equalFoldAscii(header.Name, "Content-Length") return .Ok
     const length = parse.U64(header.Value) else error {
         discard error
         return .Err(.InvalidContentLength)
@@ -1786,31 +1904,48 @@ fn acceptBodyHeader(&request Request, header HeaderValue) Result<void, ProtocolE
     .Ok
 }
 
-fn responseHead(status i32, headers [HeaderValue], size u64, open bool) String {
-    var builder = text.NewBuilder()
-    writeText(&builder, "HTTP/1.1 ")
-    writeText(&builder, format.I32(status))
-    writeText(&builder, " ")
-    writeText(&builder, statusText(status))
-    writeText(&builder, "\r\n")
+fn writeHead(
+    &page rows.Array<u8>,
+    status i32,
+    headers [HeaderValue],
+    size u64,
+    open bool,
+    id UUID
+) void {
+    // Every line but the first begins with the end of the one before.
+    if status == 200 { rows.Append(&page, "HTTP/1.1 200 OK") } else {
+        rows.Append(&page, "HTTP/1.1 ")
+        rows.Append(&page, format.I32(status))
+        rows.Append(&page, " ")
+        rows.Append(&page, statusText(status))
+    }
+    var identified = false
     for header in headers {
-        if status == 204 && equalFoldAscii(header.Name, "Content-Length") { continue }
-        writeText(&builder, header.Name)
-        writeText(&builder, ": ")
-        writeText(&builder, header.Value)
-        writeText(&builder, "\r\n")
+        const width = len(header.Name)
+        if width == 14 && status == 204 && equalFoldAscii(header.Name, "Content-Length") {
+            continue
+        }
+        if width == 12 && equalFoldAscii(header.Name, "X-Request-ID") {
+            if !identified { writeIdentifier(&page, id) }
+            identified = true
+            continue
+        }
+        rows.Append(&page, "\r\n")
+        rows.Append(&page, header.Name)
+        rows.Append(&page, ": ")
+        rows.Append(&page, header.Value)
     }
+    if !identified { writeIdentifier(&page, id) }
     if status != 204 {
-        writeText(&builder, "Content-Length: ")
-        writeText(&builder, format.U64(size))
-        writeText(&builder, "\r\n")
+        rows.Append(&page, "\r\nContent-Length: ")
+        rows.Append(&page, format.U64(size))
     }
-    writeText(&builder, if open { "\r\n" } else { "Connection: close\r\n\r\n" })
-    const result = builder.Finish() else error {
-        discard error
-        panic("HTTP response builder invariant failed")
-    }
-    result
+    rows.Append(&page, if open { "\r\n\r\n" } else { "\r\nConnection: close\r\n\r\n" })
+}
+
+fn writeIdentifier(&page rows.Array<u8>, id UUID) void {
+    rows.Append(&page, "\r\nX-Request-ID: ")
+    rows.Append(&page, id.String())
 }
 
 fn byteLength(value bytes.Bytes) u64 {
@@ -1849,11 +1984,7 @@ fn writeText(&builder text.Builder, value String) void {
 }
 
 fn slice(value String, start u64, end u64) String {
-    const result = text.Slice(value, start, end) else error {
-        discard error
-        panic("HTTP parser slice invariant failed")
-    }
-    result
+    text.Part(value, usize.From(start), usize.From(end))
 }
 
 fn byteAt(value String, offset u64) u64 {
@@ -1864,15 +1995,20 @@ fn byteAt(value String, offset u64) u64 {
     result
 }
 
-fn equalFoldAscii(left String, right String) bool {
-    const length = text.ByteLen(left)
-    if length != text.ByteLen(right) return false
-    var offset u64 = 0
-    while offset < length {
-        if lowerAscii(byteAt(left, offset)) != lowerAscii(byteAt(right, offset)) {
-            return false
+fn equalFoldAscii(left [u8], right [u8]) bool {
+    const size = len(left)
+    if size != len(right) return false
+    var place usize = 0
+    while place < size {
+        // Most names are written alike, so eight bytes are first compared as they are.
+        if place + 8 <= size && bits.ReadU64(left, place) == bits.ReadU64(right, place) {
+            place += 8
+            continue
         }
-        offset = offset + 1
+        const one = left[place]
+        const other = right[place]
+        if one != other && lowerAscii(one) != lowerAscii(other) return false
+        place += 1
     }
     true
 }
@@ -1973,7 +2109,7 @@ fn mimeTokenByte(value u64) bool {
         value != 123 && value != 125
 }
 
-fn lowerAscii(value u64) u64 {
+fn lowerAscii(value u8) u8 {
     if value >= 65 && value <= 90 return value + 32
     value
 }
@@ -2330,6 +2466,127 @@ fn parameterEnd(pattern [u8], at segments) usize {
     var place = at.start + 1
     while place < at.stop - 1 && pattern[place] != 58 { place += 1 }
     place
+}
+
+// Whether a path has no parameters and nothing around it that a route leaves out. Two such paths
+// are the same route only when they are the same text.
+fn fixedPath(path [u8]) bool {
+    const size = len(path)
+    if size == 0 || path[0] != 47 return false
+    if size == 1 return true
+    if path[1] == 47 || path[size - 1] == 47 return false
+    text.FindByte(path, 0, size, 123) == size
+}
+
+// The length of the part of a pattern that every plain path of its route begins with. It ends
+// before the slash in front of the first parameter, and is zero where the pattern itself is not
+// plain up to there.
+fn stemOf(pattern [u8]) usize {
+    const size = len(pattern)
+    if size < 2 || pattern[0] != 47 || pattern[1] == 47 return 0
+    const brace = text.FindByte(pattern, 0, size, 123)
+    if brace == size return if fixedPath(pattern) { size } else { 0 }
+    var end = brace
+    while end > 0 && pattern[end] != 47 { end -= 1 }
+    end
+}
+
+// What a pattern takes behind its stem, a segment at a time.
+struct routeStep {
+    // The kind of the segment, as segmentKind tells it.
+    kind i32
+    // The name of a parameter, or the segment itself.
+    word String
+    constraints String
+}
+
+fn hasSteps(pattern [u8]) bool {
+    len(pattern) >= 2 && pattern[0] == 47 && pattern[1] != 47
+}
+
+fn stepsOf(pattern String, stem usize) rows.Array<routeStep> {
+    var steps = rows.New<routeStep>()
+    var wanted = segmentsOf(pattern)
+    wanted.offset = stem + 1
+    while wanted.More() {
+        wanted.Next(pattern)
+        const kind = segmentKind(pattern, wanted.start, wanted.stop)
+        const name = parameterEnd(pattern, wanted)
+        steps.Push(routeStep {
+            kind = kind
+            word = match kind {
+                0: text.Part(pattern, wanted.start + 2, wanted.stop - 1)
+                1: text.Part(pattern, wanted.start + 1, name)
+                _: text.Part(pattern, wanted.start, wanted.stop)
+            }
+            constraints = if kind == 1 && name + 1 < wanted.stop {
+                text.Part(pattern, name + 1, wanted.stop - 1)
+            } else {
+                ""
+            }
+        })
+    }
+    steps
+}
+
+// Whether a path that has nothing around it goes on behind the stem as the steps want.
+fn stepsMatch(path String, steps [routeStep], stem usize) bool {
+    const size = len(path)
+    var at = stem
+    for step in steps {
+        if at < size && !byteIs(path, at, 47) return false
+        if step.kind == 0 return true
+        const start = at + 1
+        if start >= size return false
+        const stop = text.FindByte(path, start, size, 47)
+        if step.kind == 2 {
+            if !hasWord(path, start, stop, step.word) return false
+        } else {
+            if step.constraints != "" &&
+                !constraintsMatch(step.constraints, text.Part(path, start, stop)) return false
+        }
+        at = stop
+    }
+    at == size
+}
+
+fn byteIs(data [u8], place usize, wanted u8) bool { data[place] == wanted }
+
+// The parameters of a path that the steps match, in their order.
+fn stepParameters(
+    path String,
+    steps [routeStep],
+    stem usize
+) own collections.List<Parameter> {
+    var params = collections.NewList<Parameter>()
+    const size = len(path)
+    var at = stem
+    for step in steps {
+        const start = if at < size { at + 1 } else { size }
+        const stop = if step.kind == 0 { size } else { text.FindByte(path, start, size, 47) }
+        at = stop
+        if step.kind == 2 { continue }
+        params.PushBack(Parameter {
+            Name = text.Copy(step.word)
+            Value = text.Part(path, start, stop)
+        })
+    }
+    params
+}
+
+fn hasStem(path [u8], pattern [u8], stem usize) bool {
+    if stem > len(path) return false
+    var place = stem
+    while place > 0 {
+        place -= 1
+        if path[place] != pattern[place] return false
+    }
+    true
+}
+
+fn routeMatches(pattern String, path String, fixed bool) bool {
+    if fixed return pattern == path
+    patternMatches(pattern, path)
 }
 
 fn patternMatches(pattern String, path String) bool {

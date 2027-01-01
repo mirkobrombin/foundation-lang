@@ -81,6 +81,8 @@ fn nativeObject(
     }
     machine.windows = machine.format == .Coff
     machine.apple = machine.format == .Macho
+    // Two libraries of a program could hold the same list under one name.
+    if program.release && !library { firKeepLists(&machine, &program) }
     if !nativePlanData(&machine, &program) return .None
     nativeNoteExports(&machine, &program, &exports)
     machine.alone = !library && nativeAlone(&program)

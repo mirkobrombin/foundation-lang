@@ -3,6 +3,7 @@
 #endif
 
 #include "foundation/runtime.h"
+#include "core_internal.h"
 #include "task_internal.h"
 
 #include <stdint.h>
@@ -180,7 +181,7 @@ static void *fdn_blocking_worker(void *context)
             fdn_panic_cstr("blocking executor lost pending work");
         }
         fdn_task_cancellation_bind(fdn_blocking_cancellation_requested, job);
-        job->work(job->context);
+        FDN_ENTER_GENERATED(job->work(job->context));
         fdn_task_cancellation_unbind(fdn_blocking_cancellation_requested, job);
         fdn_blocking_lock(executor);
         fdn_blocking_push(&executor->complete_head, &executor->complete_tail, job);

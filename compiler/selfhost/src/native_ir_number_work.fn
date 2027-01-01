@@ -202,8 +202,9 @@ fn irWriteBitWork(&w irWriter, &machine nativeMachine, item irInstruction) void 
     }
     const source = irSource(&w, &machine, item.left, 1)
     const home = irTarget(&w, item.target)
-    // BSWAP turns the bytes around in place, the others write before they are done reading.
-    const target u64 = if home == source && item.condition != 2 { 0 } else { home }
+    // The others write a number for zero before they read, unless there is always a bit.
+    const early = item.literal == 0 && item.condition <= 1
+    const target u64 = if home == source && early { 0 } else { home }
     if item.condition == 2 {
         irMoveRegister(&machine, target, source)
         // BSWAP, of the lower half alone where that is all.

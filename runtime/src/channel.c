@@ -3,6 +3,7 @@
 #endif
 
 #include "foundation/runtime.h"
+#include "core_internal.h"
 #include "task_internal.h"
 
 #include <errno.h>
@@ -364,7 +365,7 @@ static void fdn_channel_wake_all(fdn_task **head, fdn_task **tail,
 static void fdn_channel_drop_message(fdn_channel *channel,
                                      fdn_channel_message *message) {
     if (channel->drop_value != NULL) {
-        channel->drop_value(message->value);
+        FDN_ENTER_GENERATED(channel->drop_value(message->value));
     }
     fdn_dealloc(message);
 }

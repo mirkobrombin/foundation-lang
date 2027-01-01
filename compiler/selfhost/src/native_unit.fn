@@ -37,6 +37,8 @@ struct nativePartSite {
 struct nativeRealSite {
     offset u64
     bits u64
+    // The place holds the number twice, in sixteen aligned bytes.
+    twice bool = false
 }
 
 struct nativeSourceLine {
@@ -391,7 +393,11 @@ fn nativeAppendSites(
     i = 0
     while i < sites.reals.len() {
         const item = sites.reals.take(i) else { return false }
-        discard output.reals.add(nativeRealSite { offset = base + item.offset bits = item.bits })
+        discard output.reals.add(nativeRealSite {
+            offset = base + item.offset
+            bits = item.bits
+            twice = item.twice
+        })
         i += 1
     }
     true

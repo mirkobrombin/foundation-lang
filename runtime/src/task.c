@@ -3,6 +3,7 @@
 #endif
 
 #include "foundation/runtime.h"
+#include "core_internal.h"
 #include "task_internal.h"
 
 #include <errno.h>
@@ -578,9 +579,9 @@ static void fdn_task_release(fdn_task *task, void *result, bool move_result) {
         fdn_panic_cstr("cannot release an incomplete task");
     }
     if (move_result) {
-        task->move_result(task->frame, result);
+        FDN_ENTER_GENERATED(task->move_result(task->frame, result));
     }
-    task->drop_frame(task->frame);
+    FDN_ENTER_GENERATED(task->drop_frame(task->frame));
     task->frame = NULL;
     task->executor = NULL;
     --fdn_task_count;
@@ -588,45 +589,46 @@ static void fdn_task_release(fdn_task *task, void *result, bool move_result) {
     fdn_task_executor_close_if_idle();
 }
 
-fdn_task *fdn_task_spawn(void *frame, fdn_task_poll_fn poll,
-                         fdn_task_move_result_fn move_result,
-                         fdn_task_drop_frame_fn drop_frame) {
-    fdn_task *task;
-    fdn_task_executor_mailbox *executor;
-    if (frame == NULL || poll == NULL || move_result == NULL || drop_frame == NULL) {
+#define FDN_TASK_ROOM ((sizeof(fdn_task) + 15U) & ~(size_t)15U)
+
+static fdn_task *fdn_task_open(fdn_task *task, void *frame, fdn_task_poll_fn poll,
+                               fdn_task_move_result_fn move_result,
+                               fdn_task_drop_frame_fn drop_frame) {
+    if (poll == NULL || move_result == NULL || drop_frame == NULL) {
         fdn_panic_cstr("invalid task callbacks");
     }
-    executor = fdn_task_executor_open();
-    task = fdn_alloc(sizeof(*task));
-    task->next = NULL;
-    task->before = NULL;
-    task->supervisor_next = NULL;
-    task->supervisor_before = NULL;
-    task->supervisor = NULL;
-    task->waiter = NULL;
-    task->waiting_on = NULL;
-    task->wait_next = NULL;
-    task->wait_context = NULL;
-    task->wait_value = NULL;
-    task->cancel_wait = NULL;
-    task->wait_kind = 0;
-    task->wake_context = NULL;
-    task->wake_kind = 0;
-    task->wake_status = 0;
-    task->frame = frame;
-    task->executor = executor;
-    task->poll = poll;
-    task->move_result = move_result;
-    task->drop_frame = drop_frame;
-    task->locals = NULL;
-    task->cancellation_requested = false;
-    task->wake_ready = false;
-    task->queued = false;
-    task->ready = false;
-    task->transferred = false;
+    *task = (fdn_task){.frame = frame,
+                       .executor = fdn_task_executor_open(),
+                       .poll = poll,
+                       .move_result = move_result,
+                       .drop_frame = drop_frame};
     ++fdn_task_count;
     fdn_task_enqueue(task);
     return task;
+}
+
+fdn_task *fdn_task_spawn(void *frame, fdn_task_poll_fn poll,
+                         fdn_task_move_result_fn move_result,
+                         fdn_task_drop_frame_fn drop_frame) {
+    if (frame == NULL) {
+        fdn_panic_cstr("invalid task callbacks");
+    }
+    return fdn_task_open(fdn_alloc(sizeof(fdn_task)), frame, poll, move_result, drop_frame);
+}
+
+/* Room for a frame with its task before it, which ends with the task. */
+void *fdn_task_block(size_t size) {
+    if (size > SIZE_MAX - FDN_TASK_ROOM) {
+        fdn_panic_cstr("task frame is too large");
+    }
+    return (char *)fdn_alloc(FDN_TASK_ROOM + size) + FDN_TASK_ROOM;
+}
+
+fdn_task *fdn_task_spawn_block(void *frame, fdn_task_poll_fn poll,
+                               fdn_task_move_result_fn move_result,
+                               fdn_task_drop_frame_fn drop_frame) {
+    fdn_task *task = (fdn_task *)(void *)((char *)frame - FDN_TASK_ROOM);
+    return fdn_task_open(task, frame, poll, move_result, drop_frame);
 }
 
 void fdn_task_transfer_out(fdn_task *task) {
@@ -720,6 +722,38 @@ bool fdn_task_poll_wait(fdn_task **task, void *result) {
     fdn_task_current->waiting_on = owned;
     owned->waiter = fdn_task_current;
     return false;
+}
+
+/* A task that another one starts only to wait for it runs inside of it, without a turn of its own.
+   The tasks in the queue go first, as they would with one, and it has its own locals. The place
+   keeps the locals of the one that waits. Until then, an odd value tells that others went. */
+#define FDN_TASK_PLACE_LET ((uintptr_t)1)
+
+bool fdn_task_place_enter(uintptr_t *place) {
+    fdn_task *task = fdn_task_current;
+    if (*place != FDN_TASK_PLACE_LET &&
+        (fdn_task_queue_head != NULL || !fdn_task_step_in_place())) {
+        *place = FDN_TASK_PLACE_LET;
+        return false;
+    }
+    if (task->cancellation_requested) fdn_task_current_cancellation = true;
+    *place = (uintptr_t)task->locals;
+    task->locals = NULL;
+    return true;
+}
+
+bool fdn_task_place_leave(uintptr_t *place) {
+    fdn_task *task = fdn_task_current;
+    if ((*place & FDN_TASK_PLACE_LET) == 0) {
+        if (task->locals != NULL) {
+            fdn_local_table_close(task->locals);
+            fdn_dealloc(task->locals);
+        }
+        task->locals = (fdn_local_table *)*place;
+        *place = FDN_TASK_PLACE_LET;
+        if (fdn_task_queue_head != NULL) return false;
+    }
+    return true;
 }
 
 void fdn_task_wait(fdn_task **task, void *result) {
@@ -1183,7 +1217,7 @@ static void fdn_local_table_close(fdn_local_table *table) {
             fdn_panic_cstr("thread-local or task-local value dropped while borrowed");
         }
         table->cells = cell->next;
-        if (cell->drop != NULL) cell->drop(cell->environment);
+        if (cell->drop != NULL) FDN_ENTER_GENERATED(cell->drop(cell->environment));
         fdn_dealloc(cell);
     }
     free(table->pending);

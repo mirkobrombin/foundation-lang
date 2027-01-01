@@ -57,4 +57,24 @@ void fdn_handle_count_add(fdn_handle_count *count);
 void fdn_handle_count_remove(fdn_handle_count *count);
 uint64_t fdn_handle_count_read(fdn_handle_count *count);
 
+char *foundation_runtime_string_builder_room(uint64_t handle, size_t size);
+void foundation_runtime_string_builder_take(uint64_t handle, size_t size);
+
+/* Call generated code from the runtime. A trace goes on behind it with the code that called the
+   runtime. */
+#if defined(FDN_FRAME_OUTSIDE)
+#define FDN_ENTER_GENERATED(call)                      \
+    do {                                               \
+        fdn_frame entered_;                            \
+        fdn_frame_enter_generated(&entered_);          \
+        call;                                          \
+        fdn_frame_leave_generated(&entered_);          \
+    } while (0)
+#else
+#define FDN_ENTER_GENERATED(call) \
+    do {                          \
+        call;                     \
+    } while (0)
+#endif
+
 #endif

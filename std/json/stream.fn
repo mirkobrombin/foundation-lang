@@ -45,6 +45,12 @@ struct Writer {
         self.before = 0
     }
 
+    // Writes a key that is JSON already: its quotes, its escapes and the colon behind it.
+    fn Label(&self, encoded String) void {
+        putWord(self.handle, self.before, encoded)
+        self.before = 0
+    }
+
     fn Text(&self, value String) void {
         putText(self.handle, self.before, value, 0)
         self.before = 44
@@ -62,6 +68,19 @@ struct Writer {
     fn Unsigned(&self, value u64) void {
         putWhole(self.handle, self.before, value, false)
         self.before = 44
+    }
+
+    // Writes a number with a point. Returns false for one that JSON has no text for.
+    fn F64(&self, value f64) bool {
+        const written = putReal(self.handle, self.before, value, 17)
+        self.before = 44
+        written
+    }
+
+    fn F32(&self, value f32) bool {
+        const written = putReal(self.handle, self.before, f64.From(value), 9)
+        self.before = 44
+        written
     }
 
     // Writes a number that a text holds. Returns false when the text is no JSON number.
@@ -274,12 +293,8 @@ struct Reader {
 
     fn Value(&self, source String, &value Value) bool {
         var state = self.parser(source)
-        const found = state.readValue(source, self.depth) else error {
-            discard error
-            return self.fail()
-        }
+        if !state.readValue(source, source, self.depth, &value) return self.fail()
         self.offset = state.offset
-        value = found
         true
     }
 
@@ -312,14 +327,7 @@ struct Reader {
     }
 
     fn parser(self, source String) parser {
-        parser {
-            offset = self.offset
-            length = text.ByteLen(source)
-            maxDepth = DefaultParseOptions().MaxDepth
-            stack = frameStack { top = .None spare = .None depth = 0 }
-            pending = .None
-            result = .None
-        }
+        newParser(source, self.offset, DefaultParseOptions().MaxDepth)
     }
 }
 

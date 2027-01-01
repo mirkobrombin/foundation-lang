@@ -33,6 +33,9 @@ fn irReachLimit() u64 { 1048576 }
 /// outside the storage are deeper than any frame.
 fn irFrameDepth(displacement u64) u64 { irOpposite(irDisplace(displacement, 96)) }
 
+/// Whether a place lies above the frame, where the caller puts arguments.
+fn irFromCaller(displacement u64) bool { displacement >= 16 && displacement < irBit() << 31 }
+
 /// The places of the frame that an instruction names for more than one plain
 /// read or write.
 fn irListNamed(&unit irUnit, item irInstruction, &named wordTable) void {
@@ -257,17 +260,24 @@ fn irSpreadReach(&unit irUnit, &named wordTable, &reach irReach) void {
     if named.len() == 0 return
     // How many named places there are up to every step.
     var marks = zeroWords(count + 1)
+    var inside = false
     var i u64 = 0
     while i < named.len() {
-        const depth = irFrameDepth(named.at(i))
+        const place = named.at(i)
+        const depth = irFrameDepth(place)
+        i += 1
+        // What the caller left on the stack is apart from the storage, and a pointer to it stays
+        // there.
+        if irFromCaller(place) continue
         if depth > unit.storage {
             reach.whole = true
             return
         }
         const step = (depth + 15) / 16
         marks.set(step, marks.at(step) + 1)
-        i += 1
+        inside = true
     }
+    if !inside return
     i = 1
     while i <= count {
         marks.set(i, marks.at(i) + marks.at(i - 1))

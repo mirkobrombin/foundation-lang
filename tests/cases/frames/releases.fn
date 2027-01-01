@@ -1,0 +1,50 @@
+// A panic while a value is released, behind the routines that release the values around it.
+import std.array
+
+struct guard {
+    number i32
+
+    fn drop(&self) void {
+        if self.number == 7 { panic("a guard that must not end") }
+    }
+}
+
+struct pair {
+    left guard
+    right guard
+}
+
+enum holder {
+    Empty
+    One(guard)
+    Two(own pair)
+}
+
+struct tree {
+    name String
+    held holder
+    more array.Array<holder>
+}
+
+fn build(kind String) own tree {
+    var made = own tree { name = "tree" held = .Empty more = array.New<holder>() }
+    if kind == "enum" { made.held = .One(guard { number = 7 }) }
+    if kind == "owner" {
+        made.held = .Two(own pair { left = guard { number = 1 } right = guard { number = 7 } })
+    }
+    if kind == "list" { made.more.Push(.One(guard { number = 7 })) }
+    made
+}
+
+fn finish($held own tree) usize {
+    const size = held.more.Len()
+    size + 1
+}
+
+fn main(args [String]) i32 {
+    if len(args) == 0 return 0
+    const made = build(args[0])
+    const size = finish($made)
+    print(f"${size}")
+    0
+}

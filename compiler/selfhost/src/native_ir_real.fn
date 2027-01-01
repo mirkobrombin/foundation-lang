@@ -195,10 +195,13 @@ fn irLoadConstant(&machine nativeMachine, prefix u64, vector u64, bits u64) void
 }
 
 /// Leave room for the distance to a constant.
-fn irPlaceConstant(&machine nativeMachine, bits u64) void {
+fn irPlaceConstant(&machine nativeMachine, bits u64) void { irPlaceReal(&machine, bits, false) }
+
+fn irPlaceReal(&machine nativeMachine, bits u64, twice bool) void {
     discard machine.sites.reals.add(nativeRealSite {
         offset = machine.stream.len()
         bits = bits
+        twice = twice
     })
     x64(&machine, 0, 4)
 }
@@ -224,7 +227,8 @@ fn irRealOperand(
     }
     if item.right == 0 {
         irJoinPool(&machine, prefix, opcode, target, left)
-        irPlaceConstant(&machine, item.literal)
+        const lanes = match item.operation { Lanes: true _: false }
+        irPlaceReal(&machine, item.literal, lanes)
         return
     }
     const home = irHome(&w, item.right)

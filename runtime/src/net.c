@@ -61,6 +61,8 @@ enum {
     FDN_NET_ADDRESS_IN_USE = 10,
     FDN_NET_TIMEOUT = 11,
     FDN_NET_INVALID_LIMIT = 12,
+    /* As many lines as were asked for came, and none of them was empty. */
+    FDN_NET_FULL = 13,
     FDN_NET_PENDING = -1,
 };
 
@@ -97,7 +99,7 @@ typedef struct fdn_net_connection {
     size_t read_capacity;
     size_t references;
     bool full_open;
-    bool read_open;
+    atomic_bool read_open;
     bool write_open;
     bool read_eof;
 #if defined(_WIN32)
@@ -145,6 +147,7 @@ typedef enum fdn_net_request_kind {
 
 typedef enum fdn_net_read_mode {
     FDN_NET_READ_LINE,
+    FDN_NET_READ_LINES,
     FDN_NET_READ_EXACT_TEXT,
     FDN_NET_READ_EXACT_BYTES,
     FDN_NET_READ_SOME_BYTES,
@@ -174,6 +177,10 @@ typedef struct fdn_net_request {
             fdn_string *text_result;
             uint64_t *bytes_result;
             fdn_net_read_mode mode;
+            /* Lines may come in parts: how many are whole, how many are wanted, and their bytes. */
+            size_t lines;
+            size_t most;
+            size_t whole;
         } read;
         struct {
             fdn_net_connection *connection;
@@ -1496,6 +1503,8 @@ static bool fdn_net_service_grow(fdn_net_service *service) {
 }
 
 /* Ends a request that is no longer in the list of its service. */
+static int32_t fdn_net_read_lines_failed(fdn_net_request *request, int32_t status);
+
 static void fdn_net_request_finish(fdn_net_request *request, int32_t status) {
     fdn_reactor_operation *operation = request->operation;
     if (request->kind == FDN_NET_REQUEST_ACCEPT) {
@@ -1513,6 +1522,8 @@ static void fdn_net_request_finish(fdn_net_request *request, int32_t status) {
         fdn_net_close_socket(request->socket);
     } else if (request->kind == FDN_NET_REQUEST_WRITE_ALL && status != FDN_NET_OK) {
         fdn_net_close_half(request->value.write.connection, false);
+    } else if (request->kind == FDN_NET_REQUEST_READ_LINE) {
+        status = fdn_net_read_lines_failed(request, status);
     }
     fdn_dealloc(request);
     fdn_net_count_remove(&fdn_net_requests_count);
@@ -1689,10 +1700,71 @@ static int32_t fdn_net_read_line_buffered(fdn_net_connection *connection, size_t
                                 end == NULL ? arrived : whole + 1, text, NULL);
 }
 
+/* Hands out the lines before the first one that is no text. */
+static void fdn_net_read_lines_valid(const char *source, size_t length,
+                                                   fdn_string *text) {
+    size_t valid = 0;
+    while (valid < length) {
+        const char *end = memchr(source + valid, '\n', length - valid);
+        const size_t next = end == NULL ? length : (size_t)(end - source) + 1;
+        if (!fdn_utf8_valid(source + valid, next - valid)) break;
+        valid = next;
+    }
+    if (valid == 0) return;
+    char *data = fdn_alloc(valid);
+    (void)memcpy(data, source, valid);
+    *(fdn_text *)(void *)text = (fdn_text){data, valid, 1};
+}
+
+/* Hands out the whole lines with their breaks, and tells why there are no more. */
+static int32_t fdn_net_read_lines_publish(fdn_net_request *request, size_t consumed,
+                                          int32_t ended) {
+    fdn_net_connection *connection = request->value.read.connection;
+    const char *source = connection->read_data + connection->read_first;
+    const size_t length = request->value.read.whole;
+    fdn_string *text = request->value.read.text_result;
+    const int32_t status = fdn_net_read_publish(connection, FDN_NET_READ_LINE, length, consumed,
+                                                text, NULL);
+    if (status == FDN_NET_OK) return ended;
+    fdn_net_read_lines_valid(source, length, text);
+    return status;
+}
+
+/* Reads lines up to an empty one from what arrived already. */
+static int32_t fdn_net_read_lines_buffered(fdn_net_request *request) {
+    fdn_net_connection *connection = request->value.read.connection;
+    const size_t arrived = connection->read_length;
+    while (request->value.read.lines < request->value.read.most) {
+        const size_t first = request->value.read.whole;
+        if (first == arrived) {
+            if (!connection->read_eof) return FDN_NET_PENDING;
+            return fdn_net_read_lines_publish(request, first, FDN_NET_EOF);
+        }
+        const char *source = connection->read_data + connection->read_first + first;
+        const char *end = memchr(source, '\n', arrived - first);
+        const size_t whole = end == NULL ? arrived - first : (size_t)(end - source);
+        const size_t length = whole != 0 && source[whole - 1] == '\r' ? whole - 1 : whole;
+        if (length > request->value.read.limit) {
+            const int32_t status =
+                fdn_net_read_lines_publish(request, first, FDN_NET_LINE_TOO_LONG);
+            connection->read_length = 0;
+            fdn_net_read_close(connection);
+            return status;
+        }
+        if (end == NULL && !connection->read_eof) return FDN_NET_PENDING;
+        const size_t next = end == NULL ? arrived : first + whole + 1;
+        if (length == 0) return fdn_net_read_lines_publish(request, next, FDN_NET_OK);
+        request->value.read.whole = next;
+        ++request->value.read.lines;
+    }
+    return fdn_net_read_lines_publish(request, request->value.read.whole, FDN_NET_FULL);
+}
+
 static int32_t fdn_net_read_buffered(fdn_net_request *request) {
     fdn_net_connection *connection = request->value.read.connection;
     const fdn_net_read_mode mode = request->value.read.mode;
     const size_t limit = request->value.read.limit;
+    if (mode == FDN_NET_READ_LINES) return fdn_net_read_lines_buffered(request);
     if (mode == FDN_NET_READ_LINE) {
         return fdn_net_read_line_buffered(connection, limit, request->value.read.text_result);
     }
@@ -1706,6 +1778,15 @@ static int32_t fdn_net_read_buffered(fdn_net_request *request) {
     return fdn_net_read_publish(connection, mode, length, length,
                                 request->value.read.text_result,
                                 request->value.read.bytes_result);
+}
+
+/* Lines that came whole before a failure still reach the program. */
+static int32_t fdn_net_read_lines_failed(fdn_net_request *request, int32_t status) {
+    if (request->value.read.mode != FDN_NET_READ_LINES || request->value.read.whole == 0 ||
+        (status != FDN_NET_TIMEOUT && status != FDN_NET_CLOSED && status != FDN_NET_IO)) {
+        return status;
+    }
+    return fdn_net_read_lines_publish(request, request->value.read.whole, status);
 }
 
 #define FDN_NET_READ_ROOM ((size_t)4096)
@@ -2072,11 +2153,9 @@ void foundation_runtime_net_connect_cancel(fdn_reactor_operation *operation) {
     fdn_net_cancel(operation);
 }
 
-static void fdn_net_read_start(uint64_t reader, uint64_t limit,
-                               fdn_string *text, uint64_t *bytes,
-                               uint64_t deadline,
-                               fdn_reactor_operation *operation,
-                               fdn_net_read_mode mode) {
+static void fdn_net_read_start_lines(uint64_t reader, uint64_t limit, uint64_t most,
+                                     fdn_string *text, uint64_t *bytes, uint64_t deadline,
+                                     fdn_reactor_operation *operation, fdn_net_read_mode mode) {
     fdn_net_connection *connection = (fdn_net_connection *)(uintptr_t)reader;
     fdn_net_request request;
     fdn_net_socket socket;
@@ -2103,8 +2182,10 @@ static void fdn_net_read_start(uint64_t reader, uint64_t limit,
         fdn_reactor_complete(operation, FDN_NET_INVALID_LIMIT);
         return;
     }
-    if (deadline != UINT64_MAX &&
-        foundation_runtime_time_monotonic_nanoseconds() >= deadline) {
+    const bool late = deadline != UINT64_MAX &&
+        foundation_runtime_time_monotonic_nanoseconds() >= deadline;
+    /* Lines that arrived already are not late. */
+    if (late && mode != FDN_NET_READ_LINES) {
         fdn_reactor_complete(operation, FDN_NET_TIMEOUT);
         return;
     }
@@ -2130,11 +2211,13 @@ static void fdn_net_read_start(uint64_t reader, uint64_t limit,
     request.value.read.text_result = text;
     request.value.read.bytes_result = bytes;
     request.value.read.mode = mode;
+    request.value.read.most = most > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)most;
     status = fdn_net_read_buffered(&request);
+    if (status == FDN_NET_PENDING && late) status = FDN_NET_TIMEOUT;
     /* What the other side sent already is read here, without a wait. */
     if (status == FDN_NET_PENDING) status = fdn_net_read_ready(&request);
     if (status != FDN_NET_PENDING) {
-        fdn_reactor_complete(operation, status);
+        fdn_reactor_complete(operation, fdn_net_read_lines_failed(&request, status));
         return;
     }
     if (!fdn_net_submit(&request)) {
@@ -2142,20 +2225,17 @@ static void fdn_net_read_start(uint64_t reader, uint64_t limit,
     }
 }
 
-int32_t foundation_runtime_net_read_line_now(uint64_t reader, uint64_t limit, fdn_string *line) {
-    fdn_net_connection *connection = (fdn_net_connection *)(uintptr_t)reader;
-    if (line == NULL) {
-        fdn_panic_cstr("invalid network read operation");
-    }
-    fdn_string_drop(line);
-    *line = fdn_string_static("", 0);
-    if (connection == NULL) return FDN_NET_CLOSED;
-    fdn_net_connection_enter(connection);
-    const bool open = connection->read_open;
-    fdn_net_connection_leave(connection);
-    if (!open) return FDN_NET_CLOSED;
-    return fdn_net_read_line_buffered(
-        connection, limit > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)limit, line);
+static void fdn_net_read_start(uint64_t reader, uint64_t limit, fdn_string *text,
+                               uint64_t *bytes, uint64_t deadline,
+                               fdn_reactor_operation *operation, fdn_net_read_mode mode) {
+    fdn_net_read_start_lines(reader, limit, 0, text, bytes, deadline, operation, mode);
+}
+
+void foundation_runtime_net_read_lines_until_start(uint64_t reader, uint64_t limit, uint64_t most,
+                                                   uint64_t deadline, fdn_string *lines,
+                                                   fdn_reactor_operation *operation) {
+    fdn_net_read_start_lines(reader, limit, most, lines, NULL, deadline, operation,
+                             FDN_NET_READ_LINES);
 }
 
 void foundation_runtime_net_read_line_start(uint64_t reader, uint64_t limit,
@@ -2278,6 +2358,29 @@ static void fdn_net_write_start(uint64_t writer, const char *data,
         fdn_net_close_half(connection, false);
         fdn_reactor_complete(operation, FDN_NET_IO);
     }
+}
+
+/* Writes what the socket takes now. A failure is found again by the write of the rest. */
+uint64_t foundation_runtime_net_write_ready(uint64_t writer, const uint8_t *data,
+                                            uint64_t length) {
+    fdn_net_connection *connection = (fdn_net_connection *)(uintptr_t)writer;
+    if (connection == NULL || data == NULL || length == 0 || length > (uint64_t)SIZE_MAX) {
+        return 0;
+    }
+    fdn_net_connection_enter(connection);
+    const bool open = connection->write_open;
+    const fdn_net_socket socket = connection->socket;
+    fdn_net_connection_leave(connection);
+    if (!open || socket == FDN_NET_INVALID_SOCKET) {
+        return 0;
+    }
+    fdn_net_request request;
+    request.socket = socket;
+    request.value.write.data = (const char *)data;
+    request.value.write.length = (size_t)length;
+    request.value.write.offset = 0;
+    (void)fdn_net_write_ready(&request);
+    return (uint64_t)request.value.write.offset;
 }
 
 void foundation_runtime_net_write_all_start(uint64_t writer,

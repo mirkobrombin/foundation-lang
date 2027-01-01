@@ -201,13 +201,15 @@ struct nativeUnitReader {
         if !self.references(data, code, &sites.literals, true) return .None
         const reals = self.count(data, 12) else { return .None }
         while sites.reals.len() < reals {
-            const offset = self.word(data) else { return .None }
+            const placed = self.word(data) else { return .None }
+            const offset = placed & (nativeTwice() - 1)
             if !self.layout.operand(code, offset, .Real) return .None
             const low = self.word(data) else { return .None }
             const high = self.word(data) else { return .None }
             discard sites.reals.add(nativeRealSite {
                 offset = offset
                 bits = low | (high << 32)
+                twice = placed >= nativeTwice()
             })
         }
         const direct = self.count(data, 16) else { return .None }

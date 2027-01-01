@@ -1,47 +1,47 @@
 package foundation.serializer
 
-import std.format
 import std.json
 import std.parse
 
 // What the generated codecs call for one field. A writer returns false when the field cannot be
 // written, a reader when it found something else. The codec then takes the way through json.Value,
-// which tells what is wrong.
+// which tells what is wrong. The label of a field is its key as JSON has it, with the quotes and the
+// colon.
 
-fn WriteString(&writer json.Writer, key String, value String, policy Policy) bool {
+fn WriteString(&writer json.Writer, label String, value String, policy Policy) bool {
     if policy.IgnoreZero && !value return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Text(value)
     true
 }
 
-fn WriteBoolean(&writer json.Writer, key String, value bool, policy Policy) bool {
+fn WriteBoolean(&writer json.Writer, label String, value bool, policy Policy) bool {
     if policy.IgnoreZero && !value return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Bool(value)
     true
 }
 
-fn WriteUUID(&writer json.Writer, key String, value UUID, policy Policy) bool {
+fn WriteUUID(&writer json.Writer, label String, value UUID, policy Policy) bool {
     discard policy
-    writer.Key(key)
+    writer.Label(label)
     writer.Text(value.String())
     true
 }
 
-fn WriteNone(&writer json.Writer, key String, policy Policy) void {
+fn WriteNone(&writer json.Writer, label String, policy Policy) void {
     if policy.IgnoreNone || policy.IgnoreZero return
-    writer.Key(key)
+    writer.Label(label)
     writer.Null()
 }
 
 // Writes what a custom codec made.
-fn WriteCustom(&writer json.Writer, key String, $value json.Value, policy Policy) bool {
+fn WriteCustom(&writer json.Writer, label String, $value json.Value, policy Policy) bool {
     const kept = Keep($value, policy.IgnoreNone, policy.IgnoreZero)
     match kept {
         None: true
         Some(found): {
-            writer.Key(key)
+            writer.Label(label)
             writer.Value(found)
         }
     }
@@ -77,9 +77,9 @@ fn ReadUUID(&value UUID, source String, &reader json.Reader) bool {
     true
 }
 
-fn WriteI8(&writer json.Writer, key String, value i8, policy Policy) bool {
+fn WriteI8(&writer json.Writer, label String, value i8, policy Policy) bool {
     if policy.IgnoreZero && value == 0 return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Signed(i64.From(value))
     true
 }
@@ -95,9 +95,9 @@ fn ReadI8(&value i8, source String, &reader json.Reader) bool {
     true
 }
 
-fn WriteI16(&writer json.Writer, key String, value i16, policy Policy) bool {
+fn WriteI16(&writer json.Writer, label String, value i16, policy Policy) bool {
     if policy.IgnoreZero && value == 0 return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Signed(i64.From(value))
     true
 }
@@ -113,9 +113,9 @@ fn ReadI16(&value i16, source String, &reader json.Reader) bool {
     true
 }
 
-fn WriteI32(&writer json.Writer, key String, value i32, policy Policy) bool {
+fn WriteI32(&writer json.Writer, label String, value i32, policy Policy) bool {
     if policy.IgnoreZero && value == 0 return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Signed(i64.From(value))
     true
 }
@@ -131,9 +131,9 @@ fn ReadI32(&value i32, source String, &reader json.Reader) bool {
     true
 }
 
-fn WriteI64(&writer json.Writer, key String, value i64, policy Policy) bool {
+fn WriteI64(&writer json.Writer, label String, value i64, policy Policy) bool {
     if policy.IgnoreZero && value == 0 return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Signed(value)
     true
 }
@@ -142,9 +142,9 @@ fn ReadI64(&value i64, source String, &reader json.Reader) bool {
     reader.Signed(source, &value)
 }
 
-fn WriteIsize(&writer json.Writer, key String, value isize, policy Policy) bool {
+fn WriteIsize(&writer json.Writer, label String, value isize, policy Policy) bool {
     if policy.IgnoreZero && value == 0 return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Signed(i64.From(value))
     true
 }
@@ -160,9 +160,9 @@ fn ReadIsize(&value isize, source String, &reader json.Reader) bool {
     true
 }
 
-fn WriteU8(&writer json.Writer, key String, value u8, policy Policy) bool {
+fn WriteU8(&writer json.Writer, label String, value u8, policy Policy) bool {
     if policy.IgnoreZero && value == 0 return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Unsigned(u64.From(value))
     true
 }
@@ -178,9 +178,9 @@ fn ReadU8(&value u8, source String, &reader json.Reader) bool {
     true
 }
 
-fn WriteU16(&writer json.Writer, key String, value u16, policy Policy) bool {
+fn WriteU16(&writer json.Writer, label String, value u16, policy Policy) bool {
     if policy.IgnoreZero && value == 0 return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Unsigned(u64.From(value))
     true
 }
@@ -196,9 +196,9 @@ fn ReadU16(&value u16, source String, &reader json.Reader) bool {
     true
 }
 
-fn WriteU32(&writer json.Writer, key String, value u32, policy Policy) bool {
+fn WriteU32(&writer json.Writer, label String, value u32, policy Policy) bool {
     if policy.IgnoreZero && value == 0 return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Unsigned(u64.From(value))
     true
 }
@@ -214,9 +214,9 @@ fn ReadU32(&value u32, source String, &reader json.Reader) bool {
     true
 }
 
-fn WriteU64(&writer json.Writer, key String, value u64, policy Policy) bool {
+fn WriteU64(&writer json.Writer, label String, value u64, policy Policy) bool {
     if policy.IgnoreZero && value == 0 return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Unsigned(value)
     true
 }
@@ -232,9 +232,9 @@ fn ReadU64(&value u64, source String, &reader json.Reader) bool {
     true
 }
 
-fn WriteUsize(&writer json.Writer, key String, value usize, policy Policy) bool {
+fn WriteUsize(&writer json.Writer, label String, value usize, policy Policy) bool {
     if policy.IgnoreZero && value == 0 return true
-    writer.Key(key)
+    writer.Label(label)
     writer.Unsigned(u64.From(value))
     true
 }
@@ -250,10 +250,10 @@ fn ReadUsize(&value usize, source String, &reader json.Reader) bool {
     true
 }
 
-fn WriteF32(&writer json.Writer, key String, value f32, policy Policy) bool {
+fn WriteF32(&writer json.Writer, label String, value f32, policy Policy) bool {
     if policy.IgnoreZero && value == 0.0 return true
-    writer.Key(key)
-    writer.Number(format.F32(value))
+    writer.Label(label)
+    writer.F32(value)
 }
 
 fn ReadF32(&value f32, source String, &reader json.Reader) bool {
@@ -267,10 +267,10 @@ fn ReadF32(&value f32, source String, &reader json.Reader) bool {
     true
 }
 
-fn WriteF64(&writer json.Writer, key String, value f64, policy Policy) bool {
+fn WriteF64(&writer json.Writer, label String, value f64, policy Policy) bool {
     if policy.IgnoreZero && value == 0.0 return true
-    writer.Key(key)
-    writer.Number(format.F64(value))
+    writer.Label(label)
+    writer.F64(value)
 }
 
 fn ReadF64(&value f64, source String, &reader json.Reader) bool {

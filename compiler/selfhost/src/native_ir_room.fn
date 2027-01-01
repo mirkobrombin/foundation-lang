@@ -1,0 +1,720 @@
+package foundation.compiler
+
+/// How far registers lie apart. A fact says that one register and a distance reach at most as far
+/// as another register, as unsigned numbers of any size. So one comparison of `at + 16` with a
+/// length also answers the tests of `at` against that length, and those against the length less
+/// sixteen. Register zero stands for the number zero.
+struct irRooms {
+    // Three words for each fact: the lower register, the higher one, and the distance.
+    state wordTable = newWordTable()
+    // What holds at the start of each block: how many facts, one more than that, and the facts.
+    entry wordTable = newWordTable()
+    waiting wordTable = newWordTable()
+    visits wordTable = newWordTable()
+    // How many ways lead to each block.
+    ways wordTable = newWordTable()
+    // Two facts say that a register lies above itself, so nothing ever runs here.
+    never bool = false
+    // Where the last search for a fact ended.
+    found u64 = 0
+    // How many facts name each register.
+    named wordTable = newWordTable()
+    // How many instructions write each register.
+    writers wordTable = newWordTable()
+    // One bit for each register that a test asks about, straight or through a sum.
+    asked wordTable = newWordTable()
+    // One bit for each register that a test wants another one to stay below.
+    limits wordTable = newWordTable()
+    // For the question at hand, how far each register lies above the one asked about, or zero.
+    reach wordTable = newWordTable()
+
+    fn count(&self) u64 { self.state.len() / 3 }
+
+    fn wants(&self, register u64) bool { register == 0 || irHasBit(&self.asked, 0, register) }
+
+    /// Record a distance between two registers, if it says more than what is there.
+    fn learn(&self, low u64, high u64, distance u64) void {
+        if low == high || !self.wants(low) || !self.wants(high) ||
+            distance > irLevel() + irRoomLargest() || distance < irLevel() - irRoomLargest() return
+        const both = self.names(low) && self.names(high)
+        var place = self.state.len()
+        var i u64 = 0
+        while both && i < self.state.len() {
+            const from = self.state.at(i)
+            if from == low && self.state.at(i + 1) == high { place = i }
+            if from == high && self.state.at(i + 1) == low &&
+                distance + self.state.at(i + 2) > irLevel() + irLevel() { self.never = true }
+            i += 3
+        }
+        if place < self.state.len() {
+            if distance > self.state.at(place + 2) { self.state.set(place + 2, distance) }
+            return
+        }
+        if self.count() == irRoomLimit() return
+        self.write(low, high, distance)
+    }
+
+    fn write(&self, low u64, high u64, distance u64) void {
+        discard self.state.add(low)
+        discard self.state.add(high)
+        discard self.state.add(distance)
+        self.named.raise(low)
+        self.named.raise(high)
+    }
+
+    /// Whether some fact names a register.
+    fn names(&self, register u64) bool { self.named.at(register) != 0 }
+
+    /// Forget all facts.
+    fn clear(&self) void {
+        var i u64 = 0
+        while i < self.state.len() {
+            const low = self.state.at(i)
+            const high = self.state.at(i + 1)
+            self.named.set(low, 0)
+            self.named.set(high, 0)
+            i += 3
+        }
+        self.state.cut(0)
+        self.never = false
+    }
+
+    /// Record what facts in a row say about the registers at their ends, where the lower one has
+    /// more than one writer and the other has not, as a place in a row and the length of that. The
+    /// registers between them may be gone on another way.
+    fn close(&self) void {
+        const count = self.state.len()
+        var i u64 = 0
+        while i < count {
+            const low = self.state.at(i)
+            i += 3
+            if self.writers.at(low) < 2 || self.starts(low, i - 3) continue
+            self.spread(low)
+            var k u64 = 0
+            while k < count {
+                const high = self.state.at(k + 1)
+                k += 3
+                const distance = self.reach.at(high)
+                if self.writers.at(high) > 1 || distance < irLevel() continue
+                self.learn(low, high, distance)
+            }
+            self.settle(low)
+        }
+    }
+
+    /// Whether a fact before a place starts from a register.
+    fn starts(&self, low u64, end u64) bool {
+        var i u64 = 0
+        while i < end {
+            if self.state.at(i) == low return true
+            i += 3
+        }
+        false
+    }
+
+    /// Work out how far each register lies at least above one of them. Every round goes one fact
+    /// further.
+    fn spread(&self, low u64) void {
+        self.reach.set(low, irLevel())
+        var round u64 = 0
+        while round < irRoomSteps() {
+            var changed = false
+            var i u64 = 0
+            while i < self.state.len() {
+                var start = self.reach.at(self.state.at(i))
+                const to = self.state.at(i + 1)
+                const distance = self.state.at(i + 2)
+                i += 3
+                // No register lies below zero.
+                if low == 0 && start < irLevel() { start = irLevel() }
+                if start == 0 || start + distance - irLevel() <= self.reach.at(to) continue
+                self.reach.set(to, start + distance - irLevel())
+                changed = true
+            }
+            if !changed return
+            round += 1
+        }
+    }
+
+    /// Clear what the last question noted.
+    fn settle(&self, low u64) void {
+        self.reach.set(low, 0)
+        var i u64 = 0
+        while i < self.state.len() {
+            const from = self.state.at(i)
+            const to = self.state.at(i + 1)
+            self.reach.set(from, 0)
+            self.reach.set(to, 0)
+            i += 3
+        }
+    }
+
+    /// The largest distance that is proven between two registers, or zero.
+    fn between(&self, low u64, high u64) u64 {
+        if low != high && (!self.names(high) || low != 0 && !self.names(low)) return 0
+        self.spread(low)
+        const best = self.reach.at(high)
+        self.settle(low)
+        best
+    }
+
+    /// The distance that one fact alone gives, or zero. Facts come in much the same order at both ends of a
+    /// way, so the search goes on behind the last one it found.
+    fn states(&self, low u64, high u64) u64 {
+        const count = self.state.len()
+        if !self.names(low) || !self.names(high) return 0
+        var i = if self.found < count { self.found } else { 0 }
+        var left = count
+        while left > 0 {
+            if self.state.at(i) == low && self.state.at(i + 1) == high {
+                self.found = i + 3
+                return self.state.at(i + 2)
+            }
+            i += 3
+            if i == count { i = 0 }
+            left -= 3
+        }
+        0
+    }
+
+    /// Whether a register and a distance are proven to stay within another register.
+    fn proven(&self, low u64, high u64, distance u64) bool {
+        const most = self.between(low, high)
+        most != 0 && most >= distance
+    }
+
+    /// Whether some register lies at least so far above this one, so that the sum fits a word.
+    fn fits(&self, register u64, distance u64) bool {
+        if !self.names(register) return false
+        self.spread(register)
+        var found = false
+        var i u64 = 0
+        while i < self.state.len() && !found {
+            const high = self.state.at(i + 1)
+            const most = self.reach.at(high)
+            found = high != register && most != 0 && most >= distance
+            i += 3
+        }
+        self.settle(register)
+        found
+    }
+
+    /// Remove the fact at a place.
+    fn remove(&self, at u64) void {
+        const low = self.state.at(at)
+        const high = self.state.at(at + 1)
+        const lows = self.named.at(low)
+        self.named.set(low, lows - 1)
+        const highs = self.named.at(high)
+        self.named.set(high, highs - 1)
+        const last = self.state.len() - 3
+        var i u64 = 0
+        while i < 3 {
+            const word = self.state.at(last + i)
+            self.state.set(at + i, word)
+            i += 1
+        }
+        self.state.cut(last)
+    }
+
+    /// Forget a register. What it proved between others stays.
+    fn forget(&self, register u64) void {
+        if !self.names(register) return
+        const count = self.state.len()
+        var i u64 = 0
+        while i < count {
+            const low = self.state.at(i)
+            const distance = self.state.at(i + 2)
+            const enters = self.state.at(i + 1) == register
+            i += 3
+            var k u64 = 0
+            while enters && k < count {
+                if self.state.at(k) == register {
+                    const high = self.state.at(k + 1)
+                    const more = self.state.at(k + 2)
+                    self.learn(low, high, distance + more - irLevel())
+                }
+                k += 3
+            }
+        }
+        i = 0
+        while i < self.state.len() {
+            if self.state.at(i) == register || self.state.at(i + 1) == register {
+                self.remove(i)
+            } else { i += 3 }
+        }
+    }
+
+    /// A register becomes another one, or itself, moved by a distance.
+    fn place(&self, target u64, source u64, distance u64) void {
+        if target != source {
+            self.forget(target)
+            self.learn(source, target, distance)
+            self.learn(target, source, irLevel() + irLevel() - distance)
+            return
+        }
+        var i u64 = 0
+        while i < self.state.len() {
+            const held = self.state.at(i + 2)
+            const low = self.state.at(i) == target
+            const high = self.state.at(i + 1) == target
+            var moved = held
+            if low { moved = held + irLevel() - distance }
+            if high { moved = held + distance - irLevel() }
+            const wide = moved > irLevel() + irRoomLargest() || moved < irLevel() - irRoomLargest()
+            if wide { self.remove(i) } else {
+                self.state.set(i + 2, moved)
+                i += 3
+            }
+        }
+    }
+}
+
+/// The word that stands for no distance. Smaller ones are distances down.
+fn irLevel() u64 { irBit() << 60 }
+
+/// Distances beyond this one say nothing.
+fn irRoomLargest() u64 { irBit() << 40 }
+
+/// The most facts at one point. More of them cost more time than they save.
+fn irRoomLimit() u64 { 96 }
+
+/// The most facts in a row that answer one question.
+fn irRoomSteps() u64 { 6 }
+
+/// The words for what holds at the start of a block.
+fn irRoomWords() u64 { irRoomLimit() * 3 + 1 }
+
+/// Whether an instruction compares a whole register with another one or a small number.
+fn irMeasures(item irInstruction) bool {
+    const compares = match item.operation {
+        Check: item.target == 0
+        Branch: true
+        _: false
+    }
+    compares && item.wide && !item.memory && !item.real && !item.frame && item.left != 0 &&
+        (item.right != 0 || item.literal < irRoomLargest())
+}
+
+/// The condition on which the program goes on behind a check, or the one that a branch tests.
+fn irMeasured(item irInstruction) u64 {
+    match item.operation { Check: item.trap ^ 1 _: item.condition }
+}
+
+/// Record that a condition holds for the operands of a comparison.
+fn irLearnRoom(&rooms irRooms, item irInstruction, condition u64) void {
+    const left = item.left
+    const right = item.right
+    // Against a number, the distances count from zero.
+    const more = if right == 0 { item.literal } else { 0 }
+    const same = condition == 0x84
+    if condition == 0x82 { rooms.learn(left, right, irLevel() + 1 - more) }
+    if condition == 0x86 || same { rooms.learn(left, right, irLevel() - more) }
+    if condition == 0x83 || same { rooms.learn(right, left, irLevel() + more) }
+    if condition == 0x87 { rooms.learn(right, left, irLevel() + more + 1) }
+    if condition == 0x85 && right == 0 && more == 0 { rooms.learn(0, left, irLevel() + 1) }
+}
+
+/// Whether a condition always holds for the operands of a comparison.
+fn irRoomProves(&rooms irRooms, item irInstruction, condition u64) bool {
+    const left = item.left
+    const right = item.right
+    const more = if right == 0 { item.literal } else { 0 }
+    if condition == 0x82 return rooms.proven(left, right, irLevel() + 1 - more)
+    if condition == 0x86 return rooms.proven(left, right, irLevel() - more)
+    if condition == 0x83 return rooms.proven(right, left, irLevel() + more)
+    if condition == 0x87 return rooms.proven(right, left, irLevel() + more + 1)
+    false
+}
+
+/// A sum or a difference of a whole register.
+struct irMove {
+    adds bool = false
+    subtracts bool = false
+}
+
+fn irMoveOf(item irInstruction) irMove {
+    if !item.wide || item.memory || item.real || item.frame || item.left == 0 || item.target == 0 {
+        return irMove {}
+    }
+    match item.operation {
+        Add: irMove { adds = item.right == 0 }
+        Subtract: irMove { subtracts = true }
+        _: irMove {}
+    }
+}
+
+/// Whether the result of a sum or a difference is never cut to a word, by what is proven.
+fn irMoveFits(&rooms irRooms, item irInstruction, move irMove) bool {
+    if move.adds {
+        return item.literal < irRoomLargest() && rooms.fits(item.left, irLevel() + item.literal)
+    }
+    if item.right != 0 return rooms.proven(item.right, item.left, irLevel())
+    item.literal < irRoomLargest() && rooms.proven(0, item.left, irLevel() + item.literal)
+}
+
+/// Whether a check asks that a number is not above a limit that the distances do not reach, as the
+/// one of a shift by a few bits.
+fn irLimitsFar(item irInstruction) bool {
+    const checks = match item.operation { Check: item.target == 0 _: false }
+    checks && item.trap == 0x87 && item.wide && !item.memory && !item.real && !item.frame &&
+        item.left != 0 && item.right == 0 && item.literal >= irRoomLargest()
+}
+
+/// Follow what an instruction does to the facts.
+fn irFollowRoom(&rooms irRooms, item irInstruction) void {
+    if match item.operation { Check: irMeasures(item) _: false } {
+        irLearnRoom(&rooms, item, irMeasured(item))
+        return
+    }
+    const target = item.target
+    if target == 0 || !rooms.wants(target) return
+    const copies = match item.operation {
+        Copy: item.wide && !item.real && !item.memory && !item.frame && item.right == 0
+        _: false
+    }
+    if copies && item.left != 0 {
+        if item.left != target { rooms.place(target, item.left, irLevel()) }
+        return
+    }
+    if copies && item.literal < irRoomLargest() {
+        rooms.place(target, 0, irLevel() + item.literal)
+        return
+    }
+    const move = irMoveOf(item)
+    const exact = (move.adds || move.subtracts) &&
+        (item.trap == 0x82 || (item.kept & 1) != 0 || irMoveFits(&rooms, item, move))
+    if !exact {
+        rooms.forget(target)
+        return
+    }
+    if item.right == 0 {
+        if item.literal >= irRoomLargest() {
+            rooms.forget(target)
+            return
+        }
+        const distance = if move.adds { irLevel() + item.literal } else { irLevel() - item.literal }
+        rooms.place(target, item.left, distance)
+        return
+    }
+    // A number less another one is at most the first.
+    const taken = rooms.between(0, item.right)
+    if target == item.left || target == item.right {
+        rooms.forget(target)
+        return
+    }
+    rooms.forget(target)
+    rooms.learn(target, item.left, if taken > irLevel() { taken } else { irLevel() })
+}
+
+/// Meet what holds at the end of a block with what its successor starts from.
+fn irPassRoom(&rooms irRooms, target u64) void {
+    const base = target * irRoomWords()
+    const known = rooms.entry.at(base)
+    if rooms.never return
+    if known == 0 {
+        if rooms.ways.at(target) > 1 {
+            rooms.close()
+            if rooms.never return
+        }
+        const count = rooms.count()
+        rooms.entry.set(base, count + 1)
+        var i u64 = 0
+        while i < count * 3 {
+            const word = rooms.state.at(i)
+            rooms.entry.set(base + 1 + i, word)
+            i += 1
+        }
+        rooms.waiting.set(target, 1)
+        return
+    }
+    var kept u64 = 0
+    var changed = false
+    const none = irAllOnes(true)
+    var asked = none
+    var i u64 = 0
+    while i < known - 1 {
+        const at = base + 1 + i * 3
+        i += 1
+        const low = rooms.entry.at(at)
+        const high = rooms.entry.at(at + 1)
+        const held = rooms.entry.at(at + 2)
+        var found = rooms.states(low, high)
+        if found < held && rooms.names(high) && (low == 0 || rooms.names(low)) &&
+            (found == 0 || irHasBit(&rooms.limits, 0, high)) {
+            // Facts of one register mostly stand together, so one look at it answers for all.
+            if low != asked {
+                if asked != none { rooms.settle(asked) }
+                rooms.spread(low)
+                asked = low
+            }
+            found = rooms.reach.at(high)
+        }
+        const less = found < held
+        if less { changed = true }
+        // A distance that shrinks with every round of a loop has no end.
+        if found == 0 || less && (rooms.visits.at(target) > 2 ||
+            found < irLevel() - irRoomLargest()) continue
+        const place = base + 1 + kept * 3
+        rooms.entry.set(place, low)
+        rooms.entry.set(place + 1, high)
+        rooms.entry.set(place + 2, if less { found } else { held })
+        kept += 1
+    }
+    if asked != none { rooms.settle(asked) }
+    if !changed return
+    rooms.entry.set(base, kept + 1)
+    rooms.waiting.set(target, 1)
+}
+
+fn irOpenRoom(&rooms irRooms, id u64) void {
+    const base = id * irRoomWords()
+    rooms.clear()
+    const known = rooms.entry.at(base)
+    var i u64 = 0
+    while known != 0 && i < (known - 1) * 3 {
+        const at = base + 1 + i
+        rooms.write(rooms.entry.at(at), rooms.entry.at(at + 1), rooms.entry.at(at + 2))
+        i += 3
+    }
+}
+
+fn irFollowRooms(&unit irUnit, &rooms irRooms, id u64) void {
+    const block = irReadBlock(&unit, id)
+    irOpenRoom(&rooms, id)
+    if block.end == block.start return
+    const telling = irRoomTelling()
+    var at = block.start
+    while at < block.end {
+        if unit.instructions.among(at, telling) || rooms.wants(unit.instructions.target(at)) {
+            irFollowRoom(&rooms, irReadInstruction(&unit, at))
+        }
+        at += 1
+    }
+    const last = irReadInstruction(&unit, block.end - 1)
+    match last.operation {
+        Jump: irPassRoom(&rooms, last.taken)
+        Branch: {
+            if !irMeasures(last) {
+                irPassRoom(&rooms, last.taken)
+                irPassRoom(&rooms, last.other)
+                return
+            }
+            var saved = rooms.state.copy()
+            irLearnRoom(&rooms, last, last.condition)
+            irPassRoom(&rooms, last.taken)
+            rooms.clear()
+            var i u64 = 0
+            while i < saved.len() {
+                rooms.write(saved.at(i), saved.at(i + 1), saved.at(i + 2))
+                i += 3
+            }
+            irLearnRoom(&rooms, last, last.condition ^ 1)
+            irPassRoom(&rooms, last.other)
+        }
+        _: {}
+    }
+}
+
+fn irRoomTelling() u64 { irOperationBit(.Check) }
+
+/// Note the registers of the tests, and those that a sum or a copy ties to them. Return whether
+/// there is a test at all.
+fn irAskRooms(&unit irUnit, &rooms irRooms) bool {
+    rooms.asked = zeroWords(unit.registers / 64 + 1)
+    rooms.limits = zeroWords(unit.registers / 64 + 1)
+    const tests = irOperationBit(.Check) | irOperationBit(.Branch)
+    const ties = tests | irOperationBit(.Add) | irOperationBit(.Subtract) | irOperationBit(.Copy)
+    var found = false
+    var linked = newWordTable()
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        i += 1
+        if !unit.instructions.among(i - 1, ties) continue
+        const item = irReadInstruction(&unit, i - 1)
+        if irLimitsFar(item) {
+            irSetBit(&rooms.asked, 0, item.left)
+            irSetBit(&rooms.limits, 0, 0)
+            found = true
+            continue
+        }
+        if match item.operation { Check: true Branch: true _: false } {
+            if !irMeasures(item) continue
+            discard linked.add(i - 1)
+            const condition = irMeasured(item)
+            const orders = condition == 0x82 || condition == 0x83 || condition == 0x86 ||
+                condition == 0x87
+            const asks = orders && match item.operation {
+                Check: true
+                _: irBranchesAside(&unit, item)
+            }
+            if !asks continue
+            found = true
+            irSetBit(&rooms.asked, 0, item.left)
+            irSetBit(&rooms.asked, 0, item.right)
+            const below = condition == 0x82 || condition == 0x86
+            irSetBit(&rooms.limits, 0, if below { item.right } else { item.left })
+            continue
+        }
+        const copies = match item.operation { Copy: item.wide && !item.real _: false }
+        const move = irMoveOf(item)
+        if copies || move.adds || move.subtracts { discard linked.add(i - 1) }
+    }
+    if !found return false
+    var round u64 = 0
+    while round < 3 {
+        var changed = false
+        i = 0
+        while i < linked.len() {
+            const item = irReadInstruction(&unit, linked.at(i))
+            i += 1
+            const third u64 = match item.operation { Check: 0 Branch: 0 _: item.target }
+            const one = item.left != 0 && rooms.wants(item.left) ||
+                item.right != 0 && rooms.wants(item.right) || third != 0 && rooms.wants(third)
+            const all = rooms.wants(item.left) && rooms.wants(item.right) && rooms.wants(third)
+            if !one || all continue
+            irSetBit(&rooms.asked, 0, item.left)
+            irSetBit(&rooms.asked, 0, item.right)
+            irSetBit(&rooms.asked, 0, third)
+            changed = true
+        }
+        if !changed { break }
+        round += 1
+    }
+    true
+}
+
+/// Drop the tests that the distance between two registers answers, and the overflow checks of
+/// sums that stay below a register. Return whether a test went.
+fn irDropRooms(&unit irUnit) bool {
+    if unit.blocks.len() > 4096 return false
+    var rooms = irRooms {}
+    if !irAskRooms(&unit, &rooms) return false
+    rooms.reach = zeroWords(unit.registers + 1)
+    rooms.named = zeroWords(unit.registers + 1)
+    rooms.entry = zeroWords(unit.blocks.len() * irRoomWords())
+    rooms.waiting = zeroWords(unit.blocks.len())
+    rooms.visits = zeroWords(unit.blocks.len())
+    rooms.ways = irCountWays(&unit)
+    rooms.writers = irCountWriters(&unit)
+    // A parameter keeps the word it came with, unless something writes it.
+    var given u64 = 0
+    while given < unit.parameters.len() {
+        const register = unit.parameters.at(given).register
+        given += 1
+        if rooms.writers.at(register) == 2 { rooms.writers.set(register, 0) }
+    }
+    const first = unit.order.at(0)
+    rooms.entry.set(first * irRoomWords(), 1)
+    rooms.waiting.set(first, 1)
+    var changed = true
+    while changed {
+        changed = false
+        var i u64 = 0
+        while i < unit.order.len() {
+            const id = unit.order.at(i)
+            i += 1
+            if rooms.waiting.at(id) == 0 continue
+            rooms.waiting.set(id, 0)
+            rooms.visits.raise(id)
+            irFollowRooms(&unit, &rooms, id)
+            changed = true
+        }
+    }
+    var dropped = false
+    var found = false
+    var chosen = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        i += 1
+        // No path leads to a block that nothing was passed to.
+        if rooms.entry.at(id * irRoomWords()) == 0 {
+            discard chosen.add(0)
+            continue
+        }
+        if irDropRoomTests(&unit, &rooms, id) { dropped = true }
+        const next = irBehindRoom(&unit, &rooms, id)
+        discard chosen.add(next)
+        if next != 0 { found = true }
+    }
+    if found { irTakeWays(&unit, &chosen) }
+    dropped || found
+}
+
+/// One more than the block that a block goes on with when what is known at its end settles the test
+/// of the next one, or zero. The block then takes over the moves in front of that test.
+fn irBehindRoom(&unit irUnit, &rooms irRooms, id u64) u64 {
+    const from = irReadBlock(&unit, id)
+    if from.end == from.start ||
+        unit.instructions.code(from.end - 1) != irOperationCode(.Jump) return 0
+    const taken = irReadInstruction(&unit, from.end - 1).taken
+    const block = irReadBlock(&unit, taken)
+    const size = block.end - block.start
+    if size == 0 || size > irSettledWork() ||
+        unit.instructions.code(block.end - 1) != irOperationCode(.Branch) return 0
+    // Control enters a loop through its first block only.
+    if block.loop != 0 && unit.heads.at(block.loop - 1) == taken return 0
+    const test = irReadInstruction(&unit, block.end - 1)
+    if !irMeasures(test) return 0
+    var at = block.start
+    while at < block.end - 1 {
+        const item = irReadInstruction(&unit, at)
+        const moves = match item.operation {
+            Empty: true
+            Copy: !item.memory && !item.frame
+            _: false
+        }
+        if !moves return 0
+        irFollowRoom(&rooms, item)
+        at += 1
+    }
+    const condition = irMeasured(test)
+    if irRoomProves(&rooms, test, condition) return test.taken + 1
+    if irRoomProves(&rooms, test, condition ^ 1) return test.other + 1
+    0
+}
+
+fn irDropRoomTests(&unit irUnit, &rooms irRooms, id u64) bool {
+    const block = irReadBlock(&unit, id)
+    irOpenRoom(&rooms, id)
+    var dropped = false
+    var at = block.start
+    while at < block.end {
+        const item = irReadInstruction(&unit, at)
+        if irLimitsFar(item) &&
+            rooms.proven(item.left, 0, irLevel() + 1 - irRoomLargest()) {
+            unit.instructions.set(at, irInstruction { operation = .Empty })
+            dropped = true
+            at += 1
+            continue
+        }
+        const move = irMoveOf(item)
+        if (move.adds || move.subtracts) && item.trap == 0x82 && irMoveFits(&rooms, item, move) {
+            var plain = item
+            plain.trap = 0
+            plain.site = 0
+            unit.instructions.set(at, plain)
+        }
+        if irMeasures(item) {
+            const condition = irMeasured(item)
+            const checks = match item.operation { Check: true _: false }
+            const holds = irRoomProves(&rooms, item, condition)
+            if holds && checks {
+                unit.instructions.set(at, irInstruction { operation = .Empty })
+                dropped = true
+            }
+            const fails = !checks && !holds && irRoomProves(&rooms, item, condition ^ 1)
+            if !checks && (holds || fails) {
+                unit.instructions.set(at, irInstruction {
+                    operation = .Jump
+                    taken = if holds { item.taken } else { item.other }
+                })
+                dropped = true
+            }
+        }
+        irFollowRoom(&rooms, item)
+        at += 1
+    }
+    dropped
+}

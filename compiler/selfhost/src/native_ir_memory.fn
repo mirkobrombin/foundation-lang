@@ -485,6 +485,84 @@ fn irDropHandle(&b irBuilder, symbol String, address irMemory) bool {
     }
 }
 
+/// Whether a release is worth its code in place: a loop runs it again and again, and the routine
+/// of a type stands once in the program.
+fn irDropsInPlace(&b irBuilder) bool { b.bare || b.weight > 64 }
+
+/// Release the fields of a record without a destructor in place, the last one first.
+fn irDropFields(
+    &b irBuilder,
+    &machine nativeMachine,
+    plan nativeRecordPlan,
+    address irMemory
+) bool {
+    const base = irFlat(&b, address)
+    var left = plan.count
+    while left > 0 {
+        left -= 1
+        const field = nativeFieldAt(&machine, plan.start + left)
+        if !irDropAt(&b, &machine, irShifted(base, field.offset), field) return false
+    }
+    true
+}
+
+/// Release an enum. A text is released in place, and a value that owns nothing needs no call.
+fn irDropVariant(
+    &b irBuilder,
+    &machine nativeMachine,
+    id u64,
+    address irMemory,
+    custom bool
+) bool {
+    const plan = nativeKnownVariant(&machine, id) else {
+        return irDropRoutine(&b, .Variant, id, address, custom)
+    }
+    const plain = plan.bare || (plan.textCount == 0 && plan.others == 0)
+    if plain || !irDropsInPlace(&b) return irDropRoutine(&b, .Variant, id, address, custom)
+    const weight = b.weight
+    const base = irFlat(&b, address)
+    const tag = b.hold(irLoadTag(&b, &machine, id, base))
+    const done = b.reserve(weight, false)
+    if plan.textCount != 0 {
+        const written = b.reserve(weight / 2, false)
+        const next = b.reserve(weight / 2, false)
+        var place = tag
+        if plan.texts != 0 {
+            place = b.define(irInstruction {
+                operation = .Subtract
+                left = tag.register
+                literal = plan.texts
+            })
+        }
+        irBranch(&b, irComparison {
+            condition = 0x82
+            wide = false
+            left = place
+            right = irValue { literal = plan.textCount }
+        }, written, next)
+        b.begin(written)
+        const payload = irShifted(base, cU64At(&machine.variantOffsets, id))
+        if !irDropOne(&b, &machine, payload, .StringValue) return false
+        b.jump(done)
+        b.begin(next)
+    }
+    if plan.others != 0 {
+        const held = b.reserve(weight / 4, false)
+        irBranch(&b, irComparison {
+            condition = 0x82
+            wide = false
+            left = tag
+            right = irValue { literal = plan.others }
+        }, done, held)
+        b.begin(held)
+    }
+    // The routine also finds a tag that the enum does not have.
+    if !irDropRoutine(&b, .Variant, id, address, custom) return false
+    b.jump(done)
+    b.begin(done)
+    true
+}
+
 fn irDropOne(
     &b irBuilder,
     &machine nativeMachine,
@@ -501,7 +579,7 @@ fn irDropOne(
         Variant(id): {
             const custom = nativeDropsCode(&machine, cleanup)
             const idle = nativeIdleTag(&machine, id)
-            if idle == 0 return irDropRoutine(&b, .Variant, id, address, custom)
+            if idle == 0 return irDropVariant(&b, &machine, id, address, custom)
             // An Option is empty more often than not where a value was taken out of it.
             const done = b.reserve(weight, false)
             const held = b.reserve(weight / 2, false)
@@ -519,6 +597,9 @@ fn irDropOne(
                     if plan.sole != 0 {
                         const field = nativeFieldAt(&machine, plan.start + plan.sole - 1)
                         return irDropAt(&b, &machine, irShifted(address, field.offset), field)
+                    }
+                    if plan.pieces != 0 && irDropsInPlace(&b) {
+                        return irDropFields(&b, &machine, plan, address)
                     }
                 }
             }
@@ -983,8 +1064,7 @@ fn irSequenceElements(
             }
             Memory(address): {
                 const steady = irHoldPlace(&b, address)
-                b.move(pair, irTextData(&b, steady))
-                b.move(pair + 1, irTextLength(&b, steady))
+                irTextBytes(&b, steady, pair)
             }
         }
         return .Some(.Register(pair))
@@ -1011,7 +1091,9 @@ fn irSequenceElements(
             const first = irInside(&b, steady, items.offset)
             b.move(pair, irReadWord(&b, .Memory(irMemberOf(first)), .U64))
             const second = irInside(&b, steady, count.offset)
-            b.move(pair + 1, irReadWord(&b, .Memory(irMemberOf(second)), .U64))
+            var load = irLoadFrom(irMemberOf(second), .U64)
+            load.other = load.other | irCountMark()
+            b.move(pair + 1, b.define(load))
         }
     }
     .Some(.Register(pair))

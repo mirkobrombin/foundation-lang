@@ -1,5 +1,6 @@
 package std.bytes
 
+import std.array
 import std.concurrent
 
 // Classifies failures while reading or transforming owned binary data.
@@ -53,11 +54,20 @@ extern c fn copyNative(
     handle u64,
     &result u64
 ) i32 as foundation_runtime_bytes_copy_sdk
+extern c fn takeRawNative(
+    source *u8,
+    length u64,
+    room u64
+) u64 as foundation_runtime_bytes_take_raw
 extern c fn copyFromRawNative(
     source *const u8,
     length u64,
     &result u64
 ) i32 as foundation_runtime_bytes_copy_from_raw
+extern c fn viewNative(
+    handle u64,
+    &length u64
+) *const u8 as foundation_runtime_bytes_view
 extern c fn copyToRawNative(
     handle u64,
     destination *u8,
@@ -232,6 +242,18 @@ struct Bytes {
         if status == 0 return .Ok
         if status == 1 return .Err(.Closed)
         .Err(.OutOfBounds)
+    }
+
+    // Adds the bytes of this value at the end of an array.
+    fn AppendTo(self, &to array.Array<u8>) Result<void, Error> {
+        var length u64 = 0
+        // SAFETY: lifetime: this value keeps its bytes during the call.
+        unsafe {
+            const first = viewNative(self.handle, &length)
+            if isNull(first) return .Err(.Closed)
+            array.AppendRaw(&to, first, usize.From(length))
+        }
+        .Ok
     }
 
     // Returns the number of bytes in this value.
@@ -480,6 +502,17 @@ struct SecretMemory {
 // Copies UTF-8 text into an owned byte sequence.
 fn FromText(value String) own Bytes {
     own Bytes { handle = fromTextNative(value) }
+}
+
+// Makes a byte sequence of an array, whose memory it keeps.
+fn FromArray($values array.Array<u8>) own Bytes {
+    if values.IsEmpty() return FromText("")
+    const loose = array.Detach($values)
+    // SAFETY: allocation: the array owned this memory, and the sequence releases it.
+    unsafe {
+        const handle = takeRawNative(loose.Items, u64.From(loose.Count), u64.From(loose.Room))
+        return own Bytes { handle = handle }
+    }
 }
 
 // SAFETY: source must be readable for length bytes during the call.

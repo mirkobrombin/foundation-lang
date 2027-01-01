@@ -26,6 +26,34 @@ fn applicationSerializerName(name String, naming u64) String {
     result
 }
 
+// A key as JSON has it, with the quotes and the colon.
+fn applicationSerializerLabel(name String) String {
+    const digits = "0123456789abcdef"
+    var result = "\""
+    var start u64 = 0
+    var at u64 = 0
+    while at < text.ByteLen(name) {
+        const byte = applicationLiteralByte(name, at)
+        if byte < 32 || byte == 34 || byte == 92 {
+            const escape = match byte {
+                8: "\\b"
+                9: "\\t"
+                10: "\\n"
+                12: "\\f"
+                13: "\\r"
+                34: "\\\""
+                92: "\\\\"
+                _: "\\u00" + applicationLiteralPart(digits, byte / 16, byte / 16 + 1) +
+                    applicationLiteralPart(digits, byte % 16, byte % 16 + 1)
+            }
+            result = result + applicationLiteralPart(name, start, at) + escape
+            start = at + 1
+        }
+        at += 1
+    }
+    result + applicationLiteralPart(name, start, at) + "\":"
+}
+
 fn applicationSerializerByte(&builder text.Builder, byte u64) void {
     const written = builder.WriteCodePoint(byte) else error {
         discard error
@@ -253,7 +281,8 @@ fn applicationEmitSerializerKeys(
         } else {
             applicationAppend(
                 &output,
-                "        if !" + helper + "(self." + field.name + ", " + name +
+                "        if !" + helper + "(self." + field.name + ", " +
+                applicationStringLiteral(applicationSerializerLabel(key.name)) +
                 ", &writer, policy) return false\n"
             )
         }
@@ -313,7 +342,7 @@ fn applicationEmitSerializerDirectHelper(
         "fn " + name + "(\n" +
         ("    &value " + sourceType + ",\n    source String,\n    &reader " +
             applicationQualifiedName(&model, "std.json.Reader") if decode else
-            "    value " + sourceType + ",\n    key String,\n    &writer " +
+            "    value " + sourceType + ",\n    label String,\n    &writer " +
             applicationQualifiedName(&model, "std.json.Writer")) +
         ",\n    policy " + policyType + "\n) bool {\n"
     )
@@ -325,7 +354,7 @@ fn applicationEmitSerializerDirectHelper(
         applicationAppend(
             &output,
             ("    discard policy\n    " + function + "(&value, source, &reader)\n" if decode else
-                "    " + function + "(&writer, key, value, policy)\n") + "}\n\n"
+                "    " + function + "(&writer, label, value, policy)\n") + "}\n\n"
         )
         return
     }
@@ -341,8 +370,8 @@ fn applicationEmitSerializerDirectHelper(
                 "    value = .Some(found)\n    true\n}\n\n" if decode else
                 "    match value {\n        None: {\n            " +
                 applicationQualifiedName(&model, "foundation.serializer.WriteNone") +
-                "(&writer, key, policy)\n            true\n        }\n" +
-                "        Some(found): " + childName + "(found, key, &writer, policy)\n" +
+                "(&writer, label, policy)\n            true\n        }\n" +
+                "        Some(found): " + childName + "(found, label, &writer, policy)\n" +
                 "    }\n}\n\n")
         )
         applicationEmitSerializerDirectHelper(
@@ -361,7 +390,7 @@ fn applicationEmitSerializerDirectHelper(
                 "    const encoded = value.ToJSON(policy) else error {\n" +
                 "        discard error\n        return false\n    }\n    " +
                 applicationQualifiedName(&model, "foundation.serializer.WriteCustom") +
-                "(&writer, key, $encoded, policy)\n}\n\n")
+                "(&writer, label, $encoded, policy)\n}\n\n")
         )
         return
     }
@@ -371,7 +400,7 @@ fn applicationEmitSerializerDirectHelper(
             ".FoundationSerializerZero()\n" +
             "    value.FoundationSerializerRead(source, &reader, policy)\n}\n\n" if decode else
             "    const before = writer.Mark()\n" +
-            "    writer.Key(key)\n" +
+            "    writer.Label(label)\n" +
             "    const inside = writer.Mark()\n" +
             "    if !value.FoundationSerializerWrite(&writer, policy) return false\n    " +
             applicationQualifiedName(&model, "foundation.serializer.DropEmpty") +

@@ -133,6 +133,8 @@ struct irValue {
     stored bool = false
     // Sixteen bytes that move between the frame and the next vector register.
     wide bool = false
+    // The number of elements of a slice.
+    counts bool = false
     // What a value takes on the stack where C packs it, or zero for a whole word.
     bytes u64 = 0
 }
@@ -232,6 +234,8 @@ enum irPurpose {
     Block
     // Wait for the callback of an operation.
     React
+    // Run the task in the one that waits for it.
+    Fuse
 }
 
 /// An address in registers: base + index * scale + displacement.
@@ -444,6 +448,13 @@ struct irBuilder {
     base u64 = 0
     scope u64 = 0
     depth u64 = 0
+    // How many of the bodies in place are tasks that run in this one, from the outermost on.
+    fused u64 = 0
+    // One more than the local whose task the next statement waits for, and the call that starts it.
+    awaited u64 = 0
+    starter u64 = 0
+    // Tasks whose bodies did not fit into one that waits for them.
+    apart wordTable = newWordTable()
     // The level of the body in place, which decides what it may inline.
     level u64 = 0
     block u64 = 0
@@ -460,6 +471,15 @@ struct irBuilder {
     judged wordTable = newWordTable()
     // This function plus one, where the body of a callee may call it back.
     met u64 = 0
+    // The expressions of the function itself, and those of the copies with calls in them.
+    written u64 = 0
+    copied u64 = 0
+    // The weight of the place that the body at hand stands in.
+    around u64 = 0
+    // Pairs of a place in the frame and one more than the closure that a call lends from there.
+    made wordTable = newWordTable()
+    // The next closure is lent to a call and ends with it.
+    lending bool = false
     // The statement whose releases can fail in code of the program.
     place sourceSpan
     // What the next instructions and names belong to, for a debugger.
@@ -484,6 +504,11 @@ struct irBuilder {
     passing bool = false
     // What the next call does instead of entering its function.
     purpose irPurpose = .Enter
+    // The first argument of the call that gives the result of the function plus one, how deep that
+    // function lies, and what ends behind the call.
+    leaves u64 = 0
+    leavesDepth u64 = 0
+    ending wordTable = newWordTable()
     // The register that holds the block of the task, or zero.
     holder u64 = 0
     // Locals that stand for what channels exchange. They get no storage, because

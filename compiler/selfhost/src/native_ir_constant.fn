@@ -1,0 +1,98 @@
+package foundation.compiler
+
+/// A vector whose lanes repeat one word of the program takes two instructions to make. Work on
+/// sixteen bytes can read it in memory instead, and needs no register for it.
+
+/// The instructions of a kind that some block runs. Blocks that moved leave others behind.
+fn irListRunning(&unit irUnit, kinds u64) wordTable {
+    var places = newWordTable()
+    var i u64 = 0
+    while i < unit.order.len() {
+        const id = unit.order.at(i)
+        const block = irReadBlock(&unit, id)
+        i += 1
+        var at = block.start
+        while at < block.end {
+            if unit.instructions.among(at, kinds) { discard places.add(at) }
+            at += 1
+        }
+    }
+    places
+}
+
+/// The words that registers of sixteen bytes repeat all their life.
+fn irFindRepeated(&unit irUnit) irNumbers {
+    var numbers = irNumbers {
+        known = zeroWords(unit.registers + 1)
+        values = zeroWords(unit.registers + 1)
+    }
+    var definitions = irCountDefinitions(&unit)
+    // The lanes come from a register with the word, which something else may write first.
+    var words = irNumbers {
+        known = zeroWords(unit.registers + 1)
+        values = zeroWords(unit.registers + 1)
+    }
+    var copies = irListRunning(&unit, irOperationBit(.Copy))
+    var i u64 = 0
+    while i < copies.len() {
+        const at = copies.at(i)
+        i += 1
+        const target = unit.instructions.target(at)
+        if target == 0 || definitions.at(target) != 1 || !unit.isReal(target) continue
+        const item = irReadInstruction(&unit, at)
+        if item.left != 0 || !item.wide continue
+        if unit.isPack(target) {
+            // All bits are zero.
+            numbers.known.set(target, 1)
+            numbers.values.set(target, item.literal)
+            numbers.found = true
+            continue
+        }
+        words.known.set(target, 1)
+        words.values.set(target, item.literal)
+    }
+    var spreads = irListRunning(&unit, irOperationBit(.Spread))
+    i = 0
+    while i < spreads.len() {
+        const at = spreads.at(i)
+        i += 1
+        const item = irReadInstruction(&unit, at)
+        if item.width != 8 || item.memory || definitions.at(item.target) != 1 ||
+            !unit.isPack(item.target) || words.known.at(item.left) == 0 continue
+        const value = words.values.at(item.left)
+        numbers.known.set(item.target, 1)
+        numbers.values.set(item.target, value)
+        numbers.found = true
+    }
+    numbers
+}
+
+/// Let work on sixteen bytes read its constants in memory. Return whether some does.
+fn irFoldRepeated(&unit irUnit) bool {
+    if unit.packs.len() == 0 || !unit.instructions.holds(.Lanes) return false
+    var numbers = irFindRepeated(&unit)
+    if !numbers.found return false
+    var folded = false
+    var lanes = irListRunning(&unit, irOperationBit(.Lanes))
+    var i u64 = 0
+    while i < lanes.len() {
+        const at = lanes.at(i)
+        i += 1
+        var item = irReadInstruction(&unit, at)
+        // A byte behind the instruction would lie between it and its constant.
+        if item.memory || item.size != 0 || item.index != 0 || item.width != 8 ||
+            item.scale != 2 || item.left == 0 || item.right == 0 || irGivesSigns(item) continue
+        if numbers.known.at(item.right) == 0 && numbers.known.at(item.left) != 0 &&
+            irSwapsLanes(item.condition) {
+            const other = item.left
+            item.left = item.right
+            item.right = other
+        }
+        if numbers.known.at(item.right) == 0 || numbers.known.at(item.left) != 0 continue
+        item.literal = numbers.values.at(item.right)
+        item.right = 0
+        unit.instructions.set(at, item)
+        folded = true
+    }
+    folded
+}

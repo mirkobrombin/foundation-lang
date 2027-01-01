@@ -17,7 +17,13 @@ struct nativeMachine {
     // A copy of a function that calls itself, while the function is being compiled.
     twin Option<firFunction> = .None
     // One more than the function whose copy is being written into itself.
+    // Whether the bodies at hand are of tasks that run in the one that waits for them.
+    fusing bool = false
     unfolds u64 = 0
+    // How many calls were left as calls in the bodies judged so far.
+    keeps u64 = 0
+    // How many blocks of memory they ask for.
+    fills u64 = 0
     // The function being compiled plus one, and the functions that short ones call: for each the
     // start of its part of the list plus one, and the end.
     compiled u64 = 0
@@ -214,15 +220,26 @@ fn x64Location(&machine nativeMachine, span sourceSpan) void {
     x64(&machine, span.column, 4)
 }
 
+/// The bit in the place of a constant that says that sixteen bytes hold it twice.
+fn nativeTwice() u64 { 2147483648 }
+
 /// Write each float constant once, aligned, after the code that reads it.
 fn x64RealPool(&machine nativeMachine) void {
     if machine.sites.reals.len() == 0 return
-    while machine.stream.len() % 8 != 0 { x64(&machine, 0xcc, 1) }
     var known = newWordTable()
+    x64RealsOf(&machine, &known, true)
+    x64RealsOf(&machine, &known, false)
+}
+
+/// Those that instructions read twice at once come first, and the others can read one of the two.
+fn x64RealsOf(&machine nativeMachine, &known wordTable, twice bool) void {
+    const size u64 = if twice { 16 } else { 8 }
     var i u64 = 0
     while i < machine.sites.reals.len() {
         const site = machine.sites.reals.take(i) else { panic("missing float constant") }
+        machine.sites.reals.restore(i, site)
         i += 1
+        if site.twice != twice continue
         var place u64 = 0
         var k u64 = 0
         while k < known.len() && place == 0 {
@@ -230,8 +247,10 @@ fn x64RealPool(&machine nativeMachine) void {
             k += 2
         }
         if place == 0 {
+            while machine.stream.len() % size != 0 { x64(&machine, 0xcc, 1) }
             place = machine.stream.len()
             x64(&machine, site.bits, 8)
+            if twice { x64(&machine, site.bits, 8) }
             discard known.add(site.bits)
             discard known.add(place)
         }

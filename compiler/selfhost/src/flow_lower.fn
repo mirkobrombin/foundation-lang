@@ -136,6 +136,17 @@ fn flowRunGroups(
         return true
     }
     limit = irMaterialize(&b, limit)
+    if widePays && moved == 0 {
+        // A few rounds go on at once, without a question about the processor.
+        const last = flowCompute(&b, .Subtract, limit, fewest)
+        const index = group.index
+        flowNeed(&b, &group, irComparison {
+            condition = 0x86
+            wide = true
+            left = index
+            right = last
+        })
+    }
     flowKeepApart(&b, &round, &group, &places, limit)
     var words = irValues {}
     i = 1
@@ -273,7 +284,8 @@ fn flowLoop(
         parts = parts
         rounds = parts * row.lanes
         index = flowHeld(&b, round.counter)
-        rest = done
+        // Nothing is given back before the first group.
+        rest = next
     }
     const index = group.index
     const fewest = irValue { literal = group.rounds }
@@ -283,6 +295,7 @@ fn flowLoop(
     flowNeed(&b, &group, enter)
     const left = flowCompute(&b, .Subtract, limit, index)
     flowTestRoom(&b, &function, &round, &group, left)
+    group.rest = done
     group.start = b.define(irInstruction { operation = .Copy left = index.register })
     // What never changes is ready before the first group.
     var steady = irValues {}

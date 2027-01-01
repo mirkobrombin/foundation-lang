@@ -1,0 +1,83 @@
+package main
+
+import std.json
+import std.text
+
+// Texts that are inside of their variable, in the heap and in the program, given to C in turn.
+struct pair {
+    first String
+    second String
+}
+
+fn order(left pair, right pair) i32 {
+    const names = text.Compare(left.first, right.first)
+    if names != 0 return names
+    text.Compare(left.second, right.second)
+}
+
+fn longer(word String) String {
+    f"${word}, and then some more so that it needs memory of its own"
+}
+
+fn count(source String, part String) i32 {
+    var found = 0
+    var start u64 = 0
+    while true {
+        const rest = text.Slice(source, start, text.ByteLen(source)) else { return -1 }
+        const at = text.Find(rest, part) else { return found }
+        found += 1
+        start += at + 1
+    }
+    found
+}
+
+fn limits(size u64, value u64) u64 {
+    if size > 536870911 return 0
+    var sum u64 = 0
+    var at u64 = 0
+    while at < size {
+        // The place stays below the size, so no bit of it is lost.
+        sum = sum ^ ((at << 32) | value)
+        at += 1000003
+    }
+    sum
+}
+
+fn main() i32 {
+    const words = ["b", "a", "bb", "ab", "", "abcdefghijklmnopqrstuvw", "abcdefghijklmnopqrstuvwx"]
+    var line = text.NewBuilder()
+    for left in words {
+        for right in words {
+            const one = pair { first = text.Copy(left) second = longer(right) }
+            const other = pair { first = text.Copy(right) second = longer(left) }
+            const sign = order(one, other)
+            discard line.Write(if sign < 0 { "<" } else { if sign > 0 { ">" } else { "=" } })
+        }
+        discard line.Write(" ")
+    }
+    const signs = line.Finish() else { return 1 }
+    print(signs)
+    print(f"${count("abcabcab", "ab")} ${count(longer("so"), "so")} ${count("", "x")}")
+    print(f"${limits(536870911, 7)} ${limits(536870912, 7)} ${limits(1, 9)}")
+    const source = "{\"short\":\"a\",\"edge\":\"0123456789abcdef\",\"more\":\"0123456789abcdef0\",\"end\":\"z\"}"
+    const document = json.ParseDocument(source) else { return 2 }
+    var index u64 = 0
+    while true {
+        const token = document.TokenAt(index) else { break }
+        const spelled = document.CopyText(index) else { "-" }
+        print(f"${index} ${token.ByteLen} ${token.Next} ${spelled}")
+        index += 1
+    }
+    for broken in ["{\"a\":1,\"a\":2}", "[01]", "{\"a\" 1}", "\"\\x\"", "[1,]", "{", "", "\"a\nb\""] {
+        const read = json.ParseDocument(broken)
+        const fine = match read {
+            Some(kept): {
+                discard kept
+                true
+            }
+            None: false
+        }
+        if fine { print(f"accepted ${broken}") }
+    }
+    0
+}

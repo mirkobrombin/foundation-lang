@@ -31,7 +31,11 @@ fn irBody(
         const outer = replace b.place with span
         const spot = replace b.spot with irSpot(b.scope, span)
         const mark = b.pending.len()
-        if !irStatement(&b, &machine, &program, &function, $statement, span) return false
+        const deferred = irDefers(
+            &b, &machine, &program, &function, statement, &block.statements, i)
+        if !deferred && !irStatement(&b, &machine, &program, &function, $statement, span) {
+            return false
+        }
         if !irSettleOwed(&b, &machine, mark) return false
         b.place = outer
         b.spot = spot
@@ -1006,6 +1010,17 @@ fn irLoop(
     true
 }
 
+/// The first argument of a call plus one, which no other call of the function has.
+fn irFirstArgument(&function firFunction, id u64) u64 {
+    match nativeOperand(&function, id) {
+        Call(item): {
+            var call = item
+            if call.arguments.len() == 0 { 0 } else { cU64At(&call.arguments, 0) + 1 }
+        }
+        _: 0
+    }
+}
+
 /// Leave a function. Its value is complete before the locals end.
 fn irLeave(
     &b irBuilder,
@@ -1021,6 +1036,9 @@ fn irLeave(
     match returned {
         None: {}
         Some(id): {
+            b.leaves = if b.holder != 0 { 0 } else { irFirstArgument(&function, id) }
+            b.leavesDepth = b.depth
+            if b.leaves != 0 { b.ending = drops.copy() }
             if b.depth != 0 {
                 const sink = b.result
                 if !irDeliver(&b, &machine, &program, &function, id, sink) return false
@@ -1086,6 +1104,7 @@ fn irLeave(
             }
         }
     }
+    b.leaves = 0
     irDepart(&b, &machine, &program, &function, value, second, present, &drops)
 }
 
@@ -1240,7 +1259,19 @@ fn irReceive(
     &function firFunction,
     &passing irPassing
 ) bool {
-    var i u64 = 0
+    irReceiveRest(&b, &machine, &program, &function, 0, &passing)
+}
+
+/// The same for the parameters from one of them on.
+fn irReceiveRest(
+    &b irBuilder,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    start u64,
+    &passing irPassing
+) bool {
+    var i = start
     while i < function.parameters.len() {
         const local = cU64At(&function.parameters, i)
         var type = cLocalTypeAt(&function, local)
@@ -1257,8 +1288,14 @@ fn irReceive(
         }
         match irCarrierOf(&machine, &program, &type) {
             Fields(shape): {
+                const before = b.unit.parameters.len()
                 const first = irTakeRecord(&b, &machine, &program, shape, &passing) else {
                     return false
+                }
+                if nativeSliceType(&type) && b.unit.parameters.len() == before + 2 {
+                    var count = b.unit.parameters.at(before + 1)
+                    count.counts = true
+                    b.unit.parameters.set(before + 1, count)
                 }
                 if !irBindFields(&b, &machine, &program, local, shape, first) return false
             }

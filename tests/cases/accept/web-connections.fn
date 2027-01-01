@@ -1,0 +1,252 @@
+package test.web_connections
+
+import foundation.web
+import std.array
+import std.bytes
+import std.concurrent
+import std.net
+import std.text
+import std.time
+
+// Many requests on one connection: one after the other, all at once, in pieces that split a line, a
+// break or a body, and with ends that are not right.
+
+enum AppError {
+    Failed
+}
+
+struct echo implements web.Handler<AppError> {}
+
+struct large implements web.Handler<AppError> {}
+
+struct nothing implements web.Handler<AppError> {}
+
+methods echo {
+    fn Handle(self, $request web.Request) Result<web.Response, AppError> {
+        const name = request.Header("x-name") else { "nobody" }
+        .Ok(web.Text(200, f"${request.Path} ${name} ${text.ByteLen(request.Body)} ${request.Body}."))
+    }
+}
+
+methods large {
+    fn Handle(self, $request web.Request) Result<web.Response, AppError> {
+        discard request
+        // More than a connection takes at once.
+        const body = array.Filled<u8>(6000000, 120)
+        .Ok(web.Binary(200, bytes.FromArray($body), "application/octet-stream"))
+    }
+}
+
+methods nothing {
+    fn Handle(self, $request web.Request) Result<web.Response, AppError> {
+        discard request
+        .Ok(web.Empty(204))
+    }
+}
+
+// Waits for a byte that never comes, from a listener that takes no connection.
+task pause(quiet u64) void {
+    const connecting = spawn net.Connect("127.0.0.1", quiet)
+    const connected = $connecting.wait()
+    const connection = connected else error {
+        discard error
+        return
+    }
+    const pair = connection.Split() else error {
+        discard error
+        return
+    }
+    const net.StreamPair { Reader Writer } = pair
+    const deadline = net.DeadlineAfter(time.Milliseconds(15)) else error {
+        discard error
+        return
+    }
+    const reading = spawn net.ReadSomeBytesUntil($Reader, 1, deadline)
+    const outcome = $reading.wait()
+    discard outcome
+    discard Writer
+}
+
+task send(
+    $writer own net.TcpWriter,
+    $pieces array.Array<String>,
+    quiet u64
+) own net.TcpWriter {
+    var active = writer
+    for index in origin()..pieces.Len() {
+        // A lone ~ stands for a byte that no text has.
+        const strange = pieces[index] == "~"
+        var data = array.New<u8>()
+        if strange { data.Push(255) } else { array.Append<u8>(&data, pieces[index]) }
+        const writing = spawn net.WriteAllBytes($active, bytes.FromArray($data))
+        const written = $writing.wait()
+        const net.WriteOutcome { Writer Value } = written
+        active = Writer
+        match Value {
+            Ok: {}
+            // The server has closed the connection after something wrong.
+            Err(error): { break }
+        }
+        const waiting = spawn pause(quiet)
+        $waiting.wait()
+    }
+    active
+}
+
+fn origin() usize { 0 }
+
+// What the server sends until it closes, without the headers that change every time.
+task receive($reader own net.TcpReader) String {
+    var active = reader
+    var out = ""
+    var body usize = 0
+    while true {
+        const reading = spawn net.ReadSomeBytes($active, 65536)
+        const read = $reading.wait()
+        const net.ReadSomeBytesOutcome { Reader Value } = read
+        active = Reader
+        const found = Value else error {
+            discard error
+            break
+        }
+        const some = found else { break }
+        const size = some.Len() else { 0 }
+        const more = usize.From(size)
+        body += more
+        if body < 200000 {
+            const part = some.Text() else { "" }
+            out += part
+        }
+    }
+    if body > 200000 return f"${body > 6000000} many bytes"
+    out
+}
+
+task ask(port u64, quiet u64, $pieces array.Array<String>) String {
+    const connecting = spawn net.Connect("127.0.0.1", port)
+    const connected = $connecting.wait()
+    const connection = connected else error {
+        discard error
+        return "no connection"
+    }
+    const pair = connection.Split() else error {
+        discard error
+        return "no streams"
+    }
+    const net.StreamPair { Reader Writer } = pair
+    const receiving = spawn receive($Reader)
+    const sending = spawn send($Writer, $pieces, quiet)
+    const writer = $sending.wait()
+    const answer = $receiving.wait()
+    discard writer
+    answer
+}
+
+fn show(name String, answer String) void {
+    print(f"== ${name}")
+    var at usize = 0
+    while at < lengthOf(answer) {
+        const line = net.LineAt(answer, at)
+        const words = text.Part(answer, line.Start, line.End)
+        if !text.StartsWith(words, "X-Request-ID:") && !text.StartsWith(words, "Date:") {
+            print(words)
+        }
+        at = line.Next
+    }
+}
+
+fn pieces(all [String]) array.Array<String> {
+    var out = array.New<String>()
+    for one in all { out.Push(text.Copy(one)) }
+    out
+}
+
+// The same bytes in pieces of a few bytes.
+fn torn(value String, size usize) array.Array<String> {
+    var out = array.New<String>()
+    var at usize = 0
+    while at < lengthOf(value) {
+        const to = if at + size < lengthOf(value) { at + size } else { lengthOf(value) }
+        out.Push(text.Part(value, at, to))
+        at = to
+    }
+    out
+}
+
+fn lengthOf(value [u8]) usize { len(value) }
+
+task scenes(port u64) void {
+    const listened = net.Listen("127.0.0.1", 0)
+    const silent = listened else error {
+        discard error
+        return
+    }
+    const quiet = silent.Port
+    const last = "GET /last HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+    const one = "POST /echo HTTP/1.1\r\nHost: a\r\nX-Name: Ada\r\nContent-Length: 5\r\n\r\nhello"
+    const names = ["at once", "in turn", "torn", "line feeds", "head", "empty", "missing",
+        "bad line", "bad header", "two lengths", "short body", "bad text", "long line", "large",
+        "close and more"]
+    for name in names {
+        var parts = array.New<String>()
+        if name == "at once" { parts.Push(f"${one}${one}${last}") }
+        if name == "in turn" { parts = pieces([text.Copy(one), text.Copy(one), text.Copy(last)]) }
+        if name == "torn" { parts = torn(f"${one}${last}", 7) }
+        if name == "line feeds" {
+            parts.Push("GET /plain HTTP/1.1\nHost: a\nX-Name:  Grace \nConnection: close\n\n")
+        }
+        if name == "head" {
+            parts.Push(f"HEAD /last HTTP/1.1\r\nHost: a\r\n\r\n${last}")
+        }
+        if name == "empty" { parts.Push(f"GET /nothing HTTP/1.1\r\nHost: a\r\n\r\n${last}") }
+        if name == "missing" { parts.Push(f"GET /nowhere HTTP/1.1\r\nHost: a\r\n\r\n${last}") }
+        if name == "bad line" { parts.Push(f"GET /last\r\n\r\n${last}") }
+        if name == "bad header" {
+            parts.Push(f"GET /last HTTP/1.1\r\nno colon\r\n\r\n${last}")
+        }
+        if name == "two lengths" {
+            parts.Push(f"POST /echo HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab${last}")
+        }
+        if name == "short body" {
+            parts.Push("POST /echo HTTP/1.1\r\nConnection: close\r\nContent-Length: 3\r\n\r\nabcdef")
+        }
+        if name == "bad text" { parts = pieces(["GET /last HTTP/1.1\r\nHost: ", "~", "\r\n\r\n"]) }
+        if name == "long line" {
+            parts.Push(f"GET /last HTTP/1.1\r\nX-Name: ${text.Repeat("y", 9000)}\r\n\r\n")
+        }
+        if name == "large" {
+            parts.Push("GET /large HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+        }
+        if name == "close and more" { parts.Push(f"${last}${one}") }
+        const asking = spawn ask(port, quiet, $parts)
+        const answer = $asking.wait()
+        show(name, answer)
+    }
+}
+
+fn main() i32 {
+    var router = web.NewRouter<AppError>()
+    router.Map(.POST, "/echo", own echo {}) else error { return 1 }
+    router.Map(.GET, "/last", own echo {}) else error { return 1 }
+    router.Map(.HEAD, "/last", own echo {}) else error { return 1 }
+    router.Map(.GET, "/plain", own echo {}) else error { return 1 }
+    router.Map(.GET, "/large", own large {}) else error { return 1 }
+    router.Map(.GET, "/nothing", own nothing {}) else error { return 1 }
+    const made = web.NewServer<AppError>("127.0.0.1", 0, $router)
+    const server = made else error { return 2 }
+    const port = server.Port()
+    const source = concurrent.NewCancellationSource()
+    const serving = server.ServeUntil(source.Token())
+    const playing = spawn scenes(port)
+    $playing.wait()
+    source.Cancel()
+    // The server looks at the cancellation before it takes a connection.
+    const waking = spawn net.Connect("127.0.0.1", port)
+    const woken = $waking.wait()
+    discard woken
+    const served = $serving.wait()
+    const ended = served else error { return 3 }
+    discard ended
+    print("served")
+    0
+}

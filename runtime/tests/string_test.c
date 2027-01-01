@@ -466,6 +466,50 @@ static bool check_cases(void) {
     return true;
 }
 
+/* Texts of every short length, plain and with a sign that JSON escapes at each place, against the
+   same text put together byte by byte. */
+static bool check_json_texts(void) {
+    static const char marks[] = {'"', '\\', '\n', '\x01', '\x1f'};
+    static const char *const escaped[] = {"\\\"", "\\\\", "\\n", "\\u0001", "\\u001f"};
+    for (size_t length = 0; length <= 40; ++length) {
+        for (size_t place = 0; place <= length; ++place) {
+            for (size_t mark = 0; mark < sizeof(marks); ++mark) {
+                char text[40];
+                char wanted[64];
+                size_t size = 0;
+                wanted[size++] = ',';
+                wanted[size++] = '"';
+                for (size_t at = 0; at < length; ++at) {
+                    text[at] = (char)(at % 3 == 0 ? ' ' : at % 3 == 1 ? 0x7f : '#');
+                    if (at == place) {
+                        text[at] = marks[mark];
+                        (void)memcpy(wanted + size, escaped[mark], strlen(escaped[mark]));
+                        size += strlen(escaped[mark]);
+                    } else {
+                        wanted[size++] = text[at];
+                    }
+                }
+                wanted[size++] = '"';
+                wanted[size++] = ':';
+                /* The block ends with the text, so a read behind it is found. */
+                char *own = malloc(length == 0 ? 1 : length);
+                if (own == NULL) return false;
+                (void)memcpy(own, text, length);
+                const fdn_string value = {own, length, 0};
+                const uint64_t builder = foundation_runtime_string_builder_open();
+                foundation_runtime_json_write_text(builder, ',', &value, ':');
+                fdn_string written = foundation_runtime_string_builder_finish(builder);
+                const bool same =
+                    written.length == size && memcmp(written.data, wanted, size) == 0;
+                fdn_string_drop(&written);
+                free(own);
+                if (!same) return false;
+            }
+        }
+    }
+    return true;
+}
+
 int main(void) {
     static const char left_data[] = {'A', '\0'};
     static const char expected_data[] = {'A', '\0', 'B'};
@@ -492,6 +536,7 @@ int main(void) {
     if (!check_parts()) return 81;
     if (!check_cases()) return 82;
     if (!check_numbers()) return 61;
+    if (!check_json_texts()) return 62;
     if (joined.length != sizeof(expected_data) || joined.owned == 0 ||
         memcmp(joined.data, expected_data, sizeof(expected_data)) != 0) {
         return 1;

@@ -169,15 +169,6 @@ fn jsRuntime() String {
         "    result.value = BigInt(byte ?? 0);\n" +
         "    return byte === undefined ? 1 : 0;\n" +
         "}\n" +
-        "function fdnTextSlice(value, start, end, result) {\n" +
-        "    const bytes = fdnTextBytes(value);\n" +
-        "    result.value = '';\n" +
-        "    if (start > end || end > BigInt(bytes.length)) return 1;\n" +
-        "    const a = Number(start), b = Number(end);\n" +
-        "    if ((bytes[a] & 192) === 128 || (bytes[b] & 192) === 128) return 2;\n" +
-        "    result.value = fdnTextDecoder.decode(bytes.subarray(a, b));\n" +
-        "    return 0;\n" +
-        "}\n" +
         "function fdnTextCompare(left, right) {\n" +
         "    const a = fdnTextBytes(left), b = fdnTextBytes(right);\n" +
         "    for (let i = 0; i < Math.min(a.length, b.length); ++i) {\n" +
@@ -313,6 +304,13 @@ fn jsLibraryFunction(&state jsEmitter, &value firFunction) String {
             return "fdnFloatBits" if name == "Bits" else "fdnFloatFromBits"
         }
     }
+    if value.packageName == "std.bits" {
+        const read = jsByteRead(metadataShortName(value.name))
+        if read != "" {
+            state.usesMemory = true
+            return read
+        }
+    }
     if value.packageName == "std.shared" {
         match sharedRuntimeOperation(value) {
             None: {}
@@ -390,7 +388,6 @@ fn jsLibraryFunction(&state jsEmitter, &value firFunction) String {
         if name == "StartsWith" return "fdnTextStartsWith"
         if name == "EndsWith" return "fdnTextEndsWith"
         if name == "Equal" return "fdnTextEqual"
-        if name == "sliceNative" return "fdnTextSlice"
         if name == "byteAtNative" return "fdnTextByteAt"
         if name == "compareNative" return "fdnTextCompare"
     }
@@ -597,10 +594,8 @@ fn jsExpression(&state jsEmitter, &program firProgram, &function firFunction, id
                     jsCellValue(&kind, "(" + operand + ").value")
                 }
                 Sequence: {
-                    if value.items == firTextElements() {
-                        return jsFail(&state, "a text cannot lend its bytes in JavaScript yet", span)
-                    }
                     state.usesMemory = true
+                    if value.items == firTextElements() return "fdnTextView(" + operand + ")"
                     "fdnSequence(" + operand + ", " + format.U64(value.items + 1) + ", " +
                         format.U64(value.count + 1) + ")"
                 }

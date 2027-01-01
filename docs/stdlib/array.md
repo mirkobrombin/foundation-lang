@@ -21,6 +21,9 @@ fn Filled<T>(count usize, $value T) Array<T>
 fn Dense<T>(count usize, $value T) Array<T>
 fn CopyOf<T generic.Copy>(values [T]) Array<T>
 fn Append<T generic.Copy>(&to Array<T>, values [T]) void
+fn Extend<T generic.Copy>(&to Array<T>, count usize, value T) void
+fn AppendRaw<T generic.Copy>(&to Array<T>, source *const T, count usize) void
+fn Detach<T>($values Array<T>) Loose<T>
 fn Len(self) usize
 fn IsEmpty(self) bool
 fn Reserve(&self, more usize) void
@@ -51,6 +54,13 @@ that way: use `Filled` for it. An array that outgrows its block asks by itself w
 values of another one. An empty list adds nothing, and its copy takes no memory. An array cannot
 lend its own values to `Append`, because they move when it grows: the compiler reports FDN2073, and
 `array.CopyOf` makes the list to add. A part such as `values[2..5]` panics when it goes past the end.
+
+`Extend` adds `count` copies of a value at the end, so `array.Extend<u64>(&words, 600, 0)` puts 600
+zeros behind the words that are there.
+
+`AppendRaw` and `Detach` are for code that works with native memory. `AppendRaw` adds `count` values
+that lie one after the other at a pointer. `Detach` takes the memory out of an array: `Loose` holds
+the pointer, the number of values and the room of the block, and whoever has it must release it.
 
 `Reserve` makes room for more values. When it needs a larger block, that block has at least twice the
 room, so many small calls stay cheap.

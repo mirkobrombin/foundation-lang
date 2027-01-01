@@ -213,6 +213,7 @@ fdn_text fdn_text_copy(const char *data, size_t length);
 /* The functions of the runtime that write a short text straight into its value. The compiler
    calls them instead of those that return an fdn_string. */
 fdn_text foundation_text_copy(const fdn_string *value);
+fdn_text foundation_text_from(const uint8_t *data, uint64_t length);
 fdn_string foundation_runtime_format_bool(bool value);
 fdn_string foundation_runtime_format_i8(int8_t value);
 fdn_string foundation_runtime_format_i16(int16_t value);
@@ -410,6 +411,15 @@ _Noreturn void fdn_invalid_enum_tag(void);
 #endif
 extern FDN_FRAME_SLOT_VISIBILITY FDN_FRAME_SLOT_STORAGE FDN_RUNTIME_TLS_MODEL
     fdn_frame *fdn_frame_current_slot;
+/* Where the stack of generated code ended when it last called C. Such a call links no frame. */
+#if defined(__linux__) && defined(__x86_64__) && defined(__LP64__)
+#define FDN_FRAME_OUTSIDE 1
+extern FDN_FRAME_SLOT_VISIBILITY FDN_FRAME_SLOT_STORAGE FDN_RUNTIME_TLS_MODEL
+    const char *fdn_frame_outside_slot;
+/* Keep that place while code that calls no trace of its own enters generated code. */
+void fdn_frame_enter_generated(fdn_frame *frame);
+void fdn_frame_leave_generated(fdn_frame *frame);
+#endif
 #endif
 
 static inline void fdn_frame_push(fdn_frame *frame, const char *package_name,
@@ -533,6 +543,8 @@ static inline size_t fdn_bounds_check_from(size_t index, size_t length, fdn_fram
 
 #include "foundation/runtime_arithmetic.h"
 fdn_string foundation_runtime_string_copy(const fdn_string *value);
+/* A new String with bytes that the caller knows to be a text. */
+fdn_string foundation_runtime_string_from(const uint8_t *data, uint64_t length);
 uint64_t foundation_runtime_string_byte_length(const fdn_string *value);
 bool foundation_runtime_string_contains(const fdn_string *value, const fdn_string *part);
 bool foundation_runtime_string_starts_with(const fdn_string *value, const fdn_string *prefix);
@@ -595,6 +607,8 @@ uint64_t foundation_runtime_string_builder_length(uint64_t handle);
 void foundation_runtime_string_builder_cut(uint64_t handle, uint64_t length);
 void foundation_runtime_json_write_whole(uint64_t handle, uint8_t before, uint64_t size,
                                          bool negative);
+bool foundation_runtime_json_write_real(uint64_t handle, uint8_t before, double value,
+                                        uint32_t digits);
 void foundation_runtime_json_write_word(uint64_t handle, uint8_t before, const fdn_string *value);
 void foundation_runtime_json_write_text(uint64_t handle, uint8_t before, const fdn_string *value,
                                         uint8_t after);

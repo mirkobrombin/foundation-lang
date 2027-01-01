@@ -49,10 +49,16 @@ typedef struct fdn_channel_select_case {
     fdn_channel_select_kind kind;
 } fdn_channel_select_case;
 
+void *fdn_task_block(size_t size);
+fdn_task *fdn_task_spawn_block(void *frame, fdn_task_poll_fn poll,
+                               fdn_task_move_result_fn move_result,
+                               fdn_task_drop_frame_fn drop_frame);
 fdn_task *fdn_task_spawn(void *frame, fdn_task_poll_fn poll,
                          fdn_task_move_result_fn move_result,
                          fdn_task_drop_frame_fn drop_frame);
 bool fdn_task_poll_wait(fdn_task **task, void *result);
+bool fdn_task_place_enter(uintptr_t *place);
+bool fdn_task_place_leave(uintptr_t *place);
 void fdn_task_wait(fdn_task **task, void *result);
 void fdn_task_drop(fdn_task **task);
 bool fdn_task_cancellation_requested(const fdn_task *task);
@@ -142,6 +148,10 @@ int32_t foundation_runtime_bytes_copy_sdk(uint64_t handle, uint64_t *result);
 int32_t foundation_runtime_bytes_replace_copy(uint64_t *handle, uint64_t source_handle);
 /* A result of 1 requests the regular copy path. Allocation failures use fdn_panic_allocation. */
 int32_t foundation_runtime_bytes_try_copy_small(uint64_t handle, uint64_t *result);
+/* The first byte of a value and how many there are, or a null pointer when it is closed. */
+const uint8_t *foundation_runtime_bytes_view(uint64_t handle, uint64_t *length);
+/* Takes over memory that the runtime allocated. */
+uint64_t foundation_runtime_bytes_take_raw(uint8_t *source, uint64_t length, uint64_t room);
 int32_t foundation_runtime_bytes_copy_from_raw(const uint8_t *source,
                                                uint64_t length,
                                                uint64_t *result);
@@ -559,8 +569,10 @@ void foundation_runtime_net_reader_close(uint64_t reader);
 void foundation_runtime_net_writer_close(uint64_t writer);
 void foundation_runtime_net_controller_close(uint64_t controller);
 void foundation_runtime_net_controller_abort(uint64_t controller);
-/* Reads a line that arrived already. Returns -1 when there is none yet. */
-int32_t foundation_runtime_net_read_line_now(uint64_t reader, uint64_t limit, fdn_string *line);
+/* Reads lines with their breaks up to an empty one, at most `most` of them. */
+void foundation_runtime_net_read_lines_until_start(uint64_t reader, uint64_t limit, uint64_t most,
+                                                   uint64_t deadline, fdn_string *lines,
+                                                   fdn_reactor_operation *operation);
 void foundation_runtime_net_read_line_start(uint64_t reader, uint64_t limit,
                                             fdn_string *line,
                                             fdn_reactor_operation *operation);
@@ -595,6 +607,7 @@ void foundation_runtime_net_write_all_until_start(
     uint64_t writer, const fdn_string *text, uint64_t deadline,
     fdn_reactor_operation *operation);
 void foundation_runtime_net_write_all_cancel(fdn_reactor_operation *operation);
+uint64_t foundation_runtime_net_write_ready(uint64_t writer, const uint8_t *data, uint64_t length);
 void foundation_runtime_net_write_all_bytes_start(
     uint64_t writer, uint64_t bytes, fdn_reactor_operation *operation);
 void foundation_runtime_net_write_all_bytes_until_start(

@@ -119,6 +119,110 @@ fn irWordsRead(&unit irUnit) wordTable {
     read
 }
 
+/// The copy that an instruction makes, also where it stores what the one before it loaded.
+/// Anything else copies nothing.
+fn irCopyAt(&unit irUnit, at u64) irInstruction {
+    const item = irReadInstruction(&unit, at)
+    const stores = match item.operation { Store: true _: false }
+    if !stores return item
+    const none = irInstruction { operation = .Empty }
+    if !item.frame || item.index != 0 || item.condition != 0 || item.right == 0 return none
+    // Little stands between the two, and nothing that writes to memory or leaves the block.
+    const between = irMemoryWriters() | irOperationBit(.Jump) | irOperationBit(.Branch) |
+        irOperationBit(.Return) | irOperationBit(.Panic)
+    var from = at
+    while from > 0 && at - from < 4 && unit.instructions.target(from - 1) != item.right {
+        from -= 1
+        if unit.instructions.among(from, between) return none
+    }
+    if from == 0 || !unit.instructions.among(from - 1, irOperationBit(.Load)) return none
+    const load = irReadInstruction(&unit, from - 1)
+    if load.target != item.right || !load.frame || load.index != 0 || load.condition != 0 ||
+        load.width != item.width return none
+    irInstruction {
+        operation = .Transfer
+        frame = true
+        displacement = load.displacement
+        literal = item.displacement
+        size = item.width
+    }
+}
+
+/// The steps of four bytes in the frame that anything writes. What nobody writes is a gap between
+/// the members of a value.
+fn irListWritten(&unit irUnit, &reach irReach) wordTable {
+    var written = zeroWords(unit.storage / 4)
+    var i u64 = 0
+    while i < unit.instructions.len() {
+        const at = i
+        i += 1
+        if !unit.instructions.placed(at) continue
+        const item = irReadInstruction(&unit, at)
+        const filled = irFilledBy(item)
+        if filled.width != 0 {
+            irMarkSteps(&written, filled.place, filled.width)
+            continue
+        }
+        // Whatever else names a place may write it.
+        if item.frame && irFrameRead(item) == 0 {
+            irMarkSteps(&written, item.displacement, irLargestStep())
+        }
+    }
+    i = 0
+    while i < reach.steps.len() {
+        var part u64 = 0
+        while reach.steps.at(i) != 0 && part < 4 {
+            if i * 4 + part < written.len() { written.set(i * 4 + part, 1) }
+            part += 1
+        }
+        i += 1
+    }
+    written
+}
+
+/// A write of unknown width reaches no further than this.
+fn irLargestStep() u64 { 64 }
+
+fn irMarkSteps(&written wordTable, displacement u64, width u64) void {
+    const depth = irFrameDepth(displacement)
+    if width == 0 || depth == 0 || depth > written.len() * 4 return
+    var at u64 = if depth < width { 0 } else { (depth - width) / 4 }
+    while at <= (depth - 1) / 4 {
+        written.set(at, 1)
+        at += 1
+    }
+}
+
+/// Where a value came from that several copies made next to each other, or nothing. All of them
+/// must have taken their part from the same value, and what lies between them holds nothing.
+fn irWholeOrigin(
+    &origins irOrigins,
+    &written wordTable,
+    state u64,
+    displacement u64,
+    size u64
+) Option<u64> {
+    const depth = irFrameDepth(displacement)
+    if size % 4 != 0 || depth % 4 != 0 || depth < size || depth > written.len() * 4 return .None
+    var from Option<u64> = .None
+    var offset u64 = 0
+    while offset < size {
+        const place = irDisplace(displacement, offset)
+        const step = irFrameDepth(place) / 4 - 1
+        offset += 4
+        if written.at(step) == 0 continue
+        const found = origins.origin(state, place, 4)
+        if found == place return .None
+        const start = irDisplace(found, irOpposite(offset - 4))
+        const first = from else {
+            from = .Some(start)
+            continue
+        }
+        if first != start return .None
+    }
+    from
+}
+
 fn irListOrigins(&unit irUnit) irOrigins {
     var origins = irOrigins {}
     var read = irWordsRead(&unit)
@@ -126,8 +230,8 @@ fn irListOrigins(&unit irUnit) irOrigins {
     while i < unit.instructions.len() && origins.copies.len() < irMostOrigins() {
         const at = i
         i += 1
-        if !match unit.instructions.operation(at) { Transfer: true _: false } continue
-        const item = irReadInstruction(&unit, at)
+        if !unit.instructions.among(at, irOperationBit(.Transfer) | irOperationBit(.Store)) continue
+        const item = irCopyAt(&unit, at)
         if !item.frame || item.index != 0 || item.right != 0 || item.size == 0 ||
             irShareBytes(item.displacement, item.size, item.literal, item.size) ||
             !irReadsWords(&read, item.literal, item.size) continue
@@ -139,11 +243,12 @@ fn irListOrigins(&unit irUnit) irOrigins {
 
 /// Read what was copied from where it came, on every way where neither place was written since. The
 /// first reads of a copy would wait until all of it is there, and a copy that nobody reads goes.
-fn irReadOrigins(&unit irUnit) void {
+/// Return whether something reads elsewhere now.
+fn irReadOrigins(&unit irUnit) bool {
     if unit.claims.len() == 0 || unit.resident || unit.resumes.len() != 0 ||
-        !unit.instructions.holds(.Transfer) return
+        !unit.instructions.holds(.Transfer) return false
     var origins = irListOrigins(&unit)
-    if origins.copies.len() == 0 return
+    if origins.copies.len() == 0 return false
     var reach = irFindReach(&unit, false)
     var i u64 = 0
     while i < origins.copies.len() {
@@ -153,8 +258,10 @@ fn irReadOrigins(&unit irUnit) void {
         }
         i += 1
     }
+    var written = irListWritten(&unit, &reach)
     irListOriginSteps(&unit, &origins)
     irFollowOrigins(&unit, &origins)
+    var turned = false
     i = 0
     while i < unit.order.len() {
         var state = origins.known.at(unit.order.at(i))
@@ -162,11 +269,12 @@ fn irReadOrigins(&unit irUnit) void {
         i += 1
         while step < origins.spans.at(i) {
             const place = origins.steps.at(step)
-            if state != 0 { irReadOrigin(&unit, &origins, place, state) }
+            if state != 0 && irReadOrigin(&unit, &origins, &written, place, state) { turned = true }
             state = origins.behind(step, state)
             step += 3
         }
     }
+    turned
 }
 
 /// Note the instructions of each block that matter to the copies, so that nobody has to look for
@@ -199,13 +307,19 @@ fn irListOriginSteps(&unit irUnit, &origins irOrigins) void {
     discard origins.spans.add(origins.steps.len())
 }
 
-fn irReadOrigin(&unit irUnit, &origins irOrigins, at u64, state u64) void {
+fn irReadOrigin(
+    &unit irUnit,
+    &origins irOrigins,
+    &written wordTable,
+    at u64,
+    state u64
+) bool {
     const operation = unit.instructions.operation(at)
-    if !match operation { Load: true Branch: true Transfer: true _: false } return
+    if !match operation { Load: true Branch: true Transfer: true _: false } return false
     var item = irReadInstruction(&unit, at)
     const branches = match operation { Branch: true _: false }
     if !item.frame || item.index != 0 || branches != item.memory ||
-        !branches && item.condition != 0 return
+        !branches && item.condition != 0 return false
     const width = match operation {
         Load: item.width
         Transfer: item.size
@@ -218,16 +332,21 @@ fn irReadOrigin(&unit irUnit, &origins irOrigins, at u64, state u64) void {
     var place = item.displacement
     var steps u64 = 0
     while steps < 8 {
-        const from = origins.origin(holds, place, width)
+        var from = origins.origin(holds, place, width)
+        if from == place && width > 4 {
+            const whole = irWholeOrigin(&origins, &written, holds, place, width) else { break }
+            from = whole
+        }
         // A copy goes word by word, so it cannot come from a place that it writes itself.
         if from == place || moves && item.right == 0 &&
             irShareBytes(from, width, item.literal, width) break
         place = from
         steps += 1
     }
-    if steps == 0 return
+    if steps == 0 return false
     item.displacement = place
     unit.instructions.set(at, item)
+    true
 }
 
 /// Find what holds at the start of every block: what holds at the end of all that lead to it.

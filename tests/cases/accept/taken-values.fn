@@ -1,0 +1,132 @@
+import std.array
+
+enum shape {
+    Empty
+    Flag(bool)
+    Name(String)
+    Many(array.Array<u64>)
+}
+
+struct row {
+    mark u64
+    key String
+    value shape
+}
+
+struct entry {
+    Key String
+    Value shape
+}
+
+struct table {
+    rows array.Array<row>
+    first usize
+    length u64
+
+    fn next(&self) Option<entry> {
+        if self.length == 0 return .None
+        const at = self.first
+        self.first = at + 1
+        self.length -= 1
+        const taken = replace self.rows[at] with row { mark = 0 key = "" value = shape.Empty }
+        const row { mark key value } = taken
+        .Some(entry { Key = key Value = value })
+    }
+}
+
+fn weigh($value shape) u64 {
+    match value {
+        Empty: 1
+        Flag(on): if on { 2 } else { 3 }
+        Name(content): u64.From(len(content))
+        Many(items): u64.From(items.Len())
+    }
+}
+
+fn total($from table) u64 {
+    var sum u64 = 0
+    var rest = $from
+    while true {
+        const found = rest.next() else { break }
+        const entry { Key Value } = found
+        sum += u64.From(len(Key)) + weigh($Value)
+    }
+    sum
+}
+
+// The tag of a result comes from two ways, and a value goes through several places on its way.
+fn pick(at u64) Option<entry> {
+    if at % 3 == 0 return .None
+    const made = entry { Key = f"key ${at}" Value = if at % 3 == 1 { shape.Flag(true) } else { shape.Name(f"name ${at}") } }
+    const kept = made
+    .Some(kept)
+}
+
+fn showParts($value entry, before u64) u64 {
+    const entry { Key Value } = value
+    const size = u64.From(len(Key))
+    match Value {
+        Empty: before
+        Flag(on): if on { before + size } else { before }
+        Name(content): before + size * 100 + u64.From(len(content))
+        Many(items): before + u64.From(items.Len())
+    }
+}
+
+struct pair {
+    left entry
+    right entry
+}
+
+fn swapped($from pair) pair {
+    const pair { left right } = from
+    pair { left = right right = left }
+}
+
+fn main(args [String]) i32 {
+    var rows = array.New<row>()
+    var i u64 = 0
+    while i < 40 {
+        const value = if i % 4 == 0 { shape.Empty } else {
+            if i % 4 == 1 { shape.Flag(i % 8 == 1) } else {
+                if i % 4 == 2 { shape.Name(f"a text that is longer than the short ones ${i}") } else {
+                    var items = array.New<u64>()
+                    items.Push(i)
+                    items.Push(i + 1)
+                    shape.Many(items)
+                }
+            }
+        }
+        rows.Push(row { mark = i key = f"key ${i}" value = value })
+        i += 1
+    }
+    print(total(table { rows = rows first = 0 length = 40 }))
+    var sum u64 = 0
+    i = 0
+    while i < 30 {
+        const found = pick(i) else {
+            sum += 1
+            i += 1
+            continue
+        }
+        sum = showParts($found, sum)
+        i += 1
+    }
+    print(sum)
+    var both = pair {
+        left = entry { Key = "left" Value = shape.Name("first") }
+        right = entry { Key = "right side of the pair" Value = shape.Flag(true) }
+    }
+    i = 0
+    while i < 3 {
+        both = swapped($both)
+        i += 1
+    }
+    print(both.left.Key)
+    print(both.right.Key)
+    const pair { left right } = both
+    print(showParts($left, 1))
+    print(showParts($right, 2))
+    discard args
+    0
+}

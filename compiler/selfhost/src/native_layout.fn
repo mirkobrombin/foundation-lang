@@ -18,6 +18,8 @@ struct nativeRecordPlan {
     custom bool = false
     // One more than the only field to release, when the record adds nothing to it.
     sole u64 = 0
+    // How many tests a release of the fields in place takes, or zero when a routine does it.
+    pieces u64 = 0
 }
 
 enum nativeLayoutState {
@@ -102,6 +104,28 @@ fn nativeSoleField(&machine nativeMachine, &fields arena<nativeStorage>) u64 {
     sole
 }
 
+/// How many values the fields of a record release, when they are few.
+fn nativeDropPieces(&machine nativeMachine, &fields arena<nativeStorage>) u64 {
+    var pieces u64 = 0
+    var i u64 = 0
+    while i < fields.len() {
+        const field = fields.take(i) else { return 0 }
+        fields.restore(i, field)
+        i += 1
+        if !nativeManaged(&machine, field.cleanup) continue
+        if field.count * field.leaves != 1 return 0
+        pieces += match field.cleanup {
+            Embedded(id): {
+                const inner = nativeKnownRecord(&machine, id) else { return 0 }
+                if inner.pieces == 0 { 1 } else { inner.pieces }
+            }
+            _: 1
+        }
+        if pieces > 4 return 0
+    }
+    pieces
+}
+
 /// Compute members before publishing their contiguous range. A pointer
 /// ends layout recursion; an embedded record needs its complete size.
 fn nativeComputeRecord(
@@ -159,6 +183,7 @@ fn nativeComputeRecord(
         layout.vectors = nativeRecordVectors(&fields, cursor.end, guarded)
     }
     if managed && !guarded && !record.cUnion { layout.sole = nativeSoleField(&machine, &fields) }
+    if managed && !guarded && !record.cUnion { layout.pieces = nativeDropPieces(&machine, &fields) }
     i = 0
     while i < fields.len() {
         const field = fields.take(i) else { return .None }

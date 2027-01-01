@@ -182,7 +182,9 @@ fn irCallContract(
     }
     if method.consumes { irStore(&b, irBehind(receiver.block), 8, irValue {}) }
     var types = nativeMethodTypes(&program, call.contractID, call.method)
+    const inner = irOwnsCalls(&machine)
     var values = newArena<irPassed>()
+    if inner { discard values.add(irPassed { argument = .Word(irValue { register = first }) }) }
     var i u64 = 1
     while i < given.len() {
         discard values.add(irReadPassed(&given, i))
@@ -192,6 +194,10 @@ fn irCallContract(
     var extra = irValues {}
     discard extra.add(irLoad(&b, irShifted(table, 8 + call.method * 8), .U64))
     discard extra.add(irValue {})
+    if inner {
+        return irDirectCall(&b, &machine, &program, irCall { entry = .Code valued = true },
+            &values, &extra, &type, sink, span)
+    }
     irPublicCall(&b, &machine, &program, irCall { entry = .Code valued = true },
         .Some(irValue { register = first }), &types, &values, &extra, &type, sink, .Some(span))
 }
@@ -203,6 +209,7 @@ fn irOpenMethod(
     &program firProgram,
     &function firFunction
 ) bool {
+    if irOwnsCalls(&machine) return true
     if irCrosses(&machine, &program, &function.returnType) return false
     var i u64 = 1
     while i < function.parameters.len() {
@@ -225,6 +232,17 @@ fn irMethodEntry(
     record u64
 ) Option<irUnit> {
     if function.parameters.len() == 0 return .None
+    if irOwnsCalls(&machine) {
+        var inner = irOpenInner(&machine, &function)
+        const object = irPartParameter(&inner.b)
+        discard inner.passing.next(false, false)
+        const passed = irMethodReceiver(&inner.b, &machine, &program, &function, &target,
+            surface, record, object) else { return .None }
+        discard inner.values.add(passed)
+        var extra = irValues {}
+        const entry = irCall { function = target.function leaf = true }
+        return irCloseInner(&inner, &machine, &program, &function, entry, &extra)
+    }
     const place = nativeNoPlace()
     var b = irOpenPart(place)
     var type = copySemanticType(&function.returnType)
@@ -243,6 +261,7 @@ fn irMethodEntry(
             &b, &machine, &program, &parameter, &gate.crossing) else { return .None }
         discard values.add(passed)
     }
+    irPassGate(&b, &gate)
     const carrier = irCarrierOf(&machine, &program, &type)
     var slot = irBehind(gate.pointer)
     const sink = irResultSink(&b, &machine, &program, carrier, gate.pointer, &slot) else {

@@ -17,6 +17,17 @@ fn jsMemoryNative(symbol String) String {
     if symbol == "foundation_runtime_hash_word" return "fdnHashWord"
     if symbol == "foundation_runtime_hash_number" return "fdnHashWord"
     if symbol == "foundation_runtime_same_bytes" return "fdnSameBytes"
+    if symbol == "foundation_runtime_string_from" return "fdnTextFrom"
+    ""
+}
+
+// The function that puts a number together from the bytes of a list, for one of std.bits.
+fn jsByteRead(name String) String {
+    if name == "ReadU16" return "fdnReadU16"
+    if name == "ReadU32" return "fdnReadU32"
+    if name == "ReadU64" return "fdnReadU64"
+    if name == "ReadF32" return "fdnReadF32"
+    if name == "ReadF64" return "fdnReadF64"
     ""
 }
 
@@ -34,6 +45,30 @@ fn jsMemoryRuntime() String {
         "    constructor(pointer, count) { this.pointer = pointer; this.length = Number(count) + 1; }\n" +
         "}\n" +
         "function fdnSequence(owner, items, count) { return new FdnSlice(owner[items], owner[count]); }\n" +
+        "// The bytes of a text, which nobody can change through the view.\n" +
+        "function fdnTextView(value) {\n" +
+        "    const bytes = fdnTextBytes(value);\n" +
+        "    return new FdnSlice(new FdnPointer(bytes, 0), bytes.length);\n" +
+        "}\n" +
+        "function fdnTextFrom(pointer, count) {\n" +
+        "    const cells = pointer.cells, end = pointer.at + Number(count);\n" +
+        "    return fdnTextDecoder.decode(cells instanceof Uint8Array\n" +
+        "        ? cells.subarray(pointer.at, end) : Uint8Array.from(cells.slice(pointer.at, end)));\n" +
+        "}\n" +
+        "const fdnReadCells = new Uint8Array(8);\n" +
+        "const fdnReadView = new DataView(fdnReadCells.buffer);\n" +
+        "function fdnReadBytes(list, at, count) {\n" +
+        "    const from = Number(at);\n" +
+        "    if (from + count > list.length - 1) fdnPanic('a read goes past the end of the bytes');\n" +
+        "    const pointer = fdnListPointer(list);\n" +
+        "    for (let i = 0; i < count; ++i) fdnReadCells[i] = pointer.cells[pointer.at + from + i] ?? 0;\n" +
+        "    return fdnReadView;\n" +
+        "}\n" +
+        "function fdnReadU16(list, at) { return fdnReadBytes(list, at, 2).getUint16(0, true); }\n" +
+        "function fdnReadU32(list, at) { return fdnReadBytes(list, at, 4).getUint32(0, true); }\n" +
+        "function fdnReadU64(list, at) { return fdnReadBytes(list, at, 8).getBigUint64(0, true); }\n" +
+        "function fdnReadF32(list, at) { return fdnReadBytes(list, at, 4).getFloat32(0, true); }\n" +
+        "function fdnReadF64(list, at) { return fdnReadBytes(list, at, 8).getFloat64(0, true); }\n" +
         "function fdnItem(list, index) {\n" +
         "    const at = fdnIndex(list, index);\n" +
         "    if (list instanceof FdnSlice) return list.pointer.cells[list.pointer.at + at - 1];\n" +

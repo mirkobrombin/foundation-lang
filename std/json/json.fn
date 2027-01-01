@@ -14,6 +14,15 @@ extern c fn matchesAt(
 
 // Goes over white space and returns the byte that follows, or 256 at the end.
 fn nextJsonByte(data [u8], &offset u64) u64 {
+    const start u64 = offset + 0
+    const at = usize.From(start)
+    if at >= len(data) return 256
+    const byte = data[at]
+    if byte > 32 return u64.From(byte)
+    byteAfterSpaces(data, &offset)
+}
+
+fn byteAfterSpaces(data [u8], &offset u64) u64 {
     const size = u64.From(len(data))
     var index u64 = offset + 0
     while index < size {
@@ -28,13 +37,19 @@ fn nextJsonByte(data [u8], &offset u64) u64 {
     256
 }
 
-// The hash of the bytes of a key, in 32 bits.
+// The length of a key with three of its bytes, which tells most keys apart.
 fn keyMark(data [u8]) u64 {
-    var hash u64 = 2166136261
-    for code in data {
-        hash = ((hash ^ u64.From(code)) * 16777619) & 4294967295
-    }
-    hash
+    rangeMark(data, 0, u64.From(len(data)))
+}
+
+// The mark of a key that stands between two places.
+fn rangeMark(data [u8], from u64, to u64) u64 {
+    const size = to - from
+    if size == 0 return 0
+    const first = u64.From(data[usize.From(from)])
+    const middle = u64.From(data[usize.From(from + size / 2)])
+    const last = u64.From(data[usize.From(to - 1)])
+    (size << 24) | (first << 16) | (middle << 8) | last
 }
 
 extern c fn nextStringByte(
@@ -53,6 +68,12 @@ extern c fn finishText(handle u64) String as foundation_runtime_string_builder_f
 extern c fn closeText(handle u64) void as foundation_runtime_string_builder_close
 extern c fn putSign(handle u64, before u8, sign u8) void as foundation_runtime_json_write_sign
 extern c fn putWord(handle u64, before u8, value String) void as foundation_runtime_json_write_word
+extern c fn putReal(
+    handle u64,
+    before u8,
+    value f64,
+    digits u32
+) bool as foundation_runtime_json_write_real
 extern c fn putText(
     handle u64,
     before u8,
@@ -235,11 +256,17 @@ fn releaseValues(&pending rows.Array<Value>) void {
         match next {
             Array(inner): {
                 var open = inner
-                collectItems(&open.items, &pending)
+                if open.nests {
+                    open.nests = false
+                    collectItems(&open.items, &pending)
+                }
             }
             Object(inner): {
                 var open = inner
-                collectFields(&open.fields, &pending)
+                if open.nests {
+                    open.nests = false
+                    collectFields(&open.fields, &pending)
+                }
             }
             _: {}
         }
@@ -273,8 +300,11 @@ struct Array {
     // The values before this position were taken out.
     first usize
     length u64
+    // Whether a list or an object was ever among the values.
+    nests bool
 
     fn drop(&self) void {
+        if !self.nests return
         var pending = rows.New<Value>()
         collectItems(&self.items, &pending)
         releaseValues(&pending)
@@ -317,13 +347,14 @@ struct Array {
     }
 
     fn Add(&self, $value Value) void {
+        if holdsMore(value) { self.nests = true }
         self.items.Push($value)
         self.length += 1
     }
 }
 
-// One field of an object: its key with the hash of the key, which tells most keys apart
-// without a look at their bytes, and its value.
+// One field of an object: its key with the mark of the key, which tells most keys apart
+// without a look at all their bytes, and its value.
 struct slot {
     mark u64
     key String
@@ -340,8 +371,11 @@ struct Object {
     // The fields before this position were taken out.
     first usize
     length u64
+    // Whether a list or an object was ever among the values.
+    nests bool
 
     fn drop(&self) void {
+        if !self.nests return
         var pending = rows.New<Value>()
         collectFields(&self.fields, &pending)
         releaseValues(&pending)
@@ -359,6 +393,7 @@ struct Object {
     }
 
     fn append(&self, $key String, $value Value) void {
+        if holdsMore(value) { self.nests = true }
         const mark = keyMark(key)
         self.fields.Push(slot { mark = mark key = key value = value })
         self.length += 1
@@ -373,6 +408,26 @@ struct Object {
             at += 1
         }
         .None
+    }
+
+    // Notes the mark of the last key. Reports whether no field before it has the same key. The
+    // bits say which marks came before, so a key with a bit of its own is new.
+    fn markLast(&self, mark u64, &bits u64) bool {
+        const last = self.fields.Len() - 1
+        self.fields[last].mark = mark
+        const one u64 = 1
+        const bit = one << ((mark ^ (mark >> 6) ^ (mark >> 11) ^ (mark >> 21)) & 63)
+        const known = bits & bit
+        bits = bits | bit
+        if known == 0 return true
+        var at = self.first
+        while at < last {
+            if self.fields[at].mark == mark && self.fields[at].key == self.fields[last].key {
+                return false
+            }
+            at += 1
+        }
+        true
     }
 
     fn has(self, expected String) bool {
@@ -470,6 +525,13 @@ struct parser {
     stack frameStack
     pending Option<Value>
     result Option<Value>
+    // How many lists and objects are open around the value that is read by calls.
+    depth u64
+    // How many fields the last object at a depth had. The next one there is often alike, and its
+    // list gets room for them at once.
+    usual [16]u64
+    // Why the reading of a value stopped.
+    failure Error
 
     fn skipWhitespace(&self, source String) void {
         discard nextJsonByte(source, &self.offset)
@@ -596,126 +658,245 @@ struct parser {
         .Ok(.Number(readSlice(source, start, end)))
     }
 
-    // Reads a value and the values inside it by calls of its own. The depth counts the lists
-    // and objects around it.
-    fn readValue(&self, source String, depth u64) Result<Value, Error> {
-        if depth > self.maxDepth {
-            return .Err(parseError(.DepthLimit, self.offset))
-        }
-        const byte = nextJsonByte(source, &self.offset)
-        if byte == 256 {
-            return .Err(parseError(.UnexpectedEnd, self.offset))
-        }
-        if byte == 91 return self.readArray(source, depth)
-        if byte == 123 return self.readObject(source, depth)
-        self.parseScalar(source, byte)
+    // Notes why the reading of a value stops. Zero is no place behind a value.
+    fn fail(&self, kind ErrorKind, offset u64) u64 {
+        self.failure = parseError(kind, offset)
+        0
     }
 
-    fn readArray(&self, source String, depth u64) Result<Value, Error> {
-        self.offset = self.offset + 1
+    // Reads a value from the current place and the values inside it by calls of its own, each to
+    // the place where it stays. The depth counts the lists and objects around it.
+    fn readValue(&self, source String, data [u8], depth u64, &into Value) bool {
+        if depth > self.maxDepth return self.fail(.DepthLimit, self.offset) != 0
+        const at = tapeSpaces(data, self.offset)
+        if at >= u64.From(len(data)) return self.fail(.UnexpectedEnd, at) != 0
+        self.depth = depth
+        const end = self.readKnown(source, data, at, &into)
+        if end == 0 return false
+        self.offset = end
+        true
+    }
+
+    // Reads the value that starts at a place. This and the functions it calls return the place
+    // behind what they read, or zero.
+    fn readKnown(&self, source String, data [u8], at u64, &into Value) u64 {
+        const byte = data[usize.From(at)]
+        if byte == 34 {
+            var content = ""
+            const end = self.readText(source, at, &content)
+            into = .Text(content)
+            return end
+        }
+        if byte == 123 return self.readObject(source, data, at, &into)
+        if byte == 91 return self.readArray(source, data, at, &into)
+        self.readPlain(source, at, u64.From(byte), &into)
+    }
+
+    fn readPlain(&self, source String, at u64, byte u64, &into Value) u64 {
+        self.offset = at
+        if byte == 45 || isDigit(byte) {
+            var end = at
+            if !scanNumber(source, &end) return self.fail(.InvalidNumber, end)
+            into = .Number(readSlice(source, at, end))
+            return end
+        }
+        const value = self.parseScalar(source, byte) else error {
+            self.failure = error
+            return 0
+        }
+        into = value
+        self.offset
+    }
+
+    // Reads a string from its quote on.
+    fn readText(&self, source String, at u64, &into String) u64 {
+        const start = at + 1
+        self.offset = start
+        const byte = readPlainString(source, &self.offset, &into)
+        if byte == 34 return self.offset
+        self.readHardText(source, start, byte, &into)
+    }
+
+    fn readHardText(&self, source String, start u64, byte u64, &into String) u64 {
+        if byte == 256 return self.fail(.UnexpectedEnd, self.offset)
+        if byte != 92 return self.fail(.InvalidString, self.offset)
+        const content = self.parseEscapedString(source, start) else error {
+            self.failure = error
+            return 0
+        }
+        into = content
+        self.offset
+    }
+
+    fn readArray(&self, source String, data [u8], from u64, &into Value) u64 {
+        const size = u64.From(len(data))
+        var at = tapeSpaces(data, from + 1)
         var items = newArray()
-        if nextJsonByte(source, &self.offset) == 93 {
-            self.offset = self.offset + 1
-            return .Ok(.Array(items))
+        if at < size && data[usize.From(at)] == 93 {
+            into = .Array(items)
+            return at + 1
         }
-        var previousWasNumber = false
-        var previousWasString = false
+        const tooDeep = self.depth >= self.maxDepth
+        self.depth += 1
+        var before u8 = 0
         while true {
-            if depth >= self.maxDepth {
-                return .Err(parseError(.DepthLimit, self.offset))
+            if tooDeep return self.fail(.DepthLimit, at)
+            if at >= size return self.fail(.UnexpectedEnd, at)
+            const byte = data[usize.From(at)]
+            if byte == 91 || byte == 123 { items.nests = true }
+            const end u64 = if items.length < 8 { 0 } else {
+                self.readBlock(source, at, before, byte, &items)
             }
-            if self.offset >= self.length {
-                return .Err(parseError(.UnexpectedEnd, self.offset))
+            if end != 0 { at = end } else {
+                const last = items.items.Len()
+                items.items.Push(Value.Null)
+                items.length += 1
+                at = self.readKnown(source, data, at, &items.items[last])
+                if at == 0 return 0
             }
-            const byte = readByte(source, self.offset)
-            if byte == 91 || byte == 123 {
-                const child = self.readValue(source, depth + 1) else error { return .Err(error) }
-                items.Add($child)
-                previousWasNumber = false
-                previousWasString = false
-            } else {
-                const number = byte == 45 || isDigit(byte)
-                const string = byte == 34
-                var tags u16 = 0
-                if items.length >= 8 && (byte == 110 || byte == 116 || byte == 102) &&
-                    self.length - self.offset >= 40 &&
-                    scanLiteralBlock(source, &self.offset, &tags) {
-                    items.addLiteralBlock(tags)
-                } else {
-                    const packed = (number && previousWasNumber &&
-                        self.tryNumberBlock(source, &items)) ||
-                        (string && previousWasString && self.tryStringBlock(source, &items))
-                    if !packed {
-                        const value = self.parseScalar(source, byte) else error {
-                            return .Err(error)
-                        }
-                        items.Add($value)
-                    }
-                }
-                previousWasNumber = number
-                previousWasString = string
+            before = byte
+            at = tapeSpaces(data, at)
+            if at >= size return self.fail(.UnexpectedEnd, at)
+            const next = data[usize.From(at)]
+            at += 1
+            if next == 93 {
+                self.depth -= 1
+                into = .Array(items)
+                return at
             }
-            const closed = self.delimiter(source, 93) else error { return .Err(error) }
-            if closed return .Ok(.Array(items))
+            if next != 44 return self.fail(.UnexpectedToken, at - 1)
+            at = tapeSpaces(data, at)
         }
-        .Err(parseError(.UnexpectedEnd, self.offset))
+        0
     }
 
-    // Reads the value of a field, which the key and its colon came before.
-    fn readMember(&self, source String, depth u64) Result<Value, Error> {
-        if depth >= self.maxDepth {
-            return .Err(parseError(.DepthLimit, self.offset))
+    // Reads the next eight values of a long list at once when they are alike. Returns the place
+    // behind them, or zero.
+    fn readBlock(&self, source String, at u64, before u8, byte u8, &items Array) u64 {
+        self.offset = at
+        if byte == 110 || byte == 116 || byte == 102 {
+            var tags u16 = 0
+            if self.length - at < 40 || !scanLiteralBlock(source, &self.offset, &tags) return 0
+            items.addLiteralBlock(tags)
+            return self.offset
         }
-        if self.offset >= self.length {
-            return .Err(parseError(.UnexpectedEnd, self.offset))
+        if byte == 34 {
+            if before != 34 || !self.tryStringBlock(source, &items) return 0
+            return self.offset
         }
-        const byte = readByte(source, self.offset)
-        if byte == 91 || byte == 123 return self.readValue(source, depth + 1)
-        self.parseScalar(source, byte)
+        const numbers = (byte == 45 || isDigit(u64.From(byte))) &&
+            (before == 45 || isDigit(u64.From(before)))
+        if !numbers || !self.tryNumberBlock(source, &items) return 0
+        self.offset
     }
 
-    fn readObject(&self, source String, depth u64) Result<Value, Error> {
-        self.offset = self.offset + 1
+    fn readObject(&self, source String, data [u8], from u64, &into Value) u64 {
+        const size = u64.From(len(data))
+        var at = tapeSpaces(data, from + 1)
         var fields = newObject()
-        if nextJsonByte(source, &self.offset) == 125 {
-            self.offset = self.offset + 1
-            return .Ok(.Object(fields))
+        if at < size && data[usize.From(at)] == 125 {
+            into = .Object(fields)
+            return at + 1
         }
+        const tooDeep = self.depth >= self.maxDepth
+        self.depth += 1
+        const level = usize.From(self.depth & 15)
+        fields.fields.Reserve(usize.From(self.usual[level]))
+        var bits u64 = 0
         while true {
-            const key = self.parseKey(source, &fields) else error { return .Err(error) }
-            const value = self.readMember(source, depth) else error { return .Err(error) }
-            fields.append($key, $value)
-            const closed = self.delimiter(source, 125) else error { return .Err(error) }
-            if closed return .Ok(.Object(fields))
+            if at >= size return self.fail(.UnexpectedEnd, at)
+            if data[usize.From(at)] != 34 return self.fail(.UnexpectedToken, at)
+            // The key and the value go straight to the place where they stay.
+            const last = fields.fields.Len()
+            fields.fields.Push(slot { mark = 0 key = "" value = Value.Null })
+            fields.length += 1
+            const start = at + 1
+            self.offset = start
+            const closing = readPlainString(source, &self.offset, &fields.fields[last].key)
+            at = self.offset
+            var mark u64 = 0
+            if closing == 34 { mark = rangeMark(data, start, at - 1) } else {
+                at = self.readHardText(source, start, closing, &fields.fields[last].key)
+                if at == 0 return 0
+                mark = keyMark(fields.fields[last].key)
+            }
+            if !fields.markLast(mark, &bits) return self.fail(.DuplicateKey, at)
+            at = tapeSpaces(data, at)
+            if at >= size || data[usize.From(at)] != 58 {
+                return self.fail(.UnexpectedToken, at)
+            }
+            at = tapeSpaces(data, at + 1)
+            if tooDeep return self.fail(.DepthLimit, at)
+            if at >= size return self.fail(.UnexpectedEnd, at)
+            const byte = data[usize.From(at)]
+            if byte == 91 || byte == 123 { fields.nests = true }
+            at = self.readKnown(source, data, at, &fields.fields[last].value)
+            if at == 0 return 0
+            at = tapeSpaces(data, at)
+            if at >= size return self.fail(.UnexpectedEnd, at)
+            const next = data[usize.From(at)]
+            at += 1
+            if next == 125 {
+                self.depth -= 1
+                self.usual[level] = fields.length & 63
+                into = .Object(fields)
+                return at
+            }
+            if next != 44 return self.fail(.UnexpectedToken, at - 1)
+            at = tapeSpaces(data, at)
             if fields.length == 64 {
-                return self.readLargeObject(source, indexObject($fields), depth)
+                return self.readLargeObject(source, data, at, indexObject($fields), &into)
             }
         }
-        .Err(parseError(.UnexpectedEnd, self.offset))
+        0
     }
 
     // Goes on with an object of many fields, whose keys are in a table.
     fn readLargeObject(
         &self,
         source String,
+        data [u8],
+        from u64,
         $object own parsedObject,
-        depth u64
-    ) Result<Value, Error> {
+        &into Value
+    ) u64 {
         var fields = object
+        var at = from
         while true {
-            const key = self.parseIndexedKey(source, &fields) else error { return .Err(error) }
-            const value = self.readMember(source, depth) else error { return .Err(error) }
+            self.offset = at
+            const key = self.parseIndexedKey(source, &fields) else error {
+                self.failure = error
+                return 0
+            }
+            at = self.offset
+            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            var value = Value.Null
+            at = self.readKnown(source, data, at, &value)
+            if at == 0 return 0
             fields.append($key, $value)
-            const closed = self.delimiter(source, 125) else error { return .Err(error) }
-            if closed return .Ok(.Object(fields.finish()))
+            at = tapeSpaces(data, at)
+            if at >= self.length return self.fail(.UnexpectedEnd, at)
+            const next = data[usize.From(at)]
+            at += 1
+            if next == 125 {
+                self.depth -= 1
+                into = .Object(fields.finish())
+                return at
+            }
+            if next != 44 return self.fail(.UnexpectedToken, at - 1)
+            at = tapeSpaces(data, at)
         }
-        .Err(parseError(.UnexpectedEnd, self.offset))
+        0
     }
 
     fn parseDocument(&self, source String) Result<Value, Error> {
         // Calls of its own read a document of usual depth. One that may nest deeper than the
         // stack of calls allows is read step by step.
-        if self.maxDepth <= 512 return self.readValue(source, 0)
+        if self.maxDepth <= 512 {
+            var value = Value.Null
+            if !self.readValue(source, source, 0, &value) return .Err(self.failure)
+            return .Ok(value)
+        }
         var running = true
         while running {
             const more = self.step(source) else error {
@@ -1079,11 +1260,26 @@ struct parser {
 }
 
 fn newArray() own Array {
-    own Array { items = rows.New<Value>() first = 0 length = 0 }
+    own Array { items = rows.New<Value>() first = 0 length = 0 nests = false }
+}
+
+// A reader of a text from a place on.
+fn newParser(source String, offset u64, maxDepth u64) parser {
+    parser {
+        offset = offset
+        length = text.ByteLen(source)
+        maxDepth = maxDepth
+        stack = frameStack { top = .None spare = .None depth = 0 }
+        pending = .None
+        result = .None
+        depth = 0
+        usual = [0; 16]
+        failure = parseError(.UnexpectedEnd, 0)
+    }
 }
 
 fn newObject() own Object {
-    own Object { fields = rows.New<slot>() first = 0 length = 0 }
+    own Object { fields = rows.New<slot>() first = 0 length = 0 nests = false }
 }
 
 fn parseError(kind ErrorKind, offset u64) Error {
@@ -1163,14 +1359,7 @@ fn Parse(source String) Result<Value, Error> {
 }
 
 fn ParseWithOptions(source String, options ParseOptions) Result<Value, Error> {
-    var state = parser {
-        offset = 0
-        length = text.ByteLen(source)
-        maxDepth = options.MaxDepth
-        stack = frameStack { top = .None spare = .None depth = 0 }
-        pending = .None
-        result = .None
-    }
+    var state = newParser(source, 0, options.MaxDepth)
     const value = state.parseDocument(source) else error {
         return .Err(error)
     }

@@ -1,0 +1,115 @@
+package main
+
+import std.array
+import std.format
+import std.text
+
+// A closure that is lent to a call: the callee may repeat it, pass it on, or come back to the
+// function that made it.
+
+struct node {
+    name String
+    children array.Array<u64>
+}
+
+struct tree {
+    nodes array.Array<node>
+
+    fn Each(self, at u64, visit fn(u64) void) void {
+        for child in self.nodes[usize.From(at)].children {
+            visit(child)
+        }
+    }
+
+    // Lends its own argument to another call.
+    fn Twice(self, at u64, visit fn(u64) void) void {
+        self.Each(at, visit)
+        self.Each(at, visit)
+    }
+}
+
+struct totals {
+    nodes u64 = 0
+    bytes u64 = 0
+    deepest u64 = 0
+}
+
+fn walk(tree tree, at u64, depth u64, &seen totals) void {
+    seen.nodes += 1
+    if depth > seen.deepest { seen.deepest = depth }
+    tree.Each(at, fn(child u64) void capture(tree, depth, &seen) {
+        seen.bytes += text.ByteLen(tree.nodes[usize.From(child)].name)
+        walk(tree, child, depth + 1, &seen)
+    })
+}
+
+fn wide(tree tree, at u64, &seen totals) void {
+    tree.Twice(at, fn(child u64) void capture(tree, &seen) {
+        seen.nodes += 1
+        tree.Each(child, fn(below u64) void capture(&seen) {
+                seen.bytes += below
+            })
+    })
+}
+
+fn apply(count u64, work fn(u64) u64) u64 {
+    var sum u64 = 0
+    var i u64 = 0
+    while i < count {
+        sum += work(i)
+        i += 1
+    }
+    sum
+}
+
+fn choose(low bool, base u64) u64 {
+    const word = "word"
+    // Both closures can take the same place in the frame.
+    if low return apply(4, fn(i u64) u64 capture(base) { base + i })
+    apply(4, fn(i u64) u64 capture(base, word) { base * i + text.ByteLen(word) })
+}
+
+fn cut(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else problem {
+        return match problem {
+            OutOfBounds: "outside"
+            InvalidBoundary: "inside a character"
+        }
+    }
+    "[" + part + "]"
+}
+
+fn add(&tree tree, parent u64, name String) u64 {
+    const index = u64.From(tree.nodes.Len())
+    tree.nodes.Push(node { name = text.Copy(name) children = array.New<u64>() })
+    if index != parent { tree.nodes[usize.From(parent)].children.Push(index) }
+    index
+}
+
+fn main() i32 {
+    var grown = tree { nodes = array.New<node>() }
+    const root = add(&grown, 0, "root")
+    var i u64 = 0
+    while i < 5 {
+        const middle = add(&grown, root, "middle " + format.U64(i))
+        var k u64 = 0
+        while k < i {
+            const low = add(&grown, middle, "a name that does not fit into its value " + format.U64(k))
+            discard add(&grown, low, "é")
+            k += 1
+        }
+        i += 1
+    }
+    var seen = totals {}
+    walk(grown, root, 1, &seen)
+    print(f"${seen.nodes} ${seen.bytes} ${seen.deepest}")
+    var twice = totals {}
+    wide(grown, root, &twice)
+    print(f"${twice.nodes} ${twice.bytes}")
+    print(f"${choose(true, 10)} ${choose(false, 10)}")
+    const value = "aéb and some more text behind it"
+    print(cut(value, 0, 1) + cut(value, 1, 3) + cut(value, 0, 2) + cut(value, 2, 3))
+    print(cut(value, 3, 3) + cut(value, 0, 33) + cut(value, 0, 34) + cut(value, 4, 3))
+    print(cut("", 0, 0) + cut("", 0, 1) + cut(value, 33, 33) + cut(value, 5, 33))
+    0
+}

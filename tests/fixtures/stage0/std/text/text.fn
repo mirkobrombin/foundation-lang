@@ -1,0 +1,251 @@
+package std.text
+
+enum RangeError {
+    OutOfBounds
+    InvalidBoundary
+}
+
+enum BuilderError {
+    Closed
+    InvalidCodePoint
+}
+
+extern c fn copyNative(value String) String as foundation_runtime_string_copy
+extern c fn containsNative(value String, part String) bool as foundation_runtime_string_contains
+extern c fn startsWithNative(value String, prefix String) bool as foundation_runtime_string_starts_with
+extern c fn endsWithNative(value String, suffix String) bool as foundation_runtime_string_ends_with
+extern c fn sliceNative(value String, start u64, end u64, &result String) i32 as foundation_runtime_string_slice
+extern c fn byteAtNative(value String, index u64, &result u64) i32 as foundation_runtime_string_byte_at
+extern c fn findNative(value String, part String, &result u64) bool as foundation_runtime_string_find
+extern c fn findFromNative(
+    value String,
+    part String,
+    start u64,
+    &result u64
+) bool as foundation_runtime_string_find_from
+extern c fn changeCaseNative(value String, upper bool) String as foundation_runtime_string_change_case
+extern c fn compareNative(left String, right String) i32 as foundation_runtime_string_compare
+extern c fn openBuilderNative() u64 as foundation_runtime_string_builder_open
+extern c fn appendBuilderNative(handle u64, value String) void as foundation_runtime_string_builder_append
+extern c fn replaceNative(value String, part String, fresh String) String as foundation_runtime_string_replace
+extern c fn openSizedBuilderNative(size u64) u64 as foundation_runtime_string_builder_open_with
+extern c fn appendCodePointNative(handle u64, value u64) bool as foundation_runtime_string_builder_append_code_point
+extern c fn finishBuilderNative(handle u64) String as foundation_runtime_string_builder_finish
+extern c fn closeBuilderNative(handle u64) void as foundation_runtime_string_builder_close
+
+struct Builder {
+    handle u64
+
+    fn Write(&self, value String) Result<bool, BuilderError> {
+        if self.handle == 0 {
+            return .Err(.Closed)
+        }
+        appendBuilderNative(self.handle, value)
+        .Ok(true)
+    }
+
+    fn WriteCodePoint(&self, value u64) Result<bool, BuilderError> {
+        if self.handle == 0 {
+            return .Err(.Closed)
+        }
+        if appendCodePointNative(self.handle, value) {
+            return .Ok(true)
+        }
+        .Err(.InvalidCodePoint)
+    }
+
+    fn Finish(&self) Result<String, BuilderError> {
+        const handle = replace self.handle with 0
+        if handle == 0 {
+            return .Err(.Closed)
+        }
+        .Ok(finishBuilderNative(handle))
+    }
+
+    fn Close(&self) bool {
+        const handle = replace self.handle with 0
+        if handle == 0 {
+            return false
+        }
+        closeBuilderNative(handle)
+        true
+    }
+
+    fn drop(&self) void {
+        const handle = replace self.handle with 0
+        if handle != 0 {
+            closeBuilderNative(handle)
+        }
+    }
+}
+
+fn NewBuilder() own Builder {
+    own Builder { handle = openBuilderNative() }
+}
+
+fn Copy(value String) String {
+    // An empty text needs no call.
+    if value == "" return ""
+    copyNative(value)
+}
+
+fn ByteLen(value String) u64 {
+    u64.From(len(value))
+}
+
+fn IsEmpty(value String) bool {
+    ByteLen(value) == 0
+}
+
+fn Contains(value String, part String) bool {
+    // One byte in a short text is looked for where the text lies.
+    if len(part) == 1 && len(value) <= 64 return hasByte(value, part)
+    containsNative(value, part)
+}
+
+fn hasByte(data [u8], part [u8]) bool {
+    const mark = part[0]
+    for code in data {
+        if code == mark return true
+    }
+    false
+}
+
+fn StartsWith(value String, prefix String) bool {
+    startsWithNative(value, prefix)
+}
+
+fn EndsWith(value String, suffix String) bool {
+    endsWithNative(value, suffix)
+}
+
+fn Slice(value String, start u64, end u64) Result<String, RangeError> {
+    var result = ""
+    const status = sliceNative(value, start, end, &result)
+    if status == 0 {
+        return .Ok(result)
+    }
+    if status == 1 {
+        return .Err(.OutOfBounds)
+    }
+    .Err(.InvalidBoundary)
+}
+
+fn ByteAt(value String, index u64) Result<u64, RangeError> {
+    var result u64 = 0
+    const status = byteAtNative(value, index, &result)
+    if status == 0 {
+        return .Ok(result)
+    }
+    .Err(.OutOfBounds)
+}
+
+fn Find(value String, part String) Option<u64> {
+    var result u64 = 0
+    if findNative(value, part, &result) {
+        return .Some(result)
+    }
+    .None
+}
+
+fn Compare(left String, right String) i32 {
+    compareNative(left, right)
+}
+
+fn Equal(left String, right String) bool {
+    Compare(left, right) == 0
+}
+
+// The offset of a part at or after another offset.
+fn FindFrom(value String, part String, start u64) Option<u64> {
+    var result u64 = 0
+    if findFromNative(value, part, start, &result) {
+        return .Some(result)
+    }
+    .None
+}
+
+// Drops ASCII white space from both ends.
+fn Trim(value String) String {
+    var start u64 = 0
+    var end = ByteLen(value)
+    while start < end && blankAt(value, start) {
+        start += 1
+    }
+    while end > start && blankAt(value, end - 1) {
+        end -= 1
+    }
+    piece(value, start, end)
+}
+
+// The two sides of a separator.
+struct Halves {
+    Before String
+    After String
+}
+
+// Cuts a text around the first separator.
+fn Cut(value String, separator String) Option<Halves> {
+    const at = match Find(value, separator) {
+        None: { return .None }
+        Some(found): found
+    }
+    .Some(Halves {
+        Before = piece(value, 0, at)
+        After = piece(value, at + ByteLen(separator), ByteLen(value))
+    })
+}
+
+// Changes the ASCII letters to lower case.
+fn Lower(value String) String {
+    changeCaseNative(value, false)
+}
+
+// Changes the ASCII letters to upper case.
+fn Upper(value String) String {
+    changeCaseNative(value, true)
+}
+
+// Replaces every occurrence of a part. An empty part changes nothing.
+fn Replace(value String, part String, fresh String) String {
+    replaceNative(value, part, fresh)
+}
+
+// A text many times in a row.
+fn Repeat(value String, count u64) String {
+    const size = ByteLen(value)
+    if size == 0 || count == 0 return ""
+    const builder = openSizedBuilderNative(size * count)
+    var index u64 = 0
+    while index < count {
+        appendBuilderNative(builder, value)
+        index += 1
+    }
+    finishBuilderNative(builder)
+}
+
+// Adds spaces before a text up to a width in bytes.
+fn PadLeft(value String, width u64) String {
+    const size = ByteLen(value)
+    if size >= width return Copy(value)
+    Repeat(" ", width - size) + value
+}
+
+// Adds spaces after a text up to a width in bytes.
+fn PadRight(value String, width u64) String {
+    const size = ByteLen(value)
+    if size >= width return Copy(value)
+    value + Repeat(" ", width - size)
+}
+
+fn blankAt(value String, index u64) bool {
+    const code = ByteAt(value, index) else { return false }
+    code == 32 || (code >= 9 && code <= 13)
+}
+
+// The part between two offsets that are known to be boundaries.
+fn piece(value String, start u64, end u64) String {
+    var part = ""
+    if sliceNative(value, start, end, &part) != 0 { panic("text offsets are not boundaries") }
+    part
+}

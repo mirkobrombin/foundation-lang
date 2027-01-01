@@ -699,6 +699,9 @@ struct irGate {
     pointer irValue = irValue {}
     environment irValue = irValue {}
     crossing irCrossing
+    // The frame that keeps how a trace goes on, where a library can enter the function.
+    entered irMemory = irMemory {}
+    enters bool = false
 }
 
 /// Take what comes before the parameters. Values of a callable have an
@@ -731,7 +734,23 @@ fn irOpenGate(
         gate.environment = irPartParameter(&b)
         discard gate.crossing.next(false)
     }
+    gate.enters = !machine.arm && !machine.windows && !machine.library && !irOwnsCalls(&machine)
     .Some(gate)
+}
+
+/// Link the frame of a function that a library can enter, behind its parameters.
+fn irPassGate(&b irBuilder, &gate irGate) void {
+    if !gate.enters return
+    gate.entered = b.claim(irFrameSize())
+    var words = irValues {}
+    discard words.add(irAddress(&b, gate.entered))
+    discard irRuntimeCall(&b, "fdn_frame_enter_generated", &words, false)
+}
+
+fn irLeaveGate(&b irBuilder, entered irMemory) void {
+    var words = irValues {}
+    discard words.add(irAddress(&b, entered))
+    discard irRuntimeCall(&b, "fdn_frame_leave_generated", &words, false)
 }
 
 /// Return a result of this backend as others expect it.
@@ -746,6 +765,7 @@ fn irCloseGate(
     kept irValue
 ) Option<irUnit> {
     const carrier = irCarrierOf(&machine, &program, &type)
+    if gate.enters { irLeaveGate(&b, gate.entered) }
     if !gate.whole {
         return irGiveBack(&b, &machine, &program, &type, carrier, sink, slot, irValue {}, kept)
     }
@@ -780,7 +800,107 @@ fn irCallable(
     id u64
 ) Option<irUnit> {
     if function.taskFunction return .None
+    if irOwnsCalls(&machine) && irCrossesAny(&machine, &program, &function) {
+        var inner = irOpenInner(&machine, &function)
+        var entry = irCall { function = id leaf = true }
+        var extra = irValues {}
+        if irHasCaptures(&function) {
+            const environment = inner.b.register()
+            inner.b.unit.environment = environment
+            entry.entry = .Code
+            const indirect = nativeIndirectResult(&machine, &function.returnType)
+            const code = irNameCode(&inner.b, id, function.parameters.len(), indirect)
+            discard extra.add(code)
+            discard extra.add(irValue { register = environment })
+        }
+        return irCloseInner(&inner, &machine, &program, &function, entry, &extra)
+    }
     irPublicEntry(&machine, &program, &function, id, true)
+}
+
+/// Whether every caller of a function value or a method comes from this backend. Then the values
+/// pass as they do between functions, and an environment has a register of its own. C enters a
+/// function value only through a function that is written for that.
+fn irOwnsCalls(&machine nativeMachine) bool { irKeepsCalls(&machine) }
+
+/// Whether a parameter or the result of a function crosses a border in parts.
+fn irCrossesAny(&machine nativeMachine, &program firProgram, &function firFunction) bool {
+    if irCrosses(&machine, &program, &function.returnType) return true
+    var i u64 = 0
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var type = cLocalTypeAt(&function, local)
+        i += 1
+        if irCrosses(&machine, &program, &type) return true
+    }
+    false
+}
+
+/// An entry that takes what a function takes and enters another one with it.
+struct irInner {
+    b irBuilder
+    passing irPassing
+    pointer irValue
+    values own arena<irPassed>
+}
+
+fn irOpenInner(&machine nativeMachine, &function firFunction) irInner {
+    const place = nativeNoPlace()
+    var b = irBuilder { place = place bare = true }
+    irOpenLocals(&b, &function)
+    irOpenUnit(&b)
+    var passing = irPassingOf(&machine, false)
+    var pointer = irValue {}
+    if nativeIndirectResult(&machine, &function.returnType) {
+        pointer = irPartParameter(&b)
+        discard passing.next(false, false)
+    }
+    irInner { b = b passing = passing pointer = pointer values = newArena<irPassed>() }
+}
+
+/// Hand on the parameters that are not among the values yet, and return what comes back.
+fn irCloseInner(
+    &inner irInner,
+    &machine nativeMachine,
+    &program firProgram,
+    &function firFunction,
+    entry irCall,
+    &extra irValues
+) Option<irUnit> {
+    var i = inner.values.len()
+    if !irReceiveRest(&inner.b, &machine, &program, &function, i, &inner.passing) return .None
+    while i < function.parameters.len() {
+        const local = cU64At(&function.parameters, i)
+        var parameter = cLocalTypeAt(&function, local)
+        i += 1
+        const passed = irPassOn(&inner.b, &machine, &program, local, &parameter) else {
+            return .None
+        }
+        discard inner.values.add(passed)
+    }
+    const pointer = inner.pointer
+    var type = copySemanticType(&function.returnType)
+    const carrier = irCarrierOf(&machine, &program, &type)
+    var slot = irBehind(pointer)
+    var sink = irSink.Memory(slot)
+    if pointer.register == 0 {
+        const found = irResultSink(
+            &inner.b, &machine, &program, carrier, pointer, &slot) else { return .None }
+        sink = found
+    }
+    const answer = irDirectCall(&inner.b, &machine, &program, entry, &inner.values, &extra,
+        &type, sink, nativeNoPlace()) else { return .None }
+    if function.diverges && inner.b.open {
+        inner.b.emit(irInstruction { operation = .Panic })
+        inner.b.finish()
+    }
+    if !inner.b.open return .Some(replace inner.b.unit with irUnit {})
+    if pointer.register != 0 {
+        inner.b.emit(irInstruction { operation = .Return left = pointer.register other = 1 })
+        inner.b.finish()
+        return .Some(replace inner.b.unit with irUnit {})
+    }
+    irGiveBack(&inner.b, &machine, &program, &type, carrier, sink, slot, pointer, answer)
 }
 
 /// A function as the outside calls it. Its body leaves the only row in a trace.
@@ -806,6 +926,7 @@ fn irPublicEntry(
             &b, &machine, &program, &parameter, &gate.crossing) else { return .None }
         discard values.add(passed)
     }
+    irPassGate(&b, &gate)
     const carrier = irCarrierOf(&machine, &program, &type)
     var slot = irBehind(gate.pointer)
     const sink = irResultSink(&b, &machine, &program, carrier, gate.pointer, &slot) else {
@@ -919,6 +1040,16 @@ fn irSharedImport(
     irGiveBack(&b, &machine, &program, &type, carrier, sink, slot, pointer, answer)
 }
 
+fn irAnyCrosses(&machine nativeMachine, &program firProgram, &types arena<semanticType>) bool {
+    var i u64 = 0
+    while i < types.len() {
+        var type = semanticTypeArenaAt(&types, i)
+        i += 1
+        if irCrosses(&machine, &program, &type) return true
+    }
+    false
+}
+
 /// Call by the convention that libraries share. A function value takes its
 /// environment in front of the arguments, and the extra words are its code.
 fn irPublicCall(
@@ -934,8 +1065,23 @@ fn irPublicCall(
     sink irSink,
     span Option<sourceSpan>
 ) Option<irValue> {
-    const carrier = irCarrierOf(&machine, &program, &type)
     const whole = irCrosses(&machine, &program, &type)
+    match environment {
+        Some(value): {
+            const inner = irOwnsCalls(&machine) &&
+                (whole || irAnyCrosses(&machine, &program, &types))
+            if inner {
+                var parts = irValues {}
+                discard parts.add(extra.at(0))
+                discard parts.add(value)
+                const site = match span { Some(found): found None: nativeNoPlace() }
+                return irDirectCall(
+                    &b, &machine, &program, entry, &values, &parts, &type, sink, site)
+            }
+        }
+        None: {}
+    }
+    const carrier = irCarrierOf(&machine, &program, &type)
     var border = irBorder { scalars = newArena<irScalar>() }
     var exits = irExits {}
     var hidden = false
