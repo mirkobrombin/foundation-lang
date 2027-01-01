@@ -41,8 +41,33 @@ fn mcpSearch(sdk String, query String) mcpResult {
             line += 1
         }
     }
+    var packages = mcpPackages(sdk, needle)
     mcpSuccess("{\"sdkVersion\":" + lsJsonQuote(packageVersionString(packageSDKVersion())) +
-        ",\"results\":" + matches.Render() + "}")
+        ",\"results\":" + matches.Render() +
+        ",\"packages\":" + packages.Render() + "}")
+}
+
+/// The packages of the registry that a word names or describes, those with it in the name first.
+fn mcpPackages(sdk String, needle String) own lsJsonArray {
+    var packages = listedPackages(sdk)
+    var matches = newLsJsonArray()
+    for named in [true, false] {
+        var index u64 = 0
+        while index < packages.len() && matches.Len() < 20 {
+            const listed = packages.take(index) else { panic("package slot is empty") }
+            const inName = text.Contains(applicationLowerASCII(listed.name), needle)
+            if inName == named &&
+                (inName || text.Contains(applicationLowerASCII(listed.about), needle)) {
+                matches.Add("{\"name\":" + lsJsonQuote(listed.name) +
+                    ",\"version\":" + lsJsonQuote(listed.version) +
+                    ",\"about\":" + lsJsonQuote(listed.about) +
+                    ",\"manifest\":" + lsJsonQuote(listedDependency(listed)) + "}")
+            }
+            packages.restore(index, $listed)
+            index += 1
+        }
+    }
+    matches
 }
 
 fn mcpGuide(sdk String, topic String, heading String) mcpResult {

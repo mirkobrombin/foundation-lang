@@ -139,6 +139,11 @@ fn main() i32 {
 }
 ```
 
+## Before writing a parser, a client or a format
+
+Look in `foundationc guide std` first, then in the registry: `reference_search` of the MCP server, or
+`foundation registry search toml`. The result gives the line for `foundation.package`.
+
 ## Never
 
 - Never use `unsafe` to get past an error. Where it is needed, the line above says why it holds:

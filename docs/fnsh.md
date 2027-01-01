@@ -110,6 +110,9 @@ foundation registry versions linux
 foundation registry documentation linux 0.2.8
 ```
 
+The SDK carries the names of the packages that the registry had on the day of its release. When an
+import names one of them and the project does not declare it, the error shows the line to add.
+
 In the script's project, declare the package in `foundation.package`:
 
 ```text

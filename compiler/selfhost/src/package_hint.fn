@@ -1,0 +1,74 @@
+package foundation.compiler
+
+import std.fs
+import std.path
+import std.split
+import std.text
+
+/// A package that the registry has, as the list in the SDK tells it.
+struct listedPackage {
+    name String
+    version String
+    about String
+}
+
+/// The line of a manifest that asks for the package.
+fn listedDependency(listed listedPackage) String {
+    "dependency " + listed.name + " " + listed.version + " registry foundation"
+}
+
+/// The list of packages in the SDK, or nothing where it has none.
+fn readPackageList(sdkRoot String) String {
+    for folder in ["share/foundation", "tools/registry"] {
+        const file = path.Join(path.Join(sdkRoot, folder), "packages.txt")
+        const contents = fs.ReadTextSync(file, 16777216) else { continue }
+        return contents
+    }
+    ""
+}
+
+/// The packages that the registry had when this SDK was made, without the deprecated ones.
+fn listedPackages(sdkRoot String) own arena<listedPackage> {
+    var packages = newArena<listedPackage>()
+    for line in split.Lines(readPackageList(sdkRoot)) {
+        const words = split.Split(line, " ")
+        if words.Len() < 2 continue
+        const start = text.ByteLen(words[0]) + text.ByteLen(words[1]) + 2
+        const length = text.ByteLen(line)
+        discard packages.add(listedPackage {
+            name = text.Copy(words[0])
+            version = text.Copy(words[1])
+            about = packageSlice(line, start, length) if start < length else ""
+        })
+    }
+    packages
+}
+
+/// What to do about a package that an import does not find, where the registry has it. A name
+/// under std or foundation counts as the one behind it.
+fn missingPackageHint(sdkRoot String, name String) String {
+    var wanted = text.Copy(name)
+    for family in ["std.", "foundation."] {
+        if text.StartsWith(name, family) {
+            wanted = packageSlice(name, text.ByteLen(family), text.ByteLen(name))
+        }
+    }
+    var packages = listedPackages(sdkRoot)
+    var index u64 = 0
+    while index < packages.len() {
+        const listed = packages.take(index) else { panic("package slot is empty") }
+        const found = listed.name == wanted
+        var hint = ""
+        if found {
+            const named = if wanted == name { "the registry has it" } else {
+                "the registry has " + wanted
+            }
+            hint = "; " + named + ", add `" + listedDependency(listed) +
+                "` to foundation.package and run `foundation package update .`"
+        }
+        packages.restore(index, $listed)
+        if found return hint
+        index += 1
+    }
+    ""
+}

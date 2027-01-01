@@ -34,6 +34,16 @@ if(DEFINED FOUNDATION_BUILD_SOURCE)
     build_foundation_cli("${FOUNDATION_BUILD_SOURCE}" "${staging}" "${EXECUTABLE_SUFFIX}")
 endif()
 
+# The SDK names the packages that the registry has on the day it is made.
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${staging}/share/foundation/packages.txt"
+        -P "${CMAKE_CURRENT_LIST_DIR}/../registry/packages.cmake"
+    RESULT_VARIABLE packages_status
+)
+if(NOT packages_status EQUAL 0)
+    message(WARNING "the SDK keeps the package list of the source tree")
+endif()
+
 foreach(path IN ITEMS
         "bin/foundationc${EXECUTABLE_SUFFIX}"
         "bin/foundationc-selfhost${EXECUTABLE_SUFFIX}"
@@ -43,6 +53,7 @@ foreach(path IN ITEMS
         "share/foundation/debugger/foundation_gdb.py"
         "share/foundation/debugger/foundation_lldb.py"
         "share/foundation/mcp/reference.txt"
+        "share/foundation/packages.txt"
         "share/foundation/mcp/templates/application.fn.in"
         "include/foundation/ui.h"
         "runtime/include/foundation/library.h"

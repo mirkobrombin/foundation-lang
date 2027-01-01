@@ -24,7 +24,7 @@ The server provides these tools:
 | --- | --- | --- |
 | `sdk_check_update` | None | Check for a newer stable SDK and read its release notes. |
 | `guide` | optional `topic`, optional `heading` | Read how to write Foundation, an error code, or the signatures of a standard module. |
-| `reference_search` | `query` | Search headings in this SDK's bundled reference. |
+| `reference_search` | `query` | Search headings in this SDK's bundled reference, and the registry packages by name and description. |
 | `reference_read` | `path`, optional `heading` | Read a page from the reference index or one of its sections. |
 | `project_init` | `path`, `name`, `kind` | Create an application or library in a new directory. |
 | `project_layout` | `path` | Read the package source and test roots and active FCS profile. |

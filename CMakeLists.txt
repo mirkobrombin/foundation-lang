@@ -1063,6 +1063,7 @@ install(DIRECTORY docs/ DESTINATION docs FILES_MATCHING PATTERN "*.md")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mcp-assets/reference.txt"
         DESTINATION share/foundation/mcp)
 install(DIRECTORY tools/mcp/templates/ DESTINATION share/foundation/mcp/templates)
+install(FILES tools/registry/packages.txt DESTINATION share/foundation)
 install(DIRECTORY tools/debugger/ DESTINATION share/foundation/debugger
         FILES_MATCHING PATTERN "*.py")
 install(DIRECTORY tools/vite/ DESTINATION share/foundation/vite
@@ -7267,6 +7268,15 @@ if(BUILD_TESTING)
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/projects/contract-default-panic
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-contract-default-panic.cmake
     )
+    add_test(
+        NAME compiler.reject.package-hint
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:foundationc>
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/package-hint-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assert-package-hint.cmake
+    )
+    set_tests_properties(compiler.reject.package-hint PROPERTIES
+        ENVIRONMENT "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}")
     foreach(project_case IN ITEMS
             "empty;FDN3002"
             "missing-package;FDN3003"
