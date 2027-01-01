@@ -4297,6 +4297,45 @@ static FDN_ALWAYS_INLINE bool fdn_json_short_string(const fdn_string *value, uin
     *offset = start + length + 1U;
     return true;
 }
+
+/* Read a number that ends within fifteen bytes in the same way. Every other one, also one that is
+   wrong or has an exponent, is left to the scan. */
+static FDN_ALWAYS_INLINE bool fdn_json_short_number(const fdn_string *value, uint64_t *offset,
+                                                    fdn_text *result) {
+    static const _Alignas(16) unsigned char zero[16] = {
+        48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48};
+    static const _Alignas(16) unsigned char nine[16] = {
+        9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+    static const unsigned char kept[32] = {255, 255, 255, 255, 255, 255, 255, 255,
+                                           255, 255, 255, 255, 255, 255, 255, 255};
+    const uint64_t start = *offset;
+    if (start >= value->length || value->length - (size_t)start < 16U) return false;
+    const char *data = value->data + (size_t)start;
+    const __m128i bytes = _mm_loadu_si128((const __m128i *)(const void *)data);
+    const __m128i digits = _mm_sub_epi8(bytes, *(const __m128i *)(const void *)zero);
+    const __m128i found = _mm_cmpeq_epi8(
+        _mm_min_epu8(digits, *(const __m128i *)(const void *)nine), digits);
+    /* The bits above the sixteen bytes end every run of digits. */
+    const unsigned others = ~(unsigned)_mm_movemask_epi8(found);
+    const size_t first = *data == '-' ? 1U : 0U;
+    size_t length = first + (unsigned)__builtin_ctz(others >> first);
+    if (length == first || (data[first] == '0' && length != first + 1U) || length >= 16U) {
+        return false;
+    }
+    if (data[length] == '.') {
+        const size_t part = (unsigned)__builtin_ctz(others >> (length + 1U));
+        if (part == 0) return false;
+        length += part + 1U;
+        if (length >= 16U) return false;
+    }
+    if (((unsigned char)data[length] | 0x20U) == 'e' || result->state == 1) return false;
+    const __m128i clear = _mm_loadu_si128((const __m128i *)(const void *)(kept + 16U - length));
+    const uint64_t last = fdn_text_short((const uint64_t[3]){0, 0, 0}, length).state;
+    _mm_storeu_si128((__m128i *)(void *)result, _mm_and_si128(bytes, clear));
+    memcpy((char *)result + sizeof(bytes), &last, sizeof(last));
+    *offset = start + length;
+    return true;
+}
 #define FDN_JSON_SHORT_STRING 1
 #endif
 
@@ -4323,6 +4362,47 @@ uint64_t foundation_text_json_plain(const fdn_string *value, uint64_t *offset, f
     }
 #endif
     return fdn_json_long_string(value, offset, result);
+}
+
+bool foundation_runtime_json_read_number(const fdn_string *value, uint64_t *offset,
+                                         fdn_string *result) {
+    if (offset == NULL || result == NULL) fdn_panic_cstr("invalid JSON number argument");
+    uint64_t end = *offset;
+    const bool found = foundation_runtime_json_scan_number(value, &end);
+    if (found) {
+        const fdn_string part = {value->data + (size_t)*offset, (size_t)(end - *offset), 0};
+        const fdn_string copy = foundation_runtime_string_copy(&part);
+        fdn_string_drop(result);
+        *result = copy;
+    }
+    *offset = end;
+    return found;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static bool fdn_json_long_number(const fdn_string *value, uint64_t *offset, fdn_text *result) {
+    if (offset == NULL || result == NULL) fdn_panic_cstr("invalid JSON number argument");
+    uint64_t end = *offset;
+    const bool found = foundation_runtime_json_scan_number(value, &end);
+    if (found) {
+        const fdn_text copy = fdn_text_copy(value->data + (size_t)*offset, (size_t)(end - *offset));
+        fdn_text_drop(result);
+        *result = copy;
+    }
+    *offset = end;
+    return found;
+}
+
+bool foundation_text_json_number(const fdn_string *value, uint64_t *offset, fdn_text *result) {
+#if defined(FDN_JSON_SHORT_STRING)
+    if (value != NULL && offset != NULL && result != NULL &&
+        fdn_json_short_number(value, offset, result)) {
+        return true;
+    }
+#endif
+    return fdn_json_long_number(value, offset, result);
 }
 
 #include "number_internal.h"

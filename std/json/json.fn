@@ -64,6 +64,13 @@ extern c fn readPlainString(
     &result String
 ) u64 as foundation_runtime_json_read_plain_string
 
+// Reads a number into a text and goes on behind it. What is no number leaves the text as it was.
+extern c fn readNumberText(
+    value String,
+    &offset u64,
+    &result String
+) bool as foundation_runtime_json_read_number
+
 extern c fn openText() u64 as foundation_runtime_string_builder_open
 extern c fn finishText(handle u64) String as foundation_runtime_string_builder_finish
 extern c fn closeText(handle u64) void as foundation_runtime_string_builder_close
@@ -696,10 +703,12 @@ struct parser {
     fn readPlain(&self, source String, at u64, byte u64, &into Value) u64 {
         self.offset = at
         if byte == 45 || isDigit(byte) {
-            var end = at
-            if !scanNumber(source, &end) return self.fail(.InvalidNumber, end)
-            into = .Number(readSlice(source, at, end))
-            return end
+            var content = ""
+            if !readNumberText(source, &self.offset, &content) {
+                return self.fail(.InvalidNumber, self.offset)
+            }
+            into = .Number(content)
+            return self.offset
         }
         const value = self.parseScalar(source, byte) else error {
             self.failure = error

@@ -690,6 +690,39 @@ int main(void) {
     if (!preserves_plain || !at_end) {
         return 31;
     }
+    /* Short numbers, long ones, those at the end of the text and bytes that are no number. */
+    static const struct {
+        const char *text;
+        uint64_t end;
+        bool found;
+    } numbers[] = {
+        {"0,               ", 1, true},         {"-12.5]             ", 5, true},
+        {"123456789012345  ", 15, true},        {"1234567890123456 ", 16, true},
+        {"1234567.1234567, ", 15, true},        {"1.5e+10            ", 7, true},
+        {"-0.25", 5, true},                     {"42", 2, true},
+        {"01               ", 1, false},        {"-                ", 1, false},
+        {"1.               ", 2, false},        {"1e               ", 2, false},
+        {"x                ", 0, false},
+    };
+    for (size_t at = 0; at < sizeof(numbers) / sizeof(numbers[0]); ++at) {
+        const fdn_string source = fdn_string_static(numbers[at].text, strlen(numbers[at].text));
+        fdn_string copy = fdn_string_static("", 0);
+        fdn_text text = fdn_text_static("", 0);
+        uint64_t copy_end = 0;
+        uint64_t text_end = 0;
+        const bool copied = foundation_runtime_json_read_number(&source, &copy_end, &copy);
+        const bool found = foundation_text_json_number(&source, &text_end, &text);
+        const fdn_string lent = fdn_text_lend(&text);
+        const size_t length = numbers[at].found ? (size_t)numbers[at].end : 0;
+        const bool equal = copied == numbers[at].found && found == copied &&
+                           copy_end == numbers[at].end && text_end == copy_end &&
+                           copy.length == length && lent.length == length &&
+                           memcmp(copy.data, source.data, length) == 0 &&
+                           memcmp(lent.data, source.data, length) == 0;
+        fdn_string_drop(&copy);
+        fdn_text_drop(&text);
+        if (!equal) return 32;
+    }
     const fdn_string digits = fdn_string_static("x0123456789\xc2\xb2", 13);
     const fdn_string digits_only = fdn_string_static("01234567890123456789", 20);
     if (foundation_runtime_string_skip_ascii_digits(&digits, 0) != 0 ||
