@@ -1,0 +1,14 @@
+package std.bits
+
+/// Turn a position into an index. Where an index has fewer bits than the position needs, it panics.
+@target(hosted)
+fn Index(position u64) usize { usize.From(position) }
+
+@target(freestanding)
+fn Index(position u64) usize {
+    const index = usize.From(position) else error {
+        discard error
+        panic("position is beyond the memory of this target")
+    }
+    index
+}

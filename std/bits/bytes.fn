@@ -87,7 +87,7 @@ fn HashPart(data [u8], from u64, to u64) u64 {
     var hash = to - from
     var at = from
     while to - at >= 8 {
-        hash = mixed(hash, ReadU64(data, usize.From(at)))
+        hash = mixed(hash, ReadU64(data, Index(at)))
         at += 8
     }
     const rest = (to - from) & 7
@@ -99,7 +99,7 @@ fn HashPart(data [u8], from u64, to u64) u64 {
 // them, which fall off, where the data has as many.
 fn lastBytes(data [u8], to u64, count u64) u64 {
     if to < 8 return firstBytes(data, to - count, to)
-    ReadU64(data, usize.From(to - 8)) >> ((64 - count * 8) & 63)
+    ReadU64(data, Index(to - 8)) >> ((64 - count * 8) & 63)
 }
 
 fn firstBytes(data [u8], from u64, to u64) u64 {
@@ -107,7 +107,7 @@ fn firstBytes(data [u8], from u64, to u64) u64 {
     var last = to
     while last > from {
         last -= 1
-        word = (word << 8) | u64.From(data[usize.From(last)])
+        word = (word << 8) | u64.From(data[Index(last)])
     }
     word
 }

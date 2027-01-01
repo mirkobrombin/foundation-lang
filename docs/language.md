@@ -2400,7 +2400,7 @@ Under `freestanding`, the compiler rejects task declarations, `spawn`, and `Task
 `FDN2186`; channels and `select` with `FDN2187`; `@blocking` and `@callback` imports with
 `FDN2188`; a workflow retry policy that permits more than one attempt with `FDN2189`; and `main`
 with `FDN3012`. A program may import `std.prelude`, `std.text`, `std.align`, `std.path`,
-`std.pattern`, `std.json`, `std.array`, `std.memory`, `std.format`, `std.parse`, and
+`std.pattern`, `std.json`, `std.array`, `std.memory`, `std.format`, `std.parse`, `std.bits`, and
 `foundation.ui`; any other SDK package reports `FDN3011`. `UUID.NewV4`, `UUID.NewV7`, and the
 functions of `std.format` and `std.parse` for `f32` and `f64` require a hosted target. `usize` and
 `isize` literals must fit 32 bits (`FDN2005`), and a numeric conversion involving either is

@@ -1,5 +1,6 @@
 package std.parse
 
+import std.bits
 import std.text
 
 extern c fn parseU64Native(value String, &result u64) i32 as foundation_runtime_parse_u64
@@ -176,7 +177,7 @@ fn I64(value String) Result<i64, IntegerError> {
 // without a copy of the part.
 fn I64Part(value String, start u64, end u64) Result<i64, IntegerError> {
     if start > end || end > text.ByteLen(value) return .Err(.Invalid)
-    const plain = plainWholeIn(value, usize.From(start), usize.From(end))
+    const plain = plainWholeIn(value, bits.Index(start), bits.Index(end))
     if plain.found return .Ok(plain.value)
     const part = text.Slice(value, start, end) else { return .Err(.Invalid) }
     I64(part)

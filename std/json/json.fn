@@ -1,6 +1,7 @@
 package std.json
 
 import std.array as rows
+import std.bits
 import std.map
 import std.text
 
@@ -15,7 +16,7 @@ extern c fn matchesAt(
 // Goes over white space and returns the byte that follows, or 256 at the end.
 fn nextJsonByte(data [u8], &offset u64) u64 {
     const start u64 = offset + 0
-    const at = usize.From(start)
+    const at = bits.Index(start)
     if at >= len(data) return 256
     const byte = data[at]
     if byte > 32 return u64.From(byte)
@@ -26,7 +27,7 @@ fn byteAfterSpaces(data [u8], &offset u64) u64 {
     const size = u64.From(len(data))
     var index u64 = offset + 0
     while index < size {
-        const byte = data[usize.From(index)]
+        const byte = data[bits.Index(index)]
         if byte != 32 && byte != 9 && byte != 10 && byte != 13 {
             offset = index
             return u64.From(byte)
@@ -46,9 +47,9 @@ fn keyMark(data [u8]) u64 {
 fn rangeMark(data [u8], from u64, to u64) u64 {
     const size = to - from
     if size == 0 return 0
-    const first = u64.From(data[usize.From(from)])
-    const middle = u64.From(data[usize.From(from + size / 2)])
-    const last = u64.From(data[usize.From(to - 1)])
+    const first = u64.From(data[bits.Index(from)])
+    const middle = u64.From(data[bits.Index(from + size / 2)])
+    const last = u64.From(data[bits.Index(to - 1)])
     (size << 24) | (first << 16) | (middle << 8) | last
 }
 
@@ -411,14 +412,14 @@ struct Object {
     }
 
     // Notes the mark of the last key. Reports whether no field before it has the same key. The
-    // bits say which marks came before, so a key with a bit of its own is new.
-    fn markLast(&self, mark u64, &bits u64) bool {
+    // The bits of seen say which marks came before, so a key with a bit of its own is new.
+    fn markLast(&self, mark u64, &seen u64) bool {
         const last = self.fields.Len() - 1
         self.fields[last].mark = mark
         const one u64 = 1
         const bit = one << ((mark ^ (mark >> 6) ^ (mark >> 11) ^ (mark >> 21)) & 63)
-        const known = bits & bit
-        bits = bits | bit
+        const known = seen & bit
+        seen = seen | bit
         if known == 0 return true
         var at = self.first
         while at < last {
@@ -680,7 +681,7 @@ struct parser {
     // Reads the value that starts at a place. This and the functions it calls return the place
     // behind what they read, or zero.
     fn readKnown(&self, source String, data [u8], at u64, &into Value) u64 {
-        const byte = data[usize.From(at)]
+        const byte = data[bits.Index(at)]
         if byte == 34 {
             var content = ""
             const end = self.readText(source, at, &content)
@@ -732,7 +733,7 @@ struct parser {
         const size = u64.From(len(data))
         var at = tapeSpaces(data, from + 1)
         var items = newArray()
-        if at < size && data[usize.From(at)] == 93 {
+        if at < size && data[bits.Index(at)] == 93 {
             into = .Array(items)
             return at + 1
         }
@@ -742,7 +743,7 @@ struct parser {
         while true {
             if tooDeep return self.fail(.DepthLimit, at)
             if at >= size return self.fail(.UnexpectedEnd, at)
-            const byte = data[usize.From(at)]
+            const byte = data[bits.Index(at)]
             if byte == 91 || byte == 123 { items.nests = true }
             const end u64 = if items.length < 8 { 0 } else {
                 self.readBlock(source, at, before, byte, &items)
@@ -757,7 +758,7 @@ struct parser {
             before = byte
             at = tapeSpaces(data, at)
             if at >= size return self.fail(.UnexpectedEnd, at)
-            const next = data[usize.From(at)]
+            const next = data[bits.Index(at)]
             at += 1
             if next == 93 {
                 self.depth -= 1
@@ -794,18 +795,18 @@ struct parser {
         const size = u64.From(len(data))
         var at = tapeSpaces(data, from + 1)
         var fields = newObject()
-        if at < size && data[usize.From(at)] == 125 {
+        if at < size && data[bits.Index(at)] == 125 {
             into = .Object(fields)
             return at + 1
         }
         const tooDeep = self.depth >= self.maxDepth
         self.depth += 1
-        const level = usize.From(self.depth & 15)
-        fields.fields.Reserve(usize.From(self.usual[level]))
-        var bits u64 = 0
+        const level = bits.Index(self.depth & 15)
+        fields.fields.Reserve(bits.Index(self.usual[level]))
+        var seen u64 = 0
         while true {
             if at >= size return self.fail(.UnexpectedEnd, at)
-            if data[usize.From(at)] != 34 return self.fail(.UnexpectedToken, at)
+            if data[bits.Index(at)] != 34 return self.fail(.UnexpectedToken, at)
             // The key and the value go straight to the place where they stay.
             const last = fields.fields.Len()
             fields.fields.Push(slot { mark = 0 key = "" value = Value.Null })
@@ -820,21 +821,21 @@ struct parser {
                 if at == 0 return 0
                 mark = keyMark(fields.fields[last].key)
             }
-            if !fields.markLast(mark, &bits) return self.fail(.DuplicateKey, at)
+            if !fields.markLast(mark, &seen) return self.fail(.DuplicateKey, at)
             at = tapeSpaces(data, at)
-            if at >= size || data[usize.From(at)] != 58 {
+            if at >= size || data[bits.Index(at)] != 58 {
                 return self.fail(.UnexpectedToken, at)
             }
             at = tapeSpaces(data, at + 1)
             if tooDeep return self.fail(.DepthLimit, at)
             if at >= size return self.fail(.UnexpectedEnd, at)
-            const byte = data[usize.From(at)]
+            const byte = data[bits.Index(at)]
             if byte == 91 || byte == 123 { fields.nests = true }
             at = self.readKnown(source, data, at, &fields.fields[last].value)
             if at == 0 return 0
             at = tapeSpaces(data, at)
             if at >= size return self.fail(.UnexpectedEnd, at)
-            const next = data[usize.From(at)]
+            const next = data[bits.Index(at)]
             at += 1
             if next == 125 {
                 self.depth -= 1
@@ -876,7 +877,7 @@ struct parser {
             fields.append($key, $value)
             at = tapeSpaces(data, at)
             if at >= self.length return self.fail(.UnexpectedEnd, at)
-            const next = data[usize.From(at)]
+            const next = data[bits.Index(at)]
             at += 1
             if next == 125 {
                 self.depth -= 1

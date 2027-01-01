@@ -127,7 +127,7 @@ struct Map<K, V> {
             if at != last {
                 const home = *(self.homes + last)
                 *(self.homes + at) = home
-                *(self.spots + usize.From(home >> 32)) = spot
+                *(self.spots + bits.Index(home >> 32)) = spot
             }
             self.empty(slot, mark)
             self.count = last
@@ -208,7 +208,7 @@ struct Map<K, V> {
     fn look(self, key K, mark u64, word u64) Option<usize> {
         const last = usize.From(self.last)
         const tag = tagOf(mark)
-        var group = usize.From(mark) & last
+        var group = bits.Index(mark & u64.From(last))
         var steps usize = 0
         // SAFETY: bounds: the mask keeps the group inside the table, and a spot with a tag names an
         // alive position.
@@ -250,7 +250,7 @@ struct Map<K, V> {
     // Gives a position the first empty slot from the group where its hash belongs.
     fn tie(&self, mark u64, at u32) void {
         const last = usize.From(self.last)
-        var group = usize.From(mark) & last
+        var group = bits.Index(mark & u64.From(last))
         // SAFETY: bounds: the mask keeps the group inside the table, which has an empty slot.
         unsafe {
             var free = sameTags(self.tags + group, 0)
@@ -278,7 +278,7 @@ struct Map<K, V> {
     // Empties the slot of a key with this half of the hash.
     fn empty(&self, slot usize, mark u64) void {
         const last = usize.From(self.last)
-        var group = usize.From(mark) & last
+        var group = bits.Index(mark & u64.From(last))
         // SAFETY: bounds: the slot and the groups before it lie inside the table.
         unsafe {
             *(self.tags + slot) = 0
@@ -376,7 +376,7 @@ fn tagOf(mark u64) u64 {
 
 // The slot in a group that the lowest of these bits stands for.
 fn firstOf(slots u64) usize {
-    usize.From(bits.TrailingZeros(slots))
+    bits.Index(bits.TrailingZeros(slots))
 }
 
 // A tag and a spot for each slot, and a count for each group.

@@ -129,7 +129,7 @@ fn FindByte(data [u8], start usize, limit usize, wanted u8) usize {
         const same = Vector<u8, 16>.Read(data, from).Equal(many).Bits()
         const found = u64.From(same) >> u64.From(at - from)
         if found == 0 return limit
-        const place = at + usize.From(bits.TrailingZeros(found))
+        const place = at + bits.Index(bits.TrailingZeros(found))
         return if place < limit { place } else { limit }
     }
     while at < limit {
@@ -179,7 +179,7 @@ fn startsCharacter(data [u8], place usize) bool {
 
 fn Slice(value String, start u64, end u64) Result<String, RangeError> {
     if start > end || end > u64.From(len(value)) return .Err(.OutOfBounds)
-    pieceOf(value, usize.From(start), usize.From(end))
+    pieceOf(value, bits.Index(start), bits.Index(end))
 }
 
 // A part of a text that lies inside of it, unless one of its ends splits a character.

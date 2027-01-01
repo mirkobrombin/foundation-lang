@@ -46,6 +46,7 @@ fn ReadU64(data [u8], at usize) u64
 fn ReadF32(data [u8], at usize) f32
 fn ReadF64(data [u8], at usize) f64
 fn HashPart(data [u8], from u64, to u64) u64
+fn Index(position u64) usize
 ```
 
 `Add32`, `Mul32`, `Left32` and `Right32` work on the lowest 32 bits. `MulWide` returns the whole
@@ -57,3 +58,6 @@ data. They panic when the data ends before the number does.
 
 `HashPart` returns a hash of the bytes from one place up to another. It depends on nothing but the
 bytes, so compare them too when two hashes are the same.
+
+`Index` turns a position into an index. On a target with 32-bit addresses, where `usize.From` of a
+`u64` is a `Result`, it panics when the position does not fit.
