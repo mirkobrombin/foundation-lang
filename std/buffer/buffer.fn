@@ -16,16 +16,24 @@ struct held {
 
 // Reports whether every byte stands for a character on its own.
 fn isPlain(data [u8]) bool {
+    const size = len(data)
+    const high u64 = 9259542123273814144
+    if size < 8 {
+        var held u64 = 0
+        if size >= 4 {
+            // Two halves that may overlap cover from four bytes to seven.
+            held = u64.From(bits.ReadU32(data, 0) | bits.ReadU32(data, size - 4))
+        } else {
+            for byte in data { held = held | u64.From(byte) }
+        }
+        return (held & high) == 0
+    }
     var at usize = 0
-    while at + 8 <= len(data) {
-        if (bits.ReadU64(data, at) & 9259542123273814144) != 0 return false
+    while at + 8 <= size {
+        if (bits.ReadU64(data, at) & high) != 0 return false
         at += 8
     }
-    while at < len(data) {
-        if data[at] > 127 return false
-        at += 1
-    }
-    true
+    (bits.ReadU64(data, size - 8) & high) == 0
 }
 
 fn smaller(left usize, right usize) usize
@@ -72,11 +80,10 @@ struct Buffer {
         if index >= self.count {
             panic("position past the end of the bytes")
         }
-        var low = value
-        // SAFETY: bounds: the position is under the count, and the first byte
-        // of a number is its lowest on every target.
+        const low = u8.From(value & 255) else { panic("a byte has eight bits") }
+        // SAFETY: bounds: the position is under the count.
         unsafe {
-            *(self.block + index) = *pointerCast<*u8>(addressOf(low))
+            *(self.block + index) = low
         }
     }
 
@@ -85,11 +92,10 @@ struct Buffer {
         if self.count >= self.room {
             self.grow(self.room * 2 + 16)
         }
-        var low = value
-        // SAFETY: bounds: the block has room for one more byte, and the
-        // first byte of a number is its lowest on every target.
+        const low = u8.From(value & 255) else { panic("a byte has eight bits") }
+        // SAFETY: bounds: the block has room for one more byte.
         unsafe {
-            *(self.block + self.count) = *pointerCast<*u8>(addressOf(low))
+            *(self.block + self.count) = low
         }
         self.count += 1
     }
