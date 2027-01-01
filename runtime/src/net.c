@@ -98,6 +98,8 @@ typedef struct fdn_net_connection {
     size_t read_length;
     size_t read_capacity;
     size_t references;
+    /* The halves of a split connection that somebody still holds. */
+    unsigned int halves;
     bool full_open;
     bool read_open;
     bool write_open;
@@ -1057,6 +1059,7 @@ static fdn_net_connection *fdn_net_connection_open(fdn_net_socket socket) {
     connection->read_length = 0;
     connection->read_capacity = 0;
     connection->references = 1;
+    connection->halves = 0;
     connection->full_open = true;
     connection->read_open = true;
     connection->write_open = true;
@@ -1116,30 +1119,37 @@ static void fdn_net_shutdown(fdn_net_socket socket, int direction) {
 #endif
 }
 
+/* Ends one direction. The descriptor stays open as long as a half is held: the other one may be
+   using its number on another thread, and the system gives a closed number to the next socket. */
 static void fdn_net_close_half(fdn_net_connection *connection, bool reader) {
-    bool shutdown_half = false;
-    bool close_socket = false;
-    fdn_net_socket socket;
     fdn_net_connection_enter(connection);
-    socket = connection->socket;
-    if (reader) {
-        shutdown_half = connection->read_open;
-        connection->read_open = false;
-    } else {
-        shutdown_half = connection->write_open;
-        connection->write_open = false;
-    }
-    if (!connection->read_open && !connection->write_open &&
-        connection->socket != FDN_NET_INVALID_SOCKET) {
-        connection->socket = FDN_NET_INVALID_SOCKET;
-        close_socket = true;
+    bool *open = reader ? &connection->read_open : &connection->write_open;
+    if (*open) {
+        *open = false;
+        fdn_net_shutdown(connection->socket, reader ? 0 : 1);
     }
     fdn_net_connection_leave(connection);
-    if (close_socket) {
-        fdn_net_close_socket(socket);
-    } else if (shutdown_half) {
-        fdn_net_shutdown(socket, reader ? 0 : 1);
+}
+
+/* Gives a half back. The last one takes the descriptor with it. */
+static void fdn_net_drop_half(fdn_net_connection *connection, bool reader) {
+    fdn_net_socket socket = FDN_NET_INVALID_SOCKET;
+    fdn_net_connection_enter(connection);
+    bool *open = reader ? &connection->read_open : &connection->write_open;
+    if (connection->halves == 0) {
+        fdn_net_connection_leave(connection);
+        fdn_panic_cstr("network connection half closed twice");
     }
+    if (--connection->halves == 0) {
+        socket = connection->socket;
+        connection->socket = FDN_NET_INVALID_SOCKET;
+    } else if (*open) {
+        fdn_net_shutdown(connection->socket, reader ? 0 : 1);
+    }
+    *open = false;
+    fdn_net_connection_leave(connection);
+    fdn_net_close_socket(socket);
+    fdn_net_connection_release(connection);
 }
 
 int32_t foundation_runtime_net_split(uint64_t handle, uint64_t *reader,
@@ -1160,6 +1170,7 @@ int32_t foundation_runtime_net_split(uint64_t handle, uint64_t *reader,
     }
     connection->full_open = false;
     connection->references = 3;
+    connection->halves = 2;
     fdn_net_connection_leave(connection);
     *reader = handle;
     *writer = handle;
@@ -1187,6 +1198,7 @@ int32_t foundation_runtime_net_split_controlled(uint64_t handle,
     }
     connection->full_open = false;
     connection->references = 4;
+    connection->halves = 2;
     fdn_net_connection_leave(connection);
     *reader = handle;
     *writer = handle;
@@ -1304,16 +1316,14 @@ void foundation_runtime_net_connection_close(uint64_t handle) {
 void foundation_runtime_net_reader_close(uint64_t handle) {
     fdn_net_connection *connection = (fdn_net_connection *)(uintptr_t)handle;
     if (connection != NULL) {
-        fdn_net_close_half(connection, true);
-        fdn_net_connection_release(connection);
+        fdn_net_drop_half(connection, true);
     }
 }
 
 void foundation_runtime_net_writer_close(uint64_t handle) {
     fdn_net_connection *connection = (fdn_net_connection *)(uintptr_t)handle;
     if (connection != NULL) {
-        fdn_net_close_half(connection, false);
-        fdn_net_connection_release(connection);
+        fdn_net_drop_half(connection, false);
     }
 }
 
@@ -1633,17 +1643,6 @@ static int32_t fdn_net_connect_ready(fdn_net_request *request) {
     return fdn_net_connect_next(request);
 }
 
-static void fdn_net_read_close(fdn_net_connection *connection) {
-    fdn_net_connection_enter(connection);
-    const bool open = connection->read_open;
-    const fdn_net_socket socket = connection->socket;
-    connection->read_open = false;
-    fdn_net_connection_leave(connection);
-    if (open) {
-        fdn_net_shutdown(socket, 0);
-    }
-}
-
 /* Hands out length bytes of what arrived and forgets the first consumed ones. */
 static int32_t fdn_net_read_publish(fdn_net_connection *connection, fdn_net_read_mode mode,
                                     size_t length, size_t consumed, fdn_string *text,
@@ -1653,7 +1652,7 @@ static int32_t fdn_net_read_publish(fdn_net_connection *connection, fdn_net_read
     const bool binary = mode == FDN_NET_READ_EXACT_BYTES || mode == FDN_NET_READ_SOME_BYTES;
     if (!binary && !fdn_utf8_valid(source, length)) {
         connection->read_length = 0;
-        fdn_net_read_close(connection);
+        fdn_net_close_half(connection, true);
         return FDN_NET_INVALID_UTF8;
     }
     if (length != 0) {
@@ -1692,7 +1691,7 @@ static int32_t fdn_net_read_line_buffered(fdn_net_connection *connection, size_t
     const size_t length = whole != 0 && source[whole - 1] == '\r' ? whole - 1 : whole;
     if (length > limit) {
         connection->read_length = 0;
-        fdn_net_read_close(connection);
+        fdn_net_close_half(connection, true);
         return FDN_NET_LINE_TOO_LONG;
     }
     if (end == NULL && !connection->read_eof) return FDN_NET_PENDING;
@@ -1748,7 +1747,7 @@ static int32_t fdn_net_read_lines_buffered(fdn_net_request *request) {
             const int32_t status =
                 fdn_net_read_lines_publish(request, first, FDN_NET_LINE_TOO_LONG);
             connection->read_length = 0;
-            fdn_net_read_close(connection);
+            fdn_net_close_half(connection, true);
             return status;
         }
         if (end == NULL && !connection->read_eof) return FDN_NET_PENDING;
