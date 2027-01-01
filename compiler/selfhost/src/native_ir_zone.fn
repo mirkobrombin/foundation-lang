@@ -764,7 +764,11 @@ fn irSettleZones(&unit irUnit) void {
     if unit.loops.len() == 0 return
     var found = irFindZones(&unit)
     if found.zones.len() == 0 return
-    irNoteReached(&unit, &found.reads, &found.writes)
+    var reads = replace found.reads with newWordTable()
+    var writes = replace found.writes with newWordTable()
+    irNoteReached(&unit, &reads, &writes)
+    found.reads = reads
+    found.writes = writes
     var whole = irInstructions {}
     whole.words.reserve(unit.instructions.words.len())
     var order = newWordTable()

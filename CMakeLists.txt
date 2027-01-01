@@ -618,15 +618,25 @@ add_custom_command(
     DEPENDS ${FOUNDATION_SELFHOST_INPUTS}
     VERBATIM
 )
+# The library of this tree can need a newer language than the seed reads, so a released compiler
+# builds the first stage with the library it came with.
+set(FOUNDATION_SELFHOST_SEED_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
+if(NOT FOUNDATION_BOOTSTRAP_SOURCE)
+    get_filename_component(seed_root "${FOUNDATION_SELFHOST_SEED}" DIRECTORY)
+    get_filename_component(seed_root "${seed_root}" DIRECTORY)
+    if(EXISTS "${seed_root}/std/text/text.fn")
+        set(FOUNDATION_SELFHOST_SEED_ROOT "${seed_root}")
+    endif()
+endif()
 add_custom_command(
     OUTPUT "${FOUNDATION_SELFHOST_STAGE1}"
     COMMAND ${CMAKE_COMMAND} -E env
-        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        "FOUNDATION_SDK_ROOT=${FOUNDATION_SELFHOST_SEED_ROOT}"
         ${FOUNDATION_SELFHOST_SEED} package resolve
         "${FOUNDATION_SELFHOST_PROJECT}"
         --target "${FOUNDATION_SELFHOST_TARGET}"
     COMMAND ${CMAKE_COMMAND} -E env
-        "FOUNDATION_SDK_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        "FOUNDATION_SDK_ROOT=${FOUNDATION_SELFHOST_SEED_ROOT}"
         ${FOUNDATION_SELFHOST_SEED} emit-c
         "${FOUNDATION_SELFHOST_PROJECT}"
         -o "${FOUNDATION_SELFHOST_STAGE1}"

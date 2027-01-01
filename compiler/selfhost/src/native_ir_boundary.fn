@@ -813,7 +813,7 @@ fn irCallable(
             discard extra.add(code)
             discard extra.add(irValue { register = environment })
         }
-        return irCloseInner(&inner, &machine, &program, &function, entry, &extra)
+        return irCloseInner($inner, &machine, &program, &function, entry, &extra)
     }
     irPublicEntry(&machine, &program, &function, id, true)
 }
@@ -860,47 +860,50 @@ fn irOpenInner(&machine nativeMachine, &function firFunction) irInner {
 
 /// Hand on the parameters that are not among the values yet, and return what comes back.
 fn irCloseInner(
-    &inner irInner,
+    $inner irInner,
     &machine nativeMachine,
     &program firProgram,
     &function firFunction,
     entry irCall,
     &extra irValues
 ) Option<irUnit> {
-    var i = inner.values.len()
-    if !irReceiveRest(&inner.b, &machine, &program, &function, i, &inner.passing) return .None
+    const irInner { b passing pointer values } = inner
+    var into = b
+    var place = passing
+    var passed = values
+    var i = passed.len()
+    if !irReceiveRest(&into, &machine, &program, &function, i, &place) return .None
     while i < function.parameters.len() {
         const local = cU64At(&function.parameters, i)
         var parameter = cLocalTypeAt(&function, local)
         i += 1
-        const passed = irPassOn(&inner.b, &machine, &program, local, &parameter) else {
+        const next = irPassOn(&into, &machine, &program, local, &parameter) else {
             return .None
         }
-        discard inner.values.add(passed)
+        discard passed.add(next)
     }
-    const pointer = inner.pointer
     var type = copySemanticType(&function.returnType)
     const carrier = irCarrierOf(&machine, &program, &type)
     var slot = irBehind(pointer)
     var sink = irSink.Memory(slot)
     if pointer.register == 0 {
         const found = irResultSink(
-            &inner.b, &machine, &program, carrier, pointer, &slot) else { return .None }
+            &into, &machine, &program, carrier, pointer, &slot) else { return .None }
         sink = found
     }
-    const answer = irDirectCall(&inner.b, &machine, &program, entry, &inner.values, &extra,
+    const answer = irDirectCall(&into, &machine, &program, entry, &passed, &extra,
         &type, sink, nativeNoPlace()) else { return .None }
-    if function.diverges && inner.b.open {
-        inner.b.emit(irInstruction { operation = .Panic })
-        inner.b.finish()
+    if function.diverges && into.open {
+        into.emit(irInstruction { operation = .Panic })
+        into.finish()
     }
-    if !inner.b.open return .Some(replace inner.b.unit with irUnit {})
+    if !into.open return .Some(replace into.unit with irUnit {})
     if pointer.register != 0 {
-        inner.b.emit(irInstruction { operation = .Return left = pointer.register other = 1 })
-        inner.b.finish()
-        return .Some(replace inner.b.unit with irUnit {})
+        into.emit(irInstruction { operation = .Return left = pointer.register other = 1 })
+        into.finish()
+        return .Some(replace into.unit with irUnit {})
     }
-    irGiveBack(&inner.b, &machine, &program, &type, carrier, sink, slot, pointer, answer)
+    irGiveBack(&into, &machine, &program, &type, carrier, sink, slot, pointer, answer)
 }
 
 /// A function as the outside calls it. Its body leaves the only row in a trace.
