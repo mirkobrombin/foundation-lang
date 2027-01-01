@@ -131,6 +131,10 @@ fn tapeSpaces(data [u8], from u64) u64 {
 }
 
 fn tapeSpacesEnd(data [u8], from u64) u64 {
+    // Most often a single space stands between two tokens.
+    const place = bits.Index(from)
+    const next = place + 1
+    if next < len(data) && data[place] == 32 && data[next] > 32 return from + 1
     const size = u64.From(len(data))
     var at = from
     while at < size {
