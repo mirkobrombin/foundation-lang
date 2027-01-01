@@ -395,6 +395,31 @@ fn RequireObject($value json.Value, field String) Result<own json.Object, Error>
     }
 }
 
+// A list where the source has something else. The message tells it, because the kinds of an error
+// are the same ones since the first release.
+fn RequireArray($value json.Value, field String) Result<own json.Array, Error> {
+    const wrong = Error {
+        Kind = .Custom
+        Field = text.Copy(field)
+        Message = "expected a list"
+    }
+    match value {
+        Array(found): .Ok(found)
+        _: .Err(wrong)
+    }
+}
+
+// The name of an item of a list, for an error.
+fn Place(field String, at u64) String { f"${field}[${at}]" }
+
+// What holds for an item of a list: leaving one out would move those after it.
+fn Whole(policy Policy) Policy {
+    var result = policy
+    result.IgnoreNone = false
+    result.IgnoreZero = false
+    result
+}
+
 fn Set(
     &object json.Object,
     $key String,

@@ -1,6 +1,7 @@
 package test.serializer_direct
 
 import foundation.serializer
+import std.array
 import std.json
 import std.text
 
@@ -52,6 +53,10 @@ struct Whole {
     Work Option<Inner>
     Mark Tag
     Count Option<i32> = .Some(3)
+    Words array.Array<String>
+    Places array.Array<Inner>
+    Marks Option<array.Array<Tag>>
+    Grid array.Array<array.Array<Option<i32>>>
     @serializer.Name("a\"bè")
     Odd String
     @serializer.Ignore()
@@ -127,6 +132,19 @@ fn sample(number u64) Whole {
     value.Mark = Tag { Value = "x" }
     value.Count = .Some(0)
     value.Odd = "odd"
+    value.Words.Push("")
+    value.Words.Push("a\"b")
+    value.Places.Push(Inner { City = "" Zip = .None })
+    value.Places.Push(Inner { City = "Oslo" Zip = .Some(0) })
+    var marks = array.New<Tag>()
+    marks.Push(Tag { Value = "y" })
+    marks.Push(Tag { Value = "" })
+    value.Marks = .Some(marks)
+    var row = array.New<Option<i32>>()
+    row.Push(.None)
+    row.Push(.Some(0))
+    value.Grid.Push($row)
+    value.Grid.Push(array.New<Option<i32>>())
     if number == 2 { value.Ratio = 0.0 / 0.0 }
     if number == 3 { value.Mark = Tag { Value = "bad" } }
     if number == 4 { value.Mark = Tag { Value = "number" } }
@@ -191,6 +209,11 @@ fn main() i32 {
         "{\"On\":1}", "{\"On\":null}", "{\"Id\":\"nope\"}", "{\"Ratio\":1e999}", "{\"Half\":1e40}",
         "{\"userName\":\"\\ud83d\\ude00\"}", "{\"userName\":\"\\ud83d\"}", "{\"Mark\":7}",
         "{\"UserAge\":01}", "{\"UserAge\":}", "{\"UserAge\" 1}", "{,}", "{\"UserAge\":1,}",
+        "{\"Words\":[]}", "{\"Words\":null}", "{\"Words\":[1]}", "{\"Words\":[\"a\",]}",
+        "{\"Words\":[\"a\" \"b\"]}", "{\"Words\":{}}", "{\"Words\":[ \"a\" , \"b\" ] }",
+        "{\"Places\":[{\"City\":\"B\"},{}]}", "{\"Places\":[{\"City\":\"B\"},{\"Zip\":-1}]}",
+        "{\"Places\":[null]}", "{\"Marks\":null}", "{\"Marks\":[\"a\",7]}", "{\"Grid\":[[1,null],[]]}",
+        "{\"Grid\":[[1],[2,\"x\"]]}", "{\"Grid\":[[1],2]}", "{\"Grid\":[,]}", "{\"Grid\":[[]",
         "{\"UserAge\":1} x", "{\"UserAge\":1", "{\"Home\":{\"City\":3}}"
     ] {
         policyNumber = 0

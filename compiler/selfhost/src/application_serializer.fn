@@ -61,6 +61,11 @@ fn applicationSerializerScalarName(&type semanticType) String {
     }
 }
 
+fn applicationSerializerIsList(&program firProgram, &type semanticType) bool {
+    var base = applicationBaseType(&type)
+    base.arguments.len() == 1 && applicationNamedStruct(&program, &base, "std.array.Array")
+}
+
 fn applicationSerializerTypeSupported(
     &program firProgram,
     &type semanticType
@@ -70,7 +75,8 @@ fn applicationSerializerTypeSupported(
         applicationNamedStruct(&program, &base, "std.prelude.UUID") {
         return true
     }
-    if applicationBuiltinOption(&program, &base) {
+    if applicationBuiltinOption(&program, &base) ||
+        applicationSerializerIsList(&program, &base) {
         var argument = semanticTypeArgument(&base, 0)
         return applicationSerializerTypeSupported(&program, &argument)
     }
@@ -505,6 +511,7 @@ fn applicationPlanSerializers(
     if model.serializers.len() == 0 return
     applicationAddImport(&model, "foundation.serializer")
     applicationAddImport(&model, "std.json")
+    applicationAddImport(&model, "std.array")
     var serializerIndex u64 = 0
     while serializerIndex < model.serializers.len() {
         var serializer = match model.serializers.take(serializerIndex) {
@@ -555,6 +562,11 @@ fn applicationSerializerZeroValue(
         return "UUID.Nil()"
     }
     if applicationBuiltinOption(&program, &base) return ".None"
+    if applicationSerializerIsList(&program, &base) {
+        var item = semanticTypeArgument(&base, 0)
+        return applicationQualifiedName(&model, "std.array.New") + "<" +
+            applicationSourceTypeName(&program, &model, &item) + ">()"
+    }
     if base.kind == .StructValue &&
         base.declaration < program.structs.len() {
         return applicationSourceTypeName(&program, &model, &base) +
@@ -657,6 +669,41 @@ fn applicationEmitSerializerHelper(
             )
         }
         var child = semanticTypeArgument(&value, 0)
+        applicationEmitSerializerHelper(
+            &program, &model, &child, childName, decode, &output)
+        return
+    }
+    if applicationSerializerIsList(&program, &value) {
+        var child = semanticTypeArgument(&value, 0)
+        const childName = name + "Item"
+        const place = ", policy, " + applicationQualifiedName(
+            &model, "foundation.serializer.Place") + "(field, at)) else error {\n" +
+            "            return .Err(error)\n        }\n"
+        if decode {
+            applicationAppend(
+                &output,
+                "    const selected = " + applicationQualifiedName(
+                    &model, "foundation.serializer.RequireArray") +
+                "($value, field) else error {\n" +
+                "        return .Err(error)\n    }\n" +
+                "    var items = selected\n    var at u64 = 0\n    var result = " +
+                applicationSerializerZeroValue(&program, &model, &value) + "\n" +
+                "    while true {\n" +
+                "        const found = items.PopFront() else { break }\n" +
+                "        const decoded = " + childName + "($found" + place +
+                "        result.Push($decoded)\n        at += 1\n    }\n" +
+                "    .Ok(result)\n}\n\n"
+            )
+        } else {
+            applicationAppend(
+                &output,
+                "    var result = " + applicationQualifiedName(&model, "std.json.NewArray") +
+                "()\n    var at u64 = 0\n    for item in value {\n" +
+                "        const encoded = " + childName + "(item" + place +
+                "        result.Add($encoded)\n        at += 1\n    }\n" +
+                "    .Ok(.Array(result))\n}\n\n"
+            )
+        }
         applicationEmitSerializerHelper(
             &program, &model, &child, childName, decode, &output)
         return
@@ -1035,6 +1082,7 @@ fn applicationEmitSerializers(
                         applicationSerializerHelperName(
                             serializer.type, plan.field, "Direct", false),
                         false,
+                        false,
                         &output
                     )
                     applicationEmitSerializerDirectHelper(
@@ -1044,6 +1092,7 @@ fn applicationEmitSerializers(
                         applicationSerializerHelperName(
                             serializer.type, plan.field, "Direct", true),
                         true,
+                        false,
                         &output
                     )
                     type.fields.restore(plan.field, $field)

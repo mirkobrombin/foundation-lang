@@ -33,6 +33,25 @@ const decoded = Profile.Unmarshal(encoded) else error {
 `Marshal` and `ToJSON` borrow the source. `Unmarshal` and `FromJSON` return a new owner. Every failure
 is a `Result<_, serializer.Error>` with a stable kind, field path, and optional JSON parser details.
 
+## Lists
+
+A field can hold an `array.Array` of scalars, texts, serializable structs, `Option` values or other
+lists:
+
+```foundation
+import std.array
+import foundation.serializer
+
+@serializer.Serializable()
+struct Team {
+    Name String
+    Members array.Array<Profile>
+}
+```
+
+Items are always written, also when `IgnoreNone` or `IgnoreZero` is set. An error names the place of
+the item, such as `Members[2].Age`.
+
 ## Policy
 
 `Default()` returns Pascal field names, includes `None` and zero values, and ignores unknown input

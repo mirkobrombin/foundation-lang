@@ -207,6 +207,35 @@ struct Reader {
         true
     }
 
+    fn OpenArray(&self, source String) bool {
+        if self.depth > DefaultParseOptions().MaxDepth return self.fail()
+        if nextJsonByte(source, &self.offset) != 91 return self.fail()
+        self.offset += 1
+        self.depth += 1
+        self.fresh = true
+        true
+    }
+
+    // Goes to the next item of a list. Returns false after the last one, and Failed tells whether
+    // that was the end of the list.
+    fn NextItem(&self, source String) bool {
+        const next = nextJsonByte(source, &self.offset)
+        if next == 93 {
+            self.offset += 1
+            self.depth -= 1
+            self.fresh = false
+            return false
+        }
+        if !self.fresh {
+            if next != 44 return self.fail()
+            self.offset += 1
+            discard nextJsonByte(source, &self.offset)
+        }
+        self.fresh = false
+        if self.depth > DefaultParseOptions().MaxDepth return self.fail()
+        true
+    }
+
     fn KeyIs(self, source String, name String) bool {
         self.keyEnd - self.keyStart == text.ByteLen(name) &&
             matchesAt(source, self.keyStart, name)

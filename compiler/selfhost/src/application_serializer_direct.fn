@@ -325,13 +325,15 @@ fn applicationSerializerRepeats(&names applicationSerializerKeys) String {
     result
 }
 
-// Emits the function that writes or reads one field.
+// Emits the function that writes or reads one field, or one item of a list. An item has no key and
+// is always written, also when it is nothing or zero.
 fn applicationEmitSerializerDirectHelper(
     &program firProgram,
     &model applicationModel,
     &fieldType semanticType,
     name String,
     decode bool,
+    item bool,
     &output String
 ) void {
     var value = applicationBaseType(&fieldType)
@@ -346,6 +348,8 @@ fn applicationEmitSerializerDirectHelper(
             applicationQualifiedName(&model, "std.json.Writer")) +
         ",\n    policy " + policyType + "\n) bool {\n"
     )
+    const kept = applicationQualifiedName(&model, "foundation.serializer.Whole") +
+        "(policy)" if item else "policy"
     var scalar = applicationSerializerScalarName(&value)
     if applicationNamedStruct(&program, &value, "std.prelude.UUID") { scalar = "UUID" }
     if !text.IsEmpty(scalar) {
@@ -354,7 +358,7 @@ fn applicationEmitSerializerDirectHelper(
         applicationAppend(
             &output,
             ("    discard policy\n    " + function + "(&value, source, &reader)\n" if decode else
-                "    " + function + "(&writer, label, value, policy)\n") + "}\n\n"
+                "    " + function + "(&writer, label, value, " + kept + ")\n") + "}\n\n"
         )
         return
     }
@@ -370,12 +374,37 @@ fn applicationEmitSerializerDirectHelper(
                 "    value = .Some(found)\n    true\n}\n\n" if decode else
                 "    match value {\n        None: {\n            " +
                 applicationQualifiedName(&model, "foundation.serializer.WriteNone") +
-                "(&writer, label, policy)\n            true\n        }\n" +
+                "(&writer, label, " + kept + ")\n            true\n        }\n" +
                 "        Some(found): " + childName + "(found, label, &writer, policy)\n" +
                 "    }\n}\n\n")
         )
         applicationEmitSerializerDirectHelper(
-            &program, &model, &child, childName, decode, &output)
+            &program, &model, &child, childName, decode, item, &output)
+        return
+    }
+    if applicationSerializerIsList(&program, &value) {
+        const childName = name + "Item"
+        var child = semanticTypeArgument(&value, 0)
+        applicationAppend(
+            &output,
+            ("    if !reader.OpenArray(source) return false\n    var result = " +
+                applicationSerializerZeroValue(&program, &model, &value) + "\n" +
+                "    while reader.NextItem(source) {\n        var found " +
+                applicationSourceTypeName(&program, &model, &child) + " = " +
+                applicationSerializerZeroValue(&program, &model, &child) + "\n" +
+                "        if !" + childName + "(&found, source, &reader, policy) return false\n" +
+                "        result.Push($found)\n    }\n    value = result\n" +
+                "    !reader.Failed()\n}\n\n" if decode else
+                "    const before = writer.Mark()\n    writer.Label(label)\n" +
+                "    const inside = writer.Mark()\n    writer.OpenArray()\n" +
+                "    for item in value {\n        if !" + childName +
+                "(item, \"\", &writer, policy) return false\n    }\n" +
+                "    writer.CloseArray()\n    " +
+                applicationQualifiedName(&model, "foundation.serializer.DropEmpty") +
+                "(&writer, before, inside, " + kept + ")\n    true\n}\n\n")
+        )
+        applicationEmitSerializerDirectHelper(
+            &program, &model, &child, childName, decode, true, &output)
         return
     }
     if applicationSerializerIsCustom(&model, value.declaration) {
@@ -390,21 +419,22 @@ fn applicationEmitSerializerDirectHelper(
                 "    const encoded = value.ToJSON(policy) else error {\n" +
                 "        discard error\n        return false\n    }\n    " +
                 applicationQualifiedName(&model, "foundation.serializer.WriteCustom") +
-                "(&writer, label, $encoded, policy)\n}\n\n")
+                "(&writer, label, $encoded, " + kept + ")\n}\n\n")
         )
         return
     }
     applicationAppend(
         &output,
-        ("    value = " + applicationSourceTypeName(&program, &model, &value) +
-            ".FoundationSerializerZero()\n" +
+        // An item of a list is new already.
+        (("" if item else "    value = " + applicationSourceTypeName(&program, &model, &value) +
+            ".FoundationSerializerZero()\n") +
             "    value.FoundationSerializerRead(source, &reader, policy)\n}\n\n" if decode else
             "    const before = writer.Mark()\n" +
             "    writer.Label(label)\n" +
             "    const inside = writer.Mark()\n" +
             "    if !value.FoundationSerializerWrite(&writer, policy) return false\n    " +
             applicationQualifiedName(&model, "foundation.serializer.DropEmpty") +
-            "(&writer, before, inside, policy)\n    true\n}\n\n")
+            "(&writer, before, inside, " + kept + ")\n    true\n}\n\n")
     )
 }
 
