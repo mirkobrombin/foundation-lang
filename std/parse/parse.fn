@@ -213,16 +213,6 @@ struct realRead {
 }
 
 // Ten to a power of at most fifteen, which a float holds exactly.
-fn tenTo(power i32) f64 {
-    var out f64 = 1.0
-    var left = power
-    while left > 0 {
-        out = out * 10.0
-        left -= 1
-    }
-    out
-}
-
 // Reads a decimal number of at most fifteen digits, with a point inside it or none and a minus
 // before it or none. Its digits are a whole number below 2^53 and the power of ten under them is
 // exact too, so one division gives the nearest float, which is what the long way gives. Any
@@ -237,42 +227,35 @@ fn plainReal(data [u8]) realRead {
         negative = true
         at = 1
     }
-    if at >= size return none
-    const first = data[at]
-    if first < 48 || first > 57 return none
-    // A zero stands alone before the point.
-    if first == 48 && at + 1 < size && data[at + 1] != 46 return none
-    // The first nine digits and the six after them, each in a number that converts exactly.
-    var high i32 = 0
-    var low i32 = 0
-    var lowDigits i32 = 0
-    var digits i32 = 0
-    var fraction i32 = 0
-    var pointed = false
+    const start = at
+    var total i64 = 0
     while at < size {
         const code = data[at]
+        if code < 48 || code > 57 break
+        total = total * 10 + i64.From(code) - 48
         at += 1
-        if code == 46 {
-            if pointed || at >= size return none
-            pointed = true
-            continue
-        }
-        if code < 48 || code > 57 return none
-        const digit = i32.From(code) - 48
-        if digits < 9 {
-            high = high * 10 + digit
-        } else {
-            if digits >= 15 return none
-            low = low * 10 + digit
-            lowDigits += 1
-        }
-        digits += 1
-        if pointed { fraction += 1 }
     }
-    var value = f64.From(high) * tenTo(lowDigits) + f64.From(low)
-    value = value / tenTo(fraction)
-    if negative { value = -value }
-    realRead { found = true value = value }
+    var digits = at - start
+    // A zero stands alone before the point.
+    if digits == 0 || digits > 1 && data[start] == 48 return none
+    var scale f64 = 1.0
+    if at < size {
+        if data[at] != 46 return none
+        at += 1
+        if at == size return none
+        digits += size - at
+        while at < size {
+            const code = data[at]
+            if code < 48 || code > 57 return none
+            total = total * 10 + i64.From(code) - 48
+            scale = scale * 10.0
+            at += 1
+        }
+    }
+    if digits > 15 return none
+    const whole = f64.From(total) else { return none }
+    const value = whole / scale
+    realRead { found = true value = if negative { -value } else { value } }
 }
 
 struct wholeRead {
