@@ -24,8 +24,10 @@ struct entry {
 struct Heap<T> {
     // Holds the slots as a binary heap.
     order array.Array<entry>
-    // Holds the position in the heap of each slot.
+    // Holds the position in the heap of each slot, from the first ticket that is used on. A
+    // queue whose tickets nobody uses keeps no positions.
     places array.Array<usize>
+    followed bool
     // Holds the turn in which each slot was filled, zero when it is free.
     turns array.Array<u64>
     free array.Array<usize>
@@ -63,7 +65,7 @@ struct Heap<T> {
         const slot = self.values.Len()
         self.values.Push(.None)
         self.turns.Push(0)
-        self.places.Push(0)
+        if self.followed { self.places.Push(0) }
         slot
     }
 
@@ -90,7 +92,8 @@ struct Heap<T> {
     // Takes the value of a ticket out, wherever it is.
     fn Remove(&self, ticket Ticket) Option<T> {
         if !self.Has(ticket) return .None
-        self.take(self.places[ticket.slot])
+        const at = self.placeOf(ticket.slot)
+        self.take(at)
     }
 
     // Gives the value of a ticket another priority, and tells whether it is
@@ -98,7 +101,8 @@ struct Heap<T> {
     fn Change(&self, ticket Ticket, priority i64) bool {
         if !self.Has(ticket) return false
         const moved = entry { rank = rankOf(priority) turn = ticket.turn slot = ticket.slot }
-        self.settle(self.places[ticket.slot], moved)
+        const at = self.placeOf(ticket.slot)
+        self.settle(at, moved)
         true
     }
 
@@ -122,7 +126,17 @@ struct Heap<T> {
 
     fn put(&self, at usize, moved entry) void {
         self.order[at] = moved
-        self.places[moved.slot] = at
+        if self.followed { self.places[moved.slot] = at }
+    }
+
+    // Returns the position of a slot that holds a value.
+    fn placeOf(&self, slot usize) usize {
+        if !self.followed {
+            self.places = array.Filled<usize>(self.values.Len(), 0)
+            for at in 0..self.order.Len() { self.places[self.order[at].slot] = at }
+            self.followed = true
+        }
+        self.places[slot]
     }
 
     // Puts an entry at a position or above it, and moves those down that it passes.
@@ -170,6 +184,7 @@ fn New<T>() Heap<T> {
     Heap<T> {
         order = array.New<entry>()
         places = array.New<usize>()
+        followed = false
         turns = array.New<u64>()
         free = array.New<usize>()
         values = array.New<Option<T>>()

@@ -1,5 +1,6 @@
 package main
 
+import std.array
 import std.format
 import std.heap
 import std.text
@@ -99,4 +100,42 @@ test "clearing drops what is left" {
     }
     queue.Clear()
     expect(queue.IsEmpty())
+}
+
+test "tickets hold when the first one is used late" {
+    var queue = heap.New<u64>()
+    var tickets = array.New<heap.Ticket>()
+    for i in 0..200 {
+        const value = u64.From(i) else { 0 }
+        tickets.Push(queue.Push(value, i64.From(i * 37 % 101)))
+    }
+    for _ in 0..50 { discard queue.Pop() }
+    var held u64 = 0
+    for i in 0..200 {
+        const at = usize.From(i) else { 0 }
+        const value = u64.From(i) else { 0 }
+        if !queue.Has(tickets[at]) continue
+        held += 1
+        if i % 3 == 0 {
+            match queue.Remove(tickets[at]) {
+                Some(found): expect(found == value)
+                None: fail(0)
+            }
+        } else {
+            expect(queue.Change(tickets[at], i64.From(i * 53 % 89)))
+        }
+    }
+    expect(held == 150)
+    discard queue.Push(1000, -5)
+    var before i64 = -100
+    var left u64 = 0
+    while !queue.IsEmpty() {
+        var now i64 = 0
+        discard queue.Peek(fn(_ u64, priority i64) void capture(&now) { now = priority })
+        expect(now >= before)
+        before = now
+        discard queue.Pop()
+        left += 1
+    }
+    expect(left > 90 && left < 110)
 }
