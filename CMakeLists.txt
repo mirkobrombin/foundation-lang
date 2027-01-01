@@ -919,6 +919,7 @@ function(foundation_compiler_tool name)
 endfunction()
 
 foundation_compiler_tool(mcp compiler/src/mcp_transport.c)
+target_link_libraries(foundation-mcp PRIVATE foundation_shell_cache)
 foundation_compiler_tool(ls)
 set_target_properties(foundation-ls PROPERTIES LINKER_LANGUAGE CXX)
 target_link_libraries(foundation-ls PRIVATE
