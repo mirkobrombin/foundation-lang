@@ -384,7 +384,9 @@ fn nativeObjectKeep(
     }
     if files.len() == 0 return
     const sum = buildDigest(bytes.FromText(lines)) else { return }
-    if nativeObjectWrite(store.directory, digest + ".o", data) {
+    // A kept result knows its objects by their stamps, so one that is there already stays as it is.
+    const found = buildFileDigest(path.Join(store.directory, digest + ".o")) else { "" }
+    if found == digest || nativeObjectWrite(store.directory, digest + ".o", data) {
         discard nativeObjectWrite(store.directory, key + ".record", bytes.FromText(sum + "\n" + lines))
     }
 }

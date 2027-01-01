@@ -112,6 +112,17 @@ check_changed("changed environment" 9)
 set(settings)
 check_result("restored environment" TRUE 9)
 
+# The linker of the system tells which objects it read, and a stamp stands for a file that is two
+# seconds old. Another environment compiles the same object again, which has to keep its stamp.
+execute_process(COMMAND sleep 2.1 COMMAND_ERROR_IS_FATAL ANY)
+set(settings "LIBRARY_PATH=${place}/bin")
+check_changed("system linker" 9)
+set(settings "LIBRARY_PATH=${place}/bin" "C_INCLUDE_PATH=${place}/bin")
+check_changed("system linker in a changed environment" 9)
+set(settings "LIBRARY_PATH=${place}/bin")
+check_result("system linker in the restored environment" TRUE 9)
+set(settings)
+
 file(GLOB kept "${place}/cache/result-v1/*.bin")
 foreach(file IN LISTS kept)
     file(APPEND "${file}" "damage")
