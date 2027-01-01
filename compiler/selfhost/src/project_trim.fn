@@ -28,7 +28,26 @@ struct postponedFiles {
     asksLists bool = false
 }
 
-/// The words of some texts by their hashes. Two words that share a hash only keep more code.
+/// What the names in a source mean: the package they are in, and the packages behind other names
+/// that its imports give, as pairs of hashes.
+struct sourceNames {
+    home u64 = 0
+    aliases wordTable = newWordTable()
+
+    /// The package that a name in front of a dot stands for.
+    fn meant(&self, name u64) u64 {
+        var i u64 = 0
+        while i < self.aliases.len() {
+            if self.aliases.at(i) == name return self.aliases.at(i + 1)
+            i += 2
+        }
+        name
+    }
+}
+
+/// The names that some texts use, by their hashes: a name alone with the package of its source, one
+/// behind a dot with what stands in front of it, and the same with nothing, as for methods. Two that
+/// share a hash only keep more code.
 struct wordSet {
     cells wordTable
     count u64 = 0
@@ -69,15 +88,40 @@ struct wordSet {
         self.put(word)
     }
 
-    /// Add every word of a part of a text.
-    fn read(&self, &contents byteTable, start u64, end u64) void {
+    /// Add every name of a part of a source. Comments name nothing.
+    fn read(&self, &contents byteTable, &names sourceNames, start u64, end u64) void {
         var at = start
+        var before u64 = 0
+        var behind u64 = 0
+        var opens = true
         while at < end {
             const first = at
             const word = hashWord(&contents, &at, end)
-            if at == first { at += 1 } else { self.add(word) }
+            if at != first {
+                opens = false
+                const dotted = first > 1 && contents.at(first - 1) == 46 && contents.at(first - 2) != 46
+                if dotted {
+                    self.add(nameIn(0, word))
+                    if behind == first - 1 { self.add(nameIn(names.meant(before), word)) }
+                } else { self.add(nameIn(names.home, word)) }
+                before = word
+                behind = at
+                continue
+            }
+            const byte = contents.at(at)
+            if opens && byte == 47 && at + 1 < end && contents.at(at + 1) == 47 {
+                at = lineEnd(&contents, at, end)
+                continue
+            }
+            if byte == 10 { opens = true } else { if byte != 32 { opens = false } }
+            at += 1
         }
     }
+}
+
+/// The hash of a name together with that of its package, or with zero for a method.
+fn nameIn(home u64, word u64) u64 {
+    (((home * 31 + word) & 68719476735) * 16777619 & 68719476735) | 1
 }
 
 fn newWordSet() wordSet { wordSet { cells = zeroWords(1024) } }
@@ -93,6 +137,51 @@ fn hashWord(&contents byteTable, &at u64, end u64) u64 {
         at += 1
     }
     hash + 1
+}
+
+/// The last part of the name of a package.
+fn packageHash(name String) u64 {
+    var contents = byteTableOf(bytes.FromText(name))
+    const length = contents.length
+    var at u64 = 0
+    var hash u64 = 0
+    while at < length {
+        hash = hashWord(&contents, &at, length)
+        at += 1
+    }
+    hash
+}
+
+/// Read what the import lines at the start of a source call their packages.
+fn readSourceNames(&contents byteTable, name String) sourceNames {
+    var names = sourceNames { home = packageHash(name) }
+    const header = librarySourceHeader(&contents)
+    var at u64 = 0
+    while at < header {
+        const end = lineEnd(&contents, at, header)
+        if lineStarts(&contents, at, end, "import ") {
+            var last u64 = 0
+            var given u64 = 0
+            var next = at + 7
+            while next < end {
+                const first = next
+                const word = hashWord(&contents, &next, end)
+                if next == first {
+                    next += 1
+                    continue
+                }
+                if lineStarts(&contents, first, end, "as ") {
+                    given = last
+                } else { last = word }
+            }
+            if given != 0 {
+                discard names.aliases.add(last)
+                discard names.aliases.add(given)
+            }
+        }
+        at = end + 1
+    }
+    names
 }
 
 /// Functions of a library that a build can leave out, each as five words: its source, where its
@@ -178,12 +267,15 @@ fn libraryFunctionEnd(&contents byteTable, start u64, first u64, indent u64) u64
 fn listLibraryFunctions(
     &contents byteTable,
     source u64,
+    &names sourceNames,
     &functions libraryFunctions,
     &words wordSet
 ) void {
     const length = contents.length
     var at u64 = 0
     var rest u64 = 0
+    // Every source names the functions of the prelude without their package.
+    const everywhere = names.home == packageHash("prelude")
     var typed = false
     var attributed = false
     while at < length {
@@ -196,7 +288,7 @@ fn listLibraryFunctions(
             typed = lineStarts(&contents, at, end, "struct ") ||
                 lineStarts(&contents, at, end, "methods ")
         }
-        const plain = !marked && (indent == 0 || (indent == 4 && typed)) &&
+        const plain = !marked && (indent == 0 && !everywhere || (indent == 4 && typed)) &&
             lineStarts(&contents, start, end, "fn ")
         if plain {
             const last = libraryFunctionEnd(&contents, start, end, indent)
@@ -205,9 +297,9 @@ fn listLibraryFunctions(
             const fixed = lineStarts(&contents, name, end, "drop(") ||
                 lineStarts(&contents, name, end, "Next(")
             if last != 0 && !fixed {
-                words.read(&contents, rest, start)
+                words.read(&contents, &names, rest, start)
                 const word = hashWord(&contents, &name, end)
-                functions.add(source, start, last, word)
+                functions.add(source, start, last, nameIn(if indent == 0 { names.home } else { 0 }, word))
                 rest = last
                 at = last + 1
                 continue
@@ -215,7 +307,7 @@ fn listLibraryFunctions(
         }
         at = end + 1
     }
-    words.read(&contents, rest, length)
+    words.read(&contents, &names, rest, length)
 }
 
 /// Whether a build can leave out functions of a file. Variables of a thread run code that no
@@ -233,10 +325,26 @@ fn sourceBytes(&sources arena<projectSource>, index u64) byteTable {
     contents
 }
 
+fn sourcePackage(&sources arena<projectSource>, index u64) String {
+    const source = sources.take(index) else { panic("project source slot is empty") }
+    const name = text.Copy(source.packageName)
+    sources.restore(index, $source)
+    name
+}
+
+/// Add names that the compiler itself looks for in a package.
+fn addNames(&words wordSet, owner String, list String) void {
+    var contents = byteTableOf(bytes.FromText(list))
+    var names = sourceNames { home = packageHash(owner) }
+    const length = contents.length
+    words.read(&contents, &names, 0, length)
+}
+
 /// Mark the functions that some text that stays names, and what those name in turn.
 fn markLibraryFunctions(
     &functions libraryFunctions,
     &texts arena<byteTable>,
+    &known arena<sourceNames>,
     &words wordSet
 ) void {
     var changed = true
@@ -253,7 +361,10 @@ fn markLibraryFunctions(
             const taken = texts.take(source) else { panic("library source is missing") }
             var contents = taken
             const start = functions.words.at(first + 1)
-            words.read(&contents, start, functions.words.at(first + 2))
+            const given = known.take(source) else { panic("library source has no names") }
+            var names = given
+            words.read(&contents, &names, start, functions.words.at(first + 2))
+            known.restore(source, $names)
             texts.restore(source, $contents)
             changed = true
         }
@@ -292,27 +403,26 @@ fn parsePostponedFiles(
     var words = newWordSet()
     var functions = libraryFunctions {}
     var texts = newArena<byteTable>()
+    var known = newArena<sourceNames>()
     var late u64 = 0
     var source u64 = 0
     while source < loaded.sources.len() {
         var contents = sourceBytes(&loaded.sources, source)
+        var names = readSourceNames(&contents, sourcePackage(&loaded.sources, source))
         if late < postponed.places.len() && postponed.places.at(late + 1) == source {
             late += 2
-            listLibraryFunctions(&contents, source, &functions, &words)
+            listLibraryFunctions(&contents, source, &names, &functions, &words)
         } else {
             const length = contents.length
-            words.read(&contents, 0, length)
+            words.read(&contents, &names, 0, length)
         }
         discard texts.add($contents)
+        discard known.add($names)
         source += 1
     }
-    if postponed.writesValues || postponed.asksLists {
-        var names = byteTableOf(bytes.FromText(
-                textFunctionNames() + " " + sequenceFunctionNames()))
-        const length = names.length
-        words.read(&names, 0, length)
-    }
-    markLibraryFunctions(&functions, &texts, &words)
+    if postponed.writesValues { addNames(&words, "format", textFunctionNames()) }
+    if postponed.asksLists { addNames(&words, "sequence", sequenceFunctionNames()) }
+    markLibraryFunctions(&functions, &texts, &known, &words)
     var next u64 = 0
     late = 0
     while late < postponed.places.len() {
