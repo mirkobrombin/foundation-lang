@@ -23,7 +23,7 @@ struct Policy<T> {
     MaximumRetained i32 = 64
 
     // Runs before every returned item is retained or released.
-    Finalize Option < transferable fn(&T) void > = .None
+    Finalize Option<transferable fn(&T) void> = .None
 }
 
 enum operation<T> {
@@ -46,8 +46,8 @@ struct request<T> {
 struct state<T> {
     items own collections.List<T>
     factory transferable fn() T
-    finalize Option < transferable fn(&T) void >
-        maximumRetained i32
+    finalize Option<transferable fn(&T) void>
+    maximumRetained i32
 }
 
 // Sends operations to one pool owner task.
@@ -124,7 +124,7 @@ fn NewWith<T transferable>(
 
 fn newPool<T transferable>(
     $factory transferable fn() T,
-    $finalize Option < transferable fn(&T) void >,
+    $finalize Option<transferable fn(&T) void>,
     maximumRetained i32
 ) own Pool<T> {
     const Channel { sender receiver } = channel<request<T>>(64)

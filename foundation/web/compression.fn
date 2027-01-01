@@ -60,14 +60,14 @@ fn compressResponse<E>(
     var active = response
     const eligible = responseLength(active.Body) >= minimumBytes
     if eligible {
-            const existingEncoding = active.Header("Content-Encoding")
-            match existingEncoding {
-                Some(existing): {
-                    discard existing
-                    .Ok(active)
-                }
-                None: compressResponseBody<E>(&compressor, encoding, $active)
+        const existingEncoding = active.Header("Content-Encoding")
+        match existingEncoding {
+            Some(existing): {
+                discard existing
+                .Ok(active)
             }
+            None: compressResponseBody<E>(&compressor, encoding, $active)
+        }
     } else {
         .Ok(active)
     }
