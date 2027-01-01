@@ -678,7 +678,9 @@ fn compileGeneratedProgram(
     }
     const directory = path.Parent(generated)
     var runtimeArchive = compilerRuntimeArchive(compiler, sdkRoot, &target)
-    const direct = !verifyAllocations && linkerDirect(compiler, runtimeArchive, &target, &options)
+    // The check of the allocations is in the C that the compiler writes, so an object of Forge
+    // links the same way for the tests.
+    const direct = linkerDirect(compiler, runtimeArchive, &target, &options)
     const flags = companionFlags(&target, verifyAllocations)
     const compiled = companionFinish(compiler, sdkRoot, directory, flags, outputPath, &options)
     if compiled != 0 return compiled

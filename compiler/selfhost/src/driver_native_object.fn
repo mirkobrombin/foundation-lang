@@ -99,7 +99,9 @@ fn writeNativeObject(
         return false
     }
     source.instances.enabled = optionStringPresent(cacheDirectory)
+    const tick = compilerTimingStamp(compilerTimingEnabled())
     var program = firBackendProgram(&source, testEntry, library, 0)
+    compilerReportTime(tick, "  instances")
     program.targetArchitecture = text.Copy(source.targetArchitecture)
     program.targetSystem = source.targetSystem
     program.describe = source.describe
@@ -170,6 +172,7 @@ fn writeNativeProgramObject(
         program.functions.restore(i, $target)
         i += 1
     }
+    var tick = compilerTimingStamp(compilerTimingEnabled())
     firAnswerDrops(&program)
     // While a program is being written, every function stands on its own: what its callers pass
     // does not change it, and one with a single caller does not move there. An edit then compiles
@@ -186,6 +189,7 @@ fn writeNativeProgramObject(
     firNoteRanges(&program, closed)
     firNoteSettling(&program)
     firNoteHeld(&program)
+    compilerReportTime(tick, "  notes")
     var cache Option<own nativeCache> = .None
     match cacheDirectory {
         None: {}
@@ -199,6 +203,7 @@ fn writeNativeProgramObject(
     }
     const result = nativeObject(&program, &exports, input,
         &tests, teardown, isLibrary, $cache)
+    tick = compilerTimingStamp(tick != 0)
     const object = result else {
         compilerProcessFailure("unsupported operation or encoding limit in native program")
         return false
@@ -207,5 +212,6 @@ fn writeNativeProgramObject(
         compilerProcessFailure("cannot write " + outputPath)
         return false
     }
+    compilerReportTime(tick, "  object writing")
     true
 }

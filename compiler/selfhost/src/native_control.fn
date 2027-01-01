@@ -82,6 +82,7 @@ fn nativeObject(
     }
     machine.windows = machine.format == .Coff
     machine.apple = machine.format == .Macho
+    var tick = compilerTimingStamp(compilerTimingEnabled())
     // Two libraries of a program could hold the same list under one name.
     if program.release && !library { firKeepLists(&machine, &program) }
     if !nativePlanData(&machine, &program) return .None
@@ -92,7 +93,8 @@ fn nativeObject(
     machine.advanced = program.targetArchitecture == "x86_64_v3"
     irNoteShapes(&machine, &program)
     nativeRecordLayouts(&machine, &program)
-    var tick = compilerTimingStamp(compilerTimingEnabled())
+    compilerReportTime(tick, "  layouts")
+    tick = compilerTimingStamp(tick != 0)
     nativeOpenPlans(&machine, &program, &exports, input)
     if library {
         nativeVariantLayouts(&machine, &program)
@@ -132,5 +134,8 @@ fn nativeObject(
     }
     machine.named = debug.named.len() / 3
     compilerReportTime(tick, "  data and debug")
-    x64Finish(&machine, mainSize, &debug, $notes)
+    tick = compilerTimingStamp(tick != 0)
+    const finished = x64Finish(&machine, mainSize, &debug, $notes)
+    compilerReportTime(tick, "  object")
+    finished
 }
