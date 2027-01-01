@@ -1842,14 +1842,31 @@ typedef struct fdn_field_spare {
     _Atomic(void *) first;
 } fdn_field_spare;
 
+/* The never assigned tail of a run. Its descriptor fits in the first block, whose class has at
+   least 32 bytes. The following pointer is read before that block goes back to the program. */
+typedef struct fdn_field_rest {
+    char *next;
+    char *end;
+    struct fdn_field_rest *following;
+} fdn_field_rest;
+
+_Static_assert(sizeof(fdn_field_rest) <= 32U, "a rest descriptor fits in the smallest block");
+
+typedef struct fdn_field_rest_spare {
+    atomic_flag busy;
+    _Atomic(fdn_field_rest *) first;
+} fdn_field_rest_spare;
+
 static _Atomic(uintptr_t) fdn_field_base = FDN_FIELD_CLOSED;
 static uint8_t *fdn_field_kinds;
 static _Atomic(uintptr_t) fdn_field_used;
 static pthread_once_t fdn_field_once = PTHREAD_ONCE_INIT;
 static fdn_field_spare fdn_field_spares[FDN_FIELD_CLASSES];
+static fdn_field_rest_spare fdn_field_rest_spares[FDN_FIELD_CLASSES];
 static _Thread_local FDN_RUNTIME_TLS_MODEL fdn_field_run fdn_field_runs[FDN_FIELD_CLASSES];
 
 static bool fdn_runtime_is_permanent(const void *symbol);
+FDN_COLD_PATH static bool fdn_memory_cache_register(void);
 
 static FDN_ALWAYS_INLINE bool fdn_field_holds(const void *value) {
     return (uintptr_t)value - atomic_load_explicit(&fdn_field_base, memory_order_relaxed) <
@@ -1882,11 +1899,14 @@ static void fdn_field_open(void) {
     atomic_store_explicit(&fdn_field_base, (uintptr_t)range, memory_order_release);
 }
 
-/* A block that another thread released, or the first one of a new run. */
+/* A block that another thread released, the first one of a saved rest, or the first one of a new
+   run. */
 FDN_COLD_PATH static void *fdn_field_more(size_t bin, size_t stride) {
     if (pthread_once(&fdn_field_once, fdn_field_open) != 0) return NULL;
     const uintptr_t base = atomic_load_explicit(&fdn_field_base, memory_order_acquire);
     if (base == FDN_FIELD_CLOSED) return NULL;
+    /* A run without its thread destructor would lose the rest at the exit. */
+    if (!fdn_memory_cache_register()) return NULL;
     fdn_field_spare *spare = &fdn_field_spares[bin];
     if (atomic_load_explicit(&spare->first, memory_order_relaxed) != NULL) {
         while (atomic_flag_test_and_set_explicit(&spare->busy, memory_order_acquire)) {}
@@ -1897,6 +1917,23 @@ FDN_COLD_PATH static void *fdn_field_more(size_t bin, size_t stride) {
             found[1] = NULL;
             return found;
         }
+    }
+    fdn_field_rest_spare *rest_spare = &fdn_field_rest_spares[bin];
+    char *rested = NULL;
+    if (atomic_load_explicit(&rest_spare->first, memory_order_relaxed) != NULL) {
+        while (atomic_flag_test_and_set_explicit(&rest_spare->busy, memory_order_acquire)) {}
+        fdn_field_rest *rest = atomic_load_explicit(&rest_spare->first, memory_order_relaxed);
+        if (rest != NULL) {
+            rested = rest->next;
+            char *end = rest->end;
+            atomic_store_explicit(&rest_spare->first, rest->following, memory_order_relaxed);
+            fdn_field_run *run = &fdn_field_runs[bin];
+            run->next = rested + stride;
+            run->end = end;
+            ((void **)rested)[1] = NULL;
+        }
+        atomic_flag_clear_explicit(&rest_spare->busy, memory_order_release);
+        if (rested != NULL) return rested;
     }
     const uintptr_t at = atomic_fetch_add_explicit(&fdn_field_used, FDN_FIELD_RUN,
                                                    memory_order_relaxed);
@@ -1938,6 +1975,29 @@ FDN_COLD_PATH static void fdn_field_spare_put(void *value) {
     block[0] = atomic_load_explicit(&spare->first, memory_order_relaxed);
     atomic_store_explicit(&spare->first, value, memory_order_relaxed);
     atomic_flag_clear_explicit(&spare->busy, memory_order_release);
+}
+
+/* Save only the part that no allocation has ever held. A shorter tail cannot hold a whole block
+   and stays unused. Clearing the thread run first prevents a second donation of the same range. */
+FDN_COLD_PATH static void fdn_field_rest_give(size_t bin) {
+    fdn_field_run *run = &fdn_field_runs[bin];
+    char *next = run->next;
+    char *end = run->end;
+    run->next = NULL;
+    run->end = NULL;
+    if (next == NULL || end == NULL || (size_t)(end - next) < fdn_field_stride(bin)) return;
+    fdn_field_rest *rest = (void *)next;
+    rest->next = next;
+    rest->end = end;
+    fdn_field_rest_spare *spare = &fdn_field_rest_spares[bin];
+    while (atomic_flag_test_and_set_explicit(&spare->busy, memory_order_acquire)) {}
+    rest->following = atomic_load_explicit(&spare->first, memory_order_relaxed);
+    atomic_store_explicit(&spare->first, rest, memory_order_relaxed);
+    atomic_flag_clear_explicit(&spare->busy, memory_order_release);
+}
+
+FDN_COLD_PATH static void fdn_field_runs_release(void) {
+    for (size_t bin = 0; bin < FDN_FIELD_CLASSES; ++bin) fdn_field_rest_give(bin);
 }
 #endif
 
@@ -2327,6 +2387,10 @@ static void fdn_memory_cache_destroy(void *context) {
         }
         free(base);
     }
+#if defined(FDN_MEMORY_FIELD)
+    /* Released blocks go to their own list first; only then the unused run rests are shared. */
+    fdn_field_runs_release();
+#endif
 }
 
 static void fdn_memory_cache_init(void) {
